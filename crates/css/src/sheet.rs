@@ -1,6 +1,7 @@
 //! Arkusz stylów. Struktura reguł powstaje od razu, a ich ciała dopiero przy pierwszym trafieniu.
 
 use crate::{
+    font,
     lexer::{Lexer, Token},
     selector::{self, Selector},
     style::{self, Context, Style},
@@ -57,6 +58,8 @@ pub struct Sheet {
     pub imports: Vec<(String, String)>,
     /// Ciała reguł `@font-face` i ich warunki.
     font_faces: Vec<(Span, Option<u32>)>,
+    /// Rodziny i ciała reguł `@font-feature-values`.
+    feature_values: Vec<(Span, Span)>,
 }
 
 #[derive(Clone, Default)]
@@ -116,7 +119,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], font_faces: vec![] };
+            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], font_faces: vec![], feature_values: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -247,6 +250,7 @@ impl Sheet {
                     self.imports.push((url.into_owned(), c.rest().to_owned()));
                 }
             }
+            ("font-feature-values", Some(body)) => self.feature_values.push((Span::new(prelude), Span::new(body))),
             ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
             _ => {}
         }
@@ -265,6 +269,10 @@ impl Sheet {
     /// Ciała obowiązujących reguł `@font-face`.
     pub fn font_faces(&self, viewport: (f32, f32)) -> impl Iterator<Item = &str> {
         self.font_faces.iter().filter(move |f| self.holds(f.1, viewport)).map(|f| f.0.of(&self.src))
+    }
+
+    pub(crate) fn feature_values(&self) -> impl Iterator<Item = font::Named> {
+        self.feature_values.iter().flat_map(|(families, body)| font::feature_values(families.of(&self.src), body.of(&self.src)))
     }
 
     /// Punkty, w których zmiana rozmiaru okna może zmienić zestaw reguł, są w zapytaniach.

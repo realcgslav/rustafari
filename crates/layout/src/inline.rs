@@ -647,7 +647,7 @@ impl Layout<'_> {
                         frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs: runs.clone() });
                         shifts.push(shift);
                     }
-                    x += w;
+                    x += shown;
                 }
                 Piece::Open(b) => {
                     open_box(self, &mut extent, &mut stack, &mut frags, &mut shifts, *b, x, true);
@@ -691,8 +691,8 @@ impl Layout<'_> {
                 Piece::Float(_) | Piece::Absolute(_) | Piece::Break => {}
             }
         }
-        let content_end = x - trailing;
-        // Spacja kończąca wiersz znika razem z glifem, więc nie trafia pod podkreślenie ani do justowania.
+        let content_end = x;
+        // Spacja kończąca wiersz znika razem z glifem, więc nie trafia pod podkreślenie, w tło odnośnika ani do justowania.
         if trailing > 0.0
             && let Some(Frag::Text { w, runs, .. }) = frags.iter_mut().rfind(|f| matches!(f, Frag::Text { .. }))
         {

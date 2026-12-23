@@ -71,17 +71,18 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6365 z 7698 (83%) | fonty ze stron, ciasteczka, brotli, formularze POST |
 | 23.12.2026 | 6369 z 7698 (83%) | wysokość wiersza liczona ze wszystkich użytych krojów |
 | 23.12.2026 | 6446 z 7698 (84%) | jednostki `ex` i `ch` z prawdziwego fontu, kroje zapasowe, cechy OpenType |
-| 23.12.2026 | 6455 z 7698 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
+| 23.12.2026 | 6455 z 7696 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
+| 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
 
-*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
+*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
 Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
 | Hacker News | 731 | 95,3% | 98,4% |
-| Wikipedia, „Polska” | 17 174 | 28,5% | 98,5% |
-| MDN, `display` | 1 848 | 63,5% | 93,2% |
+| Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
+| MDN, `display` | 1 848 | 69,9% | 98,9% |
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM i poprawce `:has()`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
@@ -109,7 +110,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - w silniku JavaScript: kompilacji do kodu maszynowego (JIT), `Temporal` i pełnego `Intl`
 - filtrów, animacji i `foreignObject` w SVG
 - HTTP/3
-- `font-palette`, `font-variant-alternates` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
+- `font-palette` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
 - `exportparts` i Shadow DOM tworzonego skryptem
 - przesyłania plików w formularzach
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com

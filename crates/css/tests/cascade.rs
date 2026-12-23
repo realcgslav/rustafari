@@ -274,6 +274,18 @@ fn cechy_fontu() {
     assert_eq!(of("letter-spacing:1px;font-feature-settings:'liga'"), "liga0 clig0 dlig0 hlig0 calt0 liga1", "autor ma ostatnie słowo");
     assert_eq!(of("letter-spacing:0"), "");
 
+    // Nazwane odmiany znaków. Każda rodzina ma własne nazwy, a liczy się pierwsza, która je podaje.
+    let named = |css: &str| {
+        let rules = "@font-feature-values 'Inter', B { @styleset { ladne: 2 14; } @character-variant { a: 3 2; b: 5 } @swash { x: 1 } } @font-feature-values C { @styleset { ladne: 7 } }";
+        of(&format!("font-family:A,inter,C;{css}}}{rules} x{{"))
+    };
+    assert_eq!(named("font-variant-alternates:styleset(ladne)"), "ss021 ss141");
+    assert_eq!(named("font-variant-alternates:character-variant(a, b) historical-forms swash(x)"), "hist1 cv032 cv051 swsh1");
+    assert_eq!(named("font-variant-alternates:styleset(inne)"), "");
+    assert_eq!(named("font-variant-alternates:styleset(ladne) styleset(ladne)"), "", "powtórzona funkcja to błąd");
+    assert_eq!(named("font-variant-alternates:styleset(ladne);font-variant:normal"), "");
+    assert_eq!(named("font-variant-alternates:styleset(ladne);font-family:Z,C"), "ss071");
+
     let s = style("<p id=t>x</p>", "p{font:italic small-caps 600 condensed 16px/1.5 Arial;font-variation-settings:'opsz' 20,'wght' 1.5e2;font-synthesis:style}");
     assert_eq!((s.font_stretch, s.font_weight, s.italic), (75.0, 600, true));
     assert_eq!(s.rare.variant_caps.as_ref().map(|l| l.len()), Some(1));

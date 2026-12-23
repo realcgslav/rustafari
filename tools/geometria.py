@@ -16,7 +16,7 @@ FRAME = 87  # Tyle wysokości okna Chromium odlicza na swój pasek, którego bez
 MEASURE = """<style data-rf=1>::-webkit-scrollbar{width:0;height:0}</style><script>addEventListener('load',()=>{let all=[...document.querySelectorAll('*')].filter(e=>!(e.dataset||{}).rf&&e.localName!='template'&&!e.parentElement?.closest('svg')),
 at=new Map(all.map((e,i)=>[e,i])),out=all.map(e=>{let r=e.checkVisibility()?e.getBoundingClientRect():new DOMRect(),p=e.previousElementSibling;
 return [e.localName,(e.id?'#'+e.id:'')+(typeof e.className=='string'?e.className.trim().split(/\\s+/).filter(Boolean).slice(0,3).map(c=>'.'+c).join(''):''),
-+r.x.toFixed(2),+(r.y+scrollY).toFixed(2),+r.width.toFixed(2),+r.height.toFixed(2),at.get(e.parentElement)??-1,p?at.get(p)??-1:-1]});
++r.x.toFixed(2),+(r.y+scrollY).toFixed(2),+r.width.toFixed(2),+r.height.toFixed(2),at.get(e.parentElement)??-1,p?at.get(p)??-1:-1,e.childElementCount?'':e.textContent.trim().slice(0,24)]});
 let t=document.createElement('textarea');t.textContent=JSON.stringify(out);t.id='rf-out';
 document.documentElement.replaceChildren(t)})</script>""".replace("<script>", "<script data-rf=1>")
 
@@ -111,7 +111,7 @@ def compare(name, theirs, mine):
     good, clean, seen, own = 0, 0, 0, collections.defaultdict(list)
     off = lambda i: None if i < 0 or mine[i][1] is None else [m - t for m, t in zip(mine[i][1], theirs[i][2:6])]
     for i in range(same):
-        tag, sel, x, y, w, h, parent, prev = theirs[i]
+        tag, sel, x, y, w, h, parent, prev, _ = theirs[i]
         if w * h == 0 or tag in ("html", "body", "br", "wbr"):
             continue
         seen += 1
@@ -131,7 +131,7 @@ def compare(name, theirs, mine):
     order = first if os.environ.get("KOLEJNO") else lambda kv: -len(kv[1])
     for (sel, what), v in sorted(own.items(), key=order)[:int(os.environ.get("ILE", 18))]:
         i = v[0] if what == "brak" else v[0][1]
-        print(f"  {len(v):5} {sel[:70]:70} {what:4} {'' if what == 'brak' else v[0][0]:>8}  Chromium {theirs[i][2:6]} my {mine[i][1]}")
+        print(f"  {len(v):5} {sel[:70]:70} {what:4} {'' if what == 'brak' else v[0][0]:>8}  Chromium {theirs[i][2:6]} my {mine[i][1]} {theirs[i][8]}")
     return good, clean, seen
 
 

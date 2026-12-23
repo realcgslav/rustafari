@@ -1,6 +1,7 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    font,
     lexer::{Lexer, Token},
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet},
@@ -132,6 +133,8 @@ pub struct Cascade {
     shadows: FastMap<NodeId, usize>,
     /// Filtry przodków na bieżącej ścieżce w drzewie: element i filtr dla jego dzieci.
     path: Vec<(NodeId, Ancestors)>,
+    /// Nazwy odmian znaków z `@font-feature-values`.
+    named: Vec<font::Named>,
     pub viewport: (f32, f32),
     /// Mierzy krój, gdy styl używa jednostek w rodzaju `ch`. Bez niej liczą się typowe proporcje.
     pub measure: Option<Measure>,
@@ -161,6 +164,7 @@ impl Cascade {
             scopes: Vec::new(),
             shadows: FastMap::default(),
             path: Vec::new(),
+            named: Vec::new(),
             viewport,
             measure: None,
             top: Rc::default(),
@@ -187,6 +191,7 @@ impl Cascade {
     fn scope(&mut self, sheets: Vec<Rc<Sheet>>) -> usize {
         let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Vec::new() };
         for (si, sheet) in sheets.into_iter().enumerate() {
+            self.named.extend(sheet.feature_values());
             for (ri, rule) in sheet.rules.iter().enumerate() {
                 if !sheet.applies(rule, self.viewport) {
                     continue;
@@ -453,6 +458,7 @@ impl Cascade {
                 monospace_size(&mut s, parent);
             }
         }
+        s.collect_features(&self.named);
         finish(&mut s);
         s
     }
@@ -478,7 +484,6 @@ fn monospace_size(s: &mut Style, parent: &Style) {
 
 /// Zależności między właściwościami, które CSS rozstrzyga po kaskadzie.
 fn finish(s: &mut Style) {
-    s.collect_features();
     for (w, st) in [
         (&mut s.border_top_width, s.border_top_style),
         (&mut s.border_right_width, s.border_right_style),

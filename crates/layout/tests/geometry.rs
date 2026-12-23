@@ -189,3 +189,17 @@ fn komponent_ze_slotami() {
     let a = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("a"));
     assert!(tree.boxes.iter().all(|b| b.node != a));
 }
+
+/// Spacja kończąca wiersz nie poszerza elementu, w którym stoi, a jego prawy odstęp przylega do tekstu.
+#[test]
+fn spacja_na_koncu_elementu() {
+    let link = |inner: &str| {
+        let (_, tree) = page(&format!("<p style='margin:0;text-align:right'>{inner}</p>"));
+        let boxes = tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags);
+        boxes.filter_map(|f| if let Frag::Box { x, w, .. } = f { Some((x.round(), w.round())) } else { None }).next().unwrap()
+    };
+    // Litera B ma 6,67 px, a spacja 2,78 px.
+    assert_eq!(link("<a style='padding:0 7px'>B </a>"), (779., 21.));
+    assert_eq!(link("<a>B<i> </i></a> "), (793., 7.));
+    assert_eq!(link("<a>B </a>B"), (784., 9.));
+}

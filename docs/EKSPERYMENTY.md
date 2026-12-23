@@ -443,6 +443,20 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Przy okazji:** `:has(> li > details)` sprawdzało tylko dzieci elementu, a szukany element leży tam głębiej. Psuło to cały pasek boczny MDN.
 - **Błąd pomiaru:** `tools/geometria.py` podawało stronę spod lokalnego adresu, więc obie przeglądarki słusznie odrzucały fonty bez zgody CORS i rysowały zapasowe, każda inne. Teraz lokalny serwer pośredniczy w pobieraniu plików i strona widzi je pod własnym adresem.
 
+## 41. Dwa drobiazgi, które psuły co trzeci element MDN
+
+- **Co mierzyliśmy:** położenie każdego elementu strony u nas i w Chromium 159, z podziałem na własny błąd elementu i błąd odziedziczony po przodkach.
+- **Przyczyny:** MDN wybiera inne kształty liter przez `font-variant-alternates` i `@font-feature-values`, a my tego nie znaliśmy. Do tego spacja kończąca wiersz poszerzała element, w którym leżała.
+- **Wynik:** bez własnego błędu jest 98,9% elementów MDN, a było 93,2%. WPT: 6462 zamiast 6455, zero regresji.
+
+## 42. Pożegnanie w HTTP/2 ginęło pod obciążeniem
+
+- **Objaw:** test `zle_ramki` padał czasem na zajętym komputerze. Pierwsza diagnoza (RST po nieodczytanych danych) była błędna, a poprawka zmieniła tylko test.
+- **Pomiar:** ten sam test 120 razy, po jednym rdzeniu na proces: 28 porażek. W każdej z nich pisał akurat inny wątek, a nieodczytanych danych nie było ani razu.
+- **Przyczyna:** wątek odczytu dopisywał GOAWAY do kolejki i oznaczał połączenie jako martwe, a wątek piszący na ten widok porzucał resztę kolejki.
+- **Rozwiązanie:** gniazdo zamyka ten wątek, który pisze ostatni. Po zmianie: 0 porażek na 120.
+- **Wniosek:** losowo padający test trzeba najpierw odtworzyć i policzyć, a dopiero potem tłumaczyć.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
