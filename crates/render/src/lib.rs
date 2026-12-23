@@ -1,11 +1,15 @@
 //! Malowanie: układ strony → lista poleceń w pikselach CSS → piksele ekranu.
 
+mod hit;
 mod list;
 mod raster;
+mod scroll;
 mod shape;
 
+pub use hit::Hit;
 pub use list::{Item, List, build};
-pub use raster::{Frame, Glyphs, View, render};
+pub use raster::{Frame, Glyphs, Mark, View, render};
+pub use scroll::{Clip, Motion, Scroll, thumb};
 pub use shape::{Rect, Shape};
 
 use std::sync::Arc;

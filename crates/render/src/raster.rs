@@ -2,26 +2,39 @@
 
 use crate::{
     Pixels,
-    list::{Draw, List, Matrix, mul},
+    list::{Draw, List, Matrix, invert, mul},
     shape::{Rect, Shape},
 };
 use rf_css::{
     Color, Len,
     style::{BorderStyle, Gradient, GradientKind, RadialSize},
 };
-use rf_layout::{Frag, Tree};
+use rf_layout::{Frag, Id, Tree, x_at};
 use rf_text::{Bitmap, Fonts, Run};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
-/// Widoczny fragment strony.
+/// Widoczny fragment strony i to, co zmienia się bez zmiany listy poleceń.
 #[derive(Clone, Copy, Debug)]
-pub struct View {
+pub struct View<'a> {
     pub scroll: (f32, f32),
     /// Piksele ekranu na piksel CSS.
     pub scale: f32,
+    /// Podświetlony tekst, posortowany po `owner`.
+    pub marks: &'a [Mark],
+    /// Kursor pisania: pole i prostokąt we współrzędnych układu.
+    pub caret: Option<(Id, Rect)>,
+}
+
+/// Tło fragmentu tekstu, np. zaznaczenia. `from` i `to` to bajty tekstu pudełka `owner`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub owner: Id,
+    pub from: u32,
+    pub to: u32,
+    pub color: Color,
 }
 
 /// Gotowy obraz w formacie ARGB, takim jakiego oczekuje system okien.
@@ -212,16 +225,15 @@ struct Lower<'a> {
     fonts: &'a Fonts,
     glyphs: &'a mut Glyphs,
     halves: HashMap<*const Pixels, Vec<Arc<Pixels>>>,
-    page: Matrix,
     screen: Matrix,
+    view: View<'a>,
 }
 
-fn invert(m: &Matrix) -> Option<Matrix> {
-    let det = m[0] * m[3] - m[1] * m[2];
-    (det.abs() > 1e-9).then(|| {
-        let [a, b, c, d, e, f] = *m;
-        [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det]
-    })
+fn moved(m: &Matrix, (x, y): (f32, f32)) -> Matrix {
+    let mut m = *m;
+    // Przesunięcie o całe piksele, żeby przewijany tekst nie zmieniał kształtu.
+    (m[4], m[5]) = (m[4] + (x * m[0]).round(), m[5] + (y * m[3]).round());
+    m
 }
 
 fn map_bounds(m: &Matrix, r: &Rect) -> Rect {
@@ -237,7 +249,7 @@ impl Lower<'_> {
     fn lower(&mut self, range: std::ops::Range<usize>, m: &Matrix, visible: &Rect) -> Vec<Op> {
         let list = self.list;
         let mut out = Vec::new();
-        let mut last_clip: Option<(u32, Rect, Vec<Shape>)> = None;
+        let mut last_clip: Option<(u32, Rect, Vec<Shape>, Matrix)> = None;
         let mut i = range.start;
         while i < range.end {
             let item = &list.items[i];
@@ -247,16 +259,16 @@ impl Lower<'_> {
                 let (mut rect, mut rounded, mut c) = (*visible, Vec::new(), item.clip);
                 while c != 0 {
                     let clip = &list.clips[c as usize];
-                    let s = snap(&clip.shape, m);
+                    let s = snap(&clip.shape, &moved(m, list.clips[clip.parent as usize].total));
                     rect = rect.and(&s.rect);
                     if s.rounded() {
                         rounded.push(s);
                     }
                     c = clip.parent;
                 }
-                last_clip = Some((item.clip, rect, rounded));
+                last_clip = Some((item.clip, rect, rounded, moved(m, list.clips[item.clip as usize].total)));
             }
-            let (_, clip, rounded) = last_clip.as_ref().unwrap();
+            let (_, clip, rounded, m) = last_clip.as_ref().unwrap();
             if clip.is_empty() {
                 continue;
             }
@@ -300,10 +312,26 @@ impl Lower<'_> {
                 }
                 Draw::Text { owner, line, frag, color, dx, dy } => {
                     let l = &self.tree.boxes[*owner].lines[*line as usize];
-                    let Frag::Text { owner, x, y, runs, .. } = &l.frags[*frag as usize] else { continue };
+                    let Frag::Text { owner, x, y, w, runs } = &l.frags[*frag as usize] else { continue };
+                    if (*dx, *dy) == (0.0, 0.0) {
+                        for (rect, color) in self.marked(*owner, *w, runs) {
+                            let s = snap(&Rect::new(x + rect.0, l.y, rect.1, l.h).into(), m);
+                            add(s.rect, OpKind::Fill(s, pack(color)));
+                        }
+                    }
                     let size = self.tree.boxes[*owner].style.font_size;
                     if let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), size, m, &clip) {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
+                    }
+                }
+                Draw::Caret(id) => {
+                    if let Some((_, r)) = self.view.caret.filter(|c| c.0 == *id) {
+                        let mut s = snap(&r.into(), m);
+                        s.rect.x1 = s.rect.x0 + m[0].round().max(1.0);
+                        // Kursor na samym końcu pola nie może zniknąć za jego krawędzią.
+                        let out = (s.rect.x1 - clip.x1).max(0.0);
+                        (s.rect.x0, s.rect.x1) = (s.rect.x0 - out, s.rect.x1 - out);
+                        add(s.rect, OpKind::Fill(s, pack(self.tree.boxes[*id].style.color)));
                     }
                 }
                 Draw::Glyphs { x, y, size, color, runs } => {
@@ -338,6 +366,18 @@ impl Lower<'_> {
             }
         }
         out
+    }
+
+    /// Podświetlone odcinki części wiersza: początek i szerokość.
+    fn marked<'b>(&'b self, owner: Id, w: f32, runs: &'b [Run]) -> impl Iterator<Item = ((f32, f32), Color)> + use<'b> {
+        let marks = self.view.marks;
+        let first = marks.partition_point(|m| m.owner < owner);
+        let clusters = || runs.iter().flat_map(|r| &r.glyphs).map(|g| g.cluster);
+        let (start, end) = (clusters().next().unwrap_or(0), clusters().next_back().unwrap_or(0));
+        marks[first..].iter().take_while(move |m| m.owner == owner).filter(move |m| m.from <= end && m.to > start).map(move |m| {
+            let x0 = x_at(runs, m.from as usize);
+            ((x0, if m.to > end { w } else { x_at(runs, m.to as usize) } - x0), m.color)
+        })
     }
 
     fn text(&mut self, runs: &[Run], (x, y): (f32, f32), size: f32, m: &Matrix, clip: &Rect) -> Option<(Rect, Vec<(u32, i32, i32)>)> {
@@ -664,8 +704,7 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let screen = [k, 0.0, 0.0, k, 0.0, 0.0];
     let page = [k, 0.0, 0.0, k, -(view.scroll.0 * k).round(), -(view.scroll.1 * k).round()];
     let visible = Rect::new(0.0, 0.0, frame.w as f32, frame.h as f32);
-    let mut l = Lower { list, tree, fonts, glyphs, halves: HashMap::new(), page, screen };
-    let page = l.page;
+    let mut l = Lower { list, tree, fonts, glyphs, halves: HashMap::new(), screen, view };
     let ops = l.lower(0..list.items.len(), &page, &visible);
     let glyphs = &*glyphs;
     frame.px.resize(frame.w * frame.h, 0);

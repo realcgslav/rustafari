@@ -1,0 +1,97 @@
+//! Co leży pod punktem. Korzysta z tej samej kolejności co malowanie, więc wygrywa to, co widać na wierzchu.
+
+use crate::{
+    list::{Draw, IDENTITY, List, invert},
+    shape::Rect,
+};
+use rf_layout::{Frag, Id, Tree};
+
+/// Pudełko lub wiersze, które mogą złapać wskaźnik, w kolejności malowania.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Target {
+    Box { id: u32, clip: u32 },
+    Lines { id: u32, clip: u32 },
+    /// Przezroczysta lub przekształcona grupa do elementu `end`, opisana poleceniem `item`.
+    Layer { end: u32, item: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    /// Trafione pudełko. Dla tekstu jest to pudełko tekstu.
+    pub id: Id,
+    /// Kontener wierszy, gdy trafiliśmy w tekst lub tło elementu śródliniowego.
+    pub lines: Option<Id>,
+    /// Punkt we współrzędnych układu trafionego pudełka.
+    pub at: (f32, f32),
+    /// Obszar przewijania, w którym leży pudełko.
+    pub clip: u32,
+}
+
+impl List {
+    /// `at` to punkt okna, a `scroll` przewinięcie strony. Wcześniej trzeba wywołać `settle`.
+    pub fn hit(&self, tree: &Tree, at: (f32, f32), scroll: (f32, f32)) -> Option<Hit> {
+        self.hit_in(tree, 0..self.targets.len(), (at.0 + scroll.0, at.1 + scroll.1), at)
+    }
+
+    fn hit_in(&self, tree: &Tree, range: std::ops::Range<usize>, p: (f32, f32), screen: (f32, f32)) -> Option<Hit> {
+        let mut best = None;
+        let mut i = range.start;
+        while i < range.end {
+            let target = self.targets[i];
+            i += 1;
+            let local = |clip: u32| {
+                let t = self.clips[clip as usize].total;
+                (p.0 - t.0, p.1 - t.1)
+            };
+            match target {
+                Target::Box { id, clip } => {
+                    let (b, at) = (&tree.boxes[id as usize], local(clip));
+                    if b.style.visible && b.style.pointer_events && Rect::new(b.x, b.y, b.w, b.h).holds(at) && self.uncovered(clip, p) {
+                        best = Some(Hit { id: id as Id, lines: None, at, clip });
+                    }
+                }
+                Target::Lines { id, clip } => {
+                    let at = local(clip);
+                    let lines = tree.boxes[id as usize].lines.iter().filter(|l| at.1 >= l.y && at.1 < l.y + l.h);
+                    let found = lines.flat_map(|l| l.frags.iter().map(move |f| (l, f))).filter_map(|(l, f)| match f {
+                        Frag::Text { owner, x, w, .. } => Rect::new(*x, l.y, *w, l.h).holds(at).then_some(*owner),
+                        Frag::Box { owner, x, y, w, h, .. } => Rect::new(*x, *y, *w, *h).holds(at).then_some(*owner),
+                        Frag::Atomic(_) => None,
+                    });
+                    let shown = |o: &Id| tree.boxes[*o].style.visible && tree.boxes[*o].style.pointer_events;
+                    if let Some(owner) = found.filter(shown).last()
+                        && self.uncovered(clip, p)
+                    {
+                        best = Some(Hit { id: owner, lines: Some(id as Id), at, clip });
+                    }
+                }
+                Target::Layer { end, item } => {
+                    let item = &self.items[item as usize];
+                    if let Draw::Layer { matrix, fixed, .. } = &item.draw
+                        && self.uncovered(item.clip, p)
+                    {
+                        let base = if *fixed { screen } else { local(item.clip) };
+                        let m = if *matrix == IDENTITY { Some(IDENTITY) } else { invert(matrix) };
+                        let inside = m.map(|m| (m[0] * base.0 + m[2] * base.1 + m[4], m[1] * base.0 + m[3] * base.1 + m[5]));
+                        best = inside.and_then(|q| self.hit_in(tree, i..end as usize, q, screen)).or(best);
+                    }
+                    i = end as usize;
+                }
+            }
+        }
+        best
+    }
+
+    /// Czy punktu nie odcina żaden obszar przycinania.
+    fn uncovered(&self, mut clip: u32, p: (f32, f32)) -> bool {
+        while clip != 0 {
+            let c = &self.clips[clip as usize];
+            let t = self.clips[c.parent as usize].total;
+            if !c.shape.rect.holds((p.0 - t.0, p.1 - t.1)) {
+                return false;
+            }
+            clip = c.parent;
+        }
+        true
+    }
+}

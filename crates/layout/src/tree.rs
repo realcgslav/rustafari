@@ -37,7 +37,7 @@ pub enum Widget {
     None,
     /// Pole tekstowe w jednym wierszu: przycina tekst i przesuwa go za kursorem.
     Field,
-    Check { round: bool, on: bool },
+    Check { round: bool, on: bool, off: bool },
     /// Lista rozwijana ze strzałką.
     Select,
 }
@@ -339,7 +339,7 @@ impl Builder<'_> {
         };
         self.boxes[id].widget = match d.control(n) {
             Some(Control::Text | Control::Password) => Widget::Field,
-            Some(k @ (Control::Check | Control::Radio)) if style.native => Widget::Check { round: k == Control::Radio, on: d.is_checked(n) },
+            Some(k @ (Control::Check | Control::Radio)) if style.native => Widget::Check { round: k == Control::Radio, on: d.is_checked(n), off: d.is_disabled(n) },
             Some(Control::Select) if style.native && !d.is_listbox(n) => Widget::Select,
             _ => Widget::None,
         };
