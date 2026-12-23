@@ -543,10 +543,19 @@ impl Layout<'_> {
             let auto = auto_margins(&self.tree.boxes[c].style);
             let margin = self.tree.boxes[c].margin;
             let isolated = self.isolates(c);
+            let table = self.tree.boxes[c].kind == Kind::Table;
+            // Szerokość, która nie zależy od wolnego miejsca.
+            let fixed = if self.tree.boxes[c].kind == Kind::Replaced {
+                Some(self.replaced_size(c, Some(width), height).0)
+            } else {
+                self.specified_width(c, width).map(|w| self.clamp_width(c, w, width))
+            };
             let (mut left, mut avail) = (0.0, width);
-            if isolated {
+            if isolated && !floats.list.is_empty() {
                 // Pudełko z własnym kontekstem nie zachodzi na elementy pływające, tylko staje obok nich.
-                let need = self.specified_width(c, width).unwrap_or_else(|| if self.tree.boxes[c].kind == Kind::Table { self.min_content(c) } else { 0.0 });
+                // Tabelę treść może rozepchnąć ponad podaną szerokość.
+                let least = if table { self.min_content(c) } else { 0.0 };
+                let need = fixed.unwrap_or_else(|| self.clamp_width(c, 0.0, width)).max(least);
                 loop {
                     let (l, r) = floats.band(origin.1 + top, 1.0, origin.0, origin.0 + width);
                     (left, avail) = (l - origin.0, r - l);
@@ -559,16 +568,11 @@ impl Layout<'_> {
                     }
                 }
             }
-            let kind = self.tree.boxes[c].kind.clone();
-            let w = match (&kind, self.specified_width(c, width)) {
-                (Kind::Replaced, _) => self.replaced_size(c, Some(width), height).0,
-                (_, Some(w)) => self.clamp_width(c, w, width),
-                (Kind::Table, None) => {
-                    let w = self.fit_content(c, avail - margin.h());
-                    self.clamp_width(c, w, width)
-                }
-                (_, None) => self.clamp_width(c, avail - margin.h(), width),
-            };
+            let w = fixed.unwrap_or_else(|| {
+                let room = avail - margin.h();
+                let w = if table { self.fit_content(c, room) } else { room };
+                self.clamp_width(c, w, width)
+            });
             let free = avail - w - margin.h();
             let x = left
                 + match (auto[3], auto[1]) {

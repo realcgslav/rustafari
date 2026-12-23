@@ -153,3 +153,16 @@ fn tabele() {
     check("<table id=t cellspacing=0 cellpadding=0 style='width:200px'><caption id=c>podpis</caption><tr><td id=a>x</table>", &[("c", [0., 0., 200., 20.]), ("a", [0., 20., 200., 20.])]);
     check("<table width=100% cellspacing=0 cellpadding=0><tr><td id=a width=25%>x<td id=b>y</table>", &[("a", [0., 0., 200., 20.]), ("b", [200., 0., 600., 20.])]);
 }
+
+/// Pudełko, które nie mieści się obok elementu pływającego, schodzi pod niego. Liczby zmierzone w Chromium.
+#[test]
+fn miejsce_obok_plywajacych() {
+    let side = "<div style='width:400px'><div style='float:right;width:150px;height:60px'></div>";
+    let wide = "<div style='width:260px;height:20px'></div>";
+    let cell = "border-spacing:0' cellpadding=0";
+    check(&format!("{side}<table id=a style='width:50%;{cell}><td>{wide}</table></div>"), &[("a", [0., 60., 260., 20.])]);
+    check(&format!("{side}<table id=a style='width:50%;{cell}><td>a</table></div>"), &[("a", [0., 0., 200., 20.])]);
+    check(&format!("{side}<div id=a style='overflow:hidden;min-width:260px'>a</div></div>"), &[("a", [0., 60., 400., 20.])]);
+    check(&format!("{side}<div id=a style='overflow:hidden'>{wide}</div></div>"), &[("a", [0., 0., 250., 20.])]);
+    check(&format!("{side}<img id=a style='display:block;width:260px;height:20px'></div>"), &[("a", [0., 60., 260., 20.])]);
+}

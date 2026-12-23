@@ -253,6 +253,20 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Sprawdzenie:** z dopiskiem `Chrome/143.0.0.0 Safari/537.36` przychodzi 9 plików WOFF2 z podziałem na zakresy znaków i polskie litery są poprawne. Sam `Safari/537.36` nie pomaga. Z tym samym dopiskiem otwiera się też nytimes.com, dziś puste. Z dziesięciu sprawdzonych stron osiem zachowuje się tak samo w obu wariantach. Wyszukiwarka Google bez dopisku pokazuje stronę ze zgodami, a z dopiskiem żąda JavaScriptu.
 - **Decyzja:** User-Agent bez zmian, do rozstrzygnięcia przez człowieka.
 
+## 28. Kiedy potrzebny jest font strony i co wyznacza wysokość wiersza
+
+- **Pomysł:** font pobierać dopiero wtedy, gdy potrzebują go litery.
+- **Wynik:** za rzadko. Wiersz z samym obrazkiem też bierze wysokość z fontu, więc miał złą i nigdy się nie poprawiał. Chromium pobiera krój, gdy powstaje wiersz, ale tylko jeśli krój obejmuje spację. Pusty blok niczego nie pobiera.
+- **Przy okazji:** przy `line-height: normal` wysokość wyznaczają wszystkie użyte kroje, także zapasowe (emoji, chiński, hindi). Po obu zmianach WPT wzrosło z 6365 do 6369 bez regresji.
+- **Koszt uboczny:** na liście języków w Wikipedii 63 elementy są o 1 px wyższe niż w Chromium, bo wybieramy inny krój zapasowy.
+- **Decyzja:** zostaje. Wybór kroju zapasowego to osobne zadanie.
+
+## 29. Jeden zły warunek przesuwał Wikipedię o 1300 px
+
+- **Obserwacja:** tabela z `width: 50%` stawała obok elementu pływającego, choć treść rozpychała ją ponad wolne miejsce.
+- **Poprawka:** miejsce sprawdzamy dla szerokości, którą pudełko naprawdę będzie miało: z treścią tabeli, `min-width` i rozmiarem obrazka. 11 przypadków zgadza się z Chromium co do piksela.
+- **Wniosek o mierze:** „na miejscu” prawie się nie zmieniło (28,5%), choć koniec artykułu zbliżył się z ok. 1300 do kilkunastu pikseli. Ta miara nie odróżnia małego przesunięcia od dużego.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
