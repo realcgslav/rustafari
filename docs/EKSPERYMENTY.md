@@ -163,6 +163,7 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 | nextjs.org | 224 → 208 MB | 0,52 → 0,57 s | 0,75 → 0,70 s |
 | Wikipedia „Polska” | 111 → 118 MB | 2,66 → 2,56 s | 2,86 → 2,82 s |
 
+- **WPT (CSS 2, flexbox, tabele, grid):** te same 6569 zdanych testów co przed zmianą. Trzy testy `line-height` z mieszanymi fontami zaczęły przechodzić, a trzy inne przestały. Dwa z nich nie mają żadnego tekstu, więc nie zamawiają fontu, choć jego wymiary wpływają na wiersz.
 - **Decyzja:** zostaje. Pamięć rośnie o 1–8 MB (nextjs.org ma duży rozrzut między próbami). Na Wikipedii, która nie ma własnych fontów, to najpewniej pamięć podręczna HTTP.
 
 ## 18. Font ze strony jako wrogie dane
