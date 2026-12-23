@@ -188,6 +188,8 @@ pub struct Builder<'a> {
     level: usize,
     /// Czy wynik zależy od liczników, które mogły zacząć się przed budowanym elementem.
     outside: bool,
+    /// Elementy śródliniowe zamienione na bloki, bo mają bloki w środku.
+    split: Vec<Id>,
 }
 
 struct Counter {
@@ -208,7 +210,7 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), quotes: 0, counters: Vec::new(), level: 0, outside: false };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new() };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
@@ -586,6 +588,12 @@ impl Builder<'_> {
             Kind::Column { .. } => Rc::new(Style { outline_width: 0.0, box_shadow: None, ..(*style).clone() }),
             _ => style,
         };
+        for &c in children.iter().filter(|c| self.split.contains(c)) {
+            // O położeniu bloków w środku decyduje kierunek pisma kontenera, a nie elementu śródliniowego.
+            if self.boxes[c].style.rtl != style.rtl {
+                Rc::make_mut(&mut self.boxes[c].style).rtl = style.rtl;
+            }
+        }
         let id = self.push(node, style.clone(), kind.clone(), children);
         match kind {
             Kind::Inline => {
@@ -593,6 +601,7 @@ impl Builder<'_> {
                 if self.has_block_child(id) {
                     self.boxes[id].style = with_display(&style, Display::Block);
                     self.boxes[id].kind = Kind::Block;
+                    self.split.push(id);
                     self.wrap_inline(id);
                 }
             }

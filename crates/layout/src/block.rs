@@ -10,7 +10,7 @@ use rf_css::{
 };
 use rf_text::Fonts;
 use rf_dom::{Control, Document};
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::{HashMap, HashSet}, rc::Rc};
 
 pub struct Layout<'a> {
     pub tree: Tree,
@@ -19,6 +19,10 @@ pub struct Layout<'a> {
     pub(crate) pieces: HashMap<Id, Rc<Pieces>>,
     pub(crate) doc: &'a Document,
     pub(crate) anchors: HashMap<Id, Anchor>,
+    /// Elementy wyjęte z przepływu, dla których zapamiętane miejsce to prawa krawędź, bo leżą w piśmie od prawej.
+    pub(crate) from_right: HashSet<Id>,
+    /// Rozmiar treści elementu, którego dzieci dostają właśnie współrzędne. Wysokość tylko wtedy, gdy nie zależy od dzieci.
+    pub(crate) content: (f32, Option<f32>),
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
@@ -39,7 +43,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), content: (viewport.0, Some(viewport.1)), merged: HashMap::new(), rules: HashMap::new() }
     }
 }
 
@@ -112,7 +116,13 @@ impl Strut {
     }
 }
 
-pub fn auto_margins(s: &Style) -> [bool; 4] {
+/// Rozmiar treści, od którego liczą się procenty dzieci.
+pub(crate) fn content_size(b: &crate::tree::Box) -> (f32, Option<f32>) {
+    let known = b.style.height != Size::Auto || b.style.position == Position::Absolute || b.style.position == Position::Fixed;
+    (b.w - b.border.h() - b.padding.h(), known.then(|| b.h - b.border.v() - b.padding.v()))
+}
+
+pub(crate) fn auto_margins(s: &Style) -> [bool; 4] {
     [&s.margin_top, &s.margin_right, &s.margin_bottom, &s.margin_left].map(|m| *m == Size::Auto)
 }
 
@@ -518,14 +528,17 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (off_x, off_y) = (b.border.left + b.padding.left, b.border.top + b.padding.top);
         let top_collapses = off_y == 0.0 && !self.isolates(id) && b.kind == Kind::Block;
-        let center = b.style.text_align == TextAlign::WebkitCenter;
+        let (center, rtl) = (b.style.text_align == TextAlign::WebkitCenter, b.style.rtl);
         let mut y = 0.0f32;
         let mut pending = Strut::default();
         let mut first = true;
         for c in self.tree.boxes[id].children.clone() {
             if self.tree.is_out_of_flow(c) {
                 let b = &mut self.tree.boxes[c];
-                (b.x, b.y) = (off_x, off_y + y + pending.value());
+                (b.x, b.y) = (off_x + if rtl { width } else { 0.0 }, off_y + y + pending.value());
+                if rtl {
+                    self.from_right.insert(c);
+                }
                 continue;
             }
             if self.tree.is_float(c) {
@@ -582,6 +595,7 @@ impl Layout<'_> {
                     (true, true) => free.max(0.0) / 2.0,
                     (true, false) => free.max(0.0),
                     (false, false) if center && free > 0.0 => margin.left + free / 2.0,
+                    (false, false) if rtl => margin.left + free,
                     _ => margin.left,
                 };
             self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
@@ -683,7 +697,7 @@ impl Layout<'_> {
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
         let s = b.style.clone();
-        let shift = self.relative_shift(id, cb);
+        let shift = self.relative_shift(id);
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
         let (x, y) = (b.x, b.y);
@@ -703,6 +717,7 @@ impl Layout<'_> {
         } else {
             cb
         };
+        let content = if b.node.is_some() { std::mem::replace(&mut self.content, content_size(b)) } else { self.content };
         if b.kind == Kind::Lines {
             let mut kids = self.loose_children(id);
             kids.extend(self.tree.boxes[id].lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some(*a) } else { None }));
@@ -716,17 +731,21 @@ impl Layout<'_> {
                 self.finish(c, (x, y), cb, positioned);
             }
         }
+        self.content = content;
     }
 
     /// Przesunięcie elementu z `position: relative`.
-    pub(crate) fn relative_shift(&self, id: Id, cb: (f32, f32, f32, f32)) -> (f32, f32) {
+    pub(crate) fn relative_shift(&self, id: Id) -> (f32, f32) {
         let s = &self.tree.boxes[id].style;
         if s.position != Position::Relative {
             return (0.0, 0.0);
         }
-        let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+        let get = |z: &Size, base: Option<f32>| if let Size::Len(l) = z { l.resolve_opt(base) } else { None };
         let axis = |start, end, base| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
-        (axis(&s.left, &s.right, cb.2), axis(&s.top, &s.bottom, cb.3))
+        let (w, h) = self.content;
+        // Gdy podano obie krawędzie, wygrywa ta, od której zaczyna się pismo.
+        let x = if s.rtl { -axis(&s.right, &s.left, Some(w)) } else { axis(&s.left, &s.right, Some(w)) };
+        (x, axis(&s.top, &s.bottom, h))
     }
 
     fn inline_containing_block(&self, container: Id, target: Id) -> Option<(f32, f32, f32, f32)> {
@@ -786,7 +805,10 @@ impl Layout<'_> {
             (None, Some(e)) => origin + area - e - size - m.1,
             (None, None) => fallback + m.0,
         };
+        // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
+        let left = left.filter(|_| !(s.rtl && right.is_some() && s.width != Size::Auto && !auto[1] && !auto[3]));
         let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
+        let flow = (flow.0 - if self.from_right.contains(&id) { b.w + margin.h() } else { 0.0 }, flow.1);
         let x = place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0);
         let y = place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1);
         (b.x, b.y) = (x, y);

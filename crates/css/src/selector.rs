@@ -65,6 +65,8 @@ pub enum Simple {
     Host { list: Rc<[Selector]>, context: bool },
     Part(Box<[Box<str>]>),
     HasSlotted,
+    /// `:dir()`, prawda oznacza pismo od prawej.
+    Dir(bool),
     Never,
 }
 
@@ -497,12 +499,41 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
         }
         "lang" => Simple::Attr { name: "lang".into(), op: AttrOp::Dash, value: args.trim().trim_matches(['"', '\'']).into(), ignore_case: true },
         "dir" => {
-            if args.trim().eq_ignore_ascii_case("ltr") { Simple::Is(Rc::new([])) } else { Simple::Attr { name: "dir".into(), op: AttrOp::Equals, value: "rtl".into(), ignore_case: true } }
+            let rtl = args.trim().eq_ignore_ascii_case("rtl");
+            if rtl || args.trim().eq_ignore_ascii_case("ltr") { Simple::Dir(rtl) } else { Simple::Never }
         }
         "host" | "host-context" => Simple::Host { list: parse_list(args, parent)?.into(), context: name != "host" },
         "state" => Simple::Never,
         _ => return None,
     })
+}
+
+/// Czy element ma pismo od prawej według atrybutów `dir` i, przy `auto`, treści.
+pub(crate) fn rtl(doc: &Document, n: NodeId) -> bool {
+    for m in std::iter::once(n).chain(doc.flat_ancestors(n)) {
+        let dir = doc.attr(m, "dir").map(str::to_ascii_lowercase);
+        match dir.as_deref() {
+            Some("rtl") => return true,
+            Some("ltr") => return false,
+            Some("auto") => return strong(doc, m, true).unwrap_or(false),
+            _ if doc.is_html(m, "bdi") => return strong(doc, m, true).unwrap_or(false),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Kierunek pierwszej litery w elemencie. Pomija fragmenty, które mają własny kierunek.
+fn strong(doc: &Document, n: NodeId, top: bool) -> Option<bool> {
+    if let Some(t) = doc.text(n) {
+        return t.chars().find(|c| c.is_alphabetic()).map(|c| {
+            matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
+        });
+    }
+    if !top && (doc.attr(n, "dir").is_some() || ["bdi", "script", "style", "textarea"].iter().any(|t| doc.is_html(n, t))) {
+        return None;
+    }
+    doc.children(n).find_map(|c| strong(doc, c, false))
 }
 
 /// Pusta lista w `:is()` nie pasuje do niczego, a pusty `Is` oznacza u nas selektor uniwersalny.
@@ -720,6 +751,7 @@ impl Simple {
                 !names.is_empty() && names.iter().all(|p| own.split_ascii_whitespace().any(|o| o == &**p))
             }
             Simple::HasSlotted => doc.is_filled(n),
+            Simple::Dir(right) => rtl(doc, n) == *right,
             Simple::Never => false,
         }
     }

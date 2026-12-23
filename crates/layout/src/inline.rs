@@ -1,14 +1,16 @@
 //! Układanie wierszy: łamanie tekstu, wyrównanie do linii bazowej i elementy śródliniowe.
 
 use crate::{
+    bidi,
     block::{Floats, Layout},
     tree::{Edges, Id, Kind, collapses},
 };
 use rf_css::{
     FontUnits, Style,
-    style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak, WrapStyle},
+    style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle},
 };
 use rf_text::{Fonts, Metrics, Run, Spec};
+use std::collections::HashMap;
 use swash::text::{analyze, cluster::Boundary};
 
 /// Znak, na którym wolno podzielić wyraz.
@@ -57,6 +59,10 @@ pub struct Pieces {
     list: Vec<Piece>,
     /// Czy przed kawałkiem o tym numerze wolno złamać wiersz.
     breaks: Vec<bool>,
+    /// Poziomy kawałków w tekście dwukierunkowym. Dla zwykłego tekstu lista jest pusta.
+    levels: Vec<u8>,
+    /// Kierunek kolejnych akapitów. Więcej niż jeden jest tylko dla `unicode-bidi: plaintext`.
+    rtl: Vec<bool>,
 }
 
 pub fn spec(s: &Style) -> Spec<'_> {
@@ -72,6 +78,7 @@ pub fn spec(s: &Style) -> Spec<'_> {
         caps: s.rare.variant_caps.as_deref().unwrap_or_default(),
         optical: s.rare.optical_sizing,
         synthesis: s.rare.synthesis,
+        rtl: false,
     }
 }
 
@@ -106,10 +113,18 @@ impl Layout<'_> {
     fn pieces(&mut self, id: Id) -> Pieces {
         enum Ev {
             Item(Item),
-            Piece(Piece, bool),
+            /// Kawałek, zgoda na złamanie przed nim i znaki, które ma w tekście.
+            Piece(Piece, bool, &'static str),
         }
         let mut text = String::new();
         let mut events: Vec<Ev> = Vec::new();
+        // Czy trzeba szukać fragmentów o różnych kierunkach.
+        let container = &self.tree.boxes[id].style;
+        let (rtl, plain) = (container.rtl, container.rare.unicode_bidi == UnicodeBidi::Plaintext);
+        if container.rare.unicode_bidi == UnicodeBidi::Override || container.rare.unicode_bidi == UnicodeBidi::IsolateOverride {
+            text.push(if rtl { '\u{202E}' } else { '\u{202D}' });
+        }
+        let lead = text.len();
         // Spacja na początku wiersza i po innej spacji znika.
         let mut after_space = true;
         // O łamaniu między dwoma znakami decyduje `white-space` ich najbliższego wspólnego przodka.
@@ -121,15 +136,16 @@ impl Layout<'_> {
             if closing {
                 ancestors.pop();
                 common = common.min(ancestors.len() - 1);
-                events.push(Ev::Piece(Piece::Close(c), false));
+                events.push(Ev::Piece(Piece::Close(c), false, controls(&b.style).1));
+                text.push_str(controls(&b.style).1);
                 continue;
             }
             if self.tree.is_out_of_flow(c) {
-                events.push(Ev::Piece(Piece::Absolute(c), false));
+                events.push(Ev::Piece(Piece::Absolute(c), false, ""));
                 continue;
             }
             if self.tree.is_float(c) {
-                events.push(Ev::Piece(Piece::Float(c), false));
+                events.push(Ev::Piece(Piece::Float(c), false, ""));
                 continue;
             }
             match &b.kind {
@@ -144,10 +160,11 @@ impl Layout<'_> {
                 Kind::Break => {
                     text.push('\n');
                     after_space = true;
-                    events.push(Ev::Piece(Piece::Break, false));
+                    events.push(Ev::Piece(Piece::Break, false, "\n"));
                 }
                 Kind::Inline => {
-                    events.push(Ev::Piece(Piece::Open(c), false));
+                    events.push(Ev::Piece(Piece::Open(c), false, controls(&b.style).0));
+                    text.push_str(controls(&b.style).0);
                     ancestors.push(wraps(b.style.white_space));
                     stack.push((c, true));
                     stack.extend(b.children.iter().rev().map(|&k| (k, false)));
@@ -155,7 +172,7 @@ impl Layout<'_> {
                 _ => {
                     text.push('\u{FFFC}');
                     after_space = false;
-                    events.push(Ev::Piece(Piece::Atomic(c), ancestors[common]));
+                    events.push(Ev::Piece(Piece::Atomic(c), ancestors[common], "\u{FFFC}"));
                     common = ancestors.len() - 1;
                 }
             }
@@ -164,6 +181,23 @@ impl Layout<'_> {
         let mut allowed = vec![false; text.len() + 1];
         for ((i, _), (_, boundary)) in text.char_indices().zip(analyze(text.chars())) {
             allowed[i] = matches!(boundary, Boundary::Line | Boundary::Mandatory);
+        }
+        let mut levels = Vec::new();
+        let mut rights = vec![rtl];
+        if rtl || lead > 0 || bidi::needed(&text) {
+            let found = bidi::levels(&text, (!plain).then_some(rtl as u8));
+            levels = vec![0; text.len() + 1];
+            for ((i, c), level) in text.char_indices().zip(&found) {
+                levels[i] = *level;
+                // Zgoda na złamanie przed znakiem sterującym przechodzi na znak za nim.
+                if matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') && allowed[i] {
+                    allowed[i + c.len_utf8()] = true;
+                }
+            }
+            if plain {
+                // Koniec akapitu ma jego poziom.
+                rights = text.split_inclusive('\n').map(|p| bidi::levels(&format!("{}\n", p.trim_end_matches('\n')), None).last().is_some_and(|l| l % 2 == 1)).collect();
+            }
         }
         for ev in &events {
             if let Ev::Item(Item { owner, range, .. }) = ev
@@ -179,36 +213,47 @@ impl Layout<'_> {
         for (i, ev) in events.iter().enumerate() {
             match ev {
                 Ev::Item(item) => {
-                    if let Some((j, owner)) = last {
+                    if let Some((j, owner)) = last.filter(|_| levels.is_empty()) {
                         joined[j] = owner != item.owner && spec(&self.tree.boxes[owner].style) == spec(&self.tree.boxes[item.owner].style);
                     }
                     last = Some((i, item.owner));
                 }
-                Ev::Piece(Piece::Open(b) | Piece::Close(b), _) => {
+                Ev::Piece(Piece::Open(b) | Piece::Close(b), ..) => {
                     let (border, padding, margin) = self.edges(*b, 0.0);
-                    let side = |e: Edges| if matches!(ev, Ev::Piece(Piece::Open(_), _)) { e.left } else { e.right };
+                    let side = |e: Edges| if matches!(ev, Ev::Piece(Piece::Open(_), ..)) { e.left } else { e.right };
                     last = last.filter(|_| side(border) == 0.0 && side(padding) == 0.0 && side(margin) == 0.0);
                 }
                 Ev::Piece(..) => last = None,
             }
         }
-        let mut out = Pieces { list: Vec::new(), breaks: Vec::new() };
-        let mut at = 0;
+        let mut out = Pieces { list: Vec::new(), breaks: Vec::new(), levels: Vec::new(), rtl: rights };
+        let mut at = lead;
         for (ev, joined) in events.into_iter().zip(joined) {
             match ev {
                 Ev::Item(item) => {
                     at = item.range.end;
-                    self.split_text(item, &text, &allowed, joined, &mut out);
+                    if levels.is_empty() {
+                        self.split_text(item, &text, &allowed, joined, (false, 0), &mut out);
+                        continue;
+                    }
+                    // Każdy odcinek o jednym kierunku układamy osobno.
+                    let Item { owner, range, mut wrap } = item;
+                    let mut start = range.start;
+                    while start < range.end {
+                        let next = |&(i, _): &(usize, char)| levels[start + i] != levels[start];
+                        let end = text[start..range.end].char_indices().find(next).map_or(range.end, |(i, _)| start + i);
+                        self.split_text(Item { owner, range: start..end, wrap }, &text, &allowed, false, (levels[start] % 2 == 1, start - range.start), &mut out);
+                        out.levels.resize(out.list.len(), levels[start]);
+                        (start, wrap) = (end, wraps(self.tree.boxes[owner].style.white_space));
+                    }
                 }
-                Ev::Piece(p, wrap) => {
-                    let own_char = match p {
-                        Piece::Atomic(_) => '\u{FFFC}'.len_utf8(),
-                        Piece::Break => 1,
-                        _ => 0,
-                    };
+                Ev::Piece(p, wrap, own) => {
                     out.breaks.push(wrap && allowed[at]);
                     out.list.push(p);
-                    at += own_char;
+                    if !levels.is_empty() {
+                        out.levels.push(levels[at]);
+                    }
+                    at += own.len();
                 }
             }
         }
@@ -257,8 +302,10 @@ impl Layout<'_> {
         }
     }
 
-    fn split_text(&self, Item { owner, range, wrap }: Item, text: &str, allowed: &[bool], joined: bool, out: &mut Pieces) {
+    /// Dzieli tekst w jednym kierunku na kawałki. `base` to jego początek w tekście pudełka.
+    fn split_text(&self, Item { owner, range, wrap }: Item, text: &str, allowed: &[bool], joined: bool, (rtl, base): (bool, usize), out: &mut Pieces) {
         let style = &self.tree.boxes[owner].style;
+        let spec = |s| Spec { rtl, ..spec(s) };
         let can_wrap = wraps(style.white_space);
         let anywhere = style.word_break == WordBreak::BreakAll || style.rare.anywhere;
         let soft = style.rare.soft_hyphens;
@@ -295,7 +342,8 @@ impl Layout<'_> {
         let mut first = true;
         for (end, newline) in cuts {
             if end > from {
-                let (piece, w) = slice(&runs, from, end);
+                let (mut piece, w) = slice(&runs, from, end);
+                piece.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.cluster += base as u32);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
                 let space = if trailing > 0 && hangs { slice(&runs, end - trailing, end).1 } else { 0.0 };
@@ -421,8 +469,9 @@ impl Layout<'_> {
         let (mut i, mut y) = (0, 0.0f32);
         let mut pending: Vec<Piece> = pieces.list.clone();
         let mut breaks = pieces.breaks.clone();
+        let mut levels = pieces.levels.clone();
         let clamp = if style.line_clamp > 0 { style.line_clamp as usize } else { usize::MAX };
-        let mut first = true;
+        let (mut first, mut paragraph) = (true, 0);
         let (narrow, limit) = self.even(id, &pieces, floats, origin, width, height);
         while i < pending.len() && lines.len() < clamp {
             let (mut left, mut right) = floats.band(origin.1 + y, min_line, origin.0, origin.0 + width);
@@ -469,8 +518,11 @@ impl Layout<'_> {
                         continue;
                     }
                     Piece::Absolute(b) => {
+                        if style.rtl {
+                            self.from_right.insert(*b);
+                        }
                         let b = &mut self.tree.boxes[*b];
-                        (b.x, b.y) = (left - origin.0 + x, y);
+                        (b.x, b.y) = (if style.rtl { right - origin.0 - x } else { left - origin.0 + x }, y);
                         i += 1;
                         continue;
                     }
@@ -507,7 +559,7 @@ impl Layout<'_> {
                         let s = &self.tree.boxes[*owner].style;
                         let split = s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord;
                         if split && wraps(s.white_space)
-                            && let Some((a, b)) = split_at_width(runs, avail - x, !content)
+                            && let Some((a, b)) = split_at_width(runs, avail - x, !content, levels.get(i).is_some_and(|l| l % 2 == 1))
                         {
                             let owner = *owner;
                             let measure = |r: &[Run]| r.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum::<f32>();
@@ -515,6 +567,9 @@ impl Layout<'_> {
                             pending[i] = Piece::Text { owner, runs: a, w: wa, space: 0.0, hyphen: 0.0 };
                             pending.insert(i + 1, Piece::Text { owner, runs: b, w: wb, space, hyphen: 0.0 });
                             breaks.insert(i + 1, true);
+                            if !levels.is_empty() {
+                                levels.insert(i + 1, levels[i]);
+                            }
                             i += 1;
                             break;
                         }
@@ -525,6 +580,8 @@ impl Layout<'_> {
                 i += 1;
             }
             let end = i;
+            let rtl = *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false);
+            paragraph += forced as usize;
             // Wyraz podzielony na miękkim łączniku dostaje widoczny łącznik.
             if !forced && end < pending.len()
                 && let Some(Piece::Text { owner, runs, w, hyphen, .. }) = pending[line_start..end].last_mut().filter(|p| matches!(p, Piece::Text { hyphen, .. } if *hyphen > 0.0))
@@ -534,7 +591,13 @@ impl Layout<'_> {
             }
             let clamped = lines.len() + 1 == clamp && end < pending.len();
             let last = end >= pending.len() || forced;
-            let line = self.finish_line(id, &pending[line_start..end], &mut open, LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped }, width);
+            let lb = LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped, rtl, bare: Vec::new() };
+            let line = if levels.is_empty() {
+                self.finish_line(id, &pending[line_start..end], &mut open, lb, width)
+            } else {
+                let (shown, bare) = self.visual(&pending[line_start..end], &levels[line_start..end], &mut open);
+                self.finish_line(id, &shown, &mut Vec::new(), LineBox { bare, ..lb }, width)
+            };
             if line.h > 0.0 || !line.frags.is_empty() || forced {
                 y += if line.h == 0.0 && forced { min_line } else { line.h };
                 lines.push(line);
@@ -647,6 +710,104 @@ impl Layout<'_> {
         }
     }
 
+    /// Układa kawałki wiersza w kolejności na ekranie. Element rozcięty przez pismo w drugą stronę otwiera się kilka razy.
+    /// Druga lista mówi, które otwarcia i zamknięcia są tylko takim przecięciem.
+    fn visual(&self, pieces: &[Piece], levels: &[u8], open: &mut Vec<Id>) -> (Vec<Piece>, Vec<bool>) {
+        struct Leaf {
+            piece: Option<Piece>,
+            level: u8,
+            boxes: Vec<Id>,
+        }
+        // Granica izolowanego elementu dzieli tekst o tym samym poziomie, choć sama nic nie rysuje.
+        const EDGE: usize = usize::MAX;
+        let isolated = |b: &Id| self.tree.boxes[*b].style.rare.unicode_bidi != UnicodeBidi::Normal;
+        let mut marks: Vec<(usize, u8)> = Vec::new();
+        let mut leaves: Vec<Leaf> = Vec::new();
+        let (mut starts, mut ends): (HashMap<Id, usize>, HashMap<Id, usize>) = Default::default();
+        for (p, &level) in pieces.iter().zip(levels) {
+            match p {
+                Piece::Open(b) => {
+                    if isolated(b) {
+                        marks.push((leaves.len(), level));
+                    }
+                    open.push(*b);
+                    starts.insert(*b, leaves.len());
+                }
+                Piece::Close(b) => {
+                    if starts.get(b) == Some(&leaves.len()) {
+                        // Pusty element też może mieć tło i krawędzie.
+                        leaves.push(Leaf { piece: None, level, boxes: open.clone() });
+                    }
+                    ends.insert(*b, leaves.len() - 1);
+                    if isolated(b) {
+                        marks.push((leaves.len(), level));
+                    }
+                    open.pop();
+                }
+                Piece::Text { .. } | Piece::Atomic(_) => leaves.push(Leaf { piece: Some(p.clone()), level, boxes: open.clone() }),
+                Piece::Float(_) | Piece::Absolute(_) | Piece::Break => {}
+            }
+        }
+        // Spacja kończąca wiersz znika, zanim kolejność się odwróci.
+        if let Some(Leaf { piece: Some(Piece::Text { runs, w, space, .. }), level, .. }) = leaves.iter_mut().rfind(|l| l.piece.is_some())
+            && *space > 0.0
+        {
+            let right = level.is_multiple_of(2);
+            let edge = if right { *w - *space } else { *space };
+            for r in runs.iter_mut() {
+                r.glyphs.retain(|g| if right { g.x < edge - 0.01 } else { g.x > edge - 0.01 });
+                if !right {
+                    r.glyphs.iter_mut().for_each(|g| g.x -= edge);
+                }
+            }
+            runs.retain(|r| !r.glyphs.is_empty());
+            (*w, *space) = (*w - *space, 0.0);
+        }
+        let mut all: Vec<(usize, u8)> = leaves.iter().map(|l| l.level).enumerate().collect();
+        for (at, level) in marks.into_iter().rev() {
+            all.insert(at, (EDGE, level));
+        }
+        let order: Vec<usize> = bidi::visual(&all.iter().map(|l| l.1).collect::<Vec<_>>()).into_iter().map(|i| all[i].0).filter(|&l| l != EDGE).collect();
+        let (mut out, mut bare) = (Vec::new(), Vec::new());
+        let mut stack: Vec<Id> = Vec::new();
+        // Czy w odcinku elementu `b` od miejsca `from` leży jego lewa i prawa krawędź.
+        let edges = |b: Id, from: usize| {
+            let part: Vec<usize> = order[from..].iter().copied().take_while(|&l| leaves[l].boxes.contains(&b)).collect();
+            let has = |m: &HashMap<Id, usize>| m.get(&b).is_some_and(|l| part.contains(l));
+            let (start, end) = (has(&starts), has(&ends));
+            if self.tree.boxes[b].style.rtl { (end, start) } else { (start, end) }
+        };
+        let mut right: HashMap<Id, bool> = HashMap::new();
+        for (i, &l) in order.iter().enumerate() {
+            let boxes = &leaves[l].boxes;
+            let same = stack.iter().zip(boxes).take_while(|(a, b)| a == b).count();
+            for b in stack.drain(same..).rev() {
+                out.push(Piece::Close(b));
+                bare.push(!right[&b]);
+            }
+            for &b in &boxes[same..] {
+                let (l, r) = edges(b, i);
+                right.insert(b, r);
+                out.push(Piece::Open(b));
+                bare.push(!l);
+                stack.push(b);
+            }
+            if let Some(p) = &leaves[l].piece {
+                let mut p = p.clone();
+                if let Piece::Text { space, .. } = &mut p {
+                    *space = 0.0;
+                }
+                out.push(p);
+                bare.push(false);
+            }
+        }
+        for b in stack.into_iter().rev() {
+            out.push(Piece::Close(b));
+            bare.push(!right[&b]);
+        }
+        (out, bare)
+    }
+
     fn finish_line(&mut self, id: Id, pieces: &[Piece], open: &mut Vec<Id>, lb: LineBox, width: f32) -> Line {
         let container = self.tree.boxes[id].style.clone();
         let root = self.fonts.metrics(&spec(&container));
@@ -674,7 +835,8 @@ impl Layout<'_> {
             shift: f32,
             slot: usize,
         }
-        let mut x = lb.indent;
+        let bare = |i: usize| lb.bare.get(i).is_some_and(|b| *b);
+        let mut x = if lb.rtl { 0.0 } else { lb.indent };
         let mut frags: Vec<Frag> = Vec::new();
         let mut shifts: Vec<f32> = Vec::new(); // Przesunięcie linii bazowej dla każdej części.
         let mut edge_aligned: Vec<(usize, bool, f32)> = Vec::new();
@@ -726,7 +888,7 @@ impl Layout<'_> {
                     let shown = if Some(i) == last_text && trailing > 0.0 { w - space } else { *w };
                     // Sąsiednie kawałki tego samego tekstu łączymy, żeby malować je jednym poleceniem.
                     let joined = match frags.last_mut() {
-                        Some(Frag::Text { owner: o, x: fx, w: fw, runs: r, .. }) if o == owner => {
+                        Some(Frag::Text { owner: o, x: fx, w: fw, runs: r, .. }) if o == owner && (lb.bare.is_empty() || follows(r, runs)) => {
                             append(r, runs, x - *fx);
                             *fw = x + shown - *fx;
                             true
@@ -748,16 +910,18 @@ impl Layout<'_> {
                     x += shown;
                 }
                 Piece::Open(b) => {
-                    open_box(self, &mut extent, &mut stack, &mut frags, &mut shifts, *b, x, true);
+                    open_box(self, &mut extent, &mut stack, &mut frags, &mut shifts, *b, x, !bare(i));
                     open.push(*b);
-                    let e = self.edges(*b, width);
-                    x += e.0.left + e.1.left + e.2.left;
+                    if !bare(i) {
+                        x += self.side(p, width);
+                    }
                 }
-                Piece::Close(b) => {
-                    let e = self.edges(*b, width);
-                    x += e.0.right + e.1.right + e.2.right;
+                Piece::Close(_) => {
+                    if !bare(i) {
+                        x += self.side(p, width);
+                    }
                     if let Some(o) = stack.pop() {
-                        close(self, o, &mut frags, x, true);
+                        close(self, o, &mut frags, x, !bare(i));
                     }
                     open.pop();
                 }
@@ -811,19 +975,24 @@ impl Layout<'_> {
         if container.overflow_hidden() && (container.ellipsis && content_end > lb.avail + 0.5 || lb.clamped) {
             cut = Some(lb.avail);
         }
-        let free = (lb.avail - content_end).max(0.0);
+        let free = lb.avail - content_end - if lb.rtl { lb.indent } else { 0.0 };
+        // Za długi wiersz wystaje po stronie, w którą biegnie pismo.
+        let free = if lb.rtl { free } else { free.max(0.0) };
         let align = match container.rare.align_last.filter(|_| lb.last).unwrap_or(container.text_align) {
-            TextAlign::Start => if container.rtl { TextAlign::Right } else { TextAlign::Left },
-            TextAlign::End => if container.rtl { TextAlign::Left } else { TextAlign::Right },
+            TextAlign::Start => if lb.rtl { TextAlign::Right } else { TextAlign::Left },
+            TextAlign::End => if lb.rtl { TextAlign::Left } else { TextAlign::Right },
             a => a,
         };
+        let spread = align == TextAlign::Justify && (!lb.last || container.rare.align_last.is_some()) && free > 0.0;
         let dx = lb.left
             + match align {
                 TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
                 TextAlign::Right => free,
+                TextAlign::Justify if lb.rtl && !spread => free,
+                _ if lb.rtl => free.min(0.0),
                 _ => 0.0,
             };
-        if align == TextAlign::Justify && (!lb.last || container.rare.align_last.is_some()) && free > 0.0 {
+        if spread {
             self.justify(&mut frags, free);
         }
         let baseline = lb.y + up;
@@ -844,7 +1013,7 @@ impl Layout<'_> {
             }
         }
         if let Some(limit) = cut {
-            self.ellipsize(&mut frags, lb.left + limit, id, baseline);
+            self.ellipsize(&mut frags, (lb.left, lb.left + limit), lb.rtl, id, baseline);
         }
         Line { y: lb.y, h: up + down, base: up, frags }
     }
@@ -892,12 +1061,39 @@ impl Layout<'_> {
     }
 
     /// Ucina wiersz do `limit` i kończy go wielokropkiem.
-    fn ellipsize(&mut self, frags: &mut Vec<Frag>, limit: f32, id: Id, baseline: f32) {
+    fn ellipsize(&mut self, frags: &mut Vec<Frag>, (left, limit): (f32, f32), rtl: bool, id: Id, baseline: f32) {
         let container = self.tree.boxes[id].style.clone();
         let owner = frags.iter().rev().find_map(|f| if let Frag::Text { owner, .. } = f { Some(*owner) } else { None });
         let Some(owner) = owner else { return };
         let runs = self.fonts.shape("…", &spec(&container));
         let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
+        if rtl {
+            // Pismo od prawej traci lewy koniec.
+            let min = left + w;
+            let mut end = limit;
+            for f in frags.iter_mut() {
+                match f {
+                    Frag::Text { x, w, runs, .. } => {
+                        runs.iter_mut().for_each(|r| r.glyphs.retain(|g| *x + g.x >= min - 0.05));
+                        runs.retain(|r| !r.glyphs.is_empty());
+                        let first = runs.first().and_then(|r| r.glyphs.first()).map_or(0.0, |g| g.x);
+                        runs.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.x -= first);
+                        (*x, *w) = (*x + first, *w - first);
+                        if !runs.is_empty() {
+                            end = end.min(*x);
+                        }
+                    }
+                    Frag::Box { x, w, .. } => {
+                        let x0 = x.max(left);
+                        (*x, *w) = (x0, (*x + *w - x0).max(0.0));
+                    }
+                    Frag::Atomic(b) => end = end.min(self.tree.boxes[*b].x.max(min)),
+                }
+            }
+            frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
+            frags.push(Frag::Text { owner, x: end - w, y: baseline, w, runs });
+            return;
+        }
         let max = limit - w;
         let mut end = 0.0f32;
         for f in frags.iter_mut() {
@@ -926,6 +1122,22 @@ impl Layout<'_> {
     }
 }
 
+/// Znaki sterujące, którymi `unicode-bidi` otacza treść elementu śródliniowego.
+fn controls(s: &Style) -> (&'static str, &'static str) {
+    match (s.rare.unicode_bidi, s.rtl) {
+        (UnicodeBidi::Normal, _) => ("", ""),
+        (UnicodeBidi::Embed, false) => ("\u{202A}", "\u{202C}"),
+        (UnicodeBidi::Embed, true) => ("\u{202B}", "\u{202C}"),
+        (UnicodeBidi::Override, false) => ("\u{202D}", "\u{202C}"),
+        (UnicodeBidi::Override, true) => ("\u{202E}", "\u{202C}"),
+        (UnicodeBidi::Isolate, false) => ("\u{2066}", "\u{2069}"),
+        (UnicodeBidi::Isolate, true) => ("\u{2067}", "\u{2069}"),
+        (UnicodeBidi::IsolateOverride, false) => ("\u{2068}\u{202D}", "\u{202C}\u{2069}"),
+        (UnicodeBidi::IsolateOverride, true) => ("\u{2068}\u{202E}", "\u{202C}\u{2069}"),
+        (UnicodeBidi::Plaintext, _) => ("\u{2068}", "\u{2069}"),
+    }
+}
+
 /// Miejsce na wiersz w kontenerze.
 struct LineBox {
     left: f32,
@@ -934,6 +1146,9 @@ struct LineBox {
     y: f32,
     last: bool,
     clamped: bool,
+    rtl: bool,
+    /// Kawałki `Open` i `Close`, przy których element tylko przerywa się w wierszu, więc nie ma tam krawędzi.
+    bare: Vec<bool>,
 }
 
 fn vertical_shift(va: &VAlign, parent: &Style, pm: &Metrics, (ascent, descent): (f32, f32), line_height: f32) -> f32 {
@@ -949,8 +1164,30 @@ fn vertical_shift(va: &VAlign, parent: &Style, pm: &Metrics, (ascent, descent): 
     }
 }
 
+/// Najmniejszy i największy numer klastra w części wiersza.
+pub fn clusters(runs: &[Run]) -> Option<(usize, usize)> {
+    let (a, b) = (runs.first()?.glyphs.first()?.cluster as usize, runs.last()?.glyphs.last()?.cluster as usize);
+    Some((a.min(b), a.max(b)))
+}
+
+/// Czy część biegnie od prawej do lewej.
+pub fn backwards(runs: &[Run]) -> bool {
+    clusters(runs).is_some_and(|(min, _)| runs[0].glyphs[0].cluster as usize > min)
+}
+
+/// Czy `next` to dalszy ciąg tekstu `runs` w tym samym kierunku.
+fn follows(runs: &[Run], next: &[Run]) -> bool {
+    let (Some(a), Some(b)) = (clusters(runs), clusters(next)) else { return false };
+    let ltr = |r| !backwards(r);
+    a.1 < b.0 && ltr(runs) && ltr(next) || a.0 > b.1 && (a.0 == a.1 || backwards(runs)) && (b.0 == b.1 || backwards(next))
+}
+
 /// Położenie w poziomie miejsca przed klastrem `at`, względem początku części.
 pub fn x_at(runs: &[Run], at: usize) -> f32 {
+    if backwards(runs) {
+        let before = runs.iter().flat_map(|r| &r.glyphs).rfind(|g| g.cluster as usize >= at);
+        return before.map_or(0.0, |g| g.x + g.advance);
+    }
     let mut end = 0.0;
     for g in runs.iter().flat_map(|r| &r.glyphs) {
         if g.cluster as usize >= at {
@@ -995,7 +1232,22 @@ fn append(to: &mut Vec<Run>, from: &[Run], dx: f32) {
 }
 
 /// Dzieli za długie słowo. `force` gwarantuje co najmniej jeden znak, żeby układ zawsze szedł naprzód.
-fn split_at_width(runs: &[Run], width: f32, force: bool) -> Option<(Vec<Run>, Vec<Run>)> {
+fn split_at_width(runs: &[Run], width: f32, force: bool, rtl: bool) -> Option<(Vec<Run>, Vec<Run>)> {
+    if rtl {
+        // Pierwsze litery leżą na końcu listy.
+        let glyphs: Vec<_> = runs.iter().flat_map(|r| &r.glyphs).rev().collect();
+        let mut used = 0.0;
+        let mut cut = glyphs.iter().position(|g| {
+            used += g.advance;
+            used > width
+        })?;
+        cut = cut.max(force as usize);
+        while cut < glyphs.len() && cut > 0 && glyphs[cut].cluster == glyphs[cut - 1].cluster {
+            cut += 1;
+        }
+        let at = glyphs.get(cut).filter(|_| cut > 0)?.cluster as usize;
+        return Some((slice(runs, 0, at).0, slice(runs, at, usize::MAX).0));
+    }
     let glyphs: Vec<_> = runs.iter().flat_map(|r| &r.glyphs).collect();
     let mut cut = glyphs.iter().position(|g| g.x + g.advance > width)?;
     if cut == 0 && force {

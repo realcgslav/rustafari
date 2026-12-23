@@ -455,6 +455,8 @@ impl Layout<'_> {
         let row_at = starts(&rows, row_gap, s.align_content, content_h);
         for (p, (w, justify, replaced)) in placed.iter().zip(widths) {
             let area_w = col_at[p.col.1 - 1] + cols[p.col.1 - 1] - col_at[p.col.0];
+            // Pismo od prawej odbija siatkę w poziomie.
+            let area_x = if s.rtl { width - col_at[p.col.0] - area_w } else { col_at[p.col.0] };
             let area_h = row_at[p.row.1 - 1] + rows[p.row.1 - 1] - row_at[p.row.0];
             let st = self.tree.boxes[p.id].style.clone();
             let margin = self.tree.boxes[p.id].margin;
@@ -478,7 +480,9 @@ impl Layout<'_> {
                     _ => 0.0,
                 },
             };
-            b.x = off_x + col_at[p.col.0] + margin.left + offset(area_w - b.w - margin.h(), justify, auto[3], auto[1]);
+            let free = area_w - b.w - margin.h();
+            let at = offset(free, justify, auto[3], auto[1]);
+            b.x = off_x + area_x + margin.left + if s.rtl && !auto[1] && !auto[3] && !matches!(justify, Align::Left | Align::Right) { free - at } else { at };
             b.y = off_y + row_at[p.row.0] + margin.top + offset(area_h - b.h - margin.v(), align, auto[0], auto[2]);
         }
         // Wyjęte z przepływu: linie siatki wyznaczają im obszar, a bez krawędzi decyduje wyrównanie.

@@ -19,7 +19,7 @@ use std::{
 use swash::{
     CacheKey, FontRef, Tag,
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
-    shape::ShapeContext,
+    shape::{Direction, ShapeContext},
     text::{
         Codepoint, Script,
         cluster::{CharCluster, Parser, Token},
@@ -206,6 +206,19 @@ fn tinted(colr: &[u8]) -> bool {
     layers().and_then(|(at, n)| colr.get(at..)?.chunks_exact(4).take(n).find(|l| l[2..] == [0xFF, 0xFF])).is_some()
 }
 
+/// Odwraca kolejność klastrów fragmentu, który kończy się w `end`. Litera i jej znaki trzymają się razem.
+fn backwards(glyphs: &[Glyph], mut end: f32) -> Vec<Glyph> {
+    let width = |g: &[Glyph]| g.iter().map(|g| g.advance).sum::<f32>();
+    let mut pen = end - width(glyphs);
+    let mut out = Vec::with_capacity(glyphs.len());
+    for part in glyphs.chunk_by(|a, b| a.cluster == b.cluster).rev() {
+        end -= width(part);
+        out.extend(part.iter().map(|g| Glyph { x: g.x + pen - end, ..*g }));
+        pen += width(part);
+    }
+    out
+}
+
 /// Opis fontu z CSS.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spec<'a> {
@@ -226,6 +239,8 @@ pub struct Spec<'a> {
     pub optical: bool,
     /// Czy wolno dorobić pogrubienie, pochylenie i kapitaliki, gdy font ich nie ma.
     pub synthesis: [bool; 3],
+    /// Czy pismo biegnie od prawej. Glify wychodzą i tak od lewej do prawej, więc numery klastrów maleją.
+    pub rtl: bool,
 }
 
 impl Default for Spec<'_> {
@@ -242,6 +257,7 @@ impl Default for Spec<'_> {
             caps: &[],
             optical: true,
             synthesis: [true; 3],
+            rtl: false,
         }
     }
 }
@@ -463,18 +479,20 @@ impl Fonts {
         let mut runs = Vec::with_capacity(spans.len());
         let mut x = 0.0;
         for i in 0..spans.len() {
+            let i = if spec.rtl { spans.len() - 1 - i } else { i };
             let (start, face, script) = &spans[i];
             let end = spans.get(i + 1).map_or(text.len(), |s| s.0);
             let script = if *script == Script::Common { Script::Latin } else { *script };
             let size = advance_size(spec.size * face.tune.size);
             let mut glyphs = Vec::with_capacity(end - start);
             let done = face.guard(|| {
-                let mut shaper = sys.shape.builder(face.font()).script(script).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).copied()).build();
+                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).copied()).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
                 // Tabulator nie ma glifu, a układ i tak nada mu własną szerokość.
                 let chars = chars.map(|(i, c)| (i, if c == '\t' { ' ' } else { c }));
+                let chars = chars.map(|(i, c)| (i, if spec.rtl { c.mirror().unwrap_or(c) } else { c }));
                 let chars = chars.flat_map(|(i, c)| {
                     let upper = face.capitals.then(|| c.to_uppercase());
                     let same = upper.is_none().then_some(c);
@@ -500,6 +518,9 @@ impl Fonts {
             if done.is_none() {
                 sys.shape = ShapeContext::new();
                 return None;
+            }
+            if spec.rtl {
+                glyphs = backwards(&glyphs, x);
             }
             runs.push(Run { face: face.clone(), glyphs });
         }

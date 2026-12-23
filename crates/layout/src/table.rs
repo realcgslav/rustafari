@@ -171,9 +171,14 @@ impl Layout<'_> {
         let g = self.table_grid(id);
         let (rows, cols) = (g.rows.len(), g.cols);
         let mut r = Rules { cols, vertical: vec![None; rows * (cols + 1)], horizontal: vec![None; (rows + 1) * cols] };
+        let rtl = self.tree.boxes[id].style.rtl;
         // Obwód prostokąta: wiersze `a..b`, kolumny `c..d`. Od najważniejszego źródła do najmniej ważnego.
         let mut around = |style: &Rc<Style>, (a, b): (usize, usize), (c, d): (usize, usize)| {
-            let [top, right, bottom, left] = sides(style);
+            let [top, mut right, bottom, mut left] = sides(style);
+            // Pierwsza kolumna pisma od prawej leży z prawej.
+            if rtl {
+                std::mem::swap(&mut left, &mut right);
+            }
             for row in a..b {
                 Rules::offer(&mut r.vertical[row * (cols + 1) + c], left);
                 Rules::offer(&mut r.vertical[row * (cols + 1) + d], right);
@@ -209,8 +214,8 @@ impl Layout<'_> {
         let half = |(a, b): (usize, usize), (c, d): (usize, usize)| Edges {
             top: widest(&mut (c..d).map(|i| r.horizontal[a * cols + i])),
             bottom: widest(&mut (c..d).map(|i| r.horizontal[b * cols + i])),
-            left: widest(&mut (a..b).map(|i| r.vertical[i * (cols + 1) + c])),
-            right: widest(&mut (a..b).map(|i| r.vertical[i * (cols + 1) + d])),
+            left: widest(&mut (a..b).map(|i| r.vertical[i * (cols + 1) + if rtl { d } else { c }])),
+            right: widest(&mut (a..b).map(|i| r.vertical[i * (cols + 1) + if rtl { c } else { d }])),
         };
         let mut edges: Vec<(Id, Edges)> = g.cells.iter().map(|c| (c.id, half((c.row, c.row + c.rows), (c.col, c.col + c.cols)))).collect();
         edges.push((id, half((0, rows), (0, cols))));
@@ -418,6 +423,8 @@ impl Layout<'_> {
             heights.iter_mut().for_each(|h| *h += extra * if sum > 0.0 { *h / sum } else { 1.0 / n });
         }
         let row_w = widths.iter().sum::<f32>() + g.gap.0 * g.cols.saturating_sub(1) as f32;
+        // Pismo od prawej układa kolumny od prawej.
+        let rtl = self.tree.boxes[id].style.rtl;
         let mut y = off_y;
         let mut group_y = 0.0;
         for (i, (r, group)) in g.rows.iter().enumerate() {
@@ -440,14 +447,22 @@ impl Layout<'_> {
                 Some(*y)
             })).collect();
             self.place_rules(id, &xs, &ys);
+            if rtl && let Some(rules) = self.tree.rules.get_mut(&id) {
+                rules.iter_mut().for_each(|r| r.x = 2.0 * off_x + row_w - r.x - r.w);
+            }
         }
+        let across = |from: usize, to: usize| {
+            let w = col_at[to - 1] + widths[to - 1] - col_at[from];
+            (off_x + if rtl { row_w - col_at[from] - w } else { col_at[from] }, w)
+        };
         for &(c, from, to) in g.columns.iter().filter(|c| c.1 < c.2) {
             // Kolumna leży w swojej grupie, więc jej położenie liczymy względem niej.
-            let base = g.columns.iter().find(|p| self.tree.boxes[p.0].children.contains(&c)).map(|p| (off_x + col_at[p.1], off_y));
+            let base = g.columns.iter().find(|p| self.tree.boxes[p.0].children.contains(&c)).map(|p| (across(p.1, p.2).0, off_y));
             let base = base.unwrap_or_default();
             let b = &mut self.tree.boxes[c];
-            (b.x, b.y) = (off_x + col_at[from] - base.0, off_y - base.1);
-            (b.w, b.h) = (col_at[to - 1] + widths[to - 1] - col_at[from], y - g.gap.1 - off_y);
+            let (x, w) = across(from, to);
+            (b.x, b.y) = (x - base.0, off_y - base.1);
+            (b.w, b.h) = (w, y - g.gap.1 - off_y);
         }
         for (c, natural) in g.cells.iter().zip(content) {
             let h = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * (c.rows - 1) as f32;
@@ -470,7 +485,8 @@ impl Layout<'_> {
                 self.tree.boxes[k].y += dy;
             }
             let b = &mut self.tree.boxes[c.id];
-            (b.x, b.y, b.h) = (col_at[c.col], 0.0, h);
+            let x = if rtl { row_w - col_at[c.col] - b.w } else { col_at[c.col] };
+            (b.x, b.y, b.h) = (x, 0.0, h);
             b.baseline = b.baseline.map(|v| v + dy);
         }
         y - g.gap.1 + g.edge.1 - border.top - padding.top

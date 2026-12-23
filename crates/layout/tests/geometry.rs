@@ -225,3 +225,34 @@ fn miekki_lacznik_i_tabulator() {
     check("<pre style='margin:0;font:10px Arial'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [22.2, 4., 5., 5.])]);
     check("<pre style='margin:0;font:10px Arial;tab-size:40px'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [40., 4., 5., 5.])]);
 }
+
+#[test]
+fn pismo_od_prawej() {
+    let b = |id: &str, css: &str| format!("<b id={id} style='display:block;height:10px;{css}'></b>");
+    let page = |css: &str, kids: &str| format!("<div dir=rtl style='width:300px;{css}'>{kids}</div>");
+    // Blok przylega do prawej, a marginesy logiczne liczą się od niej.
+    check(&page("", &(b("a", "width:100px") + &b("c", "width:100px;margin-inline-start:20px"))), &[("a", [200., 0., 100., 10.]), ("c", [180., 10., 100., 10.])]);
+    check(&page("display:grid;grid-template-columns:100px 50px", &(b("a", "") + &b("c", "width:10px"))), &[("a", [200., 0., 100., 10.]), ("c", [190., 0., 10., 10.])]);
+    check(&page("display:flex;flex-direction:column", &b("a", "width:40px")), &[("a", [260., 0., 40., 10.])]);
+    check(&page("position:relative", &b("a", "position:absolute;width:40px")), &[("a", [260., 0., 40., 10.])]);
+    check(&page("", "<table style='border-spacing:0'><td id=a style='padding:0;width:30px;height:5px'><td id=c style='padding:0;width:40px'></table>"), &[("a", [270., 0., 30., 5.]), ("c", [230., 0., 40., 5.])]);
+    // Procent przesunięcia odnosi się do rodzica, a nie do najbliższego elementu pozycjonowanego.
+    check(&b("a", "width:100px;margin-left:50px;position:relative;left:10%").replace("<b", "<div style='width:200px'><b"), &[("a", [70., 0., 100., 10.])]);
+}
+
+#[test]
+fn kolejnosc_dwukierunkowa() {
+    use rf_layout::{backwards, clusters, x_at};
+    let frags = |html: &str| {
+        let (_, tree) = page(html);
+        let of = |f: &Frag| if let Frag::Text { x, w, runs, .. } = f { Some((*x, *w, clusters(runs).unwrap(), backwards(runs), x_at(runs, clusters(runs).unwrap().0))) } else { None };
+        tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).filter_map(of).collect::<Vec<_>>()
+    };
+    let f = frags("<p style='margin:0'>ab אבג cd</p>");
+    assert_eq!(f.iter().map(|f| (f.2, f.3)).collect::<Vec<_>>(), [((0, 2), false), ((3, 7), true), ((9, 11), false)]);
+    // Miejsce przed pierwszą literą hebrajską leży po prawej stronie słowa.
+    assert!((f[1].4 - f[1].1).abs() < 0.01 && f[0].0 < f[1].0 && f[1].0 < f[2].0);
+    // W akapicie od prawej wiersz kończy się przy prawej krawędzi, a kolejność części się odwraca.
+    let f = frags("<p dir=rtl style='margin:0;width:200px'>אבג cd</p>");
+    assert!(!f[0].3 && f[0].2.0 == 7 && (f.last().unwrap().0 + f.last().unwrap().1 - 200.0).abs() < 0.1);
+}

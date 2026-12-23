@@ -63,6 +63,10 @@ keywords! {
     }
     // Linia pod, nad lub przez tekst.
     LineStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" }
+    UnicodeBidi {
+        Normal = "normal", Embed = "embed", Isolate = "isolate", Override = "bidi-override",
+        IsolateOverride = "isolate-override", Plaintext = "plaintext",
+    }
     // Jak dobierać miejsca łamania wierszy.
     WrapStyle { Auto = "auto", Balance = "balance", Pretty = "pretty", Stable = "stable" }
     LineCap { Butt = "butt", Round = "round", Square = "square" }
@@ -573,6 +577,7 @@ properties! { Rare, RARE
         mask_origin: List<BgBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
         mask_luminance: Option<bool> = None, "mask-mode";
+        unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, "unicode-bidi";
         container_type: ContainerType = ContainerType::Normal, "container-type";
         container_name: List<Box<str>> = None, "container-name";
     }
@@ -631,7 +636,7 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let text = (r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
         };
         s == *o && rare(self) == rare(o)
@@ -701,10 +706,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("grid-gap", "gap"),
     ("grid-row-gap", "row-gap"),
     ("grid-column-gap", "column-gap"),
-    ("border-start-start-radius", "border-top-left-radius"),
-    ("border-start-end-radius", "border-top-right-radius"),
-    ("border-end-end-radius", "border-bottom-right-radius"),
-    ("border-end-start-radius", "border-bottom-left-radius"),
 ];
 
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
@@ -761,9 +762,21 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     }
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
+    // Rogi z nazwą logiczną zależą od kierunku pisma, który jest już znany.
+    let name = match (name, s.rtl) {
+        ("border-start-start-radius", false) | ("border-start-end-radius", true) => "border-top-left-radius",
+        ("border-start-end-radius", false) | ("border-start-start-radius", true) => "border-top-right-radius",
+        ("border-end-end-radius", false) | ("border-end-start-radius", true) => "border-bottom-right-radius",
+        ("border-end-start-radius", false) | ("border-end-end-radius", true) => "border-bottom-left-radius",
+        _ => name,
+    };
     // `margin-inline-start` to `margin-left` i tak dalej.
     if let Some((base, axis)) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|s| ((s.0, s.1), *a == "-inline"))) {
-        let (start, end) = if axis { ("left", "right") } else { ("top", "bottom") };
+        let (start, end) = match (axis, s.rtl) {
+            (false, _) => ("top", "bottom"),
+            (true, false) => ("left", "right"),
+            (true, true) => ("right", "left"),
+        };
         let prefix = if base.0 == "inset" { String::new() } else { format!("{}-", base.0) };
         let (side, tail) = match base.1.strip_prefix("-start") {
             Some(t) => (Some(start), t),
@@ -934,7 +947,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             set!(display = kw!(Display, c).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
         }
         "position" => set!(position = kw!(Position, c)),
-        "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", Float::Left), ("inline-end", Float::Right)]))),
+        "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Float::Right } else { Float::Left }), ("inline-end", if s.rtl { Float::Left } else { Float::Right })]))),
         "clear" => set!(clear = kw!(Clear, c)),
         "z-index" => set!(z_index = if c.keyword("auto") { Some(None) } else { c.integer().map(Some) }),
         "overflow" => set!(overflow_x, overflow_y = pair(c, |c| kw!(Overflow, c))),
@@ -1248,6 +1261,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         }
         "text-fill-color" => set!(text_fill = color::parse(c).map(Some)),
         "text-wrap-style" => set!(wrap_style = kw!(WrapStyle, c)),
+        "unicode-bidi" => set!(unicode_bidi = kw!(UnicodeBidi, c)),
         "text-align-last" => set!(align_last = if c.keyword("auto") { Some(None) } else { kw!(TextAlign, c).map(Some) }),
         "line-break" => set!(anywhere = c.one_of(&[("anywhere", true), ("auto", false), ("loose", false), ("normal", false), ("strict", false)])),
         // Bez słowników nie dzielimy wyrazów sami, więc `auto` pozostaje nieznane.

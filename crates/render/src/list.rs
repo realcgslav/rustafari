@@ -16,7 +16,7 @@ use rf_css::{
     },
 };
 use rf_layout::{Edges, Frag, Id, Kind, Tree, Widget, spec};
-use rf_text::{Fonts, Run};
+use rf_text::{Fonts, Run, Spec};
 use std::{collections::HashMap, rc::Rc};
 
 /// Przekształcenie afiniczne w kolejności z CSS: a, b, c, d, e, f.
@@ -769,12 +769,13 @@ impl Builder<'_> {
     fn paint_marker(&mut self, id: Id) {
         let b = &self.tree.boxes[id];
         let (Some(m), true) = (&b.marker, b.style.visible) else { return };
-        let sp = spec(&b.style);
+        let sp = Spec { rtl: b.style.rtl, ..spec(&b.style) };
         let runs = self.fonts.shape(m, &sp);
         let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
         let metrics = self.fonts.metrics(&sp);
+        let x = if sp.rtl { b.x + b.w - b.border.right - b.padding.right } else { b.x + b.border.left + b.padding.left - w };
         let base = b.baseline.unwrap_or(metrics.ascent) + b.y;
-        self.push(self.clip_of[id], Draw::Glyphs { x: b.x + b.border.left + b.padding.left - w, y: base, size: b.style.font_size, color: b.style.color, runs });
+        self.push(self.clip_of[id], Draw::Glyphs { x, y: base, size: b.style.font_size, color: b.style.color, runs });
     }
 
     fn paint_box(&mut self, id: Id, clip: u32) {

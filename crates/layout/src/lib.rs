@@ -1,5 +1,6 @@
 //! Układ strony: od DOM i stylów do pudełek z położeniem w pikselach CSS.
 
+mod bidi;
 mod block;
 mod flex;
 mod grid;
@@ -8,7 +9,7 @@ mod partial;
 mod table;
 mod tree;
 
-pub use inline::{Frag, Line, font_units, spec, x_at};
+pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
 pub use partial::{Change, Update, relayout, restyle};
 pub use tree::{Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
 

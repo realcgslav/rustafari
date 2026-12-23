@@ -166,7 +166,7 @@ impl Web {
 
     pub fn word(&mut self, text: &str, spec: &Spec, sys: &mut System) -> Option<Vec<Run>> {
         self.matched(spec, sys);
-        let w = self.words.get(&(self.recent, spec.size.to_bits()))?.get(text)?;
+        let w = self.words.get(&(self.recent, word_size(spec)))?.get(text)?;
         w.lang.as_deref().is_none_or(|l| l == spec.lang).then(|| w.runs.clone())
     }
 
@@ -175,7 +175,7 @@ impl Web {
         // Tekst czekający na font zmieni się, gdy minie czas.
         if !runs.iter().any(|r| r.face.hidden) {
             let word = Word { runs: runs.to_vec(), lang: fallback.then(|| spec.lang.into()) };
-            self.words.entry((self.recent, spec.size.to_bits())).or_default().insert(text.into(), word);
+            self.words.entry((self.recent, word_size(spec))).or_default().insert(text.into(), word);
         }
     }
 
@@ -365,6 +365,11 @@ fn choose(faces: &[WebFace], family: &str, spec: &Spec) -> Vec<usize> {
     let own = || faces.iter().enumerate().filter(|f| f.1.family.eq_ignore_ascii_case(family));
     let Some(best) = own().map(|f| rank(f.1)).min() else { return vec![] };
     own().rev().filter(|f| rank(f.1) == best).map(|f| f.0).collect()
+}
+
+/// Rozmiar pisma i jego kierunek jako część klucza słowa. Rozmiar jest dodatni, więc bit znaku jest wolny.
+fn word_size(spec: &Spec) -> u32 {
+    if spec.rtl { (-spec.size).to_bits() } else { spec.size.to_bits() }
 }
 
 #[cfg(test)]

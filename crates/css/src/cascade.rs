@@ -787,12 +787,14 @@ fn hints(doc: &Document, n: NodeId) -> String {
         let end = v.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(v.len());
         (end > 0).then(|| format!("{}{}", &v[..end], if v[end..].starts_with('%') { "%" } else { "px" }))
     };
+    if doc.attr(n, "dir").is_some() || tag == "bdi" {
+        add("direction", if selector::rtl(doc, n) { "rtl" } else { "ltr" });
+    }
     let color = |v: &str| if v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()) { format!("#{v}") } else { v.trim().to_owned() };
     let table = matches!(tag, "table" | "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" | "col" | "colgroup");
     for (name, v) in doc.attrs(n) {
         match doc.names.str(name) {
             "lang" | "xml:lang" => add("-webkit-locale", &format!("\"{v}\"")),
-            "dir" if matches!(v, "rtl" | "ltr") => add("direction", v),
             "bgcolor" if table || tag == "body" => add("background-color", &color(v)),
             "text" if tag == "body" => add("color", &color(v)),
             "color" if tag == "font" => add("color", &color(v)),

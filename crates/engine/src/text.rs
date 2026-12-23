@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::Color;
 use rf_dom::{Control, NodeId};
-use rf_layout::{Frag, Id, Kind, Tree, spec, x_at};
+use rf_layout::{Frag, Id, Kind, Tree, backwards, clusters, spec, x_at};
 use rf_render::{Mark, Motion, Rect};
 use rf_text::{Fonts, Run};
 use std::{collections::HashMap, ops::Range};
@@ -40,6 +40,18 @@ pub fn text_of(tree: &Tree, id: Id) -> &str {
 
 /// Bajt najbliższy położeniu `x` względem początku części wiersza.
 fn byte_at(runs: &[Run], x: f32, text: &str) -> usize {
+    let after = |at: usize| at + text[at..].chars().next().map_or(0, char::len_utf8);
+    if backwards(runs) {
+        // Za literą jest się po jej lewej stronie, a kolejne glify to coraz wcześniejsze litery.
+        let mut next = clusters(runs).map_or(0, |c| after(c.1));
+        for g in runs.iter().flat_map(|r| &r.glyphs) {
+            if x < g.x + g.advance / 2.0 {
+                return next;
+            }
+            next = g.cluster as usize;
+        }
+        return next;
+    }
     let mut last = 0;
     for g in runs.iter().flat_map(|r| &r.glyphs) {
         if x < g.x + g.advance / 2.0 {
@@ -47,7 +59,7 @@ fn byte_at(runs: &[Run], x: f32, text: &str) -> usize {
         }
         last = g.cluster as usize;
     }
-    last + text[last..].chars().next().map_or(0, char::len_utf8)
+    after(last)
 }
 
 fn dist(v: f32, (a, b): (f32, f32)) -> f32 {
@@ -62,7 +74,7 @@ impl Page {
             id = *tree.boxes[id].children.first()?;
         }
         let owner = *tree.boxes[id].children.iter().find(|&&c| matches!(tree.boxes[c].kind, Kind::Text(_)))?;
-        let last = |l: &rf_layout::Line| l.frags.iter().rev().find_map(|f| if let Frag::Text { runs, .. } = f { Some(runs.last()?.glyphs.last()?.cluster as usize) } else { None });
+        let last = |l: &rf_layout::Line| l.frags.iter().filter_map(|f| if let Frag::Text { runs, .. } = f { Some(clusters(runs)?.1) } else { None }).max();
         let text = text_of(tree, owner);
         let mut start = 0;
         let list = tree.boxes[id].lines.iter().map(|l| {
@@ -89,10 +101,9 @@ impl Page {
         let at = self.shown(n, at);
         let i = rows.list.iter().rposition(|r| r.start <= at)?;
         let (row, line, b) = (&rows.list[i], &tree.boxes[rows.id].lines[i], &tree.boxes[rows.id]);
-        let part = line.frags.iter().rev().find_map(|f| match f {
-            Frag::Text { x, runs, .. } if runs.first()?.glyphs.first()?.cluster as usize <= at => Some(x + x_at(runs, at)),
-            _ => None,
-        });
+        // Miejsce należy do ostatniej części, która zaczyna się przed nim.
+        let parts = line.frags.iter().filter_map(|f| if let Frag::Text { x, runs, .. } = f { Some((clusters(runs)?.0, x, runs)) } else { None });
+        let part = parts.filter(|p| p.0 <= at).max_by_key(|p| p.0).map(|(_, x, runs)| x + x_at(runs, at));
         let mut x = part.unwrap_or(b.x + b.border.left + b.padding.left);
         if at > row.end && at <= rows.text.len() {
             x += fonts.width(&rows.text[row.end..at].replace('\n', ""), &spec(&tree.boxes[rows.owner].style));
@@ -110,7 +121,8 @@ impl Page {
         let (Some(rows), Some((tree, _))) = (self.rows(n), &self.view) else { return value.len() };
         let lines = &tree.boxes[rows.id].lines;
         let i = lines.iter().rposition(|l| y >= l.y).unwrap_or(0);
-        let part = lines[i].frags.iter().find_map(|f| if let Frag::Text { x: fx, runs, .. } = f { Some(byte_at(runs, x - fx, rows.text)) } else { None });
+        let parts = lines[i].frags.iter().filter_map(|f| if let Frag::Text { x: fx, w, runs, .. } = f { Some((dist(x, (*fx, fx + w)), fx, runs)) } else { None });
+        let part = parts.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, fx, runs)| byte_at(runs, x - fx, rows.text));
         let at = part.unwrap_or(rows.list[i].start);
         if self.doc.control(n) == Some(Control::Password) {
             return value.char_indices().nth(at / '•'.len_utf8()).map_or(value.len(), |c| c.0);
@@ -292,7 +304,7 @@ impl Page {
     pub(crate) fn spot(&self, owner: Id, at: u32) -> Option<(Rect, Id)> {
         let (tree, _) = self.view.as_ref()?;
         let lines = tree.boxes.iter().enumerate().flat_map(|(i, b)| b.lines.iter().map(move |l| (i, l)));
-        let ends = |runs: &[Run]| Some((runs.first()?.glyphs.first()?.cluster, runs.last()?.glyphs.last()?.cluster));
+        let ends = |runs: &[Run]| clusters(runs).map(|(a, b)| (a as u32, b as u32));
         let mut after = None;
         for (i, l) in lines {
             for f in &l.frags {

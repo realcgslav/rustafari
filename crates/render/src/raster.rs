@@ -11,7 +11,7 @@ use rf_css::{
     Color, Len,
     style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, LineCap, LineJoin, LineStyle, RadialSize},
 };
-use rf_layout::{Frag, Id, Tree, x_at};
+use rf_layout::{Frag, Id, Tree, backwards, clusters, x_at};
 use rf_text::{Bitmap, Fonts, Run};
 use std::{
     collections::HashMap,
@@ -650,11 +650,11 @@ impl Lower<'_> {
     fn marked<'b>(&'b self, owner: Id, w: f32, runs: &'b [Run]) -> impl Iterator<Item = ((f32, f32), Color)> + use<'b> {
         let marks = self.view.marks;
         let first = marks.partition_point(|m| m.owner < owner);
-        let clusters = || runs.iter().flat_map(|r| &r.glyphs).map(|g| g.cluster);
-        let (start, end) = (clusters().next().unwrap_or(0), clusters().next_back().unwrap_or(0));
+        let (start, end) = clusters(runs).map_or((0, 0), |(a, b)| (a as u32, b as u32));
         marks[first..].iter().take_while(move |m| m.owner == owner).filter(move |m| m.from <= end && m.to > start).map(move |m| {
             let x0 = x_at(runs, m.from as usize);
-            ((x0, if m.to > end { w } else { x_at(runs, m.to as usize) } - x0), m.color)
+            let x1 = if m.to > end && !backwards(runs) { w } else { x_at(runs, m.to as usize) };
+            ((x0.min(x1), (x1 - x0).abs()), m.color)
         })
     }
 
