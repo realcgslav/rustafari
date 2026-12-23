@@ -104,7 +104,11 @@ Pomiar: `cargo run --release -p rf-js --example test262 -- ŚCIEŻKA`, klon z 20
   Licząc je jako nieudane, wynik całości to 81,9%.
 - **Znane błędy poza Intl:** kolejność działań w `super[klucz]++` (2) i realm błędu z konstruktora klasy pochodnej z innej ramki (2).
 - **Intl:** dane tylko dla en, en-GB, pl, de, fr, es, it. Inne języki dostają formaty angielskie.
-- **Odśmiecanie przy każdej okazji (`--stress`):** cały zestaw bez Intl przeszedł bez błędu pamięci; jeden test przekroczył limit czasu.
+- **Częste odśmiecanie (`--stress`):** cały zestaw bez Intl przeszedł bez błędu pamięci; jeden test przekroczył limit czasu.
+  Po ostatnich zmianach w interpreterze powtórzono tylko 2 z 32 części (2 711 testów, bez błędów).
+- **Błąd znaleziony testami wrogiego kodu:** po przerwaniu skryptu reszta mikrozadań zostawała w kolejce, więc łańcuch `r.then(f)` bez końca
+  wracał przy następnym zadaniu. Zawieszał się losowo. Teraz przerwanie opróżnia kolejkę, tak jak w V8.
+- **Znane ograniczenie:** limit czasu nie przerywa samej kompilacji. Wyrażenie z milionem dodawań (2 MB) blokuje na ok. 0,4 s.
 
 ## 32. Leniwe kompilowanie funkcji JavaScript (2026-12-23)
 
