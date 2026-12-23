@@ -2,7 +2,7 @@
 
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::NodeId;
-use rf_layout::{Frag, Kind, Tree, layout};
+use rf_layout::{Frag, Kind, Natural, Tree, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -11,7 +11,7 @@ fn page(html: &str) -> (rf_dom::Document, Tree) {
     let doc = rf_html::parse(&format!("<!doctype html><style>body{{margin:0;font:10px/20px Arial}}</style>{html}"));
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
-    let natural = |n: NodeId| doc.is_html(n, "img").then_some((200.0, 100.0));
+    let natural = |n: NodeId| doc.is_html(n, "img").then_some(Natural::fixed(200.0, 100.0));
     let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural)).unwrap();
     (doc, tree)
 }

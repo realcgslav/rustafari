@@ -130,14 +130,39 @@ pub fn collapses(w: WhiteSpace) -> bool {
     matches!(w, WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine)
 }
 
+/// Naturalne wymiary treści. Rysunek wektorowy może znać tylko proporcje albo nic.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Natural {
+    pub w: Option<f32>,
+    pub h: Option<f32>,
+    pub ratio: Option<f32>,
+}
+
+impl Natural {
+    pub fn fixed(w: f32, h: f32) -> Natural {
+        Natural { w: Some(w), h: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) }
+    }
+
+    /// Rozmiar w obszarze, który nie narzuca własnego: brakujące wymiary wynikają z proporcji albo z obszaru.
+    pub fn within(&self, area: (f32, f32)) -> (f32, f32) {
+        match (self.w, self.h, self.ratio) {
+            (Some(w), Some(h), _) => (w, h),
+            (Some(w), None, r) => (w, r.map_or(area.1, |r| w / r)),
+            (None, Some(h), r) => (r.map_or(area.0, |r| h * r), h),
+            (None, None, Some(r)) => (area.0.min(area.1 * r), area.1.min(area.0 / r)),
+            (None, None, None) => area,
+        }
+    }
+}
+
 /// Rozmiar treści zewnętrznej, np. pobranego obrazu.
-pub type Natural<'a> = &'a dyn Fn(NodeId) -> Option<(f32, f32)>;
+pub type NaturalOf<'a> = &'a dyn Fn(NodeId) -> Option<Natural>;
 
 pub struct Builder<'a> {
     pub doc: &'a Document,
     pub cascade: &'a mut Cascade,
     pub state: &'a State,
-    pub natural: Natural<'a>,
+    pub natural: NaturalOf<'a>,
     boxes: Vec<Box>,
     quotes: usize,
     counters: Vec<Counter>,
@@ -151,7 +176,7 @@ struct Counter {
     value: i32,
 }
 
-pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natural) -> Option<Tree> {
+pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf) -> Option<Tree> {
     let html = doc.children(NodeId::ROOT).find(|&n| doc.element_name(n).is_some())?;
     let mut b = Builder { doc, cascade, state, natural, boxes: Vec::new(), quotes: 0, counters: Vec::new(), level: 0 };
     let style = b.cascade.style(doc, html, None, state);
@@ -328,7 +353,16 @@ impl Builder<'_> {
             }
             let id = self.push(Some(n), style, Kind::Replaced, vec![]);
             let default = if tag == "img" { (0.0, 0.0) } else { (300.0, 150.0) };
-            self.boxes[id].natural = Some(natural.unwrap_or(default));
+            self.boxes[id].natural = Some(match natural {
+                // Znane są same proporcje: szerokość wynika z miejsca, a wysokość z niej.
+                Some(Natural { w: None, h: None, ratio: Some(r) }) => {
+                    let style = Rc::make_mut(&mut self.boxes[id].style);
+                    style.aspect_ratio = style.aspect_ratio.or(Some(r));
+                    (0.0, 0.0)
+                }
+                Some(n) => n.within((300.0, 150.0)),
+                None => default,
+            });
             out.push(id);
             return;
         }

@@ -1,7 +1,7 @@
 use rf_css::{
-    Cascade, Color, Paint, Pseudo, Sheet, State, Style,
+    Cascade, Color, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
-    style::{Align, BorderStyle, Display, GridLine, Image, Size, Track},
+    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, Size, Track},
 };
 use rf_dom::{Document, NodeId};
 use std::rc::Rc;
@@ -189,4 +189,26 @@ fn zapytania_o_media() {
         assert!(!media(q, vp), "{q}");
     }
     assert!(supports("(display: flex) and (not (display: foo))") && supports("selector(:has(a))") && !supports("(foo: bar)"));
+}
+
+#[test]
+fn svg_i_maski() {
+    let s = style("<svg width=10 fill=red stroke-width=3 font-size=20><g id=t stroke='url(#a) blue' width=5 stroke-dasharray='1,2 3'>", "g { fill: currentColor; stroke-width: 2 }");
+    assert_eq!((&s.rare.fill, &s.rare.stroke_width, s.font_size), (&Fill::Paint(Paint::Current), &Len::px(2.0), 20.0));
+    assert_eq!(s.rare.stroke, Fill::Url("a".into(), Some(Paint::Color(Color::rgb(0, 0, 255)))));
+    assert_eq!((s.rare.dashes.as_ref().unwrap().len(), &s.width), (3, &Size::Auto));
+    // Atrybut jest słabszy od arkusza, a rozmiar w pikselach ma tylko zewnętrzny `<svg>`.
+    let s = style("<svg id=t width=10 height=50% fill=red>", "svg { fill: lime }");
+    assert_eq!((px(&s.width), px(&s.height), &s.rare.fill), (10.0, 50.0, &Fill::Paint(Paint::Color(LIME))));
+
+    let s = style("<i id=t>", "i { -webkit-mask: url(a.svg) center / contain no-repeat, linear-gradient(#000 0 0) content-box exclude }");
+    let r = &s.rare;
+    assert_eq!(r.mask_image.as_ref().unwrap()[0], Image::Url("a.svg".into()));
+    assert_eq!((r.mask_size.as_ref().unwrap()[0].clone(), r.mask_repeat.as_ref().unwrap()[0]), (BgSize::Contain, (false, false)));
+    assert_eq!((r.mask_clip.as_ref().unwrap()[1], r.mask_composite.as_ref().unwrap()[1]), (BgBox::Content, Composite::Exclude));
+    let s = style("<i id=t>", "i { mask-image: url(b.svg); mask-size: 1em } #t { mask: none; fill: red; fill: initial }");
+    assert_eq!(s.rare, Rc::default(), "powrót do wartości początkowych");
+    // Dziecko nie dziedziczy maski, ale dziedziczy wypełnienie.
+    let s = style("<div><i id=t>", "div { mask-image: url(b.svg); fill: red }");
+    assert_eq!((&s.rare.mask_image, &s.rare.fill), (&None, &Fill::Paint(Paint::Color(RED))));
 }

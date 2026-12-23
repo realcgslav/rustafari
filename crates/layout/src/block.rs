@@ -307,6 +307,10 @@ impl Layout<'_> {
             (Some(w), Some(h)) => (w, h),
             (Some(w), None) => (w, ratio.map_or(nh, |r| w / r)),
             (None, Some(h)) => (ratio.map_or(nw, |r| h * r), h),
+            (None, None) if nw == 0.0 && nh == 0.0 && ratio.is_some() => {
+                let w = base_w.map_or(0.0, |b| (b - ew - self.tree.boxes[id].margin.h()).max(0.0));
+                (w, w / ratio.unwrap())
+            }
             (None, None) => (nw, if s.aspect_ratio.is_some() { nw / ratio.unwrap() } else { nh }),
         };
         // Ograniczenie jednego wymiaru zmienia drugi, jeśli autor go nie ustalił.

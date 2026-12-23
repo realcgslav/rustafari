@@ -8,14 +8,14 @@ mod table;
 mod tree;
 
 pub use inline::{Frag, Line, spec};
-pub use tree::{Box, Edges, Id, Kind, Natural, Rule, Tree};
+pub use tree::{Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree};
 
 use rf_css::{Cascade, State};
 use rf_dom::{Document, NodeId};
 use rf_text::Fonts;
 
 /// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów.
-pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: Natural) -> Option<Tree> {
+pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf) -> Option<Tree> {
     let viewport = cascade.viewport;
     let tree = tree::build(doc, cascade, state, natural)?;
     let buttons = doc

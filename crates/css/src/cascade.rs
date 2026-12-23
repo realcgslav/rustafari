@@ -7,7 +7,7 @@ use crate::{
     style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Style, Vars},
     values::Units,
 };
-use rf_dom::{Document, FastMap, Name, NodeId, Quirks};
+use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -205,7 +205,7 @@ impl Cascade {
         }
         let (hints, inline) = match pseudo {
             None if selector::is_html(doc, n) => (hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
-            None => (String::new(), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
+            None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             Some(_) => (String::new(), ""),
         };
         let parent = parent.unwrap_or(&self.root).clone();
@@ -468,6 +468,33 @@ fn layer_ranks(sheets: &[Rc<Sheet>]) -> Vec<Vec<u32>> {
     sorted.sort_by_key(|n| key(n));
     let rank = |n: String| sorted.iter().position(|s| **s == n).unwrap() as u32;
     sheets.iter().enumerate().map(|(si, s)| s.layers.iter().map(|l| rank(full(si, l))).collect()).collect()
+}
+
+/// Atrybuty prezentacyjne SVG zapisane jako CSS.
+fn svg_hints(doc: &Document, n: NodeId) -> String {
+    const NAMES: &[&str] = &[
+        "fill", "fill-opacity", "fill-rule", "clip-rule", "clip-path", "mask", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap",
+        "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering", "text-anchor",
+        "marker-start", "marker-mid", "marker-end", "stop-color", "stop-opacity", "dominant-baseline", "alignment-baseline", "mask-type",
+        "color", "opacity", "display", "visibility", "overflow", "transform-origin", "pointer-events", "text-decoration", "direction",
+        "font-family", "font-style", "font-weight",
+    ];
+    const LENGTHS: &[&str] = &["font-size", "letter-spacing", "word-spacing"];
+    let mut out = String::new();
+    if doc.ns(n) != Some(Ns::Svg) {
+        return out;
+    }
+    // Rozmiar z atrybutów ma tylko `<svg>` leżący w HTML. W środku rysunku liczy go sam SVG.
+    let outer = doc.tag(n) == Some("svg") && doc.parent(n).is_none_or(|p| doc.ns(p) != Some(Ns::Svg));
+    for (name, v) in doc.attrs(n) {
+        let (name, v) = (doc.names.str(name), v.trim());
+        let sized = LENGTHS.contains(&name) || outer && matches!(name, "width" | "height");
+        if (sized || NAMES.contains(&name)) && !v.contains([';', '{', '}', '!']) {
+            let unit = if sized && v.parse::<f32>().is_ok() { "px" } else { "" };
+            out += &format!("{name}:{v}{unit};");
+        }
+    }
+    out
 }
 
 /// Dawne atrybuty wyglądu (`bgcolor`, `width`, `align`) zapisane jako CSS.
