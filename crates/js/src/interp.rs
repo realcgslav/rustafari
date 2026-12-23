@@ -156,6 +156,9 @@ pub struct Vm {
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
     pub(crate) can_block: bool,
+    /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
+    pub(crate) data: Option<Rc<dyn std::any::Any>>,
+    pub(crate) host: Option<Rc<dyn crate::object::Embedder>>,
 }
 
 const FUEL: i32 = 5_000;
@@ -548,7 +551,7 @@ impl Vm {
     /// Odśmiecanie na żądanie, np. gdy karta trafia w tło.
     pub fn collect_garbage(&mut self) {
         let Vm {
-            heap, stack, top, frames, cur, realms, jobs, modules, handles, weak, rejections, symbols, kept, ..
+            heap, stack, top, frames, cur, realms, jobs, modules, handles, weak, rejections, symbols, kept, host, ..
         } = self;
         let roots = |m: &mut Marker, h: &Heap| {
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
@@ -596,11 +599,14 @@ impl Vm {
                 m.str(y);
             }
         };
-        let registries = heap.collect(roots);
+        let registries = heap.collect(roots, host.as_deref());
         for v in weak.borrow_mut().vals.iter_mut() {
             if !heap.is_marked(v.0) {
                 *v = (Value::UNDEFINED, v.1);
             }
+        }
+        if let Some(h) = host {
+            h.swept(&|o| heap.is_marked(o.into()));
         }
         for r in registries {
             if let Kind::Registry(d) = &mut self.heap.objs[r.0].kind

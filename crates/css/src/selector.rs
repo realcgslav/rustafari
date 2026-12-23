@@ -1,7 +1,7 @@
 //! Selektory: parsowanie i dopasowanie do DOM.
 
 use crate::lexer::{Lexer, Token};
-use rf_dom::{Document, FastHasher, Name, NodeId, Ns};
+use rf_dom::{Document, FastHasher, Name, NodeData, NodeId, Ns};
 use std::{hash::Hasher, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -49,6 +49,8 @@ pub enum Simple {
     Has(Box<[(Comb, Selector)]>),
     Nth { a: i32, b: i32, last: bool, of_type: bool },
     Root,
+    /// `:scope`: element, od którego zaczęło się szukanie, a w arkuszu korzeń.
+    Scope,
     Empty,
     Link,
     Hover,
@@ -207,6 +209,19 @@ pub struct State {
     pub focus: Option<NodeId>,
     /// Czy pokazać obrys fokusu: po przejściu klawiaturą i w polach tekstowych.
     pub focus_visible: bool,
+    /// Element, na którym wywołano `querySelector`.
+    pub scope: Option<NodeId>,
+}
+
+/// Nazwa, od której zależy selektor.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Mention<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Attr(&'a str),
+    Tag(&'a str),
+    /// Położenie wśród rodzeństwa albo brak dzieci.
+    Place,
 }
 
 /// Gdzie szukać elementów, które może zmienić stan innego elementu.
@@ -444,7 +459,8 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
     let index = |a, b, last, of_type| Some(Simple::Nth { a, b, last, of_type });
     let Some(args) = args else {
         return match name {
-            "root" | "scope" => Some(Simple::Root),
+            "root" => Some(Simple::Root),
+            "scope" => Some(Simple::Scope),
             "host" => Some(Simple::Host { list: Rc::new([]), context: false }),
             "empty" => Some(Simple::Empty),
             "first-child" => index(0, 1, false, false),
@@ -589,6 +605,39 @@ impl Selector {
 }
 
 impl Selector {
+    /// Wylicza nazwy, od których zależy selektor, i jak daleko od elementu sięga zmiana każdej z nich.
+    /// `Reach::Descendants` oznacza element z potomkami, bo style i tak się dziedziczą.
+    pub fn mentions<'a>(&'a self, base: Reach, f: &mut dyn FnMut(Mention<'a>, Reach)) {
+        for (i, part) in self.parts.iter().enumerate() {
+            let before = &self.parts[..i];
+            let reach = base.max(if before.iter().any(|p| matches!(p.comb, Comb::Slot | Comb::Host)) {
+                Reach::Document
+            } else if before.iter().any(|p| matches!(p.comb, Comb::Next | Comb::Later)) {
+                Reach::Siblings
+            } else {
+                Reach::Descendants
+            });
+            for s in &part.simples {
+                match s {
+                    Simple::Id(n) => f(Mention::Id(n), reach),
+                    Simple::Class(n) => f(Mention::Class(n), reach),
+                    Simple::Tag(n) => f(Mention::Tag(n), reach),
+                    Simple::Attr { name, .. } => f(Mention::Attr(name), reach),
+                    Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().for_each(|s| s.mentions(reach, f)),
+                    Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Document, f)),
+                    Simple::Nth { .. } | Simple::Empty => f(Mention::Place, reach),
+                    Simple::Link => f(Mention::Attr("href"), reach),
+                    Simple::Checked => ["checked", "selected", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
+                    Simple::Disabled | Simple::Enabled => f(Mention::Attr("disabled"), reach),
+                    Simple::PlaceholderShown => ["placeholder", "value", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
+                    Simple::Part(_) => f(Mention::Attr("part"), Reach::Document),
+                    Simple::HasSlotted => f(Mention::Attr("slot"), Reach::Document),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Czy wynik zależy od stanu, który zmienia użytkownik: wskazania, fokusu, zaznaczenia lub wpisanego tekstu.
     pub fn is_dynamic(&self) -> bool {
         self.parts.iter().flat_map(|p| &p.simples).any(Simple::is_dynamic)
@@ -688,7 +737,8 @@ impl Simple {
                 let diff = count - b;
                 if *a == 0 { diff == 0 } else { diff % a == 0 && diff / a >= 0 }
             }
-            Simple::Root => doc.parent(n) == Some(NodeId::ROOT),
+            Simple::Root => doc.parent(n).is_some_and(|p| doc.data(p) == NodeData::Document),
+            Simple::Scope => state.scope.map_or_else(|| doc.parent(n) == Some(NodeId::ROOT), |s| s == n),
             Simple::Empty => doc.children(n).all(|c| doc.element_name(c).is_none() && doc.text(c).is_none_or(str::is_empty)),
             Simple::Link => is(&["a", "area"]) && doc.attr(n, "href").is_some(),
             Simple::Hover => contains(doc, n, state.hover),

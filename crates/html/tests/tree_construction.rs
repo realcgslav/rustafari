@@ -1,6 +1,6 @@
 //! Testy budowy drzewa z web-platform-tests (`tests/data`).
 
-use rf_dom::{Document, NodeData, NodeId, Ns, Quirks};
+use rf_dom::{Document, NodeData, NodeId, Ns};
 use rf_html::Parser;
 use std::{fmt::Write, fs, panic};
 
@@ -66,6 +66,7 @@ fn dump(d: &Document, n: NodeId, depth: usize, out: &mut String) {
                     Ns::Html => "",
                     Ns::Svg => "svg ",
                     Ns::MathMl => "math ",
+                    Ns::Other => unreachable!(),
                 };
                 writeln!(out, "| {pad}<{prefix}{}>", d.names.str(name)).unwrap();
                 let mut attrs: Vec<(String, &str)> = d
@@ -84,11 +85,11 @@ fn dump(d: &Document, n: NodeId, depth: usize, out: &mut String) {
                 for (k, v) in attrs {
                     writeln!(out, "| {pad}  {k}=\"{v}\"").unwrap();
                 }
-                let template = d.is_html(c, "template");
-                if template {
+                if d.is_html(c, "template") {
                     writeln!(out, "| {pad}  content").unwrap();
+                    d.contents(c).into_iter().for_each(|t| dump(d, t, depth + 2, out));
                 }
-                dump(d, c, depth + 1 + template as usize, out);
+                dump(d, c, depth + 1, out);
             }
         }
     }
@@ -103,13 +104,12 @@ fn run(c: &Case, scripting: bool) -> String {
                 Some(("math", t)) => (Ns::MathMl, t),
                 _ => (Ns::Html, ctx.as_str()),
             };
-            Parser::fragment(&c.data, ns, tag, Quirks::No, scripting)
+            Parser::fragment(Document::new(), &c.data, ns, tag, scripting)
         }
     };
     while p.run().is_some() {}
-    let root = if c.context.is_some() { p.doc.first_child(NodeId::ROOT).unwrap() } else { NodeId::ROOT };
     let mut out = String::new();
-    dump(&p.doc, root, 0, &mut out);
+    dump(&p.doc, p.root, 0, &mut out);
     out.trim_end_matches('\n').to_owned()
 }
 

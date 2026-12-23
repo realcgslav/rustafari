@@ -91,6 +91,31 @@ impl Tokenizer {
         self.input.insert_str(self.pos, &normalize_newlines(s));
     }
 
+    /// Ile bajtów wejścia zostało.
+    pub fn left(&self) -> usize {
+        self.input.len() - self.pos
+    }
+
+    /// Jak `next`, ale nie wychodzi poza miejsce, za którym zostaje `mark` bajtów. Niepełny token czeka na resztę wejścia.
+    pub fn next_before(&mut self, cdata: bool, mark: usize) -> Option<Token> {
+        let old = (self.pos, self.content);
+        if self.left() <= mark {
+            return None;
+        }
+        let token = self.next(cdata);
+        if self.left() >= mark && !(mark == 0 && self.left() == 0 && !self.input.ends_with('>') && !matches!(token, Token::Text(_))) {
+            return Some(token);
+        }
+        // Zwykły tekst można oddać do granicy, a resztę potraktować jako dalszy ciąg.
+        (self.pos, self.content) = old;
+        let end = self.input.len() - mark;
+        if self.content == Content::Data && self.peek() != Some(b'<') && self.input.is_char_boundary(end) && !self.input[old.0..end].contains('&') {
+            self.pos = end;
+            return Some(Token::Text(self.input[old.0..end].to_owned()));
+        }
+        None
+    }
+
     fn rest(&self) -> &str {
         &self.input[self.pos..]
     }

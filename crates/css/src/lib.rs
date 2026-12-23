@@ -2,6 +2,7 @@
 
 pub mod cascade;
 pub mod color;
+mod computed;
 pub mod font;
 pub mod lexer;
 pub mod selector;
@@ -11,6 +12,7 @@ pub mod values;
 
 pub use cascade::Cascade;
 pub use color::{Color, Paint};
+pub use computed::{number, px};
 pub use selector::{Pseudo, State};
 pub use sheet::Sheet;
 pub use style::Style;

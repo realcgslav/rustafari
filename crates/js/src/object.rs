@@ -79,6 +79,8 @@ pub enum Kind {
     VarObj,
     RawJson,
     Host(Box<HostData>),
+    /// Rzecz gospodarza opisana rodzajem i numerem, np. węzeł DOM. Nic nie alokuje.
+    Foreign(u32, u32),
     Intl(Box<crate::builtins::intl::IntlData>),
     DisposeStack(DisposeStack),
 }
@@ -401,6 +403,16 @@ pub trait HostClass {
     fn writable(&self) -> bool {
         false
     }
+    /// Pokazuje odśmiecaczowi wartości JS trzymane w danych obiektu.
+    fn trace(&self, data: &dyn Any, m: &mut Marker) {}
+}
+
+/// Gospodarz, który sam wie, że niektóre obiekty trzymają przy życiu inne, np. węzły jednego drzewa.
+pub trait Embedder {
+    /// Zaznacza to, co wynika z już zaznaczonych obiektów. `true`, gdy coś przybyło; wtedy silnik zapyta ponownie.
+    fn trace(&self, m: &mut Marker) -> bool;
+    /// Koniec odśmiecania. `live` mówi, które obiekty przeżyły; numery pozostałych dostaną nowe obiekty.
+    fn swept(&self, live: &dyn Fn(ObjId) -> bool);
 }
 
 // ----- mapy i zbiory -----
@@ -623,6 +635,7 @@ impl Kind {
                 }
             }
             Kind::RegExp(r) => m.str(r.source.0),
+            Kind::Host(h) => h.class.trace(&*h.data, m),
             Kind::Map(t) | Kind::Set(t) => {
                 for (k, v) in t.entries() {
                     m.value(k);
