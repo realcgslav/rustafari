@@ -66,7 +66,7 @@ fn meta(src: &str) -> Meta {
     let Some((y, _)) = r.split_once("---*/") else { return m };
     let mut key = "";
     let (mut phase, mut kind) = (String::new(), String::new());
-    for l in y.lines() {
+    for l in y.split(['\n', '\r']) {
         let indented = l.starts_with([' ', '\t']);
         let t = l.trim();
         let mut item = t.strip_prefix("- ");

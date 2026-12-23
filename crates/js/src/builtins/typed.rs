@@ -344,9 +344,13 @@ fn new_buffer(vm: &mut Vm, a: Args, shared: bool) -> JsResult {
             max = Some(vm.to_index(m)?);
         }
     }
+    let too_big = |vm: &mut Vm| Err(vm.range_error(&format!("Invalid {name} max length")));
+    if max.is_some_and(|m| n > m) {
+        return too_big(vm);
+    }
     let p = vm.proto_from_ctor(a.new_target, if shared { I::SharedArrayBufferProto } else { I::ArrayBufferProto })?;
-    if max.is_some_and(|m| n > m || m > 1 << 40) {
-        return Err(vm.range_error(&format!("Invalid {name} max length")));
+    if max.is_some_and(|m| m > 1 << 40) {
+        return too_big(vm);
     }
     let data = vm.alloc_bytes(n)?;
     Ok(vm.new_buffer(p, data, max, shared).into())
@@ -558,6 +562,9 @@ fn copy(vm: &mut Vm, from: ObjId, i: usize, to: ObjId, j: usize, n: usize) {
     let n = n
         .min(vm.view_len(s).unwrap_or(0).saturating_sub(i))
         .min(vm.view_len(d).unwrap_or(0).saturating_sub(j));
+    if n == 0 {
+        return;
+    }
     let a = s.offset + i * es.size();
     let b = d.offset + j * ed.size();
     let (sb, db) = (s.buf, d.buf);
@@ -838,9 +845,11 @@ fn arrays(vm: &mut Vm) {
             }),
             ("filter", 1, |vm, a| {
                 let mut keep = Vec::new();
-                each(vm, a, "filter", false, &mut |vm, i, _, y, _| {
+                each(vm, a, "filter", false, &mut |vm, _, v, y, _| {
                     if y {
-                        keep.extend(a.this.as_obj().and_then(|o| vm.raw_at(o, i)).map(|r| r.1));
+                        // Surowe bajty nie wymagają trzymania liczb BigInt przy życiu.
+                        let e = a.this.as_obj().map(|o| elem(vm, o));
+                        keep.push(e.filter(|_| !v.is_undefined()).and_then(|e| vm.to_raw(e, v).ok()));
                     }
                     None
                 })?;
@@ -848,7 +857,7 @@ fn arrays(vm: &mut Vm) {
                 let e = elem(vm, o);
                 let r = species(vm, o, &[Value::num(n as f64)])?;
                 for (i, raw) in keep.into_iter().enumerate() {
-                    let v = vm.load(e, raw);
+                    let v = raw.map_or(Value::UNDEFINED, |raw| vm.load(e, raw));
                     vm.typed_set(r, Some(i), v)?;
                 }
                 Ok(r.into())
@@ -983,6 +992,13 @@ fn arrays(vm: &mut Vm) {
                 }
                 let r = same_kind(vm, o, n)?;
                 copy(vm, o, 0, r, 0, n);
+                // Konwersje mogły skrócić bufor, a brakujące elementy to undefined.
+                for j in vm.typed_len(o).unwrap_or(0)..n {
+                    if j != i as usize {
+                        let none = vm.to_raw(e, Value::UNDEFINED)?;
+                        vm.put_raw(r, j, none);
+                    }
+                }
                 vm.put_raw(r, i as usize, raw);
                 Ok(r.into())
             }),
@@ -1342,12 +1358,12 @@ fn data_view(vm: &mut Vm) {
             }),
             ("byteLength", |vm, a| {
                 let o = this_view(vm, a)?;
-                Ok(Value::num(view_bytes(vm, o)? as f64))
+                Ok(Value::num(vm.typed_len(o).unwrap_or(0) as f64))
             }),
             ("byteOffset", |vm, a| {
                 let o = this_view(vm, a)?;
-                view_bytes(vm, o)?;
-                Ok(vm.view(o).map_or(Value::ZERO, |t| Value::num(t.offset as f64)))
+                let gone = vm.typed_len(o).is_none();
+                Ok(vm.view(o).filter(|_| !gone).map_or(Value::ZERO, |t| Value::num(t.offset as f64)))
             }),
         ],
     );
@@ -1534,6 +1550,7 @@ fn integer_raw(vm: &mut Vm, e: Elem, v: Value) -> JsResult<[u8; 8]> {
 fn atomic_raw(vm: &mut Vm, o: ObjId, i: usize) -> JsResult<[u8; 8]> {
     match vm.raw_at(o, i) {
         Some((_, raw)) => Ok(raw),
+        None if vm.typed_len(o).is_some() => Err(vm.range_error("Invalid atomic access index")),
         None => Err(vm.type_error("Cannot perform Atomics operation on a detached ArrayBuffer")),
     }
 }

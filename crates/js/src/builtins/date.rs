@@ -301,7 +301,7 @@ fn set_fields(vm: &mut Vm, a: Args, first: usize, count: usize, utc: bool) -> Js
 }
 
 fn year(y: i64) -> String {
-    if y < 0 { format!("-{:06}", -y) } else { format!("{y:04}") }
+    if y < 0 { format!("-{:04}", -y) } else { format!("{y:04}") }
 }
 fn iso(t: f64) -> String {
     let p = parts(t);
@@ -370,6 +370,9 @@ pub(crate) fn zone_name(abbr: &str) -> String {
 fn parse(vm: &mut Vm, s: View) -> f64 {
     let (a, b) = crate::string::trim(s, true, true);
     let b: Vec<u8> = s.slice(a, b).iter().map(|c| u8::try_from(c).unwrap_or(b'?')).collect();
+    if b.starts_with(b"-000000") {
+        return f64::NAN;
+    }
     let (t, local) = match parse_iso(&b).or_else(|| parse_loose(&b)) {
         Some(x) => x,
         None => return f64::NAN,

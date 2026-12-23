@@ -7,7 +7,7 @@ use crate::string::{MAX_LEN, StrBuf};
 use crate::value::StrId;
 use std::cmp::Ordering;
 
-const MAX_SAFE: f64 = 9007199254740991.0;
+pub(crate) const MAX_SAFE: f64 = 9007199254740991.0;
 
 pub(crate) fn init(vm: &mut Vm) {
     let p = vm.intr(I::ArrayProto);
@@ -100,9 +100,17 @@ pub(crate) fn init(vm: &mut Vm) {
             ("reduce", 1, |vm, a| reduce(vm, a, false)),
             ("reduceRight", 1, |vm, a| reduce(vm, a, true)),
             ("toReversed", 0, |vm, a| {
-                let mut v = copy_all(vm, a)?;
-                v.reverse();
-                Ok(vm.new_array(v).into())
+                let (o, n) = this_len(vm, a)?;
+                if dense(vm, o) {
+                    let mut v = copy_of(vm, o, n)?;
+                    v.reverse();
+                    return Ok(vm.new_array(v).into());
+                }
+                // Gettery strony widzą kolejność od końca.
+                copy_with(vm, n, |vm, i| {
+                    let k = vm.num_key(n - 1.0 - i);
+                    vm.get(o, k)
+                })
             }),
             ("toSorted", 1, |vm, a| {
                 let cmp = comparator(vm, a)?;
@@ -128,9 +136,19 @@ pub(crate) fn init(vm: &mut Vm) {
                 if i < 0.0 || i >= n {
                     return Err(vm.range_error("Invalid index"));
                 }
-                let mut v = copy_of(vm, o, n)?;
-                v[i as usize] = a.at(vm, 1);
-                Ok(vm.new_array(v).into())
+                let x = a.at(vm, 1);
+                if dense(vm, o) {
+                    let mut v = copy_of(vm, o, n)?;
+                    v[i as usize] = x;
+                    return Ok(vm.new_array(v).into());
+                }
+                copy_with(vm, n, |vm, j| {
+                    if i == j {
+                        return Ok(x);
+                    }
+                    let k = vm.num_key(j);
+                    vm.get(o, k)
+                })
             }),
         ],
     );
@@ -338,7 +356,7 @@ fn from(vm: &mut Vm, a: Args) -> JsResult {
 
 /// `Array.fromAsync` co chwilę czeka na wartości, więc najprościej zapisać ją
 /// jako funkcję asynchroniczną w JS. Kompiluje się przy pierwszym użyciu.
-const FROM_ASYNC: &str = "(fail, isCtor, define, wrap, asyncIt, syncIt) => async (C, items, mapfn, thisArg) => {
+const FROM_ASYNC: &str = "'use strict'; (fail, isCtor, define, wrap, asyncIt, syncIt) => async (C, items, mapfn, thisArg) => {
     const mapping = mapfn !== undefined;
     if (mapping && typeof mapfn !== 'function') fail(mapfn);
     let ma = items[asyncIt], ms;
@@ -921,6 +939,20 @@ fn copy_of(vm: &mut Vm, o: ObjId, n: f64) -> JsResult<Vec<Value>> {
     }
     Ok(out)
 }
+/// Nowa tablica z elementami podanymi przez `f`.
+fn copy_with(vm: &mut Vm, n: f64, mut f: impl FnMut(&mut Vm, f64) -> JsResult) -> JsResult {
+    let out = array_create(vm, n)?;
+    vm.root(out.into());
+    let mut i = 0.0;
+    while i < n {
+        let v = f(vm, i)?;
+        let k = vm.num_key(i);
+        vm.create_data_or_throw(out, k, v)?;
+        i += 1.0;
+        vm.tick()?;
+    }
+    Ok(out.into())
+}
 fn copy_all(vm: &mut Vm, a: Args) -> JsResult<Vec<Value>> {
     let (o, n) = this_len(vm, a)?;
     copy_of(vm, o, n)
@@ -1027,6 +1059,9 @@ pub(crate) fn comparator(vm: &mut Vm, a: Args) -> JsResult {
 fn sort(vm: &mut Vm, a: Args) -> JsResult {
     let cmp = comparator(vm, a)?;
     let (o, n) = this_len(vm, a)?;
+    if n == 1.0 {
+        return Ok(o.into());
+    }
     let mut v = Vec::new();
     let mut i = 0.0;
     while i < n {
@@ -1054,9 +1089,7 @@ fn sort(vm: &mut Vm, a: Args) -> JsResult {
     }
     while i < n {
         let k = vm.num_key(i);
-        if vm.has_property(o, k)? {
-            vm.delete_or_throw(o, k)?;
-        }
+        vm.delete_or_throw(o, k)?;
         i += 1.0;
         vm.tick()?;
     }

@@ -38,14 +38,16 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("try", 1, |vm, a| {
                 let c = this_ctor(vm, a, "try")?;
-                let cap = vm.new_capability(c.into())?;
                 let args = a.rest(vm, 1);
                 match vm.call(a.at(vm, 0), Value::UNDEFINED, &args) {
-                    Ok(v) => vm.cap_resolve(&cap, v)?,
-                    Err(e) if e.0.is_empty() => return Err(e),
-                    Err(e) => vm.cap_reject(&cap, e.0)?,
+                    Ok(v) => promise_resolve(vm, c, v),
+                    Err(e) if e.0.is_empty() => Err(e),
+                    Err(e) => {
+                        let cap = vm.new_capability(c.into())?;
+                        vm.cap_reject(&cap, e.0)?;
+                        Ok(cap.promise)
+                    }
                 }
-                Ok(cap.promise)
             }),
         ],
     );

@@ -269,6 +269,9 @@ pub enum HelperKind {
     Concat,
     Zip,
     ZipKeyed,
+    Chunks,
+    /// Okna przesuwne; `mode` 1 oddaje też niepełne.
+    Windows,
 }
 pub struct Helper {
     pub kind: HelperKind,

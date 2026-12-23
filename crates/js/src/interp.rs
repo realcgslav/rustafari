@@ -274,7 +274,11 @@ impl Vm {
                     }
                     if !ctor && tpl.is_class {
                         let name = self.key_text(tpl.name);
-                        return Err(self.type_error(&format!("Class constructor {name} cannot be invoked without 'new'")));
+                        // Błąd pochodzi z realmu klasy, a nie wywołującego.
+                        let old = std::mem::replace(&mut self.realm, realm as usize);
+                        let e = self.type_error(&format!("Class constructor {name} cannot be invoked without 'new'"));
+                        self.realm = old;
+                        return Err(e);
                     }
                     let code = self.code_of(&tpl)?;
                     let base = at + 2;

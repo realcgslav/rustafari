@@ -700,12 +700,24 @@ impl Vm {
         Ok(r)
     }
     pub(crate) fn unpack_result(&mut self, r: Value) -> JsResult<Option<Value>> {
+        match self.unpack_done(r)? {
+            Some(o) => self.get(o, atoms::value).map(Some),
+            None => Ok(None),
+        }
+    }
+    /// Obiekt wyniku, o ile iterator się nie skończył.
+    fn unpack_done(&mut self, r: Value) -> JsResult<Option<ObjId>> {
         let Some(o) = r.as_obj() else { return Err(self.iter_result_error(r)) };
         let done = self.get(o, atoms::done)?;
-        if self.truthy(done) {
-            return Ok(None);
+        Ok((!self.truthy(done)).then_some(o))
+    }
+    /// Pomija jeden element bez czytania jego wartości; fałsz oznacza koniec.
+    pub(crate) fn iter_skip(&mut self, i: &mut Iter) -> JsResult<bool> {
+        if i.next.is_empty() {
+            return Ok(self.iter_next(i)?.is_some());
         }
-        self.get(o, atoms::value).map(Some)
+        let r = self.call(i.next, i.it, &[])?;
+        Ok(self.unpack_done(r)?.is_some())
     }
     pub(crate) fn iter_close(&mut self, i: &Iter) -> JsResult<()> {
         let Some(o) = i.it.as_obj() else { return Ok(()) };

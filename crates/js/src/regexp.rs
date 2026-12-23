@@ -1341,7 +1341,9 @@ impl Program {
             if !self.sticky
                 && let Some(f) = &self.first
             {
-                while at < s.len() && !f.has(s.at(at)) {
+                // W trybie `u` dopasowanie nie może zacząć się w środku pary zastępczej.
+                let mid = |i: usize| self.unicode && i > start && is_low(s.at(i)) && is_high(s.at(i - 1));
+                while at < s.len() && (!f.has(s.at(at)) || mid(at)) {
                     at += 1;
                 }
                 if at >= s.len() {

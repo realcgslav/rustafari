@@ -1,5 +1,6 @@
 //! Iteratory wbudowane, `Iterator` z metodami pomocniczymi i obiekty generatorów.
 
+use super::array::MAX_SAFE;
 use super::*;
 use crate::interp::Iter;
 use crate::interp::GenOut;
@@ -10,16 +11,19 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.methods(
         p,
         &[
+            ("chunks", 1, |vm, a| grouped(vm, a, HelperKind::Chunks)),
             ("drop", 1, |vm, a| counted(vm, a, HelperKind::Drop)),
             ("every", 1, |vm, a| walk(vm, a, Walk::Every)),
             ("filter", 1, |vm, a| mapped(vm, a, HelperKind::Filter)),
             ("find", 1, |vm, a| walk(vm, a, Walk::Find)),
             ("flatMap", 1, |vm, a| mapped(vm, a, HelperKind::FlatMap)),
             ("forEach", 1, |vm, a| walk(vm, a, Walk::Each)),
+            ("includes", 1, includes),
             ("map", 1, |vm, a| mapped(vm, a, HelperKind::Map)),
             ("reduce", 1, reduce),
             ("some", 1, |vm, a| walk(vm, a, Walk::Some)),
             ("take", 1, |vm, a| counted(vm, a, HelperKind::Take)),
+            ("windows", 1, |vm, a| grouped(vm, a, HelperKind::Windows)),
             ("toArray", 0, |vm, a| {
                 let o = this_obj(vm, a)?;
                 let mut it = vm.iter_direct(o)?;
@@ -253,7 +257,6 @@ impl Vm {
         match &mut **state {
             IterState::Array { target, pos, kind } => {
                 let (t, i, kind) = (*target, *pos, *kind);
-                *pos += 1.0;
                 let Some(t) = t.as_obj() else { return Ok(None) };
                 let n = if let Kind::Typed(_) = self.heap.objs[t.0].kind {
                     match self.typed_len(t) {
@@ -265,6 +268,9 @@ impl Vm {
                 };
                 if i >= n {
                     return self.iter_done(o, 0);
+                }
+                if let Some(IterState::Array { pos, .. }) = self.iter_state(o) {
+                    *pos = i + 1.0;
                 }
                 if kind == 0 {
                     return Ok(Some(Value::num(i)));
@@ -396,7 +402,7 @@ fn counted(vm: &mut Vm, a: Args, kind: HelperKind) -> JsResult {
     let o = this_obj(vm, a)?;
     let v = a.at(vm, 0);
     let n = vm.to_number(v).and_then(|f| {
-        if f.is_nan() || f.trunc() < 0.0 {
+        if f.is_nan() || f.trunc() < 0.0 || f.is_finite() && f > MAX_SAFE {
             let t = vm.brief(v);
             return Err(vm.range_error(&format!("{t} must be positive")));
         }
@@ -410,12 +416,104 @@ fn counted(vm: &mut Vm, a: Args, kind: HelperKind) -> JsResult {
     let h = new_helper(kind, it, Value::UNDEFINED, n);
     helper_obj(vm, h)
 }
+/// `chunks` i `windows`: rozmiar musi być liczbą całkowitą od 1 do 2^32 - 1.
+fn grouped(vm: &mut Vm, a: Args, kind: HelperKind) -> JsResult {
+    let o = this_obj(vm, a)?;
+    let v = a.at(vm, 0);
+    let t = vm.brief(v);
+    let mut bad = match v.as_num() {
+        Some(n) if n.fract() == 0.0 && !(1.0..=4294967295.0).contains(&n) => {
+            Some(vm.range_error(&format!("{t} is not a valid size")))
+        }
+        Some(n) if n.fract() == 0.0 => None,
+        _ => Some(vm.type_error(&format!("{t} is not an integral number"))),
+    };
+    let mut partial = false;
+    if kind == HelperKind::Windows && bad.is_none() {
+        let m = a.at(vm, 1);
+        let m = match m.as_str() {
+            Some(s) => vm.text(s),
+            None if m.is_undefined() => "only-full".into(),
+            None => String::new(),
+        };
+        partial = m == "allow-partial";
+        if !partial && m != "only-full" {
+            bad = Some(vm.type_error("undersized must be 'only-full' or 'allow-partial'"));
+        }
+    }
+    if let Some(e) = bad {
+        return Err(vm.close_with(&unread(o), e));
+    }
+    let it = vm.iter_direct(o)?;
+    let mut h = new_helper(kind, it, Value::UNDEFINED, v.as_num().unwrap_or(1.0));
+    h.mode = partial as u8;
+    helper_obj(vm, h)
+}
+fn grouped_step(vm: &mut Vm, o: ObjId) -> JsResult<Option<Value>> {
+    let Some(h) = helper(vm, o) else { return Ok(None) };
+    // Po niepełnej ostatniej grupie rozmiar jest zerem i źródła już nie pytamy.
+    let (size, windows, partial) = (h.count as usize, h.kind == HelperKind::Windows, h.mode == 1);
+    if size == 0 {
+        return Ok(None);
+    }
+    let mut it = Iter { it: h.it, next: h.next, pos: Value::UNDEFINED };
+    loop {
+        vm.tick()?;
+        let v = vm.iter_next(&mut it)?;
+        let Some(h) = helper(vm, o) else { return Ok(None) };
+        let Some(v) = v else {
+            h.count = 0.0;
+            let rest = std::mem::take(&mut h.list);
+            let give = !rest.is_empty() && (!windows || partial && rest.len() < size);
+            return Ok(give.then(|| vm.new_array(rest).into()));
+        };
+        if h.list.len() == size {
+            h.list.remove(0);
+        }
+        h.list.push(v);
+        if h.list.len() == size {
+            let full = if windows { h.list.clone() } else { std::mem::take(&mut h.list) };
+            return Ok(Some(vm.new_array(full).into()));
+        }
+        vm.heap.charge(8);
+    }
+}
+fn includes(vm: &mut Vm, a: Args) -> JsResult {
+    let o = this_obj(vm, a)?;
+    let (want, v) = (a.at(vm, 0), a.at(vm, 1));
+    let bad = match v.as_num() {
+        _ if v.is_undefined() => None,
+        Some(n) if n.is_nan() || n.is_finite() && n.fract() != 0.0 => Some(false),
+        Some(n) if n < 0.0 || n.is_finite() && n > MAX_SAFE => Some(true),
+        Some(_) => None,
+        None => Some(false),
+    };
+    if let Some(range) = bad {
+        let t = vm.brief(v);
+        let m = format!("{t} is not a valid number of elements to skip");
+        let e = if range { vm.range_error(&m) } else { vm.type_error(&m) };
+        return Err(vm.close_with(&unread(o), e));
+    }
+    let mut skip = v.as_num().unwrap_or(0.0);
+    let mut it = vm.iter_direct(o)?;
+    while let Some(x) = vm.iter_next(&mut it)? {
+        vm.tick()?;
+        if skip > 0.0 {
+            skip -= 1.0;
+        } else if vm.same_value_zero(x, want) {
+            vm.iter_close(&it)?;
+            return Ok(Value::TRUE);
+        }
+    }
+    Ok(Value::FALSE)
+}
 fn helper_step(vm: &mut Vm, o: ObjId) -> JsResult<Option<Value>> {
     let Some(h) = helper(vm, o) else { return Ok(None) };
     let (kind, func) = (h.kind, h.func);
     match kind {
         HelperKind::Zip | HelperKind::ZipKeyed => return zip_step(vm, o),
         HelperKind::Concat => return concat_step(vm, o),
+        HelperKind::Chunks | HelperKind::Windows => return grouped_step(vm, o),
         _ => {}
     }
     let mut it = Iter { it: h.it, next: h.next, pos: Value::UNDEFINED };
@@ -441,15 +539,16 @@ fn helper_step(vm: &mut Vm, o: ObjId) -> JsResult<Option<Value>> {
             }
         }
         vm.tick()?;
+        if kind == HelperKind::Drop {
+            let Some(h) = helper(vm, o).filter(|h| h.count > 0.0) else { return vm.iter_next(&mut it) };
+            h.count -= 1.0;
+            if !vm.iter_skip(&mut it)? {
+                return Ok(None);
+            }
+            continue;
+        }
         let Some(v) = vm.iter_next(&mut it)? else { return Ok(None) };
         let Some(h) = helper(vm, o) else { return Ok(None) };
-        if kind == HelperKind::Drop {
-            if h.count > 0.0 {
-                h.count -= 1.0;
-                continue;
-            }
-            return Ok(Some(v));
-        }
         let i = h.count;
         h.count += 1.0;
         let r = match vm.call(func, Value::UNDEFINED, &[v, Value::num(i)]) {
