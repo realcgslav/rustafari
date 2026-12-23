@@ -923,6 +923,8 @@ impl Vm {
                                     self.array_push(o, v);
                                     continue;
                                 }
+                            } else if self.typed_put(o, i as usize, v) {
+                                continue;
                             }
                         }
                         self.set_elem(t, k, v, code.strict)?;

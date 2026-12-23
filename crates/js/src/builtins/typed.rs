@@ -180,6 +180,17 @@ impl Vm {
             b.data[at..at + n].copy_from_slice(&raw[..n]);
         }
     }
+    /// Szybki zapis liczby; fałsz, gdy to nie tablica liczb albo nie liczba.
+    #[inline]
+    pub(crate) fn typed_put(&mut self, o: ObjId, i: usize, v: Value) -> bool {
+        match (self.view(o).map(|t| t.elem), v.as_num()) {
+            (Some(e), Some(f)) if !e.is_big() => {
+                self.put_raw(o, i, encode(e, f));
+                true
+            }
+            _ => false,
+        }
+    }
     /// Zapis elementu; konwersja wartości następuje zawsze, nawet poza zakresem.
     pub(crate) fn typed_set(&mut self, o: ObjId, i: Option<usize>, v: Value) -> JsResult<()> {
         let Some(e) = self.view(o).map(|t| t.elem) else { return Ok(()) };
