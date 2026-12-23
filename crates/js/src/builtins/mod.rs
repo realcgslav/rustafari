@@ -1,0 +1,230 @@
+//! Obiekty wbudowane i budowa realmu.
+
+pub(crate) mod array;
+pub(crate) mod collections;
+pub(crate) mod date;
+mod dispose;
+pub(crate) mod error;
+pub(crate) mod function;
+pub(crate) mod globals;
+pub(crate) mod intl;
+pub(crate) mod iterator;
+pub(crate) mod json;
+pub(crate) mod number;
+pub(crate) mod object;
+pub(crate) mod promise;
+pub(crate) mod proxy;
+pub(crate) mod regexp;
+pub(crate) mod string;
+pub(crate) mod symbol;
+pub(crate) mod typed;
+
+use crate::atoms;
+use crate::heap::{ACC, C, W, WC};
+use crate::interp::{Args, Realm, Vm};
+use crate::object::*;
+use crate::value::{ObjId, PropKey, Value};
+
+macro_rules! intrinsics {
+    ($($name:ident)*) => {
+        /// Obiekty wbudowane, do których sięga sam silnik.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(u16)]
+        pub(crate) enum I { $($name,)* Count }
+    };
+}
+intrinsics! {
+    ObjectProto FunctionProto ArrayProto StringProto NumberProto BooleanProto SymbolProto BigIntProto
+    ErrorProto TypeErrorProto RangeErrorProto ReferenceErrorProto SyntaxErrorProto EvalErrorProto URIErrorProto
+    AggregateErrorProto SuppressedErrorProto
+    Iterator IteratorProto AsyncIteratorProto ArrayIteratorProto MapIteratorProto SetIteratorProto StringIteratorProto
+    RegExpStringIteratorProto HelperProto WrapProto AsyncFromSyncProto
+    GeneratorFunctionProto GeneratorProto AsyncGeneratorFunctionProto AsyncGeneratorProto AsyncFunctionProto
+    PromiseProto Promise MapProto SetProto WeakMapProto WeakSetProto WeakRefProto RegistryProto DateProto
+    RegExpProto RegExp ArrayBufferProto SharedArrayBufferProto ArrayBuffer SharedArrayBuffer DataViewProto TypedArrayProto TypedArray
+    I8Proto U8Proto U8CProto I16Proto U16Proto I32Proto U32Proto F16Proto F32Proto F64Proto I64Proto U64Proto
+    I8 U8 U8C I16 U16 I32 U32 F16 F32 F64 I64 U64
+    Array ArrayValues ArrayIterNext MapIterNext SetIterNext StringIterNext HelperNext GeneratorNext
+    CollatorProto NumberFormatProto DateTimeFormatProto PluralRulesProto RelativeTimeFormatProto ListFormatProto
+    SegmenterProto LocaleProto
+    FnCall FnHasInstance Eval ThrowTypeError RegistryCleanup RegExpExec ObjectToString
+    DisposableStackProto AsyncDisposableStackProto
+}
+
+pub(crate) type Def = (&'static str, u8, NativeFn);
+
+/// Atrapa dla funkcji, które mają inne wejście, i wspólna funkcja pusta.
+pub(crate) fn nothing(_: &mut Vm, _: Args) -> JsResult {
+    Ok(Value::UNDEFINED)
+}
+pub(crate) fn return_this(_: &mut Vm, a: Args) -> JsResult {
+    Ok(a.this)
+}
+
+impl Vm {
+    /// Klucz z tabeli: `@@nazwa` to symbol wbudowany.
+    fn def_key(&mut self, name: &str) -> PropKey {
+        let Some(s) = name.strip_prefix("@@") else { return self.heap.key(name) };
+        let i = atoms::SYMBOLS.iter().position(|d| d["Symbol.".len()..] == *s).unwrap_or(0);
+        PropKey((atoms::NAMES.len() + i) as u32)
+    }
+    pub(crate) fn native(&mut self, name: PropKey, len: u8, f: NativeFn, prefix: u8, ctor: bool) -> ObjId {
+        let n = Native { f, name, len, ctor, prefix, realm: self.realm as u16 };
+        let shape = self.realms[self.realm].function_shape;
+        let o = self.heap.new_obj_shaped(shape, Vec::new(), Kind::Native(n));
+        self.heap.objs[o.0].flags |= Obj::LAZY;
+        o
+    }
+    pub(crate) fn method(&mut self, o: ObjId, d: &Def) -> ObjId {
+        let key = self.def_key(d.0);
+        let f = self.native(key, d.1, d.2, 0, false);
+        // Metody symboli konwersji są tylko do odczytu.
+        let flags = if key == atoms::sym_to_primitive { C } else { WC };
+        self.materialize(o);
+        self.heap.add_prop(o, key, Value::obj(f), flags);
+        f
+    }
+    pub(crate) fn methods(&mut self, o: ObjId, defs: &[Def]) {
+        for d in defs {
+            self.method(o, d);
+        }
+    }
+    pub(crate) fn getter(&mut self, o: ObjId, name: &str, g: NativeFn, s: Option<NativeFn>) {
+        let key = self.def_key(name);
+        let g = Value::obj(self.native(key, 0, g, 1, false));
+        let s = s.map_or(Value::UNDEFINED, |s| Value::obj(self.native(key, 1, s, 2, false)));
+        let a = self.heap.new_obj(ObjId::NONE, Kind::Accessor(g, s));
+        self.materialize(o);
+        self.heap.add_prop(o, key, Value::accessor(a), ACC | C);
+    }
+    pub(crate) fn getters(&mut self, o: ObjId, defs: &[(&'static str, NativeFn)]) {
+        for d in defs {
+            self.getter(o, d.0, d.1, None);
+        }
+    }
+    pub(crate) fn constant_prop(&mut self, o: ObjId, name: &str, v: Value) {
+        let k = self.def_key(name);
+        self.materialize(o);
+        self.heap.add_prop(o, k, v, 0);
+    }
+    pub(crate) fn tag(&mut self, o: ObjId, name: &str) {
+        let v = Value::str(self.heap.key(name).str());
+        self.heap.add_prop(o, atoms::sym_to_string_tag, v, C);
+    }
+    pub(crate) fn set_intr(&mut self, i: I, o: ObjId) {
+        self.realms[self.realm].intr[i as usize] = o;
+    }
+    /// Nowy zwykły obiekt zapamiętany jako wbudowany.
+    pub(crate) fn proto(&mut self, i: I, parent: I) -> ObjId {
+        let parent = self.intr(parent);
+        let o = self.heap.new_obj(parent, Kind::Ordinary);
+        self.set_intr(i, o);
+        o
+    }
+    /// Konstruktor związany z prototypem, widoczny w obiekcie globalnym.
+    pub(crate) fn ctor(&mut self, name: &str, len: u8, f: NativeFn, proto: ObjId) -> ObjId {
+        let c = self.ctor_hidden(name, len, f, proto, WC);
+        let g = self.global();
+        let key = self.heap.key(name);
+        self.heap.add_prop(g, key, Value::obj(c), WC);
+        c
+    }
+    pub(crate) fn ctor_hidden(&mut self, name: &str, len: u8, f: NativeFn, proto: ObjId, flags: u8) -> ObjId {
+        let key = self.heap.key(name);
+        let c = self.native(key, len, f, 0, true);
+        self.materialize(c);
+        self.heap.add_prop(c, atoms::prototype, Value::obj(proto), 0);
+        self.heap.add_prop(proto, atoms::constructor, Value::obj(c), flags);
+        c
+    }
+    pub(crate) fn species_getter(&mut self, c: ObjId) {
+        self.getter(c, "@@species", return_this, None);
+    }
+    pub(crate) fn namespace_obj(&mut self, name: &str) -> ObjId {
+        let o = self.new_object();
+        self.tag(o, name);
+        let g = self.global();
+        let key = self.heap.key(name);
+        self.heap.add_prop(g, key, Value::obj(o), WC);
+        o
+    }
+    /// Błąd wywołania metody na niewłaściwym obiekcie.
+    pub(crate) fn incompatible(&mut self, method: &str, v: Value) -> Throw {
+        let t = self.brief(v);
+        self.type_error(&format!("Method {method} called on incompatible receiver {t}"))
+    }
+    pub(crate) fn need_new(&mut self, a: &Args, name: &str) -> JsResult<()> {
+        if a.is_new() {
+            return Ok(());
+        }
+        Err(self.type_error(&format!("Constructor {name} requires 'new'")))
+    }
+    pub(crate) fn need_callable(&mut self, v: Value) -> JsResult<()> {
+        if self.is_callable(v) {
+            return Ok(());
+        }
+        let t = self.brief(v);
+        Err(self.type_error(&format!("{t} is not a function")))
+    }
+}
+
+pub(crate) fn create_realm(vm: &mut Vm) -> usize {
+    let object_proto = vm.heap.new_obj(ObjId::NONE, Kind::Ordinary);
+    let nop = Native { f: nothing, name: PropKey::NONE, len: 0, ctor: false, prefix: 0, realm: vm.realms.len() as u16 };
+    let function_proto = vm.heap.new_obj(object_proto, Kind::Native(nop));
+    vm.heap.objs[function_proto.0].flags |= Obj::LAZY;
+    let array_proto = vm.heap.new_obj(object_proto, Kind::Array(Vec::new()));
+    let global = vm.heap.new_obj(object_proto, Kind::Ordinary);
+    let object_shape = vm.heap.root_shape(object_proto);
+    let array_shape = vm.heap.root_shape(array_proto);
+    let function_shape = vm.heap.root_shape(function_proto);
+    let s = vm.heap.shape_add(object_shape, atoms::value, crate::heap::WEC);
+    let result_shape = vm.heap.shape_add(s, atoms::done, crate::heap::WEC);
+    let mut intr = vec![ObjId::NONE; I::Count as usize];
+    intr[I::ObjectProto as usize] = object_proto;
+    intr[I::FunctionProto as usize] = function_proto;
+    intr[I::ArrayProto as usize] = array_proto;
+    vm.realms.push(Realm {
+        global,
+        lex: Default::default(),
+        lex_vals: Vec::new(),
+        intr,
+        object_shape,
+        array_shape,
+        function_shape,
+        result_shape,
+        regexp_shape: object_shape,
+        regexp_slots: Vec::new(),
+    });
+    let old = std::mem::replace(&mut vm.realm, vm.realms.len() - 1);
+    let id = vm.realm;
+    vm.cur.realm = if vm.frames.is_empty() { id as u16 } else { vm.cur.realm };
+    // Obiekt globalny ma ponad setkę pól: od razu dostaje klasę słownikową.
+    vm.heap.make_dict(global);
+    globals::init(vm);
+    object::init(vm);
+    function::init(vm);
+    error::init(vm);
+    symbol::init(vm);
+    iterator::init(vm);
+    array::init(vm);
+    string::init(vm);
+    number::init(vm);
+    promise::init(vm);
+    collections::init(vm);
+    dispose::init(vm);
+    regexp::init(vm);
+    json::init(vm);
+    date::init(vm);
+    proxy::init(vm);
+    typed::init(vm);
+    intl::init(vm);
+    vm.heap.add_prop(global, atoms::global_this, Value::obj(global), WC);
+    vm.realm = old;
+    if vm.realms.len() == 1 {
+        vm.cur.realm = 0;
+    } else if vm.frames.is_empty() {
+        vm.cur.realm = old as u16;
+    }
+    id
+}

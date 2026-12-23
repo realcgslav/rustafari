@@ -47,7 +47,7 @@ Zasady: DRY, KISS i nieszablonowe pomysły, o których decyduje pomiar. Wyniki, 
 | HTML, DOM, CSS, układ strony | TLS (`rustls`) |
 | malowanie i interfejs | okno (`winit`, `softbuffer`) |
 | HTTP/1.1, HTTP/2 i adresy URL | odczyt fontów i shaping (`swash`, `fontdb`) |
-| silnik JavaScript (w planach) | dekodery obrazów (`image`), gzip, kodowania znaków |
+| silnik JavaScript | dekodery obrazów (`image`), gzip, kodowania znaków |
 
 Najpierw Linux, później Windows.
 
@@ -85,7 +85,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Pomiar MDN pochodzi sprzed obsługi fontów ze stron, a resztę psuje tam głównie brak Shadow DOM. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** silnik JavaScript.
+**W toku:** Shadow DOM i podpięcie gotowego silnika JavaScript do stron.
 
 ## Co już jest
 
@@ -99,11 +99,13 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
 - **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET i POST.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
+- **Silnik JavaScript:** współczesny język z modułami, klasami, `async` i generatorami, własne wyrażenia regularne, bez zależności i bez `unsafe`. Przechodzi 99,5% uruchomionych testów test262. Uruchamia m.in. lodash, prettier i kompilator TypeScriptu. **Nie jest jeszcze podpięty do stron.**
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
-- JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
+- skryptów na stronach, więc wiele nowoczesnych stron będzie pustych lub niepełnych. Silnik JavaScript już działa, ale nie ma jeszcze dostępu do DOM.
+- w silniku JavaScript: kompilacji do kodu maszynowego (JIT), `Temporal` i pełnego `Intl`
 - filtrów, animacji i `foreignObject` w SVG
 - HTTP/3
 - `font-palette`, `font-variant-alternates` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
@@ -127,8 +129,9 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 | Publiczny test | Stan |
 |---|---|
 | [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 84% naszego zestawu |
-| [test262](https://test262.fyi), język JavaScript | silnik w budowie |
+| [test262](https://test262.fyi), język JavaScript | 44 296 z 54 111 (81,9%), a bez pominiętych 99,5%. Pominięte to głównie `Temporal`, którego nie mamy |
 | [Speedometer 3](https://browserbench.org/Speedometer3.1/), [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | jeszcze się nie uruchamiają, wymagają JavaScriptu na stronach |
+| Mikrotesty JavaScript, sam interpreter | przegrywamy: 834 ms, a V8 bez JIT 462 ms. Z JIT różnica będzie większa |
 
 ## Pierwsze pomiary
 
@@ -177,11 +180,11 @@ cargo run --release -p rf-engine --example reftest -- ../wpt bledy.txt css/CSS2/
 | `crates/render` | lista malowania i rysowanie |
 | `crates/net` | adresy URL i HTTP |
 | `crates/engine` | ładowanie i składanie strony |
-| `crates/js` | miejsce na silnik JavaScript |
+| `crates/js` | silnik JavaScript |
 | `crates/shell` | okno i interfejs |
 
 Zasady dla agentów AI są w [AGENTS.md](AGENTS.md).
 
 ## Licencja
 
-MIT ([LICENSE-MIT](LICENSE-MIT)) albo Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), do wyboru. Dane testowe w `crates/html/tests/data` pochodzą z web-platform-tests i mają [własną licencję](crates/html/tests/data/LICENSE.md).
+MIT ([LICENSE-MIT](LICENSE-MIT)) albo Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), do wyboru. Dane testowe w `crates/html/tests/data` pochodzą z web-platform-tests i mają [własną licencję](crates/html/tests/data/LICENSE.md). Tablice znaków w `crates/js/src/unicode.bin` powstały z danych Unicode (© Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt)).

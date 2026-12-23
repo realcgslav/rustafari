@@ -1,0 +1,1113 @@
+//! Sterta: tablice miejsc numerowanych 32-bitowo, ukryte klasy i odśmiecanie.
+//!
+//! Zamiast wskaźników są indeksy, dzięki czemu cykle obiektów nie wymagają
+//! `unsafe`, a odśmiecacz (znacz i zamiataj) po prostu przechodzi po tablicach.
+//!
+//! Zakorzenianie: każda nowa wartość trafia na dziennik `temp`. Funkcja natywna
+//! może więc trzymać wartości w zwykłych zmiennych Rusta; dziennik obcina dopiero
+//! jej powrót albo punkt bezpieczny interpretera (gdy wszystko leży w rejestrach).
+
+use crate::atoms;
+use crate::bigint::BigInt;
+use crate::object::{Kind, Obj};
+use crate::string::{INLINE, JsStr, StrBuf, View};
+use crate::value::{ObjId, PropKey, StrId, Value};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default, Clone, Copy)]
+pub struct Fx(u64);
+impl Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, b: &[u8]) {
+        b.iter().for_each(|&c| self.write_u64(c as u64));
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(i as u64);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(i as u64);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+
+pub const NONE: u32 = u32::MAX;
+
+/// Wpis areny, który potrafi stać się pustym miejscem.
+pub trait Entry {
+    fn dead() -> Self;
+}
+
+pub struct Arena<T> {
+    items: Vec<T>,
+    used: Vec<u64>,
+    marks: Vec<u64>,
+    free: Vec<u32>,
+}
+
+impl<T: Entry> Arena<T> {
+    fn new() -> Self {
+        Arena { items: Vec::new(), used: Vec::new(), marks: Vec::new(), free: Vec::new() }
+    }
+    #[inline]
+    pub fn alloc(&mut self, v: T) -> u32 {
+        let i = match self.free.pop() {
+            Some(i) => {
+                self.items[i as usize] = v;
+                i
+            }
+            None => {
+                self.items.push(v);
+                if self.items.len() > self.used.len() * 64 {
+                    self.used.push(0);
+                }
+                (self.items.len() - 1) as u32
+            }
+        };
+        self.used[i as usize / 64] |= 1 << (i % 64);
+        i
+    }
+    /// Zaznacza wpis; `true`, gdy zrobił to pierwszy raz w tym przebiegu.
+    #[inline]
+    fn mark(&mut self, i: u32) -> bool {
+        let Some(w) = self.marks.get_mut(i as usize / 64) else { return false };
+        let bit = 1 << (i % 64);
+        let new = *w & bit == 0;
+        *w |= bit;
+        new
+    }
+    pub fn is_marked(&self, i: u32) -> bool {
+        self.marks.get(i as usize / 64).is_some_and(|w| w & 1 << (i % 64) != 0)
+    }
+    fn clear_marks(&mut self) {
+        self.marks.clear();
+        self.marks.resize(self.used.len(), 0);
+    }
+    fn sweep(&mut self, mut on_dead: impl FnMut(u32, &mut T)) {
+        for w in 0..self.used.len() {
+            let mut dead = self.used[w] & !self.marks[w];
+            self.used[w] &= self.marks[w];
+            while dead != 0 {
+                let i = w as u32 * 64 + dead.trailing_zeros();
+                dead &= dead - 1;
+                let slot = &mut self.items[i as usize];
+                on_dead(i, slot);
+                *slot = T::dead();
+                self.free.push(i);
+            }
+        }
+        // Pusty ogon oddajemy, żeby arena mogła się skurczyć.
+        while let Some(&0) = self.used.last() {
+            self.used.pop();
+            self.items.truncate(self.used.len() * 64);
+        }
+        let n = self.items.len() as u32;
+        self.free.retain(|&i| i < n);
+        // Najniższe numery pierwsze: żywe dane zbierają się na początku.
+        self.free.sort_unstable_by(|a, b| b.cmp(a));
+        if self.items.capacity() > 2 * self.items.len() + 1024 {
+            self.items.shrink_to(self.items.len() * 3 / 2);
+        }
+    }
+    pub fn live(&self) -> usize {
+        self.items.len() - self.free.len()
+    }
+    fn iter_used(&self) -> impl Iterator<Item = (u32, &T)> {
+        self.items.iter().enumerate().filter(|(i, _)| self.used[i / 64] & 1 << (i % 64) != 0).map(|(i, t)| (i as u32, t))
+    }
+}
+
+impl<T> std::ops::Index<u32> for Arena<T> {
+    type Output = T;
+    #[inline(always)]
+    fn index(&self, i: u32) -> &T {
+        &self.items[i as usize]
+    }
+}
+impl<T> std::ops::IndexMut<u32> for Arena<T> {
+    #[inline(always)]
+    fn index_mut(&mut self, i: u32) -> &mut T {
+        &mut self.items[i as usize]
+    }
+}
+
+pub enum StrData {
+    Flat(JsStr),
+    /// Odłożone sklejenie: pętla `s += x` kosztuje liniowo.
+    Rope { l: StrId, r: StrId, len: u32 },
+    Symbol { desc: Option<StrId>, private: bool, registered: bool },
+}
+
+pub struct StrEntry {
+    pub data: StrData,
+    hash: u32,
+    /// Numer unikatu o tej treści; własny numer oznacza, że to on nim jest.
+    atom: u32,
+}
+
+impl Entry for StrEntry {
+    fn dead() -> Self {
+        StrEntry { data: StrData::Flat(JsStr::empty()), hash: 0, atom: NONE }
+    }
+}
+impl Entry for BigInt {
+    fn dead() -> Self {
+        BigInt::zero()
+    }
+}
+
+/// Zmienne przechwycone przez domknięcia.
+pub struct Env {
+    pub parent: u32,
+    pub vars: Box<[Value]>,
+}
+impl Entry for Env {
+    fn dead() -> Self {
+        Env { parent: NONE, vars: Box::new([]) }
+    }
+}
+
+pub const W: u8 = 1;
+pub const E: u8 = 2;
+pub const C: u8 = 4;
+/// Pole zawiera parę getter/setter.
+pub const ACC: u8 = 8;
+pub const WEC: u8 = W | E | C;
+pub const WC: u8 = W | C;
+
+/// Lista właściwości wspólna dla całego łańcucha ukrytych klas: klasa widzi
+/// pierwsze `len` wpisów.
+pub struct PropTable {
+    pub props: Vec<(PropKey, u8)>,
+    index: Option<Box<FxMap<PropKey, u32>>>,
+}
+impl Entry for PropTable {
+    fn dead() -> Self {
+        PropTable { props: Vec::new(), index: None }
+    }
+}
+
+const LINEAR: usize = 8;
+
+impl PropTable {
+    #[inline]
+    fn find(&self, key: PropKey, len: u32) -> Option<u32> {
+        let i = match &self.index {
+            Some(m) => *m.get(&key)?,
+            None => self.props.iter().position(|p| p.0 == key)? as u32,
+        };
+        (i < len).then_some(i)
+    }
+    fn push(&mut self, key: PropKey, flags: u8) {
+        let i = self.props.len() as u32;
+        self.props.push((key, flags));
+        if let Some(m) = &mut self.index {
+            m.insert(key, i);
+        } else if self.props.len() > LINEAR {
+            self.reindex();
+        }
+    }
+    fn reindex(&mut self) {
+        self.index = (self.props.len() > LINEAR).then(|| {
+            Box::new(
+                self.props.iter().enumerate().filter(|(_, p)| p.0 != PropKey::NONE).map(|(i, p)| (p.0, i as u32)).collect(),
+            )
+        });
+    }
+}
+
+enum Trans {
+    None,
+    One(PropKey, u8, u32),
+    Many(Box<FxMap<(PropKey, u8), u32>>),
+}
+
+/// Ukryta klasa: prototyp i układ pól.
+pub struct Shape {
+    pub proto: ObjId,
+    table: u32,
+    len: u32,
+    /// Klasa jednego obiektu, zmieniana w miejscu (obiekt używany jak słownik).
+    pub dict: bool,
+    /// Czy klasa słownikowa jest zapamiętana w jakiejś pamięci podręcznej.
+    cached: bool,
+    holes: u32,
+    trans: Trans,
+}
+impl Entry for Shape {
+    fn dead() -> Self {
+        Shape { proto: ObjId::NONE, table: 0, len: 0, dict: true, cached: false, holes: 0, trans: Trans::None }
+    }
+}
+
+/// Powyżej tylu pól obiekt przechodzi na własną klasę słownikową.
+const DICT_AT: u32 = 128;
+
+pub struct Heap {
+    pub objs: Arena<Obj>,
+    pub strs: Arena<StrEntry>,
+    pub bigs: Arena<BigInt>,
+    pub envs: Arena<Env>,
+    pub shapes: Arena<Shape>,
+    tables: Arena<PropTable>,
+    roots_by_proto: FxMap<ObjId, u32>,
+    intern: Vec<u32>,
+    interned: usize,
+    chars: Vec<u32>,
+    /// Dziennik świeżych wartości, patrz opis modułu.
+    pub temp: Vec<Value>,
+    /// Bajty przydzielone od ostatniego odśmiecania i próg następnego.
+    pub debt: usize,
+    pub threshold: usize,
+    pub live_bytes: usize,
+    pub limit: usize,
+    /// Odliczanie do kontroli czasu i pamięci. Przekroczenie progu je zeruje.
+    pub fuel: i32,
+    /// Zmienia się, gdy obiekt będący prototypem zmienia układ pól.
+    pub proto_epoch: u32,
+    pub gc_count: u32,
+}
+
+pub const GC_MIN: usize = 4 << 20;
+
+impl Heap {
+    pub fn new() -> Heap {
+        let mut h = Heap {
+            objs: Arena::new(),
+            strs: Arena::new(),
+            bigs: Arena::new(),
+            envs: Arena::new(),
+            shapes: Arena::new(),
+            tables: Arena::new(),
+            roots_by_proto: FxMap::default(),
+            intern: vec![NONE; 4096],
+            interned: 0,
+            chars: vec![NONE; 256],
+            temp: Vec::new(),
+            debt: 0,
+            threshold: GC_MIN,
+            live_bytes: 0,
+            limit: 1 << 30,
+            fuel: 0,
+            proto_epoch: 1,
+            gc_count: 0,
+        };
+        for (i, name) in atoms::NAMES.iter().enumerate() {
+            let id = h.intern(View::L(name.as_bytes()));
+            debug_assert_eq!(id.0 as usize, i, "powtórzony atom {name}");
+        }
+        for (i, name) in atoms::SYMBOLS.iter().enumerate() {
+            let desc = h.intern(View::L(name.as_bytes()));
+            // Opisy mogą dołożyć nowe unikaty, więc symbole mają numery zaraz po
+            // nazwach tylko dlatego, że ich opisy są na końcu listy nazw.
+            let id = h.strs.alloc(StrEntry {
+                data: StrData::Symbol { desc: Some(desc), private: false, registered: false },
+                hash: 0,
+                atom: NONE,
+            });
+            debug_assert_eq!(id as usize, atoms::NAMES.len() + i);
+        }
+        h
+    }
+
+    #[inline(always)]
+    pub fn charge(&mut self, bytes: usize) {
+        self.debt += bytes;
+        if self.debt > self.threshold {
+            self.fuel = 0;
+        }
+    }
+
+    // ----- napisy -----
+
+    fn new_str_entry(&mut self, data: StrData) -> StrId {
+        self.charge(32);
+        let id = StrId(self.strs.alloc(StrEntry { data, hash: 0, atom: NONE }));
+        self.temp.push(Value::str(id));
+        id
+    }
+    pub fn str_from(&mut self, s: impl Into<JsStr>) -> StrId {
+        let s = s.into();
+        match s.len() {
+            0 => return atoms::empty.str(),
+            1 => return self.char_str(s.at(0)),
+            _ => {}
+        }
+        self.charge(s.heap_bytes());
+        self.new_str_entry(StrData::Flat(s))
+    }
+    pub fn char_str(&mut self, c: u16) -> StrId {
+        if c >= 256 {
+            return self.new_str_entry(StrData::Flat(JsStr::wide(&[c])));
+        }
+        if self.chars[c as usize] == NONE {
+            self.chars[c as usize] = self.intern(View::L(&[c as u8])).0;
+        }
+        StrId(self.chars[c as usize])
+    }
+    pub fn str_len(&self, s: StrId) -> usize {
+        match &self.strs[s.0].data {
+            StrData::Flat(s) => s.len(),
+            StrData::Rope { len, .. } => *len as usize,
+            StrData::Symbol { .. } => 0,
+        }
+    }
+    /// Treść napisu; sklejenia zostają przy okazji spłaszczone.
+    #[inline]
+    pub fn str(&mut self, s: StrId) -> JsStr {
+        if let StrData::Flat(s) = &self.strs[s.0].data {
+            return s.clone();
+        }
+        self.flatten(s)
+    }
+    /// Treść już spłaszczonego napisu bez kopiowania.
+    #[inline]
+    pub fn flat(&mut self, s: StrId) -> View<'_> {
+        if matches!(self.strs[s.0].data, StrData::Rope { .. }) {
+            self.flatten(s);
+        }
+        match &self.strs[s.0].data {
+            StrData::Flat(s) => s.view(),
+            _ => View::L(&[]),
+        }
+    }
+    /// Jak [`Heap::flat`], gdy wiadomo, że napis nie jest sklejeniem (np. unikat).
+    pub fn peek(&self, s: StrId) -> View<'_> {
+        match &self.strs[s.0].data {
+            StrData::Flat(s) => s.view(),
+            _ => View::L(&[]),
+        }
+    }
+    fn flatten(&mut self, s: StrId) -> JsStr {
+        let mut out = StrBuf::new();
+        if let StrData::Rope { len, .. } = self.strs[s.0].data {
+            out = StrBuf::L(Vec::with_capacity(len as usize));
+        }
+        let mut todo = vec![s];
+        while let Some(s) = todo.pop() {
+            match &self.strs[s.0].data {
+                StrData::Flat(s) => out.push_view(s.view()),
+                StrData::Rope { l, r, .. } => {
+                    todo.push(*r);
+                    todo.push(*l);
+                }
+                StrData::Symbol { .. } => {}
+            }
+        }
+        let flat = out.finish();
+        self.charge(flat.heap_bytes());
+        self.strs[s.0].data = StrData::Flat(flat.clone());
+        flat
+    }
+    /// Skleja napisy. Wołający sprawdza limit długości.
+    pub fn concat(&mut self, a: StrId, b: StrId) -> StrId {
+        let (la, lb) = (self.str_len(a), self.str_len(b));
+        if la == 0 {
+            return b;
+        }
+        if lb == 0 {
+            return a;
+        }
+        if la + lb <= INLINE {
+            if let (StrData::Flat(JsStr::Inline { len: x, buf: p }), StrData::Flat(JsStr::Inline { len: y, buf: q })) =
+                (&self.strs[a.0].data, &self.strs[b.0].data)
+            {
+                let mut buf = *p;
+                let (x, y) = (*x as usize, *y as usize);
+                buf[x..x + y].copy_from_slice(&q[..y]);
+                return self.new_str_entry(StrData::Flat(JsStr::Inline { len: (x + y) as u8, buf }));
+            }
+            let mut out = StrBuf::new();
+            out.push_view(self.flat(a));
+            out.push_view(self.flat(b));
+            return self.new_str_entry(StrData::Flat(out.finish()));
+        }
+        self.new_str_entry(StrData::Rope { l: a, r: b, len: (la + lb) as u32 })
+    }
+
+    pub fn intern(&mut self, v: View) -> StrId {
+        self.intern_hashed(v, v.hash())
+    }
+    fn probe(&self, v: View, hash: u32) -> Result<StrId, usize> {
+        let mask = self.intern.len() - 1;
+        let mut i = hash as usize & mask;
+        loop {
+            let id = self.intern[i];
+            if id == NONE {
+                return Err(i);
+            }
+            let e = &self.strs[id];
+            if e.hash == hash
+                && let StrData::Flat(s) = &e.data
+                && s.view().eq(v)
+            {
+                return Ok(StrId(id));
+            }
+            i = (i + 1) & mask;
+        }
+    }
+    pub fn intern_hashed(&mut self, v: View, hash: u32) -> StrId {
+        let slot = match self.probe(v, hash) {
+            Ok(id) => return id,
+            Err(slot) => slot,
+        };
+        let s = JsStr::from_view(v);
+        self.charge(32 + s.heap_bytes());
+        let id = self.strs.alloc(StrEntry { data: StrData::Flat(s), hash, atom: NONE });
+        self.temp.push(Value::str(StrId(id)));
+        self.add_atom(id, slot);
+        StrId(id)
+    }
+    fn add_atom(&mut self, id: u32, slot: usize) {
+        self.strs[id].atom = id;
+        self.intern[slot] = id;
+        self.interned += 1;
+        if self.interned * 2 > self.intern.len() {
+            self.rebuild_intern(self.intern.len() * 2);
+        }
+    }
+    fn rebuild_intern(&mut self, size: usize) {
+        let mut t = vec![NONE; size];
+        self.interned = 0;
+        for (id, e) in self.strs.iter_used() {
+            if e.atom == id {
+                let mut i = e.hash as usize & (size - 1);
+                while t[i] != NONE {
+                    i = (i + 1) & (size - 1);
+                }
+                t[i] = id;
+                self.interned += 1;
+            }
+        }
+        self.intern = t;
+    }
+    /// Unikat o treści napisu `s`.
+    pub fn atom_of(&mut self, s: StrId) -> StrId {
+        let e = &self.strs[s.0];
+        if e.atom != NONE {
+            return StrId(e.atom);
+        }
+        let js = self.str(s);
+        let hash = js.view().hash();
+        match self.probe(js.view(), hash) {
+            Ok(id) => {
+                self.strs[s.0].atom = id.0;
+                self.temp.push(Value::str(id));
+                id
+            }
+            Err(slot) => {
+                self.strs[s.0].hash = hash;
+                self.add_atom(s.0, slot);
+                s
+            }
+        }
+    }
+    /// Klucz właściwości z napisu: indeks, gdy to kanoniczny zapis liczby.
+    pub fn key_of(&mut self, s: StrId) -> PropKey {
+        let n = self.str_len(s);
+        if (1..=10).contains(&n)
+            && let Some(i) = parse_index(self.flat(s))
+            && i <= PropKey::MAX_INDEX
+        {
+            return PropKey::index(i);
+        }
+        PropKey(self.atom_of(s).0)
+    }
+    pub fn key(&mut self, s: &str) -> PropKey {
+        let js = JsStr::from(s);
+        if let Some(i) = parse_index(js.view())
+            && i <= PropKey::MAX_INDEX
+        {
+            return PropKey::index(i);
+        }
+        PropKey(self.intern(js.view()).0)
+    }
+    /// Klucz jako wartość widziana przez kod: napis albo symbol.
+    pub fn key_value(&mut self, k: PropKey) -> Value {
+        match k.as_index() {
+            Some(i) => Value::str(self.str_from(i.to_string())),
+            None if self.is_symbol_key(k) => Value::sym(k.0),
+            None => Value::str(StrId(k.0)),
+        }
+    }
+    pub fn is_symbol_key(&self, k: PropKey) -> bool {
+        k.as_atom().is_some_and(|a| matches!(self.strs[a].data, StrData::Symbol { .. }))
+    }
+    pub fn is_private_key(&self, k: PropKey) -> bool {
+        k.as_atom().is_some_and(|a| matches!(self.strs[a].data, StrData::Symbol { private: true, .. }))
+    }
+    pub fn new_symbol(&mut self, desc: Option<StrId>, private: bool, registered: bool) -> Value {
+        self.charge(32);
+        let id = self.strs.alloc(StrEntry { data: StrData::Symbol { desc, private, registered }, hash: 0, atom: NONE });
+        self.temp.push(Value::sym(id));
+        Value::sym(id)
+    }
+
+    // ----- BigInt i środowiska -----
+
+    pub fn new_big(&mut self, b: BigInt) -> Value {
+        self.charge(32 + b.bytes());
+        let v = Value::big(self.bigs.alloc(b));
+        self.temp.push(v);
+        v
+    }
+    pub fn new_env(&mut self, parent: u32, vars: Box<[Value]>) -> u32 {
+        self.charge(48 + vars.len() * 8);
+        // Środowisko trafia od razu do ramki, więc nie wymaga wpisu w dzienniku.
+        self.envs.alloc(Env { parent, vars })
+    }
+
+    // ----- ukryte klasy -----
+
+    /// Pusta klasa obiektów o danym prototypie.
+    pub fn root_shape(&mut self, proto: ObjId) -> u32 {
+        if let Some(&s) = self.roots_by_proto.get(&proto) {
+            return s;
+        }
+        if !proto.is_none() {
+            self.objs[proto.0].flags |= Obj::IS_PROTO;
+        }
+        let table = self.tables.alloc(PropTable::dead());
+        let s = self.shapes.alloc(Shape { proto, table, len: 0, dict: false, cached: false, holes: 0, trans: Trans::None });
+        self.roots_by_proto.insert(proto, s);
+        s
+    }
+    #[inline]
+    pub fn find(&self, shape: u32, key: PropKey) -> Option<(u32, u8)> {
+        let s = &self.shapes[shape];
+        let t = &self.tables[s.table];
+        let i = t.find(key, s.len)?;
+        Some((i, t.props[i as usize].1))
+    }
+    /// Klasa po dodaniu właściwości (tylko dla klas niesłownikowych).
+    pub fn shape_add(&mut self, shape: u32, key: PropKey, flags: u8) -> u32 {
+        let s = &self.shapes[shape];
+        match &s.trans {
+            Trans::One(k, f, to) if *k == key && *f == flags => return *to,
+            Trans::Many(m) => {
+                if let Some(&to) = m.get(&(key, flags)) {
+                    return to;
+                }
+            }
+            _ => {}
+        }
+        let (proto, mut table, len) = (s.proto, s.table, s.len);
+        let t = &self.tables[table];
+        if t.props.len() as u32 != len {
+            // Łańcuch się rozgałęzia: nowa gałąź dostaje kopię początku listy.
+            let mut nt = PropTable { props: t.props[..len as usize].to_vec(), index: None };
+            nt.reindex();
+            self.charge(64 + len as usize * 8);
+            table = self.tables.alloc(nt);
+        }
+        self.tables[table].push(key, flags);
+        self.charge(64);
+        let to = self.shapes.alloc(Shape {
+            proto,
+            table,
+            len: len + 1,
+            dict: false,
+            cached: false,
+            holes: 0,
+            trans: Trans::None,
+        });
+        let tr = &mut self.shapes[shape].trans;
+        match tr {
+            Trans::None => *tr = Trans::One(key, flags, to),
+            Trans::One(k, f, s) => {
+                let m = [((*k, *f), *s), ((key, flags), to)].into_iter().collect();
+                *tr = Trans::Many(Box::new(m));
+            }
+            Trans::Many(m) => {
+                m.insert((key, flags), to);
+            }
+        }
+        to
+    }
+    /// Własna klasa słownikowa obiektu, gotowa do zmian w miejscu.
+    pub fn make_dict(&mut self, o: ObjId) -> u32 {
+        let shape = self.objs[o.0].shape;
+        let s = &self.shapes[shape];
+        if s.dict {
+            return shape;
+        }
+        let mut t = PropTable { props: self.tables[s.table].props[..s.len as usize].to_vec(), index: None };
+        t.reindex();
+        let (proto, len) = (s.proto, s.len);
+        self.charge(128 + len as usize * 8);
+        let table = self.tables.alloc(t);
+        let d = self.shapes.alloc(Shape { proto, table, len, dict: true, cached: false, holes: 0, trans: Trans::None });
+        self.objs[o.0].shape = d;
+        d
+    }
+    /// Zmiana, która unieważnia zapamiętane pozycje pól: klasa dostaje nowy numer.
+    fn dict_changed(&mut self, o: ObjId) -> u32 {
+        let shape = self.make_dict(o);
+        if !self.shapes[shape].cached {
+            return shape;
+        }
+        let s = &mut self.shapes[shape];
+        let fresh = Shape { cached: false, trans: Trans::None, ..*s };
+        s.table = 0;
+        s.len = 0;
+        let d = self.shapes.alloc(fresh);
+        self.objs[o.0].shape = d;
+        d
+    }
+    /// Zaznacza, że pozycja pola w tej klasie trafiła do pamięci podręcznej.
+    #[inline]
+    pub fn note_cached(&mut self, shape: u32) {
+        self.shapes[shape].cached = true;
+    }
+    #[inline]
+    fn touch_proto(&mut self, o: ObjId) {
+        if self.objs[o.0].flags & Obj::IS_PROTO != 0 {
+            self.proto_epoch = self.proto_epoch.wrapping_add(1);
+        }
+    }
+    pub fn proto_of(&self, o: ObjId) -> ObjId {
+        self.shapes[self.objs[o.0].shape].proto
+    }
+    pub fn set_proto(&mut self, o: ObjId, proto: ObjId) {
+        self.touch_proto(o);
+        if !proto.is_none() {
+            self.objs[proto.0].flags |= Obj::IS_PROTO;
+        }
+        let old = self.objs[o.0].shape;
+        if self.shapes[old].dict {
+            let d = self.dict_changed(o);
+            self.shapes[d].proto = proto;
+            return;
+        }
+        let mut s = self.root_shape(proto);
+        let props = self.tables[self.shapes[old].table].props[..self.shapes[old].len as usize].to_vec();
+        for (k, f) in props {
+            s = self.shape_add(s, k, f);
+        }
+        self.objs[o.0].shape = s;
+    }
+
+    // ----- właściwości trzymane w polach obiektu -----
+
+    /// Dodaje właściwość, której obiekt jeszcze nie ma.
+    pub fn add_prop(&mut self, o: ObjId, key: PropKey, v: Value, flags: u8) {
+        self.touch_proto(o);
+        let shape = self.objs[o.0].shape;
+        let s = &self.shapes[shape];
+        if s.dict || s.len >= DICT_AT {
+            let d = self.make_dict(o);
+            let table = self.shapes[d].table;
+            self.tables[table].push(key, flags);
+            self.shapes[d].len += 1;
+            self.charge(24);
+        } else {
+            self.objs[o.0].shape = self.shape_add(shape, key, flags);
+        }
+        self.charge(8);
+        self.objs[o.0].slots.push(v);
+    }
+    pub fn set_prop_flags(&mut self, o: ObjId, slot: u32, flags: u8) {
+        let shape = self.objs[o.0].shape;
+        let s = &self.shapes[shape];
+        if self.tables[s.table].props[slot as usize].1 == flags {
+            return;
+        }
+        self.touch_proto(o);
+        let d = self.dict_changed(o);
+        let t = self.shapes[d].table;
+        self.tables[t].props[slot as usize].1 = flags;
+    }
+    pub fn remove_prop(&mut self, o: ObjId, slot: u32) {
+        self.touch_proto(o);
+        let d = self.dict_changed(o);
+        let table = self.shapes[d].table;
+        let t = &mut self.tables[table];
+        let slot = slot as usize;
+        let key = std::mem::replace(&mut t.props[slot], (PropKey::NONE, 0)).0;
+        if let Some(m) = &mut t.index {
+            m.remove(&key);
+        }
+        self.objs[o.0].slots[slot] = Value::UNDEFINED;
+        let s = &mut self.shapes[d];
+        s.holes += 1;
+        if s.holes > 8 && s.holes * 2 > s.len {
+            // Zagęszczamy: usunięte wpisy znikają razem ze swoimi polami.
+            let t = &mut self.tables[table];
+            let slots = &mut self.objs[o.0].slots;
+            let mut keep = t.props.iter().map(|p| p.0 != PropKey::NONE).collect::<Vec<_>>().into_iter();
+            slots.retain(|_| keep.next().unwrap_or(true));
+            t.props.retain(|p| p.0 != PropKey::NONE);
+            t.reindex();
+            s.len = t.props.len() as u32;
+            s.holes = 0;
+        }
+    }
+    /// Właściwości w kolejności dodania, z numerem pola.
+    pub fn props(&self, o: ObjId) -> impl Iterator<Item = (u32, PropKey, u8)> + '_ {
+        let s = &self.shapes[self.objs[o.0].shape];
+        self.tables[s.table].props[..s.len as usize]
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.0 != PropKey::NONE)
+            .map(|(i, p)| (i as u32, p.0, p.1))
+    }
+
+    // ----- obiekty -----
+
+    #[inline]
+    pub fn new_obj(&mut self, proto: ObjId, kind: Kind) -> ObjId {
+        let shape = self.root_shape(proto);
+        self.new_obj_shaped(shape, Vec::new(), kind)
+    }
+    #[inline]
+    pub fn new_obj_shaped(&mut self, shape: u32, slots: Vec<Value>, kind: Kind) -> ObjId {
+        self.charge(64 + slots.capacity() * 8 + kind.heap_bytes());
+        let o = ObjId(self.objs.alloc(Obj { shape, flags: Obj::EXTENSIBLE, slots, kind }));
+        self.temp.push(Value::obj(o));
+        o
+    }
+
+    // ----- odśmiecanie -----
+
+    /// Zaznacza wszystko osiągalne z `roots`, potem usuwa resztę.
+    pub fn collect(&mut self, roots: impl FnOnce(&mut Marker, &Heap)) -> Vec<ObjId> {
+        self.gc_count += 1;
+        self.objs.clear_marks();
+        self.strs.clear_marks();
+        self.bigs.clear_marks();
+        self.envs.clear_marks();
+        self.shapes.clear_marks();
+        self.tables.clear_marks();
+        let mut m = Marker {
+            gc_id: self.gc_count,
+            todo: Vec::new(),
+            weak_maps: Vec::new(),
+            weak_refs: Vec::new(),
+            objs: std::mem::take(&mut self.objs.marks),
+            strs: std::mem::take(&mut self.strs.marks),
+            bigs: std::mem::take(&mut self.bigs.marks),
+            envs: std::mem::take(&mut self.envs.marks),
+            shapes: std::mem::take(&mut self.shapes.marks),
+            bytes: 0,
+        };
+        for i in 0..(atoms::NAMES.len() + atoms::SYMBOLS.len()) as u32 {
+            m.str(i);
+        }
+        for &v in &self.temp {
+            m.value(v);
+        }
+        for &c in self.chars.iter().filter(|&&c| c != NONE) {
+            m.str(c);
+        }
+        roots(&mut m, self);
+        m.drain(self);
+        // Mapy słabe: wartość żyje, gdy żyją mapa i klucz. Powtarzamy do skutku.
+        loop {
+            let mut more = false;
+            for i in 0..m.weak_maps.len() {
+                let map = m.weak_maps[i];
+                if let Kind::WeakMap(d) = &self.objs[map.0].kind {
+                    for e in d.entries() {
+                        if m.is_live(e.0) && !m.is_live(e.1) {
+                            m.value(e.1);
+                            more = true;
+                        }
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+            m.drain(self);
+        }
+        let Marker { objs, strs, bigs, envs, shapes, bytes, weak_maps, weak_refs, .. } = m;
+        self.objs.marks = objs;
+        self.strs.marks = strs;
+        self.bigs.marks = bigs;
+        self.envs.marks = envs;
+        self.shapes.marks = shapes;
+        self.live_bytes = bytes;
+        for map in weak_maps {
+            let dead: Vec<Value> = match &self.objs[map.0].kind {
+                Kind::WeakMap(d) => d.entries().filter(|e| !self.is_marked(e.0)).map(|e| e.0).collect(),
+                _ => Vec::new(),
+            };
+            if dead.is_empty() {
+                continue;
+            }
+            if let Kind::WeakMap(mut d) = std::mem::replace(&mut self.objs[map.0].kind, Kind::Ordinary) {
+                for k in dead {
+                    d.remove(self, k);
+                }
+                self.objs[map.0].kind = Kind::WeakMap(d);
+            }
+        }
+        let mut registries = Vec::new();
+        for r in weak_refs {
+            let live = |v: Value| self.is_marked(v);
+            match &self.objs[r.0].kind {
+                Kind::WeakRef(v) if !live(*v) => self.objs[r.0].kind = Kind::WeakRef(Value::UNDEFINED),
+                Kind::Registry(d) if d.cells.iter().any(|c| !c.dead && !live(c.target)) => {
+                    let dead: Vec<bool> = d.cells.iter().map(|c| c.dead || !live(c.target)).collect();
+                    let tokens: Vec<bool> = d.cells.iter().map(|c| !live(c.token)).collect();
+                    if let Kind::Registry(d) = &mut self.objs[r.0].kind {
+                        for (i, c) in d.cells.iter_mut().enumerate() {
+                            c.dead = dead[i];
+                            if dead[i] {
+                                c.target = Value::UNDEFINED;
+                            }
+                            if tokens[i] {
+                                c.token = Value::UNDEFINED;
+                            }
+                        }
+                    }
+                    registries.push(r);
+                }
+                Kind::Registry(d) if d.cells.iter().any(|c| !live(c.token)) => {
+                    let tokens: Vec<bool> = d.cells.iter().map(|c| !live(c.token)).collect();
+                    if let Kind::Registry(d) = &mut self.objs[r.0].kind {
+                        for (c, dead) in d.cells.iter_mut().zip(tokens) {
+                            if dead {
+                                c.token = Value::UNDEFINED;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.sweep();
+        self.debt = 0;
+        self.threshold = GC_MIN.max(self.live_bytes);
+        registries
+    }
+
+    pub fn is_marked(&self, v: Value) -> bool {
+        match (v.as_obj(), v.as_sym()) {
+            (Some(o), _) => self.objs.is_marked(o.0),
+            (_, Some(s)) => self.strs.is_marked(s),
+            _ => true,
+        }
+    }
+
+    fn sweep(&mut self) {
+        self.objs.sweep(|_, _| {});
+        self.bigs.sweep(|_, _| {});
+        self.envs.sweep(|_, _| {});
+        let mut atoms_died = 0;
+        self.strs.sweep(|i, e| atoms_died += (e.atom == i) as usize);
+        if atoms_died > 0 {
+            let live = self.interned - atoms_died;
+            let mut size = self.intern.len();
+            while size > 4096 && live * 8 < size {
+                size /= 2;
+            }
+            self.rebuild_intern(size);
+        }
+        // Klasy: martwe znikają z przejść rodziców, a tabele żyją, póki ma je żywa klasa.
+        let shapes = &mut self.shapes;
+        for i in 0..shapes.items.len() {
+            if !shapes.is_marked(i as u32) {
+                continue;
+            }
+            self.tables.mark(shapes.items[i].table);
+            let marks = &shapes.marks;
+            let live = |s: u32| marks[s as usize / 64] & 1 << (s % 64) != 0;
+            let tr = &mut shapes.items[i].trans;
+            match tr {
+                Trans::One(_, _, s) if !live(*s) => *tr = Trans::None,
+                Trans::Many(m) => m.retain(|_, s| live(*s)),
+                _ => {}
+            }
+        }
+        self.roots_by_proto.retain(|_, s| self.shapes.is_marked(*s));
+        self.shapes.sweep(|_, _| {});
+        self.tables.sweep(|_, _| {});
+    }
+
+    pub fn stats(&self) -> HeapStats {
+        HeapStats {
+            objects: self.objs.live(),
+            strings: self.strs.live(),
+            shapes: self.shapes.live(),
+            envs: self.envs.live(),
+            bytes: self.live_bytes + self.debt,
+            collections: self.gc_count,
+        }
+    }
+}
+
+/// Stan sterty do pomiarów.
+#[derive(Debug, Clone, Copy)]
+pub struct HeapStats {
+    pub objects: usize,
+    pub strings: usize,
+    pub shapes: usize,
+    pub envs: usize,
+    /// Szacowana pamięć żywych danych i świeżych przydziałów.
+    pub bytes: usize,
+    pub collections: u32,
+}
+
+/// Zbiera zaznaczenia. Trzyma mapy bitowe na czas przebiegu, żeby czytać stertę
+/// i jednocześnie zapisywać znaki.
+pub struct Marker {
+    pub gc_id: u32,
+    todo: Vec<ObjId>,
+    weak_maps: Vec<ObjId>,
+    weak_refs: Vec<ObjId>,
+    objs: Vec<u64>,
+    strs: Vec<u64>,
+    bigs: Vec<u64>,
+    envs: Vec<u64>,
+    shapes: Vec<u64>,
+    pub bytes: usize,
+}
+
+fn set(bits: &mut [u64], i: u32) -> bool {
+    let Some(w) = bits.get_mut(i as usize / 64) else { return false };
+    let new = *w & 1 << (i % 64) == 0;
+    *w |= 1 << (i % 64);
+    new
+}
+
+/// Numery odłożone do przejrzenia, wspólne dla napisów i środowisk.
+const STR_TAG: u32 = 1 << 31;
+
+impl Marker {
+    pub fn value(&mut self, v: Value) {
+        if let Some(o) = v.as_obj().or(v.as_accessor()) {
+            self.obj(o);
+        } else if let Some(s) = v.as_str() {
+            self.str(s.0);
+        } else if let Some(s) = v.as_sym() {
+            self.str(s);
+        } else if let Some(b) = v.as_big() {
+            set(&mut self.bigs, b);
+            self.bytes += 32;
+        }
+    }
+    pub fn values(&mut self, vs: &[Value]) {
+        self.bytes += vs.len() * 8;
+        vs.iter().for_each(|&v| self.value(v));
+    }
+    pub fn obj(&mut self, o: ObjId) {
+        if !o.is_none() && set(&mut self.objs, o.0) {
+            self.todo.push(o);
+        }
+    }
+    pub fn str(&mut self, s: u32) {
+        if set(&mut self.strs, s) {
+            self.bytes += 32;
+            // Sklejenia, opisy symboli i odsyłacze do unikatów przejrzy `drain`.
+            self.todo.push(ObjId(s | STR_TAG));
+        }
+    }
+    pub fn key(&mut self, k: PropKey) {
+        if let Some(a) = k.as_atom()
+            && k != PropKey::NONE
+        {
+            self.str(a);
+        }
+    }
+    pub fn shape(&mut self, s: u32, h: &Heap) {
+        if s != NONE && set(&mut self.shapes, s) {
+            let sh = &h.shapes[s];
+            self.obj(sh.proto);
+            self.bytes += 48;
+            if sh.dict {
+                self.bytes += sh.len as usize * 24;
+            }
+            for i in 0..sh.len as usize {
+                self.key(h.tables[sh.table].props[i].0);
+            }
+        }
+    }
+    pub fn env(&mut self, mut e: u32, h: &Heap) {
+        while e != NONE && set(&mut self.envs, e) {
+            let env = &h.envs[e];
+            self.bytes += 48;
+            self.values(&env.vars);
+            e = env.parent;
+        }
+    }
+    pub fn is_live(&self, v: Value) -> bool {
+        let has = |bits: &[u64], i: u32| bits.get(i as usize / 64).is_some_and(|w| w & 1 << (i % 64) != 0);
+        match (v.as_obj(), v.as_sym(), v.as_str(), v.as_big()) {
+            (Some(o), ..) => has(&self.objs, o.0),
+            (_, Some(s), ..) => has(&self.strs, s),
+            (_, _, Some(s), _) => has(&self.strs, s.0),
+            (_, _, _, Some(b)) => has(&self.bigs, b),
+            _ => true,
+        }
+    }
+    fn drain(&mut self, h: &Heap) {
+        while let Some(o) = self.todo.pop() {
+            if o.0 & STR_TAG != 0 {
+                let e = &h.strs[o.0 & !STR_TAG];
+                match &e.data {
+                    StrData::Flat(s) => self.bytes += s.heap_bytes(),
+                    StrData::Rope { l, r, .. } => {
+                        self.str(l.0);
+                        self.str(r.0);
+                    }
+                    StrData::Symbol { desc, .. } => {
+                        if let Some(d) = desc {
+                            self.str(d.0);
+                        }
+                    }
+                }
+                if e.atom != NONE {
+                    self.str(e.atom);
+                }
+                continue;
+            }
+            let obj = &h.objs[o.0];
+            self.bytes += 64;
+            self.shape(obj.shape, h);
+            self.values(&obj.slots);
+            match &obj.kind {
+                Kind::WeakMap(d) => {
+                    self.bytes += d.bytes();
+                    self.weak_maps.push(o);
+                }
+                Kind::WeakRef(_) => self.weak_refs.push(o),
+                Kind::Registry(d) => {
+                    self.weak_refs.push(o);
+                    self.value(d.callback);
+                    for c in &d.cells {
+                        self.value(c.held);
+                    }
+                }
+                k => {
+                    self.bytes += k.heap_bytes();
+                    k.trace(self, h);
+                }
+            }
+        }
+    }
+}
+
+/// Kanoniczny zapis indeksu 0..=2^32-2 (bez zer wiodących).
+pub fn parse_index(v: View) -> Option<u32> {
+    let n = v.len();
+    if n == 0 || n > 10 || (n > 1 && v.at(0) == b'0' as u16) {
+        return None;
+    }
+    let mut r = 0u64;
+    for c in v.iter() {
+        if !(48..58).contains(&c) {
+            return None;
+        }
+        r = r * 10 + (c - 48) as u64;
+    }
+    (r < u32::MAX as u64).then_some(r as u32)
+}

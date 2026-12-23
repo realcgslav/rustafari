@@ -424,9 +424,10 @@ fn zle_ramki() {
         (frames(&[(kind::RESET, 0, 9, &[0; 4])]), Some(code::PROTOCOL)),
         (frames(&[(kind::WINDOW, 0, 0, &[0; 4])]), Some(code::FLOW)),
         (frames(&[(kind::WINDOW, 0, 0, &[0x7F, 0xFF, 0xFF, 0xFF])]), Some(code::FLOW)),
-        // Zalew: puste kawałki nagłówków, a potem nagłówki bez końca.
+        // Zalew: puste kawałki nagłówków, a potem nagłówki bez końca. Limit przekracza dopiero ostatnia ramka,
+        // bo po zamknięciu z nieodczytanymi danymi system wysyła RST, które kasuje GOAWAY.
         (frames(&[&[(kind::HEADERS, 0, 1, HEAD)][..], &vec![(kind::CONTINUATION, 0, 1, &[][..]); MAX_FLOOD]].concat()), Some(code::FLOOD)),
-        (frames(&[&[(kind::HEADERS, 0, 1, HEAD)][..], &[(kind::CONTINUATION, 0, 1, &big[..]); 17]].concat()), Some(code::FLOOD)),
+        (frames(&[&[(kind::HEADERS, 0, 1, HEAD)][..], &[(kind::CONTINUATION, 0, 1, &big[..]); 16]].concat()), Some(code::FLOOD)),
         // Błędy jednego strumienia.
         (frames(&[(kind::WINDOW, 0, 1, &[0; 4])]), None),
         (frames(&[(kind::DATA, END_STREAM, 1, b"a")]), None),
