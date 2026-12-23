@@ -130,6 +130,10 @@ pub struct Parser<'a> {
     cover_err: u32,
     /// Ostatnie `yield`/`await`, zabronione w parametrach strzałki.
     last_await: u32,
+    /// Ostatnie użycie `await` jako nazwy, zabronione w parametrach strzałki async.
+    await_name: u32,
+    /// Miejsca `...x` w obiektach, po których stał przecinek: nie mogą stać się wzorcem.
+    rest_commas: Vec<u32>,
     pife: u32,
     table: FnTable,
     /// Funkcje async i generatory w blokach: ich nazw nie wolno powtarzać.
@@ -179,6 +183,8 @@ impl<'a> Parser<'a> {
             labels: Vec::new(),
             cover_err: NO_POS,
             last_await: 0,
+            await_name: 0,
+            rest_commas: Vec::new(),
             pife: NO_POS,
             table: FnTable::default(),
             special_funcs: Vec::new(),
@@ -296,6 +302,14 @@ impl<'a> Parser<'a> {
         let t = self.lx.next(self.heap).unwrap_or(Token { kind: Tok::Eof, ..self.tok });
         self.lx.pos = pos;
         t
+    }
+    /// Czy drugi token za bieżącym to `=>` (`async of => ...` w nagłówku `for`).
+    fn arrow_after_next(&mut self) -> bool {
+        let pos = self.lx.pos;
+        let _ = self.lx.next(self.heap);
+        let t = self.lx.next(self.heap);
+        self.lx.pos = pos;
+        t.is_ok_and(|t| t.kind == Tok::Arrow)
     }
     fn eat(&mut self, k: Tok) -> PResult<bool> {
         let ok = self.tok.kind == k;
@@ -461,6 +475,9 @@ impl<'a> Parser<'a> {
         }
     }
     fn use_name(&mut self, name: PropKey, pos: u32) {
+        if name == atoms::await_ {
+            self.await_name = pos + 1;
+        }
         self.refs.push(Ref { name, pos, crossed: false });
     }
     fn is_private(&self, name: PropKey) -> bool {
@@ -873,7 +890,7 @@ impl<'a> Parser<'a> {
         if self.tok.nl {
             return self.unexpected();
         }
-        if self.last_await > start {
+        if self.last_await > start || is_async && self.await_name > start {
             return self.error_at("Illegal await or yield expression in formal parameters of arrow function", self.last_await);
         }
         let mut f = Func {
@@ -1007,6 +1024,10 @@ impl<'a> Parser<'a> {
             return self.error_at("'arguments' is not allowed in class field initializer or static initialization block", t.start);
         }
         Ok(a)
+    }
+    /// Etykieta nie jest użyciem zmiennej, więc `arguments` jest zawsze dozwolone.
+    fn label_name(&self) -> PResult<PropKey> {
+        if self.tok.is(atoms::arguments) { Ok(atoms::arguments) } else { self.check_name(&self.tok) }
     }
     fn binding_name(&mut self) -> PResult<PropKey> {
         let a = self.check_name(&self.tok)?;
@@ -1189,7 +1210,7 @@ impl<'a> Parser<'a> {
                     let x = self.ast.lists[(items.start + i) as usize];
                     match self.ast.nodes[x as usize] {
                         Node::Spread(t) => {
-                            if i + 1 != items.len {
+                            if i + 1 != items.len || self.rest_commas.contains(&self.ast.pos[x as usize]) {
                                 return self.error_at("Rest element must be last element", pos);
                             }
                             match self.ast.nodes[t as usize] {
@@ -1386,7 +1407,11 @@ impl<'a> Parser<'a> {
             }
             self.advance()?;
             self.use_name(name, pos);
+            let rpos = self.tok.start;
             let right = self.binary(8)?;
+            if matches!(self.ast.nodes[right as usize], Node::Function(f) if self.ast.funcs[f as usize].kind == FnKind::Arrow) {
+                return self.error_at("Malformed arrow function parameter list", rpos);
+            }
             l = self.add(Node::PrivateIn { name, right }, pos);
         } else {
             l = self.unary()?;
@@ -1523,7 +1548,7 @@ impl<'a> Parser<'a> {
                 let next = self.peek();
                 if next.nl {
                     self.primary()?
-                } else if next.kind == Tok::Ident && !(next.is(atoms::of) && self.ctx.no_in) {
+                } else if next.kind == Tok::Ident && !(next.is(atoms::of) && self.ctx.no_in && !self.arrow_after_next()) {
                     self.advance()?;
                     let t = self.tok;
                     if t.is(atoms::await_) {
@@ -1931,6 +1956,9 @@ impl<'a> Parser<'a> {
             _ => {
                 let pos = self.tok.start;
                 let name = self.binding_name()?;
+                if name == atoms::await_ {
+                    self.await_name = pos + 1;
+                }
                 Ok(self.add(Node::Ident(name), pos))
             }
         }
@@ -2019,6 +2047,9 @@ impl<'a> Parser<'a> {
                 if p.eat(Tok::Ellipsis)? {
                     let a = p.assign_cover()?;
                     items.push(p.add(Node::Spread(a), pos));
+                    if p.tok.kind == Tok::Comma {
+                        p.rest_commas.push(pos);
+                    }
                 } else {
                     items.push(p.property(&mut has_proto)?);
                 }
@@ -2123,8 +2154,16 @@ impl<'a> Parser<'a> {
             self.push_decl(scope, name, DeclKind::Const, false);
         }
         let mut heritage = 0;
+        // Nazwy prywatne z `extends` pochodzą z otoczenia, a nie z tej klasy.
+        let mut outer_private = Vec::new();
         if self.eat(Tok::Extends)? {
+            let refs = self.refs.len();
             heritage = self.left_hand_side()?;
+            for r in refs..self.refs.len() {
+                if self.is_private(self.refs[r].name) {
+                    outer_private.push(self.refs[r]);
+                }
+            }
             if matches!(self.ast.nodes[heritage as usize], Node::Function(f) if self.ast.funcs[f as usize].kind == FnKind::Arrow)
             {
                 return self.unexpected();
@@ -2147,6 +2186,9 @@ impl<'a> Parser<'a> {
             && name != PropKey::NONE
         {
             d.pos = end;
+        }
+        if let Some(r) = outer_private.iter().find(|r| self.find_decl(scope, r.name).is_some()) {
+            return self.error_at("Private field must be declared in an enclosing class", r.pos);
         }
         self.close();
         self.ctx = saved;
@@ -2404,7 +2446,7 @@ impl<'a> Parser<'a> {
                 let is_break = self.advance()?.kind == Tok::Break;
                 let mut label = PropKey::NONE;
                 if self.tok.kind == Tok::Ident && !self.tok.nl {
-                    label = self.check_name(&self.tok)?;
+                    label = self.label_name()?;
                     let l = self.labels.iter().rev().find(|l| l.0 == label);
                     if !l.is_some_and(|l| is_break || l.1) {
                         return self.error("Undefined label");
@@ -2477,7 +2519,7 @@ impl<'a> Parser<'a> {
                     return Ok(self.add(Node::Var { kind, decls }, pos));
                 }
                 if self.peek().kind == Tok::Colon {
-                    let label = self.check_name(&self.tok)?;
+                    let label = self.label_name()?;
                     self.advance()?;
                     self.advance()?;
                     return self.labeled(label, pos, list);
@@ -2912,7 +2954,8 @@ impl<'a> Parser<'a> {
             if s.view().code_points().any(|c| (0xD800..0xE000).contains(&c)) {
                 return self.error("Invalid module export name: contains unpaired surrogate character");
             }
-            self.str_atom(t)
+            let name = self.str_atom(t);
+            self.heap.key_of(name.str())
         } else if t.atom != PropKey::NONE && t.kind != Tok::PrivateName {
             t.atom
         } else {
@@ -3181,7 +3224,7 @@ impl<'a> Parser<'a> {
                 let n = self.heap.peek(local.str()).to_utf8();
                 return self.error_at(&format!("Export '{n}' is not defined in module"), 0);
             }
-            match m.imports.iter().find(|i| i.local == local && i.name != atoms::star) {
+            match m.imports.iter().find(|i| i.local == local) {
                 Some(i) => m.indirect.push((name, i.request, i.name)),
                 None => locals.push((name, local)),
             }

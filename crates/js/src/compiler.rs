@@ -2779,10 +2779,11 @@ impl Compiler<'_> {
         self.args(args, base, spread)?;
         self.at(n);
         let is_eval = !opt && self.ident(callee) == Some(atoms::eval);
-        if is_eval && !spread {
+        if is_eval {
             let site = EvalSite { scope: self.cur_info(), ctx: Ctx { strict: self.fs.func.strict, in_params: self.fs.in_params, ..self.fs.ctx } };
             self.fs.evals.push(site);
-            self.emit(Op::CallEval { dst, base, argc: args.len as u16 });
+            let argc = if spread { u16::MAX } else { args.len as u16 };
+            self.emit(Op::CallEval { dst, base, argc });
             self.emit(Op::Ext(self.fs.evals.len() as u32 - 1));
         } else if spread {
             self.emit(Op::CallSpread { dst, base });

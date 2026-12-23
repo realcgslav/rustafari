@@ -636,7 +636,7 @@ impl Vm {
                 }
             }
         }
-        let referrer = self.current_script().map(|s| s.name.clone()).unwrap_or_default();
+        let referrer = self.current_script().map(|s| s.base.clone().unwrap_or(s.name.clone())).unwrap_or_default();
         match self.loader.clone() {
             Some(f) => {
                 let promise = self.handle(Value::obj(p));
@@ -646,28 +646,22 @@ impl Vm {
             None => Err(self.type_error("Dynamic import is not available")),
         }
     }
-    /// Kończy `import()`: łączy i uruchamia moduł, a potem rozstrzyga obietnicę.
+    /// Kończy `import()`. Moduł ruszy jako mikrozadanie, bo nie wolno uruchamiać go
+    /// w trakcie innego modułu, a gospodarz może odpowiedzieć od razu.
     pub fn finish_import(&mut self, promise: &crate::Handle, m: Result<ModuleId, Value>) -> JsResult<()> {
         let Some(p) = promise.get(self).as_obj() else { return Ok(()) };
         self.enter_host(|vm| {
-            let r = match m {
-                Ok(m) => vm.link(m.0).and_then(|_| vm.evaluate(m.0)).map(|e| (m, e)),
-                Err(e) => Err(Throw(e)),
-            };
-            match r {
-                Ok((m, e)) => {
+            match m {
+                Ok(m) => {
                     let data = vec![Value::obj(p), Value::int(m.0 as i32)];
-                    let ok = vm.native_with(import_done, atoms::empty, 0, data.clone());
-                    let err = vm.native_with(import_failed, atoms::empty, 1, data);
-                    vm.on_settled(e, Value::obj(ok), Value::obj(err));
-                    Ok(())
+                    let start = vm.native_with(import_start, atoms::empty, 0, data);
+                    let now = vm.new_promise();
+                    vm.on_settled(now, Value::obj(start), Value::UNDEFINED);
+                    vm.fulfill_promise(now, Value::UNDEFINED);
                 }
-                Err(e) if e.0.is_empty() => Err(e),
-                Err(e) => {
-                    vm.reject_promise(p, e.0);
-                    Ok(())
-                }
+                Err(e) => vm.reject_promise(p, e),
             }
+            Ok(())
         })
     }
 
@@ -693,7 +687,11 @@ impl Vm {
         };
         self.heap.charge(src.len());
         let ast = p.module.take();
-        let script = Rc::new(Script::new(name.into(), src, p.table, module));
+        let mut script = Script::new(name.into(), src, p.table, module);
+        if outer.as_ref().is_some_and(|o| o.eval) {
+            script.base = self.current_script().map(|s| s.base.clone().unwrap_or(s.name.clone()));
+        }
+        let script = Rc::new(script);
         let t = compiler::compile_program(&mut self.heap, &script, p.ast, p.root, outer.unwrap_or_default(), limit)
             .map_err(|e| self.compile_error(&script, e))?;
         Ok((t, ast))
@@ -716,6 +714,26 @@ fn async_done(vm: &mut Vm, a: Args) -> JsResult {
 fn async_failed(vm: &mut Vm, a: Args) -> JsResult {
     let (m, e) = (module_arg(vm, &a, 0), a.at(vm, 0));
     vm.fail_async(m, e);
+    Ok(Value::UNDEFINED)
+}
+/// Łączy i uruchamia moduł, a potem rozstrzyga obietnicę z `import()`.
+fn import_start(vm: &mut Vm, a: Args) -> JsResult {
+    let m = module_arg(vm, &a, 1);
+    let p = vm.captured(a.callee, 0);
+    match vm.link(m).and_then(|_| vm.evaluate(m)) {
+        Ok(e) => {
+            let data = vec![p, Value::int(m as i32)];
+            let ok = vm.native_with(import_done, atoms::empty, 0, data.clone());
+            let err = vm.native_with(import_failed, atoms::empty, 1, data);
+            vm.on_settled(e, Value::obj(ok), Value::obj(err));
+        }
+        Err(e) if e.0.is_empty() => return Err(e),
+        Err(e) => {
+            if let Some(p) = p.as_obj() {
+                vm.reject_promise(p, e.0);
+            }
+        }
+    }
     Ok(Value::UNDEFINED)
 }
 fn import_done(vm: &mut Vm, a: Args) -> JsResult {

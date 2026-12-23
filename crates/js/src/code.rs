@@ -9,7 +9,6 @@ use crate::parser::{Ctx, FnTable};
 use crate::string::JsStr;
 use crate::value::{ObjId, PropKey, Value};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 pub type R = u16;
@@ -441,8 +440,8 @@ pub struct Script {
     /// Numer modułu dla `import.meta` i importów dynamicznych.
     pub module: Cell<u32>,
     lines: OnceCell<Vec<u32>>,
-    /// Obiekty szablonów ze znacznikiem: mają tożsamość, więc żyją ze skryptem.
-    pub template_objs: RefCell<HashMap<(u32, u16), ObjId>>,
+    /// Skrypt, z którego wywołano `eval`: względem niego działa `import()`.
+    pub base: Option<String>,
     marked: Cell<u32>,
 }
 
@@ -455,7 +454,7 @@ impl Script {
             is_module,
             module: Cell::new(NONE),
             lines: OnceCell::new(),
-            template_objs: RefCell::default(),
+            base: None,
             marked: Cell::new(0),
         }
     }
@@ -474,7 +473,6 @@ impl Script {
         }
         m.bytes += self.src.len() + self.table.infos.len() * 24 + self.table.free.len() * 4;
         self.table.free.iter().for_each(|&k| m.key(k));
-        self.template_objs.borrow().values().for_each(|&o| m.obj(o));
     }
 }
 

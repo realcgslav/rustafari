@@ -1213,12 +1213,13 @@ impl Vm {
                         let at = base + b as usize;
                         pc += 1;
                         self.cur.pc = pc as u32;
+                        let argc = if argc == u16::MAX { self.unpack_args(at + 2)? } else { argc as usize };
                         if self.stack[at].as_obj() == Some(self.intr(I::Eval)) {
                             let src = if argc > 0 { self.stack[at + 2] } else { Value::UNDEFINED };
                             let Op::Ext(site) = ops[pc - 1] else { continue };
                             r!(dst) = self.direct_eval(src, &code.evals[site as usize], code.strict)?;
                         } else {
-                            call!(at, argc as usize, Value::UNDEFINED, dst);
+                            call!(at, argc, Value::UNDEFINED, dst);
                         }
                     }
                     Op::Ext(_) => {}
@@ -1451,16 +1452,13 @@ impl Vm {
                         r!(dst) = Value::UNDEFINED;
                         if let Some(o) = i.as_obj() {
                             let r = self.get_method(o, atoms::return_).and_then(|m| match m {
-                                Some(m) => self.call(m, i, &[]),
-                                None => Ok(Value::UNDEFINED),
+                                Some(m) => self.call(m, i, &[]).map(Some),
+                                None => Ok(None),
                             });
                             match r {
-                                // Prawdziwe undefined musi dojść do sprawdzenia wyniku.
-                                Ok(v) if v.is_undefined() => {
-                                    let has = self.get(o, atoms::return_)?;
-                                    r!(dst) = if has.is_nullish() { v } else { Value::NULL };
-                                }
-                                Ok(v) => r!(dst) = v,
+                                // Undefined znaczy brak metody, więc jej wynik zmieniamy na null.
+                                Ok(Some(v)) => r!(dst) = if v.is_undefined() { Value::NULL } else { v },
+                                Ok(None) => {}
                                 Err(e) if !quiet || e.0.is_empty() => return Err(e),
                                 Err(_) => {}
                             }
