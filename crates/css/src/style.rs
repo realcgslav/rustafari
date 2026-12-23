@@ -217,7 +217,49 @@ pub mod decoration {
     pub const LINE_THROUGH: u8 = 4;
 }
 
-pub type Vars = Rc<HashMap<Box<str>, Rc<str>>>;
+pub type Vars = Rc<Layer>;
+
+/// Zmienne `--nazwa`: własne elementu, a reszta we wspólnym zestawie rodzica.
+/// Kopia wszystkich zmiennych w każdym elemencie zajmowała na dużych stronach dziesiątki megabajtów.
+#[derive(Default, PartialEq, Debug)]
+pub struct Layer {
+    /// `None` zasłania wartość rodzica.
+    own: HashMap<Box<str>, Option<Rc<str>>>,
+    parent: Option<Vars>,
+    depth: u8,
+}
+
+impl Layer {
+    pub fn get(&self, name: &str) -> Option<&Rc<str>> {
+        let mut l = self;
+        loop {
+            match (l.own.get(name), &l.parent) {
+                (Some(v), _) => return v.as_ref(),
+                (None, Some(p)) => l = p,
+                (None, None) => return None,
+            }
+        }
+    }
+
+    /// Zestaw dziecka. Zmienne o wartości takiej jak u rodzica nie zajmują miejsca.
+    pub fn extend(parent: &Vars, own: impl Iterator<Item = (Box<str>, Option<Rc<str>>)>) -> Vars {
+        let mut own: HashMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
+        if own.is_empty() {
+            return parent.clone();
+        }
+        // Krótki łańcuch oznacza szybkie szukanie, więc co kilka poziomów zaczynamy od nowa.
+        if parent.depth < 8 {
+            return Rc::new(Layer { own, parent: Some(parent.clone()), depth: parent.depth + 1 });
+        }
+        for l in std::iter::successors(Some(parent), |l| l.parent.as_ref()) {
+            for (n, v) in &l.own {
+                own.entry(n.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        own.retain(|_, v| v.is_some());
+        Rc::new(Layer { own, parent: None, depth: 0 })
+    }
+}
 
 /// Jedno źródło prawdy o właściwościach: pole, typ, wartość początkowa i nazwa CSS.
 /// Pola `extra` nie są właściwościami, więc same mówią, jak powstają z wartości rodzica.

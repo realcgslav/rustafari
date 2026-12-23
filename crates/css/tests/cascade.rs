@@ -116,6 +116,23 @@ fn zmienne() {
     assert_eq!(px(&style(h, "p{--s:4px;margin:calc(var(--s)*2) var(--s)}").margin_top), 8.0);
 }
 
+/// Zmienne leżą w warstwach, a co kilka poziomów zestaw powstaje od nowa.
+#[test]
+fn zmienne_w_glebokim_drzewie() {
+    let depth = 40;
+    let html = format!("{}<p id=t>", (0..depth).map(|i| format!("<div class=d{i}>")).collect::<String>());
+    let rules: String = (0..depth).map(|i| format!(".d{i}{{--v{i}:{i}px;--last:{i}px}}")).collect();
+    let css = format!(":root{{--a:7px;--b:9px}}.d3{{--b:initial}}{rules}");
+    for (value, expected) in [("var(--a)", 7.0), ("var(--b,1px)", 1.0), ("var(--v0)", 0.0), ("var(--v17)", 17.0), ("var(--last)", 39.0)] {
+        assert_eq!(px(&style(&html, &format!("{css}p{{margin-top:{value}}}")).margin_top), expected, "{value}");
+    }
+    // Ta sama wartość co u rodzica nie tworzy nowego zestawu.
+    let (style, mut c, doc, t) = style_in("<div><p id=t>", &["*{--a:1px;--b:var(--a)}"]);
+    let parent = c.style(&doc, doc.parent(t).unwrap(), None, &State::default());
+    assert_eq!(*style.vars, *parent.vars);
+    assert!(Rc::ptr_eq(&c.style(&doc, t, Some(&parent), &State::default()).vars, &parent.vars));
+}
+
 #[test]
 fn jednostki_i_dziedziczenie() {
     let s = style("<div><p id=t>", "html{font-size:10px} div{font-size:2em;line-height:1.5em} p{font-size:50%;width:2em;height:3rem;margin:1em 10%}");

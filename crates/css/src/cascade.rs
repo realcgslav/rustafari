@@ -5,7 +5,7 @@ use crate::{
     lexer::{Lexer, Token},
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet},
-    style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Style, Vars},
+    style::{self, BorderStyle, Clear, Context, Display, Float, Layer, LineHeight, Overflow, Position, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -392,14 +392,8 @@ impl Cascade {
         let mut s = Style::inherit(parent);
         let custom: HashMap<&str, &str> = decls.iter().filter(|d| d.name.starts_with("--")).map(|d| (d.name, d.value)).collect();
         if !custom.is_empty() {
-            let mut vars = (*parent.vars).clone();
-            for name in custom.keys() {
-                match resolve_custom(name, &custom, &parent.vars, 0) {
-                    Some(v) => vars.insert((*name).into(), v),
-                    None => vars.remove(*name),
-                };
-            }
-            s.vars = Rc::new(vars);
+            let own = custom.keys().map(|&name| (name.into(), resolve_custom(name, &custom, &parent.vars, 0)));
+            s.vars = Layer::extend(&parent.vars, own);
         }
         // `revert` cofa właściwość do arkusza przeglądarki. Ten stan liczymy tylko wtedy, gdy jest potrzebny.
         let reverts = |d: &Matched| d.value.eq_ignore_ascii_case("revert") || d.value.eq_ignore_ascii_case("revert-layer");
