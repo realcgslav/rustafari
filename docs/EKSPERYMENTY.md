@@ -259,7 +259,7 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Hipoteza:** da się odtworzyć wybór Chromium bez fontconfig. Obalona: kolejność zależy od reguł z `/etc/fonts` i od listy języków, które każdy font obsługuje. To setki tabel do przepisania.
 - **Rozwiązanie:** ta sama biblioteka i to samo pytanie, które zadaje Chromium (język i „skalowalny”), ale ładowana przez `dlopen` przy pierwszym brakującym znaku. Nie jest zależnością: bez niej, np. na Windows, zostaje poprzednia droga. Język podaje atrybut `lang`.
 - **Pułapka pomiaru:** Chromium z Flatpaka widzi fonty DejaVu ze swojego środowiska, których w systemie nie ma. Wzorcem jest więc Chromium z ustawieniami fontconfig i fontami systemu (zmienna `FONTCONFIG_FILE`).
-- **Zgodność:** na stronie z 956 akapitami (308 języków, symbole, emoji, odmiany pisma) wszystkie kroje zapasowe zwykłego pisma są takie jak w Chromium. Na Wikipedii „Polska” z 63 różnic na liście języków zostało 5.
+- **Zgodność:** nazwy 308 języków z Wikipedii dostają te same kroje zapasowe co w Chromium. Trzydzieści zestawów symboli i emoji zgadza się w całości dla angielskiego, hebrajskiego, japońskiego i serbskiego, a dla urdu w 27 przypadkach. Na Wikipedii „Polska” z 63 różnic na liście języków zostało 5.
 - **Pogrubienie i kursywa:** szukamy prawdziwej odmiany w rodzinie znalezionego kroju. Chromium 159 dorabia je sztucznie, a w jego najnowszym kodzie jest już taka sama reguła jak nasza.
 - **Przy okazji:** `✓`, `★` i `☎` nie są już kolorowymi emoji, klawisz `1️⃣` jest jednym znakiem, a odstępy, których font nie ma (np. U+3000), powstają ze zwykłej spacji zamiast pustej ramki.
 - **Koszt:**
