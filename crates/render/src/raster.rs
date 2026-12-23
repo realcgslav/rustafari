@@ -635,6 +635,11 @@ impl Lower<'_> {
         if turn == Turn::default() && (py + size * 2.0 < clip.y0 || py - size * 2.0 > clip.y1) {
             return None;
         }
+        // Cztery położenia w obrębie piksela wystarczają, by odstępy wyglądały równo.
+        let quarter = |x: f32| {
+            let q = (x * 4.0).round() as i32;
+            (q.div_euclid(4), q.rem_euclid(4) as u8)
+        };
         let mut out = Vec::new();
         let mut b = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
         for r in runs {
@@ -643,13 +648,12 @@ impl Lower<'_> {
                 let (rect, i) = if r.face.upright {
                     // Znak stoi prosto, więc obraca się tylko jego położenie.
                     let (gx, gy) = turn.point((gx, py + g.y * m[0]));
-                    let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, 0, Turn::default(), color) else { continue };
+                    let (whole, sub) = quarter(gx);
+                    let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, sub, Turn::default(), color) else { continue };
                     let bm = &self.glyphs.list[i as usize];
-                    ((gx.round() + bm.left as f32, gy.round() - bm.top as f32, bm.width as f32, bm.height as f32), i)
+                    (((whole + bm.left) as f32, gy.round() - bm.top as f32, bm.width as f32, bm.height as f32), i)
                 } else {
-                    // Cztery położenia w obrębie piksela wystarczają, by odstępy wyglądały równo.
-                    let q = (gx * 4.0).round() as i32;
-                    let (whole, sub) = (q.div_euclid(4), q.rem_euclid(4) as u8);
+                    let (whole, sub) = quarter(gx);
                     let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, sub, turn, color) else { continue };
                     let bm = &self.glyphs.list[i as usize];
                     let (w, h) = if turn.swap { (bm.height, bm.width) } else { (bm.width, bm.height) };

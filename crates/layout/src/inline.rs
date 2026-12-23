@@ -220,9 +220,21 @@ impl Layout<'_> {
         out
     }
 
+    /// Czy tekst staje poziomo w jednym miejscu kolumny. Zwraca też największą liczbę cyfr.
+    fn combined(style: &Style) -> Option<u8> {
+        let column = matches!(style.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr);
+        Some(style.rare.text_combine).filter(|n| *n > 0 && column)
+    }
+
     fn collect_text(&self, src: &str, style: &Style, out: &mut String, after_space: &mut bool) {
         let ws = style.white_space;
         let mut word_start = true;
+        let whole = Self::combined(style) == Some(u8::MAX);
+        let from = out.len();
+        if whole {
+            // Odstępy na skraju złożonego tekstu znikają, jak na skraju wiersza.
+            *after_space = true;
+        }
         for c in src.chars() {
             let c = match c {
                 '\r' => continue,
@@ -249,10 +261,21 @@ impl Layout<'_> {
             match style.text_transform {
                 TextTransform::Uppercase => out.extend(c.to_uppercase()),
                 TextTransform::Lowercase => out.extend(c.to_lowercase()),
+                TextTransform::FullWidth => out.push(match c {
+                    ' ' => '\u{3000}',
+                    '!'..='~' => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
+                    _ => c,
+                }),
                 TextTransform::Capitalize if word_start && c.is_alphabetic() => out.extend(c.to_uppercase()),
                 _ => out.push(c),
             }
             word_start = !c.is_alphanumeric() && c != '\'' && c != '’';
+        }
+        if whole {
+            while collapses(ws) && out.len() > from && out.ends_with(' ') {
+                out.pop();
+            }
+            *after_space = false;
         }
     }
 
@@ -261,9 +284,17 @@ impl Layout<'_> {
         let can_wrap = wraps(style.white_space);
         let anywhere = style.word_break == WordBreak::BreakAll;
         let src = &text[range.clone()];
+        let solid = Self::combined(style).map_or(Vec::new(), |n| solid(src, n));
         let mut start = 0;
         let mut cuts: Vec<(usize, bool)> = Vec::new(); // Koniec kawałka i czy kończy go nowa linia.
         for (i, c) in src.char_indices() {
+            if i > start && solid.iter().any(|s| s.start == i || s.end == i) {
+                cuts.push((i, false));
+                start = i;
+            }
+            if solid.iter().any(|s| s.contains(&i)) {
+                continue;
+            }
             if i > start && can_wrap && (allowed[range.start + i] || anywhere && !c.is_whitespace()) {
                 cuts.push((i, false));
                 start = i;
@@ -291,12 +322,20 @@ impl Layout<'_> {
         let mut from = 0;
         let mut first = true;
         for (end, newline) in cuts {
-            if end > from {
+            if let Some(s) = solid.iter().find(|s| s.start == from && s.end == end) {
+                let mut runs = self.fonts.combine(&src[from..end], &spec(style));
+                runs.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.cluster += s.start as u32);
+                out.breaks.push(if first { wrap } else { can_wrap } && allowed[range.start + from]);
+                out.list.push(Piece::Text { owner, runs, w: style.font_size, space: 0.0 });
+                first = false;
+            } else if end > from {
                 let (piece, w) = slice(&runs, from, end);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
                 let space = if trailing > 0 && hangs { slice(&runs, end - trailing, end).1 } else { 0.0 };
-                out.breaks.push(if first { wrap && allowed[range.start] } else { true });
+                // Kawałek za złożonymi cyframi może się zaczynać tam, gdzie wiersza łamać nie wolno.
+                let after = solid.iter().any(|s| s.end == from);
+                out.breaks.push(if first { wrap && allowed[range.start] } else { !after || can_wrap && allowed[range.start + from] });
                 out.list.push(Piece::Text { owner, runs: piece, w, space });
                 first = false;
             }
@@ -880,6 +919,16 @@ impl Layout<'_> {
         frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
         frags.push(Frag::Text { owner, x: end, y: baseline, w, runs });
     }
+}
+
+/// Części tekstu, które stają poziomo w jednym miejscu kolumny: całość albo ciągi najwyżej `n` cyfr.
+fn solid(text: &str, n: u8) -> Vec<std::ops::Range<usize>> {
+    if n == u8::MAX {
+        return vec![0..text.len()];
+    }
+    let digit = |i: usize| text.as_bytes().get(i).is_some_and(u8::is_ascii_digit);
+    let starts = (0..text.len()).filter(|&i| digit(i) && (i == 0 || !digit(i - 1)));
+    starts.map(|i| i..(i..).find(|&j| !digit(j)).unwrap()).filter(|r| r.len() <= n as usize).collect()
 }
 
 /// Miejsce na wiersz w kontenerze.

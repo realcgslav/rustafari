@@ -25,7 +25,7 @@ use swash::{
         Codepoint, Script,
         cluster::{CharCluster, Parser, Token},
     },
-    zeno::{Format, PathData},
+    zeno::{Format, PathData, Transform},
 };
 use fallback::Orders;
 use web::{Candidate, Web};
@@ -60,6 +60,8 @@ pub struct Face {
     hidden: bool,
     /// Znaki stoją prosto w kolumnie pisma pionowego, a wiersz biegnie w dół.
     pub upright: bool,
+    /// Ile szerokości zostaje ze znaków ściśniętych w jedno miejsce kolumny.
+    narrow: f32,
     /// Uszkodzony font wywołał błąd w bibliotece. Odtąd udajemy, że nie ma żadnych znaków.
     broken: Rc<Cell<bool>>,
     /// Wymiary w jednostkach fontu, odczytane przy pierwszym użyciu.
@@ -119,6 +121,7 @@ impl Face {
             tinted,
             hidden: false,
             upright: false,
+            narrow: 1.0,
             broken: Rc::default(),
             units: OnceCell::new(),
             id: 0,
@@ -509,7 +512,7 @@ impl Fonts {
                 face = web.small(&face, sys);
             }
             if spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || face.supports(tag(b"vert"))) {
-                face = web.upright(&face, sys);
+                face = web.upright(&face, 1.0, sys);
             }
             match spans.last_mut() {
                 Some(last) if Rc::ptr_eq(&last.1, &face) && (neutral || last.2 == script || last.2 == Script::Common) => {
@@ -587,6 +590,30 @@ impl Fonts {
         Some(runs)
     }
 
+    /// Składa krótki tekst poziomo w jednym miejscu kolumny (`text-combine-upright`). Za długi ściska.
+    pub fn combine(&self, text: &str, spec: &Spec) -> Vec<Run> {
+        let along = Spec { stance: Stance::Along, ..*spec };
+        let mut runs = self.shape(text, &along);
+        let (em, m) = (spec.size, self.metrics(&along));
+        let wide: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
+        // Jak w Chromium: tekst szerszy o najwyżej jedną dziesiątą zostaje taki, jaki jest.
+        let narrow = if wide > em * 1.1 { em / wide } else { 1.0 };
+        let centre = (m.ascent - m.descent) / 2.0;
+        let shift = if spec.stance == Stance::Along { -centre } else { 0.0 };
+        for r in &mut runs {
+            for g in &mut r.glyphs {
+                let (x, y) = (g.x * narrow, g.y);
+                (g.x, g.y) = (em / 2.0 + centre + y - r.face.standing_base(g.id, em), wide * narrow / 2.0 - x + shift);
+                g.advance = 0.0;
+            }
+            r.face = self.web.borrow_mut().upright(&r.face, narrow, &mut self.sys.borrow_mut());
+        }
+        if let Some(g) = runs.last_mut().and_then(|r| r.glyphs.last_mut()) {
+            g.advance = em;
+        }
+        runs
+    }
+
     pub fn width(&self, text: &str, spec: &Spec) -> f32 {
         self.shape(text, spec).iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum()
     }
@@ -637,8 +664,9 @@ impl Fonts {
             if face.fake_bold {
                 render.embolden(size / 48.0);
             }
-            if face.fake_italic {
-                render.transform(Some(slant()));
+            if face.fake_italic || face.narrow != 1.0 {
+                let slant = if face.fake_italic { slant() } else { Transform::IDENTITY };
+                render.transform(Some(slant.then(&Transform::scale(face.narrow, 1.0))));
             }
             render.render(&mut scaler, glyph)
         });
@@ -653,8 +681,8 @@ impl Fonts {
 }
 
 /// Pochylenie dorabiane krojom bez kursywy.
-fn slant() -> swash::zeno::Transform {
-    swash::zeno::Transform::skew(swash::zeno::Angle::from_degrees(14.0), swash::zeno::Angle::ZERO)
+fn slant() -> Transform {
+    Transform::skew(swash::zeno::Angle::from_degrees(14.0), swash::zeno::Angle::ZERO)
 }
 
 /// Szerokość odstępu, którego nie ma w foncie. `width` podaje szerokość innego znaku.

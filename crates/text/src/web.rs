@@ -133,7 +133,7 @@ pub(crate) struct Web {
     /// Odmiany krojów: niewidoczne, złożone z pomniejszonych wersalików i stojące w kolumnie.
     hidden: HashMap<u32, Rc<Face>>,
     small: HashMap<u32, Rc<Face>>,
-    upright: HashMap<u32, Rc<Face>>,
+    upright: HashMap<(u32, u32), Rc<Face>>,
     matches: Vec<Match>,
     /// Ostatnio użyty wpis z `matches`. Kolejne pytania zwykle dotyczą tego samego.
     recent: usize,
@@ -236,9 +236,9 @@ impl Web {
         self.hidden.entry(face.id).or_insert_with(|| Rc::new(Face { hidden: true, id: sys.next_id(), ..(**face).clone() })).clone()
     }
 
-    /// Ten sam krój ze znakami, które stoją prosto w kolumnie.
-    pub fn upright(&mut self, face: &Rc<Face>, sys: &mut System) -> Rc<Face> {
-        self.upright.entry(face.id).or_insert_with(|| Rc::new(Face { upright: true, id: sys.next_id(), ..(**face).clone() })).clone()
+    /// Ten sam krój ze znakami, które stoją prosto w kolumnie, zwężonymi do części szerokości `narrow`.
+    pub fn upright(&mut self, face: &Rc<Face>, narrow: f32, sys: &mut System) -> Rc<Face> {
+        self.upright.entry((face.id, narrow.to_bits())).or_insert_with(|| Rc::new(Face { upright: true, narrow, id: sys.next_id(), ..(**face).clone() })).clone()
     }
 
     /// Krój, który małe litery rysuje jako pomniejszone wielkie, gdy font nie ma kapitalików.
