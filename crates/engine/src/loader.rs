@@ -54,18 +54,41 @@ pub enum Job {
     Decode { url: String, source: Arc<[u8]> },
 }
 
+impl Job {
+    fn late(&self) -> bool {
+        matches!(self, Job::Image(_) | Job::Decode { .. })
+    }
+}
+
 #[derive(Default)]
 struct Queue {
     /// Numer nawigacji, adres strony i zadanie.
     jobs: VecDeque<(u64, Url, Job)>,
     idle: usize,
     threads: usize,
+    /// Ile wątków zajmują teraz obrazy.
+    late: usize,
+}
+
+impl Queue {
+    /// Następna praca. Pilne stoją na początku, więc gdy pierwszy jest obraz, pilnych nie ma.
+    fn next(&mut self) -> Option<(u64, Url, Job)> {
+        let late = self.jobs.front()?.2.late();
+        if late && self.late >= LATE {
+            return None;
+        }
+        self.late += late as usize;
+        self.jobs.pop_front()
+    }
 }
 
 struct Shared {
     client: Client,
     queue: Mutex<Queue>,
     ready: Condvar,
+    /// Wolne miejsca na dekodowanie obrazów.
+    decoders: Mutex<usize>,
+    decoded: Condvar,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -75,13 +98,19 @@ pub struct Loader {
     pub events: Receiver<Event>,
 }
 
-const THREADS: usize = 8;
+/// Wątki głównie czekają na sieć, a HTTP/2 przyjmuje wiele żądań naraz. Osiem zostaje zawsze dla stylów i fontów.
+const THREADS: usize = LATE + 8;
+const LATE: usize = 56;
+/// Dekodowanie zajmuje procesor i pamięć na piksele, więc naraz idzie najwyżej tyle.
+const DECODERS: usize = 8;
+/// Po takim czasie bez pracy wątek się kończy i oddaje pamięć.
+const REST: Duration = Duration::from_secs(10);
 
 impl Loader {
     /// `wake` budzi pętlę okna, gdy coś jest gotowe.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, events) = channel();
-        Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), wake: Box::new(wake) }), tx, events }
+        Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), decoders: Mutex::new(DECODERS), decoded: Condvar::new(), wake: Box::new(wake) }), tx, events }
     }
 
     pub fn open(&self, page: u64, request: Request) {
@@ -97,10 +126,10 @@ impl Loader {
     pub(crate) fn push(&self, page: u64, from: &Url, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
         // Style decydują o pierwszej klatce, więc wyprzedzają obrazy.
-        let late = matches!(job, Job::Image(_) | Job::Decode { .. });
+        let late = job.late();
         let item = (page, from.clone(), job);
         if late { q.jobs.push_back(item) } else { q.jobs.push_front(item) }
-        if q.idle < q.jobs.len() && q.threads < THREADS {
+        if q.idle < q.jobs.len() && q.threads < if late { LATE } else { THREADS } {
             q.threads += 1;
             let (shared, tx) = (self.shared.clone(), self.tx.clone());
             std::thread::spawn(move || work(&shared, &tx));
@@ -125,14 +154,20 @@ fn work(s: &Shared, tx: &Sender<Event>) {
         let (page, from, job) = {
             let mut q = s.queue.lock().unwrap();
             loop {
-                if let Some(j) = q.jobs.pop_front() {
+                if let Some(j) = q.next() {
                     break j;
                 }
                 q.idle += 1;
-                q = s.ready.wait(q).unwrap();
+                let (guard, rest) = s.ready.wait_timeout(q, REST).unwrap();
+                q = guard;
                 q.idle -= 1;
+                if rest.timed_out() && q.jobs.is_empty() {
+                    q.threads -= 1;
+                    return;
+                }
             }
         };
+        let late = job.late();
         let send = |r: Request| s.client.send(r).ok().filter(|r| r.status < 400);
         let ok = |url: &Url| send(Request::part(url.clone(), &from));
         let done = match job {
@@ -144,18 +179,35 @@ fn work(s: &Shared, tx: &Sender<Event>) {
             }
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url) => {
-                let r = ok(&url);
-                let image = r.as_ref().and_then(|r| safely(|| raw(r)));
+                let r = send(Request { late: true, ..Request::part(url.clone(), &from) });
+                let image = r.as_ref().and_then(|r| s.decode(|| raw(r)));
                 // Rysunek SVG zostaje w pamięci jako scena, więc jego pliku nie trzeba trzymać.
                 let source = r.filter(|_| matches!(image, Some(Raw::Pixels(_)))).map(|r| r.body).unwrap_or_default();
                 Done::Image { image, url: url.to_string(), source }
             }
-            Job::Decode { url, source } => Done::Image { image: safely(|| pixels(&source)).map(|p| Raw::Pixels(Arc::new(p))), url, source },
+            Job::Decode { url, source } => Done::Image { image: s.decode(|| pixels(&source)).map(|p| Raw::Pixels(Arc::new(p))), url, source },
         };
+        s.queue.lock().unwrap().late -= late as usize;
         if tx.send(Event { page, done }).is_err() {
             return;
         }
         (s.wake)();
+    }
+}
+
+impl Shared {
+    /// Dekoduje, gdy zwolni się miejsce.
+    fn decode<T>(&self, f: impl FnOnce() -> Option<T>) -> Option<T> {
+        let mut free = self.decoders.lock().unwrap();
+        while *free == 0 {
+            free = self.decoded.wait(free).unwrap();
+        }
+        *free -= 1;
+        drop(free);
+        let out = safely(f);
+        *self.decoders.lock().unwrap() += 1;
+        self.decoded.notify_one();
+        out
     }
 }
 
