@@ -146,6 +146,37 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Skala 2:** pierwsza klatka tygrysa trwa 28 ms, a PSS sięga 51 MB. To najsłabszy wynik pod względem pamięci.
 - **Decyzja:** zostaje, zwykłe ikony nadal są rysowane wprost.
 
+## 17. Reakcja na mysz bez układania strony od nowa
+
+- **Hipoteza:** `:hover` da się obsłużyć bez pełnego układu, który na artykule „Polska” (41 tys. pudełek) trwa ok. 250–500 ms.
+- **Sposób:** przed zmianą i po niej sprawdzamy tylko reguły zależne od stanu, na ścieżce od elementu do korzenia. Różnica daje dokładną listę dotkniętych elementów. Te liczymy od nowa w miejscu, a gdy zmienia się rozmiar, układamy najbliższe pudełko, które nie rozepchnie sąsiadów. Pełny układ jest ostatecznością.
+- **Pomiar (bez okna, 1280×800, mediana z całym malowaniem):** ruch bez zmiany stylu 0,24 ms, najazd na odnośnik 15–17 ms, znak wpisany w pole 16 ms, kółko 3,6 ms. Komputer był obciążony, w gorszych próbach najazd trwał 33 ms.
+- **Gdzie idzie czas:** układ i style to 1–2 ms, a większość reszty to budowa całej listy malowania od nowa.
+- **Kontrola:** test porównuje wynik z układem od zera: położenia, kolory, znaki list i krawędzie tabel. Złapał dwa błędy po scaleniu z tabelami i licznikami.
+- **Decyzja:** zostaje. Łatanie listy malowania w miejscu odrzucone, bo komplikowało kolejność i przycinanie.
+
+## 18. Obraz przelicza tylko swoje otoczenie
+
+- **Było:** każdy pobrany obraz o innych proporcjach, niż założyliśmy, uruchamiał pełny układ. Wikipedia robiła ich co najmniej 5.
+- **Jest:** ten sam mechanizm co dla `:hover` układa tylko fragment z obrazem, ok. 2 ms zamiast ok. 400 ms.
+- **Decyzja:** zostaje, na „Polsce” pełny układ przy ładowaniu jest teraz jeden.
+
+## 19. Pamięć karty w tle
+
+- **Hipoteza:** po 30 s w tle karta może oddać układ, listę malowania i piksele. Zostają dokument, stan pól i pliki obrazów w oryginalnej kompresji.
+- **Pomiar (PSS bez okna):** pusta przeglądarka 14 MB, aktywna „Polska” 115 MB, ta sama karta uśpiona 54–57 MB, choć po zamknięciu strony zostawało 42 MB.
+- **Przyczyna:** glibc daje każdemu wątkowi osobny obszar pamięci, a dziury w nich nie wracają do systemu.
+- **Zmiana:** `mallopt(M_ARENA_MAX, 2)` na starcie. Uśpiona karta zajmuje 39 MB, dwie 48 MB, trzy 52 MB. Aktywna spada ze 114 do 108 MB. Czas układu i malowania bez zmian w granicach szumu.
+- **Koszt:** powrót do uśpionej karty trwa 160–300 ms, bo trzeba ułożyć stronę.
+- **Decyzja:** zostaje.
+
+## 20. Suwak a kolejność malowania
+
+- **Było:** przewijane pudełko malowało się jako osobna warstwa, żeby suwak leżał na wierzchu. Zakrywało przez to elementy, które według specyfikacji leżą nad nim. Wykryły to testy WPT.
+- **Jest:** pudełko maluje się w zwykłej kolejności, a suwak zaraz po treści albo na końcu kontekstu, gdy w środku są elementy pozycjonowane. Ukryte pudełka nie mają suwaków.
+- **Pomiar:** na tym samym zestawie WPT 6364 → 6365. Trzy testy naprawione, dwa nowe błędy: `overflow-scroll-paint-order` (suwak rysowany na treści) i `flex-child-percent-basis-resize-1` (wysokość w procentach wewnątrz elementu flex; wcześniej test przechodził, bo nie było suwaków).
+
 ## Do zbadania
 
+- Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
 - Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.

@@ -80,7 +80,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. MDN psuje głównie brak Shadow DOM i fontów ze strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** silnik JavaScript, fonty ze stron i ciasteczka, formularze i karty.
+**W toku:** silnik JavaScript, fonty ze stron i ciasteczka.
 
 ## Co już jest
 
@@ -90,14 +90,16 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip.
-- **Okno:** pasek adresu z wyszukiwaniem, historia, odnośniki, przewijanie. Pasek to strona HTML rysowana tym samym silnikiem.
+- **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET.
+- **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
+- **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
 - filtrów, animacji i `foreignObject` w SVG oraz fontów pobieranych ze stron
 - Shadow DOM
-- formularzy, zaznaczania tekstu, schowka, ciasteczek i kart
+- ciasteczek, formularzy wysyłanych metodą POST i przesyłania plików
 
 ## Pierwsze pomiary
 
@@ -107,7 +109,9 @@ Jeden komputer, okno 1280×800, bez porównania z innymi przeglądarkami:
 |---|---|
 | Kolejna klatka (Hacker News, MDN, Wikipedia, onet) | 0,5–3 ms |
 | Artykuł „Polska” z Wikipedii, z siecią i obrazkami | 3,0 s |
-| Pamięć (PSS) z tym artykułem | 132 MB, do poprawy |
+| Pamięć (PSS) z tym artykułem | 132 MB w oknie, 108 MB bez okna |
+| Ta sama karta po 30 s w tle | 39 MB razem z przeglądarką |
+| Zmiana wyglądu odnośnika pod myszą na tej stronie | 15–17 ms |
 
 ## Uruchomienie
 
