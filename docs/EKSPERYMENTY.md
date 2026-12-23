@@ -488,7 +488,48 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Gdzie można wygrać:** Chrome 159 nie przechodzi 870 testów `grid-lanes`, 304 `line-clamp` i 158 dzielenia siatki. Tam nie trzeba gonić, tylko zrobić to pierwszym.
 - **Zastrzeżenie:** tolerancja naszego narzędzia nie jest identyczna z oficjalną, więc różnice rzędu 1% nic nie znaczą.
 
+## 47. Piksele obrazów tylko blisko okna
+
+- **Pomiar:** Wikipedia „Polska” miała 78 MB żywej sterty, z czego 31 MB to piksele obrazów. Kolejne pozycje to pudełka układu (13 MB), glify, style i pliki obrazów.
+- **Rozwiązanie:** po pobraniu czytamy sam nagłówek, żeby znać rozmiar. Piksele powstają w tle w oknie i o jedno okno dalej, od razu zmniejszone o potęgę dwójki. Dwa okna dalej nie zamawiamy nowych, ale nie zwalniamy starych, a jeszcze dalej je porzucamy. Zostaje skompresowany plik.
+- **Jakość:** zmniejszenia są tymi samymi, których malowanie używało wcześniej. 18 zrzutów trzech stron (różne przewinięcia i skale) jest identycznych co do bajtu. Powiększenie dekoduje plik ponownie.
+- **Bez pustych miejsc:** po wczytaniu strony obraz, który nie zdążył się rozkodować, dekoduje się w klatce, w której jest potrzebny.
+- **Wynik:** szczyt pamięci Wikipedii 119 → 86 MB, Guardiana 98 → 70 MB, react.dev 54 → 37 MB. Strona z 40 zdjęciami po 12 Mpx: 1985 → 81 MB. Klatka przy przewijaniu kółkiem bez zmian, 1–2 ms.
+- **Koszt:** nagły skok daleko trwa dłużej. Najgorsze naciśnięcie Page Down na Wikipedii to 13–17 ms zamiast 8–11 ms, a na stronie z wielkimi zdjęciami ok. 120 ms zamiast ok. 40 ms po skoku na koniec.
+- **Pułapka:** jeśli zwalnianie usuwa też najmniejszą wersję, gdy potrzebny jest większy obraz, to przy zmianie skali na chwilę znika cały obraz. Test pokazał białą klatkę.
+
+## 48. Reszta pamięci: glify, zmienne CSS i zapas list
+
+- **Zmienne CSS:** element, który ustawiał choć jedną zmienną, kopiował wszystkie odziedziczone. Na stronie Guardiana było to 26 z 45 MB sterty. Teraz trzyma tylko swoje i wskazuje na zestaw rodzica, a co osiem poziomów powstaje pełny zestaw, żeby szukanie było krótkie. Guardian: 69 → 38 MB. Tego nie było widać na Wikipedii, więc pamięć trzeba mierzyć na kilku stronach.
+- **Glify:** każde słowo miało własną kopię kształtów z całego akapitu. Teraz słowa to zakresy jednej wspólnej listy. Razem z oddaniem zapasu z gotowych list: Wikipedia 83 → 75 MB.
+- **Po wczytaniu** oddajemy systemowi wolną pamięć raz, gdy strona jest już na ekranie. W działającej przeglądarce dało to 73 zamiast 82 MB (jeden pomiar), a szczyt się nie zmienia.
+- **Co nie pomogło:** progi `mmap` i zwalniania w glibc (64 KB, 256 KB, 1 MB). Wyniki 83,5–85,9 MB mieszczą się w szumie.
+- **Razem, bez okna, po wczytaniu:** Wikipedia 125 → 69 MB, Guardian 72 → 35 MB, react.dev 60 → 30 MB. Listy porażek 11 387 testów WPT są identyczne.
+
+## 49. Przerywanie porzuconych pobrań
+
+- **Problem:** po odejściu ze strony trwające pobrania biegły do końca, zajmując łącze i wątki.
+- **HTTP/2:** wątek czekający na odpowiedź sam wysyła `RST_STREAM`, a połączenie służy dalej innym kartom. Dane, które były już w drodze, nadal liczą się do okna połączenia.
+- **HTTP/1.1:** jedynym sposobem jest zamknięcie gniazda. Pułapka: przy odpowiedzi bez podanej długości wygląda to jak zwykły koniec, więc ucięty plik trafiłby do pamięci podręcznej. Po zamknięciu sprawdzamy więc, czy to nie my przerwaliśmy.
+- **Ponawianie:** przerwanego żądania nie powtarza żadna ścieżka, także POST. Pilnuje tego test z serwerem, który liczy żądania.
+- **Czego nie przerywamy:** samego łączenia z serwerem i szukania adresu, bo połączenie jest wspólne dla wielu żądań.
+
+## 50. Jeden limit i uczciwe miejsca
+
+- **Limit:** 128 MB na niedokończone odpowiedzi obowiązywało osobno w każdym połączeniu HTTP/2, a HTTP/1.1 i rozpakowywanie nie miały wspólnego limitu wcale. Teraz jest jeden dla całego programu.
+- **Czekanie bez zakleszczenia:** gdy brakuje miejsca, odczyt oddaje wszystko, czeka na całą potrzebną pamięć naraz i zaczyna od nowa. Nikt nie trzyma więc części, czekając na resztę. Koszt to ponowne pobranie, ale tylko powyżej limitu.
+- **Wyjątki:** pierwsze 256 KB każdej odpowiedzi się nie liczy, żeby style nie czekały na zdjęcia. Odpowiedź na POST może limit przekroczyć, bo nie wolno jej powtórzyć.
+- **Miejsca na obrazy:** wolne miejsce dostaje serwer, który ma ich teraz najmniej, najwyżej 6 dla HTTP/1.1 i 48 dla HTTP/2. Wcześniej jeden powolny serwer mógł zająć wszystkie 56.
+- **Luka:** dziesięć powolnych serwerów naraz nadal zajmie wszystkie miejsca.
+
+## 51. Font CFF, którego podprogramy wołają się nawzajem
+
+- **Obawa:** mały plik, w którym każdy podprogram woła następny wiele razy, mógłby liczyć jeden znak bez końca.
+- **Pomiar:** w większości nieuzasadniona. `read-fonts` przerywa znak po milionie operacji, czyli po 20–30 ms. Font tuż pod tym limitem kosztuje jednak ok. 30 ms na znak, a w wielkim rozmiarze 0,4 s, więc tysiąc różnych znaków zatrzymałby okno na długo.
+- **Rozwiązanie:** czas znaków rysowanych dłużej niż 5 ms się sumuje. Po pół sekundzie font ze strony zostaje wyłączony, tak samo jak font uszkodzony.
+- **Koszt:** tekst takiego fontu znika do następnego przeliczenia układu.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
-- Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.
+- Skok na drugi koniec strony z wielkimi zdjęciami trwa ok. 120 ms, bo dekodują się w tej samej klatce. JPEG da się od razu dekodować w mniejszym rozmiarze, ale używany dekoder tego nie umie.
