@@ -16,7 +16,7 @@ pub fn run(a: &[String]) {
     let loader = Loader::new(|| {});
     let fonts = Fonts::system();
     let (mut url, mut turn) = (url, 1);
-    loader.open(turn, url.clone());
+    loader.open(turn, url.clone().into());
     let mut page: Option<Page> = None;
     while page.as_ref().is_none_or(Page::loading) && start.elapsed() < Duration::from_secs(25) {
         let Ok(e) = loader.events.recv_timeout(Duration::from_secs(5)) else { break };
@@ -26,7 +26,7 @@ pub fn run(a: &[String]) {
                 page = Page::from_event(e, &url, &loader);
                 if let Some((_, to)) = page.as_mut().and_then(|p| p.refresh.take()).filter(|r| r.0 == 0.0 && turn < 10) {
                     (page, turn, url) = (None, turn + 1, to);
-                    loader.open(turn, url.clone());
+                    loader.open(turn, url.clone().into());
                 }
             }
             Some(p) => drop(p.accept(e, &loader)),
@@ -42,7 +42,8 @@ pub fn run(a: &[String]) {
     let Some(mut page) = page else { return eprintln!("strona nie odpowiada") };
     page.update((w, h), &fonts, None);
     let mut frame = Frame { w: (w * scale) as usize, h: (h * scale) as usize, px: Vec::new() };
-    page.paint(scroll, scale, &fonts, &mut Glyphs::default(), &mut frame);
+    page.scroll_to((0.0, scroll));
+    page.paint(scale, &fonts, &mut Glyphs::default(), &mut frame);
     let rgb: Vec<u8> = frame.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
     match image::save_buffer(file, &rgb, frame.w as u32, frame.h as u32, image::ColorType::Rgb8) {
         Ok(()) => println!("{} | {} | wysokość {:.0} | {:.1?}", page.title, page.url, page.height(), start.elapsed()),

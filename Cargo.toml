@@ -19,6 +19,9 @@ rf-js = { path = "crates/js" }
 rf-engine = { path = "crates/engine" }
 
 # Oddaje gotowy obraz systemowi okien bez GPU. Pomiar w docs/EKSPERYMENTY.md.
+# Schowek Waylanda i X11: dwie małe biblioteki na zależnościach, które wnosi winit. 0.7.2, bo nowsza dubluje sctk.
+smithay-clipboard = "=0.7.2"
+x11-clipboard = "0.9"
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 winit = "0.30"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

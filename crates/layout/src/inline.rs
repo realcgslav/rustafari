@@ -450,7 +450,8 @@ impl Layout<'_> {
         };
         let mut extent = leading(container.line_height_px(root.line_height()), &root);
         let has_content = pieces.iter().any(|p| match p {
-            Piece::Text { w, space, .. } => *w > *space || *w > 0.0,
+            // Znak zerowej szerokości też jest treścią. Pusty jest tylko wiersz z samych złączonych odstępów.
+            Piece::Text { w, space, .. } => *w > 0.0 || *space == 0.0,
             Piece::Atomic(_) => true,
             Piece::Open(b) | Piece::Close(b) => {
                 let e = self.edges(*b, width);

@@ -1,0 +1,218 @@
+//! Testy całej przeglądarki bez okna: zdarzenia wejścia, stan i obraz. Serwer działa na 127.0.0.1.
+
+use crate::{browser::Focus, drive::Driver};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+const PAGE: &str = include_str!("../testy/formularz.html");
+
+/// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
+fn server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s);
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut length = 0;
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    r.read_exact(&mut body).unwrap();
+                    let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
+                    seen.lock().unwrap().push(format!("{} {}", line.trim().trim_end_matches(" HTTP/1.1"), String::from_utf8_lossy(&body)).trim().to_owned());
+                    if path == "/wolna" {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    let html = match path.as_str() {
+                        "/" => PAGE.into(),
+                        "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
+                        p => format!("<!doctype html><title>Wynik</title><p>{p}"),
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n", html.len());
+                    if r.get_mut().write_all((head + &html).as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (base, log)
+}
+
+fn open(path: &str) -> (Driver, String, Arc<Mutex<Vec<String>>>) {
+    let (base, log) = server();
+    let mut d = Driver::new((900.0, 700.0), 1.0);
+    run(&mut d, &format!("open {base}{path}"));
+    (d, base, log)
+}
+
+fn run(d: &mut Driver, lines: &str) -> String {
+    lines.lines().map(|l| d.run(l).unwrap_or_else(|e| panic!("{l}: {e}"))).last().unwrap_or_default()
+}
+
+fn url(d: &Driver) -> String {
+    d.browser.page().unwrap().url.to_string()
+}
+
+#[test]
+fn formularz_get_i_wstecz() {
+    let (mut d, base, _) = open("/");
+    run(&mut d, "click #imie\ntype Łukasz ż\nkey Tab\ntype a&b\nclick #lz\nclick #r2\nclick #lista\nkey Down\nkey Enter\nclick #opis\ntype x\nkey Enter\ntype y\nclick #wyslij\nwait");
+    assert_eq!(url(&d), format!("{base}/wynik?imie=%C5%81ukasz+%C5%BC&haslo=a%26b&zgoda=on&kolor=zielony&miasto=waw&opis=x%0D%0Ay&przycisk=ok"));
+    run(&mut d, "key Alt+Left\nwait");
+    assert_eq!(url(&d), format!("{base}/"));
+    run(&mut d, "key Alt+Right\nwait");
+    assert!(url(&d).starts_with(&format!("{base}/wynik?")));
+}
+
+#[test]
+fn enter_wysyla_a_reset_czysci() {
+    let (mut d, base, _) = open("/");
+    run(&mut d, "click #imie\ntype A\nclick #lz\nclick #czysc");
+    assert_eq!(d.browser.page().unwrap().text_in("imie"), "");
+    run(&mut d, "click #imie\ntype B\nkey Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/wynik?imie=B&haslo=&kolor=czerwony&miasto=krk&opis=&przycisk=ok"));
+}
+
+#[test]
+fn wymagane_pole_i_zakazane_cele() {
+    let (mut d, base, log) = open("/");
+    run(&mut d, "click #pwyslij");
+    assert!(run(&mut d, "state").contains("tresc=\"\""), "fokus przechodzi do pustego pola");
+    run(&mut d, "click #zly\nclick #plik\nwait");
+    assert_eq!(url(&d), format!("{base}/"));
+    assert_eq!(*log.lock().unwrap(), ["GET /"]);
+}
+
+#[test]
+fn stan_widac_na_obrazie() {
+    let (mut d, _, _) = open("/");
+    let at = d.browser.locate("zgoda").unwrap();
+    let radio = d.browser.locate("r2").unwrap();
+    let button = d.browser.locate("guzik").map(|(x, y)| (x - 40.0, y)).unwrap();
+    let before = (d.pixel(at), d.pixel(radio), d.pixel(button));
+    run(&mut d, "click #zgoda\nclick #r2\nmove #guzik");
+    assert_ne!(d.pixel(at), before.0, "zaznaczone pole wyboru");
+    assert_ne!(d.pixel(radio), before.1, "zaznaczona opcja");
+    assert_eq!((before.2, d.pixel(button)), (0xDDDDEE, 0x333355), ":hover");
+    // `:hover` może też zmienić układ: menu rozwija się pod myszą i zwija po jej odejściu.
+    let box_y = d.browser.locate("pudlo").unwrap().1;
+    run(&mut d, "move #menu");
+    assert!(d.browser.locate("pudlo").unwrap().1 > box_y + 20.0);
+    run(&mut d, "move #tekst");
+    assert_eq!(d.browser.locate("pudlo").unwrap().1, box_y);
+}
+
+#[test]
+fn zaznaczanie_i_schowek() {
+    let (mut d, _, _) = open("/");
+    run(&mut d, "dblclick #gruby\nkey Ctrl+c");
+    assert_eq!(d.clipboard, "gęślą");
+    run(&mut d, "tripleclick #gruby\nkey Ctrl+c");
+    assert_eq!(d.clipboard, "Zażółć gęślą jaźń, a potem idź na następną stronę albo na dół.");
+    run(&mut d, "click #imie\nkey Ctrl+v\nkey Shift+Home\nkey Ctrl+x");
+    assert_eq!(d.browser.page().unwrap().text_in("imie"), "");
+    assert!(d.clipboard.starts_with("Zażółć"));
+    // Hasła nie da się skopiować.
+    run(&mut d, "click #haslo\ntype sekret\nkey Ctrl+a\nkey Ctrl+c");
+    assert!(d.clipboard.starts_with("Zażółć"));
+}
+
+#[test]
+fn karty() {
+    let (mut d, base, _) = open("/");
+    run(&mut d, "middle #dalej\nwait");
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (2, 0), "karta otwiera się w tle");
+    run(&mut d, "sleep\nkey Ctrl+Tab\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "click #nowa\nwait");
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (3, 2), "target=_blank otwiera się na wierzchu");
+    run(&mut d, "key Ctrl+w\nkey Ctrl+w");
+    assert_eq!((d.browser.tabs.len(), url(&d)), (1, format!("{base}/")));
+    run(&mut d, "key Ctrl+t");
+    assert_eq!(d.browser.focus, Focus::Field);
+    run(&mut d, "key Ctrl+w\nkey Ctrl+w");
+    assert!(d.browser.quit);
+}
+
+#[test]
+fn uspiona_karta_wraca_taka_sama() {
+    let (mut d, _, _) = open("/");
+    run(&mut d, "click #imie\ntype abc\nclick #zgoda\nmove 5 300\nwheel 100 5 300");
+    let before = d.px.clone();
+    run(&mut d, "key Ctrl+t\nsleep\nkey Ctrl+w\nmove 5 300");
+    assert!(before == d.px, "obraz po obudzeniu jest inny");
+}
+
+#[test]
+fn adres_nie_wyprzedza_strony() {
+    let (mut d, base, _) = open("/dalej");
+    d.run("click #w").unwrap();
+    assert!(d.run("state").unwrap().contains("/dalej |"), "stara strona nie może pokazać się pod nowym adresem");
+    run(&mut d, "wait");
+    assert_eq!(url(&d), format!("{base}/wolna"));
+}
+
+#[test]
+fn przewijanie_i_przyklejanie() {
+    let (mut d, _, _) = open("/");
+    let y = d.browser.locate("gora").unwrap().1;
+    run(&mut d, "wheel 200 450 300");
+    assert_eq!(d.browser.page().unwrap().scroll_y(), 200.0);
+    assert!(d.browser.locate("gora").unwrap().1 < y, "pasek dojeżdża do krawędzi");
+    let stuck = d.browser.locate("gora");
+    run(&mut d, "wheel 100");
+    assert_eq!(d.browser.locate("gora"), stuck, "i tam zostaje");
+    run(&mut d, "key Home");
+    let (x, y) = d.browser.locate("pudlo").unwrap();
+    assert!(d.browser.locate("ostatni").unwrap().1 > y + 50.0);
+    run(&mut d, &format!("wheel 1000 {x} {y}"));
+    assert_eq!(d.browser.page().unwrap().scroll_y(), 0.0, "najpierw przewija się pudełko");
+    assert!(d.browser.locate("ostatni").unwrap().1 < y + 45.0);
+    // Suwak okna przeciągnięty na sam dół.
+    run(&mut d, "drag 894 60 894 699");
+    assert!(d.browser.locate("dol").is_some());
+}
+
+#[test]
+fn szukanie_i_powiekszenie() {
+    let (mut d, _, _) = open("/");
+    run(&mut d, "key Ctrl+f\ntype GĘŚLĄ jaźń");
+    assert!(run(&mut d, "state").contains("znalezione (1, 1)"), "dopasowanie przechodzi przez <b>");
+    run(&mut d, "key Ctrl+a\ntype gęślą\nkey Enter");
+    assert!(run(&mut d, "state").contains("znalezione (2, 2)"));
+    assert!(d.browser.locate("dol").is_some(), "strona przewinęła się do wyniku");
+    run(&mut d, "key Escape\nkey Home\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++");
+    assert!(run(&mut d, "state").contains("powiększenie 1.5"));
+    run(&mut d, "click #zgoda");
+    assert!(run(&mut d, "state").contains("fokus Page zgoda"), "mysz trafia także po powiększeniu");
+}
+
+#[test]
+fn pasek_adresu() {
+    let (mut d, base, _) = open("/");
+    run(&mut d, &format!("click #field\ntype {base}/dalej\nkey Enter\nwait"));
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "key Ctrl+l\ntype zapomniane\nkey Escape\nkey Ctrl+l\nkey Ctrl+c");
+    assert_eq!(d.clipboard, format!("{base}/dalej"));
+}

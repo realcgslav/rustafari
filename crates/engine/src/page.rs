@@ -72,6 +72,8 @@ pub struct Page {
     pub(crate) marks: Vec<Mark>,
     /// Co po przeliczeniu układu trzeba mieć w oknie.
     pub(crate) reveal: Option<NodeId>,
+    /// Element, który po zmianie układu ma wrócić na górę okna, i jaka jego część jest już przewinięta.
+    top: Option<(NodeId, f32)>,
     /// Ruch kursora o tyle wierszy i czy rozciąga zaznaczenie.
     pub(crate) vertical: Option<(isize, bool)>,
     /// Czy strona ma fokus klawiatury i czy kursor jest w widocznej fazie mrugania.
@@ -113,7 +115,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, vertical: None, focused: true, blink: true }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -238,8 +240,22 @@ impl Page {
         self.waiting > 0
     }
 
-    pub fn invalidate(&mut self) {
-        self.dirty = true;
+    /// Przestaje czekać na to, co jeszcze nie przyszło.
+    pub fn stop(&mut self) {
+        self.waiting = 0;
+        // Arkusz, którego nie ma, liczy się jak pusty, więc strona pokaże się bez niego.
+        for s in &mut self.slots {
+            s.sheet.get_or_insert_with(|| Rc::new(Sheet::parse(String::new())));
+        }
+        (self.cascade, self.dirty) = (None, true);
+    }
+
+    /// Po zmianie szerokości przewija do elementu, który był na górze okna.
+    fn keep_place(&mut self) {
+        if self.scroll.1 > 0.0 {
+            let at = |n: NodeId| self.rect(n).map(|(r, _)| (n, (self.scroll.1 - r.y0) / r.h().max(1.0)));
+            self.top = self.node_at((self.size.0 / 2.0, 4.0)).and_then(at);
+        }
     }
 
     /// Zmienia stan elementów `touched` i zapamiętuje tylko te, którym zmieniły się przez to reguły.
@@ -264,6 +280,10 @@ impl Page {
     /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         if viewport != self.size {
+            // Zmiana szerokości okna też nie może zgubić miejsca, w którym się czyta.
+            if viewport.0 != self.size.0 && self.view.is_some() {
+                self.keep_place();
+            }
             (self.size, self.cascade, self.dirty) = (viewport, None, true);
         }
         let marks = self.reveal.is_some() || self.outdated();
@@ -357,6 +377,9 @@ impl Page {
             }
         }
         self.scroll_to(self.scroll);
+        if let Some(y) = self.top.take().and_then(|(n, part)| self.rect(n).map(|(r, _)| r.y0 + part * r.h())) {
+            self.scroll_to((self.scroll.0, y));
+        }
     }
 
     /// Uwalnia wszystko, co da się odtworzyć: układ, reguły i piksele obrazów.

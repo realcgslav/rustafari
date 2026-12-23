@@ -9,9 +9,9 @@ mod page;
 mod text;
 
 pub use form::urlencode;
-pub use input::{Act, Key, Mods};
+pub use input::{Act, Item, Key, Mods};
 pub use loader::{Body, Event, Loader, Request};
 pub use page::{Page, escape};
 pub use rf_css::style::Cursor;
 pub use rf_dom::NodeId;
-pub use rf_render::{Frame, Glyphs};
+pub use rf_render::{Frame, Glyphs, Rect};

@@ -54,6 +54,16 @@ pub enum Act {
     Note(&'static str),
 }
 
+/// Pozycja rozwijanej listy.
+pub struct Item {
+    pub node: NodeId,
+    pub label: String,
+    pub disabled: bool,
+    pub chosen: bool,
+    /// Nagłówek grupy, którego nie da się wybrać.
+    pub group: bool,
+}
+
 /// Co przeciąga mysz.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drag {
@@ -139,6 +149,11 @@ impl Page {
         self.outdated()
     }
 
+    /// Sprawdza jeszcze raz, co leży pod nieruchomą myszą.
+    pub fn moved_again(&mut self) -> bool {
+        self.drag.is_none() && self.moved(self.mouse)
+    }
+
     fn dragged(&mut self, drag: Drag, at: (f32, f32)) -> bool {
         match drag {
             Drag::Page => {
@@ -153,6 +168,7 @@ impl Page {
                 let Some(to) = self.field_point(n, at).map(|p| self.offset_at(n, p)) else { return false };
                 let Some(e) = &mut self.edit else { return false };
                 e.go(to, true);
+                self.reveal = Some(n);
             }
             Drag::Bar { target, axis: i, grab } => {
                 let Some(bar) = self.all_bars().into_iter().find(|b| b.target == target && b.axis == i) else { return false };
@@ -401,16 +417,16 @@ impl Page {
         }
     }
 
-    /// Pozycje listy: element, napis, czy wyłączona, czy wybrana, czy to nagłówek grupy.
-    pub fn list(&self, select: NodeId) -> Vec<(NodeId, String, bool, bool, bool)> {
+    /// Pozycje listy razem z nagłówkami grup.
+    pub fn list(&self, select: NodeId) -> Vec<Item> {
         let d = &self.doc;
         let chosen = d.selected(select);
         d.descendants(select)
             .filter_map(|n| {
                 if d.is_html(n, "option") {
-                    return Some((n, d.label(n), d.is_disabled(n), chosen == Some(n), false));
+                    return Some(Item { node: n, label: d.label(n), disabled: d.is_disabled(n), chosen: chosen == Some(n), group: false });
                 }
-                d.is_html(n, "optgroup").then(|| (n, d.attr(n, "label").unwrap_or_default().to_owned(), true, false, true))
+                d.is_html(n, "optgroup").then(|| Item { node: n, label: d.attr(n, "label").unwrap_or_default().to_owned(), disabled: true, chosen: false, group: true })
             })
             .collect()
     }
@@ -762,6 +778,21 @@ impl Page {
             e.select_all();
         }
         self.remark();
+    }
+
+    /// Zmienia klasę elementu interfejsu i przewija do niego.
+    pub fn set_class(&mut self, id: &str, class: &str, reveal: bool) {
+        let Some(n) = self.by_id(id) else { return };
+        self.doc.set_attr(n, "class", class);
+        self.restyle.push(n);
+        if reveal {
+            self.reveal = Some(n);
+        }
+    }
+
+    /// Czy trwa zaznaczanie tekstu strony myszą.
+    pub fn selecting(&self) -> bool {
+        self.drag == Some(Drag::Page)
     }
 
     pub fn blur(&mut self) {

@@ -44,6 +44,7 @@ impl Page {
     pub fn find_step(&mut self, step: isize) -> (usize, usize) {
         let n = self.find.hits.len();
         if n == 0 {
+            self.remark();
             return (0, 0);
         }
         self.find.at = (self.find.at as isize + step).rem_euclid(n as isize) as usize;
@@ -53,6 +54,7 @@ impl Page {
             self.glide = None;
             self.bring(clip, r, self.size.1 * 0.3);
         }
+        self.remark();
         (self.find.at + 1, n)
     }
 

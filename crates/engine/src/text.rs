@@ -61,12 +61,12 @@ impl Page {
         while tree.boxes[id].lines.is_empty() {
             id = *tree.boxes[id].children.first()?;
         }
-        let last = |l: &rf_layout::Line| l.frags.iter().rev().find_map(|f| if let Frag::Text { owner, runs, .. } = f { Some((*owner, runs.last()?.glyphs.last()?.cluster as usize)) } else { None });
-        let owner = tree.boxes[id].lines.iter().find_map(last)?.0;
+        let owner = *tree.boxes[id].children.iter().find(|&&c| matches!(tree.boxes[c].kind, Kind::Text(_)))?;
+        let last = |l: &rf_layout::Line| l.frags.iter().rev().find_map(|f| if let Frag::Text { runs, .. } = f { Some(runs.last()?.glyphs.last()?.cluster as usize) } else { None });
         let text = text_of(tree, owner);
         let mut start = 0;
         let list = tree.boxes[id].lines.iter().map(|l| {
-            let end = last(l).map_or(start, |(_, c)| c + text[c..].chars().next().map_or(0, char::len_utf8));
+            let end = last(l).map_or(start, |c| c + text[c..].chars().next().map_or(0, char::len_utf8));
             // Spacje na końcu wiersza nie mają glifów, a znak nowego wiersza należy do niego, a nie do następnego.
             let rest = text[end..].trim_start_matches([' ', '\t']);
             let row = Row { start, end };
