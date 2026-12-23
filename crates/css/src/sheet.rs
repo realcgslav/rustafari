@@ -107,7 +107,9 @@ pub fn declarations(src: &str, base: usize) -> Vec<Decl> {
             let at = l.pos;
             match l.next() {
                 Some(Token::Open(_) | Token::Function(_)) => l.skip_block(),
-                Some(Token::Delim('!')) => bang = Some(at),
+                // Liczy się pierwszy wykrzyknik, więc podwójne `!important` jest błędem.
+                Some(Token::Delim('!')) => bang = bang.or(Some(at)),
+                Some(Token::Close(_)) => ok = false,
                 Some(Token::Semi) => {
                     end = at;
                     break;
@@ -127,10 +129,50 @@ pub fn declarations(src: &str, base: usize) -> Vec<Decl> {
             let text = &src[from..end];
             let from = from + text.len() - text.trim_start().len();
             let end = from + src[from.min(end)..end].trim_end().len();
+            if !sound(&src[from..end]) {
+                continue;
+            }
             out.push(Decl { name: Span::new(base + name.start..base + name.end), value: Span::new(base + from..base + end), important });
         }
     }
     out
+}
+
+/// Czy wartość odwołuje się do zmiennych lub środowiska.
+pub(crate) fn has_var(value: &str) -> bool {
+    let ends = |s: &str| s.len() >= 3 && s.is_char_boundary(s.len() - 3) && matches!(&s[s.len() - 3..], v if v.eq_ignore_ascii_case("var") || v.eq_ignore_ascii_case("env"));
+    value.match_indices('(').any(|(i, _)| ends(&value[..i]))
+}
+
+/// Czy każde `var()` ma poprawną nazwę i zapasową wartość bez `!` i `;`. Błąd unieważnia całą deklarację.
+fn sound(value: &str) -> bool {
+    if !has_var(value) {
+        return true;
+    }
+    let mut l = Lexer::new(value);
+    while let Some(t) = l.next() {
+        if !matches!(&t, Token::Function(f) if f.eq_ignore_ascii_case("var")) {
+            continue;
+        }
+        l.skip_ws();
+        if !matches!(l.next(), Some(Token::Ident(n)) if n.starts_with("--")) {
+            return false;
+        }
+        l.skip_ws();
+        if !matches!(l.next(), Some(Token::Comma | Token::Close(b')')) | None) {
+            return false;
+        }
+        let mut inner = l.clone();
+        loop {
+            match inner.next() {
+                Some(Token::Open(_) | Token::Function(_)) => inner.skip_block(),
+                Some(Token::Delim('!') | Token::Semi) => return false,
+                Some(Token::Close(_)) | None => break,
+                Some(_) => {}
+            }
+        }
+    }
+    true
 }
 
 impl Sheet {
@@ -261,7 +303,7 @@ impl Sheet {
             ("media", Some(body)) => under(self, Test::Media(Span::new(prelude)), body, scope.clone()),
             ("container", Some(body)) => under(self, Test::Container(Span::new(prelude)), body, scope.clone()),
             ("scope", Some(body)) => {
-                let list = |s: &str| -> Option<Rc<[Selector]>> { Some(selector::parse_list(s.trim().strip_prefix('(')?.strip_suffix(')')?, None)?.into()) };
+                let list = |s: &str| -> Option<Rc<[Selector]>> { Some(selector::parse_list(s.trim().strip_prefix('(')?.strip_suffix(')')?, scope.parent.as_ref())?.into()) };
                 let (root, limit) = match head.split_once(" to ") {
                     Some((root, limit)) => (root, Some(limit)),
                     None => (head, None),
@@ -404,10 +446,14 @@ pub fn supports(src: &str) -> bool {
                 _ => false,
             };
         }
-        let Some((name, value)) = s.split_once(':') else { return false };
+        let parsed = declarations(s, 0);
+        let [d] = &parsed[..] else { return false };
+        if s.trim_end().ends_with(';') {
+            return false;
+        }
+        let (name, value) = (d.name.of(s), d.value.of(s));
         let cx = Context { units: UNITS, parent: &Style::default(), step: None };
-        let name = name.trim();
-        name.starts_with("--") || value.contains("var(") || style::apply(&mut Style::default(), name, value, &cx).is_some()
+        name.starts_with("--") && name.len() > 2 || has_var(value) || style::apply(&mut Style::default(), name, value, &cx).is_some()
     })
 }
 

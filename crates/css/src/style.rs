@@ -825,7 +825,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
         };
         if name == "all" {
-            let own = |n: &str| n != "direction" && cx.step.is_none_or(|s| Step::of(n) == s);
+            let own = |n: &str| !matches!(n, "direction" | "unicode-bidi") && cx.step.is_none_or(|s| Step::of(n) == s);
             LONGHANDS.iter().chain(RARE).filter(|l| own(l.0)).for_each(|l| set(l.0));
         } else {
             expand(name, &mut set);

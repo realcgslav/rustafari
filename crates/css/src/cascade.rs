@@ -162,6 +162,8 @@ pub struct Cascade {
 struct Matched<'a> {
     name: &'a str,
     value: &'a str,
+    /// Ile deklaracji pochodzi ze słabszych warstw. Do nich cofa `revert-layer`.
+    from: usize,
 }
 
 impl Cascade {
@@ -455,42 +457,73 @@ impl Cascade {
         Some(style)
     }
 
-    fn resolve(&self, matched: &[Hit], hints: &str, inline: &str, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
+    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
         let hint_decls = sheet::declarations(hints, 0);
         let inline_decls = sheet::declarations(inline, 0);
         // Deklaracje od najsłabszej do najsilniejszej: zwykłe, a potem `!important` w odwrotnej kolejności źródeł.
         let mut decls: Vec<Matched> = Vec::new();
-        fn push<'a>(list: &mut Vec<Matched<'a>>, src: &'a str, ds: &[sheet::Decl], important: bool) {
+        // `layer` rozróżnia warstwy, a `from` to początek bieżącej warstwy na liście.
+        let (mut layer, mut from) = (None, 0);
+        let mut push = |src: &'a str, ds: &[sheet::Decl], important: bool, next: Option<(Origin, u32)>| {
+            if layer != Some((next, important)) {
+                (layer, from) = (Some((next, important)), decls.len());
+            }
             let new = ds.iter().filter(|d| d.important == important);
-            list.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src) }));
-        }
-        let rules = |list: &mut Vec<_>, m: &Hit, important| {
-            let sheet = &self.sheets[m.sheet as usize];
-            push(list, sheet.source(), sheet.decls(&sheet.rules[m.rule as usize]), important);
+            decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from }));
+            decls.len()
         };
-        let author = matched.partition_point(|m| m.origin == Origin::Browser);
-        matched[..author].iter().for_each(|m| rules(&mut decls, m, false));
-        let own = decls.len();
-        push(&mut decls, hints, &hint_decls, false);
-        matched[author..].iter().for_each(|m| rules(&mut decls, m, false));
-        push(&mut decls, inline, &inline_decls, false);
-        let mut important: Vec<_> = matched[author..].iter().collect();
+        let rule = |m: &Hit| {
+            let sheet = &self.sheets[m.sheet as usize];
+            (sheet.source(), sheet.decls(&sheet.rules[m.rule as usize]), Some((m.origin, m.layer)))
+        };
+        let (browser, author) = matched.split_at(matched.partition_point(|m| m.origin == Origin::Browser));
+        let mut own = 0;
+        for (src, ds, layer) in browser.iter().map(rule) {
+            own = push(src, ds, false, layer);
+        }
+        push(hints, &hint_decls, false, Some((Origin::Browser, 0)));
+        for (src, ds, layer) in author.iter().map(rule) {
+            push(src, ds, false, layer);
+        }
+        push(inline, &inline_decls, false, None);
+        let mut important: Vec<_> = author.iter().collect();
         important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
-        important.into_iter().for_each(|m| rules(&mut decls, m, true));
-        push(&mut decls, inline, &inline_decls, true);
-        matched[..author].iter().for_each(|m| rules(&mut decls, m, true));
+        for (src, ds, layer) in important.into_iter().map(rule) {
+            push(src, ds, true, layer);
+        }
+        push(inline, &inline_decls, true, None);
+        for (src, ds, layer) in browser.iter().map(rule) {
+            push(src, ds, true, layer);
+        }
         self.apply_all(&decls, own, parent, container, quirks)
     }
 
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
     fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
         let mut s = Style::inherit(parent);
-        let custom: HashMap<&str, &str> = decls.iter().filter(|d| d.name.starts_with("--")).map(|d| (d.name, d.value)).collect();
+        let mut custom: HashMap<Cow<str>, &str> = HashMap::new();
+        for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
+            let mut found = Some(d);
+            while let Some(d) = found {
+                let end = match d.value {
+                    v if v.eq_ignore_ascii_case("revert-layer") => d.from,
+                    v if v.eq_ignore_ascii_case("revert") => own.min(d.from),
+                    _ => break,
+                };
+                found = decls[..end].iter().rev().find(|o| o.name == d.name);
+            }
+            match found {
+                Some(f) => custom.insert(unescape(d.name), f.value),
+                None => custom.remove(&unescape(d.name)),
+            };
+        }
         if !custom.is_empty() {
             // Pełną mapę kopiujemy tylko dla zmiennych dziedziczonych. `None` jako kopia oznacza brak zmian.
             let (mut vars, mut own) = (None, HashMap::new());
-            for &name in custom.keys() {
-                let value = resolve_custom(name, &custom, &parent.vars, 0);
+            let mut search = Search { own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
+            for name in custom.keys() {
+                let value = search.resolve(name);
+                let name = &**name;
                 if self.unshared.contains_key(name) {
                     value.map(|v| own.insert(name.into(), v));
                     continue;
@@ -508,9 +541,9 @@ impl Cascade {
                 s.own_vars = Some(Rc::new(own));
             }
         }
-        // `revert` cofa właściwość do arkusza przeglądarki. Ten stan liczymy tylko wtedy, gdy jest potrzebny.
-        let reverts = |d: &Matched| d.value.eq_ignore_ascii_case("revert") || d.value.eq_ignore_ascii_case("revert-layer");
-        let base = decls.iter().any(|d| reverts(d) && !d.name.starts_with("--")).then(|| self.apply_all(&decls[..own], own, parent, container, quirks));
+        // `revert` cofa właściwość do arkusza przeglądarki, a `revert-layer` do słabszych warstw.
+        // Taki stan liczymy tylko wtedy, gdy jest potrzebny.
+        let mut bases: Vec<(usize, Style)> = Vec::new();
         // Ciemna strona bez podanego koloru ma jasny tekst.
         let top = std::ptr::eq(parent, &*self.root);
         // Własne tło lub ramka wyłączają natywny wygląd kontrolki, ale nie zmieniają jej rozmiaru.
@@ -546,10 +579,10 @@ impl Cascade {
                     continue;
                 }
                 let vars;
-                let substituted = d.value.contains("var(") || d.value.contains("env(");
+                let substituted = sheet::has_var(d.value);
                 let value = if substituted {
                     vars = (s.vars.clone(), s.own_vars.clone());
-                    substitute(d.value, &|n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
+                    substitute(d.value, &mut |n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
                 } else {
                     Some(Cow::Borrowed(d.value))
                 };
@@ -560,8 +593,17 @@ impl Cascade {
                     cx.units.root_font = Some(measure(&self.top));
                 }
                 let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
-                if let Some(base) = base.as_ref().filter(|_| reverts(d)) {
-                    style::apply(&mut s, name, "inherit", &Context { units, parent: base, step: Some(step) });
+                let end = match value.as_deref().unwrap_or_default().trim() {
+                    v if v.eq_ignore_ascii_case("revert") => Some(own.min(d.from)),
+                    v if v.eq_ignore_ascii_case("revert-layer") => Some(d.from),
+                    _ => None,
+                };
+                if let Some(end) = end {
+                    let at = bases.iter().position(|b| b.0 == end).unwrap_or_else(|| {
+                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, quirks)));
+                        bases.len() - 1
+                    });
+                    style::apply(&mut s, name, "inherit", &Context { units, parent: &bases[at].1, step: Some(step) });
                 } else if substituted {
                     // Błąd po podstawieniu zmiennej nie cofa się do słabszej reguły, tylko zeruje wartość.
                     if value.and_then(|v| style::apply(&mut s, name, &v, &cx)).is_none() {
@@ -685,20 +727,54 @@ impl Style {
     }
 }
 
-fn resolve_custom(name: &str, own: &HashMap<&str, &str>, inherited: &Vars, depth: u32) -> Option<Rc<str>> {
-    let Some(raw) = own.get(name) else { return inherited.get(name).cloned() };
-    match raw.to_ascii_lowercase().as_str() {
-        "initial" => None,
-        "inherit" | "unset" | "revert" | "revert-layer" => inherited.get(name).cloned(),
-        _ if !raw.contains("var(") => Some((*raw).into()),
-        // Limit głębokości przerywa też cykle `--a: var(--b); --b: var(--a)`.
-        _ if depth > 32 => None,
-        _ => substitute(raw, &|n| resolve_custom(n, own, inherited, depth + 1), 0).map(Into::into),
+/// Nazwa z zamienionymi sekwencjami ucieczki: `--w-1\/2` to `--w-1/2`.
+fn unescape(name: &str) -> Cow<'_, str> {
+    match name.contains('\\').then(|| Lexer::new(name).next()) {
+        Some(Some(Token::Ident(n))) => n,
+        _ => Cow::Borrowed(name),
+    }
+}
+
+/// Obliczanie zmiennych elementu.
+struct Search<'a> {
+    own: &'a HashMap<Cow<'a, str>, &'a str>,
+    inherited: &'a Vars,
+    /// Zmienne, których wartości właśnie szukamy.
+    path: Vec<String>,
+    /// Zmienne odwołujące się do siebie nawzajem. Nie ratuje ich nawet wartość zapasowa.
+    cyclic: Vec<String>,
+}
+
+impl Search<'_> {
+    fn resolve(&mut self, name: &str) -> Option<Rc<str>> {
+        let Some(raw) = self.own.get(name) else { return self.inherited.get(name).cloned() };
+        if let Some(i) = self.path.iter().position(|p| p == name) {
+            self.cyclic.extend_from_slice(&self.path[i..]);
+            return None;
+        }
+        let value: Rc<str> = if !sheet::has_var(raw) {
+            (*raw).into()
+        } else if self.path.len() > 100 {
+            return None;
+        } else {
+            self.path.push(name.to_owned());
+            let value = substitute(raw, &mut |n| self.resolve(n), 0);
+            self.path.pop();
+            if self.cyclic.iter().any(|c| c == name) {
+                return None;
+            }
+            value?.trim().into()
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "initial" => None,
+            "inherit" | "unset" | "revert" | "revert-layer" => self.inherited.get(name).cloned(),
+            _ => Some(value),
+        }
     }
 }
 
 /// Podstawia `var()` i `env()` w tekście wartości.
-fn substitute(src: &str, get: &dyn Fn(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
+fn substitute(src: &str, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
     let mut out = String::with_capacity(src.len());
     let mut l = Lexer::new(src);
     let mut copied = 0;
@@ -719,7 +795,7 @@ fn substitute(src: &str, get: &dyn Fn(&str) -> Option<Rc<str>>, depth: u32) -> O
         let (name, fallback) = args.split_once(',').map_or((args, None), |(n, f)| (n, Some(f)));
         out.push_str(&src[copied..at]);
         copied = l.pos;
-        let value = if var { get(name.trim()) } else { None };
+        let value = if var { get(&unescape(Lexer::new(name).name())) } else { None };
         match (value, fallback) {
             (Some(v), _) => out.push_str(&v),
             (None, Some(f)) if depth < 32 => out.push_str(&substitute(f, get, depth + 1)?),
@@ -727,7 +803,9 @@ fn substitute(src: &str, get: &dyn Fn(&str) -> Option<Rc<str>>, depth: u32) -> O
             _ => return None,
         }
         // Komentarz nie pozwala skleić się sąsiednim tokenom, np. `var(--a)var(--b)`.
-        out.push_str("/**/");
+        if copied < src.len() {
+            out.push_str("/**/");
+        }
     }
 }
 

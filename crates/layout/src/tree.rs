@@ -875,8 +875,13 @@ fn letter_end(s: &str) -> usize {
     let mut chars = s.char_indices().peekable();
     while chars.next_if(|c| c.1.is_whitespace()).is_some() {}
     while chars.next_if(|c| punctuation(c.1)).is_some() {}
-    if chars.next_if(|c| !c.1.is_whitespace()).is_some() {
-        while chars.next_if(|c| mark(c.1)).is_some() {}
+    if let Some((_, first)) = chars.next_if(|c| !c.1.is_whitespace()) {
+        // Flaga to para znaków, a złożone emoji łączy znak U+200D.
+        let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+        chars.next_if(|c| flag(first) && flag(c.1));
+        while let Some((_, c)) = chars.next_if(|c| mark(c.1) || matches!(c.1, '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}')) {
+            chars.next_if(|_| c == '\u{200D}');
+        }
         while chars.next_if(|c| punctuation(c.1)).is_some() {}
     }
     chars.peek().map_or(s.len(), |c| c.0)

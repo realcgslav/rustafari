@@ -517,3 +517,41 @@ fn linie_i_zawijanie_tekstu() {
     let s = style("<p id=t>", "@supports (-webkit-hyphens: none) { p { color: #f00 } }");
     assert_eq!(s.color, Color::BLACK);
 }
+
+#[test]
+fn zmienne_z_bledami() {
+    let green = |css: &str| assert_eq!(style("<p id=t>", css).color, Color::rgb(0, 128, 0), "{css}");
+    // Błędne odwołanie unieważnia deklarację już przy czytaniu arkusza.
+    green("p { --a: green; --a: var(--b,!); color: var(--a) }");
+    green("p { color: green; color: var(--a) !important !important }");
+    green("p { --\\61: green; color: VAR( --a ) }");
+    green("p { --w-1\\/2: green; color: var(--w-1\\/2) }");
+    // Zmiennej z cyklu nie ratuje jej własna wartość zapasowa.
+    green("p { --a: var(--a, red); color: var(--a, green) }");
+    green("p { --a: var(--b, red); --b: var(--a, red); color: var(--b, green) }");
+    // Słowo kluczowe z wartości zapasowej działa jak wpisane wprost.
+    assert_eq!(style("<div style='color:red'><p id=t>", "p { color: var(--x, initial) }").color, Color::BLACK);
+    assert!(supports("(color: var(--a)) and (not (color: var(--a,;)))") && !supports("(--: a)"));
+}
+
+#[test]
+fn cofanie_warstwy() {
+    let green = |css: &str| assert_eq!(style("<p id=t>", css).color, Color::rgb(0, 128, 0), "{css}");
+    green("@layer { p { color: green } } @layer { p { color: red; color: revert-layer } }");
+    green("@layer { p { color: green } } p { color: red } p { all: revert-layer }");
+    green("@layer { p { --a: green } } p { --a: red; --a: revert-layer; color: var(--a) }");
+    green("@layer a { p { color: green } } @layer b { p { color: red; color: revert-layer } } @layer c { p { color: blue; color: revert-layer } }");
+}
+
+#[test]
+fn selektory_szczegolne() {
+    let hit = |html: &str, sel: &str| style(html, &format!("{sel} {{ z-index: 7 }}")).z_index == Some(7);
+    assert!(hit("<div lang=fr-Latn-FR><p id=t>", ":lang('*-FR')") && hit("<p id=t lang=fr-CH>", ":lang(de, fr)"));
+    assert!(!hit("<p id=t lang=fr-x-foobar>", ":lang('fr-foobar')") && !hit("<p id=t lang=0>", ":lang(0)"));
+    assert!(hit("<div></div><p id=t class=a>", "p:nth-child(1 of.a)") && !hit("<p id=t>", "p:nth-child(1 n)"));
+    assert!(hit("<details open id=t>", ":open") && hit("<input id=t>", ":optional:read-write") && hit("<p id=t>", ":read-only"));
+    assert!(hit("<p id=t data-x>", "[ |data-x ]"));
+    // W argumencie pseudoklasy nie ma domyślnego `&`, a pseudoelement nie jest elementem.
+    assert!(!hit("<p id=t class='a b'>", ".a { &:not(.b) { z-index: 7 } } .c"));
+    assert!(!hit("<p><b id=t>", "p::before { & b { z-index: 7 } } .c"));
+}
