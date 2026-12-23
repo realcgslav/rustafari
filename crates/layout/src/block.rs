@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Align, Clear, Display, Float, Position, Size, TextAlign},
+    style::{Align, Clear, ContainerType, Display, Float, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
 use rf_dom::{Control, Document};
@@ -223,6 +223,8 @@ impl Layout<'_> {
                 let w = self.replaced_size(id, None, None).0 - extra;
                 (w, w)
             }
+            // Rozmiar kontenera nie może zależeć od treści, bo treść zależy od niego.
+            _ if self.tree.boxes[id].style.rare.container_type != ContainerType::Normal => (0.0, 0.0),
             _ if natural.is_some() => (natural.unwrap().0, natural.unwrap().0),
             Kind::Lines if self.tree.boxes[id].widget == Widget::Select => {
                 // Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
@@ -358,6 +360,7 @@ impl Layout<'_> {
             || s.float != Float::None
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
+            || s.rare.container_type != ContainerType::Normal
             || id == self.tree.root
     }
 
@@ -406,7 +409,7 @@ impl Layout<'_> {
             _ => 0.0,
         };
         let natural = self.tree.boxes[id].natural.map_or(0.0, |n| n.1);
-        let auto = content.max(natural) + extra_v;
+        let auto = if self.tree.boxes[id].style.rare.container_type == ContainerType::Size { 0.0 } else { content.max(natural) } + extra_v;
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
         let cell = matches!(kind, Kind::Cell { .. });
         let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });

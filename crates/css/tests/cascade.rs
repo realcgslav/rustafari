@@ -352,3 +352,71 @@ fn gradienty() {
         assert_eq!(stops(bad), 0, "{bad}");
     }
 }
+
+#[test]
+fn zapytania_o_kontener() {
+    use rf_css::Container;
+    let css = ".c { container: karta / inline-size } p { color: #f00; width: 50cqw }
+        @container (min-width: 300px) { p { color: #0f0 } }
+        @container inny (min-width: 1px) { p { color: #00f } }
+        @container karta (width < 100px) or (width > 390px) { p { height: 7px } }
+        @container style(--t: a) { p { opacity: .5 } }";
+    let (_, mut c, doc, t) = style_in("<div class=c style='--t:a'><p id=t>", &[css]);
+    let div = doc.parent(t).unwrap();
+    let chain: Vec<NodeId> = [doc.parent(doc.parent(div).unwrap()).unwrap(), doc.parent(div).unwrap(), div, t].into();
+    let mut at = |w: f32| {
+        let run = |c: &mut Cascade| chain.iter().fold(Vec::<Rc<Style>>::new(), |mut v, &n| {
+            v.push(c.style(&doc, n, v.last(), &State::default()));
+            v
+        });
+        let styles = run(&mut c);
+        c.containers.insert(div, Container { size: (w, 10.0), style: styles[2].clone() });
+        c.forget();
+        run(&mut c).pop().unwrap()
+    };
+    let s = at(400.0);
+    assert_eq!((s.color, px(&s.width), px(&s.height), s.opacity), (LIME, 200.0, 7.0, 0.5));
+    let s = at(200.0);
+    assert_eq!((s.color, px(&s.width), &s.height), (RED, 100.0, &Size::Auto));
+}
+
+#[test]
+fn zarejestrowane_zmienne() {
+    let css = "@property --a { syntax: '<color>'; inherits: false; initial-value: #0f0 }
+        @property --b { syntax: '*'; inherits: true; initial-value: 5px }
+        div { --a: #f00; --b: 6px } p { color: var(--a); width: var(--b) }";
+    let s = style("<div><p id=t>", css);
+    assert_eq!((s.color, px(&s.width)), (LIME, 6.0));
+    assert_eq!(px(&style("<p id=t>", css).width), 5.0);
+    assert_eq!(style("<p id=t style='--a: #f00'>", css).color, RED);
+}
+
+#[test]
+fn zasieg_scope() {
+    let css = "@scope (.a) to (.b) { p { color: #0f0 } :scope { width: 5px } }";
+    assert_eq!(style("<div class=a><p id=t>", css).color, LIME);
+    assert_eq!(style("<div class=a><div class=b><p id=t>", css).color, Color::BLACK);
+    assert_eq!(style("<p id=t>", css).color, Color::BLACK);
+    assert_eq!(px(&style("<div class=a id=t>", css).width), 5.0);
+}
+
+#[test]
+fn liczenie_wybranego_rodzenstwa() {
+    let css = ":nth-child(2 of .q) { color: #0f0 }";
+    assert_eq!(style("<i class=q>1</i><i>2</i><i class=q id=t>", css).color, LIME);
+    assert_eq!(style("<i class=q>1</i><i id=t>2</i><i class=q>", css).color, Color::BLACK);
+}
+
+#[test]
+fn import_z_warstwa() {
+    let s = Sheet::parse("@layer a, b; @import url(x.css) layer(a) supports(display: grid) (min-width: 1px); @import 'y.css';".into());
+    assert_eq!(s.imports[0].0, "x.css");
+    assert_eq!(s.imports[0].1, "@layer a,b;@layer a{@supports (display: grid){@media (min-width: 1px){");
+}
+
+#[test]
+fn prefiksy_mozilli_sa_nieznane() {
+    let css = "@supports (-moz-appearance: none) { p { color: #f00 } } @supports font-format(woff2) { p { width: 1px } }";
+    let s = style("<p id=t>", css);
+    assert_eq!((s.color, px(&s.width)), (Color::BLACK, 1.0));
+}

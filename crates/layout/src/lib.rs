@@ -12,9 +12,16 @@ pub use inline::{Frag, Line, font_units, spec, x_at};
 pub use partial::{Change, Update, relayout, restyle};
 pub use tree::{Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
 
-use rf_css::{Cascade, State};
+use rf_css::{Cascade, Container, Containers, State, style::ContainerType};
 use rf_dom::Document;
 use rf_text::Fonts;
+
+/// Elementy, o których rozmiar pyta `@container`, i rozmiary ich treści.
+pub fn containers(tree: &Tree) -> Containers {
+    let boxes = tree.boxes.iter().filter(|b| b.style.rare.container_type != ContainerType::Normal);
+    let size = |b: &Box| (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
+    boxes.filter_map(|b| Some((b.node?, Container { size: size(b), style: b.style.clone() }))).collect()
+}
 
 /// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów.
 pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf) -> Option<Tree> {

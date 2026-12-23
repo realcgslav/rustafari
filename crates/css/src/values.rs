@@ -13,6 +13,8 @@ pub struct Units {
     pub rem: f32,
     /// Szerokość i wysokość okna w pikselach CSS.
     pub viewport: (f32, f32),
+    /// Rozmiar najbliższego kontenera, od którego liczą się `cqw` i `cqh`.
+    pub container: (f32, f32),
     /// Wymiary kroju elementu i kroju korzenia. `None`, gdy wartość ich nie używa albo nie ma skąd ich wziąć.
     pub font: Option<FontUnits>,
     pub root_font: Option<FontUnits>,
@@ -24,7 +26,7 @@ pub struct Units {
 
 impl Units {
     pub const fn new(em: f32) -> Units {
-        Units { em, rem: 16.0, viewport: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false }
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false }
     }
 }
 
@@ -265,6 +267,7 @@ impl<'a> Cur<'a> {
     fn unit(&self, n: f32, unit: &str) -> Option<f32> {
         let u = &self.units;
         let (vw, vh) = (u.viewport.0 / 100.0, u.viewport.1 / 100.0);
+        let (cw, ch) = (u.container.0 / 100.0, u.container.1 / 100.0);
         let own = || u.font.unwrap_or_else(|| FontUnits::typical(u.em));
         let root = || u.root_font.unwrap_or_else(|| FontUnits::typical(u.rem));
         Some(n * match unit.to_ascii_lowercase().as_str() {
@@ -281,8 +284,12 @@ impl<'a> Cur<'a> {
             "ric" => root().ic,
             "lh" => own().lh,
             "rlh" => root().lh,
-            "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => vw,
-            "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => vh,
+            "vw" | "svw" | "lvw" | "dvw" | "vi" => vw,
+            "vh" | "svh" | "lvh" | "dvh" | "vb" => vh,
+            "cqw" | "cqi" => cw,
+            "cqh" | "cqb" => ch,
+            "cqmin" => cw.min(ch),
+            "cqmax" => cw.max(ch),
             "vmin" => vw.min(vh),
             "vmax" => vw.max(vh),
             "pt" => 96.0 / 72.0,
@@ -492,7 +499,7 @@ mod tests {
     use crate::color::{self, Color, Paint};
 
     fn cur(s: &str) -> Cur<'_> {
-        Cur::new(s, Units { viewport: (1000.0, 500.0), ..Units::new(20.0) })
+        Cur::new(s, Units { viewport: (1000.0, 500.0), container: (200.0, 100.0), ..Units::new(20.0) })
     }
 
     #[test]

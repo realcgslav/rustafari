@@ -52,6 +52,7 @@ keywords! {
         LowerLatin = "lower-latin", UpperLatin = "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
         LowerGreek = "lower-greek", Armenian = "armenian", Georgian = "georgian",
     }
+    ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" }
     FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" }
     FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" }
     Align {
@@ -407,6 +408,8 @@ properties! { Style, LONGHANDS
     }
     extra {
         vars: Vars = Rc::clone;
+        // Zmienne, które przez `@property` nie są dziedziczone.
+        own_vars: Option<Vars> = |_| None;
         rare: Rc<Rare> = Rare::pass;
         // Cechy OpenType, które razem dają `font-variant-*`, `font-feature-settings` i `letter-spacing`.
         font_features: List<Feature> = |_| None;
@@ -462,6 +465,8 @@ properties! { Rare, RARE
         mask_origin: List<BgBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
         mask_luminance: Option<bool> = None, "mask-mode";
+        container_type: ContainerType = ContainerType::Normal, "container-type";
+        container_name: List<Box<str>> = None, "container-name";
     }
     extra {}
 }
@@ -497,7 +502,7 @@ impl Style {
             ($($f:ident)*) => { $(if s.$f != o.$f { s.$f = o.$f.clone(); })* };
         }
         ignore!(
-            color text_shadow visible cursor pointer_events selectable accent z_index opacity vars
+            color text_shadow visible cursor pointer_events selectable accent z_index opacity vars own_vars
             border_top_color border_right_color border_bottom_color border_left_color
             border_top_style border_right_style border_bottom_style border_left_style
             radius_tl radius_tr radius_br radius_bl outline_width outline_style outline_color outline_offset
@@ -506,8 +511,8 @@ impl Style {
             transform translate rotate scale transform_origin object_fit object_position
         );
         // Cechy OpenType porównuje już lista `font_features`.
-        let font = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis);
-        s == *o && font(self) == font(o)
+        let rare = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis, s.rare.container_type);
+        s == *o && rare(self) == rare(o)
     }
 }
 
@@ -541,6 +546,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
         &["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin"],
     ),
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
+    ("container", &["container-name", "container-type"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position"]),
@@ -1133,6 +1139,15 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mask-origin" => set!(mask_origin = commas(c, boxes)),
         "mask-composite" => set!(mask_composite = commas(c, composite)),
         "mask-mode" | "mask-type" => set!(mask_luminance = c.split_commas()[0].ident().map(|i| Some(i == "luminance")).inspect(|_| *c = Cur::new("", c.units))),
+        "container-type" => set!(container_type = kw!(ContainerType, c)),
+        "container-name" => set!(container_name = names(c).map(list)),
+        "container" => {
+            let name = list(names(c)?);
+            let kind = if c.delim('/') { kw!(ContainerType, c)? } else { ContainerType::Normal };
+            c.done().then_some(())?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.container_name, r.container_type) = (name, kind);
+        }
         "mask" => {
             let v = mask(c)?;
             let r = Rc::make_mut(&mut s.rare);
@@ -1142,6 +1157,16 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+/// Nazwy rozdzielone odstępami albo `none`.
+fn names(c: &mut Cur) -> Option<Vec<Box<str>>> {
+    let mut out: Vec<Box<str>> = Vec::new();
+    while let Some(n) = c.ident() {
+        out.push(Box::from(&*n));
+    }
+    let none = out.iter().any(|n| n.eq_ignore_ascii_case("none"));
+    (!out.is_empty() && (!none || out.len() == 1)).then(|| if none { Vec::new() } else { out })
 }
 
 /// Identyfikator z `url(#id)`. `None` w środku oznacza słowo `none`.

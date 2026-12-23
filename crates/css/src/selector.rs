@@ -43,7 +43,8 @@ pub enum Simple {
     Not(Rc<[Selector]>),
     Is(Rc<[Selector]>),
     Has(Box<[(Comb, Selector)]>),
-    Nth { a: i32, b: i32, last: bool, of_type: bool },
+    /// `of` ogranicza liczone rodzeństwo do pasującego do selektorów.
+    Nth { a: i32, b: i32, last: bool, of_type: bool, of: Option<Rc<[Selector]>> },
     Root,
     Empty,
     Link,
@@ -392,7 +393,7 @@ fn nth(args: &str) -> Option<(i32, i32)> {
 }
 
 fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>) -> Option<Simple> {
-    let index = |a, b, last, of_type| Some(Simple::Nth { a, b, last, of_type });
+    let index = |a, b, last, of_type| Some(Simple::Nth { a, b, last, of_type, of: None });
     let Some(args) = args else {
         return match name {
             "root" | "scope" => Some(Simple::Root),
@@ -435,8 +436,13 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
                 .collect::<Option<_>>()?,
         ),
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+            let of_type = name.ends_with("type");
+            let (args, of) = match args.split_once(" of ").filter(|_| !of_type) {
+                Some((args, list)) => (args, Some(parse_list(list, None)?.into())),
+                None => (args, None),
+            };
             let (a, b) = nth(args)?;
-            Simple::Nth { a, b, last: name.contains("last"), of_type: name.ends_with("type") }
+            Simple::Nth { a, b, last: name.contains("last"), of_type, of }
         }
         "lang" => Simple::Attr { name: "lang".into(), op: AttrOp::Dash, value: args.trim().trim_matches(['"', '\'']).into(), ignore_case: true },
         "dir" => {
@@ -457,7 +463,7 @@ fn exists(name: &str) -> Simple {
 }
 
 fn both_ends(of_type: bool) -> Selector {
-    let end = |last| Simple::Nth { a: 0, b: 1, last, of_type };
+    let end = |last| Simple::Nth { a: 0, b: 1, last, of_type, of: None };
     Selector::new([Part { simples: [end(false), end(true)].into(), comb: Comb::Descendant }].into(), CLASS, None)
 }
 
@@ -468,6 +474,7 @@ fn specificity(s: &Simple) -> u32 {
         Simple::Id(_) => ID,
         Simple::Not(l) | Simple::Is(l) => max(l),
         Simple::Has(l) => l.iter().map(|s| s.1.specificity).max().unwrap_or(0),
+        Simple::Nth { of: Some(l), .. } => CLASS + max(l),
         _ => CLASS,
     }
 }
@@ -582,13 +589,17 @@ impl Simple {
                     Comb::Later => std::iter::successors(next_element(doc, n), |&m| next_element(doc, m)).any(ok),
                 }
             }),
-            Simple::Nth { a, b, last, of_type } => {
+            Simple::Nth { a, b, last, of_type, of } => {
+                let counts = |m: NodeId| of.as_ref().is_none_or(|l| l.iter().any(|s| s.matches(doc, m, state)));
+                if !counts(n) {
+                    return false;
+                }
                 let step = if *last { next_element } else { prev_element };
                 let name = doc.element_name(n);
                 // Dla `:first-child` i podobnych nie ma po co liczyć całego rodzeństwa.
                 let limit = if *a == 0 { (*b).max(0) as usize } else { usize::MAX };
                 let count = std::iter::successors(step(doc, n), |&m| step(doc, m))
-                    .filter(|&m| !of_type || doc.element_name(m) == name)
+                    .filter(|&m| (!of_type || doc.element_name(m) == name) && counts(m))
                     .take(limit)
                     .count() as i32
                     + 1;
