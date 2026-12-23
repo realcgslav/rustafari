@@ -166,3 +166,13 @@ fn miejsce_obok_plywajacych() {
     check(&format!("{side}<div id=a style='overflow:hidden'>{wide}</div></div>"), &[("a", [0., 0., 250., 20.])]);
     check(&format!("{side}<img id=a style='display:block;width:260px;height:20px'></div>"), &[("a", [0., 60., 260., 20.])]);
 }
+
+#[test]
+fn nielamliwy_tekst() {
+    // Ujemny margines za ostatnim słowem robi mu miejsce.
+    assert_eq!(line_texts("<div style='width:50px'><span style='margin-right:-70px'>aaaaaaaaaa bbbbbbbbbb</span></div>").len(), 1);
+    // Element pływający nie staje obok wiersza, którego dalsza część zajmie to miejsce.
+    let float = "<b id=a style='float:right;width:30px;height:9px'></b>";
+    check(&format!("<div style='width:60px;white-space:nowrap'>aa {float}bbbbbbbbbbbbbbbbbbbb</div>"), &[("a", [30., 20., 30., 9.])]);
+    check(&format!("<div style='width:60px;white-space:nowrap'>aa {float}b</div>"), &[("a", [30., 0., 30., 9.])]);
+}

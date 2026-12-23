@@ -71,6 +71,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6365 z 7698 (83%) | fonty ze stron, ciasteczka, brotli, formularze POST |
 | 23.12.2026 | 6369 z 7698 (83%) | wysokość wiersza liczona ze wszystkich użytych krojów |
 | 23.12.2026 | 6446 z 7698 (84%) | jednostki `ex` i `ch` z prawdziwego fontu, kroje zapasowe, cechy OpenType |
+| 23.12.2026 | 6453 z 7698 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
