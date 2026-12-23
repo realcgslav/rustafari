@@ -173,6 +173,8 @@ struct System {
     last_id: u32,
     by_id: HashMap<(fontdb::ID, bool, bool, u16), Rc<Face>>,
     fallback: HashMap<(char, bool), Option<Rc<Face>>>,
+    /// Wyniki szukania nazw z `local()`.
+    locals: HashMap<(Box<str>, bool), Option<fontdb::ID>>,
     shape: ShapeContext,
     scale: ScaleContext,
 }
@@ -217,7 +219,7 @@ impl Fonts {
     pub fn system() -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
-        let sys = System { db, last_id: 0, by_id: HashMap::new(), fallback: HashMap::new(), shape: ShapeContext::new(), scale: ScaleContext::new() };
+        let sys = System { db, last_id: 0, by_id: HashMap::new(), fallback: HashMap::new(), locals: HashMap::new(), shape: ShapeContext::new(), scale: ScaleContext::new() };
         Fonts { sys: Rc::new(RefCell::new(sys)), web: RefCell::default() }
     }
 
@@ -422,14 +424,24 @@ impl System {
 
     /// Krój z `local()`, czyli po pełnej nazwie albo nazwie PostScript. `similar` dopuszcza zamienniki o tych samych
     /// wymiarach. Wolno je wziąć tylko wtedy, gdy strona nie podała własnego pliku.
-    fn local(&self, name: &str, similar: bool) -> Option<fontdb::ID> {
+    fn local(&mut self, name: &str, similar: bool) -> Option<fontdb::ID> {
+        let key = (name.into(), similar);
+        if let Some(id) = self.locals.get(&key) {
+            return *id;
+        }
+        let id = self.find_local(name, similar);
+        self.locals.insert(key, id);
+        id
+    }
+
+    fn find_local(&self, name: &str, similar: bool) -> Option<fontdb::ID> {
         let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
         let regular = |f: &&fontdb::FaceInfo| f.weight.0 == 400 && f.style == fontdb::Style::Normal && f.families.iter().any(|f| f.0.eq_ignore_ascii_case(name));
         let wanted = plain(name);
         let exact = self.db.faces().find(|f| plain(&f.post_script_name) == wanted).or_else(|| self.db.faces().find(regular));
         exact.map(|f| f.id).or_else(|| {
             let subs = SUBSTITUTES.iter().find(|s| similar && s.0.eq_ignore_ascii_case(name))?.1;
-            subs.iter().find_map(|n| self.local(n, false))
+            subs.iter().find_map(|n| self.find_local(n, false))
         })
     }
 

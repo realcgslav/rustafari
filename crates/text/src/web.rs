@@ -169,7 +169,7 @@ impl Web {
         self.data.values().any(|l| matches!(l, Load::Waiting(_)))
     }
 
-    fn find(&self, rule: usize, sys: &System) -> Found<'_> {
+    fn find(&self, rule: usize, sys: &mut System) -> Found<'_> {
         let w = &self.faces[rule];
         let only_local = w.sources.iter().all(|s| matches!(s, Source::Local(_)));
         for s in &w.sources {
@@ -192,7 +192,7 @@ impl Web {
     }
 
     /// Zamawia font, jeśli jeszcze go nie zamówiono. Zwraca, czy tekst ma na razie pozostać niewidoczny.
-    pub fn request(&mut self, rule: usize, sys: &System) -> bool {
+    pub fn request(&mut self, rule: usize, sys: &mut System) -> bool {
         let (url, since) = match self.find(rule, sys) {
             Found::Remote(url, since) => (url.clone(), since),
             _ => return false,
