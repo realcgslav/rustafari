@@ -41,6 +41,8 @@ pub struct Layout<'a> {
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
     pub(crate) flows: crate::fragment::Flows,
+    /// Obszar odniesienia dla `position: fixed`, jeśli jest nim któryś z przodków, a nie okno.
+    pub(crate) fixed: Option<(f32, f32, f32, f32)>,
 }
 
 /// Początek i koniec w jednej osi. Brak wartości to krawędź kontenera.
@@ -58,7 +60,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None }
     }
 }
 
@@ -129,6 +131,11 @@ impl Strut {
     fn value(self) -> f32 {
         self.pos + self.neg
     }
+}
+
+/// Czy pudełko jest obszarem odniesienia nawet dla `position: fixed`.
+pub(crate) fn holds_fixed(s: &Style) -> bool {
+    s.transform.is_some() || s.rare.contain & (contain::LAYOUT | contain::PAINT) != 0
 }
 
 pub fn auto_margins(s: &Style) -> [bool; 4] {
@@ -782,24 +789,10 @@ impl Layout<'_> {
     }
 
     pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32), positioned: bool) {
-        let track = self.track(id);
-        if self.tree.is_out_of_flow(id) {
-            let area = if self.tree.boxes[id].style.position == Position::Fixed { (0.0, 0.0, self.viewport.0, self.viewport.1) } else { cb };
-            // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
-            let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| a.area);
-            let cb = area;
-            let area = anchor.map_or(area, |((l, r), (t, b))| {
-                let (x0, y0) = (l.map_or(area.0, |v| parent.0 + v), t.map_or(area.1, |v| parent.1 + v));
-                let (x1, y1) = (r.map_or(area.0 + area.2, |v| parent.0 + v), b.map_or(area.1 + area.3, |v| parent.1 + v));
-                (x0, y0, x1 - x0, y1 - y0)
-            });
-            self.layout_absolute(id, area, |a: Option<&Anchor>, own, size, margin| {
-                let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
-                let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
-                let (x, w) = if area.0 != cb.0 || area.2 != cb.2 { (area.0, area.2) } else { (x, w) };
-                let (y, h) = if area.1 != cb.1 || area.3 != cb.3 { (area.1, area.3) } else { (y, h) };
-                (x + a.align.0 * (w - size.0 - margin.0), y + a.align.1 * (h - size.1 - margin.1))
-            });
+        // Element, którego obszar odniesienia leży w kolumnach, ułożyło już dzielenie.
+        if self.tree.is_out_of_flow(id) && !self.flows.settled.contains(&id) {
+            let area = if self.tree.boxes[id].style.position == Position::Fixed { self.fixed.unwrap_or((0.0, 0.0, self.viewport.0, self.viewport.1)) } else { cb };
+            self.layout_out_of_flow(id, parent, area, positioned);
             let b = &mut self.tree.boxes[id];
             (b.x, b.y) = (b.x - parent.0, b.y - parent.1);
         }
@@ -827,12 +820,13 @@ impl Layout<'_> {
         }
         let b = &mut self.tree.boxes[id];
         b.lines = lines;
-        let positioned = s.position != Position::Static || s.transform.is_some();
-        let cb = if positioned {
-            (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v())
-        } else {
-            cb
-        };
+        let positioned = s.position != Position::Static || holds_fixed(&s);
+        let own = (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
+        let cb = if positioned { own } else { cb };
+        let fixed = self.fixed;
+        if holds_fixed(&s) {
+            self.fixed = Some(own);
+        }
         if b.kind == Kind::Lines {
             let mut kids = self.loose_children(id);
             kids.extend(self.tree.boxes[id].lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some(*a) } else { None }));
@@ -847,7 +841,27 @@ impl Layout<'_> {
                 self.finish(c, (x, y), cb, positioned);
             }
         }
-        self.flows.now = track;
+        self.fixed = fixed;
+    }
+
+    /// Układa element z `position: absolute` albo `fixed` względem obszaru `area`. Położenie wpisuje w tym samym
+    /// układzie współrzędnych, w którym podano obszar i róg rodzica.
+    pub(crate) fn layout_out_of_flow(&mut self, id: Id, parent: (f32, f32), area: (f32, f32, f32, f32), positioned: bool) {
+        // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
+        let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| a.area);
+        let cb = area;
+        let area = anchor.map_or(area, |((l, r), (t, b))| {
+            let (x0, y0) = (l.map_or(area.0, |v| parent.0 + v), t.map_or(area.1, |v| parent.1 + v));
+            let (x1, y1) = (r.map_or(area.0 + area.2, |v| parent.0 + v), b.map_or(area.1 + area.3, |v| parent.1 + v));
+            (x0, y0, x1 - x0, y1 - y0)
+        });
+        self.layout_absolute(id, area, |a: Option<&Anchor>, own, size, margin| {
+            let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
+            let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
+            let (x, w) = if area.0 != cb.0 || area.2 != cb.2 { (area.0, area.2) } else { (x, w) };
+            let (y, h) = if area.1 != cb.1 || area.3 != cb.3 { (area.1, area.3) } else { (y, h) };
+            (x + a.align.0 * (w - size.0 - margin.0), y + a.align.1 * (h - size.1 - margin.1))
+        });
     }
 
     /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`.

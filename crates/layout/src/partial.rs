@@ -1,7 +1,7 @@
 //! Zmiany bez układania całej strony: podmiana stylów w miejscu i przeliczanie najmniejszego wystarczającego poddrzewa.
 
 use crate::{
-    block::Layout,
+    block::{Layout, holds_fixed},
     inline::Frag,
     tree::{Box, Id, Kind, NaturalOf, Tree, Widget, collapses, subtree},
 };
@@ -216,7 +216,8 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         // Położenie w takim kontenerze wyznacza jego układ, a nie sam element.
         return false;
     }
-    let area = containing_block(l, up(id));
+    let fixed = b.style.position == Position::Fixed;
+    let area = containing_block(l, up(id), fixed);
 
     // Kawałek przeliczany raz za razem, np. pole, w którym się pisze, leży na końcu tablicy i nie zostawia śmieci.
     let own = l.tree.descendants(id);
@@ -274,6 +275,8 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         let b = &mut l.tree.boxes[new];
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
+    // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
+    l.fixed = up(id).find(|&p| holds_fixed(&l.tree.boxes[p].style)).map(|p| padding_box(&l.tree.boxes[p]));
     l.finish(new, (0.0, 0.0), area, false);
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
         *c = new;
@@ -288,18 +291,22 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     true
 }
 
+fn padding_box(b: &Box) -> (f32, f32, f32, f32) {
+    (b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v())
+}
+
 /// Obszar, do którego odnoszą się `top` i `left` elementu o podanych przodkach.
-fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone) -> (f32, f32, f32, f32) {
+fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone, fixed: bool) -> (f32, f32, f32, f32) {
     let mut rest = up.clone();
     let positioned = up.find(|&p| {
         rest.next();
         let s = &l.tree.boxes[p].style;
-        s.position != Position::Static || s.transform.is_some()
+        s.position != Position::Static && !fixed || holds_fixed(s)
     });
     let Some(p) = positioned else { return (0.0, 0.0, l.viewport.0, l.viewport.1) };
     let b = &l.tree.boxes[p];
     if b.kind != Kind::Inline {
-        return (b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
+        return padding_box(b);
     }
     let lines = rest.find(|&p| l.tree.boxes[p].kind == Kind::Lines).map(|c| &l.tree.boxes[c].lines);
     let found = lines.into_iter().flatten().flat_map(|l| &l.frags).find_map(|f| match f {

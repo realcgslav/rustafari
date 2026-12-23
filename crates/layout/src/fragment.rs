@@ -6,13 +6,13 @@
 //! w `Tree::pieces`, a cała reszta programu widzi zwykłe drzewo.
 
 use crate::{
-    block::Layout,
+    block::{Layout, holds_fixed},
     columns::{Flow, Strip},
     tree::{Id, Kind, Widget},
 };
 use rf_css::{
     Style,
-    style::{Break, Overflow, Size, contain},
+    style::{Break, Overflow, Position, Size, contain},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -93,6 +93,8 @@ pub(crate) struct Probe {
     /// Ile miejsca potrzeba do pierwszego dobrego podziału i do jakiegokolwiek.
     head: f32,
     least: f32,
+    /// O ile rośnie treść kolumny, gdy zmieści się w niej początek pudełka.
+    want: f32,
     /// W środku jest wymuszony podział, element na wszystkie kolumny albo osobny układ kolumn.
     special: bool,
     /// Nie da się przeciąć.
@@ -104,15 +106,13 @@ pub(crate) struct Probe {
 /// Nowe położenie pudełka.
 pub(crate) struct Entry {
     id: Id,
-    flow: usize,
-    at: At,
     rel: (f32, f32),
     split: Option<Split>,
 }
 
 impl Entry {
-    pub(crate) fn whole(id: Id, flow: usize, at: At, rel: (f32, f32)) -> Entry {
-        Entry { id, flow, at, rel, split: None }
+    pub(crate) fn whole(id: Id, rel: (f32, f32)) -> Entry {
+        Entry { id, rel, split: None }
     }
 }
 
@@ -129,13 +129,17 @@ struct Split {
 pub(crate) struct Cx {
     pub flow: usize,
     /// Najlepsze dotąd miejsce podziału w bieżącej kolumnie.
-    best: Option<(Appeal, Spot)>,
-    avoid: bool,
+    pub best: Option<(Appeal, Spot)>,
+    pub avoid: bool,
     /// Miejsce zajęte na górze i na dole każdej kolumny, np. przez powtarzane ramki.
     pub top: f32,
     pub bottom: f32,
     /// Elementy pływające: dolna krawędź w pasku, a po podziale początek i koniec.
-    floats: Vec<(f32, At, At)>,
+    pub floats: Vec<(f32, At, At)>,
+    /// Początek pudełka, w którym jesteśmy, i jego lewa krawędź.
+    pub owner: (At, f32),
+    /// Czy to element pozycjonowany. Nie decyduje on o wysokości kolumn, dopóki się w nich mieści.
+    pub loose: bool,
 }
 
 impl Cx {
@@ -162,20 +166,33 @@ pub(crate) struct Flows {
     pub probes: HashMap<Id, Probe>,
     pub spots: HashSet<Spot>,
     /// Czy przestać szukać lepszych miejsc podziału, bo poprzednie poprawki się zapętliły.
-    pub settled: bool,
+    pub stubborn: bool,
     pub cx: Cx,
-    /// Gdzie w ciągu kolumn zaczyna się pudełko. Potrzebne elementom pozycjonowanym.
-    pub places: HashMap<Id, (usize, At)>,
-    pub now: Option<Now>,
+    /// Elementy pozycjonowane, które czekają na swój obszar odniesienia.
+    pub pending: Vec<Pending>,
+    /// Te, które go w kolumnach znalazły i są już ułożone.
+    pub settled: HashSet<Id>,
+    pub absolute: HashMap<Id, Absolute>,
 }
 
-/// Bieżące miejsce ostatniego przebiegu w ciągu kolumn.
+/// Element wyjęty z przepływu i miejsce, w którym by stał.
 #[derive(Clone, Copy)]
-pub(crate) struct Now {
-    pub flow: usize,
-    pub at: At,
-    /// Górna krawędź obszaru odniesienia dla `position: absolute`, jeśli też leży w kolumnach.
-    pub cb: Option<(usize, At)>,
+pub(crate) struct Pending {
+    id: Id,
+    flow: usize,
+    /// Rodzic: jego początek, lewa krawędź i róg pierwszej części.
+    parent: (At, f32),
+    corner: (f32, f32),
+    at: At,
+    x: f32,
+}
+
+/// Ostatnie ułożenie elementu pozycjonowanego: położenie w przepływie, warunki i wynik.
+#[derive(Clone, Copy)]
+pub(crate) struct Absolute {
+    natural: (f32, f32),
+    key: [f32; 6],
+    at: (f32, f32),
 }
 
 /// Wynik ułożenia treści: koniec po podziale i w pasku.
@@ -273,7 +290,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (h, style, kind) = (b.h, b.style.clone(), b.kind.clone());
         let r = &style.rare;
-        let mut p = Probe { reach: h, head: 0.0, least: 0.0, special: self.flows.strips.contains_key(&id), solid: self.solid(id), before: r.break_before, after: r.break_after };
+        let mut p = Probe { reach: h, head: 0.0, least: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), solid: self.solid(id), before: r.break_before, after: r.break_after };
         if p.solid {
             (p.head, p.least) = (h, h);
         } else if kind == Kind::Lines {
@@ -286,12 +303,14 @@ impl Layout<'_> {
             }
             let mut floats = self.loose_children(id);
             floats.retain(|&c| self.tree.is_float(c));
+            p.special |= self.absolutes(id);
             for c in floats {
                 let q = self.probe(c);
                 p.reach = p.reach.max(self.tree.boxes[c].y + q.reach);
                 p.special |= q.special;
             }
         } else if let Some(lanes) = self.bands(id) {
+            p.special |= self.absolutes(id);
             for lane in &lanes {
                 let mut last = Break::Auto;
                 for (i, band) in lane.iter().enumerate() {
@@ -320,6 +339,7 @@ impl Layout<'_> {
             let mut last: Option<Break> = None;
             for c in self.stack(id) {
                 if self.tree.is_out_of_flow(c) {
+                    p.special = true;
                     continue;
                 }
                 let (q, y) = (self.probe(c), self.tree.boxes[c].y);
@@ -343,11 +363,17 @@ impl Layout<'_> {
         if !p.solid && whole(&style) {
             p.head = p.reach;
         }
+        p.want = if p.head > 0.0 { p.head } else { h };
         // Pudełko, które ma wysokość, nie zaczyna się na samym dole kolumny.
         let least = h.min(0.1);
         (p.head, p.least) = (p.head.max(least), p.least.max(least));
         self.flows.probes.insert(id, p);
         p
+    }
+
+    fn absolutes(&self, id: Id) -> bool {
+        let kids = if self.tree.boxes[id].kind == Kind::Lines { self.loose_children(id) } else { self.tree.boxes[id].children.clone() };
+        kids.into_iter().any(|c| self.tree.is_out_of_flow(c))
     }
 
     // --- Ruch po ciągu kolumn ---
@@ -387,6 +413,7 @@ impl Layout<'_> {
             if room == 0.0 && self.at_top(at) && self.flows.cx.top + self.flows.cx.bottom > 0.0 {
                 break;
             }
+            self.short(at.port, d - room);
             d -= room;
             at = self.next_port(at)?;
         }
@@ -394,6 +421,9 @@ impl Layout<'_> {
     }
 
     fn used(&mut self, at: At) {
+        if self.flows.cx.loose {
+            return;
+        }
         let f = &mut self.flows.list[self.flows.cx.flow];
         let p = &mut f.ports[at.port];
         p.end = p.end.max(at.y);
@@ -419,7 +449,7 @@ impl Layout<'_> {
 
     /// Decyduje, czy przed `spot` jest podział. `need` to miejsce potrzebne na początek tego, co dalej.
     /// Zwraca miejsce, od którego treść się zaczyna, i czy doszło do podziału.
-    fn gate(&mut self, spot: Spot, cur: At, gap: f32, need: f32, appeal: Appeal) -> Res<(At, bool)> {
+    fn gate(&mut self, spot: Spot, cur: At, gap: f32, (need, want): (f32, f32), appeal: Appeal) -> Res<(At, bool)> {
         let appeal = if self.flows.cx.avoid && appeal > Appeal::Avoid { Appeal::Avoid } else { appeal };
         let pos = At { y: cur.y + gap, ..cur };
         let stuck = self.at_top(cur) && gap <= EPS;
@@ -434,15 +464,22 @@ impl Layout<'_> {
             }
             return Ok((pos, false));
         }
-        self.short(cur.port, need - room);
+        self.short(cur.port, want.max(need) - room);
         if let Some((a, better)) = self.flows.cx.best
             && a > appeal
-            && !self.flows.settled
+            && !self.flows.stubborn
         {
             return self.rewind(better);
         }
         self.flows.cx.best = None;
+        self.broken(cur.port, appeal);
         Ok((self.next_port(cur)?, true))
+    }
+
+    /// Notuje podział w gorszym miejscu. Wyższa kolumna może go uniknąć.
+    fn broken(&mut self, port: usize, appeal: Appeal) {
+        let f = &mut self.flows.list[self.flows.cx.flow];
+        f.violated |= appeal < Appeal::Perfect && f.ports[port].row == f.decided.len();
     }
 
     // --- Układanie ---
@@ -464,12 +501,12 @@ impl Layout<'_> {
             if f.trial.measures() {
                 self.tallest_line(id);
             }
-            self.flows.plan.push(Entry { id, flow, at, rel, split: None });
+            self.flows.plan.push(Entry { id, rel, split: None });
             self.used(At { y: at.y + p.reach, ..at });
             return Ok(At { y: at.y + h, ..at });
         }
-        let slot = self.flows.plan.len();
-        self.flows.plan.push(Entry { id, flow, at, rel, split: None });
+        let (slot, waiting) = (self.flows.plan.len(), self.flows.pending.len());
+        self.flows.plan.push(Entry { id, rel, split: None });
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
         let (before, after) = (border.top + padding.top, border.bottom + padding.bottom);
@@ -478,6 +515,7 @@ impl Layout<'_> {
         let outer = self.flows.cx.clone();
         let edge = if clone { (before, after) } else { (0.0, 0.0) };
         self.flows.cx.avoid |= whole(&style);
+        self.flows.cx.owner = (at, x);
         if self.isolates(id) {
             self.flows.cx.floats.clear();
         }
@@ -529,6 +567,9 @@ impl Layout<'_> {
         end = if clone { At { y: end.y + after, ..end } } else { self.advance(end, after)? };
         self.used(end);
         let split = self.split(at, end, done.lines, &done.ports);
+        if waiting < self.flows.pending.len() {
+            self.resolve(id, waiting, at, x, split.h)?;
+        }
         self.flows.plan[slot].split = Some(split);
         Ok(end)
     }
@@ -599,7 +640,7 @@ impl Layout<'_> {
         let legend = self.tree.legend(id);
         for c in self.stack(id) {
             let b = &self.tree.boxes[c];
-            let (cx, cy, ch) = (b.x, b.y, b.h);
+            let (ch, (cx, cy)) = (b.h, self.natural(c));
             let top = self.flows.pushed.get(&c).copied();
             let pushed = top.is_some();
             let gap = top.unwrap_or(cy) - orig;
@@ -644,7 +685,7 @@ impl Layout<'_> {
                 } else {
                     Appeal::Perfect
                 };
-                self.gate((c, WHOLE), cur, gap, if appeal == Appeal::Perfect { p.head } else { p.least }, appeal)?
+                self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want), appeal)?
             };
             if pushed && !broke {
                 at = self.below_floats(at, oy + cy);
@@ -660,7 +701,80 @@ impl Layout<'_> {
     fn note(&mut self, id: Id, at: At, x: f32, corner: (f32, f32)) {
         let flow = self.flows.cx.flow;
         let p = self.point(flow, at);
-        self.flows.plan.push(Entry { id, flow, at, rel: (p.0 + x - corner.0, p.1 - corner.1), split: None });
+        self.flows.pending.push(Pending { id, flow, parent: self.flows.cx.owner, corner, at, x });
+        self.flows.plan.push(Entry { id, rel: (p.0 + x - corner.0, p.1 - corner.1), split: None });
+    }
+
+    /// Położenie w pasku. Układanie elementu pozycjonowanego je nadpisuje, więc pierwsze trzeba zapamiętać.
+    fn natural(&self, id: Id) -> (f32, f32) {
+        self.flows.absolute.get(&id).map_or((self.tree.boxes[id].x, self.tree.boxes[id].y), |a| a.natural)
+    }
+
+    /// Miejsce w ciągu `flow`, w którym leży miejsce z ciągu zagnieżdżonego.
+    fn lift(&self, mut from: usize, mut at: At, flow: usize) -> At {
+        while from != flow {
+            let Some((up, base)) = self.flows.list[from].outside(at.port) else { break };
+            (from, at) = (up, At { y: base.y + at.y, ..base });
+        }
+        at
+    }
+
+    /// Odległość między miejscami, liczona bez przerw między kolumnami.
+    fn distance(&self, from: At, to: At) -> f32 {
+        if to.port <= from.port {
+            return to.y - from.y;
+        }
+        let cx = &self.flows.cx;
+        let height = |p: usize| self.flow().ports[p].cut.unwrap_or(self.flow().ports[p].h - cx.bottom);
+        height(from.port) - from.y + (from.port + 1..to.port).map(|p| height(p) - cx.top).sum::<f32>() + to.y - cx.top
+    }
+
+    /// Układa i dzieli elementy pozycjonowane, dla których obszarem odniesienia jest `id`.
+    fn resolve(&mut self, id: Id, from: usize, at: At, x: f32, h: f32) -> Res<()> {
+        let b = &self.tree.boxes[id];
+        let (border, w, fixed) = (b.border, b.w, holds_fixed(&b.style));
+        if b.style.position == Position::Static && !fixed {
+            return Ok(());
+        }
+        let mine = |l: &Self, p: &Pending| fixed || l.tree.boxes[p.id].style.position == Position::Absolute;
+        let list: Vec<Pending> = self.flows.pending.drain(from..).collect();
+        let (list, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| mine(self, p));
+        self.flows.pending.extend(rest);
+        let flow = self.flows.cx.flow;
+        let start = At { y: at.y + border.top, ..at };
+        let area = (0.0, 0.0, w - border.h(), h - border.v());
+        let base = x;
+        for p in list {
+            let spot = |l: &Self, at: At, x: f32| {
+                let up = l.lift(p.flow, at, flow);
+                let dx = l.flows.list[p.flow].ports[at.port].x - l.flows.list[flow].ports[up.port].x;
+                (x + dx - base - border.left, l.distance(start, up))
+            };
+            let (parent, own) = (spot(self, p.parent.0, p.parent.1), spot(self, p.at, p.x));
+            let key = [area.2, area.3, parent.0, parent.1, own.0, own.1];
+            let known = self.flows.absolute.get(&p.id).copied();
+            let pos = match known {
+                Some(a) if a.key == key => a.at,
+                _ => {
+                    let natural = self.natural(p.id);
+                    let b = &mut self.tree.boxes[p.id];
+                    (b.x, b.y) = (own.0 - parent.0, own.1 - parent.1);
+                    let inside = std::mem::replace(&mut self.flows.inside, true);
+                    self.layout_out_of_flow(p.id, parent, area, self.tree.boxes[id].children.contains(&p.id));
+                    self.flows.inside = inside;
+                    self.flows.probes.clear();
+                    let b = &self.tree.boxes[p.id];
+                    self.flows.absolute.insert(p.id, Absolute { natural, key, at: (b.x, b.y) });
+                    (b.x, b.y)
+                }
+            };
+            self.flows.settled.insert(p.id);
+            let saved = std::mem::replace(&mut self.flows.cx, Cx { loose: true, ..Cx::of(flow) });
+            let to = self.advance(start, pos.1)?;
+            self.place(p.id, to, x + border.left + pos.0, p.corner, 0.0)?;
+            self.flows.cx = saved;
+        }
+        Ok(())
     }
 
     /// Miejsce nie wyżej niż koniec elementów pływających, które w pasku kończyły się nad `oy`.
@@ -680,7 +794,7 @@ impl Layout<'_> {
         let at = saved.floats.iter().map(|f| f.1).fold(at, later);
         let mut start = At { y: at.y + m.top, ..at };
         if p.head > self.room(start) + EPS && !(self.at_top(at) && m.top <= EPS) {
-            self.short(at.port, p.head - self.room(start));
+            self.short(at.port, p.want - self.room(start));
             start = self.next_port(at)?;
         }
         let top = At { y: start.y - if start.port == at.port { m.top } else { 0.0 }, ..start };
@@ -746,10 +860,11 @@ impl Layout<'_> {
                     }
                     if let Some((a, better)) = self.flows.cx.best
                         && a > best
-                        && !self.flows.settled
+                        && !self.flows.stubborn
                     {
                         return self.rewind(better);
                     }
+                    self.broken(pos.port, best);
                 }
                 spots.truncate(to);
                 self.flows.cx.best = None;
@@ -790,7 +905,7 @@ impl Layout<'_> {
     /// Element pływający albo pozycjonowany między wierszami. `orig` to wysokość w pasku, której odpowiada `cur`.
     fn loose(&mut self, c: Id, cur: At, orig: f32, x: f32, corner: (f32, f32), oy: f32) -> Res<()> {
         let b = &self.tree.boxes[c];
-        let (cx, cy) = (b.x, b.y);
+        let (cx, cy) = self.natural(c);
         if self.tree.is_float(c) {
             let at = At { y: cur.y + cy - b.margin.top - orig, ..cur };
             self.float(c, at, x + cx, corner, oy + cy)?;
@@ -805,16 +920,24 @@ impl Layout<'_> {
         let top = self.content_top(id);
         let mut done = Done { at: start, orig: top, margin: 0.0, lines: Vec::new(), ports: Vec::new() };
         let outer = self.flows.cx.best;
+        for c in self.tree.boxes[id].children.clone() {
+            if self.tree.is_out_of_flow(c) {
+                let (cx, cy) = self.natural(c);
+                let at = self.advance(start, (cy - top).max(0.0))?;
+                self.note(c, at, x + cx, corner);
+            }
+        }
         for lane in lanes {
             self.flows.cx.best = outer;
             let (mut cur, mut orig, mut last, mut first) = (start, top, Break::Auto, true);
             for band in lane {
-                let (mut before, mut after, mut head, mut least) = (Break::Auto, Break::Auto, 0.0f32, 0.0f32);
+                let (mut before, mut after, mut head, mut least, mut want) = (Break::Auto, Break::Auto, 0.0f32, 0.0f32, f32::INFINITY);
                 let mut trailing = 0.0f32;
                 for &c in &band.items {
                     let (p, y) = (self.probe(c), self.tree.boxes[c].y - band.y);
                     (before, after) = (join(before, p.before), join(after, p.after));
                     (head, least) = (head.max(y + p.head), least.max(y + p.least));
+                    want = want.min(y + p.want);
                     trailing = trailing.max(self.tree.boxes[c].margin.bottom);
                 }
                 let Some(&lead) = band.items.first() else { continue };
@@ -830,7 +953,7 @@ impl Layout<'_> {
                     } else {
                         Appeal::Perfect
                     };
-                    self.gate((lead, WHOLE), cur, band.y - orig, if appeal == Appeal::Perfect { head } else { least }, appeal)?
+                    self.gate((lead, WHOLE), cur, band.y - orig, (if appeal == Appeal::Perfect { head } else { least }, want), appeal)?
                 };
                 let best = self.flows.cx.best;
                 let mut end = self.advance(at, band.h)?;
@@ -877,7 +1000,7 @@ impl Layout<'_> {
     /// Miejsce dla elementu, który stoi bezpośrednio w ciągu, np. na szerokość wszystkich kolumn niżej.
     pub(crate) fn settle(&mut self, id: Id, cur: At, gap: f32) -> Res<At> {
         let p = self.probe(id);
-        self.gate((id, WHOLE), cur, gap, p.head, Appeal::Perfect).map(|r| r.0)
+        self.gate((id, WHOLE), cur, gap, (p.head, p.want), Appeal::Perfect).map(|r| r.0)
     }
 
     // --- Zapis ---
@@ -885,7 +1008,6 @@ impl Layout<'_> {
     /// Przepisuje plan do drzewa.
     pub(crate) fn commit(&mut self) {
         for e in std::mem::take(&mut self.flows.plan) {
-            self.flows.places.insert(e.id, (e.flow, e.at));
             let b = &mut self.tree.boxes[e.id];
             (b.x, b.y) = e.rel;
             let Some(split) = e.split else { continue };

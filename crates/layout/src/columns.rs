@@ -2,7 +2,7 @@
 
 use crate::{
     block::{Floats, Layout, auto_margins},
-    fragment::{At, Cx, EPS, Halt, Now, Res, Why},
+    fragment::{At, Cx, EPS, Entry, Halt, Res, Why},
     tree::{Id, Kind, Rule},
 };
 use rf_css::{
@@ -94,6 +94,8 @@ pub(crate) struct Flow {
     pub trial: Trial,
     /// O ile co najmniej trzeba podnieść rząd, żeby coś się w nim zmieniło.
     pub short: f32,
+    /// Czy jakiś podział wypadł w miejscu, którego lepiej unikać.
+    pub violated: bool,
     /// Najwyższa rzecz, której nie da się przeciąć.
     pub tallest: f32,
     /// Dolny margines elementu na całą szerokość, za którym nic jeszcze nie stoi.
@@ -159,6 +161,11 @@ impl Layout<'_> {
     /// Układa treść w kolumnach. Zwraca jej wysokość.
     pub(crate) fn layout_columns(&mut self, id: Id, width: f32, height: Option<f32>) -> f32 {
         let strip = self.strip(id, width, height);
+        if !self.flows.absolute.is_empty() {
+            for i in self.tree.descendants(id) {
+                self.flows.absolute.remove(&i);
+            }
+        }
         let nested = std::mem::replace(&mut self.flows.inside, true);
         let span = self.flows.span.replace(width);
         let mut own = Floats::default();
@@ -177,19 +184,21 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let corner = (-b.border.left - b.padding.left, -b.border.top - b.padding.top);
         self.flows.list.push(Flow::new(id, strip, corner, None));
+        // Pomiar może wypaść w środku dzielenia kogoś wyżej, gdy układa się tam element pozycjonowany.
         let saved = std::mem::replace(&mut self.flows.cx, Cx::of(root));
+        let (plan, spots, pending) = (std::mem::take(&mut self.flows.plan), std::mem::take(&mut self.flows.spots), std::mem::take(&mut self.flows.pending));
         let lines = match self.solve(root) {
             Ok((_, lines)) => lines,
             Err(h) => unreachable!("nikt wyżej nie obsłuży {h:?}"),
         };
         self.flows.cx = saved;
-        self.flows.spots.clear();
+        (self.flows.spots, self.flows.pending) = (spots, pending);
         let f = &self.flows.list[root];
         let tall = f.rows.last().map_or(0.0, |r| r.at.y + r.h) + f.margin.max(0.0);
         if nested {
             // Potnie go kontener wyżej, więc tu liczy się tylko wysokość.
             self.flows.list.truncate(root);
-            self.flows.plan.clear();
+            self.flows.plan = plan;
         } else {
             self.purge(id);
             self.commit();
@@ -198,19 +207,16 @@ impl Layout<'_> {
                 self.column_rules(f);
             }
             self.flows.strips.clear();
-            self.flows.places.insert(id, (root, At::default()));
         }
         tall
     }
 
     /// Usuwa ślady poprzedniego układania tej samej treści.
     fn purge(&mut self, id: Id) {
-        if self.tree.pieces.is_empty() && self.flows.places.is_empty() {
-            return;
-        }
-        for i in self.tree.descendants(id) {
-            self.tree.pieces.remove(&i);
-            self.flows.places.remove(&i);
+        if !self.tree.pieces.is_empty() {
+            for i in self.tree.descendants(id) {
+                self.tree.pieces.remove(&i);
+            }
         }
     }
 
@@ -246,7 +252,7 @@ impl Layout<'_> {
 
     /// Ustala wysokości rzędów po kolei i zostawia w planie gotowy podział.
     fn solve(&mut self, f: usize) -> Res<(At, Vec<(f32, f32)>)> {
-        let mark = self.flows.plan.len();
+        let mark = (self.flows.plan.len(), self.flows.pending.len());
         loop {
             let r = self.flows.list[f].decided.len();
             let mut out = Err(Halt { flow: f, why: Why::Span });
@@ -263,7 +269,7 @@ impl Layout<'_> {
                     out = self.pass(f, mark, Trial::Try(h))?;
                     let flow = &self.flows.list[f];
                     let used = flow.ports.iter().filter(|p| p.row == r).count();
-                    if used <= flow.strip.cols || h >= limit - EPS || flow.short.is_infinite() {
+                    if used <= flow.strip.cols && !flow.violated || h >= limit - EPS || flow.short.is_infinite() {
                         break;
                     }
                     // Po wielu próbach przyspiesza, żeby drobne różnice nie ciągnęły się bez końca.
@@ -280,25 +286,27 @@ impl Layout<'_> {
 
     /// Jedno przejście po treści. Błąd zewnętrzny należy do kogoś wyżej, a wewnętrzny kończy próbę.
     #[allow(clippy::type_complexity)]
-    fn pass(&mut self, f: usize, mark: usize, trial: Trial) -> Res<Res<(At, Vec<(f32, f32)>)>> {
+    fn pass(&mut self, f: usize, mark: (usize, usize), trial: Trial) -> Res<Res<(At, Vec<(f32, f32)>)>> {
         self.flows.spots.clear();
-        self.flows.settled = false;
+        self.flows.stubborn = false;
         loop {
             self.flows.list.truncate(f + 1);
-            self.flows.plan.truncate(mark);
+            self.flows.plan.truncate(mark.0);
+            self.flows.pending.truncate(mark.1);
             let flow = &mut self.flows.list[f];
             flow.trial = trial;
             (flow.ports, flow.rows, flow.margin) = (Vec::new(), Vec::new(), 0.0);
             let (id, start, corner) = (flow.id, flow.start, flow.corner);
             let b = &self.tree.boxes[id];
             let x = -b.border.left - b.padding.left;
-            self.flows.cx = Cx::of(f);
+            let owner = (At { port: 0, y: -b.border.top - b.padding.top }, x);
+            self.flows.cx = Cx { owner, ..Cx::of(f) };
             let run = self.row(f, start).and_then(|_| self.contents_at(id, At::default(), x, corner, 0.0));
             match run {
                 Err(h) if h.flow != f => return Err(h),
                 Err(Halt { why: Why::Rewind(spot), .. }) => {
                     // Ten sam podział drugi raz niczego nie poprawi.
-                    self.flows.settled = !self.flows.spots.insert(spot);
+                    self.flows.stubborn = !self.flows.spots.insert(spot);
                 }
                 r => return Ok(r),
             }
@@ -334,7 +342,7 @@ impl Layout<'_> {
         let h = match flow.decided.get(r) {
             Some(h) => *h,
             None => {
-                (flow.short, flow.tallest) = (f32::INFINITY, 0.0);
+                (flow.short, flow.tallest, flow.violated) = (f32::INFINITY, 0.0, false);
                 match flow.trial {
                     Trial::Measure => f32::INFINITY,
                     Trial::Fill => limit,
@@ -440,7 +448,7 @@ impl Layout<'_> {
         let end = match &self.flows.list[f].outer {
             None => {
                 let left = self.span_left(f);
-                self.flows.plan.push(crate::fragment::Entry::whole(id, f, cur, (left + m.left - corner.0, y - corner.1)));
+                self.flows.plan.push(Entry::whole(id, (left + m.left - corner.0, y - corner.1)));
                 At { port: 0, y: y + h }
             }
             Some(o) => {
@@ -485,27 +493,6 @@ impl Layout<'_> {
             self.tree.rules.insert(flow.id, rules);
         }
     }
-
-    // --- Ostatni przebieg ---
-
-    /// Śledzi, w którym miejscu ciągu kolumn leży pudełko. Zwraca stan do przywrócenia.
-    pub(crate) fn track(&mut self, id: Id) -> Option<Now> {
-        let before = self.flows.now;
-        if self.flows.list.is_empty() {
-            return before;
-        }
-        let b = &self.tree.boxes[id];
-        let cb = before.and_then(|n| n.cb);
-        self.flows.now = match self.flows.places.get(&id) {
-            Some(&(flow, at)) => Some(Now { flow, at, cb }),
-            None => before.map(|n| Now { at: At { y: n.at.y + b.y, ..n.at }, ..n }),
-        };
-        before
-    }
-
-    /// Element z `position: absolute`, którego obszar odniesienia leży w kolumnach, też się w nich dzieli.
-    /// `cb` to obszar odniesienia, a położenie pudełka jest już policzone tak, jakby kolumny nie istniały.
-    pub(crate) fn split_absolute(&mut self, _id: Id, _cb: (f32, f32, f32, f32)) {}
 }
 
 impl Flow {
@@ -521,9 +508,15 @@ impl Flow {
             decided: Vec::new(),
             trial: Trial::Measure,
             short: f32::INFINITY,
+            violated: false,
             tallest: 0.0,
             margin: 0.0,
         }
+    }
+
+    /// Miejsce w ciągu wyżej, od którego zaczyna się rząd danej kolumny.
+    pub(crate) fn outside(&self, port: usize) -> Option<(usize, At)> {
+        self.outer.as_ref().map(|o| (o.cx.flow, self.rows[self.ports[port].row].at))
     }
 
     /// Najmniejsza wysokość rzędu, od której warto zacząć: treść między wymuszonymi podziałami rozdzielona po równo.
