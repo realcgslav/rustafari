@@ -6,6 +6,8 @@ Przeglądarka internetowa pisana od zera w Rust, z własnym silnikiem.
 
 ## Skąd ten pomysł
 
+Z rozmowy na X:
+
 W rozmowie na X padła propozycja: skoro vibecoding jest taki prosty, to zrób nową przeglądarkę na poziomie Chrome albo Firefoksa, i to od podstaw, bez Chromium i Gecko. [Odpowiedź](https://x.com/l_dudzic/status/2135708048668688810?s=20):
 
 > Ok. Challenge accepted. W Rust oczywiście, żeby była piekielnie szybka.
