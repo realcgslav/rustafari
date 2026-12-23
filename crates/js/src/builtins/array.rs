@@ -369,7 +369,7 @@ const FROM_ASYNC: &str = "(fail, isCtor, define, wrap, asyncIt, syncIt) => async
 fn from_async(vm: &mut Vm, a: Args) -> JsResult {
     let mut f = vm.captured(a.callee, 0);
     if f.is_undefined() {
-        let make = vm.eval_bytes(FROM_ASYNC.as_bytes().into(), "native")?;
+        let make = vm.eval(FROM_ASYNC, "native")?;
         let helpers: [NativeFn; 4] = [
             |vm, a| Err(vm.not_callable(a.at(vm, 0), false)),
             |vm, a| Ok(vm.is_constructor(a.at(vm, 0)).into()),

@@ -166,7 +166,8 @@ pub struct ErrorInfo {
 }
 
 /// Numer realmu, czyli osobnego zestawu obiektów globalnych (np. ramka `iframe`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Wartość domyślna to pierwszy realm.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct RealmId(usize);
 
 impl Throw {
@@ -227,6 +228,7 @@ impl Vm {
             locale: "en-US".into(),
             gen_out: GenOut::Done,
             kept: Vec::new(),
+            pinned: Vec::new(),
             clean_protos: 0,
             gc_stress: false,
             can_block: false,
@@ -290,9 +292,12 @@ impl Vm {
     /// Uruchamia skrypt w bieżącym realmie i zwraca jego wartość końcową.
     /// `name` (adres) trafia do komunikatów i stosów.
     pub fn eval(&mut self, src: &str, name: &str) -> JsResult {
-        self.eval_bytes(src.as_bytes().into(), name)
+        let s = self.compile(src, name)?;
+        self.run(&s)
     }
-    pub(crate) fn eval_bytes(&mut self, src: Rc<[u8]>, name: &str) -> JsResult {
+    /// Sprawdza składnię skryptu i przygotowuje go do uruchomienia. Ciała funkcji
+    /// kompilują się dopiero przy pierwszym wywołaniu.
+    pub fn compile(&mut self, src: &str, name: &str) -> JsResult<Handle> {
         self.enter_host(|vm| {
             let opt = Options {
                 module: false,
@@ -301,11 +306,15 @@ impl Vm {
                 private_names: &[],
                 stack_limit: vm.stack_limit,
             };
-            let (t, _) = vm.compile_source(src, name, opt, None)?;
+            let (t, _) = vm.compile_source(src.as_bytes().into(), name, opt, None)?;
             let f = vm.program_closure(t, heap::NONE, ObjId::NONE);
-            let this = Value::obj(vm.global());
-            vm.call(Value::obj(f), this, &[])
+            Ok(vm.handle(f))
         })
+    }
+    /// Uruchamia skrypt z [`Vm::compile`].
+    pub fn run(&mut self, script: &Handle) -> JsResult {
+        let (f, this) = (script.get(self), Value::obj(self.global()));
+        self.call_function(f, this, &[])
     }
     /// Wywołuje funkcję z kodu gospodarza (np. nasłuch zdarzenia).
     pub fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult {
@@ -550,7 +559,7 @@ impl Vm {
         let desc = self.heap.str_from(name);
         let v = self.heap.new_symbol(Some(desc), true, false);
         // Klucz trzyma gospodarz, więc symbol musi żyć zawsze.
-        std::mem::forget(self.handle(v));
+        self.pinned.push(self.handle(v));
         PropKey(v.as_sym().unwrap_or(0))
     }
     /// Zapisuje wartość w ukrytym polu obiektu.

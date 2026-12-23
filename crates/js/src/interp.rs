@@ -149,6 +149,8 @@ pub struct Vm {
     pub(crate) gen_out: GenOut,
     /// Odczytane przez `WeakRef.deref()`: żyją do końca zadania.
     pub(crate) kept: Vec<Value>,
+    /// Symbole kluczy ukrytych pól gospodarza.
+    pub(crate) pinned: Vec<crate::Handle>,
     /// `proto_epoch`, przy którym prototypy tablic nie miały indeksów.
     pub(crate) clean_protos: u32,
     pub(crate) gc_stress: bool,
@@ -248,7 +250,7 @@ impl Vm {
         let (top, realm) = (self.top, self.realm);
         let r = self.enter(at, argc, nt, 0, F_ENTRY).and_then(|v| match v {
             Some(v) => Ok(v),
-            None => self.run(),
+            None => self.interpret(),
         });
         self.top = top;
         self.realm = realm;
@@ -455,7 +457,7 @@ impl Vm {
     // ----- pętla główna -----
 
     /// Wykonuje bieżącą ramkę, aż wróci ta, od której zaczęło się wejście z Rusta.
-    pub(crate) fn run(&mut self) -> JsResult {
+    pub(crate) fn interpret(&mut self) -> JsResult {
         self.run_from(None)
     }
     /// Jak `run`, ale zaczyna od rzucenia wyjątku w miejscu wstrzymania.
@@ -1506,9 +1508,18 @@ impl Vm {
                     }
                     Op::Delegate { it, mode, val } => {
                         let at = base + it as usize;
+                        if self.stack[at + 1].is_empty() {
+                            // Delegacja woła metody jawnie, więc potrzebuje prawdziwego iteratora.
+                            if let Some(i) = self.stack[at + 2].as_int() {
+                                let state = IterState::Array { target: self.stack[at], pos: i as f64, kind: 1 };
+                                let p = self.intr(I::ArrayIteratorProto);
+                                self.stack[at] = self.heap.new_obj(p, Kind::Iter(Box::new(state))).into();
+                                self.stack[at + 2] = Value::UNDEFINED;
+                            }
+                            self.stack[at + 1] = self.get_v(self.stack[at], atoms::next)?;
+                        }
                         let (iter, next, v) = (self.stack[at], self.stack[at + 1], r!(val));
                         let Some(o) = iter.as_obj() else { continue };
-                        let next = if next.is_empty() { self.get(o, atoms::next)? } else { next };
                         let r = match r!(mode).as_int() {
                             Some(0) => self.call(next, iter, &[v])?,
                             Some(1) => match self.get_method(o, atoms::return_)? {
