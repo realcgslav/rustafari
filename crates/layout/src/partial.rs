@@ -3,7 +3,7 @@
 use crate::{
     block::Layout,
     inline::Frag,
-    tree::{Box, Id, Kind, Natural, Tree, Widget, collapses, subtree},
+    tree::{Box, Id, Kind, NaturalOf, Tree, Widget, collapses, subtree},
 };
 use rf_css::{
     Cascade, State, Style,
@@ -20,7 +20,7 @@ pub struct Update<'a> {
     pub cascade: &'a mut Cascade,
     pub state: &'a State,
     pub fonts: &'a Fonts,
-    pub natural: Natural<'a>,
+    pub natural: NaturalOf<'a>,
 }
 
 /// Skutek nowych reguł dla elementu.
@@ -74,6 +74,7 @@ impl Tree {
             if b.kind == Kind::Inline {
                 b.kind = Kind::Lines;
             }
+            b.item = true;
         }
     }
 
@@ -86,7 +87,14 @@ impl Tree {
             (x, y) => x == y,
         };
         let moves = a.style.transform.is_some() != b.style.transform.is_some() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
+        // Kolory wspólnych krawędzi rozstrzyga układ całej tabeli.
+        let table = matches!(b.kind, Kind::Table | Kind::RowGroup | Kind::Row | Kind::Cell { .. } | Kind::Column { .. }) && b.style.border_collapse;
+        let borders = |s: &Style| {
+            let styles = [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style];
+            (styles, [s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color].map(|c| c.resolve(s.color)))
+        };
         kind && !moves
+            && (!table || borders(&a.style) == borders(&b.style))
             && a.children.len() == b.children.len()
             && a.natural == b.natural
             && a.marker == b.marker
@@ -163,13 +171,19 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
         return false;
     }
     let parents = tree.parents();
-    let mut l = Layout { tree: std::mem::take(tree), doc: u.doc, fonts: u.fonts, viewport: u.cascade.viewport, pieces: Default::default() };
+    let mut l = Layout::new(std::mem::take(tree), u.doc, u.fonts, u.cascade.viewport);
     let done = loop {
         if id == l.tree.root || parents[id] == id {
             break false;
         }
-        if boundary(&l, id) && replace(&mut l, u, id, &parents) {
-            break true;
+        if boundary(&l, id) {
+            let mut start = l.tree.boxes.len();
+            if replace(&mut l, u, id, &parents, &mut start) {
+                break true;
+            }
+            // Po nieudanej próbie nie zostaje ani nowy fragment, ani odnośnik do starego.
+            l.tree.boxes.truncate(start);
+            l.tree.boxes[parents[id]].children.retain(|&c| c != id);
         }
         id = parents[id];
     };
@@ -183,7 +197,8 @@ fn boundary(l: &Layout, id: Id) -> bool {
     b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
 }
 
-fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id]) -> bool {
+/// `start` to miejsce, od którego leżą w tablicy pudełka nowego fragmentu.
+fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut Id) -> bool {
     let up = |id: Id| std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1);
     let b = &l.tree.boxes[id];
     let n = b.node.unwrap();
@@ -196,20 +211,32 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id]) -> bool {
         let p = &l.tree.boxes[container];
         p.w - p.border.h() - p.padding.h()
     };
+    if absolute && matches!(l.tree.boxes[parents[id]].kind, Kind::Flex | Kind::Grid) {
+        // Położenie w takim kontenerze wyznacza jego układ, a nie sam element.
+        return false;
+    }
     let area = containing_block(l, up(id));
 
     // Kawałek przeliczany raz za razem, np. pole, w którym się pisze, leży na końcu tablicy i nie zostawia śmieci.
     let own = l.tree.descendants(id);
     let first = *own.iter().min().unwrap();
+    own.iter().for_each(|i| drop(l.tree.rules.remove(i)));
     let tail = first + own.len() == l.tree.boxes.len();
     if tail && !up(id).any(|p| p >= first) {
         l.tree.boxes.truncate(first);
     } else {
         l.tree.wasted += own.len();
+        // Odcięte pudełko nie może udawać, że element nadal jest na stronie.
+        for &i in &own {
+            let b = &mut l.tree.boxes[i];
+            (b.node, b.children, b.lines, b.kind) = (None, Vec::new(), Vec::new(), Kind::Break);
+        }
     }
+    *start = l.tree.boxes.len();
     let Some(new) = subtree(&mut l.tree, u.doc, u.cascade, u.state, u.natural, n, Some(&inherit)) else { return false };
     let kind = l.tree.boxes[parents[id]].kind.clone();
     l.tree.fit(new, &kind);
+    l.merge_borders(*start);
     let b = &l.tree.boxes[new];
     if b.node != Some(n) || matches!(b.kind, Kind::Inline | Kind::Break) || absolute != l.tree.is_out_of_flow(new) {
         return false;
@@ -243,7 +270,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id]) -> bool {
         let b = &mut l.tree.boxes[new];
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
-    l.finish(new, (0.0, 0.0), area);
+    l.finish(new, (0.0, 0.0), area, false);
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
         *c = new;
     }

@@ -1,0 +1,13 @@
+[package]
+name = "rf-svg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rf-dom.workspace = true
+rf-html.workspace = true
+rf-css.workspace = true
+rf-layout.workspace = true
+rf-text.workspace = true
+rf-render.workspace = true

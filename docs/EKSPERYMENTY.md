@@ -86,6 +86,66 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Pomiar (pl.wikipedia.org/wiki/Polska z siecią, po jednej próbie):** 9,2 s przed zmianą, 3,0 s po niej.
 - **Decyzja:** układ liczymy ponownie tylko wtedy, gdy obraz ma inne proporcje niż założone. W pozostałych przypadkach odświeża się lista malowania.
 
+## 10. Testy referencyjne WPT jako miara jakości
+
+- **Pomysł:** silnik rysuje test i jego wzorzec, a narzędzie porównuje obrazy. Nie potrzeba do tego Chrome ani JavaScriptu.
+- **Koszt:** 7698 testów w 13 s na 5 wątkach. Pierwsza wersja nie skończyła się w 100 s, bo serwer wysyłał nagłówki i treść osobno, a TCP czekał ok. 40 ms na potwierdzenie.
+- **Wynik:** 5401 → 5921 → 6062 zgodnych w trzech krokach.
+- **Ograniczenie:** błąd obecny jednocześnie w teście i we wzorcu pozostaje niewidoczny. Kilka testów przechodziło przypadkiem, np. `safe center`, którego nie obsługujemy.
+
+## 11. Z czego składa się pamięć strony
+
+- **Pomiar (pl.wikipedia.org/wiki/Polska, bez obrazów, z głównym arkuszem stylów):** DOM 3,3 MB, arkusze 0,8 MB, układ 29,7 MB (szczyt 45,9 MB), lista malowania 4,0 MB.
+- **Układ:** 41 047 pudełek po 200 B to 13,1 MB, glify 6,6 MB, 3389 stylów po 1144 B to 3,9 MB, części wierszy 2,4 MB.
+- **Obrazy:** 395 sztuk, ok. 25 MB w rozmiarze wyświetlania. Teraz dekodujemy je w większym.
+- **Wniosek:** najwięcej dadzą obrazy dekodowane w rozmiarze wyświetlania i mniejsze pudełka. DOM i arkusze można zostawić.
+
+## 12. Wspólny katalog budowania psuje pomiary
+
+- **Problem:** worktree agentów i główne repozytorium miały wspólny `build-dir` cargo, więc nadpisywały sobie skompilowane crate'y `rf-*`. Testy głównej gałęzi raz próbowały użyć `rf-css` z innej gałęzi.
+- **Sprawdzenie:** wynik 6062 powtórzony na osobnym katalogu, z identyczną listą błędów.
+- **Decyzja:** każdy worktree buduje z własnym `CARGO_BUILD_BUILD_DIR`.
+
+## 13. Porównanie geometrii z Chromium
+
+- **Pomysł:** zamiast oglądać zrzuty, zmierzyć `getBoundingClientRect` każdego elementu w Chromium i wypisać tylko te, które mają własny błąd, a nie przesunięcie odziedziczone po sąsiedzie.
+- **Efekt:** Hacker News z 14,1% do 94,7% elementów na miejscu po jednej zmianie (zaokrąglanie `line_gap` fontu). Na zrzucie różnica 0,46 px na wiersz była ledwo widoczna.
+- **Znalezione przy okazji:** niezawijane listy w stopce Wikipedii (3220 zamiast 483 px) i marginesy ginące w elementach siatki.
+- **Uwaga:** siedem testów WPT przestało przechodzić, bo ich wzorce zakładają równą wysokość wiersza i tła elementu śródliniowego. Pomiar w Chromium daje 18 i 17 px, tak jak u nas.
+
+## 14. Wspólne krawędzie tabel jako osobne linie
+
+- **Było:** ujemny odstęp między komórkami, żeby ich ramki się pokryły. Nie rozstrzygał, która krawędź wygrywa, i gubił ramki wierszy, grup i kolumn.
+- **Jest:** przed układem każdy odcinek siatki dostaje jednego zwycięzcę, komórki po połowie jego grubości, a linie maluje raz cała tabela. Sąsiednie jednakowe odcinki łączą się w jeden.
+- **Efekt:** 6179 → 6323 testów WPT bez regresji, Wikipedia „Polska” z 84,1% do 91,8% elementów bez własnego błędu.
+- **Uwaga:** dwa nasze testy jednostkowe miały błędne oczekiwania. Pomiar w Chromium dał te same liczby co nowy kod.
+
+## 15. SVG jako scena wektorowa zamiast bitmapy
+
+- **Hipoteza:** `<svg>`, `<img>`, tła i maski może obsłużyć jedna scena wektorowa rysowana co klatkę. Będzie ostra w każdej skali i nie potrzebuje bitmap.
+- **Jak:** plik czyta parser HTML, style liczy zwykła kaskada, a ścieżki maluje własny rasteryzator z dokładnym pokryciem pikseli. Pola SVG i masek leżą w osobnej, współdzielonej części stylu, więc `Style` rośnie o jeden wskaźnik.
+- **Pomiar, strony z siecią (1280×800, skala 1, po 3 próby, przed → po):**
+
+| Strona | Klatka na górze strony | Suma układów w ładowaniu | PSS |
+|---|---|---|---|
+| Wikipedia (SVG) | 2,1–2,9 → 2,0–2,9 ms | 401–564 → 473–670 ms | 29–30 → 30 MB |
+| MDN (SVG) | 0,7–0,9 → 0,7–1,1 ms | 11–14 → 15–21 ms | 13–14 → 14–15 MB |
+| rust-lang.org | 0,4–0,6 → 0,5–0,8 ms | 10 → 49–59 ms | 13 → 13 MB |
+| Hacker News | 1,1–2,0 → 1,2–2,0 ms | 10–12 → 13–14 ms | 12 → 12 MB |
+
+- **Koszt:** program urósł z 12,2 do 12,6 MB. Ładowanie rust-lang.org liczy układ więcej razy, prawdopodobnie dlatego, że logotypy SVG bez podanych wymiarów zmieniają go po pobraniu.
+- **Wygląd:** 18 plików z Wikimedia Commons porównanych wzrokowo z `rsvg-convert`. Różnią się Tux i logo Inkscape, bo nie ma filtrów (rozmycia).
+- **Decyzja:** zostaje.
+
+## 16. Pamięć złożonych rysunków SVG
+
+- **Problem:** duży rysunek liczony od nowa zajmował 8–15 ms w każdej klatce.
+- **Zmiana:** scena od 1500 punktów trafia do bitmapy w rozmiarze ekranowym i znika po pierwszej klatce, w której jej nie widać. Wszystkie bitmapy razem mają limit czterech ekranów.
+- **Pomiar (rysunek jako cała strona, skala 1, mediana klatki):** tygrys Ghostscript 8,5 → 0,4 ms, układ okresowy 9,9 → 0,35 ms, logo Wikipedii 2,4 → 0,2 ms. PSS: 13 → 18, 13 → 15 i 9 → 9 MB.
+- **Bez poprawy:** szkielet (862 KB) większy od limitu nadal kosztuje ok. 10 ms na klatkę, a w skali 2 ok. 15 ms.
+- **Skala 2:** pierwsza klatka tygrysa trwa 28 ms, a PSS sięga 51 MB. To najsłabszy wynik pod względem pamięci.
+- **Decyzja:** zostaje, zwykłe ikony nadal są rysowane wprost.
+
 ## Do zbadania
 
-- Okno z tą samą stroną zajmuje 132 MB PSS. Podejrzane są obrazy trzymane w pełnym rozmiarze i drzewo pudełek; rozkład nie jest jeszcze zmierzony.
+- Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.

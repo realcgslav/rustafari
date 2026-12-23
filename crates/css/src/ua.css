@@ -55,6 +55,7 @@ legend { padding-inline: 2px }
 img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }
 iframe { border: 2px inset }
 svg { overflow: hidden }
+svg * { transform-origin: 0 0 }
 input, select, button, textarea {
   display: inline-block; margin: 0; font: 13.3333px sans-serif; color: black; letter-spacing: normal; word-spacing: normal;
   text-transform: none; text-indent: 0; text-align: start; cursor: default; line-height: normal;

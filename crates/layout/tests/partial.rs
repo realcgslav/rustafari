@@ -24,6 +24,10 @@ fn picture(t: &Tree) -> Vec<String> {
                 Frag::Atomic(a) => assert!(b.children.contains(a) || !b.children.is_empty(), "część wskazuje na odcięte pudełko"),
             }
         }
+        for r in t.rules.get(&id).into_iter().flatten() {
+            out.push(format!("linia {} {} {} {} {:?}", r.x, r.y, r.w, r.h, r.color));
+        }
+        out.push(format!("znak {:?}", b.marker));
         b.children.iter().for_each(|&c| walk(t, c, out));
     }
     let mut out = Vec::new();
@@ -57,7 +61,9 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
             if !local {
                 tree = fresh;
             } else {
-                assert_eq!(picture(&tree), picture(&fresh), "{css}\n{body}");
+                let (a, b) = (picture(&tree), picture(&fresh));
+                assert_eq!(a.len(), b.len(), "{changes:?} {nodes:?}\n{css}\n{body}");
+                a.iter().zip(&b).for_each(|(a, b)| assert_eq!(a, b, "{css}\n{body}"));
             }
             last = (changes, local);
         }
@@ -87,4 +93,12 @@ fn uklad_fragmentu() {
     assert!(hover("#x{position:absolute;right:10px;top:5px} #x:hover{padding:9px}", "<p style='position:relative'>abc<b id=x>tekst</b>").1);
     // Rosnący akapit przesuwa resztę strony, więc trzeba ułożyć całość.
     assert!(!hover("p:hover{font-size:30px}", "<p id=x>a<p>b").1);
+    // Numer punktu zależy od wcześniejszych, więc nie da się go policzyć z samego elementu.
+    hover("li:hover{padding:3px} ol{width:200px;height:90px;overflow:hidden}", "<ol><li>a<li>b<li id=x>c</ol>");
+    hover("li{overflow:hidden;height:30px} li:hover b{font-size:15px}", "<ol><li>a<li id=x><b>c</b></ol>");
+    // Wspólne krawędzie tabeli: zmiana koloru i układ całej tabeli w pudełku o stałym rozmiarze.
+    let table = "div{width:200px;height:100px;overflow:hidden} table{border-collapse:collapse} td{border:2px solid blue}";
+    let html = "<div><table><tr><td id=x>a<td>b</table></div>";
+    assert!(hover(&format!("{table} td:hover{{border-color:red}}"), html).1);
+    assert!(hover(&format!("{table} td:hover{{font-size:20px}}"), html).1);
 }

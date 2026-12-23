@@ -10,17 +10,18 @@ mod tree;
 
 pub use inline::{Frag, Line, spec, x_at};
 pub use partial::{Change, Update, relayout, restyle};
-pub use tree::{Box, Edges, Id, Kind, Natural, Tree, Widget};
+pub use tree::{Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
 
 use rf_css::{Cascade, State};
 use rf_dom::Document;
 use rf_text::Fonts;
 
 /// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów.
-pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: Natural) -> Option<Tree> {
+pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf) -> Option<Tree> {
     let viewport = cascade.viewport;
     let tree = tree::build(doc, cascade, state, natural)?;
-    let mut l = block::Layout { tree, doc, fonts, viewport, pieces: Default::default() };
+    let mut l = block::Layout::new(tree, doc, fonts, viewport);
+    l.merge_borders(0);
     let root = l.tree.root;
     l.set_edges(root, viewport.0);
     let margin = l.tree.boxes[root].margin;
@@ -28,6 +29,6 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let w = l.clamp_width(root, w, viewport.0);
     l.layout_forced(root, viewport.0, Some(viewport.1), w, None);
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);
-    l.finish(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1));
+    l.finish(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1), false);
     Some(l.tree)
 }

@@ -77,11 +77,6 @@ impl Layout<'_> {
         let (border, padding) = (self.tree.boxes[id].border, self.tree.boxes[id].padding);
         let (off_x, off_y) = (border.left + padding.left, border.top + padding.top);
         let extra_v = border.v() + padding.v();
-        for c in self.tree.boxes[id].children.clone() {
-            if self.tree.is_out_of_flow(c) {
-                (self.tree.boxes[c].x, self.tree.boxes[c].y) = (off_x, off_y);
-            }
-        }
         let gap = |l: &rf_css::Len, base: Option<f32>| l.resolve(base.unwrap_or(0.0));
         let (main_gap, cross_gap) = if row { (gap(&s.column_gap, Some(width)), gap(&s.row_gap, height)) } else { (gap(&s.row_gap, height), gap(&s.column_gap, Some(width))) };
         let main_size = if row { Some(width) } else { height };
@@ -118,7 +113,8 @@ impl Layout<'_> {
         for l in &lines {
             let line = &mut items[l.clone()];
             resolve_flex(line, main_size, main_gap);
-            let (mut cross, mut above, mut below) = (0.0f32, 0.0f32, 0.0f32);
+            // Linia bazowa może wypaść poza elementem, więc jedna z tych wartości bywa ujemna.
+            let (mut cross, mut above, mut below) = (0.0f32, f32::MIN, f32::MIN);
             for it in line.iter_mut() {
                 if row {
                     self.layout_forced(it.id, width, height, it.main, None);
@@ -135,7 +131,7 @@ impl Layout<'_> {
                     cross = cross.max(it.cross + it.margin_cross);
                 }
             }
-            line_cross.push(cross.max(above + below));
+            line_cross.push(if above > f32::MIN { cross.max(above + below) } else { cross });
             line_base.push(above);
         }
 
@@ -210,7 +206,21 @@ impl Layout<'_> {
             }
             cross_at += line_cross[li] + cross_gap + cross_step;
         }
-        if row { cross_size } else { main_size }
+        let (content_w, content_h) = if row { (main_size, cross_size) } else { (cross_size, main_size) };
+        // Wyjęte z przepływu ustawiamy tak, jakby były jedynym elementem kontenera.
+        for c in self.tree.boxes[id].children.clone() {
+            if self.tree.is_out_of_flow(c) {
+                let flipped = |a: Align, flip: bool| match a {
+                    Align::Normal | Align::Stretch | Align::FlexStart | Align::Between if flip => Align::End,
+                    Align::FlexEnd if flip => Align::Start,
+                    a => a,
+                };
+                let main = flipped(s.justify_content, reverse);
+                let cross = flipped(resolve_align(self.tree.boxes[c].style.align_self, s.align_items), wrap_reverse);
+                self.anchor(c, Default::default(), (off_x, off_y, content_w, content_h), if row { (main, cross) } else { (cross, main) });
+            }
+        }
+        content_h
     }
 
     fn flex_item(&mut self, c: Id, s: &Style, row: bool, width: f32, height: Option<f32>) -> Item {

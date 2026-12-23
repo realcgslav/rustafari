@@ -50,7 +50,23 @@ pub enum Done {
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     Sheet { slot: u32, url: Url, css: String },
     /// `source` to plik obrazu, z którego karta w tle odtworzy piksele bez ponownego pobierania.
-    Image { url: String, pixels: Option<Arc<Pixels>>, source: Arc<[u8]> },
+    Image { url: String, image: Option<Raw>, source: Arc<[u8]> },
+}
+
+/// Obraz tuż po pobraniu. Scena z SVG powstaje na głównym wątku, bo potrzebuje fontów.
+pub enum Raw {
+    Pixels(Arc<Pixels>),
+    Svg(String),
+}
+
+/// Obraz zapisany w samym adresie `data:`.
+pub fn embedded(url: &str) -> Option<Raw> {
+    let url = Url::parse(url).filter(|u| u.scheme == "data")?;
+    raw(&Client::default().get(&url).ok()?)
+}
+
+fn raw(r: &Response) -> Option<Raw> {
+    if rf_svg::detect(&r.body) { Some(Raw::Svg(decode(r, false))) } else { pixels(&r.body).map(|p| Raw::Pixels(Arc::new(p))) }
 }
 
 pub enum Job {
@@ -133,10 +149,13 @@ fn work(s: &Shared, tx: &Sender<Event>) {
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
             Job::Image(url) => {
-                let source: Arc<[u8]> = ok(&url).map(|r| r.body.into()).unwrap_or_default();
-                Done::Image { pixels: pixels(&source).map(Arc::new), url: url.to_string(), source }
+                let r = ok(&url);
+                let image = r.as_ref().and_then(raw);
+                // Rysunek SVG zostaje w pamięci jako scena, więc jego pliku nie trzeba trzymać.
+                let source = r.filter(|_| matches!(image, Some(Raw::Pixels(_)))).map(|r| r.body.into()).unwrap_or_default();
+                Done::Image { image, url: url.to_string(), source }
             }
-            Job::Decode { url, source } => Done::Image { pixels: pixels(&source).map(Arc::new), url, source },
+            Job::Decode { url, source } => Done::Image { image: pixels(&source).map(|p| Raw::Pixels(Arc::new(p))), url, source },
         };
         if tx.send(Event { page, done }).is_err() {
             return;

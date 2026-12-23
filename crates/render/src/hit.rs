@@ -1,7 +1,8 @@
 //! Co leży pod punktem. Korzysta z tej samej kolejności co malowanie, więc wygrywa to, co widać na wierzchu.
 
 use crate::{
-    list::{Draw, IDENTITY, List, invert},
+    list::{Draw, IDENTITY, List},
+    raster::invert,
     shape::Rect,
 };
 use rf_layout::{Frag, Id, Tree};

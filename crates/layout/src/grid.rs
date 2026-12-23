@@ -9,6 +9,7 @@ use rf_css::{
     Len, Style,
     style::{Align, GridLine, Size, Track, Tracks},
 };
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 struct Placed {
@@ -35,21 +36,76 @@ fn track_px(t: &Track, base: Option<f32>) -> Option<f32> {
     }
 }
 
-/// Rozwija `repeat(auto-fill, ...)` do liczby powtórzeń, które się mieszczą.
-fn expand(t: &Tracks, avail: Option<f32>, gap: f32, items: usize) -> (Vec<Track>, usize, usize) {
-    let mut list = t.list.clone();
-    let Some((at, repeat, fit)) = &t.auto_repeat else { return (list, 0, 0) };
-    let size = |l: &[Track]| l.iter().map(|t| track_px(t, avail).unwrap_or(0.0) + gap).sum::<f32>();
-    let (fixed, one) = (size(&list), size(repeat));
-    let mut n = avail.map_or(1, |a| if one > 0.0 { ((a + gap - fixed + 0.01) / one).floor().max(1.0) as usize } else { 1 }).min(1000);
-    if *fit {
-        // Puste ścieżki `auto-fit` znikają.
-        n = n.min(items.div_ceil(repeat.len()).max(1));
+/// Jawne ścieżki jednej osi z rozwiniętym `repeat(auto-fill, ...)`.
+struct Explicit<'a> {
+    spec: &'a Tracks,
+    list: Vec<Track>,
+    /// Liczba jawnych ścieżek, także tych, które wynikają tylko z `grid-template-areas`.
+    count: usize,
+    /// Ścieżki z automatycznego powtórzenia: początek i liczba.
+    repeated: (usize, usize),
+}
+
+impl<'a> Explicit<'a> {
+    fn new(spec: &'a Tracks, areas: usize, avail: Option<f32>, gap: f32) -> Self {
+        let mut list = spec.list.clone();
+        let mut repeated = (0, 0);
+        if let Some((at, repeat, _)) = &spec.auto_repeat {
+            let size = |l: &[Track]| l.iter().map(|t| track_px(t, avail).unwrap_or(0.0) + gap).sum::<f32>();
+            let (fixed, one) = (size(&list), size(repeat));
+            let n = avail.map_or(1, |a| if one > 0.0 { ((a + gap - fixed + 0.01) / one).floor().max(1.0) as usize } else { 1 }).min(1000);
+            repeated = (*at, n * repeat.len());
+            list.splice(at..at, std::iter::repeat_n(repeat, n).flatten().cloned());
+        }
+        Self { spec, count: list.len().max(areas), list, repeated }
     }
-    let extra: Vec<Track> = std::iter::repeat_n(repeat, n).flatten().cloned().collect();
-    let added = extra.len();
-    list.splice(at..at, extra);
-    (list, *at, added)
+
+    /// Wszystkie ścieżki osi. `lead` z nich leży przed jawną siatką.
+    fn tracks(&self, axis: &Axis, auto: &Option<Rc<[Track]>>) -> Vec<Track> {
+        let auto = auto.as_deref().unwrap_or(&[AUTO]);
+        let own = self.list.len();
+        (0..axis.count)
+            .filter(|i| !axis.collapsed[*i])
+            .map(|i| match i.checked_sub(axis.lead) {
+                Some(i) => self.list.get(i).unwrap_or_else(|| &auto[(i - own) % auto.len()]),
+                None => &auto[auto.len() - 1 - (axis.lead - 1 - i) % auto.len()],
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+/// Oś po rozmieszczeniu elementów.
+struct Axis {
+    lead: usize,
+    count: usize,
+    /// Puste ścieżki `auto-fit`, które znikają razem z odstępem.
+    collapsed: Vec<bool>,
+}
+
+impl Axis {
+    fn new(e: &Explicit, lead: usize, items: impl Iterator<Item = (usize, usize)> + Clone) -> Self {
+        let count = items.clone().map(|i| i.1).fold(lead + e.count, usize::max);
+        let mut collapsed = vec![false; count];
+        if e.spec.auto_repeat.as_ref().is_some_and(|r| r.2) {
+            let from = lead + e.repeated.0;
+            collapsed[from..from + e.repeated.1].fill(true);
+            items.for_each(|(a, b)| collapsed[a..b].fill(false));
+        }
+        Self { lead, count, collapsed }
+    }
+
+    /// Numer linii po usunięciu zwiniętych ścieżek.
+    fn line(&self, i: usize) -> usize {
+        i - self.collapsed[..i].iter().filter(|c| **c).count()
+    }
+}
+
+/// Rozmieszczone elementy i obie osie: kolumny i wiersze.
+struct Placement {
+    items: Vec<Placed>,
+    cols: Axis,
+    rows: Axis,
 }
 
 /// Rozmiary ścieżek jednej osi.
@@ -155,93 +211,112 @@ fn size_tracks(tracks: &[Track], gap: f32, avail: Option<f32>, items: &mut [Cont
     base
 }
 
-/// Numer linii (od zera) i ewentualna rozpiętość.
+/// Numer linii liczony od początku jawnej siatki albo rozpiętość.
 enum Pos {
-    Line(usize),
+    Line(i32),
     Span(usize),
 }
 
+/// Położenie w jednej osi: ustalony początek i rozpiętość albo sama rozpiętość.
+type Range = (Option<i32>, usize);
+
+fn resolve(s: &Style, e: &Explicit, l: &GridLine, col: bool, end: bool) -> Option<Pos> {
+    let areas = s.grid_areas.as_deref().unwrap_or_default();
+    let area = |name: &str| -> Option<(i32, i32)> {
+        let cells = areas.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().filter(|(_, c)| ***c == *name).map(move |(c, _)| if col { c } else { r } as i32));
+        let (lo, hi) = cells.fold((i32::MAX, 0), |(lo, hi), v| (lo.min(v), hi.max(v + 1)));
+        (hi > 0).then_some((lo, hi))
+    };
+    let line = match l {
+        GridLine::Auto => return None,
+        GridLine::Span(n) => return Some(Pos::Span((*n as usize).min(1000))),
+        GridLine::Line(n) => (if *n > 0 { n - 1 } else { e.count as i32 + 1 + n }).clamp(-1000, 1000),
+        GridLine::Named(name) => {
+            let (base, suffix) = name.strip_suffix("-start").map(|n| (n, false)).or_else(|| name.strip_suffix("-end").map(|n| (n, true))).unwrap_or((name, end));
+            let find = |n: &str| e.spec.names.iter().find(|x| *x.0 == *n).map(|x| (x.1 + if x.1 > e.repeated.0 { e.repeated.1 } else { 0 }) as i32);
+            area(name)
+                .map(|a| if end { a.1 } else { a.0 })
+                .or_else(|| area(base).map(|a| if suffix { a.1 } else { a.0 }))
+                .or_else(|| find(name))
+                .or_else(|| find(&format!("{name}-{}", if end { "end" } else { "start" })))
+                // Nieznaną nazwę mają umownie wszystkie linie za jawną siatką.
+                .unwrap_or(e.count as i32 + 1)
+        }
+    };
+    Some(Pos::Line(line))
+}
+
+fn range(s: &Style, e: &Explicit, (a, b): (&GridLine, &GridLine), col: bool) -> Range {
+    match (resolve(s, e, a, col, false), resolve(s, e, b, col, true)) {
+        (Some(Pos::Line(a)), Some(Pos::Line(b))) => (Some(a.min(b)), a.abs_diff(b).max(1) as usize),
+        (Some(Pos::Line(a)), Some(Pos::Span(n))) => (Some(a), n),
+        (Some(Pos::Line(a)), None) => (Some(a), 1),
+        (Some(Pos::Span(n)), Some(Pos::Line(b))) => (Some(b - n as i32), n),
+        (None, Some(Pos::Line(b))) => (Some(b - 1), 1),
+        (Some(Pos::Span(n)), _) | (None, Some(Pos::Span(n))) => (None, n),
+        (None, None) => (None, 1),
+    }
+}
+
+fn lines(s: &Style, col: bool) -> (&GridLine, &GridLine) {
+    if col { (&s.grid_column_start, &s.grid_column_end) } else { (&s.grid_row_start, &s.grid_row_end) }
+}
+
 impl Layout<'_> {
-    fn placements(&self, s: &Style, items: &[Id], cols: &mut usize, rows: &mut usize, tracks: (&Tracks, usize, usize)) -> Vec<Placed> {
-        let areas = s.grid_areas.as_deref().unwrap_or_default();
-        *cols = (*cols).max(areas.iter().map(Vec::len).max().unwrap_or(0)).max(1);
-        *rows = (*rows).max(areas.len());
-        let area = |name: &str, col: bool| -> Option<(usize, usize)> {
-            let cells = areas.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().filter(|(_, c)| ***c == *name).map(move |(c, _)| if col { c } else { r }));
-            let (lo, hi) = cells.fold((usize::MAX, 0), |(lo, hi), v| (lo.min(v), hi.max(v + 1)));
-            (hi > 0).then_some((lo, hi))
-        };
-        let resolve = |l: &GridLine, col: bool, end: bool, count: usize| -> Option<Pos> {
-            match l {
-                GridLine::Auto => None,
-                GridLine::Span(n) => Some(Pos::Span(*n as usize)),
-                GridLine::Line(n) => Some(Pos::Line(if *n > 0 { *n as usize - 1 } else { (count as i32 + 1 + n).max(0) as usize })),
-                GridLine::Named(name) => {
-                    if let Some((a, b)) = area(name, col) {
-                        return Some(Pos::Line(if end { b } else { a }));
-                    }
-                    let t = if col { &s.grid_columns } else { &s.grid_rows };
-                    let (base, suffix) = name.strip_suffix("-start").map(|n| (n, false)).or_else(|| name.strip_suffix("-end").map(|n| (n, true))).unwrap_or((name, end));
-                    if let Some((a, b)) = area(base, col) {
-                        return Some(Pos::Line(if suffix { b } else { a }));
-                    }
-                    let shift = |i: usize| if col && i > tracks.1 { i + tracks.2 } else { i };
-                    let find = |n: &str| t.names.iter().find(|x| *x.0 == *n).map(|x| Pos::Line(shift(x.1)));
-                    find(name).or_else(|| find(&format!("{name}-{}", if end { "end" } else { "start" })))
-                }
-            }
-        };
-        // Zakres w jednej osi: ustalony początek i rozpiętość albo sama rozpiętość.
-        let range = |a: &GridLine, b: &GridLine, col: bool, count: usize| match (resolve(a, col, false, count), resolve(b, col, true, count)) {
-            (Some(Pos::Line(a)), Some(Pos::Line(b))) => (Some(a.min(b)), a.abs_diff(b).max(1)),
-            (Some(Pos::Line(a)), Some(Pos::Span(n))) => (Some(a), n),
-            (Some(Pos::Line(a)), None) => (Some(a), 1),
-            (Some(Pos::Span(n)), Some(Pos::Line(b))) => (Some(b.saturating_sub(n)), n.min(b.max(1))),
-            (None, Some(Pos::Line(b))) => (Some(b.saturating_sub(1)), 1),
-            (Some(Pos::Span(n)), _) | (None, Some(Pos::Span(n))) => (None, n),
-            (None, None) => (None, 1),
-        };
+    fn placements(&self, s: &Style, items: &[Id], cols: &Explicit, rows: &Explicit) -> Placement {
         // Układamy zawsze wierszami. Przy `grid-auto-flow: column` zamieniamy osie na wejściu i wyjściu.
-        let flip = s.grid_flow_column;
-        let want: Vec<_> = items
+        let (flip, dense) = s.grid_flow;
+        let ranges: Vec<(Range, Range)> = items
             .iter()
             .map(|&id| {
                 let st = &self.tree.boxes[id].style;
-                let c = range(&st.grid_column_start, &st.grid_column_end, true, *cols);
-                let r = range(&st.grid_row_start, &st.grid_row_end, false, *rows);
-                if flip { (id, c, r) } else { (id, r, c) }
+                (range(s, cols, lines(st, true), true), range(s, rows, lines(st, false), false))
             })
             .collect();
-        let mut minor = if flip { (*rows).max(1) } else { *cols };
-        minor = want.iter().map(|w| w.2.0.unwrap_or(0) + w.2.1).fold(minor, usize::max);
+        let lead = |f: fn(&(Range, Range)) -> Range| ranges.iter().filter_map(|r| f(r).0).fold(0, i32::min).unsigned_abs() as usize;
+        let (lead_c, lead_r) = (lead(|r| r.0), lead(|r| r.1));
+        let shift = |r: Range, lead: usize| (r.0.map(|a| (a + lead as i32) as usize), r.1);
+        let want: Vec<_> = ranges
+            .iter()
+            .map(|(c, r)| {
+                let (c, r) = (shift(*c, lead_c), shift(*r, lead_r));
+                if flip { (c, r) } else { (r, c) }
+            })
+            .collect();
+        let minor = if flip { lead_r + rows.count } else { lead_c + cols.count }.max(1);
+        let minor = want.iter().map(|w| w.1.0.unwrap_or(0) + w.1.1).fold(minor, usize::max);
         let mut used: Vec<Vec<bool>> = Vec::new();
         fn free(used: &[Vec<bool>], r: usize, rs: usize, c: usize, cs: usize) -> bool {
             (r..r + rs).all(|r| used.get(r).is_none_or(|row| !row[c..c + cs].iter().any(|b| *b)))
         }
-        let mut placed: Vec<Option<(usize, usize)>> = vec![None; want.len()];
-        let mut mark = |used: &mut Vec<Vec<bool>>, i: usize, r: usize, c: usize, rs: usize, cs: usize| {
+        let mut placed: Vec<(usize, usize)> = vec![(0, 0); want.len()];
+        let mut mark = |used: &mut Vec<Vec<bool>>, i: usize, r: usize, c: usize| {
+            let (rs, cs) = (want[i].0.1, want[i].1.1);
             while used.len() < r + rs {
                 used.push(vec![false; minor]);
             }
             used[r..r + rs].iter_mut().for_each(|row| row[c..c + cs].fill(true));
-            placed[i] = Some((r, c));
+            placed[i] = (r, c);
         };
         // Najpierw elementy z oboma współrzędnymi, potem z ustalonym wierszem, na końcu reszta.
-        for (i, (_, r, c)) in want.iter().enumerate() {
+        for (i, (r, c)) in want.iter().enumerate() {
             if let (Some(r0), Some(c0)) = (r.0, c.0) {
-                mark(&mut used, i, r0, c0, r.1, c.1);
+                mark(&mut used, i, r0, c0);
             }
         }
-        for (i, (_, r, c)) in want.iter().enumerate() {
+        for (i, (r, c)) in want.iter().enumerate() {
             if let (Some(r0), None) = (r.0, c.0) {
                 let c0 = (0..=minor - c.1).find(|&c0| free(&used, r0, r.1, c0, c.1)).unwrap_or(0);
-                mark(&mut used, i, r0, c0, r.1, c.1);
+                mark(&mut used, i, r0, c0);
             }
         }
         let (mut cr, mut cc) = (0, 0);
-        for (i, (_, r, c)) in want.iter().enumerate() {
+        for (i, (r, c)) in want.iter().enumerate() {
             if r.0.is_some() {
                 continue;
+            }
+            if dense {
+                (cr, cc) = (0, 0); // Gęste układanie szuka luk od początku.
             }
             if let Some(c0) = c.0 {
                 if c0 < cc {
@@ -259,35 +334,39 @@ impl Layout<'_> {
                     }
                 }
             }
-            mark(&mut used, i, cr, cc, r.1, c.1);
+            mark(&mut used, i, cr, cc);
         }
-        let out: Vec<Placed> = want
-            .iter()
-            .zip(placed)
-            .map(|((id, r, c), at)| {
-                let (r0, c0) = at.unwrap();
-                let (a, b) = ((r0, r0 + r.1), (c0, c0 + c.1));
-                if flip { Placed { id: *id, row: b, col: a } } else { Placed { id: *id, row: a, col: b } }
-            })
-            .collect();
-        *cols = out.iter().map(|p| p.col.1).fold(*cols, usize::max);
-        *rows = out.iter().map(|p| p.row.1).fold(*rows, usize::max);
-        out
+        let cells = want.iter().zip(placed).map(|((r, c), (r0, c0))| {
+            let (a, b) = ((r0, r0 + r.1), (c0, c0 + c.1));
+            if flip { (b, a) } else { (a, b) }
+        });
+        let cells: Vec<_> = cells.collect();
+        let cols = Axis::new(cols, lead_c, cells.iter().map(|c| c.1));
+        let rows = Axis::new(rows, lead_r, cells.iter().map(|c| c.0));
+        let compact = |a: &Axis, (from, to): (usize, usize)| (a.line(from), a.line(to));
+        let items = items.iter().zip(cells).map(|(&id, (r, c))| Placed { id, row: compact(&rows, r), col: compact(&cols, c) }).collect();
+        Placement { items, cols, rows }
     }
 
-    /// Ścieżki kolumn i rozmieszczenie elementów dla danej szerokości.
-    fn grid_columns(&mut self, id: Id, width: Option<f32>) -> (Vec<Placed>, Vec<f32>, usize, f32) {
+    /// Jawne ścieżki obu osi. Bez podanej wysokości `repeat(auto-fill)` wierszy daje jedno powtórzenie.
+    fn explicit<'s>(&self, s: &'s Style, width: Option<f32>, height: Option<f32>) -> (Explicit<'s>, Explicit<'s>) {
+        let areas = s.grid_areas.as_deref().unwrap_or_default();
+        let gap = |l: &Len, base: Option<f32>| l.resolve(base.unwrap_or(0.0));
+        (
+            Explicit::new(&s.grid_columns, areas.iter().map(Vec::len).max().unwrap_or(0), width, gap(&s.column_gap, width)),
+            Explicit::new(&s.grid_rows, areas.len(), height, gap(&s.row_gap, height)),
+        )
+    }
+
+    /// Rozmieszczenie elementów i szerokości kolumn dla danej szerokości.
+    fn grid_columns(&mut self, id: Id, width: Option<f32>, height: Option<f32>) -> (Placement, Vec<f32>, f32) {
         let s = self.tree.boxes[id].style.clone();
         let items = self.ordered(id);
         let gap = s.column_gap.resolve(width.unwrap_or(0.0));
-        let (mut tracks, at, added) = expand(&s.grid_columns, width, gap, items.len());
-        let (mut cols, mut rows) = (tracks.len(), s.grid_rows.list.len());
-        let placed = self.placements(&s, &items, &mut cols, &mut rows, (&s.grid_columns, at, added));
-        let implicit = s.grid_auto_columns.as_deref().unwrap_or(&[AUTO]);
-        while tracks.len() < cols {
-            tracks.push(implicit[(tracks.len() - at.min(tracks.len())) % implicit.len()].clone());
-        }
-        let mut parts: Vec<Contribution> = placed
+        let (cols, rows) = self.explicit(&s, width, height);
+        let placement = self.placements(&s, &items, &cols, &rows);
+        let mut parts: Vec<Contribution> = placement
+            .items
             .iter()
             .map(|p| {
                 let (min, max) = self.outer_intrinsic(p.id);
@@ -296,14 +375,15 @@ impl Layout<'_> {
             })
             .collect();
         let stretch = matches!(s.justify_content, Align::Normal | Align::Stretch);
-        (placed, size_tracks(&tracks, gap, width, &mut parts, stretch), rows, gap)
+        let sizes = size_tracks(&cols.tracks(&placement.cols, &s.grid_auto_columns), gap, width, &mut parts, stretch);
+        (placement, sizes, gap)
     }
 
     pub(crate) fn grid_intrinsic(&mut self, id: Id) -> (f32, f32) {
-        let (_, max, _, gap) = self.grid_columns(id, None);
+        let (_, max, gap) = self.grid_columns(id, None, None);
         let total = |v: &[f32]| v.iter().sum::<f32>() + gap * v.len().saturating_sub(1) as f32;
         // Dla minimum pozwalamy każdej ścieżce zejść do najmniejszej treści.
-        let (_, min, _, _) = self.grid_columns(id, Some(0.0));
+        let (_, min, _) = self.grid_columns(id, Some(0.0), None);
         (total(&min).min(total(&max)), total(&max))
     }
 
@@ -311,12 +391,8 @@ impl Layout<'_> {
         let s = self.tree.boxes[id].style.clone();
         let (border, padding) = (self.tree.boxes[id].border, self.tree.boxes[id].padding);
         let (off_x, off_y) = (border.left + padding.left, border.top + padding.top);
-        for c in self.tree.boxes[id].children.clone() {
-            if self.tree.is_out_of_flow(c) {
-                (self.tree.boxes[c].x, self.tree.boxes[c].y) = (off_x, off_y);
-            }
-        }
-        let (placed, cols, row_count, col_gap) = self.grid_columns(id, Some(width));
+        let (placement, cols, col_gap) = self.grid_columns(id, Some(width), height);
+        let placed = &placement.items;
         let row_gap = match &s.row_gap {
             Len::Linear { px, pct: 0.0 } => *px,
             l => l.resolve(height.unwrap_or(0.0)),
@@ -325,7 +401,7 @@ impl Layout<'_> {
 
         let mut parts = Vec::new();
         let mut widths = Vec::new();
-        for p in &placed {
+        for p in placed {
             self.set_edges(p.id, width);
             let area = span(&cols, col_gap, p.col);
             let st = self.tree.boxes[p.id].style.clone();
@@ -349,12 +425,8 @@ impl Layout<'_> {
             let h = b.h + margin.v();
             parts.push(Contribution { from: p.row.0, to: p.row.1, min: h, max: h });
         }
-        let (mut tracks, ..) = expand(&s.grid_rows, height, row_gap, placed.len());
-        let implicit = s.grid_auto_rows.as_deref().unwrap_or(&[AUTO]);
-        let explicit = tracks.len();
-        while tracks.len() < row_count {
-            tracks.push(implicit[(tracks.len() - explicit) % implicit.len()].clone());
-        }
+        let (explicit_cols, explicit_rows) = self.explicit(&s, Some(width), height);
+        let tracks = explicit_rows.tracks(&placement.rows, &s.grid_auto_rows);
         // `min-height` działa jak ustalona wysokość, gdy treść jest niższa.
         let extra_v = border.v() + padding.v();
         let natural = size_tracks(&tracks, row_gap, None, &mut parts, false);
@@ -408,6 +480,39 @@ impl Layout<'_> {
             };
             b.x = off_x + col_at[p.col.0] + margin.left + offset(area_w - b.w - margin.h(), justify, auto[3], auto[1]);
             b.y = off_y + row_at[p.row.0] + margin.top + offset(area_h - b.h - margin.v(), align, auto[0], auto[2]);
+        }
+        // Wyjęte z przepływu: linie siatki wyznaczają im obszar, a bez krawędzi decyduje wyrównanie.
+        for c in self.tree.boxes[id].children.clone() {
+            if !self.tree.is_out_of_flow(c) {
+                continue;
+            }
+            let st = self.tree.boxes[c].style.clone();
+            let side = |col: bool| {
+                let (e, axis) = if col { (&explicit_cols, &placement.cols) } else { (&explicit_rows, &placement.rows) };
+                let (at, sizes, off) = if col { (&col_at, &cols, off_x) } else { (&row_at, &rows, off_y) };
+                let (a, b) = lines(&st, col);
+                let find = |l, end| match resolve(&s, e, l, col, end) {
+                    Some(Pos::Line(n)) => Some(n),
+                    _ => None,
+                };
+                let (mut from, mut to) = (find(a, false), find(b, true));
+                match (from, to, resolve(&s, e, a, col, false), resolve(&s, e, b, col, true)) {
+                    (Some(a), Some(b), ..) if a > b => (from, to) = (to, from),
+                    (Some(a), Some(b), ..) if a == b => to = None,
+                    (Some(a), None, _, Some(Pos::Span(n))) => to = Some(a + n as i32),
+                    (None, Some(b), Some(Pos::Span(n)), _) => from = Some(b - n as i32),
+                    _ => {}
+                }
+                // Linia spoza siatki działa jak `auto`, czyli krawędź kontenera.
+                let line = |n: Option<i32>| usize::try_from(n? + axis.lead as i32).ok().filter(|&i| i <= axis.count).map(|i| axis.line(i));
+                let end_of = |i: usize| at[i] + sizes[i];
+                let from = line(from).filter(|_| !at.is_empty()).map(|i| off + at.get(i).copied().unwrap_or_else(|| end_of(i - 1)));
+                let to = line(to).filter(|_| !at.is_empty()).map(|i| off + if i == 0 { at[0] } else { end_of(i - 1) });
+                (from, to)
+            };
+            let area = (side(true), side(false));
+            let align = (resolve_align(st.justify_self, s.justify_items), resolve_align(st.align_self, s.align_items));
+            self.anchor(c, area, (off_x, off_y, width, content_h), align);
         }
         content_h
     }
