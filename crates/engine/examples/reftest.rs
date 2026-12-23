@@ -198,8 +198,10 @@ fn serve(root: PathBuf) -> u16 {
                         Some("css") => "text/css",
                         _ => "application/octet-stream",
                     };
-                    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len());
-                    if r.get_mut().write_all(head.as_bytes()).and_then(|()| r.get_mut().write_all(&body)).is_err() {
+                    // Jeden zapis: dwa małe kosztowałyby 40 ms czekania na potwierdzenie TCP.
+                    let mut answer = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+                    answer.append(&mut body);
+                    if r.get_mut().write_all(&answer).is_err() {
                         return;
                     }
                     line.clear();
