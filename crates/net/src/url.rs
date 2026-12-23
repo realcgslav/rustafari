@@ -68,6 +68,11 @@ impl Url {
         self.port.map_or(self.host.clone(), |p| format!("{}:{p}", self.host))
     }
 
+    /// Pochodzenie, czyli granica zaufania między serwerami.
+    pub fn origin(&self) -> String {
+        format!("{}://{}", self.scheme, self.authority())
+    }
+
     pub fn port_or_default(&self) -> u16 {
         self.port.unwrap_or(if self.scheme == "https" { 443 } else { 80 })
     }

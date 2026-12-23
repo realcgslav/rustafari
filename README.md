@@ -68,6 +68,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6355 z 7698 (83%) | SVG i maski CSS |
 | 23.12.2026 | 6364 z 7698 (83%) | `em` w wysokości wiersza, kerning między elementami, `round()`, wysokość komórek |
 | 23.12.2026 | 6365 z 7698 (83%) | formularze, karty, zaznaczanie, przewijane obszary |
+| 23.12.2026 | 6365 z 7698 (83%) | fonty ze stron, ciasteczka, brotli, formularze POST |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -79,9 +80,9 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 | Wikipedia, „Polska” | 17 174 | 28,7% | 98,4% |
 | MDN, `display` | 1 848 | 4,3% | 48,4% |
 
-*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. MDN psuje głównie brak Shadow DOM i fontów ze strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Pomiar MDN pochodzi sprzed obsługi fontów ze stron, a resztę psuje tam głównie brak Shadow DOM. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** silnik JavaScript, fonty ze stron i ciasteczka.
+**W toku:** silnik JavaScript.
 
 ## Co już jest
 
@@ -90,17 +91,19 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
-- **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip.
-- **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET.
+- **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
+- **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane.
+- **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET i POST.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
-- filtrów, animacji i `foreignObject` w SVG oraz fontów pobieranych ze stron
+- filtrów, animacji i `foreignObject` w SVG
+- HTTP/2, `font-feature-settings` i kolorowych fontów ze stron
 - Shadow DOM
-- ciasteczek, formularzy wysyłanych metodą POST i przesyłania plików
+- przesyłania plików w formularzach
 
 ## Pierwsze pomiary
 

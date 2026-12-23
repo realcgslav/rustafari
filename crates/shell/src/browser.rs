@@ -321,7 +321,10 @@ impl Browser {
         t.pending = Some(e.request.url.clone());
         self.loader.open(self.turn, e.request.clone());
         // Danych formularza nie wysyłamy drugi raz przy odświeżeniu ani powrocie.
-        e.request.body = None;
+        if e.request.method != "GET" {
+            e.request = e.request.url.clone().into();
+        }
+        e.request.reload = false;
         if i == self.at {
             self.leave();
         }
@@ -349,6 +352,8 @@ impl Browser {
     pub fn reload(&mut self) {
         if !self.tab().history.is_empty() {
             self.remember(self.at);
+            let t = &mut self.tabs[self.at];
+            t.history[t.at].request.reload = true;
             self.load(self.at);
         }
     }
@@ -377,7 +382,7 @@ impl Browser {
                 match page.as_mut().and_then(|p| p.refresh.take()) {
                     // Strona pośrednia nie pojawia się na ekranie ani w historii.
                     Some((0.0, to)) => {
-                        t.history[t.at] = Entry { request: to.into(), scroll: 0.0, doc: 0 };
+                        t.history[t.at] = Entry { request: Request { from: page.map(|p| p.url), ..to.into() }, scroll: 0.0, doc: 0 };
                         let by_page = t.by_page;
                         self.load(i);
                         self.tabs[i].by_page = by_page;
@@ -390,7 +395,9 @@ impl Browser {
                     e.request.url = p.url.clone();
                     p.scroll_to((0.0, e.scroll));
                 }
-                t.page = page;
+                if std::mem::replace(&mut t.page, page).is_some() {
+                    system::trim_memory();
+                }
             } else if let Some(p) = &mut t.page {
                 p.accept(e, &self.loader);
             }
@@ -403,17 +410,19 @@ impl Browser {
     fn act(&mut self, act: Option<Act>, background: bool) {
         self.note = None;
         match act {
-            Some(Act::Go { request, tab }) => {
+            Some(Act::Go { mut request, tab }) => {
                 let Some(page) = &self.tabs[self.at].page else { return };
                 let (from, to) = (&page.url, &request.url);
                 // Strona z sieci nie może otwierać plików z dysku ani adresów, które udają inne strony.
                 if !(to.is_http() || to.scheme == "file" && from.scheme == "file") {
                     return;
                 }
+                request.from = Some(from.clone());
+                let (from, to) = (&page.url, &request.url);
                 let bare = |u: &Url| Url { fragment: None, ..u.clone() };
                 if tab {
                     self.new_tab(Some(request), !background);
-                } else if request.body.is_none() && to.fragment.is_some() && bare(from) == bare(to) {
+                } else if request.method == "GET" && to.fragment.is_some() && bare(from) == bare(to) {
                     self.jump(request);
                 } else {
                     self.open_in(self.at, request, true);
@@ -1016,7 +1025,8 @@ impl Browser {
                 self.remember(i);
                 self.load(i);
             } else {
-                self.open_in(i, url.into(), true);
+                let from = t.page.as_ref().map(|p| p.url.clone());
+                self.open_in(i, Request { from, ..url.into() }, true);
             }
         }
         let n = (now - self.typed).as_millis() / BLINK.as_millis();

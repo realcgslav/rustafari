@@ -105,6 +105,15 @@ fn wymagane_pole_i_zakazane_cele() {
 }
 
 #[test]
+fn formularz_post_wysyla_sie_raz() {
+    let (mut d, _, log) = open("/");
+    run(&mut d, "click #tresc\ntype a b\nclick #pwyslij\nwait\nkey F5\nwait\nkey Alt+Left\nwait\nkey Alt+Right\nwait");
+    let log = log.lock().unwrap();
+    let sent: Vec<_> = log.iter().filter(|l| l.starts_with("POST")).collect();
+    assert!(sent.len() == 1 && sent[0].contains("tresc=a+b"), "{log:?}");
+}
+
+#[test]
 fn stan_widac_na_obrazie() {
     let (mut d, _, _) = open("/");
     let at = d.browser.locate("zgoda").unwrap();

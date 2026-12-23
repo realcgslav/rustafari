@@ -3,6 +3,7 @@
 use crate::{
     edit::Edit,
     find::Find,
+    fonts,
     input::{Drag, Glide},
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
@@ -12,11 +13,12 @@ use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::Url;
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Picture, Rect, Scene, View, thumb};
-use rf_text::Fonts;
+use rf_text::{Display, Fonts};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    rc::Rc,     sync::Arc,
+    rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -51,6 +53,8 @@ pub struct Page {
     sources: Vec<(String, String)>,
     /// Rysunki z elementów `<svg>` strony i rozmiary, dla których powstały.
     drawings: HashMap<NodeId, (Rc<Scene>, (f32, f32))>,
+    /// Systemowe fonty razem z fontami tej strony.
+    fonts: Option<Rc<Fonts>>,
     waiting: usize,
     pub(crate) view: Option<(Tree, List)>,
     /// Reguły z indeksem. Zostają między przeliczeniami, bo pyta o nie każdy ruch myszy.
@@ -124,7 +128,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), sources: vec![], drawings: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -180,7 +184,7 @@ impl Page {
 
     fn request(&mut self, slot: u32, url: Url, loader: &Loader) {
         self.waiting += 1;
-        loader.push(self.id, Job::Sheet { slot, url });
+        loader.push(self.id, &self.url, Job::Sheet { slot, url });
     }
 
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
@@ -278,6 +282,11 @@ impl Page {
         if e.page != self.id {
             return false;
         }
+        if let Done::FontsLate = e.done {
+            let late = self.fonts.as_ref().is_some_and(|f| f.waiting());
+            self.dirty |= late;
+            return late;
+        }
         self.waiting = self.waiting.saturating_sub(1);
         match e.done {
             Done::Sheet { slot, url, css } => self.fill(slot, &css, &url, Some(loader)),
@@ -293,7 +302,13 @@ impl Page {
                 };
                 self.arrived(url, Asset { picture: image, source });
             }
-            Done::Document(_) => return false,
+            Done::Font { url, data } => {
+                if let Some(f) = &self.fonts {
+                    f.loaded(&url, data);
+                    self.dirty = true;
+                }
+            }
+            Done::Document(_) | Done::FontsLate => return false,
         }
         true
     }
@@ -370,6 +385,7 @@ impl Page {
             self.recompute(viewport, fonts, loader);
         }
         if marks {
+            let fonts = &*self.own(fonts);
             self.move_rows(fonts);
             if let Some(n) = self.reveal.take() {
                 self.show(n, fonts);
@@ -379,10 +395,18 @@ impl Page {
         }
     }
 
+    fn own(&mut self, fonts: &Fonts) -> Rc<Fonts> {
+        self.fonts.get_or_insert_with(|| Rc::new(fonts.for_page())).clone()
+    }
+
     fn recompute(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         for (url, source) in std::mem::take(&mut self.sources) {
             let picture = rf_svg::image(&source, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
             self.arrived(url, Asset { picture, source: Arc::default() });
+        }
+        let own = self.own(fonts);
+        if self.dirty {
+            own.set_faces(fonts::faces(self.slots.iter().filter_map(|s| s.sheet.as_deref()), viewport));
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         let old = self.view.take().filter(|_| !self.dirty);
@@ -436,7 +460,7 @@ impl Page {
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
         let restyled: Vec<NodeId> = self.restyle.iter().copied().filter(|&n| !drawn(n)).collect();
         let partial = old.map(|v| v.0).and_then(|mut tree| {
-            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts, natural: &natural };
+            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural };
             let mut stale = self.stale.clone();
             if !restyled.is_empty() {
                 let changes = rf_layout::restyle(&mut tree, &mut u, &restyled);
@@ -449,11 +473,11 @@ impl Page {
         if partial.is_none() {
             drawings.clear();
         }
-        let tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, fonts, &natural));
+        let tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
             let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.ancestors(n)).collect();
-            let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, fonts, &inner);
+            let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
             for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
                 let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) else { continue };
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
@@ -469,7 +493,7 @@ impl Page {
                 let n = tree.boxes[id].node?;
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(|| of_node(n))
             };
-            let mut list = rf_render::build(&tree, fonts, &image, &replaced);
+            let mut list = rf_render::build(&tree, &own, &image, &replaced);
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -490,12 +514,38 @@ impl Page {
             {
                 self.images.insert(key, Asset::default());
                 self.waiting += 1;
-                l.push(self.id, Job::Image(u));
+                l.push(self.id, &self.url, Job::Image(u));
             }
+        }
+        if let Some(l) = loader {
+            self.request_fonts(&own, l);
+        }
+        if !self.loading() {
+            own.forget_words();
         }
         self.scroll_to(self.scroll);
         if let Some(y) = self.top.take().and_then(|(n, part)| self.rect(n).map(|(r, _)| r.y0 + part * r.h())) {
             self.scroll_to((self.scroll.0, y));
+        }
+    }
+
+    /// Zamawia fonty, których zabrakło przy układaniu tekstu.
+    fn request_fonts(&mut self, fonts: &Fonts, loader: &Loader) {
+        let wanted = fonts.take_wanted();
+        if !wanted.is_empty() {
+            loader.later(self.id, Display::HIDDEN, Done::FontsLate);
+        }
+        for key in wanted {
+            match Url::parse(&key).filter(|u| self.allowed(u)) {
+                Some(u) => {
+                    self.waiting += 1;
+                    loader.push(self.id, &self.url, Job::Font(u, key.to_string()));
+                }
+                None => {
+                    fonts.loaded(&key, None);
+                    self.dirty = true;
+                }
+            }
         }
     }
 
@@ -511,7 +561,7 @@ impl Page {
     pub fn wake(&mut self, loader: &Loader) {
         for (url, p) in self.images.iter().filter(|(_, p)| p.picture.is_none() && !p.source.is_empty()) {
             self.waiting += 1;
-            loader.push(self.id, Job::Decode { url: url.clone(), source: p.source.clone() });
+            loader.push(self.id, &self.url, Job::Decode { url: url.clone(), source: p.source.clone() });
         }
     }
 
@@ -564,7 +614,7 @@ impl Page {
             frame.px.clear();
             return frame.px.resize(frame.w * frame.h, 0xFFFF_FFFF);
         };
-        let caret = if self.focused && self.blink { self.caret(fonts) } else { None };
+        let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         rf_render::render(list, tree, fonts, glyphs, View { scroll: self.scroll, scale, marks: &self.marks, caret }, frame);
         for r in self.bars().into_iter().flatten() {
             let px = |v: f32, max: usize| ((v * scale).round().max(0.0) as usize).min(max);

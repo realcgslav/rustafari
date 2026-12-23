@@ -1,8 +1,7 @@
 //! Wysyłanie formularzy: zbieranie pól i kodowanie treści według specyfikacji HTML.
 
-use crate::loader::{Body, Request};
 use rf_dom::{Control, Document, NodeId};
-use rf_net::Url;
+use rf_net::{Request, Url};
 
 /// Kodowanie `application/x-www-form-urlencoded`.
 pub fn urlencode(s: &str, out: &mut String) {
@@ -98,17 +97,17 @@ pub fn request(doc: &Document, form: NodeId, button: Option<NodeId>, at: (f32, f
     }
     if !method.eq_ignore_ascii_case("post") {
         let path = url.path.split('?').next().unwrap_or("/");
-        return Some(Request { url: Url { path: format!("{path}?{coded}"), ..url }, body: None });
+        return Some(Url { path: format!("{path}?{coded}"), ..url }.into());
     }
-    let body = match setting("formenctype", "enctype").to_ascii_lowercase().as_str() {
+    let (kind, data) = match setting("formenctype", "enctype").to_ascii_lowercase().as_str() {
         "multipart/form-data" => multipart(doc, form, &list),
-        "text/plain" => Body { kind: "text/plain; charset=UTF-8".into(), data: list.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect::<String>().into() },
-        _ => Body { kind: "application/x-www-form-urlencoded".into(), data: coded.into() },
+        "text/plain" => ("text/plain; charset=UTF-8".into(), list.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect()),
+        _ => ("application/x-www-form-urlencoded".into(), coded),
     };
-    Some(Request { url, body: Some(body) })
+    Some(Request::post(url, &kind, data.into()))
 }
 
-fn multipart(doc: &Document, form: NodeId, list: &[(String, String)]) -> Body {
+fn multipart(doc: &Document, form: NodeId, list: &[(String, String)]) -> (String, String) {
     // Granica nie może wystąpić w danych, więc wydłużamy ją, dopóki się w nich pojawia.
     let mut mark = String::from("----FormBoundary");
     while list.iter().any(|(k, v)| k.contains(&mark) || v.contains(&mark)) {
@@ -121,7 +120,7 @@ fn multipart(doc: &Document, form: NodeId, list: &[(String, String)]) -> Body {
         let extra = if file(k) { "; filename=\"\"\r\nContent-Type: application/octet-stream" } else { "" };
         out += &format!("--{mark}\r\nContent-Disposition: form-data; name=\"{}\"{extra}\r\n\r\n{v}\r\n", quote(k));
     }
-    Body { kind: format!("multipart/form-data; boundary={mark}"), data: format!("{out}--{mark}--\r\n").into() }
+    (format!("multipart/form-data; boundary={mark}"), format!("{out}--{mark}--\r\n"))
 }
 
 #[cfg(test)]
@@ -145,7 +144,7 @@ mod tests {
     #[test]
     fn get() {
         let r = send(&format!("<form action='/szukaj?a=1'>{FIELDS}</form><input name=obce>"), Some("b2")).unwrap();
-        assert!(r.body.is_none());
+        assert_eq!(r.method, "GET");
         assert_eq!(r.url.to_string(), "https://a.pl/szukaj?q=za%C5%BC%C3%B3%C5%82%C4%87+%2B%26%3D&d=on&r=2&s=2&m=a&m=c&t=x%0D%0Ay&b2=2");
         assert_eq!(send("<form><input type=image name=i id=i>", Some("i")).unwrap().url.to_string(), "https://a.pl/b/c?i.x=3&i.y=5");
         assert_eq!(send("<form id=f></form><input form=f name=z value=1>", None).unwrap().url.path, "/b/c?z=1");
@@ -153,7 +152,7 @@ mod tests {
 
     #[test]
     fn post() {
-        let body = |html: &str| send(html, None).unwrap().body.map(|b| (b.kind, String::from_utf8(b.data).unwrap())).unwrap();
+        let body = |html: &str| send(html, None).map(|r| (r.headers[0].1.clone(), String::from_utf8(r.body).unwrap())).unwrap();
         let (kind, data) = body("<form method=POST><input name=a value='1 2'><input name=b value=ż>");
         assert_eq!((kind.as_str(), data.as_str()), ("application/x-www-form-urlencoded", "a=1+2&b=%C5%BC"));
         let (kind, data) = body("<form method=post enctype=multipart/form-data><input name='a\"' value=----FormBoundary><input type=file name=p>");

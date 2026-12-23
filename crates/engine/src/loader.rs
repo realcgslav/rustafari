@@ -1,6 +1,6 @@
 //! Pobieranie i dekodowanie w tle.
 
-use rf_net::{Client, Response, Url};
+use rf_net::{Client, Request, Response, Url};
 use rf_render::Pixels;
 use std::{
     collections::VecDeque,
@@ -8,36 +8,8 @@ use std::{
         Arc, Condvar, Mutex,
         mpsc::{Receiver, Sender, channel},
     },
+    time::Duration,
 };
-
-/// Prośba o dokument.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Request {
-    pub url: Url,
-    /// Treść wysyłana metodą POST. Bez niej idzie zwykły GET.
-    pub body: Option<Body>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Body {
-    /// Nagłówek `Content-Type`.
-    pub kind: String,
-    pub data: Vec<u8>,
-}
-
-impl From<Url> for Request {
-    fn from(url: Url) -> Self {
-        Request { url, body: None }
-    }
-}
-
-/// Jedyna droga po dokumenty. Tu podłącza się wysyłanie POST z `rf-net`.
-fn fetch(client: &Client, r: &Request) -> std::io::Result<Response> {
-    match &r.body {
-        None => client.get(&r.url),
-        Some(_) => Err(std::io::Error::other("Wysyłanie formularzy metodą POST jeszcze nie działa.")),
-    }
-}
 
 /// Wynik pracy w tle. `page` to numer nawigacji, dla której powstał.
 pub struct Event {
@@ -51,6 +23,10 @@ pub enum Done {
     Sheet { slot: u32, url: Url, css: String },
     /// `source` to plik obrazu, z którego karta w tle odtworzy piksele bez ponownego pobierania.
     Image { url: String, image: Option<Raw>, source: Arc<[u8]> },
+    /// Font rozpakowany przez `decode_font`.
+    Font { url: String, data: Option<Vec<u8>> },
+    /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
+    FontsLate,
 }
 
 /// Obraz tuż po pobraniu. Scena z SVG powstaje na głównym wątku, bo potrzebuje fontów.
@@ -73,12 +49,15 @@ pub enum Job {
     Document(Request),
     Sheet { slot: u32, url: Url },
     Image(Url),
+    /// Adres i jego zapis z arkusza.
+    Font(Url, String),
     Decode { url: String, source: Arc<[u8]> },
 }
 
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<(u64, Job)>,
+    /// Numer nawigacji, adres strony i zadanie.
+    jobs: VecDeque<(u64, Url, Job)>,
     idle: usize,
     threads: usize,
 }
@@ -106,7 +85,7 @@ impl Loader {
     }
 
     pub fn open(&self, page: u64, request: Request) {
-        self.push(page, Job::Document(request));
+        self.push(page, &request.url.clone(), Job::Document(request));
     }
 
     /// Porzuca czekające prace strony, żeby nie opóźniały innych.
@@ -114,10 +93,13 @@ impl Loader {
         self.shared.queue.lock().unwrap().jobs.retain(|j| j.0 != page);
     }
 
-    pub(crate) fn push(&self, page: u64, job: Job) {
+    /// `from` to adres strony, która zamawia.
+    pub(crate) fn push(&self, page: u64, from: &Url, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
         // Style decydują o pierwszej klatce, więc wyprzedzają obrazy.
-        if matches!(job, Job::Image(_) | Job::Decode { .. }) { q.jobs.push_back((page, job)) } else { q.jobs.push_front((page, job)) }
+        let late = matches!(job, Job::Image(_) | Job::Decode { .. });
+        let item = (page, from.clone(), job);
+        if late { q.jobs.push_back(item) } else { q.jobs.push_front(item) }
         if q.idle < q.jobs.len() && q.threads < THREADS {
             q.threads += 1;
             let (shared, tx) = (self.shared.clone(), self.tx.clone());
@@ -125,11 +107,22 @@ impl Loader {
         }
         self.shared.ready.notify_one();
     }
+
+    /// Wysyła zdarzenie po czasie `delay`.
+    pub(crate) fn later(&self, page: u64, delay: Duration, done: Done) {
+        let (shared, tx) = (self.shared.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            if tx.send(Event { page, done }).is_ok() {
+                (shared.wake)();
+            }
+        });
+    }
 }
 
 fn work(s: &Shared, tx: &Sender<Event>) {
     loop {
-        let (page, job) = {
+        let (page, from, job) = {
             let mut q = s.queue.lock().unwrap();
             loop {
                 if let Some(j) = q.jobs.pop_front() {
@@ -140,28 +133,35 @@ fn work(s: &Shared, tx: &Sender<Event>) {
                 q.idle -= 1;
             }
         };
-        let ok = |url: &Url| s.client.get(url).ok().filter(|r| r.status < 400);
+        let send = |r: Request| s.client.send(r).ok().filter(|r| r.status < 400);
+        let ok = |url: &Url| send(Request::part(url.clone(), &from));
         let done = match job {
-            Job::Document(r) => Done::Document(fetch(&s.client, &r).map_err(|e| e.to_string())),
+            Job::Document(request) => Done::Document(s.client.send(request).map_err(|e| e.to_string())),
             Job::Sheet { slot, url } => {
                 let r = ok(&url);
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
+            Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url) => {
                 let r = ok(&url);
-                let image = r.as_ref().and_then(raw);
+                let image = r.as_ref().and_then(|r| safely(|| raw(r)));
                 // Rysunek SVG zostaje w pamięci jako scena, więc jego pliku nie trzeba trzymać.
-                let source = r.filter(|_| matches!(image, Some(Raw::Pixels(_)))).map(|r| r.body.into()).unwrap_or_default();
+                let source = r.filter(|_| matches!(image, Some(Raw::Pixels(_)))).map(|r| r.body).unwrap_or_default();
                 Done::Image { image, url: url.to_string(), source }
             }
-            Job::Decode { url, source } => Done::Image { image: pixels(&source).map(|p| Raw::Pixels(Arc::new(p))), url, source },
+            Job::Decode { url, source } => Done::Image { image: safely(|| pixels(&source)).map(|p| Raw::Pixels(Arc::new(p))), url, source },
         };
         if tx.send(Event { page, done }).is_err() {
             return;
         }
         (s.wake)();
     }
+}
+
+/// Wrogi plik może wywołać panikę w dekoderze. Wątek ma wtedy działać dalej, a strona dostać wiadomość o błędzie.
+fn safely<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
 }
 
 fn pixels(data: &[u8]) -> Option<Pixels> {

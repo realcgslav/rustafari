@@ -51,7 +51,7 @@ fn main() {
             s.spawn(|| {
                 let fresh = || {
                     let fonts = Fonts::system();
-                    fonts.add_web_font("Ahem", None, false, ahem.clone());
+                    fonts.install(ahem.clone());
                     (fonts, Loader::new(|| {}))
                 };
                 let mut tools = fresh();

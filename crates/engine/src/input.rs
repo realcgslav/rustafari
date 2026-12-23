@@ -3,14 +3,13 @@
 use crate::{
     edit::{Edit, Step},
     form,
-    loader::Request,
     page::Page,
     text::Pos,
 };
 use rf_css::style::Cursor;
 use rf_dom::{Control, NodeId};
 use rf_layout::Kind;
-use rf_net::Url;
+use rf_net::{Request, Url};
 use rf_render::{Hit, Motion, Rect, thumb};
 use rf_text::Fonts;
 
