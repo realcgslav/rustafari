@@ -3,7 +3,7 @@
 use rf_css::{Sheet, Units, font, lexer::Token, sheet::declarations, values::Cur};
 use rf_text::{Display, FontSource, Tune, WebFace};
 
-const UNITS: Units = Units { em: 16.0, rem: 16.0, viewport: (0.0, 0.0) };
+const UNITS: Units = Units::new(16.0);
 
 pub fn faces<'a>(sheets: impl Iterator<Item = &'a Sheet>, viewport: (f32, f32)) -> Vec<WebFace> {
     sheets.flat_map(|s| s.font_faces(viewport)).filter_map(face).collect()

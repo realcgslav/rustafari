@@ -1,10 +1,10 @@
 use rf_css::{
-    Cascade, Color, Len, Paint, Pseudo, Sheet, State, Style,
+    Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
     style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Size, Track},
 };
 use rf_dom::{Document, NodeId};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 /// Styl elementu o identyfikatorze `t`.
 fn style_in(html: &str, css: &[&str]) -> (Rc<Style>, Cascade, Document, NodeId) {
@@ -295,4 +295,32 @@ fn rozmiar_pisma_o_stalej_szerokosci() {
     assert_eq!(size("div{font:16px system-ui}code{font-size:.5em}"), 8.0);
     assert_eq!(size("div{font-size:16px}code{font-size:medium}"), 13.0);
     assert_eq!(style("<pre><b id=t>x</b></pre>", "b{font-family:serif}").font_size, 16.0);
+}
+
+#[test]
+fn jednostki_z_fontu() {
+    let html = "<div><p id=t>x</p></div>";
+    let css = ":root{font-size:10px}div{font-size:20px}#t{--w:3CH;font-size:2ex;width:var(--w);height:calc(1cap + 1px);margin-left:2rch;margin-top:1.5em}";
+    let (_, mut c, doc, t) = style_in(html, &[css]);
+    let measured = Rc::new(RefCell::new(Vec::new()));
+    let log = measured.clone();
+    c.measure = Some(Rc::new(move |s: &Style| {
+        let em = s.font_size;
+        log.borrow_mut().push(em);
+        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em }
+    }));
+    c.forget();
+    let div = doc.parent(t).unwrap();
+    let parent = c.style(&doc, div, None, &State::default());
+    assert!(measured.borrow().is_empty(), "krój mierzymy dopiero, gdy styl używa takiej jednostki");
+    let s = c.style(&doc, t, Some(&parent), &State::default());
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} zamiast {b}");
+    near(s.font_size, 16.0); // W `font-size` liczy się krój rodzica.
+    near(px(&s.width), 16.0 * 0.6 * 3.0);
+    near(px(&s.height), 16.0 * 0.75 + 1.0);
+    near(px(&s.margin_left), 20.0 * 0.6 * 2.0);
+    near(px(&s.margin_top), 24.0);
+    assert_eq!(*measured.borrow(), [20.0, 20.0, 16.0, 20.0], "po jednym pomiarze dla fontu i dla reszty");
+    // Bez dostępu do fontów liczą się typowe proporcje.
+    near(px(&style("<p id=t>x</p>", "p{font-size:20px;width:3ch}").width), 30.0);
 }

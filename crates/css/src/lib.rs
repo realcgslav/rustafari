@@ -14,4 +14,4 @@ pub use color::{Color, Paint};
 pub use selector::{Pseudo, State};
 pub use sheet::Sheet;
 pub use style::Style;
-pub use values::{Len, Units};
+pub use values::{FontUnits, Len, Units};

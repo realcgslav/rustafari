@@ -8,7 +8,7 @@ mod partial;
 mod table;
 mod tree;
 
-pub use inline::{Frag, Line, spec, x_at};
+pub use inline::{Frag, Line, font_units, spec, x_at};
 pub use partial::{Change, Update, relayout, restyle};
 pub use tree::{Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
 

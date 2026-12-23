@@ -413,7 +413,10 @@ impl Page {
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
             let sheets = self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
-            Cascade::new(sheets, viewport, self.doc.quirks)
+            let mut c = Cascade::new(sheets, viewport, self.doc.quirks);
+            let fonts = own.clone();
+            c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
+            c
         });
         let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;

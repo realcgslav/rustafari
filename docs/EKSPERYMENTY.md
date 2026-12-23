@@ -285,6 +285,17 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Koszt:** zwykła strona bez zmian. Pamięć anonimowa tailwindcss.com 87,6 → 88,0 MB, a react.dev 41,9 → 42,6 MB, licząc razem z krojami zapasowymi z punktu 28.
 - **Decyzja:** zostaje.
 
+## 30. Jednostki `ex`, `ch`, `cap` i `ic` z prawdziwego fontu
+
+- **Problem:** `ex` i `ch` liczyły się jako połowa wielkości pisma, a `cap` nie działało. Kolumna o szerokości `65ch` była za wąska, bo zero w typowym foncie ma ok. 0,55–0,6 em.
+- **Przeszkoda:** `rf-css` nie zna fontów i nie powinien ich znać.
+- **Rozwiązanie:** kaskada dostaje z zewnątrz funkcję „podaj wymiary kroju dla tego stylu” i woła ją tylko wtedy, gdy w wartości jest taka jednostka. Font strony jest przy tym zamawiany, a po jego przyjściu style i tak liczą się od nowa. Działają też `rex`, `rch`, `rcap` i `ric`.
+- **Zgodność z Chromium:** 61 z 64 szerokości w siedmiu fontach. Pozostałe trzy dotyczą nazwy `monospace`, pod którą Chromium wybiera na tym komputerze inny font.
+- **WPT:** w całym `css` przybyło 82 testów, a cztery odpadły. `negative-margin-inline-002` i `-003` oraz `float-nowrap-8` i `-9` przechodziły przypadkiem: przy za małym `ch` nic nie mieściło się w wierszu. Teraz widać w nich dwa starsze błędy: nie uwzględniamy z góry ujemnego marginesu za ostatnim słowem i stawiamy element pływający obok niełamliwego tekstu, który jest za szeroki.
+- **Koszt:** najniższy czas procesora bez zmian w granicach szumu: zwykła strona 8 → 8 ms, tailwindcss.com 770 → 779 ms, Wikipedia „Polska” 2381 → 2392 ms (razem ze zmianami z punktów 28 i 29).
+- **Zostaje:** `lh` to nadal 1,2 em. W zapytaniach `@media` i w samodzielnych obrazach SVG liczą się typowe proporcje.
+- **Decyzja:** zostaje.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

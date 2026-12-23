@@ -147,6 +147,7 @@ impl Face {
             descent: pick(tune.descent, m.descent).round(),
             line_gap: pick(tune.line_gap, m.leading).round(),
             x_height: m.x_height,
+            cap_height: m.cap_height,
             underline_offset: m.underline_offset,
             underline_size: m.stroke_size,
         })
@@ -240,6 +241,7 @@ pub struct Metrics {
     pub descent: f32,
     pub line_gap: f32,
     pub x_height: f32,
+    pub cap_height: f32,
     pub underline_offset: f32,
     pub underline_size: f32,
 }
@@ -375,7 +377,17 @@ impl Fonts {
     pub fn metrics(&self, spec: &Spec) -> Metrics {
         let m = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).and_then(|f| f.metrics(spec.size));
         let s = spec.size;
-        m.unwrap_or(Metrics { ascent: s * 0.8, descent: s * 0.2, line_gap: 0.0, x_height: s * 0.5, underline_offset: -s * 0.1, underline_size: s * 0.05 })
+        m.unwrap_or(Metrics { ascent: s * 0.8, descent: s * 0.2, line_gap: 0.0, x_height: s * 0.5, cap_height: s * 0.7, underline_offset: -s * 0.1, underline_size: s * 0.05 })
+    }
+
+    /// Szerokość znaku w podstawowym kroju. `None`, gdy krój go nie ma.
+    pub fn advance(&self, c: char, spec: &Spec) -> Option<f32> {
+        let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).filter(|f| f.has(c))?;
+        face.guard(|| {
+            let font = face.font();
+            let coords: Vec<_> = font.variations().normalized_coords(face.variations(spec.size)).collect();
+            font.glyph_metrics(&coords).scale(spec.size * face.tune.size).advance_width(font.charmap().map(c))
+        })
     }
 
     /// Dzieli tekst na fragmenty o wspólnym kroju i układa w nich glify od `x = 0`.
@@ -757,6 +769,9 @@ mod tests {
         assert!((fonts.width("iii", &spec) - 48.0 * 455.0 / 2048.0).abs() < 0.05);
         let m = fonts.metrics(&spec);
         assert_eq!((m.ascent, m.descent), (14.0, 3.0));
+        // Jednostka `ch` to szerokość zera, a `水` w Arialu nie ma.
+        assert!((fonts.advance('0', &spec).unwrap() - 16.0 * 1139.0 / 2048.0).abs() < 0.01);
+        assert_eq!(fonts.advance('水', &spec), None);
 
         let runs = fonts.shape("Zażółć 😀 gęślą", &spec);
         assert!(runs.len() >= 3, "emoji ma osobny krój");
