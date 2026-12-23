@@ -435,6 +435,14 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Pułapka:** czas tego samego programu zmieniał się ponad dwukrotnie z taktowaniem procesora. Porównania mają sens tylko na jednym rdzeniu i na przemian.
 - **Najsłabsze miejsca:** wywołania funkcji z kodu Rusta (`map`, `sort`) i JSON.
 
+## 40. Shadow DOM bez kosztu dla zwykłych stron
+
+- **Pomysł:** korzeń cienia to zwykły węzeł, a para gospodarz i korzeń leży w osobnej mapie. Węzeł DOM zostaje przy 32 bajtach. `::slotted()` i `::part()` to po prostu dodatkowe łączniki selektora, więc dopasowuje je ten sam kod co `>` i `+`.
+- **Style:** każde drzewo ma własny zasięg arkuszy. Komponenty z takim samym arkuszem dzielą jeden egzemplarz i jeden indeks reguł.
+- **Wynik:** WPT `css-shadow` 27 z 37 (reszta to głównie szkice `:has-slotted()` z argumentem i `exportparts`). Testy układu bez zmian: 6455, zero regresji. Na MDN na swoim miejscu jest 63,5% elementów, a było 4,3%.
+- **Przy okazji:** `:has(> li > details)` sprawdzało tylko dzieci elementu, a szukany element leży tam głębiej. Psuło to cały pasek boczny MDN.
+- **Błąd pomiaru:** `tools/geometria.py` podawało stronę spod lokalnego adresu, więc obie przeglądarki słusznie odrzucały fonty bez zgody CORS i rysowały zapasowe, każda inne. Teraz lokalny serwer pośredniczy w pobieraniu plików i strona widzi je pod własnym adresem.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

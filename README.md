@@ -79,18 +79,19 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
-| Hacker News | 731 | 94,7% | 97,9% |
+| Hacker News | 731 | 95,3% | 98,4% |
 | Wikipedia, „Polska” | 17 174 | 28,5% | 98,5% |
-| MDN, `display` | 1 848 | 4,3% | 48,4% |
+| MDN, `display` | 1 848 | 63,5% | 93,2% |
 
-*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Pomiar MDN pochodzi sprzed obsługi fontów ze stron, a resztę psuje tam głównie brak Shadow DOM. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM i poprawce `:has()`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** Shadow DOM i podpięcie gotowego silnika JavaScript do stron.
+**W toku:** podpięcie gotowego silnika JavaScript do stron.
 
 ## Co już jest
 
 - **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
 - **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
+- **Shadow DOM** zapisany w HTML: sloty, `:host`, `::slotted()`, `::part()` i style zamknięte w komponencie.
 - **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
@@ -109,7 +110,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - filtrów, animacji i `foreignObject` w SVG
 - HTTP/3
 - `font-palette`, `font-variant-alternates` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
-- Shadow DOM
+- `exportparts` i Shadow DOM tworzonego skryptem
 - przesyłania plików w formularzach
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com
 

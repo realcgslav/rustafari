@@ -346,7 +346,7 @@ impl Page {
         let (tree, list) = self.view.as_ref()?;
         let nodes = [n].into_iter().chain(self.doc.descendants(n));
         // Pusty element, np. kotwica, nie ma pudełka: bierzemy pierwsze, które je ma, albo rodzica.
-        let id = nodes.chain(self.doc.ancestors(n)).find_map(|n| tree.box_of(n))?;
+        let id = nodes.chain(self.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n))?;
         let b = &tree.boxes[id];
         if !matches!(b.kind, Kind::Inline | Kind::Break) {
             return Some((Rect::new(b.x, b.y, b.w, b.h), list.clip_of(id)));

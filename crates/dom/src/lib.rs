@@ -4,6 +4,7 @@
 //! Zamknięcie strony zwalnia więc kilka dużych bloków zamiast tysięcy małych.
 
 mod form;
+mod shadow;
 
 pub use form::Control;
 
@@ -148,6 +149,8 @@ pub enum NodeData {
     Comment(Span),
     /// Instrukcja przetwarzania `<?cel dane?>`, zapisana jako `cel dane`.
     Pi(Span),
+    /// Węzły bez wspólnego rodzica, np. korzeń cienia.
+    Fragment,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -168,6 +171,8 @@ pub struct Document {
     attrs: Vec<Attr>,
     text: String,
     live: FastMap<NodeId, form::Live>,
+    /// Pary gospodarz i korzeń cienia, zapisane w obie strony.
+    shadows: FastMap<NodeId, NodeId>,
     pub names: Names,
     pub quirks: Quirks,
 }
@@ -180,7 +185,7 @@ impl Default for Document {
 
 impl Document {
     pub fn new() -> Self {
-        let mut doc = Document { nodes: Vec::new(), attrs: Vec::new(), text: String::new(), live: FastMap::default(), names: Names::default(), quirks: Quirks::No };
+        let mut doc = Document { nodes: Vec::new(), attrs: Vec::new(), text: String::new(), live: FastMap::default(), shadows: FastMap::default(), names: Names::default(), quirks: Quirks::No };
         doc.create(NodeData::Document);
         doc
     }

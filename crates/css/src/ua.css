@@ -4,6 +4,7 @@ footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, listing, main,
 pre, search, section, summary, ul, xmp { display: block }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title, noscript,
 dialog:not([open]), [hidden], input[type=hidden], audio:not([controls]) { display: none }
+slot { display: contents }
 body { margin: 8px }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl, dir, menu, ol, ul { margin-block: 1em }
 blockquote, figure { margin-inline: 40px }

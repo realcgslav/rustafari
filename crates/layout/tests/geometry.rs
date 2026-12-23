@@ -176,3 +176,16 @@ fn nielamliwy_tekst() {
     check(&format!("<div style='width:60px;white-space:nowrap'>aa {float}bbbbbbbbbbbbbbbbbbbb</div>"), &[("a", [30., 20., 30., 9.])]);
     check(&format!("<div style='width:60px;white-space:nowrap'>aa {float}b</div>"), &[("a", [30., 0., 30., 9.])]);
 }
+
+/// Komponent układa swój cień, a treść strony trafia w sloty. Dziecko bez slotu znika.
+#[test]
+fn komponent_ze_slotami() {
+    let shadow = "<template shadowrootmode=open><div style='padding:10px'><slot name=n><i>zapas</i></slot></div><div style='padding-left:30px'><slot></slot></div></template>";
+    check(
+        &format!("<div style='width:100px'>{shadow}<p id=a style='margin:0'>x</p><p id=b slot=n style='margin:0;height:50px'>x</p></div><p id=c style='margin:0'>x"),
+        &[("b", [10., 10., 80., 50.]), ("a", [30., 70., 70., 20.]), ("c", [0., 90., 800., 20.])],
+    );
+    let (doc, tree) = page(&format!("<div>{shadow}<p id=a slot=brak>x</p></div>"));
+    let a = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("a"));
+    assert!(tree.boxes.iter().all(|b| b.node != a));
+}

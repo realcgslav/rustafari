@@ -3,11 +3,12 @@
 
 geometria.py KATALOG_ROBOCZY ADRES [ADRES...]
 
-Obie przeglądarki dostają ten sam HTML bez skryptów. Element jest zgodny, gdy żaden wymiar
+Obie przeglądarki dostają ten sam HTML bez skryptów, z lokalnego serwera, który resztę plików
+pobiera z prawdziwego i zapamiętuje. Strona widzi więc wszystko pod jednym adresem i jej fonty działają. Element jest zgodny, gdy żaden wymiar
 nie różni się o więcej niż 1 px. „Własny błąd” to zły rozmiar albo złe położenie względem
 rodzica i poprzednika. KOLEJNO=1 wypisuje błędy w kolejności na stronie, ILE=n zmienia ich liczbę. Od własnych błędów warto zaczynać, bo jedno przesunięcie rusza całą resztę. Wymaga Chromium (Flatpak albo CHROMIUM=polecenie).
 """
-import collections, functools, http.server, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, threading, urllib.request
+import collections, hashlib, http.server, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, threading, urllib.parse, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SIZE = (1280, 800)
@@ -20,17 +21,68 @@ let t=document.createElement('textarea');t.textContent=JSON.stringify(out);t.id=
 document.documentElement.replaceChildren(t)})</script>""".replace("<script>", "<script data-rf=1>")
 
 
-def snapshot(url, to):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "text/html"})
+def fetch(url):
+    # Prawdziwy znacznik: niektóre serwery odmawiają nieznanym programom.
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "text/html,*/*"})
     with urllib.request.urlopen(req, timeout=20) as r:
-        html, final = r.read().decode(r.headers.get_content_charset() or "utf-8", "replace"), r.url
+        return r.read(), r.headers.get("Content-Type") or "application/octet-stream", r.url
+
+
+def https(text):
+    """Adresy `//serwer/…` dziedziczą protokół strony, a lokalny serwer mówi zwykłym HTTP."""
+    return re.sub(r"(?<=[\s\"'(,=])//(?=[\w-]+\.[a-z])", "https://", text)
+
+
+def snapshot(url, to):
+    html, kind, final = fetch(url)
+    charset = re.search(r"charset=([\w-]+)", kind)
+    html = html.decode(charset[1] if charset else "utf-8", "replace")
     html = re.sub(r"<script\b.*?</script\s*>|</?noscript[^>]*>", "", html, flags=re.S | re.I)
     # Ładowanie leniwe zależy od przewijania, a zasady bezpieczeństwa blokowałyby pomiar.
     html = re.sub(r"\sloading=(\"lazy\"|'lazy'|lazy)|<meta[^>]*content-security-policy[^>]*>", "", html, flags=re.I)
-    if not re.search(r"<base\b[^>]*href", html, re.I):
-        html = re.sub(r"(<head\b[^>]*>)", lambda m: f'{m[1]}<base href="{final}">', html, count=1, flags=re.I)
-    to.with_suffix(".html").write_text(html)
-    to.with_suffix(".pomiar.html").write_text(html + MEASURE)
+    to.with_suffix(".html").write_text(https(html))
+    to.with_suffix(".adres").write_text(final)
+
+
+def serve(to):
+    """Udaje serwer strony. Zwraca jej lokalny adres."""
+    page = urllib.parse.urlsplit(to.with_suffix(".adres").read_text())
+    files = to.with_suffix(".pliki")
+    files.mkdir(exist_ok=True)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            measured = self.path.endswith("rf-pomiar")
+            if measured or urllib.parse.urlsplit(self.path).path == page.path:
+                body, kind = to.with_suffix(".html").read_text() + MEASURE * measured, "text/html; charset=utf-8"
+                return self.reply(200, body.encode(), kind)
+            at = files / hashlib.sha1(self.path.encode()).hexdigest()
+            try:
+                if not at.exists():
+                    body, kind, _ = fetch(f"{page.scheme}://{page.netloc}{self.path}")
+                    if "text/css" in kind:
+                        body = https(body.decode("utf-8", "replace")).encode()
+                    part = at.with_suffix(f".{threading.get_ident()}")
+                    part.write_bytes(kind.encode() + b"\n" + body)
+                    part.replace(at)
+                kind, body = at.read_bytes().split(b"\n", 1)
+                self.reply(200, body, kind.decode())
+            except OSError:
+                self.reply(404, b"", "text/plain")
+
+        def reply(self, code, body, kind):
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}{page.path or '/'}"
 
 
 def chromium(url, work):
@@ -86,21 +138,17 @@ def compare(name, theirs, mine):
 def main():
     work = pathlib.Path(sys.argv[1]).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=work)
-    handler.func.log_message = lambda *a: None
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     total = [0, 0, 0]
 
     def one(url):
         name = re.sub(r"\W+", "-", url.split("//", 1)[-1]).strip("-")[:60]
-        if not (work / f"{name}.html").exists():
+        if not (work / f"{name}.adres").exists():
             snapshot(url, work / name)
-        at = f"http://127.0.0.1:{server.server_port}/{name}"
+        at = serve(work / name)
         cache = work / f"{name}.json"
         if not cache.exists():
-            cache.write_text(json.dumps(chromium(at + ".pomiar.html", work)))
-        return name, json.loads(cache.read_text()), ours(at + ".html")
+            cache.write_text(json.dumps(chromium(at + "?rf-pomiar", work)))
+        return name, json.loads(cache.read_text()), ours(at)
 
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(4) as pool:

@@ -21,6 +21,10 @@ pub enum Comb {
     Child,
     Next,
     Later,
+    /// Od wstawionej treści do slotu, w którym się pokazuje (`::slotted`).
+    Slot,
+    /// Od elementu w cieniu do jego gospodarza (`::part`).
+    Host,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,7 +60,24 @@ pub enum Simple {
     Disabled,
     Enabled,
     PlaceholderShown,
+    /// `:host`, `:host(…)` i `:host-context(…)`. Pusta lista oznacza każdego gospodarza.
+    Host { list: Rc<[Selector]>, context: bool },
+    Part(Box<[Box<str>]>),
+    HasSlotted,
     Never,
+}
+
+/// Z którego drzewa selektor sięga po element, gdy leży w arkuszu komponentu.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Via {
+    /// Element z tego samego drzewa co arkusz.
+    Own,
+    /// Gospodarz cienia, w którym leży arkusz.
+    Host,
+    /// Treść wstawiona w slot tego cienia.
+    Slotted,
+    /// Element w cieniu komponentu użytego w drzewie arkusza.
+    Part,
 }
 
 /// Człon selektora i jego relacja do członu po lewej.
@@ -130,6 +151,15 @@ impl Selector {
         }
         let ancestors = [0, 1, 2, 3].map(|i| bits.get(i).copied().unwrap_or(u16::MAX));
         Selector { parts, specificity, pseudo, ancestors }
+    }
+
+    pub fn via(&self) -> Via {
+        match self.parts[0].comb {
+            Comb::Slot => Via::Slotted,
+            Comb::Host => Via::Part,
+            _ if self.parts[0].simples.iter().any(|s| s.is_host(true)) => Via::Host,
+            _ => Via::Own,
+        }
     }
 
     /// Klucze, z których element musi spełniać co najmniej jeden.
@@ -312,7 +342,17 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                     _ => return None,
                 };
                 let name = name.to_ascii_lowercase();
-                if double || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
+                if double && matches!(name.as_str(), "slotted" | "part") {
+                    let args = args?;
+                    if simples.is_empty() {
+                        simples.push(Simple::Is(Rc::new([])));
+                    }
+                    parts.push(if name == "part" {
+                        (vec![Simple::Part(args.split_ascii_whitespace().map(Into::into).collect())], Comb::Host)
+                    } else {
+                        (vec![Simple::Is(parse_list(args, parent)?.into())], Comb::Slot)
+                    });
+                } else if double || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
                     pseudo = Some(match name.as_str() {
                         "before" => Pseudo::Before,
                         "after" => Pseudo::After,
@@ -334,9 +374,18 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
     if matches!(pending, Some(c) if c != Comb::Descendant) || parts.iter().any(|p| p.0.is_empty()) && pseudo.is_none() {
         return None;
     }
+    for (simples, _) in &mut parts {
+        // Gospodarz nie ma dla swojego cienia nazwy ani klas: `:host.a` nie pasuje, trzeba napisać `:host(.a)`.
+        let named = |s: &Simple| matches!(s, Simple::Tag(_) | Simple::Id(_) | Simple::Class(_) | Simple::Attr { .. });
+        if simples.iter().any(|s| matches!(s, Simple::Host { .. })) && simples.iter().any(named) {
+            simples.push(Simple::Never);
+        }
+    }
     // Relację zapisujemy przy prawym członie, więc po odwróceniu wskazuje ona na następny człon listy.
     let parts: Box<[Part]> = parts.into_iter().rev().map(|(s, comb)| Part { simples: s.into(), comb }).collect();
-    let specificity = parts.iter().flat_map(|p| &p.simples).map(specificity).sum::<u32>() + pseudo.is_some() as u32;
+    let specificity = parts.iter().flat_map(|p| &p.simples).map(specificity).sum::<u32>()
+        + parts.iter().filter(|p| matches!(p.comb, Comb::Slot | Comb::Host)).count() as u32
+        + pseudo.is_some() as u32;
     Some((lead, Selector::new(parts, specificity, pseudo), nested))
 }
 
@@ -396,6 +445,7 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
     let Some(args) = args else {
         return match name {
             "root" | "scope" => Some(Simple::Root),
+            "host" => Some(Simple::Host { list: Rc::new([]), context: false }),
             "empty" => Some(Simple::Empty),
             "first-child" => index(0, 1, false, false),
             "last-child" => index(0, 1, true, false),
@@ -413,10 +463,11 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "disabled" => Some(Simple::Disabled),
             "enabled" => Some(Simple::Enabled),
             "placeholder-shown" => Some(Simple::PlaceholderShown),
+            "has-slotted" => Some(Simple::HasSlotted),
             "defined" => Some(Simple::Is(Rc::new([]))),
             // Poprawne pseudoklasy stanów, w których strona nigdy u nas nie jest.
             "visited" | "target" | "fullscreen" | "modal" | "popover-open" | "invalid" | "user-invalid" | "autofill"
-            | "-webkit-autofill" | "indeterminate" | "open" | "picture-in-picture" | "host" | "paused" | "playing" => Some(Simple::Never),
+            | "-webkit-autofill" | "indeterminate" | "open" | "picture-in-picture" | "paused" | "playing" => Some(Simple::Never),
             "valid" | "user-valid" | "optional" | "read-write" | "read-only" | "required" | "in-range" | "out-of-range" | "default" => {
                 Some(if name == "required" { exists("required") } else { Simple::Never })
             }
@@ -442,7 +493,8 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
         "dir" => {
             if args.trim().eq_ignore_ascii_case("ltr") { Simple::Is(Rc::new([])) } else { Simple::Attr { name: "dir".into(), op: AttrOp::Equals, value: "rtl".into(), ignore_case: true } }
         }
-        "host" | "host-context" | "state" => Simple::Never,
+        "host" | "host-context" => Simple::Host { list: parse_list(args, parent)?.into(), context: name != "host" },
+        "state" => Simple::Never,
         _ => return None,
     })
 }
@@ -468,6 +520,8 @@ fn specificity(s: &Simple) -> u32 {
         Simple::Id(_) => ID,
         Simple::Not(l) | Simple::Is(l) => max(l),
         Simple::Has(l) => l.iter().map(|s| s.1.specificity).max().unwrap_or(0),
+        Simple::Host { list, .. } => CLASS + max(list),
+        Simple::Part(_) => 0,
         _ => CLASS,
     }
 }
@@ -486,24 +540,46 @@ fn next_element(doc: &Document, n: NodeId) -> Option<NodeId> {
 
 /// Czy `n` lub jego potomek to `target`.
 fn contains(doc: &Document, n: NodeId, target: Option<NodeId>) -> bool {
-    std::iter::successors(target, |&t| doc.parent(t)).any(|t| t == n)
+    std::iter::successors(target, |&t| doc.flat_parent(t)).any(|t| t == n)
 }
 
 impl Selector {
     pub fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
-        self.matches_from(0, doc, n, state)
+        self.matches_from(0, doc, n, state, None)
     }
 
-    fn matches_from(&self, i: usize, doc: &Document, n: NodeId, state: &State) -> bool {
+    /// `anchor` to element z `:has()`, do którego musi się odnosić skrajny lewy człon.
+    fn matches_from(&self, i: usize, doc: &Document, n: NodeId, state: &State, anchor: Option<(Comb, NodeId)>) -> bool {
         let part = &self.parts[i];
-        if !part.simples.iter().all(|s| s.matches(doc, n, state)) {
+        // `:host:has()` zagląda do cienia, a nie do dzieci gospodarza.
+        let inside = if part.simples.iter().any(|s| s.is_host(true)) { doc.shadow(n) } else { None };
+        let seen_from = |s: &Simple| inside.filter(|_| matches!(s, Simple::Has(_))).unwrap_or(n);
+        if !part.simples.iter().all(|s| s.matches(doc, seen_from(s), state)) {
             return false;
         }
         if i + 1 == self.parts.len() {
-            return true;
+            return anchor.is_none_or(|(comb, a)| match comb {
+                Comb::Child => doc.parent(n) == Some(a),
+                Comb::Next => prev_element(doc, n) == Some(a),
+                Comb::Later => std::iter::successors(prev_element(doc, n), |&p| prev_element(doc, p)).any(|p| p == a),
+                _ => doc.ancestors(n).any(|p| p == a),
+            });
         }
-        let rest = |m| self.matches_from(i + 1, doc, m, state);
+        let rest = |m| self.matches_from(i + 1, doc, m, state, anchor);
+        // Gospodarz leży poza drzewem arkusza, więc zobaczy go tylko człon, który o niego pyta.
+        let next = &self.parts[i + 1].simples;
+        if matches!(part.comb, Comb::Child | Comb::Descendant) && next.iter().any(|s| s.is_host(false)) {
+            let top = if part.comb == Comb::Child { doc.parent(n) } else { Some(doc.scope(n)) };
+            if top.and_then(|t| doc.host(t)).is_some_and(rest) {
+                return true;
+            }
+        }
+        if next.iter().any(|s| s.is_host(true)) {
+            return false;
+        }
         match part.comb {
+            Comb::Slot => doc.assigned_slot(n).is_some_and(rest),
+            Comb::Host => doc.host(doc.scope(n)).is_some_and(rest),
             Comb::Child => parent_element(doc, n).is_some_and(rest),
             Comb::Next => prev_element(doc, n).is_some_and(rest),
             Comb::Descendant => std::iter::successors(parent_element(doc, n), |&p| parent_element(doc, p)).any(rest),
@@ -526,7 +602,8 @@ impl Selector {
             if dynamic.peek().is_none() {
                 continue;
             }
-            let reach = if dynamic.any(Simple::is_remote) {
+            let slotted = self.parts[..i].iter().any(|p| p.comb == Comb::Slot);
+            let reach = if slotted || dynamic.any(Simple::is_remote) {
                 Reach::Document
             } else if !part.simples.iter().all(|s| s.is_dynamic() || s.matches(doc, n, state)) {
                 continue;
@@ -544,10 +621,21 @@ impl Selector {
 }
 
 impl Simple {
+    /// Czy warunek dotyczy gospodarza cienia: na pewno (`always`) albo w którejś z możliwości.
+    fn is_host(&self, always: bool) -> bool {
+        let host = |s: &Selector| s.parts.len() == 1 && s.parts[0].simples.iter().any(|s| s.is_host(always));
+        match self {
+            Simple::Host { .. } => true,
+            Simple::Is(l) if always => !l.is_empty() && l.iter().all(host),
+            Simple::Is(l) => l.iter().any(host),
+            _ => false,
+        }
+    }
+
     fn is_dynamic(&self) -> bool {
         match self {
             Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown => true,
-            Simple::Not(l) | Simple::Is(l) => l.iter().any(Selector::is_dynamic),
+            Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(Selector::is_dynamic),
             Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
             _ => false,
         }
@@ -556,7 +644,8 @@ impl Simple {
     /// Czy stan może dotyczyć innego elementu niż ten, przy którym stoi warunek.
     fn is_remote(&self) -> bool {
         match self {
-            Simple::Not(l) | Simple::Is(l) => l.iter().any(|s| s.is_dynamic() && (s.parts.len() > 1 || s.parts[0].simples.iter().any(Simple::is_remote))),
+            Simple::Host { list, context: true } => list.iter().any(Selector::is_dynamic),
+            Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(|s| s.is_dynamic() && (s.parts.len() > 1 || s.parts[0].simples.iter().any(Simple::is_remote))),
             Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
             _ => false,
         }
@@ -574,12 +663,16 @@ impl Simple {
             Simple::Not(l) => !l.iter().any(|s| s.matches(doc, n, state)),
             Simple::Is(l) => l.is_empty() || l.iter().any(|s| s.matches(doc, n, state)),
             Simple::Has(l) => l.iter().any(|(comb, s)| {
-                let ok = |m: NodeId| doc.element_name(m).is_some() && s.matches(doc, m, state);
+                let ok = |m: NodeId| doc.element_name(m).is_some() && s.matches_from(0, doc, m, state, Some((*comb, n)));
+                // Przy kilku członach szukany element może leżeć głębiej niż ten, do którego odnosi się łącznik.
+                let deep = s.parts.len() > 1;
+                let later = || std::iter::successors(next_element(doc, n), |&m| next_element(doc, m));
                 match comb {
-                    Comb::Descendant => doc.descendants(n).any(ok),
-                    Comb::Child => doc.children(n).any(ok),
-                    Comb::Next => next_element(doc, n).is_some_and(ok),
-                    Comb::Later => std::iter::successors(next_element(doc, n), |&m| next_element(doc, m)).any(ok),
+                    Comb::Child if !deep => doc.children(n).any(ok),
+                    Comb::Next if !deep => next_element(doc, n).is_some_and(ok),
+                    Comb::Later if !deep => later().any(ok),
+                    Comb::Next | Comb::Later => later().any(|m| ok(m) || doc.descendants(m).any(ok)),
+                    _ => doc.descendants(n).any(ok),
                 }
             }),
             Simple::Nth { a, b, last, of_type } => {
@@ -607,6 +700,15 @@ impl Simple {
             Simple::Disabled => is(FORM) && doc.is_disabled(n),
             Simple::Enabled => is(FORM) && !doc.is_disabled(n),
             Simple::PlaceholderShown => doc.is_editable(n) && doc.attr(n, "placeholder").is_some() && doc.value(n).is_empty(),
+            Simple::Host { list, context } => {
+                let fits = |n: NodeId| list.is_empty() || doc.element_name(n).is_some() && list.iter().any(|s| s.matches(doc, n, state));
+                fits(n) || *context && doc.flat_ancestors(n).any(fits)
+            }
+            Simple::Part(names) => {
+                let own = doc.attr(n, "part").unwrap_or_default();
+                !names.is_empty() && names.iter().all(|p| own.split_ascii_whitespace().any(|o| o == &**p))
+            }
+            Simple::HasSlotted => doc.is_filled(n),
             Simple::Never => false,
         }
     }
