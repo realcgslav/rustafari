@@ -11,9 +11,9 @@ use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
     shape::ShapeContext,
     text::Script,
-    zeno::{Format, PathData, Vector},
+    zeno::{Format, PathData},
 };
-pub use swash::zeno::Command;
+pub use swash::zeno::{Command, Vector};
 
 /// Krój trzymany przez mapowanie pliku. Strony pamięci współdzielimy z innymi programami.
 pub struct Face {

@@ -1304,6 +1304,7 @@ dependencies = [
  "rf-layout",
  "rf-net",
  "rf-render",
+ "rf-svg",
  "rf-text",
 ]
 
@@ -1344,6 +1345,18 @@ version = "0.1.0"
 dependencies = [
  "rf-css",
  "rf-layout",
+ "rf-text",
+]
+
+[[package]]
+name = "rf-svg"
+version = "0.1.0"
+dependencies = [
+ "rf-css",
+ "rf-dom",
+ "rf-html",
+ "rf-layout",
+ "rf-render",
  "rf-text",
 ]
 

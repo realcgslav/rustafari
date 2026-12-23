@@ -8,7 +8,7 @@ mod shape;
 
 pub use list::{IDENTITY, Item, List, Matrix, build, css_transform, mul};
 pub use path::{Path, Point, Stroke, apply};
-pub use raster::{Frame, Glyphs, Ramp, RampKind, Spread, View, render};
+pub use raster::{Frame, Glyphs, Ramp, RampKind, Spread, View, invert, render};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};
 pub use shape::{Rect, Shape};
 

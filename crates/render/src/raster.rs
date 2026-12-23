@@ -277,7 +277,7 @@ struct Lower<'a> {
     screen: Matrix,
 }
 
-fn invert(m: &Matrix) -> Option<Matrix> {
+pub fn invert(m: &Matrix) -> Option<Matrix> {
     let det = m[0] * m[3] - m[1] * m[2];
     (det.abs() > 1e-9).then(|| {
         let [a, b, c, d, e, f] = *m;
