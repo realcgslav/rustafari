@@ -519,14 +519,14 @@ impl Vm {
         self.top = self.cur.base + self.cur.code.nregs as usize;
         f.flags & F_ENTRY != 0
     }
-    /// Punkt bezpieczny: odśmiecanie, limit czasu i przerwanie z zewnątrz.
-    #[cold]
     /// Odstęp między odśmiecaniami próbnymi: gęsto na początku, potem coraz rzadziej,
     /// żeby długie testy też się kończyły.
     fn stress_gap(&mut self) -> i32 {
         self.gc_gap += 1;
         5 + (self.gc_gap / 100) as i32
     }
+    /// Punkt bezpieczny: odśmiecanie, limit czasu i przerwanie z zewnątrz.
+    #[cold]
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
         self.heap.fuel = if self.gc_stress { self.stress_gap() } else { FUEL };
         let h = &self.heap;

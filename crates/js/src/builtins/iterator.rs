@@ -119,7 +119,7 @@ pub(crate) fn init(vm: &mut Vm) {
         let p = vm.new_promise();
         let r = match vm.get_method_v(a.this, atoms::return_) {
             Ok(None) => Ok(Value::UNDEFINED),
-            Ok(Some(f)) => vm.call(f, a.this, &[Value::UNDEFINED]),
+            Ok(Some(f)) => vm.call(f, a.this, &[]),
             Err(e) => Err(e),
         };
         match r.and_then(|v| vm.promise_resolve(v)) {

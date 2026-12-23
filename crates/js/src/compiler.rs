@@ -123,6 +123,8 @@ struct FnState {
     mapped: bool,
     /// Trwa kompilacja wyrażeń w parametrach.
     in_params: bool,
+    /// Miejsce ostatnio postawionej etykiety.
+    bound: u32,
     param_slots: Vec<u16>,
     module_scope: Option<Rc<ScopeInfo>>,
 }
@@ -222,6 +224,7 @@ impl FnState {
             rest_reg: None,
             mapped: false,
             in_params: false,
+            bound: u32::MAX,
             param_slots: Vec::new(),
             module_scope: None,
         }
@@ -278,7 +281,8 @@ impl Compiler<'_> {
         self.fs.labels.len() - 1
     }
     fn bind(&mut self, l: Label) {
-        self.fs.labels[l].0 = self.fs.ops.len() as u32;
+        self.fs.bound = self.fs.ops.len() as u32;
+        self.fs.labels[l].0 = self.fs.bound;
     }
     /// Instrukcja ze skokiem; cel wpisze `finish`.
     fn jump_op(&mut self, op: Op, l: Label) {
@@ -2039,7 +2043,7 @@ impl Compiler<'_> {
         match self.ast.nodes[n as usize] {
             Node::Update { op, arg, .. } => {
                 // Wynik nieużywany, więc `x++` jest tańszym `++x`.
-                let r = self.tmp()?;
+                let r = self.unused_result(arg)?;
                 self.at(n);
                 self.update(op, true, arg, r)?;
             }
@@ -2049,6 +2053,10 @@ impl Compiler<'_> {
                 }
             }
             Node::Paren(x) => self.effect(x)?,
+            Node::Assign { target, .. } => {
+                let r = self.unused_result(target)?;
+                self.expr(n, r)?;
+            }
             Node::Binary { op: op @ (Tok::LogAnd | Tok::LogOr), l, r } => {
                 let end = self.label();
                 self.cond_jump(l, end, op == Tok::LogOr)?;
@@ -2061,6 +2069,41 @@ impl Compiler<'_> {
         }
         self.fs.next = s;
         Ok(())
+    }
+    /// Miejsce na nieużywany wynik przypisania: sama zmienna, gdy leży w rejestrze.
+    fn unused_result(&mut self, target: NodeId) -> CResult<R> {
+        match self.local_reg(target) {
+            Some(r) => Ok(r),
+            None => self.tmp(),
+        }
+    }
+    /// Każe ostatniemu działaniu pisać wprost do `to` zamiast do `from`.
+    fn retarget(&mut self, from: R, to: R) -> bool {
+        let pc = self.fs.ops.len() as u32;
+        if self.fs.bound == pc {
+            return false;
+        }
+        match self.fs.ops.last_mut() {
+            Some(
+                Op::Add { dst, .. }
+                | Op::Sub { dst, .. }
+                | Op::Mul { dst, .. }
+                | Op::Div { dst, .. }
+                | Op::Mod { dst, .. }
+                | Op::BitAnd { dst, .. }
+                | Op::BitOr { dst, .. }
+                | Op::BitXor { dst, .. }
+                | Op::Shl { dst, .. }
+                | Op::Sar { dst, .. }
+                | Op::Shr { dst, .. }
+                | Op::AddI { dst, .. }
+                | Op::SubI { dst, .. },
+            ) if *dst == from => {
+                *dst = to;
+                true
+            }
+            _ => false,
+        }
     }
     /// Wyrażenie, które nada nazwę anonimowej funkcji lub klasie.
     fn named_expr(&mut self, n: NodeId, name: PropKey, dst: R) -> CResult {
@@ -2582,6 +2625,9 @@ impl Compiler<'_> {
                 None => {
                     let r = if self.is_local(dst) { self.tmp()? } else { dst };
                     self.named_expr(value, name, r)?;
+                    if self.local_reg(target) == Some(dst) && !self.is_const(name) && self.retarget(r, dst) {
+                        return Ok(());
+                    }
                     r
                 }
             };
@@ -2620,27 +2666,46 @@ impl Compiler<'_> {
         Ok(())
     }
     fn assign_op(&mut self, op: Tok, target: NodeId, value: NodeId, dst: R) -> CResult {
+        if let Some(v) = self.local_reg(target)
+            && !self.ident(target).is_some_and(|n| self.is_const(n))
+            && !matches!(op, Tok::LogAndAssign | Tok::LogOrAssign | Tok::CoalesceAssign)
+        {
+            let a = self.operand(target, value)?;
+            self.arith(op, v, a, target, value)?;
+            self.mov(dst, v);
+            return Ok(());
+        }
         let t = self.target_ref(target, None)?;
         let r = self.tmp()?;
         self.load_target(target, t, r)?;
-        let op = match op {
-            Tok::LogAndAssign | Tok::LogOrAssign | Tok::CoalesceAssign => {
-                let op = match op {
-                    Tok::LogAndAssign => Tok::LogAnd,
-                    Tok::LogOrAssign => Tok::LogOr,
-                    _ => Tok::Coalesce,
-                };
-                let end = self.label();
-                self.jump_op(short_circuit(op, r), end);
-                match self.ident(target) {
-                    Some(name) => self.named_expr(value, name, r)?,
-                    None => self.expr(value, r)?,
-                }
-                self.store_target(target, t, r, None)?;
-                self.bind(end);
-                self.mov(dst, r);
-                return Ok(());
+        if let Tok::LogAndAssign | Tok::LogOrAssign | Tok::CoalesceAssign = op {
+            let op = match op {
+                Tok::LogAndAssign => Tok::LogAnd,
+                Tok::LogOrAssign => Tok::LogOr,
+                _ => Tok::Coalesce,
+            };
+            let end = self.label();
+            self.jump_op(short_circuit(op, r), end);
+            match self.ident(target) {
+                Some(name) => self.named_expr(value, name, r)?,
+                None => self.expr(value, r)?,
             }
+            self.store_target(target, t, r, None)?;
+            self.bind(end);
+            self.mov(dst, r);
+            return Ok(());
+        }
+        self.arith(op, r, r, target, value)?;
+        self.store_target(target, t, r, None)?;
+        self.mov(dst, r);
+        Ok(())
+    }
+    fn is_const(&self, name: PropKey) -> bool {
+        matches!(self.lookup(name, false).0, Res::Reg(_, k, _) if k.is_const())
+    }
+    /// Działanie z przypisania złożonego: `dst = a op value`.
+    fn arith(&mut self, op: Tok, dst: R, a: R, target: NodeId, value: NodeId) -> CResult {
+        let op = match op {
             Tok::AddAssign => Tok::Plus,
             Tok::SubAssign => Tok::Minus,
             Tok::MulAssign => Tok::Star,
@@ -2657,20 +2722,18 @@ impl Compiler<'_> {
         match (op, self.small_int(value)) {
             (Tok::Plus, Some(i)) => {
                 self.at(target);
-                self.emit(Op::AddI { dst: r, a: r, i });
+                self.emit(Op::AddI { dst, a, i });
             }
             (Tok::Minus, Some(i)) => {
                 self.at(target);
-                self.emit(Op::SubI { dst: r, a: r, i });
+                self.emit(Op::SubI { dst, a, i });
             }
             _ => {
                 let v = self.expr_any(value)?;
                 self.at(target);
-                self.emit(bin_op(op, r, r, v));
+                self.emit(bin_op(op, dst, a, v));
             }
         }
-        self.store_target(target, t, r, None)?;
-        self.mov(dst, r);
         Ok(())
     }
 

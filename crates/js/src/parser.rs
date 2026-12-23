@@ -68,6 +68,8 @@ pub struct Ctx {
     pub no_in: bool,
     /// Funkcja ma wyrażenia w parametrach, więc `var` to osobne zmienne.
     pub param_exprs: bool,
+    /// Ciało strzałki, która nie ma własnego `arguments`.
+    pub arrow: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -456,7 +458,12 @@ impl<'a> Parser<'a> {
                 let is_param = params.is_some_and(|p| self.find_decl(p, name).is_some());
                 if !is_param {
                     if self.find_decl(scope, name).is_none() {
-                        self.push_decl(scope, name, DeclKind::Var, false);
+                        if name == atoms::arguments && kind == ScopeKind::Body && !self.ctx.param_exprs && !self.ctx.arrow {
+                            // Jak przy `var arguments`: to nadal obiekt argumentów.
+                            self.use_name(name, 0);
+                        } else {
+                            self.push_decl(scope, name, DeclKind::Var, false);
+                        }
                     }
                     // Zmienna istnieje od początku ciała.
                     if let Some(d) = self.find_decl(scope, name) {
@@ -567,7 +574,7 @@ impl<'a> Parser<'a> {
                 if shared && !self.ctx.param_exprs {
                     return Ok(());
                 }
-                if name == atoms::arguments && !shared {
+                if name == atoms::arguments && !shared && !self.ctx.arrow {
                     // Zwykłe `arguments`; wystarczy, że ktoś go użył.
                     self.use_name(name, pos);
                     if !self.ctx.param_exprs {
@@ -923,6 +930,7 @@ impl<'a> Parser<'a> {
             super_call: saved.super_call,
             new_target: saved.new_target,
             no_args: saved.no_args,
+            arrow: true,
             can_return: true,
             ..Ctx::default()
         };
