@@ -10,7 +10,7 @@ use crate::code::*;
 use crate::heap::{FxMap, Heap, NONE};
 use crate::lexer::{PResult, SyntaxError, Tok, cook, raw_text, template_raw};
 use crate::parser::{Ctx, Parser, parse_bigint, stack_addr};
-use crate::value::{ObjId, PropKey, Value};
+use crate::value::{PropKey, Value};
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
@@ -666,8 +666,7 @@ impl Compiler<'_> {
             };
             if kind == DeclKind::FnName {
                 if self.fs.func.strict {
-                    let k = self.key_const(name);
-                    self.emit(Op::ThrowConst { k });
+                    self.emit(Op::ThrowConst);
                 }
                 return;
             }
@@ -678,8 +677,7 @@ impl Compiler<'_> {
                     self.load_res(res, name, t, false);
                 }
                 self.fs.next = s;
-                let k = self.key_const(name);
-                self.emit(Op::ThrowConst { k });
+                self.emit(Op::ThrowConst);
                 return;
             }
         }
@@ -2476,7 +2474,7 @@ impl Compiler<'_> {
                 if let Node::SuperIndex(i) = self.ast.nodes[n as usize] {
                     self.effect(i)?;
                 }
-                self.emit(Op::DeleteSuper { this: r });
+                self.emit(Op::DeleteSuper);
             }
             Node::OptChain(x) => self.opt_chain(|c| c.delete(x, dst), |c| c.load(dst, Lit::True))?,
             Node::Ident(name) => {
@@ -2796,7 +2794,7 @@ impl Compiler<'_> {
         let Node::Template { start, n } = self.ast.nodes[tmpl as usize] else { return Ok(()) };
         let base = self.regs(3 + n)?;
         self.callee(tag, base)?;
-        let mut lit = TemplateLit { cooked: Vec::new(), raw: Vec::new(), pos: self.ast.pos[tmpl as usize], object: Cell::new(Value::EMPTY) };
+        let mut lit = TemplateLit { cooked: Vec::new(), raw: Vec::new(), object: Cell::new(Value::EMPTY) };
         for i in 0..=n {
             let p = self.ast.lists[(start + i) as usize];
             if let Node::TemplatePart { bad, start, end } = self.ast.nodes[p as usize] {
@@ -2881,7 +2879,7 @@ impl Compiler<'_> {
                     self.named_expr(value, k, first + i as R)?;
                 }
             }
-            self.fs.lits.push(ObjLit { keys, shape: Cell::new(NONE), proto: Cell::new(ObjId::NONE) });
+            self.fs.lits.push(ObjLit { keys, shape: Cell::new(NONE) });
             self.emit(Op::ObjLit { dst: obj, first, lit: self.fs.lits.len() as u16 - 1 });
             self.fs.next = s;
         } else {

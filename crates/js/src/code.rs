@@ -56,7 +56,7 @@ pub enum Op {
     DefGlobalFn { src: R, k: u32 },
     DeclEvalVar { k: u32 },
     DeleteName { dst: R, k: u32 },
-    ThrowConst { k: u32 },
+    ThrowConst,
     ThrowError { kind: ErrKind, k: u32 },
 
     GetProp { dst: R, obj: R, ic: u16 },
@@ -73,7 +73,7 @@ pub enum Op {
     DefPrivate { kind: u8, obj: R, key: R, val: R },
     NewPrivate { dst: R, k: u32 },
     Delete { dst: R, obj: R, key: R },
-    DeleteSuper { this: R },
+    DeleteSuper,
     ToKey { dst: R, src: R },
 
     Add { dst: R, a: R, b: R },
@@ -302,7 +302,6 @@ pub struct EvalSite {
 pub struct ObjLit {
     pub keys: Vec<PropKey>,
     pub shape: Cell<u32>,
-    pub proto: Cell<ObjId>,
 }
 
 pub struct RegexLit {
@@ -314,7 +313,6 @@ pub struct RegexLit {
 pub struct TemplateLit {
     pub cooked: Vec<Value>,
     pub raw: Vec<Value>,
-    pub pos: u32,
     /// Gotowy obiekt: to samo miejsce w kodzie zawsze dostaje ten sam.
     pub object: Cell<Value>,
 }

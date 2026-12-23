@@ -1149,7 +1149,7 @@ fn alphabet(vm: &mut Vm, opts: Value, last: bool) -> JsResult<(bool, u8)> {
         }
         return Err(vm.type_error("options must be an object"));
     };
-    let mut read = |vm: &mut Vm, k: PropKey, names: &[&str]| -> JsResult<u8> {
+    let read = |vm: &mut Vm, k: PropKey, names: &[&str]| -> JsResult<u8> {
         let v = vm.get(o, k)?;
         if v.is_undefined() {
             return Ok(0);

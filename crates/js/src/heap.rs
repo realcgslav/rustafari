@@ -10,7 +10,7 @@
 use crate::atoms;
 use crate::bigint::BigInt;
 use crate::object::{Kind, Obj};
-use crate::string::{HASH_SEED, INLINE, JsStr, StrBuf, View, hash_step};
+use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -465,11 +465,6 @@ impl Heap {
         self.temp.push(Value::str(StrId(id)));
         self.add_atom(id, slot);
         StrId(id)
-    }
-    /// Unikat z identyfikatora ASCII; skrót liczymy w tym samym przejściu.
-    pub fn intern_ascii(&mut self, b: &[u8]) -> StrId {
-        let hash = b.iter().fold(HASH_SEED, |h, &c| hash_step(h, c as u16));
-        self.intern_hashed(View::L(b), hash)
     }
     fn add_atom(&mut self, id: u32, slot: usize) {
         self.strs[id].atom = id;

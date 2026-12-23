@@ -20,7 +20,7 @@ pub(crate) mod symbol;
 pub(crate) mod typed;
 
 use crate::atoms;
-use crate::heap::{ACC, C, NONE, W, WC};
+use crate::heap::{ACC, C, W, WC};
 use crate::interp::{Args, Realm, Vm};
 use crate::object::*;
 use crate::value::{ObjId, PropKey, Value};

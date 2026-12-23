@@ -1119,7 +1119,7 @@ fn sort_values(vm: &mut Vm, v: &mut Vec<Value>, cmp: Value) -> JsResult<()> {
 pub(crate) fn merge_sort(vm: &mut Vm, mut v: Vec<Value>, f: Value) -> JsResult<Vec<Value>> {
     const RUN: usize = 8;
     let mark = vm.heap.temp.len();
-    let mut greater = |vm: &mut Vm, x: Value, y: Value| -> JsResult<bool> {
+    let greater = |vm: &mut Vm, x: Value, y: Value| -> JsResult<bool> {
         let r = vm.call(f, Value::UNDEFINED, &[x, y])?;
         let r = vm.to_number(r)?;
         vm.heap.temp.truncate(mark);

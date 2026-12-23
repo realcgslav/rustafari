@@ -12,7 +12,6 @@ use crate::ast::*;
 use crate::atoms;
 use crate::heap::{FxMap, Heap};
 use crate::lexer::{Lexer, PResult, SyntaxError, Tok, Token, cook, is_strict_reserved, raw_text};
-use crate::string::JsStr;
 use crate::value::PropKey;
 
 #[derive(Clone, Copy, Debug)]

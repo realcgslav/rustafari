@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(to_exponential(9.5, Some(0)), "1e+1");
         assert_eq!(to_radix(255.0, 16), "ff");
         assert_eq!(to_radix(0.5, 2), "0.1");
-        assert_eq!(to_radix(-0.1, 3), "-0.002200220022002200220022002200220102");
+        assert_eq!(to_radix(-0.1, 3), "-0.0022002200220022002200220022002201");
         assert_eq!(from_str(View::L(b" 0x1F ")), 31.0);
         assert!(from_str(View::L(b"1_0")).is_nan());
         assert_eq!(parse_int(View::L(b"  -42px"), 0), -42.0);

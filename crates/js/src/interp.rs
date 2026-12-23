@@ -521,7 +521,7 @@ impl Vm {
     /// Punkt bezpieczny: odśmiecanie, limit czasu i przerwanie z zewnątrz.
     #[cold]
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
-        self.heap.fuel = FUEL;
+        self.heap.fuel = if self.gc_stress { 5 } else { FUEL };
         let h = &self.heap;
         if h.debt > h.threshold || self.gc_stress {
             self.collect_garbage();
@@ -804,7 +804,7 @@ impl Vm {
                         };
                         r!(dst) = Value::bool(ok);
                     }
-                    Op::ThrowConst { .. } => return Err(self.type_error("Assignment to constant variable.")),
+                    Op::ThrowConst => return Err(self.type_error("Assignment to constant variable.")),
                     Op::ThrowError { kind, k } => {
                         let v = code.consts[k as usize];
                         let msg = match v.as_str() {
@@ -971,7 +971,7 @@ impl Vm {
                         }
                         r!(dst) = Value::bool(ok);
                     }
-                    Op::DeleteSuper { .. } => {
+                    Op::DeleteSuper => {
                         return Err(self.error(ErrKind::Reference, "Unsupported reference to 'super'"));
                     }
                     Op::ToKey { dst, src } => {

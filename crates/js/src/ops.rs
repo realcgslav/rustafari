@@ -9,7 +9,7 @@ use crate::interp::Vm;
 use crate::lexer::SyntaxError;
 use crate::number;
 use crate::object::*;
-use crate::string::{JsStr, MAX_LEN, StrBuf, View};
+use crate::string::{JsStr, MAX_LEN, StrBuf};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -877,9 +877,6 @@ impl Vm {
             self.heap.add_prop(o, k, v, WEC);
         }
         o
-    }
-    pub(crate) fn view_text(v: View) -> String {
-        v.to_utf8()
     }
     /// Numer symbolu z rejestru `Symbol.for`.
     pub(crate) fn symbol_for(&mut self, name: StrId) -> Value {

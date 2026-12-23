@@ -334,7 +334,7 @@ pub(crate) fn to_desc(vm: &mut Vm, v: Value) -> JsResult<Desc> {
         return Err(vm.type_error(&format!("Property description must be an object: {t}")));
     };
     let mut d = Desc::default();
-    let mut read = |vm: &mut Vm, k: PropKey| -> JsResult<Option<Value>> {
+    let read = |vm: &mut Vm, k: PropKey| -> JsResult<Option<Value>> {
         if vm.has_property(o, k)? { vm.get(o, k).map(Some) } else { Ok(None) }
     };
     for (k, f) in [(atoms::enumerable, E), (atoms::configurable, C)] {
