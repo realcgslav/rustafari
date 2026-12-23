@@ -247,24 +247,19 @@ impl Fonts {
     }
 
     pub fn metrics(&self, spec: &Spec) -> Metrics {
-        let web = &mut *self.web.borrow_mut();
-        let faces = web.matching(spec, &mut self.sys.borrow_mut());
-        // Podstawą jest pierwszy krój, który obsługuje spację.
-        let usable = |c: &&Candidate| c.face.is_some();
-        let first = faces.iter().filter(usable).find(|c| web.covers(c, ' ')).or_else(|| faces.iter().find(usable)).and_then(|c| c.face.as_ref());
-        let m = first.and_then(|f| {
-            let size = spec.size * f.tune.size;
-            let m = f.guard(|| f.font().metrics(&[]).scale(size))?;
+        let m = self.web.borrow_mut().metrics(spec, &mut self.sys.borrow_mut()).map(|(tune, m)| {
+            let size = spec.size * tune.size;
+            let m = m.scale(size);
             let pick = |own: Option<f32>, m: f32| own.map_or(m, |v| v * size);
             // Chrome zaokrągla te wartości, więc linie trafiają w całe piksele.
-            Some(Metrics {
-                ascent: pick(f.tune.ascent, m.ascent).round(),
-                descent: pick(f.tune.descent, m.descent).round(),
-                line_gap: pick(f.tune.line_gap, m.leading).round(),
+            Metrics {
+                ascent: pick(tune.ascent, m.ascent).round(),
+                descent: pick(tune.descent, m.descent).round(),
+                line_gap: pick(tune.line_gap, m.leading).round(),
                 x_height: m.x_height,
                 underline_offset: m.underline_offset,
                 underline_size: m.stroke_size,
-            })
+            }
         });
         let s = spec.size;
         m.unwrap_or(Metrics { ascent: s * 0.8, descent: s * 0.2, line_gap: 0.0, x_height: s * 0.5, underline_offset: -s * 0.1, underline_size: s * 0.05 })

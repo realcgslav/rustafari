@@ -89,6 +89,16 @@ pub(crate) struct Candidate {
     pub rule: Option<usize>,
 }
 
+/// Kroje dobrane do opisu z CSS. Układ pyta o nie setki tysięcy razy, więc wynik jest zapamiętany.
+struct Match {
+    families: Box<[Box<str>]>,
+    weight: u16,
+    italic: bool,
+    faces: Rc<[Candidate]>,
+    /// Wymiary podstawowego kroju w jednostkach fontu.
+    metrics: Option<(Tune, swash::Metrics)>,
+}
+
 /// Wynik przejrzenia `src`.
 enum Found<'a> {
     Local(fontdb::ID),
@@ -105,7 +115,9 @@ pub(crate) struct Web {
     wanted: Vec<Rc<str>>,
     built: HashMap<(usize, bool, bool, u16), Rc<Face>>,
     hidden: HashMap<u32, Rc<Face>>,
-    matches: HashMap<(Vec<Box<str>>, u16, bool), Rc<[Candidate]>>,
+    matches: Vec<Match>,
+    /// Ostatnio użyty wpis z `matches`. Kolejne pytania zwykle dotyczą tego samego.
+    recent: usize,
 }
 
 impl Web {
@@ -198,10 +210,27 @@ impl Web {
 
     /// Kroje dla kolejnych rodzin z CSS. Lista nigdy nie jest pusta, jeśli system ma jakikolwiek font.
     pub fn matching(&mut self, spec: &Spec, sys: &mut System) -> Rc<[Candidate]> {
-        let key = (spec.families.to_vec(), spec.weight, spec.italic);
-        if let Some(m) = self.matches.get(&key) {
-            return m.clone();
+        self.matched(spec, sys).faces.clone()
+    }
+
+    /// Wymiary podstawowego kroju i jego poprawki.
+    pub fn metrics(&mut self, spec: &Spec, sys: &mut System) -> Option<(Tune, swash::Metrics)> {
+        self.matched(spec, sys).metrics
+    }
+
+    fn matched(&mut self, spec: &Spec, sys: &mut System) -> &Match {
+        let same = |m: &Match| m.weight == spec.weight && m.italic == spec.italic && *m.families == *spec.families;
+        if !self.matches.get(self.recent).is_some_and(same) {
+            self.recent = self.matches.iter().position(same).unwrap_or_else(|| {
+                let m = self.select(spec, sys);
+                self.matches.push(m);
+                self.matches.len() - 1
+            });
         }
+        &self.matches[self.recent]
+    }
+
+    fn select(&mut self, spec: &Spec, sys: &mut System) -> Match {
         let mut out = Vec::new();
         for family in spec.families.iter().map(|f| &**f).chain(["serif"]) {
             let rules = choose(&self.faces, family, spec);
@@ -216,9 +245,11 @@ impl Web {
         if out.iter().all(|c| c.face.is_none()) {
             out.extend(sys.any(spec).map(|f| Candidate { face: Some(f), rule: None }));
         }
-        let out: Rc<[Candidate]> = out.into();
-        self.matches.insert(key, out.clone());
-        out
+        // Podstawą jest pierwszy krój, który obsługuje spację.
+        let usable = |c: &&Candidate| c.face.is_some();
+        let first = out.iter().filter(usable).find(|c| self.covers(c, ' ')).or_else(|| out.iter().find(usable)).and_then(|c| c.face.as_ref());
+        let metrics = first.and_then(|f| Some((f.tune, f.guard(|| f.font().metrics(&[]))?)));
+        Match { families: spec.families.into(), weight: spec.weight, italic: spec.italic, faces: out.into(), metrics }
     }
 
     pub fn covers(&self, c: &Candidate, ch: char) -> bool {
