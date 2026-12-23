@@ -3,6 +3,7 @@
 use crate::{
     fonts,
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
+    memory::Trim,
 };
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId, Ns};
@@ -46,6 +47,9 @@ pub struct Page {
     repaint: bool,
     /// Proporcje obrazów założone w układzie. Zero oznacza, że nie były znane.
     assumed: HashMap<String, f32>,
+    /// Musi być ostatnie: działa po zwolnieniu pozostałych pól. Pasek przeglądarki (`id` 0) powstaje co chwilę
+    /// od nowa, więc go nie ma.
+    _trim: Option<Trim>,
 }
 
 impl Page {
@@ -82,7 +86,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), fonts: None, sources: vec![], drawings: HashMap::new(), waiting: 0, view: None, dirty: true, repaint: false, assumed: HashMap::new() }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), fonts: None, sources: vec![], drawings: HashMap::new(), waiting: 0, view: None, dirty: true, repaint: false, assumed: HashMap::new(), _trim: (id != 0).then_some(Trim) }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {

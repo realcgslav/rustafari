@@ -2,6 +2,7 @@
 
 mod fonts;
 mod loader;
+mod memory;
 mod page;
 
 pub use loader::{Event, Loader};
