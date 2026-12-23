@@ -254,3 +254,32 @@ fn jezyk() {
     assert_eq!(lang("<div lang=ar><p lang='' id=t>x</p></div>"), None, "pusty oznacza nieznany");
     assert_eq!(lang("<p id=t>x</p>"), None);
 }
+
+#[test]
+fn cechy_fontu() {
+    let of = |css: &str| {
+        let s = style("<div><p id=t>x</p></div>", &format!("div{{{css}}}"));
+        s.font_features.iter().flat_map(|l| l.iter()).map(|f| format!("{}{}", String::from_utf8_lossy(&f.0.to_be_bytes()), f.1)).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(of("color:red"), "");
+    assert_eq!(of("font-variant-numeric:tabular-nums slashed-zero"), "tnum1 zero1", "cechy się dziedziczą");
+    assert_eq!(of("font-variant-numeric:tabular-nums proportional-nums"), "", "dwa słowa z jednej grupy to błąd");
+    assert_eq!(of("font-variant-numeric:sub"), "", "słowo z innej podwłaściwości to błąd");
+    assert_eq!(of("font-kerning:none;font-variant:no-common-ligatures ordinal"), "kern0 liga0 clig0 ordn1");
+    assert_eq!(of("font-feature-settings:'ss01', \"cv02\" 3, 'liga' off, 'ss01' 0"), "cv023 liga0 ss010");
+    assert_eq!(of("font-feature-settings:'ss1'"), "");
+    assert_eq!(of("font-feature-settings:'tnum';font:16px Arial"), "", "skrót `font` przywraca wartości początkowe");
+    assert_eq!(of("letter-spacing:1px;font-feature-settings:'liga'"), "liga0 clig0 dlig0 hlig0 calt0 liga1", "autor ma ostatnie słowo");
+    assert_eq!(of("letter-spacing:0"), "");
+
+    let s = style("<p id=t>x</p>", "p{font:italic small-caps 600 condensed 16px/1.5 Arial;font-variation-settings:'opsz' 20,'wght' 1.5e2;font-synthesis:style}");
+    assert_eq!((s.font_stretch, s.font_weight, s.italic), (75.0, 600, true));
+    assert_eq!(s.rare.variant_caps.as_ref().map(|l| l.len()), Some(1));
+    assert_eq!(s.rare.variation_settings.as_ref().map(|l| l.iter().map(|v| v.1).collect::<Vec<_>>()), Some(vec![20.0, 150.0]));
+    assert_eq!(s.rare.synthesis, [false, true, false]);
+    assert_eq!(style("<p id=t>x</p>", "p{font-width:62.5%}").font_stretch, 62.5);
+    assert!(!style("<p id=t>x</p>", "p{font-style:oblique 0deg}").italic);
+    // Zmiana cech fontu wymaga nowego układu, a ta sama wartość nie.
+    let (a, b) = (style("<p id=t>x</p>", "p{font-variation-settings:'wght' 300}"), style("<p id=t>x</p>", "p{font-variation-settings:'wght' 301}"));
+    assert!(!a.same_layout(&b) && a.same_layout(&a.clone()));
+}

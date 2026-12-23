@@ -1,6 +1,6 @@
 //! Reguły `@font-face` z arkuszy.
 
-use rf_css::{Sheet, Units, lexer::Token, sheet::declarations, values::Cur};
+use rf_css::{Sheet, Units, font, lexer::Token, sheet::declarations, values::Cur};
 use rf_text::{Display, FontSource, Tune, WebFace};
 
 const UNITS: Units = Units { em: 16.0, rem: 16.0, viewport: (0.0, 0.0) };
@@ -14,11 +14,13 @@ fn face(body: &str) -> Option<WebFace> {
     let mut f = WebFace {
         family: "".into(),
         sources: vec![],
-        weight: (400, 400),
+        weight: None,
         upright: true,
         italic: false,
-        stretch: (100.0, 100.0),
+        stretch: None,
         ranges: vec![],
+        features: vec![],
+        variations: vec![],
         display: Display::Swap,
         tune: Tune::default(),
     };
@@ -30,8 +32,10 @@ fn face(body: &str) -> Option<WebFace> {
             match d.name.of(body).to_ascii_lowercase().as_str() {
                 "font-family" => f.family = name(&mut c)?,
                 "src" => f.sources = Some(sources(&mut c)).filter(|s| !s.is_empty())?,
-                "font-weight" => f.weight = range(&mut c, weight)?,
-                "font-stretch" | "font-width" => f.stretch = range(&mut c, stretch)?,
+                "font-weight" => f.weight = auto(&mut c, weight)?,
+                "font-stretch" | "font-width" => f.stretch = auto(&mut c, font::stretch)?,
+                "font-feature-settings" => f.features = settings(&mut c, font::feature_settings)?,
+                "font-variation-settings" => f.variations = settings(&mut c, font::variation_settings)?,
                 "font-style" => (f.upright, f.italic) = style(&mut c)?,
                 "unicode-range" => f.ranges = value.split(',').map(unicode).collect::<Option<_>>()?,
                 "font-display" => {
@@ -91,16 +95,17 @@ fn range<T: PartialOrd + Copy>(c: &mut Cur, one: impl Fn(&mut Cur) -> Option<T>)
     c.done().then_some(if a <= b { (a, b) } else { (b, a) })
 }
 
+/// `auto` zostawia wybór osiom fontu.
+fn auto<T: PartialOrd + Copy>(c: &mut Cur, one: impl Fn(&mut Cur) -> Option<T>) -> Option<Option<(T, T)>> {
+    if c.keyword("auto") { c.done().then_some(None) } else { range(c, one).map(Some) }
+}
+
 fn weight(c: &mut Cur) -> Option<u16> {
     c.one_of(&[("normal", 400), ("bold", 700)]).or_else(|| c.number().filter(|n| (1.0..=1000.0).contains(n)).map(|n| n as u16))
 }
 
-fn stretch(c: &mut Cur) -> Option<f32> {
-    let word = c.one_of(&[
-        ("ultra-condensed", 50.0), ("extra-condensed", 62.5), ("condensed", 75.0), ("semi-condensed", 87.5), ("normal", 100.0),
-        ("semi-expanded", 112.5), ("expanded", 125.0), ("extra-expanded", 150.0), ("ultra-expanded", 200.0),
-    ]);
-    word.or_else(|| percent(c).map(|p| p * 100.0))
+fn settings<T>(c: &mut Cur, parse: impl Fn(&mut Cur) -> Option<Vec<T>>) -> Option<Vec<T>> {
+    parse(c).filter(|_| c.done())
 }
 
 /// Czy krój nadaje się na pismo proste i czy na pochyłe. `oblique 0deg 10deg` obejmuje oba.
@@ -138,12 +143,13 @@ mod tests {
         let css = "@media print{@font-face{font-family:P;src:url(p)}} @font-face{font-family:Bez;font-weight:700}
             @font-face{font-family:'Fira Sans';font-weight:200 900;font-style:oblique 0deg 10deg;font-display:optional;font-stretch:75% 100%;
               src:url(x.eot);src:local('Fira Sans Medium'),local(Fira Sans),url('a.eot?#x') format('embedded-opentype'),url(a.woff2) format(woff2) tech(variations),url(\"a.svg\") format(svg),url(a.ttf);
-              unicode-range:U+0-7f, u+4??,U+20AC;ascent-override:90%;size-adjust:107.5%}
+              unicode-range:U+0-7f, u+4??,U+20AC;font-feature-settings:'ss01', 'cv02' 2;font-variation-settings:'wdth' 80;font-feature-settings:'za długa';ascent-override:90%;size-adjust:107.5%}
             @font-face{font-family:Druga Rodzina;src:url(data:font/woff2;base64,AA==)}";
         let f = faces([Sheet::parse(css.into())].iter(), (800.0, 600.0));
         assert_eq!(f.len(), 2);
-        assert_eq!((&*f[0].family, f[0].weight, f[0].upright, f[0].italic, f[0].display), ("Fira Sans", (200, 900), true, true, Display::Optional));
-        assert_eq!(f[0].stretch, (75.0, 100.0));
+        assert_eq!((&*f[0].family, f[0].weight, f[0].upright, f[0].italic, f[0].display), ("Fira Sans", Some((200, 900)), true, true, Display::Optional));
+        assert_eq!(f[0].stretch, Some((75.0, 100.0)));
+        assert_eq!((&f[0].features[..], &f[0].variations[..]), (&[(font::tag(b"ss01"), 1), (font::tag(b"cv02"), 2)][..], &[(font::tag(b"wdth"), 80.0)][..]));
         let (local, url) = (|s: &str| FontSource::Local(s.into()), |s: &str| FontSource::Url(s.into()));
         assert_eq!(f[0].sources, [local("Fira Sans Medium"), local("Fira Sans"), url("a.woff2"), url("a.ttf")]);
         assert_eq!(f[0].ranges, [(0, 0x7F), (0x400, 0x4FF), (0x20AC, 0x20AC)]);

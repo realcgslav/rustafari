@@ -274,6 +274,17 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Zostaje:** Chromium dla hindi, marathi, nepalskiego, sanskrytu, kaszmirskiego i urdu zmienia też krój podstawowy. My nie.
 - **Decyzja:** zostaje. Płaci tylko strona, która krojów zapasowych potrzebuje.
 
+## 29. Cechy i osie fontów z CSS
+
+- **Problem:** `font-feature-settings`, `font-variant-*`, `font-kerning`, `font-variation-settings` i `font-stretch` były pomijane. Na tailwindcss.com litera „a” miała przez to inny kształt niż w Chromium.
+- **Rozwiązanie:** styl zbiera wszystkie ustawienia w jedną gotową listę cech, a kształtowanie tekstu dostaje ją bez dalszej interpretacji. Rzadkie ustawienia siedzą w obiekcie wspólnym dla wszystkich elementów, więc strona, która ich nie używa, nie płaci. `@font-face` ma te same deskryptory, a element może je nadpisać.
+- **Kapitaliki:** gdy font ich nie ma, małe litery rysujemy jako wielkie w skali 0,7, tak jak Chromium.
+- **Zgodność z Chromium:** 107 akapitów z różnymi ustawieniami, trzy fonty. Krój i wysokość zgadzają się we wszystkich, szerokość w 102. Trzy różnice są zamierzone: Chromium nie zmienia osi fontów zainstalowanych w systemie, a my tak. Dwie to `→` w dorabianych kapitalikach (2 px).
+- **WPT `css/css-fonts`:** 143 → 220 dobrych z 349 porównań obrazu. Siedem testów przechodziło wcześniej tylko dlatego, że cechy pomijaliśmy i w teście, i we wzorcu. Teraz nie przechodzą, bo nie mamy `font-variant-alternates`, `font-language-override`, `font-variant-emoji`, ujemnego pochylenia i tabeli `avar2`.
+- **tailwindcss.com:** litery wyglądają tak samo. Elementów na miejscu 10,4 → 11,1%. Nagłówek nadal łamie się inaczej, ale powodem jest `text-wrap: balance`, a nie font.
+- **Koszt:** zwykła strona bez zmian. Pamięć anonimowa tailwindcss.com 87,6 → 88,0 MB, a react.dev 41,9 → 42,6 MB, licząc razem z krojami zapasowymi z punktu 28.
+- **Decyzja:** zostaje.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

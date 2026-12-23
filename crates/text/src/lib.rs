@@ -42,11 +42,15 @@ pub struct Face {
     /// Pogrubienie i pochylenie dorabiane, gdy rodzina nie ma takiego kroju.
     fake_bold: bool,
     fake_italic: bool,
-    /// Grubość, którą krój naprawdę ma.
-    weight: u16,
     /// Ustawienia osi fontu zmiennego.
     axes: Vec<(Tag, f32)>,
+    /// Czy oś `opsz` ma podążać za wielkością pisma.
+    optical: bool,
+    /// Cechy OpenType z reguły `@font-face`.
+    features: Vec<(Tag, u16)>,
     tune: Tune,
+    /// Małe litery rysuje jako wielkie. Rozmiar zmniejsza `tune`.
+    capitals: bool,
     /// Font pobrany z sieci.
     web: bool,
     /// Zajmuje miejsce, ale się nie rysuje.
@@ -58,43 +62,68 @@ pub struct Face {
     pub id: u32,
 }
 
+/// To, czym różnią się kroje otwarte z jednego pliku.
+type Look = (bool, bool, bool, Vec<(Tag, u32)>);
+
+/// Odmiany, które krój obejmuje, i czy jest pochyły. `None` to cały zakres osi fontu.
+struct Range {
+    weight: Option<(u16, u16)>,
+    stretch: Option<(f32, f32)>,
+    italic: bool,
+}
+
 impl Face {
-    /// `weight` i `italic` opisują krój, a `spec` to, czego chce strona.
-    fn open(data: Data, index: usize, spec: &Spec, weight: (u16, u16), italic: bool) -> Option<Face> {
+    /// `range` opisuje krój, a `spec` to, czego chce strona.
+    fn open(data: Data, index: usize, spec: &Spec, range: Range, web: bool) -> Option<Face> {
         let font = FontRef::from_index((*data).as_ref(), index)?;
-        let axis = |tag: &[u8; 4]| font.variations().find(|v| v.tag() == swash::tag_from_bytes(tag));
-        let mut applied = spec.weight.clamp(weight.0, weight.1.max(weight.0));
-        let mut axes = Vec::new();
-        if let Some(a) = axis(b"wght") {
-            let v = (applied as f32).max(a.min_value()).min(a.max_value());
+        let mut applied = range.weight.map_or(400, |r| spec.weight.clamp(r.0, r.1.max(r.0)));
+        let mut slanted = range.italic;
+        let mut axes: Vec<(Tag, f32)> = Vec::new();
+        let mut set = |tag: Tag, v: f32| {
+            let a = font.variations().find(|a| a.tag() == tag)?;
+            let v = v.max(a.min_value()).min(a.max_value());
+            axes.retain(|a| a.0 != tag);
+            axes.push((tag, v));
+            Some(v)
+        };
+        if let Some(v) = set(tag(b"wght"), if range.weight.is_some() { applied } else { spec.weight } as f32) {
             applied = v as u16;
-            axes.push((a.tag(), v));
         }
-        let mut slanted = italic;
+        set(tag(b"wdth"), range.stretch.map_or(spec.stretch, |r| spec.stretch.max(r.0).min(r.1)));
         if spec.italic {
-            for (tag, v) in [(b"slnt", -14.0), (b"ital", 1.0)] {
-                if let Some(a) = axis(tag) {
-                    axes.push((a.tag(), f32::max(v, a.min_value()).min(a.max_value())));
-                    slanted = true;
-                }
-            }
+            slanted |= set(tag(b"ital"), 1.0).is_some() || set(tag(b"slnt"), -14.0).is_some();
+        }
+        for &(tag, v) in spec.variations {
+            set(tag, v);
         }
         let (offset, key) = (font.offset, font.key);
         Some(Face {
+            // Oś `opsz` ustawiamy jak Chrome tylko w fontach ze stron.
+            optical: web && spec.optical && !axes.iter().any(|a| a.0 == tag(b"opsz")),
             data,
             offset,
             key,
-            fake_bold: spec.weight >= 600 && applied < 600,
-            fake_italic: spec.italic && !slanted,
-            weight: applied,
+            fake_bold: spec.weight >= 600 && applied < 600 && spec.synthesis[0],
+            fake_italic: spec.italic && !slanted && spec.synthesis[1],
             axes,
+            features: Vec::new(),
             tune: Tune::default(),
-            web: false,
+            capitals: false,
+            web,
             hidden: false,
             broken: Rc::default(),
             units: OnceCell::new(),
             id: 0,
         })
+    }
+
+    fn look(&self) -> Look {
+        (self.fake_bold, self.fake_italic, self.optical, self.axes.iter().map(|a| (a.0, a.1.to_bits())).collect())
+    }
+
+    /// Czy font ma cechę OpenType o tej nazwie.
+    fn supports(&self, feature: Tag) -> bool {
+        self.guard(|| self.font().features().any(|f| f.tag() == feature)) == Some(true)
     }
 
     /// Dane fontu pobranego przez stronę. Znikają razem z nią.
@@ -127,9 +156,9 @@ impl Face {
         FontRef { data: (*self.data).as_ref(), offset: self.offset, key: self.key }
     }
 
-    /// Oś `opsz` ustawiamy jak Chrome tylko w fontach ze stron. Fonty bez tej osi ją pomijają.
+    /// Fonty bez osi `opsz` ją pomijają.
     fn variations(&self, size: f32) -> impl Iterator<Item = (Tag, f32)> + Clone {
-        self.axes.iter().copied().chain(self.web.then(|| (swash::tag_from_bytes(b"opsz"), size)))
+        self.axes.iter().copied().chain(self.optical.then(|| (tag(b"opsz"), size)))
     }
 
     fn has(&self, c: char) -> bool {
@@ -161,6 +190,10 @@ fn advance_size(size: f32) -> f32 {
     (((size * 100.0).floor() / 100.0 * 64.0).floor() / 64.0).max(1e-3)
 }
 
+fn tag(name: &[u8; 4]) -> Tag {
+    swash::tag_from_bytes(name)
+}
+
 /// Opis fontu z CSS.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spec<'a> {
@@ -170,11 +203,34 @@ pub struct Spec<'a> {
     pub italic: bool,
     /// Język tekstu. Wpływa na wybór kroju zapasowego. Pusty oznacza nieznany.
     pub lang: &'a str,
+    /// Szerokość kroju w procentach.
+    pub stretch: f32,
+    /// Cechy OpenType. Przy powtórzeniach wygrywa ostatnia.
+    pub features: &'a [(Tag, u16)],
+    /// Osie fontu zmiennego z `font-variation-settings`.
+    pub variations: &'a [(Tag, f32)],
+    /// Cechy z `font-variant-caps`. Gdy font nie ma którejś, kapitaliki dorabiamy.
+    pub caps: &'a [(Tag, u16)],
+    pub optical: bool,
+    /// Czy wolno dorobić pogrubienie, pochylenie i kapitaliki, gdy font ich nie ma.
+    pub synthesis: [bool; 3],
 }
 
 impl Default for Spec<'_> {
     fn default() -> Self {
-        Spec { families: &[], size: 16.0, weight: 400, italic: false, lang: "" }
+        Spec {
+            families: &[],
+            size: 16.0,
+            weight: 400,
+            italic: false,
+            lang: "",
+            stretch: 100.0,
+            features: &[],
+            variations: &[],
+            caps: &[],
+            optical: true,
+            synthesis: [true; 3],
+        }
     }
 }
 
@@ -226,10 +282,10 @@ pub struct Bitmap {
 struct System {
     db: fontdb::Database,
     last_id: u32,
-    by_id: HashMap<(fontdb::ID, bool, bool, u16), Rc<Face>>,
+    by_id: HashMap<(fontdb::ID, Look), Rc<Face>>,
     orders: Orders,
-    /// Znalezione kroje zapasowe: znak, numer kolejności z `orders`, grubość i pochylenie.
-    fallback: HashMap<(char, usize, u16, bool), Option<Rc<Face>>>,
+    /// Znalezione kroje zapasowe: znak, numer kolejności z `orders`, grubość, pochylenie i szerokość.
+    fallback: HashMap<(char, usize, u16, bool, u32), Option<fontdb::ID>>,
     /// Wyniki szukania nazw z `local()`.
     locals: HashMap<(Box<str>, bool), Option<fontdb::ID>>,
     shape: ShapeContext,
@@ -344,6 +400,9 @@ impl Fonts {
         // Kroje zapasowe użyte dotąd w tym samym piśmie mają pierwszeństwo przed szukaniem kolejnych.
         let (mut used, mut current): (Vec<Rc<Face>>, _) = (Vec::new(), Script::Common);
         let mut fallback = false;
+        // Które znaki mają być kapitalikami: małe litery i czy także pozostałe.
+        let caps = |names: [&[u8; 4]; 3]| spec.synthesis[2] && spec.caps.iter().any(|f| names.iter().any(|n| f.0 == tag(n)));
+        let small = (caps([b"smcp", b"pcap", b"smcp"]), caps([b"c2sc", b"c2pc", b"unic"]));
         for (i, c) in text.char_indices() {
             let script = c.script();
             // Znaki łączące i selektory wariantów muszą zostać w kroju poprzedzającego je znaku.
@@ -361,8 +420,11 @@ impl Fonts {
             if !neutral && std::mem::replace(&mut current, script) != script {
                 used.clear();
             }
-            let Some(face) = face_for(c, marks, emoji, &faces, &mut used, spec, web, sys) else { continue };
+            let Some(mut face) = face_for(c, marks, emoji, &faces, &mut used, spec, web, sys) else { continue };
             fallback |= !used.is_empty();
+            if if c.is_lowercase() { small.0 } else { small.1 } && !spec.caps.iter().all(|f| face.supports(f.0)) {
+                face = web.small(&face, sys);
+            }
             match spans.last_mut() {
                 Some(last) if Rc::ptr_eq(&last.1, &face) && (neutral || last.2 == script || last.2 == Script::Common) => {
                     if !neutral {
@@ -384,11 +446,16 @@ impl Fonts {
             let size = advance_size(spec.size * face.tune.size);
             let mut glyphs = Vec::with_capacity(end - start);
             let done = face.guard(|| {
-                let mut shaper = sys.shape.builder(face.font()).script(script).size(size).variations(face.variations(size)).build();
+                let mut shaper = sys.shape.builder(face.font()).script(script).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).copied()).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
-                let mut parser = Parser::new(script, chars.map(|(i, ch)| Token { ch, offset: i as u32, len: ch.len_utf8() as u8, info: ch.properties().into(), data: 0 }));
+                let chars = chars.flat_map(|(i, c)| {
+                    let upper = face.capitals.then(|| c.to_uppercase());
+                    let same = upper.is_none().then_some(c);
+                    upper.into_iter().flatten().chain(same).map(move |ch| Token { ch, offset: i as u32, len: c.len_utf8() as u8, info: ch.properties().into(), data: 0 })
+                });
+                let mut parser = Parser::new(script, chars);
                 let mut cluster = CharCluster::new();
                 while parser.next(&mut cluster) {
                     cluster.map(|c| glyph(&map, c));
@@ -553,6 +620,16 @@ fn face_for(c: char, marks: &str, emoji: bool, faces: &[Candidate], used: &mut V
     Some(if hide { web.hide(&found, sys) } else { found })
 }
 
+/// Najbliższa z dziewięciu nazwanych szerokości, którymi opisane są fonty systemu.
+fn stretch_class(percent: f32) -> fontdb::Stretch {
+    use fontdb::Stretch::*;
+    let named = [
+        (56.0, UltraCondensed), (69.0, ExtraCondensed), (81.0, Condensed), (94.0, SemiCondensed), (106.0, Normal), (119.0, SemiExpanded), (137.0, Expanded),
+        (175.0, ExtraExpanded),
+    ];
+    named.iter().find(|n| percent < n.0).map_or(UltraExpanded, |n| n.1)
+}
+
 impl System {
     fn next_id(&mut self) -> u32 {
         self.last_id += 1;
@@ -605,7 +682,7 @@ impl System {
         self.db.query(&fontdb::Query {
             families: &[fontdb::Family::Name(exact)],
             weight: fontdb::Weight(spec.weight),
-            stretch: fontdb::Stretch::Normal,
+            stretch: stretch_class(spec.stretch),
             style: if spec.italic { fontdb::Style::Italic } else { fontdb::Style::Normal },
         })
     }
@@ -616,9 +693,10 @@ impl System {
         // SAFETY: pliki fontów mapujemy tylko do odczytu. Zakładamy, że nikt ich nie skraca w trakcie pracy,
         // tak samo jak robią to inne przeglądarki i fontconfig.
         let (data, _) = unsafe { self.db.make_shared_face_data(id)? };
-        let variable = FontRef::from_index((*data).as_ref(), index)?.variations().any(|v| v.tag() == swash::tag_from_bytes(b"wght"));
-        let face = Face::open(data, index, spec, if variable { (1, 1000) } else { (weight, weight) }, italic)?;
-        let key = (id, face.fake_bold, face.fake_italic, face.weight);
+        let variable = FontRef::from_index((*data).as_ref(), index)?.variations().any(|v| v.tag() == tag(b"wght"));
+        let range = Range { weight: (!variable).then_some((weight, weight)), stretch: None, italic };
+        let face = Face::open(data, index, spec, range, false)?;
+        let key = (id, face.look());
         if let Some(f) = self.by_id.get(&key) {
             return Some(f.clone());
         }
@@ -640,28 +718,28 @@ impl System {
             return None;
         }
         let (order, list) = self.orders.get(spec.lang, &self.db);
-        let key = (c, order, spec.weight, spec.italic);
-        if let Some(f) = self.fallback.get(&key) {
-            return f.clone();
-        }
-        let found = self.find_fallback(c, spec, &list);
-        self.fallback.insert(key, found.clone());
-        found
+        let key = (c, order, spec.weight, spec.italic, spec.stretch.to_bits());
+        let found = self.fallback.get(&key).copied().unwrap_or_else(|| {
+            let id = self.find_fallback(c, spec, &list);
+            self.fallback.insert(key, id);
+            id
+        });
+        self.load(found?, spec)
     }
 
-    fn find_fallback(&mut self, c: char, spec: &Spec, list: &[fontdb::ID]) -> Option<Rc<Face>> {
+    fn find_fallback(&mut self, c: char, spec: &Spec, list: &[fontdb::ID]) -> Option<fontdb::ID> {
         // Gdy brakuje znaku tylko w pogrubieniu albo kursywie, wystarczy pochylić zwykły krój tej samej rodziny.
         if (spec.weight >= 600 || spec.italic) && let Some(family) = spec.families.first() {
             let plain = self.family_id(family, &Spec { weight: 400, italic: false, ..*spec });
-            if let Some(f) = plain.and_then(|id| self.load(id, spec)).filter(|f| f.has(c)) {
-                return Some(f);
+            if let Some(id) = plain.filter(|&id| self.covers(id, c)) {
+                return Some(id);
             }
         }
         let id = *list.iter().find(|&&id| self.covers(id, c))?;
         // System nie zna żądanej grubości ani pochylenia, więc szukamy takiej odmiany w tej samej rodzinie.
         let family = self.db.face(id)?.families.first()?.0.clone();
         let styled = self.query(&family, spec).filter(|&s| s != id && self.covers(s, c));
-        self.load(styled.unwrap_or(id), spec)
+        Some(styled.unwrap_or(id))
     }
 }
 
@@ -735,9 +813,27 @@ mod tests {
         let bold = Spec { weight: 700, ..spec };
         for text in ["አማርኛ", "ไทย"] {
             let (a, b) = (fonts.shape(text, &spec), fonts.shape(text, &bold));
-            assert!(a[0].face.id != b[0].face.id && (b[0].face.weight >= 600 || b[0].face.fake_bold));
+            assert_ne!(a[0].face.id, b[0].face.id);
             let other = fonts.shape(text, &Spec { lang: "am", ..spec });
             assert!(other.iter().flat_map(|r| &r.glyphs).all(|g| g.id != 0) || a.iter().flat_map(|r| &r.glyphs).any(|g| g.id == 0));
         }
+    }
+
+    #[test]
+    fn cechy_i_kapitaliki() {
+        let fonts = Fonts::system();
+        let fam: Vec<Box<str>> = vec!["Arial".into()];
+        let spec = Spec { families: &fam, size: 100.0, ..Spec::default() };
+        let width = |text: &str, spec: &Spec| fonts.width(text, spec);
+        // Bez kerningu „AV” jest szersze, a zapamiętane słowo z kerningiem nie może tu trafić.
+        let kern = [(tag(b"kern"), 0)];
+        assert!(width("AV", &spec) < width("AV", &Spec { features: &kern, ..spec }));
+        // Arial nie ma kapitalików, więc mała litera to pomniejszona wielka.
+        let caps = [(tag(b"smcp"), 1)];
+        let small = Spec { caps: &caps, ..spec };
+        assert!((width("m", &small) - width("M", &spec) * 0.7).abs() < 0.1);
+        assert_eq!(width("M", &small), width("M", &spec));
+        assert_eq!(width("ß", &small), width("ss", &small), "wielkie ß to SS");
+        assert_eq!(width("m", &Spec { synthesis: [true, true, false], ..small }), width("m", &spec));
     }
 }

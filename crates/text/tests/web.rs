@@ -12,11 +12,13 @@ fn face(url: &str) -> WebFace {
     WebFace {
         family: "Strona".into(),
         sources: vec![FontSource::Url(url.into())],
-        weight: (400, 400),
+        weight: None,
         upright: true,
         italic: false,
-        stretch: (100.0, 100.0),
+        stretch: None,
         ranges: vec![],
+        features: vec![],
+        variations: vec![],
         display: Display::Swap,
         tune: Tune::default(),
     }
@@ -63,7 +65,7 @@ fn pobiera_tylko_uzyte() {
     let fam: Vec<Box<str>> = vec!["strona".into(), "Arial".into()];
     let latin = WebFace { ranges: vec![(0, 0x7F)], ..face("latin") };
     let rest = WebFace { ranges: vec![(0x100, 0x17F)], ..face("rest") };
-    let bold = WebFace { weight: (700, 700), ..face("bold") };
+    let bold = WebFace { weight: Some((700, 700)), ..face("bold") };
     fonts.set_faces(vec![latin.clone(), rest, bold]);
     assert!(fonts.take_wanted().is_empty(), "same reguły niczego nie pobierają");
     let before = fonts.shape("AM", &spec(&fam));

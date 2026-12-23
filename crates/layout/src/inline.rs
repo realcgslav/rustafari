@@ -60,6 +60,12 @@ pub fn spec(s: &Style) -> Spec<'_> {
         weight: s.font_weight,
         italic: s.italic,
         lang: s.locale.as_deref().unwrap_or_default(),
+        stretch: s.font_stretch,
+        features: s.font_features.as_deref().unwrap_or_default(),
+        variations: s.rare.variation_settings.as_deref().unwrap_or_default(),
+        caps: s.rare.variant_caps.as_deref().unwrap_or_default(),
+        optical: s.rare.optical_sizing,
+        synthesis: s.rare.synthesis,
     }
 }
 

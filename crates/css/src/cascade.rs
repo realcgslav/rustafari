@@ -398,6 +398,7 @@ fn monospace_size(s: &mut Style, parent: &Style, decls: &[Matched]) {
 
 /// Zależności między właściwościami, które CSS rozstrzyga po kaskadzie.
 fn finish(s: &mut Style) {
+    s.collect_features();
     for (w, st) in [
         (&mut s.border_top_width, s.border_top_style),
         (&mut s.border_right_width, s.border_right_style),
