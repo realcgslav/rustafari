@@ -1,0 +1,166 @@
+//! Fonty ze stron: formaty, zamawianie na żądanie i odporność na uszkodzone pliki.
+
+use rf_text::{Display, FontSource, Fonts, Spec, Tune, WebFace, decode_font};
+use std::time::Duration;
+use swash::{FontRef, scale::ScaleContext};
+
+const TTF: &[u8] = include_bytes!("data/t.ttf");
+const WOFF: &[u8] = include_bytes!("data/t.woff");
+const WOFF2: &[u8] = include_bytes!("data/t.woff2");
+
+fn face(url: &str) -> WebFace {
+    WebFace {
+        family: "Strona".into(),
+        sources: vec![FontSource::Url(url.into())],
+        weight: (400, 400),
+        upright: true,
+        italic: false,
+        stretch: (100.0, 100.0),
+        ranges: vec![],
+        display: Display::Swap,
+        tune: Tune::default(),
+    }
+}
+
+fn spec(families: &[Box<str>]) -> Spec<'_> {
+    Spec { families, size: 20.0, weight: 400, italic: false }
+}
+
+fn same(a: &[u8], b: &[u8]) {
+    let (a, b) = (FontRef::from_index(a, 0).unwrap(), FontRef::from_index(b, 0).unwrap());
+    let count = a.metrics(&[]).glyph_count;
+    assert_eq!(count, b.metrics(&[]).glyph_count);
+    let (mut ca, mut cb) = (ScaleContext::new(), ScaleContext::new());
+    for g in 0..count {
+        assert_eq!(a.glyph_metrics(&[]).advance_width(g), b.glyph_metrics(&[]).advance_width(g));
+        assert_eq!(a.glyph_metrics(&[]).lsb(g), b.glyph_metrics(&[]).lsb(g), "odstęp glifu {g}");
+        let (x, y) = (ca.builder(a).build().scale_outline(g), cb.builder(b).build().scale_outline(g));
+        assert_eq!(x.is_some(), y.is_some(), "glif {g}");
+        if let (Some(x), Some(y)) = (x, y) {
+            assert!(x.points() == y.points() && x.verbs() == y.verbs(), "kształt glifu {g}");
+        }
+    }
+}
+
+#[test]
+fn formaty_daja_te_same_ksztalty() {
+    for data in [TTF, WOFF, WOFF2] {
+        let out = decode_font(data).unwrap();
+        same(TTF, &out);
+        assert!(out.len() < TTF.len(), "hinting i nazwy są zbędne");
+    }
+    assert!(decode_font(b"").is_none());
+    assert!(decode_font(b"<!doctype html>").is_none());
+    // Każde ucięcie pliku to błąd, a nie panika.
+    assert!((0..WOFF2.len() - 4).all(|n| decode_font(&WOFF2[..n]).is_none()));
+    assert!((0..WOFF.len() - 4).all(|n| decode_font(&WOFF[..n]).is_none()));
+}
+
+#[test]
+fn pobiera_tylko_uzyte() {
+    let system = Fonts::system();
+    let fonts = system.for_page();
+    let fam: Vec<Box<str>> = vec!["strona".into(), "Arial".into()];
+    let latin = WebFace { ranges: vec![(0, 0x7F)], ..face("latin") };
+    let rest = WebFace { ranges: vec![(0x100, 0x17F)], ..face("rest") };
+    let bold = WebFace { weight: (700, 700), ..face("bold") };
+    fonts.set_faces(vec![latin.clone(), rest, bold]);
+    assert_eq!(fonts.shape(" ", &spec(&fam)).len(), 1);
+    assert!(fonts.take_wanted().is_empty(), "sam odstęp nie pobiera fontu");
+    let before = fonts.shape("AM", &spec(&fam));
+    assert_eq!(before[0].glyphs.len(), 2, "tekst jest od razu widoczny");
+    assert_eq!(fonts.take_wanted(), ["latin".into()]);
+    fonts.shape("AM", &spec(&fam));
+    assert!(fonts.take_wanted().is_empty() && fonts.waiting());
+
+    fonts.loaded("latin", decode_font(WOFF2));
+    let after = fonts.shape("AM", &spec(&fam));
+    assert!(after[0].face.web_data().is_some() && !before[0].face.web_data().is_some() && !fonts.waiting());
+    assert!(fonts.rasterize(&after[0].face, after[0].glyphs[0].id, 20.0, 0.0).is_some());
+    // Inna strona i interfejs nie widzą tego fontu.
+    assert!(!system.shape("AM", &spec(&fam))[0].face.web_data().is_some());
+
+    // Nieudane pobranie przechodzi do następnego źródła.
+    let two = WebFace { sources: vec![FontSource::Local("Nie Ma Takiego".into()), FontSource::Url("a".into()), FontSource::Url("b".into())], ..face("") };
+    fonts.set_faces(vec![two]);
+    fonts.shape("A", &spec(&fam));
+    assert_eq!(fonts.take_wanted(), ["a".into()]);
+    fonts.loaded("a", None);
+    fonts.shape("A", &spec(&fam));
+    assert_eq!(fonts.take_wanted(), ["b".into()]);
+}
+
+#[test]
+fn sposoby_pokazywania() {
+    let system = Fonts::system();
+    let fam: Vec<Box<str>> = vec!["Strona".into(), "Arial".into()];
+    let start = |display| {
+        let f = system.for_page();
+        f.set_faces(vec![WebFace { display, ..face("x") }]);
+        let run = f.shape("A", &spec(&fam)).remove(0);
+        let seen = f.rasterize(&run.face, run.glyphs[0].id, 20.0, 0.0).is_some();
+        (f, seen)
+    };
+    let (f, seen) = start(Display::Block);
+    assert!(!seen, "miejsce na ikonę jest puste, a nie zajęte ramką");
+    f.loaded("x", None);
+    let run = f.shape("A", &spec(&fam)).remove(0);
+    assert!(f.rasterize(&run.face, run.glyphs[0].id, 20.0, 0.0).is_some());
+    let (f, seen) = start(Display::Optional);
+    assert!(seen);
+    std::thread::sleep(Duration::from_millis(120));
+    f.loaded("x", decode_font(TTF));
+    assert!(!f.shape("A", &spec(&fam))[0].face.web_data().is_some(), "spóźniony font nie rusza tekstu");
+}
+
+#[test]
+fn poprawki_wymiarow() {
+    let fonts = Fonts::system().for_page();
+    let fam: Vec<Box<str>> = vec!["Zapas".into()];
+    let tune = Tune { size: 1.5, ascent: Some(0.9), descent: Some(0.2), line_gap: Some(0.0) };
+    fonts.set_faces(vec![WebFace { family: "Zapas".into(), sources: vec![FontSource::Local("Arial".into())], tune, ..face("") }]);
+    let arial = Fonts::system().width("Mama", &spec(&["Arial".into()]));
+    assert!((fonts.width("Mama", &spec(&fam)) - arial * 1.5).abs() < 0.1);
+    let m = fonts.metrics(&spec(&fam));
+    assert_eq!((m.ascent, m.descent, m.line_gap), (27.0, 6.0, 0.0));
+}
+
+#[test]
+fn zerowy_rozmiar() {
+    let fonts = Fonts::system();
+    assert!(fonts.width("Mama", &Spec { size: 0.0, ..spec(&["Arial".into()]) }) < 0.1);
+}
+
+/// Zmienia losowe bajty i sprawdza, czy uszkodzony font nie wywraca programu.
+#[test]
+fn uszkodzone_fonty() {
+    let clean = decode_font(TTF).unwrap();
+    let fam: Vec<Box<str>> = vec!["Strona".into()];
+    let system = Fonts::system();
+    let mut seed = 7u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let mut usable = 0;
+    for i in 0..3000 {
+        let mut data = if i % 3 == 0 { WOFF2.to_vec() } else { clean.clone() };
+        for _ in 0..1 + random(8) {
+            let at = random(data.len());
+            data[at] = [0, 0xFF, 0x7F, 0x80, random(256) as u8][random(5)];
+        }
+        let Some(data) = decode_font(&data) else { continue };
+        usable += 1;
+        let fonts = system.for_page();
+        fonts.set_faces(vec![face("x")]);
+        fonts.shape("A", &spec(&fam));
+        fonts.loaded("x", Some(data));
+        fonts.metrics(&spec(&fam));
+        for run in fonts.shape("AMażółć fi. fififi", &spec(&fam)) {
+            for g in run.glyphs.iter().take(50) {
+                fonts.rasterize(&run.face, g.id, 20.0, 0.25);
+            }
+        }
+    }
+    assert!(usable > 1000);
+}

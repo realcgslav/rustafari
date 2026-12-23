@@ -1,0 +1,289 @@
+//! Fonty jednej strony (`@font-face`): dobór kroju i to, co trzeba pobrać.
+//!
+//! O potrzebie pobrania decyduje sam shaping: font zamawia pierwszy znak, który miałby nim być napisany.
+//! Dzięki temu osobne przeszukiwanie stylów i tekstu jest zbędne.
+
+use crate::{Data, Face, Spec, System};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Reguła `@font-face`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct WebFace {
+    pub family: Box<str>,
+    pub sources: Vec<Source>,
+    /// Zakres grubości. Jedna wartość to zakres o równych końcach.
+    pub weight: (u16, u16),
+    /// Czy krój nadaje się na pismo proste i czy na pochyłe.
+    pub upright: bool,
+    pub italic: bool,
+    /// Zakres szerokości w procentach.
+    pub stretch: (f32, f32),
+    /// Znaki z `unicode-range`. Pusta lista oznacza wszystkie.
+    pub ranges: Vec<(u32, u32)>,
+    pub display: Display,
+    pub tune: Tune,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Source {
+    Local(Box<str>),
+    Url(Rc<str>),
+}
+
+/// Poprawki wymiarów. Strony dopasowują nimi krój zapasowy do docelowego.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tune {
+    /// `size-adjust` jako mnożnik.
+    pub size: f32,
+    pub ascent: Option<f32>,
+    pub descent: Option<f32>,
+    pub line_gap: Option<f32>,
+}
+
+impl Default for Tune {
+    fn default() -> Self {
+        Tune { size: 1.0, ascent: None, descent: None, line_gap: None }
+    }
+}
+
+/// `font-display`. Tekst zawsze widać od razu, poza `block`, którego używają fonty z ikonami:
+/// zapasowy krój pokazałby zamiast ikon puste ramki albo słowa typu „arrow_back”.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Display {
+    Block,
+    Swap,
+    Fallback,
+    Optional,
+}
+
+impl Display {
+    /// Jak długo tekst może czekać niewidoczny.
+    pub const HIDDEN: Duration = Duration::from_secs(3);
+
+    /// Po jakim czasie font jest spóźniony i już nie podmieni tekstu.
+    fn deadline(self) -> Duration {
+        match self {
+            Display::Block | Display::Swap => Duration::MAX,
+            Display::Fallback => Duration::from_millis(3100),
+            Display::Optional => Duration::from_millis(100),
+        }
+    }
+}
+
+enum Load {
+    Waiting(Instant),
+    Ready(Data, Duration),
+    Failed,
+}
+
+/// Krój z listy `font-family`, do której należy znak.
+pub(crate) struct Candidate {
+    /// Brak oznacza font, którego jeszcze nie ma.
+    pub face: Option<Rc<Face>>,
+    /// Indeks reguły `@font-face`.
+    pub rule: Option<usize>,
+}
+
+/// Wynik przejrzenia `src`.
+enum Found<'a> {
+    Local(fontdb::ID),
+    Ready(&'a Data),
+    /// Trzeba pobrać albo już się pobiera, od podanej chwili.
+    Remote(&'a Rc<str>, Option<Instant>),
+    Nothing,
+}
+
+#[derive(Default)]
+pub(crate) struct Web {
+    pub faces: Vec<WebFace>,
+    data: HashMap<Rc<str>, Load>,
+    wanted: Vec<Rc<str>>,
+    built: HashMap<(usize, bool, bool, u16), Rc<Face>>,
+    hidden: HashMap<u32, Rc<Face>>,
+    matches: HashMap<(Vec<Box<str>>, u16, bool), Rc<[Candidate]>>,
+}
+
+impl Web {
+    pub fn set_faces(&mut self, faces: Vec<WebFace>) {
+        if faces != self.faces {
+            self.faces = faces;
+            self.matches.clear();
+            self.built.clear();
+        }
+    }
+
+    pub fn take_wanted(&mut self) -> Vec<Rc<str>> {
+        std::mem::take(&mut self.wanted)
+    }
+
+    pub fn loaded(&mut self, url: &str, data: Option<Vec<u8>>) {
+        if let Some(l) = self.data.get_mut(url) {
+            let took = if let Load::Waiting(since) = l { since.elapsed() } else { Duration::ZERO };
+            *l = data.map_or(Load::Failed, |d| Load::Ready(Arc::new(d), took));
+            self.matches.clear();
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.data.values().any(|l| matches!(l, Load::Waiting(_)))
+    }
+
+    fn find(&self, rule: usize, sys: &System) -> Found<'_> {
+        let w = &self.faces[rule];
+        let only_local = w.sources.iter().all(|s| matches!(s, Source::Local(_)));
+        for s in &w.sources {
+            match s {
+                Source::Local(name) => {
+                    if let Some(id) = sys.local(name, only_local) {
+                        return Found::Local(id);
+                    }
+                }
+                Source::Url(url) => match self.data.get(url) {
+                    None => return Found::Remote(url, None),
+                    Some(Load::Waiting(since)) => return Found::Remote(url, Some(*since)),
+                    Some(Load::Ready(_, took)) if *took > w.display.deadline() => return Found::Nothing,
+                    Some(Load::Ready(d, _)) => return Found::Ready(d),
+                    Some(Load::Failed) => {}
+                },
+            }
+        }
+        Found::Nothing
+    }
+
+    /// Zamawia font, jeśli jeszcze go nie zamówiono. Zwraca, czy tekst ma na razie pozostać niewidoczny.
+    pub fn request(&mut self, rule: usize, sys: &System) -> bool {
+        let (url, since) = match self.find(rule, sys) {
+            Found::Remote(url, since) => (url.clone(), since),
+            _ => return false,
+        };
+        if since.is_none() {
+            self.wanted.push(url.clone());
+            self.data.insert(url, Load::Waiting(Instant::now()));
+        }
+        self.faces[rule].display == Display::Block && since.is_none_or(|s| s.elapsed() < Display::HIDDEN)
+    }
+
+    /// Ten sam krój, ale bez rysowania. Zajmuje miejsce tekstu, który czeka na font.
+    pub fn hide(&mut self, face: &Rc<Face>, sys: &mut System) -> Rc<Face> {
+        self.hidden.entry(face.id).or_insert_with(|| Rc::new(Face { hidden: true, id: sys.next_id(), ..(**face).clone() })).clone()
+    }
+
+    fn build(&mut self, rule: usize, spec: &Spec, sys: &mut System) -> Option<Rc<Face>> {
+        let w = &self.faces[rule];
+        let mut face = match self.find(rule, sys) {
+            Found::Local(id) => {
+                let f = sys.load(id, spec)?;
+                if w.tune == Tune::default() {
+                    return Some(f);
+                }
+                (*f).clone()
+            }
+            Found::Ready(d) => Face { web: true, ..Face::open(d.clone(), 0, spec, w.weight, w.italic)? },
+            _ => return None,
+        };
+        let key = (rule, face.fake_bold, face.fake_italic, face.weight);
+        if let Some(f) = self.built.get(&key) {
+            return Some(f.clone());
+        }
+        (face.tune, face.id) = (w.tune, sys.next_id());
+        let face = Rc::new(face);
+        self.built.insert(key, face.clone());
+        Some(face)
+    }
+
+    /// Kroje dla kolejnych rodzin z CSS. Lista nigdy nie jest pusta, jeśli system ma jakikolwiek font.
+    pub fn matching(&mut self, spec: &Spec, sys: &mut System) -> Rc<[Candidate]> {
+        let key = (spec.families.to_vec(), spec.weight, spec.italic);
+        if let Some(m) = self.matches.get(&key) {
+            return m.clone();
+        }
+        let mut out = Vec::new();
+        for family in spec.families.iter().map(|f| &**f).chain(["serif"]) {
+            let rules = choose(&self.faces, family, spec);
+            // Rodzina ze strony całkowicie zasłania systemową o tej samej nazwie.
+            if rules.is_empty() {
+                out.extend(sys.family(family, spec).map(|f| Candidate { face: Some(f), rule: None }));
+            }
+            for rule in rules {
+                out.push(Candidate { face: self.build(rule, spec, sys), rule: Some(rule) });
+            }
+        }
+        if out.iter().all(|c| c.face.is_none()) {
+            out.extend(sys.any(spec).map(|f| Candidate { face: Some(f), rule: None }));
+        }
+        let out: Rc<[Candidate]> = out.into();
+        self.matches.insert(key, out.clone());
+        out
+    }
+
+    pub fn covers(&self, c: &Candidate, ch: char) -> bool {
+        let ch = ch as u32;
+        c.rule.is_none_or(|r| {
+            let ranges = &self.faces[r].ranges;
+            ranges.is_empty() || ranges.iter().any(|&(a, b)| (a..=b).contains(&ch))
+        })
+    }
+}
+
+/// Reguły najlepiej pasujące do opisu, od ostatniej, bo ona wygrywa. Kilka naraz to zwykle
+/// jeden krój pocięty na zakresy znaków.
+fn choose(faces: &[WebFace], family: &str, spec: &Spec) -> Vec<usize> {
+    let w = spec.weight;
+    let rank = |f: &WebFace| {
+        let (lo, hi) = f.stretch;
+        let stretch = ((lo - 100.0).max(100.0 - hi).max(0.0) * 100.0) as u32;
+        let style = if spec.italic { !f.italic } else { !f.upright };
+        let (lo, hi) = f.weight;
+        // Kolejność przeszukiwania grubości podaje CSS Fonts 4, rozdział 5.2.
+        let weight = match w {
+            _ if (lo..=hi).contains(&w) => (0, 0),
+            400..=500 if lo > w && lo <= 500 => (1, lo - w),
+            400..=500 if hi < w => (2, w - hi),
+            400..=500 => (3, lo - w),
+            ..400 if hi < w => (1, w - hi),
+            501.. if lo > w => (1, lo - w),
+            _ => (2, w.abs_diff(if lo > w { lo } else { hi })),
+        };
+        (stretch, style, weight)
+    };
+    let own = || faces.iter().enumerate().filter(|f| f.1.family.eq_ignore_ascii_case(family));
+    let Some(best) = own().map(|f| rank(f.1)).min() else { return vec![] };
+    own().rev().filter(|f| rank(f.1) == best).map(|f| f.0).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dobor_grubosci_i_stylu() {
+        let face = |weight, italic: bool| WebFace {
+            family: "A".into(),
+            sources: vec![],
+            weight,
+            upright: !italic,
+            italic,
+            stretch: (100.0, 100.0),
+            ranges: vec![],
+            display: Display::Swap,
+            tune: Tune::default(),
+        };
+        let faces = [face((300, 300), false), face((400, 400), false), face((700, 700), false), face((400, 400), true), face((400, 400), false)];
+        let pick = |weight, italic| choose(&faces, "a", &Spec { families: &[], size: 16.0, weight, italic });
+        assert_eq!(pick(400, false), [4, 1], "ostatnia reguła ma pierwszeństwo");
+        assert_eq!(pick(500, false), [4, 1]);
+        assert_eq!(pick(600, false), [2]);
+        assert_eq!(pick(900, false), [2]);
+        assert_eq!(pick(200, false), [0]);
+        assert_eq!(pick(350, false), [0]);
+        assert_eq!(pick(700, true), [3], "styl jest ważniejszy od grubości");
+        let ranged = [face((100, 450), false), face((500, 900), false)];
+        assert_eq!(choose(&ranged, "A", &Spec { families: &[], size: 16.0, weight: 460, italic: false }), [1]);
+        assert!(choose(&faces, "B", &Spec { families: &[], size: 16.0, weight: 400, italic: false }).is_empty());
+    }
+}

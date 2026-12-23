@@ -13,7 +13,7 @@ use rf_layout::{Frag, Tree};
 use rf_text::{Bitmap, Fonts, Run};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 /// Widoczny fragment strony.
@@ -36,6 +36,8 @@ pub struct Frame {
 pub struct Glyphs {
     index: HashMap<(u32, u16, u32, u8), Option<u32>>,
     list: Vec<Bitmap>,
+    /// Fonty ze stron, których glify są w pamięci.
+    web: Vec<Weak<dyn AsRef<[u8]> + Send + Sync>>,
 }
 
 const BAND: usize = 64;
@@ -410,9 +412,21 @@ impl Glyphs {
     fn get(&mut self, fonts: &Fonts, run: &Run, glyph: u16, size: f32, sub: u8) -> Option<u32> {
         *self.index.entry((run.face.id, glyph, size.to_bits(), sub)).or_insert_with(|| {
             let b = fonts.rasterize(&run.face, glyph, size, sub as f32 / 4.0).filter(|b| b.width > 0)?;
+            if let Some(d) = run.face.web_data().map(Arc::downgrade)
+                && !self.web.iter().any(|w| w.ptr_eq(&d))
+            {
+                self.web.push(d);
+            }
             self.list.push(b);
             Some(self.list.len() as u32 - 1)
         })
+    }
+
+    /// Po zamknięciu strony z własnymi fontami usuwa wszystkie glify. Odtworzenie potrzebnych trwa ułamek klatki.
+    fn sweep(&mut self) {
+        if self.web.iter().any(|w| w.strong_count() == 0) {
+            *self = Glyphs::default();
+        }
     }
 
     pub fn bytes(&self) -> usize {
@@ -660,6 +674,7 @@ fn sample(data: &[u32], w: i32, h: i32, x: f32, y: f32, extend: bool) -> u32 {
 
 /// Rysuje widoczną część strony do `frame`.
 pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view: View, frame: &mut Frame) {
+    glyphs.sweep();
     let k = view.scale;
     let screen = [k, 0.0, 0.0, k, 0.0, 0.0];
     let page = [k, 0.0, 0.0, k, -(view.scroll.0 * k).round(), -(view.scroll.1 * k).round()];
