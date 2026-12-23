@@ -542,7 +542,9 @@ fn przerwanie_konczy_tylko_wlasne_strumienie() {
         s.answer(first, &[], "ok");
         let mut open = Vec::new();
         for _ in 0..3 {
-            let (id, fields, _) = s.request().unwrap();
+            // Bez czekania na treść, bo przed nią mogą przyjść nagłówki innego żądania.
+            let (_, _, id, block) = s.wait(kind::HEADERS).unwrap();
+            let fields = s.decoder.decode(&block, 1 << 20).unwrap();
             s.head(id, 0, &[(":status", "200")]);
             s.send(kind::DATA, 0, id, b"poczatek");
             let path = find(&fields, ":path").unwrap().to_owned();

@@ -64,11 +64,11 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     (base, log)
 }
 
-/// Obraz PNG 1200 na 1200, którego kolor wynika z numeru. Inna nazwa daje plik ucięty w połowie.
+/// Obraz PNG 600 na 600, którego kolor wynika z numeru. Inna nazwa daje plik ucięty w połowie.
 fn picture(name: &str) -> Vec<u8> {
     let i: u8 = name.parse().unwrap_or(0);
     let mut out = Vec::new();
-    image::RgbImage::from_pixel(1200, 1200, image::Rgb([i * 5, 100, 200])).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    image::RgbImage::from_pixel(600, 600, image::Rgb([i * 5, 100, 200])).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
     out.truncate(if name.parse::<u8>().is_ok() { out.len() } else { out.len() / 2 });
     out
 }

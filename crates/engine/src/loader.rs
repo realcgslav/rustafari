@@ -90,6 +90,8 @@ struct Queue {
     pages: HashMap<u64, Arc<Cancel>>,
     idle: usize,
     threads: usize,
+    /// Jakiś wątek został już wezwany, ale jeszcze nie wziął pracy.
+    called: bool,
 }
 
 /// Skąd wziąć następną pracę.
@@ -250,10 +252,14 @@ impl Shared {
 
     /// Budzi albo tworzy wątek, jeśli jest praca do zaczęcia. Każdy, kto zaczyna, woła to dla następnej.
     fn staff(self: &Arc<Self>, q: &mut Queue) {
-        if self.pick(q).is_none() {
-        } else if q.idle > 0 {
+        if q.called || self.pick(q).is_none() {
+            return;
+        }
+        if q.idle > 0 {
+            q.called = true;
             self.ready.notify_one();
         } else if q.threads < THREADS {
+            q.called = true;
             q.threads += 1;
             let shared = self.clone();
             std::thread::spawn(move || shared.work());
@@ -262,12 +268,14 @@ impl Shared {
 
     fn work(self: Arc<Self>) {
         let mut q = self.queue.lock().unwrap();
+        q.called = false;
         loop {
             let Some(task) = self.pick(&q).and_then(|p| q.take(p)) else {
                 q.idle += 1;
                 let (guard, rest) = self.ready.wait_timeout(q, REST).unwrap();
                 q = guard;
                 q.idle -= 1;
+                q.called = false;
                 if rest.timed_out() && self.pick(&q).is_none() {
                     q.threads -= 1;
                     return;
