@@ -876,7 +876,7 @@ fn arrays(vm: &mut Vm) {
                 let (o, n) = this(vm, a, "join")?;
                 let sep = a.at(vm, 0);
                 let sep = if sep.is_undefined() { vm.heap.str_from(",") } else { vm.to_str(sep)? };
-                array::join(vm, o, n as f64, sep, false)
+                array::join(vm, o, n as f64, sep, None)
             }),
             ("entries", 0, |vm, a| iter(vm, a, "entries", 2)),
             ("keys", 0, |vm, a| iter(vm, a, "keys", 0)),
@@ -960,7 +960,7 @@ fn arrays(vm: &mut Vm) {
             ("toLocaleString", 0, |vm, a| {
                 let (o, n) = this(vm, a, "toLocaleString")?;
                 let sep = vm.heap.str_from(",");
-                array::join(vm, o, n as f64, sep, true)
+                array::join(vm, o, n as f64, sep, Some([a.at(vm, 0), a.at(vm, 1)]))
             }),
             ("toReversed", 0, |vm, a| {
                 let (o, n) = this(vm, a, "toReversed")?;
@@ -1494,10 +1494,11 @@ fn atomics(vm: &mut Vm) {
             }),
             ("sub", 3, |vm, a| modify(vm, a, |x, y| x.wrapping_sub(y))),
             ("wait", 4, |vm, a| {
-                let (o, i) = atomic_at(vm, a, true)?;
-                if !vm.view(o).and_then(|t| vm.buf(t.buf)).is_some_and(|b| b.shared) {
+                let view = a.at(vm, 0).as_obj().and_then(|o| vm.view(o));
+                if !view.and_then(|t| vm.buf(t.buf)).is_some_and(|b| b.shared) {
                     return Err(vm.type_error("Atomics.wait requires a shared typed array"));
                 }
+                let (o, i) = atomic_at(vm, a, true)?;
                 let e = elem(vm, o);
                 let want = integer_raw(vm, e, a.at(vm, 2))?;
                 let t = vm.to_number(a.at(vm, 3))?;

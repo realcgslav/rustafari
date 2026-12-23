@@ -63,7 +63,7 @@ pub(crate) fn init(vm: &mut Vm) {
                 let (o, n) = this_len(vm, a)?;
                 let sep = a.at(vm, 0);
                 let sep = if sep.is_undefined() { vm.heap.str_from(",") } else { vm.to_str(sep)? };
-                join(vm, o, n, sep, false)
+                join(vm, o, n, sep, None)
             }),
             ("keys", 0, |vm, a| iterator(vm, a, 0)),
             ("entries", 0, |vm, a| iterator(vm, a, 2)),
@@ -127,7 +127,7 @@ pub(crate) fn init(vm: &mut Vm) {
             ("toLocaleString", 0, |vm, a| {
                 let (o, n) = this_len(vm, a)?;
                 let sep = vm.heap.str_from(",");
-                join(vm, o, n, sep, true)
+                join(vm, o, n, sep, Some([a.at(vm, 0), a.at(vm, 1)]))
             }),
             ("with", 2, |vm, a| {
                 let (o, n) = this_len(vm, a)?;
@@ -1003,7 +1003,7 @@ fn reduce(vm: &mut Vm, a: Args, right: bool) -> JsResult {
     }
     acc.ok_or_else(|| vm.type_error("Reduce of empty array with no initial value"))
 }
-pub(crate) fn join(vm: &mut Vm, o: ObjId, n: f64, sep: StrId, locale: bool) -> JsResult {
+pub(crate) fn join(vm: &mut Vm, o: ObjId, n: f64, sep: StrId, locale: Option<[Value; 2]>) -> JsResult {
     // Tablica zawierająca samą siebie daje w tym miejscu pusty napis.
     if vm.join_stack.contains(&o) {
         return Ok(Value::str(atoms::empty.str()));
@@ -1014,7 +1014,7 @@ pub(crate) fn join(vm: &mut Vm, o: ObjId, n: f64, sep: StrId, locale: bool) -> J
     vm.join_stack.pop();
     r
 }
-fn join_inner(vm: &mut Vm, o: ObjId, n: f64, sep: StrId, locale: bool) -> JsResult {
+fn join_inner(vm: &mut Vm, o: ObjId, n: f64, sep: StrId, locale: Option<[Value; 2]>) -> JsResult {
     let sep = vm.heap.str(sep);
     let mut b = StrBuf::new();
     let mut i = 0.0;
@@ -1024,10 +1024,10 @@ fn join_inner(vm: &mut Vm, o: ObjId, n: f64, sep: StrId, locale: bool) -> JsResu
         }
         let mut v = get(vm, o, i)?;
         if !v.is_nullish() {
-            if locale {
+            if let Some(args) = locale {
                 let k = vm.key("toLocaleString");
                 let f = vm.get_v(v, k)?;
-                v = vm.call(f, v, &[])?;
+                v = vm.call(f, v, &args)?;
             }
             let s = vm.to_str(v)?;
             b.push_view(vm.heap.flat(s));

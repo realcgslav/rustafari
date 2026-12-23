@@ -349,12 +349,18 @@ fn some(s: impl Into<String>) -> Option<String> {
 fn joined(p: Vec<Part>) -> String {
     p.into_iter().map(|x| x.1).collect()
 }
-fn to_parts(vm: &mut Vm, p: Vec<Part>) -> Value {
+fn to_parts(vm: &mut Vm, p: Vec<Part>, unit: Option<&str>) -> Value {
     let mut out = Vec::new();
     for (t, s) in p {
+        let literal = t == "literal";
         let (kt, kv) = (vm.key("type"), atoms::value);
         let (t, s) = (vm.string(t), vm.string(s));
-        out.push(vm.object_with(&[(kt, t), (kv, s)]).into());
+        let o = vm.object_with(&[(kt, t), (kv, s)]);
+        if let Some(u) = unit.filter(|_| !literal) {
+            let (k, u) = (vm.key("unit"), vm.string(u));
+            vm.heap.add_prop(o, k, u, WEC);
+        }
+        out.push(o.into());
     }
     vm.new_array(out).into()
 }
@@ -1580,6 +1586,7 @@ fn list_parts(l: &Lang, kind: u8, style: u8, items: Vec<String>) -> Vec<Part> {
     let word = if kind == 1 { l.or } else { l.and };
     let last = match (kind, style) {
         (2, 1) => " ".into(),
+        (2, _) if l.code == "es" => " y ".into(),
         (2, _) => ", ".into(),
         (0, 1) if en => ", ".into(),
         (0, 0) if en => if n > 2 { ", & ".into() } else { " & ".into() },
@@ -1675,11 +1682,16 @@ fn list_items(vm: &mut Vm, v: Value) -> JsResult<Vec<String>> {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for x in vm.collect_iter(v)? {
+    let mut it = vm.iter_open(v)?;
+    while let Some(x) = vm.iter_next(&mut it)? {
         match x.as_str() {
             Some(s) => out.push(vm.text(s)),
-            None => return Err(vm.type_error("Iterable yielded a non-String value")),
+            None => {
+                let e = vm.type_error("Iterable yielded a non-String value");
+                return Err(vm.close_with(&it, e));
+            }
         }
+        vm.tick()?;
     }
     Ok(out)
 }
@@ -1690,7 +1702,7 @@ fn list_of(vm: &mut Vm, a: Args) -> JsResult<Vec<Part>> {
         _ => Err(vm.incompatible("Intl.ListFormat method", a.this)),
     }
 }
-fn relative_of(vm: &mut Vm, a: Args) -> JsResult<Vec<Part>> {
+fn relative_of(vm: &mut Vm, a: Args) -> JsResult<(Vec<Part>, usize)> {
     if !matches!(data(vm, a.this).map(|d| &d.kind), Some(IntlKind::Relative { .. })) {
         return Err(vm.incompatible("Intl.RelativeTimeFormat method", a.this));
     }
@@ -1703,8 +1715,8 @@ fn relative_of(vm: &mut Vm, a: Args) -> JsResult<Vec<Part>> {
         return Err(vm.range_error(&format!("Invalid unit argument for format() '{u}'")));
     };
     match data(vm, a.this).map(|d| &d.kind) {
-        Some(IntlKind::Relative { style, auto, fmt }) => Ok(relative(vm, fmt, v, i, *auto, *style)),
-        _ => Ok(Vec::new()),
+        Some(IntlKind::Relative { style, auto, fmt }) => Ok((relative(vm, fmt, v, i, *auto, *style), i)),
+        _ => Ok((Vec::new(), i)),
     }
 }
 fn plural_of(vm: &mut Vm, a: Args, v: Value) -> JsResult<&'static str> {
@@ -1825,7 +1837,7 @@ pub(crate) fn init(vm: &mut Vm) {
         &[
             ("formatToParts", 1, |vm, a| {
                 let p = number_parts(vm, a.this, a.at(vm, 0))?;
-                Ok(to_parts(vm, p))
+                Ok(to_parts(vm, p, None))
             }),
             ("formatRange", 2, |vm, a| {
                 let (x, y) = (number_parts(vm, a.this, a.at(vm, 0))?, number_parts(vm, a.this, a.at(vm, 1))?);
@@ -1833,7 +1845,7 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("formatRangeToParts", 2, |vm, a| {
                 let (x, y) = (number_parts(vm, a.this, a.at(vm, 0))?, number_parts(vm, a.this, a.at(vm, 1))?);
-                Ok(to_parts(vm, range(x, y)))
+                Ok(to_parts(vm, range(x, y), None))
             }),
         ],
     );
@@ -1856,7 +1868,7 @@ pub(crate) fn init(vm: &mut Vm) {
         &[
             ("formatToParts", 1, |vm, a| {
                 let p = date_parts(vm, a.this, a.at(vm, 0))?;
-                Ok(to_parts(vm, p))
+                Ok(to_parts(vm, p, None))
             }),
             ("formatRange", 2, |vm, a| {
                 let (x, y) = (date_parts(vm, a.this, a.at(vm, 0))?, date_parts(vm, a.this, a.at(vm, 1))?);
@@ -1864,7 +1876,7 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("formatRangeToParts", 2, |vm, a| {
                 let (x, y) = (date_parts(vm, a.this, a.at(vm, 0))?, date_parts(vm, a.this, a.at(vm, 1))?);
-                Ok(to_parts(vm, range(x, y)))
+                Ok(to_parts(vm, range(x, y), None))
             }),
         ],
     );
@@ -1873,6 +1885,7 @@ pub(crate) fn init(vm: &mut Vm) {
         vm.need_new(&a, "Intl.PluralRules")?;
         let t = resolve(vm, a.at(vm, 0))?;
         let o = options(vm, a.at(vm, 1))?;
+        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
         let ordinal = choice(vm, o, "type", &["cardinal", "ordinal"])? == Some(1);
         let mut f = NumberFormat::plain(lang(&t.base()), 0, 3);
         f.digits(vm, o, 0, 3)?;
@@ -1897,6 +1910,7 @@ pub(crate) fn init(vm: &mut Vm) {
         vm.need_new(&a, "Intl.RelativeTimeFormat")?;
         let t = resolve(vm, a.at(vm, 0))?;
         let o = options(vm, a.at(vm, 1))?;
+        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
         let style = choice(vm, o, "style", &WIDTHS)?.unwrap_or(2);
         let auto = choice(vm, o, "numeric", &["always", "auto"])? == Some(1);
         let fmt = Box::new(NumberFormat::plain(lang(&t.base()), 0, 3));
@@ -1906,12 +1920,12 @@ pub(crate) fn init(vm: &mut Vm) {
         p,
         &[
             ("format", 2, |vm, a| {
-                let p = relative_of(vm, a)?;
+                let (p, _) = relative_of(vm, a)?;
                 text(vm, p)
             }),
             ("formatToParts", 2, |vm, a| {
-                let p = relative_of(vm, a)?;
-                Ok(to_parts(vm, p))
+                let (p, u) = relative_of(vm, a)?;
+                Ok(to_parts(vm, p, Some(REL_UNITS[u])))
             }),
         ],
     );
@@ -1920,6 +1934,7 @@ pub(crate) fn init(vm: &mut Vm) {
         vm.need_new(&a, "Intl.ListFormat")?;
         let t = resolve(vm, a.at(vm, 0))?;
         let o = options(vm, a.at(vm, 1))?;
+        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
         let kind = choice(vm, o, "type", &["conjunction", "disjunction", "unit"])?.unwrap_or(0);
         let style = choice(vm, o, "style", &WIDTHS)?.unwrap_or(2);
         make(vm, a, I::ListFormatProto, t.base(), IntlKind::List { kind, style })
@@ -1933,7 +1948,7 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("formatToParts", 1, |vm, a| {
                 let p = list_of(vm, a)?;
-                Ok(to_parts(vm, p))
+                Ok(to_parts(vm, p, None))
             }),
         ],
     );
@@ -1942,6 +1957,7 @@ pub(crate) fn init(vm: &mut Vm) {
         vm.need_new(&a, "Intl.Segmenter")?;
         let t = resolve(vm, a.at(vm, 0))?;
         let o = options(vm, a.at(vm, 1))?;
+        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
         let k = choice(vm, o, "granularity", &["grapheme", "word", "sentence"])?.unwrap_or(0);
         make(vm, a, I::SegmenterProto, t.base(), IntlKind::Segmenter(k))
     });
@@ -2013,6 +2029,7 @@ pub(crate) fn init(vm: &mut Vm) {
             }
         };
         let o = options(vm, a.at(vm, 1))?;
+        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
         for (name, slot) in [("language", &mut t.lang), ("script", &mut t.script), ("region", &mut t.region)] {
             if let Some(s) = text_opt(vm, o, name)? {
                 *slot = s;
