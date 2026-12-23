@@ -1,0 +1,501 @@
+//! Pismo pionowe.
+//!
+//! Układ zna tylko wiersze poziome: `x` biegnie wzdłuż wiersza, a `y` w poprzek. Kawałek strony o jednym kierunku pisma
+//! (obszar) dostaje więc style z zamienionymi osiami, układa się jak zwykle, a na końcu jego współrzędne wracają na ekran.
+//! Element o innym kierunku pisma niż otoczenie dzielimy na dwa pudełka: zewnętrzne (`Kind::Turn`) należy do otoczenia
+//! i ma ramki, marginesy i rozmiar, a wewnętrzne układa treść w swoim obszarze.
+
+use crate::{
+    block::Layout,
+    inline::Frag,
+    tree::{Box, Edges, Id, Kind, Tree},
+};
+use rf_css::{
+    Len, Style,
+    style::{Display, Float, Overflow, Position, Size, TextOrientation, WritingMode},
+};
+use std::{collections::HashMap, rc::Rc};
+
+/// Zamiana osi, a po niej odbicia.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Turn {
+    pub swap: bool,
+    flip_x: bool,
+    flip_y: bool,
+}
+
+impl Turn {
+    /// Jak współrzędne obszaru przechodzą na ekran.
+    pub(crate) fn of(m: WritingMode) -> Turn {
+        let (flip_x, flip_y) = (matches!(m, WritingMode::VerticalRl | WritingMode::SidewaysRl), m == WritingMode::SidewaysLr);
+        Turn { swap: m.vertical(), flip_x, flip_y }
+    }
+
+    /// Najpierw `self`, a potem `next`.
+    pub(crate) fn then(self, next: Turn) -> Turn {
+        let (x, y) = if next.swap { (self.flip_y, self.flip_x) } else { (self.flip_x, self.flip_y) };
+        Turn { swap: self.swap != next.swap, flip_x: x != next.flip_x, flip_y: y != next.flip_y }
+    }
+
+    pub fn inverse(self) -> Turn {
+        let (flip_x, flip_y) = if self.swap { (self.flip_y, self.flip_x) } else { (self.flip_x, self.flip_y) };
+        Turn { flip_x, flip_y, ..self }
+    }
+
+    /// Punkt po obrocie wokół początku układu.
+    pub fn point(self, (x, y): (f32, f32)) -> (f32, f32) {
+        let (x, y) = if self.swap { (y, x) } else { (x, y) };
+        (if self.flip_x { -x } else { x }, if self.flip_y { -y } else { y })
+    }
+
+    /// Prostokąt po obrocie: położenie i rozmiar.
+    pub fn rect(self, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+        let (a, b) = (self.point((x, y)), self.point((x + w, y + h)));
+        (a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs())
+    }
+
+    /// Położenie treści w pudełku mierzone wzdłuż i w poprzek wierszy: krawędzie z ekranu wracają do obszaru.
+    pub fn back(self, e: Edges) -> Edges {
+        self.inverse().edges(e)
+    }
+
+    /// Na którą krawędź ekranu trafia krawędź obszaru. Kolejność: góra, prawo, dół, lewo.
+    pub fn side(self, i: usize) -> usize {
+        match self.point([(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)][i]) {
+            (_, y) if y < 0.0 => 0,
+            (x, _) if x > 0.0 => 1,
+            (_, y) if y > 0.0 => 2,
+            _ => 3,
+        }
+    }
+
+    fn edges(self, e: Edges) -> Edges {
+        let from = [e.top, e.right, e.bottom, e.left];
+        let mut to = [0.0; 4];
+        (0..4).for_each(|i| to[self.side(i)] = from[i]);
+        Edges { top: to[0], right: to[1], bottom: to[2], left: to[3] }
+    }
+}
+
+/// Położenie obszaru: obrót i przesunięcie.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Space {
+    turn: Turn,
+    at: (f32, f32),
+}
+
+impl Space {
+    /// Obszar, który wypełnia prostokąt `(x, y, w, h)`.
+    pub fn filling(turn: Turn, (x, y, w, h): (f32, f32, f32, f32)) -> Space {
+        Space { turn, at: (if turn.flip_x { x + w } else { x }, if turn.flip_y { y + h } else { y }) }
+    }
+
+    fn then(self, next: Space) -> Space {
+        Space { turn: self.turn.then(next.turn), at: next.point(self.at) }
+    }
+
+    fn inverse(self) -> Space {
+        let turn = self.turn.inverse();
+        let (x, y) = turn.point(self.at);
+        Space { turn, at: (-x, -y) }
+    }
+
+    fn point(self, p: (f32, f32)) -> (f32, f32) {
+        let (x, y) = self.turn.point(p);
+        (x + self.at.0, y + self.at.1)
+    }
+
+    pub fn rect(self, r: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.turn.rect(r);
+        (x + self.at.0, y + self.at.1, w, h)
+    }
+}
+
+/// Obrót, który przenosi wiersze na ekran: pismo leży na prawym boku, a w `sideways-lr` na lewym.
+/// W gotowym układzie współrzędne wierszy są zapisane przed tym obrotem, więc tekst zawsze biegnie w prawo, a litery stoją w górę.
+fn rotation(m: WritingMode) -> Turn {
+    Turn::of(if m == WritingMode::SidewaysLr { m } else { WritingMode::VerticalRl })
+}
+
+impl Tree {
+    /// Jak wiersze pudełka przechodzą na ekran. W piśmie poziomym nic nie zmienia.
+    pub fn turn(&self, id: Id) -> Turn {
+        let m = if self.vertical { self.boxes[id].style.writing_mode } else { WritingMode::Horizontal };
+        if m.vertical() { rotation(m) } else { Turn::default() }
+    }
+
+    /// Kierunek pisma całej strony pochodzi z `<body>`, a gdy go nie ma, z `<html>`.
+    pub(crate) fn principal(&self, body: impl Fn(&Box) -> bool) -> (WritingMode, bool) {
+        let root = &self.boxes[self.root];
+        let source = root.children.iter().map(|&c| &self.boxes[c]).find(|b| body(b)).unwrap_or(root);
+        (source.style.writing_mode, source.style.rtl)
+    }
+
+    /// Dzieli na dwa pudełka każdy element, który pisze w innym kierunku niż obszar `mode`, w którym leży.
+    pub(crate) fn split(&mut self, id: Id, mode: WritingMode) {
+        let own = self.boxes[id].style.writing_mode;
+        let mut inside = mode;
+        if own != mode && id != self.root {
+            let turn = Turn::of(own).then(Turn::of(mode).inverse());
+            match self.boxes[id].kind {
+                Kind::Block | Kind::Lines | Kind::Flex | Kind::Grid => {
+                    let kind = std::mem::replace(&mut self.boxes[id].kind, Kind::Turn(turn));
+                    let style = Rc::new(contents(&self.boxes[id].style, &kind));
+                    let children = std::mem::take(&mut self.boxes[id].children);
+                    let marker = self.boxes[id].marker.take();
+                    let inner = self.add(style, kind, children);
+                    self.boxes[inner].marker = marker;
+                    self.boxes[id].children = vec![inner];
+                    return self.split(inner, own);
+                }
+                Kind::Table => {
+                    let style = self.boxes[id].style.clone();
+                    let (outer, inner) = table(&style);
+                    self.boxes[id].kind = Kind::Turn(turn);
+                    self.boxes[id].style = Rc::new(outer);
+                    let children = std::mem::take(&mut self.boxes[id].children);
+                    let inner = self.add(Rc::new(inner), Kind::Table, children);
+                    self.boxes[inner].node = self.boxes[id].node;
+                    self.boxes[id].children = vec![inner];
+                    return self.split(inner, own);
+                }
+                Kind::Cell { .. } if !self.boxes[id].children.is_empty() => {
+                    // Komórka należy do tabeli, więc obraca się tylko jej treść.
+                    let style = Rc::new(Style::anonymous(&self.boxes[id].style, Display::FlowRoot));
+                    let children = std::mem::take(&mut self.boxes[id].children);
+                    let inner = self.add(style.clone(), Kind::Block, children);
+                    let outer = self.add(style, Kind::Turn(turn), vec![inner]);
+                    self.boxes[id].children = vec![outer];
+                    return self.split(inner, own);
+                }
+                // Pudełko w obszarze korzenia, który przejął kierunek od `<body>`, albo część tabeli.
+                _ => {}
+            }
+        }
+        if let Kind::Turn(_) = self.boxes[id].kind {
+            inside = own;
+        }
+        for i in 0..self.boxes[id].children.len() {
+            self.split(self.boxes[id].children[i], inside);
+        }
+    }
+}
+
+/// Styl wewnętrznego pudełka: to, co wpływa na układ treści, bez ramek, rozmiaru i położenia.
+fn contents(s: &Style, kind: &Kind) -> Style {
+    let display = match kind {
+        Kind::Flex => Display::Flex,
+        Kind::Grid => Display::Grid,
+        _ => Display::FlowRoot,
+    };
+    let base = Style::anonymous(s, display);
+    // Wielokropek i skracanie wierszy działają tylko w pudełku, które przycina treść.
+    let cut = s.overflow_hidden() && (s.ellipsis || s.line_clamp > 0);
+    macro_rules! keep {
+        ($($f:ident)*) => { Style { $($f: s.$f.clone(),)* overflow_x: if cut { Overflow::Clip } else { Overflow::Visible }, overflow_y: Overflow::Visible, ..base } };
+    }
+    keep!(ellipsis line_clamp flex_direction flex_wrap justify_content justify_items align_content align_items row_gap column_gap
+        grid_columns grid_rows grid_areas grid_auto_columns grid_auto_rows grid_flow)
+}
+
+/// Tabela sama maluje swoje ramki, bo mogą być wspólne z komórkami. Zewnętrzne pudełko przejmuje tylko położenie i rozmiar.
+fn table(s: &Style) -> (Style, Style) {
+    let zero = Size::Len(Len::ZERO);
+    let display = if s.display == Display::InlineTable { Display::InlineBlock } else { Display::FlowRoot };
+    let mut outer = Style::anonymous(s, display);
+    let mut inner = s.clone();
+    macro_rules! take {
+        ($($f:ident = $v:expr),*) => { $(outer.$f = std::mem::replace(&mut inner.$f, $v);)* };
+    }
+    take!(
+        position = Position::Static, float = Float::None, clear = rf_css::style::Clear::None, z_index = None, order = 0,
+        top = Size::Auto, right = Size::Auto, bottom = Size::Auto, left = Size::Auto,
+        margin_top = zero.clone(), margin_right = zero.clone(), margin_bottom = zero.clone(), margin_left = zero,
+        width = Size::Auto, height = Size::Auto, min_width = Size::Auto, min_height = Size::Auto, max_width = Size::Auto, max_height = Size::Auto,
+        align_self = rf_css::style::Align::Auto, justify_self = rf_css::style::Align::Auto, vertical_align = rf_css::style::VAlign::Baseline
+    );
+    outer.border_box = true;
+    if !s.border_box {
+        // Rozmiar tabeli liczony bez ramek trzeba o nie powiększyć.
+        let h = Len::px(s.border_left_width + s.border_right_width).add(s.padding_left.clone()).add(s.padding_right.clone());
+        let v = Len::px(s.border_top_width + s.border_bottom_width).add(s.padding_top.clone()).add(s.padding_bottom.clone());
+        for (z, extra) in [(&mut outer.width, &h), (&mut outer.min_width, &h), (&mut outer.max_width, &h), (&mut outer.height, &v), (&mut outer.min_height, &v), (&mut outer.max_height, &v)] {
+            if let Size::Len(l) = &mut *z {
+                *z = Size::Len(l.clone().add(extra.clone()));
+            }
+        }
+    }
+    (outer, inner)
+}
+
+/// Styl z osiami obszaru, w którym leży pudełko.
+fn recast(s: &Style, mode: WritingMode) -> Style {
+    let t = Turn::of(mode);
+    let mut out = s.clone();
+    out.writing_mode = mode;
+    if s.rare.text_orientation == TextOrientation::Upright && matches!(mode, WritingMode::VerticalRl | WritingMode::VerticalLr) {
+        // Znaki stojące prosto zawsze idą z góry na dół.
+        out.rtl = false;
+    }
+    if !t.swap {
+        return out;
+    }
+    macro_rules! sides {
+        ($($top:ident $right:ident $bottom:ident $left:ident)*) => { $(
+            let from = [&s.$top, &s.$right, &s.$bottom, &s.$left];
+            (out.$top, out.$right, out.$bottom, out.$left) = (from[t.side(0)].clone(), from[t.side(1)].clone(), from[t.side(2)].clone(), from[t.side(3)].clone());
+        )* };
+    }
+    sides!(
+        top right bottom left margin_top margin_right margin_bottom margin_left padding_top padding_right padding_bottom padding_left
+        border_top_width border_right_width border_bottom_width border_left_width
+        border_top_style border_right_style border_bottom_style border_left_style
+        border_top_color border_right_color border_bottom_color border_left_color
+    );
+    (out.width, out.height) = (s.height.clone(), s.width.clone());
+    (out.min_width, out.min_height) = (s.min_height.clone(), s.min_width.clone());
+    (out.max_width, out.max_height) = (s.max_height.clone(), s.max_width.clone());
+    (out.overflow_x, out.overflow_y) = (s.overflow_y, s.overflow_x);
+    out.aspect_ratio = s.aspect_ratio.map(|r| 1.0 / r);
+    out
+}
+
+/// Style sprzed zamiany osi. Po ułożeniu strony wracają do pudełek, bo malowanie potrzebuje prawdziwych.
+#[derive(Default)]
+pub(crate) struct Recast {
+    original: Vec<(Id, Rc<Style>)>,
+    /// Zamienione style, wspólne dla pudełek, które dzieliły też oryginał.
+    done: HashMap<(*const Style, WritingMode), Rc<Style>>,
+    /// Miejsce wzdłuż wiersza dla elementu, który pisze w poprzek otoczenia, gdy otoczenie nie ma ustalonej wysokości.
+    room: HashMap<Id, f32>,
+    /// Ostatnie zlecenie dla wnętrza: długość wiersza i narzucona wysokość.
+    laid: HashMap<Id, (f32, Option<f32>)>,
+    /// Wnętrze elementu z `position`, które jest właśnie kończone. Obszary siatki odnoszą się wtedy do tego elementu.
+    pub inner: Option<Id>,
+}
+
+impl Layout<'_> {
+    /// Zamienia osie w stylach poddrzewa `id`, które leży w obszarze `mode`. `port` to rozmiar okna albo najbliższego
+    /// przewijanego przodka o znanym rozmiarze, w osiach ekranu.
+    pub(crate) fn recast(&mut self, id: Id, mode: WritingMode, port: (f32, f32)) {
+        let style = self.tree.boxes[id].style.clone();
+        let new = self.turned.done.entry((Rc::as_ptr(&style), mode)).or_insert_with(|| if mode == style.writing_mode && !mode.vertical() { style.clone() } else { Rc::new(recast(&style, mode)) }).clone();
+        let b = &mut self.tree.boxes[id];
+        b.style = new;
+        if mode.vertical() {
+            b.natural = b.natural.map(|(w, h)| (h, w));
+        }
+        let mut port = port;
+        if !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) && style.overflow_hidden() && style.overflow_x != Overflow::Clip {
+            let fixed = |z: &Size| if let Size::Len(l) = z { l.resolve_opt(None) } else { None };
+            let limit = |size: &Size, max: &Size, min: &Size, port: f32| fixed(size).or(fixed(max)).map_or(port, |v| v.max(fixed(min).unwrap_or(0.0)).min(port));
+            port = (limit(&style.width, &style.max_width, &style.min_width, port.0), limit(&style.height, &style.max_height, &style.min_height, port.1));
+        }
+        let mut inside = mode;
+        if let Kind::Turn(t) = b.kind {
+            let inner = b.children[0];
+            inside = self.tree.boxes[inner].style.writing_mode;
+            if t.swap {
+                self.turned.room.insert(id, if inside.vertical() { port.1 } else { port.0 });
+            }
+        }
+        self.turned.original.push((id, style));
+        for i in 0..self.tree.boxes[id].children.len() {
+            self.recast(self.tree.boxes[id].children[i], inside, port);
+        }
+    }
+
+    /// Oddaje pudełkom style w osiach ekranu.
+    pub(crate) fn restore(&mut self) {
+        for (id, style) in std::mem::take(&mut self.turned.original) {
+            let b = &mut self.tree.boxes[id];
+            let mode = std::mem::replace(&mut b.style, style).writing_mode;
+            if !b.lines.is_empty() && b.style.writing_mode != mode {
+                // Wiersze `<html>` biegną tak, jak chce `<body>`.
+                Rc::make_mut(&mut b.style).writing_mode = mode;
+            }
+        }
+    }
+
+    /// Przygotowuje całą stronę: dzieli pudełka, zamienia osie i podaje kierunek pisma strony.
+    pub(crate) fn turn_page(&mut self) -> Turn {
+        if !self.tree.vertical {
+            return Turn::default();
+        }
+        let (root, doc) = (self.tree.root, self.doc);
+        let (mode, rtl) = self.tree.principal(|b| b.node.is_some_and(|n| doc.is_html(n, "body")));
+        self.tree.split(root, mode);
+        self.recast(root, mode, self.viewport);
+        Rc::make_mut(&mut self.tree.boxes[root].style).rtl = rtl;
+        let turn = Turn::of(mode);
+        if turn.swap {
+            self.space = Some(Space::filling(turn, (0.0, 0.0, self.viewport.0, self.viewport.1)));
+        }
+        turn
+    }
+
+    /// Przygotowuje przeliczany kawałek strony, który leży w piśmie poziomym.
+    pub(crate) fn turn_part(&mut self, id: Id) {
+        self.tree.split(id, WritingMode::Horizontal);
+        self.recast(id, WritingMode::Horizontal, self.viewport);
+    }
+
+    /// Długość wiersza w elemencie, który pisze w poprzek otoczenia i nie ma podanej wysokości: tyle, ile zajmuje treść,
+    /// ale nie więcej niż miejsce w kontenerze.
+    fn turned_line(&mut self, id: Id, base_h: Option<f32>) -> f32 {
+        let b = &self.tree.boxes[id];
+        let (inner, extra, margin) = (b.children[0], b.border.v() + b.padding.v(), b.margin.v());
+        let get = |z: &Size| if let (Size::Len(l), Some(h)) = (z, base_h) { l.resolve(h) } else { 0.0 };
+        let inset = if self.tree.is_out_of_flow(id) { get(&b.style.top) + get(&b.style.bottom) } else { 0.0 };
+        let room = base_h.map(|h| h - inset).or_else(|| self.turned.room.get(&id).copied()).unwrap_or(self.viewport.1);
+        let line = self.fit_content(inner, (room - margin - extra).max(0.0));
+        self.clamp_height(id, line + extra, base_h) - extra
+    }
+
+    /// Układa wnętrze elementu, który pisze w poprzek otoczenia. Powtórzone zlecenie nic nie kosztuje,
+    /// bo inaczej każde zagnieżdżenie podwajałoby pracę.
+    fn lay_inner(&mut self, inner: Id, line: f32, height: Option<f32>) {
+        if self.turned.laid.insert(inner, (line, height)) != Some((line, height)) {
+            self.layout_forced(inner, line, None, line, height);
+        }
+    }
+
+    /// Układa treść elementu `Kind::Turn` w podanym miejscu i zwraca jej wysokość w osiach otoczenia.
+    pub(crate) fn layout_turned(&mut self, id: Id, turn: Turn, width: f32, height: Option<f32>, base_h: Option<f32>) -> f32 {
+        let inner = self.tree.boxes[id].children[0];
+        if !turn.swap {
+            self.layout_forced(inner, width, height, width, height);
+            return self.tree.boxes[inner].h;
+        }
+        let line = height.unwrap_or_else(|| self.turned_line(id, base_h));
+        // Szerokość wynikająca z treści nie jest podstawą procentów w jej środku.
+        let b = &self.tree.boxes[id];
+        if b.style.width != Size::Auto || b.item || self.tree.is_out_of_flow(id) {
+            self.lay_inner(inner, line, Some(width));
+        } else {
+            self.lay_inner(inner, line, None);
+            let b = &self.tree.boxes[inner];
+            if !matches!(b.kind, Kind::Block | Kind::Lines) && (b.h - width).abs() > 0.01 {
+                self.lay_inner(inner, line, Some(width));
+            }
+        }
+        line
+    }
+
+    /// Szerokość elementu, który pisze w poprzek otoczenia, wynika z ułożenia jego wierszy. Zapamiętuje ją dla zwykłych funkcji
+    /// mierzących. Wołać po `set_edges`, a przed ustaleniem szerokości.
+    pub(crate) fn measure_turned(&mut self, id: Id, base_h: Option<f32>) -> (f32, f32) {
+        let Kind::Turn(Turn { swap: true, .. }) = self.tree.boxes[id].kind else { return (0.0, 0.0) };
+        let b = &self.tree.boxes[id];
+        let (inner, extra) = (b.children[0], b.border.v() + b.padding.v());
+        let between = match (&b.style.top, &b.style.bottom, base_h) {
+            (Size::Len(t), Size::Len(e), Some(h)) if self.tree.is_out_of_flow(id) => Some(h - t.resolve(h) - e.resolve(h) - b.margin.v()),
+            _ => None,
+        };
+        let height = self.specified_height(id, base_h).or(between).map(|h| self.clamp_height(id, h, base_h) - extra);
+        let line = height.unwrap_or_else(|| self.turned_line(id, base_h));
+        self.lay_inner(inner, line, None);
+        let b = &self.tree.boxes[id];
+        let w = self.tree.boxes[inner].h + b.border.h() + b.padding.h();
+        self.tree.boxes[id].intrinsic = Some((w, w));
+        (w, w)
+    }
+
+    /// Linia bazowa elementu, którego treść pisze równolegle do otoczenia.
+    pub(crate) fn turned_baseline(&self, b: &Box, turn: Turn) -> Option<f32> {
+        let inner = &self.tree.boxes[b.children[0]];
+        let v = inner.baseline.filter(|_| !turn.swap)?;
+        Some(if turn.flip_y { b.h - b.border.bottom - b.padding.bottom - v } else { b.border.top + b.padding.top + v })
+    }
+
+    /// Obszar w układzie współrzędnych obszaru, który jest właśnie kończony.
+    pub(crate) fn window(&self) -> (f32, f32, f32, f32) {
+        let window = (0.0, 0.0, self.viewport.0, self.viewport.1);
+        self.space.map_or(window, |s| s.inverse().rect(window))
+    }
+
+    /// Kończy układ treści elementu `Kind::Turn`, którego położenie jest już znane. `cb` to obszar odniesienia w osiach otoczenia.
+    pub(crate) fn finish_turned(&mut self, id: Id, turn: Turn, cb: (f32, f32, f32, f32), positioned: bool) {
+        let b = &self.tree.boxes[id];
+        let inner = b.children[0];
+        let (x, y) = (b.x + b.border.left + b.padding.left, b.y + b.border.top + b.padding.top);
+        let local = Space::filling(turn, (x, y, b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v()));
+        let outer = self.space;
+        self.space = Some(outer.map_or(local, |o| local.then(o)));
+        let b = &mut self.tree.boxes[inner];
+        (b.x, b.y) = (0.0, 0.0);
+        self.turned.inner = positioned.then_some(inner);
+        self.finish(inner, (0.0, 0.0), local.inverse().rect(cb), false);
+        self.space = outer;
+    }
+
+    /// Przenosi gotowe pudełko z jego obszaru na ekran. Wiersze zostają przed obrotem opisanym przy `rotation`.
+    pub(crate) fn settle(&mut self, id: Id, space: Space) {
+        let b = &mut self.tree.boxes[id];
+        let turn = space.turn;
+        let logical = (b.w, b.h);
+        (b.x, b.y, b.w, b.h) = space.rect((b.x, b.y, b.w, b.h));
+        (b.border, b.padding, b.margin) = (turn.edges(b.border), turn.edges(b.padding), turn.edges(b.margin));
+        if turn.swap {
+            b.natural = b.natural.map(|(w, h)| (h, w));
+        }
+        let mode = b.style.writing_mode;
+        let back = if mode.vertical() { rotation(mode).inverse() } else { Turn::default() };
+        let rows = space.then(Space { turn: back, at: (0.0, 0.0) });
+        // W `vertical-lr` wiersze idą w prawo, a litery stoją górą w prawo, więc góra i dół wiersza są zamienione.
+        let flipped = rows.turn.flip_y;
+        for l in &mut b.lines {
+            l.y = rows.rect((0.0, l.y, 0.0, l.h)).1;
+            for f in &mut l.frags {
+                match f {
+                    Frag::Text { x, y, .. } => (*x, *y) = rows.point((*x, *y)),
+                    Frag::Box { x, y, w, h, .. } => (*x, *y, *w, *h) = rows.rect((*x, *y, *w, *h)),
+                    Frag::Atomic(_) => {}
+                }
+            }
+        }
+        if flipped {
+            b.baseline = b.baseline.map(|v| logical.1 - v);
+        }
+        if let Some(rules) = self.tree.rules.get_mut(&id) {
+            let corner = Space::filling(turn, (0.0, 0.0, b.w, b.h));
+            for r in rules {
+                (r.x, r.y, r.w, r.h) = corner.rect((r.x, r.y, r.w, r.h));
+                r.horizontal ^= turn.swap;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use WritingMode::*;
+
+    #[test]
+    fn obroty() {
+        let all = [Horizontal, VerticalRl, VerticalLr, SidewaysRl, SidewaysLr].map(Turn::of);
+        let p = (3.0, 5.0);
+        assert_eq!(all.map(|t| t.point(p)), [(3.0, 5.0), (-5.0, 3.0), (5.0, 3.0), (-5.0, 3.0), (5.0, -3.0)]);
+        for a in all {
+            assert_eq!(a.then(a.inverse()), Turn::default());
+            for b in all {
+                assert_eq!(a.then(b).point(p), b.point(a.point(p)));
+            }
+        }
+        // Początek wiersza jest u góry, a pierwszy wiersz z prawej.
+        assert_eq!((Turn::of(VerticalRl).side(3), Turn::of(VerticalRl).side(0)), (0, 1));
+        assert_eq!((Turn::of(SidewaysLr).side(3), Turn::of(SidewaysLr).side(0)), (2, 3));
+    }
+
+    #[test]
+    fn obszar() {
+        let s = Space::filling(Turn::of(VerticalRl), (10.0, 20.0, 100.0, 50.0));
+        // Prawy górny róg prostokąta to początek pierwszego wiersza.
+        assert_eq!(s.point((0.0, 0.0)), (110.0, 20.0));
+        assert_eq!(s.rect((0.0, 0.0, 50.0, 100.0)), (10.0, 20.0, 100.0, 50.0));
+        assert_eq!(s.inverse().rect((10.0, 20.0, 100.0, 50.0)), (0.0, 0.0, 50.0, 100.0));
+        let inner = Space::filling(Turn::of(SidewaysLr), (1.0, 2.0, 30.0, 40.0));
+        assert_eq!(inner.then(s).point((7.0, 8.0)), s.point(inner.point((7.0, 8.0))));
+    }
+}

@@ -636,8 +636,7 @@ impl Page {
         let (Some((rows, extend)), Some(n)) = (self.vertical.take(), self.state.focus) else { return };
         let Some(e) = &self.edit else { return };
         let Some((_, at)) = self.place(n, e.caret(), fonts) else { return };
-        let x = e.column.unwrap_or(at.x0);
-        if let (Some(to), Some(e)) = (self.row_step(n, at, x, rows), &mut self.edit) {
+        if let (Some((to, x)), Some(e)) = (self.row_step(n, at, e.column, rows), &mut self.edit) {
             e.go(to, extend);
             e.column = Some(x);
         }

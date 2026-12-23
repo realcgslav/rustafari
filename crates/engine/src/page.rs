@@ -262,20 +262,21 @@ impl Page {
     pub fn rects(&self) -> HashMap<NodeId, [f32; 4]> {
         let mut out: HashMap<NodeId, [f32; 4]> = HashMap::new();
         let Some((tree, _)) = &self.view else { return out };
-        for b in &tree.boxes {
+        for (id, b) in tree.boxes.iter().enumerate() {
             if let Some(n) = b.node.filter(|_| !matches!(b.kind, Kind::Text(_) | Kind::Inline | Kind::Break)) {
                 out.insert(n, [b.x, b.y, b.w, b.h]); // Tabela z podpisem: późniejsze pudełko obejmuje całość.
             }
             for f in b.lines.iter().flat_map(|l| &l.frags) {
                 let Frag::Box { owner, x, y, w, h, .. } = f else { continue };
                 let Some(n) = tree.boxes[*owner].node else { continue };
+                let (x, y, w, h) = tree.turn(id).rect((*x, *y, *w, *h));
                 out.entry(n)
                     .and_modify(|r| {
                         let (x1, y1) = ((r[0] + r[2]).max(x + w), (r[1] + r[3]).max(y + h));
-                        (r[0], r[1]) = (r[0].min(*x), r[1].min(*y));
+                        (r[0], r[1]) = (r[0].min(x), r[1].min(y));
                         (r[2], r[3]) = (x1 - r[0], y1 - r[1]);
                     })
-                    .or_insert([*x, *y, *w, *h]);
+                    .or_insert([x, y, w, h]);
             }
         }
         out

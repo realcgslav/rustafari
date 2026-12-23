@@ -148,6 +148,9 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
         None => Change::Layout(u.doc.flat_parent(n).unwrap_or(n)),
         Some(new) => {
             tree.fit(new, &kind);
+            if tree.vertical {
+                tree.split(new, style.writing_mode);
+            }
             if !tree.alike(old, new) {
                 Change::Layout(n)
             } else if tree.repaint(old, new) {
@@ -204,6 +207,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     let n = b.node.unwrap();
     let old = Box { style: b.style.clone(), kind: b.kind.clone(), children: Vec::new(), lines: Vec::new(), marker: None, ..*b };
     let absolute = l.tree.is_out_of_flow(id);
+    // W środku pisma pionowego położenia są już przeliczone na ekran i nie da się od nich zacząć.
+    if l.tree.vertical && up(id).any(|p| l.tree.boxes[p].style.writing_mode.vertical()) {
+        return false;
+    }
     let owner = u.doc.flat_parent(n);
     let Some(inherit) = up(id).find(|&p| l.tree.boxes[p].node == owner).map(|p| l.tree.boxes[p].style.clone()) else { return false };
     let Some(container) = up(id).find(|&p| l.tree.boxes[p].kind != Kind::Inline) else { return false };
@@ -236,6 +243,9 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     let Some(new) = subtree(&mut l.tree, u.doc, u.cascade, u.state, u.natural, n, Some(&inherit)) else { return false };
     let kind = l.tree.boxes[parents[id]].kind.clone();
     l.tree.fit(new, &kind);
+    if l.tree.vertical {
+        l.turn_part(new);
+    }
     l.merge_borders(*start);
     let b = &l.tree.boxes[new];
     if b.node != Some(n) || matches!(b.kind, Kind::Inline | Kind::Break) || absolute != l.tree.is_out_of_flow(new) {
@@ -271,6 +281,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
     l.finish(new, (0.0, 0.0), area, false);
+    l.restore();
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
         *c = new;
     }

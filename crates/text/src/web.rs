@@ -106,8 +106,8 @@ struct Match {
 
 impl Match {
     fn rest(spec: &Spec) -> Spec<'static> {
-        let Spec { weight, italic, stretch, optical, synthesis, .. } = *spec;
-        Spec { weight, italic, stretch, optical, synthesis, ..Spec::default() }
+        let Spec { weight, italic, stretch, optical, synthesis, stance, .. } = *spec;
+        Spec { weight, italic, stretch, optical, synthesis, stance, ..Spec::default() }
     }
 
     fn fits(&self, spec: &Spec) -> bool {
@@ -130,9 +130,10 @@ pub(crate) struct Web {
     data: HashMap<Rc<str>, Load>,
     wanted: Vec<Rc<str>>,
     built: HashMap<(usize, Look), Rc<Face>>,
-    /// Odmiany krojów: niewidoczne i złożone z pomniejszonych wersalików.
+    /// Odmiany krojów: niewidoczne, złożone z pomniejszonych wersalików i stojące w kolumnie.
     hidden: HashMap<u32, Rc<Face>>,
     small: HashMap<u32, Rc<Face>>,
+    upright: HashMap<u32, Rc<Face>>,
     matches: Vec<Match>,
     /// Ostatnio użyty wpis z `matches`. Kolejne pytania zwykle dotyczą tego samego.
     recent: usize,
@@ -233,6 +234,11 @@ impl Web {
     /// Ten sam krój, ale bez rysowania. Zajmuje miejsce tekstu, który czeka na font.
     pub fn hide(&mut self, face: &Rc<Face>, sys: &mut System) -> Rc<Face> {
         self.hidden.entry(face.id).or_insert_with(|| Rc::new(Face { hidden: true, id: sys.next_id(), ..(**face).clone() })).clone()
+    }
+
+    /// Ten sam krój ze znakami, które stoją prosto w kolumnie.
+    pub fn upright(&mut self, face: &Rc<Face>, sys: &mut System) -> Rc<Face> {
+        self.upright.entry(face.id).or_insert_with(|| Rc::new(Face { upright: true, id: sys.next_id(), ..(**face).clone() })).clone()
     }
 
     /// Krój, który małe litery rysuje jako pomniejszone wielkie, gdy font nie ma kapitalików.

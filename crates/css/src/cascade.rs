@@ -477,6 +477,10 @@ impl Cascade {
             s.flat_rim();
         }
         s.collect_features(&self.named);
+        // Wiersz nie może skręcić w połowie, więc element z innym kierunkiem pisma staje się osobnym pudełkiem.
+        if s.display == Display::Inline && s.writing_mode != parent.writing_mode {
+            s.display = Display::InlineBlock;
+        }
         finish(&mut s);
         s
     }

@@ -6,10 +6,10 @@ use crate::{
 };
 use rf_css::{
     FontUnits, Style,
-    style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
+    style::{Display, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, VAlign, WhiteSpace, WordBreak, WritingMode},
 };
 use rf_dom::Quirks;
-use rf_text::{Fonts, Metrics, Run, Spec};
+use rf_text::{Fonts, Metrics, Run, Spec, Stance};
 use swash::text::{analyze, cluster::Boundary};
 
 pub struct Line {
@@ -67,6 +67,11 @@ pub fn spec(s: &Style) -> Spec<'_> {
         caps: s.rare.variant_caps.as_deref().unwrap_or_default(),
         optical: s.rare.optical_sizing,
         synthesis: s.rare.synthesis,
+        stance: match (s.writing_mode, s.rare.text_orientation) {
+            (WritingMode::VerticalRl | WritingMode::VerticalLr, TextOrientation::Mixed) => Stance::Mixed,
+            (WritingMode::VerticalRl | WritingMode::VerticalLr, TextOrientation::Upright) => Stance::Upright,
+            _ => Stance::Along,
+        },
     }
 }
 
@@ -566,9 +571,14 @@ impl Layout<'_> {
             let above = ((lh - m.ascent - m.descent) / 2.0).floor();
             (m.ascent + above, lh - m.ascent - above)
         };
+        // W `vertical-lr` pierwszy wiersz jest z lewej, a litery stoją górą w prawo. Liczymy jak zwykle, a na końcu odbijamy wiersz.
+        let flipped = container.writing_mode == WritingMode::VerticalLr;
+        let over = |e: &Edges| if flipped { e.bottom } else { e.top };
         // Na starych stronach (quirks) kontener i element śródliniowy bez własnego tekstu nie narzucają wysokości wiersza.
         // Dlatego wiersz z samym obrazkiem ma tam wysokość obrazka. Wyjątkiem jest wiersz z punktorem listy.
         let quirks = self.doc.quirks != Quirks::No && (lb.y > 0.0 || self.tree.boxes[id].marker.is_none());
+        // Bez tekstu w środku pudełko w kolumnie stoi na jej osi, a w zwykłym wierszu na linii bazowej.
+        let centered = spec(&container).stance != Stance::Along;
         const NONE: (f32, f32) = (f32::MIN, f32::MIN);
         let mut extent = if quirks { NONE } else { leading(container.line_height_px(root.line_height()), &root) };
         let has_content = pieces.iter().any(|p| match p {
@@ -632,7 +642,7 @@ impl Layout<'_> {
             let (border, padding, margin) = this.edges(o.id, width);
             let x0 = o.x + if o.first { margin.left } else { 0.0 };
             let x1 = end - if last { margin.right } else { 0.0 };
-            let top = o.shift - m.ascent - padding.top - border.top;
+            let top = o.shift - m.ascent - over(&padding) - over(&border);
             let h = m.ascent + m.descent + padding.v() + border.v();
             frags[o.slot] = Frag::Box { owner: o.id, x: x0, y: top, w: (x1 - x0).max(0.0), h, first: o.first, last };
         };
@@ -689,7 +699,7 @@ impl Layout<'_> {
                     let bx = &self.tree.boxes[*b];
                     let outer = bx.h + bx.margin.v();
                     // Bez wierszy w środku linią bazową jest dolny margines.
-                    let base = bx.baseline.filter(|_| bx.style.display != Display::InlineBlock || !bx.style.overflow_hidden()).map_or(outer, |v| v + bx.margin.top);
+                    let base = bx.baseline.filter(|_| bx.style.display != Display::InlineBlock || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| over(&bx.margin) + if flipped { bx.h - v } else { v });
                     let parent_style = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                     let pm = self.fonts.metrics(&spec(parent_style));
                     let va = bx.style.vertical_align.clone();
@@ -703,7 +713,7 @@ impl Layout<'_> {
                     if !matches!(va, VAlign::Top | VAlign::Bottom) {
                         extent = (extent.0.max(base - s), extent.1.max(outer - base + s));
                     }
-                    let margin_top = self.tree.boxes[*b].margin.top;
+                    let margin_top = over(&self.tree.boxes[*b].margin);
                     let bx = &mut self.tree.boxes[*b];
                     (bx.x, bx.y) = (x + margin_left, -base + margin_top);
                     frags.push(Frag::Atomic(*b));
@@ -766,12 +776,25 @@ impl Layout<'_> {
                 Frag::Atomic(b) => {
                     let b = &mut self.tree.boxes[*b];
                     b.x += dx;
-                    b.y = if edge_aligned.iter().any(|e| e.0 == i) { base + b.margin.top } else { b.y + base };
+                    b.y = if edge_aligned.iter().any(|e| e.0 == i) { base + over(&b.margin) } else { b.y + base };
                 }
             }
         }
         if let Some(limit) = cut {
             self.ellipsize(&mut frags, lb.left + limit, id, baseline);
+        }
+        if flipped {
+            let sum = 2.0 * lb.y + up + down;
+            for f in &mut frags {
+                match f {
+                    Frag::Text { y, .. } => *y = sum - *y,
+                    Frag::Box { y, h, .. } => *y = sum - *y - *h,
+                    Frag::Atomic(b) => {
+                        let b = &mut self.tree.boxes[*b];
+                        b.y = sum - b.y - b.h;
+                    }
+                }
+            }
         }
         Line { y: lb.y, h: up + down, frags }
     }
