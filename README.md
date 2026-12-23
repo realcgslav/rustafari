@@ -55,13 +55,14 @@ Najpierw Linux, później Windows.
 - **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
 - **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
+- **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip.
 - **Okno:** pasek adresu z wyszukiwaniem, historia, odnośniki, przewijanie. Pasek to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
-- SVG i fontów pobieranych ze stron
+- filtrów, animacji i `foreignObject` w SVG oraz fontów pobieranych ze stron
 - Shadow DOM
 - formularzy, zaznaczania tekstu, schowka, ciasteczek i kart
 

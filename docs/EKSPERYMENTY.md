@@ -89,3 +89,29 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 ## Do zbadania
 
 - Okno z tą samą stroną zajmuje 132 MB PSS. Podejrzane są obrazy trzymane w pełnym rozmiarze i drzewo pudełek; rozkład nie jest jeszcze zmierzony.
+
+## SVG jako scena wektorowa zamiast bitmapy (2026-12-23)
+
+- **Hipoteza:** `<svg>`, `<img>`, tła i maski może obsłużyć jedna scena wektorowa rysowana co klatkę. Będzie ostra w każdej skali i nie potrzebuje bitmap.
+- **Jak:** plik czyta parser HTML, style liczy zwykła kaskada, a ścieżki maluje własny rasteryzator z dokładnym pokryciem pikseli. Pola SVG i masek leżą w osobnej, współdzielonej części stylu, więc `Style` rośnie o jeden wskaźnik.
+- **Pomiar, strony z siecią (1280×800, skala 1, po 3 próby, przed → po):**
+
+| Strona | Klatka na górze strony | Suma układów w ładowaniu | PSS |
+|---|---|---|---|
+| Wikipedia (SVG) | 2,1–2,9 → 2,0–2,9 ms | 401–564 → 473–670 ms | 29–30 → 30 MB |
+| MDN (SVG) | 0,7–0,9 → 0,7–1,1 ms | 11–14 → 15–21 ms | 13–14 → 14–15 MB |
+| rust-lang.org | 0,4–0,6 → 0,5–0,8 ms | 10 → 49–59 ms | 13 → 13 MB |
+| Hacker News | 1,1–2,0 → 1,2–2,0 ms | 10–12 → 13–14 ms | 12 → 12 MB |
+
+- **Koszt:** program urósł z 12,2 do 12,6 MB. Ładowanie rust-lang.org liczy układ więcej razy, prawdopodobnie dlatego, że logotypy SVG bez podanych wymiarów zmieniają go po pobraniu.
+- **Wygląd:** 18 plików z Wikimedia Commons porównanych wzrokowo z `rsvg-convert`. Różnią się Tux i logo Inkscape, bo nie ma filtrów (rozmycia).
+- **Decyzja:** zostaje.
+
+## Pamięć złożonych rysunków SVG (2026-12-23)
+
+- **Problem:** duży rysunek liczony od nowa zajmował 8–15 ms w każdej klatce.
+- **Zmiana:** scena od 1500 punktów trafia do bitmapy w rozmiarze ekranowym i znika po pierwszej klatce, w której jej nie widać. Wszystkie bitmapy razem mają limit czterech ekranów.
+- **Pomiar (rysunek jako cała strona, skala 1, mediana klatki):** tygrys Ghostscript 8,5 → 0,4 ms, układ okresowy 9,9 → 0,35 ms, logo Wikipedii 2,4 → 0,2 ms. PSS: 13 → 18, 13 → 15 i 9 → 9 MB.
+- **Bez poprawy:** szkielet (862 KB) większy od limitu nadal kosztuje ok. 10 ms na klatkę, a w skali 2 ok. 15 ms.
+- **Skala 2:** pierwsza klatka tygrysa trwa 28 ms, a PSS sięga 51 MB. To najsłabszy wynik pod względem pamięci.
+- **Decyzja:** zostaje, zwykłe ikony nadal są rysowane wprost.
