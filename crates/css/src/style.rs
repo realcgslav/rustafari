@@ -2,6 +2,7 @@
 
 use crate::{
     color::{self, Color, Paint},
+    font::{self, Feature, Tag},
     values::{Cur, Len, Units},
 };
 use std::{collections::HashMap, rc::Rc};
@@ -263,8 +264,13 @@ properties! { Style, LONGHANDS
         color: Color = Color::BLACK, "color";
         font_family: List<Box<str>> = None, "font-family";
         font_size: f32 = 16.0, "font-size";
+        // Czy rozmiar pochodzi od długości podanej przez autora, a nie od słowa w rodzaju `medium`.
+        absolute_size: bool = false, "absolute-size";
         font_weight: u16 = 400, "font-weight";
         italic: bool = false, "font-style";
+        font_stretch: f32 = 100.0, "font-stretch";
+        /// Język z atrybutu `lang`. Jak w Chromium przenosi go właściwość `-webkit-locale`.
+        locale: Option<Rc<str>> = None, "locale";
         line_height: LineHeight = LineHeight::Normal, "line-height";
         letter_spacing: f32 = 0.0, "letter-spacing";
         word_spacing: f32 = 0.0, "word-spacing";
@@ -399,12 +405,14 @@ properties! { Style, LONGHANDS
     extra {
         vars: Vars = Rc::clone;
         rare: Rc<Rare> = Rare::pass;
+        // Cechy OpenType, które razem dają `font-variant-*`, `font-feature-settings` i `letter-spacing`.
+        font_features: List<Feature> = |_| None;
     }
 }
 
 const CENTER: (Len, Len) = (Len::Linear { px: 0.0, pct: 0.5 }, Len::Linear { px: 0.0, pct: 0.5 });
 
-// Właściwości masek i SVG. Prawie żaden element HTML ich nie zmienia, więc wszystkie dzielą jeden obiekt.
+// Właściwości masek, SVG i rzadsze ustawienia fontu. Prawie żaden element ich nie zmienia, więc wszystkie dzielą jeden obiekt.
 properties! { Rare, RARE
     inherited {
         fill: Fill = Fill::Paint(Paint::Color(Color::BLACK)), "fill";
@@ -425,6 +433,17 @@ properties! { Rare, RARE
         marker_start: Option<Rc<str>> = None, "marker-start";
         marker_mid: Option<Rc<str>> = None, "marker-mid";
         marker_end: Option<Rc<str>> = None, "marker-end";
+        kerning: bool = true, "font-kerning";
+        optimize_speed: bool = false, "text-rendering";
+        variant_ligatures: List<Feature> = None, "font-variant-ligatures";
+        variant_caps: List<Feature> = None, "font-variant-caps";
+        variant_numeric: List<Feature> = None, "font-variant-numeric";
+        variant_east_asian: List<Feature> = None, "font-variant-east-asian";
+        variant_position: List<Feature> = None, "font-variant-position";
+        feature_settings: List<Feature> = None, "font-feature-settings";
+        variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
+        optical_sizing: bool = true, "font-optical-sizing";
+        synthesis: [bool; 3] = [true; 3], "font-synthesis";
     }
     reset {
         clip_path: Option<Rc<str>> = None, "clip-path";
@@ -462,6 +481,11 @@ impl Rare {
 }
 
 impl Style {
+    /// Zbiera ustawienia fontu w jedną listę cech.
+    pub(crate) fn collect_features(&mut self) {
+        self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0));
+    }
+
     /// Czy style dają ten sam układ, więc po zmianie wystarczy przemalować. Lista działa na odwrót:
     /// wymieniamy pola, które na pewno nie ruszają układu, a każda inna różnica wymaga jego przeliczenia.
     pub fn same_layout(&self, o: &Style) -> bool {
@@ -478,7 +502,9 @@ impl Style {
             decoration_line decoration_color decoration_style decoration_thickness
             transform translate rotate scale transform_origin object_fit object_position
         );
-        s == *o
+        // Cechy OpenType porównuje już lista `font_features`.
+        let font = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis);
+        s == *o && font(self) == font(o)
     }
 }
 
@@ -513,7 +539,8 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ),
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
-    ("font", &["font-style", "font-weight", "font-size", "line-height", "font-family"]),
+    ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
+    ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
     ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
@@ -530,6 +557,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
 
 /// Nazwy zastępcze: logiczne (dla pisma poziomego od lewej) i historyczne.
 const ALIASES: &[(&str, &str)] = &[
+    ("font-width", "font-stretch"),
     ("inline-size", "width"),
     ("block-size", "height"),
     ("min-inline-size", "min-width"),
@@ -632,26 +660,39 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     match name {
         "color" => set!(color = color::parse(c).map(|p| p.resolve(cx.parent.color))),
         "font-family" => set!(font_family = families(c).map(list)),
-        "font-size" => set!(font_size = font_size(c, cx.parent.font_size)),
+        "font-size" => (s.font_size, s.absolute_size) = font_size(c, cx.parent)?,
         "font-weight" => set!(font_weight = font_weight(c, cx.parent.font_weight)),
         "font-style" => set!(italic = font_style(c)),
         "font" => {
-            let (mut italic, mut weight) = (false, 400);
+            let (mut italic, mut weight, mut width, mut caps) = (false, 400, 100.0, None);
             while let Some(()) = c.attempt(|c| {
                 if let Some(i) = font_style(c) {
                     italic |= i;
                 } else if let Some(w) = font_weight(c, cx.parent.font_weight) {
                     weight = w;
+                } else if c.keyword("small-caps") {
+                    caps = list(vec![(font::tag(b"smcp"), 1)]);
                 } else {
-                    c.one_of(&[("small-caps", ()), ("condensed", ()), ("expanded", ()), ("semi-condensed", ())])?;
+                    // Procentów skrót nie przyjmuje, bo to wielkość pisma.
+                    width = c.clone().ident().and_then(|_| font::stretch(c))?;
                 }
                 Some(())
             }) {}
-            let size = font_size(c, cx.parent.font_size)?;
+            let (size, absolute) = font_size(c, cx.parent)?;
             let lh = if c.delim('/') { line_height(c, size)? } else { LineHeight::Normal };
             let family = families(c)?;
-            (s.italic, s.font_weight, s.font_size, s.line_height, s.font_family) = (italic, weight, size, lh, list(family));
+            // Reszta ustawień fontu wraca do wartości początkowych.
+            let (initial, mut r) = (Rare::default(), (*s.rare).clone());
+            expand("font", &mut |n| r.copy(n, &initial));
+            r.variant_caps = caps;
+            if r != *s.rare {
+                s.rare = Rc::new(r);
+            }
+            (s.italic, s.font_weight, s.font_stretch, s.line_height, s.font_family) = (italic, weight, width, lh, list(family));
+            (s.font_size, s.absolute_size) = (size, absolute);
         }
+        "font-stretch" => set!(font_stretch = font::stretch(c)),
+        "locale" => set!(locale = c.string().map(|s| Some(&*s).filter(|s| !s.is_empty()).map(Rc::from))),
         "line-height" => set!(line_height = line_height(c, s.font_size)),
         "letter-spacing" => set!(letter_spacing = spacing(c)),
         "word-spacing" => set!(word_spacing = spacing(c)),
@@ -959,19 +1000,45 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
 
 /// Właściwości z `Rare`.
 fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
-    /// Kopię wspólnego obiektu robi dopiero poprawna wartość.
+    /// Kopię wspólnego obiektu robi dopiero poprawna i nowa wartość.
     macro_rules! set {
         ($field:ident = $v:expr) => {{
             let v = $v?;
             if !c.done() { return None; }
-            Rc::make_mut(&mut s.rare).$field = v;
+            if s.rare.$field != v {
+                Rc::make_mut(&mut s.rare).$field = v;
+            }
         }};
     }
     let alpha = |c: &mut Cur| c.channel(1.0).map(|o| o.clamp(0.0, 1.0));
     // Długości w SVG mogą nie mieć jednostki.
     let length = |c: &mut Cur| c.number().map(Len::px).or_else(|| c.len());
     let boxes = |c: &mut Cur| kw!(BgBox, c).or_else(|| c.ident().map(|_| BgBox::Border));
+    if let Some(i) = font::VARIANTS.iter().position(|v| v.0 == name) {
+        let v = list(font::variant(c, i)?);
+        let r = Rc::make_mut(&mut s.rare);
+        *[&mut r.variant_ligatures, &mut r.variant_caps, &mut r.variant_numeric, &mut r.variant_east_asian, &mut r.variant_position][i] = v;
+        return c.done().then_some(());
+    }
     match name {
+        "font-variant" => {
+            let v = font::variants(c)?;
+            let r = Rc::make_mut(&mut s.rare);
+            [r.variant_ligatures, r.variant_caps, r.variant_numeric, r.variant_east_asian, r.variant_position] = v.map(list);
+        }
+        "font-feature-settings" => set!(feature_settings = font::feature_settings(c).map(list)),
+        "font-variation-settings" => set!(variation_settings = font::variation_settings(c).map(list)),
+        "font-kerning" => set!(kerning = c.one_of(&[("auto", true), ("normal", true), ("none", false)])),
+        "text-rendering" => {
+            set!(optimize_speed = c.one_of(&[("auto", false), ("optimizespeed", true), ("optimizelegibility", false), ("geometricprecision", false)]))
+        }
+        "font-optical-sizing" => set!(optical_sizing = c.one_of(&[("auto", true), ("none", false)])),
+        "font-synthesis" => set!(synthesis = synthesis(c)),
+        "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => {
+            let mut v = s.rare.synthesis;
+            v[match name { "font-synthesis-weight" => 0, "font-synthesis-style" => 1, _ => 2 }] = c.one_of(&[("auto", true), ("none", false)])?;
+            set!(synthesis = Some(v))
+        }
         "fill" => set!(fill = fill(c)),
         "fill-opacity" => set!(fill_opacity = alpha(c)),
         "fill-rule" => set!(fill_even_odd = c.one_of(&[("nonzero", false), ("evenodd", true)])),
@@ -1233,12 +1300,24 @@ fn families(c: &mut Cur) -> Option<Vec<Box<str>>> {
         .inspect(|_| *c = Cur::new("", c.units))
 }
 
-fn font_size(c: &mut Cur, parent: f32) -> Option<f32> {
-    let keyword = c.one_of(&[
+/// Rozmiar pisma i to, czy nie zależy od domyślnego rozmiaru przeglądarki.
+fn font_size(c: &mut Cur, parent: &Style) -> Option<(f32, bool)> {
+    let size = parent.font_size;
+    if let Some(v) = c.one_of(&[
         ("xx-small", 9.0), ("x-small", 10.0), ("small", 13.0), ("medium", 16.0), ("large", 18.0), ("x-large", 24.0),
-        ("xx-large", 32.0), ("xxx-large", 48.0), ("smaller", parent / 1.2), ("larger", parent * 1.2),
-    ]);
-    keyword.or_else(|| positive(c).map(|l| l.resolve(parent)))
+        ("xx-large", 32.0), ("xxx-large", 48.0),
+    ]) {
+        return Some((v, false));
+    }
+    if let Some(v) = c.one_of(&[("smaller", size / 1.2), ("larger", size * 1.2)]) {
+        return Some((v, parent.absolute_size));
+    }
+    // Rozmiar względny to taki, który zmienia się razem z rozmiarem rodzica. `rem` Chromium uznaje za bezwzględny.
+    let mut other = c.clone();
+    other.units.em += 1.0;
+    let v = positive(c)?.resolve(size);
+    let relative = positive(&mut other).is_some_and(|l| l.resolve(size + 1.0) != v);
+    Some((v, !relative || parent.absolute_size))
 }
 
 fn font_weight(c: &mut Cur, parent: u16) -> Option<u16> {
@@ -1250,10 +1329,20 @@ fn font_weight(c: &mut Cur, parent: u16) -> Option<u16> {
 
 fn font_style(c: &mut Cur) -> Option<bool> {
     let italic = c.one_of(&[("normal", false), ("italic", true), ("oblique", true)])?;
-    if italic {
-        c.angle();
+    // Pochylenia w lewo nie dorabiamy, więc ujemny kąt daje pismo proste.
+    Some(italic && c.angle().is_none_or(|a| a > 0.0))
+}
+
+/// Czy wolno dorobić pogrubienie, pochylenie i kapitaliki.
+fn synthesis(c: &mut Cur) -> Option<[bool; 3]> {
+    let mut out = [false; 3];
+    if c.keyword("none") {
+        return Some(out);
     }
-    Some(italic)
+    while !c.done() {
+        out[c.one_of(&[("weight", 0), ("style", 1), ("small-caps", 2)])?] = true;
+    }
+    (out != [false; 3]).then_some(out)
 }
 
 fn line_height(c: &mut Cur, em: f32) -> Option<LineHeight> {

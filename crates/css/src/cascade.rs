@@ -5,10 +5,11 @@ use crate::{
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State},
     sheet::{self, Sheet},
     style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Style, Vars},
-    values::Units,
+    values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     hash::{Hash, Hasher},
     rc::Rc,
@@ -93,6 +94,9 @@ impl Hash for Same {
     }
 }
 
+/// Podaje wymiary kroju opisanego stylem. Dzięki niej ten crate nie musi znać fontów.
+pub type Measure = Rc<dyn Fn(&Style) -> FontUnits>;
+
 pub struct Cascade {
     /// Liczba arkuszy przeglądarki na początku listy.
     own: u32,
@@ -106,7 +110,10 @@ pub struct Cascade {
     path: Vec<(NodeId, Ancestors)>,
     layer_rank: Vec<Vec<u32>>,
     pub viewport: (f32, f32),
-    root_font_size: f32,
+    /// Mierzy krój, gdy styl używa jednostek w rodzaju `ch`. Bez niej liczą się typowe proporcje.
+    pub measure: Option<Measure>,
+    /// Styl korzenia dokumentu, od którego zależą `rem` i `rch`.
+    top: Rc<Style>,
     shared: FastMap<ShareKey, Rc<Style>>,
     root: Rc<Style>,
 }
@@ -136,7 +143,8 @@ impl Cascade {
             dynamic: Vec::new(),
             path: Vec::new(),
             viewport,
-            root_font_size: 16.0,
+            measure: None,
+            top: Rc::default(),
             shared: FastMap::default(),
             root: Rc::default(),
         };
@@ -251,7 +259,7 @@ impl Cascade {
     pub fn style(&mut self, doc: &Document, n: NodeId, parent: Option<&Rc<Style>>, state: &State) -> Rc<Style> {
         let style = self.compute(doc, n, None, parent, state).unwrap_or_else(|| self.root.clone());
         if parent.is_none() {
-            self.root_font_size = style.font_size;
+            self.top = style.clone();
         }
         style
     }
@@ -332,8 +340,8 @@ impl Cascade {
         let mut shorthand = 0;
         for font in [true, false] {
             let em = if font { parent.font_size } else { s.font_size };
-            let units = Units { em, rem: self.root_font_size, viewport: self.viewport };
-            let cx = Context { units, parent };
+            let units = Units { rem: self.top.font_size, viewport: self.viewport, ..Units::new(em) };
+            let mut cx = Context { units, parent };
             for (i, d) in decls.iter().enumerate().filter(|(_, d)| !d.name.starts_with("--")) {
                 let lower;
                 let name = if d.name.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -345,12 +353,24 @@ impl Cascade {
                 if style::is_font(name) != font || name == "line-height" && i < shorthand {
                     continue;
                 }
+                let vars;
+                let substituted = d.value.contains("var(") || d.value.contains("env(");
+                let value = if substituted {
+                    vars = s.vars.clone();
+                    substitute(d.value, &|n| vars.get(n).cloned(), 0).map(Cow::Owned)
+                } else {
+                    Some(Cow::Borrowed(d.value))
+                };
+                if let (Some(measure), None) = (&self.measure, cx.units.font)
+                    && value.as_deref().is_some_and(FontUnits::needed)
+                {
+                    cx.units.font = Some(measure(if font { parent } else { &s }));
+                    cx.units.root_font = Some(measure(&self.top));
+                }
                 let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
                 if let Some(base) = base.as_ref().filter(|_| reverts(d)) {
                     style::apply(&mut s, name, "inherit", &Context { units, parent: base });
-                } else if d.value.contains("var(") || d.value.contains("env(") {
-                    let vars = s.vars.clone();
-                    let value = substitute(d.value, &|n| vars.get(n).cloned(), 0);
+                } else if substituted {
                     // Błąd po podstawieniu zmiennej nie cofa się do słabszej reguły, tylko zeruje wartość.
                     if value.and_then(|v| style::apply(&mut s, name, &v, &cx)).is_none() {
                         style::apply(&mut s, name, "unset", &cx);
@@ -366,7 +386,7 @@ impl Cascade {
                 }
             }
             if font {
-                monospace_size(&mut s, parent, decls);
+                monospace_size(&mut s, parent);
             }
         }
         finish(&mut s);
@@ -380,16 +400,12 @@ fn unitless(name: &str, value: &str) -> bool {
         && ["width", "height", "margin", "padding", "top", "left", "right", "bottom", "font-size", "border"].iter().any(|p| name.starts_with(p))
 }
 
-/// Pismo o stałej szerokości jest domyślnie mniejsze (13 zamiast 16 px), jeśli autor nie podał rozmiaru.
-fn monospace_size(s: &mut Style, parent: &Style, decls: &[Matched]) {
+/// Pismo o stałej szerokości jest domyślnie mniejsze (13 zamiast 16 px), jeśli autor nie podał rozmiaru
+/// w pikselach ani tu, ani u przodka.
+fn monospace_size(s: &mut Style, parent: &Style) {
     let mono = |s: &Style| s.font_family.as_deref().is_some_and(|f| matches!(f, [one] if &**one == "monospace"));
-    let absolute = decls.iter().any(|d| {
-        (d.name == "font-size" || d.name == "font") && !d.value.contains("em") && !d.value.contains('%') && d.value.contains(|c: char| c.is_ascii_digit())
-    });
-    if absolute {
-        return;
-    }
     match (mono(parent), mono(s)) {
+        _ if s.absolute_size => {}
         (false, true) => s.font_size *= 13.0 / 16.0,
         (true, false) => s.font_size *= 16.0 / 13.0,
         _ => {}
@@ -398,6 +414,7 @@ fn monospace_size(s: &mut Style, parent: &Style, decls: &[Matched]) {
 
 /// Zależności między właściwościami, które CSS rozstrzyga po kaskadzie.
 fn finish(s: &mut Style) {
+    s.collect_features();
     for (w, st) in [
         (&mut s.border_top_width, s.border_top_style),
         (&mut s.border_right_width, s.border_right_style),
@@ -587,6 +604,7 @@ fn hints(doc: &Document, n: NodeId) -> String {
     let table = matches!(tag, "table" | "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" | "col" | "colgroup");
     for (name, v) in doc.attrs(n) {
         match doc.names.str(name) {
+            "lang" | "xml:lang" => add("-webkit-locale", &format!("\"{v}\"")),
             "dir" if matches!(v, "rtl" | "ltr") => add("direction", v),
             "bgcolor" if table || tag == "body" => add("background-color", &color(v)),
             "text" if tag == "body" => add("color", &color(v)),

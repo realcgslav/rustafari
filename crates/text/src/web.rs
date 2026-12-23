@@ -3,7 +3,8 @@
 //! O potrzebie pobrania decyduje sam shaping: font zamawia pierwszy znak, który miałby nim być napisany.
 //! Dzięki temu osobne przeszukiwanie stylów i tekstu jest zbędne.
 
-use crate::{Data, Face, Run, Spec, System};
+use crate::{Data, Face, Look, Range, Run, Spec, System};
+use swash::Tag;
 use std::{
     collections::HashMap,
     rc::Rc,
@@ -16,15 +17,18 @@ use std::{
 pub struct WebFace {
     pub family: Box<str>,
     pub sources: Vec<Source>,
-    /// Zakres grubości. Jedna wartość to zakres o równych końcach.
-    pub weight: (u16, u16),
+    /// Zakres grubości. Jedna wartość to zakres o równych końcach, a `None` to `auto`, czyli zakres osi fontu.
+    pub weight: Option<(u16, u16)>,
     /// Czy krój nadaje się na pismo proste i czy na pochyłe.
     pub upright: bool,
     pub italic: bool,
     /// Zakres szerokości w procentach.
-    pub stretch: (f32, f32),
+    pub stretch: Option<(f32, f32)>,
     /// Znaki z `unicode-range`. Pusta lista oznacza wszystkie.
     pub ranges: Vec<(u32, u32)>,
+    /// `font-feature-settings` i `font-variation-settings` z reguły. Element może je zmienić.
+    pub features: Vec<(Tag, u16)>,
+    pub variations: Vec<(Tag, f32)>,
     pub display: Display,
     pub tune: Tune,
 }
@@ -92,9 +96,23 @@ pub(crate) struct Candidate {
 /// Kroje dobrane do opisu z CSS. Układ pyta o nie setki tysięcy razy, więc wynik jest zapamiętany.
 struct Match {
     families: Box<[Box<str>]>,
-    weight: u16,
-    italic: bool,
+    features: Box<[(Tag, u16)]>,
+    caps: Box<[(Tag, u16)]>,
+    variations: Box<[(Tag, f32)]>,
+    /// Pozostałe pola opisu, bez list, rozmiaru i języka.
+    rest: Spec<'static>,
     faces: Rc<[Candidate]>,
+}
+
+impl Match {
+    fn rest(spec: &Spec) -> Spec<'static> {
+        let Spec { weight, italic, stretch, optical, synthesis, .. } = *spec;
+        Spec { weight, italic, stretch, optical, synthesis, ..Spec::default() }
+    }
+
+    fn fits(&self, spec: &Spec) -> bool {
+        self.rest == Match::rest(spec) && *self.features == *spec.features && *self.caps == *spec.caps && *self.variations == *spec.variations && *self.families == *spec.families
+    }
 }
 
 /// Wynik przejrzenia `src`.
@@ -111,13 +129,21 @@ pub(crate) struct Web {
     pub faces: Vec<WebFace>,
     data: HashMap<Rc<str>, Load>,
     wanted: Vec<Rc<str>>,
-    built: HashMap<(usize, bool, bool, u16), Rc<Face>>,
+    built: HashMap<(usize, Look), Rc<Face>>,
+    /// Odmiany krojów: niewidoczne i złożone z pomniejszonych wersalików.
     hidden: HashMap<u32, Rc<Face>>,
+    small: HashMap<u32, Rc<Face>>,
     matches: Vec<Match>,
     /// Ostatnio użyty wpis z `matches`. Kolejne pytania zwykle dotyczą tego samego.
     recent: usize,
     /// Złożone już słowa według wpisu z `matches` i rozmiaru. Strona w trakcie ładowania układa się wiele razy.
-    words: HashMap<(usize, u32), HashMap<Box<str>, Vec<Run>>>,
+    words: HashMap<(usize, u32), HashMap<Box<str>, Word>>,
+}
+
+struct Word {
+    runs: Vec<Run>,
+    /// Język, jeśli zależał od niego wybór kroju zapasowego.
+    lang: Option<Box<str>>,
 }
 
 impl Web {
@@ -140,14 +166,16 @@ impl Web {
 
     pub fn word(&mut self, text: &str, spec: &Spec, sys: &mut System) -> Option<Vec<Run>> {
         self.matched(spec, sys);
-        self.words.get(&(self.recent, spec.size.to_bits()))?.get(text).cloned()
+        let w = self.words.get(&(self.recent, spec.size.to_bits()))?.get(text)?;
+        w.lang.as_deref().is_none_or(|l| l == spec.lang).then(|| w.runs.clone())
     }
 
-    /// Zapamiętuje słowo ułożone przed chwilą dla tego samego opisu.
-    pub fn remember(&mut self, text: &str, size: f32, runs: &[Run]) {
+    /// Zapamiętuje słowo ułożone przed chwilą dla tego samego opisu. `fallback` mówi, czy szukało kroju w systemie.
+    pub fn remember(&mut self, text: &str, spec: &Spec, runs: &[Run], fallback: bool) {
         // Tekst czekający na font zmieni się, gdy minie czas.
         if !runs.iter().any(|r| r.face.hidden) {
-            self.words.entry((self.recent, size.to_bits())).or_default().insert(text.into(), runs.to_vec());
+            let word = Word { runs: runs.to_vec(), lang: fallback.then(|| spec.lang.into()) };
+            self.words.entry((self.recent, spec.size.to_bits())).or_default().insert(text.into(), word);
         }
     }
 
@@ -207,24 +235,42 @@ impl Web {
         self.hidden.entry(face.id).or_insert_with(|| Rc::new(Face { hidden: true, id: sys.next_id(), ..(**face).clone() })).clone()
     }
 
+    /// Krój, który małe litery rysuje jako pomniejszone wielkie, gdy font nie ma kapitalików.
+    pub fn small(&mut self, face: &Rc<Face>, sys: &mut System) -> Rc<Face> {
+        /// O tyle samo zmniejsza je Chromium.
+        const SCALE: f32 = 0.7;
+        self.small
+            .entry(face.id)
+            .or_insert_with(|| {
+                let tune = Tune { size: face.tune.size * SCALE, ..face.tune };
+                Rc::new(Face { capitals: true, tune, id: sys.next_id(), ..(**face).clone() })
+            })
+            .clone()
+    }
+
     fn build(&mut self, rule: usize, spec: &Spec, sys: &mut System) -> Option<Rc<Face>> {
         let w = &self.faces[rule];
         let mut face = match self.find(rule, sys) {
             Found::Local(id) => {
                 let f = sys.load(id, spec)?;
-                if w.tune == Tune::default() {
+                if w.tune == Tune::default() && w.features.is_empty() {
                     return Some(f);
                 }
                 (*f).clone()
             }
-            Found::Ready(d) => Face { web: true, ..Face::open(d.clone(), 0, spec, w.weight, w.italic)? },
+            Found::Ready(d) => {
+                // Ustawienia elementu są po ustawieniach reguły, więc wygrywają.
+                let variations: Vec<_> = w.variations.iter().chain(spec.variations).copied().collect();
+                let spec = Spec { variations: &variations, ..*spec };
+                Face::open(d.clone(), 0, &spec, Range { weight: w.weight, stretch: w.stretch, italic: w.italic }, true)?
+            }
             _ => return None,
         };
-        let key = (rule, face.fake_bold, face.fake_italic, face.weight);
+        let key = (rule, face.look());
         if let Some(f) = self.built.get(&key) {
             return Some(f.clone());
         }
-        (face.tune, face.id) = (w.tune, sys.next_id());
+        (face.tune, face.features, face.id) = (w.tune, w.features.clone(), sys.next_id());
         let face = Rc::new(face);
         self.built.insert(key, face.clone());
         Some(face)
@@ -250,7 +296,7 @@ impl Web {
     }
 
     fn matched(&mut self, spec: &Spec, sys: &mut System) -> &Match {
-        let same = |m: &Match| m.weight == spec.weight && m.italic == spec.italic && *m.families == *spec.families;
+        let same = |m: &Match| m.fits(spec);
         if !self.matches.get(self.recent).is_some_and(same) {
             self.recent = self.matches.iter().position(same).unwrap_or_else(|| {
                 let m = self.select(spec, sys);
@@ -276,7 +322,7 @@ impl Web {
         if out.iter().all(|c| c.face.is_none()) {
             out.extend(sys.any(spec).map(|f| Candidate { face: Some(f), rule: None }));
         }
-        Match { families: spec.families.into(), weight: spec.weight, italic: spec.italic, faces: out.into() }
+        Match { families: spec.families.into(), features: spec.features.into(), caps: spec.caps.into(), variations: spec.variations.into(), rest: Match::rest(spec), faces: out.into() }
     }
 
     pub fn covers(&self, c: &Candidate, ch: char) -> bool {
@@ -293,10 +339,17 @@ impl Web {
 fn choose(faces: &[WebFace], family: &str, spec: &Spec) -> Vec<usize> {
     let w = spec.weight;
     let rank = |f: &WebFace| {
-        let (lo, hi) = f.stretch;
-        let stretch = ((lo - 100.0).max(100.0 - hi).max(0.0) * 100.0) as u32;
+        let (lo, hi) = f.stretch.unwrap_or((100.0, 100.0));
+        // Węższy opis szuka najpierw wśród węższych krojów, a szerszy wśród szerszych.
+        let want = spec.stretch;
+        let away = |v: f32| (v * 100.0) as u32;
+        let stretch = match () {
+            _ if lo > want => (1 + (want <= 100.0) as u32, away(lo - want)),
+            _ if hi < want => (1 + (want > 100.0) as u32, away(want - hi)),
+            _ => (0, 0),
+        };
         let style = if spec.italic { !f.italic } else { !f.upright };
-        let (lo, hi) = f.weight;
+        let (lo, hi) = f.weight.unwrap_or((400, 400));
         // Kolejność przeszukiwania grubości podaje CSS Fonts 4, rozdział 5.2.
         let weight = match w {
             _ if (lo..=hi).contains(&w) => (0, 0),
@@ -323,16 +376,18 @@ mod tests {
         let face = |weight, italic: bool| WebFace {
             family: "A".into(),
             sources: vec![],
-            weight,
+            weight: Some(weight),
             upright: !italic,
             italic,
-            stretch: (100.0, 100.0),
+            stretch: None,
             ranges: vec![],
+            features: vec![],
+            variations: vec![],
             display: Display::Swap,
             tune: Tune::default(),
         };
         let faces = [face((300, 300), false), face((400, 400), false), face((700, 700), false), face((400, 400), true), face((400, 400), false)];
-        let pick = |weight, italic| choose(&faces, "a", &Spec { families: &[], size: 16.0, weight, italic });
+        let pick = |weight, italic| choose(&faces, "a", &Spec { families: &[], size: 16.0, weight, italic, ..Spec::default() });
         assert_eq!(pick(400, false), [4, 1], "ostatnia reguła ma pierwszeństwo");
         assert_eq!(pick(500, false), [4, 1]);
         assert_eq!(pick(600, false), [2]);
@@ -341,7 +396,7 @@ mod tests {
         assert_eq!(pick(350, false), [0]);
         assert_eq!(pick(700, true), [3], "styl jest ważniejszy od grubości");
         let ranged = [face((100, 450), false), face((500, 900), false)];
-        assert_eq!(choose(&ranged, "A", &Spec { families: &[], size: 16.0, weight: 460, italic: false }), [1]);
-        assert!(choose(&faces, "B", &Spec { families: &[], size: 16.0, weight: 400, italic: false }).is_empty());
+        assert_eq!(choose(&ranged, "A", &Spec { families: &[], size: 16.0, weight: 460, italic: false, ..Spec::default() }), [1]);
+        assert!(choose(&faces, "B", &Spec { families: &[], size: 16.0, weight: 400, italic: false, ..Spec::default() }).is_empty());
     }
 }

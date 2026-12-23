@@ -291,6 +291,56 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Koszt:** program większy o 0,13 MB, szczyt RAM zwykle o 1–4 MB. Pusta strona z dysku: 8–9 ms jak wcześniej, 16 → 17 MB. Do serwera bez HTTP/2 otwieramy teraz najwyżej 6 połączeń zamiast 8, tak jak inne przeglądarki.
 - **Decyzja:** zostaje.
 
+## 31. Kroje zapasowe z fontconfig, ale dopiero gdy są potrzebne
+
+- **Problem:** gdy font strony nie miał znaku, braliśmy pierwszy krój z bazy, który go ma. Wybór był przypadkowy: 63 pozycje na liście języków Wikipedii miały inną wysokość niż w Chromium.
+- **Hipoteza:** da się odtworzyć wybór Chromium bez fontconfig. Obalona: kolejność zależy od reguł z `/etc/fonts` i od listy języków, które każdy font obsługuje. To setki tabel do przepisania.
+- **Rozwiązanie:** ta sama biblioteka i to samo pytanie, które zadaje Chromium (język i „skalowalny”), ale ładowana przez `dlopen` przy pierwszym brakującym znaku. Nie jest zależnością: bez niej, np. na Windows, zostaje poprzednia droga. Język podaje atrybut `lang`.
+- **Pułapka pomiaru:** Chromium z Flatpaka widzi fonty DejaVu ze swojego środowiska, których w systemie nie ma. Wzorcem jest więc Chromium z ustawieniami fontconfig i fontami systemu (zmienna `FONTCONFIG_FILE`).
+- **Zgodność:** nazwy 308 języków z Wikipedii dostają te same kroje zapasowe co w Chromium. Trzydzieści zestawów symboli i emoji zgadza się w całości dla angielskiego, hebrajskiego, japońskiego i serbskiego, a dla urdu w 27 przypadkach. Na Wikipedii „Polska” z 63 różnic na liście języków zostało 5.
+- **Pogrubienie i kursywa:** szukamy prawdziwej odmiany w rodzinie znalezionego kroju. Chromium 159 dorabia je sztucznie, a w jego najnowszym kodzie jest już taka sama reguła jak nasza.
+- **Przy okazji:** `✓`, `★` i `☎` nie są już kolorowymi emoji, klawisz `1️⃣` jest jednym znakiem, a odstępy, których font nie ma (np. U+3000), powstają ze zwykłej spacji zamiast pustej ramki.
+- **Koszt:**
+
+| Strona | Przed | Po |
+|---|---|---|
+| zwykła, bez krojów zapasowych | 10,0 ms, 25,7 MB | 10,0 ms, 25,7 MB |
+| z jednym symbolem `✓` | 9,2 ms, 25,7 MB | 15,1 ms, 25,7 MB |
+| 4000 chińskich znaków bez fontu w systemie | 465 ms, 25,9 MB | 45 ms, 26,3 MB |
+| Wikipedia „Polska”, 71 języków | 115,8 MB PSS | 122,3 MB PSS i ok. 25 ms CPU więcej |
+
+- **Zostaje:** Chromium dla hindi, marathi, nepalskiego, sanskrytu, kaszmirskiego i urdu zmienia też krój podstawowy. My nie.
+- **Decyzja:** zostaje. Płaci tylko strona, która krojów zapasowych potrzebuje.
+
+## 32. Cechy i osie fontów z CSS
+
+- **Problem:** `font-feature-settings`, `font-variant-*`, `font-kerning`, `font-variation-settings` i `font-stretch` były pomijane. Na tailwindcss.com litera „a” miała przez to inny kształt niż w Chromium.
+- **Rozwiązanie:** styl zbiera wszystkie ustawienia w jedną gotową listę cech, a kształtowanie tekstu dostaje ją bez dalszej interpretacji. Rzadkie ustawienia siedzą w obiekcie wspólnym dla wszystkich elementów, więc strona, która ich nie używa, nie płaci. `@font-face` ma te same deskryptory, a element może je nadpisać.
+- **Kapitaliki:** gdy font ich nie ma, małe litery rysujemy jako wielkie w skali 0,7, tak jak Chromium.
+- **Zgodność z Chromium:** 107 akapitów z różnymi ustawieniami, trzy fonty. Krój i wysokość zgadzają się we wszystkich, szerokość w 102. Trzy różnice są zamierzone: Chromium nie zmienia osi fontów zainstalowanych w systemie, a my tak. Dwie to `→` w dorabianych kapitalikach (2 px).
+- **WPT `css/css-fonts`:** 143 → 220 dobrych z 349 porównań obrazu. Siedem testów przechodziło wcześniej tylko dlatego, że cechy pomijaliśmy i w teście, i we wzorcu. Teraz nie przechodzą, bo nie mamy `font-variant-alternates`, `font-language-override`, `font-variant-emoji`, ujemnego pochylenia i tabeli `avar2`.
+- **tailwindcss.com:** litery wyglądają tak samo. Elementów na miejscu 10,4 → 11,1%. Nagłówek nadal łamie się inaczej, ale powodem jest `text-wrap: balance`, a nie font.
+- **Koszt:** zwykła strona bez zmian. Pamięć anonimowa tailwindcss.com 87,6 → 88,0 MB, a react.dev 41,9 → 42,6 MB, licząc razem z krojami zapasowymi z punktu 31.
+- **Decyzja:** zostaje.
+
+## 33. Jednostki `ex`, `ch`, `cap` i `ic` z prawdziwego fontu
+
+- **Problem:** `ex` i `ch` liczyły się jako połowa wielkości pisma, a `cap` nie działało. Kolumna o szerokości `65ch` była za wąska, bo zero w typowym foncie ma ok. 0,55–0,6 em.
+- **Przeszkoda:** `rf-css` nie zna fontów i nie powinien ich znać.
+- **Rozwiązanie:** kaskada dostaje z zewnątrz funkcję „podaj wymiary kroju dla tego stylu” i woła ją tylko wtedy, gdy w wartości jest taka jednostka. Font strony jest przy tym zamawiany, a po jego przyjściu style i tak liczą się od nowa. Działają też `rex`, `rch`, `rcap` i `ric`.
+- **Zgodność z Chromium:** 61 z 64 szerokości w siedmiu fontach. Pozostałe trzy dotyczą nazwy `monospace`, pod którą Chromium wybiera na tym komputerze inny font.
+- **WPT:** zestaw z README razem z punktami 31 i 32: 6369 → 6446 z 7698. Przybyło 81 testów, a cztery odpadły. `negative-margin-inline-002` i `-003` oraz `float-nowrap-8` i `-9` przechodziły przypadkiem: przy za małym `ch` nic nie mieściło się w wierszu. Teraz widać w nich dwa starsze błędy: nie uwzględniamy z góry ujemnego marginesu za ostatnim słowem i stawiamy element pływający obok niełamliwego tekstu, który jest za szeroki.
+- **Koszt:** najniższy czas procesora bez zmian w granicach szumu: zwykła strona 8 → 8 ms, tailwindcss.com 770 → 779 ms, Wikipedia „Polska” 2381 → 2392 ms (razem ze zmianami z punktów 31 i 32).
+- **Zostaje:** `lh` to nadal 1,2 em. W zapytaniach `@media` i w samodzielnych obrazach SVG liczą się typowe proporcje.
+- **Decyzja:** zostaje.
+
+## 34. Kolorowe fonty ze stron
+
+- **Hipoteza:** kolorowe fonty ze stron nie działają. Częściowo obalona: `COLR` w wersji 0 rysował się poprawnie z domyślną paletą.
+- **Poprawione:** warstwa „w kolorze tekstu” wychodziła szara. Obraz glifu zależy teraz od koloru tekstu, ale tylko w krojach, które mają taką warstwę, więc zwykły tekst nadal dzieli jeden obraz na wszystkie kolory.
+- **`COLR` w wersji 1:** nie umiemy go rysować. Gdy glify nie mają zwykłego konturu, pomijamy cały font, bo tekst byłby niewidoczny. Emoji rysuje wtedy font systemowy.
+- **Zostaje:** `font-palette`, `@font-palette-values`, `COLR` w wersji 1 i tabela `SVG`. Font z kształtami CFF, którego podprogramy celowo wywołują się nawzajem, nadal może zatrzymać rysowanie na długo. Policzenie kosztu z góry wymaga własnego interpretera tych kształtów.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

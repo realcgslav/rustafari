@@ -1,10 +1,10 @@
 use rf_css::{
-    Cascade, Color, Len, Paint, Pseudo, Sheet, State, Style,
+    Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
     style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Size, Track},
 };
 use rf_dom::{Document, NodeId};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 /// Styl elementu o identyfikatorze `t`.
 fn style_in(html: &str, css: &[&str]) -> (Rc<Style>, Cascade, Document, NodeId) {
@@ -244,4 +244,83 @@ fn wysokosc_wiersza() {
     assert_eq!(lh("p { line-height: 3; font: 10px serif }"), LineHeight::Normal);
     assert_eq!(lh("p { font: 10px serif; line-height: 3 }"), LineHeight::Number(3.0));
     assert_eq!(lh("p { line-height: 3; font: błąd }"), LineHeight::Number(3.0));
+}
+
+#[test]
+fn jezyk() {
+    let lang = |html: &str| style(html, "").locale.as_deref().map(str::to_owned);
+    assert_eq!(lang("<div lang=ar><p><b id=t>x</b></p></div>").as_deref(), Some("ar"), "język się dziedziczy");
+    assert_eq!(lang("<div lang=ar><p lang=pl id=t>x</p></div>").as_deref(), Some("pl"));
+    assert_eq!(lang("<div lang=ar><p lang='' id=t>x</p></div>"), None, "pusty oznacza nieznany");
+    assert_eq!(lang("<p id=t>x</p>"), None);
+}
+
+#[test]
+fn cechy_fontu() {
+    let of = |css: &str| {
+        let s = style("<div><p id=t>x</p></div>", &format!("div{{{css}}}"));
+        s.font_features.iter().flat_map(|l| l.iter()).map(|f| format!("{}{}", String::from_utf8_lossy(&f.0.to_be_bytes()), f.1)).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(of("color:red"), "");
+    assert_eq!(of("font-variant-numeric:tabular-nums slashed-zero"), "tnum1 zero1", "cechy się dziedziczą");
+    assert_eq!(of("font-variant-numeric:tabular-nums proportional-nums"), "", "dwa słowa z jednej grupy to błąd");
+    assert_eq!(of("font-variant-numeric:sub"), "", "słowo z innej podwłaściwości to błąd");
+    assert_eq!(of("font-kerning:none;font-variant:no-common-ligatures ordinal"), "kern0 liga0 clig0 ordn1");
+    assert_eq!(of("font-feature-settings:'ss01', \"cv02\" 3, 'liga' off, 'ss01' 0"), "cv023 liga0 ss010");
+    assert_eq!(of("font-feature-settings:'ss1'"), "");
+    assert_eq!(of("font-feature-settings:'tnum';font:16px Arial"), "", "skrót `font` przywraca wartości początkowe");
+    assert_eq!(of("letter-spacing:1px;font-feature-settings:'liga'"), "liga0 clig0 dlig0 hlig0 calt0 liga1", "autor ma ostatnie słowo");
+    assert_eq!(of("letter-spacing:0"), "");
+
+    let s = style("<p id=t>x</p>", "p{font:italic small-caps 600 condensed 16px/1.5 Arial;font-variation-settings:'opsz' 20,'wght' 1.5e2;font-synthesis:style}");
+    assert_eq!((s.font_stretch, s.font_weight, s.italic), (75.0, 600, true));
+    assert_eq!(s.rare.variant_caps.as_ref().map(|l| l.len()), Some(1));
+    assert_eq!(s.rare.variation_settings.as_ref().map(|l| l.iter().map(|v| v.1).collect::<Vec<_>>()), Some(vec![20.0, 150.0]));
+    assert_eq!(s.rare.synthesis, [false, true, false]);
+    assert_eq!(style("<p id=t>x</p>", "p{font-width:62.5%}").font_stretch, 62.5);
+    assert!(!style("<p id=t>x</p>", "p{font-style:oblique 0deg}").italic);
+    // Zmiana cech fontu wymaga nowego układu, a ta sama wartość nie.
+    let (a, b) = (style("<p id=t>x</p>", "p{font-variation-settings:'wght' 300}"), style("<p id=t>x</p>", "p{font-variation-settings:'wght' 301}"));
+    assert!(!a.same_layout(&b) && a.same_layout(&a.clone()));
+}
+
+#[test]
+fn rozmiar_pisma_o_stalej_szerokosci() {
+    let size = |css: &str| style("<div><code id=t>x</code></div>", &format!("code{{font-family:monospace}}{css}")).font_size;
+    assert_eq!(size(""), 13.0);
+    assert_eq!(size("div{font-size:2em}"), 26.0, "rozmiar względny nadal liczy się od domyślnego");
+    // Autor podał rozmiar w pikselach, więc go nie zmniejszamy, także u potomków.
+    assert_eq!(size("div{font-size:16px}"), 16.0);
+    assert_eq!(size("div{font-size:1rem}"), 16.0);
+    assert_eq!(size("div{font:16px system-ui}code{font-size:.5em}"), 8.0);
+    assert_eq!(size("div{font-size:16px}code{font-size:medium}"), 13.0);
+    assert_eq!(style("<pre><b id=t>x</b></pre>", "b{font-family:serif}").font_size, 16.0);
+}
+
+#[test]
+fn jednostki_z_fontu() {
+    let html = "<div><p id=t>x</p></div>";
+    let css = ":root{font-size:10px}div{font-size:20px}#t{--w:3CH;font-size:2ex;width:var(--w);height:calc(1cap + 1px);margin-left:2rch;margin-top:1.5em}";
+    let (_, mut c, doc, t) = style_in(html, &[css]);
+    let measured = Rc::new(RefCell::new(Vec::new()));
+    let log = measured.clone();
+    c.measure = Some(Rc::new(move |s: &Style| {
+        let em = s.font_size;
+        log.borrow_mut().push(em);
+        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em }
+    }));
+    c.forget();
+    let div = doc.parent(t).unwrap();
+    let parent = c.style(&doc, div, None, &State::default());
+    assert!(measured.borrow().is_empty(), "krój mierzymy dopiero, gdy styl używa takiej jednostki");
+    let s = c.style(&doc, t, Some(&parent), &State::default());
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} zamiast {b}");
+    near(s.font_size, 16.0); // W `font-size` liczy się krój rodzica.
+    near(px(&s.width), 16.0 * 0.6 * 3.0);
+    near(px(&s.height), 16.0 * 0.75 + 1.0);
+    near(px(&s.margin_left), 20.0 * 0.6 * 2.0);
+    near(px(&s.margin_top), 24.0);
+    assert_eq!(*measured.borrow(), [20.0, 20.0, 16.0, 20.0], "po jednym pomiarze dla fontu i dla reszty");
+    // Bez dostępu do fontów liczą się typowe proporcje.
+    near(px(&style("<p id=t>x</p>", "p{font-size:20px;width:3ch}").width), 30.0);
 }

@@ -10,6 +10,40 @@ pub struct Units {
     pub rem: f32,
     /// Szerokość i wysokość okna w pikselach CSS.
     pub viewport: (f32, f32),
+    /// Wymiary kroju elementu i kroju korzenia. `None`, gdy wartość ich nie używa albo nie ma skąd ich wziąć.
+    pub font: Option<FontUnits>,
+    pub root_font: Option<FontUnits>,
+}
+
+impl Units {
+    pub const fn new(em: f32) -> Units {
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), font: None, root_font: None }
+    }
+}
+
+/// Jednostki zależne od kroju, w pikselach: wysokość `x`, szerokość `0`, wysokość wersalików i szerokość `水`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FontUnits {
+    pub ex: f32,
+    pub ch: f32,
+    pub cap: f32,
+    pub ic: f32,
+}
+
+impl FontUnits {
+    /// Typowe proporcje, gdy kroju nie znamy.
+    fn typical(em: f32) -> FontUnits {
+        FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em }
+    }
+
+    /// Czy w wartości jest liczba z taką jednostką. Pomyłka na „tak” kosztuje tylko zbędny pomiar.
+    pub(crate) fn needed(value: &str) -> bool {
+        let b = value.as_bytes();
+        let unit = |b: &[u8]| ["ex", "ch", "cap", "ic"].iter().any(|u| b.get(..u.len()).is_some_and(|b| b.eq_ignore_ascii_case(u.as_bytes())));
+        b.windows(3).enumerate().any(|(i, w)| {
+            (w[0].is_ascii_digit() || w[0] == b'.') && (unit(&b[i + 1..]) || w[1].eq_ignore_ascii_case(&b'r') && unit(&b[i + 2..]))
+        })
+    }
 }
 
 /// Długość z częścią procentową, np. `calc(100% - 20px)`.
@@ -223,13 +257,20 @@ impl<'a> Cur<'a> {
     fn unit(&self, n: f32, unit: &str) -> Option<f32> {
         let u = &self.units;
         let (vw, vh) = (u.viewport.0 / 100.0, u.viewport.1 / 100.0);
+        let own = || u.font.unwrap_or_else(|| FontUnits::typical(u.em));
+        let root = || u.root_font.unwrap_or_else(|| FontUnits::typical(u.rem));
         Some(n * match unit.to_ascii_lowercase().as_str() {
             "px" => 1.0,
             "em" => u.em,
             "rem" => u.rem,
-            // Bez metryk fontu: typowa proporcja `x` i `0` do wielkości pisma.
-            "ex" | "ch" => u.em * 0.5,
-            "ic" => u.em,
+            "ex" => own().ex,
+            "ch" => own().ch,
+            "cap" => own().cap,
+            "ic" => own().ic,
+            "rex" => root().ex,
+            "rch" => root().ch,
+            "rcap" => root().cap,
+            "ric" => root().ic,
             "lh" | "rlh" => u.em * 1.2,
             "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => vw,
             "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => vh,
@@ -442,7 +483,7 @@ mod tests {
     use crate::color::{self, Color, Paint};
 
     fn cur(s: &str) -> Cur<'_> {
-        Cur::new(s, Units { em: 20.0, rem: 16.0, viewport: (1000.0, 500.0) })
+        Cur::new(s, Units { viewport: (1000.0, 500.0), ..Units::new(20.0) })
     }
 
     #[test]

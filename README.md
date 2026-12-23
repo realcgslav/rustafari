@@ -70,6 +70,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6365 z 7698 (83%) | formularze, karty, zaznaczanie, przewijane obszary |
 | 23.12.2026 | 6365 z 7698 (83%) | fonty ze stron, ciasteczka, brotli, formularze POST |
 | 23.12.2026 | 6369 z 7698 (83%) | wysokość wiersza liczona ze wszystkich użytych krojów |
+| 23.12.2026 | 6446 z 7698 (84%) | jednostki `ex` i `ch` z prawdziwego fontu, kroje zapasowe, cechy OpenType |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -78,7 +79,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
 | Hacker News | 731 | 94,7% | 97,9% |
-| Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
+| Wikipedia, „Polska” | 17 174 | 28,5% | 98,5% |
 | MDN, `display` | 1 848 | 4,3% | 48,4% |
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Pomiar MDN pochodzi sprzed obsługi fontów ze stron, a resztę psuje tam głównie brak Shadow DOM. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
@@ -93,6 +94,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
+- **Typografia:** cechy OpenType i osie fontów z CSS, kapitaliki, jednostki `ch`, `ex`, `cap` i `ic` z wymiarów fontu. Brakujące znaki rysuje ten sam font systemowy co w Chromium, dobrany według języka.
 - **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
 - **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET i POST.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
@@ -102,7 +104,8 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
 - filtrów, animacji i `foreignObject` w SVG
-- HTTP/3, `font-feature-settings` i kolorowych fontów ze stron
+- HTTP/3
+- `font-palette`, `font-variant-alternates` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
 - Shadow DOM
 - przesyłania plików w formularzach
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com
@@ -118,6 +121,8 @@ Jeden komputer, okno 1280×800, bez porównania z innymi przeglądarkami:
 | Pamięć (PSS) z tym artykułem | 132 MB w oknie, 108 MB bez okna |
 | Ta sama karta po 30 s w tle | 39 MB razem z przeglądarką |
 | Zmiana wyglądu odnośnika pod myszą na tej stronie | 15–17 ms |
+
+Pomiary pamięci pochodzą sprzed dobierania krojów zapasowych. Ten artykuł zajmuje z nimi ok. 6 MB więcej, bo ma nazwy 71 języków.
 
 ## Uruchomienie
 

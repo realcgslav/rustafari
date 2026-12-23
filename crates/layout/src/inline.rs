@@ -5,10 +5,10 @@ use crate::{
     tree::{Edges, Id, Kind, collapses},
 };
 use rf_css::{
-    Style,
+    FontUnits, Style,
     style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
 };
-use rf_text::{Metrics, Run, Spec};
+use rf_text::{Fonts, Metrics, Run, Spec};
 use swash::text::{analyze, cluster::Boundary};
 
 pub struct Line {
@@ -54,7 +54,31 @@ pub struct Pieces {
 }
 
 pub fn spec(s: &Style) -> Spec<'_> {
-    Spec { families: s.font_family.as_deref().unwrap_or_default(), size: s.font_size, weight: s.font_weight, italic: s.italic }
+    Spec {
+        families: s.font_family.as_deref().unwrap_or_default(),
+        size: s.font_size,
+        weight: s.font_weight,
+        italic: s.italic,
+        lang: s.locale.as_deref().unwrap_or_default(),
+        stretch: s.font_stretch,
+        features: s.font_features.as_deref().unwrap_or_default(),
+        variations: s.rare.variation_settings.as_deref().unwrap_or_default(),
+        caps: s.rare.variant_caps.as_deref().unwrap_or_default(),
+        optical: s.rare.optical_sizing,
+        synthesis: s.rare.synthesis,
+    }
+}
+
+/// Wymiary, na których CSS opiera jednostki `ex`, `ch`, `cap` i `ic`. Zastępcze proporcje są takie jak w Chromium.
+pub fn font_units(fonts: &Fonts, s: &Style) -> FontUnits {
+    let (spec, em) = (spec(s), s.font_size);
+    let m = fonts.metrics(&spec);
+    FontUnits {
+        ex: if m.x_height > 0.0 { m.x_height } else { m.ascent * 0.56 },
+        ch: fonts.advance('0', &spec).unwrap_or(em * 0.5),
+        cap: if m.cap_height > 0.0 { m.cap_height } else { m.ascent },
+        ic: fonts.advance('水', &spec).unwrap_or(em),
+    }
 }
 
 fn wraps(w: WhiteSpace) -> bool {

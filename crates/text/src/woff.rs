@@ -30,9 +30,13 @@ pub fn decode(data: &[u8]) -> Option<Vec<u8>> {
     // Kolejność według znacznika jest wymagana, bo tabel szuka się połowieniem.
     tables.sort_by_key(|t| t.0);
     let get = |tag: &Tag| find(&tables, tag);
+    let wide = Bytes(get(b"head")?.get(50..)?).u16()? != 0;
     if let (Some(glyf), Some(loca)) = (get(b"glyf"), get(b"loca"))
-        && !limits::composites(glyf, loca, Bytes(get(b"head")?.get(50..)?).u16()? != 0)
+        && !limits::composites(glyf, loca, wide)
     {
+        return None;
+    }
+    if get(b"COLR").is_some_and(|c| unpainted(c, get(b"glyf"), get(b"loca"), wide).is_some()) {
         return None;
     }
     let em = Bytes(get(b"head")?.get(18..54)?).u16()?;
@@ -50,6 +54,22 @@ pub fn decode(data: &[u8]) -> Option<Vec<u8>> {
     }
     tables.retain(|t| !bad.contains(&t.0));
     Some(assemble(&tables))
+}
+
+/// `Some`, gdy rysunki są tylko w `COLR` w wersji 1, której nie umiemy narysować. Tekst byłby
+/// niewidoczny, więc lepiej wziąć następny font z listy. Rozstrzyga pierwszy kolorowy glif.
+fn unpainted(colr: &[u8], glyf: Option<&[u8]>, loca: Option<&[u8]>, wide: bool) -> Option<()> {
+    let mut head = Bytes(colr);
+    let (version, old) = (head.u16()?, head.u16()?);
+    let base = Bytes(colr.get(14..)?).u32()? as usize;
+    let mut list = Bytes(colr.get(base..)?);
+    if version == 0 || old > 0 || base == 0 || list.u32()? == 0 {
+        return None;
+    }
+    let glyph = list.u16()? as usize;
+    let width = if wide { 4 } else { 2 };
+    let mut ends = loca?.get(glyph * width..)?.chunks_exact(width);
+    (glyf.is_some() && ends.next()? == ends.next()?).then_some(())
 }
 
 /// Położenie tabeli w gotowym foncie.

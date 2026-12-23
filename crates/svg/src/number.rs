@@ -212,7 +212,7 @@ pub fn length(s: &str, em: f32, base: f32) -> Option<f32> {
     if let Ok(v) = s.trim().parse::<f32>() {
         return Some(v).filter(|v| v.is_finite());
     }
-    let mut c = Cur::new(s, Units { em, rem: 16.0, viewport: (0.0, 0.0) });
+    let mut c = Cur::new(s, Units::new(em));
     c.number().or_else(|| c.len().map(|l| l.resolve(base))).filter(|v| c.done() && v.is_finite())
 }
 
