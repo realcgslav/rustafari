@@ -67,6 +67,14 @@ keywords! {
     // Jak warstwa maski łączy się z warstwami pod nią.
     Composite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" }
     ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" }
+    Repeat { Repeat = "repeat", No = "no-repeat", Space = "space", Round = "round" }
+    Spread { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" }
+    Blend {
+        Normal = "normal", Multiply = "multiply", Screen = "screen", Overlay = "overlay", Darken = "darken", Lighten = "lighten",
+        ColorDodge = "color-dodge", ColorBurn = "color-burn", HardLight = "hard-light", SoftLight = "soft-light",
+        Difference = "difference", Exclusion = "exclusion", Hue = "hue", Saturation = "saturation", Color = "color",
+        Luminosity = "luminosity", PlusLighter = "plus-lighter",
+    }
     BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text" }
     Cursor {
         Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Wait = "wait", Help = "help", Move = "move",
@@ -147,6 +155,70 @@ pub enum Image {
     None,
     Url(Rc<str>),
     Gradient(Rc<Gradient>),
+}
+
+/// Krok z `filter` i `backdrop-filter`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Filter {
+    /// Cztery wiersze macierzy kolorów: współczynniki czerwieni, zieleni, błękitu, alfy i wyraz wolny.
+    Matrix([[f32; 5]; 4]),
+    /// Odchylenie standardowe rozmycia w pikselach.
+    Blur(f32),
+    Shadow(Shadow),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ClipPath {
+    /// Identyfikator `<clipPath>`.
+    Url(Rc<str>),
+    /// Figura i pudełko, od którego liczą się jej wymiary. Bez figury przycina samo pudełko.
+    Shape(Option<Figure>, BgBox),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Figure {
+    /// Odsunięcia od góry, prawej, dołu i lewej oraz promienie rogów od lewego górnego.
+    Inset([Len; 4], [(Len, Len); 4]),
+    /// Promienie i środek. Koło ma `true` i liczy się z pierwszego promienia.
+    Ellipse { circle: bool, rx: Radius, ry: Radius, at: (Len, Len) },
+    Polygon { even_odd: bool, points: Rc<[(Len, Len)]> },
+    Path { even_odd: bool, data: Rc<str> },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Radius {
+    Closest,
+    Farthest,
+    Len(Len),
+}
+
+/// Obraz rozpięty na ramce. Boki są w kolejności góra, prawo, dół, lewo.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BorderImage {
+    pub source: Image,
+    /// Cięcie obrazu w jego pikselach albo procentach.
+    pub slice: [Len; 4],
+    pub fill: bool,
+    pub width: [EdgeWidth; 4],
+    pub outset: [EdgeWidth; 4],
+    pub repeat: (Spread, Spread),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum EdgeWidth {
+    /// Naturalny rozmiar kawałka obrazu.
+    Auto,
+    /// Wielokrotność szerokości ramki.
+    Times(f32),
+    Len(Len),
+}
+
+impl Default for BorderImage {
+    fn default() -> Self {
+        let times = |n: f32| std::array::from_fn(|_| EdgeWidth::Times(n));
+        let slice = std::array::from_fn(|_| Len::pct(1.0));
+        BorderImage { source: Image::None, slice, fill: false, width: times(1.0), outset: times(0.0), repeat: (Spread::Stretch, Spread::Stretch) }
+    }
 }
 
 /// Wypełnienie albo obrys w SVG.
@@ -350,12 +422,6 @@ properties! { Style, LONGHANDS
         outline_color: Paint = Paint::Current, "outline-color";
         outline_offset: f32 = 0.0, "outline-offset";
         bg_color: Paint = Paint::Color(Color::TRANSPARENT), "background-color";
-        bg_image: List<Image> = None, "background-image";
-        bg_position: List<(Len, Len)> = None, "background-position";
-        bg_size: List<BgSize> = None, "background-size";
-        bg_repeat: List<(bool, bool)> = None, "background-repeat";
-        bg_clip: BgBox = BgBox::Border, "background-clip";
-        bg_origin: BgBox = BgBox::Padding, "background-origin";
         box_shadow: List<Shadow> = None, "box-shadow";
         opacity: f32 = 1.0, "opacity";
         vertical_align: VAlign = VAlign::Baseline, "vertical-align";
@@ -418,7 +484,7 @@ properties! { Style, LONGHANDS
 
 const CENTER: (Len, Len) = (Len::Linear { px: 0.0, pct: 0.5 }, Len::Linear { px: 0.0, pct: 0.5 });
 
-// Właściwości masek, SVG i rzadsze ustawienia fontu. Prawie żaden element ich nie zmienia, więc wszystkie dzielą jeden obiekt.
+// Obrazy tła, maski, efekty, SVG i rzadsze ustawienia fontu. Prawie żaden element ich nie zmienia, więc wszystkie dzielą jeden obiekt.
 properties! { Rare, RARE
     inherited {
         fill: Fill = Fill::Paint(Paint::Color(Color::BLACK)), "fill";
@@ -450,9 +516,25 @@ properties! { Rare, RARE
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
         synthesis: [bool; 3] = [true; 3], "font-synthesis";
+        /// Kolor liter, gdy ma być inny niż `color`.
+        text_fill: Option<Paint> = None, "text-fill-color";
     }
     reset {
-        clip_path: Option<Rc<str>> = None, "clip-path";
+        bg_image: List<Image> = None, "background-image";
+        bg_position: List<(Len, Len)> = None, "background-position";
+        bg_size: List<BgSize> = None, "background-size";
+        bg_repeat: List<(Repeat, Repeat)> = None, "background-repeat";
+        bg_clip: List<BgBox> = None, "background-clip";
+        bg_origin: List<BgBox> = None, "background-origin";
+        /// Czy warstwa tła stoi w miejscu przy przewijaniu strony.
+        bg_fixed: List<bool> = None, "background-attachment";
+        bg_blend: List<Blend> = None, "background-blend-mode";
+        border_image: Option<Rc<BorderImage>> = None, "border-image";
+        filter: List<Filter> = None, "filter";
+        backdrop: List<Filter> = None, "backdrop-filter";
+        blend: Blend = Blend::Normal, "mix-blend-mode";
+        isolate: bool = false, "isolation";
+        clip_path: Option<Rc<ClipPath>> = None, "clip-path";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
         // Przesunięcie linii bazowej tekstu w górę, w ułamku wielkości pisma.
@@ -460,7 +542,7 @@ properties! { Rare, RARE
         mask_image: List<Image> = None, "mask-image";
         mask_position: List<(Len, Len)> = None, "mask-position";
         mask_size: List<BgSize> = None, "mask-size";
-        mask_repeat: List<(bool, bool)> = None, "mask-repeat";
+        mask_repeat: List<(Repeat, Repeat)> = None, "mask-repeat";
         mask_clip: List<BgBox> = None, "mask-clip";
         mask_origin: List<BgBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
@@ -494,6 +576,15 @@ impl Style {
         self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0));
     }
 
+    pub fn transformed(&self) -> bool {
+        self.transform.is_some() || self.translate.is_some() || self.rotate != 0.0 || self.scale != (1.0, 1.0)
+    }
+
+    /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
+    pub fn anchors(&self) -> bool {
+        self.position != Position::Static || self.transformed() || self.rare.filter.is_some() || self.rare.backdrop.is_some()
+    }
+
     /// Czy style dają ten sam układ, więc po zmianie wystarczy przemalować. Lista działa na odwrót:
     /// wymieniamy pola, które na pewno nie ruszają układu, a każda inna różnica wymaga jego przeliczenia.
     pub fn same_layout(&self, o: &Style) -> bool {
@@ -506,12 +597,12 @@ impl Style {
             border_top_color border_right_color border_bottom_color border_left_color
             border_top_style border_right_style border_bottom_style border_left_style
             radius_tl radius_tr radius_br radius_bl outline_width outline_style outline_color outline_offset
-            bg_color bg_image bg_position bg_size bg_repeat bg_clip bg_origin box_shadow rare clip
+            bg_color box_shadow rare clip
             decoration_line decoration_color decoration_style decoration_thickness
             transform translate rotate scale transform_origin object_fit object_position
         );
         // Cechy OpenType porównuje już lista `font_features`.
-        let rare = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis, s.rare.container_type);
+        let rare = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis, s.rare.container_type, s.rare.filter.is_some() || s.rare.backdrop.is_some());
         s == *o && rare(self) == rare(o)
     }
 }
@@ -534,7 +625,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
     ("border-style", &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"]),
     ("border-color", &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
-    ("border", &["border-width", "border-style", "border-color"]),
+    ("border", &["border-width", "border-style", "border-color", "border-image"]),
     ("border-top", &["border-top-width", "border-top-style", "border-top-color"]),
     ("border-right", &["border-right-width", "border-right-style", "border-right-color"]),
     ("border-bottom", &["border-bottom-width", "border-bottom-style", "border-bottom-color"]),
@@ -543,7 +634,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("outline", &["outline-width", "outline-style", "outline-color"]),
     (
         "background",
-        &["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin"],
+        &["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment"],
     ),
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
     ("container", &["container-name", "container-type"]),
@@ -861,18 +952,16 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             for side in SIDES {
                 apply(s, &format!("border-{side}"), value, cx)?;
             }
+            if s.rare.border_image.is_some() {
+                Rc::make_mut(&mut s.rare).border_image = None;
+            }
         }
         "border-top-left-radius" => set!(radius_tl = pair(c, positive)),
         "border-top-right-radius" => set!(radius_tr = pair(c, positive)),
         "border-bottom-right-radius" => set!(radius_br = pair(c, positive)),
         "border-bottom-left-radius" => set!(radius_bl = pair(c, positive)),
         "border-radius" => {
-            set!(radius_tl, radius_tr, radius_br, radius_bl = {
-                let h = four(c, positive)?;
-                let v = if c.delim('/') { four(c, positive)? } else { h.clone() };
-                let mut v = v.into_iter();
-                Some(h.map(|h| (h, v.next().unwrap())))
-            })
+            set!(radius_tl, radius_tr, radius_br, radius_bl = radii(c))
         }
         "outline" => set!(outline_width, outline_style, outline_color = line(c)),
         "outline-width" => set!(outline_width = line_width(c)),
@@ -880,12 +969,6 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "outline-color" => set!(outline_color = color::parse(c).or_else(|| c.keyword("invert").then_some(Paint::Current))),
         "outline-offset" => set!(outline_offset = c.px()),
         "background-color" => set!(bg_color = color::parse(c)),
-        "background-image" => set!(bg_image = commas(c, image)),
-        "background-position" => set!(bg_position = commas(c, position)),
-        "background-size" => set!(bg_size = commas(c, bg_size)),
-        "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
-        "background-clip" => set!(bg_clip = c.split_commas().first_mut().and_then(|c| kw!(BgBox, c)).inspect(|_| *c = Cur::new("", cx.units))),
-        "background-origin" => set!(bg_origin = c.split_commas().first_mut().and_then(|c| kw!(BgBox, c)).inspect(|_| *c = Cur::new("", cx.units))),
         "background" => background(s, c)?,
         "box-shadow" => set!(box_shadow = shadows(c)),
         "opacity" => set!(opacity = c.channel(1.0).map(|o| o.clamp(0.0, 1.0))),
@@ -1028,12 +1111,6 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "counter-set" => set!(counter_set = counters(c, 0)),
         "counter-increment" => set!(counter_increment = counters(c, 1)),
         "clip" => set!(clip = if c.keyword("auto") { Some(None) } else { clip_rect(c).map(Some) }),
-        "clip-path" => {
-            // Popularny sposób ukrywania treści dla czytników ekranu: `inset(50%)`.
-            let hidden = value.replace(' ', "").eq_ignore_ascii_case("inset(50%)") || value.replace(' ', "").eq_ignore_ascii_case("inset(100%)");
-            s.clip = hidden.then_some([Some(0.0); 4]);
-            rare(s, name, c)?;
-        }
         _ => rare(s, name, c)?,
     }
     Some(())
@@ -1116,11 +1193,41 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let r = Rc::make_mut(&mut s.rare);
             (r.marker_start, r.marker_mid, r.marker_end) = (v.clone(), v.clone(), v);
         }
-        // Kształty CSS, np. `circle()`, na razie pomijamy.
-        "clip-path" => set!(clip_path = reference(c).or_else(|| {
-            while c.accept(Some).is_some() {}
-            Some(None)
-        })),
+        "text-fill-color" => set!(text_fill = color::parse(c).map(Some)),
+        "background-image" => set!(bg_image = commas(c, image)),
+        "background-position" => set!(bg_position = commas(c, position)),
+        "background-position-x" | "background-position-y" => {
+            let axis = commas(c, |c| {
+                let edge = c.one_of(&[("left", 0.0), ("top", 0.0), ("center", 0.5), ("right", 1.0), ("bottom", 1.0)]);
+                match (edge, c.len()) {
+                    (None, l) => l,
+                    (Some(e), None) => Some(Len::pct(e)),
+                    (Some(0.0), l) => l,
+                    (Some(_), l) => l.map(Len::from_end),
+                }
+            })??;
+            let old = s.rare.bg_position.clone().unwrap_or_else(|| [(Len::ZERO, Len::ZERO)].into());
+            let v = (0..axis.len().max(old.len())).map(|i| {
+                let (o, v) = (old[i % old.len()].clone(), axis[i % axis.len()].clone());
+                if name.ends_with('x') { (v, o.1) } else { (o.0, v) }
+            });
+            set!(bg_position = Some(list(v.collect())))
+        }
+        "background-size" => set!(bg_size = commas(c, bg_size)),
+        "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
+        "background-clip" => set!(bg_clip = commas(c, |c| kw!(BgBox, c))),
+        "background-origin" => set!(bg_origin = commas(c, |c| kw!(BgBox, c).filter(|b| *b != BgBox::Text))),
+        "background-attachment" => set!(bg_fixed = commas(c, attachment)),
+        "background-blend-mode" => set!(bg_blend = commas(c, |c| kw!(Blend, c))),
+        "border-image" | "border-image-source" | "border-image-slice" | "border-image-width" | "border-image-outset" | "border-image-repeat" => {
+            let v = border_image(s.rare.border_image.as_deref(), name, c)?;
+            set!(border_image = Some(v.map(Rc::new)))
+        }
+        "filter" => set!(filter = filters(c)),
+        "backdrop-filter" => set!(backdrop = filters(c)),
+        "mix-blend-mode" => set!(blend = kw!(Blend, c)),
+        "isolation" => set!(isolate = c.one_of(&[("auto", false), ("isolate", true)])),
+        "clip-path" => set!(clip_path = clip_path(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
         "stop-opacity" => set!(stop_opacity = alpha(c)),
         "dominant-baseline" | "alignment-baseline" => {
@@ -1204,7 +1311,7 @@ struct Mask {
     images: Vec<Image>,
     positions: Vec<(Len, Len)>,
     sizes: Vec<BgSize>,
-    repeats: Vec<(bool, bool)>,
+    repeats: Vec<(Repeat, Repeat)>,
     origins: Vec<BgBox>,
     clips: Vec<BgBox>,
     composites: Vec<Composite>,
@@ -1216,7 +1323,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
     let mut m = Mask::default();
     for mut c in c.split_commas() {
         let c = &mut c;
-        let (mut img, mut pos, mut size, mut rep, mut com, mut boxes) = (Image::None, None, None, (true, true), Composite::Add, vec![]);
+        let (mut img, mut pos, mut size, mut rep, mut com, mut boxes) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat), Composite::Add, vec![]);
         if c.done() {
             return None;
         }
@@ -1503,21 +1610,26 @@ fn bg_size(c: &mut Cur) -> Option<BgSize> {
     })
 }
 
-fn bg_repeat(c: &mut Cur) -> Option<(bool, bool)> {
-    if let Some(r) = c.one_of(&[("repeat-x", (true, false)), ("repeat-y", (false, true))]) {
+fn bg_repeat(c: &mut Cur) -> Option<(Repeat, Repeat)> {
+    if let Some(r) = c.one_of(&[("repeat-x", (Repeat::Repeat, Repeat::No)), ("repeat-y", (Repeat::No, Repeat::Repeat))]) {
         return Some(r);
     }
-    pair(c, |c| c.one_of(&[("repeat", true), ("no-repeat", false), ("space", true), ("round", true)]))
+    pair(c, |c| kw!(Repeat, c))
+}
+
+fn attachment(c: &mut Cur) -> Option<bool> {
+    c.one_of(&[("scroll", false), ("local", false), ("fixed", true)])
 }
 
 fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
     let (mut images, mut positions, mut sizes, mut repeats) = (vec![], vec![], vec![], vec![]);
-    let (mut color, mut boxes) = (Paint::Color(Color::TRANSPARENT), vec![]);
+    let (mut color, mut origins, mut clips, mut fixed) = (Paint::Color(Color::TRANSPARENT), vec![], vec![], vec![]);
     let layers = c.split_commas();
     let last = layers.len() - 1;
     for (i, mut c) in layers.into_iter().enumerate() {
         let c = &mut c;
-        let (mut img, mut pos, mut size, mut rep) = (Image::None, None, None, (true, true));
+        let (mut img, mut pos, mut size, mut rep) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat));
+        let (mut boxes, mut still) = (vec![], false);
         if c.done() {
             return None;
         }
@@ -1527,11 +1639,9 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
             } else if let Some(v) = bg_repeat(c) {
                 rep = v;
             } else if let Some(v) = kw!(BgBox, c) {
-                if i == last {
-                    boxes.push(v);
-                }
-            } else if c.one_of(&[("scroll", ()), ("fixed", ()), ("local", ())]).is_some() {
-                // Tło zawsze przewija się z treścią.
+                boxes.push(v);
+            } else if let Some(v) = attachment(c) {
+                still = v;
             } else if pos.is_none()
                 && let Some(v) = position(c)
             {
@@ -1549,16 +1659,250 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
         positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
         sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
         repeats.push(rep);
+        fixed.push(still);
+        origins.push(boxes.first().copied().unwrap_or(BgBox::Padding));
+        clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
     }
-    let any = images.iter().any(|i| *i != Image::None);
     s.bg_color = color;
-    s.bg_image = if any { list(images) } else { None };
-    s.bg_position = if any { list(positions) } else { None };
-    s.bg_size = if any { list(sizes) } else { None };
-    s.bg_repeat = if any { list(repeats) } else { None };
-    s.bg_origin = boxes.first().copied().unwrap_or(BgBox::Padding);
-    s.bg_clip = boxes.last().copied().unwrap_or(BgBox::Border);
+    // Zwykłe `background: kolor` zostawia wspólny obiekt bez kopii.
+    let any = images.iter().any(|i| *i != Image::None);
+    let clips = if clips.iter().all(|c| *c == BgBox::Border) { None } else { list(clips) };
+    let r = &s.rare;
+    if any || clips != r.bg_clip || [r.bg_image.is_some(), r.bg_position.is_some(), r.bg_size.is_some(), r.bg_repeat.is_some(), r.bg_origin.is_some(), r.bg_fixed.is_some()].contains(&true) {
+        let r = Rc::make_mut(&mut s.rare);
+        r.bg_clip = clips;
+        r.bg_image = if any { list(images) } else { None };
+        r.bg_position = if any { list(positions) } else { None };
+        r.bg_size = if any { list(sizes) } else { None };
+        r.bg_repeat = if any { list(repeats) } else { None };
+        r.bg_origin = if any { list(origins) } else { None };
+        r.bg_fixed = if fixed.contains(&true) { list(fixed) } else { None };
+    }
     Some(())
+}
+
+/// Skrót `border-image` albo jedna z jego części nałożona na dotychczasową wartość.
+fn border_image(old: Option<&BorderImage>, name: &str, c: &mut Cur) -> Option<Option<BorderImage>> {
+    let edge = |c: &mut Cur| {
+        if c.keyword("auto") { Some(EdgeWidth::Auto) } else { c.number().map(EdgeWidth::Times).or_else(|| positive(c).map(EdgeWidth::Len)) }
+    };
+    let slice = |c: &mut Cur, v: &mut BorderImage| {
+        v.fill = c.keyword("fill");
+        // Liczba oznacza piksele obrazu.
+        v.slice = four(c, |c| c.number().map(Len::px).or_else(|| positive(c)))?;
+        v.fill |= c.keyword("fill");
+        Some(())
+    };
+    let mut v = old.cloned().unwrap_or_default();
+    match name {
+        "border-image-source" => v.source = image(c)?,
+        "border-image-slice" => slice(c, &mut v)?,
+        "border-image-width" => v.width = four(c, edge)?,
+        "border-image-outset" => v.outset = four(c, edge)?,
+        "border-image-repeat" => v.repeat = pair(c, |c| kw!(Spread, c))?,
+        _ => {
+            v = BorderImage::default();
+            while !c.done() {
+                if let Some(i) = image(c) {
+                    v.source = i;
+                } else if let Some(r) = c.attempt(|c| pair(c, |c| kw!(Spread, c))) {
+                    v.repeat = r;
+                } else {
+                    slice(c, &mut v)?;
+                    if c.delim('/') {
+                        v.width = c.attempt(|c| four(c, edge)).unwrap_or(v.width);
+                        if c.delim('/') {
+                            v.outset = four(c, edge)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    c.done().then(|| (v != BorderImage::default()).then_some(v))
+}
+
+/// Lista funkcji `filter`. Sąsiednie zmiany kolorów łączą się w jedną macierz.
+fn filters(c: &mut Cur) -> Option<List<Filter>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    let mut out: Vec<Filter> = Vec::new();
+    while !c.done() {
+        // Filtry SVG pomijamy, ale reszta listy ma działać.
+        if c.url().is_some() {
+            continue;
+        }
+        let (name, mut a) = c.function()?;
+        let name = name.to_ascii_lowercase();
+        let step = match name.as_str() {
+            "blur" => Filter::Blur(if a.done() { 0.0 } else { a.px().filter(|v| *v >= 0.0)? }),
+            "drop-shadow" => match &*shadows(&mut a)?? {
+                [s] if !s.inset && s.spread == 0.0 => Filter::Shadow(s.clone()),
+                _ => return None,
+            },
+            "hue-rotate" => Filter::Matrix(hue_rotate(if a.done() { 0.0 } else { a.angle_or_number()? })),
+            _ => Filter::Matrix(color_matrix(&name, if a.done() { 1.0 } else { a.channel(1.0).filter(|v| *v >= 0.0)? })?),
+        };
+        a.done().then_some(())?;
+        match (out.last_mut(), step) {
+            (_, Filter::Blur(0.0)) => {}
+            (Some(Filter::Matrix(m)), Filter::Matrix(n)) => {
+                // Najpierw działa `m`, potem `n`.
+                let old = *m;
+                for (i, row) in m.iter_mut().enumerate() {
+                    for (j, v) in row.iter_mut().enumerate() {
+                        *v = (0..4).map(|k| n[i][k] * old[k][j]).sum::<f32>() + if j == 4 { n[i][4] } else { 0.0 };
+                    }
+                }
+            }
+            (_, step) => out.push(step),
+        }
+    }
+    // `blur(0)` niczego nie zmienia, ale nadal tworzy osobną grupę.
+    if out.is_empty() {
+        out.push(Filter::Blur(0.0));
+    }
+    Some(list(out))
+}
+
+/// Wagi, z jakimi filtry CSS liczą jasność.
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+/// Miesza kolor z jego jasnością. `s = 0` daje szarość, a `s = 1` nic nie zmienia.
+fn saturate(s: f32) -> [[f32; 5]; 4] {
+    let mut m = [[0.0; 5]; 4];
+    for (i, row) in m.iter_mut().take(3).enumerate() {
+        for (j, v) in row.iter_mut().take(3).enumerate() {
+            *v = LUMA[j] * (1.0 - s) + if i == j { s } else { 0.0 };
+        }
+    }
+    m[3][3] = 1.0;
+    m
+}
+
+fn color_matrix(name: &str, v: f32) -> Option<[[f32; 5]; 4]> {
+    // Ten sam przepis na każdy kanał: `a * kanał + b`.
+    let same = |a: f32, b: f32| [[a, 0.0, 0.0, 0.0, b], [0.0, a, 0.0, 0.0, b], [0.0, 0.0, a, 0.0, b], [0.0, 0.0, 0.0, 1.0, 0.0]];
+    Some(match name {
+        "brightness" => same(v, 0.0),
+        "contrast" => same(v, 0.5 - 0.5 * v),
+        "invert" => same(1.0 - 2.0 * v.min(1.0), v.min(1.0)),
+        "opacity" => {
+            let mut m = same(1.0, 0.0);
+            m[3][3] = v.min(1.0);
+            m
+        }
+        "saturate" => saturate(v),
+        "grayscale" => saturate(1.0 - v.min(1.0)),
+        "sepia" => {
+            let k = 1.0 - v.min(1.0);
+            const SEPIA: [[f32; 3]; 3] = [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]];
+            let mut m = same(1.0, 0.0);
+            for i in 0..3 {
+                for j in 0..3 {
+                    m[i][j] = SEPIA[i][j] * (1.0 - k) + if i == j { k } else { 0.0 };
+                }
+            }
+            m
+        }
+        _ => return None,
+    })
+}
+
+fn hue_rotate(deg: f32) -> [[f32; 5]; 4] {
+    let (sin, cos) = deg.to_radians().sin_cos();
+    const L: [f32; 3] = [0.213, 0.715, 0.072];
+    const S: [[f32; 3]; 3] = [[-0.213, -0.715, 0.928], [0.143, 0.14, -0.283], [-0.787, 0.715, 0.072]];
+    let mut m = [[0.0; 5]; 4];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = L[j] + cos * (if i == j { 1.0 } else { 0.0 } - L[j]) + sin * S[i][j];
+        }
+    }
+    m[3][3] = 1.0;
+    m
+}
+
+fn clip_path(c: &mut Cur) -> Option<Option<Rc<ClipPath>>> {
+    if let Some(r) = reference(c) {
+        return Some(r.map(|id| Rc::new(ClipPath::Url(id))));
+    }
+    let area = |c: &mut Cur| {
+        kw!(BgBox, c).filter(|b| *b != BgBox::Text).or_else(|| c.one_of(&[("margin-box", BgBox::Border), ("fill-box", BgBox::Content), ("stroke-box", BgBox::Border), ("view-box", BgBox::Border)]))
+    };
+    let before = area(c);
+    let figure = c.attempt(figure);
+    let area = before.or_else(|| area(c));
+    (figure.is_some() || area.is_some()).then(|| Some(Rc::new(ClipPath::Shape(figure, area.unwrap_or(BgBox::Border)))))
+}
+
+fn figure(c: &mut Cur) -> Option<Figure> {
+    let (name, mut a) = c.function()?;
+    let a = &mut a;
+    let round = |a: &mut Cur| {
+        if !a.keyword("round") {
+            return Some(std::array::from_fn(|_| (Len::ZERO, Len::ZERO)));
+        }
+        radii(a)
+    };
+    let center = |a: &mut Cur| if a.keyword("at") { position(a) } else { Some(CENTER) };
+    let side = |a: &mut Cur| {
+        if a.keyword("closest-side") {
+            Some(Radius::Closest)
+        } else if a.keyword("farthest-side") {
+            Some(Radius::Farthest)
+        } else {
+            positive(a).map(Radius::Len)
+        }
+    };
+    let rule = |a: &mut Cur| {
+        let v = a.one_of(&[("nonzero", false), ("evenodd", true)]);
+        if v.is_some() {
+            a.comma();
+        }
+        v.unwrap_or(false)
+    };
+    let figure = match name.to_ascii_lowercase().as_str() {
+        "inset" => Figure::Inset(four(a, |a| a.len())?, round(a)?),
+        "rect" => {
+            let mut side = |far: bool| if a.keyword("auto") { Some(Len::ZERO) } else { a.len().map(|l| if far { l.from_end() } else { l }) };
+            let sides = [side(false)?, side(true)?, side(true)?, side(false)?];
+            Figure::Inset(sides, round(a)?)
+        }
+        "xywh" => {
+            let (x, y, w, h) = (a.len()?, a.len()?, positive(a)?, positive(a)?);
+            let sides = [y.clone(), x.clone().plus(w).from_end(), y.plus(h).from_end(), x];
+            Figure::Inset(sides, round(a)?)
+        }
+        "circle" => {
+            let r = side(a).unwrap_or(Radius::Closest);
+            Figure::Ellipse { circle: true, rx: r.clone(), ry: r, at: center(a)? }
+        }
+        "ellipse" => {
+            let (rx, ry) = match side(a) {
+                Some(x) => (x, side(a)?),
+                None => (Radius::Closest, Radius::Closest),
+            };
+            Figure::Ellipse { circle: false, rx, ry, at: center(a)? }
+        }
+        "polygon" => {
+            let even_odd = rule(a);
+            let points = a.split_commas().into_iter().map(|mut p| Some((p.len()?, p.len()?)).filter(|_| p.done())).collect::<Option<Vec<_>>>()?;
+            return Some(Figure::Polygon { even_odd, points: points.into() });
+        }
+        "path" => Figure::Path { even_odd: rule(a), data: a.string()?.into() },
+        _ => return None,
+    };
+    a.done().then_some(figure)
+}
+
+/// Promienie rogów w składni `border-radius`.
+fn radii(c: &mut Cur) -> Option<[(Len, Len); 4]> {
+    let h = four(c, positive)?;
+    let v = if c.delim('/') { four(c, positive)? } else { h.clone() };
+    let mut v = v.into_iter();
+    Some(h.map(|h| (h, v.next().unwrap())))
 }
 
 fn image(c: &mut Cur) -> Option<Image> {

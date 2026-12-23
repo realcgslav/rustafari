@@ -1,5 +1,7 @@
 //! Prostokąt z zaokrąglonymi rogami i jego pokrycie pikseli.
 
+use crate::path::Path;
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect {
     pub x0: f32,
@@ -51,6 +53,25 @@ impl From<Rect> for Shape {
 }
 
 impl Shape {
+    pub fn path(&self) -> Path {
+        let r = &self.rect;
+        // Róg leży między dwoma punktami, a krzywa trzeciego stopnia przybliża ćwiartkę elipsy.
+        const K: f32 = 0.552_284_8;
+        let mut p = Path::default();
+        let [a, b, c, d] = self.radii;
+        p.move_to((r.x0 + a.0, r.y0));
+        p.line_to((r.x1 - b.0, r.y0));
+        p.cubic_to((r.x1 - b.0 * (1.0 - K), r.y0), (r.x1, r.y0 + b.1 * (1.0 - K)), (r.x1, r.y0 + b.1));
+        p.line_to((r.x1, r.y1 - c.1));
+        p.cubic_to((r.x1, r.y1 - c.1 * (1.0 - K)), (r.x1 - c.0 * (1.0 - K), r.y1), (r.x1 - c.0, r.y1));
+        p.line_to((r.x0 + d.0, r.y1));
+        p.cubic_to((r.x0 + d.0 * (1.0 - K), r.y1), (r.x0, r.y1 - d.1 * (1.0 - K)), (r.x0, r.y1 - d.1));
+        p.line_to((r.x0, r.y0 + a.1));
+        p.cubic_to((r.x0, r.y0 + a.1 * (1.0 - K)), (r.x0 + a.0 * (1.0 - K), r.y0), (r.x0 + a.0, r.y0));
+        p.close();
+        p
+    }
+
     pub fn rounded(&self) -> bool {
         self.radii.iter().any(|r| r.0 > 0.0 && r.1 > 0.0)
     }

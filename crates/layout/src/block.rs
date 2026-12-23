@@ -697,7 +697,7 @@ impl Layout<'_> {
             }
         }
         b.lines = lines;
-        let positioned = s.position != Position::Static || s.transform.is_some();
+        let positioned = s.anchors();
         let cb = if positioned {
             (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v())
         } else {

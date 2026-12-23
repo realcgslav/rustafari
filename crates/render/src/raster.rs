@@ -1,14 +1,15 @@
 //! Rysowanie na procesorze. Lista zamienia się w polecenia w pikselach ekranu, a pasy obrazu powstają równolegle.
 
 use crate::{
-    list::{Draw, IDENTITY, List, Matrix, mul},
+    effect::{self, Edge, Flat},
+    list::{Draw, IDENTITY, List, Matrix, Tiling, mul},
     path::{Coverage, Edges, apply},
     scene::{Fill, Node, Picture, Pixels, Scene},
     shape::{Rect, Shape},
 };
 use rf_css::{
     Color, Len,
-    style::{BorderStyle, Composite, Gradient, GradientKind, RadialSize},
+    style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, RadialSize},
 };
 use rf_layout::{Frag, Id, Tree, x_at};
 use rf_text::{Bitmap, Fonts, Run};
@@ -71,7 +72,7 @@ const BAND: usize = 64;
 
 // --- Piksele ---
 
-fn scale_px(c: u32, k: u32) -> u32 {
+pub(crate) fn scale_px(c: u32, k: u32) -> u32 {
     let f = |v: u32| {
         let v = v * k + 0x0080_0080;
         ((v + ((v >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF
@@ -79,7 +80,7 @@ fn scale_px(c: u32, k: u32) -> u32 {
     f(c & 0x00FF_00FF) | f((c >> 8) & 0x00FF_00FF) << 8
 }
 
-fn over(dst: &mut u32, src: u32) {
+pub(crate) fn over(dst: &mut u32, src: u32) {
     *dst = src + scale_px(*dst, 255 - (src >> 24));
 }
 
@@ -109,12 +110,29 @@ enum OpKind {
     Fill(Shape, u32),
     Border { outer: Shape, inner: Shape, widths: [f32; 4], colors: [u32; 4], styles: [BorderStyle; 4] },
     Shadow { shape: Shape, hole: Shape, sigma: f32, color: u32, inset: bool },
-    Gradient { shape: Shape, tile: Rect, repeat: (bool, bool), ramp: Box<Ramp> },
-    Image { shape: Shape, tile: Rect, repeat: (bool, bool), pixels: Arc<Pixels> },
+    Gradient { shape: Shape, tile: Rect, tiling: Tiling, ramp: Box<Ramp> },
+    Image { shape: Shape, tile: Rect, tiling: Tiling, pixels: Arc<Pixels> },
     Glyphs(Vec<(u32, i32, i32)>, u32),
     Path { edges: Vec<[f32; 4]>, even_odd: bool, crisp: bool, ink: Ink },
     /// Grupa z przezroczystością, maską lub obrotem. `inverse` prowadzi z ekranu do układu grupy.
-    Layer { ops: Vec<Op>, opacity: f32, inverse: Option<Matrix>, mask: Option<Mask> },
+    Layer { content: Content, opacity: f32, inverse: Option<Matrix>, mask: Option<Mask>, blend: Blend },
+    /// Filtry nałożone na to, co już jest namalowane. Sięgają poza jeden pas obrazu, więc wykonuje je `paint`.
+    Backdrop { shape: Shape, filters: Box<[Filter]>, scale: f32, opacity: f32 },
+}
+
+/// Zawartość grupy: polecenia albo gotowe piksele, gdy potrzebny był cały jej obraz naraz.
+enum Content {
+    Ops(Vec<Op>),
+    Flat(Flat),
+}
+
+impl Content {
+    fn bounds(&self) -> Option<Rect> {
+        match self {
+            Content::Ops(ops) => union(ops),
+            Content::Flat(f) => Some(f.rect()),
+        }
+    }
 }
 
 enum Ink {
@@ -403,25 +421,26 @@ impl Lower<'_> {
                     let bounds = if *inset { hole.rect } else { shape.rect.grow([sigma * 3.0; 4]) };
                     add(bounds, OpKind::Shadow { shape, hole, sigma, color: pack(*color), inset: *inset });
                 }
-                Draw::Gradient { shape, tile, repeat, gradient, current } => {
-                    let (shape, tile) = (snap(shape, m), snap(&(*tile).into(), m).rect);
+                Draw::Gradient { shape, tile, tiling, gradient, current } => {
+                    let (shape, tile) = (snap(shape, m), snap(&(*tile).into(), if tiling.fixed { &self.screen } else { m }).rect);
                     if !shape.rect.and(&clip).is_empty() && !tile.is_empty() {
                         let ramp = Box::new(Ramp::new(gradient, *current, tile.w(), tile.h(), m[0]));
-                        add(shape.rect, OpKind::Gradient { shape, tile, repeat: *repeat, ramp });
+                        add(shape.rect, OpKind::Gradient { shape, tile, tiling: tiling.scaled(m), ramp });
                     }
                 }
-                Draw::Image { shape, tile, repeat, picture } => {
+                Draw::Image { shape, tile, tiling, picture } => {
                     let size = (tile.w(), tile.h());
-                    let (shape, tile) = (snap(shape, m), snap(&(*tile).into(), m).rect);
+                    let (shape, tile) = (snap(shape, m), snap(&(*tile).into(), if tiling.fixed { &self.screen } else { m }).rect);
+                    let tiling = tiling.scaled(m);
                     let area = shape.rect.and(&clip);
                     let visible = !area.is_empty() && !tile.is_empty();
                     match picture {
                         Picture::Pixels(p) if visible => {
                             let pixels = self.fitting(p, tile.w(), tile.h());
-                            add(shape.rect, OpKind::Image { shape, tile, repeat: *repeat, pixels });
+                            add(shape.rect, OpKind::Image { shape, tile, tiling, pixels });
                         }
                         Picture::Scene(s) if s.overflow || visible => {
-                            let mut ops = self.picture(s, size, &tile, *repeat, if s.overflow { &clip } else { &area });
+                            let mut ops = self.picture(s, size, &tile, tiling, if s.overflow { &clip } else { &area });
                             for op in &mut ops {
                                 op.rounded = rounded.clone();
                                 op.rounded.extend(Some(shape).filter(Shape::rounded));
@@ -431,7 +450,7 @@ impl Lower<'_> {
                         _ => {}
                     }
                 }
-                Draw::Text { owner, line, frag, color, dx, dy } => {
+                Draw::Text { owner, line, frag, color, dx, dy, blur } => {
                     let l = &self.tree.boxes[*owner].lines[*line as usize];
                     let Frag::Text { owner, x, y, w, runs } = &l.frags[*frag as usize] else { continue };
                     if (*dx, *dy) == (0.0, 0.0) {
@@ -441,8 +460,19 @@ impl Lower<'_> {
                         }
                     }
                     let size = self.tree.boxes[*owner].style.font_size;
-                    if let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), size, *color, m, &clip) {
-                        add(bounds, OpKind::Glyphs(g, pack(*color)));
+                    let sigma = blur * m[0] / 2.0;
+                    let far = [(sigma * 3.0).ceil(); 4];
+                    let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), size, *color, m, &clip.grow(far)) else { continue };
+                    let ink = OpKind::Glyphs(g, pack(*color));
+                    if *blur <= 0.0 {
+                        add(bounds, ink);
+                        continue;
+                    }
+                    let bounds = bounds.grow(far).and(&clip.grow(far));
+                    if !bounds.is_empty() {
+                        let mut flat = self.flatten(&[Op { clip: bounds, rounded: vec![], bounds, kind: ink }], &bounds);
+                        flat.blur(sigma, Edge::Clear);
+                        add(bounds, OpKind::Layer { content: Content::Flat(flat), opacity: 1.0, inverse: None, mask: None, blend: Blend::Normal });
                     }
                 }
                 Draw::Caret(id) => {
@@ -460,43 +490,81 @@ impl Lower<'_> {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
                     }
                 }
-                Draw::Layer { end, opacity, matrix, fixed, mask } => {
+                Draw::Layer { end, matrix, fixed, fx } => {
                     let base = if *fixed { self.screen } else { *m };
                     let full = mul(&base, matrix);
                     let simple = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[0] == full[3];
-                    if *opacity <= 0.0 {
+                    if fx.opacity <= 0.0 {
                         continue;
                     }
+                    if let Some((shape, filters)) = fx.backdrop.as_ref().filter(|_| simple) {
+                        let shape = snap(shape, &full);
+                        add(shape.rect, OpKind::Backdrop { shape, filters: filters.iter().flat_map(|l| l.iter()).cloned().collect(), scale: full[0], opacity: fx.opacity });
+                    }
+                    let filters = fx.filter.as_deref().unwrap_or_default();
                     // Zawartość i maska korzystają z tego samego układu współrzędnych.
-                    let group = |this: &mut Self, m: &Matrix, visible: &Rect| {
-                        let mut from = mask.as_ref().map_or(*end, |k| k.start);
-                        let ops = this.lower(at + 1..from, m, visible);
-                        let mask = mask.as_ref().map(|k| Mask {
+                    let group = |this: &mut Self, m: &Matrix, visible: &Rect| -> Option<(Content, Option<Mask>, Rect)> {
+                        let mut from = fx.mask.as_ref().map_or(*end, |k| k.start);
+                        let far = [effect::reach(filters, m[0]); 4];
+                        let ops = this.lower(at + 1..from, m, &visible.grow(far));
+                        let mut bounds = union(&ops)?.grow(far).and(&visible.grow(far));
+                        let mut mask = fx.mask.as_ref().map(|k| Mask {
                             layers: k.layers.iter().map(|&(end, how)| (this.lower(std::mem::replace(&mut from, end)..end, m, visible), how)).collect(),
                             luminance: k.luminance,
                         });
-                        (ops, mask)
+                        if bounds.is_empty() {
+                            return None;
+                        }
+                        // Filtry i rozmyte tło potrzebują sąsiednich pikseli, więc grupa powstaje w całości.
+                        let whole = !filters.is_empty() || ops.iter().any(|o| matches!(o.kind, OpKind::Backdrop { .. }));
+                        let content = if whole {
+                            let mut flat = this.flatten(&ops, &bounds);
+                            flat.filter(filters, m[0], fx.current, Edge::Clear);
+                            Content::Flat(flat)
+                        } else {
+                            Content::Ops(ops)
+                        };
+                        if let Some((path, even_odd)) = &fx.clip {
+                            let mut edges = Edges::new(*visible);
+                            edges.fill(path, m);
+                            if edges.list.is_empty() {
+                                return None;
+                            }
+                            bounds = bounds.and(&edges.bounds);
+                            let kind = OpKind::Path { edges: edges.list, even_odd: *even_odd, crisp: false, ink: Ink::Flat(u32::MAX) };
+                            let shape = vec![Op { clip: *visible, rounded: vec![], bounds: edges.bounds, kind }];
+                            let mask = mask.get_or_insert_with(|| Mask { layers: vec![], luminance: false });
+                            mask.layers.insert(0, (shape, Composite::Intersect));
+                        }
+                        Some((content, mask, bounds))
                     };
+                    let (opacity, blend) = (fx.opacity, fx.blend);
                     if simple {
-                        let (ops, mask) = group(self, &full, &clip);
-                        if *opacity >= 1.0 && rounded.is_empty() && mask.is_none() {
-                            out.extend(ops);
-                        } else if let Some(bounds) = union(&ops) {
-                            add(bounds, OpKind::Layer { ops, opacity: *opacity, inverse: None, mask });
+                        let Some((content, mask, bounds)) = group(self, &full, &clip) else { continue };
+                        let blended = |ops: &[Op]| ops.iter().any(|o| matches!(o.kind, OpKind::Layer { blend, .. } if blend != Blend::Normal));
+                        match content {
+                            Content::Ops(ops) if opacity >= 1.0 && rounded.is_empty() && mask.is_none() && blend == Blend::Normal && !blended(&ops) => out.extend(ops),
+                            content => add(bounds, OpKind::Layer { content, opacity, inverse: None, mask, blend }),
                         }
                     } else if let Some(inverse) = invert(&mul(&full, &invert(&base).unwrap_or(IDENTITY))) {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
                         let source = map_bounds(&inverse, &clip);
-                        let (ops, mask) = group(self, &base, &source);
-                        if let Some(b) = union(&ops) {
+                        if let Some((content, mask, bounds)) = group(self, &base, &source) {
                             let forward = invert(&inverse).unwrap();
-                            add(map_bounds(&forward, &b), OpKind::Layer { ops, opacity: *opacity, inverse: Some(inverse), mask });
+                            add(map_bounds(&forward, &bounds), OpKind::Layer { content, opacity, inverse: Some(inverse), mask, blend });
                         }
                     }
                 }
             }
         }
         out
+    }
+
+    /// Maluje polecenia do osobnego obrazu obszaru `bounds`.
+    fn flatten(&self, ops: &[Op], bounds: &Rect) -> Flat {
+        let mut flat = Flat::empty(bounds);
+        paint(ops, &self.glyphs.list, 0, (flat.x, flat.y), flat.w, &mut flat.data);
+        flat
     }
 
     /// Podświetlone odcinki części wiersza: początek i szerokość.
@@ -512,7 +580,9 @@ impl Lower<'_> {
     }
 
     /// Rysunek o rozmiarze `size` pikseli CSS w kafelku na ekranie.
-    fn picture(&mut self, s: &Rc<Scene>, size: (f32, f32), tile: &Rect, repeat: (bool, bool), area: &Rect) -> Vec<Op> {
+    fn picture(&mut self, s: &Rc<Scene>, size: (f32, f32), tile: &Rect, tiling: Tiling, area: &Rect) -> Vec<Op> {
+        let repeat = tiling.repeat;
+        let step = (tile.w() + tiling.gap.0, tile.h() + tiling.gap.1);
         let (w, h) = (tile.w(), tile.h());
         let place = |x: f32, y: f32| mul(&[w / size.0, 0.0, 0.0, h / size.1, x, y], &s.matrix(size.0, size.1));
         let mut out = Vec::new();
@@ -523,7 +593,7 @@ impl Lower<'_> {
         let count = |repeat: bool, from: f32, to: f32, start: f32, size: f32| {
             if repeat { ((from - start) / size).floor() as i32..((to - start) / size).ceil() as i32 } else { 0..1 }
         };
-        let (xs, ys) = (count(repeat.0, area.x0, area.x1, tile.x0, w), count(repeat.1, area.y0, area.y1, tile.y0, h));
+        let (xs, ys) = (count(repeat.0, area.x0, area.x1, tile.x0, step.0), count(repeat.1, area.y0, area.y1, tile.y0, step.1));
         // Drobny wzór i złożony rysunek zamieniamy w piksele, a resztę rysujemy wprost na ekran.
         // Limit dotyczy wszystkich rysunków klatki razem, bo rozmiary i ich liczbę wybiera strona.
         let kept: f32 = self.glyphs.scenes.iter().filter(|d| d.used).map(|d| d.pixels.data.len() as f32).sum();
@@ -536,16 +606,16 @@ impl Lower<'_> {
             } else {
                 self.nodes(&s.nodes, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &mut out);
                 let mut data = vec![0; pw as usize * ph as usize];
-                paint(&out, &self.glyphs.list, 0, pw as usize, &mut data);
+                paint(&out, &self.glyphs.list, 0, (0, 0), pw as usize, &mut data);
                 let pixels = Arc::new(Pixels { w: pw, h: ph, data });
                 self.glyphs.scenes.push(Drawn { scene: s.clone(), pixels: pixels.clone(), used: true });
                 pixels
             };
             let shape = if repeat == (false, false) { tile.and(area) } else { *area };
-            return vec![Op { clip: *area, rounded: vec![], bounds: shape, kind: OpKind::Image { shape: shape.into(), tile: *tile, repeat, pixels } }];
+            return vec![Op { clip: *area, rounded: vec![], bounds: shape, kind: OpKind::Image { shape: shape.into(), tile: *tile, tiling, pixels } }];
         }
         for (x, y) in ys.flat_map(|y| xs.clone().map(move |x| (x, y))) {
-            let own = Rect::new(tile.x0 + x as f32 * w, tile.y0 + y as f32 * h, w, h);
+            let own = Rect::new(tile.x0 + x as f32 * step.0, tile.y0 + y as f32 * step.1, w, h);
             self.nodes(&s.nodes, &place(own.x0, own.y0), &own.and(area), &mut out);
         }
         out
@@ -596,12 +666,12 @@ impl Lower<'_> {
                     let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
                     let (sx, sy) = (full[0].hypot(full[1]), full[2].hypot(full[3]));
                     let tile = if straight { snap(&place.into(), &IDENTITY).rect } else { Rect::new(0.0, 0.0, (w * sx).ceil().max(1.0), (h * sy).ceil().max(1.0)) };
-                    let image = OpKind::Image { shape: tile.into(), tile, repeat: (false, false), pixels: self.fitting(pixels, tile.w(), tile.h()) };
+                    let image = OpKind::Image { shape: tile.into(), tile, tiling: Tiling::default(), pixels: self.fitting(pixels, tile.w(), tile.h()) };
                     if straight {
                         add(tile, image);
                     } else if let Some(inverse) = invert(&mul(&full, &[w / tile.w(), 0.0, 0.0, h / tile.h(), 0.0, 0.0])) {
                         let ops = vec![Op { clip: tile, rounded: vec![], bounds: tile, kind: image }];
-                        add(place, OpKind::Layer { ops, opacity: 1.0, inverse: Some(inverse), mask: None });
+                        add(place, OpKind::Layer { content: Content::Ops(ops), opacity: 1.0, inverse: Some(inverse), mask: None, blend: Blend::Normal });
                     }
                 }
                 Node::Group { nodes, opacity, mask } => {
@@ -616,7 +686,7 @@ impl Lower<'_> {
                     if *opacity >= 1.0 && mask.is_none() {
                         out.extend(ops);
                     } else {
-                        add(bounds, OpKind::Layer { ops, opacity: *opacity, inverse: None, mask });
+                        add(bounds, OpKind::Layer { content: Content::Ops(ops), opacity: *opacity, inverse: None, mask, blend: Blend::Normal });
                     }
                 }
             }
@@ -817,11 +887,11 @@ impl<'a> Canvas<'a> {
             }
             match &op.kind {
                 OpKind::Fill(s, c) => self.fill(op, s, |_, _| *c, Some(*c)),
-                OpKind::Gradient { shape, tile, repeat, ramp } => {
-                    let color = |x: f32, y: f32| wrap(x - tile.x0, y - tile.y0, tile, *repeat).map_or(0, |(x, y)| ramp.at(x, y));
+                OpKind::Gradient { shape, tile, tiling, ramp } => {
+                    let color = |x: f32, y: f32| wrap(x - tile.x0, y - tile.y0, tile, tiling).map_or(0, |(x, y)| ramp.at(x, y));
                     self.fill(op, shape, color, None);
                 }
-                OpKind::Image { shape, tile, repeat, pixels } => {
+                OpKind::Image { shape, tile, tiling, pixels } => {
                     let (kx, ky) = (pixels.w as f32 / tile.w(), pixels.h as f32 / tile.h());
                     let exact = (kx - 1.0).abs() < 1e-4 && (ky - 1.0).abs() < 1e-4;
                     let r = shape.rect.and(&op.clip);
@@ -835,7 +905,7 @@ impl<'a> Canvas<'a> {
                         continue;
                     }
                     let color = |x: f32, y: f32| {
-                        let Some((x, y)) = wrap(x - tile.x0, y - tile.y0, tile, *repeat) else { return 0 };
+                        let Some((x, y)) = wrap(x - tile.x0, y - tile.y0, tile, tiling) else { return 0 };
                         if exact {
                             return pixels.data[(y as u32).min(pixels.h - 1) as usize * pixels.w as usize + (x as u32).min(pixels.w - 1) as usize];
                         }
@@ -887,16 +957,20 @@ impl<'a> Canvas<'a> {
                     }
                 }
                 OpKind::Path { edges, even_odd, crisp, ink } => self.path(op, edges, *even_odd, *crisp, ink),
-                OpKind::Layer { ops, opacity, inverse, mask } => {
+                OpKind::Backdrop { .. } => {}
+                OpKind::Layer { content, opacity, inverse, mask, blend: mode } => {
                     let area = op.bounds.and(&op.clip).and(&own);
-                    let source = inverse.map_or(area, |m| map_bounds(&m, &area).grow([1.0; 4]).and(&union(ops).unwrap_or_default().grow([1.0; 4])));
+                    let source = inverse.map_or(area, |m| map_bounds(&m, &area).grow([1.0; 4]).and(&content.bounds().unwrap_or_default().grow([1.0; 4])));
                     if source.is_empty() {
                         continue;
                     }
-                    let (x, y) = (source.x0.floor() as i32, source.y0.floor() as i32);
-                    let (w, h) = ((source.x1.ceil() as i32 - x) as usize, (source.y1.ceil() as i32 - y) as usize);
-                    let mut data = vec![0u32; w * h];
-                    Canvas::new(x, y, w, &mut data).run(ops, glyphs);
+                    let mut part = Flat::empty(&source);
+                    let (x, y, w, h) = (part.x, part.y, part.w, part.h);
+                    match content {
+                        Content::Ops(ops) => Canvas::new(x, y, w, &mut part.data).run(ops, glyphs),
+                        Content::Flat(f) => part.copy(f),
+                    }
+                    let mut data = part.data;
                     if let Some(mask) = mask {
                         let mask = mask.alpha(x, y, w, h, glyphs);
                         data.iter_mut().zip(mask).for_each(|(px, a)| *px = scale_px(*px, a));
@@ -906,7 +980,10 @@ impl<'a> Canvas<'a> {
                             None => data[(cy as i32 - y) as usize * w + (cx as i32 - x) as usize],
                             Some(m) => sample(&data, w as i32, h as i32, m[0] * cx + m[2] * cy + m[4] - x as f32, m[1] * cx + m[3] * cy + m[5] - y as f32, false),
                         };
-                        blend(px, c, clip * opacity);
+                        match mode {
+                            Blend::Normal => blend(px, c, clip * opacity),
+                            _ => effect::mix(px, scale_px(c, (clip * opacity * 255.0 + 0.5) as u32), *mode),
+                        }
                     });
                 }
             }
@@ -951,6 +1028,13 @@ impl<'a> Canvas<'a> {
     }
 
     fn border(&mut self, op: &Op, outer: &Shape, inner: &Shape, w: &[f32; 4], colors: &[u32; 4], styles: &[BorderStyle; 4]) {
+        // Dwie linie zaokrąglonej ramki to dwie osobne ramki, każda z własnymi promieniami.
+        if outer.rounded() && styles.iter().zip(w).all(|(s, w)| *s == BorderStyle::Double && *w >= 3.0) {
+            let at = |k: f32| outer.grow(w.map(|w| -(w * k).round()));
+            let line = w.map(|w| (w / 3.0).round());
+            self.border(op, outer, &at(1.0 / 3.0), &line, colors, &[BorderStyle::Solid; 4]);
+            return self.border(op, &at(2.0 / 3.0), inner, &line, colors, &[BorderStyle::Solid; 4]);
+        }
         let r = outer.rect;
         let shade = |c: u32, dark: bool| if dark { scale_px(c, 170) & 0x00FF_FFFF | c & 0xFF00_0000 } else { c };
         let color = |x: f32, y: f32| {
@@ -1032,9 +1116,11 @@ impl Mask {
 }
 
 /// Położenie w kafelku albo `None` poza niepowtarzanym obrazem.
-fn wrap(x: f32, y: f32, tile: &Rect, repeat: (bool, bool)) -> Option<(f32, f32)> {
-    let one = |v: f32, size: f32, repeat: bool| if (0.0..size).contains(&v) { Some(v) } else { repeat.then(|| v.rem_euclid(size)) };
-    Some((one(x, tile.w(), repeat.0)?, one(y, tile.h(), repeat.1)?))
+fn wrap(x: f32, y: f32, tile: &Rect, t: &Tiling) -> Option<(f32, f32)> {
+    let one = |v: f32, size: f32, repeat: bool, gap: f32| {
+        if (0.0..size).contains(&v) { Some(v) } else { repeat.then(|| v.rem_euclid(size + gap)).filter(|v| *v < size) }
+    };
+    Some((one(x, tile.w(), t.repeat.0, t.gap.0)?, one(y, tile.h(), t.repeat.1, t.gap.1)?))
 }
 
 /// Próbkowanie dwuliniowe. Poza obrazem jest kolor brzegu albo przezroczystość.
@@ -1061,22 +1147,69 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let ops = Lower { list, tree, fonts, glyphs, halves: HashMap::new(), screen, view, area }.lower(0..list.items.len(), &page, &visible);
     glyphs.scenes.retain(|d| d.used);
     frame.px.resize(frame.w * frame.h, 0);
-    paint(&ops, &glyphs.list, pack(list.background), frame.w, &mut frame.px);
+    if list.bare {
+        // Strona bez tła miesza się z przezroczystością, a biel pod nią dokładamy na końcu.
+        paint(&ops, &glyphs.list, 0, (0, 0), frame.w, &mut frame.px);
+        let back = pack(list.background);
+        return frame.px.iter_mut().for_each(|px| {
+            let top = std::mem::replace(px, back);
+            over(px, top);
+        });
+    }
+    paint(&ops, &glyphs.list, pack(list.background), (0, 0), frame.w, &mut frame.px);
 }
 
-/// Wypełnia obraz o szerokości `w` poleceniami. Pasy powstają równolegle.
-fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, w: usize, px: &mut [u32]) {
+/// Wypełnia poleceniami obraz o szerokości `w`, którego lewy górny róg leży w `origin`. Pasy powstają równolegle.
+fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, origin: (i32, i32), w: usize, px: &mut [u32]) {
+    px.fill(background);
+    let mut rest = ops;
+    // Filtr tła czeka, aż wszystko pod nim będzie gotowe.
+    while let Some(i) = rest.iter().position(|o| matches!(o.kind, OpKind::Backdrop { .. })) {
+        bands(&rest[..i], glyphs, origin, w, px);
+        backdrop(&rest[i], origin, w, px);
+        rest = &rest[i + 1..];
+    }
+    bands(rest, glyphs, origin, w, px);
+}
+
+fn bands(ops: &[Op], glyphs: &[Bitmap], (x, y): (i32, i32), w: usize, px: &mut [u32]) {
+    if ops.is_empty() {
+        return;
+    }
+    // Dla małego obrazu uruchamianie wątków trwa dłużej niż malowanie.
+    let threads = if px.len() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
     let bands = Mutex::new(px.chunks_mut((w * BAND).max(1)).enumerate());
     let work = || {
         loop {
             let Some((i, px)) = bands.lock().unwrap().next() else { break };
-            px.fill(background);
-            Canvas::new(0, (i * BAND) as i32, w, px).run(ops, glyphs);
+            Canvas::new(x, y + (i * BAND) as i32, w, px).run(ops, glyphs);
         }
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
     std::thread::scope(|s| {
         (1..threads).for_each(|_| drop(s.spawn(work)));
         work();
     });
+}
+
+fn backdrop(op: &Op, (x, y): (i32, i32), w: usize, px: &mut [u32]) {
+    let OpKind::Backdrop { shape, filters, scale, opacity } = &op.kind else { return };
+    let own = Rect::new(x as f32, y as f32, w as f32, (px.len() / w.max(1)) as f32);
+    let mut part = Flat::empty(&shape.rect.and(&own));
+    if part.data.is_empty() {
+        return;
+    }
+    for (i, row) in part.data.chunks_mut(part.w).enumerate() {
+        let start = (part.y - y) as usize * w + i * w + (part.x - x) as usize;
+        row.copy_from_slice(&px[start..start + row.len()]);
+    }
+    part.filter(filters, *scale, Color::BLACK, Edge::Mirror);
+    let k = (opacity * 255.0 + 0.5) as u32;
+    let rect = part.rect();
+    let color = |cx: f32, cy: f32| {
+        if !rect.holds((cx, cy)) {
+            return 0;
+        }
+        scale_px(part.data[(cy as i32 - part.y) as usize * part.w + (cx as i32 - part.x) as usize], k)
+    };
+    Canvas::new(x, y, w, px).fill(op, shape, color, None);
 }

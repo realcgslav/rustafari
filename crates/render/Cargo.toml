@@ -8,3 +8,6 @@ license.workspace = true
 rf-layout.workspace = true
 rf-text.workspace = true
 rf-css.workspace = true
+
+[dev-dependencies]
+rf-html.workspace = true

@@ -1,7 +1,7 @@
 use rf_css::{
     Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
-    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Size, Track},
+    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Repeat, Size, Track},
 };
 use rf_dom::{Document, NodeId};
 use std::{cell::RefCell, rc::Rc};
@@ -140,7 +140,7 @@ fn skroty() {
     assert_eq!((s.italic, s.font_weight, s.font_size, s.line_height_px(0.0)), (true, 700, 20.0, 40.0));
     assert_eq!(s.font_family.as_deref().unwrap().iter().map(|f| &**f).collect::<Vec<_>>(), ["A B", "Foo Bar", "serif"]);
     assert_eq!(s.bg_color, Paint::Color(RED));
-    assert_eq!(s.bg_image.as_deref().unwrap()[0], Image::Url("a.png".into()));
+    assert_eq!(s.rare.bg_image.as_deref().unwrap()[0], Image::Url("a.png".into()));
 
     let s = style("<p id=t>", "p{grid-template-columns:[a] 1fr repeat(2,minmax(10px,2fr)) [b];grid-area:2/span 3;place-items:center end}");
     assert_eq!(s.grid_columns.list.len(), 3);
@@ -149,7 +149,7 @@ fn skroty() {
     assert_eq!((s.align_items, s.justify_items), (Align::Center, Align::End));
 
     let s = style("<p id=t>", "p{background:linear-gradient(to right,red 10%,rgb(0 0 0/.5) 50% 60%)} p{outline:thin dotted}");
-    let Image::Gradient(g) = &s.bg_image.as_deref().unwrap()[0] else { panic!() };
+    let Image::Gradient(g) = &s.rare.bg_image.as_deref().unwrap()[0] else { panic!() };
     assert_eq!((g.stops.len(), s.outline_width, s.outline_style), (3, 1.0, BorderStyle::Dotted));
 }
 
@@ -226,7 +226,7 @@ fn svg_i_maski() {
     let s = style("<i id=t>", "i { -webkit-mask: url(a.svg) center / contain no-repeat, linear-gradient(#000 0 0) content-box exclude }");
     let r = &s.rare;
     assert_eq!(r.mask_image.as_ref().unwrap()[0], Image::Url("a.svg".into()));
-    assert_eq!((r.mask_size.as_ref().unwrap()[0].clone(), r.mask_repeat.as_ref().unwrap()[0]), (BgSize::Contain, (false, false)));
+    assert_eq!((r.mask_size.as_ref().unwrap()[0].clone(), r.mask_repeat.as_ref().unwrap()[0]), (BgSize::Contain, (Repeat::No, Repeat::No)));
     assert_eq!((r.mask_clip.as_ref().unwrap()[1], r.mask_composite.as_ref().unwrap()[1]), (BgBox::Content, Composite::Exclude));
     let s = style("<i id=t>", "i { mask-image: url(b.svg); mask-size: 1em } #t { mask: none; fill: red; fill: initial }");
     assert_eq!(s.rare, Rc::default(), "powrót do wartości początkowych");
@@ -338,7 +338,7 @@ fn kolejnosc_wartosci_zaleznych() {
 fn gradienty() {
     let stops = |css: &str| {
         let s = style("<p id=t>", &format!("p {{ background-image: {css} }}"));
-        match s.bg_image.as_ref().map(|l| &l[0]) {
+        match s.rare.bg_image.as_ref().map(|l| &l[0]) {
             Some(rf_css::style::Image::Gradient(g)) => g.stops.len(),
             _ => 0,
         }
@@ -419,4 +419,25 @@ fn prefiksy_mozilli_sa_nieznane() {
     let css = "@supports (-moz-appearance: none) { p { color: #f00 } } @supports font-format(woff2) { p { width: 1px } }";
     let s = style("<p id=t>", css);
     assert_eq!((s.color, px(&s.width)), (Color::BLACK, 1.0));
+}
+
+#[test]
+fn efekty_i_ksztalty() {
+    use rf_css::style::{ClipPath, Figure, Filter};
+    let r = |css: &str| style("<p id=t>", &format!("p {{ {css} }}")).rare.clone();
+    // Sąsiednie zmiany kolorów łączą się w jedną macierz.
+    assert_eq!(r("filter: grayscale(1) invert(1) blur(2px)").filter.as_ref().unwrap().len(), 2);
+    assert!(r("filter: blur(-1px)").filter.is_none() && r("filter: nic(1)").filter.is_none());
+    let shape = |css: &str| match r(css).clip_path.as_deref() {
+        Some(ClipPath::Shape(f, _)) => f.clone(),
+        _ => None,
+    };
+    assert_eq!(shape("clip-path: xywh(10px 20px 30px 40px)"), shape("clip-path: rect(20px 40px 60px 10px)"));
+    assert!(matches!(shape("clip-path: polygon(evenodd, 0 0, 1px 1px)"), Some(Figure::Polygon { even_odd: true, .. })));
+    assert!(r("clip-path: polygon(0 0, 1px)").clip_path.is_none());
+    let b = r("border-image: url(a.png) 30% fill / 2 / 5px round").border_image.clone().unwrap();
+    assert!(b.fill && b.slice[0] == Len::pct(0.3));
+    assert!(matches!(r("filter: hue-rotate(90deg)").filter.as_deref(), Some([Filter::Matrix(_)])));
+    // Skrót `border` zeruje obraz ramki.
+    assert!(r("border-image: url(a.png) 1; border: 1px solid").border_image.is_none());
 }

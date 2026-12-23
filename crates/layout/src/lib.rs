@@ -28,6 +28,7 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let viewport = cascade.viewport;
     let tree = tree::build(doc, cascade, state, natural)?;
     let mut l = block::Layout::new(tree, doc, fonts, viewport);
+    l.tree.viewport = viewport;
     l.merge_borders(0);
     let root = l.tree.root;
     l.set_edges(root, viewport.0);

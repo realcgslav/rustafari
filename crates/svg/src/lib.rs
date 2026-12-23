@@ -144,9 +144,9 @@ pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
     let style = cascade.style(&doc, svg, None, &state);
     let mut scene = Builder::new(&doc, &mut cascade, &state, fonts, &local).scene(svg, &style, size);
     if scene.view.is_none() {
-        // Bez `viewBox` skaluje się cały obszar rysunku.
+        // Bez `viewBox` obraz rozciąga się jak zwykłe piksele, bez zachowania proporcji.
         scene.view = Some(Rect::new(0.0, 0.0, size.0, size.1)).filter(|v| !v.is_empty());
-        scene.fit.align = scene.fit.align.filter(|_| natural.ratio.is_some());
+        scene.fit.align = None;
     }
     scene.overflow = false;
     Some(scene)

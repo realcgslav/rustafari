@@ -1,0 +1,76 @@
+//! Kolory pojedynczych pikseli po całej drodze od HTML do obrazu.
+
+use rf_css::{Cascade, Sheet, State};
+use rf_render::{Frame, Glyphs, View, build, render};
+use std::rc::Rc;
+
+const W: usize = 100;
+
+/// Kolory podanych punktów strony o rozmiarze 100 na 100, przewiniętej w pionie o `scroll`.
+fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32> {
+    let doc = rf_html::parse(&format!("<!doctype html>{html}"));
+    let sheet = Rc::new(Sheet::parse(format!("body {{ margin: 0 }} {css}")));
+    let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
+    let fonts = rf_text::Fonts::system();
+    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_| None).unwrap();
+    let mut list = build(&tree, &fonts, &|_| None, &|_| None);
+    list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
+    let mut frame = Frame { w: W, h: W, px: vec![] };
+    let view = View { scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None };
+    render(&list, &tree, &fonts, &mut Glyphs::default(), view, &mut frame);
+    at.iter().map(|&(x, y)| frame.px[y * W + x] & 0xFF_FFFF).collect()
+}
+
+const BOX: &str = "<div>";
+const RED: &str = "div { width: 40px; height: 40px; background-color: #f00;";
+
+#[test]
+fn filtry() {
+    let one = |f: &str| pixels(BOX, &format!("{RED} filter: {f} }}"), 0.0, &[(20, 20)])[0];
+    assert_eq!(one("invert(1)"), 0x00FFFF);
+    assert_eq!(one("brightness(0)"), 0x000000);
+    assert_eq!(one("opacity(0)"), 0xFFFFFF);
+    // Cień leży obok elementu, a rozmycie wychodzi poza jego krawędź.
+    assert_eq!(pixels(BOX, &format!("{RED} filter: drop-shadow(20px 0 0 #00f) }}"), 0.0, &[(20, 20), (50, 20)]), [0xFF0000, 0x0000FF]);
+    let p = pixels(BOX, &format!("{RED} margin: 20px; filter: blur(4px) }}"), 0.0, &[(17, 40), (40, 40), (1, 40)]);
+    assert!(p[0] != 0xFFFFFF && p[0] != 0xFF0000 && p[1] == 0xFF0000 && p[2] == 0xFFFFFF, "{p:x?}");
+}
+
+#[test]
+fn filtr_tla_dziala_na_to_co_pod_spodem() {
+    let css = "body { background: #f00 } div { position: absolute; top: 10px; left: 10px; width: 20px; height: 20px; backdrop-filter: invert(1) }";
+    assert_eq!(pixels(BOX, css, 0.0, &[(20, 20), (5, 5)]), [0x00FFFF, 0xFF0000]);
+}
+
+#[test]
+fn mieszanie_nie_wychodzi_poza_kontekst() {
+    let css = |outer: &str| format!("body {{ background: #ff0 }} div {{ {outer} height: 50px }} p {{ margin: 0; height: 50px; background: #0ff; mix-blend-mode: multiply }}");
+    assert_eq!(pixels("<div><p>", &css(""), 0.0, &[(10, 10)]), [0x00FF00]);
+    assert_eq!(pixels("<div><p>", &css("isolation: isolate;"), 0.0, &[(10, 10)]), [0x00FFFF]);
+    assert_eq!(pixels("<div><p>", &css("position: relative; z-index: 0;"), 0.0, &[(10, 10)]), [0x00FFFF]);
+    // Strona bez tła nie ma z czym się mieszać.
+    assert_eq!(pixels(BOX, &format!("{RED} mix-blend-mode: difference }}"), 0.0, &[(10, 10)]), [0xFF0000]);
+}
+
+#[test]
+fn przyciecie_ksztaltem() {
+    let css = format!("{RED} clip-path: circle(10px at 20px 20px) }}");
+    assert_eq!(pixels(BOX, &css, 0.0, &[(20, 20), (20, 5)]), [0xFF0000, 0xFFFFFF]);
+    let css = format!("{RED} clip-path: polygon(0 0, 100% 0, 0 100%) }}");
+    assert_eq!(pixels(BOX, &css, 0.0, &[(5, 5), (35, 35)]), [0xFF0000, 0xFFFFFF]);
+    // Tak ukrywa się treść przeznaczoną dla czytników ekranu.
+    assert_eq!(pixels(BOX, &format!("{RED} clip-path: inset(50%) }}"), 0.0, &[(20, 20)]), [0xFFFFFF]);
+}
+
+#[test]
+fn warstwy_tla() {
+    let tile = "background-image: linear-gradient(#00f, #00f); background-size: 15px 15px;";
+    // `space` zostawia 10 px odstępu między dwoma kafelkami, a `round` rozciąga trzy na całość.
+    assert_eq!(pixels(BOX, &format!("{RED} {tile} background-repeat: space }}"), 0.0, &[(5, 5), (20, 5), (30, 5)]), [0x0000FF, 0xFF0000, 0x0000FF]);
+    assert_eq!(pixels(BOX, &format!("{RED} {tile} background-repeat: no-repeat; background-position-x: right }}"), 0.0, &[(5, 5), (30, 5)]), [0xFF0000, 0x0000FF]);
+    // Tło nieruchome liczy położenie od okna, a nie od elementu.
+    let fixed = "div { height: 500px; background: linear-gradient(#f00 50px, #00f 50px) fixed }";
+    assert_eq!(pixels(BOX, fixed, 30.0, &[(5, 45), (5, 55)]), [0xFF0000, 0x0000FF]);
+    let framed = "div { width: 20px; height: 20px; border: 10px solid #0f0; border-image: linear-gradient(#00f, #00f) 1 }";
+    assert_eq!(pixels(BOX, framed, 0.0, &[(5, 5), (20, 5), (20, 20)]), [0x0000FF, 0x0000FF, 0xFFFFFF]);
+}

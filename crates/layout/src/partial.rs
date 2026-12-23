@@ -8,7 +8,7 @@ use crate::{
 use rf_css::{
     Cascade, State, Style,
     cascade::blockify,
-    style::{Display, Position},
+    style::{Display},
 };
 use rf_dom::{Document, NodeId};
 use rf_text::Fonts;
@@ -86,7 +86,7 @@ impl Tree {
             (Kind::Text(x), Kind::Text(y)) => a.node == b.node && (x == y || a.node.is_some() && collapses(a.style.white_space)),
             (x, y) => x == y,
         };
-        let moves = a.style.transform.is_some() != b.style.transform.is_some() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
+        let moves = a.style.anchors() != b.style.anchors() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
         // Kolory wspólnych krawędzi rozstrzyga układ całej tabeli.
         let table = matches!(b.kind, Kind::Table | Kind::RowGroup | Kind::Row | Kind::Cell { .. } | Kind::Column { .. }) && b.style.border_collapse;
         let borders = |s: &Style| {
@@ -290,7 +290,7 @@ fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone) -> (f3
     let positioned = up.find(|&p| {
         rest.next();
         let s = &l.tree.boxes[p].style;
-        s.position != Position::Static || s.transform.is_some()
+        s.anchors()
     });
     let Some(p) = positioned else { return (0.0, 0.0, l.viewport.0, l.viewport.1) };
     let b = &l.tree.boxes[p];

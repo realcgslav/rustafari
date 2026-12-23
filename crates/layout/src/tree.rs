@@ -110,6 +110,8 @@ pub struct Tree {
     /// Linie tabel z `border-collapse`.
     pub rules: HashMap<Id, Vec<Rule>>,
     pub root: Id,
+    /// Rozmiar okna, dla którego powstał układ.
+    pub viewport: (f32, f32),
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
 }
