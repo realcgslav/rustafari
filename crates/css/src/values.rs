@@ -330,6 +330,19 @@ impl<'a> Cur<'a> {
         self.percent().map(|p| p * scale).or_else(|| self.number())
     }
 
+    /// Gęstość ekranu lub obrazu w punktach na piksel CSS.
+    pub fn resolution(&mut self) -> Option<f32> {
+        self.accept(|t| match t {
+            Token::Dim(n, u) => Some(n * match u.to_ascii_lowercase().as_str() {
+                "x" | "dppx" => 1.0,
+                "dpi" => 1.0 / 96.0,
+                "dpcm" => 2.54 / 96.0,
+                _ => return None,
+            }),
+            _ => None,
+        })
+    }
+
     /// Kąt w stopniach.
     pub fn angle(&mut self) -> Option<f32> {
         self.accept(|t| match t {

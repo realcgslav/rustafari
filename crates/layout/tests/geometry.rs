@@ -19,7 +19,7 @@ fn whole(html: &str) -> (rf_dom::Document, Tree) {
     });
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
-    let natural = |n: NodeId| doc.is_html(n, "img").then_some(Natural::fixed(200.0, 100.0));
+    let natural = |n: NodeId, url: Option<&str>| (url.is_some() || doc.is_html(n, "img")).then_some(Natural::fixed(200.0, 100.0));
     let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural)).unwrap();
     (doc, tree)
 }
@@ -321,4 +321,13 @@ fn wiersze_w_trybie_zgodnosci() {
         check_page(&format!("{css}{html}"), &[("a", [0., 0., 800., h])]);
     }
     check_page(&format!("{css}<ul><li id=a><span>x</span></li><li id=b><i></i></li><li id=c></li></ul>"), &[("a", [40., 0., 760., 20.]), ("b", [40., 20., 760., 37.]), ("c", [40., 57., 760., 20.])]);
+}
+
+#[test]
+fn obraz_z_content() {
+    // Obraz (200×100) zachowuje naturalny rozmiar w pseudoelemencie, a w elemencie zastępuje treść.
+    check("<style>#a::before{content:url(x);width:10px;height:10px}</style><div id=a style='float:left'></div>", &[("a", [0., 0., 200., 107.])]);
+    check("<div id=a style='content:url(x);width:50px'>tekst</div>", &[("a", [0., 0., 50., 25.])]);
+    // Nieznany `<object>` pokazuje treść zastępczą, a blok w środku stoi w wierszu na linii bazowej.
+    check("<object data=x style='vertical-align:top'><b id=a style='display:block;width:30px;height:5px'></b></object>", &[("a", [0., 0., 30., 5.])]);
 }

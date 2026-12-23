@@ -8,7 +8,7 @@ use crate::{
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
 };
-use rf_css::{Cascade, Container, Containers, Sheet, State};
+use rf_css::{Cascade, Container, Containers, Sheet, State, style::Content};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::Url;
@@ -443,13 +443,17 @@ impl Page {
             }
         };
         let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
-        let of_node = |n: NodeId| if doc.is_html(n, "img") { image(source(n)?.url) } else { None };
+        let of_node = |n: NodeId| image(source(n)?.url);
         let note = |n: NodeId, ratio: f32| {
             if let Some(u) = source(n).and_then(|s| self.resolve(s.url)) {
                 assumed.borrow_mut().entry(u.to_string()).or_default().insert(n, ratio);
             }
         };
-        let natural = |n: NodeId| {
+        let natural = |n: NodeId, content: Option<&str>| {
+            if let Some(src) = content {
+                assumed.borrow_mut().entry(self.resolve(src)?.to_string()).or_default().insert(n, 0.0);
+                return image(src).map(|p| p.natural());
+            }
             if doc.ns(n) == Some(Ns::Svg) {
                 return Some(rf_svg::natural(doc, n));
             }
@@ -521,6 +525,9 @@ impl Page {
         cascade.forget();
         let view = tree.map(|tree| {
             let replaced = |id: Id| {
+                if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
+                    return image(u);
+                }
                 let n = tree.boxes[id].node?;
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(|| of_node(n))
             };

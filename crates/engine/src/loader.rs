@@ -216,8 +216,18 @@ fn safely<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
 }
 
+/// Obraz obrócony tak, jak każe zapis EXIF z aparatu.
+fn upright(data: &[u8]) -> Option<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let turn = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(turn);
+    Some(img)
+}
+
 fn pixels(data: &[u8]) -> Option<Pixels> {
-    let img = image::load_from_memory(data).ok()?.into_rgba8();
+    let img = upright(data)?.into_rgba8();
     let (w, h) = img.dimensions();
     let data = img
         .pixels()

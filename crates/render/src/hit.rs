@@ -1,9 +1,9 @@
 //! Co leży pod punktem. Korzysta z tej samej kolejności co malowanie, więc wygrywa to, co widać na wierzchu.
 
 use crate::{
-    list::{Draw, IDENTITY, List},
-    raster::invert,
+    list::{Draw, List},
     shape::Rect,
+    space::Plane,
 };
 use rf_layout::{Frag, Id, Tree};
 
@@ -72,8 +72,7 @@ impl List {
                         && self.uncovered(item.clip, p)
                     {
                         let base = if *fixed { screen } else { local(item.clip) };
-                        let m = if *matrix == IDENTITY { Some(IDENTITY) } else { invert(matrix) };
-                        let inside = m.map(|m| (m[0] * base.0 + m[2] * base.1 + m[4], m[1] * base.0 + m[3] * base.1 + m[5]));
+                        let inside = if *matrix == Plane::IDENTITY { Some(base) } else { matrix.invert().and_then(|m| m.apply(base)) };
                         best = inside.and_then(|q| self.hit_in(tree, i..end as usize, q, screen)).or(best);
                     }
                     i = end as usize;

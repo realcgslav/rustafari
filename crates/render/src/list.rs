@@ -7,12 +7,13 @@ use crate::{
     path::Path,
     scroll::{Clip, Motion, Scroll, Sticky},
     shape::{Rect, Shape},
+    space::{self, Plane, Space, css_transform},
 };
 use rf_css::{
     Color, Len, Style,
     style::{
         self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
-        LineStyle, Repeat, Shadow, Size, Spread, Thickness, Transform, decoration,
+        LineStyle, Repeat, Shadow, Size, Spread, Thickness, decoration,
     },
 };
 use rf_layout::{Edges, Frag, Id, Kind, Tree, Widget, spec};
@@ -57,7 +58,7 @@ pub enum Draw {
     /// Miejsce na kursor w polu tekstowym `Id`.
     Caret(Id),
     /// Grupa do elementu `end` (bez niego), malowana osobno.
-    Layer { end: usize, matrix: Matrix, fixed: bool, fx: Box<Effects> },
+    Layer { end: usize, matrix: Plane, fixed: bool, fx: Box<Effects> },
 }
 
 /// Jak powtarza się obraz.
@@ -156,6 +157,12 @@ pub(crate) struct Builder<'a> {
     late: Vec<Id>,
     /// Czy na stronie jest `mix-blend-mode`. Wtedy każdy kontekst jest grupą, bo mieszanie nie wychodzi poza niego.
     blends: bool,
+    /// Czy cokolwiek na stronie wychodzi z jej płaszczyzny. Bez tego wystarczą macierze 2D.
+    deep: bool,
+    /// Element z `preserve-3d`, którego grupa jest właśnie malowana.
+    room: Option<Id>,
+    /// Pudełka nadrzędne, potrzebne tylko w trzech wymiarach.
+    above: Vec<Id>,
     /// Element śródliniowy malowany jako osobna grupa, do którego należy pudełko.
     group: HashMap<Id, Id>,
     /// Grupa, w której leży grupa śródliniowa.
@@ -180,9 +187,16 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         ruled: HashMap::new(),
         late: Vec::new(),
         blends: tree.boxes.iter().any(|b| b.style.rare.blend != Blend::Normal),
+        deep: false,
+        room: None,
+        above: Vec::new(),
         group: HashMap::new(),
         outer: HashMap::new(),
     };
+    b.deep = tree.boxes.iter().any(|b| b.node.is_some() && space::deep(&b.style));
+    if b.deep {
+        b.above = tree.parents();
+    }
     for &table in tree.rules.keys() {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
         let groups = parts(&[table]);
@@ -210,7 +224,12 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
 
 fn layered(s: &Style) -> bool {
     let r = &s.rare;
-    s.transformed() || s.position == Position::Fixed || grouped(s) || r.backdrop.is_some() || r.isolate
+    s.transformed() || s.position == Position::Fixed || grouped(s) || r.backdrop.is_some() || r.isolate || r.perspective.is_some() || r.preserve || r.will.0 || r.contain.0
+}
+
+/// Czy dzieci elementu zostają we wspólnej przestrzeni. Efekty na całym elemencie ją spłaszczają.
+fn preserves(s: &Style) -> bool {
+    s.rare.preserve && !grouped(s) && !s.overflow_hidden()
 }
 
 /// Efekty, które działają na element jako całość, także śródliniowy.
@@ -253,7 +272,7 @@ impl Builder<'_> {
             self.list.extend(clip, b.x + b.w, b.y + b.h);
         }
         let positioned = s.position != Position::Static;
-        if !plain && (positioned || layered(s) || item && s.z_index.is_some()) {
+        if !plain && (positioned || self.layered(id) || item && s.z_index.is_some()) {
             self.level[id] = Some(s.z_index.unwrap_or(0));
         }
         let layer = if plain { b.kind == Kind::Inline && grouped(s) } else { self.layer(id) };
@@ -307,7 +326,7 @@ impl Builder<'_> {
             }
         }
         let abs = if positioned && !plain || layer { inner } else { abs };
-        let fixed = if s.transformed() || s.rare.filter.is_some() || s.rare.backdrop.is_some() { inner } else { fixed };
+        let fixed = if s.anchors_fixed() { inner } else { fixed };
         let inside = matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
         let detached = !plain && (inside || s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed));
         let mut deco = deco.filter(|_| !detached);
@@ -334,7 +353,7 @@ impl Builder<'_> {
     /// Czy element maluje się jako osobna grupa.
     fn layer(&self, id: Id) -> bool {
         let s = &self.tree.boxes[id].style;
-        layered(s) || self.blends && self.level[id].is_some() && s.z_index.is_some()
+        self.layered(id) || self.blends && self.level[id].is_some() && s.z_index.is_some()
     }
 
     /// Element z `position: sticky` dostaje własne przesunięcie, które zależy od przewinięcia.
@@ -392,7 +411,7 @@ impl Builder<'_> {
             if let Some(z) = self.level[c] {
                 out.push((z, c));
                 let s = &self.tree.boxes[c].style;
-                if s.z_index.is_some() || layered(s) {
+                if s.z_index.is_some() || self.layered(c) {
                     continue;
                 }
             }
@@ -403,45 +422,105 @@ impl Builder<'_> {
     }
 
     fn context(&mut self, id: Id) {
+        let layer = self.layer(id) && id != self.tree.root;
+        // Element z `preserve-3d` nie przekształca grupy, tylko własną treść. Dzieci mają w tej przestrzeni swoje położenie.
+        let room = layer && self.deep && preserves(&self.tree.boxes[id].style);
+        let plane = if layer && !room { self.plane(id) } else { Some(Plane::IDENTITY) };
+        let Some(plane) = plane else { return };
+        let outer = self.room;
+        if layer {
+            self.room = None;
+        }
         let mut above = Vec::new();
         self.collect(id, &mut above);
         above.sort_by_key(|c| c.0);
         let (start, first, late) = (self.list.items.len(), self.list.targets.len(), self.late.len());
         let s = self.tree.boxes[id].style.clone();
-        let layer = self.layer(id) && id != self.tree.root;
         if layer {
             let backdrop = s.rare.backdrop.is_some().then(|| (self.shape(id, BgBox::Border), s.rare.backdrop.clone()));
             let fx = Effects { backdrop, clip: self.clip_path(&s, |a| self.shape(id, a)), ..effects(&s) };
-            let draw = Draw::Layer { end: 0, matrix: self.matrix(id), fixed: s.position == Position::Fixed, fx: fx.into() };
+            let draw = Draw::Layer { end: 0, matrix: plane, fixed: s.position == Position::Fixed, fx: fx.into() };
             self.push(self.clip_of[id], draw);
             self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         }
-        let clip = if layer { 0 } else { self.clip_of[id] };
-        self.paint_box(id, clip);
-        let split = above.partition_point(|c| c.0 < 0);
-        for &(_, c) in &above[..split] {
-            self.stacked(c);
-        }
-        self.flow(id);
-        for &(_, c) in &above[split..] {
-            self.stacked(c);
-        }
-        for c in self.late.split_off(late) {
-            self.thumbs(c);
+        if room {
+            self.room(id, outer, above, late);
+        } else {
+            self.paint_box(id, if layer { 0 } else { self.clip_of[id] });
+            let split = above.partition_point(|c| c.0 < 0);
+            for &(_, c) in &above[..split] {
+                self.stacked(c);
+            }
+            self.flow(id);
+            for &(_, c) in &above[split..] {
+                self.stacked(c);
+            }
+            for c in self.late.split_off(late) {
+                self.thumbs(c);
+            }
         }
         if layer {
             let new = masked(&s).then(|| self.paint_mask(id, &s));
-            let last = self.list.items.len();
-            if let Draw::Layer { end, fx, .. } = &mut self.list.items[start].draw {
-                (*end, fx.mask) = (last, new);
-            }
-            self.list.targets[first] = Target::Layer { end: self.list.targets.len() as u32, item: start as u32 };
+            self.finish(start, first, new);
         }
+        self.room = outer;
+    }
+
+    /// Zamyka grupę razem z jej wpisem do trafiania myszą.
+    fn finish(&mut self, start: usize, first: usize, new: Option<LayerMask>) {
+        self.close(start, new);
+        self.list.targets[first] = Target::Layer { end: self.list.targets.len() as u32, item: start as u32 };
+    }
+
+    /// Treść elementu z `preserve-3d`. O kolejności decyduje najpierw odległość od obserwatora, a dopiero potem `z-index`.
+    fn room(&mut self, id: Id, outer: Option<Id>, above: Vec<(i32, Id)>, late: usize) {
+        self.room = outer;
+        let (own, plane) = (self.space(id), self.plane(id));
+        self.room = Some(id);
+        let depth = |c: Id| {
+            let b = &self.tree.boxes[c];
+            let at = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+            let space = if self.shared(c) == Some(id) { self.space(c) } else { own };
+            // Setne części piksela, żeby błąd zaokrąglenia nie zmieniał kolejności.
+            ((space::depth(&space, at) - space::depth(&own, at)) * 100.0).round() as i64
+        };
+        let mut list: Vec<(i64, i32, Id)> = above.into_iter().map(|(z, c)| (depth(c), z, c)).collect();
+        list.sort_by_key(|k| (k.0, k.1));
+        let (behind, under) = (list.partition_point(|k| k.0 < 0), list.partition_point(|k| (k.0, k.1) < (0, 0)));
+        let some = |b: &mut Self, list: &[(i64, i32, Id)]| {
+            for &(.., c) in list {
+                if b.layer(c) { b.stacked(c) } else { b.turned(plane, |b| b.stacked(c)) }
+            }
+        };
+        some(self, &list[..behind]);
+        self.turned(plane, |b| b.paint_box(id, 0));
+        some(self, &list[behind..under]);
+        self.turned(plane, |b| b.flow(id));
+        some(self, &list[under..]);
+        let late = self.late.split_off(late);
+        self.turned(plane, |b| late.into_iter().for_each(|c| b.thumbs(c)));
+    }
+
+    /// Maluje na podanej płaszczyźnie. `None` oznacza zasłonięty tył.
+    fn turned(&mut self, plane: Option<Plane>, f: impl FnOnce(&mut Self)) {
+        let Some(matrix) = plane else { return };
+        let room = self.room.take();
+        let (start, first) = (self.list.items.len(), self.list.targets.len());
+        self.push(0, Draw::Layer { end: 0, matrix, fixed: false, fx: Box::default() });
+        self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
+        f(self);
+        if self.list.items.len() == start + 1 && self.list.targets.len() == first + 1 {
+            self.list.items.pop();
+            self.list.targets.pop();
+        } else {
+            self.finish(start, first, None);
+        }
+        self.room = room;
     }
 
     fn stacked(&mut self, id: Id) {
         let s = &self.tree.boxes[id].style;
-        if s.z_index.is_some() || layered(s) { self.context(id) } else { self.atomic(id) }
+        if s.z_index.is_some() || self.layered(id) { self.context(id) } else { self.atomic(id) }
     }
 
     fn atomic(&mut self, id: Id) {
@@ -600,7 +679,7 @@ impl Builder<'_> {
                 }
             }
             let clip = area.and_then(|a| self.clip_path(&s, |_| a.into()));
-            self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: IDENTITY, fixed: false, fx: Effects { clip, ..effects(&s) }.into() });
+            self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, fixed: false, fx: Effects { clip, ..effects(&s) }.into() });
             self.lines(id, Some(g));
             self.close(start, None);
         }
@@ -856,7 +935,7 @@ impl Builder<'_> {
         let mut clip = clip;
         if mixed {
             // Warstwy tła mieszają się tylko ze sobą.
-            self.push(clip, Draw::Layer { end: 0, matrix: IDENTITY, fixed: false, fx: Box::default() });
+            self.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, fixed: false, fx: Box::default() });
             clip = 0;
         }
         // Tło strony wypełnia całe okno, ale układa się na pudełku korzenia.
@@ -878,7 +957,7 @@ impl Builder<'_> {
             self.inked(clip, which == BgBox::Text, owner, |b, mut clip| {
                 let start = b.list.items.len();
                 if blend != Blend::Normal {
-                    b.push(clip, Draw::Layer { end: 0, matrix: IDENTITY, fixed: false, fx: Effects { blend, ..Effects::default() }.into() });
+                    b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, fixed: false, fx: Effects { blend, ..Effects::default() }.into() });
                     clip = 0;
                 }
                 b.paint_tiles(&tiles, i, image, area(which), place, s.color, clip);
@@ -904,7 +983,7 @@ impl Builder<'_> {
             return f(self, clip);
         }
         let start = self.list.items.len();
-        self.push(clip, Draw::Layer { end: 0, matrix: IDENTITY, fixed: false, fx: Box::default() });
+        self.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, fixed: false, fx: Box::default() });
         f(self, 0);
         let from = self.list.items.len();
         for (owner, line, frag) in self.texts(owner.0, owner.1) {
@@ -1109,42 +1188,62 @@ impl Builder<'_> {
         self.push(clip, draw);
     }
 
-    fn matrix(&self, id: Id) -> Matrix {
+    /// Przekształcenie grupy względem grupy, w której leży. `None`, gdy widać tylko jej ukryty tył.
+    fn plane(&self, id: Id) -> Option<Plane> {
         let b = &self.tree.boxes[id];
-        css_transform(&b.style, &Rect::new(b.x, b.y, b.w, b.h)).unwrap_or(IDENTITY)
+        if !self.deep {
+            return Some(css_transform(&b.style, &Rect::new(b.x, b.y, b.w, b.h)).map_or(Plane::IDENTITY, Plane::from));
+        }
+        let own = self.space(id);
+        if b.style.rare.hide_back && space::is_back(&own) {
+            return None;
+        }
+        let own = Plane::of(&own);
+        // Dalszy potomek leży na płaszczyźnie elementu, który tworzy przestrzeń.
+        Some(match self.room.filter(|_| self.shared(id).is_none()) {
+            Some(p) => Plane::of(&self.space(p)).after(&own),
+            None => own,
+        })
     }
-}
+
+    /// Rodzic, z którym element dzieli przestrzeń trójwymiarową.
+    fn shared(&self, id: Id) -> Option<Id> {
+        self.element_above(id).filter(|&p| preserves(&self.tree.boxes[p].style))
+    }
+
+    fn element_above(&self, id: Id) -> Option<Id> {
+        std::iter::successors(self.above.get(id).copied(), |&p| (self.above[p] != p).then(|| self.above[p])).find(|&p| self.tree.boxes[p].node.is_some())
+    }
+
+    /// Przekształcenie względem płaszczyzny, na której leży cała wspólna przestrzeń.
+    fn space(&self, id: Id) -> Space {
+        let at = |id: Id| {
+            let b = &self.tree.boxes[id];
+            (&b.style, Rect::new(b.x, b.y, b.w, b.h))
+        };
+        let (s, r) = at(id);
+        let mut out = space::space(s, &r);
+        if let Some(p) = self.element_above(id) {
+            let (s, r) = at(p);
+            if let Some(eye) = space::perspective(s, &r) {
+                out = space::product(&eye, &out);
+            }
+            if preserves(s) {
+                out = space::product(&self.space(p), &out);
+            }
+        }
+        out
+    }
+
+    /// Czy element tworzy własny kontekst nakładania i grupę.
+    fn layered(&self, id: Id) -> bool {
+        let s = &self.tree.boxes[id].style;
+        layered(s) || self.deep && s.rare.hide_back && self.shared(id).is_some()
+    }
+    }
 
 /// Efekty ze stylu, które nie zależą od położenia elementu.
 fn effects(s: &Style) -> Effects {
     Effects { filter: s.rare.filter.clone(), current: s.color, opacity: s.opacity, blend: s.rare.blend, ..Effects::default() }
 }
 
-/// Przekształcenie z CSS dla elementu o podanym pudełku.
-pub fn css_transform(s: &Style, b: &Rect) -> Option<Matrix> {
-    if !s.transformed() {
-        return None;
-    }
-    let (w, h) = (b.w(), b.h());
-    let (ox, oy) = (b.x0 + s.transform_origin.0.resolve(w), b.y0 + s.transform_origin.1.resolve(h));
-    let rotate = |deg: f32| {
-        let (sin, cos) = deg.to_radians().sin_cos();
-        [cos, sin, -sin, cos, 0.0, 0.0]
-    };
-    let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
-    if let Some((x, y)) = &s.translate {
-        m = mul(&m, &[1.0, 0.0, 0.0, 1.0, x.resolve(w), y.resolve(h)]);
-    }
-    m = mul(&mul(&m, &rotate(s.rotate)), &[s.scale.0, 0.0, 0.0, s.scale.1, 0.0, 0.0]);
-    for t in s.transform.iter().flat_map(|l| l.iter()) {
-        let step = match t {
-            Transform::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(w), y.resolve(h)],
-            Transform::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
-            Transform::Rotate(d) => rotate(*d),
-            Transform::Skew(x, y) => [1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0],
-            Transform::Matrix(m) => *m,
-        };
-        m = mul(&m, &step);
-    }
-    Some(mul(&m, &[1.0, 0.0, 0.0, 1.0, -ox, -oy]))
-}

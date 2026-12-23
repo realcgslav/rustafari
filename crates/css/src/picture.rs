@@ -7,7 +7,7 @@ use crate::{
 use rf_dom::{Document, NodeId};
 
 /// Formaty, które potrafimy pokazać.
-const TYPES: [&str; 9] =
+pub(crate) const TYPES: [&str; 9] =
     ["image/png", "image/apng", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/svg+xml"];
 
 #[derive(Debug, PartialEq)]
@@ -22,6 +22,20 @@ pub struct Choice<'a> {
 /// Plik dla elementu `<img>` w oknie o podanym rozmiarze, na ekranie o gęstości `screen`.
 pub fn choose(doc: &Document, img: NodeId, viewport: (f32, f32), screen: f32) -> Option<Choice<'_>> {
     let attr = |n, a| doc.attr(n, a).unwrap_or_default().trim();
+    // Inne elementy pokazują jeden obraz: podgląd filmu, osadzony plik, przycisk.
+    let single = match doc.tag(img).filter(|_| doc.is_html(img, doc.tag(img).unwrap_or_default()))? {
+        "img" => None,
+        "video" => Some(attr(img, "poster")),
+        "embed" => Some(attr(img, "src")),
+        "object" => Some(attr(img, "data")),
+        "input" if attr(img, "type").eq_ignore_ascii_case("image") => Some(attr(img, "src")),
+        _ => return None,
+    };
+    if let Some(url) = single {
+        let kind = attr(img, "type");
+        let known = doc.is_html(img, "input") || kind.is_empty() || TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind));
+        return (known && !url.is_empty()).then_some(Choice { url, density: 1.0, sized: img });
+    }
     let picture = doc.parent(img).filter(|&p| doc.is_html(p, "picture"));
     let sources = picture.into_iter().flat_map(|p| doc.children(p)).take_while(|&n| n != img).filter(|&n| doc.is_html(n, "source"));
     for s in sources {

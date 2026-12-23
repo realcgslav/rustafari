@@ -199,7 +199,8 @@ impl Natural {
 }
 
 /// Rozmiar treści zewnętrznej, np. pobranego obrazu.
-pub type NaturalOf<'a> = &'a dyn Fn(NodeId) -> Option<Natural>;
+/// Dostaje element i adres obrazu z `content`, a bez adresu chodzi o obraz samego elementu.
+pub type NaturalOf<'a> = &'a dyn Fn(NodeId, Option<&str>) -> Option<Natural>;
 
 pub struct Builder<'a> {
     pub doc: &'a Document,
@@ -368,11 +369,28 @@ impl Builder<'_> {
         Some((text, hint))
     }
 
+    /// Pudełko obrazu. Bez znanych wymiarów ma rozmiar `default`.
+    fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>, default: (f32, f32)) -> Id {
+        let id = self.push(node, style, Kind::Replaced, vec![]);
+        self.boxes[id].natural = Some(match natural {
+            // Znane są same proporcje: szerokość wynika z miejsca, a wysokość z niej.
+            Some(Natural { w: None, h: None, ratio: Some(r) }) => {
+                let style = Rc::make_mut(&mut self.boxes[id].style);
+                style.aspect_ratio = style.aspect_ratio.or(Some(r));
+                (0.0, 0.0)
+            }
+            Some(n) => n.within((300.0, 150.0)),
+            None => default,
+        });
+        id
+    }
+
     fn pseudo(&mut self, n: NodeId, which: Pseudo, own: &Rc<Style>, out: &mut Vec<Id>) {
         let Some(style) = self.cascade.pseudo(self.doc, n, which, own, self.state) else { return };
         let Some(content) = style.content.clone().filter(|_| style.display != Display::None) else { return };
         self.count(None, &style);
         let mut text = String::new();
+        let mut children = Vec::new();
         for c in content.iter() {
             match c {
                 Content::Text(t) => text += t,
@@ -395,10 +413,18 @@ impl Builder<'_> {
                     }
                     text += &separator.as_ref().map_or_else(|| values.last().cloned().unwrap(), |s| values.join(s));
                 }
-                Content::Url(_) => {}
+                Content::Url(u) => {
+                    if !text.is_empty() {
+                        children.push(self.text(None, &style, &std::mem::take(&mut text)));
+                    }
+                    let own = Style { content: Some([c.clone()].into()), ..Style::anonymous(&style, Display::Inline) };
+                    children.push(self.image(None, Rc::new(own), (self.natural)(n, Some(u)), (0.0, 0.0)));
+                }
             }
         }
-        let children = if text.is_empty() { vec![] } else { vec![self.text(None, &style, &text)] };
+        if !text.is_empty() {
+            children.push(self.text(None, &style, &text));
+        }
         self.container(None, style, children, out);
     }
 
@@ -414,8 +440,15 @@ impl Builder<'_> {
         }
         let tag = if d.ns(n) == Some(Ns::Html) { d.tag(n).unwrap() } else { "" };
         let svg = d.ns(n) == Some(Ns::Svg);
-        if svg || matches!(tag, "img" | "video" | "canvas" | "iframe" | "embed" | "object") {
-            let natural = (self.natural)(n);
+        // Obraz z `content` zastępuje treść każdego elementu.
+        if let (Some([Content::Url(u)]), false) = (style.content.clone().as_deref(), svg) {
+            out.push(self.image(Some(n), style, (self.natural)(n, Some(u)), (0.0, 0.0)));
+            return;
+        }
+        // `<object>`, którego nie umiemy pokazać, ma w środku treść zastępczą.
+        let natural = if tag == "object" { (self.natural)(n, None) } else { None };
+        if svg || matches!(tag, "img" | "video" | "canvas" | "iframe" | "embed") || natural.is_some() || d.control(n) == Some(Control::Image) {
+            let natural = natural.or_else(|| (self.natural)(n, None));
             let alt = d.attr(n, "alt").unwrap_or_default();
             if tag == "img" && natural.is_none() && !alt.is_empty() && matches!(style.width, Size::Auto) {
                 // Brak obrazu: pokazujemy tekst zastępczy.
@@ -423,19 +456,7 @@ impl Builder<'_> {
                 out.push(self.push(Some(n), with_display(&style, Display::Inline), Kind::Inline, vec![t]));
                 return;
             }
-            let id = self.push(Some(n), style, Kind::Replaced, vec![]);
-            let default = if tag == "img" { (0.0, 0.0) } else { (300.0, 150.0) };
-            self.boxes[id].natural = Some(match natural {
-                // Znane są same proporcje: szerokość wynika z miejsca, a wysokość z niej.
-                Some(Natural { w: None, h: None, ratio: Some(r) }) => {
-                    let style = Rc::make_mut(&mut self.boxes[id].style);
-                    style.aspect_ratio = style.aspect_ratio.or(Some(r));
-                    (0.0, 0.0)
-                }
-                Some(n) => n.within((300.0, 150.0)),
-                None => default,
-            });
-            out.push(id);
+            out.push(self.image(Some(n), style, natural, if matches!(tag, "img" | "input") { (0.0, 0.0) } else { (300.0, 150.0) }));
             return;
         }
         if style.display == Display::Contents {

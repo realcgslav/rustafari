@@ -252,6 +252,8 @@ pub enum Transform {
     Rotate(f32),
     Skew(f32, f32),
     Matrix([f32; 6]),
+    /// Krok wychodzący z płaszczyzny: macierz 4×4 kolumnami.
+    Space(Rc<[f32; 16]>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -581,6 +583,18 @@ properties! { Rare, RARE
         unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, "unicode-bidi";
         container_type: ContainerType = ContainerType::Normal, "container-type";
         container_name: List<Box<str>> = None, "container-name";
+        perspective: Option<f32> = None, "perspective";
+        perspective_origin: (Len, Len) = CENTER, "perspective-origin";
+        /// Czy dzieci leżą we wspólnej przestrzeni z elementem (`transform-style: preserve-3d`).
+        preserve: bool = false, "transform-style";
+        hide_back: bool = false, "backface-visibility";
+        /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
+        will: (bool, bool) = (false, false), "will-change";
+        contain: (bool, bool) = (false, false), "contain";
+        // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
+        origin_z: f32 = 0.0, "transform-origin-z";
+        lift: f32 = 0.0, "translate-z";
+        turn: Option<Rc<[f32; 16]>> = None, "rotate-axis";
     }
     extra {}
 }
@@ -610,12 +624,18 @@ impl Style {
     }
 
     pub fn transformed(&self) -> bool {
-        self.transform.is_some() || self.translate.is_some() || self.rotate != 0.0 || self.scale != (1.0, 1.0)
+        self.transform.is_some() || self.translate.is_some() || self.rotate != 0.0 || self.scale != (1.0, 1.0) || self.rare.turn.is_some()
+    }
+
+    /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
+    pub fn anchors_fixed(&self) -> bool {
+        let r = &self.rare;
+        self.transformed() || r.filter.is_some() || r.backdrop.is_some() || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.1
     }
 
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
     pub fn anchors(&self) -> bool {
-        self.position != Position::Static || self.transformed() || self.rare.filter.is_some() || self.rare.backdrop.is_some()
+        self.position != Position::Static || self.anchors_fixed()
     }
 
     /// Natywna kontrolka ma w układzie ramkę 2 px, ale widać z niej cienką linię, a reszta wygląda jak wnętrze.
@@ -690,6 +710,9 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
     ("container", &["container-name", "container-type"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
+    ("translate", &["translate", "translate-z"]),
+    ("rotate", &["rotate", "rotate-axis"]),
+    ("transform-origin", &["transform-origin", "transform-origin-z"]),
     ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
@@ -725,7 +748,8 @@ const ALIASES: &[(&str, &str)] = &[
 
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
-        parts.iter().for_each(|p| expand(p, f));
+        // Skrót może mieć tę samą nazwę co jego główna część.
+        parts.iter().for_each(|p| if *p == name { f(p) } else { expand(p, f) });
     } else if let Some((n, _)) = longhand(name) {
         f(n);
     }
@@ -1169,15 +1193,47 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "table-layout" => set!(table_fixed = c.one_of(&[("auto", false), ("fixed", true)])),
         "transform" => set!(transform = transforms(c)),
         "translate" => {
-            set!(translate = if c.keyword("none") {
-                Some(None)
-            } else {
-                c.len().map(|x| Some((x, c.len().unwrap_or(Len::ZERO))))
-            })
+            let v = if c.keyword("none") { None } else { Some((c.len()?, c.len().unwrap_or(Len::ZERO))) };
+            let z = c.px().unwrap_or(0.0);
+            c.done().then_some(())?;
+            s.translate = v;
+            if s.rare.lift != z {
+                Rc::make_mut(&mut s.rare).lift = z;
+            }
         }
-        "rotate" => set!(rotate = if c.keyword("none") { Some(0.0) } else { c.angle() }),
-        "scale" => set!(scale = if c.keyword("none") { Some((1.0, 1.0)) } else { pair(c, |c| c.channel(1.0)) }),
-        "transform-origin" => set!(transform_origin = position(c)),
+        "rotate" => {
+            let (mut angle, mut axis) = (if c.keyword("none") { Some(0.0) } else { c.angle() }, None);
+            if !c.done() {
+                axis = Some(match c.one_of(&[("x", [1.0, 0.0, 0.0]), ("y", [0.0, 1.0, 0.0]), ("z", [0.0, 0.0, 1.0])]) {
+                    Some(a) => a,
+                    None => [c.number()?, c.number()?, c.number()?],
+                });
+                angle = angle.or_else(|| c.angle());
+            }
+            let (angle, plane) = (angle?, axis.is_none_or(|a| a[0] == 0.0 && a[1] == 0.0));
+            c.done().then_some(())?;
+            s.rotate = if plane { angle * axis.map_or(1.0, |a| a[2].signum()) } else { 0.0 };
+            let turn = axis.filter(|_| !plane).map(|a| Rc::new(around(a, angle)));
+            if s.rare.turn != turn {
+                Rc::make_mut(&mut s.rare).turn = turn;
+            }
+        }
+        "scale" => {
+            let v = if c.keyword("none") { (1.0, 1.0) } else { pair(c, |c| c.channel(1.0))? };
+            // Skala w głąb nie zmienia płaskiego elementu.
+            c.channel(1.0);
+            c.done().then_some(())?;
+            s.scale = v;
+        }
+        "transform-origin" => {
+            let v = position(c)?;
+            let z = c.px().unwrap_or(0.0);
+            c.done().then_some(())?;
+            s.transform_origin = v;
+            if s.rare.origin_z != z {
+                Rc::make_mut(&mut s.rare).origin_z = z;
+            }
+        }
         "object-fit" => set!(object_fit = kw!(ObjectFit, c)),
         "object-position" => set!(object_position = position(c)),
         "content" => set!(content = content(c)),
@@ -1214,6 +1270,28 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         return c.done().then_some(());
     }
     match name {
+        "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { c.px().filter(|d| *d >= 0.0).map(Some) }),
+        "perspective-origin" => set!(perspective_origin = position(c)),
+        "transform-style" => set!(preserve = c.one_of(&[("flat", false), ("preserve-3d", true)])),
+        "backface-visibility" => set!(hide_back = c.one_of(&[("visible", false), ("hidden", true)])),
+        "will-change" => {
+            let mut v = (false, false);
+            for mut part in c.split_commas() {
+                let name = part.ident()?.to_ascii_lowercase();
+                let fixed = matches!(&*name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain");
+                let context = matches!(&*name, "opacity" | "position" | "z-index" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode" | "isolation");
+                v = (v.0 || fixed || context, v.1 || fixed);
+            }
+            set!(will = Some(v))
+        }
+        "contain" => {
+            let mut v = (false, false);
+            while !c.done() {
+                let strong = c.one_of(&[("strict", true), ("content", true), ("layout", true), ("paint", true), ("size", false), ("inline-size", false), ("style", false), ("none", false)])?;
+                v = (v.0 || strong, v.1 || strong);
+            }
+            set!(contain = Some(v))
+        }
         "font-variant" => {
             let v = font::variants(c)?;
             let r = Rc::make_mut(&mut s.rare);
@@ -2020,11 +2098,38 @@ fn image(c: &mut Cur) -> Option<Image> {
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("-webkit-").unwrap_or(&name);
         if name == "image-set" {
-            return a.split_commas().first_mut().and_then(|a| image(a).or_else(|| a.string().map(|s| Image::Url(s.into()))));
+            return image_set(a);
         }
         let (repeating, name) = name.strip_prefix("repeating-").map_or((false, name), |n| (true, n));
         gradient(name, repeating, &mut a).map(|g| Image::Gradient(Rc::new(g)))
     })
+}
+
+/// Wybiera z `image-set()` wariant dla zwykłego ekranu: najmniejszy wystarczająco gęsty.
+fn image_set(mut a: Cur) -> Option<Image> {
+    let mut found: Option<(f32, Image)> = None;
+    for mut a in a.split_commas() {
+        let img = if let Some(s) = a.string() { Image::Url(s.into()) } else { image(&mut a)? };
+        let (mut density, mut known) = (1.0, true);
+        while !a.done() {
+            if let Some(d) = a.resolution() {
+                density = d;
+            } else {
+                let (name, mut kind) = a.function()?;
+                name.eq_ignore_ascii_case("type").then_some(())?;
+                let kind = kind.string()?;
+                known = crate::picture::TYPES.iter().any(|t| t.eq_ignore_ascii_case(&kind));
+            }
+        }
+        if density < 0.0 {
+            return None;
+        }
+        let better = |old: f32| if old < 1.0 { density > old } else { (1.0..old).contains(&density) };
+        if known && found.as_ref().is_none_or(|f| better(f.0)) {
+            found = Some((density, img));
+        }
+    }
+    Some(found.map_or(Image::None, |f| f.1))
 }
 
 fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
@@ -2289,6 +2394,28 @@ fn pair_of(l: &[GridLine]) -> (GridLine, GridLine) {
     (l[0].clone(), l.get(1).cloned().unwrap_or_else(|| named_or_auto(&l[0])))
 }
 
+/// Obrót wokół osi `axis`, macierz 4×4 kolumnami.
+fn around(axis: [f32; 3], deg: f32) -> [f32; 16] {
+    let len = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let [x, y, z] = if len > 0.0 { axis.map(|v| v / len) } else { [0.0; 3] };
+    let (sin, cos) = if len > 0.0 { deg.to_radians().sin_cos() } else { (0.0, 1.0) };
+    let k = 1.0 - cos;
+    [
+        x * x * k + cos, x * y * k + z * sin, x * z * k - y * sin, 0.0,
+        x * y * k - z * sin, y * y * k + cos, y * z * k + x * sin, 0.0,
+        x * z * k + y * sin, y * z * k - x * sin, z * z * k + cos, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+/// Macierz jednostkowa z jedną zmienioną komórką.
+fn cell(at: usize, v: f32) -> Transform {
+    let mut m = [0.0; 16];
+    [m[0], m[5], m[10], m[15]] = [1.0; 4];
+    m[at] = v;
+    Transform::Space(Rc::new(m))
+}
+
 fn transforms(c: &mut Cur) -> Option<List<Transform>> {
     if c.keyword("none") {
         return Some(None);
@@ -2296,10 +2423,39 @@ fn transforms(c: &mut Cur) -> Option<List<Transform>> {
     let mut out = Vec::new();
     while !c.done() {
         let (name, mut a) = c.function()?;
+        let mut more = None;
         let mut p = a.split_commas();
         let one = |c: Option<&mut Cur>| c.and_then(|c| c.channel(1.0));
         out.push(match name.to_ascii_lowercase().as_str() {
-            "translate" | "translate3d" => Transform::Translate(p[0].len()?, p.get_mut(1).map_or(Some(Len::ZERO), |c| c.len())?),
+            "translate" => Transform::Translate(p[0].len()?, p.get_mut(1).map_or(Some(Len::ZERO), |c| c.len())?),
+            "translate3d" => {
+                let z = p.get_mut(2)?.px()?;
+                let flat = Transform::Translate(p[0].len()?, p[1].len()?);
+                if z == 0.0 {
+                    flat
+                } else {
+                    more = Some(cell(14, z));
+                    flat
+                }
+            }
+            "translatez" => cell(14, p[0].px()?),
+            "scalez" => cell(10, one(p.first_mut())?),
+            "rotatex" => Transform::Space(Rc::new(around([1.0, 0.0, 0.0], p[0].angle()?))),
+            "rotatey" => Transform::Space(Rc::new(around([0.0, 1.0, 0.0], p[0].angle()?))),
+            "rotate3d" => {
+                let axis = [p[0].number()?, p.get_mut(1)?.number()?, p.get_mut(2)?.number()?];
+                Transform::Space(Rc::new(around(axis, p.get_mut(3)?.angle()?)))
+            }
+            "perspective" => {
+                if p[0].keyword("none") {
+                    continue;
+                }
+                cell(11, -1.0 / p[0].px().filter(|d| *d >= 0.0)?.max(1.0))
+            }
+            "matrix3d" => {
+                let v: [f32; 16] = p.iter_mut().map(|c| c.number()).collect::<Option<Vec<_>>>()?.try_into().ok()?;
+                Transform::Space(Rc::new(v))
+            }
             "translatex" => Transform::Translate(p[0].len()?, Len::ZERO),
             "translatey" => Transform::Translate(Len::ZERO, p[0].len()?),
             "scale" | "scale3d" => {
@@ -2316,10 +2472,9 @@ fn transforms(c: &mut Cur) -> Option<List<Transform>> {
                 let v = p.iter_mut().map(|c| c.number()).collect::<Option<Vec<_>>>()?;
                 Transform::Matrix(v.try_into().ok()?)
             }
-            // Trzeci wymiar nie zmienia płaskiego obrazu.
-            "translatez" | "perspective" | "scalez" => continue,
             _ => return None,
         });
+        out.extend(more);
     }
     Some(list(out))
 }
@@ -2374,8 +2529,8 @@ fn content(c: &mut Cur) -> Option<List<Content>> {
         }
         out.push(if let Some(s) = c.string() {
             Content::Text(s.into())
-        } else if let Some(u) = c.url() {
-            Content::Url(u.into())
+        } else if let Some(u) = c.attempt(|c| if let Image::Url(u) = image(c)? { Some(u) } else { None }) {
+            Content::Url(u)
         } else if let Some(q) = c.one_of(&[
             ("open-quote", Content::OpenQuote),
             ("close-quote", Content::CloseQuote),

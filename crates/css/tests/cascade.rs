@@ -555,3 +555,14 @@ fn selektory_szczegolne() {
     assert!(!hit("<p id=t class='a b'>", ".a { &:not(.b) { z-index: 7 } } .c"));
     assert!(!hit("<p><b id=t>", "p::before { & b { z-index: 7 } } .c"));
 }
+
+#[test]
+fn wybor_z_image_set() {
+    let url = |v: &str| match style("<p id=t>", &format!("p {{ background-image: {v} }}")).rare.bg_image.as_deref() {
+        Some([Image::Url(u)]) => u.to_string(),
+        i => format!("{i:?}"),
+    };
+    assert_eq!(url("image-set(url(b) 2x, 'a' 1x)"), "a");
+    assert_eq!(url("image-set('a' 0.5x, 'b' 192dpi)"), "b");
+    assert_eq!(url("image-set('a' type('image/avif'), 'b' type('image/png'))"), "b");
+}

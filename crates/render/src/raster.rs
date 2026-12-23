@@ -6,6 +6,7 @@ use crate::{
     path::{Coverage, Edges, Path, Stroke, apply},
     scene::{Fill, Node, Picture, Pixels, Scene},
     shape::{Rect, Shape},
+    space::Plane,
 };
 use rf_css::{
     Color, Len,
@@ -134,7 +135,7 @@ enum OpKind {
     Glyphs(Vec<(u32, i32, i32)>, u32),
     Path { edges: Vec<[f32; 4]>, even_odd: bool, crisp: bool, ink: Ink },
     /// Grupa z przezroczystością, maską lub obrotem. `inverse` prowadzi z ekranu do układu grupy.
-    Layer { content: Content, opacity: f32, inverse: Option<Matrix>, mask: Option<Mask>, blend: Blend },
+    Layer { content: Content, opacity: f32, inverse: Option<Plane>, mask: Option<Mask>, blend: Blend },
     /// Filtry nałożone na to, co już jest namalowane. Sięgają poza jeden pas obrazu, więc wykonuje je `paint`.
     Backdrop { shape: Shape, filters: Box<[Filter]>, scale: f32, opacity: f32 },
 }
@@ -590,8 +591,8 @@ impl Lower<'_> {
                 }
                 Draw::Layer { end, matrix, fixed, fx } => {
                     let base = if *fixed { self.screen } else { *m };
-                    let full = mul(&base, matrix);
-                    let simple = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[0] == full[3];
+                    let full = mul(&base, &matrix.m);
+                    let simple = matrix.flat() && full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[0] == full[3];
                     if fx.opacity <= 0.0 {
                         continue;
                     }
@@ -644,12 +645,16 @@ impl Lower<'_> {
                             Content::Ops(ops) if opacity >= 1.0 && rounded.is_empty() && mask.is_none() && blend == Blend::Normal && !blended(&ops) => out.extend(ops),
                             content => add(bounds, OpKind::Layer { content, opacity, inverse: None, mask, blend }),
                         }
-                    } else if let Some(inverse) = invert(&mul(&full, &invert(&base).unwrap_or(IDENTITY))) {
+                    } else if let Some(flat) = invert(&base)
+                        && let forward = Plane::from(base).after(matrix).after(&flat.into())
+                        && let Some(inverse) = forward.invert()
+                    {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
-                        let source = map_bounds(&inverse, &clip);
+                        // Płaszczyzna widziana prawie z boku sięga nieskończenie daleko, a tam i tak nic nie widać.
+                        let far = clip.w().max(clip.h()) * 4.0;
+                        let source = inverse.bounds(&clip).and(&clip.grow([far; 4]));
                         if let Some((content, mask, bounds)) = group(self, &base, &source) {
-                            let forward = invert(&inverse).unwrap();
-                            add(map_bounds(&forward, &bounds), OpKind::Layer { content, opacity, inverse: Some(inverse), mask, blend });
+                            add(forward.bounds(&bounds), OpKind::Layer { content, opacity, inverse: Some(inverse), mask, blend });
                         }
                     }
                 }
@@ -769,7 +774,7 @@ impl Lower<'_> {
                         add(tile, image);
                     } else if let Some(inverse) = invert(&mul(&full, &[w / tile.w(), 0.0, 0.0, h / tile.h(), 0.0, 0.0])) {
                         let ops = vec![Op { clip: tile, rounded: vec![], bounds: tile, kind: image }];
-                        add(place, OpKind::Layer { content: Content::Ops(ops), opacity: 1.0, inverse: Some(inverse), mask: None, blend: Blend::Normal });
+                        add(place, OpKind::Layer { content: Content::Ops(ops), opacity: 1.0, inverse: Some(inverse.into()), mask: None, blend: Blend::Normal });
                     }
                 }
                 Node::Group { nodes, opacity, mask } => {
@@ -1077,7 +1082,7 @@ impl<'a> Canvas<'a> {
                 OpKind::Backdrop { .. } => {}
                 OpKind::Layer { content, opacity, inverse, mask, blend: mode } => {
                     let area = op.bounds.and(&op.clip).and(&own);
-                    let source = inverse.map_or(area, |m| map_bounds(&m, &area).grow([1.0; 4]).and(&content.bounds().unwrap_or_default().grow([1.0; 4])));
+                    let source = inverse.map_or(area, |m| m.bounds(&area).grow([1.0; 4]).and(&content.bounds().unwrap_or_default().grow([1.0; 4])));
                     if source.is_empty() {
                         continue;
                     }
@@ -1095,7 +1100,7 @@ impl<'a> Canvas<'a> {
                     self.each(op, &area, |cx, cy, clip, px| {
                         let c = match inverse {
                             None => data[(cy as i32 - y) as usize * w + (cx as i32 - x) as usize],
-                            Some(m) => sample(&data, w as i32, h as i32, m[0] * cx + m[2] * cy + m[4] - x as f32, m[1] * cx + m[3] * cy + m[5] - y as f32, false),
+                            Some(m) => m.apply((cx, cy)).map_or(0, |p| sample(&data, w as i32, h as i32, p.0 - x as f32, p.1 - y as f32, false)),
                         };
                         match mode {
                             Blend::Normal => blend(px, c, clip * opacity),

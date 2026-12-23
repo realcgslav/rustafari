@@ -9,11 +9,13 @@ mod raster;
 mod scene;
 mod scroll;
 mod shape;
+mod space;
 mod widget;
 
 pub use data::{Numbers, path_data, points};
 pub use hit::Hit;
-pub use list::{Effects, IDENTITY, Item, List, Matrix, build, css_transform, mul};
+pub use list::{Effects, IDENTITY, Item, List, Matrix, build, mul};
+pub use space::css_transform;
 pub use path::{Path, Point, Stroke, apply};
 pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Spread, View, invert, render};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};

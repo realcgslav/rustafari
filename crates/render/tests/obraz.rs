@@ -12,7 +12,7 @@ fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32>
     let sheet = Rc::new(Sheet::parse(format!("body {{ margin: 0 }} {css}")));
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
-    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_| None).unwrap();
+    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None).unwrap();
     let mut list = build(&tree, &fonts, &|_| None, &|_| None);
     list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
     let mut frame = Frame { w: W, h: W, px: vec![] };
@@ -94,4 +94,25 @@ fn podkreslenie_omija_litery() {
     let css = "div { text-decoration: underline #f00 } i { display: inline-block; font: 40px/50px Arial; color: transparent }";
     let at: Vec<_> = (0..W * 60).map(|i| (i % W, i / W)).collect();
     assert!(!pixels("<div><i>oo", css, 0.0, &at).contains(&0xFF0000));
+}
+
+#[test]
+fn karta_w_trzech_wymiarach() {
+    // Karta z dwiema stronami: po obrocie rodzica widać tylko tę, która patrzy na obserwatora.
+    let html = "<div id=k><b class=p></b><b class=t></b></div>";
+    let css = |k: &str| {
+        format!(
+            "#k {{ position: relative; width: 40px; height: 40px; transform-style: preserve-3d; {k} }}
+             b {{ position: absolute; inset: 0; backface-visibility: hidden }} .p {{ background: #f00 }} .t {{ background: #00f; transform: rotateY(180deg) }}"
+        )
+    };
+    let see = |k: &str| pixels(html, &css(k), 0.0, &[(20, 20)])[0];
+    assert_eq!((see(""), see("transform: rotateY(180deg)"), see("rotate: y 180deg")), (0xFF0000, 0x0000FF, 0x0000FF));
+    // Bez wspólnej przestrzeni tylna strona zostaje ukryta niezależnie od obrotu rodzica.
+    assert_eq!(see("transform-style: flat; transform: rotateY(180deg)"), 0xFF0000);
+    // Perspektywa zwęża oddaloną krawędź, a bliższe dziecko zasłania dalsze mimo kolejności w dokumencie.
+    let far = pixels(BOX, "body { perspective: 100px } div { width: 60px; height: 60px; background: #f00; transform-origin: 0 0; transform: translateZ(-100px) }", 0.0, &[(80, 40), (5, 10)]);
+    assert_ne!(far, [0xFF0000, 0xFF0000]);
+    let near = "#k { transform-style: preserve-3d; position: relative } b { position: absolute; width: 40px; height: 40px } .p { background: #f00; transform: translateZ(5px) } .t { background: #00f; transform: translateZ(1px) }";
+    assert_eq!(pixels(html, near, 0.0, &[(20, 20)]), [0xFF0000]);
 }

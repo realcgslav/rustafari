@@ -54,7 +54,11 @@ steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 4
 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32 canvas ffffff canvastext 000000 linktext 0000ee \
 buttonface efefef buttontext 000000 field ffffff fieldtext 000000 graytext 808080 highlight 3390ff highlighttext ffffff \
 accentcolor 0075ff accentcolortext ffffff activetext ff0000 buttonborder 000000 mark ffff00 marktext 000000 selecteditem 3390ff \
-selecteditemtext ffffff visitedtext 551a8b";
+selecteditemtext ffffff visitedtext 551a8b \
+activeborder 000000 activecaption ffffff appworkspace ffffff background ffffff buttonhighlight efefef buttonshadow efefef \
+captiontext 000000 inactiveborder 000000 inactivecaption ffffff inactivecaptiontext 808080 infobackground ffffff infotext 000000 \
+menu ffffff menutext 000000 scrollbar ffffff threeddarkshadow 000000 threedface efefef threedhighlight 000000 \
+threedlightshadow 000000 threedshadow 000000 window ffffff windowframe 000000 windowtext 000000";
 
 impl Color {
     pub const BLACK: Color = Color::rgb(0, 0, 0);
@@ -100,6 +104,7 @@ pub enum Space {
     Srgb,
     Linear,
     P3,
+    P3Linear,
     A98,
     Prophoto,
     Rec2020,
@@ -115,7 +120,7 @@ pub enum Space {
 
 /// Nazwy z `color()` i z interpolacji.
 const SPACES: &[(&str, Space)] = &[
-    ("srgb", Space::Srgb), ("srgb-linear", Space::Linear), ("display-p3", Space::P3), ("a98-rgb", Space::A98), ("prophoto-rgb", Space::Prophoto),
+    ("srgb", Space::Srgb), ("srgb-linear", Space::Linear), ("display-p3", Space::P3), ("display-p3-linear", Space::P3Linear), ("a98-rgb", Space::A98), ("prophoto-rgb", Space::Prophoto),
     ("rec2020", Space::Rec2020), ("xyz", Space::Xyz65), ("xyz-d65", Space::Xyz65), ("xyz-d50", Space::Xyz50), ("lab", Space::Lab), ("lch", Space::Lch),
     ("oklab", Space::Oklab), ("oklch", Space::Oklch), ("hsl", Space::Hsl), ("hwb", Space::Hwb),
 ];
@@ -228,9 +233,10 @@ impl Space {
             Space::Srgb => v.map(to_linear),
             Space::Linear => v,
             Space::P3 => mul(&P3, v.map(to_linear)),
+            Space::P3Linear => mul(&P3, v),
             Space::A98 => mul(&A98, v.map(|v| odd(v, |v| v.powf(563.0 / 256.0)))),
             Space::Prophoto => mul(&PROPHOTO, v.map(|v| odd(v, |v| if v < 16.0 / 512.0 { v / 16.0 } else { v.powf(1.8) }))),
-            Space::Rec2020 => mul(&REC2020, v.map(|v| odd(v, |v| if v < 0.081_242_86 { v / 4.5 } else { ((v + 0.099_296_83) / 1.099_296_8).powf(1.0 / 0.45) }))),
+            Space::Rec2020 => mul(&REC2020, v.map(|v| odd(v, |v| v.powf(2.4)))),
             Space::Xyz50 => mul(&XYZ50, v),
             Space::Xyz65 => mul(&XYZ65, v),
             Space::Lab => {
@@ -255,9 +261,10 @@ impl Space {
             Space::Srgb => v.map(to_gamma),
             Space::Linear => v,
             Space::P3 => solve(&P3, v).map(to_gamma),
+            Space::P3Linear => solve(&P3, v),
             Space::A98 => solve(&A98, v).map(|v| odd(v, |v| v.powf(256.0 / 563.0))),
             Space::Prophoto => solve(&PROPHOTO, v).map(|v| odd(v, |v| if v < 1.0 / 512.0 { v * 16.0 } else { v.powf(1.0 / 1.8) })),
-            Space::Rec2020 => solve(&REC2020, v).map(|v| odd(v, |v| if v < 0.018_053_97 { v * 4.5 } else { 1.099_296_8 * v.powf(0.45) - 0.099_296_83 })),
+            Space::Rec2020 => solve(&REC2020, v).map(|v| odd(v, |v| v.powf(1.0 / 2.4))),
             Space::Xyz50 => solve(&XYZ50, v),
             Space::Xyz65 => solve(&XYZ65, v),
             Space::Lab => {
@@ -300,7 +307,13 @@ impl Raw {
     }
 
     pub fn color(self) -> Color {
-        let v = if self.space == Space::Srgb { self.v } else { self.space.linear(self.v).map(to_gamma) };
+        let light = matches!(self.space, Space::Lab | Space::Lch | Space::Oklab | Space::Oklch).then(|| self.v[0] / self.space.scale()[0]);
+        // Najjaśniejszy i najciemniejszy kolor to biel i czerń bez względu na barwę.
+        let v = if light.is_some_and(|l| !(1e-5..1.0 - 1e-5).contains(&l)) {
+            [light.unwrap(); 3]
+        } else if self.space == Space::Srgb {
+            self.v
+        } else { self.space.linear(self.v).map(to_gamma) };
         Color::from_f32(v, if self.a.is_nan() { 0.0 } else { self.a })
     }
 }
@@ -452,17 +465,29 @@ fn args_space(name: &str) -> Option<Space> {
 /// Trzy składowe i alfa.
 fn channels(args: &mut Cur, space: Space, unit: f32) -> Option<Raw> {
     let mut v = [0.0; 3];
+    // Dawny zapis z przecinkami nie miesza liczb z procentami, nie zna `none`, a w `hsl()` wymaga procentów.
+    let (mut commas, mut percents, mut none) = (0, 0, false);
     for (i, scale) in space.scale().into_iter().enumerate() {
         if i > 0 {
-            args.comma();
+            commas += args.comma() as usize;
         }
+        percents += args.clone().percent().is_some() as usize;
         v[i] = if args.keyword("none") {
+            none = true;
             f32::NAN
         } else if Some(i) == space.hue() {
             args.angle_or_number()?
         } else {
             args.channel(scale * unit)? / unit
         };
+    }
+    let legacy = match space {
+        Space::Srgb => unit == 255.0 && percents % 3 == 0,
+        Space::Hsl => percents == 2,
+        _ => false,
+    };
+    if commas > 0 && (commas != 2 || none || !legacy) {
+        return None;
     }
     // Jasność i nasycenie nie wychodzą poza zakres, ale barwa może wyjść poza sRGB.
     match space {
