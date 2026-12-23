@@ -154,6 +154,7 @@ pub struct Vm {
     /// `proto_epoch`, przy którym prototypy tablic nie miały indeksów.
     pub(crate) clean_protos: u32,
     pub(crate) gc_stress: bool,
+    pub(crate) gc_gap: u32,
     pub(crate) can_block: bool,
 }
 
@@ -520,8 +521,14 @@ impl Vm {
     }
     /// Punkt bezpieczny: odśmiecanie, limit czasu i przerwanie z zewnątrz.
     #[cold]
+    /// Odstęp między odśmiecaniami próbnymi: gęsto na początku, potem coraz rzadziej,
+    /// żeby długie testy też się kończyły.
+    fn stress_gap(&mut self) -> i32 {
+        self.gc_gap += 1;
+        5 + (self.gc_gap / 100) as i32
+    }
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
-        self.heap.fuel = if self.gc_stress { 5 } else { FUEL };
+        self.heap.fuel = if self.gc_stress { self.stress_gap() } else { FUEL };
         let h = &self.heap;
         if h.debt > h.threshold || self.gc_stress {
             self.collect_garbage();

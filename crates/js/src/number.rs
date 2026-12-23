@@ -156,8 +156,8 @@ pub fn to_radix(f: f64, radix: u32) -> String {
             let d = frac as u32;
             fr.push(d);
             frac -= d as f64;
-            if frac > 0.5 || (frac == 0.5 && d & 1 == 1) {
-                if frac + delta > 1.0 {
+            if (frac > 0.5 || (frac == 0.5 && d & 1 == 1))
+                && frac + delta > 1.0 {
                     // Zaokrąglenie w górę z przeniesieniem.
                     loop {
                         match fr.pop() {
@@ -187,7 +187,6 @@ pub fn to_radix(f: f64, radix: u32) -> String {
                     }
                     break;
                 }
-            }
             if frac < delta {
                 break;
             }

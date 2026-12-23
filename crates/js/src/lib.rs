@@ -231,6 +231,7 @@ impl Vm {
             pinned: Vec::new(),
             clean_protos: 0,
             gc_stress: false,
+            gc_gap: 0,
             can_block: false,
         };
         // Ziarno z losowego skrótu biblioteki standardowej i zegara.

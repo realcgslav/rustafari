@@ -465,7 +465,7 @@ impl<'a> Lexer<'a> {
                 b'\\' => {
                     t.escaped = true;
                     self.pos += 1;
-                    if matches!(self.at(0), b'0'..=b'9') && !(self.at(0) == b'0' && !self.at(1).is_ascii_digit()) {
+                    if self.at(0).is_ascii_digit() && !(self.at(0) == b'0' && !self.at(1).is_ascii_digit()) {
                         t.legacy_octal = true;
                     }
                     if !self.skip_escape() {

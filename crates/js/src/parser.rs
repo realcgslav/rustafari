@@ -517,7 +517,7 @@ impl<'a> Parser<'a> {
             let both_funcs = kind == DeclKind::Func
                 && old_kind == Some(DeclKind::Func)
                 && !self.ctx.strict
-                && !self.special_funcs.iter().any(|f| *f == (scope, name));
+                && !self.special_funcs.contains(&(scope, name));
             if old_kind.is_some() && !both_funcs || self.ast.scopes[scope as usize].vars_through.contains(&name) {
                 return self.redeclared(name, pos);
             }

@@ -1175,7 +1175,7 @@ fn base64_args(vm: &mut Vm, a: Args) -> JsResult<(Vec<u16>, bool, u8)> {
 type Decoded = (Vec<u8>, usize, Option<&'static str>);
 fn from_hex(s: &[u16], max: usize) -> Decoded {
     let mut out = Vec::new();
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return (out, 0, Some("Hex string must have an even number of characters"));
     }
     let digit = |c: u16| char::from_u32(c as u32).and_then(|c| c.to_digit(16));
