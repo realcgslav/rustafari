@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Clear, Display, Float, Position, Size, TextAlign},
+    style::{Align, Clear, Display, Float, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
 use rf_dom::NodeId;
@@ -22,6 +22,20 @@ pub struct Layout<'a> {
     pub(crate) pieces: HashMap<Id, Rc<Pieces>>,
     /// Elementy, których treść środkujemy w pionie.
     pub(crate) buttons: HashSet<NodeId>,
+    pub(crate) anchors: HashMap<Id, Anchor>,
+}
+
+/// Początek i koniec w jednej osi. Brak wartości to krawędź kontenera.
+pub(crate) type Side = (Option<f32>, Option<f32>);
+
+/// Co kontener flex albo grid mówi elementowi wyjętemu z przepływu. Współrzędne od rogu kontenera.
+#[derive(Clone, Copy)]
+pub(crate) struct Anchor {
+    /// Obszar siatki: poziomo i pionowo.
+    area: (Side, Side),
+    /// Element bez podanych krawędzi: początek i rozmiar pola, w którym stoi, oraz część wolnego miejsca przed nim.
+    content: (f32, f32, f32, f32),
+    align: (f32, f32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -594,10 +608,36 @@ impl Layout<'_> {
     // --- Ostatni przebieg: współrzędne strony i elementy pozycjonowane ---
 
     /// Zamienia położenia względne na bezwzględne. `cb` to obszar odniesienia dla `position: absolute`.
-    pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32)) {
+    /// Zapamiętuje położenie elementu wyjętego z przepływu w polu treści kontenera flex albo grid.
+    pub(crate) fn anchor(&mut self, id: Id, area: (Side, Side), content: (f32, f32, f32, f32), (ax, ay): (Align, Align)) {
+        let part = |a: Align| match a {
+            Align::Center | Align::Around | Align::Evenly => 0.5,
+            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right => 1.0,
+            _ => 0.0,
+        };
+        self.anchors.insert(id, Anchor { area, content, align: (part(ax), part(ay)) });
+    }
+
+    pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32), positioned: bool) {
         if self.tree.is_out_of_flow(id) {
             let area = if self.tree.boxes[id].style.position == Position::Fixed { (0.0, 0.0, self.viewport.0, self.viewport.1) } else { cb };
-            self.layout_absolute(id, parent, area);
+            // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
+            let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| a.area);
+            let cb = area;
+            let area = anchor.map_or(area, |((l, r), (t, b))| {
+                let (x0, y0) = (l.map_or(area.0, |v| parent.0 + v), t.map_or(area.1, |v| parent.1 + v));
+                let (x1, y1) = (r.map_or(area.0 + area.2, |v| parent.0 + v), b.map_or(area.1 + area.3, |v| parent.1 + v));
+                (x0, y0, x1 - x0, y1 - y0)
+            });
+            self.layout_absolute(id, area, |a: Option<&Anchor>, own, size, margin| {
+                let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
+                let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
+                let (x, w) = if area.0 != cb.0 || area.2 != cb.2 { (area.0, area.2) } else { (x, w) };
+                let (y, h) = if area.1 != cb.1 || area.3 != cb.3 { (area.1, area.3) } else { (y, h) };
+                (x + a.align.0 * (w - size.0 - margin.0), y + a.align.1 * (h - size.1 - margin.1))
+            });
+            let b = &mut self.tree.boxes[id];
+            (b.x, b.y) = (b.x - parent.0, b.y - parent.1);
         }
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
@@ -618,7 +658,8 @@ impl Layout<'_> {
             }
         }
         b.lines = lines;
-        let cb = if s.position != Position::Static || s.transform.is_some() {
+        let positioned = s.position != Position::Static || s.transform.is_some();
+        let cb = if positioned {
             (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v())
         } else {
             cb
@@ -629,11 +670,11 @@ impl Layout<'_> {
             for c in kids {
                 // Element śródliniowy z `position: relative` też bywa punktem odniesienia.
                 let area = self.inline_containing_block(id, c).unwrap_or(cb);
-                self.finish(c, (x, y), area);
+                self.finish(c, (x, y), area, false);
             }
         } else {
             for c in self.tree.boxes[id].children.clone() {
-                self.finish(c, (x, y), cb);
+                self.finish(c, (x, y), cb, positioned);
             }
         }
     }
@@ -660,7 +701,8 @@ impl Layout<'_> {
         })
     }
 
-    fn layout_absolute(&mut self, id: Id, parent: (f32, f32), (cx, cy, cw, ch): (f32, f32, f32, f32)) {
+    /// `flow` podaje położenie na wypadek braku krawędzi: z kotwicy, własnego położenia, rozmiaru i marginesów.
+    fn layout_absolute(&mut self, id: Id, (cx, cy, cw, ch): (f32, f32, f32, f32), flow: impl Fn(Option<&Anchor>, (f32, f32), (f32, f32), (f32, f32)) -> (f32, f32)) {
         self.set_edges(id, cw);
         let s = self.tree.boxes[id].style.clone();
         let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
@@ -672,7 +714,8 @@ impl Layout<'_> {
         let w = match (self.specified_width(id, cw).or(ratio), left, right) {
             _ if replaced => self.replaced_size(id, Some(cw), Some(ch)).0,
             (Some(w), ..) => w,
-            (None, Some(l), Some(r)) => cw - l - r - margin.h(),
+            // Tabela zawsze kurczy się do treści.
+            (None, Some(l), Some(r)) if self.tree.boxes[id].kind != Kind::Table => cw - l - r - margin.h(),
             _ => self.fit_content(id, cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.h()),
         };
         let w = if replaced { w } else { self.clamp_width(id, w, cw) };
@@ -693,8 +736,9 @@ impl Layout<'_> {
             (None, Some(e)) => origin + area - e - size - m.1,
             (None, None) => fallback + m.0,
         };
-        let x = place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), parent.0 + b.x);
-        let y = place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), parent.1 + b.y);
-        (b.x, b.y) = (x - parent.0, y - parent.1);
+        let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
+        let x = place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0);
+        let y = place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1);
+        (b.x, b.y) = (x, y);
     }
 }

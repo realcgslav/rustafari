@@ -354,7 +354,8 @@ properties! {
         grid_areas: List<Vec<Box<str>>> = None, "grid-template-areas";
         grid_auto_columns: List<Track> = None, "grid-auto-columns";
         grid_auto_rows: List<Track> = None, "grid-auto-rows";
-        grid_flow_column: bool = false, "grid-auto-flow";
+        /// Czy układać kolumnami i czy gęsto.
+        grid_flow: (bool, bool) = (false, false), "grid-auto-flow";
         grid_row_start: GridLine = GridLine::Auto, "grid-row-start";
         grid_row_end: GridLine = GridLine::Auto, "grid-row-end";
         grid_column_start: GridLine = GridLine::Auto, "grid-column-start";
@@ -789,11 +790,12 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "grid-auto-columns" => set!(grid_auto_columns = tracks(c).map(|t| list(t.list))),
         "grid-auto-rows" => set!(grid_auto_rows = tracks(c).map(|t| list(t.list))),
         "grid-auto-flow" => {
-            let mut column = false;
+            let mut flow = (false, false);
             while !c.done() {
-                column |= c.one_of(&[("row", false), ("column", true), ("dense", false)])?;
+                let (column, dense) = c.one_of(&[("row", (false, false)), ("column", (true, false)), ("dense", (false, true))])?;
+                flow = (flow.0 | column, flow.1 | dense);
             }
-            s.grid_flow_column = column;
+            s.grid_flow = flow;
         }
         "grid-row-start" => set!(grid_row_start = grid_line(c)),
         "grid-row-end" => set!(grid_row_end = grid_line(c)),

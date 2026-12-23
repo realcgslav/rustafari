@@ -225,7 +225,7 @@ impl Fonts {
             let (start, face, script) = &spans[i];
             let end = spans.get(i + 1).map_or(text.len(), |s| s.0);
             let script = if *script == Script::Common { Script::Latin } else { *script };
-            let mut shaper = inner.shape.builder(face.font()).script(script).size(spec.size).variations(face.variations()).build();
+            let mut shaper = inner.shape.builder(face.font()).script(script).size(spec.size.max(1e-3)).variations(face.variations()).build();
             shaper.add_str(&text[*start..end]);
             let mut glyphs = Vec::with_capacity(end - start);
             shaper.shape_with(|cluster| {
@@ -245,6 +245,9 @@ impl Fonts {
 
     /// Obraz glifu. `sub` to przesunięcie w poziomie o ułamek piksela, które wygładza odstępy.
     pub fn rasterize(&self, face: &Face, glyph: u16, size: f32, sub: f32) -> Option<Bitmap> {
+        if size <= 0.0 {
+            return None; // Rozmiar 0 oznacza w `swash` brak skalowania.
+        }
         let inner = &mut *self.0.borrow_mut();
         let mut scaler = inner.scale.builder(face.font()).size(size).hint(false).variations(face.variations()).build();
         let mut render = Render::new(&[Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]);

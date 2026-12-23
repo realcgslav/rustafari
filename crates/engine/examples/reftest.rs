@@ -1,6 +1,8 @@
 //! Testy referencyjne WPT: rysuje test i jego wzorzec, a potem porównuje obrazy.
 //!
 //! `reftest KATALOG_WPT PLIK_Z_BŁĘDAMI css/CSS2/floats css/css-flexbox ...`
+//!
+//! Przy najwyżej 20 testach obok raportu powstają obrazy: test, wzorzec i różnica.
 
 use rf_engine::{Event, Frame, Glyphs, Loader, Page};
 use rf_net::Url;
@@ -40,6 +42,7 @@ fn main() {
     let mut tests = Vec::new();
     dirs.iter().for_each(|d| collect(&root.join(d), &root, &mut tests));
     tests.sort();
+    let dump = (tests.len() <= 20).then(|| Path::new(report).parent().unwrap_or(Path::new(".")).to_path_buf());
     let ahem = std::fs::read(root.join("fonts/Ahem.ttf")).expect("fonts/Ahem.ttf");
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
@@ -55,7 +58,7 @@ fn main() {
                 let mut tools = fresh();
                 let mut turn = 0;
                 while let Some((path, refs)) = tests.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let run = catch_unwind(AssertUnwindSafe(|| check(port, path, refs, &tools, &mut turn)));
+                    let run = catch_unwind(AssertUnwindSafe(|| check(port, path, refs, &tools, &mut turn, dump.as_deref())));
                     let outcome = run.unwrap_or_else(|_| {
                         tools = fresh();
                         Outcome::Panic
@@ -119,7 +122,7 @@ fn collect(at: &Path, root: &Path, out: &mut Vec<(String, Vec<(String, bool)>)>)
     }
 }
 
-fn check(port: u16, path: &str, refs: &[(String, bool)], tools: &(Fonts, Loader), turn: &mut u64) -> Outcome {
+fn check(port: u16, path: &str, refs: &[(String, bool)], tools: &(Fonts, Loader), turn: &mut u64, dump: Option<&Path>) -> Outcome {
     if refs.is_empty() {
         return Outcome::Skipped;
     }
@@ -130,7 +133,14 @@ fn check(port: u16, path: &str, refs: &[(String, bool)], tools: &(Fonts, Loader)
         a.iter().zip(b).filter(|(a, b)| far(**a, **b)).count() <= TOLERANCE.1
     };
     // Zgodność z którymkolwiek wzorcem wystarcza, ale każda niezgodność wymagana musi zajść.
-    let results: Vec<_> = refs.iter().filter_map(|(r, same)| Some((close(&test, &draw(&url.join(r)?, tools, turn)), *same))).collect();
+    let compare = |(r, same): &(String, bool)| {
+        let wanted = draw(&url.join(r)?, tools, turn);
+        if let Some(dir) = dump {
+            save(&dir.join(path.replace('/', "_")).with_extension("png"), &test, &wanted);
+        }
+        Some((close(&test, &wanted), *same))
+    };
+    let results: Vec<_> = refs.iter().filter_map(compare).collect();
     let wanted: Vec<_> = results.iter().filter(|r| r.1).collect();
     let ok = (wanted.is_empty() || wanted.iter().any(|r| r.0)) && results.iter().all(|r| r.1 || !r.0);
     match ok {
@@ -138,6 +148,25 @@ fn check(port: u16, path: &str, refs: &[(String, bool)], tools: &(Fonts, Loader)
         true if test.iter().all(|p| *p == test[0]) => Outcome::Blank,
         true => Outcome::Pass,
     }
+}
+
+/// Trzy obrazy obok siebie: test, wzorzec i różnica na czarno.
+fn save(to: &Path, test: &[u32], wanted: &[u32]) {
+    let (w, h) = SIZE;
+    if test.len() != w * h || wanted.len() != w * h {
+        return;
+    }
+    let image = image::RgbImage::from_fn(w as u32 * 3, h as u32, |x, y| {
+        let at = y as usize * w + x as usize % w;
+        let p = match x as usize / w {
+            0 => test[at],
+            1 => wanted[at],
+            _ if test[at] == wanted[at] => 0xffffff,
+            _ => 0,
+        };
+        image::Rgb([(p >> 16) as u8, (p >> 8) as u8, p as u8])
+    });
+    image.save(to).expect("zapis obrazu");
 }
 
 fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Vec<u32> {
