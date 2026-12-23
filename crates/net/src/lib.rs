@@ -9,5 +9,10 @@ mod http;
 mod site;
 mod url;
 
-pub use http::{Client, Request, Response};
+pub use http::{Client, Request, Response, agent, percent_decode};
 pub use url::Url;
+
+/// Losowe bajty z systemu, dobre do kluczy.
+pub fn random(out: &mut [u8]) {
+    rustls::crypto::ring::default_provider().secure_random.fill(out).expect("system nie daje losowych liczb");
+}

@@ -136,7 +136,7 @@ struct Attr {
     value: Span,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ns {
     Html,
     Svg,
@@ -259,6 +259,9 @@ impl Document {
         let copy = self.create(data);
         if let Some(e) = self.extra.get(&n).cloned() {
             self.extra.insert(copy, e);
+        }
+        if let Some(l) = self.live.get(&n).cloned() {
+            self.live.insert(copy, l);
         }
         if self.ids.is_some()
             && let Some(id) = self.attr_named(copy, Name::ID).map(str::to_owned)

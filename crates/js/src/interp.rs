@@ -34,6 +34,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// Te same argumenty dla innego obiektu.
+    pub fn with_this(self, this: Value) -> Args {
+        Args { this, ..self }
+    }
+
     /// Argument o numerze `i` albo undefined.
     #[inline]
     pub fn at(&self, vm: &Vm, i: usize) -> Value {
@@ -1960,7 +1965,7 @@ impl Vm {
             }
             o = self.heap.proto_of(o);
             if o.is_none() {
-                return Ok(Value::UNDEFINED);
+                return Ok(self.absent(v, key));
             }
             if self.heap.objs[o.0].flags & Obj::LAZY != 0 && is_fn_prop(key) {
                 self.materialize(o);

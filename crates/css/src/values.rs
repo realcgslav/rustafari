@@ -224,13 +224,7 @@ impl<'a> Cur<'a> {
 
     /// Kursor po treści właśnie otwartego nawiasu. Sam przeskakuje za nawias zamykający.
     fn inner(&mut self) -> Cur<'a> {
-        let start = self.lex.pos;
-        self.lex.skip_block();
-        let mut end = self.lex.pos;
-        if end > start && matches!(self.lex.src.as_bytes()[end - 1], b')' | b']' | b'}') {
-            end -= 1;
-        }
-        Cur::new(&self.lex.src[start..end], self.units)
+        Cur::new(self.lex.skip_block(), self.units)
     }
 
     /// Dzieli resztę wartości na części rozdzielone przecinkami najwyższego poziomu.
@@ -240,7 +234,7 @@ impl<'a> Cur<'a> {
         loop {
             let at = self.lex.pos;
             match self.lex.next() {
-                Some(Token::Open(_) | Token::Function(_)) => self.lex.skip_block(),
+                Some(Token::Open(_) | Token::Function(_)) => { self.lex.skip_block(); }
                 Some(Token::Comma) => {
                     parts.push(Cur::new(&self.lex.src[start..at], self.units));
                     start = self.lex.pos;

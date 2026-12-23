@@ -204,7 +204,7 @@ impl Document {
         }
         let is_live = |n: &NodeId| live[n.index() / 64] & 1 << (n.index() % 64) != 0;
         self.free.iter().for_each(|n| debug_assert!(!is_live(n)));
-        let known: std::collections::HashSet<NodeId> = self.free.iter().copied().collect();
+        let known = self.vacant();
         let dead: Vec<NodeId> = (0..self.nodes.len()).map(NodeId::from_index).filter(|n| !is_live(n) && !known.contains(n)).collect();
         for &n in &dead {
             self.wasted += self.text(n).map_or(0, str::len) + self.attrs(n).map(|a| a.1.len()).sum::<usize>();
@@ -234,6 +234,11 @@ impl Document {
     /// Liczba miejsc na węzły, żywych i wolnych.
     pub fn slots_used(&self) -> usize {
         self.nodes.len() - self.free.len()
+    }
+
+    /// Wolne miejsca, które dostaną następne węzły.
+    pub fn vacant(&self) -> std::collections::HashSet<NodeId> {
+        self.free.iter().copied().collect()
     }
 
     /// Przepisuje bufor tekstu i atrybuty bez dziur, gdy zmarnowane miejsce przekroczyło połowę.

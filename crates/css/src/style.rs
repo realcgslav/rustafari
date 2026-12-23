@@ -582,6 +582,13 @@ fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     }
 }
 
+/// Właściwości, na które rozkłada się skrót. Zwykła właściwość daje samą siebie, a nieznana nic.
+pub fn parts(name: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    expand(name, &mut |n| out.push(n));
+    out
+}
+
 fn longhand(name: &str) -> Option<&'static (&'static str, bool)> {
     LONGHANDS.iter().chain(RARE).find(|l| l.0 == name)
 }

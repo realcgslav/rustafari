@@ -1,0 +1,487 @@
+//! Stan strony widziany przez funkcje natywne: dokument, obiekty węzłów, interfejsy i wspólne klucze.
+
+use crate::{
+    host::{Change, Host, Note},
+    iface,
+    mutate::{Observers, Reactions},
+    scripts::Scripts,
+    timers::Timers,
+};
+use rf_dom::{Document, FastMap, NodeData, NodeId, Ns};
+use rf_js::{Args, Embedder, HostClass, JsResult, Marker, ObjId, PropKey, Throw, Value, Vm};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Instant,
+};
+
+pub(crate) type R<T = Value> = JsResult<T>;
+
+/// Rodzaje obiektów `Kind::Foreign`, które oznaczają węzeł DOM. `NAMED` ma też dostęp przez nazwę lub indeks.
+const NODE: u32 = 1;
+const NAMED: u32 = 2;
+
+/// Formularz jest zwykłym obiektem gospodarza, bo nazwy jego pól przesłaniają nawet metody.
+pub(crate) struct Form;
+
+impl HostClass for Form {
+    fn exotic(&self) -> bool {
+        true
+    }
+    fn overrides(&self) -> bool {
+        true
+    }
+    fn writable(&self) -> bool {
+        true
+    }
+    fn names_enumerable(&self) -> bool {
+        false
+    }
+    fn get(&self, vm: &mut Vm, this: ObjId, key: PropKey) -> R<Option<Value>> {
+        let Some(n) = as_node(vm, this.into()).filter(|_| !vm.is_symbol(key)) else { return Ok(None) };
+        Ok(crate::html::form_named(vm, n, key))
+    }
+}
+
+/// Klucze używane przy każdym zadaniu. Szukamy ich raz.
+pub(crate) struct Keys {
+    pub listeners: PropKey,
+    pub nodes: PropKey,
+    pub style: PropKey,
+    pub parts: PropKey,
+    pub iterator: PropKey,
+    pub length: PropKey,
+    pub handle_event: PropKey,
+    pub prototype: PropKey,
+}
+
+/// Zachowania obiektów gospodarza. Wspólne dla wszystkich obiektów rodzaju.
+pub(crate) struct Classes {
+    pub listeners: Rc<crate::events::Listeners>,
+    pub event: Rc<crate::events::Event>,
+    pub nodes: Rc<crate::lists::Items>,
+    pub items: Rc<crate::lists::Items>,
+    pub tokens: Rc<crate::lists::Tokens>,
+    pub attrs: Rc<crate::element::AttrMap>,
+    pub dataset: Rc<crate::html::Dataset>,
+    pub style: Rc<crate::style::Decls>,
+    pub form: Rc<Form>,
+}
+
+impl Default for Classes {
+    fn default() -> Classes {
+        Classes {
+            listeners: Rc::new(crate::events::Listeners),
+            event: Rc::new(crate::events::Event),
+            nodes: Rc::new(crate::lists::Items { named: false }),
+            items: Rc::new(crate::lists::Items { named: true }),
+            tokens: Rc::new(crate::lists::Tokens),
+            attrs: Rc::new(crate::element::AttrMap),
+            dataset: Rc::new(crate::html::Dataset),
+            style: Rc::new(crate::style::Decls),
+            form: Rc::new(Form),
+        }
+    }
+}
+
+pub struct World {
+    pub(crate) host: RefCell<Box<dyn Host>>,
+    /// Obiekt JS każdego węzła, który go ma. Numer węzła jest indeksem.
+    wrappers: RefCell<Vec<ObjId>>,
+    /// Konstruktory i prototypy już utworzonych interfejsów, w kolejności `iface::table`.
+    pub(crate) ifaces: RefCell<Vec<Option<(ObjId, ObjId)>>>,
+    /// Interfejs dla nazwy znacznika.
+    tags: RefCell<FastMap<(Ns, rf_dom::Name), usize>>,
+    /// Klasy i funkcje z plików JS oraz obiekty, których strona nie może podmienić.
+    /// Selektory, o które skrypty już pytały.
+    pub(crate) selectors: RefCell<HashMap<Box<str>, Rc<Vec<rf_css::selector::Selector>>>>,
+    pub(crate) exports: RefCell<HashMap<String, Value>>,
+    pub(crate) keys: Keys,
+    pub(crate) scripts: RefCell<Scripts>,
+    pub(crate) timers: RefCell<Timers>,
+    pub(crate) observers: RefCell<Observers>,
+    pub(crate) reactions: RefCell<Reactions>,
+    pub(crate) classes: Classes,
+    /// Czy zdarzenie rozsyła przeglądarka, a nie skrypt.
+    pub(crate) outer: Cell<bool>,
+    /// Typy zdarzeń, na które ktokolwiek czeka. Bez nich zdarzenia myszy nic nie kosztują.
+    pub(crate) awaited: RefCell<HashSet<PropKey>>,
+    pub(crate) event: Cell<Value>,
+    pub(crate) start: Instant,
+    pub(crate) wall: f64,
+    /// Otwarte cienie: `closed` nie są widoczne przez `shadowRoot`.
+    pub(crate) closed: RefCell<HashSet<NodeId>>,
+    /// Dokumenty z `createHTMLDocument` i węzły, które do nich należą, choć nie mają rodzica.
+    pub(crate) owners: RefCell<FastMap<NodeId, NodeId>>,
+    pub(crate) xml: RefCell<HashSet<NodeId>>,
+    pub(crate) ready: Cell<&'static str>,
+    pub(crate) console: bool,
+    /// Komunikaty dla testów i konsoli.
+    pub(crate) log: RefCell<Vec<String>>,
+    /// Czy trwa zgłaszanie błędu, żeby błąd w `onerror` nie zapętlił się.
+    pub(crate) reporting: Cell<bool>,
+    /// Zastępcze wartości cech tylko do odczytu, np. `document.title` bez elementu.
+    pub(crate) next_id: Cell<u64>,
+    /// Ile skryptów przerwano za długie działanie.
+    pub(crate) strikes: Cell<u32>,
+    /// Żądania w drodze.
+    pub(crate) waiting: RefCell<HashMap<u64, crate::net::Waiting>>,
+    /// Elementy w trakcie klikania i formularze w trakcie wysyłania, żeby się nie zapętliły.
+    pub(crate) clicking: RefCell<HashSet<NodeId>>,
+    /// Czy jest co obserwować i czy od ostatniego razu układ się zmienił.
+    pub(crate) watching: Cell<bool>,
+    pub(crate) look: Cell<bool>,
+    pub(crate) resized: Cell<bool>,
+    /// Właściwości okna, które już powstały.
+    pub(crate) made: RefCell<HashSet<PropKey>>,
+    /// Czy trwa obsługa kliknięcia lub klawisza. Tylko wtedy strona może otworzyć nową kartę.
+    pub(crate) gesture: Cell<bool>,
+    /// Zdarzenia strony, które poczekają na koniec zadania.
+    pub(crate) later: RefCell<Vec<Note>>,
+}
+
+impl World {
+    pub(crate) fn new(vm: &mut Vm, host: Box<dyn Host>, console: bool) -> World {
+        let keys = Keys {
+            listeners: vm.private_key("listeners"),
+            nodes: vm.private_key("nodes"),
+            style: vm.private_key("style"),
+            parts: vm.private_key("parts"),
+            iterator: vm.well_known("iterator"),
+            length: vm.key("length"),
+            handle_event: vm.key("handleEvent"),
+            prototype: vm.key("prototype"),
+        };
+        World {
+            host: RefCell::new(host),
+            wrappers: RefCell::default(),
+            ifaces: RefCell::default(),
+            tags: RefCell::default(),
+            selectors: RefCell::default(),
+            exports: RefCell::default(),
+            keys,
+            scripts: RefCell::default(),
+            timers: RefCell::default(),
+            observers: RefCell::default(),
+            reactions: RefCell::default(),
+            classes: Classes::default(),
+            outer: Cell::new(false),
+            awaited: RefCell::default(),
+            event: Cell::new(Value::UNDEFINED),
+            start: Instant::now(),
+            wall: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0),
+            closed: RefCell::default(),
+            owners: RefCell::default(),
+            xml: RefCell::default(),
+            ready: Cell::new("loading"),
+            console,
+            log: RefCell::default(),
+            reporting: Cell::new(false),
+            next_id: Cell::new(0),
+            strikes: Cell::new(0),
+            waiting: RefCell::default(),
+            clicking: RefCell::default(),
+            watching: Cell::new(false),
+            look: Cell::new(false),
+            resized: Cell::new(false),
+            made: RefCell::default(),
+            gesture: Cell::new(false),
+            later: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn doc<T>(&self, f: impl FnOnce(&Document) -> T) -> T {
+        f(self.host.borrow().doc())
+    }
+
+    pub(crate) fn edit<T>(&self, f: impl FnOnce(&mut Document) -> T) -> T {
+        f(self.host.borrow_mut().doc_mut())
+    }
+
+    pub(crate) fn changed(&self, c: Change) {
+        self.host.borrow_mut().changed(c);
+    }
+
+    /// Milisekundy od początku strony. Rozdzielczość 0,1 ms utrudnia ataki oparte na pomiarze czasu.
+    pub(crate) fn now(&self) -> f64 {
+        (self.start.elapsed().as_secs_f64() * 10_000.0).floor() / 10.0
+    }
+
+    pub(crate) fn new_id(&self) -> u64 {
+        self.next_id.set(self.next_id.get() + 1);
+        self.next_id.get()
+    }
+
+    /// Komunikat konsoli.
+    pub(crate) fn print(&self, level: &str, text: &str) {
+        if self.console {
+            eprintln!("[{level}] {text}");
+        }
+        let mut log = self.log.borrow_mut();
+        // Strona, która pisze bez końca, nie może zająć całej pamięci.
+        if log.len() < 1000 {
+            log.push(format!("[{level}] {text}"));
+        }
+    }
+
+    /// Istniejący obiekt węzła.
+    pub(crate) fn wrapper(&self, n: NodeId) -> Option<ObjId> {
+        self.wrappers.borrow().get(n.index()).copied().and_then(ObjId::some)
+    }
+
+    /// Dokument, do którego należy węzeł.
+    pub(crate) fn owner(&self, n: NodeId) -> NodeId {
+        self.doc(|d| self.owner_in(d, n))
+    }
+
+    pub(crate) fn owner_in(&self, d: &Document, n: NodeId) -> NodeId {
+        let mut root = top(d, n);
+        if let NodeData::Document = d.data(root) {
+            return root;
+        }
+        let owners = self.owners.borrow();
+        if owners.is_empty() {
+            return NodeId::ROOT;
+        }
+        loop {
+            match owners.get(&root) {
+                Some(&o) if o != root => root = o,
+                _ => return if let NodeData::Document = d.data(root) { root } else { NodeId::ROOT },
+            }
+        }
+    }
+
+    /// Węzły, których nie wolno zwolnić, choć nie ma ich w dokumencie.
+    pub(crate) fn pins(&self) -> Vec<NodeId> {
+        let wrapped = self.wrappers.borrow();
+        let mut out: Vec<NodeId> = wrapped.iter().enumerate().filter(|w| !w.1.is_none()).filter_map(|(i, _)| NodeId::from_raw(i as u32 + 1)).collect();
+        out.extend(self.scripts.borrow().nodes());
+        out.extend(self.reactions.borrow().nodes());
+        out
+    }
+
+    /// Zapomina o zwolnionych węzłach, zanim ich numery dostaną nowe.
+    pub(crate) fn forget(&self) {
+        let free = self.doc(|d| d.vacant());
+        let live = |n: &NodeId| !free.contains(n) && n.index() < free.len() + self.doc(|d| d.slots_used());
+        self.closed.borrow_mut().retain(live);
+        self.owners.borrow_mut().retain(|n, o| live(n) && live(o));
+        self.xml.borrow_mut().retain(live);
+        let mut s = self.scripts.borrow_mut();
+        s.started.retain(live);
+        s.parsed.retain(live);
+        s.ordered_flag.retain(live);
+        self.reactions.borrow_mut().forget(live);
+        self.observers.borrow_mut().list.retain(|o| live(&o.node));
+    }
+}
+
+/// Korzeń całego złożonego drzewa: przechodzi z cienia do gospodarza i z treści szablonu do szablonu.
+pub(crate) fn top(d: &Document, n: NodeId) -> NodeId {
+    let mut root = d.root(n);
+    while let Some(h) = d.host(root).or_else(|| d.template_of(root)) {
+        root = d.root(h);
+    }
+    root
+}
+
+impl Embedder for World {
+    fn trace(&self, m: &mut Marker) -> bool {
+        let mut more = false;
+        let mut mark = |m: &mut Marker, v: Value| {
+            if !m.is_live(v) {
+                m.value(v);
+                more = true;
+            }
+        };
+        for (c, p) in self.ifaces.borrow().iter().flatten() {
+            mark(m, (*c).into());
+            mark(m, (*p).into());
+        }
+        self.exports.borrow().values().for_each(|&v| mark(m, v));
+        self.timers.borrow().values().into_iter().for_each(|v| mark(m, v));
+        self.waiting.borrow().values().filter_map(|x| x.value()).for_each(|v| mark(m, v));
+        self.observers.borrow().values().into_iter().for_each(|v| mark(m, v));
+        self.reactions.borrow().values().into_iter().for_each(|v| mark(m, v));
+        mark(m, self.event.get());
+        self.awaited.borrow().iter().chain(self.made.borrow().iter()).for_each(|&k| m.key(k));
+
+        // Obiekty węzłów jednego drzewa żyją razem: z każdego da się dojść do pozostałych.
+        let wrappers = self.wrappers.borrow();
+        let Ok(host) = self.host.try_borrow() else {
+            wrappers.iter().filter(|o| !o.is_none()).for_each(|&o| mark(m, o.into()));
+            return more;
+        };
+        let d = host.doc();
+        let mut live: HashSet<NodeId> = HashSet::from([NodeId::ROOT]);
+        let mut rest = Vec::new();
+        for (i, &o) in wrappers.iter().enumerate().filter(|w| !w.1.is_none()) {
+            let Some(n) = NodeId::from_raw(i as u32 + 1) else { continue };
+            let root = top(d, n);
+            if m.is_live(o.into()) {
+                live.insert(root);
+            } else {
+                rest.push((root, o));
+            }
+        }
+        rest.into_iter().filter(|(r, _)| live.contains(r)).for_each(|(_, o)| mark(m, o.into()));
+        more
+    }
+
+    fn missing(&self, vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Value> {
+        let (NAMED, id) = vm.foreign(o.into())? else { return None };
+        if vm.is_symbol(key) {
+            return None;
+        }
+        let n = NodeId::from_raw(id)?;
+        let found = match key.as_index() {
+            Some(i) if n != NodeId::ROOT => self.doc(|d| d.options(n).nth(i as usize)),
+            Some(_) => None,
+            None if n == NodeId::ROOT => crate::document::named(self, &vm.key_text(key)),
+            None => None,
+        };
+        found.map(|n| wrap(vm, n))
+    }
+
+    fn swept(&self, live: &dyn Fn(ObjId) -> bool) {
+        let mut w = self.wrappers.borrow_mut();
+        w.iter_mut().filter(|o| !o.is_none() && !live(**o)).for_each(|o| *o = ObjId::NONE);
+        while w.last() == Some(&ObjId::NONE) {
+            w.pop();
+        }
+    }
+}
+
+pub(crate) fn world(vm: &Vm) -> Rc<World> {
+    vm.host()
+}
+
+/// Obiekt JS węzła. Ten sam węzeł to zawsze ten sam obiekt.
+pub(crate) fn wrap(vm: &mut Vm, n: NodeId) -> Value {
+    let w = world(vm);
+    if let Some(o) = w.wrapper(n) {
+        return o.into();
+    }
+    let i = w.interface_of(n);
+    let (_, proto) = iface::get(vm, i);
+    wrap_as(vm, n, proto)
+}
+
+pub(crate) fn wrap_as(vm: &mut Vm, n: NodeId, proto: ObjId) -> Value {
+    let w = world(vm);
+    let (form, named) = w.doc(|d| (d.is_html(n, "form"), n == NodeId::ROOT || d.is_html(n, "select")));
+    let o = if form { vm.new_host_object(w.classes.form.clone(), proto, Box::new(n)) } else { vm.new_foreign(proto, if named { NAMED } else { NODE }, n.raw()) };
+    let mut list = w.wrappers.borrow_mut();
+    if list.len() <= n.index() {
+        list.resize(n.index() + 1, ObjId::NONE);
+    }
+    list[n.index()] = o;
+    o.into()
+}
+
+pub(crate) fn wrap_opt(vm: &mut Vm, n: Option<NodeId>) -> Value {
+    n.map_or(Value::NULL, |n| wrap(vm, n))
+}
+
+pub(crate) fn wrap_all(vm: &mut Vm, nodes: impl IntoIterator<Item = NodeId>) -> ObjId {
+    let items = nodes.into_iter().map(|n| wrap(vm, n)).collect();
+    vm.array(items)
+}
+
+impl World {
+    fn interface_of(&self, n: NodeId) -> usize {
+        let key = self.doc(|d| match d.data(n) {
+            NodeData::Element { ns, name, .. } => Ok((ns, name)),
+            NodeData::Document => Err(if n == NodeId::ROOT || !self.xml.borrow().contains(&n) { "HTMLDocument" } else { "XMLDocument" }),
+            NodeData::Doctype(_) => Err("DocumentType"),
+            NodeData::Text(_) => Err(if self.xml.borrow().contains(&n) { "CDATASection" } else { "Text" }),
+            NodeData::Comment(_) => Err("Comment"),
+            NodeData::Pi(_) => Err("ProcessingInstruction"),
+            NodeData::Fragment => Err(if d.host(n).is_some() { "ShadowRoot" } else { "DocumentFragment" }),
+        });
+        match key {
+            Err(name) => iface::index(name),
+            Ok(key) => *self.tags.borrow_mut().entry(key).or_insert_with(|| self.doc(|d| iface::for_tag(key.0, d.split_name(n).map_or("", |s| s.1)))),
+        }
+    }
+}
+
+pub(crate) fn as_node(vm: &Vm, v: Value) -> Option<NodeId> {
+    match vm.foreign(v) {
+        Some((NODE | NAMED, id)) => NodeId::from_raw(id),
+        _ => vm.host_data::<NodeId>(v).copied(),
+    }
+}
+
+fn wrong(vm: &mut Vm) -> Throw {
+    vm.type_error("Illegal invocation")
+}
+
+/// Węzeł, na którym wywołano metodę.
+pub(crate) fn this_node(vm: &mut Vm, a: &Args) -> R<NodeId> {
+    match as_node(vm, a.this) {
+        Some(n) => Ok(n),
+        None => Err(wrong(vm)),
+    }
+}
+
+/// Jak `this_node`, ale tylko dla elementów.
+pub(crate) fn this_element(vm: &mut Vm, a: &Args) -> R<NodeId> {
+    let n = this_node(vm, a)?;
+    if world(vm).doc(|d| d.element_name(n).is_some()) { Ok(n) } else { Err(wrong(vm)) }
+}
+
+/// Argument, który musi być węzłem.
+pub(crate) fn arg_node(vm: &mut Vm, a: &Args, i: usize, what: &str) -> R<NodeId> {
+    let v = a.at(vm, i);
+    match as_node(vm, v) {
+        Some(n) => Ok(n),
+        None => Err(vm.type_error(&format!("Failed to execute '{what}': parameter {} is not of type 'Node'.", i + 1))),
+    }
+}
+
+/// Argument tekstowy. Brakujący jest błędem.
+pub(crate) fn arg_text(vm: &mut Vm, a: &Args, i: usize, what: &str) -> R<String> {
+    vm.need_args(a, i + 1, what)?;
+    let v = a.at(vm, i);
+    vm.to_text(v)
+}
+
+/// Argument tekstowy, w którym `null` oznacza brak.
+pub(crate) fn arg_opt(vm: &mut Vm, a: &Args, i: usize) -> R<Option<String>> {
+    let v = a.at(vm, i);
+    if v.is_null() || v.is_undefined() { Ok(None) } else { vm.to_text(v).map(Some) }
+}
+
+/// Wyjątek `DOMException` o podanej nazwie.
+pub(crate) fn dom_err(vm: &mut Vm, name: &str, msg: &str) -> Throw {
+    let args = [vm.string(msg), vm.string(name)];
+    match crate::chunks::export(vm, "DOMException").and_then(|c| vm.construct(c.as_obj().unwrap(), &args, c.as_obj().unwrap())) {
+        Ok(o) => Throw::new(o.into()),
+        Err(t) => t,
+    }
+}
+
+/// Obiekt związany z innym, np. `classList` elementu. Powstaje przy pierwszym użyciu i zostaje ten sam.
+pub(crate) fn part(vm: &mut Vm, owner: Value, name: &str, make: impl FnOnce(&mut Vm) -> R) -> R {
+    let o = owner.as_obj().unwrap();
+    let key = world(vm).keys.parts;
+    let mut parts = vm.hidden(o, key);
+    if parts.is_undefined() {
+        parts = vm.object_with_proto(None).into();
+        vm.set_hidden(o, key, parts);
+    }
+    let parts = parts.as_obj().unwrap();
+    let k = vm.key(name);
+    if vm.owns(parts, k) {
+        return vm.get(parts, k);
+    }
+    let v = make(vm)?;
+    vm.put_own(parts, k, v);
+    Ok(v)
+}
+
+pub(crate) fn opt_text(vm: &mut Vm, s: Option<String>) -> Value {
+    s.map_or(Value::NULL, |s| vm.string(s))
+}

@@ -1,0 +1,13 @@
+[package]
+name = "rf-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rf-css.workspace = true
+rf-dom.workspace = true
+rf-html.workspace = true
+rf-js.workspace = true
+rf-net.workspace = true
+encoding_rs.workspace = true

@@ -176,7 +176,17 @@ impl Vm {
             }
             _ => {}
         }
-        Ok(self.own(o, key))
+        let found = self.own(o, key);
+        // Okno strony tworzy swoje właściwości dopiero wtedy, gdy ktoś o nie zapyta.
+        if found.is_none()
+            && self.host.is_some()
+            && o == self.global()
+            && let Some(p) = self.heap.proto_of(o).some()
+        {
+            self.has_property(p, key)?;
+            return Ok(self.own(o, key));
+        }
+        Ok(found)
     }
 
     /// Odczyt właściwości obiektu, także z łańcucha prototypów.
@@ -211,8 +221,16 @@ impl Vm {
             }
             o = self.heap.proto_of(o);
             if o.is_none() {
-                return Ok(Value::UNDEFINED);
+                return Ok(self.absent(recv, key));
             }
+        }
+    }
+    /// Wynik odczytu, który nic nie znalazł. Ostatnie słowo ma gospodarz.
+    pub(crate) fn absent(&mut self, recv: Value, key: PropKey) -> Value {
+        let Some(o) = recv.as_obj() else { return Value::UNDEFINED };
+        match (&self.heap.objs[o.0].kind, &self.host) {
+            (Kind::Foreign(..), Some(h)) => h.clone().missing(self, o, key).unwrap_or(Value::UNDEFINED),
+            _ => Value::UNDEFINED,
         }
     }
     pub(crate) fn own_value(&mut self, p: Own, recv: Value) -> JsResult {
@@ -304,6 +322,9 @@ impl Vm {
 
     /// Zapis ([[Set]]) od obiektu `start` z odbiorcą `recv`.
     pub(crate) fn set_on(&mut self, start: ObjId, key: PropKey, v: Value, recv: Value) -> JsResult<bool> {
+        if self.host.is_some() && start == self.global() {
+            self.get_own(start, key)?;
+        }
         let mut o = start;
         let recv_obj = recv.as_obj();
         loop {

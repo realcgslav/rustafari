@@ -1,0 +1,144 @@
+//! Granica między skryptami a stroną. Silnik strony daje to, czego skrypt nie policzy sam: układ, sieć i nawigację.
+
+use rf_dom::{Document, NodeId};
+use rf_net::{Response, Url};
+use std::any::Any;
+
+/// Zmiana drzewa, po której strona może wymagać przeliczenia.
+#[derive(Clone, Debug)]
+pub enum Change<'a> {
+    /// Atrybut elementu i jego poprzednia wartość. Nowa jest już w dokumencie.
+    Attr { node: NodeId, name: &'a str, old: Option<&'a str> },
+    /// Do `parent` doszło poddrzewo albo z niego zniknęło (wtedy `node` nie ma już rodzica).
+    Child { parent: NodeId, node: NodeId },
+    /// Treść węzła tekstowego.
+    Text(NodeId),
+    /// Stan pola: wartość albo zaznaczenie.
+    Field(NodeId),
+    /// Arkusze: element `<style>` lub `<link>` pojawił się, zniknął albo zmienił treść.
+    Sheets,
+}
+
+/// Wymiary pudełka elementu do `offset*`, `client*` i `scroll*`.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Metrics {
+    /// Prostokąt obramowania we współrzędnych dokumentu.
+    pub rect: [f32; 4],
+    /// Obramowanie: góra, prawo, dół, lewo.
+    pub border: [f32; 4],
+    pub padding: [f32; 4],
+    /// Przewinięcie i rozmiar treści, gdy pudełko się przewija.
+    pub scroll: (f32, f32),
+    pub content: (f32, f32),
+    pub inline: bool,
+}
+
+/// Żądanie do sieci. Zasady pochodzenia sprawdza strona skryptowa jeszcze przed wysłaniem.
+pub struct Fetch {
+    pub id: u64,
+    pub url: Url,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// Czy odpowiedź z innego serwera wymaga jego zgody (CORS).
+    pub cors: bool,
+    /// Skrypt blokujący parser jest ważniejszy niż reszta.
+    pub urgent: bool,
+}
+
+/// Wynik żądania. `Err` to błąd sieci albo brak zgody serwera.
+pub type Reply = Result<Response, String>;
+
+/// Przejście, o które poprosił skrypt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Travel {
+    Go { url: Url, replace: bool },
+    Reload,
+    /// `history.go(n)`.
+    Step(i32),
+    /// Zmiana adresu bez wczytywania. `true` zastępuje bieżący wpis historii.
+    State { url: Url, replace: bool, scroll: bool },
+    Submit { form: NodeId, button: Option<NodeId> },
+    Open(Url),
+}
+
+/// Zdarzenie, które strona wywołała w odpowiedzi na działanie skryptu, np. zmianę fokusu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note {
+    Focus { from: Option<NodeId>, to: Option<NodeId> },
+    Scroll(Option<NodeId>),
+    /// Zasób elementu (obraz, arkusz) przyszedł albo się nie udał.
+    Resource { node: NodeId, ok: bool },
+}
+
+/// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
+pub trait Host {
+    /// Zamienia miejscami stronę w środku z podaną. Poza zadaniem skryptu w środku leży pusta atrapa.
+    fn swap(&mut self, page: &mut dyn Any);
+    fn doc(&self) -> &Document;
+    fn doc_mut(&mut self) -> &mut Document;
+    fn changed(&mut self, change: Change);
+    fn url(&self) -> &Url;
+    fn base(&self) -> &Url;
+    /// Adres strony, z której tu przyszliśmy, albo pusty napis.
+    fn referrer(&self) -> String;
+
+    fn viewport(&self) -> (f32, f32);
+    /// Piksele ekranu na piksel CSS.
+    fn ratio(&self) -> f32;
+    /// Czy zapytanie `@media` jest teraz spełnione.
+    fn media(&self, query: &str) -> bool;
+    fn scroll(&self) -> (f32, f32);
+    fn scroll_to(&mut self, target: Option<NodeId>, to: (f32, f32));
+    fn reveal(&mut self, n: NodeId);
+    /// Rozmiar całego dokumentu.
+    fn extent(&mut self) -> (f32, f32);
+    fn metrics(&mut self, n: NodeId) -> Option<Metrics>;
+    /// Prostokąty elementu w oknie strony: x, y, szerokość, wysokość.
+    fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]>;
+    fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId>;
+    /// Wartość obliczona. `pseudo` to np. `::before`.
+    fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;
+    fn has_box(&mut self, n: NodeId) -> bool;
+    /// Stan obrazu `<img>`: `None`, gdy jeszcze nie przyszedł, a zerowy rozmiar, gdy się nie udał.
+    fn image(&self, n: NodeId) -> Option<(f32, f32)>;
+    /// Zmienia treść arkusza należącego do elementu. Używa tego CSSOM.
+    fn set_sheet(&mut self, owner: NodeId, css: String);
+    fn sheet(&self, owner: NodeId) -> Option<String>;
+    /// Arkusze z `adoptedStyleSheets` dokumentu albo cienia, sklejone.
+    fn adopt(&mut self, scope: NodeId, css: String);
+
+    /// Stan, od którego zależą selektory takie jak `:hover`.
+    fn state(&self) -> rf_css::State;
+    fn focus(&self) -> Option<NodeId>;
+    fn set_focus(&mut self, n: Option<NodeId>);
+    fn set_value(&mut self, n: NodeId, v: &str);
+    fn set_checked(&mut self, n: NodeId, on: bool);
+    /// Zaznaczenie w polu tekstowym, w bajtach.
+    fn selection(&self, n: NodeId) -> (usize, usize);
+    fn set_selection(&mut self, n: NodeId, from: usize, to: usize);
+    /// Zdarzenia powstałe od ostatniego pytania.
+    fn notes(&mut self) -> Vec<Note>;
+
+    /// Zamawia obraz elementu `<img>`, którego może nie być w układzie.
+    fn want_image(&mut self, n: NodeId);
+    /// Domyślne działanie klikniętego odnośnika i przycisku czyszczącego formularz.
+    fn follow(&mut self, link: NodeId);
+    fn reset(&mut self, form: NodeId);
+
+    fn fetch(&mut self, f: Fetch);
+    fn abort(&mut self, id: u64);
+    fn travel(&mut self, t: Travel);
+    fn cookies(&self) -> String;
+    fn set_cookie(&mut self, s: &str);
+    /// Numer karty. Dzieli `sessionStorage` między kartami.
+    fn tab(&self) -> u64;
+    /// Nagłówek `Last-Modified` strony.
+    fn modified(&self) -> Option<String>;
+    /// Długość historii karty.
+    fn history_len(&self) -> u32;
+    /// Czy arkusze przed bieżącym miejscem już są, więc wolno uruchomić skrypt.
+    fn styled(&self) -> bool;
+    /// Czy obrazy, arkusze i fonty przyszły, więc można zgłosić `load`.
+    fn settled(&self) -> bool;
+}

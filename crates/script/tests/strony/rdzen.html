@@ -1,0 +1,97 @@
+<!doctype html>
+<title> Tytuł  strony </title>
+<body class="a b" data-user-id="7">
+<div id="box" title="t"><p class="x">Ala <b>ma</b></p><!--k--><p class="x y">kota</p></div>
+<form id="f" name="form1"><input name="n" value="v"><input type="checkbox" id="c" checked><select id="s"><option value="1">a<option value="2" selected>b</select><textarea id="ta">
+tekst</textarea></form>
+<table id="t"><tr><td>1<td>2</table>
+<template id="tpl"><p>w środku</p></template>
+<script>
+const $ = (s) => document.querySelector(s);
+check('okno', [window === self, window === globalThis, top === window, document.defaultView === window], [true, true, true, true]);
+check('tytuł', document.title, 'Tytuł strony');
+document.title = 'nowy';
+check('tytuł po zmianie', $('title').textContent, 'nowy');
+check('klasy', document.body.className, 'a b');
+check('ten sam obiekt', document.getElementById('box') === $('#box') && $('#box').firstChild.parentNode === $('#box'), true);
+const box = $('#box');
+check('interfejsy', [box instanceof HTMLDivElement, box instanceof HTMLElement, box instanceof Node, String(box), box.nodeName, box.constructor.name], [true, true, true, '[object HTMLDivElement]', 'DIV', 'HTMLDivElement']);
+check('innerHTML', box.innerHTML, '<p class="x">Ala <b>ma</b></p><!--k--><p class="x y">kota</p>');
+check('textContent', box.textContent, 'Ala makota');
+check('children', [box.children.length, box.childNodes.length, box.childElementCount], [2, 3, 2]);
+check('selektory', [document.querySelectorAll('.x').length, box.querySelector(':scope > .y').textContent, box.matches('body > div'), $('b').closest('div') === box], [2, 'kota', true, true]);
+throws('zły selektor', () => document.querySelector('a['), 'SyntaxError');
+box.classList.add('one', 'two');
+box.classList.toggle('one');
+check('classList', [box.className, box.classList.contains('two'), box.classList.length, [...box.classList]], ['two', true, 1, ['two']]);
+box.dataset.fooBar = 'x';
+check('dataset', [box.getAttribute('data-foo-bar'), document.body.dataset.userId, 'fooBar' in box.dataset, Object.keys(box.dataset)], ['x', '7', true, ['fooBar']]);
+delete box.dataset.fooBar;
+check('dataset usuwanie', box.hasAttribute('data-foo-bar'), false);
+box.style.color = 'red';
+box.style.setProperty('--x', '1');
+box.style.marginTop = '3px';
+check('style', [box.getAttribute('style'), box.style.color, box.style.getPropertyValue('--x'), box.style.length], ['color: red; --x: 1; margin-top: 3px;', 'red', '1', 3]);
+box.style.color = 'bzdura';
+check('zły styl bez zmian', box.style.color, 'red');
+box.style.cssText = '';
+box.removeAttribute('style');
+const d = document.createElement('div');
+d.id = 'nowy';
+d.append('tekst', document.createElement('i'));
+box.insertBefore(d, box.firstChild);
+check('wstawianie', [box.firstChild === d, d.nextSibling.className, d.isConnected, document.getElementById('nowy') === d], [true, 'x', true, true]);
+box.append(d);
+check('przeniesienie', [box.lastChild === d, box.childNodes.length], [true, 4]);
+d.replaceWith('a', 'b');
+check('replaceWith', [box.childNodes.length, d.parentNode], [5, null]);
+box.normalize();
+check('normalize', box.lastChild.data, 'ab');
+throws('cykl', () => box.append(document.body), 'HierarchyRequestError');
+throws('removeChild obcego', () => box.removeChild(d), 'NotFoundError');
+const f = document.createDocumentFragment();
+f.append(document.createElement('u'), document.createElement('s'));
+box.replaceChildren(f);
+check('fragment', [box.innerHTML, f.childNodes.length], ['<u></u><s></s>', 0]);
+box.innerHTML = '<p>1<p>2';
+check('innerHTML zapis', box.innerHTML, '<p>1</p><p>2</p>');
+box.insertAdjacentHTML('beforeend', '<em>3</em>');
+check('insertAdjacentHTML', box.lastChild.outerHTML, '<em>3</em>');
+box.firstChild.outerHTML = '<h1>x</h1><h2>y</h2>';
+check('outerHTML', box.innerHTML, '<h1>x</h1><h2>y</h2><p>2</p><em>3</em>');
+const live = box.getElementsByTagName('p');
+check('kolekcja', live.length, 1);
+box.append(document.createElement('p'));
+check('kolekcja żywa', [live.length, live[1] === box.lastChild, live.item(5), Array.from(live).length], [2, true, null, 2]);
+const c = box.cloneNode(true);
+check('cloneNode', [c.isEqualNode(box), c === box, c.parentNode, box.cloneNode().childNodes.length], [true, false, null, 0]);
+check('atrybuty', [box.attributes.length, box.attributes[0].name, box.attributes.title.value, box.getAttributeNames()], [3, 'id', 't', ['id', 'title', 'class']]);
+check('pozycja', [document.body.compareDocumentPosition(box) & 16, box.contains(box.firstChild), document.contains(d)], [16, true, false]);
+const form = document.forms[0];
+check('formularz', [form === document.forms.form1, form.elements.length, form.n.value, form.elements.n === form.n, form.c.checked, form.s.value, form.s.selectedIndex, form.ta.value], [true, 4, 'v', true, true, '2', 1, 'tekst']);
+form.n.value = 'inna';
+check('value bez atrybutu', [form.n.value, form.n.getAttribute('value'), form.n.defaultValue], ['inna', 'v', 'v']);
+form.s.value = '1';
+check('select', [form.s.selectedIndex, form.s.options[0].selected, form.s.options.length], [0, true, 2]);
+check('nazwy', [document.form1 === form, form[0] === form.n, document.getElementById('s')[1].text, form.brak, typeof form.submit], [true, true, 'b', undefined, 'function']);
+check('tabela', [$('#t').rows.length, $('#t').rows[0].cells[1].textContent, $('#t').rows[0].insertCell().cellIndex], [1, '2', 2]);
+check('szablon', [$('#tpl').content.firstChild.textContent, $('#tpl').childNodes.length, $('#tpl').innerHTML], ['w środku', 0, '<p>w środku</p>']);
+check('nazwany element', [window.box === box, typeof nieznane], [true, 'undefined']);
+check('typeof', [typeof fetch, typeof document.all, 'localStorage' in window, window.hasOwnProperty('setTimeout')], ['function', 'undefined', true, true]);
+check('svg', [document.createElementNS('http://www.w3.org/2000/svg', 'path').tagName, document.createElement('PATH').tagName], ['path', 'PATH']);
+throws('zła nazwa', () => document.createElement('<x>'), 'InvalidCharacterError');
+check('własne pole', (box.moje = { a: 1 }, document.getElementById('box').moje.a), 1);
+const range = document.createRange();
+range.selectNodeContents(box);
+check('range', [range.toString(), range.commonAncestorContainer === box], ['xy23', true]);
+const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+let t = '';
+while (w.nextNode()) t += w.currentNode.data + '|';
+check('treewalker', t, 'x|y|2|3|');
+const parsed = new DOMParser().parseFromString('<p>a</p>', 'text/html');
+check('DOMParser', [parsed.body.innerHTML, parsed.title, parsed !== document], ['<p>a</p>', '', true]);
+const xml = new DOMParser().parseFromString('<r a="1"><b/>x&amp;y</r>', 'text/xml');
+check('xml', [xml.documentElement.nodeName, xml.documentElement.textContent, new XMLSerializer().serializeToString(xml)], ['r', 'x&y', '<r a="1"><b/>x&amp;y</r>']);
+var performance = 5;
+</script>
+<script>check('var przykrywa nazwę okna', performance, 5);</script>

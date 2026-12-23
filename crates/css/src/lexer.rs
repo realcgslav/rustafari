@@ -164,16 +164,19 @@ impl<'a> Lexer<'a> {
     }
 
     /// Przewija do końca bloku lub funkcji, której otwarcie właśnie przeczytano.
-    pub fn skip_block(&mut self) {
+    /// Zwraca treść bez nawiasu zamykającego, którego na końcu tekstu może zabraknąć.
+    pub fn skip_block(&mut self) -> &'a str {
+        let start = self.pos;
         let mut depth = 1;
         while depth > 0 {
             match self.next() {
                 Some(Token::Open(_) | Token::Function(_)) => depth += 1,
                 Some(Token::Close(_)) => depth -= 1,
                 Some(_) => {}
-                None => return,
+                None => return &self.src[start.min(self.src.len())..],
             }
         }
+        &self.src[start..self.pos - 1]
     }
 }
 

@@ -1,0 +1,185 @@
+//! Zegary, klatki i kolejka zadań.
+
+use crate::world::{R, world};
+use rf_js::{Args, Value, Vm};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    time::Duration,
+};
+
+struct Timer {
+    f: Value,
+    args: Vec<Value>,
+    /// Odstęp dla `setInterval`.
+    every: Option<f64>,
+    /// Jak głęboko zegary ustawiały kolejne zegary.
+    depth: u32,
+}
+
+/// Klucz porządkujący: czas w mikrosekundach, a przy równym kolejność ustawienia.
+type Due = (u64, u32);
+
+#[derive(Default)]
+pub(crate) struct Timers {
+    list: BTreeMap<Due, Timer>,
+    due: HashMap<u32, Due>,
+    last: u32,
+    depth: u32,
+    frames: Vec<(u32, Value)>,
+    /// Klatki zamawiane w trakcie obsługi bieżącej.
+    running: Vec<(u32, Value)>,
+    tasks: VecDeque<(Value, Vec<Value>)>,
+}
+
+/// Więcej zegarów naraz nie potrzebuje żadna strona.
+const MOST: usize = 100_000;
+
+impl Timers {
+    pub fn values(&self) -> Vec<Value> {
+        let timers = self.list.values().flat_map(|t| std::iter::once(t.f).chain(t.args.iter().copied()));
+        let tasks = self.tasks.iter().flat_map(|t| std::iter::once(t.0).chain(t.1.iter().copied()));
+        timers.chain(tasks).chain(self.frames.iter().chain(&self.running).map(|f| f.1)).collect()
+    }
+    fn id(&mut self) -> u32 {
+        self.last = self.last % (i32::MAX as u32 - 1) + 1;
+        self.last
+    }
+    fn put(&mut self, id: u32, now: f64, delay: f64, t: Timer) {
+        let due = ((((now + delay) * 1000.0).max(0.0)) as u64, id);
+        self.due.insert(id, due);
+        self.list.insert(due, t);
+    }
+    pub fn wants_frame(&self) -> bool {
+        !self.frames.is_empty()
+    }
+    pub fn queue(&mut self, f: Value, args: Vec<Value>) {
+        self.tasks.push_back((f, args));
+    }
+    /// Za ile trzeba tu wrócić.
+    pub fn wait(&self, now: f64) -> Option<Duration> {
+        if !self.tasks.is_empty() {
+            return Some(Duration::ZERO);
+        }
+        self.list.keys().next().map(|d| Duration::from_micros(d.0.saturating_sub((now * 1000.0) as u64)))
+    }
+}
+
+fn start(vm: &mut Vm, a: &Args, repeat: bool) -> R {
+    vm.need_args(a, 1, if repeat { "setInterval' on 'Window" } else { "setTimeout' on 'Window" })?;
+    let (mut f, delay) = (a.at(vm, 0), a.at(vm, 1));
+    if !vm.is_function(f) {
+        f = Value::str(vm.to_str(f)?);
+    }
+    let delay = vm.to_int32(delay)?.max(0) as f64;
+    let args = a.rest(vm, 2);
+    let w = world(vm);
+    let mut t = w.timers.borrow_mut();
+    if t.list.len() >= MOST {
+        drop(t);
+        return Err(vm.range_error("Too many timers"));
+    }
+    let depth = t.depth + 1;
+    let delay = if depth > 5 { delay.max(4.0) } else { delay };
+    let id = t.id();
+    t.put(id, w.now(), delay, Timer { f, args, every: repeat.then_some(delay), depth });
+    Ok(Value::int(id as i32))
+}
+pub(crate) fn set_timeout(vm: &mut Vm, a: Args) -> R {
+    start(vm, &a, false)
+}
+pub(crate) fn set_interval(vm: &mut Vm, a: Args) -> R {
+    start(vm, &a, true)
+}
+pub(crate) fn clear(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let id = vm.to_int32(v)? as u32;
+    let w = world(vm);
+    let mut t = w.timers.borrow_mut();
+    if let Some(due) = t.due.remove(&id) {
+        t.list.remove(&due);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+pub(crate) fn request_frame(vm: &mut Vm, a: Args) -> R {
+    let f = a.at(vm, 0);
+    if !vm.is_function(f) {
+        return Err(vm.type_error("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'."));
+    }
+    let w = world(vm);
+    let mut t = w.timers.borrow_mut();
+    let id = t.id();
+    t.frames.push((id, f));
+    Ok(Value::int(id as i32))
+}
+pub(crate) fn cancel_frame(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let id = vm.to_int32(v)? as u32;
+    let w = world(vm);
+    let mut t = w.timers.borrow_mut();
+    t.frames.retain(|f| f.0 != id);
+    t.running.iter_mut().filter(|f| f.0 == id).for_each(|f| f.1 = Value::UNDEFINED);
+    Ok(Value::UNDEFINED)
+}
+/// `$.task(funkcja, ...argumenty)`: zadanie na następny obrót pętli.
+pub(crate) fn task(vm: &mut Vm, a: Args) -> R {
+    let (f, args) = (a.at(vm, 0), a.rest(vm, 1));
+    world(vm).timers.borrow_mut().queue(f, args);
+    Ok(Value::UNDEFINED)
+}
+
+/// Uruchamia jedno zadanie, na które przyszedł czas. Zwraca, czy jakieś było.
+pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
+    let w = world(vm);
+    let next = w.timers.borrow_mut().tasks.pop_front();
+    if let Some((f, args)) = next {
+        crate::enter(vm, |vm| vm.call(f, Value::UNDEFINED, &args).map(drop))?;
+        return Ok(true);
+    }
+    let now = w.now();
+    let (f, args) = {
+        let mut t = w.timers.borrow_mut();
+        let Some((&due, _)) = t.list.first_key_value().filter(|e| e.0.0 <= (now * 1000.0) as u64) else { return Ok(false) };
+        let timer = t.list.remove(&due).unwrap();
+        t.due.remove(&due.1);
+        let out = (timer.f, timer.args.clone());
+        t.depth = timer.depth;
+        if let Some(every) = timer.every {
+            let depth = timer.depth + 1;
+            let every = if depth > 5 { every.max(4.0) } else { every };
+            t.put(due.1, now, every, Timer { every: Some(every), depth, ..timer });
+        }
+        out
+    };
+    let out = crate::enter(vm, |vm| {
+        if vm.is_function(f) {
+            let g = vm.global();
+            return vm.call(f, g.into(), &args).map(drop);
+        }
+        let src = vm.to_text(f)?;
+        let name = world(vm).host.borrow().url().to_string();
+        vm.eval(&src, &name).map(drop)
+    });
+    w.timers.borrow_mut().depth = 0;
+    out.map(|_| true)
+}
+
+/// Wywołuje funkcje zamówione przez `requestAnimationFrame`.
+pub(crate) fn run_frames(vm: &mut Vm) -> R<()> {
+    let w = world(vm);
+    let n = {
+        let mut t = w.timers.borrow_mut();
+        t.running = std::mem::take(&mut t.frames);
+        t.running.len()
+    };
+    let now = Value::num(w.now());
+    for i in 0..n {
+        let f = w.timers.borrow().running.get(i).map_or(Value::UNDEFINED, |f| f.1);
+        if f.is_undefined() {
+            continue;
+        }
+        crate::enter(vm, |vm| vm.call(f, Value::UNDEFINED, &[now]).map(drop))?;
+    }
+    w.timers.borrow_mut().running.clear();
+    Ok(())
+}

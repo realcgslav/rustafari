@@ -27,7 +27,7 @@ pub enum Control {
 }
 
 /// Stan zmieniony przez użytkownika.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Live {
     value: Option<String>,
     checked: Option<bool>,

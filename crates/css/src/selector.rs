@@ -257,7 +257,7 @@ fn split(src: &str) -> Vec<&str> {
     loop {
         let at = l.pos;
         match l.next() {
-            Some(Token::Open(_) | Token::Function(_)) => l.skip_block(),
+            Some(Token::Open(_) | Token::Function(_)) => { l.skip_block(); }
             Some(Token::Comma) => {
                 parts.push(&src[start..at]);
                 start = l.pos;
@@ -337,9 +337,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 _ => return None,
             },
             Token::Open(b'[') => {
-                let start = l.pos;
-                l.skip_block();
-                simples.push(attribute(&src[start..l.pos - 1])?);
+                simples.push(attribute(l.skip_block())?);
             }
             Token::Colon => {
                 let mut t = l.next()?;
@@ -349,11 +347,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 }
                 let (name, args) = match t {
                     Token::Ident(n) => (n, None),
-                    Token::Function(n) => {
-                        let start = l.pos;
-                        l.skip_block();
-                        (n, Some(&src[start..l.pos.checked_sub(1)?]))
-                    }
+                    Token::Function(n) => (n, Some(l.skip_block())),
                     _ => return None,
                 };
                 let name = name.to_ascii_lowercase();

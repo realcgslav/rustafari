@@ -1375,6 +1375,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-script"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "rf-css",
+ "rf-dom",
+ "rf-html",
+ "rf-js",
+ "rf-net",
+]
+
+[[package]]
 name = "rf-svg"
 version = "0.1.0"
 dependencies = [

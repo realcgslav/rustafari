@@ -408,11 +408,16 @@ pub trait HostClass {
 }
 
 /// Gospodarz, który sam wie, że niektóre obiekty trzymają przy życiu inne, np. węzły jednego drzewa.
+#[allow(unused_variables)]
 pub trait Embedder {
     /// Zaznacza to, co wynika z już zaznaczonych obiektów. `true`, gdy coś przybyło; wtedy silnik zapyta ponownie.
     fn trace(&self, m: &mut Marker) -> bool;
     /// Koniec odśmiecania. `live` mówi, które obiekty przeżyły; numery pozostałych dostaną nowe obiekty.
     fn swept(&self, live: &dyn Fn(ObjId) -> bool);
+    /// Właściwość, której nie ma ani obiekt [`Vm::new_foreign`], ani jego prototypy, np. `document.nazwaFormularza`.
+    fn missing(&self, vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Value> {
+        None
+    }
 }
 
 // ----- mapy i zbiory -----

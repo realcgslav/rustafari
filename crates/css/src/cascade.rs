@@ -651,9 +651,7 @@ fn substitute(src: &str, get: &dyn Fn(&str) -> Option<Rc<str>>, depth: u32) -> O
         if !var && !env {
             continue; // Wnętrze innych funkcji przejrzymy w tej samej pętli.
         }
-        let start = l.pos;
-        l.skip_block();
-        let args = &src[start..if src[..l.pos].ends_with(')') { l.pos - 1 } else { l.pos }];
+        let args = l.skip_block();
         let (name, fallback) = args.split_once(',').map_or((args, None), |(n, f)| (n, Some(f)));
         out.push_str(&src[copied..at]);
         copied = l.pos;

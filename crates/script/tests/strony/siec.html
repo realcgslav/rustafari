@@ -1,0 +1,75 @@
+<!doctype html>
+<script>
+(async () => {
+  const r = await fetch('/a.txt');
+  check('fetch', [r.status, r.ok, r.url, r.type, r.headers.get('content-type'), await r.text(), r.bodyUsed], [200, true, 'https://example.com/a.txt', 'basic', 'text/plain', 'treść ą', true]);
+  check('404', (await fetch('/nie')).status, 404);
+  check('json', (await (await fetch('/j.json')).json()).a, 1);
+  check('post', await (await fetch('/echo', { method: 'POST', body: new URLSearchParams({ a: 'b c' }) })).text(), 'POST a=b+c');
+  check('cors', [(await fetch('https://open.example/a.txt')).type, await fetch('https://closed.example/a.txt').catch((e) => e.name), await fetch('https://down.example/a.txt').catch((e) => e.message)], ['cors', 'TypeError', 'Failed to fetch']);
+  const o = await fetch('https://closed.example/a.txt', { mode: 'no-cors' });
+  check('no-cors', [o.type, o.status, await o.text()], ['opaque', 0, '']);
+  const c = new AbortController();
+  const p = fetch('/a.txt', { signal: c.signal }).catch((e) => e.name);
+  c.abort();
+  check('abort', await p, 'AbortError');
+  const x = new XMLHttpRequest(), log = [];
+  x.onreadystatechange = () => log.push(x.readyState);
+  x.open('GET', '/j.json');
+  x.responseType = 'json';
+  await new Promise((r) => { x.onload = r; x.send(); });
+  check('xhr', [log, x.status, x.response.a, x.getResponseHeader('Content-Type'), x.getAllResponseHeaders().includes('content-type: text/plain')], [[1, 2, 3, 4], 200, 1, 'text/plain', true]);
+  const h = new Headers({ 'X-A': '1' });
+  h.append('x-a', '2');
+  check('Headers', [h.get('X-a'), [...h]], ['1, 2', [['x-a', '1, 2']]]);
+  const b = new Blob(['ab', new Uint8Array([99])], { type: 'text/plain' });
+  check('Blob', [b.size, await b.text(), await b.slice(1, 2).text(), await (await fetch(URL.createObjectURL(b))).text()], [3, 'abc', 'b', 'abc']);
+  const fd = new FormData();
+  fd.append('k', 'v');
+  check('FormData', [fd.get('k'), (await new Response(fd).formData()).get('k')], ['v', 'v']);
+  check('Response', [await new Response('x').text(), (await Response.json({ a: 2 }).json()).a, new Request('/z', { method: 'post' }).method], ['x', 2, 'POST']);
+  check('digest', [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')))].slice(0, 4), [186, 120, 22, 191]);
+  check('digest 512', [...new Uint8Array(await crypto.subtle.digest('SHA-512', new TextEncoder().encode('abc')))].slice(0, 4), [221, 175, 53, 161]);
+  check('digest 1', [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode('abc')))].slice(0, 4), [169, 153, 62, 54]);
+  const mc = new MessageChannel();
+  const got = new Promise((r) => { mc.port1.onmessage = (e) => r(e.data); });
+  mc.port2.postMessage({ a: [1] });
+  check('MessageChannel', (await got).a, [1]);
+  const msg = new Promise((r) => addEventListener('message', (e) => r([e.data, e.origin, e.source === window]), { once: true }));
+  postMessage('hej', '*');
+  check('postMessage', await msg, ['hej', 'https://example.com', true]);
+})().catch((e) => check('wyjątek', e.stack, ''));
+const u = new URL('../x/./y?a=1#h', 'https://user:p@host.pl:8080/a/b/c');
+check('URL', [u.href, u.host, u.port, u.pathname, u.search, u.hash, u.origin], ['https://user:p@host.pl:8080/a/x/y?a=1#h', 'host.pl:8080', '8080', '/a/x/y', '?a=1', '#h', 'https://host.pl:8080']);
+u.searchParams.append('b', 'ż ó');
+u.port = '';
+check('URL zmiana', u.href, 'https://user:p@host.pl/a/x/y?a=1&b=%C5%BC+%C3%B3#h');
+throws('zły URL', () => new URL('x'), 'TypeError');
+check('location', [location.href, location.pathname, location.search, location.host, String(location), document.URL], ['https://example.com/dir/page.html?q=1', '/dir/page.html', '?q=1', 'example.com', 'https://example.com/dir/page.html?q=1', 'https://example.com/dir/page.html?q=1']);
+history.pushState({ a: 1 }, '', '/nowa');
+check('pushState', [location.pathname, history.state.a, history.length], ['/nowa', 1, 2]);
+throws('obcy pushState', () => history.pushState(null, '', 'https://zly.pl/'), 'SecurityError');
+document.cookie = 'a=1; path=/';
+document.cookie = 'b=2';
+check('cookie', document.cookie, 'a=1; b=2');
+localStorage.setItem('k', 1);
+localStorage.x = 'y';
+check('localStorage', [localStorage.getItem('k'), localStorage.length, localStorage.x, localStorage.getItem('brak'), Object.keys(localStorage).sort(), 'x' in localStorage], ['1', 2, 'y', null, ['k', 'x'], true]);
+localStorage.clear();
+check('btoa', [btoa('abc'), atob('YWJj'), btoa('a')], ['YWJj', 'abc', 'YQ==']);
+throws('atob', () => atob('*'), 'InvalidCharacterError');
+const s = structuredClone({ d: new Date(5), m: new Map([[1, { a: 2 }]]), a: [1, , 3], r: /x/g });
+check('structuredClone', [+s.d, s.m.get(1).a, s.a.length, 1 in s.a, String(s.r)], [5, 2, 3, false, '/x/g']);
+throws('klon funkcji', () => structuredClone(() => 1), 'DataCloneError');
+check('crypto', [crypto.getRandomValues(new Uint8Array(4)).length, /^[0-9a-f-]{36}$/.test(crypto.randomUUID())], [4, true]);
+check('kodowanie', [new TextDecoder().decode(new TextEncoder().encode('zażółć')), new TextDecoder('windows-1250').decode(new Uint8Array([0xb9]))], ['zażółć', 'ą']);
+check('matchMedia', [matchMedia('(min-width: 500px)').matches, matchMedia('print').matches], [true, false]);
+check('performance', [performance.now() > 0, performance.now() < 60000, performance.timeOrigin > 1e12], [true, true, true]);
+check('navigator', [navigator.userAgent.includes('Rustafari'), navigator.language, navigator.onLine], [true, 'pl', true]);
+</script>
+=== /a.txt
+treść ą
+=== /j.json
+{"a": 1}
+=== /echo
+$BODY

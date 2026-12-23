@@ -1,0 +1,58 @@
+<!doctype html>
+<div id="o"><p id="p"><button id="b" onclick="log.push('attr', this.id, event.type)">x</button></p></div>
+<form id="f"><input id="i" type="checkbox"><button id="s">ok</button></form>
+<label id="l">e<input id="i2" type="checkbox"></label>
+<script>
+var log = [];
+const g = (s) => document.getElementById(s);
+const take = () => log.splice(0);
+g('o').addEventListener('click', (e) => log.push('cap ' + e.eventPhase), true);
+g('o').addEventListener('click', (e) => log.push('bub ' + e.eventPhase, e.target.id, e.currentTarget.id));
+g('p').addEventListener('click', { handleEvent(e) { log.push('obj', this !== window); } }, { once: true });
+g('b').click();
+check('droga', take(), ['cap 1', 'attr', 'b', 'click', 'obj', true, 'bub 3', 'b', 'o']);
+g('b').onclick = (e) => { e.stopPropagation(); log.push('nowy'); };
+g('b').click();
+check('stopPropagation i once', take(), ['cap 1', 'nowy']);
+g('i').click();
+check('checkbox', g('i').checked, true);
+g('i').addEventListener('click', (e) => { log.push(g('i').checked); e.preventDefault(); });
+g('i').addEventListener('change', () => log.push('change'));
+g('i').click();
+check('preventDefault cofa', [take(), g('i').checked], [[false], true]);
+g('i2').addEventListener('change', (e) => log.push('change', e.bubbles));
+g('i2').addEventListener('input', () => log.push('input'));
+g('l').click();
+check('etykieta', [take(), g('i2').checked], [['input', 'change', true], true]);
+g('f').addEventListener('submit', (e) => { e.preventDefault(); log.push('submit', e.submitter && e.submitter.id); });
+g('s').click();
+g('f').requestSubmit();
+check('submit', take(), ['submit', 's', 'submit', null]);
+const e = new CustomEvent('moje', { detail: { a: 1 }, bubbles: true, cancelable: true });
+document.addEventListener('moje', (x) => { log.push(x.detail.a, x.isTrusted, x === e); x.preventDefault(); });
+check('CustomEvent', [g('b').dispatchEvent(e), take(), e.defaultPrevented], [false, [1, false, true], true]);
+const c = new AbortController();
+g('p').addEventListener('x', () => log.push('x'), { signal: c.signal });
+g('p').dispatchEvent(new Event('x'));
+c.abort();
+g('p').dispatchEvent(new Event('x'));
+check('signal', [take(), c.signal.aborted, c.signal.reason.name], [['x'], true, 'AbortError']);
+g('i2').addEventListener('focus', (e) => log.push('focus', e.relatedTarget && e.relatedTarget.id));
+g('i').addEventListener('blur', () => log.push('blur'));
+g('i').focus();
+g('i2').focus();
+check('fokus', [take(), document.activeElement === g('i2')], [['blur', 'focus', 'i'], true]);
+const m = new MouseEvent('click', { clientX: 5, ctrlKey: true });
+check('MouseEvent', [m.clientX, m.pageX, m.ctrlKey, m instanceof UIEvent, new KeyboardEvent('keydown', { key: 'a' }).key], [5, 5, true, true, 'a']);
+class T extends EventTarget { constructor() { super(); this.n = 0; } }
+const t = new T();
+t.addEventListener('z', function () { this.n++; });
+t.dispatchEvent(new Event('z'));
+check('własny cel', t.n, 1);
+g('p').addEventListener('err', () => { throw new Error('celowy'); });
+g('p').addEventListener('err', () => log.push('dalej'));
+window.onerror = (msg, file, line, col, e) => { log.push(msg, e.message); return true; };
+g('p').dispatchEvent(new Event('err'));
+check('błąd w nasłuchu', take(), ['Uncaught Error: celowy', 'celowy', 'dalej']);
+check('typeof onclick', [typeof window.onload, window.onload, 'onclick' in document.body, 'onresize' in window], ['object', null, true, true]);
+</script>
