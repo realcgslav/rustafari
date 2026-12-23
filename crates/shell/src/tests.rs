@@ -115,6 +115,11 @@ fn stan_widac_na_obrazie() {
     assert_ne!(d.pixel(at), before.0, "zaznaczone pole wyboru");
     assert_ne!(d.pixel(radio), before.1, "zaznaczona opcja");
     assert_eq!((before.2, d.pixel(button)), (0xDDDDEE, 0x333355), ":hover");
+    // Rysunek SVG bierze kolor z odnośnika, w którym leży.
+    let icon = d.browser.locate("rys").unwrap();
+    assert_eq!(d.pixel(icon), 0x0000FF);
+    run(&mut d, "move #rys");
+    assert_eq!(d.pixel(icon), 0x00AA00);
     // `:hover` może też zmienić układ: menu rozwija się pod myszą i zwija po jej odejściu.
     let box_y = d.browser.locate("pudlo").unwrap().1;
     run(&mut d, "move #menu");
