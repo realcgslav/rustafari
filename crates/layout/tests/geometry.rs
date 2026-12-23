@@ -63,6 +63,10 @@ fn bloki_i_marginesy() {
     // Margines dziecka zostaje w elemencie siatki albo flexa, nawet gdy dziecko jest puste.
     check("<div style='display:grid'><div id=a><div style='margin:24px 0'></div></div></div>", &[("a", [0., 0., 800., 24.])]);
     check("<div style='display:flex'><div id=a><p id=b style='margin:10px 0'>x</p></div></div>", &[("a", [0., 0., 5., 40.]), ("b", [0., 10., 5., 20.])]);
+    // Elementy pływające z `clear` stoją pod sobą, więc nie sumują szerokości.
+    let float = |css: &str, w: f32| check(&format!("<style>i{{float:left;width:30px;height:10px;{css}}}</style><div id=a style='float:left'><i></i><i></i><i style='float:right;clear:none'></i></div>"), &[("a", [0., 0., w, if w < 90. { 20. } else { 10. }])]);
+    float("", 90.);
+    float("clear:left", 60.);
     // Marginesy sąsiadów łączą się, a ujemne odejmują.
     check("<p style='margin:20px 0'>a<p id=b style='margin:30px 0'>b<p id=c style='margin:-10px 0'>c", &[("b", [0., 70., 800., 20.]), ("c", [0., 110., 800., 20.])]);
     // Margines pierwszego dziecka wychodzi poza rodzica, chyba że rodzic ma dopełnienie.
@@ -323,6 +327,17 @@ fn wiersze_w_trybie_zgodnosci() {
     check_page(&format!("{css}<ul><li id=a><span>x</span></li><li id=b><i></i></li><li id=c></li></ul>"), &[("a", [40., 0., 760., 20.]), ("b", [40., 20., 760., 37.]), ("c", [40., 57., 760., 20.])]);
 }
 
+/// Tło, marginesy i szerokość elementu śródliniowego nie obejmują bloku w środku, tylko części obok niego.
+#[test]
+fn blok_w_elemencie_srodliniowym() {
+    check("<span style='width:50px;margin:20px;padding:0 10px'><div id=b>x</div></span>", &[("b", [0., 20., 800., 20.])]);
+    let (_, tree) = page("<span style='background:red;padding-left:10px'>ab<div>x</div>cd</span>");
+    let parts: Vec<_> = tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).filter_map(|f| if let Frag::Box { x, w, .. } = f { Some((*x, *w)) } else { None }).collect();
+    assert_eq!(parts.len(), 2);
+    assert_eq!((parts[0].0, parts[1].0), (0.0, 0.0));
+    assert!(parts[0].1 > parts[1].1 + 5.0, "lewe dopełnienie ma tylko pierwsza część: {parts:?}");
+}
+
 #[test]
 fn obraz_z_content() {
     // Obraz (200×100) zachowuje naturalny rozmiar w pseudoelemencie, a w elemencie zastępuje treść.
@@ -330,4 +345,28 @@ fn obraz_z_content() {
     check("<div id=a style='content:url(x);width:50px'>tekst</div>", &[("a", [0., 0., 50., 25.])]);
     // Nieznany `<object>` pokazuje treść zastępczą, a blok w środku stoi w wierszu na linii bazowej.
     check("<object data=x style='vertical-align:top'><b id=a style='display:block;width:30px;height:5px'></b></object>", &[("a", [0., 0., 30., 5.])]);
+}
+
+#[test]
+fn proporcje_w_szerokosci_z_tresci() {
+    let icon = "<i style='display:inline-block;height:10px;aspect-ratio:3/1'></i>";
+    check("<div id=a style='float:left;height:10px;aspect-ratio:3/1;padding:5px'></div>", &[("a", [0., 0., 40., 20.])]);
+    check("<div id=a style='float:left;height:20px;aspect-ratio:3/1;padding:5px;box-sizing:border-box'></div>", &[("a", [0., 0., 60., 20.])]);
+    check(&format!("<div id=a style='float:left'>{icon}</div><div id=b style='float:left;width:min-content'>{icon}</div>"), &[("a", [0., 0., 30., 20.]), ("b", [30., 0., 30., 20.])]);
+}
+
+/// Przesunięcie działa też na element śródliniowy i na wszystko w środku.
+#[test]
+fn wzglednie_w_wierszu() {
+    let at = |css: &str| {
+        let (_, tree) = page(&format!("<div>x<span style='{css}'>y<b>z</b><i style='display:inline-block;width:5px;height:5px'></i></span></div>"));
+        let frags = tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags);
+        frags.map(|f| match f { Frag::Text { x, y, .. } | Frag::Box { x, y, .. } => (*x, *y), Frag::Atomic(a) => (tree.boxes[*a].x, tree.boxes[*a].y) }).collect::<Vec<_>>()
+    };
+    let (before, after) = (at(""), at("position:relative;left:3px;top:-4px"));
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before[0], after[0], "tekst przed elementem zostaje na miejscu");
+    for (a, b) in before.iter().zip(&after).skip(1) {
+        assert!((b.0 - a.0 - 3.0).abs() < 1e-3 && (b.1 - a.1 + 4.0).abs() < 1e-3, "{a:?} {b:?}");
+    }
 }

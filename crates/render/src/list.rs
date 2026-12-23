@@ -815,7 +815,7 @@ impl Builder<'_> {
         let l = &tree.boxes[owner].lines[line];
         // Linia trzyma się linii bazowej dekorowanego elementu, a nie małych liter czy indeksów w środku.
         let own = l.frags.iter().find_map(|f| match f {
-            Frag::Box { owner, y, .. } if *owner == id => Some(y + tree.boxes[id].border.top + tree.boxes[id].padding.top + m.ascent),
+            Frag::Box { owner: o, y, .. } if *o == id => Some(y + s.border_top_width + s.padding_top.resolve(tree.boxes[owner].w) + m.ascent),
             _ => None,
         });
         let y = own.unwrap_or(if tree.boxes[id].kind == Kind::Inline { y } else { l.y + l.base });

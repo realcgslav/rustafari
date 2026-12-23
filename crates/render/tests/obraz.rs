@@ -116,3 +116,13 @@ fn karta_w_trzech_wymiarach() {
     let near = "#k { transform-style: preserve-3d; position: relative } b { position: absolute; width: 40px; height: 40px } .p { background: #f00; transform: translateZ(5px) } .t { background: #00f; transform: translateZ(1px) }";
     assert_eq!(pixels(html, near, 0.0, &[(20, 20)]), [0xFF0000]);
 }
+
+#[test]
+fn podkreslenie_w_ramce() {
+    // Linia ma leżeć pod tekstem także wtedy, gdy element śródliniowy ma dopełnienie.
+    let css = "body { margin: 0; font-size: 20px } u { padding: 20px 0; color: transparent; text-decoration-color: #f00; text-decoration-thickness: 4px }";
+    let column: Vec<_> = (0..80).map(|y| (10, y)).collect();
+    let line = |css: &str| pixels("<u>xxxx</u>", css, 0.0, &column).iter().position(|c| *c == 0xFF0000);
+    assert!(line(css).is_some());
+    assert_eq!(line(css), line(&css.replace("padding: 20px 0", "")));
+}

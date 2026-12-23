@@ -74,18 +74,39 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6455 z 7696 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
 | 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
 | 24.12.2026 | 6465 z 7696 (84%) | kontrolki formularzy, cieniowane ramki, tryb zgodności, `<picture>` |
+| 24.12.2026 | 6475 z 7696 (84%) | przesuwanie elementów w wierszu, proporcje, szerokość elementów pływających |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
-Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
+Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, pismem pionowym i kolumnami. Celem jest wynik wyższy niż u obu.
+
+| Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
+|---|---|---|---|---|
+| **Całość CSS** | 24 466 | **45,3%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 84,2% | 97,9% | 97,7% |
+| `css-grid` | 1856 | 32,0% | 52,7% | 51,1% |
+| `css-text` | 1585 | 50,7% | 80,4% | 75,6% |
+| `css-break` | 1236 | 11,6% | 85,4% | 50,2% |
+| `css-writing-modes` | 1173 | 18,6% | 96,6% | 97,8% |
+| `css-flexbox` | 1030 | 64,8% | 98,9% | 92,0% |
+| `css-ui` | 965 | 7,8% | 98,2% | 95,9% |
+| `css-transforms` | 798 | 56,8% | 99,0% | 98,7% |
+| `css-overflow` | 773 | 21,7% | 56,3% | 41,1% |
+| `css-sizing` | 618 | 37,9% | 89,6% | 79,0% |
+| `css-backgrounds` | 584 | 61,6% | 82,4% | 94,3% |
+| `css-gaps` | 583 | 2,9% | 61,6% | 8,1% |
+
+*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z podobną tolerancją. Testy ze skryptami liczą się nam jako porażki.*
+
+Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
 | Hacker News | 731 | 99,3% | 99,3% |
-| Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
-| MDN, `display` | 1 848 | 69,9% | 98,9% |
+| Wikipedia, „Polska” | 17 174 | 28,5% | 98,9% |
+| MDN, `display` | 1 848 | 99,1% | 99,6% |
 
-*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM i poprawce `:has()`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM, poprawce `:has()` i szerokości liczonej z `aspect-ratio`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
 **W toku:** podpięcie gotowego silnika JavaScript do stron.
 

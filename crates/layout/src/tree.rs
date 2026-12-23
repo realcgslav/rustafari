@@ -3,7 +3,7 @@
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
-    style::{BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
+    style::{Blend, BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
 };
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use std::{collections::HashMap, rc::Rc};
@@ -216,6 +216,12 @@ pub struct Builder<'a> {
     outside: bool,
     /// Elementy śródliniowe zamienione na bloki, bo mają bloki w środku.
     split: Vec<Id>,
+    /// Czy budowany element jest dzieckiem kontenera flex lub grid, a więc blokiem.
+    item: bool,
+}
+
+fn lays_items(s: &Style) -> bool {
+    matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
 }
 
 struct Counter {
@@ -236,7 +242,7 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new() };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
@@ -305,6 +311,11 @@ impl Builder<'_> {
     fn children_of(&mut self, n: NodeId, style: &Rc<Style>) -> Vec<Id> {
         let mut out = Vec::new();
         self.level += 1;
+        let item = self.item;
+        // `display: contents` nie ma pudełka, więc jego dzieci należą do wyższego kontenera.
+        if style.display != Display::Contents {
+            self.item = lays_items(style);
+        }
         self.pseudo(n, Pseudo::Before, style, &mut out);
         if self.doc.control(n) == Some(Control::File)
             && let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FileButton, style, self.state).filter(|s| s.display != Display::None)
@@ -339,6 +350,7 @@ impl Builder<'_> {
         // Licznik działa u rodzeństwa i potomków, więc kończy się razem z listą dzieci.
         self.counters.retain(|c| c.level < self.level);
         self.level -= 1;
+        self.item = item;
         out
     }
 
@@ -433,6 +445,7 @@ impl Builder<'_> {
         if style.display == Display::None {
             return;
         }
+        let style = if self.item && style.display == Display::Inline { with_display(&style, Display::Block) } else { style };
         self.count(Some(n), &style);
         if d.is_html(n, "br") {
             out.push(self.push(Some(n), style, Kind::Break, vec![]));
@@ -696,17 +709,12 @@ impl Builder<'_> {
                 Rc::make_mut(&mut self.boxes[c].style).rtl = style.rtl;
             }
         }
+        if kind == Kind::Inline && self.view(|t| children.iter().any(|&c| t.in_flow_block(c))) {
+            out.push(self.split_inline(node, &style, children));
+            return;
+        }
         let id = self.push(node, style.clone(), kind.clone(), children);
         match kind {
-            Kind::Inline => {
-                // Blok wewnątrz elementu śródliniowego (`<a><div>`) zamienia go w kontener blokowy.
-                if self.has_block_child(id) {
-                    self.boxes[id].style = with_display(&style, Display::Block);
-                    self.boxes[id].kind = Kind::Block;
-                    self.split.push(id);
-                    self.wrap_inline(id);
-                }
-            }
             Kind::Block => self.wrap_inline(id),
             Kind::Cell { .. } if self.has_block_child(id) => self.wrap_inline(id),
             Kind::Cell { .. } if !self.boxes[id].children.is_empty() => {
@@ -759,6 +767,65 @@ impl Builder<'_> {
         let r = f(&tree);
         self.boxes = tree.boxes;
         r
+    }
+
+    /// Blok wewnątrz elementu śródliniowego (`<a><div>`) dzieli go na części nad blokiem i pod nim.
+    /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
+    fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
+        let s = &**style;
+        let mut whole = Style {
+            position: s.position, z_index: s.z_index, opacity: s.opacity,
+            top: s.top.clone(), right: s.right.clone(), bottom: s.bottom.clone(), left: s.left.clone(),
+            decoration_line: s.decoration_line, decoration_color: s.decoration_color, decoration_style: s.decoration_style, decoration_thickness: s.decoration_thickness,
+            ..Style::anonymous(s, Display::Block)
+        };
+        let mut part = Style { position: Position::Static, z_index: None, opacity: 1.0, decoration_line: 0, ..s.clone() };
+        if s.rare.filter.is_some() || s.rare.blend != Blend::Normal || s.rare.isolate {
+            let to = Rc::make_mut(&mut whole.rare);
+            (to.filter, to.blend, to.isolate) = (s.rare.filter.clone(), s.rare.blend, s.rare.isolate);
+            let from = Rc::make_mut(&mut part.rare);
+            (from.filter, from.blend, from.isolate) = (None, Blend::Normal, false);
+        }
+        let block: Vec<bool> = self.view(|t| children.iter().map(|&c| t.in_flow_block(c)).collect());
+        let (first, last) = (block.iter().position(|b| *b).unwrap_or(0), block.iter().rposition(|b| *b).unwrap_or(0));
+        let zero = || Size::Len(Len::ZERO);
+        // Lewa krawędź należy do pierwszej części, a prawa do ostatniej. W piśmie od prawej jest odwrotnie.
+        let cut = |start: bool, end: bool| {
+            let mut p = part.clone();
+            let (left, right) = if s.rtl { (end, start) } else { (start, end) };
+            if !left {
+                (p.margin_left, p.padding_left, p.border_left_width) = (zero(), Len::ZERO, 0.0);
+            }
+            if !right {
+                (p.margin_right, p.padding_right, p.border_right_width) = (zero(), Len::ZERO, 0.0);
+            }
+            p
+        };
+        let edge = |p: &Style| [&p.margin_left, &p.margin_right].iter().any(|m| !matches!(m, Size::Auto) && **m != zero()) || p.padding_left != Len::ZERO || p.padding_right != Len::ZERO || p.border_left_width + p.border_right_width > 0.0;
+        let mut out = Vec::new();
+        let mut run = Vec::new();
+        for (i, c) in children.iter().map(|c| Some(*c)).chain([None]).enumerate() {
+            if let Some(c) = c
+                && !block[i]
+            {
+                run.push(c);
+                continue;
+            }
+            let (start, end) = (i == first, i > last);
+            let style = cut(start, end);
+            let blank = self.view(|t| run.iter().all(|&r| t.is_blank_text(r) || t.is_out_of_flow(r)));
+            if blank && !((start || end) && edge(&style)) {
+                out.append(&mut run);
+            } else {
+                out.push(self.push(node, Rc::new(style), Kind::Inline, std::mem::take(&mut run)));
+            }
+            out.extend(c);
+        }
+        // Kontener powstaje po częściach, bo elementowi odpowiada jego ostatnie pudełko.
+        let id = self.push(node, Rc::new(whole), Kind::Block, out);
+        self.split.push(id);
+        self.wrap_inline(id);
+        id
     }
 
     fn has_block_child(&mut self, id: Id) -> bool {

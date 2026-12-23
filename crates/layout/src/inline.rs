@@ -2,7 +2,7 @@
 
 use crate::{
     bidi,
-    block::{Floats, Layout},
+    block::{FloatRow, Floats, Layout},
     tree::{Edges, Id, Kind, collapses},
 };
 use rf_css::{
@@ -403,7 +403,8 @@ impl Layout<'_> {
     pub(crate) fn lines_intrinsic(&mut self, id: Id) -> (f32, f32) {
         let pieces = self.cached_pieces(id);
         let (mut min, mut max): (f32, f32) = (0.0, 0.0);
-        let (mut word, mut line, mut space, mut floats) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut word, mut line, mut space) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut floats, mut row) = (0.0f32, FloatRow::default());
         // Spacja po słowie liczy się do minimum dopiero wtedy, gdy nie wolno za nią złamać wiersza.
         let mut hanging = 0.0f32;
         for (p, &can_break) in pieces.list.iter().zip(&pieces.breaks) {
@@ -429,9 +430,9 @@ impl Layout<'_> {
                     (a, b, Some(0.0))
                 }
                 Piece::Float(b) => {
-                    let (a, b) = self.outer_intrinsic(*b);
+                    let (a, w) = self.outer_intrinsic(*b);
                     min = min.max(a);
-                    floats += b;
+                    floats = floats.max(row.add(&self.tree.boxes[*b].style, w));
                     continue;
                 }
                 Piece::Absolute(_) => continue,

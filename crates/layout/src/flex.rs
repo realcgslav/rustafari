@@ -245,7 +245,7 @@ impl Layout<'_> {
         if row {
             (item.margin_main, item.margin_cross) = (margin.h(), margin.v());
             let specified = self.specified_width(c, width);
-            let ratio = st.aspect_ratio.and_then(|r| self.specified_height(c, height).map(|h| h * r));
+            let ratio = self.width_from_ratio(c, height);
             item.base = match basis(Some(width), extra_h) {
                 Some(b) => b,
                 None if st.flex_basis == Size::Auto && specified.is_some() => specified.unwrap(),
