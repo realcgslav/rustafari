@@ -256,6 +256,7 @@ impl Browser {
     fn close(&mut self, i: usize) {
         let tab = self.tabs.remove(i);
         self.loader.cancel(tab.turn);
+        tab.page.iter().for_each(|p| self.loader.cancel(p.id()));
         self.closed.extend(tab.page.map(|p| p.url));
         if self.tabs.is_empty() {
             self.quit = true;
@@ -311,6 +312,8 @@ impl Browser {
         self.turn += 1;
         let t = &mut self.tabs[i];
         self.loader.cancel(t.turn);
+        // Dotychczasowa strona jest widoczna aż do nadejścia nowej.
+        t.page.iter_mut().for_each(Page::detach);
         (t.turn, t.refresh, t.by_page, t.fresh) = (self.turn, None, false, true);
         let e = &mut t.history[t.at];
         e.doc = self.turn;
@@ -358,9 +361,9 @@ impl Browser {
         let t = &mut self.tabs[self.at];
         self.loader.cancel(t.turn);
         if t.pending.take().is_some() {
-            // Odpowiedź na porzuconą nawigację ma już nieaktualny numer.
+            // Karta wraca do strony, którą widać, więc odpowiedź na porzuconą nawigację ma już nieaktualny numer.
             self.turn += 1;
-            t.turn = self.turn;
+            t.turn = t.page.as_ref().map_or(self.turn, Page::id);
         }
         if let Some(p) = &mut t.page {
             p.stop();
@@ -391,7 +394,8 @@ impl Browser {
                     e.request.url = p.url.clone();
                     p.scroll_to((0.0, e.scroll));
                 }
-                if std::mem::replace(&mut t.page, page).is_some() {
+                if let Some(old) = std::mem::replace(&mut t.page, page) {
+                    self.loader.cancel(old.id());
                     system::trim_memory();
                 }
             } else if let Some(p) = &mut t.page {

@@ -341,10 +341,20 @@ impl Page {
         self.waiting > 0
     }
 
-    /// Przestaje czekać na to, co jeszcze nie przyszło.
-    pub fn stop(&mut self) {
+    /// Numer nawigacji, z której powstała strona.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Przestaje czekać na wyniki, które już nie przyjdą. Obrazy powstają odtąd przy rysowaniu.
+    pub fn detach(&mut self) {
         self.waiting = 0;
         self.decoding.clear();
+    }
+
+    /// Kończy wczytywanie z tym, co już przyszło.
+    pub fn stop(&mut self) {
+        self.detach();
         // Arkusz, którego nie ma, liczy się jak pusty, więc strona pokaże się bez niego.
         for s in &mut self.slots {
             s.sheet.get_or_insert_with(|| Rc::new(Sheet::parse(String::new())));

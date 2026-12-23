@@ -1,7 +1,10 @@
 //! Serwery z tych testów rozmawiają prawdziwym TLS na 127.0.0.1. Klucz z `data/test` służy tylko do tego.
 
 use super::*;
-use crate::{Client, Response, Url};
+use crate::{
+    Client, Response, Url,
+    budget::{Budget, FREE, LIMIT},
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::{
     net::TcpListener,
@@ -201,9 +204,9 @@ fn naglowki_ciasteczka_i_przekierowanie() {
     assert_eq!((&r.body[..], &*r.url.path, r.status), (&b"abc"[..], "/b", 200));
     // Druga odpowiedź pochodzi z pamięci podręcznej.
     assert_eq!(text(client.get(&url(port, "/b"))), "abc");
-    client.send(Request { from: Some(url(port, "/b")), headers: vec![("Connection".into(), "close".into()), ("X-A".into(), "b".into())], ..post(port, "treść") }).unwrap();
-    client.send(Request { late: true, ..Request::part(url(port, "/obraz"), &url(port, "/b")) }).unwrap();
-    client.send(Request { method: "HEAD".into(), ..Request::part(url(port, "/styl"), &url(port, "/b")) }).unwrap();
+    client.send(Request { from: Some(url(port, "/b")), headers: vec![("Connection".into(), "close".into()), ("X-A".into(), "b".into())], ..post(port, "treść") }, &Cancel::default()).unwrap();
+    client.send(Request { late: true, ..Request::part(url(port, "/obraz"), &url(port, "/b")) }, &Cancel::default()).unwrap();
+    client.send(Request { method: "HEAD".into(), ..Request::part(url(port, "/styl"), &url(port, "/b")) }, &Cancel::default()).unwrap();
     drop(client);
     let seen: Vec<_> = rx.try_iter().collect();
     let get = |i: usize, name: &str| find(&seen[i].0, name).unwrap_or("-").to_owned();
@@ -258,7 +261,7 @@ fn kontrola_przeplywu() {
     });
     let client = client();
     assert_eq!(text(client.get(&url(port, "/"))), "ok");
-    let r = client.send(post(port, &"x".repeat(200_000))).unwrap();
+    let r = client.send(post(port, &"x".repeat(200_000)), &Cancel::default()).unwrap();
     assert!(r.body.len() == 40 << 20 && r.body.iter().all(|b| *b == 7));
 }
 
@@ -273,7 +276,7 @@ fn ponawianie() {
         }
         true
     });
-    assert_eq!(text(client().send(post(port, "a"))), "ok");
+    assert_eq!(text(client().send(post(port, "a"), &Cancel::default())), "ok");
     assert_eq!(log.try_iter().collect::<Vec<_>>(), ["0POST /p", "0POST /p", "1POST /p"]);
 
     // Zerwane połączenie: odczyt idzie jeszcze raz, POST nigdy.
@@ -295,7 +298,7 @@ fn ponawianie() {
     });
     let c = client();
     assert_eq!(text(c.get(&url(port, "/start"))), "ok");
-    assert!(c.send(post(port, "a")).is_err());
+    assert!(c.send(post(port, "a"), &Cancel::default()).is_err());
     assert_eq!(log.try_iter().collect::<Vec<_>>(), ["0GET /start", "0POST /p"]);
 
     // Inne przerwanie strumienia nie mówi, czy POST zadziałał. Odmowa bez końca też musi się skończyć.
@@ -304,7 +307,7 @@ fn ponawianie() {
             s.send(kind::RESET, 0, id, &code.to_be_bytes());
             true
         });
-        assert!(client().send(post(port, "a")).is_err());
+        assert!(client().send(post(port, "a"), &Cancel::default()).is_err());
         assert_eq!(log.try_iter().count(), tries);
     }
 }
@@ -369,7 +372,7 @@ fn pilne_przed_obrazami() {
     std::thread::scope(|t| {
         let get = |path: &'static str, late: bool| {
             let c = &c;
-            t.spawn(move || c.send(Request { late, ..Request::part(url(port, path), &url(port, "/")) }).unwrap());
+            t.spawn(move || c.send(Request { late, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default()).unwrap());
             std::thread::sleep(Duration::from_millis(100));
         };
         get("/pierwszy", true);
@@ -512,8 +515,110 @@ fn polaczenie_po_przerwie() {
     assert!(old.lock().dead.is_some());
     // POST po przerwie od razu dostaje nowe połączenie.
     age();
-    assert_eq!(text(c.send(post(port, "a"))), "ok");
+    assert_eq!(text(c.send(post(port, "a"), &Cancel::default())), "ok");
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["0/a", "0/wolna", "0/martwa", "1/martwa", "2/p"]);
+}
+
+/// Przerywa po odebraniu przez serwer `seen` i zwraca, ile minęło do końca wszystkich żądań.
+fn cancelling(cancel: &Cancel, seen: &Receiver<String>, count: usize, send: &(dyn Fn(usize) -> io::Result<Response> + Sync), n: usize) -> Duration {
+    std::thread::scope(|t| {
+        let all: Vec<_> = (0..n).map(|i| t.spawn(move || assert!(send(i).is_err()))).collect();
+        (0..count).for_each(|_| drop(seen.recv().unwrap()));
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        cancel.cancel();
+        all.into_iter().for_each(|t| t.join().unwrap());
+        start.elapsed()
+    })
+}
+
+#[test]
+fn przerwanie_konczy_tylko_wlasne_strumienie() {
+    let (tx, resets) = channel();
+    let (go, seen) = channel();
+    // Miejsce jest na trzy żądania, więc czwarte czeka. Serwer zaczyna odpowiedzi i milknie.
+    let port = serve_with(&[0, 3, 0, 0, 0, 3], move |i, s| {
+        let (first, ..) = s.request().unwrap();
+        s.answer(first, &[], "ok");
+        let mut open = Vec::new();
+        for _ in 0..3 {
+            let (id, fields, _) = s.request().unwrap();
+            s.head(id, 0, &[(":status", "200")]);
+            s.send(kind::DATA, 0, id, b"poczatek");
+            let path = find(&fields, ":path").unwrap().to_owned();
+            open.push((id, path.clone()));
+            go.send(path).unwrap();
+        }
+        for _ in 0..2 {
+            let f = s.wait(kind::RESET).unwrap();
+            tx.send((f.2, f.3)).unwrap();
+        }
+        // Dane, które były już w drodze, nikomu nie szkodzą.
+        open.iter().for_each(|(id, _)| s.send(kind::DATA, END_STREAM, *id, b" i koniec"));
+        while let Some((id, fields, _)) = s.request() {
+            assert_eq!(find(&fields, ":path"), Some("/potem"), "przerwanego żądania nie wolno ponowić");
+            s.answer(id, &[], &format!("{i}"));
+        }
+    });
+    let (client, cancel) = (client(), Cancel::default());
+    assert_eq!(text(client.get(&url(port, "/"))), "ok");
+    std::thread::scope(|t| {
+        let other = t.spawn(|| text(client.get(&url(port, "/inna-karta"))));
+        while client.shared(&url(port, "/")).unwrap().lock().streams.is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let send = |i: usize| client.send(if i == 0 { post(port, "a") } else { url(port, "/obraz").into() }, &cancel);
+        assert!(cancelling(&cancel, &seen, 3, &send, 3) < Duration::from_secs(2));
+        assert!(send(0).is_err(), "po przerwaniu nic już nie wychodzi");
+        assert_eq!(other.join().unwrap(), "poczatek i koniec");
+    });
+    for _ in 0..2 {
+        assert_eq!(resets.recv().unwrap().1, code::CANCEL.to_be_bytes());
+    }
+    assert_eq!(text(client.get(&url(port, "/potem"))), "0", "połączenie działa dalej");
+}
+
+#[test]
+fn przerwanie_http1() {
+    let (tx, seen) = channel();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let all = log.clone();
+    spawn(move || {
+        for sock in l.incoming().flatten() {
+            let (tx, all) = (tx.clone(), all.clone());
+            spawn(move || {
+                let mut r = io::BufReader::new(sock);
+                loop {
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        if io::BufRead::read_line(&mut r, &mut head).unwrap_or(0) == 0 {
+                            return;
+                        }
+                    }
+                    let path = head.split(' ').nth(1).unwrap().to_owned();
+                    all.lock().unwrap().push(path.clone());
+                    // Bez podanej długości zamknięcie gniazda wygląda jak koniec treści.
+                    let answer: &[u8] = if path == "/ok" { b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" } else { b"HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\n\r\nurwane" };
+                    let _ = r.get_mut().write_all(answer);
+                    let _ = tx.send(path);
+                }
+            });
+        }
+    });
+    let to = |path: &str| Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+    let (client, cancel) = (Client::default(), Cancel::default());
+    // Zwolnione połączenie, na którym przerwanego odczytu też nie wolno powtórzyć.
+    assert_eq!(text(client.get(&to("/ok"))), "ok");
+    seen.recv().unwrap();
+    // Osiem żądań: sześć trwa, a dwa czekają na wolne połączenie.
+    let send = |i: usize| client.send(if i == 0 { Request::post(to("/post"), "text/plain", b"a".to_vec()) } else { to("/obraz").into() }, &cancel);
+    assert!(cancelling(&cancel, &seen, 6, &send, 8) < Duration::from_secs(2));
+    assert_eq!(text(client.get(&to("/ok"))), "ok");
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 8, "{log:?}");
+    assert!(log.iter().filter(|p| *p == "/post").count() <= 1);
 }
 
 fn state() -> State {
@@ -525,8 +630,8 @@ fn state() -> State {
     State::new(rustls::ClientConnection::new(Arc::new(config), "a.pl".try_into().unwrap()).unwrap())
 }
 
-fn open(s: &mut State, id: u32) {
-    let stream = Stream { ready: Arc::default(), head: None, body: vec![], end: None, send: 0, unread: 0, head_only: false, progress: Instant::now() };
+fn open(s: &mut State, id: u32, budget: &Arc<Budget>) {
+    let stream = Stream { share: budget.share(false), ready: Arc::default(), head: None, body: vec![], end: None, send: 0, unread: 0, head_only: false, progress: Instant::now() };
     s.streams.insert(id, stream);
     s.next = id + 2;
 }
@@ -535,10 +640,11 @@ fn open(s: &mut State, id: u32) {
 fn limity_pamieci() {
     let settings = |s: &mut State| s.frame(kind::SETTINGS, 0, 0, &[]).unwrap();
     // Zbyt długa treść przerywa tylko swój strumień, a wspólny limit działa dla wielu naraz.
+    let budget = Arc::default();
     let mut s = state();
     settings(&mut s);
     for id in [1, 3, 5] {
-        open(&mut s, id);
+        open(&mut s, id, &budget);
         s.frame(kind::HEADERS, END_HEADERS, id, &[0x88]).unwrap();
     }
     let part = vec![0; MAX_FRAME];
@@ -550,9 +656,11 @@ fn limity_pamieci() {
         }
     }
     let end = |s: &State, id: u32| s.streams[&id].end.is_some();
-    assert_eq!((s.buffered, end(&s, 1), end(&s, 3), end(&s, 5)), (MAX_BUFFERED, false, false, true));
+    let size = |s: &State| s.streams.values().map(|s| s.body.len()).sum::<usize>();
+    assert_eq!((end(&s, 1), end(&s, 3), end(&s, 5)), (false, false, true));
+    assert!(size(&s) <= LIMIT + 3 * FREE);
     s.frame(kind::DATA, 0, 1, &part).unwrap();
-    assert!(end(&s, 1) && s.buffered == MAX_BUFFERED);
+    assert!(end(&s, 1) && s.streams[&1].body.len() == MAX_BODY as usize);
     // Potwierdzenia pingów nie mogą rosnąć bez końca, gdy serwer ich nie odbiera.
     let flood = (0..MAX_FLOOD * 2).map(|_| s.frame(kind::PING, 0, 0, &[0; 8])).find_map(Result::err);
     assert_eq!(flood.unwrap().0, code::FLOOD);
@@ -567,12 +675,13 @@ fn losowe_ramki() {
         seed ^= seed << 17;
         seed % n
     };
+    let budget = Arc::default();
     for _ in 0..3000 {
         let mut s = state();
         let mut data = Vec::new();
         frame(&mut data, kind::SETTINGS, 0, 0, &[]);
-        open(&mut s, 1);
-        open(&mut s, 3);
+        open(&mut s, 1, &budget);
+        open(&mut s, 3, &budget);
         for _ in 0..random(30) {
             let payload: Vec<u8> = match random(3) {
                 0 => vec![0x88],
@@ -593,6 +702,5 @@ fn losowe_ramki() {
                 break;
             }
         }
-        assert_eq!(s.buffered, s.streams.values().map(|s| s.body.len()).sum::<usize>());
     }
 }

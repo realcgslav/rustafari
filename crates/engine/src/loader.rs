@@ -1,9 +1,9 @@
 //! Pobieranie i dekodowanie w tle.
 
-use rf_net::{Client, Request, Response, Url};
+use rf_net::{Cancel, Client, Request, Response, Url};
 use rf_render::{Photo, Pixels, shrink};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::Cursor,
     sync::{
         Arc, Condvar, Mutex,
@@ -61,31 +61,117 @@ pub enum Job {
     Decode(Arc<Photo>, u32),
 }
 
-impl Job {
-    fn late(&self) -> bool {
-        matches!(self, Job::Image(_))
-    }
+/// Praca razem z numerem nawigacji i adresem strony, która ją zamówiła.
+struct Task {
+    page: u64,
+    from: Url,
+    job: Job,
+    cancel: Arc<Cancel>,
+}
+
+/// Obrazy z jednego serwera.
+struct Host {
+    origin: String,
+    active: usize,
+    jobs: VecDeque<Task>,
 }
 
 #[derive(Default)]
 struct Queue {
-    /// Numer nawigacji, adres strony i zadanie.
-    jobs: VecDeque<(u64, Url, Job)>,
+    /// Dokumenty, style i fonty. Decydują o pierwszej klatce, więc wyprzedzają obrazy.
+    urgent: VecDeque<Task>,
+    /// Najnowsze zamówienie dotyczy tego, co widać teraz, więc jest pierwsze.
+    decode: VecDeque<Task>,
+    /// Ile obrazów właśnie się dekoduje, a ile pobiera.
+    decoding: usize,
+    fetching: usize,
+    hosts: VecDeque<Host>,
+    /// Wspólny wyłącznik prac każdej strony.
+    pages: HashMap<u64, Arc<Cancel>>,
     idle: usize,
     threads: usize,
-    /// Ile wątków zajmują teraz obrazy.
-    late: usize,
+}
+
+/// Skąd wziąć następną pracę.
+enum Pick {
+    Urgent,
+    Decode,
+    Host(usize),
 }
 
 impl Queue {
-    /// Następna praca. Pilne stoją na początku, więc gdy pierwszy jest obraz, pilnych nie ma.
-    fn next(&mut self) -> Option<(u64, Url, Job)> {
-        let late = self.jobs.front()?.2.late();
-        if late && self.late >= LATE {
+    /// `many` mówi, czy serwer przyjmuje wiele żądań naraz.
+    fn pick(&self, many: impl Fn(&Url) -> bool) -> Option<Pick> {
+        if !self.urgent.is_empty() {
+            return Some(Pick::Urgent);
+        }
+        if !self.decode.is_empty() && self.decoding < DECODERS {
+            return Some(Pick::Decode);
+        }
+        if self.fetching >= IMAGES {
             return None;
         }
-        self.late += late as usize;
-        self.jobs.pop_front()
+        // Wolne miejsce dostaje serwer, który ma ich najmniej. Dzięki temu powolny nie zajmie wszystkich.
+        let mut best: Option<(usize, usize)> = None;
+        for (i, h) in self.hosts.iter().enumerate() {
+            let Some(Task { job: Job::Image(url), .. }) = h.jobs.front() else { continue };
+            let free = h.active < PER_HOST || h.active < PER_MANY && many(url);
+            if free && best.is_none_or(|b| h.active < b.0) {
+                best = Some((h.active, i));
+                if h.active == 0 {
+                    break;
+                }
+            }
+        }
+        best.map(|b| Pick::Host(b.1))
+    }
+
+    fn take(&mut self, pick: Pick) -> Option<Task> {
+        match pick {
+            Pick::Urgent => self.urgent.pop_front(),
+            Pick::Decode => {
+                self.decoding += 1;
+                self.decode.pop_front()
+            }
+            Pick::Host(i) => {
+                self.fetching += 1;
+                self.hosts[i].active += 1;
+                self.hosts[i].jobs.pop_front()
+            }
+        }
+    }
+
+    fn put(&mut self, task: Task) {
+        match &task.job {
+            Job::Image(url) => {
+                let origin = url.origin();
+                // Ostatnio używany serwer jest zwykle na końcu.
+                match self.hosts.iter_mut().rfind(|h| h.origin == origin) {
+                    Some(h) => h.jobs.push_back(task),
+                    None => self.hosts.push_back(Host { origin, active: 0, jobs: [task].into() }),
+                }
+            }
+            Job::Decode(..) => self.decode.push_front(task),
+            _ => self.urgent.push_back(task),
+        }
+    }
+
+    /// Zwalnia miejsce po skończonym obrazie z tego serwera.
+    fn fetched(&mut self, origin: &str) {
+        self.fetching -= 1;
+        if let Some(i) = self.hosts.iter().position(|h| h.origin == origin) {
+            self.hosts[i].active -= 1;
+            if self.hosts[i].active == 0 && self.hosts[i].jobs.is_empty() {
+                self.hosts.remove(i);
+            }
+        }
+    }
+
+    fn forget(&mut self, page: u64) {
+        self.urgent.retain(|t| t.page != page);
+        self.decode.retain(|t| t.page != page);
+        self.hosts.iter_mut().for_each(|h| h.jobs.retain(|t| t.page != page));
+        self.hosts.retain(|h| h.active > 0 || !h.jobs.is_empty());
     }
 }
 
@@ -93,21 +179,21 @@ struct Shared {
     client: Client,
     queue: Mutex<Queue>,
     ready: Condvar,
-    /// Wolne miejsca na dekodowanie obrazów.
-    decoders: Mutex<usize>,
-    decoded: Condvar,
+    tx: Sender<Event>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
 pub struct Loader {
     shared: Arc<Shared>,
-    tx: Sender<Event>,
     pub events: Receiver<Event>,
 }
 
 /// Wątki głównie czekają na sieć, a HTTP/2 przyjmuje wiele żądań naraz. Osiem zostaje zawsze dla stylów i fontów.
-const THREADS: usize = LATE + 8;
-const LATE: usize = 56;
+const THREADS: usize = IMAGES + DECODERS + 8;
+const IMAGES: usize = 56;
+/// Tyle obrazów naraz pobieramy z jednego serwera: przez HTTP/1.1, który ma tyle połączeń, i przez HTTP/2.
+const PER_HOST: usize = 6;
+const PER_MANY: usize = IMAGES - 8;
 /// Dekodowanie zajmuje procesor i pamięć na piksele, więc naraz idzie najwyżej tyle.
 const DECODERS: usize = 8;
 /// Po takim czasie bez pracy wątek się kończy i oddaje pamięć.
@@ -117,70 +203,103 @@ impl Loader {
     /// `wake` budzi pętlę okna, gdy coś jest gotowe.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, events) = channel();
-        Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), decoders: Mutex::new(DECODERS), decoded: Condvar::new(), wake: Box::new(wake) }), tx, events }
+        let shared = Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), tx, wake: Box::new(wake) });
+        // Serwer z HTTP/2 od razu dostaje więcej miejsc.
+        let weak = Arc::downgrade(&shared);
+        shared.client.on_open(move || weak.upgrade().iter().for_each(|s| s.staff(&mut s.queue.lock().unwrap())));
+        Loader { shared, events }
     }
 
     pub fn open(&self, page: u64, request: Request) {
         self.push(page, &request.url.clone(), Job::Document(request));
     }
 
-    /// Porzuca czekające prace strony, żeby nie opóźniały innych.
+    /// Porzuca prace strony: czekające znikają, a trwające pobrania się przerywają. Ich wyniki już nie przyjdą.
     pub fn cancel(&self, page: u64) {
-        self.shared.queue.lock().unwrap().jobs.retain(|j| j.0 != page);
+        let mut q = self.shared.queue.lock().unwrap();
+        q.forget(page);
+        let cancel = q.pages.remove(&page);
+        drop(q);
+        cancel.iter().for_each(|c| c.cancel());
     }
 
     /// `from` to adres strony, która zamawia.
     pub(crate) fn push(&self, page: u64, from: &Url, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
-        // Style decydują o pierwszej klatce, więc wyprzedzają obrazy.
-        let late = job.late();
-        let item = (page, from.clone(), job);
-        if late { q.jobs.push_back(item) } else { q.jobs.push_front(item) }
-        if q.idle < q.jobs.len() && q.threads < if late { LATE } else { THREADS } {
-            q.threads += 1;
-            let (shared, tx) = (self.shared.clone(), self.tx.clone());
-            std::thread::spawn(move || work(&shared, &tx));
-        }
-        self.shared.ready.notify_one();
+        let cancel = q.pages.entry(page).or_default().clone();
+        q.put(Task { page, from: from.clone(), job, cancel });
+        self.shared.staff(&mut q);
     }
 
     /// Wysyła zdarzenie po czasie `delay`.
     pub(crate) fn later(&self, page: u64, delay: Duration, done: Done) {
-        let (shared, tx) = (self.shared.clone(), self.tx.clone());
+        let shared = self.shared.clone();
         std::thread::spawn(move || {
             std::thread::sleep(delay);
-            if tx.send(Event { page, done }).is_ok() {
+            if shared.tx.send(Event { page, done }).is_ok() {
                 (shared.wake)();
             }
         });
     }
 }
 
-fn work(s: &Shared, tx: &Sender<Event>) {
-    loop {
-        let (page, from, job) = {
-            let mut q = s.queue.lock().unwrap();
-            loop {
-                if let Some(j) = q.next() {
-                    break j;
-                }
+impl Shared {
+    fn pick(&self, q: &Queue) -> Option<Pick> {
+        q.pick(|url| self.client.many(url))
+    }
+
+    /// Budzi albo tworzy wątek, jeśli jest praca do zaczęcia. Każdy, kto zaczyna, woła to dla następnej.
+    fn staff(self: &Arc<Self>, q: &mut Queue) {
+        if self.pick(q).is_none() {
+        } else if q.idle > 0 {
+            self.ready.notify_one();
+        } else if q.threads < THREADS {
+            q.threads += 1;
+            let shared = self.clone();
+            std::thread::spawn(move || shared.work());
+        }
+    }
+
+    fn work(self: Arc<Self>) {
+        let mut q = self.queue.lock().unwrap();
+        loop {
+            let Some(task) = self.pick(&q).and_then(|p| q.take(p)) else {
                 q.idle += 1;
-                let (guard, rest) = s.ready.wait_timeout(q, REST).unwrap();
+                let (guard, rest) = self.ready.wait_timeout(q, REST).unwrap();
                 q = guard;
                 q.idle -= 1;
-                if rest.timed_out() && q.jobs.is_empty() {
+                if rest.timed_out() && self.pick(&q).is_none() {
                     q.threads -= 1;
                     return;
                 }
+                continue;
+            };
+            self.staff(&mut q);
+            drop(q);
+            let (page, cancel) = (task.page, task.cancel.clone());
+            let image = if let Job::Image(url) = &task.job { Some(url.origin()) } else { None };
+            let decode = matches!(task.job, Job::Decode(..));
+            let done = self.run(task);
+            let closed = !cancel.cancelled() && self.tx.send(Event { page, done }).is_err();
+            (self.wake)();
+            q = self.queue.lock().unwrap();
+            q.decoding -= decode as usize;
+            if let Some(origin) = image {
+                q.fetched(&origin);
             }
-        };
-        let late = job.late();
-        let send = |r: Request| s.client.send(r).ok().filter(|r| r.status < 400);
-        let ok = |url: &Url| send(Request::part(url.clone(), &from));
-        let done = match job {
-            Job::Document(request) => Done::Document(s.client.send(request).map_err(|e| e.to_string())),
+            if closed {
+                q.threads -= 1;
+                return;
+            }
+        }
+    }
+
+    fn run(&self, Task { from, job, cancel, .. }: Task) -> Done {
+        let send = |r: Request| self.client.send(r, &cancel).ok().filter(|r| r.status < 400);
+        match job {
+            Job::Document(request) => Done::Document(self.client.send(request, &cancel).map_err(|e| e.to_string())),
             Job::Sheet { slot, url } => {
-                let r = ok(&url);
+                let r = send(Request::part(url.clone(), &from));
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
@@ -190,31 +309,10 @@ fn work(s: &Shared, tx: &Sender<Event>) {
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string() }
             }
             Job::Decode(photo, level) => {
-                s.decode(|| photo.get(level));
+                photo.get(level);
                 Done::Decoded(photo)
             }
-        };
-        s.queue.lock().unwrap().late -= late as usize;
-        if tx.send(Event { page, done }).is_err() {
-            return;
         }
-        (s.wake)();
-    }
-}
-
-impl Shared {
-    /// Dekoduje, gdy zwolni się miejsce.
-    fn decode<T>(&self, f: impl FnOnce() -> T) -> T {
-        let mut free = self.decoders.lock().unwrap();
-        while *free == 0 {
-            free = self.decoded.wait(free).unwrap();
-        }
-        *free -= 1;
-        drop(free);
-        let out = f();
-        *self.decoders.lock().unwrap() += 1;
-        self.decoded.notify_one();
-        out
     }
 }
 
@@ -252,4 +350,91 @@ pub fn decode(r: &Response, html: bool) -> String {
     let found = r.header("content-type").and_then(label).or_else(|| html.then(|| label(&head)).flatten());
     let guess = || if std::str::from_utf8(&r.body).is_ok() { encoding_rs::UTF_8 } else { encoding_rs::WINDOWS_1252 };
     found.unwrap_or_else(guess).decode(&r.body).0.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        time::Instant,
+    };
+
+    fn task(page: u64, url: &str) -> Task {
+        let url = Url::parse(url).unwrap();
+        Task { page, from: url.clone(), job: Job::Image(url), cancel: Arc::default() }
+    }
+
+    #[test]
+    fn miejsca_na_obrazy_dziela_sie_miedzy_serwery() {
+        let mut q = Queue::default();
+        for i in 0..100 {
+            q.put(task(1, &format!("https://stary.pl/{i}")));
+            q.put(task(1, &format!("https://nowy.pl/{i}")));
+        }
+        (0..5).for_each(|i| q.put(task(2, &format!("https://trzeci.pl/{i}"))));
+        let many = |u: &Url| u.host == "nowy.pl";
+        let mut order = Vec::new();
+        while let Some(t) = q.pick(many).and_then(|p| q.take(p)) {
+            order.push(t.from.host.clone());
+        }
+        let count = |h: &str| order.iter().filter(|o| *o == h).count();
+        assert_eq!(order[..4], ["stary.pl", "nowy.pl", "trzeci.pl", "stary.pl"]);
+        assert_eq!((count("stary.pl"), count("trzeci.pl"), count("nowy.pl")), (PER_HOST, 5, IMAGES - PER_HOST - 5));
+        // Zwolnione miejsce dostaje ten, kto ma ich najmniej.
+        q.fetched("https://nowy.pl");
+        q.put(task(2, "https://trzeci.pl/x"));
+        assert_eq!(q.pick(many).and_then(|p| q.take(p)).unwrap().from.host, "trzeci.pl");
+        // Style nie czekają na obrazy, a po zamknięciu strony nic po niej nie zostaje.
+        let url = Url::parse("https://stary.pl/a.css").unwrap();
+        q.put(Task { page: 1, from: url.clone(), job: Job::Sheet { slot: 0, url }, cancel: Arc::default() });
+        assert!(matches!(q.pick(many), Some(Pick::Urgent)));
+        q.forget(1);
+        assert!(q.pick(many).is_none() && q.urgent.is_empty() && q.hosts.iter().all(|h| h.jobs.is_empty()));
+    }
+
+    /// Serwer HTTP/1.1, który odpowiada dopiero po czasie `delay`.
+    fn serve(delay: Duration) -> Url {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for sock in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(sock);
+                    let mut line = String::new();
+                    while r.read_line(&mut line).is_ok_and(|n| n > 0) {
+                        if line == "\r\n" {
+                            std::thread::sleep(delay);
+                            let svg = "<svg xmlns='http://www.w3.org/2000/svg'/>";
+                            let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{svg}", svg.len());
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        Url::parse(&url).unwrap()
+    }
+
+    #[test]
+    fn powolny_serwer_nie_zatrzymuje_innych() {
+        let (slow, fast) = (serve(Duration::from_secs(60)), serve(Duration::from_millis(5)));
+        let loader = Loader::new(|| {});
+        let start = Instant::now();
+        (0..100).for_each(|i| loader.push(1, &slow, Job::Image(slow.join(&format!("/{i}")).unwrap())));
+        (0..60).for_each(|i| loader.push(2, &fast, Job::Image(fast.join(&format!("/{i}")).unwrap())));
+        for _ in 0..60 {
+            let e = loader.events.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(e.page == 2 && matches!(e.done, Done::Image { image: Some(_), .. }));
+        }
+        loader.cancel(1);
+        // Przerwana strona oddaje miejsca od razu i nie przysyła już wyników.
+        while loader.shared.queue.lock().unwrap().fetching > 0 {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(loader.events.try_recv().is_err());
+        assert!(loader.shared.queue.lock().unwrap().threads < 20, "wątki powstają tylko dla prac, które mogą ruszyć");
+    }
 }
