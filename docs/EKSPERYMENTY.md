@@ -267,6 +267,28 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Poprawka:** miejsce sprawdzamy dla szerokości, którą pudełko naprawdę będzie miało: z treścią tabeli, `min-width` i rozmiarem obrazka. 11 przypadków zgadza się z Chromium co do piksela.
 - **Wniosek o mierze:** „na miejscu” prawie się nie zmieniło (28,5%), choć koniec artykułu zbliżył się z ok. 1300 do kilkunastu pikseli. Ta miara nie odróżnia małego przesunięcia od dużego.
 
+## 28. Własny HTTP/2
+
+- **Hipoteza:** jedno połączenie HTTP/2 na serwer przyspieszy prawdziwe strony, choć mniej niż w próbie z `curl` (sekcja 26), bo strona odkrywa pliki stopniowo.
+- **Jak:** własne ramki, HPACK i kontrola przepływu, bez nowych zależności. Każde żądanie nadal czeka w swoim wątku, a jeden dodatkowy wątek na połączenie czyta z sieci. Kody Huffmana nie są przepisane z RFC: wynikają z samych długości, bo kod jest kanoniczny.
+- **Pomiar, `main` → HTTP/2, naprzemiennie, mediana z 7 (Wikipedia z 13), zrzut 1280×800 z siecią:**
+
+| Strona | Czas | Szczyt RSS |
+|---|---|---|
+| rust-lang.org | 0,59 → 0,42 s | 22 → 23 MB |
+| react.dev | 0,64 → 0,44 s | 55 → 57 MB |
+| nextjs.org | 0,71 → 0,51 s | 184 → 179 MB |
+| MDN, `display` | 0,75 → 0,42 s | 29 → 30 MB |
+| Wikipedia „Polska” | 3,93 → 2,35 s | 116 → 120 MB |
+
+- **Zastrzeżenie:** na tym samym komputerze budowały się inne programy. Wikipedia była mierzona przy dużym obciążeniu, reszta przy mniejszym. W powtórce czterech pozostałych stron przy dużym obciążeniu zysk zmalał do 0,16–0,20 s, a na nextjs.org zniknął (1,39 i 1,43 s), bo o czasie decydował procesor.
+- **Zastoje:** w jednej serii Wikipedia trzykrotnie ładowała się 7–12 s: raz ze starym klientem i dwa razy z nowym. W następnych 80 przebiegach nowego klienta zastój się nie powtórzył. Przyczyna nie jest znana.
+- **Obraz:** 15 z 16 innych stron wygląda identycznie co do bajtu, a szesnasta (wp.pl) losuje treść. Na Wikipedii stary klient w części przebiegów gubił napis w logo, nowy w tej samej serii nie.
+- **Ile obrazów naraz (Wikipedia, mediana z 5):** 8: 3,43 s, 24: 2,42 s, 56: 1,82 s, 120: 1,89 s. Zostało 56. Wariant 120 zajmował 4 MB więcej. Naraz dekoduje się nadal najwyżej 8 obrazów, a wątki kończą się po 10 s bez pracy.
+- **Pierwszeństwo:** osiem wątków jest zawsze wolnych dla stylów i fontów, a serwer dostaje nagłówek `priority` (RFC 9218). Nie mierzyliśmy, które serwery go słuchają.
+- **Koszt:** program większy o 0,13 MB, szczyt RAM zwykle o 1–4 MB. Pusta strona z dysku: 8–9 ms jak wcześniej, 16 → 17 MB. Do serwera bez HTTP/2 otwieramy teraz najwyżej 6 połączeń zamiast 8, tak jak inne przeglądarki.
+- **Decyzja:** zostaje.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
