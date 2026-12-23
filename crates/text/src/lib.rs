@@ -441,8 +441,7 @@ fn face_for(c: char, faces: &[Candidate], web: &mut Web, sys: &mut System) -> Op
                 found = Some(f.clone());
                 break;
             }
-            // Dla samych zwykłych odstępów nie warto pobierać fontu. Twarda spacja jest już treścią.
-            None if !c.is_ascii_whitespace() => hide |= f.rule.is_some_and(|r| web.request(r, sys)),
+            None => hide |= f.rule.is_some_and(|r| web.request(r, sys)),
             _ => {}
         }
     }

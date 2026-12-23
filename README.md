@@ -79,7 +79,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 | Wikipedia, „Polska” | 17 174 | 28,7% | 98,4% |
 | MDN, `display` | 1 848 | 4,3% | 48,4% |
 
-*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. MDN psuje głównie brak Shadow DOM i fontów ze strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Pomiar MDN pochodzi sprzed obsługi fontów ze stron, a resztę psuje tam głównie brak Shadow DOM. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
 **W toku:** silnik JavaScript.
 

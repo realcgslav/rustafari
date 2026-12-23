@@ -65,8 +65,7 @@ fn pobiera_tylko_uzyte() {
     let rest = WebFace { ranges: vec![(0x100, 0x17F)], ..face("rest") };
     let bold = WebFace { weight: (700, 700), ..face("bold") };
     fonts.set_faces(vec![latin.clone(), rest, bold]);
-    assert_eq!(fonts.shape(" ", &spec(&fam)).len(), 1);
-    assert!(fonts.take_wanted().is_empty(), "sam odstęp nie pobiera fontu");
+    assert!(fonts.take_wanted().is_empty(), "same reguły niczego nie pobierają");
     let before = fonts.shape("AM", &spec(&fam));
     assert_eq!(before[0].glyphs.len(), 2, "tekst jest od razu widoczny");
     assert_eq!(fonts.take_wanted(), ["latin".into()]);
@@ -83,7 +82,7 @@ fn pobiera_tylko_uzyte() {
     // Nieudane pobranie przechodzi do następnego źródła.
     let two = WebFace { sources: vec![FontSource::Local("Nie Ma Takiego".into()), FontSource::Url("a".into()), FontSource::Url("b".into())], ..face("") };
     fonts.set_faces(vec![two]);
-    fonts.shape("A", &spec(&fam));
+    fonts.shape(" ", &spec(&fam)); // Odstęp też ma szerokość z fontu strony.
     assert_eq!(fonts.take_wanted(), ["a".into()]);
     fonts.loaded("a", None);
     fonts.shape("A", &spec(&fam));

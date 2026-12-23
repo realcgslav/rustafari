@@ -186,15 +186,17 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 
 | Strona | RSS | CPU | Czas |
 |---|---|---|---|
-| rust-lang.org | 22 → 23 MB | 0,07 → 0,08 s | 0,45 → 0,46 s |
-| react.dev | 64 → 65 MB | 0,61 → 0,57 s | 0,74 → 0,72 s |
-| MDN | 23 → 24 MB | 0,06 → 0,07 s | 0,50 → 0,50 s |
-| tailwindcss.com | 110 → 118 MB | 0,67 → 0,68 s | 0,83 → 0,79 s |
-| nextjs.org | 224 → 208 MB | 0,52 → 0,57 s | 0,75 → 0,70 s |
-| Wikipedia „Polska” | 111 → 118 MB | 2,66 → 2,56 s | 2,86 → 2,82 s |
+| rust-lang.org | 23 → 24 MB | 0,05 → 0,07 s | 0,43 → 0,46 s |
+| react.dev | 56 → 58 MB | 0,35 → 0,46 s | 0,64 → 0,65 s |
+| MDN | 23 → 25 MB | 0,05 → 0,08 s | 0,59 → 0,52 s |
+| tailwindcss.com | 95 → 99 MB | 0,42 → 0,65 s | 0,87 → 0,83 s |
+| nextjs.org | 168 → 181 MB | 0,50 → 0,55 s | 0,67 → 0,67 s |
+| Wikipedia „Polska” | 108 → 117 MB | 2,06 → 2,05 s | 2,72 → 2,61 s |
 
-- **WPT (CSS 2, flexbox, tabele, grid):** te same 6569 zdanych testów co przed zmianą. Trzy testy `line-height` z mieszanymi fontami zaczęły przechodzić, a trzy inne przestały. Dwa z nich nie mają żadnego tekstu, więc nie zamawiają fontu, choć jego wymiary wpływają na wiersz.
-- **Decyzja:** zostaje. Pamięć rośnie o 1–8 MB (nextjs.org ma duży rozrzut między próbami). Na Wikipedii, która nie ma własnych fontów, to najpewniej pamięć podręczna HTTP.
+- **WPT (CSS 2, flexbox, tabele, grid):** 6570 zdanych testów, tyle samo co przed zmianą. Trzy testy `line-height` z mieszanymi fontami zaczęły przechodzić, a trzy inne przestały. Dwa z nich nie mają żadnego tekstu, więc nie zamawiają fontu, choć jego wymiary wpływają na wiersz.
+- **Odstępy:** pomijanie fontu dla samych spacji nie oszczędzało ani jednego pobrania na 9 stronach, a psuło szerokość twardej spacji. Usunięte.
+- **Koszt:** 1–13 MB RAM i do 0,23 s CPU więcej na stronach z wieloma fontami, bo po każdej porcji fontów strona układa się od nowa. Łączny czas ładowania się nie zmienia.
+- **Decyzja:** zostaje, bo tekst wygląda wreszcie tak, jak chciał autor strony. Wzrost na Wikipedii, która nie ma własnych fontów, to najpewniej pamięć podręczna HTTP.
 
 ## 22. Font ze strony jako wrogie dane
 
@@ -214,15 +216,16 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Pomysł:** odpowiedzi leżą w RAM tak, jak przyszły z sieci (razem do 16 MB), a rozpakowują się przy użyciu. Klucz zawiera witrynę, na której jest użytkownik, więc strony nie podejrzą się nawzajem.
 - **Pomiar, pierwsze → drugie wejście:** rust-lang.org 469 → 18 ms, tailwindcss.com 830 → 359 ms, Guardian ok. 2 → 0,4 s, Wikipedia „Polska” ok. 3 → 1 s.
 - **Brotli:** potrzebny do WOFF2, więc obsługa `br` w HTTP nie wymaga drugiej biblioteki. Dokument tailwindcss.com: 186 KB w gzip, 123 KB w brotli. nextjs.org: 45 i 35 KB.
-- **Koszt:** cały program (fonty, sieć, brotli i lista domen) urósł z 12,7 do 13,4 MB.
+- **Koszt:** cały program (fonty, sieć, brotli i lista domen) urósł o 0,7 MB, z 14,2 do 14,9 MB.
 - **Decyzja:** zostaje.
 
-## 25. Zamknięta strona oddaje pamięć systemowi
+## 25. Porzucona strona oddaje pamięć systemowi
 
 - **Problem:** po zamknięciu Guardiana proces nadal zajmował ok. 95 MB PSS. To nie wyciek: 12 wejść z rzędu nie podnosi wyniku. Biblioteka glibc zatrzymuje zwolnioną pamięć na zapas.
-- **Zmiana:** `malloc_trim` po zwolnieniu strony, 5–7 ms. Pasek przeglądarki powstaje od nowa przy każdej zmianie, więc go pomija.
-- **Pomiar:** po zamknięciu Guardiana 95 → 31 MB, Wikipedii (po kilku innych stronach) 134 → 60 MB.
-- **Decyzja:** zostaje. To osobny problem niż 132 MB przy otwartej Wikipedii.
+- **Zmiana:** `malloc_trim` działa nie tylko po zamknięciu karty, ale też po przejściu na następną stronę w tej samej karcie. Trwa do 7 ms.
+- **Pomiar (PSS, Wikipedia → Guardian → Hacker News w jednej karcie):** na końcu 122 MB przed zmianą, 64 MB po niej.
+- **Wspólna treść:** plik obrazu trzymany przez kartę i ten w pamięci podręcznej to teraz ten sam kawałek RAM.
+- **Decyzja:** zostaje.
 
 ## 26. Czy HTTP/2 by pomogło
 
