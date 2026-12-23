@@ -1,0 +1,11 @@
+[package]
+name = "rf-css"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rf-dom.workspace = true
+
+[dev-dependencies]
+rf-html.workspace = true

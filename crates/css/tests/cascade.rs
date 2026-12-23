@@ -1,0 +1,184 @@
+use rf_css::{
+    Cascade, Color, Paint, Pseudo, Sheet, State, Style,
+    sheet::{media, supports},
+    style::{Align, BorderStyle, Display, GridLine, Image, Size, Track},
+};
+use rf_dom::{Document, NodeId};
+use std::rc::Rc;
+
+/// Styl elementu o identyfikatorze `t`.
+fn style_in(html: &str, css: &[&str]) -> (Rc<Style>, Cascade, Document, NodeId) {
+    let doc = rf_html::parse(&format!("<!doctype html>{html}"));
+    let sheets = css.iter().map(|c| Rc::new(Sheet::parse(c.to_string()))).collect();
+    let mut c = Cascade::new(sheets, (1000.0, 800.0), doc.quirks);
+    let t = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("t")).unwrap();
+    let mut chain: Vec<NodeId> = std::iter::successors(Some(t), |&n| doc.parent(n)).filter(|&n| n != NodeId::ROOT).collect();
+    chain.reverse();
+    let mut style: Option<Rc<Style>> = None;
+    for n in chain {
+        style = Some(c.style(&doc, n, style.as_ref(), &State::default()));
+    }
+    (style.unwrap(), c, doc, t)
+}
+
+fn style(html: &str, css: &str) -> Rc<Style> {
+    style_in(html, &[css]).0
+}
+
+fn px(s: &Size) -> f32 {
+    if let Size::Len(l) = s { l.resolve(100.0) } else { panic!("{s:?}") }
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const LIME: Color = Color::rgb(0, 255, 0);
+
+/// Każda reguła ustawia `lime`, jeśli selektor ma trafić, a `red`, jeśli nie ma.
+#[test]
+fn selektory() {
+    let html = r#"<div class="a b" lang="en-US"><p>x</p><p id=t class="c d" data-x="Foo bar" title><b></b></p><span></span></div>"#;
+    let hit = [
+        "p", "*", "#t", ".c", ".c.d", "div p", "div > p", "p + p", "p ~ p", ".a > .c", "p:nth-child(2)", "p:nth-child(even)", "p:nth-child(-n+2)",
+        "p:nth-last-child(2)", "p:last-of-type", "p:not(.x)", ":is(.x, .c)", ":where(p)", "[data-x]", "[data-x='foo BAR' i]", "[data-x~=bar]",
+        "[data-x^=Foo]", "[data-x$=bar]", "[data-x*='o b']", "p:has(b)", "p:has(> b)", "p:has(+ span)", "div:not(p) > p", "body .b #t", "p:not(:first-child, .x)",
+        "[title]", "P.c", ".\\63", "html:root p", "p/**/.c", ":is(:unknown, p)", "div:lang(en) p",
+    ];
+    let miss = [
+        "p:first-child", "span", "div + p", "p > p", ".c .d", "p:nth-child(odd)", "[data-x=foo]", "p:empty", "p:not(.c)", "p:has(i)", "p:hover", "p::before",
+        ":is()", "p:only-child", "p, :unknown", "p >", "a:visited", "b #t", "p:has(~ p)",
+    ];
+    for s in hit {
+        assert_eq!(style(html, &format!("{s} {{ color: lime }}")).color, LIME, "powinien trafić: {s}");
+    }
+    for s in miss {
+        assert_eq!(style(html, &format!("{s} {{ color: red }}")).color, Color::BLACK, "nie powinien trafić: {s}");
+    }
+}
+
+#[test]
+fn kolejnosc_kaskady() {
+    let h = "<p id=t class=c style='color: lime'>";
+    let plain = "<p id=t class=c>";
+    for (html, css) in [
+        (plain, "#t{color:lime} .c{color:red} p{color:red}"),
+        (plain, "p{color:red} p{color:lime}"),
+        (h, "#t{color:red}"),
+        ("<p id=t class=c style='color:red'>", ".c{color:lime!important}"),
+        (plain, "p{color:lime ! important} #t{color:red}"),
+        // Poza warstwą wygrywa ze wszystkimi warstwami, a przy `!important` odwrotnie.
+        (plain, "@layer a{#t{color:red}} p{color:lime}"),
+        (plain, "@layer a,b; @layer b{p{color:lime}} @layer a{#t{color:red}}"),
+        (plain, "@layer a{p{color:lime!important}} #t{color:red!important}"),
+        (plain, "@layer a{p{color:lime} @layer b{#t{color:red}}}"),
+        // Niepoprawna deklaracja nie nadpisuje poprawnej.
+        (plain, "p{color:lime;color:nonsense;color:rgb(1,2}"),
+        (plain, "p{color:lime;;}; p{color:red}"),
+        (plain, "@media (min-width:900px){p{color:lime}} @media (max-width:900px){p{color:red}}"),
+        (plain, "@supports (display:grid) and (not (foo:bar)){p{color:lime}} @supports (foo:bar){p{color:red}}"),
+        // Zagnieżdżanie.
+        (plain, "body{.c{color:lime}} .c{&.x{color:red}}"),
+        (plain, ".c{color:red; &#t{color:lime} }"),
+        (plain, ".c{@media (width >= 500px){color:lime}}"),
+        (plain, ":where(#t){color:red} p{color:lime}"),
+        (plain, "@unknown foo{p{color:red}} @charset 'x'; p{color:lime}"),
+        (plain, "<!-- p{color:lime} -->"),
+        (plain, "p{color:lime"),
+    ] {
+        assert_eq!(style(html, css).color, LIME, "{html} {css}");
+    }
+}
+
+#[test]
+fn zmienne() {
+    let h = "<div class=o><p id=t>";
+    for css in [
+        "div{--c:lime} p{color:var(--c)}",
+        "p{color:var(--x, lime)}",
+        "p{color:var(--x, var(--y, lime))}",
+        "div{--a:0;--b:255} p{color:rgb(var(--a),var(--b),var(--a))}",
+        "div{--a:var(--b);--b:lime} p{color:var(--a)}",
+        "div{--c:red} p{--c:lime;color:var(--c)}",
+        // Błędna zmienna zeruje wartość do odziedziczonej.
+        "div{color:lime} p{color:red;color:var(--brak)}",
+        "div{color:lime;--a:var(--b);--b:var(--a)} p{color:var(--a)}",
+    ] {
+        assert_eq!(style(h, css).color, LIME, "{css}");
+    }
+    assert_eq!(px(&style(h, "p{--s:4px;margin:calc(var(--s)*2) var(--s)}").margin_top), 8.0);
+}
+
+#[test]
+fn jednostki_i_dziedziczenie() {
+    let s = style("<div><p id=t>", "html{font-size:10px} div{font-size:2em;line-height:1.5em} p{font-size:50%;width:2em;height:3rem;margin:1em 10%}");
+    assert_eq!((s.font_size, px(&s.width), px(&s.height)), (10.0, 20.0, 30.0));
+    assert_eq!((px(&s.margin_top), px(&s.margin_left)), (10.0, 10.0));
+    assert_eq!(s.line_height_px(0.0), 30.0);
+    // Pismo o stałej szerokości: 13 px domyślnie, ale podany rozmiar zostaje.
+    assert_eq!(style("<code id=t>", "").font_size, 13.0);
+    assert_eq!(style("<code id=t>", "code{font-size:16px}").font_size, 16.0);
+    assert_eq!(style("<code id=t>", "code{font-family:X,monospace}").font_size, 16.0);
+    let s = style("<div><p id=t>", "div{border:1px solid red;color:red} p{border:inherit;all:unset}");
+    assert_eq!((s.border_top_width, s.color, s.display), (0.0, RED, Display::Inline));
+}
+
+#[test]
+fn skroty() {
+    let s = style("<p id=t>", "p{margin:1px 2px 3px;border:2px solid red;border-left:0;padding-inline:5px 6px;inset-block-start:7px}");
+    assert_eq!([&s.margin_top, &s.margin_right, &s.margin_bottom, &s.margin_left].map(px), [1.0, 2.0, 3.0, 2.0]);
+    assert_eq!((s.border_top_width, s.border_left_width, s.border_top_color), (2.0, 0.0, Paint::Color(RED)));
+    assert_eq!((s.padding_left.resolve(0.0), s.padding_right.resolve(0.0), px(&s.top)), (5.0, 6.0, 7.0));
+
+    let s = style("<p id=t>", "p{flex:1;font:italic bold 20px/2 'A B',Foo Bar,serif;background:url(a.png) no-repeat center/cover,red}");
+    assert_eq!((s.flex_grow, s.flex_shrink, px(&s.flex_basis)), (1.0, 1.0, 0.0));
+    assert_eq!((s.italic, s.font_weight, s.font_size, s.line_height_px(0.0)), (true, 700, 20.0, 40.0));
+    assert_eq!(s.font_family.as_deref().unwrap().iter().map(|f| &**f).collect::<Vec<_>>(), ["A B", "Foo Bar", "serif"]);
+    assert_eq!(s.bg_color, Paint::Color(RED));
+    assert_eq!(s.bg_image.as_deref().unwrap()[0], Image::Url("a.png".into()));
+
+    let s = style("<p id=t>", "p{grid-template-columns:[a] 1fr repeat(2,minmax(10px,2fr)) [b];grid-area:2/span 3;place-items:center end}");
+    assert_eq!(s.grid_columns.list.len(), 3);
+    assert_eq!(s.grid_columns.list[0], Track::Fr(1.0));
+    assert_eq!((&s.grid_row_start, &s.grid_column_start, &s.grid_row_end), (&GridLine::Line(2), &GridLine::Span(3), &GridLine::Auto));
+    assert_eq!((s.align_items, s.justify_items), (Align::Center, Align::End));
+
+    let s = style("<p id=t>", "p{background:linear-gradient(to right,red 10%,rgb(0 0 0/.5) 50% 60%)} p{outline:thin dotted}");
+    let Image::Gradient(g) = &s.bg_image.as_deref().unwrap()[0] else { panic!() };
+    assert_eq!((g.stops.len(), s.outline_width, s.outline_style), (3, 1.0, BorderStyle::Dotted));
+}
+
+#[test]
+fn atrybuty_wygladu() {
+    let s = style("<table bgcolor=ff0000 width=50% cellpadding=3 border=1><tr><td id=t align=center width=20>", "");
+    assert_eq!((px(&s.width), s.padding_left.resolve(0.0), s.border_top_width), (20.0, 3.0, 1.0));
+    // Atrybut przegrywa z dowolną regułą autora.
+    assert_eq!(style("<table><tr><td id=t bgcolor=red>", "*{background:lime}").bg_color, Paint::Color(LIME));
+    // Wartość atrybutu nie może przemycić własnych deklaracji.
+    assert_eq!(style("<font id=t color='red;display:none'>", "").display, Display::Inline);
+}
+
+#[test]
+fn pseudoelementy_i_wspoldzielenie() {
+    let (own, mut c, doc, t) = style_in("<ul><li>a<li>b<li id=t>c", &["li::before{content:'x' attr(id);color:lime}"]);
+    let before = c.pseudo(&doc, t, Pseudo::Before, &own, &State::default()).unwrap();
+    assert_eq!((before.color, before.content.as_deref().unwrap().len()), (LIME, 2));
+    assert!(c.pseudo(&doc, t, Pseudo::After, &own, &State::default()).is_none());
+    let ul = doc.parent(t).unwrap();
+    let parent = Rc::new(Style::default());
+    let styles: Vec<_> = doc.children(ul).map(|li| c.style(&doc, li, Some(&parent), &State::default())).collect();
+    assert!(styles.windows(2).all(|w| Rc::ptr_eq(&w[0], &w[1])), "takie same elementy mają wspólny styl");
+}
+
+#[test]
+fn zapytania_o_media() {
+    let vp = (1000.0, 500.0);
+    for q in [
+        "", "all", "screen and (min-width: 1000px)", "print, screen", "not print", "(500px < width <= 1000px)", "(width >= 62.5em)", "(orientation:landscape)",
+        "(prefers-color-scheme: light)", "(hover)", "(hover: hover) and (pointer: fine)", "not all and (max-width: 500px)", "(aspect-ratio: 2/1)",
+        "only screen and (-webkit-max-device-pixel-ratio: 1.5)", "((min-width: 1px) and (not (max-width: 2px)))",
+    ] {
+        assert!(media(q, vp), "{q}");
+    }
+    for q in ["print", "(max-width: 999px)", "screen and (width < 1000px)", "(prefers-color-scheme: dark)", "(foo: bar)", "not screen", "(min-resolution: 2dppx)"] {
+        assert!(!media(q, vp), "{q}");
+    }
+    assert!(supports("(display: flex) and (not (display: foo))") && supports("selector(:has(a))") && !supports("(foo: bar)"));
+}

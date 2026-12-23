@@ -1,0 +1,101 @@
+# Rustafari
+
+Przeglądarka internetowa pisana od zera w Rust, z własnym silnikiem.
+
+> „Ok. Challenge accepted. W Rust oczywiście, żeby była piekielnie szybka.”
+>
+> [@l_dudzic na X, 23 grudnia 2026](https://x.com/l_dudzic/status/2135708048668688810?s=20)
+
+Od tego tweeta się zaczęło. To projekt dla zabawy, który ma sprawdzić, **jak daleko da się dojść vibecodingiem**: człowiek wyznacza kierunek i priorytety, a kod pisze AI ([Claude Code](https://claude.com/claude-code)).
+
+*In English: a from-scratch web browser and engine in Rust, built for fun as a Twitter challenge to see how far vibe coding can go. Docs and code comments are in Polish.*
+
+![Polska Wikipedia wyrenderowana przez Rustafari](docs/wikipedia.png)
+
+*Strona „Polska” z [Wikipedii](https://pl.wikipedia.org/wiki/Polska) (treść: CC BY-SA 4.0), narysowana przez Rustafari.*
+
+> [!WARNING]
+> To wczesny eksperyment. Nie ma piaskownicy ani audytu bezpieczeństwa, więc nie używaj go do banku, poczty ani niczego ważnego.
+
+## Cele
+
+Otwartość Firefoksa i jakość wyświetlania Chrome. Gdy cele się kłócą, wygrywa ten wyżej:
+
+1. **Jakość wyświetlania stron.** Wzorcem jest specyfikacja i zachowanie Chrome.
+2. **Lekkość**, szczególnie zużycie RAM i czas startu.
+3. **Design.**
+
+Zasady: DRY, KISS i nieszablonowe pomysły, o których decyduje pomiar. Wyniki, także nieudane, trafiają do [dziennika eksperymentów](docs/EKSPERYMENTY.md).
+
+## Zakres
+
+| Piszemy sami | Bierzemy gotowe |
+|---|---|
+| HTML, DOM, CSS, układ strony | TLS (`rustls`) |
+| malowanie i interfejs | okno (`winit`, `softbuffer`) |
+| HTTP i adresy URL | odczyt fontów i shaping (`swash`, `fontdb`) |
+| silnik JavaScript (w planach) | dekodery obrazów (`image`), gzip, kodowania znaków |
+
+Najpierw Linux, później Windows.
+
+## Co już jest
+
+- **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
+- **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
+- **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
+- **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
+- **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip.
+- **Okno:** pasek adresu z wyszukiwaniem, historia, odnośniki, przewijanie. Pasek to strona HTML rysowana tym samym silnikiem.
+
+## Czego jeszcze nie ma
+
+- JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
+- SVG i fontów pobieranych ze stron
+- Shadow DOM
+- formularzy, zaznaczania tekstu, schowka, ciasteczek i kart
+
+## Pierwsze pomiary
+
+Jeden komputer, okno 1280×800, bez porównania z innymi przeglądarkami:
+
+| Co | Wynik |
+|---|---|
+| Kolejna klatka (Hacker News, MDN, Wikipedia, onet) | 0,5–3 ms |
+| Artykuł „Polska” z Wikipedii, z siecią i obrazkami | 3,0 s |
+| Pamięć (PSS) z tym artykułem | 132 MB, do poprawy |
+
+## Uruchomienie
+
+Potrzebny jest Linux i aktualny stabilny Rust.
+
+```sh
+cargo run --release -p rustafari -- wikipedia.org
+```
+
+Zrzut strony do pliku, bez okna:
+
+```sh
+cargo run --release -p rustafari -- --shot wikipedia.org strona.png 1280 800
+```
+
+Testy: `cargo test --workspace`
+
+## Budowa
+
+| Katalog | Rola |
+|---|---|
+| `crates/dom`, `crates/html` | drzewo dokumentu i parser |
+| `crates/css` | arkusze, selektory, kaskada |
+| `crates/text` | fonty i shaping |
+| `crates/layout` | układ strony |
+| `crates/render` | lista malowania i rysowanie |
+| `crates/net` | adresy URL i HTTP |
+| `crates/engine` | ładowanie i składanie strony |
+| `crates/js` | miejsce na silnik JavaScript |
+| `crates/shell` | okno i interfejs |
+
+Zasady dla agentów AI są w [AGENTS.md](AGENTS.md).
+
+## Licencja
+
+MIT ([LICENSE-MIT](LICENSE-MIT)) albo Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), do wyboru. Dane testowe w `crates/html/tests/data` pochodzą z web-platform-tests i mają [własną licencję](crates/html/tests/data/LICENSE.md).

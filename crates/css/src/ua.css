@@ -1,0 +1,78 @@
+/* Domyślny wygląd HTML według rozdziału „Rendering” specyfikacji. */
+html, body, address, article, aside, blockquote, center, dialog, dd, details, dir, div, dl, dt, fieldset, figcaption, figure,
+footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext,
+pre, search, section, summary, ul, xmp { display: block }
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title, noscript,
+dialog:not([open]), [hidden], input[type=hidden], audio:not([controls]) { display: none }
+body { margin: 8px }
+p, blockquote, figure, listing, plaintext, pre, xmp, dl, dir, menu, ol, ul { margin-block: 1em }
+blockquote, figure { margin-inline: 40px }
+address, cite, dfn, em, i, var { font-style: italic }
+b, strong, th, h1, h2, h3, h4, h5, h6 { font-weight: bold }
+b, strong { font-weight: bolder }
+h1 { font-size: 2em; margin-block: .67em }
+h2 { font-size: 1.5em; margin-block: .83em }
+h3 { font-size: 1.17em; margin-block: 1em }
+h4 { margin-block: 1.33em }
+h5 { font-size: .83em; margin-block: 1.67em }
+h6 { font-size: .67em; margin-block: 2.33em }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
+pre, listing, plaintext, xmp { white-space: pre }
+big { font-size: larger }
+small, sub, sup { font-size: smaller }
+sub { vertical-align: sub }
+sup { vertical-align: super }
+s, strike, del { text-decoration: line-through }
+u, ins { text-decoration: underline }
+mark { background: yellow; color: black }
+center { text-align: -webkit-center }
+nobr { white-space: nowrap }
+abbr[title] { text-decoration: underline dotted }
+:link { color: #0000ee; text-decoration: underline; cursor: pointer }
+hr { color: gray; border: 1px inset; margin: .5em auto; overflow: hidden }
+dd { margin-left: 40px }
+ol, ul, menu, dir { padding-left: 40px }
+:is(ol, ul, menu, dir, dl) :is(ol, ul, menu, dir, dl) { margin-block: 0 }
+ol { list-style-type: decimal }
+:is(ol, ul, menu, dir) ul { list-style-type: circle }
+:is(ol, ul, menu, dir) :is(ol, ul, menu, dir) ul { list-style-type: square }
+li { display: list-item }
+summary { display: list-item; list-style: inside }
+table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0 }
+caption { display: table-caption; text-align: center }
+colgroup { display: table-column-group }
+col { display: table-column }
+thead { display: table-header-group; vertical-align: middle }
+tbody { display: table-row-group; vertical-align: middle }
+tfoot { display: table-footer-group; vertical-align: middle }
+tr { display: table-row; vertical-align: inherit }
+td, th { display: table-cell; padding: 1px; vertical-align: inherit }
+th { text-align: center }
+fieldset { margin-inline: 2px; border: 2px groove silver; padding: .35em .75em .625em }
+legend { padding-inline: 2px }
+img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }
+iframe { border: 2px inset }
+svg { overflow: hidden }
+input, select, button, textarea {
+  display: inline-block; margin: 0; font: 13.3333px sans-serif; color: black; letter-spacing: normal; word-spacing: normal;
+  text-transform: none; text-indent: 0; text-align: start; cursor: default; line-height: normal;
+}
+input, textarea { background: white; border: 1px solid #767676; padding: 1px 2px; cursor: text }
+textarea { padding: 2px; font-family: monospace; white-space: pre-wrap }
+select { background: white; border: 1px solid #767676; border-radius: 0; box-sizing: border-box; white-space: pre; padding: 0 4px }
+button, input:is([type=submit], [type=reset], [type=button]) {
+  background: #efefef; border: 1px solid #767676; border-radius: 3px; padding: 1px 6px; text-align: center; box-sizing: border-box;
+  cursor: default; white-space: pre;
+}
+button { white-space: inherit }
+input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; box-sizing: border-box; border-radius: 2px }
+input[type=radio] { border-radius: 50%; margin: 3px 3px 0 5px }
+input[type=image] { border: 0; padding: 0; background: none }
+:disabled { color: #6d6d6d }
+::placeholder { color: #757575 }
+q::before { content: open-quote }
+q::after { content: close-quote }
+details:not([open]) > :not(summary:first-of-type) { display: none }
+ruby { display: inline }
+rt { font-size: 50% }
+frameset, frame { display: block }

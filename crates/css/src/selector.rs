@@ -1,0 +1,571 @@
+//! Selektory: parsowanie i dopasowanie do DOM.
+
+use crate::lexer::{Lexer, Token};
+use rf_dom::{Document, FastHasher, Name, NodeId, Ns};
+use std::{hash::Hasher, rc::Rc};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Pseudo {
+    Before,
+    After,
+    Marker,
+    Placeholder,
+    /// Rozpoznany, ale jeszcze nieobsługiwany pseudoelement.
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Comb {
+    Descendant,
+    Child,
+    Next,
+    Later,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AttrOp {
+    Exists,
+    Equals,
+    Word,
+    Dash,
+    Prefix,
+    Suffix,
+    Contains,
+}
+
+#[derive(Clone, Debug)]
+pub enum Simple {
+    Tag(Box<str>),
+    Id(Box<str>),
+    Class(Box<str>),
+    Attr { name: Box<str>, op: AttrOp, value: Box<str>, ignore_case: bool },
+    Not(Rc<[Selector]>),
+    Is(Rc<[Selector]>),
+    Has(Box<[(Comb, Selector)]>),
+    Nth { a: i32, b: i32, last: bool, of_type: bool },
+    Root,
+    Empty,
+    Link,
+    Hover,
+    Active,
+    Focus,
+    FocusWithin,
+    Checked,
+    Disabled,
+    Enabled,
+    PlaceholderShown,
+    Never,
+}
+
+/// Człon selektora i jego relacja do członu po lewej.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub simples: Box<[Simple]>,
+    pub comb: Comb,
+}
+
+/// Człony od prawej do lewej, bo tak je dopasowujemy.
+#[derive(Clone, Debug)]
+pub struct Selector {
+    pub parts: Box<[Part]>,
+    pub specificity: u32,
+    pub pseudo: Option<Pseudo>,
+    /// Bity filtra, które musi mieć ustawione zbiór przodków. `u16::MAX` to puste miejsce.
+    ancestors: [u16; 4],
+}
+
+/// Filtr Blooma z nazwami, klasami i identyfikatorami przodków elementu.
+/// Zwykle odrzuca selektor `.a .b` bez chodzenia po drzewie.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Ancestors([u64; 8]);
+
+fn bit(kind: u8, s: &str) -> u16 {
+    let mut h = FastHasher::default();
+    h.write_u8(kind);
+    s.bytes().for_each(|b| h.write_u8(b.to_ascii_lowercase()));
+    (h.finish() >> 7) as u16 % 512
+}
+
+impl Ancestors {
+    /// Dodaje element, żeby uzyskać filtr dla jego dzieci.
+    pub fn with(mut self, doc: &Document, n: NodeId) -> Self {
+        let mut set = |b: u16| self.0[b as usize / 64] |= 1 << (b % 64);
+        doc.tag(n).into_iter().for_each(|t| set(bit(0, t)));
+        doc.attr_named(n, Name::ID).into_iter().for_each(|t| set(bit(1, t)));
+        doc.attr_named(n, Name::CLASS).into_iter().flat_map(str::split_ascii_whitespace).for_each(|t| set(bit(2, t)));
+        self
+    }
+
+    /// `false` oznacza, że selektor na pewno nie pasuje.
+    pub fn may_match(&self, s: &Selector) -> bool {
+        s.ancestors.iter().take_while(|&&b| b != u16::MAX).all(|&b| self.0[b as usize / 64] & 1 << (b % 64) != 0)
+    }
+}
+
+/// Najbardziej selektywny warunek członu, po którym indeksujemy regułę.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Key {
+    Id(Box<str>),
+    Class(Box<str>),
+    Attr(Box<str>),
+    Tag(Box<str>),
+    Any,
+}
+
+impl Selector {
+    fn new(parts: Box<[Part]>, specificity: u32, pseudo: Option<Pseudo>) -> Selector {
+        let mut bits = Vec::new();
+        for (left, right) in parts.iter().skip(1).zip(parts.iter()) {
+            // Człon po `+` i `~` to rodzeństwo, a nie przodek.
+            if matches!(right.comb, Comb::Descendant | Comb::Child) {
+                bits.extend(left.simples.iter().filter_map(|s| match s {
+                    Simple::Id(n) => Some(bit(1, n)),
+                    Simple::Class(n) => Some(bit(2, n)),
+                    Simple::Tag(n) => Some(bit(0, n)),
+                    _ => None,
+                }));
+            }
+        }
+        let ancestors = [0, 1, 2, 3].map(|i| bits.get(i).copied().unwrap_or(u16::MAX));
+        Selector { parts, specificity, pseudo, ancestors }
+    }
+
+    /// Klucze, z których element musi spełniać co najmniej jeden.
+    pub fn keys(&self) -> Vec<Key> {
+        let simples = &self.parts[0].simples;
+        let rank = |k: &Key| match k {
+            Key::Id(_) => 0,
+            Key::Class(_) => 1,
+            Key::Attr(_) => 2,
+            Key::Tag(_) => 3,
+            Key::Any => 4,
+        };
+        let options = simples.iter().map(|s| match s {
+            Simple::Id(n) => vec![Key::Id(n.clone())],
+            Simple::Class(n) => vec![Key::Class(n.clone())],
+            Simple::Attr { name, .. } => vec![Key::Attr(name.clone())],
+            Simple::Tag(n) => vec![Key::Tag(n.to_ascii_lowercase().into())],
+            Simple::Link => vec![Key::Attr("href".into())],
+            Simple::Checked => vec![Key::Attr("checked".into()), Key::Attr("selected".into())],
+            Simple::Disabled => vec![Key::Attr("disabled".into())],
+            Simple::PlaceholderShown => vec![Key::Attr("placeholder".into())],
+            Simple::Root => vec![Key::Tag("html".into())],
+            Simple::Is(l) if !l.is_empty() => {
+                let mut all: Vec<Key> = Vec::new();
+                for k in l.iter().flat_map(|s| s.keys()) {
+                    if !all.contains(&k) {
+                        all.push(k);
+                    }
+                }
+                all
+            }
+            Simple::Never => vec![],
+            _ => vec![Key::Any],
+        });
+        // Wygrywa warunek, którego najsłabsza alternatywa jest najmocniejsza.
+        options.min_by_key(|ks| (ks.iter().map(rank).max().unwrap_or(0), ks.len())).unwrap_or(vec![Key::Any])
+    }
+}
+
+/// Stan interakcji, od którego zależą selektory.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct State {
+    pub hover: Option<NodeId>,
+    pub active: Option<NodeId>,
+    pub focus: Option<NodeId>,
+}
+
+const ID: u32 = 1 << 20;
+const CLASS: u32 = 1 << 10;
+
+/// Wartości tych atrybutów HTML porównuje bez względu na wielkość liter.
+const CASELESS_ATTRS: &[&str] = &["type", "rel", "lang", "dir", "align", "valign", "media", "method", "shape", "scope", "target"];
+
+/// Lista selektorów. `parent` to selektory reguły nadrzędnej dla zagnieżdżonego CSS.
+pub fn parse_list(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Vec<Selector>> {
+    split(src).into_iter().map(|s| parse_one(s, parent)).collect()
+}
+
+/// Jak `parse_list`, ale pomija błędne pozycje (`:is()` i `:where()`).
+fn parse_forgiving(src: &str, parent: Option<&Rc<[Selector]>>) -> Rc<[Selector]> {
+    split(src).into_iter().filter_map(|s| parse_one(s, parent)).collect()
+}
+
+fn split(src: &str) -> Vec<&str> {
+    let mut l = Lexer::new(src);
+    let (mut parts, mut start) = (Vec::new(), 0);
+    loop {
+        let at = l.pos;
+        match l.next() {
+            Some(Token::Open(_) | Token::Function(_)) => l.skip_block(),
+            Some(Token::Comma) => {
+                parts.push(&src[start..at]);
+                start = l.pos;
+            }
+            Some(_) => {}
+            None => {
+                parts.push(&src[start..]);
+                return parts;
+            }
+        }
+    }
+}
+
+fn parse_one(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Selector> {
+    let (lead, sel, nested) = parse_relative(src.trim(), parent)?;
+    let Some(parent) = parent else { return lead.is_none().then_some(sel) };
+    if nested && lead.is_none() {
+        return Some(sel);
+    }
+    // Zagnieżdżona reguła bez `&` dotyczy potomków elementu nadrzędnego.
+    let is = Simple::Is(parent.clone());
+    let specificity = sel.specificity + specificity(&is);
+    let mut parts = sel.parts.into_vec();
+    parts.last_mut()?.comb = lead.unwrap_or(Comb::Descendant);
+    parts.push(Part { simples: [is].into(), comb: Comb::Descendant });
+    Some(Selector::new(parts.into(), specificity, sel.pseudo))
+}
+
+fn combinator(t: &Token) -> Option<Comb> {
+    Some(match t {
+        Token::Delim('>') => Comb::Child,
+        Token::Delim('+') => Comb::Next,
+        Token::Delim('~') => Comb::Later,
+        _ => return None,
+    })
+}
+
+/// Zwraca wiodący kombinator, selektor i informację, czy użyto `&`.
+fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<Comb>, Selector, bool)> {
+    let mut l = Lexer::new(src);
+    let mut parts: Vec<(Vec<Simple>, Comb)> = vec![(Vec::new(), Comb::Descendant)];
+    let (mut lead, mut pending, mut nested, mut pseudo) = (None, None, false, None);
+    while let Some(t) = l.next() {
+        if t == Token::Ws {
+            pending = pending.or(Some(Comb::Descendant));
+            continue;
+        }
+        if let Some(c) = combinator(&t) {
+            if !matches!(pending, None | Some(Comb::Descendant)) {
+                return None;
+            }
+            pending = Some(c);
+            continue;
+        }
+        if let Some(c) = pending.take() {
+            if !parts.last()?.0.is_empty() {
+                if pseudo.is_some() {
+                    return None;
+                }
+                parts.push((Vec::new(), c));
+            } else if c != Comb::Descendant {
+                lead = Some(c);
+            }
+        }
+        let simples = &mut parts.last_mut()?.0;
+        match t {
+            Token::Ident(n) if simples.is_empty() => simples.push(Simple::Tag(n.into())),
+            Token::Delim('*') => simples.push(Simple::Is(Rc::new([]))),
+            Token::Delim('|') => {}
+            Token::Delim('&') => {
+                nested = true;
+                simples.push(parent.map_or(Simple::Root, |p| Simple::Is(p.clone())));
+            }
+            Token::Hash(n) => simples.push(Simple::Id(n.into())),
+            Token::Delim('.') => match l.next()? {
+                Token::Ident(n) => simples.push(Simple::Class(n.into())),
+                _ => return None,
+            },
+            Token::Open(b'[') => {
+                let start = l.pos;
+                l.skip_block();
+                simples.push(attribute(&src[start..l.pos - 1])?);
+            }
+            Token::Colon => {
+                let mut t = l.next()?;
+                let double = t == Token::Colon;
+                if double {
+                    t = l.next()?;
+                }
+                let (name, args) = match t {
+                    Token::Ident(n) => (n, None),
+                    Token::Function(n) => {
+                        let start = l.pos;
+                        l.skip_block();
+                        (n, Some(&src[start..l.pos.checked_sub(1)?]))
+                    }
+                    _ => return None,
+                };
+                let name = name.to_ascii_lowercase();
+                if double || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
+                    pseudo = Some(match name.as_str() {
+                        "before" => Pseudo::Before,
+                        "after" => Pseudo::After,
+                        "marker" => Pseudo::Marker,
+                        "placeholder" => Pseudo::Placeholder,
+                        // Obce prefiksy unieważniają selektor, tak jak w Chrome.
+                        n if n.starts_with("-moz-") || n.starts_with("-ms-") => return None,
+                        _ => Pseudo::Other,
+                    });
+                } else {
+                    nested |= args.is_some_and(|a| a.contains('&'));
+                    simples.push(pseudo_class(&name, args, parent)?);
+                }
+            }
+            _ => return None,
+        }
+    }
+    if matches!(pending, Some(c) if c != Comb::Descendant) || parts.iter().any(|p| p.0.is_empty()) && pseudo.is_none() {
+        return None;
+    }
+    // Relację zapisujemy przy prawym członie, więc po odwróceniu wskazuje ona na następny człon listy.
+    let parts: Box<[Part]> = parts.into_iter().rev().map(|(s, comb)| Part { simples: s.into(), comb }).collect();
+    let specificity = parts.iter().flat_map(|p| &p.simples).map(specificity).sum::<u32>() + pseudo.is_some() as u32;
+    Some((lead, Selector::new(parts, specificity, pseudo), nested))
+}
+
+fn attribute(src: &str) -> Option<Simple> {
+    let mut l = Lexer::new(src);
+    l.skip_ws();
+    let Token::Ident(name) = l.next()? else { return None };
+    l.skip_ws();
+    let name: Box<str> = name.to_ascii_lowercase().into();
+    let op = match l.next() {
+        None => return Some(Simple::Attr { name, op: AttrOp::Exists, value: "".into(), ignore_case: false }),
+        Some(Token::Delim('=')) => AttrOp::Equals,
+        Some(Token::Delim(c)) => {
+            (l.next()? == Token::Delim('=')).then_some(())?;
+            match c {
+                '~' => AttrOp::Word,
+                '|' => AttrOp::Dash,
+                '^' => AttrOp::Prefix,
+                '$' => AttrOp::Suffix,
+                '*' => AttrOp::Contains,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    l.skip_ws();
+    let (Token::Ident(value) | Token::Str(value)) = l.next()? else { return None };
+    l.skip_ws();
+    let flag = match l.next() {
+        None => None,
+        Some(Token::Ident(f)) => Some(f.eq_ignore_ascii_case("i")),
+        _ => return None,
+    };
+    let ignore_case = flag.unwrap_or(CASELESS_ATTRS.contains(&&*name));
+    Some(Simple::Attr { name, op, value: value.into(), ignore_case })
+}
+
+fn nth(args: &str) -> Option<(i32, i32)> {
+    let s: String = args.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    match s.as_str() {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let num = |s: &str| s.strip_prefix('+').unwrap_or(s).parse::<i32>().ok();
+    let Some((a, b)) = s.split_once('n') else { return Some((0, num(&s)?)) };
+    let a = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        a => num(a)?,
+    };
+    Some((a, if b.is_empty() { 0 } else { num(b)? }))
+}
+
+fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>) -> Option<Simple> {
+    let index = |a, b, last, of_type| Some(Simple::Nth { a, b, last, of_type });
+    let Some(args) = args else {
+        return match name {
+            "root" | "scope" => Some(Simple::Root),
+            "empty" => Some(Simple::Empty),
+            "first-child" => index(0, 1, false, false),
+            "last-child" => index(0, 1, true, false),
+            "first-of-type" => index(0, 1, false, true),
+            "last-of-type" => index(0, 1, true, true),
+            "only-child" => Some(Simple::Is(Rc::new([both_ends(false)]))),
+            "only-of-type" => Some(Simple::Is(Rc::new([both_ends(true)]))),
+            "link" | "any-link" | "-webkit-any-link" => Some(Simple::Link),
+            "hover" => Some(Simple::Hover),
+            "active" => Some(Simple::Active),
+            "focus" | "focus-visible" => Some(Simple::Focus),
+            "focus-within" => Some(Simple::FocusWithin),
+            "checked" => Some(Simple::Checked),
+            "disabled" => Some(Simple::Disabled),
+            "enabled" => Some(Simple::Enabled),
+            "placeholder-shown" => Some(Simple::PlaceholderShown),
+            "defined" => Some(Simple::Is(Rc::new([]))),
+            // Poprawne pseudoklasy stanów, w których strona nigdy u nas nie jest.
+            "visited" | "target" | "fullscreen" | "modal" | "popover-open" | "invalid" | "user-invalid" | "autofill"
+            | "-webkit-autofill" | "indeterminate" | "open" | "picture-in-picture" | "host" | "paused" | "playing" => Some(Simple::Never),
+            "valid" | "user-valid" | "optional" | "read-write" | "read-only" | "required" | "in-range" | "out-of-range" | "default" => {
+                Some(if name == "required" { exists("required") } else { Simple::Never })
+            }
+            _ => None,
+        };
+    };
+    Some(match name {
+        "not" => Simple::Not(parse_list(args, parent)?.into()),
+        "is" | "-webkit-any" | "matches" => non_empty(parse_forgiving(args, parent)),
+        // `:where()` ma zerową wagę: rozpoznajemy ją po wyzerowanych selektorach.
+        "where" => non_empty(parse_forgiving(args, parent).iter().map(|s| Selector { specificity: 0, ..s.clone() }).collect()),
+        "has" => Simple::Has(
+            split(args)
+                .into_iter()
+                .map(|s| parse_relative(s.trim(), parent).map(|(c, s, _)| (c.unwrap_or(Comb::Descendant), s)))
+                .collect::<Option<_>>()?,
+        ),
+        "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+            let (a, b) = nth(args)?;
+            Simple::Nth { a, b, last: name.contains("last"), of_type: name.ends_with("type") }
+        }
+        "lang" => Simple::Attr { name: "lang".into(), op: AttrOp::Dash, value: args.trim().trim_matches(['"', '\'']).into(), ignore_case: true },
+        "dir" => {
+            if args.trim().eq_ignore_ascii_case("ltr") { Simple::Is(Rc::new([])) } else { Simple::Attr { name: "dir".into(), op: AttrOp::Equals, value: "rtl".into(), ignore_case: true } }
+        }
+        "host" | "host-context" | "state" => Simple::Never,
+        _ => return None,
+    })
+}
+
+/// Pusta lista w `:is()` nie pasuje do niczego, a pusty `Is` oznacza u nas selektor uniwersalny.
+fn non_empty(list: Rc<[Selector]>) -> Simple {
+    if list.is_empty() { Simple::Never } else { Simple::Is(list) }
+}
+
+fn exists(name: &str) -> Simple {
+    Simple::Attr { name: name.into(), op: AttrOp::Exists, value: "".into(), ignore_case: false }
+}
+
+fn both_ends(of_type: bool) -> Selector {
+    let end = |last| Simple::Nth { a: 0, b: 1, last, of_type };
+    Selector::new([Part { simples: [end(false), end(true)].into(), comb: Comb::Descendant }].into(), CLASS, None)
+}
+
+fn specificity(s: &Simple) -> u32 {
+    let max = |l: &[Selector]| l.iter().map(|s| s.specificity).max().unwrap_or(0);
+    match s {
+        Simple::Tag(_) => 1,
+        Simple::Id(_) => ID,
+        Simple::Not(l) | Simple::Is(l) => max(l),
+        Simple::Has(l) => l.iter().map(|s| s.1.specificity).max().unwrap_or(0),
+        _ => CLASS,
+    }
+}
+
+fn parent_element(doc: &Document, n: NodeId) -> Option<NodeId> {
+    doc.parent(n).filter(|&p| doc.element_name(p).is_some())
+}
+
+fn prev_element(doc: &Document, n: NodeId) -> Option<NodeId> {
+    std::iter::successors(doc.prev(n), |&p| doc.prev(p)).find(|&p| doc.element_name(p).is_some())
+}
+
+fn next_element(doc: &Document, n: NodeId) -> Option<NodeId> {
+    std::iter::successors(doc.next(n), |&p| doc.next(p)).find(|&p| doc.element_name(p).is_some())
+}
+
+/// Czy `n` lub jego potomek to `target`.
+fn contains(doc: &Document, n: NodeId, target: Option<NodeId>) -> bool {
+    std::iter::successors(target, |&t| doc.parent(t)).any(|t| t == n)
+}
+
+impl Selector {
+    pub fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
+        self.matches_from(0, doc, n, state)
+    }
+
+    fn matches_from(&self, i: usize, doc: &Document, n: NodeId, state: &State) -> bool {
+        let part = &self.parts[i];
+        if !part.simples.iter().all(|s| s.matches(doc, n, state)) {
+            return false;
+        }
+        if i + 1 == self.parts.len() {
+            return true;
+        }
+        let rest = |m| self.matches_from(i + 1, doc, m, state);
+        match part.comb {
+            Comb::Child => parent_element(doc, n).is_some_and(rest),
+            Comb::Next => prev_element(doc, n).is_some_and(rest),
+            Comb::Descendant => std::iter::successors(parent_element(doc, n), |&p| parent_element(doc, p)).any(rest),
+            Comb::Later => std::iter::successors(prev_element(doc, n), |&p| prev_element(doc, p)).any(rest),
+        }
+    }
+}
+
+impl Simple {
+    fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
+        let is = |tags: &[&str]| tags.iter().any(|t| doc.is_html(n, t));
+        match self {
+            Simple::Tag(t) => doc.tag(n).is_some_and(|tag| tag == &**t || tag.eq_ignore_ascii_case(t)),
+            Simple::Id(id) => doc.attr_named(n, Name::ID) == Some(id),
+            Simple::Class(c) => doc.attr_named(n, Name::CLASS).is_some_and(|v| v.split_ascii_whitespace().any(|w| w == &**c)),
+            Simple::Attr { name, op, value, ignore_case } => {
+                doc.attr(n, name).is_some_and(|v| attr_matches(v, *op, value, *ignore_case))
+            }
+            Simple::Not(l) => !l.iter().any(|s| s.matches(doc, n, state)),
+            Simple::Is(l) => l.is_empty() || l.iter().any(|s| s.matches(doc, n, state)),
+            Simple::Has(l) => l.iter().any(|(comb, s)| {
+                let ok = |m: NodeId| doc.element_name(m).is_some() && s.matches(doc, m, state);
+                match comb {
+                    Comb::Descendant => doc.descendants(n).any(ok),
+                    Comb::Child => doc.children(n).any(ok),
+                    Comb::Next => next_element(doc, n).is_some_and(ok),
+                    Comb::Later => std::iter::successors(next_element(doc, n), |&m| next_element(doc, m)).any(ok),
+                }
+            }),
+            Simple::Nth { a, b, last, of_type } => {
+                let step = if *last { next_element } else { prev_element };
+                let name = doc.element_name(n);
+                // Dla `:first-child` i podobnych nie ma po co liczyć całego rodzeństwa.
+                let limit = if *a == 0 { (*b).max(0) as usize } else { usize::MAX };
+                let count = std::iter::successors(step(doc, n), |&m| step(doc, m))
+                    .filter(|&m| !of_type || doc.element_name(m) == name)
+                    .take(limit)
+                    .count() as i32
+                    + 1;
+                let diff = count - b;
+                if *a == 0 { diff == 0 } else { diff % a == 0 && diff / a >= 0 }
+            }
+            Simple::Root => doc.parent(n) == Some(NodeId::ROOT),
+            Simple::Empty => doc.children(n).all(|c| doc.element_name(c).is_none() && doc.text(c).is_none_or(str::is_empty)),
+            Simple::Link => is(&["a", "area"]) && doc.attr(n, "href").is_some(),
+            Simple::Hover => contains(doc, n, state.hover),
+            Simple::Active => contains(doc, n, state.active),
+            Simple::Focus => state.focus == Some(n),
+            Simple::FocusWithin => contains(doc, n, state.focus),
+            Simple::Checked => is(&["input"]) && doc.attr(n, "checked").is_some() || is(&["option"]) && doc.attr(n, "selected").is_some(),
+            Simple::Disabled => is(FORM) && doc.attr(n, "disabled").is_some(),
+            Simple::Enabled => is(FORM) && doc.attr(n, "disabled").is_none(),
+            Simple::PlaceholderShown => {
+                is(&["input", "textarea"]) && doc.attr(n, "placeholder").is_some() && doc.attr(n, "value").is_none_or(str::is_empty)
+            }
+            Simple::Never => false,
+        }
+    }
+}
+
+const FORM: &[&str] = &["input", "button", "select", "textarea", "option", "optgroup", "fieldset"];
+
+fn attr_matches(v: &str, op: AttrOp, want: &str, ignore_case: bool) -> bool {
+    if ignore_case {
+        return attr_matches(&v.to_ascii_lowercase(), op, &want.to_ascii_lowercase(), false);
+    }
+    let some = !want.is_empty();
+    match op {
+        AttrOp::Exists => true,
+        AttrOp::Equals => v == want,
+        AttrOp::Word => some && v.split_ascii_whitespace().any(|w| w == want),
+        AttrOp::Dash => v.strip_prefix(want).is_some_and(|r| r.is_empty() || r.starts_with('-')),
+        AttrOp::Prefix => some && v.starts_with(want),
+        AttrOp::Suffix => some && v.ends_with(want),
+        AttrOp::Contains => some && v.contains(want),
+    }
+}
+
+/// Czy element jest z HTML. Reguły z atrybutów prezentacyjnych dotyczą tylko takich.
+pub fn is_html(doc: &Document, n: NodeId) -> bool {
+    doc.ns(n) == Some(Ns::Html)
+}

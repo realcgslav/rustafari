@@ -1,0 +1,10 @@
+[package]
+name = "rf-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rf-layout.workspace = true
+rf-text.workspace = true
+rf-css.workspace = true

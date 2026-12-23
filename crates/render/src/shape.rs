@@ -1,0 +1,121 @@
+//! Prostokąt z zaokrąglonymi rogami i jego pokrycie pikseli.
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rect {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl Rect {
+    pub const ALL: Rect = Rect { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 };
+
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Rect { x0: x, y0: y, x1: x + w, y1: y + h }
+    }
+    pub fn w(&self) -> f32 {
+        self.x1 - self.x0
+    }
+    pub fn h(&self) -> f32 {
+        self.y1 - self.y0
+    }
+    pub fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+    pub fn and(&self, o: &Rect) -> Rect {
+        Rect { x0: self.x0.max(o.x0), y0: self.y0.max(o.y0), x1: self.x1.min(o.x1), y1: self.y1.min(o.y1) }
+    }
+    /// Odsuwa krawędzie na zewnątrz: góra, prawo, dół, lewo.
+    pub fn grow(&self, [t, r, b, l]: [f32; 4]) -> Rect {
+        Rect { x0: self.x0 - l, y0: self.y0 - t, x1: self.x1 + r, y1: self.y1 + b }
+    }
+}
+
+/// Promienie poziomy i pionowy rogów: lewy górny, prawy górny, prawy dolny, lewy dolny.
+pub type Radii = [(f32, f32); 4];
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Shape {
+    pub rect: Rect,
+    pub radii: Radii,
+}
+
+impl From<Rect> for Shape {
+    fn from(rect: Rect) -> Self {
+        Shape { rect, radii: Radii::default() }
+    }
+}
+
+impl Shape {
+    pub fn rounded(&self) -> bool {
+        self.radii.iter().any(|r| r.0 > 0.0 && r.1 > 0.0)
+    }
+
+    /// Kształt odsunięty na zewnątrz (albo do środka przy ujemnych wartościach). Ostre rogi zostają ostre.
+    pub fn grow(&self, by: [f32; 4]) -> Shape {
+        let [t, r, b, l] = by;
+        let f = |(x, y): (f32, f32), dx: f32, dy: f32| if x > 0.0 && y > 0.0 { ((x + dx).max(0.0), (y + dy).max(0.0)) } else { (0.0, 0.0) };
+        let q = self.radii;
+        Shape { rect: self.rect.grow(by), radii: [f(q[0], l, t), f(q[1], r, t), f(q[2], r, b), f(q[3], l, b)] }
+    }
+
+    /// Zmniejsza promienie, które nie mieszczą się na wspólnej krawędzi.
+    pub fn normalize(mut self) -> Shape {
+        let (w, h, r) = (self.rect.w(), self.rect.h(), self.radii);
+        let k = [(w, r[0].0 + r[1].0), (w, r[3].0 + r[2].0), (h, r[0].1 + r[3].1), (h, r[1].1 + r[2].1)]
+            .into_iter()
+            .map(|(size, sum)| if sum > size { size / sum } else { 1.0 })
+            .fold(1.0, f32::min);
+        self.radii.iter_mut().for_each(|r| *r = (r.0 * k, r.1 * k));
+        self
+    }
+
+    /// Odległość od brzegu w pikselach, dodatnia na zewnątrz.
+    pub fn distance(&self, x: f32, y: f32) -> f32 {
+        let r = &self.rect;
+        let (left, top) = (x < (r.x0 + r.x1) / 2.0, y < (r.y0 + r.y1) / 2.0);
+        let (rx, ry) = self.radii[match (left, top) {
+            (true, true) => 0,
+            (false, true) => 1,
+            (false, false) => 2,
+            (true, false) => 3,
+        }];
+        // Odległość od środka łuku, dodatnia w stronę rogu.
+        let dx = if left { r.x0 - x } else { x - r.x1 } + rx;
+        let dy = if top { r.y0 - y } else { y - r.y1 } + ry;
+        if dx > 0.0 && dy > 0.0 && rx > 0.0 && ry > 0.0 {
+            let (ex, ey) = (dx / (rx * rx), dy / (ry * ry));
+            let f = dx * ex + dy * ey;
+            return (f - 1.0) / (2.0 * (ex * ex + ey * ey).sqrt()).max(1e-6);
+        }
+        let (ox, oy) = (dx - rx, dy - ry);
+        if ox > 0.0 && oy > 0.0 { ox.hypot(oy) } else { ox.max(oy) }
+    }
+
+    /// Jaka część piksela o podanym środku leży w kształcie.
+    pub fn coverage(&self, x: f32, y: f32) -> f32 {
+        let r = &self.rect;
+        let span = |c: f32, a: f32, b: f32| ((c + 0.5).min(b) - (c - 0.5).max(a)).clamp(0.0, 1.0);
+        let flat = span(x, r.x0, r.x1) * span(y, r.y0, r.y1);
+        if flat == 0.0 || !self.rounded() {
+            return flat;
+        }
+        flat.min((0.5 - self.distance(x, y)).clamp(0.0, 1.0))
+    }
+
+    /// Zakres pikseli wiersza o środku `y`, które leżą w kształcie w całości.
+    pub fn solid(&self, y: f32) -> (i32, i32) {
+        let r = &self.rect;
+        if y - 0.5 < r.y0 || y + 0.5 > r.y1 {
+            return (0, 0);
+        }
+        let q = &self.radii;
+        let side = |top: (f32, f32), bottom: (f32, f32)| {
+            let a = if y - 0.5 < r.y0 + top.1 { top.0 } else { 0.0 };
+            let b = if y + 0.5 > r.y1 - bottom.1 { bottom.0 } else { 0.0 };
+            a.max(b)
+        };
+        ((r.x0 + side(q[0], q[3])).ceil() as i32, (r.x1 - side(q[1], q[2])).floor() as i32)
+    }
+}

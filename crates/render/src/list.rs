@@ -1,0 +1,496 @@
+//! Lista poleceń malowania w kolejności z CSS 2.1, dodatek E.
+
+use crate::{
+    Images, Pixels, Replaced,
+    shape::{Rect, Shape},
+};
+use rf_css::{
+    Color, Len, Style,
+    style::{BgBox, BgSize, BorderStyle, Float, Gradient, Image, ObjectFit, Position, Shadow, Size, Transform, decoration},
+};
+use rf_layout::{Edges, Frag, Id, Kind, Tree, spec};
+use rf_text::{Fonts, Run};
+use std::{rc::Rc, sync::Arc};
+
+/// Przekształcenie afiniczne w kolejności z CSS: a, b, c, d, e, f.
+pub type Matrix = [f32; 6];
+pub const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// `a` po `b`: najpierw działa `b`.
+pub fn mul(a: &Matrix, b: &Matrix) -> Matrix {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+/// Obszar przycinania. Zero oznacza brak ograniczeń.
+#[derive(Debug)]
+pub struct Clip {
+    pub shape: Shape,
+    pub parent: u32,
+}
+
+pub struct Item {
+    pub clip: u32,
+    pub draw: Draw,
+}
+
+pub enum Draw {
+    Fill(Shape, Color),
+    Border { outer: Shape, widths: [f32; 4], colors: [Color; 4], styles: [BorderStyle; 4] },
+    /// Cień zewnętrzny nie maluje pod `hole`, a wewnętrzny maluje tylko w nim.
+    Shadow { shape: Shape, hole: Shape, blur: f32, color: Color, inset: bool },
+    Gradient { shape: Shape, tile: Rect, repeat: (bool, bool), gradient: Rc<Gradient>, current: Color },
+    Image { shape: Shape, tile: Rect, repeat: (bool, bool), pixels: Arc<Pixels> },
+    /// Tekst z układu: pudełko z wierszami, numer wiersza i części.
+    Text { owner: Id, line: u32, frag: u32, color: Color, dx: f32, dy: f32 },
+    Glyphs { x: f32, y: f32, size: f32, color: Color, runs: Vec<Run> },
+    /// Grupa do elementu `end` (bez niego), malowana osobno.
+    Layer { end: usize, opacity: f32, matrix: Matrix, fixed: bool },
+}
+
+pub struct List {
+    pub items: Vec<Item>,
+    pub clips: Vec<Clip>,
+    pub background: Color,
+    /// Wysokość przewijanej treści.
+    pub height: f32,
+}
+
+struct Builder<'a> {
+    tree: &'a Tree,
+    fonts: &'a Fonts,
+    images: Images<'a>,
+    replaced: Replaced<'a>,
+    list: List,
+    clip_of: Vec<u32>,
+    /// Pudełko, od którego tekst bierze podkreślenie.
+    decorated: Vec<Option<Id>>,
+    /// Poziom `z-index` pudełek malowanych poza zwykłą kolejnością.
+    level: Vec<Option<i32>>,
+    canvas: Option<Id>,
+}
+
+pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
+    let n = tree.boxes.len();
+    let mut b = Builder {
+        tree,
+        fonts,
+        images,
+        replaced,
+        list: List { items: Vec::new(), clips: vec![Clip { shape: Rect::ALL.into(), parent: 0 }], background: Color { r: 255, g: 255, b: 255, a: 255 }, height: 0.0 },
+        clip_of: vec![0; n],
+        decorated: vec![None; n],
+        level: vec![None; n],
+        canvas: None,
+    };
+    // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
+    let root = tree.root;
+    let color = |id: Id| tree.boxes[id].style.bg_color.resolve(tree.boxes[id].style.color);
+    let source = [root].into_iter().chain(tree.boxes[root].children.iter().copied().take(1)).find(|&i| color(i).a > 0);
+    if let Some(id) = source {
+        b.list.background = color(id);
+        b.canvas = Some(id);
+    }
+    b.prepare(root, (0, 0, 0), None, false);
+    b.context(root);
+    b.list
+}
+
+fn layered(s: &Style) -> bool {
+    s.opacity < 1.0 || transformed(s) || s.position == Position::Fixed
+}
+
+fn transformed(s: &Style) -> bool {
+    s.transform.is_some() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0)
+}
+
+impl Builder<'_> {
+    /// Jedno przejście, które wyznacza przycinanie, podkreślenia i pudełka malowane osobno.
+    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool) {
+        let b = &self.tree.boxes[id];
+        let s = &b.style;
+        let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
+        let clip = match s.position {
+            _ if plain => flow,
+            Position::Fixed => fixed,
+            Position::Absolute => abs,
+            _ => flow,
+        };
+        self.clip_of[id] = clip;
+        if clip == 0 && s.position != Position::Fixed {
+            self.list.height = self.list.height.max(b.y + b.h);
+        }
+        let positioned = s.position != Position::Static;
+        if !plain && (positioned || layered(s) || item && s.z_index.is_some()) {
+            self.level[id] = Some(s.z_index.unwrap_or(0));
+        }
+        let layer = !plain && layered(s);
+        let mut inner = if layer { 0 } else { clip };
+        if !plain && s.overflow_hidden() && id != self.tree.root && Some(id) != self.canvas {
+            self.list.clips.push(Clip { shape: self.shape(id, BgBox::Padding), parent: inner });
+            inner = self.list.clips.len() as u32 - 1;
+        }
+        let abs = if positioned && !plain || layer { inner } else { abs };
+        let fixed = if transformed(s) { inner } else { fixed };
+        let detached = s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed);
+        let deco = if s.decoration_line != 0 { Some(id) } else if detached && !plain { None } else { deco };
+        self.decorated[id] = deco;
+        let item = matches!(b.kind, Kind::Flex | Kind::Grid);
+        for &c in &self.tree.boxes[id].children {
+            self.prepare(c, (inner, abs, fixed), deco, item);
+        }
+    }
+
+    fn shape(&self, id: Id, area: BgBox) -> Shape {
+        let b = &self.tree.boxes[id];
+        let s = &b.style;
+        let r = |(x, y): &(Len, Len)| (x.resolve(b.w).max(0.0), y.resolve(b.h).max(0.0));
+        let outer = Shape { rect: Rect::new(b.x, b.y, b.w, b.h), radii: [r(&s.radius_tl), r(&s.radius_tr), r(&s.radius_br), r(&s.radius_bl)] }.normalize();
+        let less = |s: Shape, e: &Edges| s.grow([-e.top, -e.right, -e.bottom, -e.left]);
+        match area {
+            BgBox::Border => outer,
+            BgBox::Padding => less(outer, &b.border),
+            BgBox::Content | BgBox::Text => less(less(outer, &b.border), &b.padding),
+        }
+    }
+
+    fn push(&mut self, clip: u32, draw: Draw) {
+        self.list.items.push(Item { clip, draw });
+    }
+
+    // --- Kolejność ---
+
+    /// Potomkowie malowani osobno, należący do tego samego kontekstu.
+    fn collect(&self, id: Id, out: &mut Vec<(i32, Id)>) {
+        for &c in &self.tree.boxes[id].children {
+            if let Some(z) = self.level[c] {
+                out.push((z, c));
+                let s = &self.tree.boxes[c].style;
+                if s.z_index.is_some() || layered(s) {
+                    continue;
+                }
+            }
+            self.collect(c, out);
+        }
+    }
+
+    fn context(&mut self, id: Id) {
+        let mut above = Vec::new();
+        self.collect(id, &mut above);
+        above.sort_by_key(|c| c.0);
+        let start = self.list.items.len();
+        let s = self.tree.boxes[id].style.clone();
+        let layer = layered(&s) && id != self.tree.root;
+        if layer {
+            let draw = Draw::Layer { end: 0, opacity: s.opacity, matrix: self.matrix(id), fixed: s.position == Position::Fixed };
+            self.push(self.clip_of[id], draw);
+        }
+        let clip = if layer { 0 } else { self.clip_of[id] };
+        self.paint_box(id, clip);
+        let split = above.partition_point(|c| c.0 < 0);
+        for &(_, c) in &above[..split] {
+            self.stacked(c);
+        }
+        self.flow(id);
+        for &(_, c) in &above[split..] {
+            self.stacked(c);
+        }
+        if layer {
+            let last = self.list.items.len();
+            if let Draw::Layer { end, .. } = &mut self.list.items[start].draw {
+                *end = last;
+            }
+        }
+    }
+
+    fn stacked(&mut self, id: Id) {
+        let s = &self.tree.boxes[id].style;
+        if s.z_index.is_some() || layered(s) { self.context(id) } else { self.atomic(id) }
+    }
+
+    fn atomic(&mut self, id: Id) {
+        self.paint_box(id, self.clip_of[id]);
+        self.flow(id);
+    }
+
+    fn flow(&mut self, id: Id) {
+        self.blocks(id);
+        self.floats(id);
+        self.inlines(id);
+    }
+
+    fn blocks(&mut self, id: Id) {
+        let tree = self.tree;
+        for &c in &tree.boxes[id].children {
+            if self.level[c].is_none() && !tree.is_float(c) && !tree.is_inline_level(c) {
+                self.paint_box(c, self.clip_of[c]);
+                self.blocks(c);
+            }
+        }
+    }
+
+    fn floats(&mut self, id: Id) {
+        let tree = self.tree;
+        for &c in &tree.boxes[id].children {
+            if self.level[c].is_some() {
+                continue;
+            }
+            if tree.is_float(c) {
+                self.atomic(c);
+            } else if tree.boxes[c].kind == Kind::Inline || !tree.is_inline_level(c) {
+                self.floats(c);
+            }
+        }
+    }
+
+    fn inlines(&mut self, id: Id) {
+        let tree = self.tree;
+        let b = &tree.boxes[id];
+        self.paint_marker(id);
+        if b.kind != Kind::Lines {
+            for &c in &b.children {
+                if self.level[c].is_none() && !tree.is_float(c) {
+                    self.inlines(c);
+                }
+            }
+            return;
+        }
+        for (li, l) in b.lines.iter().enumerate() {
+            for (fi, f) in l.frags.iter().enumerate() {
+                match f {
+                    Frag::Atomic(c) if self.level[*c].is_none() => self.atomic(*c),
+                    Frag::Atomic(_) => {}
+                    Frag::Box { owner, x, y, w, h, first, last } => {
+                        let mut shape = self.shape(*owner, BgBox::Border);
+                        let s = &tree.boxes[*owner].style;
+                        let r = |(a, b): &(Len, Len), on: bool| if on { (a.resolve(*w).max(0.0), b.resolve(*h).max(0.0)) } else { (0.0, 0.0) };
+                        shape.rect = Rect::new(*x, *y, *w, *h);
+                        shape.radii = [r(&s.radius_tl, *first), r(&s.radius_tr, *last), r(&s.radius_br, *last), r(&s.radius_bl, *first)];
+                        // Ramka boczna jest tylko na początku i na końcu elementu.
+                        let edges = Edges {
+                            top: s.border_top_width,
+                            bottom: s.border_bottom_width,
+                            left: if *first { s.border_left_width } else { 0.0 },
+                            right: if *last { s.border_right_width } else { 0.0 },
+                        };
+                        self.decorate(s, shape.normalize(), edges, Edges::default(), self.clip_of[*owner], false);
+                    }
+                    Frag::Text { owner, x, y, w, .. } => self.paint_text(id, li, fi, *owner, (*x, *y, *w)),
+                }
+            }
+        }
+    }
+
+    // --- Malowanie ---
+
+    fn paint_text(&mut self, line_box: Id, line: usize, frag: usize, owner: Id, (x, y, w): (f32, f32, f32)) {
+        let s = &*self.tree.boxes[owner].style;
+        if !s.visible {
+            return;
+        }
+        let clip = self.clip_of[owner];
+        let text = |color: Color, dx: f32, dy: f32| Draw::Text { owner: line_box, line: line as u32, frag: frag as u32, color, dx, dy };
+        // Rozmyty cień tekstu przybliżamy tylko wtedy, gdy rozmycie jest małe.
+        for sh in s.text_shadow.iter().flat_map(|l| l.iter()).rev().filter(|sh| sh.blur <= 1.0) {
+            self.push(clip, text(sh.color.resolve(s.color), sh.x, sh.y));
+        }
+        let deco = self.decorated[owner].map(|d| self.tree.boxes[d].style.clone());
+        if let Some(d) = &deco {
+            self.paint_decoration(d, (x, y, w), clip, decoration::UNDERLINE | decoration::OVERLINE);
+        }
+        if s.color.a > 0 {
+            self.push(clip, text(s.color, 0.0, 0.0));
+        }
+        if let Some(d) = &deco {
+            self.paint_decoration(d, (x, y, w), clip, decoration::LINE_THROUGH);
+        }
+    }
+
+    fn paint_decoration(&mut self, s: &Style, (x, y, w): (f32, f32, f32), clip: u32, mask: u8) {
+        let m = self.fonts.metrics(&spec(s));
+        let t = s.decoration_thickness.unwrap_or(m.underline_size).max(1.0);
+        for (bit, top) in [
+            (decoration::UNDERLINE, y - m.underline_offset - t / 2.0),
+            (decoration::OVERLINE, y - m.ascent),
+            (decoration::LINE_THROUGH, y - m.x_height * 0.6 - t / 2.0),
+        ] {
+            if s.decoration_line & mask & bit == 0 {
+                continue;
+            }
+            let color = s.decoration_color.resolve(s.color);
+            let rect = Rect::new(x, top, w, t);
+            if matches!(s.decoration_style, BorderStyle::Dashed | BorderStyle::Dotted) {
+                self.push(clip, Draw::Border { outer: rect.into(), widths: [t, 0.0, 0.0, 0.0], colors: [color; 4], styles: [s.decoration_style; 4] });
+            } else {
+                self.push(clip, Draw::Fill(rect.into(), color));
+            }
+        }
+    }
+
+    fn paint_marker(&mut self, id: Id) {
+        let b = &self.tree.boxes[id];
+        let (Some(m), true) = (&b.marker, b.style.visible) else { return };
+        let sp = spec(&b.style);
+        let runs = self.fonts.shape(m, &sp);
+        let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
+        let metrics = self.fonts.metrics(&sp);
+        let base = b.baseline.unwrap_or(metrics.ascent) + b.y;
+        self.push(self.clip_of[id], Draw::Glyphs { x: b.x + b.border.left + b.padding.left - w, y: base, size: b.style.font_size, color: b.style.color, runs });
+    }
+
+    fn paint_box(&mut self, id: Id, clip: u32) {
+        let b = &self.tree.boxes[id];
+        if matches!(b.kind, Kind::Inline | Kind::Text(_) | Kind::Break) || !b.style.visible {
+            return;
+        }
+        let (shape, style) = (self.shape(id, BgBox::Border), b.style.clone());
+        // Ramka tabeli, której podpis przejął położenie, i zwykłe pudełka idą tą samą drogą.
+        self.decorate(&style, shape, b.border, b.padding, clip, self.canvas == Some(id));
+        if b.kind == Kind::Replaced
+            && let Some(pixels) = (self.replaced)(id)
+        {
+            let area = self.shape(id, BgBox::Content);
+            let (w, h) = (area.rect.w(), area.rect.h());
+            let (iw, ih) = (pixels.w as f32, pixels.h as f32);
+            let (sx, sy) = (w / iw, h / ih);
+            let k = match style.object_fit {
+                ObjectFit::Fill => None,
+                ObjectFit::Contain => Some(sx.min(sy)),
+                ObjectFit::Cover => Some(sx.max(sy)),
+                ObjectFit::None => Some(1.0),
+                ObjectFit::ScaleDown => Some(sx.min(sy).min(1.0)),
+            };
+            let (tw, th) = k.map_or((w, h), |k| (iw * k, ih * k));
+            let (px, py) = &style.object_position;
+            let tile = Rect::new(area.rect.x0 + px.resolve(w - tw), area.rect.y0 + py.resolve(h - th), tw, th);
+            self.push(clip, Draw::Image { shape: area, tile, repeat: (false, false), pixels });
+        }
+    }
+
+    /// Cienie, tło, ramka i obrys.
+    fn decorate(&mut self, s: &Style, outer: Shape, border: Edges, padding: Edges, clip: u32, canvas: bool) {
+        // Bez obsługi masek lepiej pominąć ikonę niż pokazać pełny prostokąt.
+        let masked = s.mask_image.iter().any(|l| l.iter().any(|i| matches!(i, Image::Url(_))));
+        if !s.visible || masked {
+            return;
+        }
+        let less = |s: &Shape, e: &Edges| s.grow([-e.top, -e.right, -e.bottom, -e.left]);
+        let inner = less(&outer, &border);
+        let content = less(&inner, &padding);
+        let shadows: &[Shadow] = s.box_shadow.as_deref().unwrap_or_default();
+        for sh in shadows.iter().rev().filter(|sh| !sh.inset) {
+            let mut shape = outer.grow([sh.spread; 4]);
+            shape.rect = Rect { x0: shape.rect.x0 + sh.x, x1: shape.rect.x1 + sh.x, y0: shape.rect.y0 + sh.y, y1: shape.rect.y1 + sh.y };
+            self.push(clip, Draw::Shadow { shape, hole: outer, blur: sh.blur, color: sh.color.resolve(s.color), inset: false });
+        }
+        let area = |b: BgBox| match b {
+            BgBox::Border => outer,
+            BgBox::Padding => inner,
+            _ => content,
+        };
+        if s.bg_clip != BgBox::Text {
+            let shape = area(s.bg_clip);
+            let color = s.bg_color.resolve(s.color);
+            if color.a > 0 && !canvas {
+                self.push(clip, Draw::Fill(shape, color));
+            }
+            for (i, image) in s.bg_image.as_deref().unwrap_or_default().iter().enumerate().rev() {
+                self.paint_background(s, i, image, shape, area(s.bg_origin).rect, clip);
+            }
+        }
+        for sh in shadows.iter().filter(|sh| sh.inset) {
+            let mut shape = inner.grow([-sh.spread; 4]);
+            shape.rect = Rect { x0: shape.rect.x0 + sh.x, x1: shape.rect.x1 + sh.x, y0: shape.rect.y0 + sh.y, y1: shape.rect.y1 + sh.y };
+            self.push(clip, Draw::Shadow { shape, hole: inner, blur: sh.blur, color: sh.color.resolve(s.color), inset: true });
+        }
+        let widths = [border.top, border.right, border.bottom, border.left];
+        let colors = [s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color].map(|c| c.resolve(s.color));
+        if (0..4).any(|i| widths[i] > 0.0 && colors[i].a > 0) {
+            let styles = [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style];
+            self.push(clip, Draw::Border { outer, widths, colors, styles });
+        }
+        if s.outline_width > 0.0 {
+            let shape = outer.grow([s.outline_offset + s.outline_width; 4]);
+            self.push(clip, Draw::Border { outer: shape, widths: [s.outline_width; 4], colors: [s.outline_color.resolve(s.color); 4], styles: [s.outline_style; 4] });
+        }
+    }
+
+    fn paint_background(&mut self, s: &Style, i: usize, image: &Image, shape: Shape, area: Rect, clip: u32) {
+        fn nth<T: Clone>(l: &rf_css::style::List<T>, i: usize) -> Option<T> {
+            l.as_ref().map(|l| l[i % l.len()].clone())
+        }
+        let pixels = match image {
+            Image::None => return,
+            Image::Url(u) => match (self.images)(u) {
+                Some(p) => Some(p),
+                None => return,
+            },
+            Image::Gradient(_) => None,
+        };
+        let (aw, ah) = (area.w(), area.h());
+        let natural = pixels.as_ref().map(|p| (p.w as f32, p.h as f32));
+        let (nw, nh) = natural.unwrap_or((aw, ah));
+        let scaled = |k: f32| (nw * k, nh * k);
+        let (w, h) = match nth(&s.bg_size, i) {
+            None => (nw, nh),
+            Some(BgSize::Cover) => scaled((aw / nw).max(ah / nh)),
+            Some(BgSize::Contain) => scaled((aw / nw).min(ah / nh)),
+            Some(BgSize::Size(w, h)) => {
+                let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+                match (get(&w, aw), get(&h, ah)) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, natural.map_or(ah, |_| w * nh / nw)),
+                    (None, Some(h)) => (natural.map_or(aw, |_| h * nw / nh), h),
+                    (None, None) => (nw, nh),
+                }
+            }
+        };
+        if !(w > 0.0 && h > 0.0) {
+            return;
+        }
+        let (px, py) = nth(&s.bg_position, i).unwrap_or((Len::ZERO, Len::ZERO));
+        let tile = Rect::new(area.x0 + px.resolve(aw - w), area.y0 + py.resolve(ah - h), w, h);
+        let repeat = nth(&s.bg_repeat, i).unwrap_or((true, true));
+        let draw = match (pixels, image) {
+            (Some(pixels), _) => Draw::Image { shape, tile, repeat, pixels },
+            (None, Image::Gradient(g)) => Draw::Gradient { shape, tile, repeat, gradient: g.clone(), current: s.color },
+            _ => return,
+        };
+        self.push(clip, draw);
+    }
+
+    fn matrix(&self, id: Id) -> Matrix {
+        let b = &self.tree.boxes[id];
+        let s = &b.style;
+        if !transformed(s) {
+            return IDENTITY;
+        }
+        let (ox, oy) = (b.x + s.transform_origin.0.resolve(b.w), b.y + s.transform_origin.1.resolve(b.h));
+        let rotate = |deg: f32| {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            [cos, sin, -sin, cos, 0.0, 0.0]
+        };
+        let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
+        if let Some((x, y)) = &s.translate {
+            m = mul(&m, &[1.0, 0.0, 0.0, 1.0, x.resolve(b.w), y.resolve(b.h)]);
+        }
+        m = mul(&mul(&m, &rotate(s.rotate)), &[s.scale.0, 0.0, 0.0, s.scale.1, 0.0, 0.0]);
+        for t in s.transform.iter().flat_map(|l| l.iter()) {
+            let step = match t {
+                Transform::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(b.w), y.resolve(b.h)],
+                Transform::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
+                Transform::Rotate(d) => rotate(*d),
+                Transform::Skew(x, y) => [1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0],
+                Transform::Matrix(m) => *m,
+            };
+            m = mul(&m, &step);
+        }
+        mul(&m, &[1.0, 0.0, 0.0, 1.0, -ox, -oy])
+    }
+}

@@ -1,0 +1,140 @@
+//! Położenia pudełek dla małych stron. Wartości wyliczone ze specyfikacji, okno 800x600.
+
+use rf_css::{Cascade, Sheet, State};
+use rf_dom::NodeId;
+use rf_layout::{Frag, Kind, Tree, layout};
+use rf_text::Fonts;
+use std::rc::Rc;
+
+fn page(html: &str) -> (rf_dom::Document, Tree) {
+    thread_local!(static FONTS: Fonts = Fonts::system());
+    let doc = rf_html::parse(&format!("<!doctype html><style>body{{margin:0;font:10px/20px Arial}}</style>{html}"));
+    let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
+    let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
+    let natural = |n: NodeId| doc.is_html(n, "img").then_some((200.0, 100.0));
+    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural)).unwrap();
+    (doc, tree)
+}
+
+/// Sprawdza `[x, y, szerokość, wysokość]` elementów o podanych identyfikatorach.
+#[track_caller]
+fn check(html: &str, want: &[(&str, [f32; 4])]) {
+    let (doc, tree) = page(html);
+    for (id, rect) in want {
+        let node = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id));
+        let b = tree.boxes.iter().filter(|b| !matches!(b.kind, Kind::Text(_))).find(|b| b.node == node).unwrap_or_else(|| panic!("brak {id}"));
+        let got = [b.x, b.y, b.w, b.h];
+        assert!(got.iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.6), "#{id}: jest {got:?}, ma być {rect:?}\n{html}");
+    }
+}
+
+fn line_texts(html: &str) -> Vec<usize> {
+    let (_, tree) = page(html);
+    let glyphs = |f: &Frag| if let Frag::Text { runs, .. } = f { runs.iter().map(|r| r.glyphs.len()).sum() } else { 0 };
+    tree.boxes.iter().flat_map(|b| &b.lines).map(|l| l.frags.iter().map(glyphs).sum()).collect()
+}
+
+#[test]
+fn bloki_i_marginesy() {
+    check("<div id=a style='width:50%;padding:10px;border:5px solid;height:40px'></div>", &[("a", [0., 0., 430., 70.])]);
+    check("<div id=a style='width:50%;padding:10px;border:5px solid;box-sizing:border-box;margin:0 auto'></div>", &[("a", [200., 0., 400., 30.])]);
+    // Marginesy sąsiadów łączą się, a ujemne odejmują.
+    check("<p style='margin:20px 0'>a<p id=b style='margin:30px 0'>b<p id=c style='margin:-10px 0'>c", &[("b", [0., 70., 800., 20.]), ("c", [0., 110., 800., 20.])]);
+    // Margines pierwszego dziecka wychodzi poza rodzica, chyba że rodzic ma dopełnienie.
+    check("<div id=a><p id=b style='margin:30px 0'>x</p></div><div id=c>y</div>", &[("a", [0., 30., 800., 20.]), ("b", [0., 30., 800., 20.]), ("c", [0., 80., 800., 20.])]);
+    check("<div id=a style='padding:1px'><p id=b style='margin:30px 0'>x</p></div>", &[("a", [0., 0., 800., 82.]), ("b", [1., 31., 798., 20.])]);
+    check("<div id=a style='overflow:hidden'><p style='margin:30px 0'>x</p></div>", &[("a", [0., 0., 800., 80.])]);
+    // Puste pudełko nie rozdziela marginesów.
+    check("<p style='margin:10px 0'>a</p><div style='margin:25px 0'></div><p id=b style='margin:10px 0'>b", &[("b", [0., 55., 800., 20.])]);
+    check("<div id=a style='max-width:300px;min-height:50px;width:900px'></div>", &[("a", [0., 0., 300., 50.])]);
+    check("<div style='height:200px'><div id=a style='height:50%;width:calc(100% - 100px)'></div></div>", &[("a", [0., 0., 700., 100.])]);
+}
+
+#[test]
+fn elementy_plywajace() {
+    let f = "<div id=f style='float:left;width:100px;height:50px'></div>";
+    check(&format!("{f}<p id=p style='margin:0'>tekst</p><div id=c style='clear:both'>x</div>"), &[("f", [0., 0., 100., 50.]), ("p", [0., 0., 800., 20.]), ("c", [0., 50., 800., 20.])]);
+    check(&format!("{f}<div id=b style='overflow:hidden'>x</div>"), &[("b", [100., 0., 700., 20.])]);
+    check("<div style='float:right;width:500px;height:10px'></div><div id=a style='float:left;width:400px;height:10px'></div>", &[("a", [0., 10., 400., 10.])]);
+    check(&format!("<div id=a style='display:flow-root'>{f}</div><div id=b>{}</div>", f.replace("id=f", "")), &[("a", [0., 0., 800., 50.]), ("b", [0., 50., 800., 0.])]);
+    let (_, t) = page(&format!("{f}<p style='margin:0'>tekst"));
+    let x = t.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).find_map(|f| if let Frag::Text { x, .. } = f { Some(*x) } else { None });
+    assert_eq!(x, Some(100.0), "tekst opływa element");
+}
+
+#[test]
+fn wiersze() {
+    // „aaaa” w Arial 10 px ma 22,24 px, a spacja 2,78 px.
+    assert_eq!(line_texts("<div style='width:50px'>aaaa aaaa aaaa</div>"), [9, 4]);
+    assert_eq!(line_texts("<div style='width:30px'>aaaa <b>aa</b>aaaa</div>"), [4, 6]);
+    assert_eq!(line_texts("<div style='width:30px;white-space:nowrap'>aaaa aaaa</div>"), [9]);
+    assert_eq!(line_texts("<pre style='margin:0'>a\n\nbb</pre>"), [1, 0, 2]);
+    assert_eq!(line_texts("<div style='width:20px;overflow-wrap:anywhere'>aaaaaa</div>"), [3, 3]);
+    assert_eq!(line_texts("  a   b <br> c "), [3, 1]);
+    check("<div id=a style='width:50px'>aaaa aaaa aaaa</div>", &[("a", [0., 0., 50., 40.])]);
+    check("<div style='text-align:center'><span id=a style='display:inline-block;width:100px;height:30px'></span></div>", &[("a", [350., 0., 100., 30.])]);
+    check("<div id=a style='float:left'>aaaa <b style='padding:0 5px'>aa</b></div>", &[("a", [0., 0., 46.1, 20.])]);
+    // Obraz stoi na linii bazowej, więc pod nim zostaje miejsce na ogonki liter.
+    check("<div id=a><img id=i></div>", &[("i", [0., 0., 200., 100.]), ("a", [0., 0., 800., 107.])]);
+    check("<div id=a><img id=i style='display:block;max-width:50%;width:1000px;height:auto'></div>", &[("i", [0., 0., 400., 200.]), ("a", [0., 0., 800., 200.])]);
+    // Blok w elemencie śródliniowym.
+    check("<a id=a><div id=b>x</div></a>", &[("a", [0., 0., 800., 20.]), ("b", [0., 0., 800., 20.])]);
+}
+
+#[test]
+fn pozycjonowanie() {
+    let r = |s: &str| format!("<div style='position:relative;width:400px;height:200px;margin:10px;border:1px solid'><div id=a style='position:absolute;{s}'></div></div>");
+    check(&r("right:10px;bottom:20px;width:50px;height:30px"), &[("a", [351., 161., 50., 30.])]);
+    check(&r("inset:10px"), &[("a", [21., 21., 380., 180.])]);
+    check(&r("inset:0;margin:auto;width:100px;height:50px"), &[("a", [161., 86., 100., 50.])]);
+    check(&r("left:50%;width:10%;height:50%"), &[("a", [211., 11., 40., 100.])]);
+    check("<p style='margin:0'>x</p><div id=a style='position:absolute'>aaaa</div><p id=b style='margin:0'>y", &[("a", [0., 20., 22.2, 20.]), ("b", [0., 20., 800., 20.])]);
+    check("<div id=a style='position:relative;top:5px;left:-3px'>x</div><div id=b>y</div>", &[("a", [-3., 5., 800., 20.]), ("b", [0., 20., 800., 20.])]);
+    check("<div style='margin:50px'><div id=a style='position:fixed;right:0;top:0;width:10px;height:10px'></div></div>", &[("a", [790., 0., 10., 10.])]);
+}
+
+#[test]
+fn flex() {
+    let f = |c: &str, i: &str| format!("<div id=c style='display:flex;width:600px;{c}'>{i}</div>");
+    let item = |id: &str, s: &str| format!("<div id={id} style='{s}'></div>");
+    check(&f("", &(item("a", "flex:1;height:10px") + &item("b", "flex:2") + &item("d", "width:150px"))), &[("a", [0., 0., 150., 10.]), ("b", [150., 0., 300., 10.]), ("d", [450., 0., 150., 10.])]);
+    check(&f("gap:20px;justify-content:center;align-items:center;height:100px", &(item("a", "width:100px;height:50px") + &item("b", "width:100px;height:20px"))), &[("a", [190., 25., 100., 50.]), ("b", [310., 40., 100., 20.])]);
+    check(&f("justify-content:space-between", &(item("a", "width:100px") + &item("b", "width:100px") + &item("d", "width:100px"))), &[("b", [250., 0., 100., 0.]), ("d", [500., 0., 100., 0.])]);
+    check(&f("flex-wrap:wrap", &(item("a", "width:400px;height:10px") + &item("b", "width:400px;height:20px"))), &[("b", [0., 10., 400., 20.]), ("c", [0., 0., 600., 30.])]);
+    check(&f("", &(item("a", "width:400px") + &item("b", "width:400px;flex-shrink:3"))), &[("a", [0., 0., 350., 0.]), ("b", [350., 0., 250., 0.])]);
+    check(&f("", &(item("a", "width:50px") + &item("b", "margin-left:auto;width:50px"))), &[("b", [550., 0., 50., 0.])]);
+    check(&f("flex-direction:row-reverse", &(item("a", "width:50px") + &item("b", "width:70px"))), &[("a", [550., 0., 50., 0.]), ("b", [480., 0., 70., 0.])]);
+    check(&f("", &(item("a", "width:50px;order:2") + &item("b", "width:70px"))), &[("a", [70., 0., 50., 0.])]);
+    // Kolumna z `min-height`: środek rozpycha stopkę na dół.
+    check(&f("flex-direction:column;min-height:300px", &(item("a", "height:50px") + &item("b", "flex:1") + &item("d", "height:30px"))), &[("b", [0., 50., 600., 220.]), ("d", [0., 270., 600., 30.])]);
+    // Element nie zwęża się poniżej swojej treści.
+    check("<div style='display:flex;width:30px'><div id=a>aaaa</div><div id=b style='width:50px'></div></div>", &[("a", [0., 0., 22.2, 20.]), ("b", [22.2, 0., 7.8, 20.])]);
+}
+
+#[test]
+fn grid() {
+    let g = |c: &str, n: usize| format!("<div id=c style='display:grid;width:600px;{c}'>{}</div>", (0..n).map(|i| format!("<div id=i{i} style='height:10px'></div>")).collect::<String>());
+    check(&g("grid-template-columns:100px 1fr 2fr;gap:10px", 4), &[("i1", [110., 0., 160., 10.]), ("i2", [280., 0., 320., 10.]), ("i3", [0., 20., 100., 10.]), ("c", [0., 0., 600., 30.])]);
+    check(&g("grid-template-columns:repeat(auto-fill,minmax(180px,1fr))", 4), &[("i1", [200., 0., 200., 10.]), ("i3", [0., 10., 200., 10.])]);
+    check(&g("grid-template-columns:repeat(auto-fit,minmax(100px,1fr))", 2), &[("i1", [300., 0., 300., 10.])]);
+    check(
+        "<div style='display:grid;width:600px;grid:\"h h\" 30px \"s m\" 1fr / 200px 1fr;height:200px'><div id=m style='grid-area:m'></div><div id=h style='grid-area:h'></div><div id=s style='grid-area:s'></div></div>",
+        &[("h", [0., 0., 600., 30.]), ("s", [0., 30., 200., 170.]), ("m", [200., 30., 400., 170.])],
+    );
+    check(
+        "<div style='display:grid;width:300px;grid-template-columns:repeat(3,1fr);grid-auto-rows:20px'><div id=a style='grid-column:2/-1'></div><div id=b style='grid-row:span 2'></div><div id=d></div></div>",
+        &[("a", [100., 0., 200., 20.]), ("b", [0., 20., 100., 40.]), ("d", [100., 20., 100., 20.])],
+    );
+    check(&g("grid-template-columns:100px 100px;justify-content:center;place-items:center;height:50px", 1), &[("i0", [250., 20., 0., 10.])]);
+}
+
+#[test]
+fn tabele() {
+    let t = "<table id=t cellspacing=0 cellpadding=0 width=300><tr><td id=a width=100>x<td id=b>y<tr><td id=c colspan=2 height=50>z</table>";
+    check(t, &[("t", [0., 0., 300., 70.]), ("a", [0., 0., 100., 20.]), ("b", [100., 0., 200., 20.]), ("c", [0., 20., 300., 50.])]);
+    check("<table id=t><tr><td id=a>aaaa<td id=b>aa</table>", &[("a", [2., 2., 24.2, 22.]), ("b", [28.2, 2., 13.1, 22.]), ("t", [0., 0., 43.4, 26.])]);
+    check("<table cellspacing=0 cellpadding=0><tr><td id=a rowspan=2>a<td style='height:30px'>b<tr><td id=d style='height:40px'>c</table>", &[("a", [0., 0., 5.6, 70.]), ("d", [5.6, 30., 5.6, 40.])]);
+    check("<style>table{border-collapse:collapse}td{border:1px solid;padding:0;width:50px}</style><table id=t><tr><td id=a>a<td id=b>b</table>", &[("a", [0., 0., 52., 22.]), ("b", [51., 0., 52., 22.]), ("t", [0., 0., 103., 22.])]);
+    check("<table id=t cellspacing=0 cellpadding=0 style='width:200px'><caption id=c>podpis</caption><tr><td id=a>x</table>", &[("c", [0., 0., 200., 20.]), ("a", [0., 20., 200., 20.])]);
+    check("<table width=100% cellspacing=0 cellpadding=0><tr><td id=a width=25%>x<td id=b>y</table>", &[("a", [0., 0., 200., 20.]), ("b", [200., 0., 600., 20.])]);
+}

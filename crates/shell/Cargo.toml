@@ -1,0 +1,13 @@
+[package]
+name = "rustafari"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rf-engine.workspace = true
+rf-text.workspace = true
+rf-net.workspace = true
+image.workspace = true
+winit.workspace = true
+softbuffer.workspace = true

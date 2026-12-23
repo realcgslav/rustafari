@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+rf-dom = { path = "crates/dom" }
+rf-html = { path = "crates/html" }
+rf-css = { path = "crates/css" }
+rf-layout = { path = "crates/layout" }
+rf-text = { path = "crates/text" }
+rf-render = { path = "crates/render" }
+rf-net = { path = "crates/net" }
+rf-js = { path = "crates/js" }
+rf-engine = { path = "crates/engine" }
+
+# Oddaje gotowy obraz systemowi okien bez GPU. Pomiar w docs/EKSPERYMENTY.md.
+softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
+winit = "0.30"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+swash = "0.2"
+fontdb = "0.24"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+flate2 = "1"
+encoding_rs = "0.8"
+
+# Zależności kompilujemy z optymalizacją także w dev: dekodery i rasteryzacja
+# fontów w trybie debug są za wolne, by dało się wygodnie pracować.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
