@@ -358,7 +358,14 @@ impl Builder<'_> {
                             left: if *first { s.border_left_width } else { 0.0 },
                             right: if *last { s.border_right_width } else { 0.0 },
                         };
-                        self.decorate(s, shape.normalize(), edges, Edges::default(), self.clip_of[*owner], false);
+                        // Tło układa się na całym elemencie, jakby jego kawałki z kolejnych wierszy leżały obok siebie.
+                        let whole = (s.bg_image.is_some() && !(*first && *last)).then(|| {
+                            let parts = b.lines.iter().enumerate().flat_map(|(i, l)| l.frags.iter().map(move |f| (i, f)));
+                            let parts = parts.filter_map(|(i, f)| if let Frag::Box { owner: o, w, .. } = f { (o == owner).then_some((i, *w)) } else { None });
+                            let (before, total) = parts.fold((0.0, 0.0), |(b, t), (i, w)| (if i < li { b + w } else { b }, t + w));
+                            Rect::new(x - before, *y, total, *h)
+                        });
+                        self.decorate(s, shape.normalize(), [edges, Edges::default()], self.clip_of[*owner], false, whole);
                         self.frame(s, shape.normalize(), edges, self.clip_of[*owner]);
                     }
                     Frag::Text { owner, x, y, w, .. } => self.paint_text(id, li, fi, *owner, (*x, *y, *w)),
@@ -430,7 +437,7 @@ impl Builder<'_> {
             return;
         }
         let (shape, style) = (self.shape(id, BgBox::Border), b.style.clone());
-        self.decorate(&style, shape, b.border, b.padding, clip, self.canvas == Some(id));
+        self.decorate(&style, shape, [b.border, b.padding], clip, self.canvas == Some(id), None);
         // Wspólne krawędzie maluje raz cała tabela.
         self.frame(&style, shape, if b.merged { Edges::default() } else { b.border }, clip);
         if b.kind == Kind::Replaced
@@ -454,8 +461,8 @@ impl Builder<'_> {
         }
     }
 
-    /// Cienie i tło.
-    fn decorate(&mut self, s: &Style, outer: Shape, border: Edges, padding: Edges, clip: u32, canvas: bool) {
+    /// Cienie i tło. `whole` to obszar, na którym układa się obraz tła, gdy pudełko jest tylko kawałkiem elementu.
+    fn decorate(&mut self, s: &Style, outer: Shape, [border, padding]: [Edges; 2], clip: u32, canvas: bool, whole: Option<Rect>) {
         // Fragmenty śródliniowe nie mają własnej grupy, więc lepiej pominąć ikonę niż pokazać pełny prostokąt.
         if !s.visible || s.display == style::Display::Inline && masked(s) {
             return;
@@ -482,7 +489,7 @@ impl Builder<'_> {
             }
             for (i, image) in s.bg_image.as_deref().unwrap_or_default().iter().enumerate().rev() {
                 let tiles = Tiles { position: &s.bg_position, size: &s.bg_size, repeat: &s.bg_repeat };
-                self.paint_tiles(&tiles, i, image, shape, area(s.bg_origin).rect, s.color, clip);
+                self.paint_tiles(&tiles, i, image, shape, whole.unwrap_or(area(s.bg_origin).rect), s.color, clip);
             }
         }
         for sh in shadows.iter().filter(|sh| sh.inset) {

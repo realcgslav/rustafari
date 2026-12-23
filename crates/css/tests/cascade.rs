@@ -1,7 +1,7 @@
 use rf_css::{
     Cascade, Color, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
-    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, Size, Track},
+    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Size, Track},
 };
 use rf_dom::{Document, NodeId};
 use std::rc::Rc;
@@ -211,4 +211,15 @@ fn svg_i_maski() {
     // Dziecko nie dziedziczy maski, ale dziedziczy wypełnienie.
     let s = style("<div><i id=t>", "div { mask-image: url(b.svg); fill: red }");
     assert_eq!((&s.rare.mask_image, &s.rare.fill), (&None, &Fill::Paint(Paint::Color(RED))));
+}
+
+/// `em` w `line-height` to pismo elementu, także gdy `font-size` stoi dalej. Skrót `font` zeruje tylko wcześniejsze wartości.
+#[test]
+fn wysokosc_wiersza() {
+    let lh = |css: &str| style("<p id=t>", css).line_height.clone();
+    assert_eq!(lh("p { line-height: 1.5em } #t { font-size: 10px }"), LineHeight::Px(15.0));
+    assert_eq!(lh("p { line-height: 3; font: 10px/2em serif }"), LineHeight::Px(20.0));
+    assert_eq!(lh("p { line-height: 3; font: 10px serif }"), LineHeight::Normal);
+    assert_eq!(lh("p { font: 10px serif; line-height: 3 }"), LineHeight::Number(3.0));
+    assert_eq!(lh("p { line-height: 3; font: błąd }"), LineHeight::Number(3.0));
 }

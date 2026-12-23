@@ -266,11 +266,13 @@ impl Cascade {
         let reverts = |d: &Matched| d.value.eq_ignore_ascii_case("revert") || d.value.eq_ignore_ascii_case("revert-layer");
         let base = decls.iter().any(|d| reverts(d) && !d.name.starts_with("--")).then(|| self.apply_all(&decls[..own], own, parent, quirks));
         // Najpierw font, bo od niego zależy `em` we wszystkich innych właściwościach.
+        // Skrót `font` zeruje `line-height` podane przed nim.
+        let mut shorthand = 0;
         for font in [true, false] {
             let em = if font { parent.font_size } else { s.font_size };
             let units = Units { em, rem: self.root_font_size, viewport: self.viewport };
             let cx = Context { units, parent };
-            for d in decls.iter().filter(|d| !d.name.starts_with("--")) {
+            for (i, d) in decls.iter().enumerate().filter(|(_, d)| !d.name.starts_with("--")) {
                 let lower;
                 let name = if d.name.bytes().any(|b| b.is_ascii_uppercase()) {
                     lower = d.name.to_ascii_lowercase();
@@ -278,9 +280,10 @@ impl Cascade {
                 } else {
                     d.name
                 };
-                if style::is_font(name) != font {
+                if style::is_font(name) != font || name == "line-height" && i < shorthand {
                     continue;
                 }
+                let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
                 if let Some(base) = base.as_ref().filter(|_| reverts(d)) {
                     style::apply(&mut s, name, "inherit", &Context { units, parent: base });
                 } else if d.value.contains("var(") || d.value.contains("env(") {
@@ -292,6 +295,12 @@ impl Cascade {
                     }
                 } else if style::apply(&mut s, name, d.value, &cx).is_none() && quirks == Quirks::Full && unitless(name, d.value) {
                     style::apply(&mut s, name, &format!("{}px", d.value), &cx);
+                }
+                // Niezmieniona wartość oznacza, że skrót był niepoprawny.
+                match old {
+                    Some(old) if matches!(s.line_height, LineHeight::Px(v) if v.is_nan()) => s.line_height = old,
+                    Some(_) => shorthand = i,
+                    None => {}
                 }
             }
             if font {

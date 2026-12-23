@@ -263,12 +263,16 @@ impl Layout<'_> {
                 match s.width {
                     Size::MinContent => (a, a),
                     Size::MaxContent => (b, b),
-                    // Procent szerokości nie może wymusić minimum dla elementów, które da się ścisnąć.
-                    Size::Len(_) if self.tree.boxes[id].kind == Kind::Replaced => (0.0, b),
                     _ => (a, b),
                 }
             }
         };
+        // Procent szerokości nie może wymusić minimum dla obrazów i pól, które da się ścisnąć.
+        let percent = |z: &Size| matches!(z, Size::Len(l) if l.has_percent());
+        let b = &self.tree.boxes[id];
+        if (b.kind == Kind::Replaced || b.natural.is_some()) && (percent(&s.width) || percent(&s.max_width)) {
+            min = 0.0;
+        }
         if let Some(m) = fixed(self, &s.max_width) {
             (min, max) = (min.min(m), max.min(m));
         }

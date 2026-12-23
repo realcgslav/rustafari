@@ -542,7 +542,7 @@ pub struct Context<'a> {
 
 /// Czy właściwość trzeba zastosować przed innymi, bo zależy od niej jednostka `em`.
 pub fn is_font(name: &str) -> bool {
-    name.starts_with("font") || name == "line-height"
+    name.starts_with("font")
 }
 
 /// Stosuje deklarację. `None` oznacza niepoprawną wartość: styl zostaje bez zmian.

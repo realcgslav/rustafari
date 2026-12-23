@@ -66,6 +66,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6179 z 7698 (80%) | marginesy w siatce i flexie, linie bazowe, wysokość wiersza jak w Chromium |
 | 23.12.2026 | 6323 z 7698 (82%) | wspólne krawędzie tabel (`border-collapse`) od nowa |
 | 23.12.2026 | 6355 z 7698 (83%) | SVG i maski CSS |
+| 23.12.2026 | 6357 z 7698 (83%) | `em` w wysokości wiersza, ściskane obrazy, tło łamane na wiersze |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -74,12 +75,12 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
 | Hacker News | 731 | 94,7% | 97,7% |
-| Wikipedia, „Polska” | 17 174 | 3,8% | 91,8% |
+| Wikipedia, „Polska” | 17 174 | 19,1% | 94,5% |
 | MDN, `display` | 1 848 | 4,3% | 48,4% |
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. MDN psuje głównie brak Shadow DOM i fontów ze strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** silnik JavaScript, SVG i maski CSS, fonty ze stron i ciasteczka, formularze i karty.
+**W toku:** silnik JavaScript, fonty ze stron i ciasteczka, formularze i karty.
 
 ## Co już jest
 
