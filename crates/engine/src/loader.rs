@@ -1,6 +1,6 @@
 //! Pobieranie i dekodowanie w tle.
 
-use rf_net::{Client, Response, Url};
+use rf_net::{Client, Request, Response, Url};
 use rf_render::Pixels;
 use std::{
     collections::VecDeque,
@@ -29,7 +29,7 @@ pub enum Done {
 }
 
 pub enum Job {
-    Document(Url),
+    Document(Request),
     Sheet { slot: u32, url: Url },
     Image(Url),
     /// Adres i jego zapis z arkusza.
@@ -38,7 +38,8 @@ pub enum Job {
 
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<(u64, Job)>,
+    /// Numer nawigacji, adres strony i zadanie.
+    jobs: VecDeque<(u64, Url, Job)>,
     idle: usize,
     threads: usize,
 }
@@ -65,16 +66,21 @@ impl Loader {
         Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), wake: Box::new(wake) }), tx, events }
     }
 
-    pub fn open(&self, page: u64, url: Url) {
+    /// Otwiera stronę spod adresu albo z pełnego żądania, np. formularza.
+    pub fn open(&self, page: u64, request: impl Into<Request>) {
+        let request = request.into();
         // Porzucona strona nie może opóźniać nowej.
         self.shared.queue.lock().unwrap().jobs.clear();
-        self.push(page, Job::Document(url));
+        self.push(page, &request.url.clone(), Job::Document(request));
     }
 
-    pub(crate) fn push(&self, page: u64, job: Job) {
+    /// `from` to adres strony, która zamawia.
+    pub(crate) fn push(&self, page: u64, from: &Url, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
         // Style decydują o pierwszej klatce, więc wyprzedzają obrazy.
-        if matches!(job, Job::Image(_)) { q.jobs.push_back((page, job)) } else { q.jobs.push_front((page, job)) }
+        let late = matches!(job, Job::Image(_));
+        let item = (page, from.clone(), job);
+        if late { q.jobs.push_back(item) } else { q.jobs.push_front(item) }
         if q.idle < q.jobs.len() && q.threads < THREADS {
             q.threads += 1;
             let (shared, tx) = (self.shared.clone(), self.tx.clone());
@@ -97,7 +103,7 @@ impl Loader {
 
 fn work(s: &Shared, tx: &Sender<Event>) {
     loop {
-        let (page, job) = {
+        let (page, from, job) = {
             let mut q = s.queue.lock().unwrap();
             loop {
                 if let Some(j) = q.jobs.pop_front() {
@@ -108,16 +114,17 @@ fn work(s: &Shared, tx: &Sender<Event>) {
                 q.idle -= 1;
             }
         };
-        let ok = |url: &Url| s.client.get(url).ok().filter(|r| r.status < 400);
+        let send = |r: Request| s.client.send(r).ok().filter(|r| r.status < 400);
+        let ok = |url: &Url| send(Request::part(url.clone(), &from));
         let done = match job {
-            Job::Document(url) => Done::Document(s.client.get(&url).map_err(|e| e.to_string())),
+            Job::Document(request) => Done::Document(s.client.send(request).map_err(|e| e.to_string())),
             Job::Sheet { slot, url } => {
                 let r = ok(&url);
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
             Job::Image(url) => Done::Image { pixels: ok(&url).and_then(|r| safely(|| pixels(&r.body))).map(Arc::new), url: url.to_string() },
-            Job::Font(url, key) => Done::Font { data: ok(&url).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
+            Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
         };
         if tx.send(Event { page, done }).is_err() {
             return;

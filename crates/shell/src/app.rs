@@ -1,7 +1,7 @@
 //! Okno, zdarzenia i nawigacja.
 
 use crate::ui::{self, Bar, Look};
-use rf_engine::{Frame, Glyphs, Loader, Page};
+use rf_engine::{Frame, Glyphs, Loader, Page, Request};
 use rf_net::Url;
 use rf_text::Fonts;
 use std::{
@@ -30,6 +30,8 @@ struct App {
     /// Numer nawigacji i adres, na który czekamy.
     turn: u64,
     pending: Option<Url>,
+    /// Strona, która prowadzi do następnej. Brak oznacza adres wpisany przez człowieka.
+    from: Option<Url>,
     /// Zaplanowane przejście z `<meta http-equiv="refresh">`.
     refresh: Option<(Instant, Url)>,
     history: Vec<(Url, f32)>,
@@ -54,6 +56,7 @@ pub fn run(start: Option<&str>) {
         page: None,
         turn: 0,
         pending: None,
+        from: None,
         refresh: None,
         history: Vec::new(),
         at: 0,
@@ -109,12 +112,16 @@ impl App {
     }
 
     fn load(&mut self) {
+        self.request(false);
+    }
+
+    fn request(&mut self, reload: bool) {
         let url = self.history[self.at].0.clone();
         self.turn += 1;
         self.refresh = None;
         self.bar = Bar { text: url.to_string(), ..Bar::default() };
         self.pending = Some(url.clone());
-        self.loader.open(self.turn, url);
+        self.loader.open(self.turn, Request { from: self.from.take(), reload, ..url.into() });
         self.redraw_ui();
     }
 
@@ -132,7 +139,7 @@ impl App {
             "forward" => self.go(1),
             "reload" if !self.history.is_empty() => {
                 self.history[self.at].1 = self.scroll;
-                self.load();
+                self.request(true);
             }
             "field" => {
                 self.bar.focus();
@@ -154,6 +161,7 @@ impl App {
                     // Strona pośrednia nie pojawia się na ekranie ani w historii.
                     Some((0.0, to)) => {
                         self.history[self.at] = (to, 0.0);
+                        self.from = page.map(|p| p.url);
                         self.load();
                         continue;
                     }
@@ -280,6 +288,7 @@ impl App {
                 self.scroll_by(y - self.scroll);
             }
         } else if url.is_http() || url.scheme == "file" && self.page.as_ref().is_some_and(|p| p.url.scheme == "file") {
+            self.from = self.page.as_ref().map(|p| p.url.clone());
             self.open(url);
         }
     }

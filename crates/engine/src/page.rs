@@ -134,7 +134,7 @@ impl Page {
 
     fn request(&mut self, slot: u32, url: Url, loader: &Loader) {
         self.waiting += 1;
-        loader.push(self.id, Job::Sheet { slot, url });
+        loader.push(self.id, &self.url, Job::Sheet { slot, url });
     }
 
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
@@ -277,7 +277,7 @@ impl Page {
             {
                 self.images.insert(key, None);
                 self.waiting += 1;
-                l.push(self.id, Job::Image(u));
+                l.push(self.id, &self.url, Job::Image(u));
             }
         }
         if let Some(l) = loader {
@@ -296,7 +296,7 @@ impl Page {
             match Url::parse(&key).filter(|u| self.allowed(u)) {
                 Some(u) => {
                     self.waiting += 1;
-                    loader.push(self.id, Job::Font(u, key.to_string()));
+                    loader.push(self.id, &self.url, Job::Font(u, key.to_string()));
                 }
                 None => {
                     fonts.loaded(&key, None);
