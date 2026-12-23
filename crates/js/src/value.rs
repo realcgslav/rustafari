@@ -73,6 +73,9 @@ impl Value {
     pub const fn obj(o: ObjId) -> Value {
         Value(OBJ << SHIFT | o.0 as u64)
     }
+    pub(crate) fn obj_or_null(o: ObjId) -> Value {
+        if o.is_none() { Value::NULL } else { Value::obj(o) }
+    }
     #[inline(always)]
     pub const fn str(s: StrId) -> Value {
         Value(STR << SHIFT | s.0 as u64)

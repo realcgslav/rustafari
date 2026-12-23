@@ -59,7 +59,7 @@ impl BigInt {
     pub fn bytes(&self) -> usize {
         self.mag.len() * 4
     }
-    fn bits(&self) -> usize {
+    pub fn bits(&self) -> usize {
         self.mag.last().map_or(0, |t| self.mag.len() * 32 - t.leading_zeros() as usize)
     }
     /// Najbliższa liczba zmiennoprzecinkowa, remisy do parzystej.

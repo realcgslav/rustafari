@@ -122,6 +122,7 @@ struct FnState {
     rest_reg: Option<R>,
     mapped: bool,
     param_slots: Vec<u16>,
+    module_scope: Option<Rc<ScopeInfo>>,
 }
 
 pub struct Compiler<'a> {
@@ -217,6 +218,7 @@ impl FnState {
             rest_reg: None,
             mapped: false,
             param_slots: Vec::new(),
+            module_scope: None,
         }
     }
     /// Czy na zewnątrz nie ma żadnej funkcji, czyli `var` z `eval` są globalne.
@@ -402,11 +404,10 @@ impl Compiler<'_> {
         }
         f.ops.shrink_to_fit();
         f.positions.shrink_to_fit();
-        let ic = |key| Cell::new(Ic { key, shape: NONE, holder: ObjId::NONE, slot: 0, extra: 0 });
         Ok(Code {
             ops: f.ops,
             consts: f.consts,
-            ics: f.ics.into_iter().map(ic).collect(),
+            ics: f.ics.into_iter().map(|k| Cell::new(Ic::new(k))).collect(),
             funcs: f.funcs,
             handlers: f.handlers,
             evals: f.evals,
@@ -419,10 +420,14 @@ impl Compiler<'_> {
             nparams: f.nparams,
             strict: f.func.strict,
             derived: f.func.kind == FnKind::DerivedCtor,
+            is_async: f.func.is_async,
+            is_gen: f.func.is_gen,
+            is_eval: self.eval_vars,
             args_reg: f.args_reg,
             rest_reg: f.rest_reg,
             mapped_args: f.mapped,
             param_slots: f.param_slots,
+            module_scope: f.module_scope,
             marked: Cell::new(0),
             used: Cell::new(0),
         })
@@ -768,6 +773,10 @@ impl Compiler<'_> {
         let body = self.ast.items(f.body).to_vec();
         self.with_dispose(f.param_scope, |c| {
             c.hoist_functions(&body, true)?;
+            if c.script.is_module {
+                c.fs.module_scope = c.fs.scopes.last().and_then(|s| s.info.clone());
+                c.emit(Op::GenStart);
+            }
             c.statements(&body)
         })?;
         self.emit(Op::Return { src: comp });
@@ -2181,14 +2190,13 @@ impl Compiler<'_> {
             }
             Node::SuperCall(args) => {
                 let spread = self.has_spread(args);
+                // Rejestry za argumentami przejmuje wywołana funkcja, więc te dwa
+                // muszą leżeć przed nimi.
+                let (active, r) = (self.tmp()?, self.tmp()?);
                 let base = self.regs(if spread { 3 } else { 2 + args.len })?;
                 self.pseudo(atoms::active_fn, base);
                 self.pseudo(atoms::new_target, base + 1);
-                // Pola inicjalizuje funkcja, w której stoi `super()`, więc jej kopia
-                // musi przetrwać wywołanie.
-                let active = self.tmp()?;
                 self.mov(active, base);
-                let r = self.tmp()?;
                 self.args(args, base, spread)?;
                 self.at(n);
                 self.emit(if spread {
@@ -3115,9 +3123,9 @@ impl Compiler<'_> {
             // Domyślny konstruktor piszemy wprost w bajtkodzie.
             let f = self.synthetic(kind, name);
             let code = self.nested(f, Ctx::default(), |c| {
+                let active = c.tmp()?;
                 let base = c.regs(3)?;
                 if derived {
-                    let active = c.tmp()?;
                     c.fs.rest_reg = Some(base + 2);
                     c.emit(Op::LoadCallee { dst: base });
                     c.emit(Op::LoadNewTarget { dst: base + 1 });

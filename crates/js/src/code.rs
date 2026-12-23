@@ -29,8 +29,9 @@ pub enum Op {
     StoreEnv { src: R, depth: u16, slot: u16 },
     StoreEnvChecked { src: R, depth: u16, slot: u16 },
     LoadImport { dst: R, depth: u16, slot: u16 },
-    /// Nowe środowisko z `n` niezainicjalizowanymi zmiennymi.
-    PushEnv { n: u16 },
+    /// Nowe środowisko: `undef` zmiennych o wartości undefined, reszta (do `n`)
+    /// jeszcze niezainicjalizowana.
+    PushEnv { n: u16, undef: u16 },
     PopEnv { n: u16 },
     /// Świeża kopia środowiska na kolejny obieg pętli.
     CopyEnv,
@@ -180,6 +181,8 @@ pub enum Op {
     ForInStart { dst: R, src: R },
     ForInNext { dst: R, it: R },
 
+    /// Koniec wstępu generatora (parametry) albo modułu (deklaracje funkcji):
+    /// ramka zostaje wstrzymana do pierwszego wznowienia.
     GenStart,
     /// Za nią stoi `Jump` do ścieżki `return()`.
     Yield { dst: R, src: R },
@@ -192,8 +195,11 @@ pub enum Op {
 
     /// Zasoby `using`: `list` to tablica do zwolnienia.
     AddResource { is_async: bool, list: R, val: R },
-    /// Krok zwalniania; w `Ext` rejestr trwającego wyjątku. Dalej `Jump` po skończeniu.
-    DisposeNext { dst: R, list: R, err: R },
+    /// Zwalnia ostatni zasób listy. Dalej `Jump` wykonywany, gdy lista jest pusta.
+    DisposeNext { dst: R, list: R },
+    /// Wyjątek przy zwalnianiu: zastępuje stan `kind`/`val` bloku `finally`, a
+    /// trwający już wyjątek trafia do środka SuppressedError.
+    Suppress { err: R, kind: R, val: R },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,8 +247,16 @@ pub struct Ic {
     /// Obiekt z łańcucha prototypów trzymający wartość; brak oznacza sam obiekt.
     pub holder: ObjId,
     pub slot: u32,
-    /// Przy odczycie z prototypu: `Heap::proto_epoch`. Przy zapisie: klasa po dodaniu pola.
-    pub extra: u32,
+    /// `Heap::proto_epoch`, przy którym sprawdzono łańcuch prototypów.
+    pub epoch: u32,
+    /// Przy zapisie: klasa po dodaniu pola.
+    pub next: u32,
+}
+
+impl Ic {
+    pub fn new(key: PropKey) -> Ic {
+        Ic { key, shape: NONE, holder: ObjId::NONE, slot: 0, epoch: 0, next: NONE }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -302,6 +316,7 @@ pub struct TemplateLit {
     pub pos: u32,
 }
 
+#[derive(Default)]
 pub struct Code {
     pub ops: Vec<Op>,
     pub consts: Vec<Value>,
@@ -319,11 +334,17 @@ pub struct Code {
     pub nparams: u16,
     pub strict: bool,
     pub derived: bool,
+    pub is_async: bool,
+    pub is_gen: bool,
+    /// Program z `eval`: jego zmienne globalne można usuwać.
+    pub is_eval: bool,
     /// Rejestr obiektu `arguments` i tablicy reszty parametrów.
     pub args_reg: Option<R>,
     pub rest_reg: Option<R>,
     pub mapped_args: bool,
     pub param_slots: Vec<u16>,
+    /// Zmienne najwyższego poziomu modułu.
+    pub module_scope: Option<Rc<ScopeInfo>>,
     pub marked: Cell<u32>,
     /// Numer odśmiecania, przy którym funkcja ostatnio działała.
     pub used: Cell<u32>,
@@ -373,6 +394,7 @@ impl Code {
             let ic = ic.get();
             m.key(ic.key);
             m.shape(ic.shape, h);
+            m.shape(ic.next, h);
             if ic.shape != NONE {
                 m.obj(ic.holder);
             }
@@ -384,6 +406,7 @@ impl Code {
             l.keys.iter().for_each(|&k| m.key(k));
             m.shape(l.shape.get(), h);
         }
+        trace_scope(&self.module_scope, m);
         for t in &self.templates {
             m.values(&t.raw);
             m.values(&t.cooked);
@@ -462,6 +485,8 @@ pub struct Template {
     pub pinned: bool,
     /// Konstruktor klasy: nie wolno go wywołać bez `new`.
     pub is_class: bool,
+    /// Co wolno `eval` wewnątrz tej funkcji (`super`, `new.target`).
+    pub ctx: Ctx,
     marked: Cell<u32>,
 }
 
@@ -478,6 +503,7 @@ impl Template {
             code: RefCell::new(None),
             pinned: false,
             is_class: false,
+            ctx: Ctx::default(),
             marked: Cell::new(0),
         }
     }
