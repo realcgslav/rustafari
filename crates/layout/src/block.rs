@@ -23,6 +23,9 @@ pub struct Layout<'a> {
     /// Elementy, których treść środkujemy w pionie.
     pub(crate) buttons: HashSet<NodeId>,
     pub(crate) anchors: HashMap<Id, Anchor>,
+    /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
+    pub(crate) merged: HashMap<Id, Edges>,
+    pub(crate) rules: HashMap<Id, crate::table::Rules>,
 }
 
 /// Początek i koniec w jednej osi. Brak wartości to krawędź kontenera.
@@ -119,7 +122,11 @@ impl Layout<'_> {
             return Default::default();
         }
         let s = &b.style;
-        let border = Edges { top: s.border_top_width, right: s.border_right_width, bottom: s.border_bottom_width, left: s.border_left_width };
+        let border = if b.merged {
+            self.merged[&id]
+        } else {
+            Edges { top: s.border_top_width, right: s.border_right_width, bottom: s.border_bottom_width, left: s.border_left_width }
+        };
         // Tabela ze scalonymi krawędziami nie ma dopełnienia.
         let merged = b.kind == Kind::Table && s.border_collapse;
         let p = |l: &Len| if merged { 0.0 } else { l.resolve(base).max(0.0) };

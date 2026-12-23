@@ -38,6 +38,11 @@ fn line_texts(html: &str) -> Vec<usize> {
 fn bloki_i_marginesy() {
     check("<div id=a style='width:50%;padding:10px;border:5px solid;height:40px'></div>", &[("a", [0., 0., 430., 70.])]);
     check("<div id=a style='width:50%;padding:10px;border:5px solid;box-sizing:border-box;margin:0 auto'></div>", &[("a", [200., 0., 400., 30.])]);
+    // Wspólna krawędź: szersza wygrywa, a komórki dostają po połowie. Liczby zmierzone w Chromium.
+    check(
+        "<table style='border-collapse:collapse'><td id=a style='border:4px solid;padding:0;width:50px'>x<td id=b style='border:2px solid;padding:0;width:50px'>x</table>",
+        &[("a", [2., 2., 54., 24.]), ("b", [56., 2., 53., 24.])],
+    );
     // Margines dziecka zostaje w elemencie siatki albo flexa, nawet gdy dziecko jest puste.
     check("<div style='display:grid'><div id=a><div style='margin:24px 0'></div></div></div>", &[("a", [0., 0., 800., 24.])]);
     check("<div style='display:flex'><div id=a><p id=b style='margin:10px 0'>x</p></div></div>", &[("a", [0., 0., 5., 40.]), ("b", [0., 10., 5., 20.])]);
@@ -140,7 +145,7 @@ fn tabele() {
     check(t, &[("t", [0., 0., 300., 70.]), ("a", [0., 0., 100., 20.]), ("b", [100., 0., 200., 20.]), ("c", [0., 20., 300., 50.])]);
     check("<table id=t><tr><td id=a>aaaa<td id=b>aa</table>", &[("a", [2., 2., 24.2, 22.]), ("b", [28.2, 2., 13.1, 22.]), ("t", [0., 0., 43.4, 26.])]);
     check("<table cellspacing=0 cellpadding=0><tr><td id=a rowspan=2>a<td style='height:30px'>b<tr><td id=d style='height:40px'>c</table>", &[("a", [0., 0., 5.6, 70.]), ("d", [5.6, 30., 5.6, 40.])]);
-    check("<style>table{border-collapse:collapse}td{border:1px solid;padding:0;width:50px}</style><table id=t><tr><td id=a>a<td id=b>b</table>", &[("a", [0., 0., 52., 22.]), ("b", [51., 0., 52., 22.]), ("t", [0., 0., 103., 22.])]);
+    check("<style>table{border-collapse:collapse}td{border:1px solid;padding:0;width:50px}</style><table id=t><tr><td id=a>a<td id=b>b</table>", &[("a", [0.5, 0.5, 51., 21.]), ("b", [51.5, 0.5, 51., 21.]), ("t", [0., 0., 103., 22.])]);
     check("<table id=t cellspacing=0 cellpadding=0 style='width:200px'><caption id=c>podpis</caption><tr><td id=a>x</table>", &[("c", [0., 0., 200., 20.]), ("a", [0., 20., 200., 20.])]);
     check("<table width=100% cellspacing=0 cellpadding=0><tr><td id=a width=25%>x<td id=b>y</table>", &[("a", [0., 0., 200., 20.]), ("b", [200., 0., 600., 20.])]);
 }

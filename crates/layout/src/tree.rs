@@ -1,12 +1,12 @@
 //! Drzewo pudełek: DOM i style zamienione na strukturę, którą da się układać.
 
 use rf_css::{
-    Cascade, Len, Pseudo, State, Style,
+    Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
-    style::{Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
+    style::{BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns};
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 pub type Id = usize;
 
@@ -75,10 +75,26 @@ pub struct Box {
     pub(crate) intrinsic: Option<(f32, f32)>,
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
+    /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
+    pub merged: bool,
+}
+
+/// Odcinek wspólnej krawędzi komórek. Położenie liczone od rogu tabeli.
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub horizontal: bool,
+    pub style: BorderStyle,
+    pub color: Color,
 }
 
 pub struct Tree {
     pub boxes: Vec<Box>,
+    /// Linie tabel z `border-collapse`.
+    pub rules: HashMap<Id, Vec<Rule>>,
     pub root: Id,
 }
 
@@ -142,7 +158,7 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
     let mut out = Vec::new();
     b.element(html, style, &mut out);
     let root = *out.first()?;
-    let mut tree = Tree { boxes: b.boxes, root };
+    let mut tree = Tree { boxes: b.boxes, rules: HashMap::new(), root };
     if tree.boxes[root].kind == Kind::Inline {
         tree.boxes[root].kind = Kind::Lines;
     }
@@ -174,6 +190,7 @@ impl Builder<'_> {
             natural: None,
             intrinsic: None,
             item: false,
+            merged: false,
         });
         self.boxes.len() - 1
     }
@@ -559,7 +576,7 @@ impl Builder<'_> {
     }
 
     fn view<T>(&mut self, f: impl FnOnce(&Tree) -> T) -> T {
-        let tree = Tree { boxes: std::mem::take(&mut self.boxes), root: 0 };
+        let tree = Tree { boxes: std::mem::take(&mut self.boxes), rules: HashMap::new(), root: 0 };
         let r = f(&tree);
         self.boxes = tree.boxes;
         r

@@ -10,7 +10,7 @@ use rf_css::{
 };
 use rf_layout::{Edges, Frag, Id, Kind, Tree, spec};
 use rf_text::{Fonts, Run};
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 /// Przekształcenie afiniczne w kolejności z CSS: a, b, c, d, e, f.
 pub type Matrix = [f32; 6];
@@ -74,6 +74,8 @@ struct Builder<'a> {
     /// Poziom `z-index` pudełek malowanych poza zwykłą kolejnością.
     level: Vec<Option<i32>>,
     canvas: Option<Id>,
+    /// Pozycjonowane części tabel ze wspólnymi krawędziami. Ich tło zakrywa linie, więc trzeba je tam powtórzyć.
+    ruled: HashMap<Id, Id>,
 }
 
 pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
@@ -88,7 +90,16 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         decorated: vec![None; n],
         level: vec![None; n],
         canvas: None,
+        ruled: HashMap::new(),
     };
+    for &table in tree.rules.keys() {
+        let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
+        let groups = parts(&[table]);
+        let rows = parts(&groups);
+        let cells = parts(&rows);
+        let moved = groups.iter().chain(&rows).chain(&cells).filter(|&&i| tree.boxes[i].style.position != Position::Static);
+        b.ruled.extend(moved.map(|&i| (i, table)));
+    }
     // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
     let root = tree.root;
     let color = |id: Id| tree.boxes[id].style.bg_color.resolve(tree.boxes[id].style.color);
@@ -241,6 +252,36 @@ impl Builder<'_> {
                 self.blocks(c);
             }
         }
+        if tree.rules.contains_key(&id) {
+            self.paint_rules(id, None);
+        } else if let Some(&table) = self.ruled.get(&id) {
+            self.paint_rules(table, Some(id));
+        }
+    }
+
+    /// Wspólne krawędzie tabeli, nad tłem komórek i pod ich treścią. `part` ogranicza je do okolicy jednej części.
+    fn paint_rules(&mut self, id: Id, part: Option<Id>) {
+        let tree = self.tree;
+        let b = &tree.boxes[id];
+        let Some(rules) = tree.rules.get(&id).filter(|_| b.style.visible) else { return };
+        for r in rules.iter().filter(|r| r.color.a > 0) {
+            let widths = if r.horizontal { [r.h, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, r.w] };
+            // We wspólnych krawędziach `inset` wygląda jak `ridge`, a `outset` jak `groove`.
+            let style = match r.style {
+                BorderStyle::Inset => BorderStyle::Ridge,
+                BorderStyle::Outset => BorderStyle::Groove,
+                s => s,
+            };
+            let mut outer = Rect::new(b.x + r.x, b.y + r.y, r.w, r.h);
+            if let Some(p) = part.map(|p| &tree.boxes[p]) {
+                let (x, y) = if r.horizontal { (r.h, r.h / 2.0) } else { (r.w / 2.0, r.w) };
+                outer = outer.and(&Rect::new(p.x, p.y, p.w, p.h).grow([y, x, y, x]));
+                if outer.is_empty() {
+                    continue;
+                }
+            }
+            self.push(self.clip_of[id], Draw::Border { outer: outer.into(), widths, colors: [r.color; 4], styles: [style; 4] });
+        }
     }
 
     fn floats(&mut self, id: Id) {
@@ -288,6 +329,7 @@ impl Builder<'_> {
                             right: if *last { s.border_right_width } else { 0.0 },
                         };
                         self.decorate(s, shape.normalize(), edges, Edges::default(), self.clip_of[*owner], false);
+                        self.frame(s, shape.normalize(), edges, self.clip_of[*owner]);
                     }
                     Frag::Text { owner, x, y, w, .. } => self.paint_text(id, li, fi, *owner, (*x, *y, *w)),
                 }
@@ -358,8 +400,9 @@ impl Builder<'_> {
             return;
         }
         let (shape, style) = (self.shape(id, BgBox::Border), b.style.clone());
-        // Ramka tabeli, której podpis przejął położenie, i zwykłe pudełka idą tą samą drogą.
         self.decorate(&style, shape, b.border, b.padding, clip, self.canvas == Some(id));
+        // Wspólne krawędzie maluje raz cała tabela.
+        self.frame(&style, shape, if b.merged { Edges::default() } else { b.border }, clip);
         if b.kind == Kind::Replaced
             && let Some(pixels) = (self.replaced)(id)
         {
@@ -381,7 +424,7 @@ impl Builder<'_> {
         }
     }
 
-    /// Cienie, tło, ramka i obrys.
+    /// Cienie i tło.
     fn decorate(&mut self, s: &Style, outer: Shape, border: Edges, padding: Edges, clip: u32, canvas: bool) {
         // Bez obsługi masek lepiej pominąć ikonę niż pokazać pełny prostokąt.
         let masked = s.mask_image.iter().any(|l| l.iter().any(|i| matches!(i, Image::Url(_))));
@@ -416,6 +459,13 @@ impl Builder<'_> {
             let mut shape = inner.grow([-sh.spread; 4]);
             shape.rect = Rect { x0: shape.rect.x0 + sh.x, x1: shape.rect.x1 + sh.x, y0: shape.rect.y0 + sh.y, y1: shape.rect.y1 + sh.y };
             self.push(clip, Draw::Shadow { shape, hole: inner, blur: sh.blur, color: sh.color.resolve(s.color), inset: true });
+        }
+    }
+
+    /// Ramka i obrys.
+    fn frame(&mut self, s: &Style, outer: Shape, border: Edges, clip: u32) {
+        if !s.visible {
+            return;
         }
         let widths = [border.top, border.right, border.bottom, border.left];
         let colors = [s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color].map(|c| c.resolve(s.color));

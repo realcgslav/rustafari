@@ -8,7 +8,7 @@ mod table;
 mod tree;
 
 pub use inline::{Frag, Line, spec};
-pub use tree::{Box, Edges, Id, Kind, Natural, Tree};
+pub use tree::{Box, Edges, Id, Kind, Natural, Rule, Tree};
 
 use rf_css::{Cascade, State};
 use rf_dom::{Document, NodeId};
@@ -22,7 +22,8 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
         .descendants(NodeId::ROOT)
         .filter(|&n| doc.is_html(n, "button") || doc.is_html(n, "input") && matches!(doc.attr(n, "type"), Some("submit" | "button" | "reset")))
         .collect();
-    let mut l = block::Layout { tree, fonts, viewport, pieces: Default::default(), buttons, anchors: Default::default() };
+    let mut l = block::Layout { tree, fonts, viewport, pieces: Default::default(), buttons, anchors: Default::default(), merged: Default::default(), rules: Default::default() };
+    l.merge_borders();
     let root = l.tree.root;
     l.set_edges(root, viewport.0);
     let margin = l.tree.boxes[root].margin;

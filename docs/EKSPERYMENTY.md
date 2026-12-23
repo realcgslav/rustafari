@@ -113,6 +113,13 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Znalezione przy okazji:** niezawijane listy w stopce Wikipedii (3220 zamiast 483 px) i marginesy ginące w elementach siatki.
 - **Uwaga:** siedem testów WPT przestało przechodzić, bo ich wzorce zakładają równą wysokość wiersza i tła elementu śródliniowego. Pomiar w Chromium daje 18 i 17 px, tak jak u nas.
 
+## 14. Wspólne krawędzie tabel jako osobne linie
+
+- **Było:** ujemny odstęp między komórkami, żeby ich ramki się pokryły. Nie rozstrzygał, która krawędź wygrywa, i gubił ramki wierszy, grup i kolumn.
+- **Jest:** przed układem każdy odcinek siatki dostaje jednego zwycięzcę, komórki po połowie jego grubości, a linie maluje raz cała tabela. Sąsiednie jednakowe odcinki łączą się w jeden.
+- **Efekt:** 6179 → 6323 testów WPT bez regresji, Wikipedia „Polska” z 84,1% do 91,8% elementów bez własnego błędu.
+- **Uwaga:** dwa nasze testy jednostkowe miały błędne oczekiwania. Pomiar w Chromium dał te same liczby co nowy kod.
+
 ## Do zbadania
 
 - Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.
