@@ -82,6 +82,16 @@ impl List {
         best
     }
 
+    /// Obszar przewijania, w którym leży pudełko.
+    pub fn clip_of(&self, id: Id) -> u32 {
+        self.targets.iter().find_map(|t| if let Target::Box { id: i, clip } = t { (*i as Id == id).then_some(*clip) } else { None }).unwrap_or(0)
+    }
+
+    /// Obszar przewijania, w którym leżą wiersze kontenera.
+    pub fn clip_of_lines(&self, id: Id) -> u32 {
+        self.targets.iter().find_map(|t| if let Target::Lines { id: i, clip } = t { (*i as Id == id).then_some(*clip) } else { None }).unwrap_or(0)
+    }
+
     /// Czy punktu nie odcina żaden obszar przycinania.
     fn uncovered(&self, mut clip: u32, p: (f32, f32)) -> bool {
         while clip != 0 {

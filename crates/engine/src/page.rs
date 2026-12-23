@@ -1,11 +1,17 @@
 //! Jedna otwarta strona.
 
-use crate::loader::{Done, Event, Job, Loader, decode};
+use crate::{
+    edit::Edit,
+    find::Find,
+    input::{Drag, Glide},
+    loader::{Done, Event, Job, Loader, decode},
+    text::Pos,
+};
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId};
-use rf_layout::{Frag, Id, Kind, Tree};
+use rf_layout::{Change, Id, Tree, Update};
 use rf_net::Url;
-use rf_render::{Frame, Glyphs, List, Pixels, View};
+use rf_render::{Frame, Glyphs, List, Mark, Motion, Pixels, Rect, View, thumb};
 use rf_text::Fonts;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -16,6 +22,13 @@ struct Slot {
     media: String,
 }
 
+/// Pobrany obraz. Piksele można porzucić i odtworzyć z pliku.
+#[derive(Default)]
+struct Picture {
+    pixels: Option<Arc<Pixels>>,
+    source: Arc<[u8]>,
+}
+
 pub struct Page {
     id: u64,
     pub url: Url,
@@ -24,19 +37,46 @@ pub struct Page {
     pub title: String,
     /// Przekierowanie z `<meta http-equiv="refresh">`: po ilu sekundach i dokąd.
     pub refresh: Option<(f32, Url)>,
-    doc: Document,
+    pub(crate) doc: Document,
     slots: Vec<Slot>,
     next_slot: u32,
     /// Obrazy po pełnym adresie. Brak wartości oznacza, że jeszcze nie przyszły albo się nie udały.
-    images: HashMap<String, Option<Arc<Pixels>>>,
+    images: HashMap<String, Picture>,
     waiting: usize,
-    view: Option<(Tree, List)>,
+    pub(crate) view: Option<(Tree, List)>,
+    /// Reguły z indeksem. Zostają między przeliczeniami, bo pyta o nie każdy ruch myszy.
+    pub(crate) cascade: Option<Cascade>,
     /// Czy trzeba przeliczyć układ.
     dirty: bool,
     /// Czy wystarczy odświeżyć listę malowania.
     repaint: bool,
     /// Proporcje obrazów założone w układzie. Zero oznacza, że nie były znane.
     assumed: HashMap<String, f32>,
+    /// Elementy, którym zmieniły się reguły, i takie, którym zmieniła się treść.
+    pub(crate) restyle: Vec<NodeId>,
+    pub(crate) stale: Vec<NodeId>,
+    pub(crate) state: State,
+    /// Rozmiar okna strony w pikselach CSS.
+    pub(crate) size: (f32, f32),
+    pub(crate) scroll: (f32, f32),
+    /// Przewinięcia pudełek na stronie. Przeżywają przeliczenie układu.
+    pub(crate) offsets: HashMap<NodeId, (f32, f32)>,
+    pub(crate) glide: Option<Glide>,
+    pub(crate) mouse: Option<(f32, f32)>,
+    pub(crate) drag: Option<Drag>,
+    /// Tekst pola, w którym się pisze. Należy do elementu z fokusem.
+    pub(crate) edit: Option<Edit>,
+    /// Początek i koniec zaznaczenia tekstu strony.
+    pub(crate) selection: Option<(Pos, Pos)>,
+    pub(crate) find: Find,
+    pub(crate) marks: Vec<Mark>,
+    /// Co po przeliczeniu układu trzeba mieć w oknie.
+    pub(crate) reveal: Option<NodeId>,
+    /// Ruch kursora o tyle wierszy i czy rozciąga zaznaczenie.
+    pub(crate) vertical: Option<(isize, bool)>,
+    /// Czy strona ma fokus klawiatury i czy kursor jest w widocznej fazie mrugania.
+    pub focused: bool,
+    pub blink: bool,
 }
 
 impl Page {
@@ -73,7 +113,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), waiting: 0, view: None, dirty: true, repaint: false, assumed: HashMap::new() }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, vertical: None, focused: true, blink: true }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -150,10 +190,11 @@ impl Page {
         if let Some(s) = self.slots.iter_mut().find(|s| s.id == slot) {
             s.sheet = Some(Rc::new(sheet));
         }
+        self.cascade = None;
         self.dirty = true;
     }
 
-    fn base(&self) -> &Url {
+    pub(crate) fn base(&self) -> &Url {
         self.base.as_ref().unwrap_or(&self.url)
     }
 
@@ -174,14 +215,14 @@ impl Page {
         self.waiting = self.waiting.saturating_sub(1);
         match e.done {
             Done::Sheet { slot, url, css } => self.fill(slot, &css, &url, Some(loader)),
-            Done::Image { url, pixels } => {
+            Done::Image { url, pixels, source } => {
                 if let Some(p) = &pixels {
                     // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
                     let real = p.w as f32 / p.h as f32;
                     self.dirty |= self.assumed.get(&url).is_some_and(|a| (a / real - 1.0).abs() > 0.02);
                     self.repaint = true;
                 }
-                self.images.insert(url, pixels);
+                self.images.insert(url, Picture { pixels, source });
             }
             Done::Document(_) => return false,
         }
@@ -201,21 +242,58 @@ impl Page {
         self.dirty = true;
     }
 
-    /// Przelicza układ, jeśli coś się zmieniło, i zamawia obrazy, których strona naprawdę używa.
-    pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
-        if !self.dirty && !self.repaint {
-            return;
+    /// Zmienia stan elementów `touched` i zapamiętuje tylko te, którym zmieniły się przez to reguły.
+    /// Dla większości ruchów myszy nie zostaje nic do roboty.
+    pub(crate) fn change(&mut self, touched: &[NodeId], f: impl FnOnce(&mut Self)) {
+        let hits = |p: &Page| p.cascade.as_ref().map(|c| c.dynamic_hits(&p.doc, touched, &p.state)).unwrap_or_default();
+        let before = hits(self);
+        f(self);
+        let after = hits(self);
+        if before != after {
+            let gone = before.iter().filter(|h| !after.contains(h));
+            let new = after.iter().filter(|h| !before.contains(h));
+            self.restyle.extend(gone.chain(new).map(|h| h.1));
         }
-        self.repaint = false;
+    }
+
+    /// Czy przed malowaniem trzeba coś przeliczyć.
+    pub fn outdated(&self) -> bool {
+        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty()
+    }
+
+    /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
+    pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
+        if viewport != self.size {
+            (self.size, self.cascade, self.dirty) = (viewport, None, true);
+        }
+        let marks = self.reveal.is_some() || self.outdated();
+        if self.outdated() {
+            self.recompute(viewport, fonts, loader);
+        }
+        if marks {
+            self.move_rows(fonts);
+            if let Some(n) = self.reveal.take() {
+                self.show(n, fonts);
+            }
+            self.settle();
+            self.remark();
+        }
+    }
+
+    fn recompute(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         let old = self.view.take().filter(|_| !self.dirty);
+        let mut cascade = self.cascade.take().unwrap_or_else(|| {
+            let sheets = self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
+            Cascade::new(sheets, viewport, self.doc.quirks)
+        });
         let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;
         let image = |src: &str| -> Option<Arc<Pixels>> {
             let u = self.resolve(src)?;
             let key = u.to_string();
             match self.images.get(&key) {
-                Some(p) => p.clone(),
+                Some(p) => p.pixels.clone(),
                 None => {
                     wanted.borrow_mut().push((key, u));
                     None
@@ -238,67 +316,134 @@ impl Page {
             let size = Some((attr("width")?, attr("height")?));
             size.inspect(|(w, h)| note(n, w / h))
         };
-        let tree = old.map(|v| v.0).or_else(|| {
-            let sheets = self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
-            let mut cascade = Cascade::new(sheets, viewport, doc.quirks);
-            rf_layout::layout(doc, &mut cascade, &State::default(), fonts, &natural)
-        });
+        let tree = old
+            .map(|v| v.0)
+            .and_then(|mut tree| {
+                let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts, natural: &natural };
+                let mut stale = self.stale.clone();
+                if !self.restyle.is_empty() {
+                    let changes = rf_layout::restyle(&mut tree, &mut u, &self.restyle);
+                    stale.extend(changes.into_iter().filter_map(|c| if let Change::Layout(n) = c { Some(n) } else { None }));
+                }
+                stale.sort_by_key(|n| n.index());
+                stale.dedup();
+                stale.into_iter().all(|n| rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
+            })
+            .or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, fonts, &natural));
+        cascade.forget();
         let view = tree.map(|tree| {
             let replaced = |id: Id| of_node(tree.boxes[id].node?);
-            let list = rf_render::build(&tree, fonts, &image, &replaced);
+            let mut list = rf_render::build(&tree, fonts, &image, &replaced);
+            for i in 0..list.clips.len() {
+                if let Motion::Scroll(s) = &list.clips[i].motion
+                    && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
+                {
+                    list.scroll(i, to);
+                }
+            }
             (tree, list)
         });
-        self.view = view;
-        self.dirty = false;
-        self.assumed = assumed.into_inner();
+        (self.view, self.cascade, self.assumed) = (view, Some(cascade), assumed.into_inner());
+        (self.dirty, self.repaint) = (false, false);
+        self.restyle.clear();
+        self.stale.clear();
         for (key, u) in wanted.into_inner() {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
             {
-                self.images.insert(key, None);
+                self.images.insert(key, Picture::default());
                 self.waiting += 1;
                 l.push(self.id, Job::Image(u));
             }
         }
+        self.scroll_to(self.scroll);
+    }
+
+    /// Uwalnia wszystko, co da się odtworzyć: układ, reguły i piksele obrazów.
+    pub fn sleep(&mut self) {
+        (self.view, self.cascade, self.dirty) = (None, None, true);
+        self.images.values_mut().for_each(|p| p.pixels = None);
+        self.marks = Vec::new();
+    }
+
+    /// Odtwarza w tle piksele obrazów porzucone przez `sleep`.
+    pub fn wake(&mut self, loader: &Loader) {
+        for (url, p) in self.images.iter().filter(|(_, p)| p.pixels.is_none() && !p.source.is_empty()) {
+            self.waiting += 1;
+            loader.push(self.id, Job::Decode { url: url.clone(), source: p.source.clone() });
+        }
+    }
+
+    // --- Przewijanie ---
+
+    /// Rozmiar treści, nie mniejszy niż okno.
+    pub(crate) fn extent(&self) -> (f32, f32) {
+        let (w, h) = self.view.as_ref().map_or((0.0, 0.0), |v| (if v.1.sideways { v.1.width } else { 0.0 }, v.1.height));
+        // Ułamek piksela to błąd zaokrągleń, a nie treść do przewinięcia.
+        (if w > self.size.0 + 1.0 { w } else { self.size.0 }, h.max(self.size.1))
+    }
+
+    /// Przewija stronę w dozwolonych granicach. Zwraca, czy się ruszyła.
+    pub fn scroll_to(&mut self, to: (f32, f32)) -> bool {
+        // Dopóki nie ma układu, granice nie są znane, więc miejsce z historii czeka bez zmian.
+        let e = if self.view.is_some() { self.extent() } else { (f32::MAX, f32::MAX) };
+        let to = (to.0.min(e.0 - self.size.0).max(0.0), to.1.min(e.1 - self.size.1).max(0.0));
+        let moved = std::mem::replace(&mut self.scroll, to) != to;
+        if moved {
+            self.settle();
+        }
+        moved
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll.1
+    }
+
+    pub(crate) fn settle(&mut self) {
+        let window = Rect::new(self.scroll.0, self.scroll.1, self.size.0, self.size.1);
+        if let Some((_, list)) = &mut self.view {
+            list.settle(&window);
+        }
+    }
+
+    /// Suwaki okna: położenie w oknie strony dla osi poziomej i pionowej.
+    pub(crate) fn bars(&self) -> [Option<Rect>; 2] {
+        let (e, s) = (self.extent(), self.size);
+        let x = (e.0 > s.0).then(|| thumb(self.scroll.0, s.0, e.0)).map(|(a, l)| Rect::new(a, s.1 - 8.0, l, 5.0));
+        let y = (e.1 > s.1 + 1.0).then(|| thumb(self.scroll.1, s.1, e.1)).map(|(a, l)| Rect::new(s.0 - 8.0, a, 5.0, l));
+        [x, y]
     }
 
     pub fn height(&self) -> f32 {
         self.view.as_ref().map_or(0.0, |v| v.1.height)
     }
 
-    pub fn paint(&self, scroll: f32, scale: f32, fonts: &Fonts, glyphs: &mut Glyphs, frame: &mut Frame) {
-        if let Some((tree, list)) = &self.view {
-            rf_render::render(list, tree, fonts, glyphs, View { scroll: (0.0, scroll), scale }, frame);
-        } else {
+    pub fn paint(&self, scale: f32, fonts: &Fonts, glyphs: &mut Glyphs, frame: &mut Frame) {
+        let Some((tree, list)) = &self.view else {
             frame.px.clear();
-            frame.px.resize(frame.w * frame.h, 0xFFFF_FFFF);
-        }
-    }
-
-    /// Najgłębszy element pod punktem strony.
-    pub fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
-        let (tree, _) = self.view.as_ref()?;
-        let inside = |bx: f32, by: f32, w: f32, h: f32| x >= bx && x < bx + w && y >= by && y < by + h;
-        for b in &tree.boxes {
-            for l in b.lines.iter().filter(|l| y >= l.y - 4.0 && y < l.y + l.h + 4.0) {
-                for f in l.frags.iter().rev() {
-                    if let Frag::Text { owner, x: fx, w, .. } = f
-                        && inside(*fx, l.y, *w, l.h)
-                        && tree.boxes[*owner].style.visible
-                    {
-                        return tree.boxes[*owner].node;
-                    }
+            return frame.px.resize(frame.w * frame.h, 0xFFFF_FFFF);
+        };
+        let caret = if self.focused && self.blink { self.caret(fonts) } else { None };
+        rf_render::render(list, tree, fonts, glyphs, View { scroll: self.scroll, scale, marks: &self.marks, caret }, frame);
+        for r in self.bars().into_iter().flatten() {
+            let px = |v: f32, max: usize| ((v * scale).round().max(0.0) as usize).min(max);
+            for y in px(r.y0, frame.h)..px(r.y1, frame.h) {
+                for p in &mut frame.px[y * frame.w + px(r.x0, frame.w)..y * frame.w + px(r.x1, frame.w)] {
+                    // Półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
+                    *p = 0xFF00_0000 | ((*p & 0x00FE_FEFE) >> 1) + 0x0040_4040;
                 }
             }
         }
-        let solid = |b: &&rf_layout::Box| !matches!(b.kind, Kind::Text(_) | Kind::Inline | Kind::Break) && b.style.visible && b.node.is_some();
-        tree.boxes.iter().filter(solid).find(|b| inside(b.x, b.y, b.w, b.h)).and_then(|b| b.node)
     }
 
     /// Odnośnik, w którym leży element.
     pub fn link(&self, n: NodeId) -> Option<Url> {
-        let a = std::iter::successors(Some(n), |&n| self.doc.parent(n)).find(|&n| self.doc.is_html(n, "a") && self.doc.attr(n, "href").is_some())?;
-        self.base().join(self.doc.attr(a, "href")?)
+        self.base().join(self.doc.attr(self.anchor_of(n)?, "href")?)
+    }
+
+    pub(crate) fn anchor_of(&self, n: NodeId) -> Option<NodeId> {
+        let link = |&n: &NodeId| (self.doc.is_html(n, "a") || self.doc.is_html(n, "area")) && self.doc.attr(n, "href").is_some();
+        [n].into_iter().chain(self.doc.ancestors(n)).find(link)
     }
 
     /// Najbliższy identyfikator w górę drzewa.
@@ -311,12 +456,9 @@ impl Page {
         if fragment.is_empty() {
             return Some(0.0);
         }
-        let n = self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.attr(n, "id") == Some(fragment))?;
-        let (tree, _) = self.view.as_ref()?;
-        // Element śródliniowy nie ma własnego położenia, więc bierzemy najbliższe pudełko.
-        std::iter::successors(Some(n), |&n| self.doc.parent(n))
-            .find_map(|n| tree.boxes.iter().find(|b| b.node == Some(n) && !matches!(b.kind, Kind::Text(_) | Kind::Inline | Kind::Break)))
-            .map(|b| b.y)
+        let named = |n: &NodeId| self.doc.attr(*n, "id") == Some(fragment) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(fragment);
+        let n = self.doc.descendants(NodeId::ROOT).find(named);
+        n.or_else(|| fragment.eq_ignore_ascii_case("top").then_some(NodeId::ROOT)).and_then(|n| if n == NodeId::ROOT { Some(0.0) } else { self.rect(n).map(|r| r.0.y0) })
     }
 }
 

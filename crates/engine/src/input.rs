@@ -1,0 +1,790 @@
+//! Mysz i klawiatura: fokus, pola formularzy, zaznaczanie i przewijanie.
+
+use crate::{
+    edit::{Edit, Step},
+    form,
+    loader::Request,
+    page::Page,
+    text::Pos,
+};
+use rf_css::style::Cursor;
+use rf_dom::{Control, NodeId};
+use rf_layout::Kind;
+use rf_net::Url;
+use rf_render::{Hit, Motion, Rect, thumb};
+use rf_text::Fonts;
+
+/// Klawisz niezależny od systemu okien.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Key {
+    /// Wpisany tekst, a z Ctrl lub Alt nazwa klawisza.
+    Text(String),
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// Skutek zdarzenia, którym zajmuje się okno.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Act {
+    /// Strona obsłużyła zdarzenie sama.
+    Done,
+    /// Przejście pod adres, w nowej karcie albo w tej samej.
+    Go { request: Request, tab: bool },
+    /// Otwarcie listy pozycji pola `<select>`.
+    List(NodeId),
+    /// Komunikat dla użytkownika.
+    Note(&'static str),
+}
+
+/// Co przeciąga mysz.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Drag {
+    Page,
+    Field(NodeId),
+    /// Suwak okna albo pudełka, oś i miejsce chwytu na suwaku.
+    Bar { target: Option<NodeId>, axis: usize, grab: f32 },
+}
+
+/// Płynne przewijanie do celu. Bez elementu przewija się cała strona.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Glide {
+    pub target: Option<NodeId>,
+    pub to: (f32, f32),
+}
+
+/// Suwak: do kogo należy, oś, prostokąt w oknie strony i odcinek toru.
+struct Bar {
+    target: Option<NodeId>,
+    axis: usize,
+    thumb: Rect,
+    track: Rect,
+}
+
+fn axis(p: (f32, f32), i: usize) -> f32 {
+    if i == 0 { p.0 } else { p.1 }
+}
+
+impl Page {
+    // --- Wskaźnik ---
+
+    fn hit(&self, at: (f32, f32)) -> Option<Hit> {
+        let (tree, list) = self.view.as_ref()?;
+        list.hit(tree, at, self.scroll)
+    }
+
+    /// Element pod punktem okna strony.
+    pub fn node_at(&self, at: (f32, f32)) -> Option<NodeId> {
+        let hit = self.hit(at)?;
+        let (tree, _) = self.view.as_ref()?;
+        let node = tree.boxes[hit.id].node.or_else(|| {
+            // Pudełko pseudoelementu lub anonimowe należy do najbliższego elementu wyżej.
+            let parents = tree.parents();
+            std::iter::successors(Some(hit.id), |&i| Some(parents[i]).filter(|&p| p != i)).find_map(|i| tree.boxes[i].node)
+        })?;
+        if self.doc.element_name(node).is_some() { Some(node) } else { self.doc.parent(node) }
+    }
+
+    /// Łańcuchy przodków, których stan się zmienia. Wspólni przodkowie zostają w tym samym stanie.
+    fn touched(&self, old: Option<NodeId>, new: Option<NodeId>) -> Vec<NodeId> {
+        let chain = |n: Option<NodeId>| -> Vec<NodeId> { n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.ancestors(n))).collect() };
+        let (a, b) = (chain(old), chain(new));
+        let common = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+        let mut out = [&a[..a.len() - common], &b[..b.len() - common]].concat();
+        // `:focus` i `:active` dotyczą samego elementu, także gdy jest przodkiem drugiego.
+        out.extend(old.into_iter().chain(new));
+        out.sort_by_key(|n| n.index());
+        out.dedup();
+        out
+    }
+
+    fn set_hover(&mut self, n: Option<NodeId>) {
+        if self.state.hover != n {
+            let touched = self.touched(self.state.hover, n);
+            self.change(&touched, |p| p.state.hover = n);
+        }
+    }
+
+    fn set_active(&mut self, n: Option<NodeId>) {
+        if self.state.active != n {
+            let touched = self.touched(self.state.active, n);
+            self.change(&touched, |p| p.state.active = n);
+        }
+    }
+
+    /// Ruch myszy. Zwraca, czy trzeba odświeżyć obraz.
+    pub fn moved(&mut self, at: Option<(f32, f32)>) -> bool {
+        self.mouse = at;
+        if let (Some(drag), Some(at)) = (self.drag, at) {
+            return self.dragged(drag, at);
+        }
+        self.set_hover(at.and_then(|p| self.node_at(p)));
+        self.outdated()
+    }
+
+    fn dragged(&mut self, drag: Drag, at: (f32, f32)) -> bool {
+        match drag {
+            Drag::Page => {
+                let Some(to) = self.pos_at(at) else { return false };
+                let Some((from, old)) = self.selection else { return false };
+                self.selection = Some((from, to));
+                if old == to {
+                    return false;
+                }
+            }
+            Drag::Field(n) => {
+                let Some(to) = self.field_point(n, at).map(|p| self.offset_at(n, p)) else { return false };
+                let Some(e) = &mut self.edit else { return false };
+                e.go(to, true);
+            }
+            Drag::Bar { target, axis: i, grab } => {
+                let Some(bar) = self.all_bars().into_iter().find(|b| b.target == target && b.axis == i) else { return false };
+                let (t0, t1) = if i == 0 { (bar.track.x0, bar.track.x1) } else { (bar.track.y0, bar.track.y1) };
+                let long = if i == 0 { bar.thumb.w() } else { bar.thumb.h() };
+                let k = ((axis(at, i) - grab - t0 - 2.0) / (t1 - t0 - long - 4.0).max(1.0)).clamp(0.0, 1.0);
+                let (mut to, room) = (self.offset(target), self.room(target));
+                *(if i == 0 { &mut to.0 } else { &mut to.1 }) = k * room[i];
+                return self.scroll_target(target, to);
+            }
+        }
+        self.remark();
+        true
+    }
+
+    /// Punkt okna we współrzędnych układu pola, nawet gdy leży poza nim.
+    fn field_point(&self, n: NodeId, at: (f32, f32)) -> Option<(f32, f32)> {
+        let (tree, list) = self.view.as_ref()?;
+        let mut id = tree.box_of(n)?;
+        while tree.boxes[id].lines.is_empty() {
+            id = *tree.boxes[id].children.first()?;
+        }
+        let t = list.clips[list.clip_of_lines(id) as usize].total;
+        Some((at.0 + self.scroll.0 - t.0, at.1 + self.scroll.1 - t.1))
+    }
+
+    /// Wciśnięcie lewego przycisku. `clicks` to liczba szybkich kliknięć w tym samym miejscu.
+    pub fn press(&mut self, at: (f32, f32), clicks: u8, mods: Mods) -> Option<Act> {
+        self.glide = None;
+        if let Some(bar) = self.all_bars().into_iter().find(|b| b.track.holds(at)) {
+            let (start, long) = if bar.axis == 0 { (bar.thumb.x0, bar.thumb.w()) } else { (bar.thumb.y0, bar.thumb.h()) };
+            let grab = axis(at, bar.axis) - start;
+            // Kliknięcie w tor obok suwaka przenosi go środkiem pod wskaźnik.
+            let grab = if (0.0..long).contains(&grab) { grab } else { long / 2.0 };
+            let drag = Drag::Bar { target: bar.target, axis: bar.axis, grab };
+            self.drag = Some(drag);
+            self.dragged(drag, at);
+            return Some(Act::Done);
+        }
+        let n = self.node_at(at);
+        self.set_hover(n);
+        self.set_active(n);
+        let chain: Vec<NodeId> = n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.ancestors(n))).collect();
+        let target = chain.iter().copied().find(|&n| self.focusable(n));
+        let same = target.is_some() && target == self.state.focus;
+        self.set_focus(target, target.is_some_and(|n| self.doc.is_editable(n)));
+        if let Some(n) = target.filter(|&n| self.doc.is_editable(n)) {
+            self.selection = None;
+            let to = self.field_point(n, at).map_or(0, |p| self.offset_at(n, p));
+            let e = self.edit.as_mut()?;
+            e.column = None;
+            match clicks {
+                1 => e.go(to, mods.shift && same),
+                2 => {
+                    let r = crate::edit::word_at(e.text(), to);
+                    e.select(r);
+                }
+                _ => e.select_all(),
+            }
+            self.drag = Some(Drag::Field(n));
+        } else {
+            let label = chain.iter().any(|&n| self.anchor_of(n) == Some(n) || self.doc.control(n).is_some() || self.doc.is_html(n, "summary"));
+            let pos = if label { None } else { self.pos_at(at) };
+            match (pos, self.selection) {
+                (Some(p), Some((from, _))) if mods.shift => self.selection = Some((from, p)),
+                (Some(p), _) if clicks >= 2 => self.select_around(p, clicks > 2),
+                (p, _) => self.selection = p.map(|p| (p, p)),
+            }
+            self.drag = pos.filter(|_| clicks == 1).map(|_| Drag::Page);
+        }
+        self.remark();
+        let list = target.filter(|&n| self.doc.control(n) == Some(Control::Select) && !self.doc.is_listbox(n));
+        Some(list.map_or(Act::Done, Act::List))
+    }
+
+    /// Puszczenie lewego lub środkowego przycisku. Kliknięcie liczy się, gdy wciśnięto go nad tym samym elementem.
+    pub fn release(&mut self, at: (f32, f32), mods: Mods, middle: bool) -> (Option<NodeId>, Option<Act>) {
+        let pressed = self.state.active;
+        self.set_active(None);
+        let drag = self.drag.take();
+        let selected = drag == Some(Drag::Page) && self.selection.is_some_and(|s| s.0 != s.1);
+        if selected || matches!(drag, Some(Drag::Bar { .. } | Drag::Field(_))) {
+            return (None, None);
+        }
+        let up = self.node_at(at);
+        let chain = |n: Option<NodeId>| n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.ancestors(n)));
+        let Some(n) = chain(pressed).find(|&a| chain(up).any(|b| a == b)) else { return (None, None) };
+        (Some(n), self.activate(n, at, middle || mods.ctrl))
+    }
+
+    /// Wciśnięcie środkowego przycisku nie przenosi fokusu ani nie zaznacza tekstu.
+    pub fn press_middle(&mut self, at: (f32, f32)) {
+        self.set_active(self.node_at(at));
+    }
+
+    /// Działanie klikniętego elementu albo jego najbliższego przodka, który ma jakieś działanie.
+    fn activate(&mut self, n: NodeId, at: (f32, f32), tab: bool) -> Option<Act> {
+        for n in [n].into_iter().chain(self.doc.ancestors(n)).collect::<Vec<_>>() {
+            if self.anchor_of(n) == Some(n) {
+                let url = self.link(n)?;
+                let tab = tab || self.doc.attr(n, "target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+                return Some(Act::Go { request: url.into(), tab });
+            }
+            if let Some(kind) = self.doc.control(n) {
+                if self.doc.is_disabled(n) {
+                    return None;
+                }
+                match kind {
+                    Control::Submit | Control::Image => {
+                        let r = self.window_rect(n).unwrap_or_default();
+                        return self.submit(self.doc.form_of(n)?, Some(n), (at.0 - r.x0, at.1 - r.y0), tab);
+                    }
+                    Control::Reset => self.reset(self.doc.form_of(n)?),
+                    Control::Check => self.check(&[n], n, !self.doc.is_checked(n)),
+                    Control::Radio => self.check(&self.doc.radio_group(n), n, true),
+                    _ => return None,
+                }
+                return Some(Act::Done);
+            }
+            if self.doc.is_html(n, "option") {
+                let list = self.doc.ancestors(n).find(|&p| self.doc.control(p) == Some(Control::Select))?;
+                self.choose(list, n);
+                return Some(Act::Done);
+            }
+            if self.doc.is_html(n, "label") {
+                let target = match self.doc.attr(n, "for") {
+                    Some(id) => self.doc.descendants(NodeId::ROOT).find(|&c| self.doc.attr(c, "id") == Some(id)),
+                    None => self.doc.descendants(n).find(|&c| self.doc.control(c).is_some()),
+                };
+                let target = target.filter(|&c| self.doc.control(c).is_some() && !self.doc.is_disabled(c))?;
+                self.set_focus(Some(target), self.doc.is_editable(target));
+                return self.activate(target, at, tab).or(Some(Act::Done));
+            }
+            if self.doc.is_html(n, "summary")
+                && let Some(d) = self.doc.parent(n).filter(|&d| self.doc.is_html(d, "details"))
+            {
+                if self.doc.attr(d, "open").is_some() { self.doc.remove_attr(d, "open") } else { self.doc.set_attr(d, "open", "") }
+                self.stale.push(d);
+                return Some(Act::Done);
+            }
+        }
+        None
+    }
+
+    /// Kształt wskaźnika nad ostatnim położeniem myszy.
+    pub fn cursor(&self) -> Cursor {
+        let Some(at) = self.mouse else { return Cursor::Default };
+        if self.all_bars().iter().any(|b| b.track.holds(at)) {
+            return Cursor::Default;
+        }
+        let (Some(hit), Some((tree, _))) = (self.hit(at), &self.view) else { return Cursor::Default };
+        let b = &tree.boxes[hit.id];
+        match b.style.cursor {
+            Cursor::Auto if matches!(b.kind, Kind::Text(_)) && b.style.selectable => Cursor::Text,
+            Cursor::Auto => Cursor::Default,
+            c => c,
+        }
+    }
+
+    /// Adres odnośnika pod myszą.
+    pub fn hovered_link(&self) -> Option<Url> {
+        self.link(self.state.hover?)
+    }
+
+    // --- Fokus ---
+
+    fn focusable(&self, n: NodeId) -> bool {
+        let d = &self.doc;
+        if let Some(kind) = d.control(n) {
+            return kind != Control::Hidden && !d.is_disabled(n);
+        }
+        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary")
+    }
+
+    pub(crate) fn set_focus(&mut self, n: Option<NodeId>, visible: bool) {
+        let old = self.state.focus;
+        if old == n && self.state.focus_visible == visible {
+            return;
+        }
+        let touched = self.touched(old, n);
+        self.change(&touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
+        if old != n {
+            self.edit = n.filter(|&n| self.doc.is_editable(n)).map(|n| {
+                let max = self.doc.attr(n, "maxlength").and_then(|m| m.trim().parse().ok());
+                Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max)
+            });
+            // Opuszczone pole znów pokazuje swój początek.
+            if let Some(o) = old.filter(|&o| self.doc.is_editable(o) && self.doc.control(o) != Some(Control::TextArea)) {
+                self.scroll_target(Some(o), (0.0, 0.0));
+            }
+            self.remark();
+        }
+    }
+
+    /// Przenosi fokus do następnego lub poprzedniego elementu. Zwraca `false` za ostatnim.
+    fn tab(&mut self, back: bool) -> bool {
+        let boxes: std::collections::HashSet<NodeId> = self.view.iter().flat_map(|v| &v.0.boxes).filter(|b| b.style.visible).filter_map(|b| b.node).collect();
+        let index = |n: NodeId| self.doc.attr(n, "tabindex").and_then(|t| t.trim().parse::<i32>().ok()).unwrap_or(0);
+        // Z grupy przycisków opcji fokus dostaje tylko zaznaczony.
+        let quiet = |n: NodeId| self.doc.control(n) == Some(Control::Radio) && !self.doc.is_checked(n) && self.doc.radio_group(n).iter().any(|&r| self.doc.is_checked(r));
+        let mut list: Vec<NodeId> = self.doc.descendants(NodeId::ROOT).filter(|&n| self.focusable(n) && index(n) >= 0 && boxes.contains(&n) && !quiet(n)).collect();
+        list.sort_by_key(|&n| if index(n) > 0 { index(n) } else { i32::MAX });
+        let at = self.state.focus.and_then(|f| list.iter().position(|&n| n == f));
+        let to = match (at, back) {
+            (Some(i), true) => i.checked_sub(1),
+            (Some(i), false) => Some(i + 1),
+            (None, true) => list.len().checked_sub(1),
+            (None, false) => Some(0),
+        };
+        let next = to.and_then(|i| list.get(i).copied());
+        self.selection = None;
+        self.set_focus(next, true);
+        if let Some(e) = &mut self.edit {
+            e.select_all();
+        }
+        self.reveal = next;
+        next.is_some()
+    }
+
+    // --- Pola ---
+
+    fn check(&mut self, group: &[NodeId], n: NodeId, on: bool) {
+        self.change(group, |p| {
+            for &r in group {
+                p.doc.set_checked(r, on && r == n);
+            }
+        });
+        self.restyle.extend(group);
+    }
+
+    /// Wybiera pozycję listy.
+    pub fn choose(&mut self, select: NodeId, option: NodeId) {
+        if self.doc.is_disabled(option) || self.doc.is_disabled(select) {
+            return;
+        }
+        let many = self.doc.attr(select, "multiple").is_some();
+        let options: Vec<NodeId> = self.doc.options(select).collect();
+        let on = !many || !self.doc.is_checked(option);
+        self.change(&options, |p| {
+            for &o in options.iter().filter(|&&o| !many || o == option) {
+                p.doc.set_checked(o, on && o == option);
+            }
+        });
+        if !self.doc.is_listbox(select) {
+            self.stale.push(select);
+        }
+    }
+
+    /// Pozycje listy: element, napis, czy wyłączona, czy wybrana, czy to nagłówek grupy.
+    pub fn list(&self, select: NodeId) -> Vec<(NodeId, String, bool, bool, bool)> {
+        let d = &self.doc;
+        let chosen = d.selected(select);
+        d.descendants(select)
+            .filter_map(|n| {
+                if d.is_html(n, "option") {
+                    return Some((n, d.label(n), d.is_disabled(n), chosen == Some(n), false));
+                }
+                d.is_html(n, "optgroup").then(|| (n, d.attr(n, "label").unwrap_or_default().to_owned(), true, false, true))
+            })
+            .collect()
+    }
+
+    fn reset(&mut self, form: NodeId) {
+        let fields: Vec<NodeId> = self.doc.controls(Some(form)).collect();
+        let all: Vec<NodeId> = fields.iter().copied().chain(fields.iter().flat_map(|&f| self.doc.options(f))).collect();
+        self.change(&all, |p| all.iter().for_each(|&n| p.doc.reset_control(n)));
+        self.restyle.extend(&fields);
+        self.stale.extend(fields.iter().filter(|&&n| self.doc.is_editable(n) || self.doc.control(n) == Some(Control::Select)));
+    }
+
+    fn submit(&mut self, form: NodeId, button: Option<NodeId>, at: (f32, f32), tab: bool) -> Option<Act> {
+        let free = |n: NodeId, a: &str| self.doc.attr(n, a).is_some();
+        if !free(form, "novalidate") && !button.is_some_and(|b| free(b, "formnovalidate"))
+            && let Some(n) = form::missing(&self.doc, form)
+        {
+            self.set_focus(Some(n), true);
+            self.reveal = Some(n);
+                return Some(Act::Note("Wypełnij to pole, żeby wysłać formularz."));
+        }
+        let request = form::request(&self.doc, form, button, at, &self.url, self.base())?;
+        let target = button.and_then(|b| self.doc.attr(b, "formtarget")).or_else(|| self.doc.attr(form, "target"));
+        Some(Act::Go { request, tab: tab || target.is_some_and(|t| t.eq_ignore_ascii_case("_blank")) })
+    }
+
+    /// Enter w polu wysyła formularz tak, jakby naciśnięto jego pierwszy przycisk.
+    fn submit_by_enter(&mut self, n: NodeId) -> Option<Act> {
+        let form = self.doc.form_of(n)?;
+        if let Some(b) = form::default_button(&self.doc, form) {
+            return if self.doc.is_disabled(b) { Some(Act::Done) } else { self.submit(form, Some(b), (0.0, 0.0), false) };
+        }
+        // Bez przycisku wysyła się tylko formularz z jednym polem tekstowym.
+        let fields = self.doc.controls(Some(form)).filter(|&f| matches!(self.doc.control(f), Some(Control::Text | Control::Password))).count();
+        if fields > 1 { Some(Act::Done) } else { self.submit(form, None, (0.0, 0.0), false) }
+    }
+
+    /// Po zmianie w edytowanym polu przepisuje wartość do dokumentu.
+    fn commit(&mut self, changed: bool) {
+        let (Some(n), Some(e)) = (self.state.focus, &self.edit) else { return };
+        if changed {
+            let text = e.text().to_owned();
+            self.change(&[n], |p| p.doc.set_value(n, text));
+            self.stale.push(n);
+        }
+        self.blink = true;
+        self.reveal = Some(n);
+    }
+
+    /// Zmienia pole z fokusem, o ile wolno w nim pisać.
+    fn write(&mut self, f: impl FnOnce(&mut Edit) -> bool) -> bool {
+        if self.state.focus.is_none_or(|n| self.doc.attr(n, "readonly").is_some()) {
+            return false;
+        }
+        let Some(e) = &mut self.edit else { return false };
+        let changed = f(e);
+        self.commit(changed);
+        true
+    }
+
+    pub fn paste(&mut self, text: &str) -> bool {
+        self.write(|e| e.insert(text))
+    }
+
+    /// Usuwa zaznaczony tekst pola po wycięciu do schowka.
+    pub fn cut(&mut self) {
+        self.write(|e| !e.range().is_empty() && e.delete(Step::Left));
+    }
+
+    // --- Klawiatura ---
+
+    /// `None` oznacza, że strona nie używa tego klawisza.
+    pub fn key(&mut self, key: &Key, mods: Mods) -> Option<Act> {
+        if let Some(act) = self.key_in_control(key, mods) {
+            return Some(act);
+        }
+        let page = self.size.1 * 0.9;
+        let word = mods.ctrl;
+        match key {
+            Key::Tab if !mods.ctrl => return self.tab(mods.shift).then_some(Act::Done),
+            Key::Text(t) if mods.ctrl && t == "a" => {
+                self.select_page();
+                self.remark();
+            }
+            Key::Left | Key::Right if mods.shift && self.selection.is_some() => {
+                let step = match (key, word) {
+                    (Key::Left, false) => Step::Left,
+                    (Key::Left, true) => Step::WordLeft,
+                    (_, false) => Step::Right,
+                    _ => Step::WordRight,
+                };
+                self.extend_selection(step, 0);
+                self.remark();
+            }
+            Key::Up | Key::Down if mods.shift && self.selection.is_some() => {
+                self.extend_selection(Step::Left, if *key == Key::Up { -1 } else { 1 });
+                self.remark();
+            }
+            _ if mods.alt => return None,
+            Key::Down => self.glide_by(None, 0.0, 60.0),
+            Key::Up => self.glide_by(None, 0.0, -60.0),
+            Key::Left => self.glide_by(None, -60.0, 0.0),
+            Key::Right => self.glide_by(None, 60.0, 0.0),
+            Key::Text(t) if t == " " && !mods.ctrl => self.glide_by(None, 0.0, if mods.shift { -page } else { page }),
+            Key::PageDown => self.glide_by(None, 0.0, page),
+            Key::PageUp => self.glide_by(None, 0.0, -page),
+            Key::Home => self.glide_by(None, 0.0, -1e9),
+            Key::End => self.glide_by(None, 0.0, 1e9),
+            _ => return None,
+        }
+        Some(Act::Done)
+    }
+
+    fn key_in_control(&mut self, key: &Key, mods: Mods) -> Option<Act> {
+        let n = self.state.focus?;
+        let kind = self.doc.control(n);
+        if self.edit.is_some() {
+            return self.key_in_text(n, key, mods);
+        }
+        let space = matches!(key, Key::Text(t) if t == " ") && !mods.ctrl;
+        match (kind, key) {
+            (Some(Control::Select), Key::Up | Key::Down) if !mods.alt => {
+                let options: Vec<NodeId> = self.doc.options(n).filter(|&o| !self.doc.is_disabled(o)).collect();
+                let at = options.iter().position(|&o| self.doc.selected(n) == Some(o)).unwrap_or(0);
+                let to = if *key == Key::Up { at.saturating_sub(1) } else { (at + 1).min(options.len().saturating_sub(1)) };
+                if let Some(&o) = options.get(to) {
+                    self.choose(n, o);
+                }
+                Some(Act::Done)
+            }
+            (Some(Control::Select), Key::Text(t)) if !space && !mods.ctrl && !mods.alt => {
+                // Litera przechodzi do następnej pozycji, która się od niej zaczyna.
+                let options: Vec<NodeId> = self.doc.options(n).filter(|&o| !self.doc.is_disabled(o)).collect();
+                let at = options.iter().position(|&o| self.doc.selected(n) == Some(o)).map_or(0, |i| i + 1);
+                let starts = |o: &&NodeId| self.doc.label(**o).to_lowercase().starts_with(&t.to_lowercase());
+                if let Some(&o) = options[at..].iter().chain(&options[..at]).find(starts) {
+                    self.choose(n, o);
+                }
+                Some(Act::Done)
+            }
+            (Some(Control::Select), Key::Enter | Key::Down | Key::Text(_)) if !self.doc.is_listbox(n) && (space || *key == Key::Enter || mods.alt) => Some(Act::List(n)),
+            (Some(Control::Radio), Key::Up | Key::Down | Key::Left | Key::Right) => {
+                let group: Vec<NodeId> = self.doc.radio_group(n).into_iter().filter(|&r| !self.doc.is_disabled(r)).collect();
+                let at = group.iter().position(|&r| r == n)?;
+                let step = if matches!(key, Key::Up | Key::Left) { group.len() - 1 } else { 1 };
+                let next = group[(at + step) % group.len()];
+                self.check(&self.doc.radio_group(n), next, true);
+                self.set_focus(Some(next), true);
+                Some(Act::Done)
+            }
+            (Some(Control::Check | Control::Radio), Key::Enter) => self.submit_by_enter(n),
+            (Some(Control::Text | Control::Password | Control::TextArea | Control::Select | Control::Hidden), _) => None,
+            (Some(_), _) if space || *key == Key::Enter => self.activate(n, (0.0, 0.0), false).or(Some(Act::Done)),
+            (None, Key::Enter) => self.activate(n, (0.0, 0.0), mods.ctrl),
+            (None, _) if space && self.doc.is_html(n, "summary") => self.activate(n, (0.0, 0.0), false),
+            _ => None,
+        }
+    }
+
+    fn key_in_text(&mut self, n: NodeId, key: &Key, mods: Mods) -> Option<Act> {
+        let lines = self.doc.control(n) == Some(Control::TextArea);
+        let (word, extend) = (mods.ctrl, mods.shift);
+        let step = match key {
+            _ if mods.alt => None,
+            Key::Left => Some(if word { Step::WordLeft } else { Step::Left }),
+            Key::Right => Some(if word { Step::WordRight } else { Step::Right }),
+            Key::Home => Some(if word { Step::Start } else { Step::LineStart }),
+            Key::End => Some(if word { Step::End } else { Step::LineEnd }),
+            _ => None,
+        };
+        if let Some(step) = step {
+            self.edit.as_mut()?.step(step, extend);
+            self.commit(false);
+            return Some(Act::Done);
+        }
+        match key {
+            Key::Text(t) if mods.ctrl => match t.as_str() {
+                "a" => {
+                    self.edit.as_mut()?.select_all();
+                    self.commit(false);
+                }
+                "z" => drop(self.write(|e| e.undo(mods.shift))),
+                "y" => drop(self.write(|e| e.undo(true))),
+                _ => return None,
+            },
+            Key::Text(t) if !mods.alt => drop(self.write(|e| e.insert(t))),
+            Key::Backspace => drop(self.write(|e| e.delete(if word { Step::WordLeft } else { Step::Left }))),
+            Key::Delete => drop(self.write(|e| e.delete(if word { Step::WordRight } else { Step::Right }))),
+            Key::Enter if lines => drop(self.write(|e| e.insert("\n"))),
+            Key::Enter => return self.submit_by_enter(n),
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown if lines || matches!(key, Key::Up | Key::Down) => {
+                let rows = match key {
+                    Key::Up => -1,
+                    Key::Down => 1,
+                    Key::PageUp => -8,
+                    _ => 8,
+                };
+                self.vertical = Some((rows, extend));
+                self.commit(false);
+            }
+            _ => return None,
+        }
+        Some(Act::Done)
+    }
+
+    /// Ruch kursora między wierszami wymaga aktualnego układu, więc czeka na `update`.
+    pub(crate) fn move_rows(&mut self, fonts: &Fonts) {
+        let (Some((rows, extend)), Some(n)) = (self.vertical.take(), self.state.focus) else { return };
+        let Some(e) = &self.edit else { return };
+        let Some((_, at)) = self.place(n, e.caret(), fonts) else { return };
+        let x = e.column.unwrap_or(at.x0);
+        if let (Some(to), Some(e)) = (self.row_step(n, at, x, rows), &mut self.edit) {
+            e.go(to, extend);
+            e.column = Some(x);
+        }
+    }
+
+    // --- Przewijanie ---
+
+    fn scroller_of(&self, n: NodeId) -> Option<usize> {
+        let (tree, list) = self.view.as_ref()?;
+        list.clips.iter().rposition(|c| matches!(&c.motion, Motion::Scroll(s) if tree.boxes[s.id].node == Some(n)))
+    }
+
+    fn offset(&self, target: Option<NodeId>) -> (f32, f32) {
+        let Some(n) = target else { return self.scroll };
+        self.offsets.get(&n).copied().unwrap_or_default()
+    }
+
+    fn room(&self, target: Option<NodeId>) -> [f32; 2] {
+        match target {
+            None => [self.extent().0 - self.size.0, self.extent().1 - self.size.1],
+            Some(n) => self.scroller_of(n).map_or([0.0; 2], |i| self.view.as_ref().unwrap().1.room(i)),
+        }
+    }
+
+    fn scroll_target(&mut self, target: Option<NodeId>, to: (f32, f32)) -> bool {
+        let Some(n) = target else { return self.scroll_to(to) };
+        let Some(i) = self.scroller_of(n) else { return false };
+        let (_, list) = self.view.as_mut().unwrap();
+        let moved = list.scroll(i, to);
+        if let Motion::Scroll(s) = &list.clips[i].motion {
+            self.offsets.insert(n, s.offset);
+        }
+        self.settle();
+        moved
+    }
+
+    /// Suwaki okna i przewijanych pudełek, od wierzchu.
+    fn all_bars(&self) -> Vec<Bar> {
+        let Some((tree, list)) = &self.view else { return vec![] };
+        let size = self.size;
+        let tracks = [Rect::new(0.0, size.1 - 12.0, size.0, 12.0), Rect::new(size.0 - 12.0, 0.0, 12.0, size.1)];
+        let own = self.bars();
+        let mut out: Vec<Bar> = (0..2).filter_map(|axis| own[axis].map(|thumb| Bar { target: None, axis, thumb, track: tracks[axis] })).collect();
+        for (i, c) in list.clips.iter().enumerate().rev() {
+            let Motion::Scroll(s) = &c.motion else { continue };
+            let (room, Some(target)) = (list.room(i), tree.boxes[s.id].node) else { continue };
+            let (r, t) = (c.shape.rect, list.clips[c.parent as usize].total);
+            let r = Rect::new(r.x0 + t.0 - self.scroll.0, r.y0 + t.1 - self.scroll.1, r.w(), r.h());
+            for axis in 0..2 {
+                if ![s.user.0, s.user.1][axis] || room[axis] <= 1.0 {
+                    continue;
+                }
+                let (view, offset) = if axis == 0 { (r.w(), s.offset.0) } else { (r.h(), s.offset.1) };
+                let (a, l) = thumb(offset, view, view + room[axis]);
+                let (thumb, track) = if axis == 0 {
+                    (Rect::new(r.x0 + a, r.y1 - 8.0, l, 5.0), Rect::new(r.x0, r.y1 - 12.0, r.w(), 12.0))
+                } else {
+                    (Rect::new(r.x1 - 8.0, r.y0 + a, 5.0, l), Rect::new(r.x1 - 12.0, r.y0, 12.0, r.h()))
+                };
+                out.push(Bar { target: Some(target), axis, thumb, track });
+            }
+        }
+        out
+    }
+
+    /// Kółko myszy przewija najgłębsze pudełko pod wskaźnikiem, które ma jeszcze dokąd się przewinąć.
+    pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) {
+        let mut clip = self.hit(at).map_or(0, |h| h.clip);
+        let mut target = None;
+        while let (true, Some((tree, list))) = (clip != 0, &self.view) {
+            let c = &list.clips[clip as usize];
+            if let Motion::Scroll(s) = &c.motion
+                && let Some(n) = tree.boxes[s.id].node
+            {
+                let goal = self.glide.filter(|g| g.target == Some(n)).map_or(s.offset, |g| g.to);
+                let room = list.room(clip as usize);
+                let free = |on: bool, v: f32, d: f32, max: f32| on && (d < 0.0 && v > 0.5 || d > 0.0 && v < max - 0.5);
+                if free(s.user.0, goal.0, dx, room[0]) || free(s.user.1, goal.1, dy, room[1]) {
+                    target = Some(n);
+                    break;
+                }
+            }
+            clip = c.parent;
+        }
+        self.glide_by(target, dx, dy);
+    }
+
+    fn glide_by(&mut self, target: Option<NodeId>, dx: f32, dy: f32) {
+        let from = self.glide.filter(|g| g.target == target).map_or_else(|| self.offset(target), |g| g.to);
+        let room = self.room(target);
+        let to = ((from.0 + dx).clamp(0.0, room[0].max(0.0)), (from.1 + dy).clamp(0.0, room[1].max(0.0)));
+        self.glide = (to != self.offset(target)).then_some(Glide { target, to });
+    }
+
+    /// Przewija od razu, bez płynnego dojazdu, np. za gestem gładzika.
+    pub fn scroll_now(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
+        self.glide = None;
+        self.wheel(at, dx, dy);
+        self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to)) && {
+            self.moved(self.mouse);
+            true
+        }
+    }
+
+    pub fn gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
+    /// Kolejna klatka płynnego przewijania po `dt` sekundach.
+    pub fn tick(&mut self, dt: f32) {
+        let Some(g) = self.glide else { return };
+        let from = self.offset(g.target);
+        let k = 1.0 - (-dt / 0.05).exp();
+        let near = (g.to.0 - from.0).abs() < 0.75 && (g.to.1 - from.1).abs() < 0.75;
+        let to = if near { g.to } else { (from.0 + (g.to.0 - from.0) * k, from.1 + (g.to.1 - from.1) * k) };
+        if !self.scroll_target(g.target, to) || near {
+            self.glide = None;
+            // Pod nieruchomą myszą leży już inny element.
+            self.moved(self.mouse);
+        }
+    }
+
+    // --- Dla interfejsu przeglądarki ---
+
+    pub fn by_id(&self, id: &str) -> Option<NodeId> {
+        self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.attr(n, "id") == Some(id))
+    }
+
+    pub fn text_in(&self, id: &str) -> String {
+        self.by_id(id).map(|n| self.doc.value(n).into_owned()).unwrap_or_default()
+    }
+
+    /// Ustawia fokus na elemencie o podanym identyfikatorze i zaznacza całą jego treść.
+    pub fn focus_on(&mut self, id: &str) {
+        self.set_focus(self.by_id(id), true);
+        if let Some(e) = &mut self.edit {
+            e.select_all();
+        }
+        self.remark();
+    }
+
+    pub fn blur(&mut self) {
+        self.set_focus(None, false);
+    }
+
+    /// Element z fokusem i wpisywana w nim treść, do odczytu w testach i w interfejsie.
+    pub fn focus(&self) -> Option<(NodeId, Option<&str>)> {
+        self.state.focus.map(|n| (n, self.edit.as_ref().map(Edit::text)))
+    }
+
+    /// Przejmuje pisanie i mysz z poprzedniej wersji tej samej strony interfejsu.
+    pub fn adopt(&mut self, old: &mut Page) {
+        (self.mouse, self.focused, self.blink) = (old.mouse, old.focused, old.blink);
+        let node = old.state.focus.and_then(|n| old.doc.attr(n, "id")).and_then(|id| self.by_id(id));
+        if let (Some(n), Some(e)) = (node, old.edit.take()) {
+            self.doc.set_value(n, e.text().to_owned());
+            self.set_focus(Some(n), true);
+            self.edit = Some(e);
+        }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some_and(|(a, b): (Pos, Pos)| a != b) || self.edit.as_ref().is_some_and(|e| !e.range().is_empty())
+    }
+}

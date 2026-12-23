@@ -1,0 +1,104 @@
+//! Szukanie na stronie. Dopasowanie może przechodzić przez granice elementów śródliniowych, np. `<b>`.
+
+use crate::{page::Page, text::text_of};
+use rf_css::Color;
+use rf_layout::{Frag, Id, Kind};
+use rf_render::Mark;
+use std::collections::HashSet;
+
+const FOUND: Color = Color { r: 255, g: 214, b: 0, a: 150 };
+const CURRENT: Color = Color { r: 255, g: 130, b: 0, a: 210 };
+
+#[derive(Default)]
+pub struct Find {
+    query: Vec<char>,
+    /// Dopasowania w kolejności strony, każde złożone z kawałków w kolejnych pudełkach tekstu.
+    hits: Vec<Vec<Mark>>,
+    at: usize,
+}
+
+impl Find {
+    pub fn marks(&self) -> impl Iterator<Item = Mark> + '_ {
+        let color = |i: usize| if i == self.at { CURRENT } else { FOUND };
+        self.hits.iter().enumerate().flat_map(move |(i, h)| h.iter().map(move |m| Mark { color: color(i), ..*m }))
+    }
+}
+
+/// Znak do porównania: małe litery i zwykła spacja zamiast twardej.
+fn fold(c: char) -> impl Iterator<Item = char> {
+    if c == '\u{A0}' { ' ' } else { c }.to_lowercase()
+}
+
+impl Page {
+    /// Szuka tekstu od miejsca, które widać. Zwraca numer bieżącego dopasowania i ich liczbę.
+    pub fn find(&mut self, query: &str) -> (usize, usize) {
+        self.find.query = query.chars().flat_map(fold).collect();
+        self.refind();
+        let lines = self.view.iter().flat_map(|v| &v.0.boxes).flat_map(|b| &b.lines).filter(|l| l.y >= self.scroll.1);
+        let below: HashSet<Id> = lines.flat_map(|l| &l.frags).filter_map(|f| if let Frag::Text { owner, .. } = f { Some(*owner) } else { None }).collect();
+        self.find.at = self.find.hits.iter().position(|h| below.contains(&h[0].owner)).unwrap_or(0);
+        self.find_step(0)
+    }
+
+    /// Przechodzi do następnego lub poprzedniego dopasowania, w kółko.
+    pub fn find_step(&mut self, step: isize) -> (usize, usize) {
+        let n = self.find.hits.len();
+        if n == 0 {
+            return (0, 0);
+        }
+        self.find.at = (self.find.at as isize + step).rem_euclid(n as isize) as usize;
+        let start = self.find.hits[self.find.at][0];
+        if let Some((r, id)) = self.spot(start.owner, start.from) {
+            let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
+            self.glide = None;
+            self.bring(clip, r, self.size.1 * 0.3);
+        }
+        (self.find.at + 1, n)
+    }
+
+    /// Ponawia szukanie, bo po przeliczeniu układu pudełka mają inne numery.
+    pub(crate) fn refind(&mut self) {
+        self.find.hits.clear();
+        let (query, Some((tree, _))) = (&self.find.query, &self.view) else { return };
+        if query.is_empty() {
+            return;
+        }
+        let mut hits = Vec::new();
+        // Tekst bieżącego kontenera: znak, pudełko i zakres bajtów.
+        let mut text: Vec<(char, Id, usize, usize)> = Vec::new();
+        let mut search = |text: &mut Vec<(char, Id, usize, usize)>| {
+            let mut i = 0;
+            while i + query.len() <= text.len() {
+                if !text[i..].iter().zip(query).all(|(t, q)| t.0 == *q) {
+                    i += 1;
+                    continue;
+                }
+                let mut parts: Vec<Mark> = Vec::new();
+                for &(_, owner, from, to) in &text[i..i + query.len()] {
+                    match parts.last_mut() {
+                        Some(m) if m.owner == owner => m.to = to as u32,
+                        _ => parts.push(Mark { owner, from: from as u32, to: to as u32, color: FOUND }),
+                    }
+                }
+                hits.push(parts);
+                i += query.len();
+            }
+            text.clear();
+        };
+        let mut container = None;
+        let parents = tree.parents();
+        for id in self.texts() {
+            let mut block = parents[id];
+            while tree.boxes[block].kind == Kind::Inline {
+                block = parents[block];
+            }
+            if container.replace(block) != Some(block) {
+                search(&mut text);
+            }
+            text.extend(text_of(tree, id).char_indices().flat_map(|(i, c)| fold(c).map(move |f| (f, id, i, i + c.len_utf8()))));
+        }
+        search(&mut text);
+        self.find.at = self.find.at.min(hits.len().saturating_sub(1));
+        self.find.hits = hits;
+    }
+}

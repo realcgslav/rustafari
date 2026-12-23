@@ -10,6 +10,35 @@ use std::{
     },
 };
 
+/// Prośba o dokument.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub url: Url,
+    /// Treść wysyłana metodą POST. Bez niej idzie zwykły GET.
+    pub body: Option<Body>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Body {
+    /// Nagłówek `Content-Type`.
+    pub kind: String,
+    pub data: Vec<u8>,
+}
+
+impl From<Url> for Request {
+    fn from(url: Url) -> Self {
+        Request { url, body: None }
+    }
+}
+
+/// Jedyna droga po dokumenty. Tu podłącza się wysyłanie POST z `rf-net`.
+fn fetch(client: &Client, r: &Request) -> std::io::Result<Response> {
+    match &r.body {
+        None => client.get(&r.url),
+        Some(_) => Err(std::io::Error::other("Wysyłanie formularzy metodą POST jeszcze nie działa.")),
+    }
+}
+
 /// Wynik pracy w tle. `page` to numer nawigacji, dla której powstał.
 pub struct Event {
     pub page: u64,
@@ -20,13 +49,15 @@ pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     Sheet { slot: u32, url: Url, css: String },
-    Image { url: String, pixels: Option<Arc<Pixels>> },
+    /// `source` to plik obrazu, z którego karta w tle odtworzy piksele bez ponownego pobierania.
+    Image { url: String, pixels: Option<Arc<Pixels>>, source: Arc<[u8]> },
 }
 
 pub enum Job {
-    Document(Url),
+    Document(Request),
     Sheet { slot: u32, url: Url },
     Image(Url),
+    Decode { url: String, source: Arc<[u8]> },
 }
 
 #[derive(Default)]
@@ -58,16 +89,19 @@ impl Loader {
         Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), wake: Box::new(wake) }), tx, events }
     }
 
-    pub fn open(&self, page: u64, url: Url) {
-        // Porzucona strona nie może opóźniać nowej.
-        self.shared.queue.lock().unwrap().jobs.clear();
-        self.push(page, Job::Document(url));
+    pub fn open(&self, page: u64, request: Request) {
+        self.push(page, Job::Document(request));
+    }
+
+    /// Porzuca czekające prace strony, żeby nie opóźniały innych.
+    pub fn cancel(&self, page: u64) {
+        self.shared.queue.lock().unwrap().jobs.retain(|j| j.0 != page);
     }
 
     pub(crate) fn push(&self, page: u64, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
         // Style decydują o pierwszej klatce, więc wyprzedzają obrazy.
-        if matches!(job, Job::Image(_)) { q.jobs.push_back((page, job)) } else { q.jobs.push_front((page, job)) }
+        if matches!(job, Job::Image(_) | Job::Decode { .. }) { q.jobs.push_back((page, job)) } else { q.jobs.push_front((page, job)) }
         if q.idle < q.jobs.len() && q.threads < THREADS {
             q.threads += 1;
             let (shared, tx) = (self.shared.clone(), self.tx.clone());
@@ -92,13 +126,17 @@ fn work(s: &Shared, tx: &Sender<Event>) {
         };
         let ok = |url: &Url| s.client.get(url).ok().filter(|r| r.status < 400);
         let done = match job {
-            Job::Document(url) => Done::Document(s.client.get(&url).map_err(|e| e.to_string())),
+            Job::Document(r) => Done::Document(fetch(&s.client, &r).map_err(|e| e.to_string())),
             Job::Sheet { slot, url } => {
                 let r = ok(&url);
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
-            Job::Image(url) => Done::Image { pixels: ok(&url).and_then(|r| pixels(&r.body)).map(Arc::new), url: url.to_string() },
+            Job::Image(url) => {
+                let source: Arc<[u8]> = ok(&url).map(|r| r.body.into()).unwrap_or_default();
+                Done::Image { pixels: pixels(&source).map(Arc::new), url: url.to_string(), source }
+            }
+            Job::Decode { url, source } => Done::Image { pixels: pixels(&source).map(Arc::new), url, source },
         };
         if tx.send(Event { page, done }).is_err() {
             return;
