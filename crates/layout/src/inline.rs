@@ -418,20 +418,15 @@ impl Layout<'_> {
             let mut last_break: Option<usize> = None;
             let mut content = false;
             let mut forced = false;
+            // Do tego kawałka wiadomo już, że tekst się nie mieści.
+            let mut stuck = 0;
             while i < pending.len() {
                 if breaks[i] && content {
                     last_break = Some(i);
                 }
                 let (w, space) = match &pending[i] {
                     Piece::Text { w, space, .. } => (*w, *space),
-                    Piece::Open(b) => {
-                        let e = self.edges(*b, width);
-                        (e.0.left + e.1.left + e.2.left, 0.0)
-                    }
-                    Piece::Close(b) => {
-                        let e = self.edges(*b, width);
-                        (e.0.right + e.1.right + e.2.right, 0.0)
-                    }
+                    p @ (Piece::Open(_) | Piece::Close(_)) => (self.side(p, width), 0.0),
                     Piece::Atomic(b) => {
                         self.layout_atomic(*b, width, height);
                         let b = &self.tree.boxes[*b];
@@ -439,9 +434,17 @@ impl Layout<'_> {
                     }
                     Piece::Float(b) => {
                         // Element pływający trafia obok bieżącego wiersza, jeśli się zmieści, a inaczej pod niego.
+                        // Liczy się też dalszy tekst, którego nie da się od wiersza oderwać.
+                        let end = x + self.unbroken(&pending, &breaks, i + 1, width).0;
+                        if end > right - left + 0.01
+                            && let Some(b) = last_break.filter(|&b| b < i)
+                        {
+                            i = b;
+                            break;
+                        }
                         self.layout_atomic(*b, width, height);
                         let fw = self.tree.boxes[*b].w + self.tree.boxes[*b].margin.h();
-                        let fits = !content || x + fw <= right - left;
+                        let fits = !content || end.max(x) + fw <= right - left;
                         let top = origin.1 + if fits { y } else { y + min_line };
                         self.place_float(*b, floats, origin, width, top);
                         if fits {
@@ -464,7 +467,15 @@ impl Layout<'_> {
                 };
                 let avail = right - left;
                 // Margines na błąd zaokrągleń, żeby tekst nie łamał się we własnej szerokości.
-                if x + w - space > avail + 0.01 {
+                let over = x + w - space - avail - 0.01;
+                if over > 0.0 && i >= stuck {
+                    // Rozstrzyga koniec całego niełamliwego fragmentu, bo ujemny margines oddaje miejsce.
+                    let (rest, end) = self.unbroken(&pending, &breaks, i + 1, width);
+                    if over + rest > 0.0 {
+                        stuck = end;
+                    }
+                }
+                if over > 0.0 && i < stuck {
                     if let Some(b) = last_break {
                         i = b;
                         break;
@@ -511,6 +522,31 @@ impl Layout<'_> {
         let b = &mut self.tree.boxes[id];
         b.lines = lines;
         y
+    }
+
+    /// Szerokość od kawałka `from` do najbliższego miejsca, w którym wolno złamać wiersz, bez odstępu na końcu,
+    /// i numer kawałka za tym miejscem.
+    fn unbroken(&self, pieces: &[Piece], breaks: &[bool], from: usize, width: f32) -> (f32, usize) {
+        let (mut sum, mut trailing, mut i) = (0.0, 0.0, from);
+        while i < pieces.len() && !breaks[i] {
+            match &pieces[i] {
+                Piece::Text { w, space, .. } => (sum, trailing) = (sum + w, *space),
+                p @ (Piece::Open(_) | Piece::Close(_)) => sum += self.side(p, width),
+                Piece::Float(_) | Piece::Absolute(_) => {}
+                Piece::Atomic(_) | Piece::Break => break,
+            }
+            i += 1;
+        }
+        (sum - trailing, i)
+    }
+
+    /// Lewa krawędź zaczynającego się elementu albo prawa kończącego się.
+    fn side(&self, p: &Piece, width: f32) -> f32 {
+        match p {
+            Piece::Open(b) => { let e = self.edges(*b, width); e.0.left + e.1.left + e.2.left }
+            Piece::Close(b) => { let e = self.edges(*b, width); e.0.right + e.1.right + e.2.right }
+            _ => 0.0,
+        }
     }
 
     fn finish_line(&mut self, id: Id, pieces: &[Piece], open: &mut Vec<Id>, lb: LineBox, width: f32) -> Line {
@@ -611,7 +647,7 @@ impl Layout<'_> {
                         frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs: runs.clone() });
                         shifts.push(shift);
                     }
-                    x += w;
+                    x += shown;
                 }
                 Piece::Open(b) => {
                     open_box(self, &mut extent, &mut stack, &mut frags, &mut shifts, *b, x, true);
@@ -655,8 +691,8 @@ impl Layout<'_> {
                 Piece::Float(_) | Piece::Absolute(_) | Piece::Break => {}
             }
         }
-        let content_end = x - trailing;
-        // Spacja kończąca wiersz znika razem z glifem, więc nie trafia pod podkreślenie ani do justowania.
+        let content_end = x;
+        // Spacja kończąca wiersz znika razem z glifem, więc nie trafia pod podkreślenie, w tło odnośnika ani do justowania.
         if trailing > 0.0
             && let Some(Frag::Text { w, runs, .. }) = frags.iter_mut().rfind(|f| matches!(f, Frag::Text { .. }))
         {

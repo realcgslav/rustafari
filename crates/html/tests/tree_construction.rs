@@ -56,7 +56,7 @@ fn dump(d: &Document, n: NodeId, depth: usize, out: &mut String) {
     for c in d.children(n) {
         let text = d.text(c).unwrap_or_default();
         match d.data(c) {
-            NodeData::Document => unreachable!(),
+            NodeData::Document | NodeData::Fragment => unreachable!(),
             NodeData::Doctype(_) => writeln!(out, "| {pad}<!DOCTYPE {text}>").unwrap(),
             NodeData::Text(_) => writeln!(out, "| {pad}\"{text}\"").unwrap(),
             NodeData::Comment(_) => writeln!(out, "| {pad}<!-- {text} -->").unwrap(),

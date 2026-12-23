@@ -120,7 +120,7 @@ impl Tree {
 
 /// Liczy od nowa style elementów `nodes` z potomkami. Gdy układ się nie zmienia, podmienia je w miejscu.
 pub fn restyle(tree: &mut Tree, u: &mut Update, nodes: &[NodeId]) -> Vec<Change> {
-    let mut ids: HashMap<NodeId, Option<Id>> = nodes.iter().flat_map(|&n| [n].into_iter().chain(u.doc.ancestors(n))).map(|n| (n, None)).collect();
+    let mut ids: HashMap<NodeId, Option<Id>> = nodes.iter().flat_map(|&n| [n].into_iter().chain(u.doc.flat_ancestors(n))).map(|n| (n, None)).collect();
     for (i, b) in tree.boxes.iter().enumerate().filter(|b| !is_text(b.1)) {
         if let Some(id) = b.node.and_then(|n| ids.get_mut(&n)) {
             *id = Some(i);
@@ -130,13 +130,13 @@ pub fn restyle(tree: &mut Tree, u: &mut Update, nodes: &[NodeId]) -> Vec<Change>
 }
 
 fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId) -> Option<Id>) -> Change {
-    let parent = u.doc.parent(n).and_then(find);
+    let parent = u.doc.flat_parent(n).and_then(find);
     let (Some(old), Some(parent)) = (find(n), parent) else {
         // Element bez pudełka mógł się właśnie pojawić. Decyduje najwyższy ukryty przodek.
         if find(n).is_some() {
             return Change::Layout(n);
         }
-        let path: Vec<NodeId> = [n].into_iter().chain(u.doc.ancestors(n)).collect();
+        let path: Vec<NodeId> = [n].into_iter().chain(u.doc.flat_ancestors(n)).collect();
         let Some(pair) = path.windows(2).find(|w| find(w[1]).is_some()) else { return Change::None };
         let style = tree.boxes[find(pair[1]).unwrap()].style.clone();
         let hidden = u.cascade.style(u.doc, pair[0], Some(&style), u.state).display == Display::None;
@@ -145,7 +145,7 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
     let (kind, style, end) = (tree.boxes[parent].kind.clone(), tree.boxes[parent].style.clone(), tree.boxes.len());
     let new = subtree(tree, u.doc, u.cascade, u.state, u.natural, n, Some(&style));
     let change = match new {
-        None => Change::Layout(u.doc.parent(n).unwrap_or(n)),
+        None => Change::Layout(u.doc.flat_parent(n).unwrap_or(n)),
         Some(new) => {
             tree.fit(new, &kind);
             if !tree.alike(old, new) {
@@ -165,7 +165,7 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
 /// rozmiar mimo zmiany w środku pozostał ten sam, bo wtedy reszta strony się nie rusza.
 /// `false` oznacza, że takiego nie ma: drzewo jest wtedy niepełne i trzeba ułożyć całą stronę.
 pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
-    let Some(mut id) = [n].into_iter().chain(u.doc.ancestors(n)).find_map(|n| tree.box_of(n)) else { return false };
+    let Some(mut id) = [n].into_iter().chain(u.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n)) else { return false };
     // Porzucone pudełka zostają w tablicy. Gdy jest ich dużo, taniej ułożyć wszystko od nowa.
     if tree.wasted > 1000 + tree.boxes.len() / 4 {
         return false;
@@ -204,7 +204,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     let n = b.node.unwrap();
     let old = Box { style: b.style.clone(), kind: b.kind.clone(), children: Vec::new(), lines: Vec::new(), marker: None, ..*b };
     let absolute = l.tree.is_out_of_flow(id);
-    let owner = u.doc.parent(n);
+    let owner = u.doc.flat_parent(n);
     let Some(inherit) = up(id).find(|&p| l.tree.boxes[p].node == owner).map(|p| l.tree.boxes[p].style.clone()) else { return false };
     let Some(container) = up(id).find(|&p| l.tree.boxes[p].kind != Kind::Inline) else { return false };
     let around = {

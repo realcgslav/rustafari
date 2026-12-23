@@ -406,7 +406,7 @@ properties! { Style, LONGHANDS
         vars: Vars = Rc::clone;
         rare: Rc<Rare> = Rare::pass;
         // Cechy OpenType, które razem dają `font-variant-*`, `font-feature-settings` i `letter-spacing`.
-        font_features: List<Feature> = |_| None;
+        font_features: List<Feature> = Clone::clone;
     }
 }
 
@@ -440,6 +440,8 @@ properties! { Rare, RARE
         variant_numeric: List<Feature> = None, "font-variant-numeric";
         variant_east_asian: List<Feature> = None, "font-variant-east-asian";
         variant_position: List<Feature> = None, "font-variant-position";
+        alternates: List<font::Alternate> = None, "font-variant-alternates";
+        historical_forms: bool = false, "font-variant-alternates";
         feature_settings: List<Feature> = None, "font-feature-settings";
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
@@ -482,8 +484,9 @@ impl Rare {
 
 impl Style {
     /// Zbiera ustawienia fontu w jedną listę cech.
-    pub(crate) fn collect_features(&mut self) {
-        self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0));
+    pub(crate) fn collect_features(&mut self, known: &[font::Named]) {
+        let named = self.rare.alternates.as_ref().map(|a| font::named(a, self.font_family.as_deref().unwrap_or_default(), known));
+        self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0, named.unwrap_or_default()));
     }
 
     /// Czy style dają ten sam układ, więc po zmianie wystarczy przemalować. Lista działa na odwrót:
@@ -540,7 +543,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
-    ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position"]),
+    ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
     ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
@@ -1025,6 +1028,12 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let v = font::variants(c)?;
             let r = Rc::make_mut(&mut s.rare);
             [r.variant_ligatures, r.variant_caps, r.variant_numeric, r.variant_east_asian, r.variant_position] = v.map(list);
+            (r.alternates, r.historical_forms) = (None, false);
+        }
+        "font-variant-alternates" => {
+            let (named, old) = font::alternates(c)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.alternates, r.historical_forms) = (list(named), old);
         }
         "font-feature-settings" => set!(feature_settings = font::feature_settings(c).map(list)),
         "font-variation-settings" => set!(variation_settings = font::variation_settings(c).map(list)),

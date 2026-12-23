@@ -541,11 +541,37 @@ impl Parser {
             while self.current_in(IMPLIED_TABLE) || self.current_in(IMPLIED) {
                 self.open.pop();
             }
-            self.pop_until(&["template"]);
-            self.clear_formatting();
-            self.template_modes.pop();
-            self.reset_mode();
+            self.pop_template();
         }
+    }
+
+    fn pop_template(&mut self) {
+        let template = self.open.iter().rev().copied().find(|&n| self.html_in(n, &["template"]));
+        self.pop_until(&["template"]);
+        self.clear_formatting();
+        self.template_modes.pop();
+        self.reset_mode();
+        template.into_iter().for_each(|t| self.declare_shadow(t));
+    }
+
+    /// Zamienia `<template shadowrootmode>` w korzeń cienia rodzica. Nie działa we fragmentach, np. w `innerHTML`.
+    fn declare_shadow(&mut self, template: NodeId) {
+        const HOSTS: &[&str] = &[
+            "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p",
+            "section", "span",
+        ];
+        let d = &mut self.doc;
+        let declared = d.attr(template, "shadowrootmode").is_some_and(|m| ["open", "closed"].iter().any(|w| m.eq_ignore_ascii_case(w)));
+        if !declared || self.context.is_some() {
+            return;
+        }
+        let fits = |&h: &NodeId| d.ns(h) == Some(Ns::Html) && d.shadow(h).is_none() && d.tag(h).is_some_and(|t| HOSTS.contains(&t) || t.contains('-'));
+        let Some(host) = d.parent(template).filter(fits) else { return };
+        let root = d.attach_shadow(host);
+        while let Some(c) = d.first_child(template) {
+            d.append(root, c);
+        }
+        d.detach(template);
     }
 
     // --- Tryby wstawiania. Zwrócony token wymaga ponownego przetworzenia. ---
@@ -1373,10 +1399,7 @@ impl Parser {
                 if !self.has_open("template") {
                     return self.stop();
                 }
-                self.pop_until(&["template"]);
-                self.clear_formatting();
-                self.template_modes.pop();
-                self.reset_mode();
+                self.pop_template();
                 return Some(token);
             }
         };

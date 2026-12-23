@@ -47,7 +47,7 @@ Zasady: DRY, KISS i nieszablonowe pomysły, o których decyduje pomiar. Wyniki, 
 | HTML, DOM, CSS, układ strony | TLS (`rustls`) |
 | malowanie i interfejs | okno (`winit`, `softbuffer`) |
 | HTTP/1.1, HTTP/2 i adresy URL | odczyt fontów i shaping (`swash`, `fontdb`) |
-| silnik JavaScript (w planach) | dekodery obrazów (`image`), gzip, kodowania znaków |
+| silnik JavaScript | dekodery obrazów (`image`), gzip, kodowania znaków |
 
 Najpierw Linux, później Windows.
 
@@ -71,25 +71,28 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6365 z 7698 (83%) | fonty ze stron, ciasteczka, brotli, formularze POST |
 | 23.12.2026 | 6369 z 7698 (83%) | wysokość wiersza liczona ze wszystkich użytych krojów |
 | 23.12.2026 | 6446 z 7698 (84%) | jednostki `ex` i `ch` z prawdziwego fontu, kroje zapasowe, cechy OpenType |
+| 23.12.2026 | 6455 z 7696 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
+| 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
 
-*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
+*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
 Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
-| Hacker News | 731 | 94,7% | 97,9% |
-| Wikipedia, „Polska” | 17 174 | 28,5% | 98,5% |
-| MDN, `display` | 1 848 | 4,3% | 48,4% |
+| Hacker News | 731 | 95,3% | 98,4% |
+| Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
+| MDN, `display` | 1 848 | 69,9% | 98,9% |
 
-*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Pomiar MDN pochodzi sprzed obsługi fontów ze stron, a resztę psuje tam głównie brak Shadow DOM. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM i poprawce `:has()`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** silnik JavaScript.
+**W toku:** podpięcie gotowego silnika JavaScript do stron.
 
 ## Co już jest
 
 - **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
 - **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
+- **Shadow DOM** zapisany w HTML: sloty, `:host`, `::slotted()`, `::part()` i style zamknięte w komponencie.
 - **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
@@ -98,15 +101,17 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
 - **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET i POST.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
+- **Silnik JavaScript:** współczesny język z modułami, klasami, `async` i generatorami, własne wyrażenia regularne, bez zależności i bez `unsafe`. Przechodzi 99,5% uruchomionych testów test262. Uruchamia m.in. lodash, prettier i kompilator TypeScriptu. **Nie jest jeszcze podpięty do stron.**
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
-- JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
+- skryptów na stronach, więc wiele nowoczesnych stron będzie pustych lub niepełnych. Silnik JavaScript już działa, ale nie ma jeszcze dostępu do DOM.
+- w silniku JavaScript: kompilacji do kodu maszynowego (JIT), `Temporal` i pełnego `Intl`
 - filtrów, animacji i `foreignObject` w SVG
 - HTTP/3
-- `font-palette`, `font-variant-alternates` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
-- Shadow DOM
+- `font-palette` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
+- `exportparts` i Shadow DOM tworzonego skryptem
 - przesyłania plików w formularzach
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com
 
@@ -126,8 +131,9 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 | Publiczny test | Stan |
 |---|---|
 | [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 84% naszego zestawu |
-| [test262](https://test262.fyi), język JavaScript | silnik w budowie |
+| [test262](https://test262.fyi), język JavaScript | 44 296 z 54 111 (81,9%), a bez pominiętych 99,5%. Pominięte to głównie `Temporal`, którego nie mamy |
 | [Speedometer 3](https://browserbench.org/Speedometer3.1/), [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | jeszcze się nie uruchamiają, wymagają JavaScriptu na stronach |
+| Mikrotesty JavaScript, sam interpreter | przegrywamy: 834 ms, a V8 bez JIT 462 ms. Z JIT różnica będzie większa |
 
 ## Pierwsze pomiary
 
@@ -176,11 +182,11 @@ cargo run --release -p rf-engine --example reftest -- ../wpt bledy.txt css/CSS2/
 | `crates/render` | lista malowania i rysowanie |
 | `crates/net` | adresy URL i HTTP |
 | `crates/engine` | ładowanie i składanie strony |
-| `crates/js` | miejsce na silnik JavaScript |
+| `crates/js` | silnik JavaScript |
 | `crates/shell` | okno i interfejs |
 
 Zasady dla agentów AI są w [AGENTS.md](AGENTS.md).
 
 ## Licencja
 
-MIT ([LICENSE-MIT](LICENSE-MIT)) albo Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), do wyboru. Dane testowe w `crates/html/tests/data` pochodzą z web-platform-tests i mają [własną licencję](crates/html/tests/data/LICENSE.md).
+MIT ([LICENSE-MIT](LICENSE-MIT)) albo Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), do wyboru. Dane testowe w `crates/html/tests/data` pochodzą z web-platform-tests i mają [własną licencję](crates/html/tests/data/LICENSE.md). Tablice znaków w `crates/js/src/unicode.bin` powstały z danych Unicode (© Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt)).

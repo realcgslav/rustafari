@@ -27,6 +27,8 @@ struct Slot {
     id: u32,
     sheet: Option<Rc<Sheet>>,
     media: String,
+    /// Drzewo, w którym arkusz działa: dokument albo korzeń cienia.
+    scope: NodeId,
 }
 
 pub struct Page {
@@ -145,10 +147,10 @@ impl Page {
                 Some((delay, url))
             });
         let mut found = Vec::new();
-        for n in doc.descendants(NodeId::ROOT) {
+        for n in doc.all_descendants(NodeId::ROOT) {
             let media = doc.attr(n, "media").unwrap_or_default().trim().to_owned();
             if doc.is_html(n, "style") {
-                found.push((media, Ok(doc.text_content(n))));
+                found.push((doc.scope(n), media, Ok(doc.text_content(n))));
             } else if doc.is_html(n, "link")
                 && let Some(rel) = doc.attr(n, "rel").map(str::to_ascii_lowercase)
                 && rel.split_ascii_whitespace().any(|r| r == "stylesheet")
@@ -157,13 +159,13 @@ impl Page {
                 && !media.eq_ignore_ascii_case("print")
                 && let Some(u) = doc.attr(n, "href").and_then(|h| self.resolve(h))
             {
-                found.push((media, Err(u)));
+                found.push((doc.scope(n), media, Err(u)));
             }
         }
         let base = self.base().clone();
-        for (media, source) in found {
+        for (scope, media, source) in found {
             let at = self.slots.len();
-            let id = self.slot(at, media);
+            let id = self.slot(at, scope, media);
             match (source, loader) {
                 (Ok(css), _) => self.fill(id, &css, &base, loader),
                 (Err(url), Some(l)) => self.request(id, url, l),
@@ -173,9 +175,9 @@ impl Page {
         self
     }
 
-    fn slot(&mut self, at: usize, media: String) -> u32 {
+    fn slot(&mut self, at: usize, scope: NodeId, media: String) -> u32 {
         self.next_slot += 1;
-        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, media });
+        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, media, scope });
         self.next_slot
     }
 
@@ -187,20 +189,22 @@ impl Page {
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
         let Some(at) = self.slots.iter().position(|s| s.id == slot) else { return };
         let css = absolute_urls(css, base);
-        let media = &self.slots[at].media;
+        let (media, scope) = (&self.slots[at].media, self.slots[at].scope);
         let sheet = Sheet::parse(if media.is_empty() || media.eq_ignore_ascii_case("all") { css } else { format!("@media {media} {{{css}}}") });
         if let Some(l) = loader
             && self.slots.len() < 200
         {
             for (i, (url, media)) in sheet.imports.iter().enumerate() {
                 if let Some(u) = base.join(url).filter(|u| self.allowed(u)) {
-                    let id = self.slot(at + i, media.clone());
+                    let id = self.slot(at + i, scope, media.clone());
                     self.request(id, u, l);
                 }
             }
         }
+        // Ten sam komponent powtarza swój arkusz przy każdym użyciu. Wystarczy jeden egzemplarz.
+        let same = self.slots.iter().filter_map(|s| s.sheet.as_ref()).find(|s| scope != NodeId::ROOT && s.source() == sheet.source()).cloned();
         if let Some(s) = self.slots.iter_mut().find(|s| s.id == slot) {
-            s.sheet = Some(Rc::new(sheet));
+            s.sheet = Some(same.unwrap_or_else(|| Rc::new(sheet)));
         }
         self.cascade = None;
         self.dirty = true;
@@ -416,8 +420,10 @@ impl Page {
         let old = self.view.take().filter(|_| !self.dirty);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
-            let sheets = self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
-            let mut c = Cascade::new(sheets, viewport, self.doc.quirks);
+            let sheets = |scope: NodeId| self.slots.iter().filter(|s| s.scope == scope).filter_map(|s| s.sheet.clone()).collect();
+            let mut c = Cascade::new(sheets(NodeId::ROOT), viewport, self.doc.quirks);
+            let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
+            shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
             let fonts = own.clone();
             c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
             c
@@ -483,12 +489,12 @@ impl Page {
         let tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
-            let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.ancestors(n)).collect();
+            let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.flat_ancestors(n)).collect();
             let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
             for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
                 let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) else { continue };
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
-                let changed = above.contains(&n) || touched.contains(&n) || doc.ancestors(n).any(|p| touched.contains(&p));
+                let changed = above.contains(&n) || touched.contains(&n) || doc.flat_ancestors(n).any(|p| touched.contains(&p));
                 if changed || drawings.get(&n).is_none_or(|d| d.1 != size) {
                     drawings.insert(n, (Rc::new(svg.scene(n, &b.style, size)), size));
                 }
@@ -665,7 +671,7 @@ impl Page {
 
     pub(crate) fn anchor_of(&self, n: NodeId) -> Option<NodeId> {
         let link = |&n: &NodeId| (self.doc.is_html(n, "a") || self.doc.is_html(n, "area")) && self.doc.attr(n, "href").is_some();
-        [n].into_iter().chain(self.doc.ancestors(n)).find(link)
+        [n].into_iter().chain(self.doc.flat_ancestors(n)).find(link)
     }
 
     /// Najbliższy identyfikator w górę drzewa.

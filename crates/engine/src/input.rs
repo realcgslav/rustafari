@@ -108,12 +108,12 @@ impl Page {
             let parents = tree.parents();
             std::iter::successors(Some(hit.id), |&i| Some(parents[i]).filter(|&p| p != i)).find_map(|i| tree.boxes[i].node)
         })?;
-        if self.doc.element_name(node).is_some() { Some(node) } else { self.doc.parent(node) }
+        if self.doc.element_name(node).is_some() { Some(node) } else { self.doc.flat_parent(node) }
     }
 
     /// Łańcuchy przodków, których stan się zmienia. Wspólni przodkowie zostają w tym samym stanie.
     fn touched(&self, old: Option<NodeId>, new: Option<NodeId>) -> Vec<NodeId> {
-        let chain = |n: Option<NodeId>| -> Vec<NodeId> { n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.ancestors(n))).collect() };
+        let chain = |n: Option<NodeId>| -> Vec<NodeId> { n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.flat_ancestors(n))).collect() };
         let (a, b) = (chain(old), chain(new));
         let common = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
         let mut out = [&a[..a.len() - common], &b[..b.len() - common]].concat();
@@ -210,7 +210,7 @@ impl Page {
         let n = self.node_at(at);
         self.set_hover(n);
         self.set_active(n);
-        let chain: Vec<NodeId> = n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.ancestors(n))).collect();
+        let chain: Vec<NodeId> = n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.flat_ancestors(n))).collect();
         let target = chain.iter().copied().find(|&n| self.focusable(n));
         let same = target.is_some() && target == self.state.focus;
         self.set_focus(target, target.is_some_and(|n| self.doc.is_editable(n)));
@@ -253,7 +253,7 @@ impl Page {
             return (None, None);
         }
         let up = self.node_at(at);
-        let chain = |n: Option<NodeId>| n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.ancestors(n)));
+        let chain = |n: Option<NodeId>| n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.flat_ancestors(n)));
         let Some(n) = chain(pressed).find(|&a| chain(up).any(|b| a == b)) else { return (None, None) };
         (Some(n), self.activate(n, at, middle || mods.ctrl))
     }
@@ -265,7 +265,7 @@ impl Page {
 
     /// Działanie klikniętego elementu albo jego najbliższego przodka, który ma jakieś działanie.
     fn activate(&mut self, n: NodeId, at: (f32, f32), tab: bool) -> Option<Act> {
-        for n in [n].into_iter().chain(self.doc.ancestors(n)).collect::<Vec<_>>() {
+        for n in [n].into_iter().chain(self.doc.flat_ancestors(n)).collect::<Vec<_>>() {
             if self.anchor_of(n) == Some(n) {
                 let url = self.link(n)?;
                 let tab = tab || self.doc.attr(n, "target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
@@ -294,7 +294,7 @@ impl Page {
             }
             if self.doc.is_html(n, "label") {
                 let target = match self.doc.attr(n, "for") {
-                    Some(id) => self.doc.descendants(NodeId::ROOT).find(|&c| self.doc.attr(c, "id") == Some(id)),
+                    Some(id) => self.doc.descendants(self.doc.scope(n)).find(|&c| self.doc.attr(c, "id") == Some(id)),
                     None => self.doc.descendants(n).find(|&c| self.doc.control(c).is_some()),
                 };
                 let target = target.filter(|&c| self.doc.control(c).is_some() && !self.doc.is_disabled(c))?;

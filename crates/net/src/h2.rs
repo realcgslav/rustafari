@@ -529,21 +529,34 @@ impl Connection {
     }
 
     pub fn close(&self) {
-        let mut s = self.lock();
-        frame(&mut s.out, kind::GOAWAY, 0, 0, &[0; 8]);
-        s.tls.send_close_notify();
-        let mut s = self.flush(s);
-        self.kill(&mut s, Fail::lost("połączenie zamknięte"));
+        self.part(self.lock(), code::NONE, Fail::lost("połączenie zamknięte"));
     }
 
+    /// Kończy połączenie i podaje serwerowi powód. Może właśnie pisać inny wątek:
+    /// wtedy to on wyśle pożegnanie, a gniazdo zamyka ten, kto pisze ostatni.
+    fn part(&self, mut s: MutexGuard<State>, code: u32, fail: Fail) {
+        if s.dead.is_none() {
+            let mut last = [0; 8];
+            last[4..].copy_from_slice(&code.to_be_bytes());
+            frame(&mut s.out, kind::GOAWAY, 0, 0, &last);
+            self.end(&mut s, fail);
+            drop(self.flush(s));
+        }
+    }
+
+    /// Zrywa połączenie od razu.
     fn kill(&self, s: &mut State, fail: Fail) {
         if s.dead.is_none() {
-            s.dead = Some(fail);
-            s.streams.values_mut().for_each(|s| s.finish(Err(fail)));
-            self.slots.notify_all();
+            self.end(s, fail);
             // Budzi też wątek odczytu.
             let _ = self.sock.shutdown(Shutdown::Both);
         }
+    }
+
+    fn end(&self, s: &mut State, fail: Fail) {
+        s.dead = Some(fail);
+        s.streams.values_mut().for_each(|s| s.finish(Err(fail)));
+        self.slots.notify_all();
     }
 
     /// Wysyła wszystko, co czeka. Samo wysyłanie nie trzyma blokady, bo wolny serwer zatrzymałby też odczyt.
@@ -552,12 +565,15 @@ impl Connection {
             return s;
         }
         s.writing = true;
-        while s.dead.is_none() && (!s.out.is_empty() || s.tls.wants_write()) {
+        while !s.out.is_empty() || s.tls.wants_write() {
             let mut sealed = Vec::new();
             let data = std::mem::take(&mut s.out);
             s.replies = 0;
             let mut seal = || -> io::Result<()> {
                 s.tls.writer().write_all(&data)?;
+                if s.dead.is_some() {
+                    s.tls.send_close_notify();
+                }
                 while s.tls.wants_write() {
                     s.tls.write_tls(&mut sealed)?;
                 }
@@ -569,9 +585,13 @@ impl Connection {
             s = self.lock();
             if !ok {
                 self.kill(&mut s, Fail::lost("nie udało się wysłać danych"));
+                break;
             }
         }
         s.writing = false;
+        if s.dead.is_some() {
+            let _ = self.sock.shutdown(Shutdown::Both);
+        }
         s
     }
 
@@ -607,11 +627,7 @@ impl Connection {
                 // Brak danych to tutaj błąd `WouldBlock`, a zwykły koniec oznacza pożegnanie serwera.
                 open = ok && matches!(s.tls.reader().read_to_end(&mut plain), Err(e) if e.kind() == ErrorKind::WouldBlock);
                 if let Err((code, text)) = s.receive(&mut plain) {
-                    let mut last = [0; 8];
-                    last[4..].copy_from_slice(&code.to_be_bytes());
-                    frame(&mut s.out, kind::GOAWAY, 0, 0, &last);
-                    s = self.flush(s);
-                    return self.kill(&mut s, Fail::bad(text));
+                    return self.part(s, code, Fail::bad(text));
                 }
             }
             self.slots.notify_all();

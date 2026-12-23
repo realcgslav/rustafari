@@ -1,6 +1,7 @@
 //! Cechy OpenType i osie fontów zmiennych: `font-variant-*`, `font-feature-settings`, `font-variation-settings`.
 
-use crate::{style::Rare, values::Cur};
+use crate::{sheet, style::Rare, values::Cur};
+use std::rc::Rc;
 
 /// Cztery znaki nazwy cechy albo osi, tak jak w pliku fontu.
 pub type Tag = u32;
@@ -103,6 +104,88 @@ pub fn variant(c: &mut Cur, i: usize) -> Option<Vec<Feature>> {
     ok.then_some(own)
 }
 
+/// Funkcje `font-variant-alternates`, cecha fontu i czy numer z reguły wchodzi do jej nazwy, np. `ss02`.
+const ALTERNATES: [(&str, &[u8; 4], bool); 6] = [
+    ("stylistic", b"salt", false),
+    ("styleset", b"ss00", true),
+    ("character-variant", b"cv00", true),
+    ("swash", b"swsh", false),
+    ("ornaments", b"ornm", false),
+    ("annotation", b"nalt", false),
+];
+
+/// Odmiana znaków wybrana nazwą, którą `@font-feature-values` tłumaczy osobno dla każdej rodziny fontów.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Alternate {
+    /// Miejsce w `ALTERNATES`.
+    kind: usize,
+    name: Rc<str>,
+}
+
+/// Wartość `font-variant-alternates`: nazwane odmiany i to, czy włączyć dawne formy liter.
+pub fn alternates(c: &mut Cur) -> Option<(Vec<Alternate>, bool)> {
+    let (mut out, mut old) = (Vec::new(), false);
+    if c.keyword("normal") {
+        return Some((out, old));
+    }
+    while !c.done() {
+        if !old && c.keyword("historical-forms") {
+            old = true;
+            continue;
+        }
+        let (function, mut args) = c.function()?;
+        let kind = ALTERNATES.iter().position(|a| a.0.eq_ignore_ascii_case(&function)).filter(|&k| out.iter().all(|a: &Alternate| a.kind != k))?;
+        loop {
+            out.push(Alternate { kind, name: args.ident()?.into() });
+            if !args.comma() {
+                break;
+            }
+        }
+        args.done().then_some(())?;
+    }
+    (old || !out.is_empty()).then_some((out, old))
+}
+
+/// Jedna nazwa z reguły `@font-feature-values` i cechy, które włącza.
+pub struct Named {
+    family: Rc<str>,
+    alternate: Alternate,
+    features: Vec<Feature>,
+}
+
+/// Rozkłada `@font-feature-values Rodzina { @styleset { nazwa: 2 } }`.
+pub fn feature_values(families: &str, body: &str) -> Vec<Named> {
+    let mut out = Vec::new();
+    for block in body.split('}') {
+        let Some((kind, decls)) = block.split_once('{') else { continue };
+        let kind = kind.trim().trim_start_matches('@');
+        let Some(kind) = ALTERNATES.iter().position(|a| a.0.eq_ignore_ascii_case(kind)) else { continue };
+        for d in sheet::declarations(decls, 0) {
+            let numbers: Option<Vec<u16>> = d.value.of(decls).split_ascii_whitespace().map(|n| n.parse().ok()).collect();
+            let Some(numbers) = numbers.filter(|n| !n.is_empty()) else { continue };
+            let (function, base, indexed) = ALTERNATES[kind];
+            let at = |n: u16| tag(base) + ((n as u32 / 10) << 8) + n as u32 % 10;
+            let features = match (function, &numbers[..]) {
+                _ if indexed && numbers[0] > 99 => continue,
+                ("character-variant", [n, rest @ ..]) => vec![(at(*n), rest.first().copied().unwrap_or(1))],
+                ("styleset", all) => all.iter().filter(|n| **n < 100).map(|n| (at(*n), 1)).collect(),
+                (_, [n, ..]) => vec![(tag(base), *n)],
+                _ => continue,
+            };
+            let families = families.split(',').map(|f| f.trim().trim_matches(['"', '\'']).to_ascii_lowercase());
+            out.extend(families.map(|f| Named { family: f.into(), alternate: Alternate { kind, name: d.name.of(decls).into() }, features: features.clone() }));
+        }
+    }
+    out
+}
+
+/// Cechy nazwanych odmian. Nazwy bierzemy z pierwszej rodziny z listy, która ma swoją regułę.
+pub(crate) fn named(wanted: &[Alternate], families: &[Box<str>], known: &[Named]) -> Vec<Feature> {
+    let of = |f: &Box<str>| known.iter().filter(|k| k.family.eq_ignore_ascii_case(f)).collect::<Vec<_>>();
+    let own = families.iter().map(of).find(|k| !k.is_empty()).unwrap_or_default();
+    wanted.iter().filter_map(|w| own.iter().rev().find(|k| k.alternate == *w)).flat_map(|k| k.features.iter().copied()).collect()
+}
+
 fn no_ligatures() -> Vec<Feature> {
     [b"liga", b"clig", b"dlig", b"hlig", b"calt"].map(|t| (tag(t), 0)).into()
 }
@@ -146,7 +229,7 @@ pub fn stretch(c: &mut Cur) -> Option<f32> {
 
 /// Cechy wynikające ze stylu od najsłabszej. Przy powtórzeniach wygrywa ostatnia.
 /// Kapitaliki są osobno, bo trzeba je dorobić, gdy font ich nie ma.
-pub(crate) fn features(r: &Rare, letter_spacing: bool) -> Vec<Feature> {
+pub(crate) fn features(r: &Rare, letter_spacing: bool, named: Vec<Feature>) -> Vec<Feature> {
     let mut out: Vec<Feature> = Vec::new();
     if !r.kerning {
         out.push((tag(b"kern"), 0));
@@ -157,6 +240,10 @@ pub(crate) fn features(r: &Rare, letter_spacing: bool) -> Vec<Feature> {
     for list in [&r.variant_ligatures, &r.variant_numeric, &r.variant_east_asian, &r.variant_position] {
         out.extend(list.iter().flat_map(|l| l.iter()));
     }
+    if r.historical_forms {
+        out.push((tag(b"hist"), 1));
+    }
+    out.extend(named);
     // Rozstrzelone litery nie mogą się łączyć, chyba że autor zażąda tego wprost.
     if letter_spacing {
         out.extend(no_ligatures());

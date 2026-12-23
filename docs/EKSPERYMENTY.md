@@ -348,6 +348,115 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Zastrzeżenia:** Chromium uruchamia całą przeglądarkę z osobnymi procesami i silnikiem JavaScript, my jeszcze nie. Pomiar trzeba powtórzyć, gdy skrypty zaczną działać. Najmniejszą przewagę pamięci mamy na Wikipedii (4 razy), więc tam jest najwięcej do zrobienia.
 - **Brakuje:** Firefoksa, bo nie ma go na tym komputerze.
 
+## 36. Silnik JavaScript: zgodność z test262 (2026-12-23)
+
+Pomiar: `cargo run --release -p rf-js --example test262 -- ŚCIEŻKA`, klon z 2026-12-23, każdy plik w trybie zwykłym i ścisłym, 49 s na 6 wątkach.
+
+| Katalog | Udane | Błędne | Pominięte | Udane z uruchomionych |
+|---|---|---|---|---|
+| `language` | 23 419 | 2 | 566 | 99,99% |
+| `built-ins` | 18 918 | 2 | 5 088 | 99,99% |
+| `annexB` | 1 012 | 0 | 62 | 100% |
+| `harness` | 119 | 0 | 0 | 100% |
+| `intl402` | 828 | 219 | 2 389 | 79,1% |
+| razem | 44 296 | 223 | 9 592 | 99,50% |
+
+- **Powtórzone niezależnie** po zakończeniu prac, na programie z ostatniego commita: te same liczby.
+- **Pominięte bez uruchamiania:** `Temporal` 6759, katalog `staging` 1467, propozycje importów (`defer`, `source`, `text`) 511,
+  brakujące części Intl 269, `Atomics.waitAsync` 101, testy z wątkami 59, reszta to inne propozycje i `ShadowRealm`.
+  Licząc je jako nieudane, wynik całości to 81,9%.
+- **Znane błędy poza Intl:** kolejność działań w `super[klucz]++` (2) i realm błędu z konstruktora klasy pochodnej z innej ramki (2).
+- **Intl:** dane tylko dla en, en-GB, pl, de, fr, es, it. Inne języki dostają formaty angielskie.
+- **Częste odśmiecanie (`--stress`):** cały zestaw bez Intl przeszedł bez błędu pamięci; jeden test przekroczył limit czasu.
+  Po ostatnich zmianach w interpreterze powtórzono tylko 2 z 32 części (2 711 testów, bez błędów).
+- **Błąd znaleziony testami wrogiego kodu:** po przerwaniu skryptu reszta mikrozadań zostawała w kolejce, więc łańcuch `r.then(f)` bez końca
+  wracał przy następnym zadaniu. Zawieszał się losowo. Teraz przerwanie opróżnia kolejkę, tak jak w V8.
+- **Znane ograniczenie:** limit czasu nie przerywa samej kompilacji. Wyrażenie z milionem dodawań (2 MB) blokuje na ok. 0,4 s.
+
+## 37. Leniwe kompilowanie funkcji JavaScript (2026-12-23)
+
+- **Hipoteza:** strona używa małej części swojego kodu, więc ciało funkcji wystarczy sprawdzić składniowo, a kompilować przy pierwszym wywołaniu.
+- **Pomiar:** samo załadowanie biblioteki, release, jeden rdzeń, najlepszy z 10 przebiegów, z czasem startu procesu.
+
+| Biblioteka | Leniwie | Wszystko od razu |
+|---|---|---|
+| typescript.js (9,1 MB) | 179 ms, 34 MB RSS | 370 ms, 77 MB RSS |
+| lodash.js (546 KB) | 8,0 ms, 6,7 MB | 9,3 ms, 7,7 MB |
+| acorn.js (245 KB) | 6,4 ms, 6,0 MB | 8,0 ms, 6,7 MB |
+
+- **Decyzja:** zostaje. Pierwszy przebieg zapisuje granice funkcji i ich wolne zmienne, więc przy kompilacji nie czyta wnętrza funkcji zagnieżdżonych.
+  Funkcje w nawiasie wywoływane od razu kompilujemy bez czekania.
+
+## 38. Start i pamięć silnika JavaScript (2026-12-23)
+
+- **Pomiar (`--example js -- --start`, release):** pierwszy realm 0,27–0,88 ms, zależnie od obciążenia komputera; kolejne 0,09–0,27 ms (mediana z 200).
+- **Pamięć:** pierwszy realm +1,2 MB prywatnie, razem ze stronami programu; każda następna maszyna 185 kB, dodatkowy realm w tej samej 108–125 kB.
+- **Dlaczego tyle:** funkcje wbudowane to 739 małych obiektów, a ich `name`, `length` i `prototype` powstają dopiero przy pierwszym użyciu.
+- **Decyzja:** migawka sterty na dysku nie jest potrzebna.
+
+Te same programy w Node 26 (`--jitless`, czyli sam interpreter V8). Wyniki są identyczne co do bajtu, czas obejmuje start procesu:
+
+| Zadanie | Nasz | Node bez JIT | Node z JIT |
+|---|---|---|---|
+| pusty skrypt | 2,3 ms, 4,9 MB | 26 ms, 43 MB | – |
+| lodash: łańcuchy, szablon, scalanie | 10 ms, 6,8 MB | 37 ms, 50 MB | 42 ms, 59 MB |
+| acorn parsuje własny kod 5 razy | 44 ms, 8,3 MB | 55 ms, 48 MB | 54 ms, 54 MB |
+| prettier formatuje TypeScript | 48 ms, 12 MB | 86 ms, 53 MB | 92 ms, 58 MB |
+| typescript.js transpiluje klasę | 209 ms, 34 MB | 194 ms, 87 MB | 202 ms, 97 MB |
+
+Uwaga: Node niesie też własną bibliotekę standardową, więc to nie jest czyste porównanie z V8. Nie zmierzono jeszcze przeglądarek.
+
+## 39. Szybkość interpretera JavaScript (2026-12-23)
+
+Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15 przebiegów, w milisekundach.
+
+| Test | Nasz | V8 bez JIT |
+|---|---|---|
+| pętla i liczby całkowite | 116 | 79 |
+| fib(27) | 34 | 14 |
+| pola i metody klasy | 78 | 36 |
+| nowe obiekty | 69 | 30 |
+| push, map, filter, reduce | 59 | 19 |
+| sortowanie 1e5 | 102 | 54 |
+| sklejanie napisów | 38 | 14 |
+| split, replace, indexOf | 9,0 | 10,1 |
+| RegExp | 0,6 | 0,7 |
+| Map i Set | 49 | 35 |
+| JSON | 35 | 12 |
+| domknięcia i destrukturyzacja | 137 | 88 |
+| generatory | 38 | 32 |
+| Float64Array | 69 | 36 |
+| razem | 834 | 462 |
+
+- **Wniosek:** jesteśmy 1,8 razy wolniejsi od interpretera V8 pisanego w asemblerze. Do V8 z JIT w długich obliczeniach brakuje znacznie więcej; tego nie mierzyliśmy.
+- **Co pomogło:** działania piszą wprost do zmiennej, a gettery pamiętają miejsce znalezienia i nie wchodzą rekurencyjnie do interpretera
+  (odczyt `length` tablicy typowanej spadł z 2,3 do 1,5 czasu odczytu jej elementu).
+- **Co nie pomogło:** `codegen-units = 1`: różnica w granicach szumu, program mniejszy o 10%.
+- **Pułapka:** czas tego samego programu zmieniał się ponad dwukrotnie z taktowaniem procesora. Porównania mają sens tylko na jednym rdzeniu i na przemian.
+- **Najsłabsze miejsca:** wywołania funkcji z kodu Rusta (`map`, `sort`) i JSON.
+
+## 40. Shadow DOM bez kosztu dla zwykłych stron
+
+- **Pomysł:** korzeń cienia to zwykły węzeł, a para gospodarz i korzeń leży w osobnej mapie. Węzeł DOM zostaje przy 32 bajtach. `::slotted()` i `::part()` to po prostu dodatkowe łączniki selektora, więc dopasowuje je ten sam kod co `>` i `+`.
+- **Style:** każde drzewo ma własny zasięg arkuszy. Komponenty z takim samym arkuszem dzielą jeden egzemplarz i jeden indeks reguł.
+- **Wynik:** WPT `css-shadow` 27 z 37 (reszta to głównie szkice `:has-slotted()` z argumentem i `exportparts`). Testy układu bez zmian: 6455, zero regresji. Na MDN na swoim miejscu jest 63,5% elementów, a było 4,3%.
+- **Przy okazji:** `:has(> li > details)` sprawdzało tylko dzieci elementu, a szukany element leży tam głębiej. Psuło to cały pasek boczny MDN.
+- **Błąd pomiaru:** `tools/geometria.py` podawało stronę spod lokalnego adresu, więc obie przeglądarki słusznie odrzucały fonty bez zgody CORS i rysowały zapasowe, każda inne. Teraz lokalny serwer pośredniczy w pobieraniu plików i strona widzi je pod własnym adresem.
+
+## 41. Dwa drobiazgi, które psuły co trzeci element MDN
+
+- **Co mierzyliśmy:** położenie każdego elementu strony u nas i w Chromium 159, z podziałem na własny błąd elementu i błąd odziedziczony po przodkach.
+- **Przyczyny:** MDN wybiera inne kształty liter przez `font-variant-alternates` i `@font-feature-values`, a my tego nie znaliśmy. Do tego spacja kończąca wiersz poszerzała element, w którym leżała.
+- **Wynik:** bez własnego błędu jest 98,9% elementów MDN, a było 93,2%. WPT: 6462 zamiast 6455, zero regresji.
+
+## 42. Pożegnanie w HTTP/2 ginęło pod obciążeniem
+
+- **Objaw:** test `zle_ramki` padał czasem na zajętym komputerze. Pierwsza diagnoza (RST po nieodczytanych danych) była błędna, a poprawka zmieniła tylko test.
+- **Pomiar:** ten sam test 120 razy, po jednym rdzeniu na proces: 28 porażek. W każdej z nich pisał akurat inny wątek, a nieodczytanych danych nie było ani razu.
+- **Przyczyna:** wątek odczytu dopisywał GOAWAY do kolejki i oznaczał połączenie jako martwe, a wątek piszący na ten widok porzucał resztę kolejki.
+- **Rozwiązanie:** gniazdo zamyka ten wątek, który pisze ostatni. Po zmianie: 0 porażek na 120.
+- **Wniosek:** losowo padający test trzeba najpierw odtworzyć i policzyć, a dopiero potem tłumaczyć.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

@@ -166,3 +166,40 @@ fn miejsce_obok_plywajacych() {
     check(&format!("{side}<div id=a style='overflow:hidden'>{wide}</div></div>"), &[("a", [0., 0., 250., 20.])]);
     check(&format!("{side}<img id=a style='display:block;width:260px;height:20px'></div>"), &[("a", [0., 60., 260., 20.])]);
 }
+
+#[test]
+fn nielamliwy_tekst() {
+    // Ujemny margines za ostatnim słowem robi mu miejsce.
+    assert_eq!(line_texts("<div style='width:50px'><span style='margin-right:-70px'>aaaaaaaaaa bbbbbbbbbb</span></div>").len(), 1);
+    // Element pływający nie staje obok wiersza, którego dalsza część zajmie to miejsce.
+    let float = "<b id=a style='float:right;width:30px;height:9px'></b>";
+    check(&format!("<div style='width:60px;white-space:nowrap'>aa {float}bbbbbbbbbbbbbbbbbbbb</div>"), &[("a", [30., 20., 30., 9.])]);
+    check(&format!("<div style='width:60px;white-space:nowrap'>aa {float}b</div>"), &[("a", [30., 0., 30., 9.])]);
+}
+
+/// Komponent układa swój cień, a treść strony trafia w sloty. Dziecko bez slotu znika.
+#[test]
+fn komponent_ze_slotami() {
+    let shadow = "<template shadowrootmode=open><div style='padding:10px'><slot name=n><i>zapas</i></slot></div><div style='padding-left:30px'><slot></slot></div></template>";
+    check(
+        &format!("<div style='width:100px'>{shadow}<p id=a style='margin:0'>x</p><p id=b slot=n style='margin:0;height:50px'>x</p></div><p id=c style='margin:0'>x"),
+        &[("b", [10., 10., 80., 50.]), ("a", [30., 70., 70., 20.]), ("c", [0., 90., 800., 20.])],
+    );
+    let (doc, tree) = page(&format!("<div>{shadow}<p id=a slot=brak>x</p></div>"));
+    let a = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("a"));
+    assert!(tree.boxes.iter().all(|b| b.node != a));
+}
+
+/// Spacja kończąca wiersz nie poszerza elementu, w którym stoi, a jego prawy odstęp przylega do tekstu.
+#[test]
+fn spacja_na_koncu_elementu() {
+    let link = |inner: &str| {
+        let (_, tree) = page(&format!("<p style='margin:0;text-align:right'>{inner}</p>"));
+        let boxes = tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags);
+        boxes.filter_map(|f| if let Frag::Box { x, w, .. } = f { Some((x.round(), w.round())) } else { None }).next().unwrap()
+    };
+    // Litera B ma 6,67 px, a spacja 2,78 px.
+    assert_eq!(link("<a style='padding:0 7px'>B </a>"), (779., 21.));
+    assert_eq!(link("<a>B<i> </i></a> "), (793., 7.));
+    assert_eq!(link("<a>B </a>B"), (784., 9.));
+}
