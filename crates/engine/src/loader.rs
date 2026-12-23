@@ -1,9 +1,10 @@
 //! Pobieranie i dekodowanie w tle.
 
 use rf_net::{Client, Request, Response, Url};
-use rf_render::Pixels;
+use rf_render::{Photo, Pixels, shrink};
 use std::{
     collections::VecDeque,
+    io::Cursor,
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{Receiver, Sender, channel},
@@ -21,17 +22,18 @@ pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     Sheet { slot: u32, url: Url, css: String },
-    /// `source` to plik obrazu, z którego karta w tle odtworzy piksele bez ponownego pobierania.
-    Image { url: String, image: Option<Raw>, source: Arc<[u8]> },
+    Image { url: String, image: Option<Raw> },
+    /// Obraz ma już piksele w zamówionym rozmiarze.
+    Decoded(Arc<Photo>),
     /// Font rozpakowany przez `decode_font`.
     Font { url: String, data: Option<Vec<u8>> },
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
     FontsLate,
 }
 
-/// Obraz tuż po pobraniu. Scena z SVG powstaje na głównym wątku, bo potrzebuje fontów.
+/// Obraz tuż po pobraniu, jeszcze bez pikseli. Scena z SVG powstaje na głównym wątku, bo potrzebuje fontów.
 pub enum Raw {
-    Pixels(Arc<Pixels>),
+    Photo(Arc<Photo>),
     Svg(String),
 }
 
@@ -42,7 +44,11 @@ pub fn embedded(url: &str) -> Option<Raw> {
 }
 
 fn raw(r: &Response) -> Option<Raw> {
-    if rf_svg::detect(&r.body) { Some(Raw::Svg(decode(r, false))) } else { pixels(&r.body).map(|p| Raw::Pixels(Arc::new(p))) }
+    if rf_svg::detect(&r.body) {
+        return Some(Raw::Svg(decode(r, false)));
+    }
+    let size = safely(|| image::ImageReader::new(Cursor::new(&r.body)).with_guessed_format().ok()?.into_dimensions().ok())?;
+    (size.0 > 0 && size.1 > 0).then(|| Raw::Photo(Arc::new(Photo::new(size, r.body.clone(), |data, level| safely(|| pixels(data, level))))))
 }
 
 pub enum Job {
@@ -51,12 +57,13 @@ pub enum Job {
     Image(Url),
     /// Adres i jego zapis z arkusza.
     Font(Url, String),
-    Decode { url: String, source: Arc<[u8]> },
+    /// Obraz i zmniejszenie, jak w `Photo::level`.
+    Decode(Arc<Photo>, u32),
 }
 
 impl Job {
     fn late(&self) -> bool {
-        matches!(self, Job::Image(_) | Job::Decode { .. })
+        matches!(self, Job::Image(_))
     }
 }
 
@@ -180,12 +187,12 @@ fn work(s: &Shared, tx: &Sender<Event>) {
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url) => {
                 let r = send(Request { late: true, ..Request::part(url.clone(), &from) });
-                let image = r.as_ref().and_then(|r| s.decode(|| raw(r)));
-                // Rysunek SVG zostaje w pamięci jako scena, więc jego pliku nie trzeba trzymać.
-                let source = r.filter(|_| matches!(image, Some(Raw::Pixels(_)))).map(|r| r.body).unwrap_or_default();
-                Done::Image { image, url: url.to_string(), source }
+                Done::Image { image: r.as_ref().and_then(raw), url: url.to_string() }
             }
-            Job::Decode { url, source } => Done::Image { image: s.decode(|| pixels(&source)).map(|p| Raw::Pixels(Arc::new(p))), url, source },
+            Job::Decode(photo, level) => {
+                s.decode(|| photo.get(level));
+                Done::Decoded(photo)
+            }
         };
         s.queue.lock().unwrap().late -= late as usize;
         if tx.send(Event { page, done }).is_err() {
@@ -197,14 +204,14 @@ fn work(s: &Shared, tx: &Sender<Event>) {
 
 impl Shared {
     /// Dekoduje, gdy zwolni się miejsce.
-    fn decode<T>(&self, f: impl FnOnce() -> Option<T>) -> Option<T> {
+    fn decode<T>(&self, f: impl FnOnce() -> T) -> T {
         let mut free = self.decoders.lock().unwrap();
         while *free == 0 {
             free = self.decoded.wait(free).unwrap();
         }
         *free -= 1;
         drop(free);
-        let out = safely(f);
+        let out = f();
         *self.decoders.lock().unwrap() += 1;
         self.decoded.notify_one();
         out
@@ -216,18 +223,21 @@ fn safely<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
 }
 
-fn pixels(data: &[u8]) -> Option<Pixels> {
-    let img = image::load_from_memory(data).ok()?.into_rgba8();
-    let (w, h) = img.dimensions();
-    let data = img
-        .pixels()
-        .map(|p| {
-            let [r, g, b, a] = p.0.map(u32::from);
-            let m = |c: u32| (c * a + 127) / 255;
-            a << 24 | m(r) << 16 | m(g) << 8 | m(b)
-        })
-        .collect();
-    (w > 0 && h > 0).then_some(Pixels { w, h, data })
+/// Piksele pliku zmniejszone `level` razy o połowę.
+fn pixels(data: &[u8], level: u32) -> Option<Pixels> {
+    let img = image::load_from_memory(data).ok()?;
+    let (w, h) = (img.width(), img.height());
+    // Zdjęcia nie mają przezroczystości, więc nie potrzebują czwartego bajtu.
+    let (size, raw) = if let image::DynamicImage::ImageRgb8(i) = img { (3, i.into_raw()) } else { (4, img.into_rgba8().into_raw()) };
+    let rows = |y: u32, line: &mut [u32]| {
+        let from = y as usize * w as usize * size;
+        for (px, p) in line.iter_mut().zip(raw[from..].chunks_exact(size)) {
+            let a = p.get(3).map_or(255, |&a| a as u32);
+            let m = |c: u8| (c as u32 * a + 127) / 255;
+            *px = a << 24 | m(p[0]) << 16 | m(p[1]) << 8 | m(p[2]);
+        }
+    };
+    (w >> level > 0 && h >> level > 0).then(|| shrink(w, h, level, rows))
 }
 
 /// Tekst odpowiedzi w kodowaniu z nagłówka, z `<meta>` albo odgadniętym.

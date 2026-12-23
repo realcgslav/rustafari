@@ -171,8 +171,8 @@ fn save(to: &Path, test: &[u32], wanted: &[u32]) {
 fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Vec<u32> {
     *turn += 1;
     let mut frame = Frame { w: SIZE.0, h: SIZE.1, px: vec![] };
-    if let Some(p) = Page::load(*turn, url, (SIZE.0 as f32, SIZE.1 as f32), fonts, loader) {
-        p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame);
+    if let Some(mut p) = Page::load(*turn, url, (SIZE.0 as f32, SIZE.1 as f32), fonts, loader) {
+        p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame, None);
     }
     frame.px
 }

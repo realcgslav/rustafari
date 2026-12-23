@@ -36,7 +36,6 @@ pub struct Tab {
     zoom: f32,
     /// Od kiedy karta jest w tle. Uśpiona nie ma tu wartości.
     hidden: Option<Instant>,
-    asleep: bool,
 }
 
 impl Tab {
@@ -220,7 +219,7 @@ impl Browser {
 
     fn new_tab(&mut self, request: Option<Request>, show: bool) {
         self.turn += 1;
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, hidden: Some(Instant::now()), asleep: false };
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, hidden: Some(Instant::now()) };
         // Karta z odnośnika staje zaraz za tą, z której powstała.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
@@ -241,11 +240,6 @@ impl Browser {
         self.at = to;
         let tab = &mut self.tabs[to];
         tab.hidden = None;
-        if std::mem::take(&mut tab.asleep)
-            && let Some(p) = &mut tab.page
-        {
-            p.wake(&self.loader);
-        }
         self.set_focus(if self.tab().page.is_none() && self.tab().pending.is_none() { Focus::Field } else { Focus::Page });
     }
 
@@ -277,7 +271,7 @@ impl Browser {
         let mut freed = false;
         for t in &mut self.tabs {
             if t.hidden.is_some_and(|h| now >= h + SLEEP) && !t.loading() {
-                (t.hidden, t.asleep, freed) = (None, true, true);
+                (t.hidden, freed) = (None, true);
                 t.page.iter_mut().for_each(Page::sleep);
             }
         }
@@ -399,7 +393,10 @@ impl Browser {
                     system::trim_memory();
                 }
             } else if let Some(p) = &mut t.page {
-                p.accept(e, &self.loader);
+                // Obraz rozkodowany na zapas nie wymaga nowej klatki.
+                if !p.accept(e, &self.loader) {
+                    continue;
+                }
             }
             self.stale[1] = true;
             self.stale[0] |= i == self.at;
@@ -1112,7 +1109,7 @@ impl Browser {
                 if moved && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
-                p.paint(k * zoom, &self.fonts, &mut self.glyphs, body);
+                p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
             } else if body.px.len() != body.w * body.h || t.page.is_none() && t.pending.is_none() {
                 body.px.clear();
                 body.px.resize(body.w * body.h, 0xFFFF_FFFF);
@@ -1130,7 +1127,7 @@ impl Browser {
             if o.page.moved_again() {
                 o.page.update((self.size.0, o.rect.h()), &self.fonts, None);
             }
-            o.page.paint(k, &self.fonts, &mut self.glyphs, bar);
+            o.page.paint(k, &self.fonts, &mut self.glyphs, bar, None);
         }
         let (a, b) = out.split_at_mut(top * w);
         a.copy_from_slice(&self.frames[1].px);
@@ -1145,7 +1142,7 @@ impl Browser {
             if f.w == 0 || f.h == 0 {
                 continue;
             }
-            o.page.paint(k, &self.fonts, &mut self.glyphs, &mut f);
+            o.page.paint(k, &self.fonts, &mut self.glyphs, &mut f, None);
             for (y, row) in (y0..y1).zip(f.px.chunks_exact(f.w)) {
                 out[y * w + x0..y * w + x1].copy_from_slice(row);
             }

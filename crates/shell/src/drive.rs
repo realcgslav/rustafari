@@ -152,7 +152,10 @@ impl Driver {
             "sleep" => self.browser.sleep_now(),
             "state" => out = self.browser.state(),
             "clipboard" => out = self.clipboard.clone(),
-            "mem" => out = format!("PSS {} KB", system::memory().unwrap_or(0)),
+            "mem" => {
+                let images = self.browser.page().map_or(0, |p| p.decoded());
+                out = format!("PSS {} KB, w tym obrazy {} KB", system::memory().unwrap_or(0), images >> 10);
+            }
             "time" => {
                 let (n, line) = rest.split_once(' ').ok_or("time N POLECENIE")?;
                 let mut times: Vec<f32> = Vec::new();
