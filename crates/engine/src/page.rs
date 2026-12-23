@@ -50,8 +50,8 @@ pub struct Page {
     dirty: bool,
     /// Czy wystarczy odświeżyć listę malowania.
     repaint: bool,
-    /// Proporcje obrazów założone w układzie. Zero oznacza, że nie były znane.
-    assumed: HashMap<String, f32>,
+    /// Elementy z obrazem o danym adresie i proporcje założone dla nich w układzie. Zero oznacza, że nie były znane.
+    assumed: HashMap<String, HashMap<NodeId, f32>>,
     /// Elementy, którym zmieniły się reguły, i takie, którym zmieniła się treść.
     pub(crate) restyle: Vec<NodeId>,
     pub(crate) stale: Vec<NodeId>,
@@ -221,7 +221,8 @@ impl Page {
                 if let Some(p) = &pixels {
                     // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
                     let real = p.w as f32 / p.h as f32;
-                    self.dirty |= self.assumed.get(&url).is_some_and(|a| (a / real - 1.0).abs() > 0.02);
+                    let wrong = self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| (*a / real - 1.0).abs() > 0.02);
+                    self.stale.extend(wrong.map(|(n, _)| *n));
                     self.repaint = true;
                 }
                 self.images.insert(url, Picture { pixels, source });
@@ -323,7 +324,7 @@ impl Page {
         let of_node = |n: NodeId| if doc.is_html(n, "img") { image(source(doc, n)?) } else { None };
         let note = |n: NodeId, ratio: f32| {
             if let Some(u) = source(doc, n).and_then(|s| self.resolve(s)) {
-                assumed.borrow_mut().insert(u.to_string(), ratio);
+                assumed.borrow_mut().entry(u.to_string()).or_default().insert(n, ratio);
             }
         };
         let natural = |n: NodeId| {

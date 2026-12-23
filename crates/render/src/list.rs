@@ -82,6 +82,8 @@ struct Builder<'a> {
     decorated: Vec<Option<Id>>,
     /// Poziom `z-index` pudełek malowanych poza zwykłą kolejnością.
     level: Vec<Option<i32>>,
+    /// Czy wśród potomków są pudełka malowane osobno i pływające. Pozwala pominąć całe gałęzie.
+    holds: Vec<(bool, bool)>,
     canvas: Option<Id>,
     /// Pudełko, którego `overflow` dotyczy całej strony, a nie jego samego.
     page: Id,
@@ -98,6 +100,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         clip_of: vec![0; n],
         decorated: vec![None; n],
         level: vec![None; n],
+        holds: vec![(false, false); n],
         canvas: None,
         page: root,
     };
@@ -193,6 +196,9 @@ impl Builder<'_> {
         let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) { area } else { self.shape(id, BgBox::Content).rect };
         for &c in &self.tree.boxes[id].children {
             self.prepare(c, (inner, abs, fixed), deco, item, area);
+            let (below, own) = (self.holds[c], &mut self.holds[id]);
+            own.0 |= below.0 || self.level[c].is_some();
+            own.1 |= below.1 || self.tree.is_float(c);
         }
     }
 
@@ -254,7 +260,9 @@ impl Builder<'_> {
                     continue;
                 }
             }
-            self.collect(c, out);
+            if self.holds[c].0 {
+                self.collect(c, out);
+            }
         }
     }
 
@@ -328,7 +336,7 @@ impl Builder<'_> {
             }
             if tree.is_float(c) {
                 self.atomic(c);
-            } else if tree.boxes[c].kind == Kind::Inline || !tree.is_inline_level(c) {
+            } else if self.holds[c].1 && (tree.boxes[c].kind == Kind::Inline || !tree.is_inline_level(c)) {
                 self.floats(c);
             }
         }
