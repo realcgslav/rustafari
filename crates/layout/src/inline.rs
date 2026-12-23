@@ -8,7 +8,8 @@ use rf_css::{
     FontUnits, Style,
     style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
 };
-use rf_text::{Fonts, Metrics, Run, Spec};
+use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec};
+use std::rc::Rc;
 use swash::text::{analyze, cluster::Boundary};
 
 pub struct Line {
@@ -37,13 +38,61 @@ pub enum Frag {
 /// Najmniejsza jednostka układania: tekst między miejscami łamania albo zdarzenie.
 #[derive(Clone)]
 enum Piece {
-    Text { owner: Id, runs: Vec<Run>, w: f32, space: f32 },
+    Text { owner: Id, text: Slice, w: f32, space: f32 },
     Open(Id),
     Close(Id),
     Atomic(Id),
     Float(Id),
     Absolute(Id),
     Break,
+}
+
+/// Kolejne glify ze wspólnej listy całego pudełka tekstu. Dzięki temu słowa nie mają własnych kopii.
+#[derive(Clone)]
+struct Slice {
+    runs: Rc<Vec<Run>>,
+    first: u32,
+    count: u32,
+}
+
+impl Slice {
+    fn parts(&self) -> impl Iterator<Item = (&Rc<Face>, &[Glyph])> {
+        let (mut skip, mut left) = (self.first as usize, self.count as usize);
+        self.runs.iter().filter_map(move |r| {
+            let from = skip.min(r.glyphs.len());
+            let to = (from + left).min(r.glyphs.len());
+            (skip, left) = (skip - from, left - (to - from));
+            (to > from).then(|| (&r.face, &r.glyphs[from..to]))
+        })
+    }
+
+    fn glyphs(&self) -> impl Iterator<Item = &Glyph> {
+        self.parts().flat_map(|p| p.1)
+    }
+
+    /// Położenie początku na wspólnej liście.
+    fn origin(&self) -> f32 {
+        self.glyphs().next().map_or(0.0, |g| g.x)
+    }
+
+    fn width(&self) -> f32 {
+        self.glyphs().map(|g| g.advance).sum()
+    }
+
+    /// Dzieli za długie słowo. `force` gwarantuje co najmniej jeden znak, żeby układ zawsze szedł naprzód.
+    fn split(&self, width: f32, force: bool) -> Option<(Slice, Slice)> {
+        let origin = self.origin();
+        let glyphs: Vec<_> = self.glyphs().collect();
+        let mut cut = glyphs.iter().position(|g| g.x - origin + g.advance > width)?;
+        if cut == 0 && force {
+            cut = 1;
+        }
+        while cut < glyphs.len() && cut > 0 && glyphs[cut].cluster == glyphs[cut - 1].cluster {
+            cut += 1;
+        }
+        let at = cut as u32;
+        (cut > 0 && cut < glyphs.len()).then(|| (Slice { count: at, ..self.clone() }, Slice { first: self.first + at, count: self.count - at, ..self.clone() }))
+    }
 }
 
 #[derive(Clone)]
@@ -282,16 +331,23 @@ impl Layout<'_> {
             runs = self.fonts.shape(src, &spec(style));
         }
         self.adjust_spacing(style, src, &mut runs);
+        // Glify idą w kolejności tekstu, więc każdy kawałek zaczyna się tam, gdzie skończył się poprzedni.
+        let runs = Rc::new(runs);
+        let clusters: Vec<u32> = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.cluster).collect();
+        let slice = |from: usize, to: usize| {
+            let [first, last] = [from, to].map(|at| clusters.partition_point(|&c| (c as usize) < at) as u32);
+            Slice { runs: runs.clone(), first, count: last - first }
+        };
         let mut from = 0;
         let mut first = true;
         for (end, newline) in cuts {
             if end > from {
-                let (piece, w) = slice(&runs, from, end);
+                let piece = slice(from, end);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
-                let space = if trailing > 0 && hangs { slice(&runs, end - trailing, end).1 } else { 0.0 };
+                let space = if trailing > 0 && hangs { slice(end - trailing, end).width() } else { 0.0 };
                 out.breaks.push(if first { wrap && allowed[range.start] } else { true });
-                out.list.push(Piece::Text { owner, runs: piece, w, space });
+                out.list.push(Piece::Text { owner, w: piece.width(), text: piece, space });
                 first = false;
             }
             from = end;
@@ -328,11 +384,11 @@ impl Layout<'_> {
         }
     }
 
-    fn cached_pieces(&mut self, id: Id) -> std::rc::Rc<Pieces> {
+    fn cached_pieces(&mut self, id: Id) -> Rc<Pieces> {
         if let Some(p) = self.pieces.get(&id) {
             return p.clone();
         }
-        let p = std::rc::Rc::new(self.pieces(id));
+        let p = Rc::new(self.pieces(id));
         self.pieces.insert(id, p.clone());
         p
     }
@@ -488,17 +544,15 @@ impl Layout<'_> {
                             continue;
                         }
                     }
-                    if let Piece::Text { owner, runs, .. } = &pending[i] {
+                    if let Piece::Text { owner, text, .. } = &pending[i] {
                         let s = &self.tree.boxes[*owner].style;
                         let split = s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord;
                         if split && wraps(s.white_space)
-                            && let Some((a, b)) = split_at_width(runs, avail - x, !content)
+                            && let Some((a, b)) = text.split(avail - x, !content)
                         {
                             let owner = *owner;
-                            let measure = |r: &[Run]| r.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum::<f32>();
-                            let (wa, wb) = (measure(&a), measure(&b));
-                            pending[i] = Piece::Text { owner, runs: a, w: wa, space: 0.0 };
-                            pending.insert(i + 1, Piece::Text { owner, runs: b, w: wb, space });
+                            pending[i] = Piece::Text { owner, w: a.width(), text: a, space: 0.0 };
+                            pending.insert(i + 1, Piece::Text { owner, w: b.width(), text: b, space });
                             breaks.insert(i + 1, true);
                             i += 1;
                             break;
@@ -520,6 +574,7 @@ impl Layout<'_> {
             first = false;
         }
         let b = &mut self.tree.boxes[id];
+        lines.shrink_to_fit();
         b.lines = lines;
         y
     }
@@ -624,12 +679,12 @@ impl Layout<'_> {
         for (i, p) in pieces.iter().enumerate() {
             let shift = stack.last().map_or(0.0, |o| o.shift);
             match p {
-                Piece::Text { owner, runs, w, space } => {
+                Piece::Text { owner, text, w, space } => {
                     let shown = if Some(i) == last_text && trailing > 0.0 { w - space } else { *w };
                     // Sąsiednie kawałki tego samego tekstu łączymy, żeby malować je jednym poleceniem.
                     let joined = match frags.last_mut() {
                         Some(Frag::Text { owner: o, x: fx, w: fw, runs: r, .. }) if o == owner => {
-                            append(r, runs, x - *fx);
+                            append(r, text, x - *fx);
                             *fw = x + shown - *fx;
                             true
                         }
@@ -638,13 +693,15 @@ impl Layout<'_> {
                     let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                     if s.line_height == LineHeight::Normal {
                         // Zwykła wysokość wiersza mieści każdy użyty krój, także zapasowy, na przykład emoji.
-                        for m in runs.iter().filter_map(|r| r.face.metrics(s.font_size)) {
+                        for m in text.parts().filter_map(|p| p.0.metrics(s.font_size)) {
                             let (a, d) = leading(m.line_height(), &m);
                             extent = (extent.0.max(a - shift), extent.1.max(d + shift));
                         }
                     }
                     if !joined {
-                        frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs: runs.clone() });
+                        let mut runs = Vec::with_capacity(1);
+                        append(&mut runs, text, 0.0);
+                        frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs });
                         shifts.push(shift);
                     }
                     x += shown;
@@ -748,6 +805,13 @@ impl Layout<'_> {
         if let Some(limit) = cut {
             self.ellipsize(&mut frags, lb.left + limit, id, baseline);
         }
+        // Wiersze żyją tak długo jak strona, więc oddajemy miejsce wzięte na zapas.
+        for f in &mut frags {
+            if let Frag::Text { runs, .. } = f {
+                runs.iter_mut().for_each(|r| r.glyphs.shrink_to_fit());
+            }
+        }
+        frags.shrink_to_fit();
         Line { y: lb.y, h: up + down, frags }
     }
 
@@ -863,52 +927,13 @@ pub fn x_at(runs: &[Run], at: usize) -> f32 {
     end
 }
 
-/// Glify z klastrów `from..to`, przesunięte tak, by zaczynały się w zerze.
-fn slice(runs: &[Run], from: usize, to: usize) -> (Vec<Run>, f32) {
-    let inside = |c: u32| (from..to).contains(&(c as usize));
-    let origin = runs.iter().flat_map(|r| &r.glyphs).find(|g| inside(g.cluster)).map_or(0.0, |g| g.x);
-    let mut w = 0.0;
-    let out = runs
-        .iter()
-        .filter_map(|r| {
-            let glyphs: Vec<_> = r
-                .glyphs
-                .iter()
-                .filter(|g| inside(g.cluster))
-                .map(|g| {
-                    w += g.advance;
-                    rf_text::Glyph { x: g.x - origin, ..*g }
-                })
-                .collect();
-            (!glyphs.is_empty()).then(|| Run { face: r.face.clone(), glyphs })
-        })
-        .collect();
-    (out, w)
-}
-
-fn append(to: &mut Vec<Run>, from: &[Run], dx: f32) {
-    for r in from {
-        let moved = r.glyphs.iter().map(|g| rf_text::Glyph { x: g.x + dx, ..*g });
+fn append(to: &mut Vec<Run>, from: &Slice, dx: f32) {
+    let origin = from.origin();
+    for (face, glyphs) in from.parts() {
+        let moved = glyphs.iter().map(|g| Glyph { x: g.x - origin + dx, ..*g });
         match to.last_mut() {
-            Some(l) if std::rc::Rc::ptr_eq(&l.face, &r.face) => l.glyphs.extend(moved),
-            _ => to.push(Run { face: r.face.clone(), glyphs: moved.collect() }),
+            Some(l) if Rc::ptr_eq(&l.face, face) => l.glyphs.extend(moved),
+            _ => to.push(Run { face: face.clone(), glyphs: moved.collect() }),
         }
     }
-}
-
-/// Dzieli za długie słowo. `force` gwarantuje co najmniej jeden znak, żeby układ zawsze szedł naprzód.
-fn split_at_width(runs: &[Run], width: f32, force: bool) -> Option<(Vec<Run>, Vec<Run>)> {
-    let glyphs: Vec<_> = runs.iter().flat_map(|r| &r.glyphs).collect();
-    let mut cut = glyphs.iter().position(|g| g.x + g.advance > width)?;
-    if cut == 0 && force {
-        cut = 1;
-    }
-    while cut < glyphs.len() && cut > 0 && glyphs[cut].cluster == glyphs[cut - 1].cluster {
-        cut += 1;
-    }
-    if cut == 0 || cut >= glyphs.len() {
-        return None;
-    }
-    let at = glyphs[cut].cluster as usize;
-    Some((slice(runs, 0, at).0, slice(runs, at, usize::MAX).0))
 }
