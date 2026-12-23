@@ -58,6 +58,11 @@ keywords! {
         Left = "left", Right = "right", Baseline = "baseline", Between = "space-between", Around = "space-around",
         Evenly = "space-evenly",
     }
+    LineCap { Butt = "butt", Round = "round", Square = "square" }
+    LineJoin { Miter = "miter", Round = "round", Bevel = "bevel" }
+    TextAnchor { Start = "start", Middle = "middle", End = "end" }
+    // Jak warstwa maski łączy się z warstwami pod nią.
+    Composite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" }
     ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" }
     BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text" }
     Cursor {
@@ -140,6 +145,15 @@ pub enum Image {
     Gradient(Rc<Gradient>),
 }
 
+/// Wypełnienie albo obrys w SVG.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Fill {
+    None,
+    Paint(Paint),
+    /// Identyfikator gradientu lub wzoru i kolor na wypadek, gdyby go nie było.
+    Url(Rc<str>, Option<Paint>),
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum BgSize {
     Cover,
@@ -201,30 +215,35 @@ pub mod decoration {
 pub type Vars = Rc<HashMap<Box<str>, Rc<str>>>;
 
 /// Jedno źródło prawdy o właściwościach: pole, typ, wartość początkowa i nazwa CSS.
+/// Pola `extra` nie są właściwościami, więc same mówią, jak powstają z wartości rodzica.
 macro_rules! properties {
-    (inherited { $($if:ident: $it:ty = $id:expr, $in:literal;)* } reset { $($rf:ident: $rt:ty = $rd:expr, $rn:literal;)* }) => {
+    ($style:ident, $table:ident
+        inherited { $($if:ident: $it:ty = $id:expr, $in:literal;)* }
+        reset { $($rf:ident: $rt:ty = $rd:expr, $rn:literal;)* }
+        extra { $($ef:ident: $et:ty = $pass:expr;)* }
+    ) => {
         #[derive(Clone, PartialEq, Debug)]
-        pub struct Style {
+        pub struct $style {
             $(pub $if: $it,)*
             $(pub $rf: $rt,)*
-            pub vars: Vars,
+            $(pub $ef: $et,)*
         }
 
-        impl Default for Style {
+        impl Default for $style {
             fn default() -> Self {
-                Style { $($if: $id,)* $($rf: $rd,)* vars: Vars::default() }
+                $style { $($if: $id,)* $($rf: $rd,)* $($ef: <$et>::default(),)* }
             }
         }
 
-        const LONGHANDS: &[(&str, bool)] = &[$(($in, true),)* $(($rn, false),)*];
+        const $table: &[(&str, bool)] = &[$(($in, true),)* $(($rn, false),)*];
 
-        impl Style {
+        impl $style {
             /// Styl startowy dziecka: wartości dziedziczone od rodzica, reszta początkowa.
-            pub fn inherit(parent: &Style) -> Style {
-                Style { $($if: parent.$if.clone(),)* vars: parent.vars.clone(), ..Style::default() }
+            pub fn inherit(parent: &$style) -> $style {
+                $style { $($if: parent.$if.clone(),)* $($ef: $pass(&parent.$ef),)* ..$style::default() }
             }
 
-            fn copy(&mut self, name: &str, from: &Style) {
+            fn copy(&mut self, name: &str, from: &$style) {
                 match name {
                     $($in => self.$if = from.$if.clone(),)*
                     $($rn => self.$rf = from.$rf.clone(),)*
@@ -235,7 +254,7 @@ macro_rules! properties {
     };
 }
 
-properties! {
+properties! { Style, LONGHANDS
     inherited {
         color: Color = Color::BLACK, "color";
         font_family: List<Box<str>> = None, "font-family";
@@ -319,7 +338,6 @@ properties! {
         bg_repeat: List<(bool, bool)> = None, "background-repeat";
         bg_clip: BgBox = BgBox::Border, "background-clip";
         bg_origin: BgBox = BgBox::Padding, "background-origin";
-        mask_image: List<Image> = None, "mask-image";
         box_shadow: List<Shadow> = None, "box-shadow";
         opacity: f32 = 1.0, "opacity";
         vertical_align: VAlign = VAlign::Baseline, "vertical-align";
@@ -358,11 +376,74 @@ properties! {
         translate: Option<(Len, Len)> = None, "translate";
         rotate: f32 = 0.0, "rotate";
         scale: (f32, f32) = (1.0, 1.0), "scale";
-        transform_origin: (Len, Len) = (Len::Linear { px: 0.0, pct: 0.5 }, Len::Linear { px: 0.0, pct: 0.5 }), "transform-origin";
+        transform_origin: (Len, Len) = CENTER, "transform-origin";
         object_fit: ObjectFit = ObjectFit::Fill, "object-fit";
-        object_position: (Len, Len) = (Len::Linear { px: 0.0, pct: 0.5 }, Len::Linear { px: 0.0, pct: 0.5 }), "object-position";
+        object_position: (Len, Len) = CENTER, "object-position";
         content: List<Content> = None, "content";
         clipped: bool = false, "clip";
+    }
+    extra {
+        vars: Vars = Rc::clone;
+        rare: Rc<Rare> = Rare::pass;
+    }
+}
+
+const CENTER: (Len, Len) = (Len::Linear { px: 0.0, pct: 0.5 }, Len::Linear { px: 0.0, pct: 0.5 });
+
+// Właściwości masek i SVG. Prawie żaden element HTML ich nie zmienia, więc wszystkie dzielą jeden obiekt.
+properties! { Rare, RARE
+    inherited {
+        fill: Fill = Fill::Paint(Paint::Color(Color::BLACK)), "fill";
+        fill_opacity: f32 = 1.0, "fill-opacity";
+        fill_even_odd: bool = false, "fill-rule";
+        clip_even_odd: bool = false, "clip-rule";
+        stroke: Fill = Fill::None, "stroke";
+        stroke_opacity: f32 = 1.0, "stroke-opacity";
+        stroke_width: Len = Len::px(1.0), "stroke-width";
+        line_cap: LineCap = LineCap::Butt, "stroke-linecap";
+        line_join: LineJoin = LineJoin::Miter, "stroke-linejoin";
+        miter_limit: f32 = 4.0, "stroke-miterlimit";
+        dashes: List<Len> = None, "stroke-dasharray";
+        dash_offset: Len = Len::ZERO, "stroke-dashoffset";
+        stroke_first: bool = false, "paint-order";
+        crisp: bool = false, "shape-rendering";
+        text_anchor: TextAnchor = TextAnchor::Start, "text-anchor";
+        marker_start: Option<Rc<str>> = None, "marker-start";
+        marker_mid: Option<Rc<str>> = None, "marker-mid";
+        marker_end: Option<Rc<str>> = None, "marker-end";
+    }
+    reset {
+        clip_path: Option<Rc<str>> = None, "clip-path";
+        stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
+        stop_opacity: f32 = 1.0, "stop-opacity";
+        // Przesunięcie linii bazowej tekstu w górę, w ułamku wielkości pisma.
+        baseline: f32 = 0.0, "dominant-baseline";
+        mask_image: List<Image> = None, "mask-image";
+        mask_position: List<(Len, Len)> = None, "mask-position";
+        mask_size: List<BgSize> = None, "mask-size";
+        mask_repeat: List<(bool, bool)> = None, "mask-repeat";
+        mask_clip: List<BgBox> = None, "mask-clip";
+        mask_origin: List<BgBox> = None, "mask-origin";
+        mask_composite: List<Composite> = None, "mask-composite";
+        mask_luminance: bool = false, "mask-mode";
+    }
+    extra {}
+}
+
+impl Rare {
+    /// Wartości dla dziecka. Jeśli rodzic zmienił tylko to, co się dziedziczy, albo nic, wystarczy ten sam obiekt.
+    fn pass(parent: &Rc<Rare>) -> Rc<Rare> {
+        thread_local! {
+            static INITIAL: Rc<Rare> = Rc::default();
+        }
+        if INITIAL.with(|i| Rc::ptr_eq(i, parent)) {
+            return parent.clone();
+        }
+        let child = Rare::inherit(parent);
+        if child == **parent {
+            return parent.clone();
+        }
+        INITIAL.with(|i| if child == **i { i.clone() } else { Rc::new(child) })
     }
 }
 
@@ -395,6 +476,8 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
         "background",
         &["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin"],
     ),
+    ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
+    ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("font", &["font-style", "font-weight", "font-size", "line-height", "font-family"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
@@ -431,9 +514,13 @@ const ALIASES: &[(&str, &str)] = &[
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
         parts.iter().for_each(|p| expand(p, f));
-    } else if let Some((n, _)) = LONGHANDS.iter().find(|l| l.0 == name) {
+    } else if let Some((n, _)) = longhand(name) {
         f(n);
     }
+}
+
+fn longhand(name: &str) -> Option<&'static (&'static str, bool)> {
+    LONGHANDS.iter().chain(RARE).find(|l| l.0 == name)
 }
 
 /// Otoczenie, w którym liczymy wartości elementu.
@@ -478,12 +565,16 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     if let Some(&wide) = wide {
         let initial = Style::default();
         let mut set = |n: &'static str| {
-            let inherited = LONGHANDS.iter().any(|l| l.0 == n && l.1);
+            let inherited = longhand(n).is_some_and(|l| l.1);
             let from = if wide == "inherit" || wide != "initial" && inherited { cx.parent } else { &initial };
-            s.copy(n, from);
+            if RARE.iter().any(|l| l.0 == n) {
+                Rc::make_mut(&mut s.rare).copy(n, &from.rare);
+            } else {
+                s.copy(n, from);
+            }
         };
         if name == "all" {
-            LONGHANDS.iter().for_each(|l| set(l.0));
+            LONGHANDS.iter().chain(RARE).for_each(|l| set(l.0));
         } else {
             expand(name, &mut set);
         }
@@ -670,7 +761,6 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "outline-offset" => set!(outline_offset = c.px()),
         "background-color" => set!(bg_color = color::parse(c)),
         "background-image" => set!(bg_image = commas(c, image)),
-        "mask-image" | "-webkit-mask-image" => set!(mask_image = commas(c, image)),
         "background-position" => set!(bg_position = commas(c, position)),
         "background-size" => set!(bg_size = commas(c, bg_size)),
         "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
@@ -817,10 +907,177 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             // Popularny sposób ukrywania treści dla czytników ekranu: `inset(50%)`.
             let hidden = value.replace(' ', "").eq_ignore_ascii_case("inset(50%)") || value.replace(' ', "").eq_ignore_ascii_case("inset(100%)");
             s.clipped = hidden;
+            rare(s, name, c)?;
+        }
+        _ => rare(s, name, c)?,
+    }
+    Some(())
+}
+
+/// Właściwości z `Rare`.
+fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
+    /// Kopię wspólnego obiektu robi dopiero poprawna wartość.
+    macro_rules! set {
+        ($field:ident = $v:expr) => {{
+            let v = $v?;
+            if !c.done() { return None; }
+            Rc::make_mut(&mut s.rare).$field = v;
+        }};
+    }
+    let alpha = |c: &mut Cur| c.channel(1.0).map(|o| o.clamp(0.0, 1.0));
+    // Długości w SVG mogą nie mieć jednostki.
+    let length = |c: &mut Cur| c.number().map(Len::px).or_else(|| c.len());
+    let boxes = |c: &mut Cur| kw!(BgBox, c).or_else(|| c.ident().map(|_| BgBox::Border));
+    match name {
+        "fill" => set!(fill = fill(c)),
+        "fill-opacity" => set!(fill_opacity = alpha(c)),
+        "fill-rule" => set!(fill_even_odd = c.one_of(&[("nonzero", false), ("evenodd", true)])),
+        "clip-rule" => set!(clip_even_odd = c.one_of(&[("nonzero", false), ("evenodd", true)])),
+        "stroke" => set!(stroke = fill(c)),
+        "stroke-opacity" => set!(stroke_opacity = alpha(c)),
+        "stroke-width" => set!(stroke_width = length(c)),
+        "stroke-linecap" => set!(line_cap = kw!(LineCap, c)),
+        "stroke-linejoin" => set!(line_join = kw!(LineJoin, c).or_else(|| c.ident().map(|_| LineJoin::Miter))),
+        "stroke-miterlimit" => set!(miter_limit = c.number().filter(|n| *n >= 1.0)),
+        "stroke-dasharray" => {
+            let mut v = Vec::new();
+            if !c.keyword("none") {
+                while !c.done() {
+                    v.push(length(c)?);
+                    c.comma();
+                }
+            }
+            set!(dashes = Some(list(v)))
+        }
+        "stroke-dashoffset" => set!(dash_offset = length(c)),
+        "paint-order" => {
+            let first = c.ident()?.eq_ignore_ascii_case("stroke");
+            while c.ident().is_some() {}
+            set!(stroke_first = Some(first))
+        }
+        "shape-rendering" => set!(crisp = c.ident().map(|i| i.eq_ignore_ascii_case("crispEdges") || i.eq_ignore_ascii_case("optimizeSpeed"))),
+        "text-anchor" => set!(text_anchor = kw!(TextAnchor, c)),
+        "marker-start" => set!(marker_start = reference(c)),
+        "marker-mid" => set!(marker_mid = reference(c)),
+        "marker-end" => set!(marker_end = reference(c)),
+        "marker" => {
+            let v = reference(c)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.marker_start, r.marker_mid, r.marker_end) = (v.clone(), v.clone(), v);
+        }
+        // Kształty CSS, np. `circle()`, na razie pomijamy.
+        "clip-path" => set!(clip_path = reference(c).or_else(|| {
+            while c.accept(Some).is_some() {}
+            Some(None)
+        })),
+        "stop-color" => set!(stop_color = color::parse(c)),
+        "stop-opacity" => set!(stop_opacity = alpha(c)),
+        "dominant-baseline" | "alignment-baseline" => {
+            // Przybliżenia dla typowych krojów, bo metryk fontu tu nie znamy.
+            let v = c.one_of(&[
+                ("middle", 0.26), ("central", 0.36), ("mathematical", 0.36), ("hanging", 0.73), ("text-before-edge", 0.9), ("text-top", 0.9),
+                ("ideographic", -0.21), ("text-after-edge", -0.21), ("text-bottom", -0.21),
+            ]);
+            set!(baseline = v.or_else(|| c.ident().map(|_| 0.0)))
+        }
+        "mask-image" => set!(mask_image = commas(c, image)),
+        "mask-position" => set!(mask_position = commas(c, position)),
+        "mask-size" => set!(mask_size = commas(c, bg_size)),
+        "mask-repeat" => set!(mask_repeat = commas(c, bg_repeat)),
+        "mask-clip" => set!(mask_clip = commas(c, boxes)),
+        "mask-origin" => set!(mask_origin = commas(c, boxes)),
+        "mask-composite" => set!(mask_composite = commas(c, composite)),
+        "mask-mode" | "mask-type" => set!(mask_luminance = c.split_commas()[0].ident().map(|i| i == "luminance").inspect(|_| *c = Cur::new("", c.units))),
+        "mask" => {
+            let v = mask(c)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.mask_image, r.mask_position, r.mask_size, r.mask_repeat) = (list(v.images), list(v.positions), list(v.sizes), list(v.repeats));
+            (r.mask_origin, r.mask_clip, r.mask_composite, r.mask_luminance) = (list(v.origins), list(v.clips), list(v.composites), v.luminance);
         }
         _ => return None,
     }
     Some(())
+}
+
+/// Identyfikator z `url(#id)`. `None` w środku oznacza słowo `none`.
+fn reference(c: &mut Cur) -> Option<Option<Rc<str>>> {
+    if c.keyword("none") { Some(None) } else { c.url().map(|u| Some(u.trim_start_matches('#').into())) }
+}
+
+fn fill(c: &mut Cur) -> Option<Fill> {
+    if c.keyword("none") {
+        return Some(Fill::None);
+    }
+    if let Some(id) = reference(c) {
+        let other = if c.keyword("none") { None } else { color::parse(c) };
+        return Some(Fill::Url(id?, other));
+    }
+    // Kolor z elementu, który użył symbolu lub znacznika. Zwykle jest nim `currentColor`.
+    if c.keyword("context-fill") || c.keyword("context-stroke") {
+        return Some(Fill::Paint(Paint::Current));
+    }
+    color::parse(c).map(Fill::Paint)
+}
+
+/// Zna też dawne nazwy z `-webkit-mask-composite`.
+fn composite(c: &mut Cur) -> Option<Composite> {
+    kw!(Composite, c).or_else(|| {
+        c.one_of(&[
+            ("source-over", Composite::Add), ("source-in", Composite::Intersect), ("destination-in", Composite::Intersect),
+            ("source-out", Composite::Subtract), ("xor", Composite::Exclude),
+        ])
+    })
+}
+
+#[derive(Default)]
+struct Mask {
+    images: Vec<Image>,
+    positions: Vec<(Len, Len)>,
+    sizes: Vec<BgSize>,
+    repeats: Vec<(bool, bool)>,
+    origins: Vec<BgBox>,
+    clips: Vec<BgBox>,
+    composites: Vec<Composite>,
+    luminance: bool,
+}
+
+/// Skrót `mask`. Składnia warstwy jest jak w `background`, ale bez koloru.
+fn mask(c: &mut Cur) -> Option<Mask> {
+    let mut m = Mask::default();
+    for mut c in c.split_commas() {
+        let c = &mut c;
+        let (mut img, mut pos, mut size, mut rep, mut com, mut boxes) = (Image::None, None, None, (true, true), Composite::Add, vec![]);
+        if c.done() {
+            return None;
+        }
+        while !c.done() {
+            if let Some(v) = image(c) {
+                img = v;
+            } else if let Some(v) = bg_repeat(c) {
+                rep = v;
+            } else if let Some(v) = composite(c) {
+                com = v;
+            } else if let Some(v) = kw!(BgBox, c).or_else(|| c.keyword("no-clip").then_some(BgBox::Border)) {
+                boxes.push(v);
+            } else if let Some(v) = c.one_of(&[("alpha", false), ("luminance", true), ("match-source", false)]) {
+                m.luminance |= v;
+            } else {
+                pos = Some(position(c).filter(|_| pos.is_none())?);
+                if c.delim('/') {
+                    size = Some(bg_size(c)?);
+                }
+            }
+        }
+        m.images.push(img);
+        m.positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
+        m.sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
+        m.repeats.push(rep);
+        m.origins.push(boxes.first().copied().unwrap_or(BgBox::Border));
+        m.clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
+        m.composites.push(com);
+    }
+    // `mask: none` to brak maski, a nie maska, która zakrywa wszystko.
+    if m.images.iter().all(|i| *i == Image::None) { Some(Mask::default()) } else { Some(m) }
 }
 
 /// Tekst pierwszego składnika wartości (token albo cała funkcja).
