@@ -2,6 +2,8 @@
 
 Przeglądarka internetowa pisana od zera w Rust, z własnym silnikiem.
 
+> **🔨 Public build.** Przeglądarka powstaje na oczach ludzi, od pierwszego dnia (23 grudnia 2026). Kod trafia tu na bieżąco, razem z błędami, pomiarami i nieudanymi pomysłami. Zobacz [postęp](#postęp).
+
 ## Skąd ten pomysł
 
 W rozmowie na X padła propozycja: skoro vibecoding jest taki prosty, to zrób nową przeglądarkę na poziomie Chrome albo Firefoksa, i to od podstaw, bez Chromium i Gecko. [Odpowiedź](https://x.com/l_dudzic/status/2135708048668688810?s=20):
@@ -51,7 +53,7 @@ Najpierw Linux, później Windows.
 
 ## Postęp
 
-Budujemy publicznie: postęp widać w [commitach](https://github.com/realcgslav/rustafari/commits/main), a pomiary i nieudane pomysły w [dzienniku eksperymentów](docs/EKSPERYMENTY.md).
+Postęp widać w [commitach](https://github.com/realcgslav/rustafari/commits/main), a pomiary i nieudane pomysły w [dzienniku eksperymentów](docs/EKSPERYMENTY.md).
 
 Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego wzorzec, a obrazy muszą być zgodne.
 
