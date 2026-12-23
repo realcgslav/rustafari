@@ -146,6 +146,79 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Skala 2:** pierwsza klatka tygrysa trwa 28 ms, a PSS sięga 51 MB. To najsłabszy wynik pod względem pamięci.
 - **Decyzja:** zostaje, zwykłe ikony nadal są rysowane wprost.
 
+## 17. Fonty stron zamawiane przez samo układanie tekstu
+
+- **Hipoteza:** nie trzeba osobno szukać, których fontów strona używa. Układanie tekstu wie to najlepiej: zamawia font, gdy pierwszy znak z jego `unicode-range` naprawdę go potrzebuje.
+- **Jak:** WOFF i WOFF2 rozpakowuje własny kod. W pamięci zostają tylko tabele potrzebne do rysowania, bez hintingu, nazw i bitmap. Fonty należą do strony, więc inne karty i pasek ich nie widzą.
+- **Sprawdzenie:** 21 fontów z systemu po przejściu przez WOFF2 daje identyczne kontury i odstępy. Rozpakowanie trwa 0,3–16 ms, a w pamięci zostaje 8,4 z 11,9 MB. Na rust-lang.org i react.dev wiersze łamią się tak jak w Chromium.
+- **Uboczny koszt i naprawa:** strona układa się od nowa, gdy przychodzi font albo obraz (rust-lang.org 4 razy, Wikipedia bez własnych fontów 6). Pytania o wymiary kroju, 124–224 tys. na układ, zajmowały 78–133 ms, a po zapamiętaniu 10–23 ms. Ponowne składanie tekstu Wikipedii spadło z ok. 110 do 7 ms dzięki pamięci słów, która znika po załadowaniu strony. `local()` przeszukiwało całą bazę fontów przy każdym znaku: rust-lang.org 0,33 → 0,06 s CPU.
+- **Pomiar, `main` → z fontami i siecią (mediana z 5, szczyt RSS, czas z siecią):**
+
+| Strona | RSS | CPU | Czas |
+|---|---|---|---|
+| rust-lang.org | 22 → 23 MB | 0,07 → 0,08 s | 0,45 → 0,46 s |
+| react.dev | 64 → 65 MB | 0,61 → 0,57 s | 0,74 → 0,72 s |
+| MDN | 23 → 24 MB | 0,06 → 0,07 s | 0,50 → 0,50 s |
+| tailwindcss.com | 110 → 118 MB | 0,67 → 0,68 s | 0,83 → 0,79 s |
+| nextjs.org | 224 → 208 MB | 0,52 → 0,57 s | 0,75 → 0,70 s |
+| Wikipedia „Polska” | 111 → 118 MB | 2,66 → 2,56 s | 2,86 → 2,82 s |
+
+- **Decyzja:** zostaje. Pamięć rośnie o 1–8 MB (nextjs.org ma duży rozrzut między próbami). Na Wikipedii, która nie ma własnych fontów, to najpewniej pamięć podręczna HTTP.
+
+## 18. Font ze strony jako wrogie dane
+
+- **Problem:** próby z losowo uszkodzonymi fontami zawieszały bibliotekę `swash` na spreparowanych tabelach GSUB i GPOS.
+- **Zmiana:** przed użyciem liczymy górny koszt tych tabel i odrzucamy te powyżej 4 194 304 kroków. Najdroższy z 70 zainstalowanych fontów ma 10 426.
+- **Sprawdzenie:** 3084 uszkodzone fonty, które przeszły wczytanie: zero awarii, najwolniejszy 20,5 ms.
+- **Zostaje:** podprogramy CFF zagnieżdżone tak, by rysowały się bardzo długo, nie mają jeszcze limitu.
+
+## 19. Lista domen publicznych jako tekst w programie
+
+- **Problem:** bez listy publicznych końcówek (PSL) strona `a.github.io` mogłaby ustawić ciasteczko dla wszystkich stron w `github.io`. Prosta reguła tego nie wykryje.
+- **Rozwiązanie:** 9193 reguły w posortowanym pliku tekstowym (144 KB), przeszukiwane binarnie wprost w pliku programu. Bez zależności, pracy przy starcie i alokacji.
+- **Decyzja:** zostaje. Listę trzeba co jakiś czas odświeżyć skryptem `crates/net/data/build.py`.
+
+## 20. Pamięć podręczna HTTP trzyma dane skompresowane
+
+- **Pomysł:** odpowiedzi leżą w RAM tak, jak przyszły z sieci (razem do 16 MB), a rozpakowują się przy użyciu. Klucz zawiera witrynę, na której jest użytkownik, więc strony nie podejrzą się nawzajem.
+- **Pomiar, pierwsze → drugie wejście:** rust-lang.org 469 → 18 ms, tailwindcss.com 830 → 359 ms, Guardian ok. 2 → 0,4 s, Wikipedia „Polska” ok. 3 → 1 s.
+- **Brotli:** potrzebny do WOFF2, więc obsługa `br` w HTTP nie wymaga drugiej biblioteki. Dokument tailwindcss.com: 186 KB w gzip, 123 KB w brotli. nextjs.org: 45 i 35 KB.
+- **Koszt:** cały program (fonty, sieć, brotli i lista domen) urósł z 12,7 do 13,4 MB.
+- **Decyzja:** zostaje.
+
+## 21. Zamknięta strona oddaje pamięć systemowi
+
+- **Problem:** po zamknięciu Guardiana proces nadal zajmował ok. 95 MB PSS. To nie wyciek: 12 wejść z rzędu nie podnosi wyniku. Biblioteka glibc zatrzymuje zwolnioną pamięć na zapas.
+- **Zmiana:** `malloc_trim` po zwolnieniu strony, 5–7 ms. Pasek przeglądarki powstaje od nowa przy każdej zmianie, więc go pomija.
+- **Pomiar:** po zamknięciu Guardiana 95 → 31 MB, Wikipedii (po kilku innych stronach) 134 → 60 MB.
+- **Decyzja:** zostaje. To osobny problem niż 132 MB przy otwartej Wikipedii.
+
+## 22. Czy HTTP/2 by pomogło
+
+- **Hipoteza:** osiem równoległych połączeń HTTP/1.1 wystarcza, a HTTP/2 nie jest warte swojego kodu.
+- **Pomiar:** prawdziwe listy plików ze stron pobrane przez `curl`, za każdym razem od zera, mediana z 5:
+
+| Strona | Pliki | HTTP/1.1, 8 naraz | HTTP/1.1, 24 naraz | HTTP/2 |
+|---|---|---|---|---|
+| rust-lang.org | 17 | 539 ms | 954 ms | 189 ms |
+| react.dev | 47 | 393 ms | 1221 ms | 246 ms |
+| tailwindcss.com | 44 | 424 ms | 1578 ms | 305 ms |
+| nextjs.org | 13 | 326 ms | 1275 ms | 267 ms |
+| Wikipedia „Polska” | 258 | 2195 ms | 942 ms | 581 ms |
+| Guardian | 140 | 1502 ms | 2421 ms | 306 ms |
+| web.dev | 17 | 726 ms | 571 ms | 646 ms |
+| wp.pl | 167 | 1212 ms | 2251 ms | 235 ms |
+
+- **Wynik:** hipoteza obalona. HTTP/2 jest szybsze na każdej z ośmiu stron, a przy ponad stu plikach 4–5 razy. Otwiera po jednym połączeniu na serwer zamiast 6–8. Więcej połączeń HTTP/1.1 zwykle szkodzi.
+- **Zastrzeżenie:** `curl` pobiera wszystko naraz, a strona odkrywa pliki stopniowo, więc prawdziwy zysk będzie mniejszy. Czasy samego HTTP/1.1 wahały się między próbami nawet dwukrotnie.
+- **Decyzja:** warto napisać HTTP/2 jako osobne zadanie.
+
+## 23. User-Agent bez nazwy przeglądarki psuje polskie litery
+
+- **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta i wysyła jeden stary plik TTF bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż`. Te litery rysuje wtedy inny krój, co widać na web.dev.
+- **Sprawdzenie:** z dopiskiem `Chrome/143.0.0.0 Safari/537.36` przychodzi 9 plików WOFF2 z podziałem na zakresy znaków i polskie litery są poprawne. Sam `Safari/537.36` nie pomaga. Z tym samym dopiskiem otwiera się też nytimes.com, dziś puste. Z dziesięciu sprawdzonych stron osiem zachowuje się tak samo w obu wariantach. Wyszukiwarka Google bez dopisku pokazuje stronę ze zgodami, a z dopiskiem żąda JavaScriptu.
+- **Decyzja:** User-Agent bez zmian, do rozstrzygnięcia przez człowieka.
+
 ## Do zbadania
 
 - Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.

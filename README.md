@@ -80,7 +80,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. MDN psuje głównie brak Shadow DOM i fontów ze strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** silnik JavaScript, fonty ze stron i ciasteczka, formularze i karty.
+**W toku:** silnik JavaScript, formularze i karty.
 
 ## Co już jest
 
@@ -89,15 +89,17 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
-- **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip.
+- **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
+- **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane.
 - **Okno:** pasek adresu z wyszukiwaniem, historia, odnośniki, przewijanie. Pasek to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
-- filtrów, animacji i `foreignObject` w SVG oraz fontów pobieranych ze stron
+- filtrów, animacji i `foreignObject` w SVG
+- HTTP/2, `font-feature-settings` i kolorowych fontów ze stron
 - Shadow DOM
-- formularzy, zaznaczania tekstu, schowka, ciasteczek i kart
+- formularzy, zaznaczania tekstu, schowka i kart
 
 ## Pierwsze pomiary
 
