@@ -3,6 +3,7 @@
 pub(crate) mod array;
 pub(crate) mod collections;
 pub(crate) mod date;
+mod dispose;
 pub(crate) mod error;
 pub(crate) mod function;
 pub(crate) mod globals;
@@ -211,6 +212,7 @@ pub(crate) fn create_realm(vm: &mut Vm) -> usize {
     number::init(vm);
     promise::init(vm);
     collections::init(vm);
+    dispose::init(vm);
     regexp::init(vm);
     json::init(vm);
     date::init(vm);

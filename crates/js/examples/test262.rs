@@ -42,7 +42,6 @@ const SKIP: &[&str] = &[
     "regexp-buffer-boundaries",
     "legacy-regexp",
     "tail-call-optimization",
-    "explicit-resource-management",
     "Atomics.waitAsync",
     "IsHTMLDDA",
     "Intl.DurationFormat",

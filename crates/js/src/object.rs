@@ -80,7 +80,7 @@ pub enum Kind {
     RawJson,
     Host(Box<HostData>),
     Intl(Box<crate::builtins::intl::IntlData>),
-    DisposeStack(Box<DisposeStack>),
+    DisposeStack(DisposeStack),
 }
 
 pub struct Closure {
@@ -347,10 +347,11 @@ pub struct ForInState {
     pub shape: u32,
 }
 
+/// `DisposableStack`: tablica zasobów jak w `using`, po zwolnieniu undefined.
+#[derive(Clone, Copy)]
 pub struct DisposeStack {
     pub is_async: bool,
-    pub disposed: bool,
-    pub list: Vec<Value>,
+    pub list: Value,
 }
 
 /// Obiekt gospodarza: dane Rusta i zachowanie wspólne dla klasy.
@@ -664,7 +665,7 @@ impl Kind {
                 m.value(*g);
                 m.value(*s);
             }
-            Kind::DisposeStack(d) => m.values(&d.list),
+            Kind::DisposeStack(d) => m.value(d.list),
             Kind::Intl(i) => i.trace(m),
             _ => {}
         }

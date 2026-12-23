@@ -303,13 +303,13 @@ impl<'a> Parser<'a> {
         self.lx.pos = pos;
         t
     }
-    /// Czy drugi token za bieżącym to `=>` (`async of => ...` w nagłówku `for`).
-    fn arrow_after_next(&mut self) -> bool {
+    /// Czy drugi token za bieżącym to `k` (`async of => ...` w nagłówku `for`).
+    fn after_next(&mut self, k: Tok) -> bool {
         let pos = self.lx.pos;
         let _ = self.lx.next(self.heap);
         let t = self.lx.next(self.heap);
         self.lx.pos = pos;
-        t.is_ok_and(|t| t.kind == Tok::Arrow)
+        t.is_ok_and(|t| t.kind == k)
     }
     fn eat(&mut self, k: Tok) -> PResult<bool> {
         let ok = self.tok.kind == k;
@@ -1548,7 +1548,7 @@ impl<'a> Parser<'a> {
                 let next = self.peek();
                 if next.nl {
                     self.primary()?
-                } else if next.kind == Tok::Ident && !(next.is(atoms::of) && self.ctx.no_in && !self.arrow_after_next()) {
+                } else if next.kind == Tok::Ident && !(next.is(atoms::of) && self.ctx.no_in && !self.after_next(Tok::Arrow)) {
                     self.advance()?;
                     let t = self.tok;
                     if t.is(atoms::await_) {
@@ -2507,7 +2507,8 @@ impl<'a> Parser<'a> {
                     return Ok(self.add(Node::Var { kind: DeclKind::Let, decls }, pos));
                 }
                 if let Some(kind) = self.is_using() {
-                    if !list || self.stack.len() == 1 && self.module.is_none() {
+                    let bare = self.stack.last().is_some_and(|&s| self.ast.scopes[s as usize].kind == ScopeKind::Switch);
+                    if !list || bare || self.stack.len() == 1 && self.module.is_none() {
                         return self.unexpected();
                     }
                     self.advance()?;
@@ -2566,7 +2567,9 @@ impl<'a> Parser<'a> {
         self.lx.pos = pos;
         self.tok = tok;
         self.prev_end = prev;
-        let ok = next.kind == Tok::Ident && !next.nl && !(next.is(atoms::of) && self.ctx.no_in);
+        // `for (using of x)` to pętla po zmiennej o nazwie `using`.
+        let head = kind == DeclKind::Using && next.is(atoms::of) && self.ctx.no_in && !self.after_next(Tok::Assign);
+        let ok = next.kind == Tok::Ident && !next.nl && !head;
         if !ok {
             return None;
         }
