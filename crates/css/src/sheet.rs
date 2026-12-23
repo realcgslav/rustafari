@@ -328,7 +328,7 @@ pub fn supports(src: &str) -> bool {
             return inner.is_some_and(|s| selector::parse_list(s, None).is_some());
         }
         let Some((name, value)) = s.split_once(':') else { return false };
-        let cx = Context { units: UNITS, parent: &Style::default() };
+        let cx = Context { units: UNITS, parent: &Style::default(), step: None };
         let name = name.trim();
         name.starts_with("--") || value.contains("var(") || style::apply(&mut Style::default(), name, value, &cx).is_some()
     })

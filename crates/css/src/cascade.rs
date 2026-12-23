@@ -1,10 +1,11 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    color::Color,
     lexer::{Lexer, Token},
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State},
     sheet::{self, Sheet},
-    style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Style, Vars},
+    style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -335,14 +336,19 @@ impl Cascade {
         // `revert` cofa właściwość do arkusza przeglądarki. Ten stan liczymy tylko wtedy, gdy jest potrzebny.
         let reverts = |d: &Matched| d.value.eq_ignore_ascii_case("revert") || d.value.eq_ignore_ascii_case("revert-layer");
         let base = decls.iter().any(|d| reverts(d) && !d.name.starts_with("--")).then(|| self.apply_all(&decls[..own], own, parent, quirks));
-        // Najpierw font, bo od niego zależy `em` we wszystkich innych właściwościach.
+        // Ciemna strona bez podanego koloru ma jasny tekst.
+        let top = std::ptr::eq(parent, &*self.root);
         // Skrót `font` zeruje `line-height` podane przed nim.
         let mut shorthand = 0;
-        for font in [true, false] {
-            let em = if font { parent.font_size } else { s.font_size };
-            let units = Units { rem: self.top.font_size, viewport: self.viewport, ..Units::new(em) };
-            let mut cx = Context { units, parent };
-            for (i, d) in decls.iter().enumerate().filter(|(_, d)| !d.name.starts_with("--")) {
+        let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(d.name))).collect();
+        let wide = decls.iter().any(|d| d.name.eq_ignore_ascii_case("all"));
+        for step in Step::ALL {
+            let em = if step <= Step::Font { parent.font_size } else { s.font_size };
+            let current = if step <= Step::Font { parent.color } else { s.color };
+            let units = Units { rem: self.top.font_size, viewport: self.viewport, current, dark: s.dark, ..Units::new(em) };
+            let mut cx = Context { units, parent, step: Some(step) };
+            let mine = |i: usize| steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
+            for (i, d) in decls.iter().enumerate().filter(|(i, _)| mine(*i)) {
                 let lower;
                 let name = if d.name.bytes().any(|b| b.is_ascii_uppercase()) {
                     lower = d.name.to_ascii_lowercase();
@@ -350,7 +356,7 @@ impl Cascade {
                 } else {
                     d.name
                 };
-                if style::is_font(name) != font || name == "line-height" && i < shorthand {
+                if step == Step::Line && i < shorthand {
                     continue;
                 }
                 let vars;
@@ -364,12 +370,12 @@ impl Cascade {
                 if let (Some(measure), None) = (&self.measure, cx.units.font)
                     && value.as_deref().is_some_and(FontUnits::needed)
                 {
-                    cx.units.font = Some(measure(if font { parent } else { &s }));
+                    cx.units.font = Some(measure(if step <= Step::Font { parent } else { &s }));
                     cx.units.root_font = Some(measure(&self.top));
                 }
                 let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
                 if let Some(base) = base.as_ref().filter(|_| reverts(d)) {
-                    style::apply(&mut s, name, "inherit", &Context { units, parent: base });
+                    style::apply(&mut s, name, "inherit", &Context { units, parent: base, step: Some(step) });
                 } else if substituted {
                     // Błąd po podstawieniu zmiennej nie cofa się do słabszej reguły, tylko zeruje wartość.
                     if value.and_then(|v| style::apply(&mut s, name, &v, &cx)).is_none() {
@@ -385,8 +391,10 @@ impl Cascade {
                     None => {}
                 }
             }
-            if font {
-                monospace_size(&mut s, parent);
+            match step {
+                Step::Mode if s.dark && top => s.color = Color::WHITE,
+                Step::Font => monospace_size(&mut s, parent),
+                _ => {}
             }
         }
         finish(&mut s);

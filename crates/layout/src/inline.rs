@@ -69,7 +69,7 @@ pub fn spec(s: &Style) -> Spec<'_> {
     }
 }
 
-/// Wymiary, na których CSS opiera jednostki `ex`, `ch`, `cap` i `ic`. Zastępcze proporcje są takie jak w Chromium.
+/// Wymiary, na których CSS opiera jednostki `ex`, `ch`, `cap`, `ic` i `lh`. Zastępcze proporcje są takie jak w Chromium.
 pub fn font_units(fonts: &Fonts, s: &Style) -> FontUnits {
     let (spec, em) = (spec(s), s.font_size);
     let m = fonts.metrics(&spec);
@@ -78,6 +78,7 @@ pub fn font_units(fonts: &Fonts, s: &Style) -> FontUnits {
         ch: fonts.advance('0', &spec).unwrap_or(em * 0.5),
         cap: if m.cap_height > 0.0 { m.cap_height } else { m.ascent },
         ic: fonts.advance('水', &spec).unwrap_or(em),
+        lh: s.line_height_px(m.line_height()),
     }
 }
 

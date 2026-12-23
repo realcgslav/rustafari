@@ -1,7 +1,7 @@
 //! Właściwości CSS. Tekst deklaracji zamieniamy wprost na wartość końcową w `Style`.
 
 use crate::{
-    color::{self, Color, Paint},
+    color::{self, Color, Method, Paint, Raw, Space},
     font::{self, Feature, Tag},
     values::{Cur, Len, Units},
 };
@@ -136,7 +136,8 @@ pub enum RadialSize {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Gradient {
     pub kind: GradientKind,
-    pub stops: Vec<(Paint, Option<Len>)>,
+    /// Kolory, a między nimi podpowiedzi, czyli samo położenie środka przejścia.
+    pub stops: Vec<(Option<Paint>, Option<Len>)>,
     pub repeating: bool,
 }
 
@@ -294,6 +295,8 @@ properties! { Style, LONGHANDS
         border_spacing: (f32, f32) = (0.0, 0.0), "border-spacing";
         caption_bottom: bool = false, "caption-side";
         rtl: bool = false, "direction";
+        /// Czy obowiązuje ciemny wariant kolorów. Gdy strona obsługuje oba, wybieramy jasny.
+        dark: bool = false, "color-scheme";
         /// Pary cudzysłowów. `None` to `auto`, a pusta lista to brak znaków.
         quotes: Option<Rc<[(Rc<str>, Rc<str>)]>> = None, "quotes";
     }
@@ -590,16 +593,39 @@ fn longhand(name: &str) -> Option<&'static (&'static str, bool)> {
 pub struct Context<'a> {
     pub units: Units,
     pub parent: &'a Style,
+    /// Krok, w którym skrót `all` ustawia tylko swoje właściwości. `None` ustawia wszystkie.
+    pub step: Option<Step>,
 }
 
-/// Czy właściwość trzeba zastosować przed innymi, bo zależy od niej jednostka `em`.
-pub fn is_font(name: &str) -> bool {
-    name.starts_with("font")
+/// Kolejność stosowania właściwości. Od wcześniejszych zależy znaczenie wartości w późniejszych.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Step {
+    /// Kierunek pisma i ciemny wariant kolorów.
+    Mode,
+    /// Font i kolor tekstu, czyli `em`, `ch` i `currentColor`.
+    Font,
+    /// Wysokość wiersza, czyli `lh`.
+    Line,
+    Rest,
+}
+
+impl Step {
+    pub const ALL: [Step; 4] = [Step::Mode, Step::Font, Step::Line, Step::Rest];
+
+    pub fn of(name: &str) -> Step {
+        match name {
+            "direction" | "color-scheme" => Step::Mode,
+            "color" => Step::Font,
+            "line-height" => Step::Line,
+            n if n.starts_with("font") => Step::Font,
+            _ => Step::Rest,
+        }
+    }
 }
 
 /// Stosuje deklarację. `None` oznacza niepoprawną wartość: styl zostaje bez zmian.
 pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()> {
-    let name = name.strip_prefix("-webkit-").or_else(|| name.strip_prefix("-moz-")).unwrap_or(name);
+    let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     // `margin-inline-start` to `margin-left` i tak dalej.
     if let Some((base, axis)) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|s| ((s.0, s.1), *a == "-inline"))) {
@@ -637,7 +663,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
         };
         if name == "all" {
-            LONGHANDS.iter().chain(RARE).for_each(|l| set(l.0));
+            let own = |n: &str| n != "direction" && cx.step.is_none_or(|s| Step::of(n) == s);
+            LONGHANDS.iter().chain(RARE).filter(|l| own(l.0)).for_each(|l| set(l.0));
         } else {
             expand(name, &mut set);
         }
@@ -658,7 +685,15 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         (@ $v:ident, $a:ident, $b:ident, $c:ident, $d:ident) => { [s.$a, s.$b, s.$c, s.$d] = $v };
     }
     match name {
-        "color" => set!(color = color::parse(c).map(|p| p.resolve(cx.parent.color))),
+        "color" => set!(color = color::raw(c).map(|r| r.color())),
+        "color-scheme" => {
+            let (mut light, mut dark) = (false, false);
+            while let Some(word) = c.ident() {
+                light |= word.eq_ignore_ascii_case("light");
+                dark |= word.eq_ignore_ascii_case("dark");
+            }
+            set!(dark = Some(dark && !light));
+        }
         "font-family" => set!(font_family = families(c).map(list)),
         "font-size" => (s.font_size, s.absolute_size) = font_size(c, cx.parent)?,
         "font-weight" => set!(font_weight = font_weight(c, cx.parent.font_weight)),
@@ -1523,6 +1558,8 @@ fn image(c: &mut Cur) -> Option<Image> {
 fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
     let mut parts = a.split_commas();
     let head = &mut parts[0];
+    // Przestrzeń mieszania może stać przed opisem kształtu albo po nim.
+    let method = Method::parse(head);
     let center = || (Len::pct(0.5), Len::pct(0.5));
     // Początek opisuje kształt. Jeśli go nie ma, pierwsza część jest już kolorem.
     let (kind, explicit) = match name {
@@ -1531,13 +1568,14 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
                 (GradientKind::Linear(deg), true)
             } else if head.keyword("to") {
                 let (mut x, mut y) = (0.0, 0.0);
-                while !head.done() {
-                    match head.one_of(&[("left", (-1.0, 0.0)), ("right", (1.0, 0.0)), ("top", (0.0, -1.0)), ("bottom", (0.0, 1.0))])? {
+                while let Some(side) = head.one_of(&[("left", (-1.0, 0.0)), ("right", (1.0, 0.0)), ("top", (0.0, -1.0)), ("bottom", (0.0, 1.0))]) {
+                    match side {
                         (0.0, v) => y = v,
                         (v, _) => x = v,
                     }
                 }
                 let kind = match (x, y) {
+                    (0.0, 0.0) => return None,
                     (0.0, -1.0) => GradientKind::Linear(0.0),
                     (1.0, 0.0) => GradientKind::Linear(90.0),
                     (0.0, _) => GradientKind::Linear(180.0),
@@ -1586,34 +1624,50 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
         }
         _ => return None,
     };
+    let method = method.or_else(|| Method::parse(head));
+    let explicit = explicit || method.is_some();
     if explicit && !head.done() {
-        // Np. `in oklch`: przestrzeń interpolacji pomijamy, liczymy w sRGB.
-        head.keyword("in").then_some(())?;
-        while !head.done() {
-            head.ident()?;
-        }
+        return None;
     }
     let conic = matches!(kind, GradientKind::Conic { .. });
     let stop = |c: &mut Cur| if conic { c.angle().map(|a| Len::pct(a / 360.0)).or_else(|| c.len()) } else { c.len() };
-    let mut stops = Vec::new();
+    let mut raw: Vec<(Option<Raw>, Option<Len>)> = Vec::new();
     for mut p in parts.into_iter().skip(explicit as usize) {
-        // Podpowiedź pozycji między kolorami pomijamy.
-        if stop(&mut p.clone()).is_some() {
+        let first = stop(&mut p);
+        if first.is_some() && p.done() {
+            // Podpowiedź musi stać między dwoma kolorami.
+            raw.last().filter(|s| s.0.is_some())?;
+            raw.push((None, first));
             continue;
         }
-        let first = stop(&mut p);
-        let col = color::parse(&mut p)?;
+        let col = color::raw(&mut p)?;
         let at = first.or_else(|| stop(&mut p));
-        stops.push((col, at));
+        raw.push((Some(col), at));
         if let Some(second) = stop(&mut p) {
-            stops.push((col, Some(second)));
+            raw.push((Some(col), Some(second)));
         }
         if !p.done() {
             return None;
         }
     }
-    (!stops.is_empty()).then_some(Gradient { kind, stops, repeating })
+    raw.last()?.0?;
+    let modern = || raw.iter().filter_map(|s| s.0).any(|r| !r.legacy);
+    let method = method.unwrap_or_else(|| if modern() { Method::OKLAB } else { Method::SRGB });
+    let mut stops = Vec::new();
+    for (i, (col, at)) in raw.iter().enumerate() {
+        // Mieszanie poza sRGB przybliżają kolory pośrednie. Bez położenia rozkładają się równo między sąsiadami.
+        if let (Some(b), Some(&(Some(a), _))) = (col, i.checked_sub(1).map(|i| &raw[i]))
+            && method.space != Space::Srgb
+        {
+            stops.extend((1..STEPS).map(|k| (Some(Paint::Color(method.mix(a, *b, k as f32 / STEPS as f32).color())), None)));
+        }
+        stops.push((col.map(|c| Paint::Color(c.color())), at.clone()));
+    }
+    Some(Gradient { kind, stops, repeating })
 }
+
+/// Na tyle odcinków dzielimy przejście między kolorami w przestrzeni innej niż sRGB.
+const STEPS: usize = 20;
 
 fn decoration_line(c: &mut Cur) -> Option<u8> {
     use decoration::*;

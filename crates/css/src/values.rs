@@ -1,9 +1,12 @@
 //! Czytanie wartości CSS: kursor po tokenach, długości i `calc()`.
 
-use crate::lexer::{Lexer, Token};
+use crate::{
+    color::Color,
+    lexer::{Lexer, Token},
+};
 use std::{borrow::Cow, rc::Rc};
 
-/// Dane potrzebne do zamiany jednostek względnych na piksele.
+/// Dane potrzebne do zamiany wartości względnych na końcowe.
 #[derive(Clone, Copy, Debug)]
 pub struct Units {
     pub em: f32,
@@ -13,33 +16,38 @@ pub struct Units {
     /// Wymiary kroju elementu i kroju korzenia. `None`, gdy wartość ich nie używa albo nie ma skąd ich wziąć.
     pub font: Option<FontUnits>,
     pub root_font: Option<FontUnits>,
+    /// Kolor tekstu, czyli `currentColor`.
+    pub current: Color,
+    /// Czy element używa ciemnego wariantu kolorów (`color-scheme: dark`).
+    pub dark: bool,
 }
 
 impl Units {
     pub const fn new(em: f32) -> Units {
-        Units { em, rem: 16.0, viewport: (0.0, 0.0), font: None, root_font: None }
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false }
     }
 }
 
-/// Jednostki zależne od kroju, w pikselach: wysokość `x`, szerokość `0`, wysokość wersalików i szerokość `水`.
+/// Jednostki zależne od kroju, w pikselach: wysokość `x`, szerokość `0`, wysokość wersalików, szerokość `水` i wysokość wiersza.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct FontUnits {
     pub ex: f32,
     pub ch: f32,
     pub cap: f32,
     pub ic: f32,
+    pub lh: f32,
 }
 
 impl FontUnits {
     /// Typowe proporcje, gdy kroju nie znamy.
     fn typical(em: f32) -> FontUnits {
-        FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em }
+        FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em, lh: em * 1.2 }
     }
 
     /// Czy w wartości jest liczba z taką jednostką. Pomyłka na „tak” kosztuje tylko zbędny pomiar.
     pub(crate) fn needed(value: &str) -> bool {
         let b = value.as_bytes();
-        let unit = |b: &[u8]| ["ex", "ch", "cap", "ic"].iter().any(|u| b.get(..u.len()).is_some_and(|b| b.eq_ignore_ascii_case(u.as_bytes())));
+        let unit = |b: &[u8]| ["ex", "ch", "cap", "ic", "lh"].iter().any(|u| b.get(..u.len()).is_some_and(|b| b.eq_ignore_ascii_case(u.as_bytes())));
         b.windows(3).enumerate().any(|(i, w)| {
             (w[0].is_ascii_digit() || w[0] == b'.') && (unit(&b[i + 1..]) || w[1].eq_ignore_ascii_case(&b'r') && unit(&b[i + 2..]))
         })
@@ -271,7 +279,8 @@ impl<'a> Cur<'a> {
             "rch" => root().ch,
             "rcap" => root().cap,
             "ric" => root().ic,
-            "lh" | "rlh" => u.em * 1.2,
+            "lh" => own().lh,
+            "rlh" => root().lh,
             "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => vw,
             "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => vh,
             "vmin" => vw.min(vh),
@@ -531,8 +540,27 @@ mod tests {
             ("currentColor", Some(Paint::Current)),
             ("#12345", None),
             ("rgb(1,2)", None),
+            ("rgb(from #369 b g r / 50%)", rgba(153, 102, 51, 128)),
+            ("hsl(from red calc(h + 120) s l)", rgba(0, 255, 0, 255)),
+            ("oklch(from red l c h / alpha)", rgba(255, 0, 0, 255)),
+            ("color-mix(in hsl, red, lime)", rgba(255, 255, 0, 255)),
+            ("color-mix(in hsl longer hue, red, lime)", rgba(0, 0, 255, 255)),
+            // Szary nie ma odcienia, więc bierze go od czerwonego.
+            ("color-mix(in hsl, #808080, red)", rgba(191, 64, 64, 255)),
+            ("color-mix(in srgb, currentColor, white)", rgba(128, 128, 128, 255)),
+            ("color-mix(in srgb, red 20%, blue 20%)", rgba(128, 0, 128, 102)),
+            ("light-dark(red, blue)", rgba(255, 0, 0, 255)),
+            ("rgb(none 128 255)", rgba(0, 128, 255, 255)),
         ] {
             assert_eq!(color::parse(&mut cur(s)), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn przestrzenie_barw_tam_i_z_powrotem() {
+        for space in ["srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "xyz-d50", "xyz", "lab", "lch", "oklab", "oklch", "hsl", "hwb"] {
+            let c = color::parse(&mut cur(&format!("color-mix(in {space}, #369 100%, red)")));
+            assert_eq!(c, Some(Paint::Color(Color::rgb(0x33, 0x66, 0x99))), "{space}");
         }
     }
 }

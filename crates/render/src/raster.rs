@@ -146,8 +146,10 @@ pub struct Ramp {
 pub enum RampKind {
     /// Współczynniki `t = x*a + y*b + c` względem kafelka.
     Linear(f32, f32, f32),
-    Radial(f32, f32, f32, f32),
-    Conic(f32, f32, f32),
+    /// Środek, promienie i początek kolorów.
+    Radial(f32, f32, f32, f32, f32),
+    /// Środek, kąt początkowy oraz początek i długość kolorów jako ułamki obrotu.
+    Conic(f32, f32, f32, f32, f32),
     /// Od okręgu (środek, promień) do okręgu przesuniętego i większego o podane wartości.
     Cone { from: (f32, f32), r: f32, by: (f32, f32), grow: f32 },
 }
@@ -167,9 +169,10 @@ fn table(stops: &[(f32, [f32; 4])]) -> Vec<u32> {
     (0..N)
         .map(|k| {
             let t = first + span * k as f32 / (N - 1) as f32;
-            let j = stops.partition_point(|s| s.0 <= t).clamp(1, n.max(2) - 1);
+            // Pierwszy wpis to kolor przed początkiem, także gdy kilka punktów leży w tym samym miejscu.
+            let j = if k == 0 { 0 } else { stops.partition_point(|s| s.0 <= t) }.clamp(1, n.max(2) - 1);
             let (a, b) = (&stops[j - 1], &stops[j.min(n - 1)]);
-            let f = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
+            let f = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { (k > 0) as u8 as f32 };
             let c: [u32; 4] = std::array::from_fn(|i| (a.1[i] + (b.1[i] - a.1[i]) * f + 0.5) as u32);
             c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2]
         })
@@ -230,11 +233,11 @@ impl Ramp {
                     (RadialSize::FarthestCorner, false) => corner(far),
                     (RadialSize::Len(x, y), _) => (x.resolve(w / scale) * scale, y.resolve(h / scale) * scale),
                 };
-                (RampKind::Radial(cx, cy, rx.max(1e-3), ry.max(1e-3)), rx)
+                (RampKind::Radial(cx, cy, rx.max(1e-3), ry.max(1e-3), 0.0), rx)
             }
             GradientKind::Conic { from, at: p } => {
                 let (cx, cy) = at(p);
-                (RampKind::Conic(cx, cy, from / 360.0), 360.0 * scale)
+                (RampKind::Conic(cx, cy, from / 360.0, 0.0, 1.0), 360.0 * scale)
             }
         };
         // Położenia punktów: brakujące rozkładamy równo między sąsiadami.
@@ -260,13 +263,32 @@ impl Ramp {
             }
             i += 1;
         }
-        let stops: Vec<(f32, [f32; 4])> = pos.iter().zip(&g.stops).map(|(p, s)| (p.unwrap(), premultiplied(s.0.resolve(current)))).collect();
+        let color = |i: usize| g.stops[i].0.map_or([0.0; 4], |c| premultiplied(c.resolve(current)));
+        let mut stops: Vec<(f32, [f32; 4])> = Vec::with_capacity(n);
+        for i in 0..n {
+            let at = pos[i].unwrap();
+            if g.stops[i].0.is_some() {
+                stops.push((at, color(i)));
+                continue;
+            }
+            // Podpowiedź to miejsce, w którym kolory mieszają się po połowie. Przejście wygina się tak, by przez nie przejść.
+            let (a, b) = (pos[i - 1].unwrap(), pos[i + 1].unwrap());
+            let middle = ((at - a) / (b - a).max(1e-6)).clamp(0.0, 1.0);
+            let (from, to) = (color(i - 1), color(i + 1));
+            for k in 1..16 {
+                let t = k as f32 / 16.0;
+                let f = if middle <= 0.0 { 1.0 } else if middle >= 1.0 { 0.0 } else { t.powf(0.5f32.ln() / middle.ln()) };
+                stops.push((a + (b - a) * t, std::array::from_fn(|c| from[c] + (to[c] - from[c]) * f)));
+            }
+        }
+        let n = stops.len();
         let first = stops[0].0;
         let span = (stops[n - 1].0 - first).max(1e-6);
         let norm = |c: f32| c / span;
         let kind = match kind {
             RampKind::Linear(a, b, c) => RampKind::Linear(norm(a), norm(b), norm(c - first)),
-            RampKind::Radial(cx, cy, rx, ry) if first == 0.0 => RampKind::Radial(cx, cy, rx * span, ry * span),
+            RampKind::Radial(cx, cy, rx, ry, _) => RampKind::Radial(cx, cy, rx * span, ry * span, first / span),
+            RampKind::Conic(cx, cy, from, ..) => RampKind::Conic(cx, cy, from, first, span),
             k => k,
         };
         Ramp { kind, spread: if g.repeating { Spread::Repeat } else { Spread::Pad }, table: table(&stops) }
@@ -275,8 +297,8 @@ impl Ramp {
     fn at(&self, x: f32, y: f32) -> u32 {
         let t = match self.kind {
             RampKind::Linear(a, b, c) => x * a + y * b + c,
-            RampKind::Radial(cx, cy, rx, ry) => ((x - cx) / rx).hypot((y - cy) / ry),
-            RampKind::Conic(cx, cy, from) => ((x - cx).atan2(cy - y) / std::f32::consts::TAU - from).rem_euclid(1.0),
+            RampKind::Radial(cx, cy, rx, ry, start) => ((x - cx) / rx).hypot((y - cy) / ry) - start,
+            RampKind::Conic(cx, cy, from, start, span) => (((x - cx).atan2(cy - y) / std::f32::consts::TAU - from).rem_euclid(1.0) - start) / span,
             RampKind::Cone { from, r, by, grow } => {
                 // Największe `t`, dla którego punkt leży na okręgu pośrednim.
                 let e = (x - from.0, y - from.1);

@@ -307,7 +307,7 @@ fn jednostki_z_fontu() {
     c.measure = Some(Rc::new(move |s: &Style| {
         let em = s.font_size;
         log.borrow_mut().push(em);
-        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em }
+        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em, lh: em * 1.5 }
     }));
     c.forget();
     let div = doc.parent(t).unwrap();
@@ -323,4 +323,32 @@ fn jednostki_z_fontu() {
     assert_eq!(*measured.borrow(), [20.0, 20.0, 16.0, 20.0], "po jednym pomiarze dla fontu i dla reszty");
     // Bez dostępu do fontów liczą się typowe proporcje.
     near(px(&style("<p id=t>x</p>", "p{font-size:20px;width:3ch}").width), 30.0);
+}
+
+#[test]
+fn kolejnosc_wartosci_zaleznych() {
+    // Kolor, `color-scheme` i `line-height` działają w innych właściwościach bez względu na kolejność w regule.
+    let s = style("<p id=t>", "p { background-color: color-mix(in srgb, currentColor, white); height: 2lh; line-height: 30px; color: #000 }");
+    assert_eq!(s.bg_color, Paint::Color(Color::rgb(128, 128, 128)));
+    let s = style("<p id=t>", "p { background-color: light-dark(#fff, #123); color-scheme: dark }");
+    assert_eq!(s.bg_color, Paint::Color(Color::rgb(0x11, 0x22, 0x33)));
+}
+
+#[test]
+fn gradienty() {
+    let stops = |css: &str| {
+        let s = style("<p id=t>", &format!("p {{ background-image: {css} }}"));
+        match s.bg_image.as_ref().map(|l| &l[0]) {
+            Some(rf_css::style::Image::Gradient(g)) => g.stops.len(),
+            _ => 0,
+        }
+    };
+    assert_eq!(stops("linear-gradient(red, blue)"), 2);
+    assert_eq!(stops("linear-gradient(red, 20%, blue)"), 3);
+    // Mieszanie w innej przestrzeni przybliżają punkty pośrednie.
+    assert!(stops("linear-gradient(to right in oklch longer hue, red, blue)") > 10);
+    assert!(stops("linear-gradient(oklch(.7 .2 30), blue)") > 10);
+    for bad in ["linear-gradient(red, 20%)", "linear-gradient(20%, red)", "linear-gradient(to, red, blue)", "linear-gradient(in nic, red, blue)"] {
+        assert_eq!(stops(bad), 0, "{bad}");
+    }
 }
