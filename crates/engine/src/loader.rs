@@ -8,6 +8,7 @@ use std::{
         Arc, Condvar, Mutex,
         mpsc::{Receiver, Sender, channel},
     },
+    time::Duration,
 };
 
 /// Wynik pracy w tle. `page` to numer nawigacji, dla której powstał.
@@ -21,12 +22,18 @@ pub enum Done {
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     Sheet { slot: u32, url: Url, css: String },
     Image { url: String, pixels: Option<Arc<Pixels>> },
+    /// Font rozpakowany przez `decode_font`.
+    Font { url: String, data: Option<Vec<u8>> },
+    /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
+    FontsLate,
 }
 
 pub enum Job {
     Document(Url),
     Sheet { slot: u32, url: Url },
     Image(Url),
+    /// Adres i jego zapis z arkusza.
+    Font(Url, String),
 }
 
 #[derive(Default)]
@@ -75,6 +82,17 @@ impl Loader {
         }
         self.shared.ready.notify_one();
     }
+
+    /// Wysyła zdarzenie po czasie `delay`.
+    pub(crate) fn later(&self, page: u64, delay: Duration, done: Done) {
+        let (shared, tx) = (self.shared.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            if tx.send(Event { page, done }).is_ok() {
+                (shared.wake)();
+            }
+        });
+    }
 }
 
 fn work(s: &Shared, tx: &Sender<Event>) {
@@ -98,13 +116,19 @@ fn work(s: &Shared, tx: &Sender<Event>) {
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
-            Job::Image(url) => Done::Image { pixels: ok(&url).and_then(|r| pixels(&r.body)).map(Arc::new), url: url.to_string() },
+            Job::Image(url) => Done::Image { pixels: ok(&url).and_then(|r| safely(|| pixels(&r.body))).map(Arc::new), url: url.to_string() },
+            Job::Font(url, key) => Done::Font { data: ok(&url).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
         };
         if tx.send(Event { page, done }).is_err() {
             return;
         }
         (s.wake)();
     }
+}
+
+/// Wrogi plik może wywołać panikę w dekoderze. Wątek ma wtedy działać dalej, a strona dostać wiadomość o błędzie.
+fn safely<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
 }
 
 fn pixels(data: &[u8]) -> Option<Pixels> {

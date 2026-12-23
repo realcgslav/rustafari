@@ -55,8 +55,8 @@ pub struct Sheet {
     pub layers: Vec<Box<str>>,
     /// Adres i zapytanie o media.
     pub imports: Vec<(String, String)>,
-    /// Ciała reguł `@font-face`.
-    pub font_faces: Vec<String>,
+    /// Ciała reguł `@font-face` i ich warunki.
+    font_faces: Vec<(Span, Option<u32>)>,
 }
 
 #[derive(Clone, Default)]
@@ -247,15 +247,24 @@ impl Sheet {
                     self.imports.push((url.into_owned(), c.rest().to_owned()));
                 }
             }
-            ("font-face", Some(body)) => self.font_faces.push(src[body].to_owned()),
+            ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
             _ => {}
         }
     }
 
     /// Czy warunki `@media` reguły są spełnione.
     pub fn applies(&self, rule: &Rule, viewport: (f32, f32)) -> bool {
-        std::iter::successors(rule.condition, |&c| self.conditions[c as usize].parent)
+        self.holds(rule.condition, viewport)
+    }
+
+    fn holds(&self, condition: Option<u32>, viewport: (f32, f32)) -> bool {
+        std::iter::successors(condition, |&c| self.conditions[c as usize].parent)
             .all(|c| media(self.conditions[c as usize].query.of(&self.src), viewport))
+    }
+
+    /// Ciała obowiązujących reguł `@font-face`.
+    pub fn font_faces(&self, viewport: (f32, f32)) -> impl Iterator<Item = &str> {
+        self.font_faces.iter().filter(move |f| self.holds(f.1, viewport)).map(|f| f.0.of(&self.src))
     }
 
     /// Punkty, w których zmiana rozmiaru okna może zmienić zestaw reguł, są w zapytaniach.

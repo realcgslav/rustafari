@@ -1,12 +1,15 @@
 //! Jedna otwarta strona.
 
-use crate::loader::{Done, Event, Job, Loader, decode};
+use crate::{
+    fonts,
+    loader::{Done, Event, Job, Loader, decode},
+};
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId};
 use rf_layout::{Frag, Id, Kind, Tree};
 use rf_net::Url;
 use rf_render::{Frame, Glyphs, List, Pixels, View};
-use rf_text::Fonts;
+use rf_text::{Display, Fonts};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
@@ -29,6 +32,8 @@ pub struct Page {
     next_slot: u32,
     /// Obrazy po pełnym adresie. Brak wartości oznacza, że jeszcze nie przyszły albo się nie udały.
     images: HashMap<String, Option<Arc<Pixels>>>,
+    /// Systemowe fonty razem z fontami tej strony.
+    fonts: Option<Fonts>,
     waiting: usize,
     view: Option<(Tree, List)>,
     /// Czy trzeba przeliczyć układ.
@@ -73,7 +78,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), waiting: 0, view: None, dirty: true, repaint: false, assumed: HashMap::new() }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), fonts: None, waiting: 0, view: None, dirty: true, repaint: false, assumed: HashMap::new() }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -171,6 +176,11 @@ impl Page {
         if e.page != self.id {
             return false;
         }
+        if let Done::FontsLate = e.done {
+            let late = self.fonts.as_ref().is_some_and(Fonts::waiting);
+            self.dirty |= late;
+            return late;
+        }
         self.waiting = self.waiting.saturating_sub(1);
         match e.done {
             Done::Sheet { slot, url, css } => self.fill(slot, &css, &url, Some(loader)),
@@ -183,7 +193,13 @@ impl Page {
                 }
                 self.images.insert(url, pixels);
             }
-            Done::Document(_) => return false,
+            Done::Font { url, data } => {
+                if let Some(f) = &self.fonts {
+                    f.loaded(&url, data);
+                    self.dirty = true;
+                }
+            }
+            Done::Document(_) | Done::FontsLate => return false,
         }
         true
     }
@@ -207,6 +223,10 @@ impl Page {
             return;
         }
         self.repaint = false;
+        let own = self.fonts.take().unwrap_or_else(|| fonts.for_page());
+        if self.dirty {
+            own.set_faces(fonts::faces(self.slots.iter().filter_map(|s| s.sheet.as_deref()), viewport));
+        }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         let old = self.view.take().filter(|_| !self.dirty);
         let wanted = RefCell::new(Vec::new());
@@ -241,11 +261,11 @@ impl Page {
         let tree = old.map(|v| v.0).or_else(|| {
             let sheets = self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
             let mut cascade = Cascade::new(sheets, viewport, doc.quirks);
-            rf_layout::layout(doc, &mut cascade, &State::default(), fonts, &natural)
+            rf_layout::layout(doc, &mut cascade, &State::default(), &own, &natural)
         });
         let view = tree.map(|tree| {
             let replaced = |id: Id| of_node(tree.boxes[id].node?);
-            let list = rf_render::build(&tree, fonts, &image, &replaced);
+            let list = rf_render::build(&tree, &own, &image, &replaced);
             (tree, list)
         });
         self.view = view;
@@ -258,6 +278,30 @@ impl Page {
                 self.images.insert(key, None);
                 self.waiting += 1;
                 l.push(self.id, Job::Image(u));
+            }
+        }
+        if let Some(l) = loader {
+            self.request_fonts(&own, l);
+        }
+        self.fonts = Some(own);
+    }
+
+    /// Zamawia fonty, których zabrakło przy układaniu tekstu.
+    fn request_fonts(&mut self, fonts: &Fonts, loader: &Loader) {
+        let wanted = fonts.take_wanted();
+        if !wanted.is_empty() {
+            loader.later(self.id, Display::HIDDEN, Done::FontsLate);
+        }
+        for key in wanted {
+            match Url::parse(&key).filter(|u| self.allowed(u)) {
+                Some(u) => {
+                    self.waiting += 1;
+                    loader.push(self.id, Job::Font(u, key.to_string()));
+                }
+                None => {
+                    fonts.loaded(&key, None);
+                    self.dirty = true;
+                }
             }
         }
     }
