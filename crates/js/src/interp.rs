@@ -649,6 +649,25 @@ impl Vm {
                     }
                 }};
             }
+            // Odczyt właściwości z pamięcią miejsca; getter dostaje zwykłą ramkę.
+            macro_rules! get_prop {
+                ($dst:expr, $v:expr, $ic:expr) => {{
+                    let x = self.ic_hit($v, $ic);
+                    if x.is_empty() {
+                        r!($dst) = self.get_prop_ic($v, $ic)?;
+                    } else if let Some(a) = x.as_accessor() {
+                        match self.heap.objs[a.0].kind {
+                            Kind::Accessor(g, _) if !g.is_undefined() => {
+                                let at = self.push_call(g, $v, &[])?;
+                                call!(at, 0, Value::UNDEFINED, $dst);
+                            }
+                            _ => r!($dst) = Value::UNDEFINED,
+                        }
+                    } else {
+                        r!($dst) = x;
+                    }
+                }};
+            }
             loop {
                 let op = ops[pc];
                 pc += 1;
@@ -823,25 +842,7 @@ impl Vm {
 
                     Op::GetProp { dst, obj, ic } => {
                         let v = r!(obj);
-                        let ic = &code.ics[ic as usize];
-                        if let Some(o) = v.as_obj() {
-                            let c = ic.get();
-                            let ob = &self.heap.objs[o.0];
-                            if ob.shape == c.shape {
-                                let x = if c.holder.is_none() {
-                                    ob.slots[c.slot as usize]
-                                } else if c.epoch == self.heap.proto_epoch {
-                                    self.heap.objs[c.holder.0].slots[c.slot as usize]
-                                } else {
-                                    Value::EMPTY
-                                };
-                                if !x.is_accessor() && !x.is_empty() {
-                                    r!(dst) = x;
-                                    continue;
-                                }
-                            }
-                        }
-                        r!(dst) = self.get_prop_ic(v, ic)?;
+                        get_prop!(dst, v, &code.ics[ic as usize]);
                     }
                     Op::GetLength { dst, obj, ic } => {
                         let v = r!(obj);
@@ -854,7 +855,7 @@ impl Vm {
                             r!(dst) = Value::int(self.heap.str_len(s) as i32);
                             continue;
                         }
-                        r!(dst) = self.get_prop_ic(v, &code.ics[ic as usize])?;
+                        get_prop!(dst, v, &code.ics[ic as usize]);
                     }
                     Op::SetProp { obj, val, ic } => {
                         let (t, v) = (r!(obj), r!(val));
@@ -1869,6 +1870,21 @@ impl Vm {
 
     // ----- dostęp do właściwości z pamięcią podręczną -----
 
+    /// Wartość z zapamiętanego miejsca (może być akcesorem) albo EMPTY.
+    #[inline(always)]
+    fn ic_hit(&self, v: Value, ic: &Cell<Ic>) -> Value {
+        let Some(o) = v.as_obj() else { return Value::EMPTY };
+        let (c, ob) = (ic.get(), &self.heap.objs[o.0]);
+        if ob.shape != c.shape {
+            Value::EMPTY
+        } else if c.holder.is_none() {
+            ob.slots[c.slot as usize]
+        } else if c.epoch == self.heap.proto_epoch {
+            self.heap.objs[c.holder.0].slots[c.slot as usize]
+        } else {
+            Value::EMPTY
+        }
+    }
     fn get_prop_ic(&mut self, v: Value, ic: &Cell<Ic>) -> JsResult {
         let key = ic.get().key;
         let start = match v.as_obj() {
@@ -1897,7 +1913,15 @@ impl Vm {
         if self.heap.objs[start.0].flags & Obj::LAZY != 0 && is_fn_prop(key) {
             self.materialize(start);
         }
-        if self.is_exotic(start) {
+        // Tablice typowane przechwytują tylko nazwy będące liczbami (`1`, `-0`,
+        // `Infinity`, `NaN`); żadna z nich nie zaczyna się małą literą.
+        let plain_name = |vm: &Vm| {
+            matches!(vm.heap.objs[start.0].kind, Kind::Typed(_))
+                && key.as_index().is_none()
+                && vm.heap.peek(key.str()).code_points().next().is_some_and(|c| (97..=122).contains(&c))
+        };
+        let typed = plain_name(self);
+        if self.is_exotic(start) && !typed {
             return self.get_from(start, key, v);
         }
         // Szukamy sami, żeby zapamiętać miejsce.
@@ -1911,7 +1935,7 @@ impl Vm {
                 let x = self.heap.objs[o.0].slots[slot as usize];
                 let own = o == start;
                 let dict = self.heap.shapes[shape].dict && self.heap.objs[start.0].flags & Obj::IS_PROTO == 0;
-                if own || !is_fn_prop(key) && !dict {
+                if own || (typed || !is_fn_prop(key)) && !dict {
                     self.heap.note_cached(shape);
                     self.heap.note_cached(self.heap.objs[o.0].shape);
                     let holder = if own { ObjId::NONE } else { o };
