@@ -113,7 +113,8 @@ impl Layout<'_> {
         for l in &lines {
             let line = &mut items[l.clone()];
             resolve_flex(line, main_size, main_gap);
-            let (mut cross, mut above, mut below) = (0.0f32, 0.0f32, 0.0f32);
+            // Linia bazowa może wypaść poza elementem, więc jedna z tych wartości bywa ujemna.
+            let (mut cross, mut above, mut below) = (0.0f32, f32::MIN, f32::MIN);
             for it in line.iter_mut() {
                 if row {
                     self.layout_forced(it.id, width, height, it.main, None);
@@ -130,7 +131,7 @@ impl Layout<'_> {
                     cross = cross.max(it.cross + it.margin_cross);
                 }
             }
-            line_cross.push(cross.max(above + below));
+            line_cross.push(if above > f32::MIN { cross.max(above + below) } else { cross });
             line_base.push(above);
         }
 

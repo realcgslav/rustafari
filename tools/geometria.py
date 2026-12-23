@@ -5,14 +5,15 @@ geometria.py KATALOG_ROBOCZY ADRES [ADRES...]
 
 Obie przeglądarki dostają ten sam HTML bez skryptów. Element jest zgodny, gdy żaden wymiar
 nie różni się o więcej niż 1 px. „Własny błąd” to zły rozmiar albo złe położenie względem
-rodzica i poprzednika: od takich warto zaczynać, bo jedno przesunięcie rusza całą resztę. Wymaga Chromium (Flatpak albo CHROMIUM=polecenie).
+rodzica i poprzednika. KOLEJNO=1 wypisuje błędy w kolejności na stronie, ILE=n zmienia ich liczbę. Od własnych błędów warto zaczynać, bo jedno przesunięcie rusza całą resztę. Wymaga Chromium (Flatpak albo CHROMIUM=polecenie).
 """
 import collections, functools, http.server, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, threading, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SIZE = (1280, 800)
+FRAME = 87  # Tyle wysokości okna Chromium odlicza na swój pasek, którego bez okna i tak nie widać.
 MEASURE = """<style data-rf=1>::-webkit-scrollbar{width:0;height:0}</style><script>addEventListener('load',()=>{let all=[...document.querySelectorAll('*')].filter(e=>!(e.dataset||{}).rf&&e.localName!='template'&&!e.parentElement?.closest('svg')),
-at=new Map(all.map((e,i)=>[e,i])),out=all.map(e=>{let r=e.getBoundingClientRect(),p=e.previousElementSibling;
+at=new Map(all.map((e,i)=>[e,i])),out=all.map(e=>{let r=e.checkVisibility()?e.getBoundingClientRect():new DOMRect(),p=e.previousElementSibling;
 return [e.localName,(e.id?'#'+e.id:'')+(typeof e.className=='string'?e.className.trim().split(/\\s+/).filter(Boolean).slice(0,3).map(c=>'.'+c).join(''):''),
 +r.x.toFixed(2),+(r.y+scrollY).toFixed(2),+r.width.toFixed(2),+r.height.toFixed(2),at.get(e.parentElement)??-1,p?at.get(p)??-1:-1]});
 let t=document.createElement('textarea');t.textContent=JSON.stringify(out);t.id='rf-out';
@@ -36,7 +37,7 @@ def chromium(url, work):
     profile = tempfile.mkdtemp(prefix="profil-", dir=work)
     cmd = os.environ.get("CHROMIUM") or f"flatpak run --filesystem={shlex.quote(str(work))} org.chromium.Chromium"
     flags = ["--headless=new", f"--user-data-dir={profile}", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--disable-extensions",
-             "--disable-sync", "--force-device-scale-factor=1", f"--window-size={SIZE[0]},{SIZE[1]}", "--virtual-time-budget=15000", "--dump-dom", url]
+             "--disable-sync", "--force-device-scale-factor=1", f"--window-size={SIZE[0]},{SIZE[1] + FRAME}", "--virtual-time-budget=15000", "--dump-dom", url]
     try:
         out = subprocess.run(shlex.split(cmd) + flags, capture_output=True, text=True, timeout=50).stdout
     finally:
@@ -74,7 +75,9 @@ def compare(name, theirs, mine):
             if abs(v) > 1:
                 own[tag + sel, what].append((round(v, 1), i))
     print(f"\n{name}: na miejscu {100 * good / max(seen, 1):.1f}%, bez własnego błędu {100 * clean / max(seen, 1):.1f}% z {seen}" + ("" if same == len(theirs) == len(mine) else f", drzewa różnią się od elementu {same} ({len(theirs)} i {len(mine)})"))
-    for (sel, what), v in sorted(own.items(), key=lambda kv: -len(kv[1]))[:18]:
+    first = lambda kv: kv[1][0] if kv[0][1] == "brak" else kv[1][0][1]
+    order = first if os.environ.get("KOLEJNO") else lambda kv: -len(kv[1])
+    for (sel, what), v in sorted(own.items(), key=order)[:int(os.environ.get("ILE", 18))]:
         i = v[0] if what == "brak" else v[0][1]
         print(f"  {len(v):5} {sel[:70]:70} {what:4} {'' if what == 'brak' else v[0][0]:>8}  Chromium {theirs[i][2:6]} my {mine[i][1]}")
     return good, clean, seen

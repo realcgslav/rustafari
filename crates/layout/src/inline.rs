@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{
     Style,
-    style::{OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
+    style::{Display, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
 };
 use rf_text::{Metrics, Run, Spec};
 use swash::text::{analyze, cluster::Boundary};
@@ -549,7 +549,7 @@ impl Layout<'_> {
                     let bx = &self.tree.boxes[*b];
                     let outer = bx.h + bx.margin.v();
                     // Bez wierszy w środku linią bazową jest dolny margines.
-                    let base = bx.baseline.filter(|_| !bx.style.overflow_hidden()).map_or(outer, |v| v + bx.margin.top);
+                    let base = bx.baseline.filter(|_| bx.style.display != Display::InlineBlock || !bx.style.overflow_hidden()).map_or(outer, |v| v + bx.margin.top);
                     let parent_style = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                     let pm = self.fonts.metrics(&spec(parent_style));
                     let va = bx.style.vertical_align.clone();

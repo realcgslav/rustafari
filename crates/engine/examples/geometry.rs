@@ -14,8 +14,8 @@ fn main() {
     let (doc, rects) = (page.document(), page.rects());
     for n in doc.descendants(rf_dom::NodeId::ROOT) {
         // Wnętrze SVG to osobny układ współrzędnych, a `<template>` Chromium zamienia na Shadow DOM.
-        let svg = std::iter::successors(doc.parent(n), |&p| doc.parent(p)).any(|p| doc.tag(p) == Some("svg"));
-        let Some(tag) = doc.tag(n).filter(|t| *t != "template" && !svg) else { continue };
+        let inner = std::iter::successors(doc.parent(n), |&p| doc.parent(p)).any(|p| matches!(doc.tag(p), Some("svg" | "template")));
+        let Some(tag) = doc.tag(n).filter(|t| *t != "template" && !inner) else { continue };
         match rects.get(&n) {
             Some([x, y, w, h]) => println!("{tag} {x:.2} {y:.2} {w:.2} {h:.2}"),
             None => println!("{tag} -"),

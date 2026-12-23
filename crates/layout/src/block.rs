@@ -329,6 +329,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         !matches!(b.kind, Kind::Block | Kind::Lines)
+            || b.item
             || s.overflow_hidden()
             || s.float != Float::None
             || matches!(s.position, Position::Absolute | Position::Fixed)
@@ -408,7 +409,14 @@ impl Layout<'_> {
             };
             return text.or_else(atomic);
         }
-        b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c)).find_map(|&c| self.tree.boxes[c].baseline.map(|v| v + self.tree.boxes[c].y))
+        let mut flow = b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
+        // Element flex bez tekstu ma umowną linię bazową na swojej dolnej krawędzi.
+        let bottom = |c: Id| self.tree.boxes[c].y + self.tree.boxes[c].h;
+        if b.kind == Kind::Flex {
+            return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(bottom(c), |v| v + self.tree.boxes[c].y));
+        }
+        let first = flow.clone().next().filter(|_| b.kind == Kind::Grid).map(|&c| bottom(c));
+        flow.find_map(|&c| self.tree.boxes[c].baseline.map(|v| v + self.tree.boxes[c].y)).or(first)
     }
 
     pub(crate) fn shift_lines(&mut self, id: Id, dx: f32, dy: f32) {

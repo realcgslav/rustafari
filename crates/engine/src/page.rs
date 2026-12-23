@@ -204,7 +204,7 @@ impl Page {
         let Some((tree, _)) = &self.view else { return out };
         for b in &tree.boxes {
             if let Some(n) = b.node.filter(|_| !matches!(b.kind, Kind::Text(_) | Kind::Inline | Kind::Break)) {
-                out.entry(n).or_insert([b.x, b.y, b.w, b.h]);
+                out.insert(n, [b.x, b.y, b.w, b.h]); // Tabela z podpisem: późniejsze pudełko obejmuje całość.
             }
             for f in b.lines.iter().flat_map(|l| &l.frags) {
                 let Frag::Box { owner, x, y, w, h, .. } = f else { continue };

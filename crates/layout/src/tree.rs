@@ -73,6 +73,8 @@ pub struct Box {
     pub natural: Option<(f32, f32)>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
+    /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
+    pub(crate) item: bool,
 }
 
 pub struct Tree {
@@ -171,6 +173,7 @@ impl Builder<'_> {
             marker: None,
             natural: None,
             intrinsic: None,
+            item: false,
         });
         self.boxes.len() - 1
     }
@@ -532,6 +535,8 @@ impl Builder<'_> {
             top: t.top.clone(), right: t.right.clone(), bottom: t.bottom.clone(), left: t.left.clone(),
             margin_top: t.margin_top.clone(), margin_right: t.margin_right.clone(), margin_bottom: t.margin_bottom.clone(), margin_left: t.margin_left.clone(),
             width: if auto { Size::FitContent } else { t.width.clone() },
+            // Podana szerokość nie ściska tabeli poniżej jej treści.
+            min_width: Size::MinContent,
             border_box: true,
             ..Style::anonymous(&style, display)
         };
@@ -550,7 +555,7 @@ impl Builder<'_> {
         }
         let mut children = captions;
         children.insert(if below { 0 } else { children.len() }, table);
-        self.push(None, Rc::new(outer), Kind::Block, children)
+        self.push(node, Rc::new(outer), Kind::Block, children)
     }
 
     fn view<T>(&mut self, f: impl FnOnce(&Tree) -> T) -> T {
@@ -614,6 +619,7 @@ impl Builder<'_> {
             if let Some(c) = c {
                 let b = &mut self.boxes[c];
                 b.style = with_display(&b.style, blockify(b.style.display));
+                b.item = true;
                 if b.kind == Kind::Inline {
                     b.kind = Kind::Lines;
                 }

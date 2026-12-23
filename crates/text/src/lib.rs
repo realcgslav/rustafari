@@ -184,7 +184,7 @@ impl Fonts {
         Metrics {
             ascent: m.ascent.round(),
             descent: m.descent.round(),
-            line_gap: m.leading,
+            line_gap: m.leading.round(),
             x_height: m.x_height,
             underline_offset: m.underline_offset,
             underline_size: m.stroke_size,

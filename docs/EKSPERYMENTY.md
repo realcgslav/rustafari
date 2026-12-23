@@ -106,6 +106,13 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Sprawdzenie:** wynik 6062 powtórzony na osobnym katalogu, z identyczną listą błędów.
 - **Decyzja:** każdy worktree buduje z własnym `CARGO_BUILD_BUILD_DIR`.
 
+## 13. Porównanie geometrii z Chromium
+
+- **Pomysł:** zamiast oglądać zrzuty, zmierzyć `getBoundingClientRect` każdego elementu w Chromium i wypisać tylko te, które mają własny błąd, a nie przesunięcie odziedziczone po sąsiedzie.
+- **Efekt:** Hacker News z 14,1% do 94,7% elementów na miejscu po jednej zmianie (zaokrąglanie `line_gap` fontu). Na zrzucie różnica 0,46 px na wiersz była ledwo widoczna.
+- **Znalezione przy okazji:** niezawijane listy w stopce Wikipedii (3220 zamiast 483 px) i marginesy ginące w elementach siatki.
+- **Uwaga:** siedem testów WPT przestało przechodzić, bo ich wzorce zakładają równą wysokość wiersza i tła elementu śródliniowego. Pomiar w Chromium daje 18 i 17 px, tak jak u nas.
+
 ## Do zbadania
 
 - Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.

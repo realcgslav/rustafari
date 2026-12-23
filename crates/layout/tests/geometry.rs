@@ -38,6 +38,9 @@ fn line_texts(html: &str) -> Vec<usize> {
 fn bloki_i_marginesy() {
     check("<div id=a style='width:50%;padding:10px;border:5px solid;height:40px'></div>", &[("a", [0., 0., 430., 70.])]);
     check("<div id=a style='width:50%;padding:10px;border:5px solid;box-sizing:border-box;margin:0 auto'></div>", &[("a", [200., 0., 400., 30.])]);
+    // Margines dziecka zostaje w elemencie siatki albo flexa, nawet gdy dziecko jest puste.
+    check("<div style='display:grid'><div id=a><div style='margin:24px 0'></div></div></div>", &[("a", [0., 0., 800., 24.])]);
+    check("<div style='display:flex'><div id=a><p id=b style='margin:10px 0'>x</p></div></div>", &[("a", [0., 0., 5., 40.]), ("b", [0., 10., 5., 20.])]);
     // Marginesy sąsiadów łączą się, a ujemne odejmują.
     check("<p style='margin:20px 0'>a<p id=b style='margin:30px 0'>b<p id=c style='margin:-10px 0'>c", &[("b", [0., 70., 800., 20.]), ("c", [0., 110., 800., 20.])]);
     // Margines pierwszego dziecka wychodzi poza rodzica, chyba że rodzic ma dopełnienie.
