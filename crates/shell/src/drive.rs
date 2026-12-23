@@ -18,7 +18,7 @@ pub struct Driver {
 }
 
 const HELP: &str = "polecenia: open ADRES | wait | move CEL | click CEL | dblclick CEL | tripleclick CEL | middle CEL | drag X Y X Y | wheel DY [X Y]
-  | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | clipboard | sleep | mem | time N POLECENIE
+  | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | clipboard | sleep | mem | time N POLECENIE [; POLECENIE]
 CEL to X Y w oknie albo #identyfikator elementu";
 
 pub fn run(args: &[String]) {
@@ -157,9 +157,11 @@ impl Driver {
                 let (n, line) = rest.split_once(' ').ok_or("time N POLECENIE")?;
                 let mut times: Vec<f32> = Vec::new();
                 for _ in 0..n.parse::<usize>().map_err(|_| "zła liczba")?.max(1) {
-                    let t = Instant::now();
-                    self.run(line)?;
-                    times.push(t.elapsed().as_secs_f32() * 1000.0);
+                    for step in line.split(" ; ") {
+                        let t = Instant::now();
+                        self.run(step)?;
+                        times.push(t.elapsed().as_secs_f32() * 1000.0);
+                    }
                 }
                 times.sort_by(f32::total_cmp);
                 return Ok(format!("{line}: mediana {:.2} ms, najgorzej {:.2} ms", times[times.len() / 2], times[times.len() - 1]));
