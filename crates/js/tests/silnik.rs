@@ -257,6 +257,21 @@ fn limity() {
     }
 }
 
+/// Przerwanie opróżnia kolejkę: inaczej łańcuch mikrozadań bez końca wróciłby
+/// przy następnym zadaniu gospodarza.
+#[test]
+fn przerwane_mikrozadania() {
+    let mut vm = Vm::new();
+    let src = "var n = 0, r = Promise.resolve(); for (let i = 0; i < 3; i++) r.then(function f() { n++; r.then(f) })";
+    vm.eval(src, "t.js").unwrap();
+    vm.set_deadline(Some(Instant::now()));
+    assert!(vm.run_microtasks().is_err_and(|e| e.is_termination()));
+    assert!(!vm.has_microtasks());
+    vm.set_deadline(None);
+    assert_eq!(text(&mut vm, "let m = n; r.then(() => n = 'ok'); m < 3"), "true");
+    assert_eq!(text(&mut vm, "n"), "ok");
+}
+
 /// Ile rund losowych prób; `RF_JS_PROBY` wydłuża je przy ręcznym sprawdzaniu.
 fn rounds(n: usize) -> usize {
     std::env::var("RF_JS_PROBY").ok().and_then(|s| s.parse().ok()).unwrap_or(n)

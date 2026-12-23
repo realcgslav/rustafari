@@ -479,15 +479,18 @@ impl Vm {
     // ----- mikrozadania -----
 
     /// Wykonuje mikrozadania, aż kolejka będzie pusta. Błąd oznacza tylko
-    /// przerwanie skryptu: wyjątki zadań trafiają do obietnic.
+    /// przerwanie skryptu: wyjątki zadań trafiają do obietnic. Przerwanie usuwa
+    /// resztę kolejki, żeby niekończący się łańcuch zadań nie wrócił.
     pub fn run_microtasks(&mut self) -> JsResult<()> {
         self.enter_host(|vm| {
             while let Some(job) = vm.jobs.pop_front() {
                 let mark = vm.heap.temp.len();
-                let r = vm.run_job(job);
+                let r = vm.run_job(job).and_then(|_| vm.tick());
                 vm.heap.temp.truncate(mark);
-                r?;
-                vm.tick()?;
+                if r.is_err() {
+                    vm.jobs.clear();
+                    return r;
+                }
             }
             vm.kept.clear();
             Ok(())
