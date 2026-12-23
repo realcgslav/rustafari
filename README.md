@@ -46,7 +46,7 @@ Zasady: DRY, KISS i nieszablonowe pomysły, o których decyduje pomiar. Wyniki, 
 |---|---|
 | HTML, DOM, CSS, układ strony | TLS (`rustls`) |
 | malowanie i interfejs | okno (`winit`, `softbuffer`) |
-| HTTP i adresy URL | odczyt fontów i shaping (`swash`, `fontdb`) |
+| HTTP/1.1, HTTP/2 i adresy URL | odczyt fontów i shaping (`swash`, `fontdb`) |
 | silnik JavaScript (w planach) | dekodery obrazów (`image`), gzip, kodowania znaków |
 
 Najpierw Linux, później Windows.
@@ -93,7 +93,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
-- **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
+- **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
 - **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET i POST.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
@@ -102,7 +102,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
 - filtrów, animacji i `foreignObject` w SVG
-- HTTP/2, `font-feature-settings` i kolorowych fontów ze stron
+- HTTP/3, `font-feature-settings` i kolorowych fontów ze stron
 - Shadow DOM
 - przesyłania plików w formularzach
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com
@@ -114,7 +114,7 @@ Jeden komputer, okno 1280×800, bez porównania z innymi przeglądarkami:
 | Co | Wynik |
 |---|---|
 | Kolejna klatka (Hacker News, MDN, Wikipedia, onet) | 0,5–3 ms |
-| Artykuł „Polska” z Wikipedii, z siecią i obrazkami | 3,0 s |
+| Artykuł „Polska” z Wikipedii, z siecią i obrazkami | ok. 2 s |
 | Pamięć (PSS) z tym artykułem | 132 MB w oknie, 108 MB bez okna |
 | Ta sama karta po 30 s w tle | 39 MB razem z przeglądarką |
 | Zmiana wyglądu odnośnika pod myszą na tej stronie | 15–17 ms |
