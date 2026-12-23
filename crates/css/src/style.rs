@@ -265,6 +265,8 @@ properties! { Style, LONGHANDS
         font_size: f32 = 16.0, "font-size";
         font_weight: u16 = 400, "font-weight";
         italic: bool = false, "font-style";
+        /// Język z atrybutu `lang`. Jak w Chromium przenosi go właściwość `-webkit-locale`.
+        locale: Option<Rc<str>> = None, "locale";
         line_height: LineHeight = LineHeight::Normal, "line-height";
         letter_spacing: f32 = 0.0, "letter-spacing";
         word_spacing: f32 = 0.0, "word-spacing";
@@ -652,6 +654,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             let family = families(c)?;
             (s.italic, s.font_weight, s.font_size, s.line_height, s.font_family) = (italic, weight, size, lh, list(family));
         }
+        "locale" => set!(locale = c.string().map(|s| Some(&*s).filter(|s| !s.is_empty()).map(Rc::from))),
         "line-height" => set!(line_height = line_height(c, s.font_size)),
         "letter-spacing" => set!(letter_spacing = spacing(c)),
         "word-spacing" => set!(word_spacing = spacing(c)),

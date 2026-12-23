@@ -117,7 +117,13 @@ pub(crate) struct Web {
     /// Ostatnio użyty wpis z `matches`. Kolejne pytania zwykle dotyczą tego samego.
     recent: usize,
     /// Złożone już słowa według wpisu z `matches` i rozmiaru. Strona w trakcie ładowania układa się wiele razy.
-    words: HashMap<(usize, u32), HashMap<Box<str>, Vec<Run>>>,
+    words: HashMap<(usize, u32), HashMap<Box<str>, Word>>,
+}
+
+struct Word {
+    runs: Vec<Run>,
+    /// Język, jeśli zależał od niego wybór kroju zapasowego.
+    lang: Option<Box<str>>,
 }
 
 impl Web {
@@ -140,14 +146,16 @@ impl Web {
 
     pub fn word(&mut self, text: &str, spec: &Spec, sys: &mut System) -> Option<Vec<Run>> {
         self.matched(spec, sys);
-        self.words.get(&(self.recent, spec.size.to_bits()))?.get(text).cloned()
+        let w = self.words.get(&(self.recent, spec.size.to_bits()))?.get(text)?;
+        w.lang.as_deref().is_none_or(|l| l == spec.lang).then(|| w.runs.clone())
     }
 
-    /// Zapamiętuje słowo ułożone przed chwilą dla tego samego opisu.
-    pub fn remember(&mut self, text: &str, size: f32, runs: &[Run]) {
+    /// Zapamiętuje słowo ułożone przed chwilą dla tego samego opisu. `fallback` mówi, czy szukało kroju w systemie.
+    pub fn remember(&mut self, text: &str, spec: &Spec, runs: &[Run], fallback: bool) {
         // Tekst czekający na font zmieni się, gdy minie czas.
         if !runs.iter().any(|r| r.face.hidden) {
-            self.words.entry((self.recent, size.to_bits())).or_default().insert(text.into(), runs.to_vec());
+            let word = Word { runs: runs.to_vec(), lang: fallback.then(|| spec.lang.into()) };
+            self.words.entry((self.recent, spec.size.to_bits())).or_default().insert(text.into(), word);
         }
     }
 
@@ -332,7 +340,7 @@ mod tests {
             tune: Tune::default(),
         };
         let faces = [face((300, 300), false), face((400, 400), false), face((700, 700), false), face((400, 400), true), face((400, 400), false)];
-        let pick = |weight, italic| choose(&faces, "a", &Spec { families: &[], size: 16.0, weight, italic });
+        let pick = |weight, italic| choose(&faces, "a", &Spec { families: &[], size: 16.0, weight, italic, ..Spec::default() });
         assert_eq!(pick(400, false), [4, 1], "ostatnia reguła ma pierwszeństwo");
         assert_eq!(pick(500, false), [4, 1]);
         assert_eq!(pick(600, false), [2]);
@@ -341,7 +349,7 @@ mod tests {
         assert_eq!(pick(350, false), [0]);
         assert_eq!(pick(700, true), [3], "styl jest ważniejszy od grubości");
         let ranged = [face((100, 450), false), face((500, 900), false)];
-        assert_eq!(choose(&ranged, "A", &Spec { families: &[], size: 16.0, weight: 460, italic: false }), [1]);
-        assert!(choose(&faces, "B", &Spec { families: &[], size: 16.0, weight: 400, italic: false }).is_empty());
+        assert_eq!(choose(&ranged, "A", &Spec { families: &[], size: 16.0, weight: 460, italic: false, ..Spec::default() }), [1]);
+        assert!(choose(&faces, "B", &Spec { families: &[], size: 16.0, weight: 400, italic: false, ..Spec::default() }).is_empty());
     }
 }

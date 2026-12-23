@@ -23,7 +23,7 @@ fn face(url: &str) -> WebFace {
 }
 
 fn spec(families: &[Box<str>]) -> Spec<'_> {
-    Spec { families, size: 20.0, weight: 400, italic: false }
+    Spec { families, size: 20.0, weight: 400, italic: false, ..Spec::default() }
 }
 
 fn same(a: &[u8], b: &[u8]) {

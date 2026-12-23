@@ -54,7 +54,13 @@ pub struct Pieces {
 }
 
 pub fn spec(s: &Style) -> Spec<'_> {
-    Spec { families: s.font_family.as_deref().unwrap_or_default(), size: s.font_size, weight: s.font_weight, italic: s.italic }
+    Spec {
+        families: s.font_family.as_deref().unwrap_or_default(),
+        size: s.font_size,
+        weight: s.font_weight,
+        italic: s.italic,
+        lang: s.locale.as_deref().unwrap_or_default(),
+    }
 }
 
 fn wraps(w: WhiteSpace) -> bool {

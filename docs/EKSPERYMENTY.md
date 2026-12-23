@@ -253,6 +253,27 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Sprawdzenie:** z dopiskiem `Chrome/143.0.0.0 Safari/537.36` przychodzi 9 plików WOFF2 z podziałem na zakresy znaków i polskie litery są poprawne. Sam `Safari/537.36` nie pomaga. Z tym samym dopiskiem otwiera się też nytimes.com, dziś puste. Z dziesięciu sprawdzonych stron osiem zachowuje się tak samo w obu wariantach. Wyszukiwarka Google bez dopisku pokazuje stronę ze zgodami, a z dopiskiem żąda JavaScriptu.
 - **Decyzja:** User-Agent bez zmian, do rozstrzygnięcia przez człowieka.
 
+## 28. Kroje zapasowe z fontconfig, ale dopiero gdy są potrzebne
+
+- **Problem:** gdy font strony nie miał znaku, braliśmy pierwszy krój z bazy, który go ma. Wybór był przypadkowy: 63 pozycje na liście języków Wikipedii miały inną wysokość niż w Chromium.
+- **Hipoteza:** da się odtworzyć wybór Chromium bez fontconfig. Obalona: kolejność zależy od reguł z `/etc/fonts` i od listy języków, które każdy font obsługuje. To setki tabel do przepisania.
+- **Rozwiązanie:** ta sama biblioteka i to samo pytanie, które zadaje Chromium (język i „skalowalny”), ale ładowana przez `dlopen` przy pierwszym brakującym znaku. Nie jest zależnością: bez niej, np. na Windows, zostaje poprzednia droga. Język podaje atrybut `lang`.
+- **Pułapka pomiaru:** Chromium z Flatpaka widzi fonty DejaVu ze swojego środowiska, których w systemie nie ma. Wzorcem jest więc Chromium z ustawieniami fontconfig i fontami systemu (zmienna `FONTCONFIG_FILE`).
+- **Zgodność:** na stronie z 956 akapitami (308 języków, symbole, emoji, odmiany pisma) wszystkie kroje zapasowe zwykłego pisma są takie jak w Chromium. Na Wikipedii „Polska” z 63 różnic na liście języków zostało 5.
+- **Pogrubienie i kursywa:** szukamy prawdziwej odmiany w rodzinie znalezionego kroju. Chromium 159 dorabia je sztucznie, a w jego najnowszym kodzie jest już taka sama reguła jak nasza.
+- **Przy okazji:** `✓`, `★` i `☎` nie są już kolorowymi emoji, klawisz `1️⃣` jest jednym znakiem, a odstępy, których font nie ma (np. U+3000), powstają ze zwykłej spacji zamiast pustej ramki.
+- **Koszt:**
+
+| Strona | Przed | Po |
+|---|---|---|
+| zwykła, bez krojów zapasowych | 10,0 ms, 25,7 MB | 10,0 ms, 25,7 MB |
+| z jednym symbolem `✓` | 9,2 ms, 25,7 MB | 15,1 ms, 25,7 MB |
+| 4000 chińskich znaków bez fontu w systemie | 465 ms, 25,9 MB | 45 ms, 26,3 MB |
+| Wikipedia „Polska”, 71 języków | 115,8 MB PSS | 122,3 MB PSS i ok. 25 ms CPU więcej |
+
+- **Zostaje:** Chromium dla hindi, marathi, nepalskiego, sanskrytu, kaszmirskiego i urdu zmienia też krój podstawowy. My nie.
+- **Decyzja:** zostaje. Płaci tylko strona, która krojów zapasowych potrzebuje.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

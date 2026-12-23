@@ -1,5 +1,7 @@
 //! Fonty: dobór kroju, shaping i rasteryzacja glifów.
 
+mod emoji;
+mod fallback;
 mod limits;
 mod web;
 mod woff;
@@ -18,9 +20,13 @@ use swash::{
     CacheKey, FontRef, Tag,
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
     shape::ShapeContext,
-    text::Script,
+    text::{
+        Codepoint, Script,
+        cluster::{CharCluster, Parser, Token},
+    },
     zeno::{Format, PathData},
 };
+use fallback::Orders;
 use web::{Candidate, Web};
 pub use swash::zeno::{Command, Vector};
 
@@ -96,6 +102,11 @@ impl Face {
         self.web.then_some(&self.data)
     }
 
+    /// Nazwa PostScript z pliku fontu.
+    pub fn name(&self) -> Option<String> {
+        self.guard(|| Some(self.font().localized_strings().find_by_id(swash::StringId::PostScript, None)?.to_string())).flatten()
+    }
+
     pub fn metrics(&self, size: f32) -> Option<Metrics> {
         let units = (*self.units.get_or_init(|| self.guard(|| self.font().metrics(&[]))))?;
         let (tune, size) = (self.tune, size * self.tune.size);
@@ -122,7 +133,17 @@ impl Face {
     }
 
     fn has(&self, c: char) -> bool {
-        !self.broken.get() && self.guard(|| self.font().charmap().map(c) != 0) == Some(true)
+        !self.broken.get() && self.guard(|| glyph(&self.font().charmap(), c) != 0) == Some(true)
+    }
+
+    /// Czy krój złoży znak razem ze znakami, które się z nim łączą. Shaping sam zamienia `ṩ` na literę ze znakami
+    /// i odwrotnie, więc wystarczy jedna z tych postaci.
+    fn composes(&self, c: char, marks: &str) -> bool {
+        let base = self.has(c) || c >= '\u{C0}' && {
+            let mut parts = c.decompose();
+            parts.chars().len() > 1 && parts.all(|c| self.has(c))
+        };
+        base && marks.chars().all(|m| ignorable(m) || self.has(m) || char::compose(c, m).is_some_and(|c| self.has(c)))
     }
 
     /// Font z sieci to wrogie dane. Panika w bibliotece ma wyłączyć font, a nie przeglądarkę.
@@ -141,12 +162,20 @@ fn advance_size(size: f32) -> f32 {
 }
 
 /// Opis fontu z CSS.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spec<'a> {
     pub families: &'a [Box<str>],
     pub size: f32,
     pub weight: u16,
     pub italic: bool,
+    /// Język tekstu. Wpływa na wybór kroju zapasowego. Pusty oznacza nieznany.
+    pub lang: &'a str,
+}
+
+impl Default for Spec<'_> {
+    fn default() -> Self {
+        Spec { families: &[], size: 16.0, weight: 400, italic: false, lang: "" }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,7 +227,9 @@ struct System {
     db: fontdb::Database,
     last_id: u32,
     by_id: HashMap<(fontdb::ID, bool, bool, u16), Rc<Face>>,
-    fallback: HashMap<(char, bool), Option<Rc<Face>>>,
+    orders: Orders,
+    /// Znalezione kroje zapasowe: znak, numer kolejności z `orders`, grubość i pochylenie.
+    fallback: HashMap<(char, usize, u16, bool), Option<Rc<Face>>>,
     /// Wyniki szukania nazw z `local()`.
     locals: HashMap<(Box<str>, bool), Option<fontdb::ID>>,
     shape: ShapeContext,
@@ -245,7 +276,7 @@ impl Fonts {
     pub fn system() -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
-        let sys = System { db, last_id: 0, by_id: HashMap::new(), fallback: HashMap::new(), locals: HashMap::new(), shape: ShapeContext::new(), scale: ScaleContext::new() };
+        let sys = System { db, last_id: 0, by_id: HashMap::new(), orders: Orders::default(), fallback: HashMap::new(), locals: HashMap::new(), shape: ShapeContext::new(), scale: ScaleContext::new() };
         Fonts { sys: Rc::new(RefCell::new(sys)), web: RefCell::default() }
     }
 
@@ -308,17 +339,30 @@ impl Fonts {
         }
         let faces = web.matching(spec, sys);
         let mut spans: Vec<(usize, Rc<Face>, Script)> = Vec::new();
+        // Czy ostatni znak należy do emoji i czy łącznik każe dokleić do niego następny.
+        let (mut emoji, mut joined) = (false, false);
+        // Kroje zapasowe użyte dotąd w tym samym piśmie mają pierwszeństwo przed szukaniem kolejnych.
+        let (mut used, mut current): (Vec<Rc<Face>>, _) = (Vec::new(), Script::Common);
+        let mut fallback = false;
         for (i, c) in text.char_indices() {
-            use swash::text::Codepoint;
             let script = c.script();
-            let neutral = matches!(script, Script::Common | Script::Inherited | Script::Unknown);
             // Znaki łączące i selektory wariantów muszą zostać w kroju poprzedzającego je znaku.
-            if let Some(last) = spans.last_mut()
-                && (script == Script::Inherited || matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') || neutral && last.1.has(c) && !is_emoji(c))
-            {
-                continue;
+            if script == Script::Inherited || ignorable(c) || joined && c.is_extended_pictographic() {
+                joined = emoji && c == '\u{200D}';
+                if !spans.is_empty() {
+                    continue;
+                }
             }
-            let Some(face) = face_for(c, &faces, web, sys) else { continue };
+            joined = false;
+            let after = &text[i + c.len_utf8()..];
+            emoji = emoji::starts(c, after);
+            let marks = &after[..after.find(|c: char| c.script() != Script::Inherited).unwrap_or(after.len())];
+            let neutral = matches!(script, Script::Common | Script::Inherited | Script::Unknown);
+            if !neutral && std::mem::replace(&mut current, script) != script {
+                used.clear();
+            }
+            let Some(face) = face_for(c, marks, emoji, &faces, &mut used, spec, web, sys) else { continue };
+            fallback |= !used.is_empty();
             match spans.last_mut() {
                 Some(last) if Rc::ptr_eq(&last.1, &face) && (neutral || last.2 == script || last.2 == Script::Common) => {
                     if !neutral {
@@ -341,11 +385,23 @@ impl Fonts {
             let mut glyphs = Vec::with_capacity(end - start);
             let done = face.guard(|| {
                 let mut shaper = sys.shape.builder(face.font()).script(script).size(size).variations(face.variations(size)).build();
-                shaper.add_str(&text[*start..end]);
+                let map = face.font().charmap();
+                // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
+                let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
+                let mut parser = Parser::new(script, chars.map(|(i, ch)| Token { ch, offset: i as u32, len: ch.len_utf8() as u8, info: ch.properties().into(), data: 0 }));
+                let mut cluster = CharCluster::new();
+                while parser.next(&mut cluster) {
+                    cluster.map(|c| glyph(&map, c));
+                    shaper.add_cluster(&cluster);
+                }
                 shaper.shape_with(|cluster| {
+                    let at = start + cluster.source.start as usize;
+                    // Odstęp złożony ze zwykłej spacji ma własną szerokość.
+                    let blank = text[at..].chars().next().filter(|&c| c > ' ' && map.map(c) == 0).and_then(|c| blank(c, |c| face.font().glyph_metrics(&[]).scale(size).advance_width(map.map(c)), size));
                     for g in cluster.glyphs {
-                        glyphs.push(Glyph { id: g.id, x: x + g.x, y: -g.y, advance: g.advance, cluster: *start as u32 + cluster.source.start });
-                        x += g.advance;
+                        let advance = blank.unwrap_or(g.advance);
+                        glyphs.push(Glyph { id: g.id, x: x + g.x, y: -g.y, advance, cluster: at as u32 });
+                        x += advance;
                     }
                 });
             });
@@ -355,7 +411,7 @@ impl Fonts {
             }
             runs.push(Run { face: face.clone(), glyphs });
         }
-        web.remember(text, spec.size, &runs);
+        web.remember(text, spec, &runs, fallback);
         Some(runs)
     }
 
@@ -429,13 +485,43 @@ fn slant() -> swash::zeno::Transform {
     swash::zeno::Transform::skew(swash::zeno::Angle::from_degrees(14.0), swash::zeno::Angle::ZERO)
 }
 
-fn is_emoji(c: char) -> bool {
-    matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF)
+/// Szerokość odstępu, którego nie ma w foncie. `width` podaje szerokość innego znaku.
+fn blank(c: char, width: impl Fn(char) -> f32, em: f32) -> Option<f32> {
+    Some(match c {
+        '\u{A0}' => width(' '),
+        '\u{2000}' | '\u{2002}' => em / 2.0,
+        '\u{2001}' | '\u{2003}' | '\u{3000}' => em,
+        '\u{2004}' => em / 3.0,
+        '\u{2005}' => em / 4.0,
+        '\u{2006}' => em / 6.0,
+        '\u{2007}' => width('0'),
+        '\u{2008}' => width('.'),
+        '\u{2009}' => em / 5.0,
+        '\u{200A}' => em / 10.0,
+        '\u{202F}' => width(' ') / 2.0,
+        '\u{205F}' => em * 4.0 / 18.0,
+        _ => return None,
+    })
 }
 
-/// Pierwszy krój, który ma dany znak. Brakujące po drodze fonty strony zamawia.
-fn face_for(c: char, faces: &[Candidate], web: &mut Web, sys: &mut System) -> Option<Rc<Face>> {
-    let emoji = is_emoji(c);
+/// Glif znaku. Brakujący odstęp i dywiz zastępujemy zwykłymi, jak HarfBuzz, zamiast szukać innego kroju.
+fn glyph(map: &swash::Charmap, c: char) -> u16 {
+    match map.map(c) {
+        0 if c == '\u{2011}' => map.map('\u{2010}'),
+        0 if blank(c, |_| 0.0, 0.0).is_some() => map.map(' '),
+        g => g,
+    }
+}
+
+/// Znaki, które się nie rysują, np. miękki dywiz. Brak ich w foncie nie jest powodem do szukania innego.
+fn ignorable(c: char) -> bool {
+    matches!(c as u32, 0xAD | 0x34F | 0x61C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
+        | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE0FFF)
+}
+
+/// Pierwszy krój, który ma dany znak razem ze znakami łączącymi `marks`. Brakujące po drodze fonty strony zamawia.
+#[allow(clippy::too_many_arguments)]
+fn face_for(c: char, marks: &str, emoji: bool, faces: &[Candidate], used: &mut Vec<Rc<Face>>, spec: &Spec, web: &mut Web, sys: &mut System) -> Option<Rc<Face>> {
     let mut hide = false;
     let mut found = None;
     for f in faces {
@@ -444,7 +530,7 @@ fn face_for(c: char, faces: &[Candidate], web: &mut Web, sys: &mut System) -> Op
             continue;
         }
         match &f.face {
-            Some(f) if f.has(c) => {
+            Some(f) if f.composes(c, marks) => {
                 found = Some(f.clone());
                 break;
             }
@@ -452,7 +538,18 @@ fn face_for(c: char, faces: &[Candidate], web: &mut Web, sys: &mut System) -> Op
             _ => {}
         }
     }
-    let found = found.or_else(|| sys.fallback(c, emoji)).or_else(|| faces.iter().find_map(|f| f.face.clone().filter(|f| !f.broken.get())))?;
+    let found = found
+        .or_else(|| if emoji { sys.family("emoji", &Spec::default()).filter(|f| f.has(c)) } else { None })
+        .or_else(|| used.iter().find(|f| f.composes(c, marks)).cloned())
+        .or_else(|| {
+            let f = [c].into_iter().chain(marks.chars()).find_map(|m| sys.fallback(m, spec).filter(|f| f.composes(c, marks)))?;
+            used.push(f.clone());
+            Some(f)
+        })
+        // Żaden krój nie ma całości, więc ważniejsza jest litera niż znaki nad nią.
+        .or_else(|| faces.iter().filter(|f| web.covers(f, c)).find_map(|f| f.face.clone().filter(|f| f.composes(c, ""))))
+        .or_else(|| sys.fallback(c, spec))
+        .or_else(|| faces.iter().find_map(|f| f.face.clone().filter(|f| !f.broken.get())))?;
     Some(if hide { web.hide(&found, sys) } else { found })
 }
 
@@ -492,13 +589,14 @@ impl System {
     }
 
     fn family(&mut self, name: &str, spec: &Spec) -> Option<Rc<Face>> {
+        self.load(self.family_id(name, spec)?, spec)
+    }
+
+    fn family_id(&self, name: &str, spec: &Spec) -> Option<fontdb::ID> {
         let lower = name.to_ascii_lowercase();
         let lower = GENERIC.iter().find(|g| g.0 == lower).map_or(lower.as_str(), |g| g.1);
         let subs = SUBSTITUTES.iter().find(|s| s.0 == lower).map_or(&[][..], |s| s.1);
-        [name].into_iter().chain(subs.iter().copied()).find_map(|n| {
-            let id = self.query(n, spec)?;
-            self.load(id, spec)
-        })
+        [name].into_iter().chain(subs.iter().copied()).find_map(|n| self.query(n, spec))
     }
 
     fn query(&self, family: &str, spec: &Spec) -> Option<fontdb::ID> {
@@ -529,22 +627,41 @@ impl System {
         Some(face)
     }
 
-    /// Krój z całego systemu, który ma dany znak.
-    fn fallback(&mut self, c: char, emoji: bool) -> Option<Rc<Face>> {
-        if let Some(f) = self.fallback.get(&(c, emoji)) {
+    /// Czy krój ma znak. Plik zostaje zmapowany, bo brakującego znaku szukamy w nich wszystkich, i to dla każdego znaku osobno.
+    fn covers(&mut self, id: fontdb::ID, c: char) -> bool {
+        // SAFETY: jak w `load`.
+        let Some((data, index)) = (unsafe { self.db.make_shared_face_data(id) }) else { return false };
+        FontRef::from_index((*data).as_ref(), index as usize).is_some_and(|f| f.charmap().map(c) != 0)
+    }
+
+    /// Krój spoza listy strony, który ma dany znak. Kolejność szukania podaje system.
+    fn fallback(&mut self, c: char, spec: &Spec) -> Option<Rc<Face>> {
+        if c.is_control() || ignorable(c) {
+            return None;
+        }
+        let (order, list) = self.orders.get(spec.lang, &self.db);
+        let key = (c, order, spec.weight, spec.italic);
+        if let Some(f) = self.fallback.get(&key) {
             return f.clone();
         }
-        let spec = Spec { families: &[], size: 16.0, weight: 400, italic: false };
-        let mut found = if emoji { self.family("emoji", &spec).filter(|f| f.has(c)) } else { None };
-        if found.is_none() && !c.is_control() {
-            let ids: Vec<_> = self.db.faces().filter(|f| f.weight.0 == 400 && f.style == fontdb::Style::Normal).map(|f| f.id).collect();
-            let id = ids.into_iter().find(|&id| {
-                self.db.with_face_data(id, |d, i| FontRef::from_index(d, i as usize).is_some_and(|f| f.charmap().map(c) != 0)) == Some(true)
-            });
-            found = id.and_then(|id| self.load(id, &spec));
-        }
-        self.fallback.insert((c, emoji), found.clone());
+        let found = self.find_fallback(c, spec, &list);
+        self.fallback.insert(key, found.clone());
         found
+    }
+
+    fn find_fallback(&mut self, c: char, spec: &Spec, list: &[fontdb::ID]) -> Option<Rc<Face>> {
+        // Gdy brakuje znaku tylko w pogrubieniu albo kursywie, wystarczy pochylić zwykły krój tej samej rodziny.
+        if (spec.weight >= 600 || spec.italic) && let Some(family) = spec.families.first() {
+            let plain = self.family_id(family, &Spec { weight: 400, italic: false, ..*spec });
+            if let Some(f) = plain.and_then(|id| self.load(id, spec)).filter(|f| f.has(c)) {
+                return Some(f);
+            }
+        }
+        let id = *list.iter().find(|&&id| self.covers(id, c))?;
+        // System nie zna żądanej grubości ani pochylenia, więc szukamy takiej odmiany w tej samej rodzinie.
+        let family = self.db.face(id)?.families.first()?.0.clone();
+        let styled = self.query(&family, spec).filter(|&s| s != id && self.covers(s, c));
+        self.load(styled.unwrap_or(id), spec)
     }
 }
 
@@ -556,7 +673,7 @@ mod tests {
     fn sklada_mierzy_i_rysuje() {
         let fonts = Fonts::system();
         let fam: Vec<Box<str>> = vec!["Arial".into()];
-        let spec = Spec { families: &fam, size: 16.0, weight: 400, italic: false };
+        let spec = Spec { families: &fam, size: 16.0, weight: 400, italic: false, ..Spec::default() };
         // Wzorzec: Arial ma szerokość „M” równą 1706/2048 em, a „i” 455/2048 em.
         assert!((fonts.width("M", &spec) - 16.0 * 1706.0 / 2048.0).abs() < 0.05);
         assert!((fonts.width("iii", &spec) - 48.0 * 455.0 / 2048.0).abs() < 0.05);
@@ -576,7 +693,51 @@ mod tests {
     #[test]
     fn pogrubienie_zmienia_kroj() {
         let fonts = Fonts::system();
-        let w = |weight| fonts.width("Przeglądarka", &Spec { families: &["sans-serif".into()], size: 20.0, weight, italic: false });
+        let w = |weight| fonts.width("Przeglądarka", &Spec { families: &["sans-serif".into()], size: 20.0, weight, italic: false, ..Spec::default() });
         assert!(w(700) > w(400));
+    }
+
+    /// Fragmenty tekstu i to, czy złożył je krój podstawowy.
+    fn split(fonts: &Fonts, text: &str, spec: &Spec) -> Vec<(usize, bool)> {
+        let main = fonts.shape("a", spec)[0].face.id;
+        fonts.shape(text, spec).iter().map(|r| (r.glyphs.len(), r.face.id == main)).collect()
+    }
+
+    #[test]
+    fn emoji_symbole_i_odstepy() {
+        let fonts = Fonts::system();
+        let fam: Vec<Box<str>> = vec!["Arial".into()];
+        let spec = Spec { families: &fam, size: 100.0, ..Spec::default() };
+        // Klawisz, flaga i rodzina to po jednym rysunku. Sama cyfra zostaje w kroju tekstu.
+        assert_eq!(split(&fonts, "1️⃣", &spec), [(1, false)]);
+        assert_eq!(split(&fonts, "a1 🇵🇱 👨\u{200D}👩\u{200D}👧", &spec), [(3, true), (1, false), (1, true), (1, false)]);
+        // Spacja między emoji należy do kroju podstawowego, a symbol bez selektora nie jest kolorowy.
+        assert_eq!(split(&fonts, "😀 ♥", &spec), [(1, false), (2, true)]);
+        // Odstępy, których nie ma w foncie, składają się ze zwykłej spacji.
+        for (c, em) in [('\u{3000}', 100.0), ('\u{2003}', 100.0), ('\u{2002}', 50.0)] {
+            assert!((fonts.width(&c.to_string(), &spec) - em).abs() < 0.1, "{:x}", c as u32);
+        }
+        assert_eq!(fonts.width("\u{2007}", &spec), fonts.width("0", &spec));
+        // Miękki dywiz nie szuka innego kroju.
+        assert!(split(&fonts, "a\u{AD}b", &spec).iter().all(|r| r.1));
+    }
+
+    #[test]
+    fn kroj_zapasowy() {
+        let fonts = Fonts::system();
+        let fam: Vec<Box<str>> = vec!["Arial".into()];
+        let spec = Spec { families: &fam, ..Spec::default() };
+        // Znaku U+10FFFF nie ma żaden krój, a w wyniku nadal coś jest.
+        assert_eq!(fonts.shape("\u{10FFFF}", &spec).len(), 1);
+        // Znaki łączące zostają przy literze, także gdy krój podstawowy ich nie zna.
+        assert_eq!(fonts.shape("ą̊̃", &spec).len(), 1);
+        // Zapamiętany wynik zależy od języka i grubości.
+        let bold = Spec { weight: 700, ..spec };
+        for text in ["አማርኛ", "ไทย"] {
+            let (a, b) = (fonts.shape(text, &spec), fonts.shape(text, &bold));
+            assert!(a[0].face.id != b[0].face.id && (b[0].face.weight >= 600 || b[0].face.fake_bold));
+            let other = fonts.shape(text, &Spec { lang: "am", ..spec });
+            assert!(other.iter().flat_map(|r| &r.glyphs).all(|g| g.id != 0) || a.iter().flat_map(|r| &r.glyphs).any(|g| g.id == 0));
+        }
     }
 }

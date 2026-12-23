@@ -584,7 +584,7 @@ impl Browser {
             return;
         }
         let r = Rect { x0: r.x0 * zoom, x1: r.x1 * zoom, y0: r.y0 * zoom + top, y1: r.y1 * zoom + top };
-        let spec = Spec { families: &["system-ui".into()], size: 14.0, weight: 600, italic: false };
+        let spec = Spec { families: &["system-ui".into()], size: 14.0, weight: 600, italic: false, ..Spec::default() };
         let wide = options.iter().map(|o| self.fonts.width(&o.label, &spec)).fold(0.0, f32::max) + 34.0;
         let w = wide.max(r.w()).min(size.0);
         let full = options.len() as f32 * ui::ROW + 2.0;
@@ -701,7 +701,7 @@ impl Browser {
         let old = self.status.as_ref().map(|o| (o.html.clone(), o.rect));
         let text = self.note.map(str::to_owned).or_else(link);
         if let Some(text) = text {
-            let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false };
+            let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
             let w = (self.fonts.width(&text, &spec) + 22.0).min(size.0 * 0.6).ceil();
             let field = page.filter(|_| self.note.is_some()).and_then(|p| p.window_rect(p.focus()?.0));
             let (x, y) = match field {

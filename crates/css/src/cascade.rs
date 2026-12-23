@@ -587,6 +587,7 @@ fn hints(doc: &Document, n: NodeId) -> String {
     let table = matches!(tag, "table" | "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" | "col" | "colgroup");
     for (name, v) in doc.attrs(n) {
         match doc.names.str(name) {
+            "lang" | "xml:lang" => add("-webkit-locale", &format!("\"{v}\"")),
             "dir" if matches!(v, "rtl" | "ltr") => add("direction", v),
             "bgcolor" if table || tag == "body" => add("background-color", &color(v)),
             "text" if tag == "body" => add("color", &color(v)),

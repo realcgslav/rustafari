@@ -245,3 +245,12 @@ fn wysokosc_wiersza() {
     assert_eq!(lh("p { font: 10px serif; line-height: 3 }"), LineHeight::Number(3.0));
     assert_eq!(lh("p { line-height: 3; font: błąd }"), LineHeight::Number(3.0));
 }
+
+#[test]
+fn jezyk() {
+    let lang = |html: &str| style(html, "").locale.as_deref().map(str::to_owned);
+    assert_eq!(lang("<div lang=ar><p><b id=t>x</b></p></div>").as_deref(), Some("ar"), "język się dziedziczy");
+    assert_eq!(lang("<div lang=ar><p lang=pl id=t>x</p></div>").as_deref(), Some("pl"));
+    assert_eq!(lang("<div lang=ar><p lang='' id=t>x</p></div>"), None, "pusty oznacza nieznany");
+    assert_eq!(lang("<p id=t>x</p>"), None);
+}
