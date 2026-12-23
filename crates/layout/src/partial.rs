@@ -53,7 +53,7 @@ impl Tree {
         out
     }
 
-    fn descendants(&self, id: Id) -> Vec<Id> {
+    pub(crate) fn descendants(&self, id: Id) -> Vec<Id> {
         let mut out = vec![id];
         let mut i = 0;
         while i < out.len() {
@@ -194,7 +194,8 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
 /// Czy wnętrze pudełka nie wpływa na otoczenie inaczej niż przez swój rozmiar.
 fn boundary(l: &Layout, id: Id) -> bool {
     let b = &l.tree.boxes[id];
-    b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
+    // Przeciętego pudełka nie da się podmienić bez ponownego dzielenia całej treści kolumn.
+    b.node.is_some() && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
 }
 
 /// `start` to miejsce, od którego leżą w tablicy pudełka nowego fragmentu.
@@ -220,7 +221,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     // Kawałek przeliczany raz za razem, np. pole, w którym się pisze, leży na końcu tablicy i nie zostawia śmieci.
     let own = l.tree.descendants(id);
     let first = *own.iter().min().unwrap();
-    own.iter().for_each(|i| drop(l.tree.rules.remove(i)));
+    own.iter().for_each(|i| {
+        l.tree.rules.remove(i);
+        l.tree.pieces.remove(i);
+    });
     let tail = first + own.len() == l.tree.boxes.len();
     if tail && !up(id).any(|p| p >= first) {
         l.tree.boxes.truncate(first);

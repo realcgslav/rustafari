@@ -10,7 +10,7 @@ use rf_css::{
     Color, Len, Style,
     style::{self, BgBox, BgSize, BorderStyle, Composite, Float, Gradient, Image, ObjectFit, Overflow, Position, Shadow, Size, Transform, decoration},
 };
-use rf_layout::{Edges, Frag, Id, Kind, Tree, Widget, spec};
+use rf_layout::{Edges, Frag, Id, Kind, Piece, Tree, Widget, spec};
 use rf_text::{Fonts, Run};
 use std::{collections::HashMap, rc::Rc};
 
@@ -103,6 +103,8 @@ pub(crate) struct Builder<'a> {
     ruled: HashMap<Id, Id>,
     /// Przewijane pudełka, których suwaki czekają na koniec bieżącego kontekstu.
     late: Vec<Id>,
+    /// Przycinanie pudełek przeciętych między kolumny: osobny obszar dla każdej części. Klucz to obszar pierwszej.
+    sliced: HashMap<u32, Vec<(Rect, u32)>>,
 }
 
 pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
@@ -121,8 +123,9 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         page: root,
         ruled: HashMap::new(),
         late: Vec::new(),
+        sliced: HashMap::new(),
     };
-    for &table in tree.rules.keys() {
+    for &table in tree.rules.keys().filter(|&&t| tree.boxes[t].kind == Kind::Table) {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
         let groups = parts(&[table]);
         let rows = parts(&groups);
@@ -144,6 +147,15 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     b.prepare(root, (0, 0, 0), None, false, Rect::default());
     b.context(root);
     b.list
+}
+
+fn tree_pieces(tree: &Tree, id: Id) -> &[Piece] {
+    if tree.pieces.is_empty() { &[] } else { tree.pieces.get(&id).map_or(&[], |p| p) }
+}
+
+/// Prostokąt jednej części pudełka.
+pub(crate) fn part_of(b: &rf_layout::Box, p: &Piece) -> Rect {
+    Rect::new(b.x + p.x, b.y + p.y, b.w, p.h)
 }
 
 fn layered(s: &Style) -> bool {
@@ -169,6 +181,8 @@ impl Builder<'_> {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
+        let pieces = tree_pieces(self.tree, id);
+        let (flow, abs) = if plain || !pieces.is_empty() { (flow, abs) } else { (self.slice(flow, b.x, b.y), self.slice(abs, b.x, b.y)) };
         let clip = match s.position {
             _ if plain => flow,
             Position::Fixed => fixed,
@@ -185,7 +199,10 @@ impl Builder<'_> {
         };
         self.clip_of[id] = clip;
         if s.position != Position::Fixed && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
-            self.list.extend(clip, b.x + b.w, b.y + b.h);
+            self.list.extend(clip, b.x + b.w, b.y + if pieces.is_empty() { b.h } else { pieces[0].h });
+            for p in pieces {
+                self.list.extend(clip, b.x + p.x + b.w, b.y + p.y + p.h);
+            }
         }
         let positioned = s.position != Position::Static;
         if !plain && (positioned || layered(s) || item && s.z_index.is_some()) {
@@ -210,7 +227,21 @@ impl Builder<'_> {
                 let content = if field { (shape.rect.x1, shape.rect.y1) } else { end };
                 Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), offset: (0.0, 0.0), content, thumbs: [None; 2] })
             };
-            inner = self.list.clip(shape, inner, motion);
+            let parent = inner;
+            inner = self.list.clip(shape, parent, motion);
+            if !pieces.is_empty() {
+                let parts = pieces.iter().map(|p| (part_of(b, p), p)).collect::<Vec<_>>();
+                let mut list = Vec::new();
+                for (i, (rect, p)) in parts.into_iter().enumerate() {
+                    // Przycina całe pudełko przesunięte do tej części, ograniczone do jej wysokości.
+                    let own = Shape { rect: Rect { x0: shape.rect.x0 + p.x, x1: shape.rect.x1 + p.x, y0: shape.rect.y0 + p.y - p.skip, y1: shape.rect.y1 + p.y - p.skip }, ..shape };
+                    let whole = Rect { y0: rect.y0, y1: rect.y1, ..Rect::ALL };
+                    let id = if i == 0 { inner } else { self.list.clip(own, parent, Motion::None) };
+                    self.list.clips[id as usize].shape = Shape { rect: own.rect.and(&whole), ..own };
+                    list.push((rect, id));
+                }
+                self.sliced.insert(inner, list);
+            }
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
         let pad = if inner != clip { (b.padding.right, b.padding.bottom) } else { (0.0, 0.0) };
@@ -266,11 +297,24 @@ impl Builder<'_> {
         self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: Rect::new(b.x, b.y, b.w, b.h), area, inset, port })))
     }
 
+    /// Obszar przycinania części, w której leży punkt albo która jest najbliżej.
+    fn slice(&self, clip: u32, x: f32, y: f32) -> u32 {
+        let Some(parts) = self.sliced.get(&clip).filter(|_| !self.sliced.is_empty()) else { return clip };
+        let far = |r: &Rect| (r.x0 - x).max(x - r.x1).max(0.0) + (r.y0 - y).max(y - r.y1).max(0.0);
+        parts.iter().min_by(|a, b| far(&a.0).total_cmp(&far(&b.0))).map_or(clip, |p| p.1)
+    }
+
     fn shape(&self, id: Id, area: BgBox) -> Shape {
         let b = &self.tree.boxes[id];
+        self.shape_in(id, area, Rect::new(b.x, b.y, b.w, b.h))
+    }
+
+    /// Kształt pudełka, które zajmuje `rect`.
+    fn shape_in(&self, id: Id, area: BgBox, rect: Rect) -> Shape {
+        let b = &self.tree.boxes[id];
         let s = &b.style;
-        let r = |(x, y): &(Len, Len)| (x.resolve(b.w).max(0.0), y.resolve(b.h).max(0.0));
-        let outer = Shape { rect: Rect::new(b.x, b.y, b.w, b.h), radii: [r(&s.radius_tl), r(&s.radius_tr), r(&s.radius_br), r(&s.radius_bl)] }.normalize();
+        let r = |(x, y): &(Len, Len)| (x.resolve(rect.w()).max(0.0), y.resolve(rect.h()).max(0.0));
+        let outer = Shape { rect, radii: [r(&s.radius_tl), r(&s.radius_tr), r(&s.radius_br), r(&s.radius_bl)] }.normalize();
         let less = |s: Shape, e: &Edges| s.grow([-e.top, -e.right, -e.bottom, -e.left]);
         match area {
             BgBox::Border => outer,
@@ -383,13 +427,18 @@ impl Builder<'_> {
 
     fn blocks(&mut self, id: Id) {
         let tree = self.tree;
+        // Kreski między kolumnami leżą tuż nad tłem kontenera.
+        let ruled = tree.rules.contains_key(&id);
+        if ruled && tree.boxes[id].kind != Kind::Table {
+            self.paint_rules(id, None);
+        }
         for &c in &tree.boxes[id].children {
             if self.level[c].is_none() && !tree.is_float(c) && !tree.is_inline_level(c) {
                 self.paint_box(c, self.clip_of[c]);
                 self.blocks(c);
             }
         }
-        if tree.rules.contains_key(&id) {
+        if ruled && tree.boxes[id].kind == Kind::Table {
             self.paint_rules(id, None);
         } else if let Some(&table) = self.ruled.get(&id) {
             self.paint_rules(table, Some(id));
@@ -449,7 +498,10 @@ impl Builder<'_> {
         }
         if !b.lines.is_empty() {
             let clip = b.children.first().map_or(self.clip_of[id], |&c| self.clip_of[c]);
-            self.list.targets.push(Target::Lines { id: id as u32, clip });
+            match self.sliced.get(&clip) {
+                Some(parts) => self.list.targets.extend(parts.iter().map(|p| Target::Lines { id: id as u32, clip: p.1 })),
+                None => self.list.targets.push(Target::Lines { id: id as u32, clip }),
+            }
             if matches!(b.widget, Widget::Field { .. } | Widget::Area { .. }) {
                 self.push(clip, Draw::Caret(id));
             }
@@ -479,8 +531,9 @@ impl Builder<'_> {
                             let (before, total) = parts.fold((0.0, 0.0), |(b, t), (i, w)| (if i < li { b + w } else { b }, t + w));
                             Rect::new(x - before, *y, total, *h)
                         });
-                        self.decorate(s, shape.normalize(), [edges, Edges::default()], self.clip_of[*owner], false, whole);
-                        self.frame(s, shape.normalize(), edges, self.clip_of[*owner]);
+                        let clip = self.slice(self.clip_of[*owner], *x, *y);
+                        self.decorate(s, shape.normalize(), [edges, Edges::default()], clip, false, whole);
+                        self.frame(s, shape.normalize(), edges, clip);
                     }
                     Frag::Text { owner, x, y, w, .. } => self.paint_text(id, li, fi, *owner, (*x, *y, *w)),
                 }
@@ -495,7 +548,7 @@ impl Builder<'_> {
         if !s.visible {
             return;
         }
-        let clip = self.clip_of[owner];
+        let clip = self.slice(self.clip_of[owner], x, y);
         let text = |color: Color, dx: f32, dy: f32| Draw::Text { owner: line_box, line: line as u32, frag: frag as u32, color, dx, dy };
         // Rozmyty cień tekstu przybliżamy tylko wtedy, gdy rozmycie jest małe.
         for sh in s.text_shadow.iter().flat_map(|l| l.iter()).rev().filter(|sh| sh.blur <= 1.0) {
@@ -553,7 +606,28 @@ impl Builder<'_> {
         if b.node.is_some() {
             self.list.targets.push(Target::Box { id: id as u32, clip });
         }
-        let (mut shape, style) = (self.shape(id, BgBox::Border), b.style.clone());
+        let pieces = tree_pieces(self.tree, id);
+        if pieces.is_empty() {
+            return self.paint_part(id, clip, Rect::new(b.x, b.y, b.w, b.h));
+        }
+        for (i, p) in pieces.iter().enumerate().filter(|(_, p)| p.h > 0.0) {
+            let part = part_of(b, p);
+            let clip = self.slice(clip, part.x0, part.y0);
+            if b.style.rare.decoration_clone {
+                self.paint_part(id, clip, part);
+                continue;
+            }
+            // Każda część pokazuje swój pas pudełka, które malujemy tak, jakby nikt go nie przeciął.
+            let band = Rect { y0: if i == 0 { Rect::ALL.y0 } else { part.y0 }, y1: if i + 1 == pieces.len() { Rect::ALL.y1 } else { part.y1 }, ..Rect::ALL };
+            let clip = self.list.clip(band.into(), clip, Motion::None);
+            self.paint_part(id, clip, Rect::new(part.x0, part.y0 - p.skip, b.w, b.h));
+        }
+    }
+
+    /// Maluje pudełko, jakby zajmowało `rect`.
+    fn paint_part(&mut self, id: Id, clip: u32, rect: Rect) {
+        let b = &self.tree.boxes[id];
+        let (mut shape, style) = (self.shape_in(id, BgBox::Border, rect), b.style.clone());
         // Ramka zestawu pól biegnie przez środek legendy i przerywa się pod nią.
         let legend = self.tree.legend(id).map(|l| &self.tree.boxes[l]);
         if let Some(l) = legend {
@@ -576,7 +650,7 @@ impl Builder<'_> {
         if b.kind == Kind::Replaced
             && let Some(picture) = (self.replaced)(id)
         {
-            let area = self.shape(id, BgBox::Content);
+            let area = self.shape_in(id, BgBox::Content, rect);
             let (w, h) = (area.rect.w(), area.rect.h());
             let (iw, ih) = picture.natural().within((w, h));
             let (sx, sy) = (w / iw, h / ih);

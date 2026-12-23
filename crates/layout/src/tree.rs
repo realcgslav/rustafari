@@ -5,6 +5,7 @@ use rf_css::{
     cascade::blockify,
     style::{BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
 };
+use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use std::{collections::HashMap, rc::Rc};
 
@@ -128,6 +129,8 @@ pub struct Tree {
     /// Linie tabel z `border-collapse`.
     pub rules: HashMap<Id, Vec<Rule>>,
     pub root: Id,
+    /// Części pudełek przeciętych między kolumny. `x` i `y` takiego pudełka to róg pierwszej części, a `h` ich łączna wysokość.
+    pub pieces: HashMap<Id, Vec<Piece>>,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
 }

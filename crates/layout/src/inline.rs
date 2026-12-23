@@ -24,6 +24,22 @@ impl std::fmt::Debug for Line {
     }
 }
 
+impl Line {
+    /// Przesuwa wiersz razem z elementami, które w nim stoją.
+    pub(crate) fn shift(&mut self, boxes: &mut [crate::tree::Box], dx: f32, dy: f32) {
+        self.y += dy;
+        for f in &mut self.frags {
+            match f {
+                Frag::Text { x, y, .. } | Frag::Box { x, y, .. } => (*x, *y) = (*x + dx, *y + dy),
+                Frag::Atomic(a) => {
+                    let a = &mut boxes[*a];
+                    (a.x, a.y) = (a.x + dx, a.y + dy);
+                }
+            }
+        }
+    }
+}
+
 /// Część wiersza. Współrzędne względem kontenera, na końcu względem strony.
 #[derive(Clone)]
 pub enum Frag {

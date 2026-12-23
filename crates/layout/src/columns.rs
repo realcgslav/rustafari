@@ -1,0 +1,539 @@
+//! Kontener kolumn (css-multicol): szerokość i liczba kolumn, wyrównywanie wysokości, elementy na całą szerokość i kreski.
+
+use crate::{
+    block::{Floats, Layout, auto_margins},
+    fragment::{At, Cx, EPS, Halt, Now, Res, Why},
+    tree::{Id, Kind, Rule},
+};
+use rf_css::{
+    style::{BorderStyle, Size},
+};
+
+/// Najwięcej kolumn w jednym ciągu. Chroni przed stroną, która wysoką treść wkłada w kolumny o wysokości piksela.
+const MOST: usize = 5000;
+
+/// Wymiary kolumn jednego kontenera.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Strip {
+    cols: usize,
+    width: f32,
+    gap: f32,
+    row_gap: f32,
+    /// Szerokość całego obszaru treści.
+    whole: f32,
+    /// Wysokość obszaru treści, jeśli jest ustalona, i największa dozwolona.
+    height: Option<f32>,
+    max: f32,
+    /// Wysokość rzędu kolumn z `column-height`.
+    row: Option<f32>,
+    wrap: bool,
+    fill: bool,
+    rtl: bool,
+}
+
+/// Jedna kolumna. Położenie jest względem obszaru treści najwyższego kontenera kolumn.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Port {
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+    pub row: usize,
+    pub col: usize,
+    /// Dokąd sięga treść.
+    pub end: f32,
+    /// Miejsce, w którym kolumnę urwał element na całą szerokość.
+    pub cut: Option<f32>,
+}
+
+/// Rząd kolumn: między elementami na całą szerokość albo w jednej kolumnie kontenera wyżej.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    /// Góra rzędu: w ciągu wyżej, a bez niego w kontenerze.
+    at: At,
+    h: f32,
+    /// Najwięcej, ile rząd może mieć.
+    limit: f32,
+    /// Czy po zapełnieniu rzędu treść przechodzi do następnego, zamiast tworzyć kolumny obok.
+    wraps: bool,
+}
+
+/// Jak dobieramy wysokość rzędu, którego jeszcze nie znamy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Trial {
+    /// Bez ograniczenia, żeby zmierzyć treść.
+    Measure,
+    /// Tyle, ile jest miejsca.
+    Fill,
+    Try(f32),
+}
+
+impl Trial {
+    pub fn measures(self) -> bool {
+        self == Trial::Measure
+    }
+}
+
+struct Outer {
+    /// Ciąg, w którym leży kontener, i jego miejsce w nim.
+    cx: Cx,
+    x: f32,
+}
+
+/// Ciąg kolumn jednego kontenera.
+pub(crate) struct Flow {
+    id: Id,
+    strip: Strip,
+    outer: Option<Outer>,
+    start: At,
+    /// Róg kontenera, we współrzędnych kolumn.
+    corner: (f32, f32),
+    pub ports: Vec<Port>,
+    rows: Vec<Row>,
+    /// Wysokości rzędów, które są już ustalone.
+    pub decided: Vec<f32>,
+    pub trial: Trial,
+    /// O ile co najmniej trzeba podnieść rząd, żeby coś się w nim zmieniło.
+    pub short: f32,
+    /// Najwyższa rzecz, której nie da się przeciąć.
+    pub tallest: f32,
+    /// Dolny margines elementu na całą szerokość, za którym nic jeszcze nie stoi.
+    margin: f32,
+}
+
+impl Layout<'_> {
+    /// Czy treść pudełka układa się w kolumnach.
+    pub(crate) fn is_columns(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        let r = &b.style.rare;
+        (r.column_count.is_some() || r.column_width.is_some() || r.column_height.is_some()) && matches!(b.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
+    }
+
+    fn column_gap(&self, id: Id, base: f32) -> f32 {
+        let s = &self.tree.boxes[id].style;
+        if s.gap_normal { s.font_size } else { s.column_gap.resolve(base) }
+    }
+
+    fn strip(&self, id: Id, width: f32, height: Option<f32>) -> Strip {
+        let b = &self.tree.boxes[id];
+        let (s, r) = (&b.style, &b.style.rare);
+        let gap = self.column_gap(id, width);
+        let count = r.column_count.map(|n| n.max(1) as usize);
+        let fits = |w: f32| (((width + gap) / (w.max(1.0) + gap) + EPS).floor() as usize).max(1);
+        let cols = match (r.column_width, count) {
+            (Some(w), Some(n)) => n.min(fits(w)),
+            (Some(w), None) => fits(w),
+            (None, n) => n.unwrap_or(1),
+        };
+        let extra = b.border.v() + b.padding.v();
+        let max = match &s.max_height {
+            Size::Len(l) if !l.has_percent() => (l.resolve(0.0) - if s.border_box { extra } else { 0.0 }).max(0.0),
+            _ => f32::INFINITY,
+        };
+        Strip {
+            cols,
+            width: ((width - gap * (cols - 1) as f32) / cols as f32).max(0.0),
+            gap,
+            row_gap: s.row_gap.resolve(height.unwrap_or(0.0)),
+            whole: width,
+            height: height.filter(|_| s.height != Size::Auto || b.item || height.is_some()),
+            max,
+            row: r.column_height,
+            wrap: r.column_wrap.unwrap_or(r.column_height.is_some()),
+            fill: r.column_fill_auto,
+            rtl: s.rtl,
+        }
+    }
+
+    pub(crate) fn columns_intrinsic(&self, id: Id, (min, max): (f32, f32)) -> (f32, f32) {
+        let r = &self.tree.boxes[id].style.rare;
+        let gap = self.column_gap(id, 0.0);
+        let n = r.column_count.unwrap_or(1).max(1) as f32;
+        let gaps = gap * (n - 1.0);
+        match r.column_width {
+            Some(w) if r.column_count.is_none() => (min.min(w), max.max(w)),
+            Some(w) => (min.min(w), max.max(w) * n + gaps),
+            None => (min * n + gaps, max * n + gaps),
+        }
+    }
+
+    /// Układa treść w kolumnach. Zwraca jej wysokość.
+    pub(crate) fn layout_columns(&mut self, id: Id, width: f32, height: Option<f32>) -> f32 {
+        let strip = self.strip(id, width, height);
+        let nested = std::mem::replace(&mut self.flows.inside, true);
+        let span = self.flows.span.replace(width);
+        let mut own = Floats::default();
+        if self.tree.boxes[id].kind == Kind::Lines {
+            self.layout_lines(id, strip.width, height, &mut own, (0.0, 0.0));
+            let b = &self.tree.boxes[id];
+            let (dx, dy) = (b.border.left + b.padding.left, b.border.top + b.padding.top);
+            self.shift_lines(id, dx, dy);
+        } else {
+            self.layout_blocks(id, strip.width, height, &mut own, (0.0, 0.0));
+        }
+        (self.flows.inside, self.flows.span) = (nested, span);
+        self.flows.strips.insert(id, strip);
+        self.flows.probes.clear();
+        let root = self.flows.list.len();
+        let b = &self.tree.boxes[id];
+        let corner = (-b.border.left - b.padding.left, -b.border.top - b.padding.top);
+        self.flows.list.push(Flow::new(id, strip, corner, None));
+        let saved = std::mem::replace(&mut self.flows.cx, Cx::of(root));
+        let lines = match self.solve(root) {
+            Ok((_, lines)) => lines,
+            Err(h) => unreachable!("nikt wyżej nie obsłuży {h:?}"),
+        };
+        self.flows.cx = saved;
+        self.flows.spots.clear();
+        let f = &self.flows.list[root];
+        let tall = f.rows.last().map_or(0.0, |r| r.at.y + r.h) + f.margin.max(0.0);
+        if nested {
+            // Potnie go kontener wyżej, więc tu liczy się tylko wysokość.
+            self.flows.list.truncate(root);
+            self.flows.plan.clear();
+        } else {
+            self.purge(id);
+            self.commit();
+            self.move_lines(id, &lines);
+            for f in root..self.flows.list.len() {
+                self.column_rules(f);
+            }
+            self.flows.strips.clear();
+            self.flows.places.insert(id, (root, At::default()));
+        }
+        tall
+    }
+
+    /// Usuwa ślady poprzedniego układania tej samej treści.
+    fn purge(&mut self, id: Id) {
+        if self.tree.pieces.is_empty() && self.flows.places.is_empty() {
+            return;
+        }
+        for i in self.tree.descendants(id) {
+            self.tree.pieces.remove(&i);
+            self.flows.places.remove(&i);
+        }
+    }
+
+    /// Kontener kolumn wewnątrz innych kolumn. `start` to początek jego treści w ciągu wyżej.
+    pub(crate) fn nested(&mut self, id: Id, start: At, x: f32, corner: (f32, f32)) -> Res<(At, Vec<(f32, f32)>)> {
+        let b = &self.tree.boxes[id];
+        let x = x + b.border.left + b.padding.left;
+        let flow = self.flows.list.len();
+        let outer = Outer { cx: self.flows.cx.clone(), x };
+        let mut f = Flow::new(id, self.flows.strips[&id], corner, Some(outer));
+        f.start = start;
+        self.flows.list.push(f);
+        let saved = std::mem::replace(&mut self.flows.cx, Cx::of(flow));
+        let spots = std::mem::take(&mut self.flows.spots);
+        let r = self.solve(flow);
+        (self.flows.cx, self.flows.spots) = (saved, spots);
+        let (_, lines) = r?;
+        let (up, f) = (self.flows.cx.flow, &self.flows.list[flow]);
+        let last = f.rows.last().unwrap();
+        // Bez ustalonej wysokości ostatni rząd kończy się razem z treścią.
+        let tall = if f.strip.fill && f.strip.height.is_none() { f.ports.iter().filter(|p| p.row + 1 == f.rows.len()).map(|p| p.end).fold(0.0, f32::max).min(last.h) } else { last.h };
+        let end = At { y: last.at.y + tall + f.margin.max(0.0), ..last.at };
+        let (tallest, short) = (f.tallest, f.short);
+        let up = &mut self.flows.list[up];
+        up.tallest = up.tallest.max(tallest);
+        if short.is_finite() && up.ports[end.port].row == up.decided.len() {
+            up.short = up.short.min(short);
+        }
+        Ok((end, lines))
+    }
+
+    // --- Dobieranie wysokości ---
+
+    /// Ustala wysokości rzędów po kolei i zostawia w planie gotowy podział.
+    fn solve(&mut self, f: usize) -> Res<(At, Vec<(f32, f32)>)> {
+        let mark = self.flows.plan.len();
+        loop {
+            let r = self.flows.list[f].decided.len();
+            let mut out = Err(Halt { flow: f, why: Why::Span });
+            if self.flows.list[f].strip.fill {
+                out = self.pass(f, mark, Trial::Fill)?;
+            }
+            let height = self.flows.list[f].rows.get(r).map_or(f32::INFINITY, |r| r.h);
+            if matches!(out, Err(Halt { why: Why::Span, .. })) || height.is_infinite() {
+                let _ = self.pass(f, mark, Trial::Measure)?;
+                let flow = &self.flows.list[f];
+                let limit = flow.rows[r].limit;
+                let mut h = flow.guess(r).min(limit);
+                for step in 0.. {
+                    out = self.pass(f, mark, Trial::Try(h))?;
+                    let flow = &self.flows.list[f];
+                    let used = flow.ports.iter().filter(|p| p.row == r).count();
+                    if used <= flow.strip.cols || h >= limit - EPS || flow.short.is_infinite() {
+                        break;
+                    }
+                    // Po wielu próbach przyspiesza, żeby drobne różnice nie ciągnęły się bez końca.
+                    h = (h + flow.short * (1 + step / 32) as f32).min(limit);
+                }
+            }
+            let flow = &mut self.flows.list[f];
+            flow.decided.push(flow.rows[r].h);
+            if let Ok(done) = out {
+                return Ok(done);
+            }
+        }
+    }
+
+    /// Jedno przejście po treści. Błąd zewnętrzny należy do kogoś wyżej, a wewnętrzny kończy próbę.
+    #[allow(clippy::type_complexity)]
+    fn pass(&mut self, f: usize, mark: usize, trial: Trial) -> Res<Res<(At, Vec<(f32, f32)>)>> {
+        self.flows.spots.clear();
+        self.flows.settled = false;
+        loop {
+            self.flows.list.truncate(f + 1);
+            self.flows.plan.truncate(mark);
+            let flow = &mut self.flows.list[f];
+            flow.trial = trial;
+            (flow.ports, flow.rows, flow.margin) = (Vec::new(), Vec::new(), 0.0);
+            let (id, start, corner) = (flow.id, flow.start, flow.corner);
+            let b = &self.tree.boxes[id];
+            let x = -b.border.left - b.padding.left;
+            self.flows.cx = Cx::of(f);
+            let run = self.row(f, start).and_then(|_| self.contents_at(id, At::default(), x, corner, 0.0));
+            match run {
+                Err(h) if h.flow != f => return Err(h),
+                Err(Halt { why: Why::Rewind(spot), .. }) => {
+                    // Ten sam podział drugi raz niczego nie poprawi.
+                    self.flows.settled = !self.flows.spots.insert(spot);
+                }
+                r => return Ok(r),
+            }
+        }
+    }
+
+    /// Dokłada rząd kolumn od miejsca `at`: w ciągu wyżej, a bez niego w kontenerze.
+    fn row(&mut self, f: usize, at: At) -> Res<()> {
+        let flow = &self.flows.list[f];
+        let (r, s) = (flow.rows.len(), flow.strip);
+        if r > flow.decided.len() {
+            return Err(Halt { flow: f, why: Why::Row });
+        }
+        let (corner, room) = match &flow.outer {
+            Some(o) => {
+                let p = self.point(o.cx.flow, at);
+                ((p.0 + o.x, p.1), self.flows.list[o.cx.flow].ports[at.port].h - o.cx.bottom - at.y)
+            }
+            None => ((0.0, at.y), f32::INFINITY),
+        };
+        // Ile z ustalonej wysokości kontenera zużyły poprzednie rzędy.
+        let spent = if flow.outer.is_some() { flow.rows.iter().map(|r| r.h).sum() } else { at.y };
+        let own = (s.height.unwrap_or(f32::INFINITY).min(s.max) - spent).max(0.0);
+        let mut limit = own.min(room);
+        let mut wraps = room < own - EPS;
+        if s.wrap && (s.row.is_some() || s.height.is_some()) {
+            limit = s.row.or(s.height).unwrap_or(0.0).min(room);
+            wraps = true;
+        } else if let Some(h) = s.row {
+            limit = h.min(room);
+        }
+        let flow = &mut self.flows.list[f];
+        let h = match flow.decided.get(r) {
+            Some(h) => *h,
+            None => {
+                (flow.short, flow.tallest) = (f32::INFINITY, 0.0);
+                match flow.trial {
+                    Trial::Measure => f32::INFINITY,
+                    Trial::Fill => limit,
+                    Trial::Try(h) => h.min(limit),
+                }
+            }
+        };
+        flow.rows.push(Row { at, h, limit, wraps: wraps && h >= limit - EPS });
+        let x = corner.0 + if s.rtl { s.whole - s.width } else { 0.0 };
+        // W kolumnie bez wysokości treść nie posuwałaby się naprzód.
+        flow.ports.push(Port { x, y: corner.1, h: h.max(1.0), row: r, col: 0, end: 0.0, cut: None });
+        Ok(())
+    }
+
+    /// Dokłada następną kolumnę.
+    pub(crate) fn grow(&mut self, f: usize) -> Res<()> {
+        let flow = &mut self.flows.list[f];
+        if flow.ports.len() >= MOST {
+            // Dalej już nie dzielimy: reszta treści zostaje w ostatniej kolumnie.
+            let last = *flow.ports.last().unwrap();
+            flow.ports.push(Port { h: f32::INFINITY, ..last });
+            return Ok(());
+        }
+        let flow = &self.flows.list[f];
+        let (last, s) = (*flow.ports.last().unwrap(), flow.strip);
+        let row = flow.rows[last.row];
+        if last.col + 1 >= s.cols {
+            if row.wraps {
+                let below = At { y: row.at.y + row.h + s.row_gap, ..row.at };
+                let Some(o) = &flow.outer else { return self.row(f, below) };
+                if s.wrap && below.y < self.flows.list[o.cx.flow].ports[row.at.port].h - o.cx.bottom - EPS {
+                    return self.row(f, below);
+                }
+                let saved = std::mem::replace(&mut self.flows.cx, o.cx.clone());
+                let next = self.next_port(row.at);
+                self.flows.cx = saved;
+                return self.row(f, next?);
+            }
+            if let Trial::Try(h) = flow.trial
+                && last.row == flow.decided.len()
+                && h < row.limit - EPS
+                && flow.short.is_finite()
+            {
+                // Ta kolumna tylko zaznacza, że zabrakło miejsca.
+                self.flows.list[f].ports.push(Port { col: last.col + 1, ..last });
+                return Err(Halt { flow: f, why: Why::Full });
+            }
+        }
+        let step = (s.width + s.gap) * if s.rtl { -1.0 } else { 1.0 };
+        self.flows.list[f].ports.push(Port { x: last.x + step, col: last.col + 1, end: 0.0, cut: None, ..last });
+        Ok(())
+    }
+
+    /// Układa element na wszystkie kolumny od miejsca `y` paska. Zwraca jego wysokość.
+    pub(crate) fn layout_spanner(&mut self, id: Id, height: Option<f32>, y: f32) -> f32 {
+        let width = self.flows.span.unwrap_or(0.0);
+        self.flows.spanners.insert(id);
+        self.set_edges(id, width);
+        let margin = self.tree.boxes[id].margin;
+        let auto = auto_margins(&self.tree.boxes[id].style);
+        if self.tree.boxes[id].kind == Kind::Replaced {
+            self.layout_atomic(id, width, height);
+        } else {
+            let own = self.specified_width(id, width);
+            let w = own.unwrap_or_else(|| if self.tree.boxes[id].kind == Kind::Table { self.fit_content(id, width - margin.h()) } else { width - margin.h() });
+            let w = self.clamp_width(id, w, width);
+            self.layout(id, width, height, w, None, None);
+        }
+        let b = &mut self.tree.boxes[id];
+        let free = (width - b.w - margin.h()).max(0.0);
+        // Wolne miejsce z marginesów `auto` trafia do zwykłego marginesu, bo podział patrzy tylko na niego.
+        b.margin.left += if auto[3] && auto[1] { free / 2.0 } else if auto[3] { free } else { 0.0 };
+        (b.x, b.y) = (0.0, y);
+        b.h
+    }
+
+    /// Ustawia element na wszystkie kolumny i zaczyna pod nim nowy rząd.
+    pub(crate) fn span(&mut self, id: Id, cur: At, corner: (f32, f32)) -> Res<At> {
+        let f = self.flows.cx.flow;
+        let flow = &mut self.flows.list[f];
+        if flow.trial == Trial::Fill && flow.rows.len() > flow.decided.len() {
+            return Err(Halt { flow: f, why: Why::Span });
+        }
+        let port = flow.ports[cur.port];
+        let row = *flow.rows.last().unwrap();
+        flow.ports[cur.port].cut = Some(cur.y);
+        // Pusty rząd nie zajmuje miejsca.
+        let empty = port.col == 0 && port.end <= 0.0 && cur.y <= 0.0;
+        if !empty && flow.rows.len() > flow.decided.len() && flow.trial.measures() {
+            return Err(Halt { flow: f, why: Why::Row });
+        }
+        let r = flow.rows.len() - 1;
+        if empty {
+            flow.rows[r].h = 0.0;
+        }
+        let used = if empty { 0.0 } else { row.h };
+        let m = self.tree.boxes[id].margin;
+        let flow = &mut self.flows.list[f];
+        let above = flow.margin.max(m.top);
+        flow.margin = 0.0;
+        let y = row.at.y + used + above;
+        let h = self.tree.boxes[id].h;
+        let end = match &self.flows.list[f].outer {
+            None => {
+                let left = self.span_left(f);
+                self.flows.plan.push(crate::fragment::Entry::whole(id, f, cur, (left + m.left - corner.0, y - corner.1)));
+                At { port: 0, y: y + h }
+            }
+            Some(o) => {
+                let (cx, x) = (o.cx.clone(), o.x);
+                let saved = std::mem::replace(&mut self.flows.cx, cx);
+                let at = self.settle(id, At { port: row.at.port, y: row.at.y + used }, above);
+                let end = at.and_then(|at| self.place(id, at, x + m.left, corner, 0.0));
+                self.flows.cx = saved;
+                end?
+            }
+        };
+        self.flows.list[f].margin = m.bottom;
+        self.row(f, At { y: end.y + m.bottom, ..end })?;
+        self.flows.list[f].margin = 0.0;
+        Ok(At { port: self.flows.list[f].ports.len() - 1, y: 0.0 })
+    }
+
+    fn span_left(&self, f: usize) -> f32 {
+        let flow = &self.flows.list[f];
+        let b = &self.tree.boxes[flow.id];
+        flow.corner.0 + b.border.left + b.padding.left
+    }
+
+    // --- Kreski ---
+
+    /// Kreski między kolumnami, które mają treść.
+    fn column_rules(&mut self, f: usize) {
+        let flow = &self.flows.list[f];
+        let s = self.tree.boxes[flow.id].style.clone();
+        let r = &s.rare;
+        if r.column_rule_width <= 0.0 || matches!(r.column_rule_style, BorderStyle::None | BorderStyle::Hidden) {
+            return;
+        }
+        let color = r.column_rule_color.resolve(s.color);
+        let w = r.column_rule_width;
+        let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row).map(|p| {
+            let left = p[0].x.min(p[1].x) + flow.strip.width + (flow.strip.gap - w) / 2.0;
+            Rule { x: left - flow.corner.0, y: p[0].y - flow.corner.1, w, h: p[0].h, horizontal: false, style: r.column_rule_style, color }
+        });
+        let rules: Vec<Rule> = rules.collect();
+        if !rules.is_empty() {
+            self.tree.rules.insert(flow.id, rules);
+        }
+    }
+
+    // --- Ostatni przebieg ---
+
+    /// Śledzi, w którym miejscu ciągu kolumn leży pudełko. Zwraca stan do przywrócenia.
+    pub(crate) fn track(&mut self, id: Id) -> Option<Now> {
+        let before = self.flows.now;
+        if self.flows.list.is_empty() {
+            return before;
+        }
+        let b = &self.tree.boxes[id];
+        let cb = before.and_then(|n| n.cb);
+        self.flows.now = match self.flows.places.get(&id) {
+            Some(&(flow, at)) => Some(Now { flow, at, cb }),
+            None => before.map(|n| Now { at: At { y: n.at.y + b.y, ..n.at }, ..n }),
+        };
+        before
+    }
+
+    /// Element z `position: absolute`, którego obszar odniesienia leży w kolumnach, też się w nich dzieli.
+    /// `cb` to obszar odniesienia, a położenie pudełka jest już policzone tak, jakby kolumny nie istniały.
+    pub(crate) fn split_absolute(&mut self, _id: Id, _cb: (f32, f32, f32, f32)) {}
+}
+
+impl Flow {
+    fn new(id: Id, strip: Strip, corner: (f32, f32), outer: Option<Outer>) -> Flow {
+        Flow {
+            id,
+            strip,
+            outer,
+            start: At::default(),
+            corner,
+            ports: Vec::new(),
+            rows: Vec::new(),
+            decided: Vec::new(),
+            trial: Trial::Measure,
+            short: f32::INFINITY,
+            tallest: 0.0,
+            margin: 0.0,
+        }
+    }
+
+    /// Najmniejsza wysokość rzędu, od której warto zacząć: treść między wymuszonymi podziałami rozdzielona po równo.
+    fn guess(&self, row: usize) -> f32 {
+        let runs: Vec<f32> = self.ports.iter().filter(|p| p.row == row).map(|p| p.end).collect();
+        let mut parts = vec![1.0f32; runs.len()];
+        for _ in runs.len()..self.strip.cols {
+            let tallest = (0..runs.len()).max_by(|&a, &b| (runs[a] / parts[a]).total_cmp(&(runs[b] / parts[b])));
+            tallest.into_iter().for_each(|i| parts[i] += 1.0);
+        }
+        runs.iter().zip(&parts).map(|(r, p)| r / p).fold(self.tallest, f32::max)
+    }
+}

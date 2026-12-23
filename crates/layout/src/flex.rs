@@ -206,6 +206,9 @@ impl Layout<'_> {
             }
             cross_at += line_cross[li] + cross_gap + cross_step;
         }
+        if self.flows.inside {
+            self.note_bands(id, lines.iter().map(|l| items[l.clone()].iter().map(|i| i.id).collect()).collect(), row);
+        }
         let (content_w, content_h) = if row { (main_size, cross_size) } else { (cross_size, main_size) };
         // Wyjęte z przepływu ustawiamy tak, jakby były jedynym elementem kontenera.
         for c in self.tree.boxes[id].children.clone() {

@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Align, Clear, Display, Float, Position, Size, TextAlign},
+    style::{Align, Clear, Display, Float, Position, Size, TextAlign, contain},
 };
 use rf_text::Fonts;
 use rf_dom::{Control, Document};
@@ -40,6 +40,7 @@ pub struct Layout<'a> {
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
+    pub(crate) flows: crate::fragment::Flows,
 }
 
 /// Początek i koniec w jednej osi. Brak wartości to krawędź kontenera.
@@ -57,7 +58,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default() }
     }
 }
 
@@ -281,6 +282,12 @@ impl Layout<'_> {
                 (min, max)
             }
         };
+        let contain = self.tree.boxes[id].style.rare.contain;
+        let (min, max) = match () {
+            _ if contain & (contain::SIZE | contain::INLINE_SIZE) != 0 && self.tree.boxes[id].kind != Kind::Replaced => (0.0, 0.0),
+            _ if self.is_columns(id) => self.columns_intrinsic(id, (min, max)),
+            _ => (min, max),
+        };
         let r = (min + extra, max.max(min) + extra);
         self.tree.boxes[id].intrinsic = Some(r);
         r
@@ -387,6 +394,9 @@ impl Layout<'_> {
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
             || matches!(b.widget, Widget::Fieldset | Widget::Legend)
+            || s.rare.contain & (contain::LAYOUT | contain::PAINT) != 0
+            || s.rare.column_span_all
+            || self.is_columns(id)
             || id == self.tree.root
     }
 
@@ -409,6 +419,12 @@ impl Layout<'_> {
         self.tree.boxes[id].w = w;
         let isolated = outer.is_none() || self.isolates(id);
         let mut own = Floats::default();
+        // Element na wszystkie kolumny musi leżeć w tym samym kontekście co kontener, a całego pudełka nikt nie potnie.
+        let above = (self.flows.span, self.flows.inside);
+        if isolated {
+            self.flows.span = None;
+        }
+        self.flows.inside &= !self.solid(id);
         let content = match kind {
             Kind::Replaced => {
                 let (_, rh) = self.replaced_size(id, Some(base_w), base_h);
@@ -423,7 +439,9 @@ impl Layout<'_> {
                     Some((f, (x, y))) if !isolated => (f, (x + border.left + padding.left, y + border.top + padding.top)),
                     _ => (&mut own, (0.0, 0.0)),
                 };
-                let content = if kind == Kind::Lines {
+                let content = if self.is_columns(id) {
+                    self.layout_columns(id, inner_w, inner_h)
+                } else if kind == Kind::Lines {
                     let c = self.layout_lines(id, inner_w, inner_h, floats, origin);
                     self.shift_lines(id, border.left + padding.left, border.top + padding.top);
                     c
@@ -434,6 +452,8 @@ impl Layout<'_> {
             }
             _ => 0.0,
         };
+        (self.flows.span, self.flows.inside) = above;
+        let content = if self.tree.boxes[id].style.rare.contain & contain::SIZE != 0 { 0.0 } else { content };
         // Punktor zajmuje wiersz także obok pustej treści.
         let marked = |b: &crate::tree::Box| b.marker.is_some() && b.lines.is_empty() && b.children.iter().all(|&c| self.tree.is_out_of_flow(c));
         let content = if content == 0.0 && marked(&self.tree.boxes[id]) {
@@ -523,18 +543,7 @@ impl Layout<'_> {
 
     pub(crate) fn shift_lines(&mut self, id: Id, dx: f32, dy: f32) {
         let mut lines = std::mem::take(&mut self.tree.boxes[id].lines);
-        for l in &mut lines {
-            l.y += dy;
-            for f in &mut l.frags {
-                match f {
-                    Frag::Text { x, y, .. } | Frag::Box { x, y, .. } => (*x, *y) = (*x + dx, *y + dy),
-                    Frag::Atomic(a) => {
-                        let a = &mut self.tree.boxes[*a];
-                        (a.x, a.y) = (a.x + dx, a.y + dy);
-                    }
-                }
-            }
-        }
+        lines.iter_mut().for_each(|l| l.shift(&mut self.tree.boxes, dx, dy));
         self.tree.boxes[id].lines = lines;
         // Elementy pływające i absolutne nie są częściami wierszy, więc przesuwamy je osobno.
         if dx != 0.0 || dy != 0.0 {
@@ -572,6 +581,15 @@ impl Layout<'_> {
         }
     }
 
+    /// Margines nad pudełkiem, które zaczyna nową kolumnę, i pod ostatnim pudełkiem kontenera.
+    pub(crate) fn margin_above(&self, id: Id, base: f32) -> f32 {
+        self.top_strut(id, base).value()
+    }
+
+    pub(crate) fn margin_below(&self, id: Id) -> f32 {
+        self.bottom_strut(id).value()
+    }
+
     fn first_in_flow(&self, id: Id) -> Option<Id> {
         self.tree.boxes[id].children.iter().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c))
     }
@@ -587,7 +605,7 @@ impl Layout<'_> {
     }
 
     /// Układa dzieci blokowe jedno pod drugim. Zwraca wysokość treści.
-    fn layout_blocks(&mut self, id: Id, width: f32, height: Option<f32>, floats: &mut Floats, origin: (f32, f32)) -> f32 {
+    pub(crate) fn layout_blocks(&mut self, id: Id, width: f32, height: Option<f32>, floats: &mut Floats, origin: (f32, f32)) -> f32 {
         let b = &self.tree.boxes[id];
         let (off_x, off_y) = (b.border.left + b.padding.left, b.border.top + b.padding.top);
         let top_collapses = off_y == 0.0 && !self.isolates(id) && b.kind == Kind::Block;
@@ -628,9 +646,15 @@ impl Layout<'_> {
                 (b.x, b.y) = (b.x + off_x, b.y + off_y);
                 continue;
             }
+            if self.spans(c) {
+                y += self.layout_spanner(c, height, off_y + y);
+                (pending, first) = (Strut::default(), false);
+                continue;
+            }
             self.set_edges(c, width);
             let strut = pending.join(self.top_strut(c, width));
             let mut top = y + if first && top_collapses { 0.0 } else { strut.value() };
+            let natural = top;
             let clear = floats.clear(self.tree.boxes[c].style.clear) - origin.1;
             let cleared = clear > top;
             top = top.max(clear);
@@ -662,6 +686,9 @@ impl Layout<'_> {
                         None => break,
                     }
                 }
+            }
+            if self.flows.inside && top > natural {
+                self.flows.pushed.insert(c, off_y + natural);
             }
             let w = fixed.unwrap_or_else(|| {
                 let room = avail - margin.h();
@@ -731,6 +758,9 @@ impl Layout<'_> {
         floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side });
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (x - origin.0 + b.margin.left, y - origin.1 + b.margin.top);
+        if self.flows.inside && y > top {
+            self.flows.pushed.insert(id, top - origin.1);
+        }
     }
 
     /// Układa pudełko w narzuconym miejscu. Używają tego flex, grid i tabele.
@@ -752,6 +782,7 @@ impl Layout<'_> {
     }
 
     pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32), positioned: bool) {
+        let track = self.track(id);
         if self.tree.is_out_of_flow(id) {
             let area = if self.tree.boxes[id].style.position == Position::Fixed { (0.0, 0.0, self.viewport.0, self.viewport.1) } else { cb };
             // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
@@ -816,6 +847,7 @@ impl Layout<'_> {
                 self.finish(c, (x, y), cb, positioned);
             }
         }
+        self.flows.now = track;
     }
 
     /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`.

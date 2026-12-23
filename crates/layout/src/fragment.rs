@@ -1,0 +1,909 @@
+//! Dzielenie gotowego układu między kolumny (css-break).
+//!
+//! Treść układa się raz, w jednym wysokim pasku o szerokości kolumny. Ten moduł tnie pasek na obszary i przepisuje
+//! względne położenia pudełek tak, jakby od razu stały w swoich kolumnach. Tekst nie łamie się ponownie, więc próba
+//! innej wysokości kolumn kosztuje tylko przejście po pudełkach. Pudełko przecięte dostaje listę części
+//! w `Tree::pieces`, a cała reszta programu widzi zwykłe drzewo.
+
+use crate::{
+    block::Layout,
+    columns::{Flow, Strip},
+    tree::{Id, Kind, Widget},
+};
+use rf_css::{
+    Style,
+    style::{Break, Overflow, Size, contain},
+};
+use std::collections::{HashMap, HashSet};
+
+pub(crate) const EPS: f32 = 0.01;
+
+/// Część pudełka w jednej kolumnie.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    /// Położenie względem rogu pudełka, czyli jego pierwszej części.
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+    /// Ile wysokości pudełka zużyły części poprzednie.
+    pub skip: f32,
+    /// Pierwszy wiersz i liczba wierszy w tej części.
+    pub lines: (u32, u32),
+    /// Numer kolumny. Potomkowie przecięci w tym samym miejscu mają ten sam.
+    pub port: u32,
+}
+
+/// Miejsce w ciągu kolumn: numer obszaru i odległość od jego góry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub(crate) struct At {
+    pub port: usize,
+    pub y: f32,
+}
+
+/// Jakość miejsca podziału, od najgorszej.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub(crate) enum Appeal {
+    /// Miejsce niedozwolone, brane tylko wtedy, gdy innego nie ma.
+    Last,
+    /// Łamie `break-*: avoid`.
+    Avoid,
+    /// Łamie `orphans` albo `widows`.
+    Orphans,
+    Perfect,
+}
+
+/// Przed czym dzielimy: pudełko (`WHOLE`) albo jego wiersz.
+type Spot = (Id, usize);
+const WHOLE: usize = usize::MAX;
+
+/// Dlaczego przejście po treści się zatrzymało. Obsługuje to pętla ciągu `flow`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Halt {
+    pub flow: usize,
+    pub why: Why,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Why {
+    /// Zaczyna się wiersz kolumn, którego wysokości jeszcze nie znamy.
+    Row,
+    /// Treść nie mieści się w próbnej wysokości, a wiadomo już, o ile ją zwiększyć.
+    Full,
+    /// Dalej jest element na wszystkie kolumny, więc te przed nim trzeba wyrównać.
+    Span,
+    /// Wcześniej było lepsze miejsce podziału.
+    Rewind(Spot),
+}
+
+pub(crate) type Res<T> = Result<T, Halt>;
+
+/// Elementy leżące obok siebie w jednym rzędzie flexa, siatki lub tabeli. `y` liczy się od góry kontenera.
+#[derive(Clone, Debug)]
+pub(crate) struct Band {
+    pub y: f32,
+    pub h: f32,
+    pub items: Vec<Id>,
+}
+
+/// Co trzeba wiedzieć o pudełku, zanim się w nie wejdzie. Zależy tylko od paska, więc liczy się raz.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Probe {
+    /// Dolny brzeg treści razem z tym, co wystaje.
+    reach: f32,
+    /// Ile miejsca potrzeba do pierwszego dobrego podziału i do jakiegokolwiek.
+    head: f32,
+    least: f32,
+    /// W środku jest wymuszony podział, element na wszystkie kolumny albo osobny układ kolumn.
+    special: bool,
+    /// Nie da się przeciąć.
+    solid: bool,
+    before: Break,
+    after: Break,
+}
+
+/// Nowe położenie pudełka.
+pub(crate) struct Entry {
+    id: Id,
+    flow: usize,
+    at: At,
+    rel: (f32, f32),
+    split: Option<Split>,
+}
+
+impl Entry {
+    pub(crate) fn whole(id: Id, flow: usize, at: At, rel: (f32, f32)) -> Entry {
+        Entry { id, flow, at, rel, split: None }
+    }
+}
+
+#[derive(Default)]
+struct Split {
+    h: f32,
+    pieces: Vec<Piece>,
+    /// Przesunięcie każdego wiersza.
+    lines: Vec<(f32, f32)>,
+}
+
+/// Stan przejścia, wspólny dla jednego ciągu kolumn.
+#[derive(Clone, Default)]
+pub(crate) struct Cx {
+    pub flow: usize,
+    /// Najlepsze dotąd miejsce podziału w bieżącej kolumnie.
+    best: Option<(Appeal, Spot)>,
+    avoid: bool,
+    /// Miejsce zajęte na górze i na dole każdej kolumny, np. przez powtarzane ramki.
+    pub top: f32,
+    pub bottom: f32,
+    /// Elementy pływające: dolna krawędź w pasku, a po podziale początek i koniec.
+    floats: Vec<(f32, At, At)>,
+}
+
+impl Cx {
+    pub fn of(flow: usize) -> Cx {
+        Cx { flow, ..Cx::default() }
+    }
+}
+
+/// Wszystko, co dotyczy kolumn. Strona bez nich nie alokuje tu niczego.
+#[derive(Default)]
+pub(crate) struct Flows {
+    /// Czy układamy właśnie pasek, który potnie ktoś wyżej.
+    pub inside: bool,
+    /// Szerokość dla `column-span: all`.
+    pub span: Option<f32>,
+    pub strips: HashMap<Id, Strip>,
+    /// Położenie, jakie pudełko miałoby bez elementów pływających, które zepchnęły je niżej.
+    pub pushed: HashMap<Id, f32>,
+    /// Elementy na wszystkie kolumny, które rzeczywiście leżą w kontekście kontenera.
+    pub spanners: HashSet<Id>,
+    pub bands: HashMap<Id, Vec<Vec<Band>>>,
+    pub list: Vec<Flow>,
+    pub plan: Vec<Entry>,
+    pub probes: HashMap<Id, Probe>,
+    pub spots: HashSet<Spot>,
+    /// Czy przestać szukać lepszych miejsc podziału, bo poprzednie poprawki się zapętliły.
+    pub settled: bool,
+    pub cx: Cx,
+    /// Gdzie w ciągu kolumn zaczyna się pudełko. Potrzebne elementom pozycjonowanym.
+    pub places: HashMap<Id, (usize, At)>,
+    pub now: Option<Now>,
+}
+
+/// Bieżące miejsce ostatniego przebiegu w ciągu kolumn.
+#[derive(Clone, Copy)]
+pub(crate) struct Now {
+    pub flow: usize,
+    pub at: At,
+    /// Górna krawędź obszaru odniesienia dla `position: absolute`, jeśli też leży w kolumnach.
+    pub cb: Option<(usize, At)>,
+}
+
+/// Wynik ułożenia treści: koniec po podziale i w pasku.
+struct Done {
+    at: At,
+    orig: f32,
+    /// Dolny margines ostatniego dziecka, który nie połączył się z niczym.
+    margin: f32,
+    lines: Vec<(f32, f32)>,
+    /// Kolumna każdego wiersza.
+    ports: Vec<usize>,
+}
+
+fn forces(b: Break) -> bool {
+    matches!(b, Break::Column | Break::Always | Break::All)
+}
+
+fn avoids(b: Break) -> bool {
+    matches!(b, Break::Avoid | Break::AvoidColumn)
+}
+
+/// Łączy wartości spotykające się w jednym miejscu: wymuszenie wygrywa z unikaniem.
+fn join(a: Break, b: Break) -> Break {
+    if forces(b) || !forces(a) && avoids(b) { b } else { a }
+}
+
+fn later(a: At, b: At) -> At {
+    if b > a { b } else { a }
+}
+
+/// Czy środka pudełka lepiej nie dzielić.
+fn whole(s: &Style) -> bool {
+    avoids(s.rare.break_inside)
+}
+
+impl Layout<'_> {
+    /// Czy pudełko trafia do kolumny tylko w całości.
+    pub(crate) fn solid(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        let s = &b.style;
+        matches!(b.kind, Kind::Replaced)
+            || matches!(s.overflow_y, Overflow::Auto | Overflow::Scroll)
+            || s.rare.contain & contain::SIZE != 0
+            || !matches!(b.widget, Widget::None | Widget::Fieldset | Widget::Legend)
+            || self.tree.is_inline_level(id)
+    }
+
+    /// Element na wszystkie kolumny bieżącego paska.
+    pub(crate) fn spans(&self, id: Id) -> bool {
+        self.tree.boxes[id].style.rare.column_span_all && self.flows.span.is_some() && !self.tree.is_float(id) && !self.tree.is_out_of_flow(id)
+    }
+
+    /// Dzieci układane jedno pod drugim, od góry.
+    fn stack(&self, id: Id) -> Vec<Id> {
+        let b = &self.tree.boxes[id];
+        if !matches!(b.kind, Kind::Table | Kind::RowGroup) {
+            return b.children.clone();
+        }
+        let mut v: Vec<Id> = b.children.iter().copied().filter(|&c| matches!(self.tree.boxes[c].kind, Kind::RowGroup | Kind::Row)).collect();
+        v.sort_by(|a, b| self.tree.boxes[*a].y.total_cmp(&self.tree.boxes[*b].y));
+        v
+    }
+
+    /// Rzędy kontenera, którego dzieci leżą obok siebie. Kolumny flexa dają kilka niezależnych ciągów.
+    fn bands(&self, id: Id) -> Option<Vec<Vec<Band>>> {
+        let b = &self.tree.boxes[id];
+        let flow = || b.children.iter().copied().filter(|&c| !self.tree.is_out_of_flow(c));
+        match b.kind {
+            Kind::Row => Some(vec![vec![Band { y: 0.0, h: b.h, items: flow().collect() }]]),
+            Kind::Flex => Some(self.flows.bands.get(&id).cloned().unwrap_or_default()),
+            Kind::Grid => {
+                // Rząd to elementy, które zachodzą na siebie w pionie.
+                let mut items: Vec<(f32, f32, Id)> = flow().map(|c| (&self.tree.boxes[c], c)).map(|(b, c)| (b.y - b.margin.top, b.y + b.h + b.margin.bottom, c)).collect();
+                items.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut out: Vec<Band> = Vec::new();
+                for (a, b, c) in items {
+                    match out.last_mut() {
+                        Some(l) if a < l.y + l.h - EPS || (a - l.y).abs() < EPS => {
+                            l.h = l.h.max(b - l.y);
+                            l.items.push(c);
+                        }
+                        _ => out.push(Band { y: a, h: b - a, items: vec![c] }),
+                    }
+                }
+                Some(vec![out])
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn probe(&mut self, id: Id) -> Probe {
+        if let Some(p) = self.flows.probes.get(&id) {
+            return *p;
+        }
+        let b = &self.tree.boxes[id];
+        let (h, style, kind) = (b.h, b.style.clone(), b.kind.clone());
+        let r = &style.rare;
+        let mut p = Probe { reach: h, head: 0.0, least: 0.0, special: self.flows.strips.contains_key(&id), solid: self.solid(id), before: r.break_before, after: r.break_after };
+        if p.solid {
+            (p.head, p.least) = (h, h);
+        } else if kind == Kind::Lines {
+            let lines: Vec<(f32, f32)> = b.lines.iter().map(|l| (l.y, l.y + l.h)).collect();
+            if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+                let (o, w) = (r.orphans as usize, r.widows as usize);
+                p.least = first.1;
+                p.head = if lines.len() < o + w { last.1 } else { lines[o - 1].1 };
+                p.reach = p.reach.max(last.1);
+            }
+            let mut floats = self.loose_children(id);
+            floats.retain(|&c| self.tree.is_float(c));
+            for c in floats {
+                let q = self.probe(c);
+                p.reach = p.reach.max(self.tree.boxes[c].y + q.reach);
+                p.special |= q.special;
+            }
+        } else if let Some(lanes) = self.bands(id) {
+            for lane in &lanes {
+                let mut last = Break::Auto;
+                for (i, band) in lane.iter().enumerate() {
+                    let mut before = Break::Auto;
+                    let mut after = Break::Auto;
+                    for &c in &band.items {
+                        let (q, y) = (self.probe(c), self.tree.boxes[c].y);
+                        if i == 0 {
+                            p.head = p.head.max(y + q.head);
+                            p.least = p.least.max(y + q.least);
+                        }
+                        p.reach = p.reach.max(y + q.reach);
+                        p.special |= q.special;
+                        before = join(before, q.before);
+                        after = join(after, q.after);
+                    }
+                    if i == 0 {
+                        p.before = join(p.before, before);
+                    }
+                    p.special |= i > 0 && forces(join(last, before));
+                    last = after;
+                }
+                p.after = join(p.after, last);
+            }
+        } else {
+            let mut last: Option<Break> = None;
+            for c in self.stack(id) {
+                if self.tree.is_out_of_flow(c) {
+                    continue;
+                }
+                let (q, y) = (self.probe(c), self.tree.boxes[c].y);
+                p.reach = p.reach.max(y + q.reach);
+                p.special |= q.special;
+                if self.tree.is_float(c) {
+                    continue;
+                }
+                p.special |= self.flows.spanners.contains(&c);
+                match last {
+                    None => {
+                        p.before = join(p.before, q.before);
+                        (p.head, p.least) = (y + q.head, y + q.least);
+                    }
+                    Some(l) => p.special |= forces(join(l, q.before)),
+                }
+                last = Some(q.after);
+            }
+            p.after = join(p.after, last.unwrap_or(Break::Auto));
+        }
+        if !p.solid && whole(&style) {
+            p.head = p.reach;
+        }
+        // Pudełko, które ma wysokość, nie zaczyna się na samym dole kolumny.
+        let least = h.min(0.1);
+        (p.head, p.least) = (p.head.max(least), p.least.max(least));
+        self.flows.probes.insert(id, p);
+        p
+    }
+
+    // --- Ruch po ciągu kolumn ---
+
+    fn flow(&self) -> &Flow {
+        &self.flows.list[self.flows.cx.flow]
+    }
+
+    /// Położenie miejsca względem treści najwyższego kontenera kolumn.
+    pub(crate) fn point(&self, flow: usize, at: At) -> (f32, f32) {
+        let p = &self.flows.list[flow].ports[at.port];
+        (p.x, p.y + at.y)
+    }
+
+    fn room(&self, at: At) -> f32 {
+        self.flow().ports[at.port].h - self.flows.cx.bottom - at.y
+    }
+
+    fn at_top(&self, at: At) -> bool {
+        at.y <= self.flows.cx.top + EPS
+    }
+
+    /// Góra następnej kolumny.
+    pub(crate) fn next_port(&mut self, at: At) -> Res<At> {
+        let f = self.flows.cx.flow;
+        if at.port + 1 == self.flows.list[f].ports.len() {
+            self.grow(f)?;
+        }
+        Ok(At { port: at.port + 1, y: self.flows.cx.top })
+    }
+
+    /// Miejsce o `d` pikseli dalej, z pominięciem przerw między kolumnami.
+    pub(crate) fn advance(&mut self, mut at: At, mut d: f32) -> Res<At> {
+        while d > self.room(at) + EPS {
+            // Kolumna bez miejsca, np. pod za wysoką ramką, nie zatrzymuje ruchu na zawsze.
+            let room = self.room(at).max(0.0);
+            if room == 0.0 && self.at_top(at) && self.flows.cx.top + self.flows.cx.bottom > 0.0 {
+                break;
+            }
+            d -= room;
+            at = self.next_port(at)?;
+        }
+        Ok(At { y: at.y + d, ..at })
+    }
+
+    fn used(&mut self, at: At) {
+        let f = &mut self.flows.list[self.flows.cx.flow];
+        let p = &mut f.ports[at.port];
+        p.end = p.end.max(at.y);
+    }
+
+    fn short(&mut self, port: usize, by: f32) {
+        let f = &mut self.flows.list[self.flows.cx.flow];
+        if by > EPS && f.ports[port].row == f.decided.len() {
+            f.short = f.short.min(by);
+        }
+    }
+
+    fn rewind<T>(&self, spot: Spot) -> Res<T> {
+        Err(Halt { flow: self.flows.cx.flow, why: Why::Rewind(spot) })
+    }
+
+    fn offer(&mut self, appeal: Appeal, spot: Spot) {
+        let best = &mut self.flows.cx.best;
+        if appeal > Appeal::Last && best.is_none_or(|b| appeal >= b.0) {
+            *best = Some((appeal, spot));
+        }
+    }
+
+    /// Decyduje, czy przed `spot` jest podział. `need` to miejsce potrzebne na początek tego, co dalej.
+    /// Zwraca miejsce, od którego treść się zaczyna, i czy doszło do podziału.
+    fn gate(&mut self, spot: Spot, cur: At, gap: f32, need: f32, appeal: Appeal) -> Res<(At, bool)> {
+        let appeal = if self.flows.cx.avoid && appeal > Appeal::Avoid { Appeal::Avoid } else { appeal };
+        let pos = At { y: cur.y + gap, ..cur };
+        let stuck = self.at_top(cur) && gap <= EPS;
+        if !stuck && self.flows.spots.contains(&spot) {
+            self.flows.cx.best = None;
+            return Ok((self.next_port(cur)?, true));
+        }
+        let room = self.room(pos);
+        if need <= room + EPS || stuck {
+            if !self.at_top(cur) {
+                self.offer(appeal, spot);
+            }
+            return Ok((pos, false));
+        }
+        self.short(cur.port, need - room);
+        if let Some((a, better)) = self.flows.cx.best
+            && a > appeal
+            && !self.flows.settled
+        {
+            return self.rewind(better);
+        }
+        self.flows.cx.best = None;
+        Ok((self.next_port(cur)?, true))
+    }
+
+    // --- Układanie ---
+
+    /// Ustawia pudełko od miejsca `at`. `x` to jego lewa krawędź względem kolumny, `base` róg rodzica,
+    /// a `oy` położenie góry w pasku. Zwraca miejsce pod dolną krawędzią.
+    pub(crate) fn place(&mut self, id: Id, at: At, x: f32, base: (f32, f32), oy: f32) -> Res<At> {
+        let p = self.probe(id);
+        let flow = self.flows.cx.flow;
+        let corner = self.point(flow, at);
+        let corner = (corner.0 + x, corner.1);
+        let rel = (corner.0 - base.0, corner.1 - base.1);
+        let (h, style) = (self.tree.boxes[id].h, self.tree.boxes[id].style.clone());
+        if p.solid || !p.special && p.reach <= self.room(at) + EPS {
+            let f = &mut self.flows.list[flow];
+            if p.solid || whole(&style) {
+                f.tallest = f.tallest.max(h);
+            }
+            if f.trial.measures() {
+                self.tallest_line(id);
+            }
+            self.flows.plan.push(Entry { id, flow, at, rel, split: None });
+            self.used(At { y: at.y + p.reach, ..at });
+            return Ok(At { y: at.y + h, ..at });
+        }
+        let slot = self.flows.plan.len();
+        self.flows.plan.push(Entry { id, flow, at, rel, split: None });
+        let b = &self.tree.boxes[id];
+        let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
+        let (before, after) = (border.top + padding.top, border.bottom + padding.bottom);
+        // Powtarzana ramka zabiera miejsce w każdej kolumnie.
+        let clone = style.rare.decoration_clone;
+        let outer = self.flows.cx.clone();
+        let edge = if clone { (before, after) } else { (0.0, 0.0) };
+        self.flows.cx.avoid |= whole(&style);
+        if self.isolates(id) {
+            self.flows.cx.floats.clear();
+        }
+        let start = if clone { At { y: at.y + before, ..at } } else { self.advance(at, before)? };
+        self.flows.cx.top += edge.0;
+        self.flows.cx.bottom += edge.1;
+        let done = if self.flows.strips.contains_key(&id) {
+            let (at, lines) = self.nested(id, start, x, corner)?;
+            Done { at, orig: h - after, margin: 0.0, lines, ports: Vec::new() }
+        } else {
+            self.contents(id, start, x, corner, oy)?
+        };
+        // Koniec pudełka: wysokość z CSS liczy się razem z przerwami, a wynikająca z treści rośnie.
+        let content = h - before - after;
+        let trailing = h - after - done.orig;
+        let cell = matches!(kind, Kind::Cell { .. } | Kind::Row);
+        let given = match &style.height {
+            Size::Len(l) => !l.has_percent() || trailing.abs() > EPS,
+            _ => style.aspect_ratio.is_some(),
+        };
+        let fixed = !cell && (trailing < -EPS || given && !(self.tree.boxes[id].item && style.flex_basis != Size::Auto));
+        let mut end = if fixed {
+            self.advance(start, content)?
+        } else {
+            let margin = trailing.min(done.margin).max(0.0);
+            let mut end = done.at;
+            end.y += margin.min(self.room(end).max(0.0));
+            if self.isolates(id) {
+                end = self.flows.cx.floats.iter().map(|f| f.2).fold(end, later);
+            }
+            if trailing > margin + EPS {
+                let least = self.advance(start, content)?;
+                end = later(end, least);
+            }
+            end
+        };
+        let floats = std::mem::take(&mut self.flows.cx.floats);
+        // Dobre miejsca podziału w środku liczą się też dla tego, co stoi dalej, o ile są w tej samej kolumnie.
+        let best = match () {
+            _ if done.at.port == end.port => self.flows.cx.best,
+            _ if end.port == at.port => outer.best,
+            _ => None,
+        };
+        self.flows.cx = outer;
+        self.flows.cx.best = best;
+        if !self.isolates(id) {
+            self.flows.cx.floats = floats;
+        }
+        end = if clone { At { y: end.y + after, ..end } } else { self.advance(end, after)? };
+        self.used(end);
+        let split = self.split(at, end, done.lines, &done.ports);
+        self.flows.plan[slot].split = Some(split);
+        Ok(end)
+    }
+
+    /// Najwyższy wiersz też wyznacza najmniejszą wysokość kolumny.
+    fn tallest_line(&mut self, id: Id) {
+        let mut stack = vec![id];
+        let mut most = 0.0f32;
+        while let Some(i) = stack.pop() {
+            let b = &self.tree.boxes[i];
+            most = b.lines.iter().map(|l| l.h).fold(most, f32::max);
+            if self.solid(i) || whole(&b.style) {
+                most = most.max(b.h);
+            } else {
+                stack.extend(b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c)));
+            }
+        }
+        let f = &mut self.flows.list[self.flows.cx.flow];
+        f.tallest = f.tallest.max(most);
+    }
+
+    /// Części pudełka, które ciągnie się od `start` do `end`.
+    fn split(&self, start: At, end: At, lines: Vec<(f32, f32)>, ports: &[usize]) -> Split {
+        let f = self.flow();
+        let (first, cx) = (&f.ports[start.port], &self.flows.cx);
+        let mut out = Split { lines, ..Split::default() };
+        for i in start.port..=end.port {
+            let p = &f.ports[i];
+            let y0 = if i == start.port { start.y } else { cx.top };
+            let y1 = if i == end.port { end.y } else { p.cut.unwrap_or(p.h - cx.bottom) };
+            let h = (y1 - y0).max(0.0);
+            let from = ports.partition_point(|&p| p < i) as u32;
+            let to = ports.partition_point(|&p| p <= i) as u32;
+            out.pieces.push(Piece { x: p.x - first.x, y: p.y + y0 - first.y - start.y, h, skip: out.h, lines: (from, to), port: i as u32 });
+            out.h += h;
+        }
+        out
+    }
+
+    /// Układa treść pudełka od miejsca `cur`, w którym zaczyna się jego obszar treści.
+    pub(crate) fn contents_at(&mut self, id: Id, cur: At, x: f32, corner: (f32, f32), oy: f32) -> Res<(At, Vec<(f32, f32)>)> {
+        let d = self.contents(id, cur, x, corner, oy)?;
+        let mut end = d.at;
+        end.y += d.margin.max(0.0).min(self.room(end).max(0.0));
+        self.used(end);
+        Ok((self.flows.cx.floats.iter().map(|f| f.2).fold(end, later), d.lines))
+    }
+
+    fn contents(&mut self, id: Id, cur: At, x: f32, corner: (f32, f32), oy: f32) -> Res<Done> {
+        if self.tree.boxes[id].kind == Kind::Lines {
+            return self.lines(id, cur, x, corner, oy);
+        }
+        match self.bands(id) {
+            Some(lanes) => self.lanes(id, lanes, cur, x, corner, oy),
+            None => self.blocks(id, cur, x, corner, oy),
+        }
+    }
+
+    fn content_top(&self, id: Id) -> f32 {
+        let b = &self.tree.boxes[id];
+        b.border.top + b.padding.top
+    }
+
+    /// Pudełka jedno pod drugim.
+    fn blocks(&mut self, id: Id, mut cur: At, x: f32, corner: (f32, f32), oy: f32) -> Res<Done> {
+        let mut orig = self.content_top(id);
+        let (mut first, mut last, mut margin) = (true, Break::Auto, 0.0);
+        let legend = self.tree.legend(id);
+        for c in self.stack(id) {
+            let b = &self.tree.boxes[c];
+            let (cx, cy, ch) = (b.x, b.y, b.h);
+            let top = self.flows.pushed.get(&c).copied();
+            let pushed = top.is_some();
+            let gap = top.unwrap_or(cy) - orig;
+            if self.tree.is_out_of_flow(c) {
+                let at = At { y: cur.y + gap, ..cur };
+                self.note(c, at, x + cx, corner);
+                continue;
+            }
+            if self.tree.is_float(c) {
+                let m = b.margin.top;
+                let mut at = At { y: cur.y + gap - if pushed { 0.0 } else { m }, ..cur };
+                if pushed {
+                    at = self.below_floats(at, oy + cy - m);
+                }
+                self.float(c, at, x + cx, corner, oy + cy)?;
+                continue;
+            }
+            if legend == Some(c) {
+                self.place(c, At { y: cur.y + gap, ..cur }, x + cx, corner, oy + cy)?;
+                orig = orig.max(cy + ch + self.tree.boxes[c].margin.bottom);
+                continue;
+            }
+            if self.tree.boxes[c].style.rare.column_span_all && self.flows.spanners.contains(&c) {
+                cur = self.span(c, cur, corner)?;
+                (orig, first, last, margin) = (cy + ch, false, Break::Auto, 0.0);
+                continue;
+            }
+            let p = self.probe(c);
+            let between = join(last, p.before);
+            let (mut at, broke) = if forces(between) && !first {
+                self.flows.cx.best = None;
+                let mut at = self.next_port(cur)?;
+                let own = &self.tree.boxes[id];
+                let width = own.w - own.border.h() - own.padding.h();
+                at.y += self.margin_above(c, width);
+                (at, true)
+            } else {
+                let appeal = if first && !pushed {
+                    Appeal::Last
+                } else if avoids(between) {
+                    Appeal::Avoid
+                } else {
+                    Appeal::Perfect
+                };
+                self.gate((c, WHOLE), cur, gap, if appeal == Appeal::Perfect { p.head } else { p.least }, appeal)?
+            };
+            if pushed && !broke {
+                at = self.below_floats(at, oy + cy);
+            }
+            cur = self.place(c, at, x + cx, corner, oy + cy)?;
+            (orig, first, last) = (cy + ch, false, p.after);
+            margin = self.margin_below(c);
+        }
+        Ok(Done { at: cur, orig, margin, lines: Vec::new(), ports: Vec::new() })
+    }
+
+    /// Zapamiętuje miejsce elementu wyjętego z przepływu. Ułoży go dopiero ostatni przebieg.
+    fn note(&mut self, id: Id, at: At, x: f32, corner: (f32, f32)) {
+        let flow = self.flows.cx.flow;
+        let p = self.point(flow, at);
+        self.flows.plan.push(Entry { id, flow, at, rel: (p.0 + x - corner.0, p.1 - corner.1), split: None });
+    }
+
+    /// Miejsce nie wyżej niż koniec elementów pływających, które w pasku kończyły się nad `oy`.
+    fn below_floats(&self, at: At, oy: f32) -> At {
+        self.flows.cx.floats.iter().filter(|f| f.0 <= oy + 0.5).map(|f| f.2).fold(at, later)
+    }
+
+    /// Element pływający tworzy własny ciąg: przechodzi do następnej kolumny, ale nie zabiera ze sobą reszty.
+    /// `at` to górna krawędź jego marginesu.
+    fn float(&mut self, id: Id, at: At, x: f32, corner: (f32, f32), oy: f32) -> Res<At> {
+        let p = self.probe(id);
+        let m = self.tree.boxes[id].margin;
+        let saved = self.flows.cx.clone();
+        self.flows.cx.best = None;
+        self.flows.cx.avoid = false;
+        // Nie może stać wyżej niż elementy pływające, które były przed nim.
+        let at = saved.floats.iter().map(|f| f.1).fold(at, later);
+        let mut start = At { y: at.y + m.top, ..at };
+        if p.head > self.room(start) + EPS && !(self.at_top(at) && m.top <= EPS) {
+            self.short(at.port, p.head - self.room(start));
+            start = self.next_port(at)?;
+        }
+        let top = At { y: start.y - if start.port == at.port { m.top } else { 0.0 }, ..start };
+        let mut end = self.place(id, start, x, corner, oy)?;
+        end.y += m.bottom.min(self.room(end).max(0.0)).max(m.bottom.min(0.0));
+        self.used(end);
+        self.flows.cx = saved;
+        let bottom = oy + self.tree.boxes[id].h + m.bottom;
+        self.flows.cx.floats.push((bottom, top, end));
+        Ok(end)
+    }
+
+    /// Wiersze tekstu.
+    fn lines(&mut self, id: Id, mut cur: At, x: f32, corner: (f32, f32), oy: f32) -> Res<Done> {
+        let b = &self.tree.boxes[id];
+        let lines: Vec<(f32, f32)> = b.lines.iter().map(|l| (l.y, l.h)).collect();
+        let (orphans, widows) = (b.style.rare.orphans as usize, b.style.rare.widows as usize);
+        let mut loose = self.loose_children(id);
+        loose.sort_by(|a, b| self.tree.boxes[*a].y.total_cmp(&self.tree.boxes[*b].y));
+        let top = self.content_top(id);
+        let n = lines.len();
+        let mut spots: Vec<At> = Vec::with_capacity(n);
+        let mut i = 0;
+        // Pierwszy wiersz w tej kolumnie i miejsce, w którym kolumna się zaczęła.
+        let mut from = 0;
+        let mut orig = top;
+        let mut pieces = 0;
+        let appeal = |i: usize, pieces: usize, avoid: bool| {
+            if i == 0 {
+                Appeal::Last
+            } else if avoid {
+                Appeal::Avoid
+            } else if pieces == 0 && i < orphans || n - i < widows {
+                Appeal::Orphans
+            } else {
+                Appeal::Perfect
+            }
+        };
+        let mut waiting = loose.into_iter().peekable();
+        while i <= n {
+            // To, co wyjęte z wierszy, zaczyna się na wysokości wiersza, przy którym stoi.
+            let limit = if i < n { lines[i].0 } else { f32::MAX };
+            while let Some(c) = waiting.next_if(|&c| self.tree.boxes[c].y - self.float_top(c) < limit - EPS) {
+                self.loose(c, cur, orig, x, corner, oy)?;
+            }
+            let Some(&(y, h)) = lines.get(i) else { break };
+            let avoid = self.flows.cx.avoid;
+            let mut pos = At { y: cur.y + y - orig, ..cur };
+            if y - orig > EPS && i > 0 {
+                pos = self.below_floats(cur, oy + y);
+            }
+            let stuck = self.at_top(cur) && pos.y - cur.y <= EPS;
+            let chosen = i > from && self.flows.spots.contains(&(id, i));
+            if !stuck && (chosen || h > self.room(pos) + EPS) {
+                let mut to = i;
+                if !chosen {
+                    self.short(pos.port, h - self.room(pos));
+                    let mut best = if i == from && pieces > 0 { Appeal::Last } else { appeal(i, pieces, avoid) };
+                    for j in (from + 1..i).rev() {
+                        if appeal(j, pieces, avoid) > best {
+                            (to, best) = (j, appeal(j, pieces, avoid));
+                        }
+                    }
+                    if let Some((a, better)) = self.flows.cx.best
+                        && a > best
+                        && !self.flows.settled
+                    {
+                        return self.rewind(better);
+                    }
+                }
+                spots.truncate(to);
+                self.flows.cx.best = None;
+                cur = self.next_port(cur)?;
+                (i, from, pieces, orig) = (to, to, pieces + 1, lines[to].0);
+                pos = cur;
+            }
+            let (_, h) = lines[i];
+            // Miejsce przed tym wierszem wciąż może się przydać temu, co stoi dalej.
+            if i > from {
+                self.offer(appeal(i, pieces, avoid), (id, i));
+            }
+            spots.push(pos);
+            let f = &mut self.flows.list[self.flows.cx.flow];
+            f.tallest = f.tallest.max(h);
+            let y = lines[i].0;
+            while let Some(c) = waiting.next_if(|&c| self.tree.boxes[c].y - self.float_top(c) < y + h - EPS) {
+                self.loose(c, pos, y, x, corner, oy)?;
+            }
+            cur = At { y: pos.y + h, ..pos };
+            self.used(cur);
+            orig = y + h;
+            i += 1;
+        }
+        let flow = self.flows.cx.flow;
+        let shift = spots.iter().zip(&lines).map(|(&at, l)| {
+            let p = self.point(flow, at);
+            (p.0 + x - corner.0, p.1 - corner.1 - l.0)
+        });
+        let shift = shift.collect();
+        Ok(Done { at: cur, orig, margin: 0.0, lines: shift, ports: spots.iter().map(|s| s.port).collect() })
+    }
+
+    fn float_top(&self, id: Id) -> f32 {
+        if self.tree.is_float(id) { self.tree.boxes[id].margin.top } else { 0.0 }
+    }
+
+    /// Element pływający albo pozycjonowany między wierszami. `orig` to wysokość w pasku, której odpowiada `cur`.
+    fn loose(&mut self, c: Id, cur: At, orig: f32, x: f32, corner: (f32, f32), oy: f32) -> Res<()> {
+        let b = &self.tree.boxes[c];
+        let (cx, cy) = (b.x, b.y);
+        if self.tree.is_float(c) {
+            let at = At { y: cur.y + cy - b.margin.top - orig, ..cur };
+            self.float(c, at, x + cx, corner, oy + cy)?;
+        } else {
+            self.note(c, At { y: cur.y + cy - orig, ..cur }, x + cx, corner);
+        }
+        Ok(())
+    }
+
+    /// Rzędy elementów leżących obok siebie. Każdy element dzieli się niezależnie, a rząd kończy się z najdłuższym.
+    fn lanes(&mut self, id: Id, lanes: Vec<Vec<Band>>, start: At, x: f32, corner: (f32, f32), oy: f32) -> Res<Done> {
+        let top = self.content_top(id);
+        let mut done = Done { at: start, orig: top, margin: 0.0, lines: Vec::new(), ports: Vec::new() };
+        let outer = self.flows.cx.best;
+        for lane in lanes {
+            self.flows.cx.best = outer;
+            let (mut cur, mut orig, mut last, mut first) = (start, top, Break::Auto, true);
+            for band in lane {
+                let (mut before, mut after, mut head, mut least) = (Break::Auto, Break::Auto, 0.0f32, 0.0f32);
+                let mut trailing = 0.0f32;
+                for &c in &band.items {
+                    let (p, y) = (self.probe(c), self.tree.boxes[c].y - band.y);
+                    (before, after) = (join(before, p.before), join(after, p.after));
+                    (head, least) = (head.max(y + p.head), least.max(y + p.least));
+                    trailing = trailing.max(self.tree.boxes[c].margin.bottom);
+                }
+                let Some(&lead) = band.items.first() else { continue };
+                let between = join(last, before);
+                let (at, _) = if forces(between) && !first {
+                    self.flows.cx.best = None;
+                    (self.next_port(cur)?, true)
+                } else {
+                    let appeal = if first {
+                        Appeal::Last
+                    } else if avoids(between) {
+                        Appeal::Avoid
+                    } else {
+                        Appeal::Perfect
+                    };
+                    self.gate((lead, WHOLE), cur, band.y - orig, if appeal == Appeal::Perfect { head } else { least }, appeal)?
+                };
+                let best = self.flows.cx.best;
+                let mut end = self.advance(at, band.h)?;
+                for &c in &band.items {
+                    self.flows.cx.best = best;
+                    let b = &self.tree.boxes[c];
+                    let (cx, cy, ch, margin) = (b.x, b.y, b.h, b.margin.bottom);
+                    let from = self.advance(at, cy - band.y)?;
+                    let whole = self.advance(from, ch)?;
+                    let mut to = self.place(c, from, x + cx, corner, oy + cy)?;
+                    let spans = matches!(self.tree.boxes[c].kind, Kind::Cell { rowspan, .. } if rowspan > 1);
+                    if to > whole && !spans {
+                        to.y += margin.min(self.room(to).max(0.0));
+                        end = later(end, to);
+                    }
+                }
+                self.flows.cx.best = if end.port == at.port { best } else { None };
+                (cur, orig, last, first) = (end, band.y + band.h, after, false);
+                done.margin = trailing;
+            }
+            done.at = later(done.at, cur);
+            done.orig = done.orig.max(orig);
+        }
+        Ok(done)
+    }
+
+    /// Zapamiętuje podział flexa na rzędy. `row` mówi, czy elementy rzędu stoją obok siebie.
+    pub(crate) fn note_bands(&mut self, id: Id, lines: Vec<Vec<Id>>, row: bool) {
+        let band = |items: Vec<Id>| {
+            let edges = |c: &Id| (&self.tree.boxes[*c].y, &self.tree.boxes[*c]);
+            let y = items.iter().map(edges).map(|(y, b)| y - b.margin.top).fold(f32::INFINITY, f32::min);
+            let end = items.iter().map(edges).map(|(y, b)| y + b.h + b.margin.bottom).fold(y, f32::max);
+            Band { y, h: end - y, items }
+        };
+        let mut lanes: Vec<Vec<Band>> = if row {
+            vec![lines.into_iter().map(band).collect()]
+        } else {
+            lines.into_iter().map(|l| l.into_iter().map(|c| band(vec![c])).collect()).collect()
+        };
+        lanes.iter_mut().for_each(|l| l.sort_by(|a, b| a.y.total_cmp(&b.y)));
+        self.flows.bands.insert(id, lanes);
+    }
+
+    /// Miejsce dla elementu, który stoi bezpośrednio w ciągu, np. na szerokość wszystkich kolumn niżej.
+    pub(crate) fn settle(&mut self, id: Id, cur: At, gap: f32) -> Res<At> {
+        let p = self.probe(id);
+        self.gate((id, WHOLE), cur, gap, p.head, Appeal::Perfect).map(|r| r.0)
+    }
+
+    // --- Zapis ---
+
+    /// Przepisuje plan do drzewa.
+    pub(crate) fn commit(&mut self) {
+        for e in std::mem::take(&mut self.flows.plan) {
+            self.flows.places.insert(e.id, (e.flow, e.at));
+            let b = &mut self.tree.boxes[e.id];
+            (b.x, b.y) = e.rel;
+            let Some(split) = e.split else { continue };
+            b.h = split.h;
+            if b.kind == Kind::Lines {
+                self.move_lines(e.id, &split.lines);
+            }
+            if split.pieces.len() > 1 {
+                self.tree.pieces.insert(e.id, split.pieces);
+            }
+        }
+    }
+
+    pub(crate) fn move_lines(&mut self, id: Id, by: &[(f32, f32)]) {
+        let mut lines = std::mem::take(&mut self.tree.boxes[id].lines);
+        for (l, &(dx, dy)) in lines.iter_mut().zip(by) {
+            l.shift(&mut self.tree.boxes, dx, dy);
+        }
+        self.tree.boxes[id].lines = lines;
+    }
+}

@@ -1,7 +1,7 @@
 //! Co leży pod punktem. Korzysta z tej samej kolejności co malowanie, więc wygrywa to, co widać na wierzchu.
 
 use crate::{
-    list::{Draw, IDENTITY, List},
+    list::{Draw, IDENTITY, List, part_of},
     raster::invert,
     shape::Rect,
 };
@@ -47,7 +47,11 @@ impl List {
             match target {
                 Target::Box { id, clip } => {
                     let (b, at) = (&tree.boxes[id as usize], local(clip));
-                    if b.style.visible && b.style.pointer_events && Rect::new(b.x, b.y, b.w, b.h).holds(at) && self.uncovered(clip, p) {
+                    let inside = || match tree.pieces.get(&(id as Id)) {
+                        Some(pieces) => pieces.iter().any(|p| part_of(b, p).holds(at)),
+                        None => Rect::new(b.x, b.y, b.w, b.h).holds(at),
+                    };
+                    if b.style.visible && b.style.pointer_events && inside() && self.uncovered(clip, p) {
                         best = Some(Hit { id: id as Id, lines: None, at, clip });
                     }
                 }
