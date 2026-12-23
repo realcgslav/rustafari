@@ -41,10 +41,12 @@ fn selektory() {
         "p:nth-last-child(2)", "p:last-of-type", "p:not(.x)", ":is(.x, .c)", ":where(p)", "[data-x]", "[data-x='foo BAR' i]", "[data-x~=bar]",
         "[data-x^=Foo]", "[data-x$=bar]", "[data-x*='o b']", "p:has(b)", "p:has(> b)", "p:has(+ span)", "div:not(p) > p", "body .b #t", "p:not(:first-child, .x)",
         "[title]", "P.c", ".\\63", "html:root p", "p/**/.c", ":is(:unknown, p)", "div:lang(en) p",
+        "div:has(> p > b) .c", "div:has(p + p b) .c", "div:has(> p + p) .c", "p:has(~ span)",
     ];
     let miss = [
         "p:first-child", "span", "div + p", "p > p", ".c .d", "p:nth-child(odd)", "[data-x=foo]", "p:empty", "p:not(.c)", "p:has(i)", "p:hover", "p::before",
         ":is()", "p:only-child", "p, :unknown", "p >", "a:visited", "b #t", "p:has(~ p)",
+        "div:has(> b) .c", ".c:has(p b)", ".c:has(+ span b)", "div:has(> span b) .c",
     ];
     for s in hit {
         assert_eq!(style(html, &format!("{s} {{ color: lime }}")).color, LIME, "powinien trafić: {s}");
@@ -272,6 +274,18 @@ fn cechy_fontu() {
     assert_eq!(of("letter-spacing:1px;font-feature-settings:'liga'"), "liga0 clig0 dlig0 hlig0 calt0 liga1", "autor ma ostatnie słowo");
     assert_eq!(of("letter-spacing:0"), "");
 
+    // Nazwane odmiany znaków. Każda rodzina ma własne nazwy, a liczy się pierwsza, która je podaje.
+    let named = |css: &str| {
+        let rules = "@font-feature-values 'Inter', B { @styleset { ladne: 2 14; } @character-variant { a: 3 2; b: 5 } @swash { x: 1 } } @font-feature-values C { @styleset { ladne: 7 } }";
+        of(&format!("font-family:A,inter,C;{css}}}{rules} x{{"))
+    };
+    assert_eq!(named("font-variant-alternates:styleset(ladne)"), "ss021 ss141");
+    assert_eq!(named("font-variant-alternates:character-variant(a, b) historical-forms swash(x)"), "hist1 cv032 cv051 swsh1");
+    assert_eq!(named("font-variant-alternates:styleset(inne)"), "");
+    assert_eq!(named("font-variant-alternates:styleset(ladne) styleset(ladne)"), "", "powtórzona funkcja to błąd");
+    assert_eq!(named("font-variant-alternates:styleset(ladne);font-variant:normal"), "");
+    assert_eq!(named("font-variant-alternates:styleset(ladne);font-family:Z,C"), "ss071");
+
     let s = style("<p id=t>x</p>", "p{font:italic small-caps 600 condensed 16px/1.5 Arial;font-variation-settings:'opsz' 20,'wght' 1.5e2;font-synthesis:style}");
     assert_eq!((s.font_stretch, s.font_weight, s.italic), (75.0, 600, true));
     assert_eq!(s.rare.variant_caps.as_ref().map(|l| l.len()), Some(1));
@@ -440,4 +454,53 @@ fn efekty_i_ksztalty() {
     assert!(matches!(r("filter: hue-rotate(90deg)").filter.as_deref(), Some([Filter::Matrix(_)])));
     // Skrót `border` zeruje obraz ramki.
     assert!(r("border-image: url(a.png) 1; border: 1px solid").border_image.is_none());
+}
+
+/// Styl elementu o identyfikatorze `t` w dokumencie z cieniami. `lime` oznacza, że wygrała właściwa reguła.
+#[test]
+fn style_w_cieniu() {
+    let color = |page: &str, inside: &str, light: &str, shadow: &str| {
+        let doc = rf_html::parse(&format!("<!doctype html><x-a id=h class=k><template shadowrootmode=open>{shadow}</template>{light}</x-a>"));
+        let sheet = |s: &str| vec![Rc::new(Sheet::parse(s.to_owned()))];
+        let mut c = Cascade::new(sheet(page), (1000.0, 800.0), doc.quirks);
+        let host = doc.all_descendants(NodeId::ROOT).find(|&n| doc.shadow(n).is_some()).unwrap();
+        c.add_shadow(doc.shadow(host).unwrap(), sheet(inside));
+        let t = doc.all_descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("t")).unwrap_or(host);
+        let mut chain: Vec<NodeId> = [t].into_iter().chain(doc.flat_ancestors(t)).filter(|&n| n != NodeId::ROOT).collect();
+        chain.reverse();
+        let mut style: Option<Rc<Style>> = None;
+        for n in chain {
+            style = Some(c.style(&doc, n, style.as_ref(), &State::default()));
+        }
+        style.unwrap().color
+    };
+    let deep = "<p id=t class=c part='a b'></p>";
+    let cases = [
+        // Style nie przeciekają w żadną stronę, ale dziedziczą się przez granicę.
+        ("p { color: red }", "p { color: lime }", "", deep),
+        ("p { color: lime }", "p { color: red }", "<p id=t>", "<slot></slot>"),
+        ("x-a { color: lime }", "", "", deep),
+        ("", "slot { color: lime }", "<p id=t>", "<slot></slot>"),
+        // Gospodarz.
+        ("", ":host { color: lime }", "", ""),
+        ("", ":host(.k) { color: lime } :host(.z), x-a, .k, :host.k { color: red }", "", ""),
+        ("x-a { color: lime }", ":host { color: red }", "", ""),
+        ("x-a { color: red !important }", ":host { color: lime !important }", "", ""),
+        ("", ":host(.k) .c { color: lime } .k .c { color: red } :host(.z) > .c { color: red }", "", deep),
+        ("", ":host { > .c { color: lime } }", "", deep),
+        ("", ":host-context(body) .c { color: lime } :host-context(ul) .c { color: red }", "", deep),
+        (":host, :host p { color: red }", "p { color: lime }", "", deep),
+        ("", ":host:has(.c) p { color: lime } :host:has(b) p, :host(:has(.c)) p { color: red }", "", deep),
+        // Treść w slocie.
+        ("", ":has-slotted { color: lime } slot[name]:has-slotted { color: red }", "<p id=t>", "<slot name=a></slot><slot></slot>"),
+        ("", "slot::slotted(.c) { color: lime } ::slotted(b), .c { color: red }", "<p id=t class=c>", "<slot></slot>"),
+        ("p { color: lime }", "::slotted(p) { color: red }", "<p id=t>", "<slot></slot>"),
+        ("", "[name=a]::slotted(*) { color: red } [name=b]::slotted(*) { color: lime }", "<p id=t slot=b>", "<slot name=a></slot><slot name=b></slot>"),
+        // Części udostępnione na zewnątrz.
+        ("x-a::part(a) { color: lime }", "#t { color: red }", "", deep),
+        ("x-a::part(a b) { color: lime } x-a::part(c), .z::part(a) { color: red }", "", "", deep),
+    ];
+    for (i, (page, inside, light, shadow)) in cases.into_iter().enumerate() {
+        assert_eq!(color(page, inside, light, shadow), LIME, "przypadek {i}");
+    }
 }

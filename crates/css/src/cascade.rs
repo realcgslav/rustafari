@@ -2,8 +2,9 @@
 
 use crate::{
     color::Color,
+    font,
     lexer::{Lexer, Token},
-    selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State},
+    selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
     style::{self, BorderStyle, Clear, ContainerType, Context, Display, Float, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
@@ -18,6 +19,7 @@ use std::{
 
 #[derive(Clone, Copy)]
 struct Entry {
+    /// Miejsce arkusza w jego zasięgu.
     sheet: u32,
     rule: u32,
     selector: u32,
@@ -64,14 +66,40 @@ impl Index {
     }
 }
 
+/// Arkusze jednego drzewa: przeglądarki, dokumentu albo cienia. Takie same komponenty mają wspólny zasięg.
+struct Scope {
+    /// Numery arkuszy w kolejności kaskady.
+    sheets: Vec<u32>,
+    layer_rank: Vec<Vec<u32>>,
+    /// Osobno dla elementów i dla każdego pseudoelementu, bo tych reguł jest niewiele.
+    index: FastMap<(Via, Option<Pseudo>), Index>,
+    /// Selektory zależne od stanu, np. z `:hover`. Zwykle jest ich niewiele.
+    dynamic: Vec<(Via, Entry)>,
+}
+
+/// Zasięg arkuszy przeglądarki, który obejmuje każde drzewo.
+const BROWSER: usize = 0;
+const DOCUMENT: usize = 1;
+
 /// Trafiona reguła: pochodzenie, warstwa, waga selektora i miejsce. Pola są w kolejności pierwszeństwa.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Hit {
-    author: bool,
+    origin: Origin,
     layer: u32,
     specificity: u32,
-    sheet: u32,
+    /// Miejsce arkusza w zasięgu, a na końcu jego numer.
+    place: u32,
     rule: u32,
+    sheet: u32,
+}
+
+/// Zwykła deklaracja z zewnątrz komponentu wygrywa z tą z jego cienia, a `!important` odwrotnie.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    Browser,
+    Inside,
+    Own,
+    Outside,
 }
 
 /// Klucz współdzielenia: rodzic, trafione reguły, style zapisane w samym elemencie i bity rozmiaru kontenera.
@@ -108,17 +136,15 @@ pub struct Container {
 pub type Containers = FastMap<NodeId, Container>;
 
 pub struct Cascade {
-    /// Liczba arkuszy przeglądarki na początku listy.
-    own: u32,
     /// Pierwszy arkusz to style domyślne przeglądarki.
     sheets: Vec<Rc<Sheet>>,
-    /// Osobno dla elementów i dla każdego pseudoelementu, bo tych reguł jest niewiele.
-    index: FastMap<Option<Pseudo>, Index>,
-    /// Selektory zależne od stanu, np. z `:hover`. Zwykle jest ich niewiele.
-    dynamic: Vec<Entry>,
+    scopes: Vec<Scope>,
+    /// Zasięgi korzeni cienia, które mają własne arkusze.
+    shadows: FastMap<NodeId, usize>,
     /// Filtry przodków na bieżącej ścieżce w drzewie: element i filtr dla jego dzieci.
     path: Vec<(NodeId, Ancestors)>,
-    layer_rank: Vec<Vec<u32>>,
+    /// Nazwy odmian znaków z `@font-feature-values`.
+    named: Vec<font::Named>,
     pub viewport: (f32, f32),
     /// Mierzy krój, gdy styl używa jednostek w rodzaju `ch`. Bez niej liczą się typowe proporcje.
     pub measure: Option<Measure>,
@@ -147,10 +173,9 @@ impl Cascade {
         if quirks == Quirks::Full {
             sheets.push(QUIRKS.with(Rc::clone));
         }
-        let own = sheets.len();
-        sheets.extend(author);
+        // Rejestracja zmiennych działa w całym dokumencie, a w cieniu specyfikacja ją pomija.
         let (mut unshared, mut initial) = (FastMap::default(), HashMap::new());
-        for p in sheets.iter().flat_map(|s: &Rc<Sheet>| &s.properties) {
+        for p in author.iter().flat_map(|s| &s.properties) {
             if p.inherits { unshared.remove(&p.name) } else { unshared.insert(p.name.clone(), ()) };
             match &p.initial {
                 Some(v) => initial.insert(p.name.clone(), v.clone()),
@@ -160,36 +185,70 @@ impl Cascade {
         let mut c = Cascade {
             containers: Containers::default(),
             unshared,
-            layer_rank: layer_ranks(&sheets),
-            own: own as u32,
-            sheets,
-            index: FastMap::default(),
-            dynamic: Vec::new(),
+            sheets: Vec::new(),
+            scopes: Vec::new(),
+            shadows: FastMap::default(),
             path: Vec::new(),
+            named: Vec::new(),
             viewport,
             measure: None,
             top: Rc::default(),
             shared: FastMap::default(),
             root: Rc::new(Style { vars: Rc::new(initial), ..Style::default() }),
         };
-        c.build_index();
+        c.scope(sheets);
+        c.scope(author);
         c
     }
 
-    fn build_index(&mut self) {
-        for (si, sheet) in self.sheets.iter().enumerate() {
+    /// Dodaje arkusze, które działają tylko w cieniu o korzeniu `root`.
+    pub fn add_shadow(&mut self, root: NodeId, sheets: Vec<Rc<Sheet>>) {
+        let numbers: Option<Vec<u32>> = sheets.iter().map(|s| self.number(s)).collect();
+        let known = numbers.and_then(|n| self.scopes[DOCUMENT + 1..].iter().position(|s| s.sheets == n));
+        let scope = known.map_or_else(|| self.scope(sheets), |i| DOCUMENT + 1 + i);
+        self.shadows.insert(root, scope);
+    }
+
+    fn number(&self, sheet: &Rc<Sheet>) -> Option<u32> {
+        self.sheets.iter().position(|s| Rc::ptr_eq(s, sheet)).map(|i| i as u32)
+    }
+
+    fn scope(&mut self, sheets: Vec<Rc<Sheet>>) -> usize {
+        let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Vec::new() };
+        for (si, sheet) in sheets.into_iter().enumerate() {
+            self.named.extend(sheet.feature_values());
             for (ri, rule) in sheet.rules.iter().enumerate() {
                 if !sheet.applies(rule, self.viewport) {
                     continue;
                 }
                 for (i, sel) in rule.selectors.iter().enumerate() {
                     let entry = Entry { sheet: si as u32, rule: ri as u32, selector: i as u32 };
-                    self.index.entry(sel.pseudo).or_default().add(sel, entry);
+                    scope.index.entry((sel.via(), sel.pseudo)).or_default().add(sel, entry);
                     if sel.is_dynamic() {
-                        self.dynamic.push(entry);
+                        scope.dynamic.push((sel.via(), entry));
                     }
                 }
             }
+            scope.sheets.push(self.number(&sheet).unwrap_or(self.sheets.len() as u32));
+            if scope.sheets.last() == Some(&(self.sheets.len() as u32)) {
+                self.sheets.push(sheet);
+            }
+        }
+        self.scopes.push(scope);
+        self.scopes.len() - 1
+    }
+
+    /// Zasięg, którego arkusze widzą element w podany sposób.
+    fn scope_of(&self, doc: &Document, n: NodeId, via: Via) -> Option<usize> {
+        let of = |root: NodeId| if root == NodeId::ROOT { Some(DOCUMENT) } else { self.shadows.get(&root).copied() };
+        if !doc.has_shadows() {
+            return (via == Via::Own).then_some(DOCUMENT);
+        }
+        match via {
+            Via::Own => of(doc.scope(n)),
+            Via::Host => of(doc.shadow(n)?),
+            Via::Slotted => of(doc.scope(doc.assigned_slot(n)?)),
+            Via::Part => of(doc.scope(doc.host(doc.scope(n))?)),
         }
     }
 
@@ -197,10 +256,11 @@ impl Cascade {
     /// i po niej mówi dokładnie, które elementy zmieniły reguły, więc resztą strony nie trzeba się zajmować.
     pub fn dynamic_hits(&self, doc: &Document, touched: &[NodeId], state: &State) -> Vec<(u32, NodeId)> {
         let mut out = Vec::new();
-        for (i, e) in self.dynamic.iter().enumerate() {
-            let sel = &self.sheets[e.sheet as usize].rules[e.rule as usize].selectors[e.selector as usize];
+        let all = self.scopes.iter().enumerate().flat_map(|(s, scope)| scope.dynamic.iter().map(move |(via, e)| (s, *via, scope.sheets[e.sheet as usize], e)));
+        for (i, (scope, via, sheet, e)) in all.enumerate() {
+            let sel = &self.sheets[sheet as usize].rules[e.rule as usize].selectors[e.selector as usize];
             let mut test = |n: NodeId| {
-                if doc.element_name(n).is_some() && sel.matches(doc, n, state) {
+                if doc.element_name(n).is_some() && (scope == BROWSER || self.scope_of(doc, n, via) == Some(scope)) && sel.matches(doc, n, state) {
                     out.push((i as u32, n));
                 }
             };
@@ -208,10 +268,10 @@ impl Cascade {
                 match sel.reach(doc, n, state) {
                     None => {}
                     Some(Reach::Own) => test(n),
-                    Some(Reach::Descendants) => doc.descendants(n).for_each(&mut test),
-                    Some(Reach::Siblings) => doc.descendants(doc.parent(n).unwrap_or(n)).for_each(&mut test),
+                    Some(Reach::Descendants) => doc.all_descendants(n).for_each(&mut test),
+                    Some(Reach::Siblings) => doc.all_descendants(doc.parent(n).unwrap_or(n)).for_each(&mut test),
                     Some(Reach::Document) => {
-                        doc.descendants(NodeId::ROOT).for_each(&mut test);
+                        doc.all_descendants(NodeId::ROOT).for_each(&mut test);
                         break;
                     }
                 }
@@ -230,7 +290,7 @@ impl Cascade {
 
     /// Filtr przodków elementu. Przy przejściu w głąb drzewa kosztuje jeden krok.
     fn ancestors(&mut self, doc: &Document, n: NodeId) -> Ancestors {
-        let Some(parent) = doc.parent(n).filter(|&p| p != NodeId::ROOT) else {
+        let Some(parent) = doc.parent(n).filter(|&p| doc.element_name(p).is_some()) else {
             self.path.clear();
             return Ancestors::default();
         };
@@ -257,15 +317,25 @@ impl Cascade {
     /// Trafione reguły w kolejności rosnącego pierwszeństwa zwykłych deklaracji.
     fn matching(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: &Style, state: &State) -> Vec<Hit> {
         let filter = self.ancestors(doc, n);
-        let Some(index) = self.index.get(&pseudo) else { return Vec::new() };
         let mut out = Vec::new();
-        for e in index.candidates(doc, n) {
-            let rule = &self.sheets[e.sheet as usize].rules[e.rule as usize];
-            let sel = &rule.selectors[e.selector as usize];
-            let sheet = &self.sheets[e.sheet as usize];
-            if filter.may_match(sel) && sel.matches(doc, n, state) && sheet.tests(rule.condition).all(|t| self.test(sheet, t, doc, n, pseudo, parent, state)) {
-                let layer = rule.layer.map_or(u32::MAX, |l| self.layer_rank[e.sheet as usize][l as usize]);
-                out.push(Hit { author: e.sheet >= self.own, layer, specificity: sel.specificity, sheet: e.sheet, rule: e.rule });
+        let mut collect = |scope: usize, via: Via, origin: Origin| {
+            let scope = &self.scopes[scope];
+            let Some(index) = scope.index.get(&(via, pseudo)) else { return };
+            for e in index.candidates(doc, n) {
+                let sheet = scope.sheets[e.sheet as usize];
+                let source = &self.sheets[sheet as usize];
+                let rule = &source.rules[e.rule as usize];
+                let sel = &rule.selectors[e.selector as usize];
+                if (via != Via::Own || filter.may_match(sel)) && sel.matches(doc, n, state) && source.tests(rule.condition).all(|t| self.test(source, t, doc, n, pseudo, parent, state)) {
+                    let layer = rule.layer.map_or(u32::MAX, |l| scope.layer_rank[e.sheet as usize][l as usize]);
+                    out.push(Hit { origin, layer, specificity: sel.specificity, place: e.sheet, rule: e.rule, sheet });
+                }
+            }
+        };
+        collect(BROWSER, Via::Own, Origin::Browser);
+        for (via, origin) in [(Via::Own, Origin::Own), (Via::Host, Origin::Inside), (Via::Slotted, Origin::Inside), (Via::Part, Origin::Outside)] {
+            if let Some(scope) = self.scope_of(doc, n, via) {
+                collect(scope, via, origin);
             }
         }
         out.sort_unstable();
@@ -397,14 +467,14 @@ impl Cascade {
             let sheet = &self.sheets[m.sheet as usize];
             push(list, sheet.source(), sheet.decls(&sheet.rules[m.rule as usize]), important);
         };
-        let author = matched.partition_point(|m| !m.author);
+        let author = matched.partition_point(|m| m.origin == Origin::Browser);
         matched[..author].iter().for_each(|m| rules(&mut decls, m, false));
         let own = decls.len();
         push(&mut decls, hints, &hint_decls, false);
         matched[author..].iter().for_each(|m| rules(&mut decls, m, false));
         push(&mut decls, inline, &inline_decls, false);
         let mut important: Vec<_> = matched[author..].iter().collect();
-        important.sort_by_key(|m| std::cmp::Reverse(m.layer)); // Stabilne: w warstwie zostaje zwykła kolejność.
+        important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
         important.into_iter().for_each(|m| rules(&mut decls, m, true));
         push(&mut decls, inline, &inline_decls, true);
         matched[..author].iter().for_each(|m| rules(&mut decls, m, true));
@@ -501,6 +571,7 @@ impl Cascade {
                 _ => {}
             }
         }
+        s.collect_features(&self.named);
         finish(&mut s);
         s
     }
@@ -526,7 +597,6 @@ fn monospace_size(s: &mut Style, parent: &Style) {
 
 /// Zależności między właściwościami, które CSS rozstrzyga po kaskadzie.
 fn finish(s: &mut Style) {
-    s.collect_features();
     for (w, st) in [
         (&mut s.border_top_width, s.border_top_style),
         (&mut s.border_right_width, s.border_right_style),

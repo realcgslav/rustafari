@@ -1,0 +1,361 @@
+//! Szybkie testy silnika: język, obiekty wbudowane, API gospodarza i wrogie wejście.
+//! Pełną zgodność mierzy `examples/test262.rs`.
+
+use rf_js::{HostClass, JsResult, ObjId, PropKey, Value, Vm};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+fn run(src: &str) -> String {
+    let mut vm = Vm::new();
+    vm.set_deadline(Some(Instant::now() + Duration::from_secs(20)));
+    // Gęste odśmiecanie wykrywa wartości, o których zapomniał silnik.
+    vm.set_gc_stress(true);
+    text(&mut vm, src)
+}
+fn text(vm: &mut Vm, src: &str) -> String {
+    let r = vm.eval(src, "t.js").and_then(|v| {
+        let h = vm.handle(v);
+        vm.run_microtasks()?;
+        vm.to_text(h.get(vm))
+    });
+    r.unwrap_or_else(|e| vm.describe(e).message)
+}
+#[track_caller]
+fn check(list: &[(&str, &str)]) {
+    for (src, want) in list {
+        assert_eq!(run(src), *want, "{src}");
+    }
+}
+
+#[test]
+fn skladnia() {
+    check(&[
+        ("let {a, b: [c = 5, ...d], ...r} = {a: 1, b: [, 2, 3], x: 7, y: 8}; [a, c, d, JSON.stringify(r)].join('|')", "1|5|2,3|{\"x\":7,\"y\":8}"),
+        ("class A { #x = 1; static n = 0; get x() { return this.#x } set x(v) { this.#x = v } static { A.n = 4 } } let a = new A; a.x += 2; a.x + A.n", "7"),
+        ("class A { f() { return 'A' } } class B extends A { f() { return super.f() + 'B' } } new B().f()", "AB"),
+        ("function* g() { const x = yield 1; yield x * 2 } const i = g(); i.next(); i.next(21).value", "42"),
+        ("let s = ''; for (const [k, v] of new Map([['a', 1], ['b', 2]])) s += k + v; s", "a1b2"),
+        ("let f = []; for (let i = 0; i < 3; i++) f.push(() => i); f.map(g => g()).join()", "0,1,2"),
+        ("let o = null; `${o?.a.b.c} ${o ?? 'brak'} ${2 ** 10} ${10n ** 20n}`", "undefined brak 1024 100000000000000000000"),
+        ("a: for (let i = 0; ; i++) { for (;;) { if (i > 2) break a; continue a } } 'ok'", "ok"),
+        ("function f() { try { return 'a' } finally { f.x = 'b' } } f() + f.x", "ab"),
+        ("typeof niema + (() => { try { x; let x } catch (e) { return e.name } })()", "undefinedReferenceError"),
+        ("(function () { return typeof this }).call(1) + (function () { 'use strict'; return typeof this }).call(1)", "objectnumber"),
+        ("var x = 1; { function x2() {} } typeof x2 + eval('var y = 3; x + y')", "function4"),
+        ("let l = []; { using a = { [Symbol.dispose]() { l.push('a') } }; l.push('b') } l.join()", "b,a"),
+        ("class P { #m() { return 1 } t() { return eval('this.#m()') } } new P().t()", "1"),
+        ("((a, b = a, ...c) => a + b + c.length)(1, undefined, 2, 3)", "4"),
+        ("x = 1 +;", "SyntaxError: Unexpected token ';'"),
+    ]);
+}
+
+#[test]
+fn wbudowane() {
+    check(&[
+        ("[3, 1, 10, 2].sort() + '|' + [3, 1, 10].sort((a, b) => a - b)", "1,10,2,3|1,3,10"),
+        ("Object.entries({b: 1, a: 2, 1: 3}).join(';')", "1,3;b,1;a,2"),
+        ("JSON.stringify({a: [1, {b: undefined}], d: new Date(0), t: 'ż\\n'}, null, 1)", "{\n \"a\": [\n  1,\n  {}\n ],\n \"d\": \"1970-01-01T00:00:00.000Z\",\n \"t\": \"ż\\n\"\n}"),
+        ("JSON.parse('{\"a\": [1, 2, {\"b\": null}]}').a[2].b", "null"),
+        ("'2024-05-17'.replace(/(?<r>\\d+)-(?<m>\\d+)-(?<d>\\d+)/u, '$<d>.$<m>.$<r>')", "17.05.2024"),
+        ("[...'aXbXc'.matchAll(/x/gi)].map(m => m.index).join()", "1,3"),
+        ("/(?<=\\$)\\d+(?!\\.)/.exec('cena $42 zł')[0]", "42"),
+        ("'zażółć'.toUpperCase().normalize('NFD').length", "9"),
+        ("(0.1 + 0.2) + ' ' + (1234.5678).toFixed(2) + ' ' + (255).toString(16) + ' ' + 1e21", "0.30000000000000004 1234.57 ff 1e+21"),
+        ("new Uint8Array(new Uint16Array([0x1234]).buffer).join() + new Float32Array([0.1])[0]", "52,180.10000000149011612"),
+        ("new Proxy({}, { get: (t, k) => k + '!' }).abc", "abc!"),
+        ("Reflect.ownKeys({b: 1, [Symbol.iterator]: 2, 0: 3}).length", "3"),
+        ("structured = Object.groupBy([1, 2, 3], x => x % 2 ? 'n' : 'p'); structured.n.join()", "1,3"),
+        ("let w = new WeakMap, k = {}; w.set(k, 5); w.get(k) + [...new Set([1, 1, 2])].length", "7"),
+        ("new Intl.NumberFormat('pl-PL', {style: 'currency', currency: 'PLN'}).format(1234567.5)", "1\u{a0}234\u{a0}567,50\u{a0}zł"),
+        ("new Date(Date.UTC(2024, 1, 29, 12)).toISOString()", "2024-02-29T12:00:00.000Z"),
+        ("Symbol('x').toString() + Symbol.for('a').description", "Symbol(x)a"),
+    ]);
+}
+
+#[test]
+fn obietnice() {
+    let mut vm = Vm::new();
+    vm.set_gc_stress(true);
+    let src = "var l = [];
+        (async () => { l.push(1); await null; l.push(4); try { await Promise.reject(new Error('x')) } catch (e) { l.push(e.message) } })();
+        Promise.resolve().then(() => l.push(5));
+        l.push(2);
+        Promise.all([1, Promise.resolve(2)]).then(v => l.push('w' + v));
+        (async () => { for await (const x of (async function* () { yield 7 })()) l.push(x) })();
+        l.push(3);";
+    vm.eval(src, "t.js").unwrap();
+    vm.run_microtasks().unwrap();
+    let mut l = text(&mut vm, "l.sort().join()");
+    assert_eq!(l, "1,2,3,4,5,7,w1,2,x");
+    vm.eval("Promise.reject(new RangeError('nikt nie łapie')); 0", "t.js").unwrap();
+    vm.run_microtasks().unwrap();
+    let lost = vm.take_rejections();
+    assert_eq!(lost.len(), 1);
+    let v = lost[0].1.get(&vm);
+    l = vm.to_text(v).unwrap();
+    assert_eq!(l, "RangeError: nikt nie łapie");
+}
+
+#[test]
+fn moduly() {
+    let mut vm = Vm::new();
+    let a = vm.compile_module("import def, { n, inc } from './b.js'; inc(); globalThis.w = def + n; export * from './b.js';", "a.js").unwrap();
+    assert_eq!(vm.module_requests(a), [("./b.js".to_string(), String::new())]);
+    let b = vm.compile_module("export let n = 1; export function inc() { n++ } export default 'd'", "b.js").unwrap();
+    vm.set_module_deps(a, &[b]);
+    let p = vm.run_module(a).unwrap();
+    vm.run_microtasks().unwrap();
+    assert!(matches!(vm.promise_result(p), Some(Ok(_))));
+    assert_eq!(text(&mut vm, "w"), "d2");
+}
+
+/// Lista jak `NodeList`: indeksy, `length` i nazwy.
+struct Lista;
+impl HostClass for Lista {
+    fn exotic(&self) -> bool {
+        true
+    }
+    fn get(&self, vm: &mut Vm, this: ObjId, key: PropKey) -> JsResult<Option<Value>> {
+        let list = vm.host_data::<Vec<String>>(this).cloned().unwrap_or_default();
+        let hit = match key.as_index() {
+            Some(i) => list.get(i as usize).cloned(),
+            None => {
+                let name = vm.key_text(key);
+                list.into_iter().find(|x| *x == name)
+            }
+        };
+        Ok(hit.map(|s| vm.string(s)))
+    }
+    fn set(&self, vm: &mut Vm, this: ObjId, key: PropKey, value: Value) -> JsResult<bool> {
+        let s = vm.to_text(value)?;
+        match (key.as_index(), vm.host_data_mut::<Vec<String>>(this)) {
+            (Some(i), Some(list)) if (i as usize) < list.len() => list[i as usize] = s,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+    fn keys(&self, vm: &mut Vm, this: ObjId) -> JsResult<Vec<PropKey>> {
+        let n = vm.host_data::<Vec<String>>(this).map_or(0, |l| l.len());
+        Ok((0..n as u32).map(PropKey::index).collect())
+    }
+    fn writable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn obiekty_gospodarza() {
+    let mut vm = Vm::new();
+    vm.set_gc_stress(true);
+    let (_, proto) = vm.define_class("Lista", 0, None, |vm, _| Err(vm.type_error("Illegal constructor")));
+    vm.define_accessor(proto, "length", |vm, a| Ok(Value::int(vm.host_data::<Vec<String>>(a.this).map_or(0, |l| l.len()) as i32)), None);
+    let o = vm.new_host_object(Rc::new(Lista), proto, Box::new(vec!["a".to_string(), "b".to_string()]));
+    let g = vm.global();
+    vm.define_value(g, "lista", o.into(), true);
+    for (src, want) in [
+        ("lista.length + lista[0] + lista.b + lista[5]", "2abundefined"),
+        ("lista[1] = 'c'; [].map.call(lista, x => x + x).join()", "aa,cc"),
+        ("Object.keys(lista).join() + (1 in lista) + (2 in lista)", "0,1truefalse"),
+        ("lista.inne = 5; lista.inne + ' ' + (lista instanceof Lista) + ' ' + lista", "5 true [object Lista]"),
+        ("new Lista()", "TypeError: Illegal constructor"),
+        ("let s = 0; for (let i = 0; i < 100; i++) s += lista[i % 2].length; s", "100"),
+    ] {
+        assert_eq!(text(&mut vm, src), want, "{src}");
+    }
+}
+
+#[test]
+fn uchwyty_i_pamiec() {
+    let mut vm = Vm::new();
+    let v = vm.eval("({ a: 1, cykl: null })", "t.js").unwrap();
+    let h = vm.handle(v);
+    let w = vm.weak_handle(v.as_obj().unwrap());
+    vm.scope(|vm| vm.collect_garbage());
+    assert!(w.get(&vm).is_some());
+    drop(h);
+    // Wartości z końca `eval` żyją do końca zakresu gospodarza.
+    let w = vm.scope(|vm| {
+        let o = vm.object();
+        vm.weak_handle(o)
+    });
+    vm.collect_garbage();
+    assert!(w.get(&vm).is_none());
+    // Cykle i domknięcia nie mogą zostawać.
+    let make = "for (let i = 0; i < 20000; i++) { let a = { t: [i] }, b = { a, f: () => a }; a.b = b }";
+    vm.scope(|vm| vm.eval(make, "t.js").map(|_| ()).unwrap());
+    vm.collect_garbage();
+    let one = vm.stats();
+    for _ in 0..5 {
+        vm.scope(|vm| vm.eval(make, "t.js").map(|_| ()).unwrap());
+    }
+    vm.collect_garbage();
+    let many = vm.stats();
+    assert!(many.objects <= one.objects + 16, "{one:?} {many:?}");
+    assert!(many.envs <= one.envs + 16, "{one:?} {many:?}");
+}
+
+#[test]
+fn bledy_ze_stosem() {
+    let mut vm = Vm::new();
+    let e = vm.eval("function a() {\n  null.x;\n}\nfunction b() { a() }\nb();", "s.js").unwrap_err();
+    let i = vm.describe(e);
+    assert_eq!(i.message, "TypeError: Cannot read properties of null (reading 'x')");
+    assert_eq!((i.file.as_str(), i.line), ("s.js", 2));
+    assert!(i.stack.contains("at a (s.js:2:") && i.stack.contains("at b (s.js:4:"), "{}", i.stack);
+    let cb = vm.eval("(x) => { throw x }", "s.js").unwrap();
+    let e = vm.call_function(cb, Value::UNDEFINED, &[Value::int(5)]).unwrap_err();
+    assert_eq!(e.value().as_int(), Some(5));
+}
+
+/// Kod, który nigdy sam nie wróci albo chce zająć wszystko.
+#[test]
+fn limity() {
+    let mut vm = Vm::new();
+    vm.set_memory_limit(64 << 20);
+    for src in [
+        "for (;;);",
+        "try { for (;;); } catch { } finally { for (;;); }",
+        "while (true) { try { for (;;) [].concat([1]) } catch (e) {} }",
+        "/(a*)*b/.test('a'.repeat(50)) ; for (;;);",
+        "let a = []; for (;;) a.push({ a: [1, 2, 3] })",
+        "let s = 'x'; for (;;) s += s + 'y'",
+        "Array.from({ length: 1e15 })",
+        "new Array(4e9).fill(1).join()",
+        "[].sort.call({ length: 2 ** 53 - 1 })",
+        "'x'.repeat(2 ** 28).padEnd(2 ** 29).split('')",
+        "10n ** 10n ** 10n",
+        "function f() { f() } f()",
+        "let p = {}; for (let i = 0; i < 1e5; i++) p = [p]; JSON.stringify(p)",
+        "let q = []; for (let i = 0; i < 1e5; i++) q = [q]; q.flat(Infinity); String(q)",
+        "let o = {}; o.toString = () => '' + o; '' + o",
+        "new Proxy({}, new Proxy({}, { get(t, k, r) { return r[k] } })).x",
+        "let r = Promise.resolve(); (function f() { r.then(f) })()",
+        "new RegExp('(?:' .repeat(1e5) + ')'.repeat(1e5))",
+        "eval('['.repeat(1e6))",
+        "eval('a?'.repeat(1e5))",
+        "eval('x' + '=>x'.repeat(1e5))",
+        "eval('-'.repeat(1e6) + '1')",
+        "eval('1' + '+1'.repeat(1e6))",
+        "eval('`${'.repeat(1e5))",
+        "eval('if(1)'.repeat(1e5) + ';')",
+        "eval('class A extends '.repeat(1e4))",
+    ] {
+        let start = Instant::now();
+        vm.set_deadline(Some(start + Duration::from_millis(300)));
+        let r = vm.scope(|vm| vm.eval(src, "zly.js").map(|_| ()).and_then(|_| vm.run_microtasks().map(|_| ())));
+        vm.set_deadline(None);
+        if let Err(e) = r {
+            vm.describe(e);
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?} {}", start.elapsed(), &src[..src.len().min(60)]);
+        vm.collect_garbage();
+        // Po przerwaniu silnik dalej działa.
+        assert_eq!(text(&mut vm, "1 + 1"), "2");
+        let mut fresh = Vm::new();
+        std::mem::swap(&mut vm, &mut fresh);
+        vm.set_memory_limit(64 << 20);
+    }
+}
+
+/// Przerwanie opróżnia kolejkę: inaczej łańcuch mikrozadań bez końca wróciłby
+/// przy następnym zadaniu gospodarza.
+#[test]
+fn przerwane_mikrozadania() {
+    let mut vm = Vm::new();
+    let src = "var n = 0, r = Promise.resolve(); for (let i = 0; i < 3; i++) r.then(function f() { n++; r.then(f) })";
+    vm.eval(src, "t.js").unwrap();
+    vm.set_deadline(Some(Instant::now()));
+    assert!(vm.run_microtasks().is_err_and(|e| e.is_termination()));
+    assert!(!vm.has_microtasks());
+    vm.set_deadline(None);
+    assert_eq!(text(&mut vm, "let m = n; r.then(() => n = 'ok'); m < 3"), "true");
+    assert_eq!(text(&mut vm, "n"), "ok");
+}
+
+/// Ile rund losowych prób; `RF_JS_PROBY` wydłuża je przy ręcznym sprawdzaniu.
+fn rounds(n: usize) -> usize {
+    std::env::var("RF_JS_PROBY").ok().and_then(|s| s.parse().ok()).unwrap_or(n)
+}
+
+/// Losowe wzorce, napisy JSON, daty i liczby.
+#[test]
+fn losowe_dane() {
+    const BITS: &[&str] = &[
+        "a", "b", "(", ")", "(?:", "(?=", "(?<!", "(?<n>", "\\k<n>", "\\1", "[", "]", "[^", "-", "&&", "--", "\\q{ab|c}", "\\p{L}", "\\b", "\\d",
+        "*", "+?", "{2,}", "{0,3}?", "|", "^", "$", ".", "\\u{1F600}", "\\ud83d", "\\", "/", "ż", "\u{1F600}", "{", "}", "\"", ":", ",", "1e9", "0", "-1",
+        "true", "null", "2024-", "T", "Z", "+01:00", " ", "GMT", "Jan", ".5", "\n",
+    ];
+    let src = "s => { let n = 0;
+        for (const f of ['', 'i', 'gu', 'v', 'msy', 'iu']) try { 'aabab żŻ1\\u{1F600}\\ud83d'.replace(new RegExp(s, f), '$&$1$<n>'); n++ } catch (e) { if (!(e instanceof SyntaxError)) throw e }
+        try { JSON.parse(s) } catch (e) { if (!(e instanceof SyntaxError)) throw e }
+        Date.parse(s); Number(s); parseFloat(s); parseInt(s, 36); s.normalize('NFKD').localeCompare(s); encodeURIComponent(s.toWellFormed()); s.split(/(?:)/u); return n }";
+    let mut vm = Vm::new();
+    let f = vm.eval(src, "los.js").unwrap();
+    let f = vm.handle(f);
+    let mut seed = 0xD1B54A32D192ED03u64;
+    for _ in 0..rounds(3000) {
+        let mut s = String::new();
+        for _ in 0..1 + seed % 12 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            s += BITS[(seed >> 8) as usize % BITS.len()];
+        }
+        vm.set_deadline(Some(Instant::now() + Duration::from_millis(200)));
+        vm.scope(|vm| {
+            let (f, a) = (f.get(vm), vm.string(s.as_str()));
+            if let Err(e) = vm.call_function(f, Value::UNDEFINED, &[a])
+                && !e.is_termination()
+            {
+                panic!("{s:?}: {}", vm.describe(e).message);
+            }
+        });
+    }
+}
+
+/// Ucięte i przestawione źródła: błąd składni tak, panika nie.
+#[test]
+fn uszkodzone_zrodla() {
+    let src = include_str!("silnik.js");
+    let mut vm = Vm::new();
+    assert_eq!(text(&mut vm, src), "ok");
+    let mut seed = 0x9E3779B97F4A7C15u64;
+    let mut rnd = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let b = src.as_bytes();
+    for i in 0..rounds(3000) {
+        let mut s = b.to_vec();
+        match i % 4 {
+            0 => s.truncate(rnd(b.len())),
+            1 => {
+                let (x, y) = (rnd(b.len()), rnd(b.len()));
+                s.drain(x.min(y)..x.max(y));
+            }
+            2 => {
+                let (x, n, at) = (rnd(b.len()), rnd(40), rnd(b.len()));
+                let part = b[x..(x + n).min(b.len())].to_vec();
+                s.splice(at..at, part);
+            }
+            _ => {
+                for _ in 0..3 {
+                    let (x, y) = (rnd(b.len()), rnd(b.len()));
+                    s[x] = b[y];
+                }
+            }
+        }
+        let s = String::from_utf8_lossy(&s);
+        vm.set_deadline(Some(Instant::now() + Duration::from_millis(50)));
+        vm.scope(|vm| {
+            let _ = vm.eval(&s, "u.js").map_err(|e| vm.describe(e));
+            let _ = vm.run_microtasks();
+        });
+        if i % 50 == 0 {
+            vm = Vm::new();
+        }
+    }
+}
+

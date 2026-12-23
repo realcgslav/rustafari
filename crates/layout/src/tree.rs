@@ -273,9 +273,8 @@ impl Builder<'_> {
                 self.boxes[id].style = placeholder.unwrap_or(style.clone());
             }
         } else {
-            let mut child = self.doc.first_child(n);
-            while let Some(c) = child {
-                child = self.doc.next(c);
+            let doc = self.doc;
+            for c in doc.flat_children(n) {
                 match self.doc.data(c) {
                     NodeData::Text(_) => {
                         let id = self.text(Some(c), style, self.doc.text(c).unwrap());
@@ -485,7 +484,7 @@ impl Builder<'_> {
         if let Some(list) = &s.quotes {
             return list.get(self.quotes.min(list.len().saturating_sub(1))).map_or("".into(), |(a, b)| pick(a, b));
         }
-        let lang = std::iter::successors(Some(n), |&n| self.doc.parent(n)).find_map(|n| self.doc.attr(n, "lang")).unwrap_or_default().to_ascii_lowercase();
+        let lang = std::iter::successors(Some(n), |&n| self.doc.flat_parent(n)).find_map(|n| self.doc.attr(n, "lang")).unwrap_or_default().to_ascii_lowercase();
         let pairs = match lang.split('-').next().unwrap_or_default() {
             "pl" => ["„", "”", "«", "»"],
             "de" | "cs" | "sk" => ["„", "“", "‚", "‘"],
