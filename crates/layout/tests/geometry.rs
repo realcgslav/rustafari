@@ -43,6 +43,10 @@ fn bloki_i_marginesy() {
         "<table style='border-collapse:collapse'><td id=a style='border:4px solid;padding:0;width:50px'>x<td id=b style='border:2px solid;padding:0;width:50px'>x</table>",
         &[("a", [2., 2., 54., 24.]), ("b", [56., 2., 53., 24.])],
     );
+    // Spacje wewnątrz `nowrap` liczą się do najmniejszej szerokości, a końcowa nie.
+    check("<div style='width:0;white-space:nowrap'><div id=a style='width:min-content'><b>aa</b> i <b>aa</b> </div></div>", &[("a", [0., 0., 30.02, 20.])]);
+    // Obraz z `max-width` w procentach nie narzuca minimum.
+    check("<div style='display:flex;width:50px'><div id=a><img width=60 height=60 style='max-width:100%;display:block'></div><div id=b style='flex:0 0 20px'></div></div>", &[("a", [0., 0., 30., 60.])]);
     // Margines dziecka zostaje w elemencie siatki albo flexa, nawet gdy dziecko jest puste.
     check("<div style='display:grid'><div id=a><div style='margin:24px 0'></div></div></div>", &[("a", [0., 0., 800., 24.])]);
     check("<div style='display:flex'><div id=a><p id=b style='margin:10px 0'>x</p></div></div>", &[("a", [0., 0., 5., 40.]), ("b", [0., 10., 5., 20.])]);

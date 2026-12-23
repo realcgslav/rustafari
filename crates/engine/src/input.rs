@@ -198,7 +198,7 @@ impl Page {
     /// Wciśnięcie lewego przycisku. `clicks` to liczba szybkich kliknięć w tym samym miejscu.
     pub fn press(&mut self, at: (f32, f32), clicks: u8, mods: Mods) -> Option<Act> {
         self.glide = None;
-        if let Some(bar) = self.all_bars().into_iter().find(|b| b.track.holds(at)) {
+        if let Some(bar) = self.bar_at(at) {
             let (start, long) = if bar.axis == 0 { (bar.thumb.x0, bar.thumb.w()) } else { (bar.thumb.y0, bar.thumb.h()) };
             let grab = axis(at, bar.axis) - start;
             // Kliknięcie w tor obok suwaka przenosi go środkiem pod wskaźnik.
@@ -316,7 +316,7 @@ impl Page {
     /// Kształt wskaźnika nad ostatnim położeniem myszy.
     pub fn cursor(&self) -> Cursor {
         let Some(at) = self.mouse else { return Cursor::Default };
-        if self.all_bars().iter().any(|b| b.track.holds(at)) {
+        if self.bar_at(at).is_some() {
             return Cursor::Default;
         }
         let (Some(hit), Some((tree, _))) = (self.hit(at), &self.view) else { return Cursor::Default };
@@ -673,6 +673,21 @@ impl Page {
         }
         self.settle();
         moved
+    }
+
+    /// Suwak pod wskaźnikiem. Pudełko zakryte innym elementem nie oddaje swojego.
+    fn bar_at(&self, at: (f32, f32)) -> Option<Bar> {
+        let (tree, list) = self.view.as_ref()?;
+        let bar = self.all_bars().into_iter().find(|b| b.track.holds(at))?;
+        let Some(n) = bar.target else { return Some(bar) };
+        let hit = self.hit(at)?;
+        let mut clip = hit.clip as usize;
+        let mut inside = tree.boxes[hit.id].node == Some(n);
+        while clip != 0 && !inside {
+            inside = matches!(&list.clips[clip].motion, Motion::Scroll(s) if tree.boxes[s.id].node == Some(n));
+            clip = list.clips[clip].parent as usize;
+        }
+        inside.then_some(bar)
     }
 
     /// Suwaki okna i przewijanych pudełek, od wierzchu.

@@ -519,7 +519,7 @@ impl Page {
 
     /// Rozmiar treści, nie mniejszy niż okno.
     pub(crate) fn extent(&self) -> (f32, f32) {
-        let (w, h) = self.view.as_ref().map_or((0.0, 0.0), |v| (if v.1.sideways { v.1.width } else { 0.0 }, v.1.height));
+        let (w, h) = self.view.as_ref().map_or((0.0, 0.0), |v| (if v.1.free[0] { v.1.width } else { 0.0 }, if v.1.free[1] { v.1.height } else { 0.0 }));
         // Ułamek piksela to błąd zaokrągleń, a nie treść do przewinięcia.
         (if w > self.size.0 + 1.0 { w } else { self.size.0 }, h.max(self.size.1))
     }

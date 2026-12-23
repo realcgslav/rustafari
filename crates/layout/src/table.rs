@@ -403,10 +403,11 @@ impl Layout<'_> {
         }
         for multi in [false, true] {
             for (c, h) in g.cells.iter().zip(&content).filter(|(c, _)| (c.rows > 1) == multi) {
+                let least = self.specified_height(c.id, None).unwrap_or(0.0);
                 let b = &self.tree.boxes[c.id];
                 let shift = if b.style.vertical_align == VAlign::Baseline { above[c.row] - b.baseline.unwrap_or(0.0) } else { 0.0 };
                 let have: f32 = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * (c.rows - 1) as f32;
-                heights[c.row + c.rows - 1] += (h + shift - have).max(0.0);
+                heights[c.row + c.rows - 1] += ((h + shift).max(least) - have).max(0.0);
             }
         }
         let gaps = 2.0 * g.edge.1 + g.gap.1 * (g.rows.len() - 1) as f32;

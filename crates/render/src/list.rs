@@ -66,8 +66,8 @@ pub struct List {
     /// Rozmiar przewijanej treści.
     pub width: f32,
     pub height: f32,
-    /// Czy strona pozwala przewijać się na boki.
-    pub sideways: bool,
+    /// Czy strona pozwala się przewijać w poziomie i w pionie.
+    pub free: [bool; 2],
     pub(crate) targets: Vec<Target>,
 }
 
@@ -101,6 +101,8 @@ struct Builder<'a> {
     page: Id,
     /// Pozycjonowane części tabel ze wspólnymi krawędziami. Ich tło zakrywa linie, więc trzeba je tam powtórzyć.
     ruled: HashMap<Id, Id>,
+    /// Przewijane pudełka, których suwaki czekają na koniec bieżącego kontekstu.
+    late: Vec<Id>,
 }
 
 pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
@@ -110,7 +112,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         fonts,
         images,
         replaced,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, width: 0.0, height: 0.0, sideways: true, targets: Vec::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, width: 0.0, height: 0.0, free: [true; 2], targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
         level: vec![None; n],
@@ -118,6 +120,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         canvas: None,
         page: root,
         ruled: HashMap::new(),
+        late: Vec::new(),
     };
     for &table in tree.rules.keys() {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
@@ -136,7 +139,8 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     }
     // `overflow` strony pochodzi z `<html>`, a gdy ten go nie ustawia, z `<body>`.
     b.page = [root].into_iter().chain(tree.boxes[root].children.first().copied()).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
-    b.list.sideways = !matches!(tree.boxes[b.page].style.overflow_x, Overflow::Hidden | Overflow::Clip);
+    let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
+    b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
     b.prepare(root, (0, 0, 0), None, false, Rect::default());
     b.context(root);
     b.list
@@ -197,18 +201,16 @@ impl Builder<'_> {
                 // Tekst pola nie wchodzi na jego boczne dopełnienie, bo tam bywają ikony.
                 (shape.rect.x0, shape.rect.x1) = (shape.rect.x0 + b.padding.left, end.0);
             }
-            let moves = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+            // Ukryte i ściśnięte pudełko nie ma suwaków, choć jego treść się nie mieści.
+            let usable = s.visible && !field && shape.rect.w() > 16.0 && shape.rect.h() > 16.0;
+            let moves = |o: Overflow| usable && matches!(o, Overflow::Auto | Overflow::Scroll);
             let motion = if s.overflow_x == Overflow::Clip && !field {
                 Motion::None
             } else {
                 let content = if field { (shape.rect.x1, shape.rect.y1) } else { end };
-                Motion::Scroll(Scroll { id, user: (moves(s.overflow_x) && !field, moves(s.overflow_y) && !field), offset: (0.0, 0.0), content, thumbs: [None; 2] })
+                Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), offset: (0.0, 0.0), content, thumbs: [None; 2] })
             };
             inner = self.list.clip(shape, inner, motion);
-            if moves(s.overflow_x) || moves(s.overflow_y) {
-                // Przewijana treść maluje się jako całość, żeby suwak leżał na jej wierzchu.
-                self.level[id].get_or_insert(0);
-            }
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
         let pad = if inner != clip { (b.padding.right, b.padding.bottom) } else { (0.0, 0.0) };
@@ -221,8 +223,18 @@ impl Builder<'_> {
             self.list.extend(inner, 0.0, l.y + l.h + if field { 0.0 } else { pad.1 });
         }
         if pad != (0.0, 0.0) {
-            for c in b.children.iter().map(|&c| &self.tree.boxes[c]).filter(|c| c.style.position == Position::Static || c.style.position == Position::Relative) {
-                self.list.extend(inner, 0.0, c.y + c.h + c.margin.bottom + pad.1);
+            let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+            let axis = |start: &Size, end: &Size, base: f32| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
+            for c in b.children.iter().map(|&c| &self.tree.boxes[c]) {
+                // Liczy się miejsce w przepływie, bez przesunięcia z `position: relative`.
+                let (dx, dy) = match c.style.position {
+                    Position::Absolute | Position::Fixed => continue,
+                    Position::Relative => (axis(&c.style.left, &c.style.right, b.w), axis(&c.style.top, &c.style.bottom, b.h)),
+                    _ => (0.0, 0.0),
+                };
+                // W zwykłym bloku prawy margines bywa pomijany, bo szerokość jest już wyznaczona.
+                let right = if matches!(b.kind, Kind::Flex | Kind::Grid) { c.margin.right } else { 0.0 };
+                self.list.extend(inner, c.x - dx + c.w + right + pad.0, c.y - dy + c.h + c.margin.bottom + pad.1);
             }
         }
         let abs = if positioned && !plain || layer { inner } else { abs };
@@ -271,15 +283,17 @@ impl Builder<'_> {
         self.list.items.push(Item { clip, draw });
     }
 
-    /// Suwaki przewijanego pudełka. Ich położenie ustala `List::settle`.
+    /// Suwaki przewijanego pudełka, malowane po jego treści. Ich położenie ustala `List::settle`.
     fn thumbs(&mut self, id: Id) {
+        let s = &self.tree.boxes[id].style;
+        let clip = if layered(s) && id != self.tree.root { 0 } else { self.clip_of[id] };
         let found = self.list.clips.iter().position(|c| matches!(&c.motion, Motion::Scroll(s) if s.id == id));
         let Some(i) = found else { return };
         for axis in 0..2 {
             let Motion::Scroll(s) = &self.list.clips[i].motion else { return };
             if [s.user.0, s.user.1][axis] && self.list.room(i)[axis] > 1.0 {
                 let at = self.list.items.len();
-                self.push(self.clip_of[id], Draw::Fill(Shape::default(), Color { r: 110, g: 110, b: 110, a: 150 }));
+                self.push(clip, Draw::Fill(Shape::default(), Color { r: 110, g: 110, b: 110, a: 150 }));
                 if let Motion::Scroll(s) = &mut self.list.clips[i].motion {
                     s.thumbs[axis] = Some(at);
                 }
@@ -309,7 +323,7 @@ impl Builder<'_> {
         let mut above = Vec::new();
         self.collect(id, &mut above);
         above.sort_by_key(|c| c.0);
-        let (start, first) = (self.list.items.len(), self.list.targets.len());
+        let (start, first, late) = (self.list.items.len(), self.list.targets.len(), self.late.len());
         let s = self.tree.boxes[id].style.clone();
         let layer = layered(&s) && id != self.tree.root;
         if layer {
@@ -327,6 +341,9 @@ impl Builder<'_> {
         for &(_, c) in &above[split..] {
             self.stacked(c);
         }
+        for c in self.late.split_off(late) {
+            self.thumbs(c);
+        }
         if layer {
             let new = masked(&s).then(|| self.paint_mask(id, &s));
             let last = self.list.items.len();
@@ -339,12 +356,7 @@ impl Builder<'_> {
 
     fn stacked(&mut self, id: Id) {
         let s = &self.tree.boxes[id].style;
-        let scrolls = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
-        let bars = scrolls(s.overflow_x) || scrolls(s.overflow_y);
         if s.z_index.is_some() || layered(s) { self.context(id) } else { self.atomic(id) }
-        if bars && id != self.page {
-            self.thumbs(id);
-        }
     }
 
     fn atomic(&mut self, id: Id) {
@@ -356,6 +368,17 @@ impl Builder<'_> {
         self.blocks(id);
         self.floats(id);
         self.inlines(id);
+    }
+
+    fn inlines(&mut self, id: Id) {
+        self.contents(id);
+        let s = &self.tree.boxes[id].style;
+        let scrolls = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+        if id == self.page || !(scrolls(s.overflow_x) || scrolls(s.overflow_y)) {
+            return;
+        }
+        // Elementy malowane osobno zakryłyby suwak, więc czeka on wtedy na koniec kontekstu.
+        if self.holds[id].0 { self.late.push(id) } else { self.thumbs(id) }
     }
 
     fn blocks(&mut self, id: Id) {
@@ -412,7 +435,7 @@ impl Builder<'_> {
         }
     }
 
-    fn inlines(&mut self, id: Id) {
+    fn contents(&mut self, id: Id) {
         let tree = self.tree;
         let b = &tree.boxes[id];
         self.paint_marker(id);

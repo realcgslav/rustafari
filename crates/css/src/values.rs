@@ -89,6 +89,15 @@ enum Math {
     Len(Len),
 }
 
+/// Wartość bez procentów i to, czy jest długością.
+fn scalar(m: Math) -> Option<(f32, bool)> {
+    match m {
+        Math::Num(n) => Some((n, false)),
+        Math::Len(Len::Linear { px, pct: 0.0 }) => Some((px, true)),
+        Math::Len(_) => None,
+    }
+}
+
 /// Kursor po tokenach wartości. Białe znaki pomija sam.
 #[derive(Clone)]
 pub struct Cur<'a> {
@@ -308,6 +317,8 @@ impl<'a> Cur<'a> {
         }
         let (name, mut args) = self.function()?;
         let name = name.to_ascii_lowercase();
+        let step = if name == "round" { args.one_of(&[("nearest", 0), ("up", 1), ("down", 2), ("to-zero", 3)]) } else { None };
+        args.comma();
         if name == "calc" || name == "-webkit-calc" {
             let v = args.sum()?;
             return args.done().then_some(v);
@@ -325,6 +336,28 @@ impl<'a> Cur<'a> {
                 Math::Num(n) => Some(Math::Num(n.abs())),
                 Math::Len(l) => pick(vec![Math::Len(l.clone()), Math::Len(l.mul(-1.0))], false),
             },
+            "sign" => scalar(list.pop()?).map(|(v, _)| Math::Num(if v == 0.0 { 0.0 } else { v.signum() })),
+            "sqrt" | "exp" => match list.pop()? {
+                Math::Num(n) => Some(Math::Num(if name == "exp" { n.exp() } else { n.sqrt() })),
+                _ => None,
+            },
+            "round" | "mod" | "rem" | "pow" | "hypot" => {
+                let b = if list.len() == 1 && name == "round" { Math::Num(1.0) } else { list.pop()? };
+                let ((a, len), (b, same)) = (scalar(list.pop()?)?, scalar(b)?);
+                let q = a / b;
+                let v = match (name.as_str(), step) {
+                    ("pow", _) if !len => a.powf(b),
+                    ("pow", _) => return None,
+                    ("hypot", _) => a.hypot(b),
+                    ("mod", _) => a - b * q.floor(),
+                    ("rem", _) => a % b,
+                    (_, Some(1)) => q.ceil() * b,
+                    (_, Some(2)) => q.floor() * b,
+                    (_, Some(3)) => q.trunc() * b,
+                    _ => (q + 0.5).floor() * b,
+                };
+                (len == same && v.is_finite()).then_some(if len { Math::Len(Len::px(v)) } else { Math::Num(v) })
+            }
             _ => None,
         }
     }
@@ -422,6 +455,9 @@ mod tests {
             ("calc(100% - 2rem)", 168.0),
             ("calc((1px + 2px) * 3 - -1px)", 10.0),
             ("calc(100vw / 4)", 250.0),
+            ("round(260px * 1.1, 10px)", 290.0),
+            ("round(down, 29px, 10px)", 20.0),
+            ("calc(mod(17px, 5px) + rem(-17px, 5px) + 1px * pow(2, 3))", 8.0),
             ("min(50%, 30px)", 30.0),
             ("clamp(10px, 80%, 90px)", 90.0),
             ("max(1px, calc(10% + min(5px, 50%)))", 25.0),
