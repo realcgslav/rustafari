@@ -2,7 +2,7 @@
 
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::NodeId;
-use rf_layout::{Frag, Kind, Tree, layout};
+use rf_layout::{Frag, Kind, Natural, Tree, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -11,7 +11,7 @@ fn page(html: &str) -> (rf_dom::Document, Tree) {
     let doc = rf_html::parse(&format!("<!doctype html><style>body{{margin:0;font:10px/20px Arial}}</style>{html}"));
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
-    let natural = |n: NodeId| doc.is_html(n, "img").then_some((200.0, 100.0));
+    let natural = |n: NodeId| doc.is_html(n, "img").then_some(Natural::fixed(200.0, 100.0));
     let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural)).unwrap();
     (doc, tree)
 }
@@ -38,6 +38,14 @@ fn line_texts(html: &str) -> Vec<usize> {
 fn bloki_i_marginesy() {
     check("<div id=a style='width:50%;padding:10px;border:5px solid;height:40px'></div>", &[("a", [0., 0., 430., 70.])]);
     check("<div id=a style='width:50%;padding:10px;border:5px solid;box-sizing:border-box;margin:0 auto'></div>", &[("a", [200., 0., 400., 30.])]);
+    // Wspólna krawędź: szersza wygrywa, a komórki dostają po połowie. Liczby zmierzone w Chromium.
+    check(
+        "<table style='border-collapse:collapse'><td id=a style='border:4px solid;padding:0;width:50px'>x<td id=b style='border:2px solid;padding:0;width:50px'>x</table>",
+        &[("a", [2., 2., 54., 24.]), ("b", [56., 2., 53., 24.])],
+    );
+    // Margines dziecka zostaje w elemencie siatki albo flexa, nawet gdy dziecko jest puste.
+    check("<div style='display:grid'><div id=a><div style='margin:24px 0'></div></div></div>", &[("a", [0., 0., 800., 24.])]);
+    check("<div style='display:flex'><div id=a><p id=b style='margin:10px 0'>x</p></div></div>", &[("a", [0., 0., 5., 40.]), ("b", [0., 10., 5., 20.])]);
     // Marginesy sąsiadów łączą się, a ujemne odejmują.
     check("<p style='margin:20px 0'>a<p id=b style='margin:30px 0'>b<p id=c style='margin:-10px 0'>c", &[("b", [0., 70., 800., 20.]), ("c", [0., 110., 800., 20.])]);
     // Margines pierwszego dziecka wychodzi poza rodzica, chyba że rodzic ma dopełnienie.
@@ -68,6 +76,9 @@ fn wiersze() {
     assert_eq!(line_texts("<div style='width:50px'>aaaa aaaa aaaa</div>"), [9, 4]);
     assert_eq!(line_texts("<div style='width:30px'>aaaa <b>aa</b>aaaa</div>"), [4, 6]);
     assert_eq!(line_texts("<div style='width:30px;white-space:nowrap'>aaaa aaaa</div>"), [9]);
+    // O łamaniu między elementami decyduje wspólny przodek, a nie `nowrap` samych elementów.
+    assert_eq!(line_texts("<style>i{white-space:nowrap}</style><div style='width:30px'><i>aa aa</i> <i>aa aa</i></div>"), [5, 5]);
+    assert_eq!(line_texts("<div style='width:30px;white-space:nowrap'>aaaa <b style='white-space:normal'>aa aa</b></div>"), [7, 2]);
     assert_eq!(line_texts("<pre style='margin:0'>a\n\nbb</pre>"), [1, 0, 2]);
     assert_eq!(line_texts("<div style='width:20px;overflow-wrap:anywhere'>aaaaaa</div>"), [3, 3]);
     assert_eq!(line_texts("  a   b <br> c "), [3, 1]);
@@ -134,7 +145,7 @@ fn tabele() {
     check(t, &[("t", [0., 0., 300., 70.]), ("a", [0., 0., 100., 20.]), ("b", [100., 0., 200., 20.]), ("c", [0., 20., 300., 50.])]);
     check("<table id=t><tr><td id=a>aaaa<td id=b>aa</table>", &[("a", [2., 2., 24.2, 22.]), ("b", [28.2, 2., 13.1, 22.]), ("t", [0., 0., 43.4, 26.])]);
     check("<table cellspacing=0 cellpadding=0><tr><td id=a rowspan=2>a<td style='height:30px'>b<tr><td id=d style='height:40px'>c</table>", &[("a", [0., 0., 5.6, 70.]), ("d", [5.6, 30., 5.6, 40.])]);
-    check("<style>table{border-collapse:collapse}td{border:1px solid;padding:0;width:50px}</style><table id=t><tr><td id=a>a<td id=b>b</table>", &[("a", [0., 0., 52., 22.]), ("b", [51., 0., 52., 22.]), ("t", [0., 0., 103., 22.])]);
+    check("<style>table{border-collapse:collapse}td{border:1px solid;padding:0;width:50px}</style><table id=t><tr><td id=a>a<td id=b>b</table>", &[("a", [0.5, 0.5, 51., 21.]), ("b", [51.5, 0.5, 51., 21.]), ("t", [0., 0., 103., 22.])]);
     check("<table id=t cellspacing=0 cellpadding=0 style='width:200px'><caption id=c>podpis</caption><tr><td id=a>x</table>", &[("c", [0., 0., 200., 20.]), ("a", [0., 20., 200., 20.])]);
     check("<table width=100% cellspacing=0 cellpadding=0><tr><td id=a width=25%>x<td id=b>y</table>", &[("a", [0., 0., 200., 20.]), ("b", [200., 0., 600., 20.])]);
 }

@@ -4,7 +4,12 @@ use crate::{
     block::Layout,
     tree::{Id, Kind},
 };
-use rf_css::style::{Display, Size, VAlign};
+use crate::tree::{Edges, Rule};
+use rf_css::{
+    Color, Paint, Style,
+    style::{BorderStyle, Display, Size, VAlign},
+};
+use std::rc::Rc;
 
 struct Cell {
     id: Id,
@@ -14,12 +19,72 @@ struct Cell {
     cols: usize,
 }
 
+/// Krawędź, która wygrała na jednym odcinku siatki.
+#[derive(Clone, Copy, PartialEq)]
+struct Line {
+    width: f32,
+    style: BorderStyle,
+    color: Color,
+}
+
+/// Wspólne krawędzie tabeli: pionowe (`cols + 1` na wiersz) i poziome (`cols` na linię).
+pub(crate) struct Rules {
+    cols: usize,
+    vertical: Vec<Option<Line>>,
+    horizontal: Vec<Option<Line>>,
+}
+
+impl Rules {
+    fn width(l: Option<Line>) -> f32 {
+        l.filter(|l| l.style != BorderStyle::Hidden).map_or(0.0, |l| l.width)
+    }
+
+    /// Wygrywa `hidden`, potem szerokość, potem styl. Przy remisie zostaje źródło podane wcześniej.
+    fn offer(slot: &mut Option<Line>, new: Option<Line>) {
+        let rank = |l: &Line| {
+            let style = match l.style {
+                BorderStyle::Double => 8,
+                BorderStyle::Solid => 7,
+                BorderStyle::Dashed => 6,
+                BorderStyle::Dotted => 5,
+                BorderStyle::Ridge => 4,
+                BorderStyle::Outset => 3,
+                BorderStyle::Groove => 2,
+                _ => 1,
+            };
+            (l.style == BorderStyle::Hidden, l.width, style)
+        };
+        if let Some(n) = new
+            && slot.as_ref().is_none_or(|old| rank(&n) > rank(old))
+        {
+            *slot = Some(n);
+        }
+    }
+}
+
+/// Krawędzie stylu w kolejności: góra, prawo, dół, lewo.
+fn sides(s: &Style) -> [Option<Line>; 4] {
+    let line = |width: f32, style: BorderStyle, color: Paint| match style {
+        BorderStyle::None => None,
+        BorderStyle::Hidden => Some(Line { width: 0.0, style, color: Color::TRANSPARENT }),
+        _ => (width > 0.0).then(|| Line { width, style, color: color.resolve(s.color) }),
+    };
+    [
+        line(s.border_top_width, s.border_top_style, s.border_top_color),
+        line(s.border_right_width, s.border_right_style, s.border_right_color),
+        line(s.border_bottom_width, s.border_bottom_style, s.border_bottom_color),
+        line(s.border_left_width, s.border_left_style, s.border_left_color),
+    ]
+}
+
 struct Grid {
     /// Wiersz i jego grupa.
     rows: Vec<(Id, Option<Id>)>,
     cells: Vec<Cell>,
     cols: usize,
-    /// Odstęp poziomy i pionowy. Przy wspólnych krawędziach jest ujemny, żeby obramowania się pokryły.
+    /// Zakres kolumn, które opisuje `<col>` albo `<colgroup>`.
+    columns: Vec<(Id, usize, usize)>,
+    /// Odstęp poziomy i pionowy.
     gap: (f32, f32),
     /// Odstęp od krawędzi tabeli.
     edge: (f32, f32),
@@ -37,51 +102,174 @@ impl Layout<'_> {
     fn table_grid(&mut self, id: Id) -> Grid {
         let s = self.tree.boxes[id].style.clone();
         let mut groups: Vec<Id> = self.tree.boxes[id].children.iter().copied().filter(|&c| self.tree.boxes[c].kind == Kind::RowGroup).collect();
-        // Nagłówek jest zawsze na górze, a stopka na dole.
-        groups.sort_by_key(|&g| match self.tree.boxes[g].style.display {
-            Display::HeaderGroup => 0,
-            Display::FooterGroup => 2,
-            _ => 1,
-        });
+        // Pierwszy nagłówek idzie na górę, a pierwsza stopka na dół. Kolejne to zwykłe grupy.
+        for (display, top) in [(Display::HeaderGroup, true), (Display::FooterGroup, false)] {
+            if let Some(i) = groups.iter().position(|&g| self.tree.boxes[g].style.display == display) {
+                let g = groups.remove(i);
+                groups.insert(if top { 0 } else { groups.len() }, g);
+            }
+        }
         let mut rows = Vec::new();
         for g in groups {
             rows.extend(self.tree.boxes[g].children.iter().filter(|&&r| self.tree.boxes[r].kind == Kind::Row).map(|&r| (r, Some(g))));
         }
         let mut cells = Vec::new();
         let mut taken: Vec<Vec<bool>> = vec![Vec::new(); rows.len()];
-        let mut border = (0.0f32, 0.0f32);
-        for (ri, (r, _)) in rows.iter().enumerate() {
+        for (ri, (r, group)) in rows.iter().enumerate() {
+            // Komórka nie wychodzi poza swoją grupę wierszy.
+            let left = rows[ri..].iter().take_while(|r| r.1 == *group).count();
             let mut col = 0;
             for &c in &self.tree.boxes[*r].children {
                 let Kind::Cell { colspan, rowspan } = self.tree.boxes[c].kind else { continue };
                 while taken[ri].get(col) == Some(&true) {
                     col += 1;
                 }
-                let span = rowspan.min(rows.len() - ri);
+                let span = rowspan.min(left);
                 for row in &mut taken[ri..ri + span] {
                     if row.len() < col + colspan {
                         row.resize(col + colspan, false);
                     }
                     row[col..col + colspan].fill(true);
                 }
-                let st = &self.tree.boxes[c].style;
-                border.0 = border.0.max(st.border_left_width).max(st.border_right_width);
-                border.1 = border.1.max(st.border_top_width).max(st.border_bottom_width);
                 cells.push(Cell { id: c, row: ri, col, rows: span, cols: colspan });
                 col += colspan;
             }
         }
-        let cols = taken.iter().map(Vec::len).max().unwrap_or(0);
-        let (gap, edge) = if s.border_collapse {
-            ((-border.0, -border.1), (-border.0.min(s.border_left_width), -border.1.min(s.border_top_width)))
-        } else {
-            (s.border_spacing, s.border_spacing)
+        let mut columns = Vec::new();
+        let mut at = 0;
+        for &c in &self.tree.boxes[id].children {
+            let Kind::Column { span } = self.tree.boxes[c].kind else { continue };
+            let from = at;
+            for &k in &self.tree.boxes[c].children {
+                let Kind::Column { span } = self.tree.boxes[k].kind else { continue };
+                columns.push((k, at, at + span));
+                at += span;
+            }
+            // `span` grupy działa tylko wtedy, gdy nie ma ona własnych kolumn.
+            at = if at == from { at + span } else { at };
+            columns.push((c, from, at));
+        }
+        let used = taken.iter().map(Vec::len).max().unwrap_or(0);
+        // Kolumny bez komórek liczą się tylko przy `table-layout: fixed`.
+        let cols = if s.table_fixed && s.width != Size::Auto { used.max(at) } else { used };
+        columns.iter_mut().for_each(|c| (c.1, c.2) = (c.1.min(cols), c.2.min(cols)));
+        let gap = if s.border_collapse { (0.0, 0.0) } else { s.border_spacing };
+        Grid { rows, cells, cols, columns, gap, edge: gap }
+    }
+
+    /// Rozstrzyga wspólne krawędzie wszystkich tabel z `border-collapse`. Nie zależą one od rozmiarów.
+    pub(crate) fn merge_borders(&mut self) {
+        for id in 0..self.tree.boxes.len() {
+            if self.tree.boxes[id].kind == Kind::Table && self.tree.boxes[id].style.border_collapse {
+                self.merge_table(id);
+            }
+        }
+    }
+
+    fn merge_table(&mut self, id: Id) {
+        let g = self.table_grid(id);
+        let (rows, cols) = (g.rows.len(), g.cols);
+        let mut r = Rules { cols, vertical: vec![None; rows * (cols + 1)], horizontal: vec![None; (rows + 1) * cols] };
+        // Obwód prostokąta: wiersze `a..b`, kolumny `c..d`. Od najważniejszego źródła do najmniej ważnego.
+        let mut around = |style: &Rc<Style>, (a, b): (usize, usize), (c, d): (usize, usize)| {
+            let [top, right, bottom, left] = sides(style);
+            for row in a..b {
+                Rules::offer(&mut r.vertical[row * (cols + 1) + c], left);
+                Rules::offer(&mut r.vertical[row * (cols + 1) + d], right);
+            }
+            for col in c..d {
+                Rules::offer(&mut r.horizontal[a * cols + col], top);
+                Rules::offer(&mut r.horizontal[b * cols + col], bottom);
+            }
         };
-        Grid { rows, cells, cols, gap, edge }
+        let style = |id: Id| &self.tree.boxes[id].style;
+        g.cells.iter().for_each(|c| around(style(c.id), (c.row, c.row + c.rows), (c.col, c.col + c.cols)));
+        g.rows.iter().enumerate().for_each(|(i, (row, _))| around(style(*row), (i, i + 1), (0, cols)));
+        let mut from = 0;
+        for group in g.rows.chunk_by(|a, b| a.1 == b.1) {
+            if let Some(gr) = group[0].1 {
+                around(style(gr), (from, from + group.len()), (0, cols));
+            }
+            from += group.len();
+        }
+        g.columns.iter().filter(|c| c.1 < c.2).for_each(|&(c, a, b)| around(style(c), (0, rows), (a, b)));
+        around(style(id), (0, rows), (0, cols));
+        // Wewnątrz komórki rozciągniętej na kilka pól nie ma krawędzi.
+        for c in &g.cells {
+            for row in c.row..c.row + c.rows {
+                (c.col + 1..c.col + c.cols).for_each(|line| r.vertical[row * (cols + 1) + line] = None);
+            }
+            for line in c.row + 1..c.row + c.rows {
+                (c.col..c.col + c.cols).for_each(|col| r.horizontal[line * cols + col] = None);
+            }
+        }
+        // Każda strona dostaje połowę najszerszego odcinka, który do niej przylega.
+        let widest = |l: &mut dyn Iterator<Item = Option<Line>>| l.map(Rules::width).fold(0.0, f32::max) / 2.0;
+        let half = |(a, b): (usize, usize), (c, d): (usize, usize)| Edges {
+            top: widest(&mut (c..d).map(|i| r.horizontal[a * cols + i])),
+            bottom: widest(&mut (c..d).map(|i| r.horizontal[b * cols + i])),
+            left: widest(&mut (a..b).map(|i| r.vertical[i * (cols + 1) + c])),
+            right: widest(&mut (a..b).map(|i| r.vertical[i * (cols + 1) + d])),
+        };
+        let mut edges: Vec<(Id, Edges)> = g.cells.iter().map(|c| (c.id, half((c.row, c.row + c.rows), (c.col, c.col + c.cols)))).collect();
+        edges.push((id, half((0, rows), (0, cols))));
+        for (id, e) in edges {
+            self.tree.boxes[id].merged = true;
+            self.merged.insert(id, e);
+        }
+        self.rules.insert(id, r);
+    }
+
+    /// Zamienia krawędzie na odcinki o znanym położeniu. `xs` i `ys` to linie siatki od rogu tabeli.
+    fn place_rules(&mut self, id: Id, xs: &[f32], ys: &[f32]) {
+        let Some(r) = self.rules.get(&id) else { return };
+        let (cols, rows) = (r.cols, ys.len() - 1);
+        let vertical = |row: usize, line: usize| r.vertical[row * (cols + 1) + line];
+        let mut out: Vec<Rule> = Vec::new();
+        let visible = |l: Option<Line>| l.filter(|l| l.style != BorderStyle::Hidden);
+        for line in 0..=cols {
+            let mut row = 0;
+            while row < rows {
+                let (l, from) = (vertical(row, line), row);
+                while row < rows && vertical(row, line) == l {
+                    row += 1;
+                }
+                if let Some(l) = visible(l) {
+                    out.push(Rule { x: xs[line] - l.width / 2.0, y: ys[from], w: l.width, h: ys[row] - ys[from], horizontal: false, style: l.style, color: l.color });
+                }
+            }
+        }
+        for line in 0..=rows {
+            // Na skrzyżowaniu linia pozioma sięga do zewnętrznej krawędzi najszerszej pionowej.
+            let reach = |c: usize| {
+                let near = [line.checked_sub(1), (line < rows).then_some(line)].into_iter().flatten();
+                near.map(|row| Rules::width(vertical(row, c))).fold(0.0, f32::max) / 2.0
+            };
+            let mut col = 0;
+            while col < cols {
+                let (l, from) = (r.horizontal[line * cols + col], col);
+                while col < cols && r.horizontal[line * cols + col] == l {
+                    col += 1;
+                }
+                if let Some(l) = visible(l) {
+                    let (x0, x1) = (xs[from] - reach(from), xs[col] + reach(col));
+                    out.push(Rule { x: x0, y: ys[line] - l.width / 2.0, w: x1 - x0, h: l.width, horizontal: true, style: l.style, color: l.color });
+                }
+            }
+        }
+        self.tree.rules.insert(id, out);
     }
 
     fn table_cols(&mut self, g: &Grid) -> Vec<Col> {
         let mut cols = vec![Col::default(); g.cols];
+        // Kolumna ma pierwszeństwo przed swoją grupą, a na liście stoi przed nią.
+        for (id, from, to) in g.columns.iter().rev() {
+            if let Size::Len(l) = &self.tree.boxes[*id].style.width {
+                for c in &mut cols[*from..*to] {
+                    *c = if l.has_percent() { Col { pct: l.resolve(1.0), ..Col::default() } } else { Col { max: l.resolve(0.0), fixed: true, ..Col::default() } };
+                }
+            }
+        }
         let mut order: Vec<&Cell> = g.cells.iter().collect();
         order.sort_by_key(|c| c.cols);
         for c in order {
@@ -136,15 +324,24 @@ impl Layout<'_> {
         let s = self.tree.boxes[id].style.clone();
         if s.table_fixed && s.width != Size::Auto {
             let mut w: Vec<Option<f32>> = vec![None; g.cols];
+            for (c, from, to) in g.columns.iter().rev() {
+                if let Size::Len(l) = &self.tree.boxes[*c].style.width {
+                    w[*from..*to].fill(Some(l.resolve(avail)));
+                }
+            }
             for c in g.cells.iter().filter(|c| c.row == 0) {
                 self.set_edges(c.id, avail);
                 if let Some(v) = self.specified_width(c.id, avail) {
-                    w[c.col..c.col + c.cols].fill(Some(v / c.cols as f32));
+                    let span = &mut w[c.col..c.col + c.cols];
+                    let gaps = g.gap.0 * (c.cols - 1) as f32;
+                    span.iter_mut().filter(|w| w.is_none()).for_each(|w| *w = Some((v - gaps).max(0.0) / c.cols as f32));
                 }
             }
             let used: f32 = w.iter().flatten().sum();
             let open = w.iter().filter(|w| w.is_none()).count();
-            return w.into_iter().map(|w| w.unwrap_or((avail - used).max(0.0) / open.max(1) as f32)).collect();
+            // Bez kolumn automatycznych nadmiar dzieli się proporcjonalnie.
+            let grow = if open == 0 && used > 0.0 { (avail / used).max(1.0) } else { 1.0 };
+            return w.into_iter().map(|w| w.map_or((avail - used).max(0.0) / open.max(1) as f32, |w| w * grow)).collect();
         }
         let cols = self.table_cols(g);
         let mut w: Vec<f32> = cols.iter().map(|c| if c.pct > 0.0 { c.min.max(c.pct * avail) } else { c.min }).collect();
@@ -233,6 +430,22 @@ impl Layout<'_> {
             let b = &mut self.tree.boxes[*r];
             (b.x, b.y, b.w, b.h) = (0.0, y - group_y, row_w, heights[i]);
             y += heights[i] + g.gap.1;
+        }
+        if self.tree.boxes[id].merged {
+            let xs: Vec<f32> = col_at.iter().map(|x| off_x + x).chain([off_x + row_w]).collect();
+            let ys: Vec<f32> = std::iter::once(off_y).chain(heights.iter().scan(off_y, |y, h| {
+                *y += h;
+                Some(*y)
+            })).collect();
+            self.place_rules(id, &xs, &ys);
+        }
+        for &(c, from, to) in g.columns.iter().filter(|c| c.1 < c.2) {
+            // Kolumna leży w swojej grupie, więc jej położenie liczymy względem niej.
+            let base = g.columns.iter().find(|p| self.tree.boxes[p.0].children.contains(&c)).map(|p| (off_x + col_at[p.1], off_y));
+            let base = base.unwrap_or_default();
+            let b = &mut self.tree.boxes[c];
+            (b.x, b.y) = (off_x + col_at[from] - base.0, off_y - base.1);
+            (b.w, b.h) = (col_at[to - 1] + widths[to - 1] - col_at[from], y - g.gap.1 - off_y);
         }
         for (c, natural) in g.cells.iter().zip(content) {
             let h = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * (c.rows - 1) as f32;

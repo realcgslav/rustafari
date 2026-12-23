@@ -2,6 +2,8 @@
 
 Przeglądarka internetowa pisana od zera w Rust, z własnym silnikiem.
 
+> **🔨 Public build.** Przeglądarka powstaje na oczach ludzi, od pierwszego dnia (23 grudnia 2026). Kod trafia tu na bieżąco, razem z błędami, pomiarami i nieudanymi pomysłami. Zobacz [postęp](#postęp).
+
 ## Skąd ten pomysł
 
 W rozmowie na X padła propozycja: skoro vibecoding jest taki prosty, to zrób nową przeglądarkę na poziomie Chrome albo Firefoksa, i to od podstaw, bez Chromium i Gecko. [Odpowiedź](https://x.com/l_dudzic/status/2135708048668688810?s=20):
@@ -49,19 +51,51 @@ Zasady: DRY, KISS i nieszablonowe pomysły, o których decyduje pomiar. Wyniki, 
 
 Najpierw Linux, później Windows.
 
+## Postęp
+
+Postęp widać w [commitach](https://github.com/realcgslav/rustafari/commits/main), a pomiary i nieudane pomysły w [dzienniku eksperymentów](docs/EKSPERYMENTY.md).
+
+Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego wzorzec, a obrazy muszą być zgodne.
+
+| Data | Testy układu WPT | Co doszło |
+|---|---|---|
+| 23.12.2026 | 5401 z 7698 (70%) | pierwszy pomiar |
+| 23.12.2026 | 5921 z 7698 (77%) | liczniki CSS, `::first-letter`, `quotes`, `clip`, `revert` |
+| 23.12.2026 | 6062 z 7698 (79%) | przebudowa siatki: linie ujemne, `dense`, `auto-fit`, elementy pozycjonowane |
+| 23.12.2026 | 6163 z 7698 (80%) | `<col>` i anonimowe tabele |
+| 23.12.2026 | 6179 z 7698 (80%) | marginesy w siatce i flexie, linie bazowe, wysokość wiersza jak w Chromium |
+| 23.12.2026 | 6323 z 7698 (82%) | wspólne krawędzie tabel (`border-collapse`) od nowa |
+| 23.12.2026 | 6355 z 7698 (83%) | SVG i maski CSS |
+| 23.12.2026 | 6357 z 7698 (83%) | `em` w wysokości wiersza, ściskane obrazy, tło łamane na wiersze |
+
+*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
+
+Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
+
+| Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
+|---|---|---|---|
+| Hacker News | 731 | 94,7% | 97,7% |
+| Wikipedia, „Polska” | 17 174 | 19,1% | 94,5% |
+| MDN, `display` | 1 848 | 4,3% | 48,4% |
+
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. MDN psuje głównie brak Shadow DOM i fontów ze strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+
+**W toku:** silnik JavaScript, fonty ze stron i ciasteczka, formularze i karty.
+
 ## Co już jest
 
 - **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
 - **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
 - **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
+- **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip.
 - **Okno:** pasek adresu z wyszukiwaniem, historia, odnośniki, przewijanie. Pasek to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
-- SVG i fontów pobieranych ze stron
+- filtrów, animacji i `foreignObject` w SVG oraz fontów pobieranych ze stron
 - Shadow DOM
 - formularzy, zaznaczania tekstu, schowka, ciasteczek i kart
 
@@ -90,6 +124,12 @@ cargo run --release -p rustafari -- --shot wikipedia.org strona.png 1280 800
 ```
 
 Testy: `cargo test --workspace`
+
+Testy referencyjne wymagają kopii [WPT](https://github.com/web-platform-tests/wpt):
+
+```sh
+cargo run --release -p rf-engine --example reftest -- ../wpt bledy.txt css/CSS2/floats css/css-flexbox
+```
 
 ## Budowa
 

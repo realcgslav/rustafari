@@ -2,15 +2,15 @@
 
 use crate::{
     fonts,
-    loader::{Done, Event, Job, Loader, decode},
+    loader::{Done, Event, Job, Loader, Raw, decode, embedded},
 };
 use rf_css::{Cascade, Sheet, State};
-use rf_dom::{Document, NodeId};
-use rf_layout::{Frag, Id, Kind, Tree};
+use rf_dom::{Document, NodeId, Ns};
+use rf_layout::{Frag, Id, Kind, Natural, Tree};
 use rf_net::Url;
-use rf_render::{Frame, Glyphs, List, Pixels, View};
+use rf_render::{Frame, Glyphs, List, Picture, Scene, View};
 use rf_text::{Display, Fonts};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
 struct Slot {
@@ -31,7 +31,11 @@ pub struct Page {
     slots: Vec<Slot>,
     next_slot: u32,
     /// Obrazy po pełnym adresie. Brak wartości oznacza, że jeszcze nie przyszły albo się nie udały.
-    images: HashMap<String, Option<Arc<Pixels>>>,
+    images: HashMap<String, Option<Picture>>,
+    /// Pobrane pliki SVG, które czekają na zamianę w sceny.
+    sources: Vec<(String, String)>,
+    /// Rysunki z elementów `<svg>` strony.
+    drawings: HashMap<NodeId, Rc<Scene>>,
     /// Systemowe fonty razem z fontami tej strony.
     fonts: Option<Fonts>,
     waiting: usize,
@@ -78,7 +82,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), fonts: None, waiting: 0, view: None, dirty: true, repaint: false, assumed: HashMap::new() }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), fonts: None, sources: vec![], drawings: HashMap::new(), waiting: 0, view: None, dirty: true, repaint: false, assumed: HashMap::new() }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -171,6 +175,61 @@ impl Page {
         self.base().join(href).filter(|u| self.allowed(u))
     }
 
+    /// Otwiera adres i czeka na całą stronę, najwyżej 5 s na każdą kolejną odpowiedź.
+    pub fn load(turn: u64, url: &Url, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) -> Option<Page> {
+        loader.open(turn, url.clone());
+        let next = || loader.events.recv_timeout(Duration::from_secs(5)).ok();
+        let mut page = loop {
+            let e = next()?;
+            if e.page == turn {
+                break Page::from_event(e, url, loader)?;
+            }
+        };
+        loop {
+            // Układ liczymy dopiero, gdy nic nie czeka w kolejce.
+            while let Ok(e) = loader.events.try_recv() {
+                page.accept(e, loader);
+            }
+            if page.styled() {
+                page.update(viewport, fonts, Some(loader));
+            }
+            if !page.loading() {
+                return Some(page);
+            }
+            match next() {
+                Some(e) => page.accept(e, loader),
+                None => return Some(page),
+            };
+        }
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Prostokąty elementów (lewo, góra, szerokość, wysokość). Element śródliniowy obejmuje wszystkie swoje części.
+    pub fn rects(&self) -> HashMap<NodeId, [f32; 4]> {
+        let mut out: HashMap<NodeId, [f32; 4]> = HashMap::new();
+        let Some((tree, _)) = &self.view else { return out };
+        for b in &tree.boxes {
+            if let Some(n) = b.node.filter(|_| !matches!(b.kind, Kind::Text(_) | Kind::Inline | Kind::Break)) {
+                out.insert(n, [b.x, b.y, b.w, b.h]); // Tabela z podpisem: późniejsze pudełko obejmuje całość.
+            }
+            for f in b.lines.iter().flat_map(|l| &l.frags) {
+                let Frag::Box { owner, x, y, w, h, .. } = f else { continue };
+                let Some(n) = tree.boxes[*owner].node else { continue };
+                out.entry(n)
+                    .and_modify(|r| {
+                        let (x1, y1) = ((r[0] + r[2]).max(x + w), (r[1] + r[3]).max(y + h));
+                        (r[0], r[1]) = (r[0].min(*x), r[1].min(*y));
+                        (r[2], r[3]) = (x1 - r[0], y1 - r[1]);
+                    })
+                    .or_insert([*x, *y, *w, *h]);
+            }
+        }
+        out
+    }
+
     /// Przyjmuje wynik z tła. Zwraca, czy strona się zmieniła.
     pub fn accept(&mut self, e: Event, loader: &Loader) -> bool {
         if e.page != self.id {
@@ -184,15 +243,14 @@ impl Page {
         self.waiting = self.waiting.saturating_sub(1);
         match e.done {
             Done::Sheet { slot, url, css } => self.fill(slot, &css, &url, Some(loader)),
-            Done::Image { url, pixels } => {
-                if let Some(p) = &pixels {
-                    // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
-                    let real = p.w as f32 / p.h as f32;
-                    self.dirty |= self.assumed.get(&url).is_some_and(|a| (a / real - 1.0).abs() > 0.02);
+            Done::Image { url, image } => match image {
+                Some(Raw::Pixels(p)) => self.show(url, Picture::Pixels(p)),
+                Some(Raw::Svg(s)) => {
+                    self.sources.push((url, s));
                     self.repaint = true;
                 }
-                self.images.insert(url, pixels);
-            }
+                None => drop(self.images.insert(url, None)),
+            },
             Done::Font { url, data } => {
                 if let Some(f) = &self.fonts {
                     f.loaded(&url, data);
@@ -202,6 +260,14 @@ impl Page {
             Done::Document(_) | Done::FontsLate => return false,
         }
         true
+    }
+
+    fn show(&mut self, url: String, picture: Picture) {
+        // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
+        let real = picture.natural().ratio.unwrap_or(f32::NAN);
+        self.dirty |= self.assumed.get(&url).is_some_and(|a| !((a / real - 1.0).abs() <= 0.02));
+        self.repaint = true;
+        self.images.insert(url, Some(picture));
     }
 
     /// Czy są już wszystkie style, więc wolno pokazać stronę bez skoku wyglądu.
@@ -222,6 +288,11 @@ impl Page {
         if !self.dirty && !self.repaint {
             return;
         }
+        for (url, source) in std::mem::take(&mut self.sources) {
+            if let Some(s) = rf_svg::image(&source, fonts, &|u| nested(u, fonts)) {
+                self.show(url, Picture::Scene(Rc::new(s)));
+            }
+        }
         self.repaint = false;
         let own = self.fonts.take().unwrap_or_else(|| fonts.for_page());
         if self.dirty {
@@ -229,9 +300,13 @@ impl Page {
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         let old = self.view.take().filter(|_| !self.dirty);
+        let mut drawings = std::mem::take(&mut self.drawings);
+        if old.is_none() {
+            drawings.clear();
+        }
         let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;
-        let image = |src: &str| -> Option<Arc<Pixels>> {
+        let image = |src: &str| -> Option<Picture> {
             let u = self.resolve(src)?;
             let key = u.to_string();
             match self.images.get(&key) {
@@ -249,26 +324,50 @@ impl Page {
             }
         };
         let natural = |n: NodeId| {
+            if doc.ns(n) == Some(Ns::Svg) {
+                return Some(rf_svg::natural(doc, n));
+            }
             note(n, 0.0);
             let attr = |a: &str| doc.attr(n, a).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| *v > 0.0);
             // Dopóki obrazu nie ma, wymiary z atrybutów rezerwują miejsce i strona nie skacze.
             if let Some(p) = of_node(n) {
-                return Some((p.w as f32, p.h as f32));
+                return Some(p.natural());
             }
             let size = Some((attr("width")?, attr("height")?));
-            size.inspect(|(w, h)| note(n, w / h))
+            size.inspect(|(w, h)| note(n, w / h)).map(|(w, h)| Natural::fixed(w, h))
+        };
+        // Obraz użyty w `<svg>` jest częścią sceny, więc po pobraniu trzeba ją złożyć od nowa.
+        let inner = |src: &str| {
+            let u = self.resolve(src)?;
+            image(src).or_else(|| {
+                assumed.borrow_mut().insert(u.to_string(), 0.0);
+                None
+            })
         };
         let tree = old.map(|v| v.0).or_else(|| {
             let sheets = self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
             let mut cascade = Cascade::new(sheets, viewport, doc.quirks);
-            rf_layout::layout(doc, &mut cascade, &State::default(), &own, &natural)
+            let state = State::default();
+            let tree = rf_layout::layout(doc, &mut cascade, &state, &own, &natural)?;
+            let mut svg = rf_svg::Builder::new(doc, &mut cascade, &state, &own, &inner);
+            for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
+                if let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) {
+                    let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
+                    drawings.insert(n, Rc::new(svg.scene(n, &b.style, size)));
+                }
+            }
+            Some(tree)
         });
         let view = tree.map(|tree| {
-            let replaced = |id: Id| of_node(tree.boxes[id].node?);
+            let replaced = |id: Id| {
+                let n = tree.boxes[id].node?;
+                drawings.get(&n).map(|s| Picture::Scene(s.clone())).or_else(|| of_node(n))
+            };
             let list = rf_render::build(&tree, &own, &image, &replaced);
             (tree, list)
         });
         self.view = view;
+        self.drawings = drawings;
         self.dirty = false;
         self.assumed = assumed.into_inner();
         for (key, u) in wanted.into_inner() {
@@ -387,6 +486,14 @@ fn refresh(s: &str) -> Option<(f32, &str)> {
         _ => target,
     };
     Some((delay, target))
+}
+
+/// Obraz z adresu `data:` wewnątrz pliku SVG. Sam może być plikiem SVG, ale już bez dalszych obrazów.
+fn nested(url: &str, fonts: &Fonts) -> Option<Picture> {
+    Some(match embedded(url)? {
+        Raw::Pixels(p) => Picture::Pixels(p),
+        Raw::Svg(s) => Picture::Scene(Rc::new(rf_svg::image(&s, fonts, &|_| None)?)),
+    })
 }
 
 /// Adres obrazu. Gdy `src` brakuje, bierzemy pierwszy wariant z `srcset`.

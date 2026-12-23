@@ -14,6 +14,7 @@ rf-css = { path = "crates/css" }
 rf-layout = { path = "crates/layout" }
 rf-text = { path = "crates/text" }
 rf-render = { path = "crates/render" }
+rf-svg = { path = "crates/svg" }
 rf-net = { path = "crates/net" }
 rf-js = { path = "crates/js" }
 rf-engine = { path = "crates/engine" }

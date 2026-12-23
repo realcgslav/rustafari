@@ -19,9 +19,10 @@ use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
     shape::ShapeContext,
     text::Script,
-    zeno::{Format, Vector},
+    zeno::{Format, PathData},
 };
 use web::{Candidate, Web};
+pub use swash::zeno::{Command, Vector};
 
 /// Zawartość pliku z fontem.
 pub type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -223,6 +224,11 @@ impl Fonts {
         Fonts { sys: Rc::new(RefCell::new(sys)), web: RefCell::default() }
     }
 
+    /// Dokłada krój do systemowych, na przykład Ahem w testach zgodności. Wołać przed pierwszym układaniem tekstu.
+    pub fn install(&self, data: Vec<u8>) {
+        self.sys.borrow_mut().db.load_font_data(data);
+    }
+
     /// Osobny zestaw dla nowej strony.
     pub fn for_page(&self) -> Self {
         Fonts { sys: self.sys.clone(), web: RefCell::default() }
@@ -345,6 +351,30 @@ impl Fonts {
         self.shape(text, spec).iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum()
     }
 
+    /// Kontur glifu z osią y skierowaną w górę, dla tekstu w SVG. Pusty, gdy glif jest obrazkiem.
+    pub fn outline(&self, face: &Face, glyph: u16, size: f32) -> Vec<Command> {
+        let size = size * face.tune.size;
+        if face.hidden || size <= 0.0 {
+            return Vec::new();
+        }
+        let sys = &mut *self.sys.borrow_mut();
+        let path = face.guard(|| {
+            let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
+            let Some(mut outline) = scaler.scale_outline(glyph) else { return Vec::new() };
+            if face.fake_bold {
+                outline.embolden(size / 48.0, size / 48.0);
+            }
+            if face.fake_italic {
+                outline.transform(&slant());
+            }
+            outline.path().commands().collect()
+        });
+        path.unwrap_or_else(|| {
+            sys.scale = ScaleContext::new();
+            Vec::new()
+        })
+    }
+
     /// Obraz glifu. `sub` to przesunięcie w poziomie o ułamek piksela, które wygładza odstępy.
     pub fn rasterize(&self, face: &Face, glyph: u16, size: f32, sub: f32) -> Option<Bitmap> {
         /// Największy obraz jednego glifu w pikselach. Chroni pamięć przed fontem z olbrzymimi kształtami.
@@ -368,7 +398,7 @@ impl Fonts {
                 render.embolden(size / 48.0);
             }
             if face.fake_italic {
-                render.transform(Some(swash::zeno::Transform::skew(swash::zeno::Angle::from_degrees(14.0), swash::zeno::Angle::ZERO)));
+                render.transform(Some(slant()));
             }
             render.render(&mut scaler, glyph)
         });
@@ -380,6 +410,11 @@ impl Fonts {
         let p = img.placement;
         Some(Bitmap { left: p.left, top: p.top, width: p.width, height: p.height, color: img.content == Content::Color, data: img.data })
     }
+}
+
+/// Pochylenie dorabiane krojom bez kursywy.
+fn slant() -> swash::zeno::Transform {
+    swash::zeno::Transform::skew(swash::zeno::Angle::from_degrees(14.0), swash::zeno::Angle::ZERO)
 }
 
 fn is_emoji(c: char) -> bool {
