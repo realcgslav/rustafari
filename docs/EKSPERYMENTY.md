@@ -247,11 +247,13 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Zastrzeżenie:** `curl` pobiera wszystko naraz, a strona odkrywa pliki stopniowo, więc prawdziwy zysk będzie mniejszy. Czasy samego HTTP/1.1 wahały się między próbami nawet dwukrotnie.
 - **Decyzja:** warto napisać HTTP/2 jako osobne zadanie.
 
-## 27. User-Agent bez nazwy przeglądarki psuje polskie litery
+## 27. Pod jaką nazwą przedstawiać się stronom
 
-- **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta i wysyła jeden stary plik TTF bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż`. Te litery rysuje wtedy inny krój, co widać na web.dev.
-- **Sprawdzenie:** z dopiskiem `Chrome/143.0.0.0 Safari/537.36` przychodzi 9 plików WOFF2 z podziałem na zakresy znaków i polskie litery są poprawne. Sam `Safari/537.36` nie pomaga. Z tym samym dopiskiem otwiera się też nytimes.com, dziś puste. Z dziesięciu sprawdzonych stron osiem zachowuje się tak samo w obu wariantach. Wyszukiwarka Google bez dopisku pokazuje stronę ze zgodami, a z dopiskiem żąda JavaScriptu.
-- **Decyzja:** User-Agent bez zmian, do rozstrzygnięcia przez człowieka.
+- **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta. Na web.dev przychodził przez to font bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż` i te litery rysował inny krój.
+- **Dokładniej:** polskich liter brakuje tylko pod starszymi adresami (`css?family=`), nowe (`css2`) dają komplet. Pod oboma pliki są jednak dużo większe niż dla Chrome: Roboto 124 zamiast 37 KB, Inter 325 zamiast 59 KB, Google Sans 2 MB zamiast 36 KB.
+- **Próba:** znacznik `Chrome/143.0.0.0 Safari/537.36` i własna nazwa dla wszystkich stron, jak w Edge i Operze.
+- **Wynik:** fonty poprawne, ale DuckDuckGo zaczął pokazywać test na robota. Podajemy się za Chrome, a łączymy się inaczej niż on. Ze starym nagłówkiem, w tej samej minucie, wyniki przychodziły normalnie.
+- **Decyzja:** wszędzie własna nazwa, a znacznik Chrome tylko dla `fonts.googleapis.com`.
 
 ## 28. Kiedy potrzebny jest font strony i co wyznacza wysokość wiersza
 
@@ -267,7 +269,7 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Poprawka:** miejsce sprawdzamy dla szerokości, którą pudełko naprawdę będzie miało: z treścią tabeli, `min-width` i rozmiarem obrazka. 11 przypadków zgadza się z Chromium co do piksela.
 - **Wniosek o mierze:** „na miejscu” prawie się nie zmieniło (28,5%), choć koniec artykułu zbliżył się z ok. 1300 do kilkunastu pikseli. Ta miara nie odróżnia małego przesunięcia od dużego.
 
-## 28. Własny HTTP/2
+## 30. Własny HTTP/2
 
 - **Hipoteza:** jedno połączenie HTTP/2 na serwer przyspieszy prawdziwe strony, choć mniej niż w próbie z `curl` (sekcja 26), bo strona odkrywa pliki stopniowo.
 - **Jak:** własne ramki, HPACK i kontrola przepływu, bez nowych zależności. Każde żądanie nadal czeka w swoim wątku, a jeden dodatkowy wątek na połączenie czyta z sieci. Kody Huffmana nie są przepisane z RFC: wynikają z samych długości, bo kod jest kanoniczny.
