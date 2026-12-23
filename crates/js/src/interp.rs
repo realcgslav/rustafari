@@ -143,6 +143,8 @@ pub struct Vm {
     pub(crate) join_stack: Vec<ObjId>,
     pub(crate) symbols: FxMap<StrId, u32>,
     pub(crate) rng: u64,
+    pub(crate) tz: Option<Rc<crate::tz::Zone>>,
+    pub(crate) locale: String,
     /// Co oddał ostatnio wznowiony generator.
     pub(crate) gen_out: GenOut,
     /// Odczytane przez `WeakRef.deref()`: żyją do końca zadania.
@@ -1146,7 +1148,8 @@ impl Vm {
                     Op::New { dst, base: b, argc } => {
                         let at = base + b as usize;
                         let f = self.stack[at];
-                        call!(at, argc as usize, self.ctor_target(f)?, dst);
+                        let nt = self.ctor_target(f)?;
+                        call!(at, argc as usize, nt, dst);
                     }
                     Op::CallSpread { dst, base: b } => {
                         let at = base + b as usize;
@@ -1157,7 +1160,8 @@ impl Vm {
                         let at = base + b as usize;
                         let argc = self.unpack_args(at + 2)?;
                         let f = self.stack[at];
-                        call!(at, argc, self.ctor_target(f)?, dst);
+                        let nt = self.ctor_target(f)?;
+                        call!(at, argc, nt, dst);
                     }
                     Op::SuperCall { dst, base: b, argc } => {
                         let at = base + b as usize;
@@ -1356,7 +1360,7 @@ impl Vm {
                         }
                     }
                     Op::RegExp { dst, k } => r!(dst) = self.regexp_literal(&code.regexes[k as usize])?,
-                    Op::TemplateObj { dst, k } => r!(dst) = self.template_object(&code, k as usize),
+                    Op::TemplateObj { dst, k } => r!(dst) = self.template_object(&code, k as usize)?,
                     Op::RequireObj { src } => {
                         let v = r!(src);
                         if v.is_nullish() {
@@ -1983,15 +1987,12 @@ impl Vm {
 
     // ----- pola prywatne -----
 
-    fn private_key(&mut self, k: Value) -> PropKey {
-        PropKey(k.as_sym().unwrap_or(0))
-    }
     fn private_error(&mut self, key: PropKey, what: &str) -> Throw {
         let name = self.key_text(key);
         self.type_error(&format!("Cannot {what} private member {name} from an object whose class did not declare it"))
     }
     fn get_private(&mut self, t: Value, k: Value) -> JsResult {
-        let key = self.private_key(k);
+        let key = PropKey(k.as_sym().unwrap_or(0));
         let Some(o) = t.as_obj() else { return Err(self.private_error(key, "read")) };
         let ob = &self.heap.objs[o.0];
         let Some((slot, _)) = self.heap.find(ob.shape, key) else { return Err(self.private_error(key, "read")) };
@@ -2008,10 +2009,9 @@ impl Vm {
         }
     }
     fn set_private(&mut self, t: Value, k: Value, v: Value) -> JsResult<()> {
-        let key = self.private_key(k);
+        let key = PropKey(k.as_sym().unwrap_or(0));
         let Some(o) = t.as_obj() else { return Err(self.private_error(key, "write")) };
-        let ob = &mut self.heap.objs[o.0];
-        let Some((slot, f)) = self.heap.find(ob.shape, key) else { return Err(self.private_error(key, "write")) };
+        let Some((slot, f)) = self.heap.find(self.heap.objs[o.0].shape, key) else { return Err(self.private_error(key, "write")) };
         let old = self.heap.objs[o.0].slots[slot as usize];
         if let Some(a) = old.as_accessor() {
             let set = match self.heap.objs[a.0].kind {
@@ -2033,7 +2033,7 @@ impl Vm {
         Ok(())
     }
     fn def_private(&mut self, kind: u8, t: Value, k: Value, v: Value) -> JsResult<()> {
-        let key = self.private_key(k);
+        let key = PropKey(k.as_sym().unwrap_or(0));
         let Some(o) = t.as_obj() else { return Ok(()) };
         let shape = self.heap.objs[o.0].shape;
         let found = self.heap.find(shape, key);
@@ -2197,5 +2197,22 @@ impl Vm {
         self.stack[at] = i.it;
         self.stack[at + 1] = i.next;
         self.stack[at + 2] = i.pos;
+    }
+}
+
+impl Vm {
+    /// Tablica części szablonu ze znacznikiem, zamrożona razem z `raw`.
+    fn template_object(&mut self, code: &Code, k: usize) -> JsResult {
+        let t = &code.templates[k];
+        if !t.object.get().is_empty() {
+            return Ok(t.object.get());
+        }
+        let raw = self.new_array(t.raw.clone());
+        let o = self.new_array(t.cooked.clone());
+        self.heap.add_prop(o, atoms::raw, raw.into(), 0);
+        self.freeze(raw, true)?;
+        self.freeze(o, true)?;
+        t.object.set(o.into());
+        Ok(o.into())
     }
 }

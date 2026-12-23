@@ -56,19 +56,19 @@ pub struct Ctx {
     pub is_async: bool,
     pub is_gen: bool,
     /// Wewnątrz parametrów `yield` i `await` są zabronione.
-    in_params: bool,
-    in_loop: bool,
-    in_switch: bool,
+    pub in_params: bool,
+    pub in_loop: bool,
+    pub in_switch: bool,
     pub super_prop: bool,
     pub super_call: bool,
     pub new_target: bool,
     /// Pole klasy albo blok statyczny: `arguments` jest błędem.
     pub no_args: bool,
-    static_block: bool,
-    can_return: bool,
-    no_in: bool,
+    pub static_block: bool,
+    pub can_return: bool,
+    pub no_in: bool,
     /// Funkcja ma wyrażenia w parametrach, więc `var` to osobne zmienne.
-    param_exprs: bool,
+    pub param_exprs: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -825,7 +825,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `function` lub `async function`, deklaracja albo wyrażenie.
-    fn function(&mut self, decl: bool, default: bool) -> PResult<(u32, PropKey, u32)> {
+    fn parse_function(&mut self, decl: bool, default: bool) -> PResult<(u32, PropKey, u32)> {
         let start = self.tok.start;
         let eager = self.pife == start && !decl;
         let is_async = self.tok.is(atoms::async_);
@@ -1806,7 +1806,7 @@ impl<'a> Parser<'a> {
                 if t.is(atoms::async_) {
                     let next = self.peek();
                     if next.kind == Tok::Function && !next.nl {
-                        let (f, ..) = self.function(false, false)?;
+                        let (f, ..) = self.parse_function(false, false)?;
                         return Ok(self.add(Node::Function(f), pos));
                     }
                 }
@@ -1848,7 +1848,7 @@ impl<'a> Parser<'a> {
             }
             Tok::Template => return self.template(false),
             Tok::Function => {
-                let (f, ..) = self.function(false, false)?;
+                let (f, ..) = self.parse_function(false, false)?;
                 return Ok(self.add(Node::Function(f), pos));
             }
             Tok::Class => {
@@ -2261,7 +2261,7 @@ impl<'a> Parser<'a> {
                 self.push_decl(scope, h, DeclKind::Private, true);
             }
         }
-        if !kind == PropKind::Field {
+        if kind != PropKind::Field {
             let i = self.function_rest(f)?;
             let value = self.add(Node::Function(i), pos);
             members.push(self.add(Node::ClassMember { kind, is_static, computed, key, value, scope: 0 }, pos));
@@ -2439,9 +2439,6 @@ impl<'a> Parser<'a> {
                 self.semicolon()?;
                 Node::Empty
             }
-            Tok::Import if self.module.is_some() && !matches!(self.peek().kind, Tok::LParen | Tok::Dot) => {
-                return self.error("Cannot use import statement outside a module");
-            }
             Tok::Ident => {
                 if self.tok.is(atoms::async_) {
                     let next = self.peek();
@@ -2589,7 +2586,7 @@ impl<'a> Parser<'a> {
         if plain_only && self.peek().kind == Tok::Star {
             return self.unexpected();
         }
-        let (func, name, npos) = self.function(true, false)?;
+        let (func, name, npos) = self.parse_function(true, false)?;
         // Węzeł deklaracji musi wskazać zakres, który istniał przed ciałem funkcji.
         self.declare(name, DeclKind::Func, npos)?;
         let f = self.ast.funcs[func as usize];
@@ -2875,7 +2872,12 @@ impl<'a> Parser<'a> {
 
     fn module_item(&mut self) -> PResult<NodeId> {
         match self.tok.kind {
-            Tok::Import if !matches!(self.peek().kind, Tok::LParen | Tok::Dot) => self.import_decl(),
+            Tok::Import => {
+                if matches!(self.peek().kind, Tok::LParen | Tok::Dot) {
+                    return self.statement(true);
+                }
+                self.import_decl()
+            }
             Tok::Export => self.export_decl(),
             _ => self.statement(true),
         }
@@ -3016,7 +3018,7 @@ impl<'a> Parser<'a> {
                 let p = self.tok.start;
                 let mut local = atoms::default_export;
                 let n = if self.tok.kind == Tok::Function || is_async_fn {
-                    let (func, name, np) = self.function(true, true)?;
+                    let (func, name, np) = self.parse_function(true, true)?;
                     if name != PropKey::NONE {
                         local = name;
                     } else {

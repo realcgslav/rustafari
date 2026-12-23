@@ -421,12 +421,16 @@ impl Vm {
 
     /// Dodaje właściwość, której obiekt nie ma. `false`, gdy nie wolno.
     fn add_new(&mut self, o: ObjId, key: PropKey, v: Value, flags: u8) -> JsResult<bool> {
+        let index = match self.heap.objs[o.0].kind {
+            Kind::Array(_) | Kind::SlowArray(_) => self.array_index(key),
+            _ => key.as_index(),
+        };
         let ob = &mut self.heap.objs[o.0];
         if ob.flags & Obj::EXTENSIBLE == 0 {
             return Ok(false);
         }
         let locked = ob.flags & Obj::LEN_RO != 0;
-        match (&mut ob.kind, key.as_index()) {
+        match (&mut ob.kind, index) {
             (Kind::Array(a), Some(i)) => {
                 let (i, n) = (i as usize, a.len());
                 if i >= n && locked {
@@ -457,23 +461,11 @@ impl Vm {
                 }
                 return Ok(true);
             }
-            (Kind::SlowArray(len), _) => {
-                if let Some(i) = key.as_index().or_else(|| parse_index(self.heap.peek(crate::value::StrId(key.0))))
-                    && !self.heap.is_symbol_key(key)
-                    && i >= *len
-                {
-                    if locked {
-                        return Ok(false);
-                    }
-                    *len = i + 1;
+            (Kind::SlowArray(len), Some(i)) if i >= *len => {
+                if locked {
+                    return Ok(false);
                 }
-            }
-            (Kind::Array(_), None)
-                if !self.heap.is_symbol_key(key)
-                    && parse_index(self.heap.peek(crate::value::StrId(key.0))).is_some() =>
-            {
-                self.to_slow_array(o);
-                return self.add_new(o, key, v, flags);
+                *len = i + 1;
             }
             _ => {}
         }

@@ -1,7 +1,7 @@
 //! `Map`, `Set`, ich słabe odpowiedniki, `WeakRef` i `FinalizationRegistry`.
 
 use super::*;
-use crate::code::Iter;
+use crate::interp::Iter;
 use crate::heap::StrData;
 
 /// Rodzaj kolekcji, której oczekuje metoda.
@@ -274,7 +274,8 @@ impl Vm {
 fn construct(vm: &mut Vm, a: Args, what: T, proto: I) -> JsResult {
     vm.need_new(&a, what.name())?;
     let p = vm.proto_from_ctor(a.new_target, proto)?;
-    let t = Box::new(Table { is_set: what == T::WeakSet, ..Table::default() });
+    let mut t = Box::<Table>::default();
+    t.is_set = what == T::WeakSet;
     let kind = match what {
         T::Map => Kind::Map(t),
         T::Set => Kind::Set(t),

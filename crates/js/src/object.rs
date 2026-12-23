@@ -287,7 +287,6 @@ pub struct BufferData {
     pub max: Option<usize>,
     pub detached: bool,
     pub shared: bool,
-    pub immutable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

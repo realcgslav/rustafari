@@ -64,7 +64,7 @@ mod bigint;
 mod builtins;
 mod code;
 mod compiler;
-mod gen;
+mod coroutine;
 mod heap;
 mod interp;
 mod lexer;
@@ -76,6 +76,7 @@ mod parser;
 mod props;
 mod regexp;
 mod string;
+mod tz;
 mod unicode;
 mod value;
 
@@ -222,6 +223,8 @@ impl Vm {
             join_stack: Vec::new(),
             symbols: Default::default(),
             rng: 0,
+            tz: None,
+            locale: "en-US".into(),
             gen_out: GenOut::Done,
             kept: Vec::new(),
             clean_protos: 0,
@@ -338,6 +341,18 @@ impl Vm {
     /// Pozwala na `Atomics.wait` (w wątku okna jest zabronione).
     pub fn set_can_block(&mut self, on: bool) {
         self.can_block = on;
+    }
+    /// Ustawia strefę czasową z danych w formacie TZif. Bez tego silnik czyta
+    /// strefę systemu przy pierwszym użyciu. `false`, gdy dane są niepoprawne.
+    pub fn set_time_zone(&mut self, name: &str, tzif: &[u8]) -> bool {
+        let z = tz::Zone::parse(name, tzif);
+        let ok = z.is_some();
+        self.tz = z.map(Rc::new).or(self.tz.take());
+        ok
+    }
+    /// Język domyślny dla `Intl` i metod `toLocale*String`, np. `pl-PL`.
+    pub fn set_locale(&mut self, tag: &str) {
+        self.locale = tag.into();
     }
     /// Obsługa `import()`.
     pub fn set_import_handler(&mut self, f: impl Fn(&mut Vm, ImportRequest) + 'static) {

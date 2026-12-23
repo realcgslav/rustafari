@@ -314,6 +314,8 @@ pub struct TemplateLit {
     pub cooked: Vec<Value>,
     pub raw: Vec<Value>,
     pub pos: u32,
+    /// Gotowy obiekt: to samo miejsce w kodzie zawsze dostaje ten sam.
+    pub object: Cell<Value>,
 }
 
 #[derive(Default)]
@@ -410,6 +412,7 @@ impl Code {
         for t in &self.templates {
             m.values(&t.raw);
             m.values(&t.cooked);
+            m.value(t.object.get());
         }
         for g in &self.globals {
             m.key(g.name);

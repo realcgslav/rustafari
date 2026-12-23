@@ -2769,7 +2769,7 @@ impl Compiler<'_> {
         let Node::Template { start, n } = self.ast.nodes[tmpl as usize] else { return Ok(()) };
         let base = self.regs(3 + n)?;
         self.callee(tag, base)?;
-        let mut lit = TemplateLit { cooked: Vec::new(), raw: Vec::new(), pos: self.ast.pos[tmpl as usize] };
+        let mut lit = TemplateLit { cooked: Vec::new(), raw: Vec::new(), pos: self.ast.pos[tmpl as usize], object: Cell::new(Value::EMPTY) };
         for i in 0..=n {
             let p = self.ast.lists[(start + i) as usize];
             if let Node::TemplatePart { bad, start, end } = self.ast.nodes[p as usize] {

@@ -437,28 +437,36 @@ pub(crate) fn enumerable_of(vm: &mut Vm, o: ObjId, what: u8) -> JsResult<Vec<Val
 }
 fn integrity(vm: &mut Vm, a: Args, freeze: bool) -> JsResult {
     let v = a.at(vm, 0);
-    let Some(o) = v.as_obj() else { return Ok(v) };
-    if freeze
-        && let Kind::Typed(_) = vm.heap.objs[o.0].kind
-        && vm.typed_len(o).unwrap_or(0) > 0
-    {
-        return Err(vm.type_error("Cannot freeze array buffer views with elements"));
-    }
-    if !vm.prevent_extensions(o)? {
-        return Err(vm.type_error("Cannot prevent extensions"));
-    }
-    for k in vm.own_keys(o)? {
-        let mut d = Desc { mask: C, ..Desc::default() };
-        if freeze {
-            match vm.get_own(o, k)? {
-                Some(p) if !p.v.is_accessor() => d.mask |= W,
-                Some(_) => {}
-                None => continue,
-            }
-        }
-        vm.define_or_throw(o, k, &d)?;
+    if let Some(o) = v.as_obj() {
+        vm.freeze(o, freeze)?;
     }
     Ok(v)
+}
+impl Vm {
+    /// Zamraża obiekt albo, przy `freeze == false`, tylko go pieczętuje.
+    pub(crate) fn freeze(&mut self, o: ObjId, freeze: bool) -> JsResult<()> {
+        if freeze
+            && let Kind::Typed(_) = self.heap.objs[o.0].kind
+            && self.typed_len(o).unwrap_or(0) > 0
+        {
+            return Err(self.type_error("Cannot freeze array buffer views with elements"));
+        }
+        if !self.prevent_extensions(o)? {
+            return Err(self.type_error("Cannot prevent extensions"));
+        }
+        for k in self.own_keys(o)? {
+            let mut d = Desc { mask: C, ..Desc::default() };
+            if freeze {
+                match self.get_own(o, k)? {
+                    Some(p) if !p.v.is_accessor() => d.mask |= W,
+                    Some(_) => {}
+                    None => continue,
+                }
+            }
+            self.define_or_throw(o, k, &d)?;
+        }
+        Ok(())
+    }
 }
 fn test_integrity(vm: &mut Vm, a: Args, frozen: bool) -> JsResult {
     let Some(o) = a.at(vm, 0).as_obj() else { return Ok(Value::TRUE) };

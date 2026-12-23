@@ -1,7 +1,7 @@
 //! Iteratory wbudowane, `Iterator` z metodami pomocniczymi i obiekty generatorów.
 
 use super::*;
-use crate::code::Iter;
+use crate::interp::Iter;
 use crate::interp::GenOut;
 
 pub(crate) fn init(vm: &mut Vm) {
@@ -888,7 +888,7 @@ fn from_sync_inner(vm: &mut Vm, a: Args, mode: Mode, it: Value, next: Value, p: 
                 return vm.resolve_promise(p, r);
             }
         },
-        Mode::Throw => match vm.get_method_v(it, atoms::throw_)? {
+        Mode::Throw => match vm.get_method_v(it, atoms::throw)? {
             Some(f) => vm.call(f, it, args)?,
             None => {
                 vm.iter_close(&rec)?;
