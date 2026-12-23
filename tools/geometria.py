@@ -101,7 +101,7 @@ def chromium(url, work):
 
 
 def ours(url):
-    out = subprocess.run([ROOT / "target/release/examples/geometry", url, *map(str, SIZE)], capture_output=True, text=True, timeout=60, check=True).stdout
+    out = subprocess.run([ROOT / "target" / os.environ.get("PROFIL", "release") / "examples/geometry", url, *map(str, SIZE)], capture_output=True, text=True, timeout=60, check=True).stdout
     return [(p[0], [float(v) for v in p[1:]] if len(p) == 5 else None) for p in map(str.split, out.splitlines())]
 
 
