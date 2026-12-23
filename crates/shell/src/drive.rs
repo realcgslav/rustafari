@@ -74,6 +74,7 @@ impl Driver {
             self.browser.tick(Instant::now());
             self.draw();
             if self.browser.idle() {
+                self.browser.tick(Instant::now());
                 return Ok(());
             }
             if start.elapsed() > Duration::from_secs(25) {

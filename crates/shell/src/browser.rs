@@ -34,6 +34,8 @@ pub struct Tab {
     history: Vec<Entry>,
     at: usize,
     zoom: f32,
+    /// Strona dopiero się wczytuje i zostawia po sobie dużo wolnej pamięci.
+    fresh: bool,
     /// Od kiedy karta jest w tle. Uśpiona nie ma tu wartości.
     hidden: Option<Instant>,
 }
@@ -219,7 +221,7 @@ impl Browser {
 
     fn new_tab(&mut self, request: Option<Request>, show: bool) {
         self.turn += 1;
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, hidden: Some(Instant::now()) };
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()) };
         // Karta z odnośnika staje zaraz za tą, z której powstała.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
@@ -309,7 +311,7 @@ impl Browser {
         self.turn += 1;
         let t = &mut self.tabs[i];
         self.loader.cancel(t.turn);
-        (t.turn, t.refresh, t.by_page) = (self.turn, None, false);
+        (t.turn, t.refresh, t.by_page, t.fresh) = (self.turn, None, false, true);
         let e = &mut t.history[t.at];
         e.doc = self.turn;
         t.pending = Some(e.request.url.clone());
@@ -1014,6 +1016,12 @@ impl Browser {
     /// Prace zależne od zegara.
     pub fn tick(&mut self, now: Instant) {
         self.sleep(now);
+        // Gotowa strona jest już na ekranie, więc oddajemy to, co zajmowało samo wczytywanie.
+        let t = &mut self.tabs[self.at];
+        if t.fresh && !t.loading() && !self.stale[0] {
+            t.fresh = false;
+            system::trim_memory();
+        }
         if let Some(i) = self.tabs.iter().position(|t| t.refresh.as_ref().is_some_and(|r| r.0 <= now)) {
             let (_, url) = self.tabs[i].refresh.take().unwrap();
             // Odświeżenie tej samej strony zachowuje miejsce, w którym czytamy.
