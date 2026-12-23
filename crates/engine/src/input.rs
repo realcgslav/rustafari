@@ -706,7 +706,11 @@ impl Page {
 
     /// Kółko myszy przewija najgłębsze pudełko pod wskaźnikiem, które ma jeszcze dokąd się przewinąć.
     pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) {
-        let mut clip = self.hit(at).map_or(0, |h| h.clip);
+        let mut clip = self.hit(at).map_or(0, |h| {
+            // Puste miejsce w przewijanym pudełku należy do niego, a nie do obszaru, w którym ono leży.
+            let own = |c: &rf_render::Clip| matches!(&c.motion, Motion::Scroll(s) if s.id == h.id);
+            self.view.as_ref().and_then(|v| v.1.clips.iter().position(own)).map_or(h.clip, |i| i as u32)
+        });
         let mut target = None;
         while let (true, Some((tree, list))) = (clip != 0, &self.view) {
             let c = &list.clips[clip as usize];
