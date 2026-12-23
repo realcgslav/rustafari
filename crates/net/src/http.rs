@@ -1,6 +1,12 @@
 //! Klient HTTP/1.1. Połączenia są używane ponownie.
 
-use crate::Url;
+use crate::{
+    Url,
+    cache::{Cache, Headers, Hit, Raw},
+    cookies::{Access, Jar},
+    date,
+    site::site,
+};
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read, Write},
@@ -12,9 +18,81 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BODY: u64 = 64 << 20;
 const MAX_HEADERS: u64 = 256 << 10;
-const MAX_REDIRECTS: usize = 10;
+const MAX_REDIRECTS: usize = 20;
 /// Bez nazwy programu: strony dostają tylko to, czego potrzebują.
 const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)";
+
+/// Żądanie. Z samego adresu powstaje takie jak po wpisaniu go w pasku.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub url: Url,
+    pub method: String,
+    /// Dodatkowe nagłówki. Zastępują domyślne o tej samej nazwie.
+    pub headers: Headers,
+    pub body: Vec<u8>,
+    /// Strona, z której pochodzi żądanie. Brak oznacza człowieka i pasek adresu.
+    pub from: Option<Url>,
+    /// Czy odpowiedź zastąpi stronę w oknie, czy jest tylko jej częścią (obraz, styl).
+    pub navigation: bool,
+    /// Tryb CORS, w którym obcy serwer musi się zgodzić na użycie odpowiedzi. Tak działają fonty i `fetch()`.
+    pub cors: bool,
+    /// Pyta serwer także wtedy, gdy zapisana odpowiedź jest świeża.
+    pub reload: bool,
+}
+
+impl From<Url> for Request {
+    fn from(url: Url) -> Self {
+        Request { url, method: "GET".into(), headers: vec![], body: vec![], from: None, navigation: true, cors: false, reload: false }
+    }
+}
+
+impl Request {
+    /// Część strony `page`: arkusz, obraz albo font.
+    pub fn part(url: Url, page: &Url) -> Self {
+        Request { from: Some(page.clone()), navigation: false, ..url.into() }
+    }
+
+    /// Formularz albo inna treść wysyłana na serwer.
+    pub fn post(url: Url, kind: &str, body: Vec<u8>) -> Self {
+        Request { method: "POST".into(), headers: vec![("Content-Type".into(), kind.into())], body, ..url.into() }
+    }
+
+    fn reads(&self) -> bool {
+        matches!(self.method.as_str(), "GET" | "HEAD")
+    }
+
+    /// Metoda i treść po przekierowaniu. Nowy adres ustawia wywołujący.
+    fn redirect(&mut self, status: u16) {
+        if self.method == "POST" && matches!(status, 301 | 302) || !self.reads() && status == 303 {
+            self.method = "GET".into();
+            self.body.clear();
+            self.headers.retain(|h| !h.0.to_ascii_lowercase().starts_with("content-"));
+        }
+    }
+
+    fn crosses(&self) -> bool {
+        self.from.as_ref().is_some_and(|f| f.origin() != self.url.origin())
+    }
+
+    /// Czy wolno wysłać i przyjąć ciasteczka. Ciasteczka stron trzecich są zablokowane.
+    fn access(&self) -> Option<Access> {
+        match &self.from {
+            Some(f) if site(f) != site(&self.url) => match self.navigation {
+                false => None,
+                true if self.reads() => Some(Access::CrossLink),
+                true => Some(Access::CrossPost),
+            },
+            _ if self.cors && self.crosses() => None,
+            _ => Some(Access::Same),
+        }
+    }
+
+    /// Nie przepuszcza znaków, którymi dałoby się dopisać drugie żądanie.
+    fn valid(&self) -> bool {
+        let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        token(&self.method) && self.headers.iter().all(|h| token(&h.0) && !h.1.contains(['\r', '\n', '\0']))
+    }
+}
 
 pub struct Response {
     /// Adres po przekierowaniach.
@@ -30,7 +108,7 @@ impl Response {
     }
 }
 
-fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+pub(crate) fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers.iter().find(|h| h.0.eq_ignore_ascii_case(name)).map(|h| &*h.1)
 }
 
@@ -41,6 +119,8 @@ type Conn = BufReader<Box<dyn Stream>>;
 pub struct Client {
     tls: Arc<rustls::ClientConfig>,
     idle: Mutex<HashMap<(String, u16, bool), Vec<Conn>>>,
+    cookies: Mutex<Jar>,
+    cache: Mutex<Cache>,
 }
 
 impl Default for Client {
@@ -51,7 +131,7 @@ impl Default for Client {
             .expect("wersje TLS")
             .with_root_certificates(roots)
             .with_no_client_auth();
-        Client { tls: Arc::new(tls), idle: Mutex::default() }
+        Client { tls: Arc::new(tls), idle: Mutex::default(), cookies: Mutex::default(), cache: Mutex::default() }
     }
 }
 
@@ -61,20 +141,37 @@ fn bad(msg: &str) -> io::Error {
 
 impl Client {
     pub fn get(&self, url: &Url) -> io::Result<Response> {
-        let mut url = url.clone();
-        for _ in 0..MAX_REDIRECTS {
-            let r = match url.scheme.as_str() {
-                "http" | "https" => self.request(&url)?,
-                "file" => Response { body: std::fs::read(percent_decode(&url.path).as_slice().to_str()?)?, url: url.clone(), status: 200, headers: vec![] },
-                "data" => data(&url)?,
+        self.send(url.clone().into())
+    }
+
+    /// Wysyła żądanie i podąża za przekierowaniami.
+    pub fn send(&self, mut req: Request) -> io::Result<Response> {
+        if !req.valid() {
+            return Err(bad("nieprawidłowe żądanie"));
+        }
+        for _ in 0..=MAX_REDIRECTS {
+            let r = match req.url.scheme.as_str() {
+                "http" | "https" => self.fetch(&req)?,
+                "file" => Response { body: std::fs::read(percent_decode(&req.url.path).as_slice().to_str()?)?, url: req.url.clone(), status: 200, headers: vec![] },
+                "data" => data(&req.url)?,
                 _ => return Err(bad("nieobsługiwany rodzaj adresu")),
             };
-            let target = r.header("location").filter(|_| matches!(r.status, 301 | 302 | 303 | 307 | 308)).and_then(|l| url.join(l));
+            if req.cors && req.url.is_http() && req.crosses() {
+                let allowed = r.header("access-control-allow-origin").map(str::trim);
+                if allowed != Some("*") && allowed != req.from.as_ref().map(Url::origin).as_deref() {
+                    return Err(bad("serwer nie zgadza się na użycie przez tę stronę"));
+                }
+            }
+            let target = r.header("location").filter(|_| matches!(r.status, 301 | 302 | 303 | 307 | 308)).and_then(|l| req.url.join(l));
             match target {
                 // Strona z sieci nie może przekierować do pliku na dysku.
                 Some(t) if t.is_http() => {
-                    let fragment = t.fragment.clone().or(url.fragment.take());
-                    url = Url { fragment, ..t };
+                    let fragment = t.fragment.clone().or(req.url.fragment.take());
+                    if t.origin() != req.url.origin() {
+                        req.headers.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
+                    }
+                    req.redirect(r.status);
+                    req.url = Url { fragment, ..t };
                 }
                 Some(_) => return Err(bad("niedozwolone przekierowanie")),
                 None => return Ok(r),
@@ -83,17 +180,94 @@ impl Client {
         Err(bad("za dużo przekierowań"))
     }
 
-    fn request(&self, url: &Url) -> io::Result<Response> {
+    /// Ciasteczka widoczne dla skryptów strony, czyli `document.cookie`.
+    pub fn cookies(&self, url: &Url) -> String {
+        self.cookies.lock().unwrap().read(url, Access::Same, true, date::now()).unwrap_or_default()
+    }
+
+    pub fn set_cookie(&self, url: &Url, cookie: &str) {
+        self.cookies.lock().unwrap().store(url, cookie, true, date::now());
+    }
+
+    fn headers(&self, req: &Request) -> Headers {
+        let mut out = req.headers.clone();
+        let mut add = |name: &str, value: String| {
+            if find(&out, name).is_none() {
+                out.push((name.into(), value));
+            }
+        };
+        add("User-Agent", AGENT.into());
+        add("Accept", "text/html,image/png,image/webp,image/jpeg,*/*;q=0.8".into());
+        add("Accept-Language", "pl,en;q=0.8".into());
+        // Brotli tylko przez HTTPS, jak w Chrome. Stare serwery pośredniczące psują nieznaną kompresję.
+        add("Accept-Encoding", if req.url.scheme == "https" { "gzip, deflate, br" } else { "gzip, deflate" }.into());
+        if let Some(f) = req.from.as_ref().filter(|f| f.is_http()) {
+            // Domyślna zasada przeglądarek: pełny adres tylko dla własnego serwera, a po zejściu z HTTPS nic.
+            if !(f.scheme == "https" && req.url.scheme == "http") {
+                add("Referer", if req.crosses() { format!("{}/", f.origin()) } else { Url { fragment: None, ..f.clone() }.to_string() });
+            }
+            if !req.reads() || req.cors && req.crosses() {
+                add("Origin", f.origin());
+            }
+        }
+        if let Some(access) = req.access()
+            && let Some(c) = self.cookies.lock().unwrap().read(&req.url, access, false, date::now())
+        {
+            add("Cookie", c);
+        }
+        out
+    }
+
+    /// Jedno żądanie HTTP bez przekierowań: ciasteczka, pamięć podręczna, sieć.
+    fn fetch(&self, req: &Request) -> io::Result<Response> {
+        let mut headers = self.headers(req);
+        let now = date::now();
+        // Pamięć podręczna jest osobna dla każdej strony. Wspólna zdradzałaby, co otwierano gdzie indziej.
+        let page = req.from.as_ref().filter(|_| !req.navigation).unwrap_or(&req.url);
+        let key = format!("{} {}", site(page).1, Url { fragment: None, ..req.url.clone() });
+        let own = |h: &(String, String)| h.0.eq_ignore_ascii_case("range") || h.0.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("if-"));
+        let cached = req.method == "GET" && !req.headers.iter().any(own);
+        if cached {
+            match self.cache.lock().unwrap().find(&key, &headers, req.reload, now) {
+                Some(Hit::Fresh(raw)) => return unpacked(&req.url, raw),
+                Some(Hit::Stale(ask)) => headers.extend(ask),
+                None => {}
+            }
+        }
+        let mut raw = self.request(req, &headers)?;
+        if req.access().is_some() {
+            let mut jar = self.cookies.lock().unwrap();
+            for (_, v) in raw.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
+                jar.store(&req.url, v, false, now);
+            }
+        }
+        if cached {
+            let mut cache = self.cache.lock().unwrap();
+            if raw.status == 304 {
+                raw = cache.confirm(&key, &headers, raw.headers, now).ok_or_else(|| bad("serwer potwierdził nieznaną odpowiedź"))?;
+            } else {
+                cache.store(key, &headers, &raw, now);
+            }
+        } else if !req.reads() {
+            // Zmiana na serwerze unieważnia to, co zapisaliśmy.
+            self.cache.lock().unwrap().remove(&key);
+        }
+        unpacked(&req.url, raw)
+    }
+
+    fn request(&self, req: &Request, headers: &Headers) -> io::Result<Raw> {
+        let url = &req.url;
         let key = (url.host.clone(), url.port_or_default(), url.scheme == "https");
-        let reused = self.idle.lock().unwrap().get_mut(&key).and_then(Vec::pop);
+        // Serwer mógł w międzyczasie zamknąć połączenie. Wtedy próbujemy na nowym. Formularza nie wolno
+        // wysłać dwa razy, więc od razu dostaje nowe.
+        let reused = if req.reads() { self.idle.lock().unwrap().get_mut(&key).and_then(Vec::pop) } else { None };
         if let Some(c) = reused
-            // Serwer mógł w międzyczasie zamknąć połączenie. Wtedy próbujemy na nowym.
-            && let Ok(r) = self.exchange(c, url, &key)
+            && let Ok(r) = self.exchange(c, req, headers, &key)
         {
             return Ok(r);
         }
         let conn = self.connect(&key)?;
-        self.exchange(conn, url, &key)
+        self.exchange(conn, req, headers, &key)
     }
 
     fn connect(&self, (host, port, tls): &(String, u16, bool)) -> io::Result<Conn> {
@@ -122,13 +296,17 @@ impl Client {
         Err(last)
     }
 
-    fn exchange(&self, mut c: Conn, url: &Url, key: &(String, u16, bool)) -> io::Result<Response> {
-        let head = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {AGENT}\r\nAccept: text/html,image/png,image/webp,image/jpeg,*/*;q=0.8\r\nAccept-Language: pl,en;q=0.8\r\nAccept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n\r\n",
-            url.path,
-            url.authority()
-        );
+    fn exchange(&self, mut c: Conn, req: &Request, headers: &Headers, key: &(String, u16, bool)) -> io::Result<Raw> {
+        let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n", req.method, req.url.path, req.url.authority());
+        for (n, v) in headers {
+            head += &format!("{n}: {v}\r\n");
+        }
+        if !req.reads() || !req.body.is_empty() {
+            head += &format!("Content-Length: {}\r\n", req.body.len());
+        }
+        head += "\r\n";
         c.get_mut().write_all(head.as_bytes())?;
+        c.get_mut().write_all(&req.body)?;
         c.get_mut().flush()?;
         let (status, headers, http10) = loop {
             let h = read_head(&mut c)?;
@@ -140,7 +318,8 @@ impl Client {
         let get = |n: &str| find(&headers, n);
         let mut raw = Vec::new();
         let mut keep = !http10 && !get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
-        if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+        if req.method == "HEAD" || matches!(status, 204 | 304) {
+        } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
             loop {
                 let line = read_line(&mut c)?;
                 let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("zły rozmiar porcji"))?;
@@ -154,7 +333,6 @@ impl Client {
                 read_exactly(&mut c, size, &mut raw)?;
                 read_line(&mut c)?;
             }
-        } else if matches!(status, 204 | 304) {
         } else if let Some(n) = get("content-length").and_then(|v| v.trim().parse::<u64>().ok()) {
             if n > MAX_BODY {
                 return Err(bad("odpowiedź jest za duża"));
@@ -168,11 +346,6 @@ impl Client {
                 r => drop(r?),
             }
         }
-        let body = match get("content-encoding").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-            Some("gzip" | "x-gzip") => unpack(flate2::read::MultiGzDecoder::new(&raw[..]))?,
-            Some("deflate") => unpack(flate2::read::ZlibDecoder::new(&raw[..])).or_else(|_| unpack(flate2::read::DeflateDecoder::new(&raw[..])))?,
-            _ => raw,
-        };
         if keep {
             let mut idle = self.idle.lock().unwrap();
             let list = idle.entry(key.clone()).or_default();
@@ -180,8 +353,25 @@ impl Client {
                 list.push(c);
             }
         }
-        Ok(Response { url: url.clone(), status, headers, body })
+        Ok(Raw { status, headers, body: raw.into() })
     }
+}
+
+/// Odpowiedź z rozpakowaną treścią.
+fn unpacked(url: &Url, raw: Raw) -> io::Result<Response> {
+    let encodings = find(&raw.headers, "content-encoding").unwrap_or_default().to_ascii_lowercase();
+    let mut body = raw.body.to_vec();
+    // Kodowania są wymienione w kolejności nakładania.
+    for e in encodings.rsplit(',').map(str::trim) {
+        body = match e {
+            _ if body.is_empty() => body,
+            "gzip" | "x-gzip" => unpack(flate2::read::MultiGzDecoder::new(&body[..]))?,
+            "deflate" => unpack(flate2::read::ZlibDecoder::new(&body[..])).or_else(|_| unpack(flate2::read::DeflateDecoder::new(&body[..])))?,
+            "br" => unpack(brotli_decompressor::Decompressor::new(&body[..], 4096))?,
+            _ => body,
+        };
+    }
+    Ok(Response { url: url.clone(), status: raw.status, headers: raw.headers, body })
 }
 
 fn unpack(r: impl Read) -> io::Result<Vec<u8>> {
@@ -299,29 +489,140 @@ mod tests {
         assert_eq!(get("data:,a%20b"), b"a b");
     }
 
-    #[test]
-    fn porcje_przekierowanie_i_ponowne_uzycie() {
+    /// Serwer, który przyjmuje jedno połączenie, odpowiada po kolei i zwraca otrzymane żądania.
+    fn serve(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        // Serwer przyjmuje tylko jedno połączenie, więc drugie zapytanie musi pójść tym samym.
-        let server = std::thread::spawn(move || {
-            let (s, _) = l.accept().unwrap();
-            let mut r = BufReader::new(s);
-            let mut paths = Vec::new();
-            for answer in ["HTTP/1.1 302 x\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n"] {
-                let mut line = String::new();
-                r.read_line(&mut line).unwrap();
-                paths.push(line.split(' ').nth(1).unwrap().to_owned());
-                while line != "\r\n" {
-                    line.clear();
-                    r.read_line(&mut line).unwrap();
+        let run = std::thread::spawn(move || {
+            let mut r: Option<BufReader<TcpStream>> = None;
+            let mut seen = Vec::new();
+            for answer in answers {
+                let mut text = String::new();
+                while !text.ends_with("\r\n\r\n") {
+                    let c = r.get_or_insert_with(|| BufReader::new(l.accept().unwrap().0));
+                    if c.read_line(&mut text).unwrap_or(0) == 0 {
+                        // Klient zamknął połączenie, więc otworzy następne.
+                        r = None;
+                    }
                 }
-                r.get_mut().write_all(answer.as_bytes()).unwrap();
+                let c = r.as_mut().unwrap();
+                let length = text.lines().find_map(|l| l.strip_prefix("Content-Length: ")).map_or(0, |n| n.parse().unwrap());
+                let mut body = vec![0; length];
+                c.read_exact(&mut body).unwrap();
+                text += &String::from_utf8(body).unwrap();
+                seen.push(text);
+                c.get_mut().write_all(answer.as_bytes()).unwrap();
             }
-            paths
+            seen
         });
-        let r = Client::default().get(&Url::parse(&format!("http://127.0.0.1:{port}/a#f")).unwrap()).unwrap();
+        (port, run)
+    }
+
+    fn answer(status: &str, headers: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
+    }
+
+    fn url(port: u16, path: &str) -> Url {
+        Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap()
+    }
+
+    #[test]
+    fn porcje_przekierowanie_i_ponowne_uzycie() {
+        let (port, server) = serve(vec![answer("302 x", "Location: /b\r\n", ""), "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n".into()]);
+        let r = Client::default().get(&url(port, "/a#f")).unwrap();
         assert_eq!((r.body, r.url.path, r.url.fragment), (b"abcde".to_vec(), "/b".to_owned(), Some("f".to_owned())));
-        assert_eq!(server.join().unwrap(), ["/a", "/b"]);
+        let seen = server.join().unwrap();
+        assert!(seen[0].starts_with("GET /a HTTP/1.1\r\n") && seen[1].starts_with("GET /b "));
+        assert!(!seen[0].contains("Referer") && !seen[0].contains("Content-Length"));
+    }
+
+    #[test]
+    fn formularz_i_metody_po_przekierowaniu() {
+        for (status, method, want) in [(301, "POST", "GET"), (302, "POST", "GET"), (303, "POST", "GET"), (303, "PUT", "GET"), (302, "PUT", "PUT"), (307, "POST", "POST"), (308, "POST", "POST"), (303, "HEAD", "HEAD")] {
+            let last = if want == "HEAD" { "HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n".into() } else { answer("200 OK", "", "ok") };
+            let (port, server) = serve(vec![answer(&format!("{status} x"), "Location: /b\r\nConnection: close\r\n", ""), last]);
+            let page = url(port, "/formularz?tajne=1");
+            let req = Request { method: method.into(), from: Some(page), ..Request::post(url(port, "/a"), "application/x-www-form-urlencoded", b"a=1&b=2".to_vec()) };
+            Client::default().send(req).unwrap();
+            let seen = server.join().unwrap();
+            assert!(seen[1].starts_with(&format!("{want} /b ")), "{status} {method}: {}", seen[1]);
+            let keeps = want != "GET";
+            assert_eq!(seen[1].ends_with("a=1&b=2"), keeps, "{status} {method}");
+            assert_eq!(seen[1].contains("Content-Type: application/x-www-form-urlencoded"), keeps);
+            assert_eq!(seen[1].contains("Origin: "), want != "GET" && want != "HEAD");
+            assert!(seen[0].contains("/formularz?tajne=1\r\n"));
+        }
+        for bad in [Request { method: "GET /x HTTP/1.1\r\nA:".into(), ..url(1, "/").into() }, Request { headers: vec![("A".into(), "b\r\nC: d".into())], ..url(1, "/").into() }] {
+            assert_eq!(Client::default().send(bad).err().unwrap().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn ciasteczka_w_ruchu() {
+        let ok = || answer("200 OK", "", "");
+        let (port, server) = serve(vec![answer("302 x", "Location: /b\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2; HttpOnly\r\n", ""), ok(), ok(), answer("200 OK", "Set-Cookie: obce=1\r\n", ""), ok()]);
+        let client = Client::default();
+        client.get(&url(port, "/a")).unwrap();
+        assert_eq!(client.cookies(&url(port, "/")), "a=1");
+        client.set_cookie(&url(port, "/"), "c=3");
+        client.send(Request::part(url(port, "/obraz"), &url(port, "/"))).unwrap();
+        // Ten sam serwer jako część obcej strony nie dostaje ciasteczek ani ich nie ustawia.
+        let foreign = Url::parse("http://inna-strona.pl/tajne?x").unwrap();
+        client.send(Request::part(url(port, "/reklama"), &foreign)).unwrap();
+        client.send(Request { from: Some(foreign), ..url(port, "/odnosnik").into() }).unwrap();
+        let seen = server.join().unwrap();
+        assert!(!seen[0].contains("Cookie"));
+        assert!(seen[1].contains("Cookie: a=1; b=2\r\n"));
+        assert!(seen[2].contains("Cookie: a=1; b=2; c=3\r\n"));
+        assert!(!seen[3].contains("Cookie") && seen[3].contains("Referer: http://inna-strona.pl/\r\n"));
+        assert!(seen[4].contains("Cookie: a=1; b=2; c=3\r\n"), "zwykły odnośnik działa jak Lax");
+    }
+
+    #[test]
+    fn pamiec_podreczna() {
+        let (port, server) = serve(vec![
+            answer("200 OK", "Cache-Control: max-age=60\r\n", "a"),
+            answer("200 OK", "Cache-Control: no-cache\r\nETag: \"1\"\r\nContent-Type: text/css\r\n", "b"),
+            answer("304 x", "ETag: \"1\"\r\n", ""),
+            answer("200 OK", "ETag: \"2\"\r\nConnection: close\r\n", "c"),
+            answer("200 OK", "", "d"),
+            answer("200 OK", "Cache-Control: max-age=60\r\n", "e"),
+        ]);
+        let client = Client::default();
+        let body = |r: io::Result<Response>| String::from_utf8(r.unwrap().body).unwrap();
+        let get = |p: &str| body(client.get(&url(port, p)));
+        assert_eq!([get("/a"), get("/a#x"), get("/b")], ["a", "a", "b"]);
+        let r = client.get(&url(port, "/b")).unwrap();
+        assert_eq!((r.status, r.header("content-type"), &r.body[..]), (200, Some("text/css"), &b"b"[..]));
+        assert_eq!(get("/b"), "c");
+        // Wysłanie formularza unieważnia zapisaną stronę.
+        client.send(Request::post(url(port, "/a"), "text/plain", vec![])).unwrap();
+        assert_eq!(get("/a"), "e");
+        let seen = server.join().unwrap();
+        assert!(seen[2].contains("If-None-Match: \"1\"\r\n") && seen[3].contains("If-None-Match: \"1\"\r\n") && seen[4].starts_with("POST"));
+    }
+
+    #[test]
+    fn zgoda_obcego_serwera() {
+        let page = Url::parse("https://strona.pl/x").unwrap();
+        for (allow, ok) in [("", false), ("Access-Control-Allow-Origin: *\r\n", true), ("Access-Control-Allow-Origin: https://strona.pl\r\n", true), ("Access-Control-Allow-Origin: https://inna.pl\r\n", false)] {
+            let (port, server) = serve(vec![answer("200 OK", allow, "font")]);
+            let r = Client::default().send(Request { cors: true, ..Request::part(url(port, "/f"), &page) });
+            assert_eq!(r.is_ok(), ok, "{allow}");
+            assert!(server.join().unwrap()[0].contains("Origin: https://strona.pl\r\n"));
+        }
+    }
+
+    #[test]
+    fn kompresja() {
+        // „Zażółć gęślą jaźń ” powtórzone 20 razy, spakowane programem brotli.
+        let br = b"\x1b\x1b\x02\xf8\x05\xbe\xf7\x96\xea\xd5\xac\xfd\x64\x33\x25\x19\x13\xb2\x29\x51\x33\xcd\xbd\xe0\x30\x54\xc8\x6e\x0a\xde\x3f\x34\x4f\x65\x2f\x76\xf5\x50\x09\x2e\x5d".to_vec();
+        let raw = |e: &str, body: Vec<u8>| Raw { status: 200, headers: vec![("Content-Encoding".into(), e.into())], body: body.into() };
+        let u = Url::parse("https://a.pl/").unwrap();
+        assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body, "Zażółć gęślą jaźń ".repeat(20).as_bytes());
+        assert!(unpacked(&u, raw("br", br[..10].to_vec())).is_err());
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&br).unwrap();
+        assert_eq!(unpacked(&u, raw("br, gzip", gz.finish().unwrap())).unwrap().body.len(), 540);
     }
 }
