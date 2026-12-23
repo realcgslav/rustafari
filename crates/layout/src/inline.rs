@@ -2,7 +2,7 @@
 
 use crate::{
     block::{Floats, Layout},
-    tree::{Id, Kind, collapses},
+    tree::{Edges, Id, Kind, collapses},
 };
 use rf_css::{
     Style,
@@ -133,13 +133,32 @@ impl Layout<'_> {
         for ((i, _), (_, boundary)) in text.char_indices().zip(analyze(text.chars())) {
             allowed[i] = matches!(boundary, Boundary::Line | Boundary::Mandatory);
         }
+        // Kerning działa też przez granicę elementu, np. w `<a>Odry</a>.`, o ile font jest ten sam i nic ich nie rozsuwa.
+        let mut joined = vec![false; events.len()];
+        let mut last: Option<(usize, Id)> = None;
+        for (i, ev) in events.iter().enumerate() {
+            match ev {
+                Ev::Item(item) => {
+                    if let Some((j, owner)) = last {
+                        joined[j] = owner != item.owner && spec(&self.tree.boxes[owner].style) == spec(&self.tree.boxes[item.owner].style);
+                    }
+                    last = Some((i, item.owner));
+                }
+                Ev::Piece(Piece::Open(b) | Piece::Close(b), _) => {
+                    let (border, padding, margin) = self.edges(*b, 0.0);
+                    let side = |e: Edges| if matches!(ev, Ev::Piece(Piece::Open(_), _)) { e.left } else { e.right };
+                    last = last.filter(|_| side(border) == 0.0 && side(padding) == 0.0 && side(margin) == 0.0);
+                }
+                Ev::Piece(..) => last = None,
+            }
+        }
         let mut out = Pieces { list: Vec::new(), breaks: Vec::new() };
         let mut at = 0;
-        for ev in events {
+        for (ev, joined) in events.into_iter().zip(joined) {
             match ev {
                 Ev::Item(item) => {
                     at = item.range.end;
-                    self.split_text(item, &text, &allowed, &mut out);
+                    self.split_text(item, &text, &allowed, joined, &mut out);
                 }
                 Ev::Piece(p, wrap) => {
                     let own_char = match p {
@@ -198,7 +217,7 @@ impl Layout<'_> {
         }
     }
 
-    fn split_text(&self, Item { owner, range, wrap }: Item, text: &str, allowed: &[bool], out: &mut Pieces) {
+    fn split_text(&self, Item { owner, range, wrap }: Item, text: &str, allowed: &[bool], joined: bool, out: &mut Pieces) {
         let style = &self.tree.boxes[owner].style;
         let can_wrap = wraps(style.white_space);
         let anywhere = style.word_break == WordBreak::BreakAll;
@@ -218,7 +237,17 @@ impl Layout<'_> {
         if start < src.len() {
             cuts.push((src.len(), false));
         }
-        let mut runs = self.fonts.shape(src, &spec(style));
+        let mut runs = Vec::new();
+        if let Some(c) = text[range.end..].chars().next().filter(|_| joined) {
+            runs = self.fonts.shape(&text[range.start..range.end + c.len_utf8()], &spec(style));
+            // Gdy następny znak wszedł w ligaturę, nie da się go odciąć.
+            let split = runs.iter().flat_map(|r| &r.glyphs).any(|g| g.cluster as usize == src.len());
+            runs.iter_mut().for_each(|r| r.glyphs.retain(|g| split && (g.cluster as usize) < src.len()));
+            runs.retain(|r| !r.glyphs.is_empty());
+        }
+        if runs.is_empty() {
+            runs = self.fonts.shape(src, &spec(style));
+        }
         self.adjust_spacing(style, src, &mut runs);
         let mut from = 0;
         let mut first = true;
@@ -280,27 +309,29 @@ impl Layout<'_> {
         let pieces = self.cached_pieces(id);
         let (mut min, mut max): (f32, f32) = (0.0, 0.0);
         let (mut word, mut line, mut space, mut floats) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        // Spacja po słowie liczy się do minimum dopiero wtedy, gdy nie wolno za nią złamać wiersza.
+        let mut hanging = 0.0f32;
         for (p, &can_break) in pieces.list.iter().zip(&pieces.breaks) {
             if can_break {
                 min = min.max(word);
-                word = 0.0;
+                (word, hanging) = (0.0, 0.0);
             }
             let (mn, mx, sp) = match p {
                 Piece::Text { owner, w, space, .. } => {
                     let anywhere = self.tree.boxes[*owner].style.overflow_wrap == OverflowWrap::Anywhere;
-                    (if anywhere { 0.0 } else { w - space }, *w, *space)
+                    (if anywhere { 0.0 } else { w - space }, *w, Some(*space))
                 }
                 Piece::Open(b) => {
                     let e = self.edges(*b, 0.0);
-                    (e.0.left + e.1.left + e.2.left, e.0.left + e.1.left + e.2.left, 0.0)
+                    (e.0.left + e.1.left + e.2.left, e.0.left + e.1.left + e.2.left, None)
                 }
                 Piece::Close(b) => {
                     let e = self.edges(*b, 0.0);
-                    (e.0.right + e.1.right + e.2.right, e.0.right + e.1.right + e.2.right, 0.0)
+                    (e.0.right + e.1.right + e.2.right, e.0.right + e.1.right + e.2.right, None)
                 }
                 Piece::Atomic(b) => {
                     let (a, b) = self.outer_intrinsic(*b);
-                    (a, b, 0.0)
+                    (a, b, Some(0.0))
                 }
                 Piece::Float(b) => {
                     let (a, b) = self.outer_intrinsic(*b);
@@ -312,13 +343,17 @@ impl Layout<'_> {
                 Piece::Break => {
                     max = max.max(line - space);
                     min = min.max(word);
-                    (line, word, space) = (0.0, 0.0, 0.0);
+                    (line, word, space, hanging) = (0.0, 0.0, 0.0, 0.0);
                     continue;
                 }
             };
             word += mn;
             line += mx;
-            space = sp;
+            // Sama granica elementu niczego nie zmienia.
+            if let Some(sp) = sp {
+                word += hanging;
+                (space, hanging) = (sp, sp);
+            }
         }
         (min.max(word), max.max(line - space) + floats)
     }
@@ -723,8 +758,9 @@ struct LineBox {
 fn vertical_shift(va: &VAlign, parent: &Style, pm: &Metrics, (ascent, descent): (f32, f32), line_height: f32) -> f32 {
     match va {
         VAlign::Baseline | VAlign::Top | VAlign::Bottom => 0.0,
-        VAlign::Sub => parent.font_size / 5.0,
-        VAlign::Super => -parent.font_size / 3.0,
+        // Dodatkowy piksel jak w Chromium.
+        VAlign::Sub => parent.font_size / 5.0 + 1.0,
+        VAlign::Super => -parent.font_size / 3.0 - 1.0,
         VAlign::Middle => (ascent - descent) / 2.0 - pm.x_height / 2.0,
         VAlign::TextTop => ascent - pm.ascent,
         VAlign::TextBottom => pm.descent - descent,
