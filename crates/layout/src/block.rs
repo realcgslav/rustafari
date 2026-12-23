@@ -2,7 +2,7 @@
 
 use crate::{
     inline::{Frag, Pieces, spec},
-    tree::{Edges, Id, Kind, Tree, Widget},
+    tree::{Edges, Id, Kind, Tree, Widget, date_pattern},
 };
 use rf_css::{
     Len, Style,
@@ -217,18 +217,18 @@ impl Layout<'_> {
         }
         let (border, padding, _) = self.edges(id, 0.0);
         let extra = border.h() + padding.h();
-        let natural = self.tree.boxes[id].natural;
+        let control = self.control_size(id).map(|c| c.0).filter(|w| *w > 0.0);
         let (min, max) = match self.tree.boxes[id].kind.clone() {
             Kind::Replaced => {
                 let w = self.replaced_size(id, None, None).0 - extra;
                 (w, w)
             }
-            _ if natural.is_some() => (natural.unwrap().0, natural.unwrap().0),
+            _ if control.is_some() => (control.unwrap(), control.unwrap()),
             Kind::Lines if self.tree.boxes[id].widget == Widget::Select => {
                 // Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
                 let (b, doc, fonts) = (&self.tree.boxes[id], self.doc, self.fonts);
                 let widths = b.node.into_iter().flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(&b.style)));
-                let w = widths.fold(0.0, f32::max) + 18.0;
+                let w = widths.fold(0.0, f32::max).ceil() + if b.style.native { 12.0 } else { 0.0 };
                 (w, w)
             }
             Kind::Lines => self.lines_intrinsic(id),
@@ -279,7 +279,7 @@ impl Layout<'_> {
         // Procent szerokości nie może wymusić minimum dla obrazów i pól, które da się ścisnąć.
         let percent = |z: &Size| matches!(z, Size::Len(l) if l.has_percent());
         let b = &self.tree.boxes[id];
-        if (b.kind == Kind::Replaced || b.natural.is_some()) && (percent(&s.width) || percent(&s.max_width)) {
+        if (b.kind == Kind::Replaced || matches!(b.widget, Widget::Field { .. } | Widget::Area { .. })) && (percent(&s.width) || percent(&s.max_width)) {
             min = 0.0;
         }
         if let Some(m) = fixed(self, &s.max_width) {
@@ -358,6 +358,7 @@ impl Layout<'_> {
             || s.float != Float::None
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
+            || matches!(b.widget, Widget::Fieldset | Widget::Legend)
             || id == self.tree.root
     }
 
@@ -405,8 +406,16 @@ impl Layout<'_> {
             }
             _ => 0.0,
         };
-        let natural = self.tree.boxes[id].natural.map_or(0.0, |n| n.1);
-        let auto = content.max(natural) + extra_v;
+        // Punktor zajmuje wiersz także obok pustej treści.
+        let marked = |b: &crate::tree::Box| b.marker.is_some() && b.lines.is_empty() && b.children.iter().all(|&c| self.tree.is_out_of_flow(c));
+        let content = if content == 0.0 && marked(&self.tree.boxes[id]) {
+            let s = &self.tree.boxes[id].style;
+            s.line_height_px(self.fonts.metrics(&spec(s)).line_height())
+        } else {
+            content
+        };
+        // Wysokość pola wielowierszowego i listy nie zależy od treści: nadmiar się przewija.
+        let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
         let cell = matches!(kind, Kind::Cell { .. });
         let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
@@ -415,10 +424,41 @@ impl Layout<'_> {
         self.tree.boxes[id].baseline = self.find_baseline(id);
     }
 
+    /// Szerokość i wysokość treści kontrolki. Zero znaczy, że zwykły układ policzy ją lepiej.
+    fn control_size(&self, id: Id) -> Option<(f32, f32)> {
+        let b = &self.tree.boxes[id];
+        if matches!(b.widget, Widget::None | Widget::Select | Widget::Fieldset | Widget::Legend) {
+            return None;
+        }
+        let spec = spec(&b.style);
+        let line = || b.style.line_height_px(self.fonts.metrics(&spec).line_height());
+        Some(match b.widget {
+            // Pole mieści podaną liczbę średnich znaków i jeden największy zamiast ostatniego.
+            // W polu daty mieści się jej zapis i miejsce, na którym Chrome ma ikonę kalendarza.
+            Widget::Field { size: 0.0 } => {
+                let pattern = b.node.and_then(|n| date_pattern(self.doc, n)).unwrap_or_default();
+                let width = |s: &str| self.fonts.width(s, &spec);
+                let digits: String = pattern.chars().map(|c| if c.is_alphabetic() { '0' } else { c }).collect();
+                (width(pattern).max(width(&digits)) + b.style.font_size + 25.0, 0.0)
+            }
+            Widget::Field { size } => {
+                let (average, widest) = self.fonts.typical_width(&spec);
+                ((size * average + (widest - average).max(0.0)).ceil(), 0.0)
+            }
+            // 15 px to miejsce na suwak.
+            Widget::Area { cols, rows } => ((cols * self.fonts.typical_width(&spec).0).ceil() + 15.0, rows * line()),
+            Widget::File => ((34.0 * self.fonts.advance('0', &spec).unwrap_or(b.style.font_size / 2.0)).ceil(), 0.0),
+            // Odpowiada `min-height` i dolnemu dopełnieniu pozycji z arkusza przeglądarki.
+            Widget::List { rows } => (0.0, rows * (line().max(1.2 * b.style.font_size) + 1.0)),
+            Widget::Range { .. } => (129.0, 16.0),
+            _ => return None,
+        })
+    }
+
     /// Przycisk i pole tekstowe trzymają treść w pionie pośrodku.
     fn center_control(&mut self, id: Id, content: f32) {
         let b = &self.tree.boxes[id];
-        let input = b.natural.is_some_and(|n| n.1 == 0.0);
+        let input = matches!(b.widget, Widget::Field { .. } | Widget::File);
         let button = b.node.is_some_and(|n| matches!(self.doc.control(n), Some(Control::Submit | Control::Reset | Control::Button | Control::Select)));
         let free = b.h - b.border.v() - b.padding.v() - content;
         if (input || button) && free > 0.0 && b.kind == Kind::Lines {
@@ -428,6 +468,12 @@ impl Layout<'_> {
 
     fn find_baseline(&self, id: Id) -> Option<f32> {
         let b = &self.tree.boxes[id];
+        match b.widget {
+            Widget::Check { .. } | Widget::Range { .. } => return Some(b.h),
+            // Tyle od dołu ma w Chrome próbka koloru.
+            Widget::Color(_) => return Some(b.h - 6.0),
+            _ => {}
+        }
         if let Some(l) = b.lines.first() {
             let text = l.frags.iter().find_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None });
             let atomic = || {
@@ -442,7 +488,9 @@ impl Layout<'_> {
             return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(bottom(c), |v| v + self.tree.boxes[c].y));
         }
         let first = flow.clone().next().filter(|_| b.kind == Kind::Grid).map(|&c| bottom(c));
-        flow.find_map(|&c| self.tree.boxes[c].baseline.map(|v| v + self.tree.boxes[c].y)).or(first)
+        // Pusty przycisk stoi na linii bazowej dołem swojego wnętrza.
+        let button = || b.node.is_some_and(|n| self.doc.is_html(n, "button")).then(|| b.h - b.border.bottom - b.padding.bottom);
+        flow.find_map(|&c| self.tree.boxes[c].baseline.map(|v| v + self.tree.boxes[c].y)).or(first).or_else(button)
     }
 
     pub(crate) fn shift_lines(&mut self, id: Id, dx: f32, dy: f32) {
@@ -519,7 +567,26 @@ impl Layout<'_> {
         let mut y = 0.0f32;
         let mut pending = Strut::default();
         let mut first = true;
+        let legend = self.tree.legend(id);
+        if let Some(l) = legend {
+            // Legenda leży na górnej ramce, a treść zaczyna się pod nią.
+            self.set_edges(l, width);
+            let w = self.specified_width(l, width).map(|w| self.clamp_width(l, w, width));
+            let w = w.unwrap_or_else(|| {
+                let room = width - self.tree.boxes[l].margin.h();
+                self.fit_content(l, room)
+            });
+            self.layout(l, width, height, w, None, None);
+            let rim = self.tree.boxes[id].border.top;
+            let b = &mut self.tree.boxes[l];
+            let tall = b.h + b.margin.v();
+            (b.x, b.y) = (off_x + b.margin.left, b.margin.top + ((rim - tall) / 2.0).max(0.0));
+            y = (tall - rim).max(0.0);
+        }
         for c in self.tree.boxes[id].children.clone() {
+            if legend == Some(c) {
+                continue;
+            }
             if self.tree.is_out_of_flow(c) {
                 let b = &mut self.tree.boxes[c];
                 (b.x, b.y) = (off_x, off_y + y + pending.value());

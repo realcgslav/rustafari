@@ -10,6 +10,9 @@ use std::{collections::HashMap, rc::Rc};
 
 pub type Id = usize;
 
+/// Kolor zaznaczenia, gdy strona nie podała `accent-color`.
+pub const ACCENT: Color = Color::rgb(0, 0x75, 0xFF);
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// Kontener z dziećmi blokowymi.
@@ -33,15 +36,30 @@ pub enum Kind {
 }
 
 /// Kontrolka, której część rysuje przeglądarka, a nie CSS strony.
+/// Do rysowania służy tylko, gdy `Style::native`, a wymiary daje zawsze.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Widget {
     #[default]
     None,
     /// Pole tekstowe w jednym wierszu: przycina tekst i przesuwa go za kursorem.
-    Field,
+    /// `size` to liczba znaków, a zero oznacza pole daty.
+    Field { size: f32 },
+    Area { cols: f32, rows: f32 },
+    /// Przycisk i opis wybranego pliku.
+    File,
     Check { round: bool, on: bool, off: bool },
     /// Lista rozwijana ze strzałką.
     Select,
+    /// Lista, która pokazuje kilka pozycji naraz.
+    List { rows: f32 },
+    /// Suwak z położeniem od 0 do 1.
+    Range { at: f32, off: bool },
+    Color(Color),
+    /// `<progress>` albo `<meter>`. Bez `at` nie wiadomo, ile już zrobiono.
+    Bar { at: Option<f32>, color: Color },
+    /// Zestaw pól, którego górną ramkę przerywa `Legend`.
+    Fieldset,
+    Legend,
 }
 
 /// Krawędzie w kolejności: góra, prawo, dół, lewo.
@@ -117,6 +135,13 @@ pub struct Tree {
 impl Tree {
     pub fn is_out_of_flow(&self, id: Id) -> bool {
         matches!(self.boxes[id].style.position, Position::Absolute | Position::Fixed) && !matches!(self.boxes[id].kind, Kind::Text(_) | Kind::Break)
+    }
+
+    /// Legenda, która przerywa górną ramkę zestawu pól.
+    pub fn legend(&self, id: Id) -> Option<Id> {
+        let b = &self.boxes[id];
+        let own = |&c: &Id| self.boxes[c].widget == Widget::Legend && !self.is_float(c) && !self.is_out_of_flow(c);
+        (b.widget == Widget::Fieldset && b.kind == Kind::Block).then(|| b.children.iter().copied().find(own))?
     }
 
     pub fn is_float(&self, id: Id) -> bool {
@@ -218,6 +243,19 @@ pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, st
     if let [id] = out[..] { Some(id) } else { None }
 }
 
+/// Zapis daty lub godziny, w jakim wpisuje się ją do pola: taki sam ma atrybut `value`.
+pub(crate) fn date_pattern(d: &Document, n: NodeId) -> Option<&'static str> {
+    const PATTERNS: [(&str, &str); 5] = [("date", "rrrr-mm-dd"), ("month", "rrrr-mm"), ("week", "rrrr-Wtt"), ("time", "gg:mm"), ("datetime-local", "rrrr-mm-ddTgg:mm")];
+    let kind = d.attr(n, "type")?.trim();
+    PATTERNS.iter().find(|p| p.0.eq_ignore_ascii_case(kind)).map(|p| p.1)
+}
+
+/// Kolor z pola `<input type=color>`: zawsze sześć cyfr.
+fn hex(s: &str) -> Option<Color> {
+    let v = u32::from_str_radix(s.strip_prefix('#').filter(|s| s.len() == 6)?, 16).ok()?;
+    Some(Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
 /// Przenosi wartość z klona stylu, gdy trzeba zmienić pojedyncze pole.
 fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
     if style.display == display { style.clone() } else { Rc::new(Style { display, ..(**style).clone() }) }
@@ -263,6 +301,12 @@ impl Builder<'_> {
         let mut out = Vec::new();
         self.level += 1;
         self.pseudo(n, Pseudo::Before, style, &mut out);
+        if self.doc.control(n) == Some(Control::File)
+            && let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FileButton, style, self.state).filter(|s| s.display != Display::None)
+        {
+            let label = self.text(None, &s, "Wybierz plik");
+            self.container(None, s, vec![label], &mut out);
+        }
         if let Some(v) = self.control_text(n) {
             out.push(self.text(Some(n), style, &v.0));
             if v.1 {
@@ -302,7 +346,7 @@ impl Builder<'_> {
             Control::Submit => or("Wyślij"),
             Control::Reset => or("Resetuj"),
             Control::Button => or(""),
-            Control::File => "Wybierz plik".into(),
+            Control::File => "Nie wybrano pliku".into(),
             Control::Select if d.is_listbox(n) => return None,
             Control::Select => d.selected(n).map(|o| d.label(o)).unwrap_or_default(),
             Control::Check | Control::Radio | Control::Range | Control::Color | Control::Image | Control::Hidden => return Some((String::new(), false)),
@@ -311,7 +355,7 @@ impl Builder<'_> {
         };
         let hint = d.is_editable(n) && text.is_empty();
         if hint {
-            text = d.attr(n, "placeholder").unwrap_or_default().to_owned();
+            text = d.attr(n, "placeholder").or_else(|| date_pattern(d, n)).unwrap_or_default().to_owned();
         }
         // Znak zerowej szerokości daje pustemu polu i pustemu ostatniemu wierszowi linię bazową i miejsce na kursor.
         if text.is_empty() || text.ends_with('\n') {
@@ -416,22 +460,59 @@ impl Builder<'_> {
             }
             m => self.boxes[id].marker = m,
         }
-        let num = |a: &str| d.attr(n, a).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0);
-        // Szerokość pola tekstowego zależy od liczby znaków, jak w Chrome.
-        let ch = style.font_size * 0.5;
-        self.boxes[id].natural = match tag {
-            "input" if matches!(d.control(n), Some(Control::Text | Control::Password | Control::Range | Control::Color)) => {
-                Some((num("size").map_or(149.0, |s| s * ch + ch), 0.0))
+        self.boxes[id].widget = self.widget(n, tag);
+    }
+
+    fn widget(&self, n: NodeId, tag: &str) -> Widget {
+        let d = self.doc;
+        let num = |a: &str| d.attr(n, a).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+        let count = |a: &str, default: f32| num(a).map(f32::trunc).filter(|v| *v > 0.0).unwrap_or(default);
+        // Położenie wartości w przedziale. Pusty przedział zostaje przy początku.
+        let part = |v: f32, (a, b): (f32, f32)| if b > a { ((v - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
+        let Some(kind) = d.control(n) else {
+            return match tag {
+                "progress" => {
+                    let max = num("max").filter(|m| *m > 0.0).unwrap_or(1.0);
+                    Widget::Bar { at: d.attr(n, "value").map(|_| part(num("value").unwrap_or(0.0), (0.0, max))), color: ACCENT }
+                }
+                "meter" => {
+                    let min = num("min").unwrap_or(0.0);
+                    let max = num("max").unwrap_or(1.0).max(min);
+                    let within = |v: Option<f32>, default: f32, least: f32| v.unwrap_or(default).clamp(least, max);
+                    let value = within(num("value"), 0.0, min);
+                    let low = within(num("low"), min, min);
+                    let high = within(num("high"), max, low);
+                    let best = within(num("optimum"), (min + max) / 2.0, min);
+                    // Ocena zależy od tego, o ile progów wartość leży od najlepszego przedziału.
+                    let zone = |v: f32| if v < low { 0i32 } else if v > high { 2 } else { 1 };
+                    let color = match (zone(value) - zone(best)).abs() {
+                        0 => Color::rgb(0x10, 0x7C, 0x10),
+                        1 => Color::rgb(0xFF, 0xB9, 0x00),
+                        _ => Color::rgb(0xD8, 0x3B, 0x01),
+                    };
+                    Widget::Bar { at: Some(part(value, (min, max))), color }
+                }
+                "fieldset" => Widget::Fieldset,
+                "legend" => Widget::Legend,
+                _ => Widget::None,
+            };
+        };
+        match kind {
+            Control::Text if date_pattern(d, n).is_some() => Widget::Field { size: 0.0 },
+            Control::Text | Control::Password => Widget::Field { size: count("size", 20.0) },
+            Control::TextArea => Widget::Area { cols: count("cols", 20.0), rows: count("rows", 2.0) },
+            Control::File => Widget::File,
+            Control::Check | Control::Radio => Widget::Check { round: kind == Control::Radio, on: d.is_checked(n), off: d.is_disabled(n) },
+            Control::Select if d.is_listbox(n) => Widget::List { rows: count("size", 4.0) },
+            Control::Select => Widget::Select,
+            Control::Range => {
+                let range = (num("min").unwrap_or(0.0), num("max").unwrap_or(100.0));
+                let value = d.value(n).trim().parse().unwrap_or((range.0 + range.1) / 2.0);
+                Widget::Range { at: part(value, range), off: d.is_disabled(n) }
             }
-            "textarea" => Some((num("cols").unwrap_or(20.0) * style.font_size * 0.6 + 16.0, num("rows").unwrap_or(2.0) * (style.font_size * 1.15).round())),
-            _ => None,
-        };
-        self.boxes[id].widget = match d.control(n) {
-            Some(Control::Text | Control::Password) => Widget::Field,
-            Some(k @ (Control::Check | Control::Radio)) if style.native => Widget::Check { round: k == Control::Radio, on: d.is_checked(n), off: d.is_disabled(n) },
-            Some(Control::Select) if style.native && !d.is_listbox(n) => Widget::Select,
+            Control::Color => Widget::Color(hex(d.value(n).trim()).unwrap_or(Color::BLACK)),
             _ => Widget::None,
-        };
+        }
     }
 
     /// Wykonuje `counter-reset`, `counter-increment` i `counter-set` elementu albo pseudoelementu.

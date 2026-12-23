@@ -71,6 +71,25 @@ const BAND: usize = 64;
 
 // --- Piksele ---
 
+/// Jasny i ciemny odcień wypukłej ramki, dobrane pomiarem do Chrome: najjaśniejsza składowa zmienia się o 84,
+/// a proporcje zostają. Prawie czarne kolory najpierw się rozjaśniają, a prawie białych już się nie da.
+fn shades(c: u32) -> [u32; 2] {
+    let alpha = (c >> 24) as f32;
+    let part = |i: u32| (c >> i & 255) as f32;
+    let most = part(0).max(part(8)).max(part(16));
+    let step = 84.0 * alpha / 255.0;
+    let shift = |by: f32| {
+        let to = (most + by).clamp(0.0, alpha);
+        let one = |i: u32| ((if most > 0.0 { part(i) * to / most } else { to }).round() as u32) << i;
+        c & 0xFF00_0000 | one(16) | one(8) | one(0)
+    };
+    if most < step * 0.4 {
+        [shift(step * 2.0), shift(step)]
+    } else {
+        [if most > step * 2.81 { c } else { shift(step) }, shift(-step)]
+    }
+}
+
 fn scale_px(c: u32, k: u32) -> u32 {
     let f = |v: u32| {
         let v = v * k + 0x0080_0080;
@@ -930,7 +949,7 @@ impl<'a> Canvas<'a> {
 
     fn border(&mut self, op: &Op, outer: &Shape, inner: &Shape, w: &[f32; 4], colors: &[u32; 4], styles: &[BorderStyle; 4]) {
         let r = outer.rect;
-        let shade = |c: u32, dark: bool| if dark { scale_px(c, 170) & 0x00FF_FFFF | c & 0xFF00_0000 } else { c };
+        let raised = colors.map(shades);
         let color = |x: f32, y: f32| {
             // Strona, do której należy piksel. Rogi dzieli przekątna.
             let d = [y - r.y0, r.x1 - x, r.y1 - y, x - r.x0];
@@ -953,10 +972,10 @@ impl<'a> Canvas<'a> {
                     } else if at < dash { c } else { 0 }
                 }
                 BorderStyle::Double if width >= 3.0 && (1.0 / 3.0..2.0 / 3.0).contains(&depth) => 0,
-                BorderStyle::Inset => shade(c, side == 0 || side == 3),
-                BorderStyle::Outset => shade(c, side == 1 || side == 2),
-                BorderStyle::Groove => shade(c, (side == 0 || side == 3) == (depth < 0.5)),
-                BorderStyle::Ridge => shade(c, (side == 0 || side == 3) != (depth < 0.5)),
+                BorderStyle::Inset => raised[side][(side == 0 || side == 3) as usize],
+                BorderStyle::Outset => raised[side][(side == 1 || side == 2) as usize],
+                BorderStyle::Groove => raised[side][((side == 0 || side == 3) == (depth < 0.5)) as usize],
+                BorderStyle::Ridge => raised[side][((side == 0 || side == 3) != (depth < 0.5)) as usize],
                 _ => c,
             }
         };

@@ -7,6 +7,7 @@ mod raster;
 mod scene;
 mod scroll;
 mod shape;
+mod widget;
 
 pub use hit::Hit;
 pub use list::{IDENTITY, Item, List, Matrix, build, css_transform, mul};

@@ -401,6 +401,24 @@ impl Fonts {
         })
     }
 
+    /// Średnia szerokość znaku i szerokość największego znaku. Z nich Chrome liczy rozmiar pól formularza,
+    /// a średnią zaokrągla w górę, gdy bliżej jej do większej liczby.
+    pub fn typical_width(&self, spec: &Spec) -> (f32, f32) {
+        let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut());
+        let measured = face.and_then(|f| {
+            f.guard(|| {
+                let (font, size) = (f.font(), spec.size * f.tune.size);
+                let m = font.metrics(&[]);
+                let head = font.table(tag(b"head"))?;
+                let edge = |at: usize| Some(i16::from_be_bytes([*head.get(at)?, *head.get(at + 1)?]) as f32);
+                let em = size / m.units_per_em as f32;
+                Some((m.average_width * em, ((edge(40)? - edge(36)?) * em).round()))
+            })?
+        });
+        let (average, widest) = measured.filter(|m| m.0 > 0.0).unwrap_or((spec.size * 0.5, 0.0));
+        (average.max(average.round()), widest)
+    }
+
     /// Dzieli tekst na fragmenty o wspólnym kroju i układa w nich glify od `x = 0`.
     pub fn shape(&self, text: &str, spec: &Spec) -> Vec<Run> {
         // Uszkodzony font po pierwszym błędzie nie ma już żadnych znaków, więc następna próba weźmie inny krój.

@@ -73,6 +73,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6446 z 7698 (84%) | jednostki `ex` i `ch` z prawdziwego fontu, kroje zapasowe, cechy OpenType |
 | 23.12.2026 | 6455 z 7696 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
 | 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
+| 24.12.2026 | 6465 z 7696 (84%) | kontrolki formularzy, cieniowane ramki, tryb zgodności, `<picture>` |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -80,7 +81,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
-| Hacker News | 731 | 95,3% | 98,4% |
+| Hacker News | 731 | 99,3% | 99,3% |
 | Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
 | MDN, `display` | 1 848 | 69,9% | 98,9% |
 
@@ -99,7 +100,8 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
 - **Typografia:** cechy OpenType i osie fontów z CSS, kapitaliki, jednostki `ch`, `ex`, `cap` i `ic` z wymiarów fontu. Brakujące znaki rysuje ten sam font systemowy co w Chromium, dobrany według języka.
 - **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
-- **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET i POST.
+- **Formularze:** wszystkie kontrolki HTML z wymiarami i wyglądem jak w Chromium, wysyłanie metodą GET i POST.
+- **Obrazy:** PNG, JPEG, GIF, WebP, BMP, ICO i SVG, z wyborem pliku przez `<picture>`, `srcset` i `sizes`.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
 - **Silnik JavaScript:** współczesny język z modułami, klasami, `async` i generatorami, własne wyrażenia regularne, bez zależności i bez `unsafe`. Przechodzi 99,5% uruchomionych testów test262. Uruchamia m.in. lodash, prettier i kompilator TypeScriptu. **Nie jest jeszcze podpięty do stron.**
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
@@ -112,7 +114,8 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - HTTP/3
 - `font-palette` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
 - `exportparts` i Shadow DOM tworzonego skryptem
-- przesyłania plików w formularzach
+- przesyłania plików w formularzach, kalendarza w polach daty oraz przesuwania suwaków i wyboru koloru myszą
+- obrazów AVIF
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com
 
 ## Porównanie z Chromium

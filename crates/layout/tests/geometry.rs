@@ -7,8 +7,16 @@ use rf_text::Fonts;
 use std::rc::Rc;
 
 fn page(html: &str) -> (rf_dom::Document, Tree) {
+    whole(&format!("<!doctype html>{html}"))
+}
+
+fn whole(html: &str) -> (rf_dom::Document, Tree) {
     thread_local!(static FONTS: Fonts = Fonts::system());
-    let doc = rf_html::parse(&format!("<!doctype html><style>body{{margin:0;font:10px/20px Arial}}</style>{html}"));
+    let css = "<style>body{margin:0;font:10px/20px Arial}</style>";
+    let doc = rf_html::parse(&match html.strip_prefix("<!doctype html>") {
+        Some(rest) => format!("<!doctype html>{css}{rest}"),
+        None => format!("{css}{html}"),
+    });
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
     let natural = |n: NodeId| doc.is_html(n, "img").then_some(Natural::fixed(200.0, 100.0));
@@ -19,7 +27,12 @@ fn page(html: &str) -> (rf_dom::Document, Tree) {
 /// Sprawdza `[x, y, szerokość, wysokość]` elementów o podanych identyfikatorach.
 #[track_caller]
 fn check(html: &str, want: &[(&str, [f32; 4])]) {
-    let (doc, tree) = page(html);
+    check_page(&format!("<!doctype html>{html}"), want);
+}
+
+#[track_caller]
+fn check_page(html: &str, want: &[(&str, [f32; 4])]) {
+    let (doc, tree) = whole(html);
     for (id, rect) in want {
         let node = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id));
         let b = tree.boxes.iter().filter(|b| !matches!(b.kind, Kind::Text(_))).find(|b| b.node == node).unwrap_or_else(|| panic!("brak {id}"));
@@ -202,4 +215,57 @@ fn spacja_na_koncu_elementu() {
     assert_eq!(link("<a style='padding:0 7px'>B </a>"), (779., 21.));
     assert_eq!(link("<a>B<i> </i></a> "), (793., 7.));
     assert_eq!(link("<a>B </a>B"), (784., 9.));
+}
+
+/// Rozmiary zmierzone w Chromium. Rodzic ma `font: 16px serif`, a kontrolki 13,33 px Arial.
+#[test]
+fn kontrolki() {
+    let one = |html: &str, rect: [f32; 4]| check(&format!("<style>div{{font:16px 'Liberation Serif'}}div>*{{font:13.3333px Arial}}</style><div>{html}</div>"), &[("a", rect)]);
+    one("<input id=a>", [0., 0., 185., 21.]);
+    one("<input id=a size=5>", [0., 0., 65., 21.]);
+    one("<input id=a style='font:16px Arial'>", [0., 0., 215., 24.]);
+    // Styl strony wyłącza natywny wygląd, ale nie zmienia rozmiaru.
+    one("<input id=a style='background:red'>", [0., 0., 185., 21.]);
+    one("<input id=a style='padding:5px;border:3px solid'>", [0., 0., 193., 31.]);
+    one("<button id=a>Przycisk</button>", [0., 0., 65.6, 21.]);
+    one("<button id=a></button>", [0., 11., 16., 6.]);
+    one("<select id=a></select>", [0., 0., 22., 19.]);
+    one("<select id=a multiple><option>a<option>bbb</select>", [0., 0., 28.25, 69.94]);
+    one("<textarea id=a rows=2 style='line-height:30px'></textarea>", [0., 0., 181., 66.]);
+    one("<input id=a type=checkbox>", [4., 3., 13., 13.]);
+    one("<input id=a type=range>", [2., 2., 129., 16.]);
+    one("<input id=a type=file>", [0., 0., 253., 21.]);
+    one("<input id=a type=color>", [0., 0., 50., 27.]);
+    // Legenda leży na ramce i ma szerokość swojej treści.
+    check(
+        "<fieldset id=a style='font:13.3333px Arial'><legend id=b>L</legend><p id=c style='margin:0'>x</fieldset>",
+        &[("a", [2., 0., 796., 45.]), ("b", [14., 0., 11.4, 15.]), ("c", [14., 19.7, 772., 15.])],
+    );
+}
+
+/// Bez `<!doctype>` wysokość wiersza daje tylko to, co naprawdę zawiera tekst.
+#[test]
+fn wiersze_w_trybie_zgodnosci() {
+    let img = "<div id=a><img></div>";
+    check(img, &[("a", [0., 0., 800., 107.])]);
+    check_page(img, &[("a", [0., 0., 800., 100.])]);
+    let span = "<div id=a><span style='line-height:12px'>x</span></div>";
+    check(span, &[("a", [0., 0., 800., 20.])]);
+    check_page(span, &[("a", [0., 0., 800., 12.])]);
+    check_page("<div id=a>x <span style='line-height:12px'>x</span></div>", &[("a", [0., 0., 800., 20.])]);
+    // Wysokości zmierzone w Chromium.
+    let css = "<style>span{line-height:12px}i{display:inline-block;width:30px;height:30px}ul{margin:0}</style>";
+    for (html, h) in [
+        ("<div id=a><span><br></span></div>", 12.),
+        ("<div id=a><br></div>", 20.),
+        ("<div id=a><span>x</span><br></div>", 12.),
+        ("<div id=a><span>x</span><br><i></i></div>", 42.),
+        ("<div id=a><i></i> <i></i></div>", 37.),
+        ("<div id=a><span>x</span> <span>y</span></div>", 20.),
+        ("<div id=a><span style='padding:0 1px'><i></i></span></div>", 33.),
+        ("<div id=a><span style='border-left:1px solid'></span></div>", 12.),
+    ] {
+        check_page(&format!("{css}{html}"), &[("a", [0., 0., 800., h])]);
+    }
+    check_page(&format!("{css}<ul><li id=a><span>x</span></li><li id=b><i></i></li><li id=c></li></ul>"), &[("a", [40., 0., 760., 20.]), ("b", [40., 20., 760., 37.]), ("c", [40., 57., 760., 20.])]);
 }

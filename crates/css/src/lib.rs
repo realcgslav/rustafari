@@ -4,6 +4,7 @@ pub mod cascade;
 pub mod color;
 pub mod font;
 pub mod lexer;
+pub mod picture;
 pub mod selector;
 pub mod sheet;
 pub mod style;

@@ -437,9 +437,10 @@ impl Page {
                 }
             }
         };
-        let of_node = |n: NodeId| if doc.is_html(n, "img") { image(source(doc, n)?) } else { None };
+        let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
+        let of_node = |n: NodeId| if doc.is_html(n, "img") { image(source(n)?.url) } else { None };
         let note = |n: NodeId, ratio: f32| {
-            if let Some(u) = source(doc, n).and_then(|s| self.resolve(s)) {
+            if let Some(u) = source(n).and_then(|s| self.resolve(s.url)) {
                 assumed.borrow_mut().entry(u.to_string()).or_default().insert(n, ratio);
             }
         };
@@ -448,10 +449,14 @@ impl Page {
                 return Some(rf_svg::natural(doc, n));
             }
             note(n, 0.0);
-            let attr = |a: &str| doc.attr(n, a).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| *v > 0.0);
+            let choice = source(n);
+            let sized = choice.as_ref().map_or(n, |c| c.sized);
+            let attr = |a: &str| doc.attr(sized, a).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| *v > 0.0);
             // Dopóki obrazu nie ma, wymiary z atrybutów rezerwują miejsce i strona nie skacze.
             if let Some(p) = of_node(n) {
-                return Some(p.natural());
+                // Gęstszy plik zajmuje tyle samo miejsca, tylko ma więcej szczegółów.
+                let (k, n) = (choice.map_or(1.0, |c| c.density), p.natural());
+                return Some(Natural { w: n.w.map(|v| v / k), h: n.h.map(|v| v / k), ..n });
             }
             let size = Some((attr("width")?, attr("height")?));
             size.inspect(|(w, h)| note(n, w / h)).map(|(w, h)| Natural::fixed(w, h))
@@ -690,12 +695,6 @@ fn nested(url: &str, fonts: &Fonts) -> Option<Picture> {
         Raw::Pixels(p) => Picture::Pixels(p),
         Raw::Svg(s) => Picture::Scene(Rc::new(rf_svg::image(&s, fonts, &|_| None)?)),
     })
-}
-
-/// Adres obrazu. Gdy `src` brakuje, bierzemy pierwszy wariant z `srcset`.
-fn source(doc: &Document, n: NodeId) -> Option<&str> {
-    let real = |v: &&str| !v.trim().is_empty();
-    doc.attr(n, "src").filter(real).or_else(|| doc.attr(n, "srcset")?.split_whitespace().next()).filter(real)
 }
 
 pub fn escape(s: &str) -> String {
