@@ -264,6 +264,8 @@ properties! { Style, LONGHANDS
         color: Color = Color::BLACK, "color";
         font_family: List<Box<str>> = None, "font-family";
         font_size: f32 = 16.0, "font-size";
+        // Czy rozmiar pochodzi od długości podanej przez autora, a nie od słowa w rodzaju `medium`.
+        absolute_size: bool = false, "absolute-size";
         font_weight: u16 = 400, "font-weight";
         italic: bool = false, "font-style";
         font_stretch: f32 = 100.0, "font-stretch";
@@ -658,7 +660,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     match name {
         "color" => set!(color = color::parse(c).map(|p| p.resolve(cx.parent.color))),
         "font-family" => set!(font_family = families(c).map(list)),
-        "font-size" => set!(font_size = font_size(c, cx.parent.font_size)),
+        "font-size" => (s.font_size, s.absolute_size) = font_size(c, cx.parent)?,
         "font-weight" => set!(font_weight = font_weight(c, cx.parent.font_weight)),
         "font-style" => set!(italic = font_style(c)),
         "font" => {
@@ -676,7 +678,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 }
                 Some(())
             }) {}
-            let size = font_size(c, cx.parent.font_size)?;
+            let (size, absolute) = font_size(c, cx.parent)?;
             let lh = if c.delim('/') { line_height(c, size)? } else { LineHeight::Normal };
             let family = families(c)?;
             // Reszta ustawień fontu wraca do wartości początkowych.
@@ -686,7 +688,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             if r != *s.rare {
                 s.rare = Rc::new(r);
             }
-            (s.italic, s.font_weight, s.font_stretch, s.font_size, s.line_height, s.font_family) = (italic, weight, width, size, lh, list(family));
+            (s.italic, s.font_weight, s.font_stretch, s.line_height, s.font_family) = (italic, weight, width, lh, list(family));
+            (s.font_size, s.absolute_size) = (size, absolute);
         }
         "font-stretch" => set!(font_stretch = font::stretch(c)),
         "locale" => set!(locale = c.string().map(|s| Some(&*s).filter(|s| !s.is_empty()).map(Rc::from))),
@@ -1297,12 +1300,24 @@ fn families(c: &mut Cur) -> Option<Vec<Box<str>>> {
         .inspect(|_| *c = Cur::new("", c.units))
 }
 
-fn font_size(c: &mut Cur, parent: f32) -> Option<f32> {
-    let keyword = c.one_of(&[
+/// Rozmiar pisma i to, czy nie zależy od domyślnego rozmiaru przeglądarki.
+fn font_size(c: &mut Cur, parent: &Style) -> Option<(f32, bool)> {
+    let size = parent.font_size;
+    if let Some(v) = c.one_of(&[
         ("xx-small", 9.0), ("x-small", 10.0), ("small", 13.0), ("medium", 16.0), ("large", 18.0), ("x-large", 24.0),
-        ("xx-large", 32.0), ("xxx-large", 48.0), ("smaller", parent / 1.2), ("larger", parent * 1.2),
-    ]);
-    keyword.or_else(|| positive(c).map(|l| l.resolve(parent)))
+        ("xx-large", 32.0), ("xxx-large", 48.0),
+    ]) {
+        return Some((v, false));
+    }
+    if let Some(v) = c.one_of(&[("smaller", size / 1.2), ("larger", size * 1.2)]) {
+        return Some((v, parent.absolute_size));
+    }
+    // Rozmiar względny to taki, który zmienia się razem z rozmiarem rodzica. `rem` Chromium uznaje za bezwzględny.
+    let mut other = c.clone();
+    other.units.em += 1.0;
+    let v = positive(c)?.resolve(size);
+    let relative = positive(&mut other).is_some_and(|l| l.resolve(size + 1.0) != v);
+    Some((v, !relative || parent.absolute_size))
 }
 
 fn font_weight(c: &mut Cur, parent: u16) -> Option<u16> {

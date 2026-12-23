@@ -366,7 +366,7 @@ impl Cascade {
                 }
             }
             if font {
-                monospace_size(&mut s, parent, decls);
+                monospace_size(&mut s, parent);
             }
         }
         finish(&mut s);
@@ -380,16 +380,12 @@ fn unitless(name: &str, value: &str) -> bool {
         && ["width", "height", "margin", "padding", "top", "left", "right", "bottom", "font-size", "border"].iter().any(|p| name.starts_with(p))
 }
 
-/// Pismo o stałej szerokości jest domyślnie mniejsze (13 zamiast 16 px), jeśli autor nie podał rozmiaru.
-fn monospace_size(s: &mut Style, parent: &Style, decls: &[Matched]) {
+/// Pismo o stałej szerokości jest domyślnie mniejsze (13 zamiast 16 px), jeśli autor nie podał rozmiaru
+/// w pikselach ani tu, ani u przodka.
+fn monospace_size(s: &mut Style, parent: &Style) {
     let mono = |s: &Style| s.font_family.as_deref().is_some_and(|f| matches!(f, [one] if &**one == "monospace"));
-    let absolute = decls.iter().any(|d| {
-        (d.name == "font-size" || d.name == "font") && !d.value.contains("em") && !d.value.contains('%') && d.value.contains(|c: char| c.is_ascii_digit())
-    });
-    if absolute {
-        return;
-    }
     match (mono(parent), mono(s)) {
+        _ if s.absolute_size => {}
         (false, true) => s.font_size *= 13.0 / 16.0,
         (true, false) => s.font_size *= 16.0 / 13.0,
         _ => {}

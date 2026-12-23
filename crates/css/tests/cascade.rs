@@ -283,3 +283,16 @@ fn cechy_fontu() {
     let (a, b) = (style("<p id=t>x</p>", "p{font-variation-settings:'wght' 300}"), style("<p id=t>x</p>", "p{font-variation-settings:'wght' 301}"));
     assert!(!a.same_layout(&b) && a.same_layout(&a.clone()));
 }
+
+#[test]
+fn rozmiar_pisma_o_stalej_szerokosci() {
+    let size = |css: &str| style("<div><code id=t>x</code></div>", &format!("code{{font-family:monospace}}{css}")).font_size;
+    assert_eq!(size(""), 13.0);
+    assert_eq!(size("div{font-size:2em}"), 26.0, "rozmiar względny nadal liczy się od domyślnego");
+    // Autor podał rozmiar w pikselach, więc go nie zmniejszamy, także u potomków.
+    assert_eq!(size("div{font-size:16px}"), 16.0);
+    assert_eq!(size("div{font-size:1rem}"), 16.0);
+    assert_eq!(size("div{font:16px system-ui}code{font-size:.5em}"), 8.0);
+    assert_eq!(size("div{font-size:16px}code{font-size:medium}"), 13.0);
+    assert_eq!(style("<pre><b id=t>x</b></pre>", "b{font-family:serif}").font_size, 16.0);
+}
