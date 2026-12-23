@@ -297,6 +297,7 @@ fn cechy_fontu() {
         of(&format!("font-family:A,inter,C;{css}}}{rules} x{{"))
     };
     assert_eq!(named("font-variant-alternates:styleset(ladne)"), "ss021 ss141");
+    assert_eq!(named("font-variant-alternates:historical-forms;font-variant-alternates:initial"), "");
     assert_eq!(named("font-variant-alternates:character-variant(a, b) historical-forms swash(x)"), "hist1 cv032 cv051 swsh1");
     assert_eq!(named("font-variant-alternates:styleset(inne)"), "");
     assert_eq!(named("font-variant-alternates:styleset(ladne) styleset(ladne)"), "", "powtórzona funkcja to błąd");

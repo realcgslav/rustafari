@@ -1,13 +1,14 @@
 //! Układanie wierszy: łamanie tekstu, wyrównanie do linii bazowej i elementy śródliniowe.
 
 use crate::{
-    block::{Floats, Layout},
+    block::{FloatRow, Floats, Layout},
     tree::{Edges, Id, Kind, collapses},
 };
 use rf_css::{
     FontUnits, Style,
     style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
 };
+use rf_dom::Quirks;
 use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec};
 use std::rc::Rc;
 use swash::text::{analyze, cluster::Boundary};
@@ -397,7 +398,8 @@ impl Layout<'_> {
     pub(crate) fn lines_intrinsic(&mut self, id: Id) -> (f32, f32) {
         let pieces = self.cached_pieces(id);
         let (mut min, mut max): (f32, f32) = (0.0, 0.0);
-        let (mut word, mut line, mut space, mut floats) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut word, mut line, mut space) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut floats, mut row) = (0.0f32, FloatRow::default());
         // Spacja po słowie liczy się do minimum dopiero wtedy, gdy nie wolno za nią złamać wiersza.
         let mut hanging = 0.0f32;
         for (p, &can_break) in pieces.list.iter().zip(&pieces.breaks) {
@@ -423,9 +425,9 @@ impl Layout<'_> {
                     (a, b, Some(0.0))
                 }
                 Piece::Float(b) => {
-                    let (a, b) = self.outer_intrinsic(*b);
+                    let (a, w) = self.outer_intrinsic(*b);
                     min = min.max(a);
-                    floats += b;
+                    floats = floats.max(row.add(&self.tree.boxes[*b].style, w));
                     continue;
                 }
                 Piece::Absolute(_) => continue,
@@ -568,7 +570,13 @@ impl Layout<'_> {
             let last = end >= pending.len() || forced;
             let line = self.finish_line(id, &pending[line_start..end], &mut open, LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped }, width);
             if line.h > 0.0 || !line.frags.is_empty() || forced {
-                y += if line.h == 0.0 && forced { min_line } else { line.h };
+                y += if line.h == 0.0 && forced {
+                    // Wysokość pustego wiersza daje element z `<br>`, a poza trybem zgodności co najmniej kontener.
+                    let own = open.last().map(|&o| &self.tree.boxes[o].style).map(|s| s.line_height_px(self.fonts.metrics(&spec(s)).line_height()));
+                    own.map_or(min_line, |h| if self.doc.quirks == Quirks::No { h.max(min_line) } else { h })
+                } else {
+                    line.h
+                };
                 lines.push(line);
             }
             first = false;
@@ -613,7 +621,11 @@ impl Layout<'_> {
             let above = ((lh - m.ascent - m.descent) / 2.0).floor();
             (m.ascent + above, lh - m.ascent - above)
         };
-        let mut extent = leading(container.line_height_px(root.line_height()), &root);
+        // Na starych stronach (quirks) kontener i element śródliniowy bez własnego tekstu nie narzucają wysokości wiersza.
+        // Dlatego wiersz z samym obrazkiem ma tam wysokość obrazka. Wyjątkiem jest wiersz z punktorem listy.
+        let quirks = self.doc.quirks != Quirks::No && (lb.y > 0.0 || self.tree.boxes[id].marker.is_none());
+        const NONE: (f32, f32) = (f32::MIN, f32::MIN);
+        let mut extent = if quirks { NONE } else { leading(container.line_height_px(root.line_height()), &root) };
         let has_content = pieces.iter().any(|p| match p {
             // Znak zerowej szerokości też jest treścią. Pusty jest tylko wiersz z samych złączonych odstępów.
             Piece::Text { w, space, .. } => *w > 0.0 || *space == 0.0,
@@ -655,8 +667,11 @@ impl Layout<'_> {
             let pm = this.fonts.metrics(&spec(parent_style));
             let lh = s.line_height_px(m.line_height());
             let shift = parent_shift + vertical_shift(&s.vertical_align, parent_style, &pm, (m.ascent, m.descent), lh);
-            let (a, d) = leading(lh, &m);
-            *extent = (extent.0.max(a - shift), extent.1.max(d + shift));
+            let e = this.edges(b, width);
+            if !quirks || e.0.h() + e.1.h() + e.2.h() != 0.0 {
+                let (a, d) = leading(lh, &m);
+                *extent = (extent.0.max(a - shift), extent.1.max(d + shift));
+            }
             frags.push(Frag::Box { owner: b, x, y: 0.0, w: 0.0, h: 0.0, first, last: false });
             shifts.push(shift);
             stack.push(Open { id: b, x, first, shift, slot: frags.len() - 1 });
@@ -678,6 +693,13 @@ impl Layout<'_> {
         };
         for (i, p) in pieces.iter().enumerate() {
             let shift = stack.last().map_or(0.0, |o| o.shift);
+            // Spacja też jest tekstem, ale nie ta, która kończy wiersz i znika.
+            if quirks && matches!(p, Piece::Text { w, space, .. } if *w > *space || trailing == 0.0 || last_text != Some(i)) {
+                let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
+                let m = self.fonts.metrics(&spec(s));
+                let (a, d) = leading(s.line_height_px(m.line_height()), &m);
+                extent = (extent.0.max(a - shift), extent.1.max(d + shift));
+            }
             match p {
                 Piece::Text { owner, text, w, space } => {
                     let shown = if Some(i) == last_text && trailing > 0.0 { w - space } else { *w };
@@ -764,6 +786,9 @@ impl Layout<'_> {
         if !has_content {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
             return Line { y: lb.y, h: 0.0, frags: Vec::new() };
+        }
+        if extent == NONE {
+            extent = (0.0, 0.0);
         }
         let (up, down) = (extent.0, extent.1.max(max_edge - extent.0));
         let mut cut = None;

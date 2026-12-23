@@ -3,6 +3,7 @@
 use crate::{
     font,
     lexer::{Lexer, Token},
+    picture,
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet},
     style::{self, BorderStyle, Clear, Context, Display, Float, Layer, LineHeight, Overflow, Position, Style, Vars},
@@ -344,7 +345,7 @@ impl Cascade {
             return None;
         }
         let (hints, inline) = match pseudo {
-            None if selector::is_html(doc, n) => (hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
+            None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             Some(_) => (String::new(), ""),
         };
@@ -398,6 +399,12 @@ impl Cascade {
         // `revert` cofa właściwość do arkusza przeglądarki. Ten stan liczymy tylko wtedy, gdy jest potrzebny.
         let reverts = |d: &Matched| d.value.eq_ignore_ascii_case("revert") || d.value.eq_ignore_ascii_case("revert-layer");
         let base = decls.iter().any(|d| reverts(d) && !d.name.starts_with("--")).then(|| self.apply_all(&decls[..own], own, parent, quirks));
+        // Własne tło lub ramka wyłączają natywny wygląd kontrolki, ale nie zmieniają jej rozmiaru.
+        // Arkusz przeglądarki podaje osobno wartości dla obu wyglądów.
+        let styled = decls[own..].iter().any(|d| {
+            let starts = |p: &str| d.name.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
+            starts("background") || starts("border") && !starts("border-spacing") && !starts("border-collapse")
+        });
         // Najpierw font, bo od niego zależy `em` we wszystkich innych właściwościach.
         // Skrót `font` zeruje `line-height` podane przed nim.
         let mut shorthand = 0;
@@ -413,6 +420,14 @@ impl Cascade {
                 } else {
                     d.name
                 };
+                let (only, name) = match (name.strip_prefix("-rf-native-"), name.strip_prefix("-rf-styled-")) {
+                    (Some(n), _) if i < own => (Some(false), n),
+                    (_, Some(n)) if i < own => (Some(true), n),
+                    _ => (None, name),
+                };
+                if only.is_some_and(|o| o != styled) {
+                    continue;
+                }
                 if style::is_font(name) != font || name == "line-height" && i < shorthand {
                     continue;
                 }
@@ -451,6 +466,9 @@ impl Cascade {
             if font {
                 monospace_size(&mut s, parent);
             }
+        }
+        if s.native && !styled && matches!(s.border_top_style, BorderStyle::Inset | BorderStyle::Outset) {
+            s.flat_rim();
         }
         s.collect_features(&self.named);
         finish(&mut s);
@@ -649,7 +667,7 @@ fn svg_hints(doc: &Document, n: NodeId) -> String {
 }
 
 /// Dawne atrybuty wyglądu (`bgcolor`, `width`, `align`) zapisane jako CSS.
-fn hints(doc: &Document, n: NodeId) -> String {
+fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
     let mut out = String::new();
     let Some(tag) = doc.tag(n) else { return out };
     let mut add = |name: &str, value: &str| {
@@ -665,8 +683,19 @@ fn hints(doc: &Document, n: NodeId) -> String {
     };
     let color = |v: &str| if v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()) { format!("#{v}") } else { v.trim().to_owned() };
     let table = matches!(tag, "table" | "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" | "col" | "colgroup");
+    // Rozmiar obrazu może podawać wybrany `<source>`.
+    let pictured = tag == "img" && doc.parent(n).is_some_and(|p| doc.is_html(p, "picture"));
+    let sized = if pictured { picture::choose(doc, n, viewport, 1.0).map_or(n, |c| c.sized) } else { n };
+    if sized != n {
+        for a in ["width", "height"] {
+            if let Some(d) = doc.attr(sized, a).and_then(dim) {
+                add(a, &d);
+            }
+        }
+    }
     for (name, v) in doc.attrs(n) {
         match doc.names.str(name) {
+            "width" | "height" if sized != n => {}
             "lang" | "xml:lang" => add("-webkit-locale", &format!("\"{v}\"")),
             "dir" if matches!(v, "rtl" | "ltr") => add("direction", v),
             "bgcolor" if table || tag == "body" => add("background-color", &color(v)),

@@ -240,7 +240,7 @@ pub(crate) fn features(r: &Rare, letter_spacing: bool, named: Vec<Feature>) -> V
     for list in [&r.variant_ligatures, &r.variant_numeric, &r.variant_east_asian, &r.variant_position] {
         out.extend(list.iter().flat_map(|l| l.iter()));
     }
-    if r.historical_forms {
+    if r.alternates.1 {
         out.push((tag(b"hist"), 1));
     }
     out.extend(named);

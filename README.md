@@ -73,18 +73,40 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6446 z 7698 (84%) | jednostki `ex` i `ch` z prawdziwego fontu, kroje zapasowe, cechy OpenType |
 | 23.12.2026 | 6455 z 7696 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
 | 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
+| 24.12.2026 | 6465 z 7696 (84%) | kontrolki formularzy, cieniowane ramki, tryb zgodności, `<picture>` |
+| 24.12.2026 | 6475 z 7696 (84%) | przesuwanie elementów w wierszu, proporcje, szerokość elementów pływających |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
-Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
+Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, pismem pionowym i kolumnami. Celem jest wynik wyższy niż u obu.
+
+| Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
+|---|---|---|---|---|
+| **Całość CSS** | 24 466 | **45,3%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 84,2% | 97,9% | 97,7% |
+| `css-grid` | 1856 | 32,0% | 52,7% | 51,1% |
+| `css-text` | 1585 | 50,7% | 80,4% | 75,6% |
+| `css-break` | 1236 | 11,6% | 85,4% | 50,2% |
+| `css-writing-modes` | 1173 | 18,6% | 96,6% | 97,8% |
+| `css-flexbox` | 1030 | 64,8% | 98,9% | 92,0% |
+| `css-ui` | 965 | 7,8% | 98,2% | 95,9% |
+| `css-transforms` | 798 | 56,8% | 99,0% | 98,7% |
+| `css-overflow` | 773 | 21,7% | 56,3% | 41,1% |
+| `css-sizing` | 618 | 37,9% | 89,6% | 79,0% |
+| `css-backgrounds` | 584 | 61,6% | 82,4% | 94,3% |
+| `css-gaps` | 583 | 2,9% | 61,6% | 8,1% |
+
+*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z podobną tolerancją. Testy ze skryptami liczą się nam jako porażki.*
+
+Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
-| Hacker News | 731 | 95,3% | 98,4% |
-| Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
-| MDN, `display` | 1 848 | 69,9% | 98,9% |
+| Hacker News | 731 | 99,3% | 99,3% |
+| Wikipedia, „Polska” | 17 174 | 28,5% | 98,9% |
+| MDN, `display` | 1 848 | 99,1% | 99,6% |
 
-*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM i poprawce `:has()`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM, poprawce `:has()` i szerokości liczonej z `aspect-ratio`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
 **W toku:** podpięcie gotowego silnika JavaScript do stron.
 
@@ -99,7 +121,8 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
 - **Typografia:** cechy OpenType i osie fontów z CSS, kapitaliki, jednostki `ch`, `ex`, `cap` i `ic` z wymiarów fontu. Brakujące znaki rysuje ten sam font systemowy co w Chromium, dobrany według języka.
 - **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
-- **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET i POST.
+- **Formularze:** wszystkie kontrolki HTML z wymiarami i wyglądem jak w Chromium, wysyłanie metodą GET i POST.
+- **Obrazy:** PNG, JPEG, GIF, WebP, BMP, ICO i SVG, z wyborem pliku przez `<picture>`, `srcset` i `sizes`.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
 - **Silnik JavaScript:** współczesny język z modułami, klasami, `async` i generatorami, własne wyrażenia regularne, bez zależności i bez `unsafe`. Przechodzi 99,5% uruchomionych testów test262. Uruchamia m.in. lodash, prettier i kompilator TypeScriptu. **Nie jest jeszcze podpięty do stron.**
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
@@ -112,7 +135,8 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - HTTP/3
 - `font-palette` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
 - `exportparts` i Shadow DOM tworzonego skryptem
-- przesyłania plików w formularzach
+- przesyłania plików w formularzach, kalendarza w polach daty oraz przesuwania suwaków i wyboru koloru myszą
+- obrazów AVIF
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com
 
 ## Porównanie z Chromium

@@ -250,7 +250,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
             return false;
         }
         // Rozmiar pola formularza nie zależy od tego, co w nim wpisano.
-        let control = u.doc.control(n).is_some_and(|_| old.natural.is_some() || old.widget != Widget::None);
+        let control = u.doc.control(n).is_some_and(|_| old.widget != Widget::None);
         if let (Some(a), false) = (old.intrinsic, control) {
             let b = l.intrinsic(new);
             if (a.0 - b.0).abs() > 0.05 || (a.1 - b.1).abs() > 0.05 {

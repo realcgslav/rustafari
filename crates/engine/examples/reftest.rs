@@ -2,6 +2,7 @@
 //!
 //! `reftest KATALOG_WPT PLIK_Z_BŁĘDAMI css/CSS2/floats css/css-flexbox ...`
 //!
+//! Wynik każdego testu trafia do `PLIK_Z_BŁĘDAMI.tsv`, z którego korzysta `tools/wptfyi.py`.
 //! Przy najwyżej 20 testach obok raportu powstają obrazy: test, wzorzec i różnica.
 
 use rf_engine::{Frame, Glyphs, Loader, Page};
@@ -70,12 +71,13 @@ fn main() {
     let mut results = results.into_inner().unwrap();
     results.sort();
     let mut dirs: BTreeMap<String, [usize; 5]> = BTreeMap::new();
-    let mut bad = String::new();
+    let (mut bad, mut all) = (String::new(), String::new());
     for (path, o) in &results {
         let dir = Path::new(path).parent().unwrap().to_string_lossy().into_owned();
         for key in [dir, "RAZEM".into()] {
             dirs.entry(key).or_default()[*o as usize] += 1;
         }
+        all += &format!("{}\t{path}\n", ["dobry", "pusty", "zły", "panika", "pominięty"][*o as usize]);
         if matches!(o, Outcome::Fail | Outcome::Panic) {
             bad += &format!("{}{path}\n", if *o == Outcome::Panic { "PANIKA " } else { "" });
         }
@@ -85,6 +87,7 @@ fn main() {
         println!("{d:46} {:6} {:6} {:6} {:6} {:7}", c[0], c[1], c[2], c[3], c[4]);
     }
     std::fs::write(report, bad).expect("zapis raportu");
+    std::fs::write(format!("{report}.tsv"), all).expect("zapis pełnych wyników");
 }
 
 fn is_page(p: &Path) -> bool {
