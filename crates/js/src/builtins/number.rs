@@ -401,22 +401,19 @@ fn sum_precise(vm: &mut Vm, a: Args) -> JsResult {
     if sum.is_zero() {
         return Ok(Value::num(if plus { 0.0 } else { -0.0 }));
     }
-    let bits = sum.bits() as i64;
+    let neg = sum.is_neg();
+    let abs = if neg { sum.negate() } else { sum };
+    let bits = abs.bits() as i64;
     const TINY: f64 = 5e-324;
     if bits <= 53 {
-        return Ok(Value::num(sum.to_f64() * TINY));
+        let r = abs.to_f64() * TINY;
+        return Ok(Value::num(if neg { -r } else { r }));
     }
     // 64 najstarsze bity z bitem „coś jeszcze było niżej”.
     let shift = (bits - 64).max(0);
-    let sh = BigInt::from_i64(shift);
-    let top = sum.shl(&BigInt::from_i64(-shift)).unwrap_or_else(|_| BigInt::zero());
-    let exact = top.shl(&sh).is_ok_and(|b| b.cmp(&sum).is_eq());
-    let neg = sum.is_neg();
-    let mut m = if neg { top.negate().to_u64_wrap() } else { top.to_u64_wrap() };
-    if !exact {
-        // Przesunięcie liczby ujemnej zaokrągla w dół, czyli jej moduł w górę.
-        m = if neg { (m - 1) | 1 } else { m | 1 };
-    }
+    let top = abs.shl(&BigInt::from_i64(-shift)).unwrap_or_else(|_| BigInt::zero());
+    let exact = top.shl(&BigInt::from_i64(shift)).is_ok_and(|b| b.cmp(&abs).is_eq());
+    let m = top.to_u64_wrap() | !exact as u64;
     let mut r = m as f64;
     let mut e = shift - 1074;
     while e > 1000 {

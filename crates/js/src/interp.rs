@@ -97,6 +97,10 @@ pub(crate) struct Realm {
     pub function_shape: u32,
     /// Klasa obiektów `{value, done}`.
     pub result_shape: u32,
+    /// Klasa nowych wyrażeń regularnych i pierwotne pola ich prototypu: gdy się
+    /// zgadzają, można pominąć wywołania, które mogłaby podmienić strona.
+    pub regexp_shape: u32,
+    pub regexp_slots: Vec<Value>,
 }
 
 pub(crate) enum Job {
@@ -547,7 +551,8 @@ impl Vm {
                 r.intr.iter().for_each(|&o| m.obj(o));
                 r.lex.keys().for_each(|&k| m.key(k));
                 r.lex_vals.iter().for_each(|v| m.value(v.value));
-                for s in [r.object_shape, r.array_shape, r.function_shape, r.result_shape] {
+                m.values(&r.regexp_slots);
+                for s in [r.object_shape, r.array_shape, r.function_shape, r.result_shape, r.regexp_shape] {
                     m.shape(s, h);
                 }
             }
@@ -1961,8 +1966,8 @@ impl Vm {
         if self.clean_protos == self.heap.proto_epoch {
             return true;
         }
-        for i in [I::ArrayProto, I::ObjectProto] {
-            let o = self.intr(i);
+        for (r, i) in (0..self.realms.len()).flat_map(|r| [(r, I::ArrayProto), (r, I::ObjectProto)]) {
+            let o = self.realms[r].intr[i as usize];
             if matches!(&self.heap.objs[o.0].kind, Kind::Array(a) if !a.is_empty())
                 || self.heap.props(o).any(|(_, k, _)| k.as_index().is_some())
             {

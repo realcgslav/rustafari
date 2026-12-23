@@ -192,6 +192,8 @@ pub(crate) fn create_realm(vm: &mut Vm) -> usize {
         array_shape,
         function_shape,
         result_shape,
+        regexp_shape: object_shape,
+        regexp_slots: Vec::new(),
     });
     let old = std::mem::replace(&mut vm.realm, vm.realms.len() - 1);
     let id = vm.realm;

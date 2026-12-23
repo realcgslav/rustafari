@@ -1840,7 +1840,7 @@ impl<'a> Parser<'a> {
                     let pat = raw_text(&self.lx.src[pos as usize + 1..body]);
                     let flags = raw_text(&self.lx.src[body + 1..end]);
                     if let Err(e) = crate::regexp::check(pat.view(), flags.view()) {
-                        return self.error_at(&format!("Invalid regular expression: /{pat}/{flags}: {e}"), pos);
+                        return self.error_at(&e, pos);
                     }
                 }
                 self.tok.end = end as u32;

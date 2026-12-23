@@ -612,10 +612,7 @@ impl Kind {
                     m.key(f.func);
                 }
             }
-            Kind::RegExp(r) => {
-                m.str(r.source.0);
-                r.prog.trace(m);
-            }
+            Kind::RegExp(r) => m.str(r.source.0),
             Kind::Map(t) | Kind::Set(t) => {
                 for (k, v) in t.entries() {
                     m.value(k);
