@@ -19,8 +19,13 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BODY: u64 = 64 << 20;
 const MAX_HEADERS: u64 = 256 << 10;
 const MAX_REDIRECTS: usize = 20;
-/// Bez nazwy programu: strony dostają tylko to, czego potrzebują.
-const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)";
+/// Przedstawiamy się własną nazwą. Udawanie Chrome szkodzi: łączymy się inaczej niż on i DuckDuckGo bierze nas za robota.
+/// Wyjątkiem jest Google Fonts, bo nieznanym przeglądarkom wysyła wielokrotnie większe pliki, a ze starszych
+/// adresów takie bez polskich liter.
+fn agent(host: &str) -> String {
+    let compat = if host == "fonts.googleapis.com" { "Chrome/143.0.0.0 Safari/537.36 " } else { "" };
+    format!("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) {compat}Rustafari/{}", env!("CARGO_PKG_VERSION"))
+}
 
 /// Żądanie. Z samego adresu powstaje takie jak po wpisaniu go w pasku.
 #[derive(Clone, PartialEq, Debug)]
@@ -197,7 +202,7 @@ impl Client {
                 out.push((name.into(), value));
             }
         };
-        add("User-Agent", AGENT.into());
+        add("User-Agent", agent(&req.url.host));
         add("Accept", "text/html,image/png,image/webp,image/jpeg,*/*;q=0.8".into());
         add("Accept-Language", "pl,en;q=0.8".into());
         // Brotli tylko przez HTTPS, jak w Chrome. Stare serwery pośredniczące psują nieznaną kompresję.

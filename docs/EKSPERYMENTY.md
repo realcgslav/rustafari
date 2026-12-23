@@ -247,11 +247,13 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Zastrzeżenie:** `curl` pobiera wszystko naraz, a strona odkrywa pliki stopniowo, więc prawdziwy zysk będzie mniejszy. Czasy samego HTTP/1.1 wahały się między próbami nawet dwukrotnie.
 - **Decyzja:** warto napisać HTTP/2 jako osobne zadanie.
 
-## 27. User-Agent bez nazwy przeglądarki psuje polskie litery
+## 27. Pod jaką nazwą przedstawiać się stronom
 
-- **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta i wysyła jeden stary plik TTF bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż`. Te litery rysuje wtedy inny krój, co widać na web.dev.
-- **Sprawdzenie:** z dopiskiem `Chrome/143.0.0.0 Safari/537.36` przychodzi 9 plików WOFF2 z podziałem na zakresy znaków i polskie litery są poprawne. Sam `Safari/537.36` nie pomaga. Z tym samym dopiskiem otwiera się też nytimes.com, dziś puste. Z dziesięciu sprawdzonych stron osiem zachowuje się tak samo w obu wariantach. Wyszukiwarka Google bez dopisku pokazuje stronę ze zgodami, a z dopiskiem żąda JavaScriptu.
-- **Decyzja:** User-Agent bez zmian, do rozstrzygnięcia przez człowieka.
+- **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta. Na web.dev przychodził przez to font bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż` i te litery rysował inny krój.
+- **Dokładniej:** polskich liter brakuje tylko pod starszymi adresami (`css?family=`), nowe (`css2`) dają komplet. Pod oboma pliki są jednak dużo większe niż dla Chrome: Roboto 124 zamiast 37 KB, Inter 325 zamiast 59 KB, Google Sans 2 MB zamiast 36 KB.
+- **Próba:** znacznik `Chrome/143.0.0.0 Safari/537.36` i własna nazwa dla wszystkich stron, jak w Edge i Operze.
+- **Wynik:** fonty poprawne, ale DuckDuckGo zaczął pokazywać test na robota. Podajemy się za Chrome, a łączymy się inaczej niż on. Ze starym nagłówkiem, w tej samej minucie, wyniki przychodziły normalnie.
+- **Decyzja:** wszędzie własna nazwa, a znacznik Chrome tylko dla `fonts.googleapis.com`.
 
 ## 28. Kiedy potrzebny jest font strony i co wyznacza wysokość wiersza
 
