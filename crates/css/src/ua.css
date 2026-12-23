@@ -29,6 +29,8 @@ center { text-align: -webkit-center }
 nobr { white-space: nowrap }
 abbr[title] { text-decoration: underline dotted }
 :link { color: #0000ee; text-decoration: underline; cursor: pointer }
+:link:active { color: #ff0000 }
+:focus-visible { outline: 2px solid #1f6feb }
 hr { color: gray; border: 1px inset; margin: .5em auto; overflow: hidden }
 dd { margin-left: 40px }
 ol, ul, menu, dir { padding-left: 40px }
@@ -37,7 +39,7 @@ ol { list-style-type: decimal }
 :is(ol, ul, menu, dir) ul { list-style-type: circle }
 :is(ol, ul, menu, dir) :is(ol, ul, menu, dir) ul { list-style-type: square }
 li { display: list-item }
-summary { display: list-item; list-style: inside }
+summary { display: list-item; list-style: inside; cursor: default }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0 }
 caption { display: table-caption; text-align: center }
 colgroup { display: table-column-group }
@@ -59,17 +61,25 @@ input, select, button, textarea {
   text-transform: none; text-indent: 0; text-align: start; cursor: default; line-height: normal;
 }
 input, textarea { background: white; border: 1px solid #767676; padding: 1px 2px; cursor: text }
-textarea { padding: 2px; font-family: monospace; white-space: pre-wrap }
-select { background: white; border: 1px solid #767676; border-radius: 0; box-sizing: border-box; white-space: pre; padding: 0 4px }
+input { white-space: pre }
+textarea { padding: 2px; font-family: monospace; white-space: pre-wrap; overflow: auto }
+select { background: white; border: 1px solid #767676; border-radius: 0; box-sizing: border-box; white-space: pre; padding: 1px 4px }
+select:is([multiple], [size]) { overflow: auto; padding: 0; vertical-align: text-bottom }
+select:is([multiple], [size]) option { padding: 0 2px 1px; min-height: 1.2em }
+select:is([multiple], [size]) option:checked { background: #cecece; color: #101010 }
 button, input:is([type=submit], [type=reset], [type=button]) {
   background: #efefef; border: 1px solid #767676; border-radius: 3px; padding: 1px 6px; text-align: center; box-sizing: border-box;
   cursor: default; white-space: pre;
 }
 button { white-space: inherit }
-input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; box-sizing: border-box; border-radius: 2px }
+button:hover, input:is([type=submit], [type=reset], [type=button]):hover { background: #e5e5e5; border-color: #4f4f4f }
+button:active, input:is([type=submit], [type=reset], [type=button]):active { background: #f5f5f5; border-color: #8d8d8d }
+input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; box-sizing: border-box; border-radius: 2px; cursor: default }
 input[type=radio] { border-radius: 50%; margin: 3px 3px 0 5px }
 input[type=image] { border: 0; padding: 0; background: none }
-:disabled { color: #6d6d6d }
+:disabled { color: #6d6d6d; cursor: default }
+:is(input, select, textarea):disabled { background: #fafafa; border-color: #d0d0d0 }
+:is(button, input:is([type=submit], [type=reset], [type=button])):disabled { color: #b2b2b2; background: #f7f7f7; border-color: #d0d0d0 }
 ::placeholder { color: #757575 }
 q::before { content: open-quote }
 q::after { content: close-quote }

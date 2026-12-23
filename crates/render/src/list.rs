@@ -2,13 +2,15 @@
 
 use crate::{
     Images, Picture, Replaced,
+    hit::Target,
+    scroll::{Clip, Motion, Scroll, Sticky},
     shape::{Rect, Shape},
 };
 use rf_css::{
     Color, Len, Style,
-    style::{self, BgBox, BgSize, BorderStyle, Composite, Float, Gradient, Image, ObjectFit, Position, Shadow, Size, Transform, decoration},
+    style::{self, BgBox, BgSize, BorderStyle, Composite, Float, Gradient, Image, ObjectFit, Overflow, Position, Shadow, Size, Transform, decoration},
 };
-use rf_layout::{Edges, Frag, Id, Kind, Tree, spec};
+use rf_layout::{Edges, Frag, Id, Kind, Tree, Widget, spec};
 use rf_text::{Fonts, Run};
 use std::{collections::HashMap, rc::Rc};
 
@@ -28,13 +30,6 @@ pub fn mul(a: &Matrix, b: &Matrix) -> Matrix {
     ]
 }
 
-/// Obszar przycinania. Zero oznacza brak ograniczeń.
-#[derive(Debug)]
-pub struct Clip {
-    pub shape: Shape,
-    pub parent: u32,
-}
-
 pub struct Item {
     pub clip: u32,
     pub draw: Draw,
@@ -50,6 +45,8 @@ pub enum Draw {
     /// Tekst z układu: pudełko z wierszami, numer wiersza i części.
     Text { owner: Id, line: u32, frag: u32, color: Color, dx: f32, dy: f32 },
     Glyphs { x: f32, y: f32, size: f32, color: Color, runs: Vec<Run> },
+    /// Miejsce na kursor w polu tekstowym `Id`.
+    Caret(Id),
     /// Grupa do elementu `end` (bez niego), malowana osobno.
     Layer { end: usize, opacity: f32, matrix: Matrix, fixed: bool, mask: Option<LayerMask> },
 }
@@ -66,8 +63,12 @@ pub struct List {
     pub items: Vec<Item>,
     pub clips: Vec<Clip>,
     pub background: Color,
-    /// Wysokość przewijanej treści.
+    /// Rozmiar przewijanej treści.
+    pub width: f32,
     pub height: f32,
+    /// Czy strona pozwala się przewijać w poziomie i w pionie.
+    pub free: [bool; 2],
+    pub(crate) targets: Vec<Target>,
 }
 
 /// Rozmieszczenie obrazów tła albo maski, po jednej wartości na warstwę.
@@ -93,24 +94,33 @@ struct Builder<'a> {
     decorated: Vec<Option<Id>>,
     /// Poziom `z-index` pudełek malowanych poza zwykłą kolejnością.
     level: Vec<Option<i32>>,
+    /// Czy wśród potomków są pudełka malowane osobno i pływające. Pozwala pominąć całe gałęzie.
+    holds: Vec<(bool, bool)>,
     canvas: Option<Id>,
+    /// Pudełko, którego `overflow` dotyczy całej strony, a nie jego samego.
+    page: Id,
     /// Pozycjonowane części tabel ze wspólnymi krawędziami. Ich tło zakrywa linie, więc trzeba je tam powtórzyć.
     ruled: HashMap<Id, Id>,
+    /// Przewijane pudełka, których suwaki czekają na koniec bieżącego kontekstu.
+    late: Vec<Id>,
 }
 
 pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
-    let n = tree.boxes.len();
+    let (n, root) = (tree.boxes.len(), tree.root);
     let mut b = Builder {
         tree,
         fonts,
         images,
         replaced,
-        list: List { items: Vec::new(), clips: vec![Clip { shape: Rect::ALL.into(), parent: 0 }], background: Color { r: 255, g: 255, b: 255, a: 255 }, height: 0.0 },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, width: 0.0, height: 0.0, free: [true; 2], targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
         level: vec![None; n],
+        holds: vec![(false, false); n],
         canvas: None,
+        page: root,
         ruled: HashMap::new(),
+        late: Vec::new(),
     };
     for &table in tree.rules.keys() {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
@@ -121,14 +131,17 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         b.ruled.extend(moved.map(|&i| (i, table)));
     }
     // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
-    let root = tree.root;
     let color = |id: Id| tree.boxes[id].style.bg_color.resolve(tree.boxes[id].style.color);
     let source = [root].into_iter().chain(tree.boxes[root].children.iter().copied().take(1)).find(|&i| color(i).a > 0);
     if let Some(id) = source {
         b.list.background = color(id);
         b.canvas = Some(id);
     }
-    b.prepare(root, (0, 0, 0), None, false);
+    // `overflow` strony pochodzi z `<html>`, a gdy ten go nie ustawia, z `<body>`.
+    b.page = [root].into_iter().chain(tree.boxes[root].children.first().copied()).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
+    let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
+    b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
+    b.prepare(root, (0, 0, 0), None, false, Rect::default());
     b.context(root);
     b.list
 }
@@ -152,7 +165,7 @@ fn transformed(s: &Style) -> bool {
 
 impl Builder<'_> {
     /// Jedno przejście, które wyznacza przycinanie, podkreślenia i pudełka malowane osobno.
-    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool) {
+    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: Rect) {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
@@ -160,19 +173,19 @@ impl Builder<'_> {
             _ if plain => flow,
             Position::Fixed => fixed,
             Position::Absolute => abs,
+            Position::Sticky => self.sticky(id, flow, area),
             _ => flow,
         };
         let clip = match s.clip.filter(|_| !plain && matches!(s.position, Position::Absolute | Position::Fixed)) {
             Some([t, r, bottom, l]) => {
                 let rect = Rect { x0: b.x + l.unwrap_or(-1e6), y0: b.y + t.unwrap_or(-1e6), x1: b.x + r.unwrap_or(1e6), y1: b.y + bottom.unwrap_or(1e6) };
-                self.list.clips.push(Clip { shape: rect.into(), parent: clip });
-                self.list.clips.len() as u32 - 1
+                self.list.clip(rect.into(), clip, Motion::None)
             }
             None => clip,
         };
         self.clip_of[id] = clip;
-        if clip == 0 && s.position != Position::Fixed {
-            self.list.height = self.list.height.max(b.y + b.h);
+        if s.position != Position::Fixed && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
+            self.list.extend(clip, b.x + b.w, b.y + b.h);
         }
         let positioned = s.position != Position::Static;
         if !plain && (positioned || layered(s) || item && s.z_index.is_some()) {
@@ -180,9 +193,49 @@ impl Builder<'_> {
         }
         let layer = !plain && layered(s);
         let mut inner = if layer { 0 } else { clip };
-        if !plain && s.overflow_hidden() && id != self.tree.root && Some(id) != self.canvas {
-            self.list.clips.push(Clip { shape: self.shape(id, BgBox::Padding), parent: inner });
-            inner = self.list.clips.len() as u32 - 1;
+        let field = b.widget == Widget::Field;
+        if !plain && (s.overflow_hidden() || field) && id != self.page {
+            let mut shape = self.shape(id, BgBox::Padding);
+            let end = (shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom);
+            if field {
+                // Tekst pola nie wchodzi na jego boczne dopełnienie, bo tam bywają ikony.
+                (shape.rect.x0, shape.rect.x1) = (shape.rect.x0 + b.padding.left, end.0);
+            }
+            // Ukryte i ściśnięte pudełko nie ma suwaków, choć jego treść się nie mieści.
+            let usable = s.visible && !field && shape.rect.w() > 16.0 && shape.rect.h() > 16.0;
+            let moves = |o: Overflow| usable && matches!(o, Overflow::Auto | Overflow::Scroll);
+            let motion = if s.overflow_x == Overflow::Clip && !field {
+                Motion::None
+            } else {
+                let content = if field { (shape.rect.x1, shape.rect.y1) } else { end };
+                Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), offset: (0.0, 0.0), content, thumbs: [None; 2] })
+            };
+            inner = self.list.clip(shape, inner, motion);
+        }
+        // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
+        let pad = if inner != clip { (b.padding.right, b.padding.bottom) } else { (0.0, 0.0) };
+        for f in b.lines.iter().flat_map(|l| &l.frags) {
+            if let Frag::Text { x, w, .. } = f {
+                self.list.extend(inner, x + w + if field { 0.0 } else { pad.0 }, 0.0);
+            }
+        }
+        if let Some(l) = b.lines.last() {
+            self.list.extend(inner, 0.0, l.y + l.h + if field { 0.0 } else { pad.1 });
+        }
+        if pad != (0.0, 0.0) {
+            let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+            let axis = |start: &Size, end: &Size, base: f32| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
+            for c in b.children.iter().map(|&c| &self.tree.boxes[c]) {
+                // Liczy się miejsce w przepływie, bez przesunięcia z `position: relative`.
+                let (dx, dy) = match c.style.position {
+                    Position::Absolute | Position::Fixed => continue,
+                    Position::Relative => (axis(&c.style.left, &c.style.right, b.w), axis(&c.style.top, &c.style.bottom, b.h)),
+                    _ => (0.0, 0.0),
+                };
+                // W zwykłym bloku prawy margines bywa pomijany, bo szerokość jest już wyznaczona.
+                let right = if matches!(b.kind, Kind::Flex | Kind::Grid) { c.margin.right } else { 0.0 };
+                self.list.extend(inner, c.x - dx + c.w + right + pad.0, c.y - dy + c.h + c.margin.bottom + pad.1);
+            }
         }
         let abs = if positioned && !plain || layer { inner } else { abs };
         let fixed = if transformed(s) { inner } else { fixed };
@@ -190,9 +243,27 @@ impl Builder<'_> {
         let deco = if s.decoration_line != 0 { Some(id) } else if detached && !plain { None } else { deco };
         self.decorated[id] = deco;
         let item = matches!(b.kind, Kind::Flex | Kind::Grid);
+        // Dla komórek tabeli obszarem odniesienia jest cała tabela.
+        let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) { area } else { self.shape(id, BgBox::Content).rect };
         for &c in &self.tree.boxes[id].children {
-            self.prepare(c, (inner, abs, fixed), deco, item);
+            self.prepare(c, (inner, abs, fixed), deco, item, area);
+            let (below, own) = (self.holds[c], &mut self.holds[id]);
+            own.0 |= below.0 || self.level[c].is_some();
+            own.1 |= below.1 || self.tree.is_float(c);
         }
+    }
+
+    /// Element z `position: sticky` dostaje własne przesunięcie, które zależy od przewinięcia.
+    fn sticky(&mut self, id: Id, flow: u32, area: Rect) -> u32 {
+        let b = &self.tree.boxes[id];
+        let s = &b.style;
+        let port = self.list.scroller(flow);
+        let size = if port == 0 { (0.0, 0.0) } else { (self.list.clips[port as usize].shape.rect.w(), self.list.clips[port as usize].shape.rect.h()) };
+        let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+        let inset = [get(&s.top, size.1), get(&s.right, size.0), get(&s.bottom, size.1), get(&s.left, size.0)];
+        let m = &b.margin;
+        let area = area.grow([-m.top, -m.right, -m.bottom, -m.left]);
+        self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: Rect::new(b.x, b.y, b.w, b.h), area, inset, port })))
     }
 
     fn shape(&self, id: Id, area: BgBox) -> Shape {
@@ -212,6 +283,24 @@ impl Builder<'_> {
         self.list.items.push(Item { clip, draw });
     }
 
+    /// Suwaki przewijanego pudełka, malowane po jego treści. Ich położenie ustala `List::settle`.
+    fn thumbs(&mut self, id: Id) {
+        let s = &self.tree.boxes[id].style;
+        let clip = if layered(s) && id != self.tree.root { 0 } else { self.clip_of[id] };
+        let found = self.list.clips.iter().position(|c| matches!(&c.motion, Motion::Scroll(s) if s.id == id));
+        let Some(i) = found else { return };
+        for axis in 0..2 {
+            let Motion::Scroll(s) = &self.list.clips[i].motion else { return };
+            if [s.user.0, s.user.1][axis] && self.list.room(i)[axis] > 1.0 {
+                let at = self.list.items.len();
+                self.push(clip, Draw::Fill(Shape::default(), Color { r: 110, g: 110, b: 110, a: 150 }));
+                if let Motion::Scroll(s) = &mut self.list.clips[i].motion {
+                    s.thumbs[axis] = Some(at);
+                }
+            }
+        }
+    }
+
     // --- Kolejność ---
 
     /// Potomkowie malowani osobno, należący do tego samego kontekstu.
@@ -224,7 +313,9 @@ impl Builder<'_> {
                     continue;
                 }
             }
-            self.collect(c, out);
+            if self.holds[c].0 {
+                self.collect(c, out);
+            }
         }
     }
 
@@ -232,12 +323,13 @@ impl Builder<'_> {
         let mut above = Vec::new();
         self.collect(id, &mut above);
         above.sort_by_key(|c| c.0);
-        let start = self.list.items.len();
+        let (start, first, late) = (self.list.items.len(), self.list.targets.len(), self.late.len());
         let s = self.tree.boxes[id].style.clone();
         let layer = layered(&s) && id != self.tree.root;
         if layer {
             let draw = Draw::Layer { end: 0, opacity: s.opacity, matrix: self.matrix(id), fixed: s.position == Position::Fixed, mask: None };
             self.push(self.clip_of[id], draw);
+            self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         }
         let clip = if layer { 0 } else { self.clip_of[id] };
         self.paint_box(id, clip);
@@ -249,12 +341,16 @@ impl Builder<'_> {
         for &(_, c) in &above[split..] {
             self.stacked(c);
         }
+        for c in self.late.split_off(late) {
+            self.thumbs(c);
+        }
         if layer {
             let new = masked(&s).then(|| self.paint_mask(id, &s));
             let last = self.list.items.len();
             if let Draw::Layer { end, mask, .. } = &mut self.list.items[start].draw {
                 (*end, *mask) = (last, new);
             }
+            self.list.targets[first] = Target::Layer { end: self.list.targets.len() as u32, item: start as u32 };
         }
     }
 
@@ -272,6 +368,17 @@ impl Builder<'_> {
         self.blocks(id);
         self.floats(id);
         self.inlines(id);
+    }
+
+    fn inlines(&mut self, id: Id) {
+        self.contents(id);
+        let s = &self.tree.boxes[id].style;
+        let scrolls = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+        if id == self.page || !(scrolls(s.overflow_x) || scrolls(s.overflow_y)) {
+            return;
+        }
+        // Elementy malowane osobno zakryłyby suwak, więc czeka on wtedy na koniec kontekstu.
+        if self.holds[id].0 { self.late.push(id) } else { self.thumbs(id) }
     }
 
     fn blocks(&mut self, id: Id) {
@@ -322,13 +429,13 @@ impl Builder<'_> {
             }
             if tree.is_float(c) {
                 self.atomic(c);
-            } else if tree.boxes[c].kind == Kind::Inline || !tree.is_inline_level(c) {
+            } else if self.holds[c].1 && (tree.boxes[c].kind == Kind::Inline || !tree.is_inline_level(c)) {
                 self.floats(c);
             }
         }
     }
 
-    fn inlines(&mut self, id: Id) {
+    fn contents(&mut self, id: Id) {
         let tree = self.tree;
         let b = &tree.boxes[id];
         self.paint_marker(id);
@@ -339,6 +446,13 @@ impl Builder<'_> {
                 }
             }
             return;
+        }
+        if !b.lines.is_empty() {
+            let clip = b.children.first().map_or(self.clip_of[id], |&c| self.clip_of[c]);
+            self.list.targets.push(Target::Lines { id: id as u32, clip });
+            if b.widget == Widget::Field || b.natural.is_some() {
+                self.push(clip, Draw::Caret(id));
+            }
         }
         for (li, l) in b.lines.iter().enumerate() {
             for (fi, f) in l.frags.iter().enumerate() {
@@ -436,10 +550,14 @@ impl Builder<'_> {
         if matches!(b.kind, Kind::Inline | Kind::Text(_) | Kind::Break) || !b.style.visible {
             return;
         }
+        if b.node.is_some() {
+            self.list.targets.push(Target::Box { id: id as u32, clip });
+        }
         let (shape, style) = (self.shape(id, BgBox::Border), b.style.clone());
         self.decorate(&style, shape, [b.border, b.padding], clip, self.canvas == Some(id), None);
         // Wspólne krawędzie maluje raz cała tabela.
         self.frame(&style, shape, if b.merged { Edges::default() } else { b.border }, clip);
+        self.paint_widget(b.widget, shape, b.border.right, clip, &style);
         if b.kind == Kind::Replaced
             && let Some(picture) = (self.replaced)(id)
         {
@@ -459,6 +577,38 @@ impl Builder<'_> {
             let tile = Rect::new(area.rect.x0 + px.resolve(w - tw), area.rect.y0 + py.resolve(h - th), tw, th);
             self.push(clip, Draw::Image { shape: area, tile, repeat: (false, false), picture });
         }
+    }
+
+    /// Znak zaznaczenia i strzałka listy rozwijanej.
+    fn paint_widget(&mut self, widget: Widget, shape: Shape, border: f32, clip: u32, s: &Style) {
+        let r = shape.rect;
+        match widget {
+            Widget::Check { round, on: true, off } => {
+                let accent = if off { Color::rgb(0xB8, 0xB8, 0xB8) } else { s.accent.unwrap_or(Color::rgb(0, 0x75, 0xFF)) };
+                let size = r.w().min(r.h());
+                if round {
+                    self.push(clip, Draw::Border { outer: shape, widths: [1.0; 4], colors: [accent; 4], styles: [BorderStyle::Solid; 4] });
+                    let gap = size * 0.23;
+                    self.push(clip, Draw::Fill(shape.grow([-gap; 4]), accent));
+                    return;
+                }
+                self.push(clip, Draw::Fill(shape, accent));
+                let light = 299 * accent.r as u32 + 587 * accent.g as u32 + 114 * accent.b as u32 > 170_000;
+                let mark = if light { Color::BLACK } else { Color::rgb(255, 255, 255) };
+                self.corner(clip, ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0 - size * 0.08), (size * 0.42, size * 0.75), (size * 0.16).max(1.0), mark);
+            }
+            Widget::Select => self.corner(clip, (r.x1 - border - 10.0, (r.y0 + r.y1) / 2.0 - 1.5), (6.0, 6.0), 1.5, s.color),
+            _ => {}
+        }
+    }
+
+    /// Dwie krawędzie prostokąta obróconego o 45 stopni: dają i „ptaszka”, i strzałkę w dół.
+    fn corner(&mut self, clip: u32, (x, y): (f32, f32), (w, h): (f32, f32), t: f32, color: Color) {
+        let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
+        let end = self.list.items.len() + 2;
+        self.push(clip, Draw::Layer { end, opacity: 1.0, matrix: [cos, sin, -sin, cos, x, y], fixed: false, mask: None });
+        let outer = Rect::new(-w / 2.0, -h / 2.0, w, h).into();
+        self.push(0, Draw::Border { outer, widths: [0.0, t, t, 0.0], colors: [color; 4], styles: [BorderStyle::Solid; 4] });
     }
 
     /// Cienie i tło. `whole` to obszar, na którym układa się obraz tła, gdy pudełko jest tylko kawałkiem elementu.

@@ -1,27 +1,23 @@
 //! Układ blokowy, elementy pływające, pozycjonowanie i wymiary wspólne dla wszystkich rodzajów układu.
 
 use crate::{
-    inline::{Frag, Pieces},
-    tree::{Edges, Id, Kind, Tree},
+    inline::{Frag, Pieces, spec},
+    tree::{Edges, Id, Kind, Tree, Widget},
 };
 use rf_css::{
     Len, Style,
     style::{Align, Clear, Display, Float, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
-use rf_dom::NodeId;
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use rf_dom::{Control, Document};
+use std::{collections::HashMap, rc::Rc};
 
 pub struct Layout<'a> {
     pub tree: Tree,
     pub fonts: &'a Fonts,
     pub viewport: (f32, f32),
     pub(crate) pieces: HashMap<Id, Rc<Pieces>>,
-    /// Elementy, których treść środkujemy w pionie.
-    pub(crate) buttons: HashSet<NodeId>,
+    pub(crate) doc: &'a Document,
     pub(crate) anchors: HashMap<Id, Anchor>,
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
@@ -39,6 +35,12 @@ pub(crate) struct Anchor {
     /// Element bez podanych krawędzi: początek i rozmiar pola, w którym stoi, oraz część wolnego miejsca przed nim.
     content: (f32, f32, f32, f32),
     align: (f32, f32),
+}
+
+impl<'a> Layout<'a> {
+    pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new() }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -151,7 +153,7 @@ impl Layout<'_> {
 
     fn width_keyword(&mut self, id: Id, size: &Size, avail: f32) -> Option<f32> {
         let (min, max) = match size {
-            Size::MinContent | Size::MaxContent | Size::FitContent => self.intrinsic_auto(id),
+            Size::MinContent | Size::MaxContent | Size::FitContent => self.intrinsic(id),
             _ => return None,
         };
         Some(match size {
@@ -209,7 +211,7 @@ impl Layout<'_> {
     // --- Szerokości wynikające z treści ---
 
     /// Najmniejsza i największa szerokość obramowania z pominięciem `width`.
-    fn intrinsic_auto(&mut self, id: Id) -> (f32, f32) {
+    pub(crate) fn intrinsic(&mut self, id: Id) -> (f32, f32) {
         if let Some(i) = self.tree.boxes[id].intrinsic {
             return i;
         }
@@ -222,6 +224,13 @@ impl Layout<'_> {
                 (w, w)
             }
             _ if natural.is_some() => (natural.unwrap().0, natural.unwrap().0),
+            Kind::Lines if self.tree.boxes[id].widget == Widget::Select => {
+                // Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
+                let (b, doc, fonts) = (&self.tree.boxes[id], self.doc, self.fonts);
+                let widths = b.node.into_iter().flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(&b.style)));
+                let w = widths.fold(0.0, f32::max) + 18.0;
+                (w, w)
+            }
             Kind::Lines => self.lines_intrinsic(id),
             Kind::Flex => self.flex_intrinsic(id),
             Kind::Grid => self.grid_intrinsic(id),
@@ -259,7 +268,7 @@ impl Layout<'_> {
         let (mut min, mut max) = match fixed(self, &s.width) {
             Some(w) => (w, w),
             None => {
-                let (a, b) = self.intrinsic_auto(id);
+                let (a, b) = self.intrinsic(id);
                 match s.width {
                     Size::MinContent => (a, a),
                     Size::MaxContent => (b, b),
@@ -284,16 +293,16 @@ impl Layout<'_> {
 
     /// Szerokość dopasowana do treści, ale nie większa niż dostępne miejsce.
     pub(crate) fn fit_content(&mut self, id: Id, avail: f32) -> f32 {
-        let (min, max) = self.intrinsic_auto(id);
+        let (min, max) = self.intrinsic(id);
         max.min(avail.max(min))
     }
 
     pub(crate) fn min_content(&mut self, id: Id) -> f32 {
-        self.intrinsic_auto(id).0
+        self.intrinsic(id).0
     }
 
     pub(crate) fn max_content(&mut self, id: Id) -> f32 {
-        self.intrinsic_auto(id).1
+        self.intrinsic(id).1
     }
 
     /// Rozmiar obrazu z zachowaniem proporcji. Podstawy procentów mogą być nieznane.
@@ -340,7 +349,7 @@ impl Layout<'_> {
     // --- Układanie ---
 
     /// Czy pudełko tworzy własny kontekst: nie łączy marginesów i zamyka w sobie elementy pływające.
-    fn isolates(&self, id: Id) -> bool {
+    pub(crate) fn isolates(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         !matches!(b.kind, Kind::Block | Kind::Lines)
@@ -410,7 +419,7 @@ impl Layout<'_> {
     fn center_control(&mut self, id: Id, content: f32) {
         let b = &self.tree.boxes[id];
         let input = b.natural.is_some_and(|n| n.1 == 0.0);
-        let button = b.node.is_some_and(|n| self.buttons.contains(&n));
+        let button = b.node.is_some_and(|n| matches!(self.doc.control(n), Some(Control::Submit | Control::Reset | Control::Button | Control::Select)));
         let free = b.h - b.border.v() - b.padding.v() - content;
         if (input || button) && free > 0.0 && b.kind == Kind::Lines {
             self.shift_lines(id, 0.0, free / 2.0);
@@ -667,11 +676,9 @@ impl Layout<'_> {
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
         let s = b.style.clone();
-        if s.position == Position::Relative {
-            let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
-            b.x += get(&s.left, cb.2).or_else(|| get(&s.right, cb.2).map(|v| -v)).unwrap_or(0.0);
-            b.y += get(&s.top, cb.3).or_else(|| get(&s.bottom, cb.3).map(|v| -v)).unwrap_or(0.0);
-        }
+        let shift = self.relative_shift(id, cb);
+        let b = &mut self.tree.boxes[id];
+        (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
         let (x, y) = (b.x, b.y);
         let mut lines = std::mem::take(&mut b.lines);
         for l in &mut lines {
@@ -702,6 +709,17 @@ impl Layout<'_> {
                 self.finish(c, (x, y), cb, positioned);
             }
         }
+    }
+
+    /// Przesunięcie elementu z `position: relative`.
+    pub(crate) fn relative_shift(&self, id: Id, cb: (f32, f32, f32, f32)) -> (f32, f32) {
+        let s = &self.tree.boxes[id].style;
+        if s.position != Position::Relative {
+            return (0.0, 0.0);
+        }
+        let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+        let axis = |start, end, base| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
+        (axis(&s.left, &s.right, cb.2), axis(&s.top, &s.bottom, cb.3))
     }
 
     fn inline_containing_block(&self, container: Id, target: Id) -> Option<(f32, f32, f32, f32)> {

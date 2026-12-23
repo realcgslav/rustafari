@@ -21,7 +21,8 @@ pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     Sheet { slot: u32, url: Url, css: String },
-    Image { url: String, image: Option<Raw> },
+    /// `source` to plik obrazu, z którego karta w tle odtworzy piksele bez ponownego pobierania.
+    Image { url: String, image: Option<Raw>, source: Arc<[u8]> },
     /// Font rozpakowany przez `decode_font`.
     Font { url: String, data: Option<Vec<u8>> },
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
@@ -50,6 +51,7 @@ pub enum Job {
     Image(Url),
     /// Adres i jego zapis z arkusza.
     Font(Url, String),
+    Decode { url: String, source: Arc<[u8]> },
 }
 
 #[derive(Default)]
@@ -82,19 +84,20 @@ impl Loader {
         Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), wake: Box::new(wake) }), tx, events }
     }
 
-    /// Otwiera stronę spod adresu albo z pełnego żądania, np. formularza.
-    pub fn open(&self, page: u64, request: impl Into<Request>) {
-        let request = request.into();
-        // Porzucona strona nie może opóźniać nowej.
-        self.shared.queue.lock().unwrap().jobs.clear();
+    pub fn open(&self, page: u64, request: Request) {
         self.push(page, &request.url.clone(), Job::Document(request));
+    }
+
+    /// Porzuca czekające prace strony, żeby nie opóźniały innych.
+    pub fn cancel(&self, page: u64) {
+        self.shared.queue.lock().unwrap().jobs.retain(|j| j.0 != page);
     }
 
     /// `from` to adres strony, która zamawia.
     pub(crate) fn push(&self, page: u64, from: &Url, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
         // Style decydują o pierwszej klatce, więc wyprzedzają obrazy.
-        let late = matches!(job, Job::Image(_));
+        let late = matches!(job, Job::Image(_) | Job::Decode { .. });
         let item = (page, from.clone(), job);
         if late { q.jobs.push_back(item) } else { q.jobs.push_front(item) }
         if q.idle < q.jobs.len() && q.threads < THREADS {
@@ -139,8 +142,15 @@ fn work(s: &Shared, tx: &Sender<Event>) {
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
-            Job::Image(url) => Done::Image { image: ok(&url).and_then(|r| safely(|| raw(&r))), url: url.to_string() },
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
+            Job::Image(url) => {
+                let r = ok(&url);
+                let image = r.as_ref().and_then(|r| safely(|| raw(r)));
+                // Rysunek SVG zostaje w pamięci jako scena, więc jego pliku nie trzeba trzymać.
+                let source = r.filter(|_| matches!(image, Some(Raw::Pixels(_)))).map(|r| r.body).unwrap_or_default();
+                Done::Image { image, url: url.to_string(), source }
+            }
+            Job::Decode { url, source } => Done::Image { image: safely(|| pixels(&source)).map(|p| Raw::Pixels(Arc::new(p))), url, source },
         };
         if tx.send(Event { page, done }).is_err() {
             return;

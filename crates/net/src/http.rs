@@ -23,7 +23,7 @@ const MAX_REDIRECTS: usize = 20;
 const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)";
 
 /// Żądanie. Z samego adresu powstaje takie jak po wpisaniu go w pasku.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Request {
     pub url: Url,
     pub method: String,
@@ -99,7 +99,8 @@ pub struct Response {
     pub url: Url,
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    /// Nieskompresowana treść jest wspólna z pamięcią podręczną, więc obrazy nie leżą w RAM dwa razy.
+    pub body: Arc<[u8]>,
 }
 
 impl Response {
@@ -152,7 +153,7 @@ impl Client {
         for _ in 0..=MAX_REDIRECTS {
             let r = match req.url.scheme.as_str() {
                 "http" | "https" => self.fetch(&req)?,
-                "file" => Response { body: std::fs::read(percent_decode(&req.url.path).as_slice().to_str()?)?, url: req.url.clone(), status: 200, headers: vec![] },
+                "file" => Response { body: std::fs::read(percent_decode(&req.url.path).as_slice().to_str()?)?.into(), url: req.url.clone(), status: 200, headers: vec![] },
                 "data" => data(&req.url)?,
                 _ => return Err(bad("nieobsługiwany rodzaj adresu")),
             };
@@ -360,14 +361,14 @@ impl Client {
 /// Odpowiedź z rozpakowaną treścią.
 fn unpacked(url: &Url, raw: Raw) -> io::Result<Response> {
     let encodings = find(&raw.headers, "content-encoding").unwrap_or_default().to_ascii_lowercase();
-    let mut body = raw.body.to_vec();
+    let mut body = raw.body;
     // Kodowania są wymienione w kolejności nakładania.
     for e in encodings.rsplit(',').map(str::trim) {
         body = match e {
             _ if body.is_empty() => body,
-            "gzip" | "x-gzip" => unpack(flate2::read::MultiGzDecoder::new(&body[..]))?,
-            "deflate" => unpack(flate2::read::ZlibDecoder::new(&body[..])).or_else(|_| unpack(flate2::read::DeflateDecoder::new(&body[..])))?,
-            "br" => unpack(brotli_decompressor::Decompressor::new(&body[..], 4096))?,
+            "gzip" | "x-gzip" => unpack(flate2::read::MultiGzDecoder::new(&body[..]))?.into(),
+            "deflate" => unpack(flate2::read::ZlibDecoder::new(&body[..])).or_else(|_| unpack(flate2::read::DeflateDecoder::new(&body[..])))?.into(),
+            "br" => unpack(brotli_decompressor::Decompressor::new(&body[..], 4096))?.into(),
             _ => body,
         };
     }
@@ -453,7 +454,7 @@ fn data(url: &Url) -> io::Result<Response> {
     let bytes = percent_decode(body);
     let (kind, base64) = meta.strip_suffix(";base64").map_or((meta, false), |m| (m, true));
     let body = if base64 { decode64(&bytes) } else { bytes };
-    Ok(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), kind.to_owned())], body })
+    Ok(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), kind.to_owned())], body: body.into() })
 }
 
 fn decode64(s: &[u8]) -> Vec<u8> {
@@ -484,7 +485,7 @@ mod tests {
 
     #[test]
     fn dane_w_adresie() {
-        let get = |s: &str| Client::default().get(&Url::parse(s).unwrap()).unwrap().body;
+        let get = |s: &str| Client::default().get(&Url::parse(s).unwrap()).unwrap().body.to_vec();
         assert_eq!(get("data:text/plain;base64,WmHFvMOzxYLEhw=="), "Zażółć".as_bytes());
         assert_eq!(get("data:,a%20b"), b"a b");
     }
@@ -530,7 +531,7 @@ mod tests {
     fn porcje_przekierowanie_i_ponowne_uzycie() {
         let (port, server) = serve(vec![answer("302 x", "Location: /b\r\n", ""), "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n".into()]);
         let r = Client::default().get(&url(port, "/a#f")).unwrap();
-        assert_eq!((r.body, r.url.path, r.url.fragment), (b"abcde".to_vec(), "/b".to_owned(), Some("f".to_owned())));
+        assert_eq!((r.body.to_vec(), r.url.path, r.url.fragment), (b"abcde".to_vec(), "/b".to_owned(), Some("f".to_owned())));
         let seen = server.join().unwrap();
         assert!(seen[0].starts_with("GET /a HTTP/1.1\r\n") && seen[1].starts_with("GET /b "));
         assert!(!seen[0].contains("Referer") && !seen[0].contains("Content-Length"));
@@ -589,7 +590,7 @@ mod tests {
             answer("200 OK", "Cache-Control: max-age=60\r\n", "e"),
         ]);
         let client = Client::default();
-        let body = |r: io::Result<Response>| String::from_utf8(r.unwrap().body).unwrap();
+        let body = |r: io::Result<Response>| String::from_utf8(r.unwrap().body.to_vec()).unwrap();
         let get = |p: &str| body(client.get(&url(port, p)));
         assert_eq!([get("/a"), get("/a#x"), get("/b")], ["a", "a", "b"]);
         let r = client.get(&url(port, "/b")).unwrap();
@@ -619,7 +620,7 @@ mod tests {
         let br = b"\x1b\x1b\x02\xf8\x05\xbe\xf7\x96\xea\xd5\xac\xfd\x64\x33\x25\x19\x13\xb2\x29\x51\x33\xcd\xbd\xe0\x30\x54\xc8\x6e\x0a\xde\x3f\x34\x4f\x65\x2f\x76\xf5\x50\x09\x2e\x5d".to_vec();
         let raw = |e: &str, body: Vec<u8>| Raw { status: 200, headers: vec![("Content-Encoding".into(), e.into())], body: body.into() };
         let u = Url::parse("https://a.pl/").unwrap();
-        assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body, "Zażółć gęślą jaźń ".repeat(20).as_bytes());
+        assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body[..], *"Zażółć gęślą jaźń ".repeat(20).as_bytes());
         assert!(unpacked(&u, raw("br", br[..10].to_vec())).is_err());
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&br).unwrap();

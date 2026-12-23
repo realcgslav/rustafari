@@ -158,8 +158,9 @@ impl Layout<'_> {
     }
 
     /// Rozstrzyga wspólne krawędzie wszystkich tabel z `border-collapse`. Nie zależą one od rozmiarów.
-    pub(crate) fn merge_borders(&mut self) {
-        for id in 0..self.tree.boxes.len() {
+    /// Rozstrzyga wspólne krawędzie tabel, których pudełka leżą w tablicy od `from`.
+    pub(crate) fn merge_borders(&mut self, from: Id) {
+        for id in from..self.tree.boxes.len() {
             if self.tree.boxes[id].kind == Kind::Table && self.tree.boxes[id].style.border_collapse {
                 self.merge_table(id);
             }

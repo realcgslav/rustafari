@@ -1,15 +1,19 @@
 //! Malowanie: układ strony → lista poleceń w pikselach CSS → piksele ekranu.
 
+mod hit;
 mod list;
 mod path;
 mod raster;
 mod scene;
+mod scroll;
 mod shape;
 
+pub use hit::Hit;
 pub use list::{IDENTITY, Item, List, Matrix, build, css_transform, mul};
 pub use path::{Path, Point, Stroke, apply};
-pub use raster::{Frame, Glyphs, Ramp, RampKind, Spread, View, invert, render};
+pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Spread, View, invert, render};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};
+pub use scroll::{Clip, Motion, Scroll, thumb};
 pub use shape::{Rect, Shape};
 
 /// Dostęp do pobranych obrazów po adresie z CSS.

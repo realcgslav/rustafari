@@ -146,7 +146,37 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Skala 2:** pierwsza klatka tygrysa trwa 28 ms, a PSS sięga 51 MB. To najsłabszy wynik pod względem pamięci.
 - **Decyzja:** zostaje, zwykłe ikony nadal są rysowane wprost.
 
-## 17. Fonty stron zamawiane przez samo układanie tekstu
+## 17. Reakcja na mysz bez układania strony od nowa
+
+- **Hipoteza:** `:hover` da się obsłużyć bez pełnego układu, który na artykule „Polska” (41 tys. pudełek) trwa ok. 250–500 ms.
+- **Sposób:** przed zmianą i po niej sprawdzamy tylko reguły zależne od stanu, na ścieżce od elementu do korzenia. Różnica daje dokładną listę dotkniętych elementów. Te liczymy od nowa w miejscu, a gdy zmienia się rozmiar, układamy najbliższe pudełko, które nie rozepchnie sąsiadów. Pełny układ jest ostatecznością.
+- **Pomiar (bez okna, 1280×800, mediana z całym malowaniem):** ruch bez zmiany stylu 0,24 ms, najazd na odnośnik 15–17 ms, znak wpisany w pole 16 ms, kółko 3,6 ms. Komputer był obciążony, w gorszych próbach najazd trwał 33 ms.
+- **Gdzie idzie czas:** układ i style to 1–2 ms, a większość reszty to budowa całej listy malowania od nowa.
+- **Kontrola:** test porównuje wynik z układem od zera: położenia, kolory, znaki list i krawędzie tabel. Złapał dwa błędy po scaleniu z tabelami i licznikami.
+- **Decyzja:** zostaje. Łatanie listy malowania w miejscu odrzucone, bo komplikowało kolejność i przycinanie.
+
+## 18. Obraz przelicza tylko swoje otoczenie
+
+- **Było:** każdy pobrany obraz o innych proporcjach, niż założyliśmy, uruchamiał pełny układ. Wikipedia robiła ich co najmniej 5.
+- **Jest:** ten sam mechanizm co dla `:hover` układa tylko fragment z obrazem, ok. 2 ms zamiast ok. 400 ms.
+- **Decyzja:** zostaje, na „Polsce” pełny układ przy ładowaniu jest teraz jeden.
+
+## 19. Pamięć karty w tle
+
+- **Hipoteza:** po 30 s w tle karta może oddać układ, listę malowania i piksele. Zostają dokument, stan pól i pliki obrazów w oryginalnej kompresji.
+- **Pomiar (PSS bez okna):** pusta przeglądarka 14 MB, aktywna „Polska” 115 MB, ta sama karta uśpiona 54–57 MB, choć po zamknięciu strony zostawało 42 MB.
+- **Przyczyna:** glibc daje każdemu wątkowi osobny obszar pamięci, a dziury w nich nie wracają do systemu.
+- **Zmiana:** `mallopt(M_ARENA_MAX, 2)` na starcie. Uśpiona karta zajmuje 39 MB, dwie 48 MB, trzy 52 MB. Aktywna spada ze 114 do 108 MB. Czas układu i malowania bez zmian w granicach szumu.
+- **Koszt:** powrót do uśpionej karty trwa 160–300 ms, bo trzeba ułożyć stronę.
+- **Decyzja:** zostaje.
+
+## 20. Suwak a kolejność malowania
+
+- **Było:** przewijane pudełko malowało się jako osobna warstwa, żeby suwak leżał na wierzchu. Zakrywało przez to elementy, które według specyfikacji leżą nad nim. Wykryły to testy WPT.
+- **Jest:** pudełko maluje się w zwykłej kolejności, a suwak zaraz po treści albo na końcu kontekstu, gdy w środku są elementy pozycjonowane. Ukryte pudełka nie mają suwaków.
+- **Pomiar:** na tym samym zestawie WPT 6364 → 6365. Trzy testy naprawione, dwa nowe błędy: `overflow-scroll-paint-order` (suwak rysowany na treści) i `flex-child-percent-basis-resize-1` (wysokość w procentach wewnątrz elementu flex; wcześniej test przechodził, bo nie było suwaków).
+
+## 21. Fonty stron zamawiane przez samo układanie tekstu
 
 - **Hipoteza:** nie trzeba osobno szukać, których fontów strona używa. Układanie tekstu wie to najlepiej: zamawia font, gdy pierwszy znak z jego `unicode-range` naprawdę go potrzebuje.
 - **Jak:** WOFF i WOFF2 rozpakowuje własny kod. W pamięci zostają tylko tabele potrzebne do rysowania, bez hintingu, nazw i bitmap. Fonty należą do strony, więc inne karty i pasek ich nie widzą.
@@ -166,20 +196,20 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **WPT (CSS 2, flexbox, tabele, grid):** te same 6569 zdanych testów co przed zmianą. Trzy testy `line-height` z mieszanymi fontami zaczęły przechodzić, a trzy inne przestały. Dwa z nich nie mają żadnego tekstu, więc nie zamawiają fontu, choć jego wymiary wpływają na wiersz.
 - **Decyzja:** zostaje. Pamięć rośnie o 1–8 MB (nextjs.org ma duży rozrzut między próbami). Na Wikipedii, która nie ma własnych fontów, to najpewniej pamięć podręczna HTTP.
 
-## 18. Font ze strony jako wrogie dane
+## 22. Font ze strony jako wrogie dane
 
 - **Problem:** próby z losowo uszkodzonymi fontami zawieszały bibliotekę `swash` na spreparowanych tabelach GSUB i GPOS.
 - **Zmiana:** przed użyciem liczymy górny koszt tych tabel i odrzucamy te powyżej 4 194 304 kroków. Najdroższy z 70 zainstalowanych fontów ma 10 426.
 - **Sprawdzenie:** 3084 uszkodzone fonty, które przeszły wczytanie: zero awarii, najwolniejszy 20,5 ms.
 - **Zostaje:** podprogramy CFF zagnieżdżone tak, by rysowały się bardzo długo, nie mają jeszcze limitu.
 
-## 19. Lista domen publicznych jako tekst w programie
+## 23. Lista domen publicznych jako tekst w programie
 
 - **Problem:** bez listy publicznych końcówek (PSL) strona `a.github.io` mogłaby ustawić ciasteczko dla wszystkich stron w `github.io`. Prosta reguła tego nie wykryje.
 - **Rozwiązanie:** 9193 reguły w posortowanym pliku tekstowym (144 KB), przeszukiwane binarnie wprost w pliku programu. Bez zależności, pracy przy starcie i alokacji.
 - **Decyzja:** zostaje. Listę trzeba co jakiś czas odświeżyć skryptem `crates/net/data/build.py`.
 
-## 20. Pamięć podręczna HTTP trzyma dane skompresowane
+## 24. Pamięć podręczna HTTP trzyma dane skompresowane
 
 - **Pomysł:** odpowiedzi leżą w RAM tak, jak przyszły z sieci (razem do 16 MB), a rozpakowują się przy użyciu. Klucz zawiera witrynę, na której jest użytkownik, więc strony nie podejrzą się nawzajem.
 - **Pomiar, pierwsze → drugie wejście:** rust-lang.org 469 → 18 ms, tailwindcss.com 830 → 359 ms, Guardian ok. 2 → 0,4 s, Wikipedia „Polska” ok. 3 → 1 s.
@@ -187,14 +217,14 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Koszt:** cały program (fonty, sieć, brotli i lista domen) urósł z 12,7 do 13,4 MB.
 - **Decyzja:** zostaje.
 
-## 21. Zamknięta strona oddaje pamięć systemowi
+## 25. Zamknięta strona oddaje pamięć systemowi
 
 - **Problem:** po zamknięciu Guardiana proces nadal zajmował ok. 95 MB PSS. To nie wyciek: 12 wejść z rzędu nie podnosi wyniku. Biblioteka glibc zatrzymuje zwolnioną pamięć na zapas.
 - **Zmiana:** `malloc_trim` po zwolnieniu strony, 5–7 ms. Pasek przeglądarki powstaje od nowa przy każdej zmianie, więc go pomija.
 - **Pomiar:** po zamknięciu Guardiana 95 → 31 MB, Wikipedii (po kilku innych stronach) 134 → 60 MB.
 - **Decyzja:** zostaje. To osobny problem niż 132 MB przy otwartej Wikipedii.
 
-## 22. Czy HTTP/2 by pomogło
+## 26. Czy HTTP/2 by pomogło
 
 - **Hipoteza:** osiem równoległych połączeń HTTP/1.1 wystarcza, a HTTP/2 nie jest warte swojego kodu.
 - **Pomiar:** prawdziwe listy plików ze stron pobrane przez `curl`, za każdym razem od zera, mediana z 5:
@@ -214,7 +244,7 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Zastrzeżenie:** `curl` pobiera wszystko naraz, a strona odkrywa pliki stopniowo, więc prawdziwy zysk będzie mniejszy. Czasy samego HTTP/1.1 wahały się między próbami nawet dwukrotnie.
 - **Decyzja:** warto napisać HTTP/2 jako osobne zadanie.
 
-## 23. User-Agent bez nazwy przeglądarki psuje polskie litery
+## 27. User-Agent bez nazwy przeglądarki psuje polskie litery
 
 - **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta i wysyła jeden stary plik TTF bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż`. Te litery rysuje wtedy inny krój, co widać na web.dev.
 - **Sprawdzenie:** z dopiskiem `Chrome/143.0.0.0 Safari/537.36` przychodzi 9 plików WOFF2 z podziałem na zakresy znaków i polskie litery są poprawne. Sam `Safari/537.36` nie pomaga. Z tym samym dopiskiem otwiera się też nytimes.com, dziś puste. Z dziesięciu sprawdzonych stron osiem zachowuje się tak samo w obu wariantach. Wyszukiwarka Google bez dopisku pokazuje stronę ze zgodami, a z dopiskiem żąda JavaScriptu.
@@ -222,4 +252,5 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 
 ## Do zbadania
 
+- Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
 - Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.

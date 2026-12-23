@@ -115,6 +115,12 @@ impl Face {
     }
 }
 
+/// Rozmiar, od którego liczą się szerokości znaków. Chromium ucina go do 0,01 px, a FreeType do 1/64 px,
+/// i od tych ułamków zależy, czy słowo zmieści się w wierszu.
+fn advance_size(size: f32) -> f32 {
+    (((size * 100.0).floor() / 100.0 * 64.0).floor() / 64.0).max(1e-3)
+}
+
 /// Opis fontu z CSS.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Spec<'a> {
@@ -324,8 +330,7 @@ impl Fonts {
             let (start, face, script) = &spans[i];
             let end = spans.get(i + 1).map_or(text.len(), |s| s.0);
             let script = if *script == Script::Common { Script::Latin } else { *script };
-            // Zero oznacza w swash brak skalowania, czyli ogromne litery.
-            let size = (spec.size * face.tune.size).max(0.001);
+            let size = advance_size(spec.size * face.tune.size);
             let mut glyphs = Vec::with_capacity(end - start);
             let done = face.guard(|| {
                 let mut shaper = sys.shape.builder(face.font()).script(script).size(size).variations(face.variations(size)).build();

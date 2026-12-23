@@ -279,6 +279,8 @@ properties! { Style, LONGHANDS
         visible: bool = true, "visibility";
         cursor: Cursor = Cursor::Auto, "cursor";
         pointer_events: bool = true, "pointer-events";
+        selectable: bool = true, "user-select";
+        accent: Option<Color> = None, "accent-color";
         list_style_type: ListStyle = ListStyle::Disc, "list-style-type";
         list_inside: bool = false, "list-style-position";
         list_image: Image = Image::None, "list-style-image";
@@ -392,6 +394,7 @@ properties! { Style, LONGHANDS
         counter_set: List<(Rc<str>, i32)> = None, "counter-set";
         /// Prostokąt `clip`: góra, prawo, dół, lewo. Brak wartości to krawędź pudełka.
         clip: Option<[Option<f32>; 4]> = None, "clip";
+        native: bool = true, "appearance";
     }
     extra {
         vars: Vars = Rc::clone;
@@ -455,6 +458,27 @@ impl Rare {
             return parent.clone();
         }
         INITIAL.with(|i| if child == **i { i.clone() } else { Rc::new(child) })
+    }
+}
+
+impl Style {
+    /// Czy style dają ten sam układ, więc po zmianie wystarczy przemalować. Lista działa na odwrót:
+    /// wymieniamy pola, które na pewno nie ruszają układu, a każda inna różnica wymaga jego przeliczenia.
+    pub fn same_layout(&self, o: &Style) -> bool {
+        let mut s = self.clone();
+        macro_rules! ignore {
+            ($($f:ident)*) => { $(if s.$f != o.$f { s.$f = o.$f.clone(); })* };
+        }
+        ignore!(
+            color text_shadow visible cursor pointer_events selectable accent z_index opacity vars
+            border_top_color border_right_color border_bottom_color border_left_color
+            border_top_style border_right_style border_bottom_style border_left_style
+            radius_tl radius_tr radius_br radius_bl outline_width outline_style outline_color outline_offset
+            bg_color bg_image bg_position bg_size bg_repeat bg_clip bg_origin box_shadow rare clip
+            decoration_line decoration_color decoration_style decoration_thickness
+            transform translate rotate scale transform_origin object_fit object_position
+        );
+        s == *o
     }
 }
 
@@ -660,6 +684,9 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             })));
         }
         "pointer-events" => set!(pointer_events = c.ident().map(|i| i != "none")),
+        "user-select" => set!(selectable = c.ident().map(|i| i != "none")),
+        "accent-color" => set!(accent = if c.keyword("auto") { Some(None) } else { color::parse(c).map(|p| Some(p.resolve(s.color))) }),
+        "appearance" => set!(native = c.ident().map(|i| i != "none")),
         "list-style-type" => set!(list_style_type = list_type(c)),
         "list-style-position" => set!(list_inside = c.one_of(&[("inside", true), ("outside", false)])),
         "list-style-image" => set!(list_image = image(c)),
