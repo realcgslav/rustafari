@@ -790,7 +790,7 @@ impl Layout<'_> {
 
     pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32), positioned: bool) {
         // Element, którego obszar odniesienia leży w kolumnach, ułożyło już dzielenie.
-        if self.tree.is_out_of_flow(id) && !self.flows.settled.contains(&id) {
+        if self.tree.is_out_of_flow(id) && !self.flows.settled.contains_key(&id) {
             let area = if self.tree.boxes[id].style.position == Position::Fixed { self.fixed.unwrap_or((0.0, 0.0, self.viewport.0, self.viewport.1)) } else { cb };
             self.layout_out_of_flow(id, parent, area, positioned);
             let b = &mut self.tree.boxes[id];

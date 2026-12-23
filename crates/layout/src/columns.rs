@@ -92,6 +92,8 @@ pub(crate) struct Flow {
     /// Wysokości rzędów, które są już ustalone.
     pub decided: Vec<f32>,
     pub trial: Trial,
+    /// Czy treść jest już podzielona i dochodzą tylko elementy pozycjonowane.
+    done: bool,
     /// O ile co najmniej trzeba podnieść rząd, żeby coś się w nim zmieniło.
     pub short: f32,
     /// Czy jakiś podział wypadł w miejscu, którego lepiej unikać.
@@ -161,11 +163,6 @@ impl Layout<'_> {
     /// Układa treść w kolumnach. Zwraca jej wysokość.
     pub(crate) fn layout_columns(&mut self, id: Id, width: f32, height: Option<f32>) -> f32 {
         let strip = self.strip(id, width, height);
-        if !self.flows.absolute.is_empty() {
-            for i in self.tree.descendants(id) {
-                self.flows.absolute.remove(&i);
-            }
-        }
         let nested = std::mem::replace(&mut self.flows.inside, true);
         let span = self.flows.span.replace(width);
         let mut own = Floats::default();
@@ -186,13 +183,19 @@ impl Layout<'_> {
         self.flows.list.push(Flow::new(id, strip, corner, None));
         // Pomiar może wypaść w środku dzielenia kogoś wyżej, gdy układa się tam element pozycjonowany.
         let saved = std::mem::replace(&mut self.flows.cx, Cx::of(root));
+        let jobs = std::mem::take(&mut self.flows.jobs);
         let (plan, spots, pending) = (std::mem::take(&mut self.flows.plan), std::mem::take(&mut self.flows.spots), std::mem::take(&mut self.flows.pending));
         let lines = match self.solve(root) {
             Ok((_, lines)) => lines,
             Err(h) => unreachable!("nikt wyżej nie obsłuży {h:?}"),
         };
+        if !nested {
+            let jobs = std::mem::take(&mut self.flows.jobs);
+            // Wszystkie kolumny są już ustalone, więc nic tego nie przerwie.
+            let _ = self.settle(jobs);
+        }
         self.flows.cx = saved;
-        (self.flows.spots, self.flows.pending) = (spots, pending);
+        (self.flows.spots, self.flows.pending, self.flows.jobs) = (spots, pending, jobs);
         let f = &self.flows.list[root];
         let tall = f.rows.last().map_or(0.0, |r| r.at.y + r.h) + f.margin.max(0.0);
         if nested {
@@ -202,6 +205,7 @@ impl Layout<'_> {
         } else {
             self.purge(id);
             self.commit();
+            self.flows.plan = plan;
             self.move_lines(id, &lines);
             for f in root..self.flows.list.len() {
                 self.column_rules(f);
@@ -252,7 +256,7 @@ impl Layout<'_> {
 
     /// Ustala wysokości rzędów po kolei i zostawia w planie gotowy podział.
     fn solve(&mut self, f: usize) -> Res<(At, Vec<(f32, f32)>)> {
-        let mark = (self.flows.plan.len(), self.flows.pending.len());
+        let mark = (self.flows.plan.len(), self.flows.pending.len(), self.flows.jobs.len());
         loop {
             let r = self.flows.list[f].decided.len();
             let mut out = Err(Halt { flow: f, why: Why::Span });
@@ -267,8 +271,15 @@ impl Layout<'_> {
                 let mut h = flow.guess(r).min(limit);
                 for step in 0.. {
                     out = self.pass(f, mark, Trial::Try(h))?;
-                    let flow = &self.flows.list[f];
+                    let known = (self.flows.list[f].ports.len(), self.flows.list[f].rows.len());
+                    if out.is_ok() {
+                        // Wystające elementy pozycjonowane też nie powinny tworzyć kolumn ponad liczbę.
+                        let _ = self.rehearse(mark.2);
+                    }
+                    let flow = &mut self.flows.list[f];
                     let used = flow.ports.iter().filter(|p| p.row == r).count();
+                    flow.ports.truncate(known.0);
+                    flow.rows.truncate(known.1);
                     if used <= flow.strip.cols && !flow.violated || h >= limit - EPS || flow.short.is_infinite() {
                         break;
                     }
@@ -279,6 +290,7 @@ impl Layout<'_> {
             let flow = &mut self.flows.list[f];
             flow.decided.push(flow.rows[r].h);
             if let Ok(done) = out {
+                flow.done = true;
                 return Ok(done);
             }
         }
@@ -286,13 +298,14 @@ impl Layout<'_> {
 
     /// Jedno przejście po treści. Błąd zewnętrzny należy do kogoś wyżej, a wewnętrzny kończy próbę.
     #[allow(clippy::type_complexity)]
-    fn pass(&mut self, f: usize, mark: (usize, usize), trial: Trial) -> Res<Res<(At, Vec<(f32, f32)>)>> {
+    fn pass(&mut self, f: usize, mark: (usize, usize, usize), trial: Trial) -> Res<Res<(At, Vec<(f32, f32)>)>> {
         self.flows.spots.clear();
         self.flows.stubborn = false;
         loop {
             self.flows.list.truncate(f + 1);
             self.flows.plan.truncate(mark.0);
             self.flows.pending.truncate(mark.1);
+            self.flows.jobs.truncate(mark.2);
             let flow = &mut self.flows.list[f];
             flow.trial = trial;
             (flow.ports, flow.rows, flow.margin) = (Vec::new(), Vec::new(), 0.0);
@@ -317,7 +330,7 @@ impl Layout<'_> {
     fn row(&mut self, f: usize, at: At) -> Res<()> {
         let flow = &self.flows.list[f];
         let (r, s) = (flow.rows.len(), flow.strip);
-        if r > flow.decided.len() {
+        if r > flow.decided.len() && !flow.done {
             return Err(Halt { flow: f, why: Why::Row });
         }
         let (corner, room) = match &flow.outer {
@@ -341,6 +354,8 @@ impl Layout<'_> {
         let flow = &mut self.flows.list[f];
         let h = match flow.decided.get(r) {
             Some(h) => *h,
+            // Element pozycjonowany sięga dalej niż reszta treści.
+            None if flow.done => if limit.is_finite() { limit } else { flow.decided[r - 1] },
             None => {
                 (flow.short, flow.tallest, flow.violated) = (f32::INFINITY, 0.0, false);
                 match flow.trial {
@@ -437,6 +452,7 @@ impl Layout<'_> {
         let r = flow.rows.len() - 1;
         if empty {
             flow.rows[r].h = 0.0;
+            flow.ports[cur.port].h = 0.0;
         }
         let used = if empty { 0.0 } else { row.h };
         let m = self.tree.boxes[id].margin;
@@ -454,7 +470,7 @@ impl Layout<'_> {
             Some(o) => {
                 let (cx, x) = (o.cx.clone(), o.x);
                 let saved = std::mem::replace(&mut self.flows.cx, cx);
-                let at = self.settle(id, At { port: row.at.port, y: row.at.y + used }, above);
+                let at = self.settle_single(id, At { port: row.at.port, y: row.at.y + used }, above);
                 let end = at.and_then(|at| self.place(id, at, x + m.left, corner, 0.0));
                 self.flows.cx = saved;
                 end?
@@ -507,6 +523,7 @@ impl Flow {
             rows: Vec::new(),
             decided: Vec::new(),
             trial: Trial::Measure,
+            done: false,
             short: f32::INFINITY,
             violated: false,
             tallest: 0.0,

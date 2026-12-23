@@ -138,8 +138,6 @@ pub(crate) struct Cx {
     pub floats: Vec<(f32, At, At)>,
     /// Początek pudełka, w którym jesteśmy, i jego lewa krawędź.
     pub owner: (At, f32),
-    /// Czy to element pozycjonowany. Nie decyduje on o wysokości kolumn, dopóki się w nich mieści.
-    pub loose: bool,
 }
 
 impl Cx {
@@ -170,9 +168,9 @@ pub(crate) struct Flows {
     pub cx: Cx,
     /// Elementy pozycjonowane, które czekają na swój obszar odniesienia.
     pub pending: Vec<Pending>,
-    /// Te, które go w kolumnach znalazły i są już ułożone.
-    pub settled: HashSet<Id>,
-    pub absolute: HashMap<Id, Absolute>,
+    /// Te, które go w kolumnach znalazły i są już ułożone, z położeniem w pasku.
+    pub settled: HashMap<Id, (f32, f32)>,
+    pub jobs: Vec<Job>,
 }
 
 /// Element wyjęty z przepływu i miejsce, w którym by stał.
@@ -187,12 +185,14 @@ pub(crate) struct Pending {
     x: f32,
 }
 
-/// Ostatnie ułożenie elementu pozycjonowanego: położenie w przepływie, warunki i wynik.
+/// Pudełko w kolumnach, które jest obszarem odniesienia dla elementów pozycjonowanych.
 #[derive(Clone, Copy)]
-pub(crate) struct Absolute {
-    natural: (f32, f32),
-    key: [f32; 6],
-    at: (f32, f32),
+pub(crate) struct Job {
+    id: Id,
+    flow: usize,
+    at: At,
+    x: f32,
+    h: f32,
 }
 
 /// Wynik ułożenia treści: koniec po podziale i w pasku.
@@ -421,9 +421,6 @@ impl Layout<'_> {
     }
 
     fn used(&mut self, at: At) {
-        if self.flows.cx.loose {
-            return;
-        }
         let f = &mut self.flows.list[self.flows.cx.flow];
         let p = &mut f.ports[at.port];
         p.end = p.end.max(at.y);
@@ -505,7 +502,7 @@ impl Layout<'_> {
             self.used(At { y: at.y + p.reach, ..at });
             return Ok(At { y: at.y + h, ..at });
         }
-        let (slot, waiting) = (self.flows.plan.len(), self.flows.pending.len());
+        let slot = self.flows.plan.len();
         self.flows.plan.push(Entry { id, rel, split: None });
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
@@ -567,8 +564,8 @@ impl Layout<'_> {
         end = if clone { At { y: end.y + after, ..end } } else { self.advance(end, after)? };
         self.used(end);
         let split = self.split(at, end, done.lines, &done.ports);
-        if waiting < self.flows.pending.len() {
-            self.resolve(id, waiting, at, x, split.h)?;
+        if style.position != Position::Static || holds_fixed(&style) {
+            self.flows.jobs.push(Job { id, flow, at, x, h: split.h });
         }
         self.flows.plan[slot].split = Some(split);
         Ok(end)
@@ -640,7 +637,7 @@ impl Layout<'_> {
         let legend = self.tree.legend(id);
         for c in self.stack(id) {
             let b = &self.tree.boxes[c];
-            let (ch, (cx, cy)) = (b.h, self.natural(c));
+            let (cx, cy, ch) = (b.x, b.y, b.h);
             let top = self.flows.pushed.get(&c).copied();
             let pushed = top.is_some();
             let gap = top.unwrap_or(cy) - orig;
@@ -705,11 +702,6 @@ impl Layout<'_> {
         self.flows.plan.push(Entry { id, rel: (p.0 + x - corner.0, p.1 - corner.1), split: None });
     }
 
-    /// Położenie w pasku. Układanie elementu pozycjonowanego je nadpisuje, więc pierwsze trzeba zapamiętać.
-    fn natural(&self, id: Id) -> (f32, f32) {
-        self.flows.absolute.get(&id).map_or((self.tree.boxes[id].x, self.tree.boxes[id].y), |a| a.natural)
-    }
-
     /// Miejsce w ciągu `flow`, w którym leży miejsce z ciągu zagnieżdżonego.
     fn lift(&self, mut from: usize, mut at: At, flow: usize) -> At {
         while from != flow {
@@ -729,51 +721,88 @@ impl Layout<'_> {
         height(from.port) - from.y + (from.port + 1..to.port).map(|p| height(p) - cx.top).sum::<f32>() + to.y - cx.top
     }
 
-    /// Układa i dzieli elementy pozycjonowane, dla których obszarem odniesienia jest `id`.
-    fn resolve(&mut self, id: Id, from: usize, at: At, x: f32, h: f32) -> Res<()> {
-        let b = &self.tree.boxes[id];
-        let (border, w, fixed) = (b.border, b.w, holds_fixed(&b.style));
-        if b.style.position == Position::Static && !fixed {
+    /// Miejsce o `d` pikseli dalej albo wcześniej w pudełku, które zaczyna się w `at`. Liczy się tylko wysokość jego części.
+    fn seek(&mut self, mut at: At, mut d: f32) -> Res<At> {
+        while at.y + d < -EPS && at.port > 0 {
+            d += at.y;
+            at = At { port: at.port - 1, y: self.depth(at.port - 1) };
+        }
+        while at.port + 1 < self.flow().ports.len() && d > self.depth(at.port) - at.y + EPS {
+            d -= self.depth(at.port) - at.y;
+            at = At { port: at.port + 1, y: 0.0 };
+        }
+        self.advance(at, d)
+    }
+
+    fn depth(&self, port: usize) -> f32 {
+        let p = &self.flow().ports[port];
+        p.cut.unwrap_or(p.h)
+    }
+
+    /// Układa i dzieli elementy pozycjonowane, dla których obszarem odniesienia jest któreś z pudełek `jobs`.
+    pub(crate) fn settle(&mut self, jobs: Vec<Job>) -> Res<()> {
+        for job in jobs {
+            while let Some(i) = self.flows.pending.iter().position(|p| self.holds(&job, p.id)) {
+                let p = self.flows.pending.remove(i);
+                self.flows.cx = Cx::of(job.flow);
+                self.settle_one(&job, p)?;
+                // To, co leży w ułożonym elemencie, odnosi się najpierw do niego, a dopiero potem do przodków.
+                let inner = std::mem::take(&mut self.flows.jobs);
+                self.settle(inner)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sprawdza, czy elementy pozycjonowane zmieszczą się w kolumnach, i cofa wszystko, co przy tym zrobiły.
+    pub(crate) fn rehearse(&mut self, from: usize) -> Res<()> {
+        let jobs = self.flows.jobs.split_off(from);
+        if jobs.is_empty() {
             return Ok(());
         }
-        let mine = |l: &Self, p: &Pending| fixed || l.tree.boxes[p.id].style.position == Position::Absolute;
-        let list: Vec<Pending> = self.flows.pending.drain(from..).collect();
-        let (list, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| mine(self, p));
-        self.flows.pending.extend(rest);
-        let flow = self.flows.cx.flow;
-        let start = At { y: at.y + border.top, ..at };
-        let area = (0.0, 0.0, w - border.h(), h - border.v());
-        let base = x;
-        for p in list {
-            let spot = |l: &Self, at: At, x: f32| {
-                let up = l.lift(p.flow, at, flow);
-                let dx = l.flows.list[p.flow].ports[at.port].x - l.flows.list[flow].ports[up.port].x;
-                (x + dx - base - border.left, l.distance(start, up))
-            };
-            let (parent, own) = (spot(self, p.parent.0, p.parent.1), spot(self, p.at, p.x));
-            let key = [area.2, area.3, parent.0, parent.1, own.0, own.1];
-            let known = self.flows.absolute.get(&p.id).copied();
-            let pos = match known {
-                Some(a) if a.key == key => a.at,
-                _ => {
-                    let natural = self.natural(p.id);
-                    let b = &mut self.tree.boxes[p.id];
-                    (b.x, b.y) = (own.0 - parent.0, own.1 - parent.1);
-                    let inside = std::mem::replace(&mut self.flows.inside, true);
-                    self.layout_out_of_flow(p.id, parent, area, self.tree.boxes[id].children.contains(&p.id));
-                    self.flows.inside = inside;
-                    self.flows.probes.clear();
-                    let b = &self.tree.boxes[p.id];
-                    self.flows.absolute.insert(p.id, Absolute { natural, key, at: (b.x, b.y) });
-                    (b.x, b.y)
-                }
-            };
-            self.flows.settled.insert(p.id);
-            let saved = std::mem::replace(&mut self.flows.cx, Cx { loose: true, ..Cx::of(flow) });
-            let to = self.advance(start, pos.1)?;
-            self.place(p.id, to, x + border.left + pos.0, p.corner, 0.0)?;
-            self.flows.cx = saved;
+        let f = &mut self.flows;
+        let (outer, pending, plan, list, spots) = (std::mem::take(&mut f.jobs), f.pending.clone(), f.plan.len(), f.list.len(), std::mem::take(&mut f.spots));
+        let out = self.settle(jobs.clone());
+        for (id, at) in std::mem::take(&mut self.flows.settled) {
+            (self.tree.boxes[id].x, self.tree.boxes[id].y) = at;
         }
+        let f = &mut self.flows;
+        (f.jobs, f.pending, f.spots) = (outer, pending, spots);
+        f.jobs.extend(jobs);
+        f.plan.truncate(plan);
+        f.list.truncate(list);
+        out
+    }
+
+    /// Czy pudełko jest obszarem odniesienia dla elementu.
+    fn holds(&self, job: &Job, id: Id) -> bool {
+        let style = &self.tree.boxes[job.id].style;
+        (self.tree.boxes[id].style.position == Position::Absolute || holds_fixed(style)) && id != job.id && self.tree.descendants(job.id).contains(&id)
+    }
+
+    fn settle_one(&mut self, job: &Job, p: Pending) -> Res<()> {
+        let b = &self.tree.boxes[job.id];
+        let border = b.border;
+        let start = At { y: job.at.y + border.top, ..job.at };
+        let area = (0.0, 0.0, b.w - border.h(), job.h - border.v());
+        let left = job.x + border.left;
+        let spot = |at: At, x: f32| {
+            let up = self.lift(p.flow, at, job.flow);
+            let dx = self.flows.list[p.flow].ports[at.port].x - self.flows.list[job.flow].ports[up.port].x;
+            (x + dx - left, self.distance(start, up))
+        };
+        let (parent, own) = (spot(p.parent.0, p.parent.1), spot(p.at, p.x));
+        let direct = b.children.contains(&p.id);
+        let b = &mut self.tree.boxes[p.id];
+        self.flows.settled.insert(p.id, (b.x, b.y));
+        (b.x, b.y) = (own.0 - parent.0, own.1 - parent.1);
+        let inside = std::mem::replace(&mut self.flows.inside, true);
+        self.layout_out_of_flow(p.id, parent, area, direct);
+        self.flows.inside = inside;
+        let b = &self.tree.boxes[p.id];
+        let (x, y) = (b.x, b.y);
+        let at = self.seek(start, y)?;
+        self.place(p.id, at, x + left, p.corner, 0.0)?;
         Ok(())
     }
 
@@ -905,7 +934,7 @@ impl Layout<'_> {
     /// Element pływający albo pozycjonowany między wierszami. `orig` to wysokość w pasku, której odpowiada `cur`.
     fn loose(&mut self, c: Id, cur: At, orig: f32, x: f32, corner: (f32, f32), oy: f32) -> Res<()> {
         let b = &self.tree.boxes[c];
-        let (cx, cy) = self.natural(c);
+        let (cx, cy) = (b.x, b.y);
         if self.tree.is_float(c) {
             let at = At { y: cur.y + cy - b.margin.top - orig, ..cur };
             self.float(c, at, x + cx, corner, oy + cy)?;
@@ -922,7 +951,7 @@ impl Layout<'_> {
         let outer = self.flows.cx.best;
         for c in self.tree.boxes[id].children.clone() {
             if self.tree.is_out_of_flow(c) {
-                let (cx, cy) = self.natural(c);
+                let (cx, cy) = (self.tree.boxes[c].x, self.tree.boxes[c].y);
                 let at = self.advance(start, (cy - top).max(0.0))?;
                 self.note(c, at, x + cx, corner);
             }
@@ -998,7 +1027,7 @@ impl Layout<'_> {
     }
 
     /// Miejsce dla elementu, który stoi bezpośrednio w ciągu, np. na szerokość wszystkich kolumn niżej.
-    pub(crate) fn settle(&mut self, id: Id, cur: At, gap: f32) -> Res<At> {
+    pub(crate) fn settle_single(&mut self, id: Id, cur: At, gap: f32) -> Res<At> {
         let p = self.probe(id);
         self.gate((id, WHOLE), cur, gap, (p.head, p.want), Appeal::Perfect).map(|r| r.0)
     }
