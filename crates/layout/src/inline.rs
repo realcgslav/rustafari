@@ -426,7 +426,7 @@ impl Layout<'_> {
                 };
                 let avail = right - left;
                 // Margines na błąd zaokrągleń, żeby tekst nie łamał się we własnej szerokości.
-                if x + w - space > avail + 0.05 {
+                if x + w - space > avail + 0.01 {
                     if let Some(b) = last_break {
                         i = b;
                         break;
