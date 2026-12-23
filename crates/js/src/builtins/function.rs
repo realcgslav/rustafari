@@ -1,6 +1,7 @@
 //! `Function` i pokrewne konstruktory.
 
 use super::*;
+use crate::ast::FnKind;
 use crate::props::Desc;
 
 pub(crate) fn init(vm: &mut Vm) {
@@ -18,7 +19,16 @@ pub(crate) fn init(vm: &mut Vm) {
     let h = vm.native(key, 1, |vm, a| Ok(vm.ordinary_has_instance(a.this, a.at(vm, 0))?.into()), 0, false);
     vm.heap.add_prop(p, key, h.into(), 0);
     vm.set_intr(I::FnHasInstance, h);
-    let thrower = vm.native(atoms::empty, 0, |vm, _| {
+    let thrower = vm.native(atoms::empty, 0, |vm, a| {
+        // Stare skrypty pytają o `f.caller`; dla zwykłych funkcji nie ma błędu.
+        if let Some(Kind::Function(c)) = a.this.as_obj().map(|o| &vm.heap.objs[o.0].kind)
+            && !c.tpl.func.strict
+            && matches!(c.tpl.func.kind, FnKind::Normal)
+            && !c.tpl.func.is_gen
+            && !c.tpl.func.is_async
+        {
+            return Ok(Value::UNDEFINED);
+        }
         Err(vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
     }, 0, false);
     vm.materialize(thrower);

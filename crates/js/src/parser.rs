@@ -132,6 +132,8 @@ pub struct Parser<'a> {
     last_await: u32,
     pife: u32,
     table: FnTable,
+    /// Funkcje async i generatory w blokach: ich nazw nie wolno powtarzać.
+    special_funcs: Vec<(u32, PropKey)>,
     known: Option<&'a FnTable>,
     module: Option<ModuleAst>,
     is_module: bool,
@@ -179,6 +181,7 @@ impl<'a> Parser<'a> {
             last_await: 0,
             pife: NO_POS,
             table: FnTable::default(),
+            special_funcs: Vec::new(),
             known: None,
             module: None,
             is_module: module,
@@ -409,6 +412,7 @@ impl<'a> Parser<'a> {
     }
     fn close(&mut self) {
         let Some(scope) = self.stack.pop() else { return };
+        self.special_funcs.retain(|f| f.0 != scope);
         self.settle_hoists(scope);
         self.resolve(scope);
         if self.ast.scopes[scope as usize].eval
@@ -494,7 +498,10 @@ impl<'a> Parser<'a> {
                 None => {}
             }
         } else {
-            let both_funcs = kind == DeclKind::Func && old_kind == Some(DeclKind::Func) && !self.ctx.strict;
+            let both_funcs = kind == DeclKind::Func
+                && old_kind == Some(DeclKind::Func)
+                && !self.ctx.strict
+                && !self.special_funcs.iter().any(|f| *f == (scope, name));
             if old_kind.is_some() && !both_funcs || self.ast.scopes[scope as usize].vars_through.contains(&name) {
                 return self.redeclared(name, pos);
             }
@@ -694,7 +701,9 @@ impl<'a> Parser<'a> {
             }
         }
         let n = f.name;
+        // Przy ponownym parsowaniu nazwa może pochodzić z przypisania, a nie z kodu.
         if f.strict
+            && self.known.is_none()
             && f.kind == FnKind::Normal
             && (n == atoms::eval || n == atoms::arguments || is_strict_reserved(n))
         {
@@ -898,7 +907,6 @@ impl<'a> Parser<'a> {
             super_call: saved.super_call,
             new_target: saved.new_target,
             no_args: saved.no_args,
-            static_block: saved.static_block && !f.is_async,
             can_return: true,
             ..Ctx::default()
         };
@@ -2430,6 +2438,7 @@ impl<'a> Parser<'a> {
                 let obj = self.paren_expr()?;
                 self.open(ScopeKind::With);
                 let body = self.statement(false)?;
+                let body = self.no_labeled_function(body)?;
                 // Funkcje wewnątrz `with` szukają nazw przez środowisko z obiektem.
                 self.close();
                 Node::With { obj, body }
@@ -2543,7 +2552,8 @@ impl<'a> Parser<'a> {
             let body = self.ast.list(&[f]);
             return Ok(self.add(Node::Block { scope, body }, pos));
         }
-        self.statement(false)
+        let b = self.statement(false)?;
+        self.no_labeled_function(b)
     }
     fn loop_body(&mut self) -> PResult<NodeId> {
         let (l, s) = (self.ctx.in_loop, self.ctx.in_switch);
@@ -2551,6 +2561,9 @@ impl<'a> Parser<'a> {
         let b = self.statement(false)?;
         self.ctx.in_loop = l;
         self.ctx.in_switch = s;
+        self.no_labeled_function(b)
+    }
+    fn no_labeled_function(&mut self, b: NodeId) -> PResult<NodeId> {
         if self.is_labeled_function(b) {
             return self.error_at("In sloppy mode code, functions can only be declared at top level, inside a block, or as the body of an if statement.", self.ast.pos[b as usize]);
         }
@@ -2588,8 +2601,13 @@ impl<'a> Parser<'a> {
         }
         let (func, name, npos) = self.parse_function(true, false)?;
         // Węzeł deklaracji musi wskazać zakres, który istniał przed ciałem funkcji.
-        self.declare(name, DeclKind::Func, npos)?;
         let f = self.ast.funcs[func as usize];
+        if let Some(&scope) = self.stack.last()
+            && (f.is_async || f.is_gen)
+        {
+            self.special_funcs.push((scope, name));
+        }
+        self.declare(name, DeclKind::Func, npos)?;
         let node = self.add(Node::FuncDecl { func, hoist: false }, pos);
         if let Some(&scope) = self.stack.last() {
             let top = matches!(self.ast.scopes[scope as usize].kind, ScopeKind::Body | ScopeKind::Script);

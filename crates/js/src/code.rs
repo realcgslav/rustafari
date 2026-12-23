@@ -40,6 +40,8 @@ pub enum Op {
     PushVarObj,
     /// Obiekt z `with`, który ma nazwę o danym kluczu, albo undefined.
     WithHas { dst: R, depth: u16, k: u16 },
+    /// Ponowne pytanie o nazwę tuż przed użyciem; w trybie ścisłym brak to błąd.
+    WithCheck { obj: R, k: u16 },
     /// Zamienia ukryty obiekt zmiennych `eval` na undefined (nie może być `this`).
     HideVarObj { r: R },
     LoadGlobal { dst: R, ic: u16 },
@@ -343,7 +345,6 @@ pub struct Code {
     /// Rejestr obiektu `arguments` i tablicy reszty parametrów.
     pub args_reg: Option<R>,
     pub rest_reg: Option<R>,
-    pub mapped_args: bool,
     pub param_slots: Vec<u16>,
     /// Zmienne najwyższego poziomu modułu.
     pub module_scope: Option<Rc<ScopeInfo>>,

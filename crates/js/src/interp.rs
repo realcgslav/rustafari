@@ -395,7 +395,7 @@ impl Vm {
         let mut extra = [None, None];
         if code.args_reg.is_some() || code.rest_reg.is_some() {
             if let Some(r) = code.args_reg {
-                extra[0] = Some((r, self.make_arguments(func, base, argc, code.strict, code.mapped_args, realm)));
+                extra[0] = Some((r, self.make_arguments(func, base, argc, code.strict, realm)));
             }
             if let Some(r) = code.rest_reg {
                 let items = if argc > np { self.stack[base + np..base + argc].to_vec() } else { Vec::new() };
@@ -411,15 +411,14 @@ impl Vm {
         let f = Frame { code, func, base, pc: 0, env, envs: 0, dst, flags, realm, gen_obj: ObjId::NONE, new_target };
         self.frames.push(std::mem::replace(&mut self.cur, f));
     }
-    fn make_arguments(&mut self, func: ObjId, base: usize, argc: usize, strict: bool, mapped: bool, realm: u16) -> Value {
+    fn make_arguments(&mut self, func: ObjId, base: usize, argc: usize, strict: bool, realm: u16) -> Value {
         let elems = self.stack[base..base + argc].to_vec();
         let sloppy = !strict
             && matches!(&self.heap.objs[func.0].kind, Kind::Function(c) if c.tpl.func.simple);
-        let data = ArgsData { elems, env: NONE, slots: Vec::new() };
+        let data = ArgsData { elems, env: NONE, slots: Vec::new(), attrs: Vec::new() };
         let r = &self.realms[realm as usize];
         let (proto, values) = (r.intr[I::ObjectProto as usize], r.intr[I::ArrayValues as usize]);
         let thrower = r.intr[I::ThrowTypeError as usize];
-        let _ = mapped;
         let o = self.heap.new_obj(proto, Kind::Arguments(Box::new(data)));
         self.heap.add_prop(o, atoms::length, Value::int(argc as i32), WC);
         self.heap.add_prop(o, atoms::sym_iterator, Value::obj(values), WC);
@@ -724,6 +723,16 @@ impl Vm {
                         let key = self.const_key(&code, k as u32);
                         let v = self.heap.envs[self.env_at(depth)].vars[0];
                         r!(dst) = if self.with_has(v, key)? { v } else { Value::UNDEFINED };
+                    }
+                    Op::WithCheck { obj, k } => {
+                        let key = self.const_key(&code, k as u32);
+                        if let Some(o) = r!(obj).as_obj()
+                            && !matches!(self.heap.objs[o.0].kind, Kind::VarObj)
+                            && !self.has_property(o, key)?
+                            && code.strict
+                        {
+                            return Err(self.not_defined(key));
+                        }
                     }
                     Op::HideVarObj { r } => {
                         if let Some(o) = r!(r).as_obj()

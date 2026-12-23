@@ -161,6 +161,13 @@ pub struct ArgsData {
     /// Powiązanie z parametrami: środowisko i pole dla każdego indeksu.
     pub env: u32,
     pub slots: Vec<u16>,
+    /// Atrybuty elementów; puste, dopóki wszystkie są zwykłe.
+    pub attrs: Vec<u8>,
+}
+impl ArgsData {
+    pub fn attr(&self, i: usize) -> u8 {
+        self.attrs.get(i).copied().unwrap_or(crate::heap::WEC)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

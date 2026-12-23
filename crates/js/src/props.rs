@@ -73,7 +73,10 @@ impl Vm {
             let elem = match &ob.kind {
                 Kind::Array(a) => a.get(i as usize).copied(),
                 Kind::Arguments(a) => match a.elems.get(i as usize) {
-                    Some(v) if !v.is_empty() => Some(self.arg_value(a, i as usize)),
+                    Some(v) if !v.is_empty() => {
+                        let i = i as usize;
+                        return Some(Own { v: self.arg_value(a, i), flags: a.attr(i), loc: Loc::Elem(i as u32) });
+                    }
                     _ => None,
                 },
                 Kind::Primitive(v) => {
@@ -658,7 +661,15 @@ impl Vm {
             d.value
         };
         let mut loc = cur.loc;
-        if let Loc::Elem(i) = loc
+        if let (Loc::Elem(i), Kind::Arguments(a)) = (loc, &mut self.heap.objs[o.0].kind)
+            && flags & (W | ACC) == W
+        {
+            // Zapisywalny element zostaje na miejscu razem z powiązaniem z parametrem.
+            if flags != a.attr(i as usize) {
+                a.attrs.resize(a.elems.len(), WEC);
+                a.attrs[i as usize] = flags;
+            }
+        } else if let Loc::Elem(i) = loc
             && flags != WEC
         {
             // Element przestaje być zwykły, więc przenosi się do właściwości.

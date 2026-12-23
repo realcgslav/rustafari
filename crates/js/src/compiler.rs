@@ -121,6 +121,8 @@ struct FnState {
     args_reg: Option<R>,
     rest_reg: Option<R>,
     mapped: bool,
+    /// Trwa kompilacja wyrażeń w parametrach.
+    in_params: bool,
     param_slots: Vec<u16>,
     module_scope: Option<Rc<ScopeInfo>>,
 }
@@ -133,6 +135,8 @@ pub struct Compiler<'a> {
     stack_limit: usize,
     /// Kod `eval`: zmienne sloppy trafiają do otoczenia.
     eval_vars: bool,
+    /// Kod `eval` w wyrażeniu parametru: jego `var` nie może powtórzyć nazwy parametru.
+    in_params: bool,
 }
 
 const VAL_NORMAL: i32 = -1;
@@ -147,7 +151,7 @@ pub fn compile_function(heap: &mut Heap, t: &Template, stack_limit: usize) -> CR
     // Rzeczy znane tylko z kontekstu, w którym funkcja stała.
     let func = Func { kind: t.func.kind, start: t.func.start, ..p.ast.funcs[p.root as usize] };
     let fs = FnState::new(func, t.ctx, t.scope.clone());
-    let mut c = Compiler { heap, script: &t.script, ast: p.ast, fs, stack_limit, eval_vars: false };
+    let mut c = Compiler { heap, script: &t.script, ast: p.ast, fs, stack_limit, eval_vars: false, in_params: false };
     c.function_body()?;
     Ok(Rc::new(c.finish()?))
 }
@@ -173,7 +177,7 @@ pub fn compile_program(
     let func = ast.funcs[root as usize];
     let ctx = Ctx { strict: func.strict, ..outer.ctx };
     let fs = FnState::new(func, ctx, outer.scope.clone());
-    let mut c = Compiler { heap, script, ast, fs, stack_limit, eval_vars: outer.eval };
+    let mut c = Compiler { heap, script, ast, fs, stack_limit, eval_vars: outer.eval, in_params: outer.ctx.in_params };
     c.program()?;
     let code = c.finish()?;
     let mut t = Template::new(script.clone(), func, PropKey::NONE, outer.scope);
@@ -217,6 +221,7 @@ impl FnState {
             args_reg: None,
             rest_reg: None,
             mapped: false,
+            in_params: false,
             param_slots: Vec::new(),
             module_scope: None,
         }
@@ -425,7 +430,6 @@ impl Compiler<'_> {
             is_eval: self.eval_vars,
             args_reg: f.args_reg,
             rest_reg: f.rest_reg,
-            mapped_args: f.mapped,
             param_slots: f.param_slots,
             module_scope: f.module_scope,
             marked: Cell::new(0),
@@ -598,6 +602,16 @@ impl Compiler<'_> {
         self.bind(end);
         Ok(())
     }
+    fn dynamic_get(&mut self, dst: R, o: R, name: PropKey) -> CResult {
+        let k = self.key_const(name) as u16;
+        self.emit(Op::WithCheck { obj: o, k });
+        self.get_prop(dst, o, name)
+    }
+    fn dynamic_set(&mut self, o: R, name: PropKey, src: R) -> CResult {
+        let k = self.key_const(name) as u16;
+        self.emit(Op::WithCheck { obj: o, k });
+        self.set_prop(o, name, src)
+    }
     fn load_name(&mut self, name: PropKey, dst: R, typeof_: bool) -> CResult {
         let (res, dynamic) = self.lookup(name, false);
         if dynamic.is_empty() {
@@ -606,7 +620,7 @@ impl Compiler<'_> {
         }
         let s = self.fs.next;
         let o = self.dynamic_ref(name, &dynamic)?;
-        self.either(o, |c| c.get_prop(dst, o, name), |c| c.load_res(res, name, dst, typeof_))?;
+        self.either(o, |c| c.dynamic_get(dst, o, name), |c| c.load_res(res, name, dst, typeof_))?;
         self.fs.next = s;
         Ok(())
     }
@@ -720,7 +734,7 @@ impl Compiler<'_> {
         }
         let s = self.fs.next;
         let o = self.dynamic_ref(name, &dynamic)?;
-        self.either(o, |c| c.set_prop(o, name, src), |c| c.store_res(res, name, src, false))?;
+        self.either(o, |c| c.dynamic_set(o, name, src), |c| c.store_res(res, name, src, false))?;
         self.fs.next = s;
         Ok(())
     }
@@ -786,6 +800,9 @@ impl Compiler<'_> {
     fn eval_conflict(&self, name: PropKey) -> (bool, bool) {
         let mut info = self.fs.outer.as_ref();
         while let Some(i) = info {
+            if self.in_params && i.is_fn && i.vars.iter().any(|v| v.name == name) {
+                return (true, false);
+            }
             if i.kind == EnvKind::EvalVars {
                 break;
             }
@@ -875,6 +892,7 @@ impl Compiler<'_> {
             self.fs.rest_reg = Some(rest);
         }
         if !f.simple {
+            self.fs.in_params = true;
             for (i, &p) in params.iter().enumerate() {
                 self.at(p);
                 match self.ast.nodes[p as usize] {
@@ -882,6 +900,7 @@ impl Compiler<'_> {
                     _ => self.pattern(p, i as R, Some(DeclKind::Param))?,
                 }
             }
+            self.fs.in_params = false;
         }
         if f.is_gen {
             self.emit(Op::GenStart);
@@ -1270,6 +1289,7 @@ impl Compiler<'_> {
         if let Some(c) = self.fs.completion {
             let t = self.tmp()?;
             self.mov(t, c);
+            self.undef(c);
             saved = Some((t, c));
         }
         fin(self, kind, val)?;
@@ -1470,7 +1490,7 @@ impl Compiler<'_> {
             // Zmienna leży w obiekcie `eval` najbliższej funkcji.
             (Res::Global, Some(&d)) => {
                 let o = self.dynamic_ref(name, &[d])?;
-                self.either(o, |c| c.set_prop(o, name, r), |c| c.store_res(res, name, r, false))
+                self.either(o, |c| c.dynamic_set(o, name, r), |c| c.store_res(res, name, r, false))
             }
             _ => {
                 self.store_res(res, name, r, false);
@@ -1504,7 +1524,7 @@ impl Compiler<'_> {
             let o = self.dynamic_ref(name, &dynamic)?;
             let r = self.tmp()?;
             self.named_expr(init, name, r)?;
-            self.either(o, |c| c.set_prop(o, name, r), |c| c.store_res(res, name, r, false))?;
+            self.either(o, |c| c.dynamic_set(o, name, r), |c| c.store_res(res, name, r, false))?;
             self.fs.next = s;
             return Ok(());
         }
@@ -1954,7 +1974,7 @@ impl Compiler<'_> {
             }
             (Node::Ident(name), Some((o, _))) => {
                 let (res, _) = self.lookup(name, false);
-                return self.either(o, |c| c.set_prop(o, name, src), |c| c.store_res(res, name, src, false));
+                return self.either(o, |c| c.dynamic_set(o, name, src), |c| c.store_res(res, name, src, false));
             }
             (Node::Member { name, .. }, Some((o, _))) => return self.set_prop(o, name, src),
             (Node::Private { .. }, Some((obj, key))) => self.emit(Op::SetPrivate { obj, key, val: src }),
@@ -1975,7 +1995,7 @@ impl Compiler<'_> {
             (Node::Ident(name), None) => return self.load_name(name, dst, false),
             (Node::Ident(name), Some((o, _))) => {
                 let (res, _) = self.lookup(name, false);
-                return self.either(o, |c| c.get_prop(dst, o, name), |c| c.load_res(res, name, dst, false));
+                return self.either(o, |c| c.dynamic_get(dst, o, name), |c| c.load_res(res, name, dst, false));
             }
             (Node::Member { name, .. }, Some((o, _))) => return self.get_prop(dst, o, name),
             (Node::Private { .. }, Some((obj, key))) => self.emit(Op::GetPrivate { dst, obj, key }),
@@ -2056,6 +2076,7 @@ impl Compiler<'_> {
                 let own = self.ast.classes[c as usize].name;
                 self.class(c, if own == PropKey::NONE { name } else { own }, dst)
             }
+            Node::Paren(x) => self.named_expr(x, name, dst),
             _ => self.expr(n, dst),
         }
     }
@@ -2063,7 +2084,12 @@ impl Compiler<'_> {
         self.pseudo(atoms::this, dst);
     }
     fn pseudo(&mut self, name: PropKey, dst: R) {
-        match self.lookup(name, false).0 {
+        // Zwykła funkcja ma własne `this`; parser nie robi z niego zmiennej, gdy
+        // nikt go nie przechwytuje, więc nie wolno wtedy znaleźć zewnętrznego.
+        let inherits = matches!(self.fs.func.kind, FnKind::Arrow | FnKind::Program);
+        let own = inherits || self.fs.scopes.iter().any(|s| s.find(name).is_some());
+        let res = if own { self.lookup(name, false).0 } else { Res::Global };
+        match res {
             Res::Env(depth, slot, _) => self.emit(Op::LoadEnv { dst, depth, slot }),
             _ if name == atoms::this => self.emit(Op::LoadThis { dst }),
             _ if name == atoms::new_target => self.emit(Op::LoadNewTarget { dst }),
@@ -2729,7 +2755,7 @@ impl Compiler<'_> {
                     let s = self.fs.next;
                     let o = self.dynamic_ref(name, &dynamic)?;
                     self.mov(this, o);
-                    self.either(o, |c| c.get_prop(base, o, name), |c| c.load_res(res, name, base, false))?;
+                    self.either(o, |c| c.dynamic_get(base, o, name), |c| c.load_res(res, name, base, false))?;
                     // Zmienne z `eval` leżą w ukrytym obiekcie, którego nikt nie może zobaczyć.
                     self.emit(Op::HideVarObj { r: this });
                     self.fs.next = s;
@@ -2754,7 +2780,7 @@ impl Compiler<'_> {
         self.at(n);
         let is_eval = !opt && self.ident(callee) == Some(atoms::eval);
         if is_eval && !spread {
-            let site = EvalSite { scope: self.cur_info(), ctx: Ctx { strict: self.fs.func.strict, ..self.fs.ctx } };
+            let site = EvalSite { scope: self.cur_info(), ctx: Ctx { strict: self.fs.func.strict, in_params: self.fs.in_params, ..self.fs.ctx } };
             self.fs.evals.push(site);
             self.emit(Op::CallEval { dst, base, argc: args.len as u16 });
             self.emit(Op::Ext(self.fs.evals.len() as u32 - 1));
@@ -2900,6 +2926,7 @@ impl Compiler<'_> {
     /// Anonimowa funkcja pod kluczem obliczanym dostaje nazwę dopiero w czasie działania.
     fn name_from_key(&mut self, value: NodeId, func: R, key: R) {
         let anonymous = match self.ast.nodes[value as usize] {
+            Node::Paren(x) => return self.name_from_key(x, func, key),
             Node::Function(f) => self.ast.funcs[f as usize].name == PropKey::NONE,
             Node::Class(c) => {
                 let c = self.ast.classes[c as usize];

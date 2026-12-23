@@ -313,7 +313,7 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
         (Some((p, t)), Ok(())) => Err(format!("oczekiwano {t} ({p})")),
         (Some((p, t)), Err(e)) => {
             let msg = fail(&mut vm, e);
-            if !msg.starts_with(t.as_str()) {
+            if !msg.starts_with(t.as_str()) && msg != format!("#<{t}>") {
                 Err(format!("oczekiwano {t}, jest {msg}"))
             } else if p != phase && !(p == "resolution" && phase == "parse") {
                 Err(format!("{t} w fazie {phase} zamiast {p}"))
