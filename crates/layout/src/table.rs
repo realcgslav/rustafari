@@ -466,7 +466,9 @@ impl Layout<'_> {
                 _ => 0.0,
             }
             .max(0.0);
-            for k in self.tree.boxes[c.id].children.clone() {
+            let kids = self.tree.boxes[c.id].children.clone();
+            let turned = if let [k] = kids[..] { self.align_turned(c.id, k, h) } else { false };
+            for k in kids.into_iter().filter(|_| !turned) {
                 self.tree.boxes[k].y += dy;
             }
             let b = &mut self.tree.boxes[c.id];

@@ -733,7 +733,11 @@ impl Glyphs {
     fn get(&mut self, fonts: &Fonts, run: &Run, glyph: u16, size: f32, sub: u8, turn: Turn, color: Color) -> Option<u32> {
         let ink = if run.face.tinted { [color.r, color.g, color.b] } else { [0; 3] };
         *self.index.entry((run.face.id, glyph, size.to_bits(), sub | (turn.side(0) as u8) << 2, u32::from_be_bytes([0, ink[0], ink[1], ink[2]]))).or_insert_with(|| {
-            let b = fonts.rasterize(&run.face, glyph, size, sub as f32 / 4.0, ink).filter(|b| b.width > 0)?;
+            let mut b = fonts.rasterize(&run.face, glyph, size, sub as f32 / 4.0, ink).filter(|b| b.width > 0)?;
+            if run.face.upright {
+                // Położenie znaku w kolumnie to jej góra, a nie linia bazowa.
+                b.top -= run.face.standing_base(glyph, size).round() as i32;
+            }
             if let Some(d) = run.face.web_data().map(Arc::downgrade)
                 && !self.web.iter().any(|w| w.ptr_eq(&d))
             {

@@ -425,6 +425,8 @@ impl Layout<'_> {
             let mut last_break: Option<usize> = None;
             let mut content = false;
             let mut forced = false;
+            // Spacja, która zniknie, jeśli wiersz się na niej skończy.
+            let mut tail = 0.0;
             // Do tego kawałka wiadomo już, że tekst się nie mieści.
             let mut stuck = 0;
             while i < pending.len() {
@@ -443,6 +445,7 @@ impl Layout<'_> {
                         // Element pływający trafia obok bieżącego wiersza, jeśli się zmieści, a inaczej pod niego.
                         // Liczy się też dalszy tekst, którego nie da się od wiersza oderwać.
                         let end = x + self.unbroken(&pending, &breaks, i + 1, width).0;
+                        let end = if end <= x { x - tail } else { end };
                         if end > right - left + 0.01
                             && let Some(b) = last_break.filter(|&b| b < i)
                         {
@@ -451,7 +454,7 @@ impl Layout<'_> {
                         }
                         self.layout_atomic(*b, width, height);
                         let fw = self.tree.boxes[*b].w + self.tree.boxes[*b].margin.h();
-                        let fits = !content || end.max(x) + fw <= right - left;
+                        let fits = !content || end + fw <= right - left;
                         let top = origin.1 + if fits { y } else { y + min_line };
                         self.place_float(*b, floats, origin, width, top);
                         if fits {
@@ -513,6 +516,7 @@ impl Layout<'_> {
                     }
                 }
                 x += w;
+                tail = space;
                 content |= matches!(pending[i], Piece::Text { .. } | Piece::Atomic(_));
                 i += 1;
             }

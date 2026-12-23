@@ -144,7 +144,7 @@ impl Face {
     }
 
     /// Odległość od początku znaku w kolumnie do jego linii bazowej.
-    pub fn drop(&self, glyph: u16, size: f32) -> f32 {
+    pub fn standing_base(&self, glyph: u16, size: f32) -> f32 {
         let scaled = size * self.tune.size;
         self.guard(|| self.standing(&self.font().glyph_metrics(&[]).scale(scaled), glyph, scaled).1).unwrap_or(size)
     }

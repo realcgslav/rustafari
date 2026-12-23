@@ -198,7 +198,8 @@ impl Layout<'_> {
             w = w.max(min);
         }
         // Tabela nigdy nie jest węższa niż jej treść.
-        if self.tree.boxes[id].kind == Kind::Table && !(s.table_fixed && s.width != Size::Auto) {
+        let table = self.tree.boxes[id].kind == Kind::Table || self.turned_table(id);
+        if table && !(s.table_fixed && s.width != Size::Auto) {
             w = w.max(self.min_content(id));
         }
         w.max(extra)
@@ -406,6 +407,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
         let extra_v = border.v() + padding.v();
+        let base_h = if let Kind::Turn(Turn { swap: true, .. }) = kind { Some(self.turned_room(id, base_h)) } else { base_h };
         let inner_w = (w - border.h() - padding.h()).max(0.0);
         let mut h = forced_h.or_else(|| self.specified_height(id, base_h));
         if h.is_none()
@@ -457,6 +459,7 @@ impl Layout<'_> {
         let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
         let cell = matches!(kind, Kind::Cell { .. });
+        let h = h.map(|h| if self.turned_table(id) { h.max(auto) } else { h });
         let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
         self.tree.boxes[id].h = h;
         self.center_control(id, content);

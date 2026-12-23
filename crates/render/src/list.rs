@@ -133,13 +133,14 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     }
     // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
     let color = |id: Id| tree.boxes[id].style.bg_color.resolve(tree.boxes[id].style.color);
-    let source = [root].into_iter().chain(tree.boxes[root].children.iter().copied().take(1)).find(|&i| color(i).a > 0);
+    let body = tree.boxes[root].children.iter().copied().find(|&c| tree.boxes[c].node.is_some());
+    let source = [root].into_iter().chain(body).find(|&i| color(i).a > 0);
     if let Some(id) = source {
         b.list.background = color(id);
         b.canvas = Some(id);
     }
     // `overflow` strony pochodzi z `<html>`, a gdy ten go nie ustawia, z `<body>`.
-    b.page = [root].into_iter().chain(tree.boxes[root].children.first().copied()).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
+    b.page = [root].into_iter().chain(body).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
     b.prepare(root, (0, 0, 0), None, false, Rect::default());

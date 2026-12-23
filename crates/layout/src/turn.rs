@@ -12,7 +12,7 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Display, Float, Overflow, Position, Size, TextOrientation, WritingMode},
+    style::{Display, Float, Overflow, Position, Size, TextOrientation, VAlign, WritingMode},
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -276,8 +276,8 @@ pub(crate) struct Recast {
 
 impl Layout<'_> {
     /// Zamienia osie w stylach poddrzewa `id`, które leży w obszarze `mode`. `port` to rozmiar okna albo najbliższego
-    /// przewijanego przodka o znanym rozmiarze, w osiach ekranu.
-    pub(crate) fn recast(&mut self, id: Id, mode: WritingMode, port: (f32, f32)) {
+    /// przewijanego przodka o znanym rozmiarze, a `room` uwzględnia też ograniczenia samego rodzica. Oba w osiach ekranu.
+    pub(crate) fn recast(&mut self, id: Id, mode: WritingMode, port: (f32, f32), room: (f32, f32)) {
         let style = self.tree.boxes[id].style.clone();
         let new = self.turned.done.entry((Rc::as_ptr(&style), mode)).or_insert_with(|| if mode == style.writing_mode && !mode.vertical() { style.clone() } else { Rc::new(recast(&style, mode)) }).clone();
         let b = &mut self.tree.boxes[id];
@@ -285,23 +285,26 @@ impl Layout<'_> {
         if mode.vertical() {
             b.natural = b.natural.map(|(w, h)| (h, w));
         }
-        let mut port = port;
-        if !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) && style.overflow_hidden() && style.overflow_x != Overflow::Clip {
+        let (mut port, mut next) = (port, room);
+        if b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
             let fixed = |z: &Size| if let Size::Len(l) = z { l.resolve_opt(None) } else { None };
             let limit = |size: &Size, max: &Size, min: &Size, port: f32| fixed(size).or(fixed(max)).map_or(port, |v| v.max(fixed(min).unwrap_or(0.0)).min(port));
-            port = (limit(&style.width, &style.max_width, &style.min_width, port.0), limit(&style.height, &style.max_height, &style.min_height, port.1));
+            next = (limit(&style.width, &style.max_width, &style.min_width, port.0), limit(&style.height, &style.max_height, &style.min_height, port.1));
+            if style.overflow_hidden() && style.overflow_x != Overflow::Clip {
+                port = next;
+            }
         }
         let mut inside = mode;
         if let Kind::Turn(t) = b.kind {
             let inner = b.children[0];
             inside = self.tree.boxes[inner].style.writing_mode;
             if t.swap {
-                self.turned.room.insert(id, if inside.vertical() { port.1 } else { port.0 });
+                self.turned.room.insert(id, if inside.vertical() { room.1 } else { room.0 });
             }
         }
         self.turned.original.push((id, style));
         for i in 0..self.tree.boxes[id].children.len() {
-            self.recast(self.tree.boxes[id].children[i], inside, port);
+            self.recast(self.tree.boxes[id].children[i], inside, port, next);
         }
     }
 
@@ -325,7 +328,7 @@ impl Layout<'_> {
         let (root, doc) = (self.tree.root, self.doc);
         let (mode, rtl) = self.tree.principal(|b| b.node.is_some_and(|n| doc.is_html(n, "body")));
         self.tree.split(root, mode);
-        self.recast(root, mode, self.viewport);
+        self.recast(root, mode, self.viewport, self.viewport);
         Rc::make_mut(&mut self.tree.boxes[root].style).rtl = rtl;
         let turn = Turn::of(mode);
         if turn.swap {
@@ -337,19 +340,28 @@ impl Layout<'_> {
     /// Przygotowuje przeliczany kawałek strony, który leży w piśmie poziomym.
     pub(crate) fn turn_part(&mut self, id: Id) {
         self.tree.split(id, WritingMode::Horizontal);
-        self.recast(id, WritingMode::Horizontal, self.viewport);
+        self.recast(id, WritingMode::Horizontal, self.viewport, self.viewport);
     }
 
     /// Długość wiersza w elemencie, który pisze w poprzek otoczenia i nie ma podanej wysokości: tyle, ile zajmuje treść,
-    /// ale nie więcej niż miejsce w kontenerze.
-    fn turned_line(&mut self, id: Id, base_h: Option<f32>) -> f32 {
+    /// ale nie więcej niż `room`, czyli miejsce w kontenerze.
+    fn turned_line(&mut self, id: Id, room: f32) -> f32 {
         let b = &self.tree.boxes[id];
         let (inner, extra, margin) = (b.children[0], b.border.v() + b.padding.v(), b.margin.v());
-        let get = |z: &Size| if let (Size::Len(l), Some(h)) = (z, base_h) { l.resolve(h) } else { 0.0 };
+        let get = |z: &Size| if let Size::Len(l) = z { l.resolve(room) } else { 0.0 };
         let inset = if self.tree.is_out_of_flow(id) { get(&b.style.top) + get(&b.style.bottom) } else { 0.0 };
-        let room = base_h.map(|h| h - inset).or_else(|| self.turned.room.get(&id).copied()).unwrap_or(self.viewport.1);
-        let line = self.fit_content(inner, (room - margin - extra).max(0.0));
-        self.clamp_height(id, line + extra, base_h) - extra
+        let line = self.fit_content(inner, (room - inset - margin - extra).max(0.0));
+        self.clamp_height(id, line + extra, Some(room)) - extra
+    }
+
+    /// Podstawa procentów wysokości i miejsce na wiersze. Gdy kontener nie ma ustalonej wysokości, zastępuje ją okno.
+    pub(crate) fn turned_room(&self, id: Id, base_h: Option<f32>) -> f32 {
+        base_h.or_else(|| self.turned.room.get(&id).copied()).unwrap_or(self.viewport.1)
+    }
+
+    /// Tabela w środku nie da się ścisnąć poniżej swojej treści.
+    pub(crate) fn turned_table(&self, id: Id) -> bool {
+        matches!(self.tree.boxes[id].kind, Kind::Turn(_)) && self.tree.boxes[self.tree.boxes[id].children[0]].kind == Kind::Table
     }
 
     /// Układa wnętrze elementu, który pisze w poprzek otoczenia. Powtórzone zlecenie nic nie kosztuje,
@@ -367,7 +379,11 @@ impl Layout<'_> {
             self.layout_forced(inner, width, height, width, height);
             return self.tree.boxes[inner].h;
         }
-        let line = height.unwrap_or_else(|| self.turned_line(id, base_h));
+        let room = self.turned_room(id, base_h);
+        let mut line = height.unwrap_or_else(|| self.turned_line(id, room));
+        if self.turned_table(id) {
+            line = line.max(self.min_content(inner));
+        }
         // Szerokość wynikająca z treści nie jest podstawą procentów w jej środku.
         let b = &self.tree.boxes[id];
         if b.style.width != Size::Auto || b.item || self.tree.is_out_of_flow(id) {
@@ -386,19 +402,46 @@ impl Layout<'_> {
     /// mierzących. Wołać po `set_edges`, a przed ustaleniem szerokości.
     pub(crate) fn measure_turned(&mut self, id: Id, base_h: Option<f32>) -> (f32, f32) {
         let Kind::Turn(Turn { swap: true, .. }) = self.tree.boxes[id].kind else { return (0.0, 0.0) };
+        let room = self.turned_room(id, base_h);
         let b = &self.tree.boxes[id];
         let (inner, extra) = (b.children[0], b.border.v() + b.padding.v());
-        let between = match (&b.style.top, &b.style.bottom, base_h) {
-            (Size::Len(t), Size::Len(e), Some(h)) if self.tree.is_out_of_flow(id) => Some(h - t.resolve(h) - e.resolve(h) - b.margin.v()),
+        let between = match (&b.style.top, &b.style.bottom, room) {
+            (Size::Len(t), Size::Len(e), h) if self.tree.is_out_of_flow(id) => Some(h - t.resolve(h) - e.resolve(h) - b.margin.v()),
             _ => None,
         };
-        let height = self.specified_height(id, base_h).or(between).map(|h| self.clamp_height(id, h, base_h) - extra);
-        let line = height.unwrap_or_else(|| self.turned_line(id, base_h));
+        let height = self.specified_height(id, Some(room)).or(between).map(|h| self.clamp_height(id, h, Some(room)) - extra);
+        let mut line = height.unwrap_or_else(|| self.turned_line(id, room));
+        if self.turned_table(id) {
+            line = line.max(self.min_content(inner));
+        }
         self.lay_inner(inner, line, None);
         let b = &self.tree.boxes[id];
         let w = self.tree.boxes[inner].h + b.border.h() + b.padding.h();
         self.tree.boxes[id].intrinsic = Some((w, w));
         (w, w)
+    }
+
+    /// Komórka wyrównuje treść w kierunku swojego pisma, a nie pisma tabeli. `h` to ostateczna wysokość komórki w osiach tabeli.
+    pub(crate) fn align_turned(&mut self, cell: Id, id: Id, h: f32) -> bool {
+        let Kind::Turn(turn) = self.tree.boxes[id].kind else { return false };
+        let b = &self.tree.boxes[cell];
+        let part = match b.style.vertical_align {
+            VAlign::Middle => 0.5,
+            VAlign::Bottom => 1.0,
+            _ => 0.0,
+        };
+        let room = h - b.border.v() - b.padding.v();
+        let w = self.tree.boxes[id].w;
+        if turn.swap {
+            self.layout_forced(id, w, None, w, Some(room));
+            let inner = self.tree.boxes[id].children[0];
+            let b = &mut self.tree.boxes[inner];
+            b.y = ((w - b.h) * part).max(0.0);
+        } else {
+            let b = &mut self.tree.boxes[id];
+            b.y += (room - b.h).max(0.0) * if turn.flip_y { 1.0 - part } else { part };
+        }
+        true
     }
 
     /// Linia bazowa elementu, którego treść pisze równolegle do otoczenia.
@@ -422,8 +465,6 @@ impl Layout<'_> {
         let local = Space::filling(turn, (x, y, b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v()));
         let outer = self.space;
         self.space = Some(outer.map_or(local, |o| local.then(o)));
-        let b = &mut self.tree.boxes[inner];
-        (b.x, b.y) = (0.0, 0.0);
         self.turned.inner = positioned.then_some(inner);
         self.finish(inner, (0.0, 0.0), local.inverse().rect(cb), false);
         self.space = outer;
