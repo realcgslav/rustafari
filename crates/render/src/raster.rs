@@ -14,6 +14,7 @@ use rf_layout::{Frag, Tree};
 use rf_text::{Bitmap, Fonts, Run};
 use std::{
     collections::HashMap,
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 
@@ -32,12 +33,23 @@ pub struct Frame {
     pub px: Vec<u32>,
 }
 
-/// Obrazy glifów wspólne dla kolejnych klatek.
+/// Obrazy glifów i złożonych rysunków wspólne dla kolejnych klatek.
 #[derive(Default)]
 pub struct Glyphs {
     index: HashMap<(u32, u16, u32, u8), Option<u32>>,
     list: Vec<Bitmap>,
+    scenes: Vec<Drawn>,
 }
+
+/// Rysunek zapisany w pikselach. Znika po pierwszej klatce, w której go nie widać.
+struct Drawn {
+    scene: Rc<Scene>,
+    pixels: Arc<Pixels>,
+    used: bool,
+}
+
+/// Od tylu punktów ścieżek rysunek opłaca się zapamiętać w pikselach.
+const HEAVY: usize = 1500;
 
 const BAND: usize = 64;
 
@@ -273,8 +285,9 @@ struct Lower<'a> {
     fonts: &'a Fonts,
     glyphs: &'a mut Glyphs,
     halves: HashMap<*const Pixels, Vec<Arc<Pixels>>>,
-    page: Matrix,
     screen: Matrix,
+    /// Liczba pikseli ekranu.
+    area: f32,
 }
 
 pub fn invert(m: &Matrix) -> Option<Matrix> {
@@ -425,7 +438,7 @@ impl Lower<'_> {
     }
 
     /// Rysunek o rozmiarze `size` pikseli CSS w kafelku na ekranie.
-    fn picture(&mut self, s: &Scene, size: (f32, f32), tile: &Rect, repeat: (bool, bool), area: &Rect) -> Vec<Op> {
+    fn picture(&mut self, s: &Rc<Scene>, size: (f32, f32), tile: &Rect, repeat: (bool, bool), area: &Rect) -> Vec<Op> {
         let (w, h) = (tile.w(), tile.h());
         let place = |x: f32, y: f32| mul(&[w / size.0, 0.0, 0.0, h / size.1, x, y], &s.matrix(size.0, size.1));
         let mut out = Vec::new();
@@ -437,14 +450,25 @@ impl Lower<'_> {
             if repeat { ((from - start) / size).floor() as i32..((to - start) / size).ceil() as i32 } else { 0..1 }
         };
         let (xs, ys) = (count(repeat.0, area.x0, area.x1, tile.x0, w), count(repeat.1, area.y0, area.y1, tile.y0, h));
-        // Drobny wzór rysujemy raz do pikseli, a kilka dużych kafelków wprost na ekran.
-        if xs.len() * ys.len() > 4 {
-            let own = Rect::new(0.0, 0.0, w, h);
-            self.nodes(&s.nodes, &place(0.0, 0.0), &own, &mut out);
-            let mut data = vec![0; w as usize * h as usize];
-            Canvas::new(0, 0, w as usize, &mut data).run(&out, self.glyphs);
-            let pixels = Arc::new(Pixels { w: w as u32, h: h as u32, data });
-            return vec![Op { clip: *area, rounded: vec![], bounds: *area, kind: OpKind::Image { shape: (*area).into(), tile: *tile, repeat, pixels } }];
+        // Drobny wzór i złożony rysunek zamieniamy w piksele, a resztę rysujemy wprost na ekran.
+        // Limit dotyczy wszystkich rysunków klatki razem, bo rozmiary i ich liczbę wybiera strona.
+        let kept: f32 = self.glyphs.scenes.iter().filter(|d| d.used).map(|d| d.pixels.data.len() as f32).sum();
+        if (xs.len() * ys.len() > 4 || s.weight >= HEAVY) && w * h + kept <= self.area * 4.0 {
+            let (pw, ph) = (w as u32, h as u32);
+            let known = self.glyphs.scenes.iter_mut().find(|d| Rc::ptr_eq(&d.scene, s) && (d.pixels.w, d.pixels.h) == (pw, ph));
+            let pixels = if let Some(d) = known {
+                d.used = true;
+                d.pixels.clone()
+            } else {
+                self.nodes(&s.nodes, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &mut out);
+                let mut data = vec![0; pw as usize * ph as usize];
+                paint(&out, &self.glyphs.list, 0, pw as usize, &mut data);
+                let pixels = Arc::new(Pixels { w: pw, h: ph, data });
+                self.glyphs.scenes.push(Drawn { scene: s.clone(), pixels: pixels.clone(), used: true });
+                pixels
+            };
+            let shape = if repeat == (false, false) { tile.and(area) } else { *area };
+            return vec![Op { clip: *area, rounded: vec![], bounds: shape, kind: OpKind::Image { shape: shape.into(), tile: *tile, repeat, pixels } }];
         }
         for (x, y) in ys.flat_map(|y| xs.clone().map(move |x| (x, y))) {
             let own = Rect::new(tile.x0 + x as f32 * w, tile.y0 + y as f32 * h, w, h);
@@ -697,7 +721,7 @@ impl<'a> Canvas<'a> {
         });
     }
 
-    fn run(&mut self, ops: &[Op], glyphs: &Glyphs) {
+    fn run(&mut self, ops: &[Op], glyphs: &[Bitmap]) {
         let h = (self.px.len() / self.w.max(1)) as f32;
         let own = Rect::new(self.x as f32, self.y as f32, self.w as f32, h);
         for op in ops {
@@ -713,6 +737,16 @@ impl<'a> Canvas<'a> {
                 OpKind::Image { shape, tile, repeat, pixels } => {
                     let (kx, ky) = (pixels.w as f32 / tile.w(), pixels.h as f32 / tile.h());
                     let exact = (kx - 1.0).abs() < 1e-4 && (ky - 1.0).abs() < 1e-4;
+                    let r = shape.rect.and(&op.clip);
+                    let whole = r.and(tile) == r && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.fract() == 0.0);
+                    if exact && whole && op.rounded.is_empty() && !shape.rounded() {
+                        // Piksel w piksel: kopiujemy całe wiersze.
+                        self.rows(op, &r, |y, x0, row| {
+                            let start = (y - tile.y0 as i32) as usize * pixels.w as usize + (x0 - tile.x0 as i32) as usize;
+                            row.iter_mut().zip(&pixels.data[start..]).for_each(|(px, &c)| over(px, c));
+                        });
+                        continue;
+                    }
                     let color = |x: f32, y: f32| {
                         let Some((x, y)) = wrap(x - tile.x0, y - tile.y0, tile, *repeat) else { return 0 };
                         if exact {
@@ -745,7 +779,7 @@ impl<'a> Canvas<'a> {
                 }
                 OpKind::Glyphs(list, color) => {
                     for (i, gx, gy) in list {
-                        let b = &glyphs.list[*i as usize];
+                        let b = &glyphs[*i as usize];
                         let area = Rect::new(*gx as f32, *gy as f32, b.width as f32, b.height as f32);
                         self.rows(op, &area, |y, x0, row| {
                             let start = (y - gy) as usize * b.width as usize + (x0 - gx) as usize;
@@ -883,7 +917,7 @@ impl<'a> Canvas<'a> {
 
 impl Mask {
     /// Przezroczystość maski w obszarze, w skali do 255.
-    fn alpha(&self, x: i32, y: i32, w: usize, h: usize, glyphs: &Glyphs) -> Vec<u32> {
+    fn alpha(&self, x: i32, y: i32, w: usize, h: usize, glyphs: &[Bitmap]) -> Vec<u32> {
         let mut total: Option<Vec<u32>> = None;
         for (ops, how) in self.layers.iter().rev() {
             let mut data = vec![0u32; w * h];
@@ -934,19 +968,22 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let screen = [k, 0.0, 0.0, k, 0.0, 0.0];
     let page = [k, 0.0, 0.0, k, -(view.scroll.0 * k).round(), -(view.scroll.1 * k).round()];
     let visible = Rect::new(0.0, 0.0, frame.w as f32, frame.h as f32);
-    let mut l = Lower { list, tree, fonts, glyphs, halves: HashMap::new(), page, screen };
-    let page = l.page;
-    let ops = l.lower(0..list.items.len(), &page, &visible);
-    let glyphs = &*glyphs;
+    let area = visible.w() * visible.h();
+    glyphs.scenes.iter_mut().for_each(|d| d.used = false);
+    let ops = Lower { list, tree, fonts, glyphs, halves: HashMap::new(), screen, area }.lower(0..list.items.len(), &page, &visible);
+    glyphs.scenes.retain(|d| d.used);
     frame.px.resize(frame.w * frame.h, 0);
-    let background = pack(list.background);
-    let w = frame.w;
-    let bands = Mutex::new(frame.px.chunks_mut((w * BAND).max(1)).enumerate());
+    paint(&ops, &glyphs.list, pack(list.background), frame.w, &mut frame.px);
+}
+
+/// Wypełnia obraz o szerokości `w` poleceniami. Pasy powstają równolegle.
+fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, w: usize, px: &mut [u32]) {
+    let bands = Mutex::new(px.chunks_mut((w * BAND).max(1)).enumerate());
     let work = || {
         loop {
             let Some((i, px)) = bands.lock().unwrap().next() else { break };
             px.fill(background);
-            Canvas::new(0, (i * BAND) as i32, w, px).run(&ops, glyphs);
+            Canvas::new(0, (i * BAND) as i32, w, px).run(ops, glyphs);
         }
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);

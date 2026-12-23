@@ -15,7 +15,7 @@ use rf_dom::{Document, Name, NodeId, Ns, Quirks};
 use rf_layout::Natural;
 use rf_render::{Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, apply, css_transform, mul};
 use rf_text::Fonts;
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
 /// Dostęp do obrazów z `<image>`.
 pub type Images<'a> = &'a dyn Fn(&str) -> Option<Picture>;
@@ -96,9 +96,38 @@ pub fn detect(data: &[u8]) -> bool {
     start.is_some_and(|i| head[i] == b'<') && head.windows(4).any(|w| w == b"<svg")
 }
 
+/// Podstawia encje z DOCTYPE. Zapisywał w nich style dawny Illustrator, a parser HTML ich nie zna.
+fn entities(source: &str) -> Cow<'_, str> {
+    let head = &source[..source.find("<svg").unwrap_or(0)];
+    let list: Vec<(&str, &str)> = head
+        .split("<!ENTITY")
+        .skip(1)
+        .filter_map(|e| {
+            let (name, rest) = e.trim_start().split_once(|c: char| c.is_ascii_whitespace())?;
+            let quote = rest.trim_start().chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            Some((name, rest.trim_start()[1..].split(quote).next()?))
+        })
+        .collect();
+    if list.is_empty() {
+        return source.into();
+    }
+    // Wartości nie rozwijamy ponownie, a wynik ma limit, więc encje nie wypełnią pamięci.
+    let mut out = String::with_capacity(source.len());
+    let mut rest = &source[head.len()..];
+    while let Some(i) = rest.find('&').filter(|_| out.len() < 32 << 20) {
+        out += &rest[..i];
+        rest = &rest[i..];
+        let found = list.iter().find(|(name, _)| rest[1..].strip_prefix(name).is_some_and(|r| r.starts_with(';')));
+        let (text, used) = found.map_or(("&", 1), |(name, value)| (*value, name.len() + 2));
+        out += text;
+        rest = &rest[used..];
+    }
+    (out + rest).into()
+}
+
 /// Obraz z pliku SVG. Nie wykonuje skryptów i niczego nie pobiera: `images` dostaje tylko adresy `data:`.
 pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
-    let mut doc = rf_html::parse(source);
+    let mut doc = rf_html::parse(&entities(source));
     doc.quirks = Quirks::No;
     let svg = doc.descendants(NodeId::ROOT).find(|&n| is(&doc, n, "svg"))?;
     // Element `<svg>` ma być korzeniem, bo tak widzą go selektory `:root` i `svg > g`.
@@ -135,12 +164,12 @@ impl<'a> Builder<'a> {
     /// Rysunek z elementu `<svg>` o znanym stylu i rozmiarze pudełka w pikselach CSS.
     pub fn scene(&mut self, svg: NodeId, style: &Rc<Style>, size: (f32, f32)) -> Scene {
         let view = view_box(self.doc, svg);
-        let mut nodes = Vec::new();
+        let (mut nodes, before) = (Vec::new(), self.budget);
         if self.doc.attr(svg, "viewBox").is_none() || view.is_some() {
             let cx = Cx { matrix: IDENTITY, size: view.map_or(size, |v| (v.w(), v.h())), clip: false };
             self.children(svg, style, &cx, &mut nodes);
         }
-        Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: !style.overflow_hidden() }
+        Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: !style.overflow_hidden(), weight: before - self.budget }
     }
 
     fn attr(&self, n: NodeId, name: &str) -> Option<&'a str> {

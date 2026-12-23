@@ -1,0 +1,7 @@
+<!DOCTYPE svg [<!ENTITY a "fill:red">]>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>.b{stroke:#0a0;stroke-dasharray:2 1}</style>
+<defs><radialGradient id="g" fx="30%"><stop offset="10%" stop-color="gold"/><stop offset="1" stop-opacity=".5"/></radialGradient>
+<pattern id="p" width=".2" height=".2" patternTransform="rotate(30)"><circle r="1"/></pattern><marker id="k" orient="auto"><path d="M0 0l3 1z"/></marker>
+<mask id="m"><rect width="24" height="24" fill="url(#g)"/></mask></defs>
+<g mask="url(#m)" opacity=".5"><path class="b" d="M2 2c1 1 2-3 4 4s5 5 1 1a3 4 10 0 1 5 5z" fill="url(#p)" marker-mid="url(#k)"/></g>
+<text x="1 2 3" y="9" dy="1em" style="&a;">żółw <tspan text-decoration="underline">ab</tspan></text><use href="#p"/></svg>

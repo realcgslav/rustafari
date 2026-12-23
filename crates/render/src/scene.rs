@@ -41,6 +41,8 @@ pub struct Scene {
     pub fit: Fit,
     /// Czy rysunek może wyjść poza swoje pudełko.
     pub overflow: bool,
+    /// Koszt rysowania, mniej więcej w punktach ścieżek.
+    pub weight: usize,
 }
 
 /// `preserveAspectRatio`: wyrównanie jako ułamek wolnego miejsca albo `None` dla rozciągania.
