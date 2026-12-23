@@ -68,6 +68,9 @@ fn wiersze() {
     assert_eq!(line_texts("<div style='width:50px'>aaaa aaaa aaaa</div>"), [9, 4]);
     assert_eq!(line_texts("<div style='width:30px'>aaaa <b>aa</b>aaaa</div>"), [4, 6]);
     assert_eq!(line_texts("<div style='width:30px;white-space:nowrap'>aaaa aaaa</div>"), [9]);
+    // O łamaniu między elementami decyduje wspólny przodek, a nie `nowrap` samych elementów.
+    assert_eq!(line_texts("<style>i{white-space:nowrap}</style><div style='width:30px'><i>aa aa</i> <i>aa aa</i></div>"), [5, 5]);
+    assert_eq!(line_texts("<div style='width:30px;white-space:nowrap'>aaaa <b style='white-space:normal'>aa aa</b></div>"), [7, 2]);
     assert_eq!(line_texts("<pre style='margin:0'>a\n\nbb</pre>"), [1, 0, 2]);
     assert_eq!(line_texts("<div style='width:20px;overflow-wrap:anywhere'>aaaaaa</div>"), [3, 3]);
     assert_eq!(line_texts("  a   b <br> c "), [3, 1]);

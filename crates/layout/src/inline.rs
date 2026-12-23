@@ -65,6 +65,8 @@ fn wraps(w: WhiteSpace) -> bool {
 struct Item {
     owner: Id,
     range: std::ops::Range<usize>,
+    /// Czy wolno złamać wiersz przed tym fragmentem.
+    wrap: bool,
 }
 
 impl Layout<'_> {
@@ -72,25 +74,30 @@ impl Layout<'_> {
     fn pieces(&self, id: Id) -> Pieces {
         enum Ev {
             Item(Item),
-            Piece(Piece),
+            Piece(Piece, bool),
         }
         let mut text = String::new();
         let mut events: Vec<Ev> = Vec::new();
         // Spacja na początku wiersza i po innej spacji znika.
         let mut after_space = true;
+        // O łamaniu między dwoma znakami decyduje `white-space` ich najbliższego wspólnego przodka.
+        let mut ancestors = vec![wraps(self.tree.boxes[id].style.white_space)];
+        let mut common = 0;
         let mut stack: Vec<(Id, bool)> = self.tree.boxes[id].children.iter().rev().map(|&c| (c, false)).collect();
         while let Some((c, closing)) = stack.pop() {
             let b = &self.tree.boxes[c];
             if closing {
-                events.push(Ev::Piece(Piece::Close(c)));
+                ancestors.pop();
+                common = common.min(ancestors.len() - 1);
+                events.push(Ev::Piece(Piece::Close(c), false));
                 continue;
             }
             if self.tree.is_out_of_flow(c) {
-                events.push(Ev::Piece(Piece::Absolute(c)));
+                events.push(Ev::Piece(Piece::Absolute(c), false));
                 continue;
             }
             if self.tree.is_float(c) {
-                events.push(Ev::Piece(Piece::Float(c)));
+                events.push(Ev::Piece(Piece::Float(c), false));
                 continue;
             }
             match &b.kind {
@@ -98,23 +105,26 @@ impl Layout<'_> {
                     let start = text.len();
                     self.collect_text(t, &b.style, &mut text, &mut after_space);
                     if text.len() > start {
-                        events.push(Ev::Item(Item { owner: c, range: start..text.len() }));
+                        events.push(Ev::Item(Item { owner: c, range: start..text.len(), wrap: ancestors[common] }));
+                        common = ancestors.len() - 1;
                     }
                 }
                 Kind::Break => {
                     text.push('\n');
                     after_space = true;
-                    events.push(Ev::Piece(Piece::Break));
+                    events.push(Ev::Piece(Piece::Break, false));
                 }
                 Kind::Inline => {
-                    events.push(Ev::Piece(Piece::Open(c)));
+                    events.push(Ev::Piece(Piece::Open(c), false));
+                    ancestors.push(wraps(b.style.white_space));
                     stack.push((c, true));
                     stack.extend(b.children.iter().rev().map(|&k| (k, false)));
                 }
                 _ => {
                     text.push('\u{FFFC}');
                     after_space = false;
-                    events.push(Ev::Piece(Piece::Atomic(c)));
+                    events.push(Ev::Piece(Piece::Atomic(c), ancestors[common]));
+                    common = ancestors.len() - 1;
                 }
             }
         }
@@ -127,18 +137,17 @@ impl Layout<'_> {
         let mut at = 0;
         for ev in events {
             match ev {
-                Ev::Item(Item { owner, range }) => {
-                    at = range.end;
-                    self.split_text(owner, &text, range, &allowed, &mut out);
+                Ev::Item(item) => {
+                    at = item.range.end;
+                    self.split_text(item, &text, &allowed, &mut out);
                 }
-                Ev::Piece(p) => {
+                Ev::Piece(p, wrap) => {
                     let own_char = match p {
                         Piece::Atomic(_) => '\u{FFFC}'.len_utf8(),
                         Piece::Break => 1,
                         _ => 0,
                     };
-                    let can = matches!(p, Piece::Atomic(_)) && allowed[at] && wraps(self.tree.boxes[id].style.white_space);
-                    out.breaks.push(can);
+                    out.breaks.push(wrap && allowed[at]);
                     out.list.push(p);
                     at += own_char;
                 }
@@ -189,7 +198,7 @@ impl Layout<'_> {
         }
     }
 
-    fn split_text(&self, owner: Id, text: &str, range: std::ops::Range<usize>, allowed: &[bool], out: &mut Pieces) {
+    fn split_text(&self, Item { owner, range, wrap }: Item, text: &str, allowed: &[bool], out: &mut Pieces) {
         let style = &self.tree.boxes[owner].style;
         let can_wrap = wraps(style.white_space);
         let anywhere = style.word_break == WordBreak::BreakAll;
@@ -219,7 +228,7 @@ impl Layout<'_> {
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
                 let space = if trailing > 0 && hangs { slice(&runs, end - trailing, end).1 } else { 0.0 };
-                out.breaks.push(if first { can_wrap && allowed[range.start] } else { true });
+                out.breaks.push(if first { wrap && allowed[range.start] } else { true });
                 out.list.push(Piece::Text { owner, runs: piece, w, space });
                 first = false;
             }

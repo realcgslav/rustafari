@@ -7,7 +7,7 @@ use rf_layout::{Frag, Id, Kind, Tree};
 use rf_net::Url;
 use rf_render::{Frame, Glyphs, List, Pixels, View};
 use rf_text::Fonts;
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
 struct Slot {
@@ -164,6 +164,61 @@ impl Page {
 
     fn resolve(&self, href: &str) -> Option<Url> {
         self.base().join(href).filter(|u| self.allowed(u))
+    }
+
+    /// Otwiera adres i czeka na całą stronę, najwyżej 5 s na każdą kolejną odpowiedź.
+    pub fn load(turn: u64, url: &Url, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) -> Option<Page> {
+        loader.open(turn, url.clone());
+        let next = || loader.events.recv_timeout(Duration::from_secs(5)).ok();
+        let mut page = loop {
+            let e = next()?;
+            if e.page == turn {
+                break Page::from_event(e, url, loader)?;
+            }
+        };
+        loop {
+            // Układ liczymy dopiero, gdy nic nie czeka w kolejce.
+            while let Ok(e) = loader.events.try_recv() {
+                page.accept(e, loader);
+            }
+            if page.styled() {
+                page.update(viewport, fonts, Some(loader));
+            }
+            if !page.loading() {
+                return Some(page);
+            }
+            match next() {
+                Some(e) => page.accept(e, loader),
+                None => return Some(page),
+            };
+        }
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Prostokąty elementów (lewo, góra, szerokość, wysokość). Element śródliniowy obejmuje wszystkie swoje części.
+    pub fn rects(&self) -> HashMap<NodeId, [f32; 4]> {
+        let mut out: HashMap<NodeId, [f32; 4]> = HashMap::new();
+        let Some((tree, _)) = &self.view else { return out };
+        for b in &tree.boxes {
+            if let Some(n) = b.node.filter(|_| !matches!(b.kind, Kind::Text(_) | Kind::Inline | Kind::Break)) {
+                out.entry(n).or_insert([b.x, b.y, b.w, b.h]);
+            }
+            for f in b.lines.iter().flat_map(|l| &l.frags) {
+                let Frag::Box { owner, x, y, w, h, .. } = f else { continue };
+                let Some(n) = tree.boxes[*owner].node else { continue };
+                out.entry(n)
+                    .and_modify(|r| {
+                        let (x1, y1) = ((r[0] + r[2]).max(x + w), (r[1] + r[3]).max(y + h));
+                        (r[0], r[1]) = (r[0].min(*x), r[1].min(*y));
+                        (r[2], r[3]) = (x1 - r[0], y1 - r[1]);
+                    })
+                    .or_insert([*x, *y, *w, *h]);
+            }
+        }
+        out
     }
 
     /// Przyjmuje wynik z tła. Zwraca, czy strona się zmieniła.

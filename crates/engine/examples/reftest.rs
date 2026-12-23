@@ -4,7 +4,7 @@
 //!
 //! Przy najwyżej 20 testach obok raportu powstają obrazy: test, wzorzec i różnica.
 
-use rf_engine::{Event, Frame, Glyphs, Loader, Page};
+use rf_engine::{Frame, Glyphs, Loader, Page};
 use rf_net::Url;
 use rf_text::Fonts;
 use std::{
@@ -17,7 +17,6 @@ use std::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 
 const SIZE: (usize, usize) = (800, 600);
@@ -171,27 +170,8 @@ fn save(to: &Path, test: &[u32], wanted: &[u32]) {
 
 fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Vec<u32> {
     *turn += 1;
-    loader.open(*turn, url.clone());
-    let next = || -> Option<Event> { loader.events.recv_timeout(Duration::from_secs(5)).ok() };
     let mut frame = Frame { w: SIZE.0, h: SIZE.1, px: vec![] };
-    let mut page = loop {
-        match next() {
-            Some(e) if e.page == *turn => break Page::from_event(e, url, loader),
-            Some(_) => {}
-            None => break None,
-        }
-    };
-    if let Some(p) = &mut page {
-        loop {
-            if p.styled() {
-                p.update((SIZE.0 as f32, SIZE.1 as f32), fonts, Some(loader));
-            }
-            if !p.loading() {
-                break;
-            }
-            let Some(e) = next() else { break };
-            p.accept(e, loader);
-        }
+    if let Some(p) = Page::load(*turn, url, (SIZE.0 as f32, SIZE.1 as f32), fonts, loader) {
         p.paint(0.0, 1.0, fonts, &mut Glyphs::default(), &mut frame);
     }
     frame.px
