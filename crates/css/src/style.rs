@@ -655,7 +655,7 @@ pub struct Context<'a> {
 
 /// Czy właściwość trzeba zastosować przed innymi, bo zależy od niej jednostka `em` albo znaczenie nazw logicznych.
 pub fn is_font(name: &str) -> bool {
-    name.starts_with("font") || matches!(name, "direction" | "writing-mode" | "-webkit-writing-mode")
+    name.starts_with("font") || matches!(name, "direction" | "writing-mode" | "-webkit-writing-mode" | "text-orientation")
 }
 
 /// Stosuje deklarację. `None` oznacza niepoprawną wartość: styl zostaje bez zmian.

@@ -436,7 +436,10 @@ impl Fonts {
         face.guard(|| {
             let font = face.font();
             let coords: Vec<_> = font.variations().normalized_coords(face.variations(spec.size)).collect();
-            font.glyph_metrics(&coords).scale(spec.size * face.tune.size).advance_width(font.charmap().map(c))
+            let (glyph, size) = (font.charmap().map(c), spec.size * face.tune.size);
+            let m = font.glyph_metrics(&coords).scale(size);
+            let stands = spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || true);
+            if stands { face.standing(&m, glyph, size).0 } else { m.advance_width(glyph) }
         })
     }
 

@@ -289,8 +289,13 @@ impl Layout<'_> {
         if b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
             let fixed = |z: &Size| if let Size::Len(l) = z { l.resolve_opt(None) } else { None };
             let limit = |size: &Size, max: &Size, min: &Size, port: f32| fixed(size).or(fixed(max)).map_or(port, |v| v.max(fixed(min).unwrap_or(0.0)).min(port));
+            let scrolls = style.overflow_hidden() && style.overflow_x != Overflow::Clip;
+            if scrolls {
+                // Liczy się tylko najbliższy przewijany przodek, a gdy nie ma ustalonego rozmiaru, to okno.
+                port = self.viewport;
+            }
             next = (limit(&style.width, &style.max_width, &style.min_width, port.0), limit(&style.height, &style.max_height, &style.min_height, port.1));
-            if style.overflow_hidden() && style.overflow_x != Overflow::Clip {
+            if scrolls {
                 port = next;
             }
         }
@@ -327,6 +332,16 @@ impl Layout<'_> {
         }
         let (root, doc) = (self.tree.root, self.doc);
         let (mode, rtl) = self.tree.principal(|b| b.node.is_some_and(|n| doc.is_html(n, "body")));
+        // Wartość z `<body>` przejmują też wiersze samego `<html>`.
+        let own = self.tree.boxes[root].style.writing_mode;
+        let mut inherit = self.tree.boxes[root].children.clone();
+        while let Some(id) = inherit.pop().filter(|_| own != mode) {
+            let b = &mut self.tree.boxes[id];
+            if b.node.is_none() && b.style.writing_mode == own && (b.style.content.is_none() || b.style.display == Display::Inline) {
+                Rc::make_mut(&mut b.style).writing_mode = mode;
+                inherit.extend(&b.children);
+            }
+        }
         self.tree.split(root, mode);
         self.recast(root, mode, self.viewport, self.viewport);
         Rc::make_mut(&mut self.tree.boxes[root].style).rtl = rtl;
@@ -423,7 +438,12 @@ impl Layout<'_> {
 
     /// Komórka wyrównuje treść w kierunku swojego pisma, a nie pisma tabeli. `h` to ostateczna wysokość komórki w osiach tabeli.
     pub(crate) fn align_turned(&mut self, cell: Id, id: Id, h: f32) -> bool {
-        let Kind::Turn(turn) = self.tree.boxes[id].kind else { return false };
+        let k = &self.tree.boxes[id];
+        // Własny element strony, który pisze inaczej niż komórka, wyrównuje się razem z resztą treści.
+        let Kind::Turn(turn) = k.kind.clone() else { return false };
+        if k.node.is_some() || k.style.content.is_some() {
+            return false;
+        }
         let b = &self.tree.boxes[cell];
         let part = match b.style.vertical_align {
             VAlign::Middle => 0.5,
@@ -431,12 +451,14 @@ impl Layout<'_> {
             _ => 0.0,
         };
         let room = h - b.border.v() - b.padding.v();
-        let w = self.tree.boxes[id].w;
+        let b_left = b.border.left + b.padding.left;
+        let w = b.w - b.border.h() - b.padding.h();
         if turn.swap {
             self.layout_forced(id, w, None, w, Some(room));
             let inner = self.tree.boxes[id].children[0];
             let b = &mut self.tree.boxes[inner];
             b.y = ((w - b.h) * part).max(0.0);
+            self.tree.boxes[id].x = b_left;
         } else {
             let b = &mut self.tree.boxes[id];
             b.y += (room - b.h).max(0.0) * if turn.flip_y { 1.0 - part } else { part };
@@ -445,9 +467,8 @@ impl Layout<'_> {
     }
 
     /// Linia bazowa elementu, którego treść pisze równolegle do otoczenia.
-    pub(crate) fn turned_baseline(&self, b: &Box, turn: Turn) -> Option<f32> {
-        let inner = &self.tree.boxes[b.children[0]];
-        let v = inner.baseline.filter(|_| !turn.swap)?;
+    pub(crate) fn turned_baseline(&self, b: &Box, turn: Turn, inner: Option<f32>) -> Option<f32> {
+        let v = inner.filter(|_| !turn.swap)?;
         Some(if turn.flip_y { b.h - b.border.bottom - b.padding.bottom - v } else { b.border.top + b.padding.top + v })
     }
 

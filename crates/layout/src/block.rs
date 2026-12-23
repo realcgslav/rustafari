@@ -409,7 +409,9 @@ impl Layout<'_> {
         let extra_v = border.v() + padding.v();
         let base_h = if let Kind::Turn(Turn { swap: true, .. }) = kind { Some(self.turned_room(id, base_h)) } else { base_h };
         let inner_w = (w - border.h() - padding.h()).max(0.0);
-        let mut h = forced_h.or_else(|| self.specified_height(id, base_h));
+        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
+        let cell = matches!(kind, Kind::Cell { .. });
+        let mut h = forced_h.or_else(|| if cell { None } else { self.specified_height(id, base_h) });
         if h.is_none()
             && let Some(r) = self.tree.boxes[id].style.aspect_ratio
             && kind != Kind::Replaced
@@ -457,8 +459,6 @@ impl Layout<'_> {
         };
         // Wysokość pola wielowierszowego i listy nie zależy od treści: nadmiar się przewija.
         let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
-        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
-        let cell = matches!(kind, Kind::Cell { .. });
         let h = h.map(|h| if self.turned_table(id) { h.max(auto) } else { h });
         let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
         self.tree.boxes[id].h = h;
@@ -508,6 +508,29 @@ impl Layout<'_> {
         }
     }
 
+    /// Linia bazowa ostatniego wiersza: na niej stoi `inline-block`.
+    pub(crate) fn last_baseline(&self, id: Id) -> Option<f32> {
+        let b = &self.tree.boxes[id];
+        if let Some(l) = b.lines.last() {
+            return l.frags.iter().find_map(|f| match f {
+                Frag::Text { y, .. } => Some(*y),
+                Frag::Atomic(a) => {
+                    let a = &self.tree.boxes[*a];
+                    Some(a.y + a.baseline.unwrap_or(a.h))
+                }
+                Frag::Box { .. } => None,
+            });
+        }
+        match b.kind {
+            Kind::Turn(t) => self.turned_baseline(b, t, self.last_baseline(b.children[0])),
+            Kind::Block | Kind::Lines => {
+                let flow = b.children.iter().rev().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
+                flow.map(|&c| (c, self.last_baseline(c))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
+            }
+            _ => b.baseline,
+        }
+    }
+
     fn find_baseline(&self, id: Id) -> Option<f32> {
         let b = &self.tree.boxes[id];
         match b.widget {
@@ -524,13 +547,16 @@ impl Layout<'_> {
             return text.or_else(atomic);
         }
         if let Kind::Turn(t) = b.kind {
-            return self.turned_baseline(b, t);
+            return self.turned_baseline(b, t, self.tree.boxes[b.children[0]].baseline);
         }
         let mut flow = b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
         // Element flex bez tekstu ma umowną linię bazową na swojej dolnej krawędzi.
         let bottom = |c: Id| self.tree.boxes[c].y + self.tree.boxes[c].h;
         if b.kind == Kind::Flex {
             return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(bottom(c), |v| v + self.tree.boxes[c].y));
+        }
+        if b.kind == Kind::Table {
+            return self.table_baseline(id);
         }
         let first = flow.clone().next().filter(|_| b.kind == Kind::Grid).map(|&c| bottom(c));
         // Pusty przycisk stoi na linii bazowej dołem swojego wnętrza.

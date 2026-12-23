@@ -2,7 +2,7 @@
 
 use crate::{
     block::{FloatRow, Floats, Layout},
-    tree::{Edges, Id, Kind, collapses},
+    tree::{Edges, Id, Kind, Widget, collapses},
 };
 use rf_css::{
     FontUnits, Style,
@@ -703,7 +703,9 @@ impl Layout<'_> {
                     let bx = &self.tree.boxes[*b];
                     let outer = bx.h + bx.margin.v();
                     // Bez wierszy w środku linią bazową jest dolny margines.
-                    let base = bx.baseline.filter(|_| bx.style.display != Display::InlineBlock || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| over(&bx.margin) + if flipped { bx.h - v } else { v });
+                    let block = bx.style.display == Display::InlineBlock;
+                    let own = if block && bx.widget == Widget::None { self.last_baseline(*b).or(bx.baseline) } else { bx.baseline };
+                    let base = own.filter(|_| !block || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| over(&bx.margin) + if flipped { bx.h - v } else { v });
                     let parent_style = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                     let pm = self.fonts.metrics(&spec(parent_style));
                     let va = bx.style.vertical_align.clone();
