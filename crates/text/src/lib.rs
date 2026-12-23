@@ -473,6 +473,8 @@ impl Fonts {
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
+                // Tabulator nie ma glifu, a układ i tak nada mu własną szerokość.
+                let chars = chars.map(|(i, c)| (i, if c == '\t' { ' ' } else { c }));
                 let chars = chars.flat_map(|(i, c)| {
                     let upper = face.capitals.then(|| c.to_uppercase());
                     let same = upper.is_none().then_some(c);

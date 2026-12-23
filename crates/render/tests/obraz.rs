@@ -74,3 +74,24 @@ fn warstwy_tla() {
     let framed = "div { width: 20px; height: 20px; border: 10px solid #0f0; border-image: linear-gradient(#00f, #00f) 1 }";
     assert_eq!(pixels(BOX, framed, 0.0, &[(5, 5), (20, 5), (20, 20)]), [0x0000FF, 0x0000FF, 0xFFFFFF]);
 }
+
+#[test]
+fn podkreslenie_omija_litery() {
+    // Czarny tekst jest niewidoczny, więc widać same linie.
+    let row = |css: &str, y: usize| {
+        let css = format!("div {{ font: 40px/50px 'Liberation Sans', Arial; color: transparent; text-decoration: underline 4px #f00; {css} }}");
+        let at: Vec<_> = (0..W).map(|x| (x, y)).collect();
+        pixels("<div>opo", &css, 0.0, &at).iter().map(|c| if *c == 0xFF0000 { '#' } else { '.' }).collect::<String>()
+    };
+    let lines = |css: &str| (0..60).map(|y| row(css, y)).filter(|r| r.contains('#')).collect::<Vec<_>>();
+    let gaps = |r: &str| r.trim_matches('.').split('#').filter(|s| !s.is_empty()).count();
+    let l = lines("");
+    assert_eq!((l.len(), gaps(&l[0])), (4, 1), "{l:?}");
+    assert_eq!(gaps(&lines("text-decoration-skip-ink: none")[0]), 0);
+    // Podwójna linia to dwie po 4 px.
+    assert_eq!(lines("text-decoration-style: double").len(), 8);
+    // Linia nie wchodzi do `inline-block`.
+    let css = "div { text-decoration: underline #f00 } i { display: inline-block; font: 40px/50px Arial; color: transparent }";
+    let at: Vec<_> = (0..W * 60).map(|i| (i % W, i / W)).collect();
+    assert!(!pixels("<div><i>oo", css, 0.0, &at).contains(&0xFF0000));
+}

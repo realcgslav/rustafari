@@ -11,8 +11,8 @@ use crate::{
 use rf_css::{
     Color, Len, Style,
     style::{
-        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, EdgeWidth, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
-        Repeat, Shadow, Size, Spread, Transform, decoration,
+        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
+        LineStyle, Repeat, Shadow, Size, Spread, Thickness, Transform, decoration,
     },
 };
 use rf_layout::{Edges, Frag, Id, Kind, Tree, Widget, spec};
@@ -49,6 +49,10 @@ pub enum Draw {
     Image { shape: Shape, tile: Rect, tiling: Tiling, picture: Picture },
     /// Tekst z układu: pudełko z wierszami, numer wiersza i części. Cień ma przesunięcie i rozmycie.
     Text { owner: Id, line: u32, frag: u32, color: Color, dx: f32, dy: f32, blur: f32 },
+    /// Linia pod, nad lub przez część wiersza. `y` to jej góra, a `down` mówi, w którą stronę rośnie linia podwójna.
+    Line { owner: Id, line: u32, frag: u32, y: f32, thick: f32, style: LineStyle, color: Color, down: f32, skip: bool },
+    /// Obrys ścieżki o podanej grubości.
+    Path { path: Path, color: Color, width: f32 },
     Glyphs { x: f32, y: f32, size: f32, color: Color, runs: Vec<Run> },
     /// Miejsce na kursor w polu tekstowym `Id`.
     Caret(Id),
@@ -137,6 +141,8 @@ struct Builder<'a> {
     clip_of: Vec<u32>,
     /// Pudełko, od którego tekst bierze podkreślenie.
     decorated: Vec<Option<Id>>,
+    /// Następny element na zewnątrz, który też dekoruje ten sam tekst.
+    outer_line: HashMap<Id, Id>,
     /// Poziom `z-index` pudełek malowanych poza zwykłą kolejnością.
     level: Vec<Option<i32>>,
     /// Czy wśród potomków są pudełka malowane osobno i pływające. Pozwala pominąć całe gałęzie.
@@ -166,6 +172,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, width: 0.0, height: 0.0, free: [true; 2], targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
+        outer_line: HashMap::new(),
         level: vec![None; n],
         holds: vec![(false, false); n],
         canvas: None,
@@ -301,8 +308,14 @@ impl Builder<'_> {
         }
         let abs = if positioned && !plain || layer { inner } else { abs };
         let fixed = if s.transformed() || s.rare.filter.is_some() || s.rare.backdrop.is_some() { inner } else { fixed };
-        let detached = s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed);
-        let deco = if s.decoration_line != 0 { Some(id) } else if detached && !plain { None } else { deco };
+        let inside = matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
+        let detached = !plain && (inside || s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed));
+        let mut deco = deco.filter(|_| !detached);
+        if s.decoration_line != 0 && !matches!(b.kind, Kind::Text(_)) {
+            if let Some(o) = deco.replace(id) {
+                self.outer_line.insert(id, o);
+            }
+        }
         self.decorated[id] = deco;
         let item = matches!(b.kind, Kind::Flex | Kind::Grid);
         // Dla komórek tabeli obszarem odniesienia jest cała tabela.
@@ -572,7 +585,7 @@ impl Builder<'_> {
                         self.decorate(s, shape.normalize(), [edges, Edges::default()], clip, false, whole, (*owner, Some(id)));
                         self.frame(s, shape.normalize(), edges, clip);
                     }
-                    Frag::Text { owner, x, y, w, .. } => self.paint_text(id, li, fi, *owner, (*x, *y, *w)),
+                    Frag::Text { owner, y, .. } => self.paint_text(id, li, fi, *owner, *y),
                 }
             }
         }
@@ -668,7 +681,7 @@ impl Builder<'_> {
 
     // --- Malowanie ---
 
-    fn paint_text(&mut self, line_box: Id, line: usize, frag: usize, owner: Id, (x, y, w): (f32, f32, f32)) {
+    fn paint_text(&mut self, line_box: Id, line: usize, frag: usize, owner: Id, y: f32) {
         let s = &*self.tree.boxes[owner].style;
         if !s.visible {
             return;
@@ -682,35 +695,73 @@ impl Builder<'_> {
             }
         }
         let ink = s.rare.text_fill.map_or(s.color, |c| c.resolve(s.color));
-        let deco = self.decorated[owner].map(|d| self.tree.boxes[d].style.clone());
-        if let Some(d) = &deco {
-            self.paint_decoration(d, (x, y, w), clip, decoration::UNDERLINE | decoration::OVERLINE);
+        // Najpierw linie elementów zewnętrznych.
+        let mut lines: Vec<Id> = std::iter::successors(self.decorated[owner], |d| self.outer_line.get(d).copied()).collect();
+        lines.reverse();
+        for &d in &lines {
+            self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::UNDERLINE | decoration::OVERLINE);
         }
         if ink.a > 0 {
             self.push(clip, text(ink, 0.0, 0.0, 0.0));
         }
-        if let Some(d) = &deco {
-            self.paint_decoration(d, (x, y, w), clip, decoration::LINE_THROUGH);
+        if s.rare.text_stroke > 0.0 {
+            self.stroke_text(s, (line_box, line, frag), clip);
+        }
+        for d in lines {
+            self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::LINE_THROUGH);
         }
     }
 
-    fn paint_decoration(&mut self, s: &Style, (x, y, w): (f32, f32, f32), clip: u32, mask: u8) {
-        let m = self.fonts.metrics(&spec(s));
-        let t = s.decoration_thickness.unwrap_or(m.underline_size).max(1.0);
-        for (bit, top) in [
-            (decoration::UNDERLINE, y - m.underline_offset - t / 2.0),
-            (decoration::OVERLINE, y - m.ascent),
-            (decoration::LINE_THROUGH, y - m.x_height * 0.6 - t / 2.0),
-        ] {
-            if s.decoration_line & mask & bit == 0 {
-                continue;
+    /// Obrys liter z `-webkit-text-stroke`.
+    fn stroke_text(&mut self, s: &Style, (owner, line, frag): (Id, usize, usize), clip: u32) {
+        let Frag::Text { x, y, runs, .. } = &self.tree.boxes[owner].lines[line].frags[frag] else { return };
+        let mut letters = Path::default();
+        for r in runs {
+            for g in r.glyphs.iter().filter(|g| g.id != u16::MAX) {
+                letters.glyph(&self.fonts.outline(&r.face, g.id, s.font_size), (x + g.x, y + g.y));
             }
-            let color = s.decoration_color.resolve(s.color);
-            let rect = Rect::new(x, top, w, t);
-            if matches!(s.decoration_style, BorderStyle::Dashed | BorderStyle::Dotted) {
-                self.push(clip, Draw::Border { outer: rect.into(), widths: [t, 0.0, 0.0, 0.0], colors: [color; 4], styles: [s.decoration_style; 4] });
-            } else {
-                self.push(clip, Draw::Fill(rect.into(), color));
+        }
+        let (width, color) = (s.rare.text_stroke, s.rare.text_stroke_color.resolve(s.color));
+        self.push(clip, Draw::Path { path: letters, color, width });
+    }
+
+    /// Linie elementu `id` przy części wiersza o linii bazowej `y`.
+    fn paint_decoration(&mut self, id: Id, (owner, line, frag): (Id, usize, usize), clip: u32, y: f32, mask: u8) {
+        let tree = self.tree;
+        let s = &tree.boxes[id].style;
+        if s.decoration_line & mask == 0 {
+            return;
+        }
+        let m = self.fonts.metrics(&spec(s));
+        let l = &tree.boxes[owner].lines[line];
+        // Linia trzyma się linii bazowej dekorowanego elementu, a nie małych liter czy indeksów w środku.
+        let own = l.frags.iter().find_map(|f| match f {
+            Frag::Box { owner, y, .. } if *owner == id => Some(y + tree.boxes[id].border.top + tree.boxes[id].padding.top + m.ascent),
+            _ => None,
+        });
+        let y = own.unwrap_or(if tree.boxes[id].kind == Kind::Inline { y } else { l.y + l.base });
+        let thick = match s.decoration_thickness {
+            Thickness::Auto => s.font_size / 10.0,
+            Thickness::Font => m.underline_size.floor(),
+            Thickness::Px(t) => t,
+        }
+        .max(1.0);
+        let r = &s.rare;
+        let under = match r.underline_offset {
+            _ if r.underline_under => m.descent + r.underline_offset.unwrap_or(0.0),
+            Some(o) => o.round(),
+            None if s.decoration_thickness == Thickness::Font => -m.underline_offset,
+            None => (thick / 2.0).ceil().max(1.0),
+        };
+        for (bit, y, down) in [
+            (decoration::UNDERLINE, y + under, 1.0),
+            (decoration::OVERLINE, y - m.ascent - thick, -1.0),
+            (decoration::LINE_THROUGH, y - m.ascent / 3.0 - thick / 2.0, 0.0),
+        ] {
+            if s.decoration_line & mask & bit != 0 {
+                let color = s.decoration_color.resolve(s.color);
+                let skip = r.skip_ink && bit != decoration::LINE_THROUGH;
+                self.push(clip, Draw::Line { owner, line: line as u32, frag: frag as u32, y, thick, style: s.decoration_style, color, down, skip });
             }
         }
     }

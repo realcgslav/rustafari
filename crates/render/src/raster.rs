@@ -3,13 +3,13 @@
 use crate::{
     effect::{self, Edge, Flat},
     list::{Draw, IDENTITY, List, Matrix, Tiling, mul},
-    path::{Coverage, Edges, apply},
+    path::{Coverage, Edges, Path, Stroke, apply},
     scene::{Fill, Node, Picture, Pixels, Scene},
     shape::{Rect, Shape},
 };
 use rf_css::{
     Color, Len,
-    style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, RadialSize},
+    style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, LineCap, LineJoin, LineStyle, RadialSize},
 };
 use rf_layout::{Frag, Id, Tree, x_at};
 use rf_text::{Bitmap, Fonts, Run};
@@ -485,6 +485,85 @@ impl Lower<'_> {
                         add(s.rect, OpKind::Fill(s, pack(self.tree.boxes[*id].style.color)));
                     }
                 }
+                Draw::Path { path, color, width } => {
+                    let mut edges = Edges::new(clip);
+                    edges.stroke(path, &pen(*width), m);
+                    add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
+                }
+                Draw::Line { owner, line, frag, y, thick, style, color, down, skip } => {
+                    let Frag::Text { x, y: base, w, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
+                    let (x0, x1) = ((x * m[0] + m[4]).round(), ((x + w) * m[0] + m[4]).round());
+                    let (top, thick) = ((y * m[3] + m[5]).round(), (thick * m[0]).round().max(1.0));
+                    let reach = if matches!(style, LineStyle::Double | LineStyle::Wavy) { thick * 3.0 + 1.0 } else { 0.0 };
+                    if x1 <= x0 || top - reach > clip.y1 || top + thick + reach < clip.y0 {
+                        continue;
+                    }
+                    // Druga linia podwójnej leży dalej od liter, o grubość i piksel przerwy.
+                    let far = if *down < 0.0 { -thick - 1.0 } else { thick + 1.0 };
+                    let mut spans = vec![(x0, x1)];
+                    if *skip {
+                        let size = self.tree.boxes[*owner].style.font_size;
+                        let (a, b) = if *style == LineStyle::Wavy {
+                            // Fala wychyla się o niecałe trzecie swojej wysokości sterującej.
+                            let middle = top + thick / 2.0 + far;
+                            (middle - thick * 1.5, middle + thick * 1.5)
+                        } else if reach > 0.0 { (top.min(top + far), top.max(top + far) + thick) } else { (top, top + thick) };
+                        if let Some((_, glyphs)) = self.text(runs, (*x, *base), size, *color, m, &clip) {
+                            self.cut_ink(&glyphs, (a as i32, b as i32), thick, &mut spans);
+                        }
+                    }
+                    let mut path = Path::default();
+                    let bar = |path: &mut Path, x: f32, y: f32, w: f32| path.extend(&Path::rect(x, y, w, thick, 0.0, 0.0), &IDENTITY);
+                    for &(a, b) in &spans {
+                        match style {
+                            LineStyle::Solid => bar(&mut path, a, top, b - a),
+                            LineStyle::Double => {
+                                bar(&mut path, a, top, b - a);
+                                bar(&mut path, a, top + far, b - a);
+                            }
+                            LineStyle::Dashed | LineStyle::Dotted => {
+                                let (dash, gap) = match style {
+                                    LineStyle::Dotted => (thick, thick),
+                                    _ if thick >= 3.0 => (thick * 2.0, thick),
+                                    _ => (thick * 3.0, thick * 2.0),
+                                };
+                                // Przerwa dopasowuje się tak, żeby linia kończyła się pełną kreską.
+                                let n = ((b - a + gap) / (dash + gap)).floor().max(1.0);
+                                let fit = |n: f32| if n > 1.0 { (b - a - n * dash) / (n - 1.0) } else { 0.0 };
+                                let n = if fit(n + 1.0) > 0.0 && (fit(n + 1.0) - gap).abs() < (fit(n) - gap).abs() { n + 1.0 } else { n };
+                                for i in 0..n as i32 {
+                                    let x = a + (dash + fit(n)) * i as f32;
+                                    if *style == LineStyle::Dotted && thick > 3.0 {
+                                        path.extend(&Path::ellipse(x + thick / 2.0, top + thick / 2.0, thick / 2.0, thick / 2.0), &IDENTITY);
+                                    } else {
+                                        bar(&mut path, x, top, dash.min(b - x));
+                                    }
+                                }
+                            }
+                            LineStyle::Wavy => {}
+                        }
+                    }
+                    let mut edges = Edges::new(clip);
+                    if *style == LineStyle::Wavy {
+                        // Rozmiar fali jak w Chromium.
+                        let (step, high) = ((2.0 * thick + 0.5).round() + 0.5, (3.0 * thick + 0.5).round() + 0.5);
+                        let middle = top + thick / 2.0 + if *down == 0.0 { 0.0 } else { far };
+                        let mut x = x0;
+                        path.move_to((x, middle));
+                        while x < x1 {
+                            path.cubic_to((x + step, middle + high), (x + step, middle - high), (x + 2.0 * step, middle));
+                            x += 2.0 * step;
+                        }
+                        edges.stroke(&path, &pen(thick), &IDENTITY);
+                        for (x0, x1) in spans {
+                            let kind = OpKind::Path { edges: edges.list.clone(), even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) };
+                            add(edges.bounds.and(&Rect { x0, x1, ..edges.bounds }), kind);
+                        }
+                        continue;
+                    }
+                    edges.fill(&path, &IDENTITY);
+                    add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
+                }
                 Draw::Glyphs { x, y, size, color, runs } => {
                     if let Some((bounds, g)) = self.text(runs, (*x, *y), *size, *color, m, &clip) {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
@@ -716,6 +795,20 @@ impl Lower<'_> {
         (!out.is_empty()).then_some((b, out))
     }
 
+    /// Usuwa z linii miejsca, w których przecinają ją litery. Zamiast liczyć kontury, patrzymy na gotowe obrazki glifów.
+    fn cut_ink(&self, glyphs: &[(u32, i32, i32)], (top, bottom): (i32, i32), gap: f32, spans: &mut Vec<(f32, f32)>) {
+        for &(i, gx, gy) in glyphs {
+            let g = &self.glyphs.list[i as usize];
+            let (w, step) = (g.width as usize, if g.color { 4 } else { 1 });
+            let rows = (top - gy).clamp(0, g.height as i32) as usize..(bottom - gy).clamp(0, g.height as i32) as usize;
+            let inked = |x: usize| rows.clone().any(|y| g.data[(y * w + x) * step + step - 1] > 96);
+            let Some(first) = (0..w).find(|&x| inked(x)) else { continue };
+            let last = (0..w).rfind(|&x| inked(x)).unwrap_or(first);
+            let (a, b) = ((gx + first as i32) as f32 - gap, (gx + last as i32 + 1) as f32 + gap);
+            *spans = spans.iter().flat_map(|&(x0, x1)| [(x0, x1.min(a)), (x0.max(b), x1)]).filter(|s| s.1 > s.0).collect();
+        }
+    }
+
     /// Obraz zmniejszony potęgą dwójki, żeby mocne pomniejszenie nie gubiło szczegółów.
     fn fitting(&mut self, p: &Arc<Pixels>, w: f32, h: f32) -> Arc<Pixels> {
         let levels = self.halves.entry(Arc::as_ptr(p)).or_insert_with(|| vec![p.clone()]);
@@ -729,6 +822,11 @@ impl Lower<'_> {
         }
         levels[i].clone()
     }
+}
+
+/// Zwykły obrys o ostrych złączach.
+fn pen(width: f32) -> Stroke {
+    Stroke { width, cap: LineCap::Butt, join: LineJoin::Miter, miter: 4.0, dashes: vec![], offset: 0.0 }
 }
 
 /// Czy maska to jeden prostokąt, który zakrywa całe `bounds`. Programy graficzne dodają takie do każdej ikony.

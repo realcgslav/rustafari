@@ -2,6 +2,7 @@
 
 use crate::{list::Matrix, shape::Rect};
 use rf_css::style::{LineCap, LineJoin};
+use rf_text::Command;
 use std::f32::consts::{PI, TAU};
 
 pub type Point = (f32, f32);
@@ -56,6 +57,20 @@ fn cross(a: Point, b: Point) -> f32 {
 }
 
 impl Path {
+    /// Dopisuje kontur glifu, który ma oś y skierowaną w górę.
+    pub fn glyph(&mut self, commands: &[Command], (x, y): Point) {
+        let at = |p: rf_text::Vector| (x + p.x, y - p.y);
+        for c in commands {
+            match *c {
+                Command::MoveTo(p) => self.move_to(at(p)),
+                Command::LineTo(p) => self.line_to(at(p)),
+                Command::QuadTo(c, p) => self.quad_to(at(c), at(p)),
+                Command::CurveTo(a, b, p) => self.cubic_to(at(a), at(b), at(p)),
+                Command::Close => self.close(),
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.points.len() < 2
     }

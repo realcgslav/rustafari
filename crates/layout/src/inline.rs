@@ -6,14 +6,19 @@ use crate::{
 };
 use rf_css::{
     FontUnits, Style,
-    style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
+    style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak, WrapStyle},
 };
 use rf_text::{Fonts, Metrics, Run, Spec};
 use swash::text::{analyze, cluster::Boundary};
 
+/// Znak, na którym wolno podzielić wyraz.
+const SOFT_HYPHEN: char = '\u{AD}';
+
 pub struct Line {
     pub y: f32,
     pub h: f32,
+    /// Odległość linii bazowej kontenera od góry wiersza.
+    pub base: f32,
     pub frags: Vec<Frag>,
 }
 
@@ -37,7 +42,8 @@ pub enum Frag {
 /// Najmniejsza jednostka układania: tekst między miejscami łamania albo zdarzenie.
 #[derive(Clone)]
 enum Piece {
-    Text { owner: Id, runs: Vec<Run>, w: f32, space: f32 },
+    /// `hyphen` to szerokość łącznika, który pojawia się, gdy wiersz kończy się na miękkim łączniku.
+    Text { owner: Id, runs: Vec<Run>, w: f32, space: f32, hyphen: f32 },
     Open(Id),
     Close(Id),
     Atomic(Id),
@@ -254,12 +260,13 @@ impl Layout<'_> {
     fn split_text(&self, Item { owner, range, wrap }: Item, text: &str, allowed: &[bool], joined: bool, out: &mut Pieces) {
         let style = &self.tree.boxes[owner].style;
         let can_wrap = wraps(style.white_space);
-        let anywhere = style.word_break == WordBreak::BreakAll;
+        let anywhere = style.word_break == WordBreak::BreakAll || style.rare.anywhere;
+        let soft = style.rare.soft_hyphens;
         let src = &text[range.clone()];
         let mut start = 0;
         let mut cuts: Vec<(usize, bool)> = Vec::new(); // Koniec kawałka i czy kończy go nowa linia.
         for (i, c) in src.char_indices() {
-            if i > start && can_wrap && (allowed[range.start + i] || anywhere && !c.is_whitespace()) {
+            if i > start && can_wrap && ((allowed[range.start + i] && (soft || !src[..i].ends_with(SOFT_HYPHEN))) || anywhere && !c.is_whitespace()) {
                 cuts.push((i, false));
                 start = i;
             }
@@ -283,6 +290,7 @@ impl Layout<'_> {
             runs = self.fonts.shape(src, &spec(style));
         }
         self.adjust_spacing(style, src, &mut runs);
+        let hyphen = if soft && src.contains(SOFT_HYPHEN) { self.fonts.width("-", &spec(style)) } else { 0.0 };
         let mut from = 0;
         let mut first = true;
         for (end, newline) in cuts {
@@ -292,7 +300,8 @@ impl Layout<'_> {
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
                 let space = if trailing > 0 && hangs { slice(&runs, end - trailing, end).1 } else { 0.0 };
                 out.breaks.push(if first { wrap && allowed[range.start] } else { true });
-                out.list.push(Piece::Text { owner, runs: piece, w, space });
+                let hyphen = if src[from..end].ends_with(SOFT_HYPHEN) { hyphen } else { 0.0 };
+                out.list.push(Piece::Text { owner, runs: piece, w, space, hyphen });
                 first = false;
             }
             from = end;
@@ -310,7 +319,10 @@ impl Layout<'_> {
         if style.letter_spacing == 0.0 && style.word_spacing == 0.0 && !tabs && !src.contains('\n') {
             return;
         }
-        let tab = style.tab_size * self.fonts.width(" ", &spec(style));
+        let tab = match style.rare.tab_size {
+            (px, true) => px,
+            (n, _) => n * self.fonts.width(" ", &spec(style)),
+        };
         let mut shift = 0.0;
         for g in runs.iter_mut().flat_map(|r| &mut r.glyphs) {
             g.x += shift;
@@ -351,9 +363,9 @@ impl Layout<'_> {
                 (word, hanging) = (0.0, 0.0);
             }
             let (mn, mx, sp) = match p {
-                Piece::Text { owner, w, space, .. } => {
+                Piece::Text { owner, w, space, hyphen, .. } => {
                     let anywhere = self.tree.boxes[*owner].style.overflow_wrap == OverflowWrap::Anywhere;
-                    (if anywhere { 0.0 } else { w - space }, *w, Some(*space))
+                    (if anywhere { 0.0 } else { w - space + hyphen }, *w, Some(*space))
                 }
                 Piece::Open(b) => {
                     let e = self.edges(*b, 0.0);
@@ -411,6 +423,7 @@ impl Layout<'_> {
         let mut breaks = pieces.breaks.clone();
         let clamp = if style.line_clamp > 0 { style.line_clamp as usize } else { usize::MAX };
         let mut first = true;
+        let (narrow, limit) = self.even(id, &pieces, floats, origin, width, height);
         while i < pending.len() && lines.len() < clamp {
             let (mut left, mut right) = floats.band(origin.1 + y, min_line, origin.0, origin.0 + width);
             let indent = if first { style.text_indent.resolve(width) } else { 0.0 };
@@ -422,7 +435,8 @@ impl Layout<'_> {
             // Do tego kawałka wiadomo już, że tekst się nie mieści.
             let mut stuck = 0;
             while i < pending.len() {
-                if breaks[i] && content {
+                let room = |hyphen: f32| hyphen == 0.0 || x + hyphen <= right - left + 0.01;
+                if breaks[i] && content && !matches!(pending[i - 1], Piece::Text { hyphen, .. } if !room(hyphen)) {
                     last_break = Some(i);
                 }
                 let (w, space) = match &pending[i] {
@@ -466,7 +480,7 @@ impl Layout<'_> {
                         break;
                     }
                 };
-                let avail = right - left;
+                let avail = if lines.len() >= narrow { limit.min(right - left) } else { right - left };
                 // Margines na błąd zaokrągleń, żeby tekst nie łamał się we własnej szerokości.
                 let over = x + w - space - avail - 0.01;
                 if over > 0.0 && i >= stuck {
@@ -498,8 +512,8 @@ impl Layout<'_> {
                             let owner = *owner;
                             let measure = |r: &[Run]| r.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum::<f32>();
                             let (wa, wb) = (measure(&a), measure(&b));
-                            pending[i] = Piece::Text { owner, runs: a, w: wa, space: 0.0 };
-                            pending.insert(i + 1, Piece::Text { owner, runs: b, w: wb, space });
+                            pending[i] = Piece::Text { owner, runs: a, w: wa, space: 0.0, hyphen: 0.0 };
+                            pending.insert(i + 1, Piece::Text { owner, runs: b, w: wb, space, hyphen: 0.0 });
                             breaks.insert(i + 1, true);
                             i += 1;
                             break;
@@ -511,6 +525,13 @@ impl Layout<'_> {
                 i += 1;
             }
             let end = i;
+            // Wyraz podzielony na miękkim łączniku dostaje widoczny łącznik.
+            if !forced && end < pending.len()
+                && let Some(Piece::Text { owner, runs, w, hyphen, .. }) = pending[line_start..end].last_mut().filter(|p| matches!(p, Piece::Text { hyphen, .. } if *hyphen > 0.0))
+            {
+                append(runs, &self.fonts.shape("-", &spec(&self.tree.boxes[*owner].style)), *w);
+                *w += *hyphen;
+            }
             let clamped = lines.len() + 1 == clamp && end < pending.len();
             let last = end >= pending.len() || forced;
             let line = self.finish_line(id, &pending[line_start..end], &mut open, LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped }, width);
@@ -523,6 +544,82 @@ impl Layout<'_> {
         let b = &mut self.tree.boxes[id];
         b.lines = lines;
         y
+    }
+
+    /// Dla `text-wrap: balance` i `pretty` numer pierwszego zwężonego wiersza i jego szerokość.
+    /// Zwężenie nigdy nie dodaje wierszy.
+    fn even(&mut self, id: Id, pieces: &Pieces, floats: &Floats, origin: (f32, f32), width: f32, height: Option<f32>) -> (usize, f32) {
+        const NONE: (usize, f32) = (usize::MAX, 0.0);
+        let style = self.tree.boxes[id].style.clone();
+        let balance = style.rare.wrap_style == WrapStyle::Balance;
+        if !(balance || style.rare.wrap_style == WrapStyle::Pretty) || !wraps(style.white_space) || floats.next_edge(origin.1).is_some() {
+            return NONE;
+        }
+        // Szerokość, odstęp na końcu i czy wolno złamać przed kawałkiem.
+        let mut units: Vec<(f32, f32, bool)> = Vec::with_capacity(pieces.list.len());
+        for (p, &can) in pieces.list.iter().zip(&pieces.breaks) {
+            units.push(match p {
+                Piece::Text { w, space, .. } => (*w, *space, can),
+                Piece::Open(_) | Piece::Close(_) => (self.side(p, width), 0.0, can),
+                Piece::Atomic(b) => {
+                    self.layout_atomic(*b, width, height);
+                    let b = &self.tree.boxes[*b];
+                    (b.w + b.margin.h(), 0.0, can)
+                }
+                Piece::Absolute(_) => (0.0, 0.0, can),
+                Piece::Float(_) | Piece::Break => return NONE,
+            });
+        }
+        // Początki wierszy o szerokości `avail`, zwężonej od wiersza `from`. Nic, gdy jakieś słowo się nie mieści.
+        let indent = style.text_indent.resolve(width);
+        let lines = |from: usize, limit: f32| -> Option<Vec<(usize, f32)>> {
+            let mut out = vec![(0, 0.0)];
+            let (mut x, mut last, mut i) = (indent, None, 0);
+            while i < units.len() {
+                let (w, space, can) = units[i];
+                if can && i > out.last()?.0 {
+                    last = Some((i, x - units[i - 1].1));
+                }
+                if x + w - space > if out.len() > from { limit } else { width } + 0.01 {
+                    let (at, end) = last.take()?;
+                    out.last_mut()?.1 = end;
+                    out.push((at, 0.0));
+                    (i, x) = (at, 0.0);
+                    continue;
+                }
+                x += w;
+                i += 1;
+            }
+            Some(out)
+        };
+        let Some(natural) = lines(usize::MAX, 0.0) else { return NONE };
+        let n = natural.len();
+        if n < 2 || n > 10 {
+            return NONE;
+        }
+        if balance {
+            let (mut lo, mut hi) = (0.0, width);
+            while hi - lo > 0.5 {
+                let mid = (lo + hi) / 2.0;
+                if lines(0, mid).is_some_and(|l| l.len() <= n) { hi = mid } else { lo = mid }
+            }
+            return (0, hi);
+        }
+        // `pretty` rusza tylko koniec akapitu, i to wtedy, gdy w ostatnim wierszu zostało jedno słowo.
+        let alone = |l: &[(usize, f32)]| l.last().is_some_and(|&(at, _)| !units[at + 1..].iter().any(|u| u.2));
+        let from = n.saturating_sub(4);
+        let mut l = natural;
+        for _ in 0..8 {
+            if !alone(&l) {
+                return if l.len() == n && from < n { (from, l[from..n - 1].iter().map(|l| l.1).fold(0.0, f32::max)) } else { NONE };
+            }
+            let widest = l[from..l.len() - 1].iter().map(|l| l.1).fold(0.0, f32::max);
+            match lines(from, widest - 0.5).filter(|l| l.len() == n) {
+                Some(next) => l = next,
+                None => break,
+            }
+        }
+        NONE
     }
 
     /// Szerokość od kawałka `from` do najbliższego miejsca, w którym wolno złamać wiersz, bez odstępu na końcu,
@@ -625,7 +722,7 @@ impl Layout<'_> {
         for (i, p) in pieces.iter().enumerate() {
             let shift = stack.last().map_or(0.0, |o| o.shift);
             match p {
-                Piece::Text { owner, runs, w, space } => {
+                Piece::Text { owner, runs, w, space, .. } => {
                     let shown = if Some(i) == last_text && trailing > 0.0 { w - space } else { *w };
                     // Sąsiednie kawałki tego samego tekstu łączymy, żeby malować je jednym poleceniem.
                     let joined = match frags.last_mut() {
@@ -707,7 +804,7 @@ impl Layout<'_> {
         }
         if !has_content {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
-            return Line { y: lb.y, h: 0.0, frags: Vec::new() };
+            return Line { y: lb.y, h: 0.0, base: 0.0, frags: Vec::new() };
         }
         let (up, down) = (extent.0, extent.1.max(max_edge - extent.0));
         let mut cut = None;
@@ -715,7 +812,7 @@ impl Layout<'_> {
             cut = Some(lb.avail);
         }
         let free = (lb.avail - content_end).max(0.0);
-        let align = match container.text_align {
+        let align = match container.rare.align_last.filter(|_| lb.last).unwrap_or(container.text_align) {
             TextAlign::Start => if container.rtl { TextAlign::Right } else { TextAlign::Left },
             TextAlign::End => if container.rtl { TextAlign::Left } else { TextAlign::Right },
             a => a,
@@ -726,7 +823,7 @@ impl Layout<'_> {
                 TextAlign::Right => free,
                 _ => 0.0,
             };
-        if align == TextAlign::Justify && !lb.last && free > 0.0 {
+        if align == TextAlign::Justify && (!lb.last || container.rare.align_last.is_some()) && free > 0.0 {
             self.justify(&mut frags, free);
         }
         let baseline = lb.y + up;
@@ -749,7 +846,7 @@ impl Layout<'_> {
         if let Some(limit) = cut {
             self.ellipsize(&mut frags, lb.left + limit, id, baseline);
         }
-        Line { y: lb.y, h: up + down, frags }
+        Line { y: lb.y, h: up + down, base: up, frags }
     }
 
     fn justify(&mut self, frags: &mut [Frag], free: f32) {

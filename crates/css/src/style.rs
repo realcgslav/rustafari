@@ -61,6 +61,10 @@ keywords! {
         Left = "left", Right = "right", Baseline = "baseline", Between = "space-between", Around = "space-around",
         Evenly = "space-evenly",
     }
+    // Linia pod, nad lub przez tekst.
+    LineStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" }
+    // Jak dobierać miejsca łamania wierszy.
+    WrapStyle { Auto = "auto", Balance = "balance", Pretty = "pretty", Stable = "stable" }
     LineCap { Butt = "butt", Round = "round", Square = "square" }
     LineJoin { Miter = "miter", Round = "round", Bevel = "bevel" }
     TextAnchor { Start = "start", Middle = "middle", End = "end" }
@@ -284,6 +288,14 @@ pub enum Content {
     SkipQuote { open: bool },
 }
 
+/// Grubość linii pod tekstem.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Thickness {
+    Auto,
+    Font,
+    Px(f32),
+}
+
 /// Linie dekoracji tekstu jako maska bitowa.
 pub mod decoration {
     pub const UNDERLINE: u8 = 1;
@@ -355,7 +367,6 @@ properties! { Style, LONGHANDS
         white_space: WhiteSpace = WhiteSpace::Normal, "white-space";
         word_break: WordBreak = WordBreak::Normal, "word-break";
         overflow_wrap: OverflowWrap = OverflowWrap::Normal, "overflow-wrap";
-        tab_size: f32 = 8.0, "tab-size";
         visible: bool = true, "visibility";
         cursor: Cursor = Cursor::Auto, "cursor";
         pointer_events: bool = true, "pointer-events";
@@ -427,8 +438,8 @@ properties! { Style, LONGHANDS
         vertical_align: VAlign = VAlign::Baseline, "vertical-align";
         decoration_line: u8 = 0, "text-decoration-line";
         decoration_color: Paint = Paint::Current, "text-decoration-color";
-        decoration_style: BorderStyle = BorderStyle::Solid, "text-decoration-style";
-        decoration_thickness: Option<f32> = None, "text-decoration-thickness";
+        decoration_style: LineStyle = LineStyle::Solid, "text-decoration-style";
+        decoration_thickness: Thickness = Thickness::Auto, "text-decoration-thickness";
         ellipsis: bool = false, "text-overflow";
         line_clamp: u32 = 0, "line-clamp";
         flex_direction: FlexDirection = FlexDirection::Row, "flex-direction";
@@ -520,6 +531,19 @@ properties! { Rare, RARE
         synthesis: [bool; 3] = [true; 3], "font-synthesis";
         /// Kolor liter, gdy ma być inny niż `color`.
         text_fill: Option<Paint> = None, "text-fill-color";
+        text_stroke: f32 = 0.0, "text-stroke-width";
+        text_stroke_color: Paint = Paint::Current, "text-stroke-color";
+        /// Szerokość tabulatora: liczba spacji albo piksele, gdy druga wartość to prawda.
+        tab_size: (f32, bool) = (8.0, false), "tab-size";
+        wrap_style: WrapStyle = WrapStyle::Auto, "text-wrap-style";
+        align_last: Option<TextAlign> = None, "text-align-last";
+        /// `line-break: anywhere` pozwala złamać wiersz po każdym znaku.
+        anywhere: bool = false, "line-break";
+        /// Czy miękki łącznik jest miejscem łamania.
+        soft_hyphens: bool = true, "hyphens";
+        underline_offset: Option<f32> = None, "text-underline-offset";
+        underline_under: bool = false, "text-underline-position";
+        skip_ink: bool = true, "text-decoration-skip-ink";
     }
     reset {
         bg_image: List<Image> = None, "background-image";
@@ -605,7 +629,11 @@ impl Style {
             transform translate rotate scale transform_origin object_fit object_position
         );
         // Cechy OpenType porównuje już lista `font_features`.
-        let rare = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis, s.rare.container_type, s.rare.filter.is_some() || s.rare.backdrop.is_some());
+        let rare = |s: &Style| {
+            let r = &s.rare;
+            let text = (r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens);
+            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
+        };
         s == *o && rare(self) == rare(o)
     }
 }
@@ -645,6 +673,8 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
+    ("text-wrap", &["white-space", "text-wrap-style"]),
+    ("text-stroke", &["text-stroke-width", "text-stroke-color"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
     ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
     ("flex-flow", &["flex-direction", "flex-wrap"]),
@@ -725,6 +755,10 @@ impl Step {
 
 /// Stosuje deklarację. `None` oznacza niepoprawną wartość: styl zostaje bez zmian.
 pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()> {
+    // Brak tej nazwy odróżnia nas od starego Safari w `@supports`, którym Tailwind włącza zapasowe style.
+    if name == "-webkit-hyphens" {
+        return None;
+    }
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     // `margin-inline-start` to `margin-left` i tak dalej.
@@ -836,9 +870,20 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "text-indent" => set!(text_indent = c.len()),
         "text-shadow" => set!(text_shadow = shadows(c)),
         "white-space" => set!(white_space = kw!(WhiteSpace, c)),
-        "text-wrap" | "text-wrap-mode" => {
-            // Skrót nowszej składni: zmienia tylko zawijanie.
-            let nowrap = c.one_of(&[("nowrap", true), ("wrap", false), ("balance", false), ("pretty", false), ("stable", false)])?;
+        "text-wrap" => {
+            let (mut mode, mut style) = (None, None);
+            while !c.done() {
+                match c.one_of(&[("nowrap", true), ("wrap", false)]) {
+                    Some(v) if mode.is_none() => mode = Some(v),
+                    None if style.is_none() => style = Some(kw!(WrapStyle, c)?),
+                    _ => return None,
+                }
+            }
+            Rc::make_mut(&mut s.rare).wrap_style = style.unwrap_or(WrapStyle::Auto);
+            return apply(s, "text-wrap-mode", if mode == Some(true) { "nowrap" } else { "wrap" }, cx);
+        }
+        "text-wrap-mode" => {
+            let nowrap = c.one_of(&[("nowrap", true), ("wrap", false)])?;
             s.white_space = match (s.white_space, nowrap) {
                 (WhiteSpace::Normal, true) => WhiteSpace::Nowrap,
                 (WhiteSpace::Nowrap, false) => WhiteSpace::Normal,
@@ -849,7 +894,6 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         }
         "word-break" => set!(word_break = kw!(WordBreak, c)),
         "overflow-wrap" => set!(overflow_wrap = kw!(OverflowWrap, c)),
-        "tab-size" => set!(tab_size = c.number()),
         "visibility" => set!(visible = c.one_of(&[("visible", true), ("hidden", false), ("collapse", false)])),
         "cursor" => {
             let last = c.split_commas().pop()?;
@@ -991,14 +1035,14 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         }
         "text-decoration-line" => set!(decoration_line = decoration_line(c)),
         "text-decoration-color" => set!(decoration_color = color::parse(c)),
-        "text-decoration-style" => set!(decoration_style = decoration_style(c)),
+        "text-decoration-style" => set!(decoration_style = kw!(LineStyle, c)),
         "text-decoration-thickness" => set!(decoration_thickness = thickness(c)),
         "text-decoration" => {
-            let (mut l, mut col, mut st, mut th) = (0, Paint::Current, BorderStyle::Solid, None);
+            let (mut l, mut col, mut st, mut th) = (0, Paint::Current, LineStyle::Solid, Thickness::Auto);
             while !c.done() {
                 if let Some(v) = decoration_line(c) {
                     l |= v;
-                } else if let Some(v) = decoration_style(c) {
+                } else if let Some(v) = kw!(LineStyle, c) {
                     st = v;
                 } else if let Some(v) = color::parse(c) {
                     col = v;
@@ -1203,6 +1247,28 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             (r.marker_start, r.marker_mid, r.marker_end) = (v.clone(), v.clone(), v);
         }
         "text-fill-color" => set!(text_fill = color::parse(c).map(Some)),
+        "text-wrap-style" => set!(wrap_style = kw!(WrapStyle, c)),
+        "text-align-last" => set!(align_last = if c.keyword("auto") { Some(None) } else { kw!(TextAlign, c).map(Some) }),
+        "line-break" => set!(anywhere = c.one_of(&[("anywhere", true), ("auto", false), ("loose", false), ("normal", false), ("strict", false)])),
+        // Bez słowników nie dzielimy wyrazów sami, więc `auto` pozostaje nieznane.
+        "hyphens" => set!(soft_hyphens = c.one_of(&[("manual", true), ("none", false)])),
+        "tab-size" => set!(tab_size = c.number().map(|n| (n, false)).or_else(|| Some((c.len()?.resolve(0.0), true))).filter(|t| t.0 >= 0.0)),
+        "text-underline-offset" => {
+            let em = c.units.em;
+            set!(underline_offset = if c.keyword("auto") { Some(None) } else { c.len().map(|l| Some(l.resolve(em))) })
+        }
+        "text-underline-position" => set!(underline_under = c.one_of(&[("auto", false), ("from-font", false), ("under", true), ("left", false), ("right", false)])),
+        "text-decoration-skip-ink" => set!(skip_ink = c.one_of(&[("auto", true), ("all", true), ("none", false)])),
+        "text-stroke-width" => set!(text_stroke = line_width(c)),
+        "text-stroke-color" => set!(text_stroke_color = color::parse(c)),
+        "text-stroke" => {
+            let (mut w, mut col) = (0.0, Paint::Current);
+            while !c.done() {
+                if let Some(v) = c.attempt(line_width) { w = v } else { col = color::parse(c)? }
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            (r.text_stroke, r.text_stroke_color) = (w, col);
+        }
         "background-image" => set!(bg_image = commas(c, image)),
         "background-position" => set!(bg_position = commas(c, position)),
         "background-position-x" | "background-position-y" => {
@@ -2057,19 +2123,12 @@ fn decoration_line(c: &mut Cur) -> Option<u8> {
     Some(v)
 }
 
-fn decoration_style(c: &mut Cur) -> Option<BorderStyle> {
-    c.one_of(&[
-        ("solid", BorderStyle::Solid), ("double", BorderStyle::Double), ("dotted", BorderStyle::Dotted),
-        ("dashed", BorderStyle::Dashed), ("wavy", BorderStyle::Solid),
-    ])
-}
-
-fn thickness(c: &mut Cur) -> Option<Option<f32>> {
-    if c.keyword("auto") || c.keyword("from-font") {
-        return Some(None);
+fn thickness(c: &mut Cur) -> Option<Thickness> {
+    if let Some(v) = c.one_of(&[("auto", Thickness::Auto), ("from-font", Thickness::Font)]) {
+        return Some(v);
     }
     let em = c.units.em;
-    c.len().map(|l| Some(l.resolve(em)))
+    c.len().map(|l| Thickness::Px(l.resolve(em)))
 }
 
 fn align(c: &mut Cur) -> Option<Align> {

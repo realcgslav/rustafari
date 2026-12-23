@@ -504,3 +504,15 @@ fn style_w_cieniu() {
         assert_eq!(color(page, inside, light, shadow), LIME, "przypadek {i}");
     }
 }
+
+#[test]
+fn linie_i_zawijanie_tekstu() {
+    use rf_css::style::{LineStyle, Thickness, WhiteSpace, WrapStyle};
+    let s = style("<p id=t>", "p { font-size: 20px; text-decoration: wavy underline .1em #f00; text-underline-offset: 25% }");
+    assert_eq!((s.decoration_style, s.decoration_thickness, s.rare.underline_offset), (LineStyle::Wavy, Thickness::Px(2.0), Some(5.0)));
+    let s = style("<div><p id=t>", "div { text-wrap: nowrap balance } p { text-wrap-mode: wrap }");
+    assert_eq!((s.white_space, s.rare.wrap_style), (WhiteSpace::Normal, WrapStyle::Balance));
+    // Po tym Tailwind poznaje stare Safari i włącza zapasowe style.
+    let s = style("<p id=t>", "@supports (-webkit-hyphens: none) { p { color: #f00 } }");
+    assert_eq!(s.color, Color::BLACK);
+}

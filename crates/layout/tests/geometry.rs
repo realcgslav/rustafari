@@ -203,3 +203,25 @@ fn spacja_na_koncu_elementu() {
     assert_eq!(link("<a>B<i> </i></a> "), (793., 7.));
     assert_eq!(link("<a>B </a>B"), (784., 9.));
 }
+
+#[test]
+fn wyrownanie_wierszy() {
+    let words = |css: &str| line_texts(&format!("<p style='margin:0;width:135px;{css}'>aaaa aaaa aaaa aaaa aaaa aaaa"));
+    assert_eq!(words(""), [24, 4]);
+    // Równoważenie nie dodaje wierszy, tylko wyrównuje ich długość.
+    assert_eq!(words("text-wrap:balance"), [14, 14]);
+    // `pretty` nie zostawia ostatniego słowa samego.
+    assert_eq!(words("text-wrap:pretty"), [19, 9]);
+    assert_eq!(words("text-wrap:nowrap balance"), [29]);
+}
+
+#[test]
+fn miekki_lacznik_i_tabulator() {
+    let page = |css: &str, t: &str| line_texts(&format!("<p style='margin:0;{css}'>{t}"));
+    // Pierwszy wiersz ma sześć liter i dopisany łącznik.
+    assert_eq!(page("width:40px", "aaaaaa&shy;aaaaaa")[0], 7);
+    assert_eq!(page("width:40px;hyphens:none", "aaaaaa&shy;aaaaaa").len(), 1);
+    assert_eq!(page("width:30px;line-break:anywhere", "aaaaaaaaaa").len(), 2);
+    check("<pre style='margin:0;font:10px Arial'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [22.2, 4., 5., 5.])]);
+    check("<pre style='margin:0;font:10px Arial;tab-size:40px'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [40., 4., 5., 5.])]);
+}
