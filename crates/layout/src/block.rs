@@ -398,7 +398,9 @@ impl Layout<'_> {
         };
         let natural = self.tree.boxes[id].natural.map_or(0.0, |n| n.1);
         let auto = content.max(natural) + extra_v;
-        let h = h.unwrap_or_else(|| self.clamp_height(id, auto, base_h));
+        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
+        let cell = matches!(kind, Kind::Cell { .. });
+        let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
         self.tree.boxes[id].baseline = self.find_baseline(id);
