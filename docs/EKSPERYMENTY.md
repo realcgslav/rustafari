@@ -296,6 +296,13 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Zostaje:** `lh` to nadal 1,2 em. W zapytaniach `@media` i w samodzielnych obrazach SVG liczą się typowe proporcje.
 - **Decyzja:** zostaje.
 
+## 31. Kolorowe fonty ze stron
+
+- **Hipoteza:** kolorowe fonty ze stron nie działają. Częściowo obalona: `COLR` w wersji 0 rysował się poprawnie z domyślną paletą.
+- **Poprawione:** warstwa „w kolorze tekstu” wychodziła szara. Obraz glifu zależy teraz od koloru tekstu, ale tylko w krojach, które mają taką warstwę, więc zwykły tekst nadal dzieli jeden obraz na wszystkie kolory.
+- **`COLR` w wersji 1:** nie umiemy go rysować. Gdy glify nie mają zwykłego konturu, pomijamy cały font, bo tekst byłby niewidoczny. Emoji rysuje wtedy font systemowy.
+- **Zostaje:** `font-palette`, `@font-palette-values`, `COLR` w wersji 1 i tabela `SVG`. Font z kształtami CFF, którego podprogramy celowo wywołują się nawzajem, nadal może zatrzymać rysowanie na długo. Policzenie kosztu z góry wymaga własnego interpretera tych kształtów.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

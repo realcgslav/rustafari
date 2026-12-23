@@ -49,7 +49,8 @@ pub struct Frame {
 /// Obrazy glifów i złożonych rysunków wspólne dla kolejnych klatek.
 #[derive(Default)]
 pub struct Glyphs {
-    index: HashMap<(u32, u16, u32, u8), Option<u32>>,
+    /// Klucz: krój, glif, wielkość, przesunięcie i kolor tekstu, jeśli obraz od niego zależy.
+    index: HashMap<(u32, u16, u32, u8, u32), Option<u32>>,
     list: Vec<Bitmap>,
     /// Fonty ze stron, których glify są w pamięci.
     web: Vec<Weak<dyn AsRef<[u8]> + Send + Sync>>,
@@ -418,7 +419,7 @@ impl Lower<'_> {
                         }
                     }
                     let size = self.tree.boxes[*owner].style.font_size;
-                    if let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), size, m, &clip) {
+                    if let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), size, *color, m, &clip) {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
                     }
                 }
@@ -433,7 +434,7 @@ impl Lower<'_> {
                     }
                 }
                 Draw::Glyphs { x, y, size, color, runs } => {
-                    if let Some((bounds, g)) = self.text(runs, (*x, *y), *size, m, &clip) {
+                    if let Some((bounds, g)) = self.text(runs, (*x, *y), *size, *color, m, &clip) {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
                     }
                 }
@@ -600,7 +601,7 @@ impl Lower<'_> {
         }
     }
 
-    fn text(&mut self, runs: &[Run], (x, y): (f32, f32), size: f32, m: &Matrix, clip: &Rect) -> Option<(Rect, Vec<(u32, i32, i32)>)> {
+    fn text(&mut self, runs: &[Run], (x, y): (f32, f32), size: f32, color: Color, m: &Matrix, clip: &Rect) -> Option<(Rect, Vec<(u32, i32, i32)>)> {
         let (px, py, size) = (x * m[0] + m[4], (y * m[3] + m[5]).round(), size * m[0]);
         if py + size * 2.0 < clip.y0 || py - size * 2.0 > clip.y1 {
             return None;
@@ -613,7 +614,7 @@ impl Lower<'_> {
                 // Cztery położenia w obrębie piksela wystarczają, by odstępy wyglądały równo.
                 let q = (gx * 4.0).round() as i32;
                 let (whole, sub) = (q.div_euclid(4), q.rem_euclid(4) as u8);
-                let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, sub) else { continue };
+                let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, sub, color) else { continue };
                 let bm = &self.glyphs.list[i as usize];
                 let (gx, gy) = (whole + bm.left, py as i32 - (g.y * m[0]).round() as i32 - bm.top);
                 b = Rect { x0: b.x0.min(gx as f32), y0: b.y0.min(gy as f32), x1: b.x1.max((gx + bm.width as i32) as f32), y1: b.y1.max((gy + bm.height as i32) as f32) };
@@ -676,9 +677,10 @@ fn snap(s: &Shape, m: &Matrix) -> Shape {
 }
 
 impl Glyphs {
-    fn get(&mut self, fonts: &Fonts, run: &Run, glyph: u16, size: f32, sub: u8) -> Option<u32> {
-        *self.index.entry((run.face.id, glyph, size.to_bits(), sub)).or_insert_with(|| {
-            let b = fonts.rasterize(&run.face, glyph, size, sub as f32 / 4.0).filter(|b| b.width > 0)?;
+    fn get(&mut self, fonts: &Fonts, run: &Run, glyph: u16, size: f32, sub: u8, color: Color) -> Option<u32> {
+        let ink = if run.face.tinted { [color.r, color.g, color.b] } else { [0; 3] };
+        *self.index.entry((run.face.id, glyph, size.to_bits(), sub, u32::from_be_bytes([0, ink[0], ink[1], ink[2]]))).or_insert_with(|| {
+            let b = fonts.rasterize(&run.face, glyph, size, sub as f32 / 4.0, ink).filter(|b| b.width > 0)?;
             if let Some(d) = run.face.web_data().map(Arc::downgrade)
                 && !self.web.iter().any(|w| w.ptr_eq(&d))
             {

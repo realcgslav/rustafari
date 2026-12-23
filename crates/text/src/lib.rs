@@ -53,6 +53,8 @@ pub struct Face {
     capitals: bool,
     /// Font pobrany z sieci.
     web: bool,
+    /// Kolorowe glify mają części w kolorze tekstu.
+    pub tinted: bool,
     /// Zajmuje miejsce, ale się nie rysuje.
     hidden: bool,
     /// Uszkodzony font wywołał błąd w bibliotece. Odtąd udajemy, że nie ma żadnych znaków.
@@ -97,6 +99,7 @@ impl Face {
             set(tag, v);
         }
         let (offset, key) = (font.offset, font.key);
+        let tinted = web && font.table(tag(b"COLR")).is_some_and(tinted);
         Some(Face {
             // Oś `opsz` ustawiamy jak Chrome tylko w fontach ze stron.
             optical: web && spec.optical && !axes.iter().any(|a| a.0 == tag(b"opsz")),
@@ -110,6 +113,7 @@ impl Face {
             tune: Tune::default(),
             capitals: false,
             web,
+            tinted,
             hidden: false,
             broken: Rc::default(),
             units: OnceCell::new(),
@@ -193,6 +197,13 @@ fn advance_size(size: f32) -> f32 {
 
 fn tag(name: &[u8; 4]) -> Tag {
     swash::tag_from_bytes(name)
+}
+
+/// Czy któraś warstwa kolorowych glifów (tabela `COLR`) ma numer koloru oznaczający kolor tekstu.
+fn tinted(colr: &[u8]) -> bool {
+    let word = |at: usize| Some(u16::from_be_bytes(*colr.get(at..)?.first_chunk()?) as usize);
+    let layers = || Some((word(8)? << 16 | word(10)?, word(12)?));
+    layers().and_then(|(at, n)| colr.get(at..)?.chunks_exact(4).take(n).find(|l| l[2..] == [0xFF, 0xFF])).is_some()
 }
 
 /// Opis fontu z CSS.
@@ -522,8 +533,8 @@ impl Fonts {
         })
     }
 
-    /// Obraz glifu. `sub` to przesunięcie w poziomie o ułamek piksela, które wygładza odstępy.
-    pub fn rasterize(&self, face: &Face, glyph: u16, size: f32, sub: f32) -> Option<Bitmap> {
+    /// Obraz glifu. `ink` to kolor tekstu, potrzebny tylko krojom z `tinted`. `sub` to przesunięcie w poziomie o ułamek piksela, które wygładza odstępy.
+    pub fn rasterize(&self, face: &Face, glyph: u16, size: f32, sub: f32, ink: [u8; 3]) -> Option<Bitmap> {
         /// Największy obraz jednego glifu w pikselach. Chroni pamięć przed fontem z olbrzymimi kształtami.
         const MAX_AREA: f32 = (64 << 20) as f32;
         let size = size * face.tune.size;
@@ -540,7 +551,7 @@ impl Fonts {
                 return None;
             }
             let mut render = Render::new(&[Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]);
-            render.format(Format::Alpha).offset(Vector::new(sub, 0.0));
+            render.format(Format::Alpha).offset(Vector::new(sub, 0.0)).default_color([ink[0], ink[1], ink[2], 255]);
             if face.fake_bold {
                 render.embolden(size / 48.0);
             }
@@ -777,10 +788,10 @@ mod tests {
         assert!(runs.len() >= 3, "emoji ma osobny krój");
         assert!(runs.iter().flat_map(|r| &r.glyphs).all(|g| g.id != 0), "żaden znak nie może być pusty");
         let g = runs[0].glyphs[0];
-        let b = fonts.rasterize(&runs[0].face, g.id, 16.0, 0.0).unwrap();
+        let b = fonts.rasterize(&runs[0].face, g.id, 16.0, 0.0, [0; 3]).unwrap();
         assert!(!b.color && b.height >= 11 && b.data.iter().any(|&p| p > 200));
         let e = &runs[1];
-        assert!(fonts.rasterize(&e.face, e.glyphs[0].id, 16.0, 0.0).unwrap().color);
+        assert!(fonts.rasterize(&e.face, e.glyphs[0].id, 16.0, 0.0, [0; 3]).unwrap().color);
     }
 
     #[test]

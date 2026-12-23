@@ -77,7 +77,7 @@ fn pobiera_tylko_uzyte() {
     fonts.loaded("latin", decode_font(WOFF2));
     let after = fonts.shape("AM", &spec(&fam));
     assert!(after[0].face.web_data().is_some() && !before[0].face.web_data().is_some() && !fonts.waiting());
-    assert!(fonts.rasterize(&after[0].face, after[0].glyphs[0].id, 20.0, 0.0).is_some());
+    assert!(fonts.rasterize(&after[0].face, after[0].glyphs[0].id, 20.0, 0.0, [0; 3]).is_some());
     // Inna strona i interfejs nie widzą tego fontu.
     assert!(!system.shape("AM", &spec(&fam))[0].face.web_data().is_some());
 
@@ -99,14 +99,14 @@ fn sposoby_pokazywania() {
         let f = system.for_page();
         f.set_faces(vec![WebFace { display, ..face("x") }]);
         let run = f.shape("A", &spec(&fam)).remove(0);
-        let seen = f.rasterize(&run.face, run.glyphs[0].id, 20.0, 0.0).is_some();
+        let seen = f.rasterize(&run.face, run.glyphs[0].id, 20.0, 0.0, [0; 3]).is_some();
         (f, seen)
     };
     let (f, seen) = start(Display::Block);
     assert!(!seen, "miejsce na ikonę jest puste, a nie zajęte ramką");
     f.loaded("x", None);
     let run = f.shape("A", &spec(&fam)).remove(0);
-    assert!(f.rasterize(&run.face, run.glyphs[0].id, 20.0, 0.0).is_some());
+    assert!(f.rasterize(&run.face, run.glyphs[0].id, 20.0, 0.0, [0; 3]).is_some());
     let (f, seen) = start(Display::Optional);
     assert!(seen);
     std::thread::sleep(Duration::from_millis(120));
@@ -159,7 +159,7 @@ fn uszkodzone_fonty() {
         fonts.metrics(&spec(&fam));
         for run in fonts.shape("AMażółć fi. fififi", &spec(&fam)) {
             for g in run.glyphs.iter().take(50) {
-                fonts.rasterize(&run.face, g.id, 20.0, 0.25);
+                fonts.rasterize(&run.face, g.id, 20.0, 0.25, [0; 3]);
             }
         }
     }
@@ -178,4 +178,58 @@ fn wymiary_wiersza_zamawiaja_kroj_ze_spacja() {
         fonts.metrics(&spec(&families));
         assert!(fonts.take_wanted().is_empty(), "drugi raz już nie zamawia");
     }
+}
+
+/// Font testowy z dołożoną tabelą `COLR` i jednobarwną paletą.
+fn colored(colr: &[u8]) -> Vec<u8> {
+    let font = decode_font(TTF).unwrap();
+    let palette = [0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 14, 0, 0, 0, 0, 0, 255];
+    let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let mut tables: Vec<(&[u8], &[u8])> = font[12..12 + count * 16]
+        .chunks(16)
+        .map(|r| {
+            let at = |i: usize| u32::from_be_bytes(r[i..i + 4].try_into().unwrap()) as usize;
+            (&r[..4], &font[at(8)..at(8) + at(12)])
+        })
+        .collect();
+    tables.extend([(&b"COLR"[..], colr), (&b"CPAL"[..], &palette[..])]);
+    tables.sort();
+    let mut out = [&font[..4], &(tables.len() as u16).to_be_bytes(), &[0; 6]].concat();
+    let mut at = 12 + tables.len() * 16;
+    for (tag, data) in &tables {
+        out.extend([tag, &[0; 4][..], &(at as u32).to_be_bytes(), &(data.len() as u32).to_be_bytes()].concat());
+        at += data.len();
+    }
+    tables.iter().for_each(|t| out.extend(t.1));
+    out
+}
+
+#[test]
+fn kolorowe_glify() {
+    let fam: Vec<Box<str>> = vec!["Strona".into()];
+    let glyph = FontRef::from_index(TTF, 0).unwrap().charmap().map('A').to_be_bytes();
+    // Wersja 0: jeden glif z jedną warstwą o podanym kolorze.
+    let layer = |color: u8| [&[0, 0, 0, 1, 0, 0, 0, 14, 0, 0, 0, 20, 0, 1][..], &glyph, &[0, 0, 0, 1], &glyph, &[color; 2]].concat();
+    let pixel = |color, ink| {
+        let fonts = Fonts::system();
+        fonts.set_faces(vec![face("x")]);
+        fonts.shape("A", &spec(&fam));
+        fonts.loaded("x", decode_font(&colored(&layer(color))));
+        let run = &fonts.shape("A", &spec(&fam))[0];
+        let b = fonts.rasterize(&run.face, run.glyphs[0].id, 40.0, 0.0, ink).unwrap();
+        assert!(b.color);
+        (run.face.tinted, b.data.chunks(4).max_by_key(|p| p[3]).unwrap().to_vec())
+    };
+    let (tinted, black) = pixel(0, [200, 100, 50]);
+    assert!(!tinted && black[..3] == [0; 3], "kolor z palety");
+    // Składowe są przemnożone przez krycie, a zaokrąglenie może je zmienić o jeden.
+    let (tinted, ink) = pixel(255, [200, 100, 50]);
+    let near = |have: u8, want: u32| (have as i32 - (want * ink[3] as u32 / 255) as i32).abs() <= 1;
+    assert!(tinted && ink[3] > 200 && near(ink[0], 200) && near(ink[1], 100) && near(ink[2], 50), "kolor tekstu: {ink:?}");
+
+    // Wersja 1: glif z konturem da się pokazać bez kolorów, a pusty (spacja) byłby niewidoczny.
+    let v1 = |glyph: [u8; 2]| [&[0, 1][..], &[0; 12], &[0, 0, 0, 34], &[0; 16], &[0, 0, 0, 1], &glyph, &[0; 4]].concat();
+    let space = FontRef::from_index(TTF, 0).unwrap().charmap().map(' ').to_be_bytes();
+    assert!(decode_font(&colored(&v1(glyph))).is_some());
+    assert!(decode_font(&colored(&v1(space))).is_none());
 }
