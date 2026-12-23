@@ -110,9 +110,28 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - przesyłania plików w formularzach
 - stron, które przed wejściem sprawdzają przeglądarkę skryptem, na przykład nytimes.com
 
+## Porównanie z Chromium
+
+Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki też tu wpisujemy.
+
+| Zrzut strony 1280×800 | Rustafari | Chromium 159 |
+|---|---|---|
+| Pusta strona | **0,02 s** | 0,44 s |
+| Hacker News | **1,00 s, 11 MB** | 1,59 s, 361 MB |
+| MDN, `display` | **0,49 s, 20 MB** | 1,11 s, 403 MB |
+| Wikipedia, „Polska” | **1,65 s, 121 MB** | 3,11 s, 478 MB |
+
+*Mediany z 5 prób na przemian, [`tools/porownanie.py`](tools/porownanie.py): bez okna, nowy profil, JavaScript w Chromium wyłączony. Czas sandboxa Flatpaka odjęty, pamięć to szczyt PSS wszystkich procesów. Część przewagi bierze się stąd, że nie mamy jeszcze JavaScriptu na stronach ani osobnych procesów, które w Chromium izolują strony od siebie.*
+
+| Publiczny test | Stan |
+|---|---|
+| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 84% naszego zestawu |
+| [test262](https://test262.fyi), język JavaScript | silnik w budowie |
+| [Speedometer 3](https://browserbench.org/Speedometer3.1/), [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | jeszcze się nie uruchamiają, wymagają JavaScriptu na stronach |
+
 ## Pierwsze pomiary
 
-Jeden komputer, okno 1280×800, bez porównania z innymi przeglądarkami:
+Jeden komputer, okno 1280×800:
 
 | Co | Wynik |
 |---|---|

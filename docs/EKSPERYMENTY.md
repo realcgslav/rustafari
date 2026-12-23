@@ -341,6 +341,13 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **`COLR` w wersji 1:** nie umiemy go rysować. Gdy glify nie mają zwykłego konturu, pomijamy cały font, bo tekst byłby niewidoczny. Emoji rysuje wtedy font systemowy.
 - **Zostaje:** `font-palette`, `@font-palette-values`, `COLR` w wersji 1 i tabela `SVG`. Font z kształtami CFF, którego podprogramy celowo wywołują się nawzajem, nadal może zatrzymać rysowanie na długo. Policzenie kosztu z góry wymaga własnego interpretera tych kształtów.
 
+## 35. Pierwsze porównanie z Chromium
+
+- **Pomiar:** ten sam zrzut strony w obu przeglądarkach, na przemian, nowy profil, bez JavaScriptu (`tools/porownanie.py`).
+- **Wynik:** wczytujemy 1,6–2,3 raza szybciej i zużywamy 4–33 razy mniej pamięci. Pusta strona to 0,02 s zamiast 0,44 s.
+- **Zastrzeżenia:** Chromium uruchamia całą przeglądarkę z osobnymi procesami i silnikiem JavaScript, my jeszcze nie. Pomiar trzeba powtórzyć, gdy skrypty zaczną działać. Najmniejszą przewagę pamięci mamy na Wikipedii (4 razy), więc tam jest najwięcej do zrobienia.
+- **Brakuje:** Firefoksa, bo nie ma go na tym komputerze.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
