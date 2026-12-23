@@ -30,6 +30,7 @@ Uruchamiając subagenta, wklej mu te trzy priorytety i zasady pracy do promptu. 
 - To poważny produkt: powstaje, bo dostępne przeglądarki są słabe. Nie robimy zabawki ani demo.
 - **Wymyślaj i testuj nieszablonowe rozwiązania.** Nie kopiuj architektury innych przeglądarek z przyzwyczajenia.
 - **Nie bój się przebudowy i zmiany paradygmatu**, gdy pomiar pokazuje lepszą drogę. Stary wariant wtedy usuń.
+- **Celem nie jest dorównać Chrome i Firefoksowi, tylko być lepszym.** Testuj, krytykuj własne rozwiązania i ulepszaj. Przewagę wykazuj porównaniem: ta sama strona, ten sam komputer, te same warunki.
 - O pomyśle decyduje pomiar. Wynik, także negatywny, dopisz do `docs/EKSPERYMENTY.md`.
 
 ## Praca publiczna
@@ -39,6 +40,8 @@ Projekt powstaje na oczach ludzi: https://github.com/realcgslav/rustafari
 - Małe commity, gdy testy przechodzą, wypychane na bieżąco. Podpisuje je tylko tożsamość z lokalnego `git config`, bez dopisków.
 - README zawsze opisuje stan faktyczny: co działa, czego brakuje i zmierzone liczby, także słabe.
 - Agent w osobnym worktree commituje na swojej gałęzi. Scala i wypycha główna sesja.
+- Każdy worktree buduje w swoim katalogu: `CARGO_BUILD_BUILD_DIR="$(git rev-parse --show-toplevel)/target/build-dir" cargo ...`. Przy wspólnym katalogu worktree nadpisują sobie skompilowane crate'y.
+- Przed commitem sprawdź kod wyjścia samego `cargo`, a nie polecenia za potokiem.
 
 ## Decyzje użytkownika
 

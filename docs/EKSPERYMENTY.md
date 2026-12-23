@@ -86,6 +86,26 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Pomiar (pl.wikipedia.org/wiki/Polska z siecią, po jednej próbie):** 9,2 s przed zmianą, 3,0 s po niej.
 - **Decyzja:** układ liczymy ponownie tylko wtedy, gdy obraz ma inne proporcje niż założone. W pozostałych przypadkach odświeża się lista malowania.
 
+## 10. Testy referencyjne WPT jako miara jakości
+
+- **Pomysł:** silnik rysuje test i jego wzorzec, a narzędzie porównuje obrazy. Nie potrzeba do tego Chrome ani JavaScriptu.
+- **Koszt:** 7698 testów w 13 s na 5 wątkach. Pierwsza wersja nie skończyła się w 100 s, bo serwer wysyłał nagłówki i treść osobno, a TCP czekał ok. 40 ms na potwierdzenie.
+- **Wynik:** 5401 → 5921 → 6062 zgodnych w trzech krokach.
+- **Ograniczenie:** błąd obecny jednocześnie w teście i we wzorcu pozostaje niewidoczny. Kilka testów przechodziło przypadkiem, np. `safe center`, którego nie obsługujemy.
+
+## 11. Z czego składa się pamięć strony
+
+- **Pomiar (pl.wikipedia.org/wiki/Polska, bez obrazów, z głównym arkuszem stylów):** DOM 3,3 MB, arkusze 0,8 MB, układ 29,7 MB (szczyt 45,9 MB), lista malowania 4,0 MB.
+- **Układ:** 41 047 pudełek po 200 B to 13,1 MB, glify 6,6 MB, 3389 stylów po 1144 B to 3,9 MB, części wierszy 2,4 MB.
+- **Obrazy:** 395 sztuk, ok. 25 MB w rozmiarze wyświetlania. Teraz dekodujemy je w większym.
+- **Wniosek:** najwięcej dadzą obrazy dekodowane w rozmiarze wyświetlania i mniejsze pudełka. DOM i arkusze można zostawić.
+
+## 12. Wspólny katalog budowania psuje pomiary
+
+- **Problem:** worktree agentów i główne repozytorium miały wspólny `build-dir` cargo, więc nadpisywały sobie skompilowane crate'y `rf-*`. Testy głównej gałęzi raz próbowały użyć `rf-css` z innej gałęzi.
+- **Sprawdzenie:** wynik 6062 powtórzony na osobnym katalogu, z identyczną listą błędów.
+- **Decyzja:** każdy worktree buduje z własnym `CARGO_BUILD_BUILD_DIR`.
+
 ## Do zbadania
 
-- Okno z tą samą stroną zajmuje 132 MB PSS. Podejrzane są obrazy trzymane w pełnym rozmiarze i drzewo pudełek; rozkład nie jest jeszcze zmierzony.
+- Okno z Wikipedią zajmuje 132 MB PSS. Do sprawdzenia: ile daje dekodowanie obrazów w rozmiarze wyświetlania i zwalnianie tych daleko od widoku.

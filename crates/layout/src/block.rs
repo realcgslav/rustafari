@@ -126,7 +126,7 @@ impl Layout<'_> {
         let padding = Edges { top: p(&s.padding_top), right: p(&s.padding_right), bottom: p(&s.padding_bottom), left: p(&s.padding_left) };
         let m = |l: &Size| if let Size::Len(l) = l { l.resolve(base) } else { 0.0 };
         let margin = Edges { top: m(&s.margin_top), right: m(&s.margin_right), bottom: m(&s.margin_bottom), left: m(&s.margin_left) };
-        (border, padding, if self.tree.boxes[id].kind == Kind::Row { Edges::default() } else { margin })
+        (border, padding, if matches!(self.tree.boxes[id].kind, Kind::Row | Kind::RowGroup | Kind::Column { .. }) { Edges::default() } else { margin })
     }
 
     pub(crate) fn set_edges(&mut self, id: Id, base: f32) {

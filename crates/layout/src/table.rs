@@ -19,6 +19,8 @@ struct Grid {
     rows: Vec<(Id, Option<Id>)>,
     cells: Vec<Cell>,
     cols: usize,
+    /// Zakres kolumn, które opisuje `<col>` albo `<colgroup>`.
+    columns: Vec<(Id, usize, usize)>,
     /// Odstęp poziomy i pionowy. Przy wspólnych krawędziach jest ujemny, żeby obramowania się pokryły.
     gap: (f32, f32),
     /// Odstęp od krawędzi tabeli.
@@ -71,17 +73,42 @@ impl Layout<'_> {
                 col += colspan;
             }
         }
-        let cols = taken.iter().map(Vec::len).max().unwrap_or(0);
+        let mut columns = Vec::new();
+        let mut at = 0;
+        for &c in &self.tree.boxes[id].children {
+            let Kind::Column { span } = self.tree.boxes[c].kind else { continue };
+            let from = at;
+            for &k in &self.tree.boxes[c].children {
+                let Kind::Column { span } = self.tree.boxes[k].kind else { continue };
+                columns.push((k, at, at + span));
+                at += span;
+            }
+            // `span` grupy działa tylko wtedy, gdy nie ma ona własnych kolumn.
+            at = if at == from { at + span } else { at };
+            columns.push((c, from, at));
+        }
+        let used = taken.iter().map(Vec::len).max().unwrap_or(0);
+        // Kolumny bez komórek liczą się tylko przy `table-layout: fixed`.
+        let cols = if s.table_fixed && s.width != Size::Auto { used.max(at) } else { used };
+        columns.iter_mut().for_each(|c| (c.1, c.2) = (c.1.min(cols), c.2.min(cols)));
         let (gap, edge) = if s.border_collapse {
             ((-border.0, -border.1), (-border.0.min(s.border_left_width), -border.1.min(s.border_top_width)))
         } else {
             (s.border_spacing, s.border_spacing)
         };
-        Grid { rows, cells, cols, gap, edge }
+        Grid { rows, cells, cols, columns, gap, edge }
     }
 
     fn table_cols(&mut self, g: &Grid) -> Vec<Col> {
         let mut cols = vec![Col::default(); g.cols];
+        // Kolumna ma pierwszeństwo przed swoją grupą, a na liście stoi przed nią.
+        for (id, from, to) in g.columns.iter().rev() {
+            if let Size::Len(l) = &self.tree.boxes[*id].style.width {
+                for c in &mut cols[*from..*to] {
+                    *c = if l.has_percent() { Col { pct: l.resolve(1.0), ..Col::default() } } else { Col { max: l.resolve(0.0), fixed: true, ..Col::default() } };
+                }
+            }
+        }
         let mut order: Vec<&Cell> = g.cells.iter().collect();
         order.sort_by_key(|c| c.cols);
         for c in order {
@@ -136,15 +163,24 @@ impl Layout<'_> {
         let s = self.tree.boxes[id].style.clone();
         if s.table_fixed && s.width != Size::Auto {
             let mut w: Vec<Option<f32>> = vec![None; g.cols];
+            for (c, from, to) in g.columns.iter().rev() {
+                if let Size::Len(l) = &self.tree.boxes[*c].style.width {
+                    w[*from..*to].fill(Some(l.resolve(avail)));
+                }
+            }
             for c in g.cells.iter().filter(|c| c.row == 0) {
                 self.set_edges(c.id, avail);
                 if let Some(v) = self.specified_width(c.id, avail) {
-                    w[c.col..c.col + c.cols].fill(Some(v / c.cols as f32));
+                    let span = &mut w[c.col..c.col + c.cols];
+                    let gaps = g.gap.0 * (c.cols - 1) as f32;
+                    span.iter_mut().filter(|w| w.is_none()).for_each(|w| *w = Some((v - gaps).max(0.0) / c.cols as f32));
                 }
             }
             let used: f32 = w.iter().flatten().sum();
             let open = w.iter().filter(|w| w.is_none()).count();
-            return w.into_iter().map(|w| w.unwrap_or((avail - used).max(0.0) / open.max(1) as f32)).collect();
+            // Bez kolumn automatycznych nadmiar dzieli się proporcjonalnie.
+            let grow = if open == 0 && used > 0.0 { (avail / used).max(1.0) } else { 1.0 };
+            return w.into_iter().map(|w| w.map_or((avail - used).max(0.0) / open.max(1) as f32, |w| w * grow)).collect();
         }
         let cols = self.table_cols(g);
         let mut w: Vec<f32> = cols.iter().map(|c| if c.pct > 0.0 { c.min.max(c.pct * avail) } else { c.min }).collect();
@@ -233,6 +269,14 @@ impl Layout<'_> {
             let b = &mut self.tree.boxes[*r];
             (b.x, b.y, b.w, b.h) = (0.0, y - group_y, row_w, heights[i]);
             y += heights[i] + g.gap.1;
+        }
+        for &(c, from, to) in g.columns.iter().filter(|c| c.1 < c.2) {
+            // Kolumna leży w swojej grupie, więc jej położenie liczymy względem niej.
+            let base = g.columns.iter().find(|p| self.tree.boxes[p.0].children.contains(&c)).map(|p| (off_x + col_at[p.1], off_y));
+            let base = base.unwrap_or_default();
+            let b = &mut self.tree.boxes[c];
+            (b.x, b.y) = (off_x + col_at[from] - base.0, off_y - base.1);
+            (b.w, b.h) = (col_at[to - 1] + widths[to - 1] - col_at[from], y - g.gap.1 - off_y);
         }
         for (c, natural) in g.cells.iter().zip(content) {
             let h = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * (c.rows - 1) as f32;

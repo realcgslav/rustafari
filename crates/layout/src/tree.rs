@@ -28,6 +28,8 @@ pub enum Kind {
     RowGroup,
     Row,
     Cell { colspan: usize, rowspan: usize },
+    /// `<col>` albo `<colgroup>`: daje kolumnom szerokość i tło, sama nic nie zawiera.
+    Column { span: usize },
 }
 
 /// Krawędzie w kolejności: góra, prawo, dół, lewo.
@@ -463,15 +465,15 @@ impl Builder<'_> {
 
     /// Tworzy pudełko o rodzaju wynikającym z `display` i porządkuje jego dzieci.
     fn container(&mut self, node: Option<NodeId>, style: Rc<Style>, children: Vec<Id>, out: &mut Vec<Id>) {
+        let span = |a| node.and_then(|n| self.doc.attr(n, a)).and_then(|v| v.trim().parse().ok()).unwrap_or(1usize).clamp(1, 1000);
         let kind = match style.display {
             Display::Flex | Display::InlineFlex => Kind::Flex,
             Display::Grid | Display::InlineGrid => Kind::Grid,
             Display::Table | Display::InlineTable => Kind::Table,
             Display::RowGroup | Display::HeaderGroup | Display::FooterGroup => Kind::RowGroup,
             Display::Row => Kind::Row,
-            Display::Column | Display::ColumnGroup => return,
+            Display::Column | Display::ColumnGroup => Kind::Column { span: span("span") },
             Display::Cell => {
-                let span = |a| node.and_then(|n| self.doc.attr(n, a)).and_then(|v| v.trim().parse().ok()).unwrap_or(1usize).clamp(1, 1000);
                 Kind::Cell { colspan: span("colspan"), rowspan: span("rowspan") }
             }
             Display::Inline => Kind::Inline,
@@ -479,10 +481,11 @@ impl Builder<'_> {
         };
         let children = match kind {
             Kind::Flex | Kind::Grid => self.wrap_items(&style, children),
-            Kind::Table => self.wrap_table(&style, children, &[Display::RowGroup, Display::HeaderGroup, Display::FooterGroup, Display::Caption]),
+            Kind::Table => self.wrap_table(&style, children, &[Display::RowGroup, Display::HeaderGroup, Display::FooterGroup, Display::Caption, Display::Column, Display::ColumnGroup]),
             Kind::RowGroup => self.wrap_table(&style, children, &[Display::Row]),
             Kind::Row => self.wrap_table(&style, children, &[Display::Cell]),
-            _ => children,
+            Kind::Column { .. } => children.into_iter().filter(|&c| matches!(self.boxes[c].kind, Kind::Column { .. })).collect(),
+            _ => self.adopt_stray(&style, children),
         };
         let captions: Vec<Id> = if kind == Kind::Table { children.iter().copied().filter(|&c| self.boxes[c].style.display == Display::Caption).collect() } else { vec![] };
         if !captions.is_empty() {
@@ -490,6 +493,11 @@ impl Builder<'_> {
             out.push(self.captioned_table(node, style, captions, rows));
             return;
         }
+        let style = match kind {
+            // Kolumna maluje tylko tło.
+            Kind::Column { .. } => Rc::new(Style { outline_width: 0.0, box_shadow: None, ..(*style).clone() }),
+            _ => style,
+        };
         let id = self.push(node, style.clone(), kind.clone(), children);
         match kind {
             Kind::Inline => {
@@ -616,6 +624,38 @@ impl Builder<'_> {
     }
 
     /// Uzupełnia brakujące poziomy tabeli, np. komórkę bez wiersza.
+    /// Komórki i wiersze poza tabelą dostają wspólną tabelę anonimową. Białe znaki między nimi znikają.
+    fn adopt_stray(&mut self, parent: &Style, children: Vec<Id>) -> Vec<Id> {
+        let stray = |b: &Self, c: Id| {
+            let caption = matches!(b.boxes[c].kind, Kind::Block | Kind::Lines) && b.boxes[c].style.display == Display::Caption;
+            caption || matches!(b.boxes[c].kind, Kind::Cell { .. } | Kind::Row | Kind::RowGroup | Kind::Column { .. })
+        };
+        if !children.iter().any(|&c| stray(self, c)) {
+            return children;
+        }
+        let display = if parent.display == Display::Inline { Display::InlineTable } else { Display::Table };
+        let mut out = Vec::new();
+        let mut run: Vec<Id> = Vec::new();
+        let mut blank: Vec<Id> = Vec::new();
+        for c in children.into_iter().map(Some).chain([None]) {
+            match c {
+                Some(c) if stray(self, c) => {
+                    blank.clear();
+                    run.push(c);
+                }
+                Some(c) if !run.is_empty() && self.view(|t| t.is_blank_text(c)) => blank.push(c),
+                _ => {
+                    if !run.is_empty() {
+                        self.container(None, Rc::new(Style::anonymous(parent, display)), std::mem::take(&mut run), &mut out);
+                    }
+                    out.append(&mut blank);
+                    out.extend(c);
+                }
+            }
+        }
+        out
+    }
+
     fn wrap_table(&mut self, parent: &Style, children: Vec<Id>, allowed: &[Display]) -> Vec<Id> {
         let mut out = Vec::new();
         let mut run: Vec<Id> = Vec::new();

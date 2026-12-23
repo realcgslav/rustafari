@@ -62,6 +62,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 5401 z 7698 (70%) | pierwszy pomiar |
 | 23.12.2026 | 5921 z 7698 (77%) | liczniki CSS, `::first-letter`, `quotes`, `clip`, `revert` |
 | 23.12.2026 | 6062 z 7698 (79%) | przebudowa siatki: linie ujemne, `dense`, `auto-fit`, elementy pozycjonowane |
+| 23.12.2026 | 6163 z 7698 (80%) | `<col>` i anonimowe tabele |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
