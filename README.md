@@ -2,11 +2,22 @@
 
 Przeglądarka internetowa pisana od zera w Rust, z własnym silnikiem.
 
-> „Ok. Challenge accepted. W Rust oczywiście, żeby była piekielnie szybka.”
->
-> [@l_dudzic na X, 23 grudnia 2026](https://x.com/l_dudzic/status/2135708048668688810?s=20)
+## Skąd ten pomysł
 
-Od tego tweeta się zaczęło. To projekt dla zabawy, który ma sprawdzić, **jak daleko da się dojść vibecodingiem**: człowiek wyznacza kierunek i priorytety, a kod pisze AI ([Claude Code](https://claude.com/claude-code)).
+W rozmowie na X padła propozycja: skoro vibecoding jest taki prosty, to zrób nową przeglądarkę na poziomie Chrome albo Firefoksa, i to od podstaw, bez Chromium i Gecko. [Odpowiedź](https://x.com/l_dudzic/status/2135708048668688810?s=20):
+
+> Ok. Challenge accepted. W Rust oczywiście, żeby była piekielnie szybka.
+
+To projekt dla zabawy, który ma sprawdzić, **jak daleko da się dojść vibecodingiem**: człowiek wyznacza kierunek i priorytety, a kod pisze AI ([Claude Code](https://claude.com/claude-code)).
+
+**Zasady wyzwania:**
+
+- bez Chromium, Gecko, WebKita i żadnego innego gotowego silnika przeglądarki
+- własny silnik renderujący HTML i CSS
+- własny silnik JavaScript
+- poprzeczka: poziom Chrome i Firefoksa
+
+Gotowe biblioteki są tylko w fundamencie, np. szyfrowanie i okno systemowe. Pełny podział jest w sekcji [Zakres](#zakres).
 
 *In English: a from-scratch web browser and engine in Rust, built for fun as a Twitter challenge to see how far vibe coding can go. Docs and code comments are in Polish.*
 
