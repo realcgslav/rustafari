@@ -3,6 +3,10 @@
 //! Węzeł ma 32 bajty, a tekst i wartości atrybutów leżą w jednym buforze dokumentu.
 //! Zamknięcie strony zwalnia więc kilka dużych bloków zamiast tysięcy małych.
 
+mod form;
+
+pub use form::Control;
+
 use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
@@ -163,6 +167,7 @@ pub struct Document {
     nodes: Vec<Node>,
     attrs: Vec<Attr>,
     text: String,
+    live: FastMap<NodeId, form::Live>,
     pub names: Names,
     pub quirks: Quirks,
 }
@@ -175,7 +180,7 @@ impl Default for Document {
 
 impl Document {
     pub fn new() -> Self {
-        let mut doc = Document { nodes: Vec::new(), attrs: Vec::new(), text: String::new(), names: Names::default(), quirks: Quirks::No };
+        let mut doc = Document { nodes: Vec::new(), attrs: Vec::new(), text: String::new(), live: FastMap::default(), names: Names::default(), quirks: Quirks::No };
         doc.create(NodeData::Document);
         doc
     }
@@ -313,6 +318,11 @@ impl Document {
         std::iter::successors(self.first_child(n), |&c| self.next(c))
     }
 
+    /// Przodkowie od rodzica w górę.
+    pub fn ancestors(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.parent(n), |&p| self.parent(p))
+    }
+
     /// Potomkowie w kolejności dokumentu, bez samego `root`. Bez rekurencji i alokacji.
     pub fn descendants(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(self.first_child(root), move |&n| {
@@ -432,6 +442,15 @@ impl Document {
         self.nodes[n.index()].data = NodeData::Element { ns, name: tag, attrs: start as u32, attr_count };
     }
 
+    pub fn remove_attr(&mut self, n: NodeId, name: &str) {
+        let (NodeData::Element { ns, name: tag, attrs, attr_count }, Some(name)) = (self.data(n), self.names.get(name)) else { return };
+        let own = &mut self.attrs[attrs as usize..][..attr_count as usize];
+        if let Some(i) = own.iter().position(|a| a.name == name) {
+            own[i..].rotate_left(1);
+            self.nodes[n.index()].data = NodeData::Element { ns, name: tag, attrs, attr_count: attr_count - 1 };
+        }
+    }
+
     /// Oddaje zapas pamięci. Warto wywołać po wczytaniu strony.
     pub fn shrink(&mut self) {
         self.nodes.shrink_to_fit();
@@ -506,6 +525,8 @@ mod tests {
         d.set_attr(a, "id", "3");
         assert_eq!((d.attr(a, "id"), d.attr(a, "class")), (Some("3"), Some("x")));
         assert_eq!((d.attr(b, "id"), d.attr(b, "class")), (Some("2"), None));
+        d.remove_attr(a, "id");
+        assert_eq!((d.attr(a, "id"), d.attr(a, "class"), d.attr(b, "id")), (None, Some("x"), Some("2")));
     }
 
     #[test]

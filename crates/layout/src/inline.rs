@@ -69,7 +69,8 @@ struct Item {
 
 impl Layout<'_> {
     /// Dzieli zawartość kontenera na kawałki. Wynik nie zależy od szerokości.
-    fn pieces(&self, id: Id) -> Pieces {
+    /// W pudełkach zostaje tekst taki, jaki widać, bo do niego odnoszą się numery klastrów w glifach.
+    fn pieces(&mut self, id: Id) -> Pieces {
         enum Ev {
             Item(Item),
             Piece(Piece),
@@ -97,9 +98,7 @@ impl Layout<'_> {
                 Kind::Text(t) => {
                     let start = text.len();
                     self.collect_text(t, &b.style, &mut text, &mut after_space);
-                    if text.len() > start {
-                        events.push(Ev::Item(Item { owner: c, range: start..text.len() }));
-                    }
+                    events.push(Ev::Item(Item { owner: c, range: start..text.len() }));
                 }
                 Kind::Break => {
                     text.push('\n');
@@ -123,10 +122,19 @@ impl Layout<'_> {
         for ((i, _), (_, boundary)) in text.char_indices().zip(analyze(text.chars())) {
             allowed[i] = matches!(boundary, Boundary::Line | Boundary::Mandatory);
         }
+        for ev in &events {
+            if let Ev::Item(Item { owner, range }) = ev
+                && let Kind::Text(t) = &mut self.tree.boxes[*owner].kind
+                && **t != text[range.clone()]
+            {
+                *t = text[range.clone()].into();
+            }
+        }
         let mut out = Pieces { list: Vec::new(), breaks: Vec::new() };
         let mut at = 0;
         for ev in events {
             match ev {
+                Ev::Item(Item { range, .. }) if range.is_empty() => {}
                 Ev::Item(Item { owner, range }) => {
                     at = range.end;
                     self.split_text(owner, &text, range, &allowed, &mut out);
@@ -721,6 +729,18 @@ fn vertical_shift(va: &VAlign, parent: &Style, pm: &Metrics, (ascent, descent): 
         VAlign::TextBottom => pm.descent - descent,
         VAlign::Len(l) => -l.resolve(line_height),
     }
+}
+
+/// Położenie w poziomie miejsca przed klastrem `at`, względem początku części.
+pub fn x_at(runs: &[Run], at: usize) -> f32 {
+    let mut end = 0.0;
+    for g in runs.iter().flat_map(|r| &r.glyphs) {
+        if g.cluster as usize >= at {
+            return g.x;
+        }
+        end = g.x + g.advance;
+    }
+    end
 }
 
 /// Glify z klastrów `from..to`, przesunięte tak, by zaczynały się w zerze.

@@ -49,6 +49,7 @@ pub enum Simple {
     Hover,
     Active,
     Focus,
+    FocusVisible,
     FocusWithin,
     Checked,
     Disabled,
@@ -146,8 +147,8 @@ impl Selector {
             Simple::Attr { name, .. } => vec![Key::Attr(name.clone())],
             Simple::Tag(n) => vec![Key::Tag(n.to_ascii_lowercase().into())],
             Simple::Link => vec![Key::Attr("href".into())],
-            Simple::Checked => vec![Key::Attr("checked".into()), Key::Attr("selected".into())],
-            Simple::Disabled => vec![Key::Attr("disabled".into())],
+            Simple::Checked => vec![Key::Tag("input".into()), Key::Tag("option".into())],
+            Simple::Disabled => FORM.iter().map(|&t| Key::Tag(t.into())).collect(),
             Simple::PlaceholderShown => vec![Key::Attr("placeholder".into())],
             Simple::Root => vec![Key::Tag("html".into())],
             Simple::Is(l) if !l.is_empty() => {
@@ -173,6 +174,19 @@ pub struct State {
     pub hover: Option<NodeId>,
     pub active: Option<NodeId>,
     pub focus: Option<NodeId>,
+    /// Czy pokazać obrys fokusu: po przejściu klawiaturą i w polach tekstowych.
+    pub focus_visible: bool,
+}
+
+/// Gdzie szukać elementów, które może zmienić stan innego elementu.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Reach {
+    /// Tylko ten sam element.
+    Own,
+    Descendants,
+    /// Rodzeństwo i jego potomkowie.
+    Siblings,
+    Document,
 }
 
 const ID: u32 = 1 << 20;
@@ -390,7 +404,8 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "link" | "any-link" | "-webkit-any-link" => Some(Simple::Link),
             "hover" => Some(Simple::Hover),
             "active" => Some(Simple::Active),
-            "focus" | "focus-visible" => Some(Simple::Focus),
+            "focus" => Some(Simple::Focus),
+            "focus-visible" | "-moz-focusring" => Some(Simple::FocusVisible),
             "focus-within" => Some(Simple::FocusWithin),
             "checked" => Some(Simple::Checked),
             "disabled" => Some(Simple::Disabled),
@@ -495,7 +510,56 @@ impl Selector {
     }
 }
 
+impl Selector {
+    /// Czy wynik zależy od stanu, który zmienia użytkownik: wskazania, fokusu, zaznaczenia lub wpisanego tekstu.
+    pub fn is_dynamic(&self) -> bool {
+        self.parts.iter().flat_map(|p| &p.simples).any(Simple::is_dynamic)
+    }
+
+    /// Jak daleko od `n` sięga zmiana jego stanu. `None`, gdy selektor na pewno jej nie widzi.
+    pub fn reach(&self, doc: &Document, n: NodeId, state: &State) -> Option<Reach> {
+        let mut out = None;
+        for (i, part) in self.parts.iter().enumerate() {
+            let mut dynamic = part.simples.iter().filter(|s| s.is_dynamic()).peekable();
+            if dynamic.peek().is_none() {
+                continue;
+            }
+            let reach = if dynamic.any(Simple::is_remote) {
+                Reach::Document
+            } else if !part.simples.iter().all(|s| s.is_dynamic() || s.matches(doc, n, state)) {
+                continue;
+            } else if i == 0 {
+                Reach::Own
+            } else if self.parts[..i].iter().any(|p| matches!(p.comb, Comb::Next | Comb::Later)) {
+                Reach::Siblings
+            } else {
+                Reach::Descendants
+            };
+            out = out.max(Some(reach));
+        }
+        out
+    }
+}
+
 impl Simple {
+    fn is_dynamic(&self) -> bool {
+        match self {
+            Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown => true,
+            Simple::Not(l) | Simple::Is(l) => l.iter().any(Selector::is_dynamic),
+            Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
+            _ => false,
+        }
+    }
+
+    /// Czy stan może dotyczyć innego elementu niż ten, przy którym stoi warunek.
+    fn is_remote(&self) -> bool {
+        match self {
+            Simple::Not(l) | Simple::Is(l) => l.iter().any(|s| s.is_dynamic() && (s.parts.len() > 1 || s.parts[0].simples.iter().any(Simple::is_remote))),
+            Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
+            _ => false,
+        }
+    }
+
     fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
         let is = |tags: &[&str]| tags.iter().any(|t| doc.is_html(n, t));
         match self {
@@ -535,13 +599,12 @@ impl Simple {
             Simple::Hover => contains(doc, n, state.hover),
             Simple::Active => contains(doc, n, state.active),
             Simple::Focus => state.focus == Some(n),
+            Simple::FocusVisible => state.focus_visible && state.focus == Some(n),
             Simple::FocusWithin => contains(doc, n, state.focus),
-            Simple::Checked => is(&["input"]) && doc.attr(n, "checked").is_some() || is(&["option"]) && doc.attr(n, "selected").is_some(),
-            Simple::Disabled => is(FORM) && doc.attr(n, "disabled").is_some(),
-            Simple::Enabled => is(FORM) && doc.attr(n, "disabled").is_none(),
-            Simple::PlaceholderShown => {
-                is(&["input", "textarea"]) && doc.attr(n, "placeholder").is_some() && doc.attr(n, "value").is_none_or(str::is_empty)
-            }
+            Simple::Checked => is(&["input", "option"]) && doc.is_checked(n),
+            Simple::Disabled => is(FORM) && doc.is_disabled(n),
+            Simple::Enabled => is(FORM) && !doc.is_disabled(n),
+            Simple::PlaceholderShown => doc.is_editable(n) && doc.attr(n, "placeholder").is_some() && doc.value(n).is_empty(),
             Simple::Never => false,
         }
     }

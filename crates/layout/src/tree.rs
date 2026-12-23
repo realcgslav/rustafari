@@ -5,7 +5,7 @@ use rf_css::{
     cascade::blockify,
     style::{Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
 };
-use rf_dom::{Document, NodeData, NodeId, Ns};
+use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use std::rc::Rc;
 
 pub type Id = usize;
@@ -28,6 +28,18 @@ pub enum Kind {
     RowGroup,
     Row,
     Cell { colspan: usize, rowspan: usize },
+}
+
+/// Kontrolka, której część rysuje przeglądarka, a nie CSS strony.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Widget {
+    #[default]
+    None,
+    /// Pole tekstowe w jednym wierszu: przycina tekst i przesuwa go za kursorem.
+    Field,
+    Check { round: bool, on: bool },
+    /// Lista rozwijana ze strzałką.
+    Select,
 }
 
 /// Krawędzie w kolejności: góra, prawo, dół, lewo.
@@ -67,15 +79,19 @@ pub struct Box {
     pub baseline: Option<f32>,
     /// Punktor lub numer poza treścią `<li>`.
     pub marker: Option<Rc<str>>,
+    pub widget: Widget,
     /// Naturalny rozmiar treści: obrazu albo pola formularza.
     pub natural: Option<(f32, f32)>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
 }
 
+#[derive(Default)]
 pub struct Tree {
     pub boxes: Vec<Box>,
     pub root: Id,
+    /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
+    pub(crate) wasted: usize,
 }
 
 impl Tree {
@@ -124,16 +140,22 @@ pub struct Builder<'a> {
 
 pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natural) -> Option<Tree> {
     let html = doc.children(NodeId::ROOT).find(|&n| doc.element_name(n).is_some())?;
-    let mut b = Builder { doc, cascade, state, natural, boxes: Vec::new(), quotes: 0 };
-    let style = b.cascade.style(doc, html, None, state);
-    let mut out = Vec::new();
-    b.element(html, style, &mut out);
-    let root = *out.first()?;
-    let mut tree = Tree { boxes: b.boxes, root };
-    if tree.boxes[root].kind == Kind::Inline {
-        tree.boxes[root].kind = Kind::Lines;
+    let mut tree = Tree::default();
+    tree.root = subtree(&mut tree, doc, cascade, state, natural, html, None)?;
+    if tree.boxes[tree.root].kind == Kind::Inline {
+        tree.boxes[tree.root].kind = Kind::Lines;
     }
     Some(tree)
+}
+
+/// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
+pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: Natural, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), quotes: 0 };
+    let style = b.cascade.style(doc, n, parent, state);
+    let mut out = Vec::new();
+    b.element(n, style, &mut out);
+    tree.boxes = b.boxes;
+    if let [id] = out[..] { Some(id) } else { None }
 }
 
 /// Przenosi wartość z klona stylu, gdy trzeba zmienić pojedyncze pole.
@@ -158,6 +180,7 @@ impl Builder<'_> {
             lines: Vec::new(),
             baseline: None,
             marker: None,
+            widget: Widget::None,
             natural: None,
             intrinsic: None,
         });
@@ -208,33 +231,28 @@ impl Builder<'_> {
     /// Tekst widoczny w polu formularza i czy to podpowiedź. `None` dla zwykłych elementów.
     fn control_text(&self, n: NodeId) -> Option<(String, bool)> {
         let d = self.doc;
-        let kind = d.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
-        let value = d.attr(n, "value");
-        if d.is_html(n, "input") {
-            return Some(match kind.as_str() {
-                "submit" => (value.unwrap_or("Wyślij").to_owned(), false),
-                "reset" => (value.unwrap_or("Resetuj").to_owned(), false),
-                "button" => (value.unwrap_or_default().to_owned(), false),
-                "checkbox" | "radio" | "range" | "color" | "image" => (String::new(), false),
-                "file" => ("Wybierz plik".into(), false),
-                "password" => ("•".repeat(value.unwrap_or_default().chars().count()), false),
-                _ => match value.filter(|v| !v.is_empty()) {
-                    Some(v) => (v.to_owned(), false),
-                    None => (d.attr(n, "placeholder").unwrap_or_default().to_owned(), true),
-                },
-            });
+        let kind = d.control(n).filter(|_| !d.is_html(n, "button"))?;
+        let or = |default: &str| d.attr(n, "value").unwrap_or(default).to_owned();
+        let mut text = match kind {
+            Control::Submit => or("Wyślij"),
+            Control::Reset => or("Resetuj"),
+            Control::Button => or(""),
+            Control::File => "Wybierz plik".into(),
+            Control::Select if d.is_listbox(n) => return None,
+            Control::Select => d.selected(n).map(|o| d.label(o)).unwrap_or_default(),
+            Control::Check | Control::Radio | Control::Range | Control::Color | Control::Image | Control::Hidden => return Some((String::new(), false)),
+            Control::Password => "•".repeat(d.value(n).chars().count()),
+            Control::Text | Control::TextArea => d.value(n).into_owned(),
+        };
+        let hint = d.is_editable(n) && text.is_empty();
+        if hint {
+            text = d.attr(n, "placeholder").unwrap_or_default().to_owned();
         }
-        if d.is_html(n, "textarea") {
-            let t = d.text_content(n);
-            return Some(if t.is_empty() { (d.attr(n, "placeholder").unwrap_or_default().to_owned(), true) } else { (t, false) });
+        // Znak zerowej szerokości daje pustemu polu i pustemu ostatniemu wierszowi linię bazową i miejsce na kursor.
+        if text.is_empty() || text.ends_with('\n') {
+            text.push('\u{200B}');
         }
-        if d.is_html(n, "select") && d.attr(n, "multiple").is_none() {
-            let options: Vec<_> = d.descendants(n).filter(|&o| d.is_html(o, "option")).collect();
-            let chosen = options.iter().rfind(|&&o| d.attr(o, "selected").is_some()).or(options.first());
-            let label = chosen.map(|&o| d.text_content(o).split_whitespace().collect::<Vec<_>>().join(" "));
-            return Some((label.unwrap_or_default(), false));
-        }
-        None
+        Some((text, hint))
     }
 
     fn pseudo(&mut self, n: NodeId, which: Pseudo, own: &Rc<Style>, out: &mut Vec<Id>) {
@@ -313,11 +331,17 @@ impl Builder<'_> {
         // Szerokość pola tekstowego zależy od liczby znaków, jak w Chrome.
         let ch = style.font_size * 0.5;
         self.boxes[id].natural = match tag {
-            "input" if !matches!(d.attr(n, "type").unwrap_or("text"), "submit" | "button" | "reset" | "checkbox" | "radio" | "file" | "image") => {
+            "input" if matches!(d.control(n), Some(Control::Text | Control::Password | Control::Range | Control::Color)) => {
                 Some((num("size").map_or(149.0, |s| s * ch + ch), 0.0))
             }
             "textarea" => Some((num("cols").unwrap_or(20.0) * style.font_size * 0.6 + 16.0, num("rows").unwrap_or(2.0) * (style.font_size * 1.15).round())),
             _ => None,
+        };
+        self.boxes[id].widget = match d.control(n) {
+            Some(Control::Text | Control::Password) => Widget::Field,
+            Some(k @ (Control::Check | Control::Radio)) if style.native => Widget::Check { round: k == Control::Radio, on: d.is_checked(n) },
+            Some(Control::Select) if style.native && !d.is_listbox(n) => Widget::Select,
+            _ => Widget::None,
         };
     }
 
@@ -440,7 +464,7 @@ impl Builder<'_> {
     }
 
     fn view<T>(&mut self, f: impl FnOnce(&Tree) -> T) -> T {
-        let tree = Tree { boxes: std::mem::take(&mut self.boxes), root: 0 };
+        let tree = Tree { boxes: std::mem::take(&mut self.boxes), ..Tree::default() };
         let r = f(&tree);
         self.boxes = tree.boxes;
         r

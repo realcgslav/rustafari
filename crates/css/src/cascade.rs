@@ -2,13 +2,17 @@
 
 use crate::{
     lexer::{Lexer, Token},
-    selector::{self, Ancestors, Key, Pseudo, Selector, State},
+    selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State},
     sheet::{self, Sheet},
     style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Style, Vars},
     values::Units,
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Quirks};
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -69,7 +73,25 @@ struct Hit {
 }
 
 /// Klucz współdzielenia: rodzic, trafione reguły i style zapisane w samym elemencie.
-type ShareKey = (*const Style, Vec<u64>, String);
+type ShareKey = (Same, Vec<u64>, String);
+
+/// Styl porównywany po adresie. Trzyma go przy życiu, więc adres nie trafi do innego stylu.
+#[derive(Clone)]
+struct Same(Rc<Style>);
+
+impl PartialEq for Same {
+    fn eq(&self, o: &Same) -> bool {
+        Rc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl Eq for Same {}
+
+impl Hash for Same {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        h.write_usize(Rc::as_ptr(&self.0) as usize);
+    }
+}
 
 pub struct Cascade {
     /// Liczba arkuszy przeglądarki na początku listy.
@@ -78,6 +100,8 @@ pub struct Cascade {
     sheets: Vec<Rc<Sheet>>,
     /// Osobno dla elementów i dla każdego pseudoelementu, bo tych reguł jest niewiele.
     index: FastMap<Option<Pseudo>, Index>,
+    /// Selektory zależne od stanu, np. z `:hover`. Zwykle jest ich niewiele.
+    dynamic: Vec<Entry>,
     /// Filtry przodków na bieżącej ścieżce w drzewie: element i filtr dla jego dzieci.
     path: Vec<(NodeId, Ancestors)>,
     layer_rank: Vec<Vec<u32>>,
@@ -109,6 +133,7 @@ impl Cascade {
             own: own as u32,
             sheets,
             index: FastMap::default(),
+            dynamic: Vec::new(),
             path: Vec::new(),
             viewport,
             root_font_size: 16.0,
@@ -128,9 +153,47 @@ impl Cascade {
                 for (i, sel) in rule.selectors.iter().enumerate() {
                     let entry = Entry { sheet: si as u32, rule: ri as u32, selector: i as u32 };
                     self.index.entry(sel.pseudo).or_default().add(sel, entry);
+                    if sel.is_dynamic() {
+                        self.dynamic.push(entry);
+                    }
                 }
             }
         }
+    }
+
+    /// Trafienia selektorów zależnych od stanu w zasięgu elementów `touched`. Różnica trafień sprzed zmiany
+    /// i po niej mówi dokładnie, które elementy zmieniły reguły, więc resztą strony nie trzeba się zajmować.
+    pub fn dynamic_hits(&self, doc: &Document, touched: &[NodeId], state: &State) -> Vec<(u32, NodeId)> {
+        let mut out = Vec::new();
+        for (i, e) in self.dynamic.iter().enumerate() {
+            let sel = &self.sheets[e.sheet as usize].rules[e.rule as usize].selectors[e.selector as usize];
+            let mut test = |n: NodeId| {
+                if doc.element_name(n).is_some() && sel.matches(doc, n, state) {
+                    out.push((i as u32, n));
+                }
+            };
+            for &n in touched {
+                match sel.reach(doc, n, state) {
+                    None => {}
+                    Some(Reach::Own) => test(n),
+                    Some(Reach::Descendants) => doc.descendants(n).for_each(&mut test),
+                    Some(Reach::Siblings) => doc.descendants(doc.parent(n).unwrap_or(n)).for_each(&mut test),
+                    Some(Reach::Document) => {
+                        doc.descendants(NodeId::ROOT).for_each(&mut test);
+                        break;
+                    }
+                }
+            }
+        }
+        out.sort_unstable_by_key(|h| (h.0, h.1.index()));
+        out.dedup();
+        out
+    }
+
+    /// Zapomina policzone style. Zostają tylko te, których używa układ strony.
+    pub fn forget(&mut self) {
+        self.shared = FastMap::default();
+        self.path.clear();
     }
 
     /// Filtr przodków elementu. Przy przejściu w głąb drzewa kosztuje jeden krok.
@@ -211,8 +274,7 @@ impl Cascade {
         let parent = parent.unwrap_or(&self.root).clone();
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };
         let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
-        // Rodzic w kluczu żyje, bo sam jest w `shared` albo jest korzeniem, więc adres się nie powtórzy.
-        let key: ShareKey = (Rc::as_ptr(&parent), rules, own);
+        let key: ShareKey = (Same(parent.clone()), rules, own);
         if let Some(s) = self.shared.get(&key) {
             return Some(s.clone());
         }
