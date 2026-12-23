@@ -20,7 +20,23 @@ pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     Sheet { slot: u32, url: Url, css: String },
-    Image { url: String, pixels: Option<Arc<Pixels>> },
+    Image { url: String, image: Option<Raw> },
+}
+
+/// Obraz tuż po pobraniu. Scena z SVG powstaje na głównym wątku, bo potrzebuje fontów.
+pub enum Raw {
+    Pixels(Arc<Pixels>),
+    Svg(String),
+}
+
+/// Obraz zapisany w samym adresie `data:`.
+pub fn embedded(url: &str) -> Option<Raw> {
+    let url = Url::parse(url).filter(|u| u.scheme == "data")?;
+    raw(&Client::default().get(&url).ok()?)
+}
+
+fn raw(r: &Response) -> Option<Raw> {
+    if rf_svg::detect(&r.body) { Some(Raw::Svg(decode(r, false))) } else { pixels(&r.body).map(|p| Raw::Pixels(Arc::new(p))) }
 }
 
 pub enum Job {
@@ -98,7 +114,7 @@ fn work(s: &Shared, tx: &Sender<Event>) {
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
             }
-            Job::Image(url) => Done::Image { pixels: ok(&url).and_then(|r| pixels(&r.body)).map(Arc::new), url: url.to_string() },
+            Job::Image(url) => Done::Image { image: ok(&url).and_then(|r| raw(&r)), url: url.to_string() },
         };
         if tx.send(Event { page, done }).is_err() {
             return;
