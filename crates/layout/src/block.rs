@@ -12,6 +12,24 @@ use rf_text::Fonts;
 use rf_dom::{Control, Document};
 use std::{collections::HashMap, rc::Rc};
 
+/// Szerokość elementów pływających stojących obok siebie, z lewej i z prawej.
+#[derive(Default)]
+pub(crate) struct FloatRow([f32; 2]);
+
+impl FloatRow {
+    /// Dokłada element i podaje szerokość całego rzędu. `clear` zaczyna swoją stronę od nowa.
+    pub(crate) fn add(&mut self, s: &Style, w: f32) -> f32 {
+        if matches!(s.clear, Clear::Left | Clear::Both) {
+            self.0[0] = 0.0;
+        }
+        if matches!(s.clear, Clear::Right | Clear::Both) {
+            self.0[1] = 0.0;
+        }
+        self.0[(s.float == Float::Right) as usize] += w;
+        self.0[0] + self.0[1]
+    }
+}
+
 pub struct Layout<'a> {
     pub tree: Tree,
     pub fonts: &'a Fonts,
@@ -208,6 +226,16 @@ impl Layout<'_> {
         self.border_size(id, &b.style.height, base, b.border.v() + b.padding.v())
     }
 
+    /// Szerokość ze znanej wysokości i `aspect-ratio`. Obrazy liczy osobno `replaced_size`.
+    pub(crate) fn width_from_ratio(&self, id: Id, base_h: Option<f32>) -> Option<f32> {
+        let b = &self.tree.boxes[id];
+        let r = b.style.aspect_ratio.filter(|_| b.kind != Kind::Replaced)?;
+        let (border, padding, _) = self.edges(id, 0.0);
+        let tall = border.v() + padding.v();
+        let h = self.border_size(id, &b.style.height, base_h, tall)?;
+        Some(if b.style.border_box { h * r } else { (h - tall) * r + border.h() + padding.h() })
+    }
+
     // --- Szerokości wynikające z treści ---
 
     /// Najmniejsza i największa szerokość obramowania z pominięciem `width`.
@@ -236,7 +264,7 @@ impl Layout<'_> {
             Kind::Grid => self.grid_intrinsic(id),
             Kind::Table => self.table_intrinsic(id),
             _ => {
-                let (mut min, mut max, mut floats) = (0.0f32, 0.0f32, 0.0f32);
+                let (mut min, mut max, mut floats) = (0.0f32, 0.0f32, FloatRow::default());
                 for c in self.tree.boxes[id].children.clone() {
                     if self.tree.is_out_of_flow(c) {
                         continue;
@@ -244,10 +272,9 @@ impl Layout<'_> {
                     let (a, b) = self.outer_intrinsic(c);
                     min = min.max(a);
                     if self.tree.is_float(c) {
-                        floats += b;
-                        max = max.max(floats);
+                        max = max.max(floats.add(&self.tree.boxes[c].style, b));
                     } else {
-                        floats = 0.0;
+                        floats = FloatRow::default();
                         max = max.max(b);
                     }
                 }
@@ -269,9 +296,10 @@ impl Layout<'_> {
             Some(w) => (w, w),
             None => {
                 let (a, b) = self.intrinsic(id);
-                match s.width {
-                    Size::MinContent => (a, a),
-                    Size::MaxContent => (b, b),
+                match (&s.width, self.width_from_ratio(id, None)) {
+                    (Size::MinContent, _) => (a, a),
+                    (Size::MaxContent, _) => (b, b),
+                    (Size::Auto, Some(w)) => (w, w),
                     _ => (a, b),
                 }
             }
@@ -677,7 +705,7 @@ impl Layout<'_> {
             self.replaced_size(id, Some(base_w), base_h).0
         } else {
             let margin = self.tree.boxes[id].margin.h();
-            let ratio = self.tree.boxes[id].style.aspect_ratio.and_then(|r| self.specified_height(id, base_h).map(|h| h * r));
+            let ratio = self.width_from_ratio(id, base_h);
             let w = self.specified_width(id, base_w).or(ratio).unwrap_or_else(|| self.fit_content(id, base_w - margin));
             self.clamp_width(id, w, base_w)
         };
@@ -752,14 +780,21 @@ impl Layout<'_> {
         (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
         let (x, y) = (b.x, b.y);
         let mut lines = std::mem::take(&mut b.lines);
+        let content = (0.0, 0.0, b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
+        let mut moved = HashMap::new();
+        if b.kind == Kind::Lines {
+            self.inline_shifts(id, (0.0, 0.0), content, &mut moved);
+        }
         for l in &mut lines {
             l.y += y;
             for f in &mut l.frags {
-                if let Frag::Text { x: fx, y: fy, .. } | Frag::Box { x: fx, y: fy, .. } = f {
-                    (*fx, *fy) = (*fx + x, *fy + y);
+                if let Frag::Text { x: fx, y: fy, owner, .. } | Frag::Box { x: fx, y: fy, owner, .. } = f {
+                    let (dx, dy) = moved.get(owner).copied().unwrap_or_default();
+                    (*fx, *fy) = (*fx + x + dx, *fy + y + dy);
                 }
             }
         }
+        let b = &mut self.tree.boxes[id];
         b.lines = lines;
         let positioned = s.position != Position::Static || s.transform.is_some();
         let cb = if positioned {
@@ -773,11 +808,30 @@ impl Layout<'_> {
             for c in kids {
                 // Element śródliniowy z `position: relative` też bywa punktem odniesienia.
                 let area = self.inline_containing_block(id, c).unwrap_or(cb);
-                self.finish(c, (x, y), area, false);
+                let (dx, dy) = moved.get(&c).copied().unwrap_or_default();
+                self.finish(c, (x + dx, y + dy), area, false);
             }
         } else {
             for c in self.tree.boxes[id].children.clone() {
                 self.finish(c, (x, y), cb, positioned);
+            }
+        }
+    }
+
+    /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`.
+    fn inline_shifts(&self, id: Id, by: (f32, f32), cb: (f32, f32, f32, f32), out: &mut HashMap<Id, (f32, f32)>) {
+        for &c in &self.tree.boxes[id].children {
+            let mut by = by;
+            let inline = self.tree.boxes[c].kind == Kind::Inline;
+            if inline {
+                let own = self.relative_shift(c, cb);
+                by = (by.0 + own.0, by.1 + own.1);
+            }
+            if by != (0.0, 0.0) {
+                out.insert(c, by);
+            }
+            if inline {
+                self.inline_shifts(c, by, cb, out);
             }
         }
     }
@@ -824,7 +878,7 @@ impl Layout<'_> {
         let margin = self.tree.boxes[id].margin;
         let auto = auto_margins(&s);
         let replaced = self.tree.boxes[id].kind == Kind::Replaced;
-        let ratio = s.aspect_ratio.and_then(|r| self.specified_height(id, Some(ch)).map(|h| h * r));
+        let ratio = self.width_from_ratio(id, Some(ch));
         let w = match (self.specified_width(id, cw).or(ratio), left, right) {
             _ if replaced => self.replaced_size(id, Some(cw), Some(ch)).0,
             (Some(w), ..) => w,

@@ -74,6 +74,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6455 z 7696 (84%) | ujemne marginesy i elementy pływające obok niełamliwego tekstu |
 | 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
 | 24.12.2026 | 6465 z 7696 (84%) | kontrolki formularzy, cieniowane ramki, tryb zgodności, `<picture>` |
+| 24.12.2026 | 6475 z 7696 (84%) | przesuwanie elementów w wierszu, proporcje, szerokość elementów pływających |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -82,10 +83,10 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
 | Hacker News | 731 | 99,3% | 99,3% |
-| Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
-| MDN, `display` | 1 848 | 69,9% | 98,9% |
+| Wikipedia, „Polska” | 17 174 | 28,5% | 98,9% |
+| MDN, `display` | 1 848 | 99,1% | 99,6% |
 
-*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM i poprawce `:has()`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
+*Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM, poprawce `:has()` i szerokości liczonej z `aspect-ratio`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
 **W toku:** podpięcie gotowego silnika JavaScript do stron.
 
