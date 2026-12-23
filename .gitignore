@@ -2,3 +2,4 @@
 *.png
 !tests/**/*.png
 !/docs/*.png
+/.claude
