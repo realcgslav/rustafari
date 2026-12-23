@@ -78,7 +78,27 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
-Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
+Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, pismem pionowym i kolumnami. Celem jest wynik wyższy niż u obu.
+
+| Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
+|---|---|---|---|---|
+| **Całość CSS** | 24 466 | **45,3%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 84,2% | 97,9% | 97,7% |
+| `css-grid` | 1856 | 32,0% | 52,7% | 51,1% |
+| `css-text` | 1585 | 50,7% | 80,4% | 75,6% |
+| `css-break` | 1236 | 11,6% | 85,4% | 50,2% |
+| `css-writing-modes` | 1173 | 18,6% | 96,6% | 97,8% |
+| `css-flexbox` | 1030 | 64,8% | 98,9% | 92,0% |
+| `css-ui` | 965 | 7,8% | 98,2% | 95,9% |
+| `css-transforms` | 798 | 56,8% | 99,0% | 98,7% |
+| `css-overflow` | 773 | 21,7% | 56,3% | 41,1% |
+| `css-sizing` | 618 | 37,9% | 89,6% | 79,0% |
+| `css-backgrounds` | 584 | 61,6% | 82,4% | 94,3% |
+| `css-gaps` | 583 | 2,9% | 61,6% | 8,1% |
+
+*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z podobną tolerancją. Testy ze skryptami liczą się nam jako porażki.*
+
+Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|

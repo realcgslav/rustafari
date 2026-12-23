@@ -480,6 +480,14 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Wynik:** na swoim miejscu jest 99,1% elementów MDN, a było 69,9%. Wikipedia bez własnego błędu: 98,9% zamiast 98,4%. WPT: 6475 zamiast 6465, zero regresji.
 - **Pułapka:** uproszczona strona z obrazkiem we flexie pokazywała 1 px różnicy i prowadziła w złą stronę. Pomogło dopiero przejście po przodkach elementu na prawdziwej stronie.
 
+## 46. Wspólna tablica wyników z Chrome i Firefoksem
+
+- **Pomysł:** wpt.fyi publikuje wynik każdego testu dla każdej przeglądarki. Wystarczy uruchomić te same testy u siebie i połączyć listy.
+- **Wynik:** 24 466 testów obrazowych CSS: Rustafari 45,3%, Chrome 159 86,9%, Firefox 162 81,2%. Nasz przebieg trwa 45 s.
+- **Czego brakuje najbardziej:** skrypty (2871 testów, które oba silniki przechodzą, a my nie), pismo pionowe (1067), kolumny i dzielenie na strony (721).
+- **Gdzie można wygrać:** Chrome 159 nie przechodzi 870 testów `grid-lanes`, 304 `line-clamp` i 158 dzielenia siatki. Tam nie trzeba gonić, tylko zrobić to pierwszym.
+- **Zastrzeżenie:** tolerancja naszego narzędzia nie jest identyczna z oficjalną, więc różnice rzędu 1% nic nie znaczą.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
