@@ -283,6 +283,9 @@ impl Page {
         if let Some(l) = loader {
             self.request_fonts(&own, l);
         }
+        if !self.loading() {
+            own.forget_words();
+        }
         self.fonts = Some(own);
     }
 

@@ -3,7 +3,7 @@
 //! O potrzebie pobrania decyduje sam shaping: font zamawia pierwszy znak, który miałby nim być napisany.
 //! Dzięki temu osobne przeszukiwanie stylów i tekstu jest zbędne.
 
-use crate::{Data, Face, Spec, System};
+use crate::{Data, Face, Run, Spec, System};
 use std::{
     collections::HashMap,
     rc::Rc,
@@ -118,14 +118,38 @@ pub(crate) struct Web {
     matches: Vec<Match>,
     /// Ostatnio użyty wpis z `matches`. Kolejne pytania zwykle dotyczą tego samego.
     recent: usize,
+    /// Złożone już słowa według wpisu z `matches` i rozmiaru. Strona w trakcie ładowania układa się wiele razy.
+    words: HashMap<(usize, u32), HashMap<Box<str>, Vec<Run>>>,
 }
 
 impl Web {
     pub fn set_faces(&mut self, faces: Vec<WebFace>) {
         if faces != self.faces {
             self.faces = faces;
-            self.matches.clear();
+            self.forget();
             self.built.clear();
+        }
+    }
+
+    fn forget(&mut self) {
+        self.matches.clear();
+        self.words.clear();
+    }
+
+    pub fn forget_words(&mut self) {
+        self.words = HashMap::new();
+    }
+
+    pub fn word(&mut self, text: &str, spec: &Spec, sys: &mut System) -> Option<Vec<Run>> {
+        self.matched(spec, sys);
+        self.words.get(&(self.recent, spec.size.to_bits()))?.get(text).cloned()
+    }
+
+    /// Zapamiętuje słowo ułożone przed chwilą dla tego samego opisu.
+    pub fn remember(&mut self, text: &str, size: f32, runs: &[Run]) {
+        // Tekst czekający na font zmieni się, gdy minie czas.
+        if !runs.iter().any(|r| r.face.hidden) {
+            self.words.entry((self.recent, size.to_bits())).or_default().insert(text.into(), runs.to_vec());
         }
     }
 
@@ -137,7 +161,7 @@ impl Web {
         if let Some(l) = self.data.get_mut(url) {
             let took = if let Load::Waiting(since) = l { since.elapsed() } else { Duration::ZERO };
             *l = data.map_or(Load::Failed, |d| Load::Ready(Arc::new(d), took));
-            self.matches.clear();
+            self.forget();
         }
     }
 

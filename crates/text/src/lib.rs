@@ -241,6 +241,11 @@ impl Fonts {
         self.web.borrow_mut().loaded(url, data);
     }
 
+    /// Zwalnia pamięć złożonych słów. Przydaje się tylko w trakcie ładowania, gdy strona układa się wiele razy.
+    pub fn forget_words(&self) {
+        self.web.borrow_mut().forget_words();
+    }
+
     /// Czy jakiś font jest jeszcze w drodze.
     pub fn waiting(&self) -> bool {
         self.web.borrow().waiting()
@@ -277,6 +282,9 @@ impl Fonts {
 
     fn try_shape(&self, text: &str, spec: &Spec) -> Option<Vec<Run>> {
         let (sys, web) = (&mut *self.sys.borrow_mut(), &mut *self.web.borrow_mut());
+        if let Some(runs) = web.word(text, spec, sys) {
+            return Some(runs);
+        }
         let faces = web.matching(spec, sys);
         let mut spans: Vec<(usize, Rc<Face>, Script)> = Vec::new();
         for (i, c) in text.char_indices() {
@@ -327,6 +335,7 @@ impl Fonts {
             }
             runs.push(Run { face: face.clone(), glyphs });
         }
+        web.remember(text, spec.size, &runs);
         Some(runs)
     }
 
