@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="pl"><title>Strona testowa</title>
+<style>
+body { font: 16px/1.5 system-ui; margin: 20px; width: 700px }
+#gora { position: sticky; top: 0; background: #ffe9a8; padding: 4px 8px }
+a.guzik { display: inline-block; padding: 4px 12px; background: #dde; border-radius: 6px }
+a.guzik:hover { background: #335; color: #fff }
+.ik { color: #00f } .ik:hover { color: #0a0 }
+#menu ul { display: none } #menu:hover ul { display: block }
+#pudlo { height: 90px; width: 300px; overflow: auto; border: 1px solid #888 }
+fieldset { margin: 8px 0 }
+</style>
+<div id=gora>Pasek przyklejony</div>
+<p id=tekst>Zażółć <b id=gruby>gęślą</b> jaźń, a potem idź na <a id=dalej href="/dalej">następną stronę</a> albo <a id=kotwica href="#dol">na dół</a>.</p>
+<p id=drugi>Drugi akapit do zaznaczania.</p>
+<form id=f action="/wynik">
+<input id=imie name=imie placeholder="Imię"> <input id=haslo type=password name=haslo>
+<fieldset><legend>Wybór</legend>
+<label id=lz><input id=zgoda type=checkbox name=zgoda> Zgoda</label>
+<input id=r1 type=radio name=kolor value=czerwony checked> <input id=r2 type=radio name=kolor value=zielony>
+<select id=lista name=miasto><option value=krk>Kraków<option value=waw>Warszawa<option value=gda disabled>Gdańsk<option value=poz>Poznań</select>
+</fieldset>
+<textarea id=opis name=opis rows=3 cols=30></textarea>
+<button id=wyslij name=przycisk value=ok>Wyślij</button> <input id=czysc type=reset value="Wyczyść">
+</form>
+<form id=p method=post action="/post"><input id=tresc name=tresc required><button id=pwyslij>POST</button></form>
+<form action="file:///etc/passwd"><button id=zly>Plik</button></form>
+<p><a class=guzik id=guzik href="/dalej">Przycisk</a> <a id=plik href="file:///etc/passwd">plik</a>
+<a id=ikona class=ik href="/dalej"><svg id=rys width=40 height=20><rect width=40 height=20 fill=currentColor /></svg></a>
+<div id=menu>Menu<ul><li>Pozycja</ul></div>
+<div id=pudlo><p>Pierwszy wiersz pudełka<p>Drugi<p>Trzeci<p>Czwarty<p id=ostatni>Ostatni wiersz</div>
+<div style="height: 1500px"></div>
+<h2 id=dol>Dół strony</h2><p>Gęślą raz jeszcze.</p>
+</html>

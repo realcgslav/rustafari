@@ -1,0 +1,104 @@
+//! Po przeliczeniu fragmentu strona musi wyglądać tak samo jak po ułożeniu jej od nowa.
+
+use rf_css::{Cascade, Sheet, State};
+use rf_dom::{Document, NodeId};
+use rf_layout::{Change, Frag, Kind, Tree, Update, layout, relayout, restyle};
+use rf_text::Fonts;
+use std::rc::Rc;
+
+fn by_id(doc: &Document, id: &str) -> NodeId {
+    doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id)).unwrap()
+}
+
+/// Położenia i kolory pudełek w kolejności drzewa.
+fn picture(t: &Tree) -> Vec<String> {
+    fn walk(t: &Tree, id: usize, out: &mut Vec<String>) {
+        let b = &t.boxes[id];
+        let r = |v: f32| (v * 10.0).round() / 10.0;
+        let place = if matches!(b.kind, Kind::Text(_) | Kind::Inline | Kind::Break) { String::new() } else { format!("{} {} {} {}", r(b.x), r(b.y), r(b.w), r(b.h)) };
+        out.push(format!("{:?} {place} {:?} {:?}", b.kind, b.style.color, b.widget));
+        for f in b.lines.iter().flat_map(|l| &l.frags) {
+            match f {
+                Frag::Text { x, y, w, .. } => out.push(format!("tekst {} {} {}", r(*x), r(*y), r(*w))),
+                Frag::Box { x, y, w, h, .. } => out.push(format!("część {} {} {} {}", r(*x), r(*y), r(*w), r(*h))),
+                Frag::Atomic(a) => assert!(b.children.contains(a) || !b.children.is_empty(), "część wskazuje na odcięte pudełko"),
+            }
+        }
+        for r in t.rules.get(&id).into_iter().flatten() {
+            out.push(format!("linia {} {} {} {} {:?}", r.x, r.y, r.w, r.h, r.color));
+        }
+        out.push(format!("znak {:?}", b.marker));
+        b.children.iter().for_each(|&c| walk(t, c, out));
+    }
+    let mut out = Vec::new();
+    walk(t, t.root, &mut out);
+    out
+}
+
+/// Najeżdża na `#x`. Zwraca rodzaj zmiany i czy obyło się bez układania całej strony.
+#[track_caller]
+fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
+    thread_local!(static FONTS: Fonts = Fonts::system());
+    let doc = rf_html::parse(&format!("<!doctype html><body>{body}"));
+    let css = format!("body{{margin:0;font:10px/20px Arial}} {css}");
+    let cascade = || Cascade::new(vec![Rc::new(Sheet::parse(css.clone()))], (800.0, 600.0), doc.quirks);
+    let natural = |_: NodeId| None;
+    let (x, off) = (by_id(&doc, "x"), State::default());
+    let on = State { hover: Some(x), ..off };
+    FONTS.with(|fonts| {
+        let mut c = cascade();
+        let mut tree = layout(&doc, &mut c, &off, fonts, &natural).unwrap();
+        let mut last = (vec![], true);
+        // Tam i z powrotem, bo druga zmiana trafia już na podmienione pudełka.
+        for (from, to) in [(off, on), (on, off), (off, on)] {
+            let touched: Vec<NodeId> = [x].into_iter().chain(doc.ancestors(x)).collect();
+            let (a, b) = (c.dynamic_hits(&doc, &touched, &from), c.dynamic_hits(&doc, &touched, &to));
+            let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.1).collect();
+            let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural };
+            let changes = restyle(&mut tree, &mut u, &nodes);
+            let local = changes.iter().all(|ch| if let Change::Layout(n) = ch { relayout(&mut tree, &mut u, *n) } else { true });
+            let fresh = layout(&doc, &mut cascade(), &to, fonts, &natural).unwrap();
+            if !local {
+                tree = fresh;
+            } else {
+                let (a, b) = (picture(&tree), picture(&fresh));
+                assert_eq!(a.len(), b.len(), "{changes:?} {nodes:?}\n{css}\n{body}");
+                a.iter().zip(&b).for_each(|(a, b)| assert_eq!(a, b, "{css}\n{body}"));
+            }
+            last = (changes, local);
+        }
+        last
+    })
+}
+
+#[test]
+fn malowanie_bez_ukladu() {
+    assert_eq!(hover("a:hover{color:red;text-decoration:none}", "<p>a <a id=x href=y>b <b>c</b></a> d"), (vec![Change::Paint], true));
+    assert_eq!(hover(".r:hover b{background:red}", "<div class=r><i id=x>x</i> <b>y</b></div>"), (vec![Change::Paint], true));
+    assert_eq!(hover("a:hover{color:red} a{color:red}", "<a id=x>b</a>").0, [Change::None]);
+    assert_eq!(hover("a:hover::before{color:red} a::before{content:'- '}", "<div style='display:flex'><a id=x>b</a>luzem</div>").0, [Change::Paint]);
+}
+
+#[test]
+fn uklad_fragmentu() {
+    // Rozwijane menu: lista wyjęta z przepływu nie zmienia rozmiaru paska.
+    let menu = ".m{display:flex;height:40px} li{position:relative;list-style:none} ul ul{display:none;position:absolute;top:30px;left:5px} li:hover>ul{display:block}";
+    let html = "<ul class=m><li id=x>Menu<ul><li>Jeden<li>Dwa</ul><li>Obok</ul><p>dalej";
+    let (changes, local) = hover(menu, html);
+    assert!(matches!(changes[..], [Change::Layout(_)]) && local, "{changes:?} {local}");
+    // Zmiana w pudełku o stałym rozmiarze, które leży w wierszu i ma przesunięcie.
+    let boxed = ".b{display:inline-block;width:90px;height:50px;overflow:hidden;position:relative;top:7px;left:3%} .b:hover i{font-size:20px}";
+    assert!(hover(boxed, "<p>tekst <span class=b id=x>a <i>b c d</i></span> dalej</p>").1);
+    // Element z `position: absolute` może urosnąć, bo nikogo nie rozpycha.
+    assert!(hover("#x{position:absolute;right:10px;top:5px} #x:hover{padding:9px}", "<p style='position:relative'>abc<b id=x>tekst</b>").1);
+    // Rosnący akapit przesuwa resztę strony, więc trzeba ułożyć całość.
+    assert!(!hover("p:hover{font-size:30px}", "<p id=x>a<p>b").1);
+    // Numer punktu zależy od wcześniejszych, więc nie da się go policzyć z samego elementu.
+    hover("li:hover{padding:3px} ol{width:200px;height:90px;overflow:hidden}", "<ol><li>a<li>b<li id=x>c</ol>");
+    hover("li{overflow:hidden;height:30px} li:hover b{font-size:15px}", "<ol><li>a<li id=x><b>c</b></ol>");
+    // Wspólne krawędzie tabeli: zmiana koloru i układ całej tabeli w pudełku o stałym rozmiarze.
+    let table = "div{width:200px;height:100px;overflow:hidden} table{border-collapse:collapse} td{border:2px solid blue}";
+    let html = "<div><table><tr><td id=x>a<td>b</table></div>";
+    assert!(hover(&format!("{table} td:hover{{border-color:red}}"), html).1);
+    assert!(hover(&format!("{table} td:hover{{font-size:20px}}"), html).1);
+}

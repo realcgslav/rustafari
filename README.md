@@ -67,6 +67,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6323 z 7698 (82%) | wspólne krawędzie tabel (`border-collapse`) od nowa |
 | 23.12.2026 | 6355 z 7698 (83%) | SVG i maski CSS |
 | 23.12.2026 | 6364 z 7698 (83%) | `em` w wysokości wiersza, kerning między elementami, `round()`, wysokość komórek |
+| 23.12.2026 | 6365 z 7698 (83%) | formularze, karty, zaznaczanie, przewijane obszary |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -75,12 +76,12 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
 | Hacker News | 731 | 94,7% | 97,9% |
-| Wikipedia, „Polska” | 17 174 | 28,6% | 98,4% |
+| Wikipedia, „Polska” | 17 174 | 28,7% | 98,4% |
 | MDN, `display` | 1 848 | 4,3% | 48,4% |
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. MDN psuje głównie brak Shadow DOM i fontów ze strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** silnik JavaScript, fonty ze stron i ciasteczka, formularze i karty.
+**W toku:** silnik JavaScript, fonty ze stron i ciasteczka.
 
 ## Co już jest
 
@@ -90,14 +91,16 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Sieć:** HTTP/1.1 z TLS, przekierowania, gzip.
-- **Okno:** pasek adresu z wyszukiwaniem, historia, odnośniki, przewijanie. Pasek to strona HTML rysowana tym samym silnikiem.
+- **Formularze:** pola tekstowe, pola wyboru, listy i przyciski, wysyłanie metodą GET.
+- **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
+- **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
 - JavaScriptu, więc wiele nowoczesnych stron będzie pustych lub niepełnych
 - filtrów, animacji i `foreignObject` w SVG oraz fontów pobieranych ze stron
 - Shadow DOM
-- formularzy, zaznaczania tekstu, schowka, ciasteczek i kart
+- ciasteczek, formularzy wysyłanych metodą POST i przesyłania plików
 
 ## Pierwsze pomiary
 
@@ -107,7 +110,9 @@ Jeden komputer, okno 1280×800, bez porównania z innymi przeglądarkami:
 |---|---|
 | Kolejna klatka (Hacker News, MDN, Wikipedia, onet) | 0,5–3 ms |
 | Artykuł „Polska” z Wikipedii, z siecią i obrazkami | 3,0 s |
-| Pamięć (PSS) z tym artykułem | 132 MB, do poprawy |
+| Pamięć (PSS) z tym artykułem | 132 MB w oknie, 108 MB bez okna |
+| Ta sama karta po 30 s w tle | 39 MB razem z przeglądarką |
+| Zmiana wyglądu odnośnika pod myszą na tej stronie | 15–17 ms |
 
 ## Uruchomienie
 

@@ -71,7 +71,8 @@ struct Item {
 
 impl Layout<'_> {
     /// Dzieli zawartość kontenera na kawałki. Wynik nie zależy od szerokości.
-    fn pieces(&self, id: Id) -> Pieces {
+    /// W pudełkach zostaje tekst taki, jaki widać, bo do niego odnoszą się numery klastrów w glifach.
+    fn pieces(&mut self, id: Id) -> Pieces {
         enum Ev {
             Item(Item),
             Piece(Piece, bool),
@@ -132,6 +133,14 @@ impl Layout<'_> {
         let mut allowed = vec![false; text.len() + 1];
         for ((i, _), (_, boundary)) in text.char_indices().zip(analyze(text.chars())) {
             allowed[i] = matches!(boundary, Boundary::Line | Boundary::Mandatory);
+        }
+        for ev in &events {
+            if let Ev::Item(Item { owner, range, .. }) = ev
+                && let Kind::Text(t) = &mut self.tree.boxes[*owner].kind
+                && **t != text[range.clone()]
+            {
+                *t = text[range.clone()].into();
+            }
         }
         // Kerning działa też przez granicę elementu, np. w `<a>Odry</a>.`, o ile font jest ten sam i nic ich nie rozsuwa.
         let mut joined = vec![false; events.len()];
@@ -486,7 +495,8 @@ impl Layout<'_> {
         };
         let mut extent = leading(container.line_height_px(root.line_height()), &root);
         let has_content = pieces.iter().any(|p| match p {
-            Piece::Text { w, space, .. } => *w > *space || *w > 0.0,
+            // Znak zerowej szerokości też jest treścią. Pusty jest tylko wiersz z samych złączonych odstępów.
+            Piece::Text { w, space, .. } => *w > 0.0 || *space == 0.0,
             Piece::Atomic(_) => true,
             Piece::Open(b) | Piece::Close(b) => {
                 let e = self.edges(*b, width);
@@ -766,6 +776,18 @@ fn vertical_shift(va: &VAlign, parent: &Style, pm: &Metrics, (ascent, descent): 
         VAlign::TextBottom => pm.descent - descent,
         VAlign::Len(l) => -l.resolve(line_height),
     }
+}
+
+/// Położenie w poziomie miejsca przed klastrem `at`, względem początku części.
+pub fn x_at(runs: &[Run], at: usize) -> f32 {
+    let mut end = 0.0;
+    for g in runs.iter().flat_map(|r| &r.glyphs) {
+        if g.cluster as usize >= at {
+            return g.x;
+        }
+        end = g.x + g.advance;
+    }
+    end
 }
 
 /// Glify z klastrów `from..to`, przesunięte tak, by zaczynały się w zerze.

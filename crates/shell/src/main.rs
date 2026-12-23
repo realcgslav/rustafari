@@ -1,13 +1,26 @@
 //! Rustafari: okno przeglądarki.
 
 mod app;
+mod browser;
+mod clipboard;
+mod drive;
 mod shot;
+mod system;
+#[cfg(test)]
+mod tests;
 mod ui;
 
 fn main() {
+    system::limit_arenas();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "--shot") {
-        return shot::run(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("--shot") => shot::run(&args[1..]),
+        Some("--steruj") => drive::run(&args[1..]),
+        // Literówka w opcji nie może otworzyć okna ani wysłać jej do wyszukiwarki.
+        Some(a) if a.starts_with("--") => {
+            eprintln!("nieznana opcja {a}");
+            std::process::exit(2);
+        }
+        start => app::run(start),
     }
-    app::run(args.first().map(String::as_str));
 }
