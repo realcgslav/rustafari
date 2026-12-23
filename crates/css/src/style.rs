@@ -49,6 +49,7 @@ keywords! {
         None = "none", Disc = "disc", Circle = "circle", Square = "square", Decimal = "decimal",
         DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha", UpperAlpha = "upper-alpha",
         LowerLatin = "lower-latin", UpperLatin = "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
+        LowerGreek = "lower-greek", Armenian = "armenian", Georgian = "georgian",
     }
     FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" }
     FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" }
@@ -186,9 +187,12 @@ pub enum Content {
     Text(Rc<str>),
     Attr(Rc<str>),
     Url(Rc<str>),
-    Counter(Rc<str>),
+    /// Nazwa licznika i postać liczby. Z separatorem wypisuje wszystkie poziomy zagnieżdżenia.
+    Counter(Rc<str>, Option<Rc<str>>, ListStyle),
     OpenQuote,
     CloseQuote,
+    /// Zmienia poziom cytatu bez wypisywania znaku.
+    SkipQuote { open: bool },
 }
 
 /// Linie dekoracji tekstu jako maska bitowa.
@@ -202,11 +206,11 @@ pub type Vars = Rc<HashMap<Box<str>, Rc<str>>>;
 
 /// Jedno źródło prawdy o właściwościach: pole, typ, wartość początkowa i nazwa CSS.
 macro_rules! properties {
-    (inherited { $($if:ident: $it:ty = $id:expr, $in:literal;)* } reset { $($rf:ident: $rt:ty = $rd:expr, $rn:literal;)* }) => {
+    (inherited { $($(#[$im:meta])* $if:ident: $it:ty = $id:expr, $in:literal;)* } reset { $($(#[$rm:meta])* $rf:ident: $rt:ty = $rd:expr, $rn:literal;)* }) => {
         #[derive(Clone, PartialEq, Debug)]
         pub struct Style {
-            $(pub $if: $it,)*
-            $(pub $rf: $rt,)*
+            $($(#[$im])* pub $if: $it,)*
+            $($(#[$rm])* pub $rf: $rt,)*
             pub vars: Vars,
         }
 
@@ -263,6 +267,8 @@ properties! {
         border_spacing: (f32, f32) = (0.0, 0.0), "border-spacing";
         caption_bottom: bool = false, "caption-side";
         rtl: bool = false, "direction";
+        /// Pary cudzysłowów. `None` to `auto`, a pusta lista to brak znaków.
+        quotes: Option<Rc<[(Rc<str>, Rc<str>)]>> = None, "quotes";
     }
     reset {
         display: Display = Display::Inline, "display";
@@ -362,7 +368,11 @@ properties! {
         object_fit: ObjectFit = ObjectFit::Fill, "object-fit";
         object_position: (Len, Len) = (Len::Linear { px: 0.0, pct: 0.5 }, Len::Linear { px: 0.0, pct: 0.5 }), "object-position";
         content: List<Content> = None, "content";
-        clipped: bool = false, "clip";
+        counter_reset: List<(Rc<str>, i32)> = None, "counter-reset";
+        counter_increment: List<(Rc<str>, i32)> = None, "counter-increment";
+        counter_set: List<(Rc<str>, i32)> = None, "counter-set";
+        /// Prostokąt `clip`: góra, prawo, dół, lewo. Brak wartości to krawędź pudełka.
+        clip: Option<[Option<f32>; 4]> = None, "clip";
     }
 }
 
@@ -812,11 +822,15 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "object-fit" => set!(object_fit = kw!(ObjectFit, c)),
         "object-position" => set!(object_position = position(c)),
         "content" => set!(content = content(c)),
-        "clip" => set!(clipped = if c.keyword("auto") { Some(false) } else { c.function().map(|_| true) }),
+        "quotes" => set!(quotes = quotes(c)),
+        "counter-reset" => set!(counter_reset = counters(c, 0)),
+        "counter-set" => set!(counter_set = counters(c, 0)),
+        "counter-increment" => set!(counter_increment = counters(c, 1)),
+        "clip" => set!(clip = if c.keyword("auto") { Some(None) } else { clip_rect(c).map(Some) }),
         "clip-path" => {
             // Popularny sposób ukrywania treści dla czytników ekranu: `inset(50%)`.
             let hidden = value.replace(' ', "").eq_ignore_ascii_case("inset(50%)") || value.replace(' ', "").eq_ignore_ascii_case("inset(100%)");
-            s.clipped = hidden;
+            s.clip = hidden.then_some([Some(0.0); 4]);
         }
         _ => return None,
     }
@@ -1416,6 +1430,43 @@ fn transforms(c: &mut Cur) -> Option<List<Transform>> {
     Some(list(out))
 }
 
+fn quotes(c: &mut Cur) -> Option<Option<Rc<[(Rc<str>, Rc<str>)]>>> {
+    if c.keyword("auto") {
+        return Some(None);
+    }
+    let mut out = Vec::new();
+    if !c.keyword("none") {
+        while !c.done() {
+            out.push((c.string()?.into(), c.string()?.into()));
+        }
+    }
+    Some(Some(out.into()))
+}
+
+fn clip_rect(c: &mut Cur) -> Option<[Option<f32>; 4]> {
+    let (name, mut a) = c.function()?;
+    let mut out = [None; 4];
+    for (i, side) in out.iter_mut().enumerate() {
+        if i > 0 {
+            a.comma(); // Starsza składnia nie ma przecinków.
+        }
+        *side = if a.keyword("auto") { None } else { Some(a.px()?) };
+    }
+    (name.eq_ignore_ascii_case("rect") && a.done()).then_some(out)
+}
+
+/// Pary „nazwa liczba”. Brak liczby oznacza `default`.
+fn counters(c: &mut Cur, default: i32) -> Option<List<(Rc<str>, i32)>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    let mut out = Vec::new();
+    while !c.done() {
+        out.push((c.ident()?.into(), c.integer().unwrap_or(default)));
+    }
+    (!out.is_empty()).then(|| list(out))
+}
+
 fn content(c: &mut Cur) -> Option<List<Content>> {
     if c.keyword("none") || c.keyword("normal") {
         return Some(None);
@@ -1434,16 +1485,19 @@ fn content(c: &mut Cur) -> Option<List<Content>> {
         } else if let Some(q) = c.one_of(&[
             ("open-quote", Content::OpenQuote),
             ("close-quote", Content::CloseQuote),
-            ("no-open-quote", Content::Text("".into())),
-            ("no-close-quote", Content::Text("".into())),
+            ("no-open-quote", Content::SkipQuote { open: true }),
+            ("no-close-quote", Content::SkipQuote { open: false }),
         ]) {
             q
         } else {
             let (name, mut a) = c.function()?;
+            let name = name.to_ascii_lowercase();
             let arg: Rc<str> = a.ident()?.into();
-            match name.to_ascii_lowercase().as_str() {
+            let separator = if name == "counters" { Some(a.comma().then(|| a.string())??.into()) } else { None };
+            let style = if name != "attr" && a.comma() { a.one_of(ListStyle::TABLE)? } else { ListStyle::Decimal };
+            match name.as_str() {
                 "attr" => Content::Attr(arg),
-                "counter" | "counters" => Content::Counter(arg),
+                "counter" | "counters" => Content::Counter(arg, separator, style),
                 _ => return None,
             }
         });

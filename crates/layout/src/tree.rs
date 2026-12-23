@@ -120,11 +120,20 @@ pub struct Builder<'a> {
     pub natural: Natural<'a>,
     boxes: Vec<Box>,
     quotes: usize,
+    counters: Vec<Counter>,
+    /// Głębokość bieżącego elementu, od której zależy zasięg liczników.
+    level: usize,
+}
+
+struct Counter {
+    name: Rc<str>,
+    level: usize,
+    value: i32,
 }
 
 pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natural) -> Option<Tree> {
     let html = doc.children(NodeId::ROOT).find(|&n| doc.element_name(n).is_some())?;
-    let mut b = Builder { doc, cascade, state, natural, boxes: Vec::new(), quotes: 0 };
+    let mut b = Builder { doc, cascade, state, natural, boxes: Vec::new(), quotes: 0, counters: Vec::new(), level: 0 };
     let style = b.cascade.style(doc, html, None, state);
     let mut out = Vec::new();
     b.element(html, style, &mut out);
@@ -176,6 +185,7 @@ impl Builder<'_> {
 
     fn children_of(&mut self, n: NodeId, style: &Rc<Style>) -> Vec<Id> {
         let mut out = Vec::new();
+        self.level += 1;
         self.pseudo(n, Pseudo::Before, style, &mut out);
         if let Some(v) = self.control_text(n) {
             out.push(self.text(Some(n), style, &v.0));
@@ -202,6 +212,9 @@ impl Builder<'_> {
             }
         }
         self.pseudo(n, Pseudo::After, style, &mut out);
+        // Licznik działa u rodzeństwa i potomków, więc kończy się razem z listą dzieci.
+        self.counters.retain(|c| c.level < self.level);
+        self.level -= 1;
         out
     }
 
@@ -240,20 +253,30 @@ impl Builder<'_> {
     fn pseudo(&mut self, n: NodeId, which: Pseudo, own: &Rc<Style>, out: &mut Vec<Id>) {
         let Some(style) = self.cascade.pseudo(self.doc, n, which, own, self.state) else { return };
         let Some(content) = style.content.clone().filter(|_| style.display != Display::None) else { return };
+        self.count(None, &style);
         let mut text = String::new();
         for c in content.iter() {
             match c {
                 Content::Text(t) => text += t,
                 Content::Attr(a) => text += self.doc.attr(n, a).unwrap_or_default(),
                 Content::OpenQuote => {
-                    text += if self.quotes.is_multiple_of(2) { "„" } else { "‚" };
+                    text += &self.quote(n, &style, true);
                     self.quotes += 1;
                 }
-                Content::CloseQuote => {
-                    self.quotes = self.quotes.saturating_sub(1);
-                    text += if self.quotes.is_multiple_of(2) { "”" } else { "’" };
+                Content::CloseQuote if self.quotes > 0 => {
+                    self.quotes -= 1;
+                    text += &self.quote(n, &style, false);
                 }
-                Content::Url(_) | Content::Counter(_) => {}
+                Content::CloseQuote => {}
+                Content::SkipQuote { open } => self.quotes = if *open { self.quotes + 1 } else { self.quotes.saturating_sub(1) },
+                Content::Counter(name, separator, kind) => {
+                    let mut values = self.counters.iter().filter(|c| c.name == *name).map(|c| numeral(*kind, c.value)).collect::<Vec<_>>();
+                    if values.is_empty() {
+                        values.push(numeral(*kind, 0));
+                    }
+                    text += &separator.as_ref().map_or_else(|| values.last().cloned().unwrap(), |s| values.join(s));
+                }
+                Content::Url(_) => {}
             }
         }
         let children = if text.is_empty() { vec![] } else { vec![self.text(None, &style, &text)] };
@@ -265,6 +288,7 @@ impl Builder<'_> {
         if style.display == Display::None {
             return;
         }
+        self.count(Some(n), &style);
         if d.is_html(n, "br") {
             out.push(self.push(Some(n), style, Kind::Break, vec![]));
             return;
@@ -291,8 +315,11 @@ impl Builder<'_> {
             out.extend(children);
             return;
         }
-        let children = self.children_of(n, &style);
-        let marker = (style.display == Display::ListItem).then(|| self.marker(n, &style)).flatten();
+        let marker = (style.display == Display::ListItem).then(|| self.marker(&style)).flatten();
+        let mut children = self.children_of(n, &style);
+        if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::Table | Display::InlineTable) {
+            self.first_letter(n, &mut children);
+        }
         let first = out.len();
         self.container(Some(n), style.clone(), children, out);
         let Some(&id) = out.get(first) else { return };
@@ -321,38 +348,117 @@ impl Builder<'_> {
         };
     }
 
-    fn marker(&self, n: NodeId, style: &Style) -> Option<Rc<str>> {
+    /// Wykonuje `counter-reset`, `counter-increment` i `counter-set` elementu albo pseudoelementu.
+    fn count(&mut self, n: Option<NodeId>, s: &Style) {
         let d = self.doc;
-        let number = || {
-            let mut items = std::iter::successors(Some(n), |&p| d.prev(p)).filter(|&p| d.is_html(p, "li"));
-            let mut count = 0;
-            let from = items.find_map(|li| {
-                count += 1;
-                d.attr(li, "value").and_then(|v| v.trim().parse::<i32>().ok())
-            });
-            let start = || d.parent(n).and_then(|p| d.attr(p, "start")).and_then(|v| v.trim().parse().ok()).unwrap_or(1);
-            from.unwrap_or_else(start) + count - 1
-        };
-        let alpha = |base: u8| {
-            let (mut i, mut s) = (number().max(1), Vec::new());
-            while i > 0 {
-                s.push((base + ((i - 1) % 26) as u8) as char);
-                i = (i - 1) / 26;
+        let number = |a: &str| n.and_then(|n| d.attr(n, a)).and_then(|v| v.trim().parse::<i32>().ok());
+        let reset = |b: &mut Self, name: &Rc<str>, value: i32| {
+            let level = b.level;
+            match b.counters.iter_mut().find(|c| c.name == *name && c.level == level) {
+                Some(c) => c.value = value,
+                None => b.counters.push(Counter { name: name.clone(), level, value }),
             }
-            s.iter().rev().collect::<String>()
         };
+        let change = |b: &mut Self, name: &Rc<str>, f: &dyn Fn(i32) -> i32| match b.counters.iter_mut().rfind(|c| c.name == *name) {
+            Some(c) => c.value = f(c.value),
+            None => reset(b, name, f(0)),
+        };
+        // Numeracja list to zwykły licznik `list-item`, który ustawia przeglądarka.
+        let item: Rc<str> = "list-item".into();
+        let tag = n.filter(|&n| d.ns(n) == Some(Ns::Html)).and_then(|n| d.tag(n)).unwrap_or_default();
+        let reversed = |list: NodeId| d.is_html(list, "ol") && d.attr(list, "reversed").is_some();
+        if matches!(tag, "ol" | "ul" | "menu" | "dir") {
+            let list = n.unwrap();
+            let start = if reversed(list) {
+                number("start").unwrap_or_else(|| d.children(list).filter(|&c| d.is_html(c, "li")).count() as i32) + 1
+            } else {
+                number("start").unwrap_or(1) - 1
+            };
+            reset(self, &item, start);
+        }
+        let own = |l: &rf_css::style::List<(Rc<str>, i32)>| l.iter().flat_map(|l| l.iter()).any(|c| c.0 == item);
+        s.counter_reset.iter().flat_map(|l| l.iter()).for_each(|(name, v)| reset(self, name, *v));
+        if s.display == Display::ListItem && !own(&s.counter_increment) {
+            let step = if n.and_then(|n| d.parent(n)).is_some_and(reversed) { -1 } else { 1 };
+            change(self, &item, &|v| v + step);
+        }
+        s.counter_increment.iter().flat_map(|l| l.iter()).for_each(|(name, by)| change(self, name, &|v| v.saturating_add(*by)));
+        if let (true, Some(v)) = (tag == "li", number("value")) {
+            change(self, &item, &|_| v);
+        }
+        s.counter_set.iter().flat_map(|l| l.iter()).for_each(|(name, to)| change(self, name, &|_| *to));
+    }
+
+    fn quote(&self, n: NodeId, s: &Style, open: bool) -> Rc<str> {
+        let pick = |a: &Rc<str>, b: &Rc<str>| if open { a.clone() } else { b.clone() };
+        if let Some(list) = &s.quotes {
+            return list.get(self.quotes.min(list.len().saturating_sub(1))).map_or("".into(), |(a, b)| pick(a, b));
+        }
+        let lang = std::iter::successors(Some(n), |&n| self.doc.parent(n)).find_map(|n| self.doc.attr(n, "lang")).unwrap_or_default().to_ascii_lowercase();
+        let pairs = match lang.split('-').next().unwrap_or_default() {
+            "pl" => ["„", "”", "«", "»"],
+            "de" | "cs" | "sk" => ["„", "“", "‚", "‘"],
+            "fr" => ["«\u{202F}", "\u{202F}»", "«\u{202F}", "\u{202F}»"],
+            "es" | "it" | "uk" | "ru" => ["«", "»", "“", "”"],
+            _ => ["“", "”", "‘", "’"],
+        };
+        pairs[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].into()
+    }
+
+    fn marker(&self, style: &Style) -> Option<Rc<str>> {
+        let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
         Some(match style.list_style_type {
             ListStyle::None => return None,
-            ListStyle::Disc => "• ".into(),
-            ListStyle::Circle => "◦ ".into(),
-            ListStyle::Square => "▪ ".into(),
-            ListStyle::Decimal => format!("{}. ", number()).into(),
-            ListStyle::DecimalLeadingZero => format!("{:02}. ", number()).into(),
-            ListStyle::LowerAlpha | ListStyle::LowerLatin => format!("{}. ", alpha(b'a')).into(),
-            ListStyle::UpperAlpha | ListStyle::UpperLatin => format!("{}. ", alpha(b'A')).into(),
-            ListStyle::LowerRoman => format!("{}. ", roman(number())).into(),
-            ListStyle::UpperRoman => format!("{}. ", roman(number()).to_uppercase()).into(),
+            k @ (ListStyle::Disc | ListStyle::Circle | ListStyle::Square) => format!("{} ", numeral(k, value)).into(),
+            k => format!("{}. ", numeral(k, value)).into(),
         })
+    }
+
+    /// Wydziela `::first-letter` z pierwszego tekstu bloku razem z sąsiednią interpunkcją.
+    fn first_letter(&mut self, n: NodeId, children: &mut Vec<Id>) {
+        let mut probe = self.cascade.pseudo(self.doc, n, Pseudo::FirstLetter, &children.first().map_or_else(Rc::default, |&c| self.boxes[c].style.clone()), self.state);
+        if probe.take().is_none() {
+            return;
+        }
+        // Ścieżka do tekstu: przez elementy śródliniowe i bloki, z pominięciem wyjętych z przepływu.
+        fn find(t: &Tree, list: &[Id], path: &mut Vec<usize>) -> Option<bool> {
+            for (i, &c) in list.iter().enumerate() {
+                if t.is_out_of_flow(c) || t.is_float(c) || t.is_blank_text(c) {
+                    continue;
+                }
+                path.push(i);
+                match &t.boxes[c].kind {
+                    Kind::Text(_) => return Some(true),
+                    Kind::Inline | Kind::Block | Kind::Lines if !matches!(t.boxes[c].style.display, Display::InlineBlock) => match find(t, &t.boxes[c].children, path) {
+                        Some(r) => return Some(r),
+                        None => path.pop(),
+                    },
+                    _ => return Some(false),
+                };
+            }
+            None
+        }
+        let mut path = Vec::new();
+        if self.view(|t| find(t, children, &mut path)) != Some(true) {
+            return;
+        }
+        let last = path.pop().unwrap();
+        let owner = path.iter().fold(None, |at: Option<Id>, &i| Some(at.map_or(children[i], |a| self.boxes[a].children[i])));
+        let list = owner.map_or_else(|| children.clone(), |o| self.boxes[o].children.clone());
+        let id = list[last];
+        let Kind::Text(text) = self.boxes[id].kind.clone() else { return };
+        let end = letter_end(&text);
+        let (parent, node) = (self.boxes[id].style.clone(), self.boxes[id].node);
+        let Some(style) = self.cascade.pseudo(self.doc, n, Pseudo::FirstLetter, &parent, self.state).filter(|_| end > 0) else { return };
+        let letter = self.text(node, &style, text[..end].trim_start());
+        let mut new = list[..last].to_vec();
+        self.container(None, style, vec![letter], &mut new);
+        new.push(self.text(node, &parent, &text[end..]));
+        new.extend(&list[last + 1..]);
+        match owner {
+            Some(o) => self.boxes[o].children = new,
+            None => *children = new,
+        }
     }
 
     /// Tworzy pudełko o rodzaju wynikającym z `display` i porządkuje jego dzieci.
@@ -532,6 +638,66 @@ impl Builder<'_> {
             out.extend(c);
         }
         out
+    }
+}
+
+/// Gdzie kończy się pierwsza litera: odstępy, interpunkcja, znak i interpunkcja po nim.
+fn letter_end(s: &str) -> usize {
+    use swash::text::{Category, Codepoint};
+    let punctuation = |c: char| {
+        matches!(
+            c.properties().category(),
+            Category::OpenPunctuation | Category::ClosePunctuation | Category::InitialPunctuation | Category::FinalPunctuation | Category::OtherPunctuation
+        )
+    };
+    let mark = |c: char| matches!(c.properties().category(), Category::NonspacingMark | Category::SpacingMark | Category::EnclosingMark);
+    let mut chars = s.char_indices().peekable();
+    while chars.next_if(|c| c.1.is_whitespace()).is_some() {}
+    while chars.next_if(|c| punctuation(c.1)).is_some() {}
+    if chars.next_if(|c| !c.1.is_whitespace()).is_some() {
+        while chars.next_if(|c| mark(c.1)).is_some() {}
+        while chars.next_if(|c| punctuation(c.1)).is_some() {}
+    }
+    chars.peek().map_or(s.len(), |c| c.0)
+}
+
+/// Zapis liczby w stylu listy. Poza zakresem stylu wracamy do cyfr.
+fn numeral(style: ListStyle, n: i32) -> String {
+    let alpha = |letters: &[char]| {
+        let (mut i, mut s, len) = (n, Vec::new(), letters.len() as i32);
+        while i > 0 {
+            s.push(letters[((i - 1) % len) as usize]);
+            i = (i - 1) / len;
+        }
+        s.iter().rev().collect::<String>()
+    };
+    let latin = |base: u8| alpha(&(0..26).map(|i| (base + i) as char).collect::<Vec<_>>());
+    // Systemy addytywne: litery dla jedności, dziesiątek, setek i tysięcy.
+    let additive = |letters: &str| {
+        let l: Vec<char> = letters.chars().collect();
+        let mut out = String::new();
+        for (place, div) in [(3, 1000), (2, 100), (1, 10), (0, 1)] {
+            let digit = (n / div % 10) as usize;
+            if digit > 0 {
+                out.push(l[place * 9 + digit - 1]);
+            }
+        }
+        out
+    };
+    match style {
+        ListStyle::None => String::new(),
+        ListStyle::Disc => "•".into(),
+        ListStyle::Circle => "◦".into(),
+        ListStyle::Square => "▪".into(),
+        ListStyle::DecimalLeadingZero => if n < 0 { format!("-{:02}", -(n as i64)) } else { format!("{n:02}") },
+        ListStyle::LowerAlpha | ListStyle::LowerLatin if n > 0 => latin(b'a'),
+        ListStyle::UpperAlpha | ListStyle::UpperLatin if n > 0 => latin(b'A'),
+        ListStyle::LowerGreek if n > 0 => alpha(&"αβγδεζηθικλμνξοπρστυφχψω".chars().collect::<Vec<_>>()),
+        ListStyle::LowerRoman if (1..4000).contains(&n) => roman(n),
+        ListStyle::UpperRoman if (1..4000).contains(&n) => roman(n).to_uppercase(),
+        ListStyle::Armenian if (1..10000).contains(&n) => additive("ԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔ"),
+        ListStyle::Georgian if (1..10000).contains(&n) => additive("აბგდევზჱთიკლმნჲოპჟრსტჳფქღყშჩცძწჭხჴჯჰ"),
+        _ => n.to_string(),
     }
 }
 

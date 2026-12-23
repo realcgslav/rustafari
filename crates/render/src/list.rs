@@ -122,6 +122,14 @@ impl Builder<'_> {
             Position::Absolute => abs,
             _ => flow,
         };
+        let clip = match s.clip.filter(|_| !plain && matches!(s.position, Position::Absolute | Position::Fixed)) {
+            Some([t, r, bottom, l]) => {
+                let rect = Rect { x0: b.x + l.unwrap_or(-1e6), y0: b.y + t.unwrap_or(-1e6), x1: b.x + r.unwrap_or(1e6), y1: b.y + bottom.unwrap_or(1e6) };
+                self.list.clips.push(Clip { shape: rect.into(), parent: clip });
+                self.list.clips.len() as u32 - 1
+            }
+            None => clip,
+        };
         self.clip_of[id] = clip;
         if clip == 0 && s.position != Position::Fixed {
             self.list.height = self.list.height.max(b.y + b.h);
