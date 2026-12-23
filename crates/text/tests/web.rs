@@ -163,3 +163,17 @@ fn uszkodzone_fonty() {
     }
     assert!(usable > 1000);
 }
+
+#[test]
+fn wymiary_wiersza_zamawiaja_kroj_ze_spacja() {
+    let families = [Box::from("Strona"), Box::from("serif")];
+    // Tak samo robi Chrome: krój bez spacji nie wyznacza wysokości wiersza, więc sam wiersz go nie pobiera.
+    for (ranges, expected) in [(vec![], 1), (vec![(0x20, 0x20)], 1), (vec![(0x58, 0x58)], 0)] {
+        let fonts = Fonts::system();
+        fonts.set_faces(vec![WebFace { ranges, ..face("a.woff2") }]);
+        fonts.metrics(&spec(&families));
+        assert_eq!(fonts.take_wanted().len(), expected);
+        fonts.metrics(&spec(&families));
+        assert!(fonts.take_wanted().is_empty(), "drugi raz już nie zamawia");
+    }
+}

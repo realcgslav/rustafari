@@ -95,8 +95,6 @@ struct Match {
     weight: u16,
     italic: bool,
     faces: Rc<[Candidate]>,
-    /// Wymiary podstawowego kroju w jednostkach fontu.
-    metrics: Option<(Tune, swash::Metrics)>,
 }
 
 /// Wynik przejrzenia `src`.
@@ -237,9 +235,18 @@ impl Web {
         self.matched(spec, sys).faces.clone()
     }
 
-    /// Wymiary podstawowego kroju i jego poprawki.
-    pub fn metrics(&mut self, spec: &Spec, sys: &mut System) -> Option<(Tune, swash::Metrics)> {
-        self.matched(spec, sys).metrics
+    /// Podstawowy krój, czyli pierwszy, który obsługuje spację. Zamawia te przed nim, których jeszcze brakuje.
+    pub fn primary(&mut self, spec: &Spec, sys: &mut System) -> Option<Rc<Face>> {
+        let faces = self.matching(spec, sys);
+        for f in faces.iter() {
+            match (&f.face, f.rule) {
+                _ if !self.covers(f, ' ') => {}
+                (Some(face), _) => return Some(face.clone()),
+                (None, Some(rule)) => _ = self.request(rule, sys),
+                (None, None) => {}
+            }
+        }
+        faces.iter().find_map(|f| f.face.clone())
     }
 
     fn matched(&mut self, spec: &Spec, sys: &mut System) -> &Match {
@@ -269,11 +276,7 @@ impl Web {
         if out.iter().all(|c| c.face.is_none()) {
             out.extend(sys.any(spec).map(|f| Candidate { face: Some(f), rule: None }));
         }
-        // Podstawą jest pierwszy krój, który obsługuje spację.
-        let usable = |c: &&Candidate| c.face.is_some();
-        let first = out.iter().filter(usable).find(|c| self.covers(c, ' ')).or_else(|| out.iter().find(usable)).and_then(|c| c.face.as_ref());
-        let metrics = first.and_then(|f| Some((f.tune, f.guard(|| f.font().metrics(&[]))?)));
-        Match { families: spec.families.into(), weight: spec.weight, italic: spec.italic, faces: out.into(), metrics }
+        Match { families: spec.families.into(), weight: spec.weight, italic: spec.italic, faces: out.into() }
     }
 
     pub fn covers(&self, c: &Candidate, ch: char) -> bool {

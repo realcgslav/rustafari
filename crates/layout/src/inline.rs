@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{
     Style,
-    style::{Display, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
+    style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
 };
 use rf_text::{Metrics, Run, Spec};
 use swash::text::{analyze, cluster::Boundary};
@@ -371,6 +371,11 @@ impl Layout<'_> {
     /// `origin` to położenie treści w układzie elementów pływających.
     pub(crate) fn layout_lines(&mut self, id: Id, width: f32, height: Option<f32>, floats: &mut Floats, origin: (f32, f32)) -> f32 {
         let pieces = self.cached_pieces(id);
+        if pieces.list.is_empty() {
+            // Bez treści nie ma wiersza, więc font strony nie jest potrzebny.
+            self.tree.boxes[id].lines = Vec::new();
+            return 0.0;
+        }
         let style = self.tree.boxes[id].style.clone();
         let strut = self.fonts.metrics(&spec(&style));
         let min_line = style.line_height_px(strut.line_height());
@@ -570,6 +575,14 @@ impl Layout<'_> {
                         }
                         _ => false,
                     };
+                    let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
+                    if s.line_height == LineHeight::Normal {
+                        // Zwykła wysokość wiersza mieści każdy użyty krój, także zapasowy, na przykład emoji.
+                        for m in runs.iter().filter_map(|r| r.face.metrics(s.font_size)) {
+                            let (a, d) = leading(m.line_height(), &m);
+                            extent = (extent.0.max(a - shift), extent.1.max(d + shift));
+                        }
+                    }
                     if !joined {
                         frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs: runs.clone() });
                         shifts.push(shift);

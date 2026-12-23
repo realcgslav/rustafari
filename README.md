@@ -69,6 +69,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6364 z 7698 (83%) | `em` w wysokości wiersza, kerning między elementami, `round()`, wysokość komórek |
 | 23.12.2026 | 6365 z 7698 (83%) | formularze, karty, zaznaczanie, przewijane obszary |
 | 23.12.2026 | 6365 z 7698 (83%) | fonty ze stron, ciasteczka, brotli, formularze POST |
+| 23.12.2026 | 6369 z 7698 (83%) | wysokość wiersza liczona ze wszystkich użytych krojów |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -77,7 +78,7 @@ Druga miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje
 | Strona | Elementy | Na swoim miejscu | Bez własnego błędu |
 |---|---|---|---|
 | Hacker News | 731 | 94,7% | 97,9% |
-| Wikipedia, „Polska” | 17 174 | 28,7% | 98,4% |
+| Wikipedia, „Polska” | 17 174 | 28,5% | 98,4% |
 | MDN, `display` | 1 848 | 4,3% | 48,4% |
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Pomiar MDN pochodzi sprzed obsługi fontów ze stron, a resztę psuje tam głównie brak Shadow DOM. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*

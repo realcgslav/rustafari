@@ -8,7 +8,7 @@ pub use web::{Display, Source as FontSource, Tune, WebFace};
 pub use woff::decode as decode_font;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -47,6 +47,8 @@ pub struct Face {
     hidden: bool,
     /// Uszkodzony font wywołał błąd w bibliotece. Odtąd udajemy, że nie ma żadnych znaków.
     broken: Rc<Cell<bool>>,
+    /// Wymiary w jednostkach fontu, odczytane przy pierwszym użyciu.
+    units: OnceCell<Option<swash::Metrics>>,
     pub id: u32,
 }
 
@@ -84,6 +86,7 @@ impl Face {
             web: false,
             hidden: false,
             broken: Rc::default(),
+            units: OnceCell::new(),
             id: 0,
         })
     }
@@ -91,6 +94,22 @@ impl Face {
     /// Dane fontu pobranego przez stronę. Znikają razem z nią.
     pub fn web_data(&self) -> Option<&Data> {
         self.web.then_some(&self.data)
+    }
+
+    pub fn metrics(&self, size: f32) -> Option<Metrics> {
+        let units = (*self.units.get_or_init(|| self.guard(|| self.font().metrics(&[]))))?;
+        let (tune, size) = (self.tune, size * self.tune.size);
+        let m = units.scale(size);
+        let pick = |own: Option<f32>, m: f32| own.map_or(m, |v| v * size);
+        // Chrome zaokrągla te wartości, więc linie trafiają w całe piksele.
+        Some(Metrics {
+            ascent: pick(tune.ascent, m.ascent).round(),
+            descent: pick(tune.descent, m.descent).round(),
+            line_gap: pick(tune.line_gap, m.leading).round(),
+            x_height: m.x_height,
+            underline_offset: m.underline_offset,
+            underline_size: m.stroke_size,
+        })
     }
 
     fn font(&self) -> FontRef<'_> {
@@ -265,21 +284,9 @@ impl Fonts {
         self.web.borrow().waiting()
     }
 
+    /// Wymiary podstawowego kroju. Wysokość wiersza zależy od nich także tam, gdzie nie ma liter.
     pub fn metrics(&self, spec: &Spec) -> Metrics {
-        let m = self.web.borrow_mut().metrics(spec, &mut self.sys.borrow_mut()).map(|(tune, m)| {
-            let size = spec.size * tune.size;
-            let m = m.scale(size);
-            let pick = |own: Option<f32>, m: f32| own.map_or(m, |v| v * size);
-            // Chrome zaokrągla te wartości, więc linie trafiają w całe piksele.
-            Metrics {
-                ascent: pick(tune.ascent, m.ascent).round(),
-                descent: pick(tune.descent, m.descent).round(),
-                line_gap: pick(tune.line_gap, m.leading).round(),
-                x_height: m.x_height,
-                underline_offset: m.underline_offset,
-                underline_size: m.stroke_size,
-            }
-        });
+        let m = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).and_then(|f| f.metrics(spec.size));
         let s = spec.size;
         m.unwrap_or(Metrics { ascent: s * 0.8, descent: s * 0.2, line_gap: 0.0, x_height: s * 0.5, underline_offset: -s * 0.1, underline_size: s * 0.05 })
     }
