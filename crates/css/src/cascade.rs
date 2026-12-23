@@ -236,6 +236,7 @@ impl Cascade {
         };
         let author = matched.partition_point(|m| !m.author);
         matched[..author].iter().for_each(|m| rules(&mut decls, m, false));
+        let own = decls.len();
         push(&mut decls, hints, &hint_decls, false);
         matched[author..].iter().for_each(|m| rules(&mut decls, m, false));
         push(&mut decls, inline, &inline_decls, false);
@@ -244,10 +245,11 @@ impl Cascade {
         important.into_iter().for_each(|m| rules(&mut decls, m, true));
         push(&mut decls, inline, &inline_decls, true);
         matched[..author].iter().for_each(|m| rules(&mut decls, m, true));
-        self.apply_all(&decls, parent, quirks)
+        self.apply_all(&decls, own, parent, quirks)
     }
 
-    fn apply_all(&self, decls: &[Matched], parent: &Style, quirks: Quirks) -> Style {
+    /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
+    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, quirks: Quirks) -> Style {
         let mut s = Style::inherit(parent);
         let custom: HashMap<&str, &str> = decls.iter().filter(|d| d.name.starts_with("--")).map(|d| (d.name, d.value)).collect();
         if !custom.is_empty() {
@@ -260,6 +262,9 @@ impl Cascade {
             }
             s.vars = Rc::new(vars);
         }
+        // `revert` cofa właściwość do arkusza przeglądarki. Ten stan liczymy tylko wtedy, gdy jest potrzebny.
+        let reverts = |d: &Matched| d.value.eq_ignore_ascii_case("revert") || d.value.eq_ignore_ascii_case("revert-layer");
+        let base = decls.iter().any(|d| reverts(d) && !d.name.starts_with("--")).then(|| self.apply_all(&decls[..own], own, parent, quirks));
         // Najpierw font, bo od niego zależy `em` we wszystkich innych właściwościach.
         for font in [true, false] {
             let em = if font { parent.font_size } else { s.font_size };
@@ -276,7 +281,9 @@ impl Cascade {
                 if style::is_font(name) != font {
                     continue;
                 }
-                if d.value.contains("var(") || d.value.contains("env(") {
+                if let Some(base) = base.as_ref().filter(|_| reverts(d)) {
+                    style::apply(&mut s, name, "inherit", &Context { units, parent: base });
+                } else if d.value.contains("var(") || d.value.contains("env(") {
                     let vars = s.vars.clone();
                     let value = substitute(d.value, &|n| vars.get(n).cloned(), 0);
                     // Błąd po podstawieniu zmiennej nie cofa się do słabszej reguły, tylko zeruje wartość.

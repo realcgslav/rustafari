@@ -88,6 +88,14 @@ fn kolejnosc_kaskady() {
 }
 
 #[test]
+fn cofanie_do_stylu_przegladarki() {
+    assert_eq!(style("<p id=t>", "p{display:inline} #t{display:revert;margin:revert}").display, Display::Block);
+    let s = style("<b id=t>", "body{font-size:10px} b{font-weight:100;font-size:2em;color:red} #t{font-weight:revert;color:revert}");
+    assert_eq!((s.font_weight, s.font_size, s.color), (700, 20.0, Color::BLACK));
+    assert_eq!(style("<p id=t>", "#t{display:unset}").display, Display::Inline);
+}
+
+#[test]
 fn zmienne() {
     let h = "<div class=o><p id=t>";
     for css in [
