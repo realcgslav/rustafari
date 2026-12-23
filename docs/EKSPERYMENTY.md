@@ -247,11 +247,49 @@ Do sprawdzenia: `Style` ma 1128 bajtów. Podział na części współdzielone os
 - **Zastrzeżenie:** `curl` pobiera wszystko naraz, a strona odkrywa pliki stopniowo, więc prawdziwy zysk będzie mniejszy. Czasy samego HTTP/1.1 wahały się między próbami nawet dwukrotnie.
 - **Decyzja:** warto napisać HTTP/2 jako osobne zadanie.
 
-## 27. User-Agent bez nazwy przeglądarki psuje polskie litery
+## 27. Pod jaką nazwą przedstawiać się stronom
 
-- **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta i wysyła jeden stary plik TTF bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż`. Te litery rysuje wtedy inny krój, co widać na web.dev.
-- **Sprawdzenie:** z dopiskiem `Chrome/143.0.0.0 Safari/537.36` przychodzi 9 plików WOFF2 z podziałem na zakresy znaków i polskie litery są poprawne. Sam `Safari/537.36` nie pomaga. Z tym samym dopiskiem otwiera się też nytimes.com, dziś puste. Z dziesięciu sprawdzonych stron osiem zachowuje się tak samo w obu wariantach. Wyszukiwarka Google bez dopisku pokazuje stronę ze zgodami, a z dopiskiem żąda JavaScriptu.
-- **Decyzja:** User-Agent bez zmian, do rozstrzygnięcia przez człowieka.
+- **Obserwacja:** Google Fonts nie rozpoznaje naszego User-Agenta. Na web.dev przychodził przez to font bez `ą`, `ć`, `ę`, `ł`, `ń`, `ś`, `ź`, `ż` i te litery rysował inny krój.
+- **Dokładniej:** polskich liter brakuje tylko pod starszymi adresami (`css?family=`), nowe (`css2`) dają komplet. Pod oboma pliki są jednak dużo większe niż dla Chrome: Roboto 124 zamiast 37 KB, Inter 325 zamiast 59 KB, Google Sans 2 MB zamiast 36 KB.
+- **Próba:** znacznik `Chrome/143.0.0.0 Safari/537.36` i własna nazwa dla wszystkich stron, jak w Edge i Operze.
+- **Wynik:** fonty poprawne, ale DuckDuckGo zaczął pokazywać test na robota. Podajemy się za Chrome, a łączymy się inaczej niż on. Ze starym nagłówkiem, w tej samej minucie, wyniki przychodziły normalnie.
+- **Decyzja:** wszędzie własna nazwa, a znacznik Chrome tylko dla `fonts.googleapis.com`.
+
+## 28. Kiedy potrzebny jest font strony i co wyznacza wysokość wiersza
+
+- **Pomysł:** font pobierać dopiero wtedy, gdy potrzebują go litery.
+- **Wynik:** za rzadko. Wiersz z samym obrazkiem też bierze wysokość z fontu, więc miał złą i nigdy się nie poprawiał. Chromium pobiera krój, gdy powstaje wiersz, ale tylko jeśli krój obejmuje spację. Pusty blok niczego nie pobiera.
+- **Przy okazji:** przy `line-height: normal` wysokość wyznaczają wszystkie użyte kroje, także zapasowe (emoji, chiński, hindi). Po obu zmianach WPT wzrosło z 6365 do 6369 bez regresji.
+- **Koszt uboczny:** na liście języków w Wikipedii 63 elementy są o 1 px wyższe niż w Chromium, bo wybieramy inny krój zapasowy.
+- **Decyzja:** zostaje. Wybór kroju zapasowego to osobne zadanie.
+
+## 29. Jeden zły warunek przesuwał Wikipedię o 1300 px
+
+- **Obserwacja:** tabela z `width: 50%` stawała obok elementu pływającego, choć treść rozpychała ją ponad wolne miejsce.
+- **Poprawka:** miejsce sprawdzamy dla szerokości, którą pudełko naprawdę będzie miało: z treścią tabeli, `min-width` i rozmiarem obrazka. 11 przypadków zgadza się z Chromium co do piksela.
+- **Wniosek o mierze:** „na miejscu” prawie się nie zmieniło (28,5%), choć koniec artykułu zbliżył się z ok. 1300 do kilkunastu pikseli. Ta miara nie odróżnia małego przesunięcia od dużego.
+
+## 30. Własny HTTP/2
+
+- **Hipoteza:** jedno połączenie HTTP/2 na serwer przyspieszy prawdziwe strony, choć mniej niż w próbie z `curl` (sekcja 26), bo strona odkrywa pliki stopniowo.
+- **Jak:** własne ramki, HPACK i kontrola przepływu, bez nowych zależności. Każde żądanie nadal czeka w swoim wątku, a jeden dodatkowy wątek na połączenie czyta z sieci. Kody Huffmana nie są przepisane z RFC: wynikają z samych długości, bo kod jest kanoniczny.
+- **Pomiar, `main` → HTTP/2, naprzemiennie, mediana z 7 (Wikipedia z 13), zrzut 1280×800 z siecią:**
+
+| Strona | Czas | Szczyt RSS |
+|---|---|---|
+| rust-lang.org | 0,59 → 0,42 s | 22 → 23 MB |
+| react.dev | 0,64 → 0,44 s | 55 → 57 MB |
+| nextjs.org | 0,71 → 0,51 s | 184 → 179 MB |
+| MDN, `display` | 0,75 → 0,42 s | 29 → 30 MB |
+| Wikipedia „Polska” | 3,93 → 2,35 s | 116 → 120 MB |
+
+- **Zastrzeżenie:** na tym samym komputerze budowały się inne programy. Wikipedia była mierzona przy dużym obciążeniu, reszta przy mniejszym. W powtórce czterech pozostałych stron przy dużym obciążeniu zysk zmalał do 0,16–0,20 s, a na nextjs.org zniknął (1,39 i 1,43 s), bo o czasie decydował procesor.
+- **Zastoje:** w jednej serii Wikipedia trzykrotnie ładowała się 7–12 s: raz ze starym klientem i dwa razy z nowym. W następnych 80 przebiegach nowego klienta zastój się nie powtórzył. Przyczyna nie jest znana.
+- **Obraz:** 15 z 16 innych stron wygląda identycznie co do bajtu, a szesnasta (wp.pl) losuje treść. Na Wikipedii stary klient w części przebiegów gubił napis w logo, nowy w tej samej serii nie.
+- **Ile obrazów naraz (Wikipedia, mediana z 5):** 8: 3,43 s, 24: 2,42 s, 56: 1,82 s, 120: 1,89 s. Zostało 56. Wariant 120 zajmował 4 MB więcej. Naraz dekoduje się nadal najwyżej 8 obrazów, a wątki kończą się po 10 s bez pracy.
+- **Pierwszeństwo:** osiem wątków jest zawsze wolnych dla stylów i fontów, a serwer dostaje nagłówek `priority` (RFC 9218). Nie mierzyliśmy, które serwery go słuchają.
+- **Koszt:** program większy o 0,13 MB, szczyt RAM zwykle o 1–4 MB. Pusta strona z dysku: 8–9 ms jak wcześniej, 16 → 17 MB. Do serwera bez HTTP/2 otwieramy teraz najwyżej 6 połączeń zamiast 8, tak jak inne przeglądarki.
+- **Decyzja:** zostaje.
 
 ## 28. Kroje zapasowe z fontconfig, ale dopiero gdy są potrzebne
 

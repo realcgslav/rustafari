@@ -1,26 +1,36 @@
-//! Klient HTTP/1.1. Połączenia są używane ponownie.
+//! Klient HTTP: żądania, przekierowania i pula połączeń. Tu jest też HTTP/1.1, a HTTP/2 w `h2`.
 
 use crate::{
     Url,
     cache::{Cache, Headers, Hit, Raw},
     cookies::{Access, Jar},
     date,
+    h2::{Again, Connection},
     site::site,
 };
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_BODY: u64 = 64 << 20;
-const MAX_HEADERS: u64 = 256 << 10;
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const MAX_BODY: u64 = 64 << 20;
+pub(crate) const MAX_HEADERS: u64 = 256 << 10;
 const MAX_REDIRECTS: usize = 20;
-/// Bez nazwy programu: strony dostają tylko to, czego potrzebują.
-const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)";
+/// Tyle połączeń HTTP/1.1 naraz do jednego serwera otwierają przeglądarki.
+const PER_HOST: usize = 6;
+/// Ile razy próbujemy, gdy serwer sam przyznaje, że nie zaczął żądania.
+const ATTEMPTS: usize = 3;
+/// Przedstawiamy się własną nazwą. Udawanie Chrome szkodzi: łączymy się inaczej niż on i DuckDuckGo bierze nas za robota.
+/// Wyjątkiem jest Google Fonts, bo nieznanym przeglądarkom wysyła wielokrotnie większe pliki, a ze starszych
+/// adresów takie bez polskich liter.
+fn agent(host: &str) -> String {
+    let compat = if host == "fonts.googleapis.com" { "Chrome/143.0.0.0 Safari/537.36 " } else { "" };
+    format!("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) {compat}Rustafari/{}", env!("CARGO_PKG_VERSION"))
+}
 
 /// Żądanie. Z samego adresu powstaje takie jak po wpisaniu go w pasku.
 #[derive(Clone, PartialEq, Debug)]
@@ -38,11 +48,13 @@ pub struct Request {
     pub cors: bool,
     /// Pyta serwer także wtedy, gdy zapisana odpowiedź jest świeża.
     pub reload: bool,
+    /// Może poczekać, aż dotrą style i fonty. Tak zamawiamy obrazy.
+    pub late: bool,
 }
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: vec![], from: None, navigation: true, cors: false, reload: false }
+        Request { url, method: "GET".into(), headers: vec![], body: vec![], from: None, navigation: true, cors: false, reload: false, late: false }
     }
 }
 
@@ -57,7 +69,7 @@ impl Request {
         Request { method: "POST".into(), headers: vec![("Content-Type".into(), kind.into())], body, ..url.into() }
     }
 
-    fn reads(&self) -> bool {
+    pub(crate) fn reads(&self) -> bool {
         matches!(self.method.as_str(), "GET" | "HEAD")
     }
 
@@ -117,22 +129,49 @@ trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 type Conn = BufReader<Box<dyn Stream>>;
 
+/// Serwer, port i czy używa TLS.
+type Key = (String, u16, bool);
+
+/// Wynik pierwszego połączenia z serwerem: wspólne HTTP/2 albo nic, czyli HTTP/1.1.
+/// Pozostałe żądania czekają na niego, zamiast otwierać własne połączenia. Błąd też jest wspólny.
+/// Połączenie należy do swojego wątku odczytu, więc po zamknięciu od razu zwalnia pamięć.
+type Line = Arc<OnceLock<Result<Option<Weak<Connection>>, (io::ErrorKind, String)>>>;
+
+#[derive(Default)]
+struct Host {
+    line: Line,
+    /// Wolne połączenia HTTP/1.1 i liczba zajętych.
+    idle: Vec<Conn>,
+    busy: usize,
+}
+
 pub struct Client {
     tls: Arc<rustls::ClientConfig>,
-    idle: Mutex<HashMap<(String, u16, bool), Vec<Conn>>>,
+    /// To samo bez propozycji HTTP/2, dla serwerów, które go nie mają.
+    plain: Arc<rustls::ClientConfig>,
+    hosts: Mutex<HashMap<Key, Host>>,
+    /// Zwolniło się połączenie HTTP/1.1.
+    freed: Condvar,
     cookies: Mutex<Jar>,
     cache: Mutex<Cache>,
 }
 
 impl Default for Client {
     fn default() -> Self {
-        let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("wersje TLS")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Client { tls: Arc::new(tls), idle: Mutex::default(), cookies: Mutex::default(), cache: Mutex::default() }
+        Client::trusting(rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() })
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // Połączenia HTTP/2 mają własne wątki, które inaczej żyłyby dalej.
+        for host in self.hosts.get_mut().unwrap_or_else(|e| e.into_inner()).values() {
+            if let Some(Ok(Some(c))) = host.line.get()
+                && let Some(c) = c.upgrade()
+            {
+                c.close();
+            }
+        }
     }
 }
 
@@ -141,6 +180,18 @@ fn bad(msg: &str) -> io::Error {
 }
 
 impl Client {
+    /// Klient, który ufa podanym wystawcom certyfikatów.
+    pub(crate) fn trusting(roots: rustls::RootCertStore) -> Self {
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("wersje TLS")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let plain = Arc::new(tls.clone());
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default() }
+    }
+
     pub fn get(&self, url: &Url) -> io::Result<Response> {
         self.send(url.clone().into())
     }
@@ -197,7 +248,7 @@ impl Client {
                 out.push((name.into(), value));
             }
         };
-        add("User-Agent", AGENT.into());
+        add("User-Agent", agent(&req.url.host));
         add("Accept", "text/html,image/png,image/webp,image/jpeg,*/*;q=0.8".into());
         add("Accept-Language", "pl,en;q=0.8".into());
         // Brotli tylko przez HTTPS, jak w Chrome. Stare serwery pośredniczące psują nieznaną kompresję.
@@ -256,26 +307,117 @@ impl Client {
         unpacked(&req.url, raw)
     }
 
+    /// Wysyła żądanie i czeka na odpowiedź. Ponawia tylko to, co na pewno nie zmieni niczego dwa razy.
     fn request(&self, req: &Request, headers: &Headers) -> io::Result<Raw> {
         let url = &req.url;
         let key = (url.host.clone(), url.port_or_default(), url.scheme == "https");
-        // Serwer mógł w międzyczasie zamknąć połączenie. Wtedy próbujemy na nowym. Formularza nie wolno
-        // wysłać dwa razy, więc od razu dostaje nowe.
-        let reused = if req.reads() { self.idle.lock().unwrap().get_mut(&key).and_then(Vec::pop) } else { None };
-        if let Some(c) = reused
-            && let Ok(r) = self.exchange(c, req, headers, &key)
-        {
-            return Ok(r);
+        let mut attempt = 0;
+        while key.2 {
+            attempt += 1;
+            let (first, line, reused) = self.line(&key, req.reads())?;
+            let Some(c) = line else { return self.http1(&key, first, req, headers) };
+            let fail = match c.send(req, headers) {
+                Ok(r) => return Ok(r),
+                Err(f) => f,
+            };
+            match fail.again {
+                Again::Safe if attempt < ATTEMPTS => {}
+                Again::IfReading if req.reads() && reused && attempt < ATTEMPTS => {}
+                Again::Http1 if req.reads() => {
+                    self.hosts.lock().unwrap().entry(key.clone()).or_default().line = Arc::new(Ok(None).into());
+                    c.retire();
+                    break;
+                }
+                _ => return Err(fail.into()),
+            }
         }
-        let conn = self.connect(&key)?;
-        self.exchange(conn, req, headers, &key)
+        self.http1(&key, None, req, headers)
     }
 
-    fn connect(&self, (host, port, tls): &(String, u16, bool)) -> io::Result<Conn> {
+    #[cfg(test)]
+    pub(crate) fn shared(&self, url: &Url) -> Option<Arc<Connection>> {
+        let hosts = self.hosts.lock().unwrap();
+        hosts.get(&(url.host.clone(), url.port_or_default(), true))?.line.get()?.as_ref().ok()?.as_ref()?.upgrade()
+    }
+
+    /// Ustala, jak rozmawiać z serwerem HTTPS, i w razie potrzeby się z nim łączy. Oddaje połączenie HTTP/1.1,
+    /// jeśli właśnie powstało, wspólne połączenie HTTP/2 i informację, czy istniało już wcześniej.
+    fn line(&self, key: &Key, repeatable: bool) -> io::Result<(Option<Conn>, Option<Arc<Connection>>, bool)> {
+        loop {
+            let line = self.hosts.lock().unwrap().entry(key.clone()).or_default().line.clone();
+            let (mut first, mut fresh) = (None, None);
+            let found = line.get_or_init(|| {
+                let (sock, tls) = self.connect(key, &self.tls).map_err(|e| (e.kind(), e.to_string()))?;
+                match tls {
+                    Some(tls) if tls.alpn_protocol() == Some(b"h2") => {
+                        let c = fresh.insert(Connection::start(sock, tls).map_err(|e| (e.kind(), e.to_string()))?);
+                        Ok(Some(Arc::downgrade(c)))
+                    }
+                    tls => {
+                        first = Some(buffered(sock, tls));
+                        Ok(None)
+                    }
+                }
+            });
+            if fresh.is_some() {
+                return Ok((None, fresh, false));
+            }
+            let old = match found {
+                Ok(None) => return Ok((first, None, false)),
+                Ok(Some(c)) => c.upgrade(),
+                Err(_) => None,
+            };
+            if old.as_ref().is_some_and(|c| c.accepts(repeatable)) {
+                return Ok((None, old, true));
+            }
+            // Następne żądania mają zacząć od nowego połączenia. Stare dokończy to, co zaczęło.
+            let mut hosts = self.hosts.lock().unwrap();
+            let host = hosts.entry(key.clone()).or_default();
+            if Arc::ptr_eq(&host.line, &line) {
+                host.line = Line::default();
+            }
+            drop(hosts);
+            if let Err((kind, text)) = found {
+                return Err(io::Error::new(*kind, text.clone()));
+            }
+            if let Some(c) = old {
+                c.retire();
+            }
+        }
+    }
+
+    /// Żądanie po HTTP/1.1. `first` to gotowe połączenie, jeśli właśnie powstało.
+    fn http1(&self, key: &Key, first: Option<Conn>, req: &Request, headers: &Headers) -> io::Result<Raw> {
+        let mut hosts = self.hosts.lock().unwrap();
+        while first.is_none() && hosts.get(key).is_some_and(|h| h.busy >= PER_HOST) {
+            hosts = self.freed.wait(hosts).unwrap();
+        }
+        let host = hosts.entry(key.clone()).or_default();
+        host.busy += 1;
+        // Serwer mógł w międzyczasie zamknąć połączenie. Wtedy próbujemy na nowym. Formularza nie wolno
+        // wysłać dwa razy, więc od razu dostaje nowe.
+        let reused = if req.reads() && first.is_none() { host.idle.pop() } else { None };
+        drop(hosts);
+        let run = |c: Conn| exchange(c, req, headers);
+        let done = match reused.map(run) {
+            Some(Ok(done)) => Ok(done),
+            _ => first.map_or_else(|| self.connect(key, &self.plain).map(|(sock, tls)| buffered(sock, tls)), Ok).and_then(run),
+        };
+        let mut hosts = self.hosts.lock().unwrap();
+        let host = hosts.entry(key.clone()).or_default();
+        host.busy -= 1;
+        self.freed.notify_all();
+        let (raw, conn) = done?;
+        host.idle.extend(conn.filter(|_| host.idle.len() + host.busy < PER_HOST));
+        Ok(raw)
+    }
+
+    /// Nowe połączenie, dla HTTPS już po uzgodnieniu szyfrowania.
+    fn connect(&self, (host, port, secure): &Key, config: &Arc<rustls::ClientConfig>) -> io::Result<(TcpStream, Option<rustls::ClientConnection>)> {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         let mut last = bad("nie znaleziono serwera");
         for addr in (bare, *port).to_socket_addrs()? {
-            let s = match TcpStream::connect_timeout(&addr, TIMEOUT / 4) {
+            let mut s = match TcpStream::connect_timeout(&addr, TIMEOUT / 4) {
                 Ok(s) => s,
                 Err(e) => {
                     last = e;
@@ -285,77 +427,80 @@ impl Client {
             s.set_read_timeout(Some(TIMEOUT))?;
             s.set_write_timeout(Some(TIMEOUT))?;
             s.set_nodelay(true)?;
-            let stream: Box<dyn Stream> = if *tls {
-                let name = rustls::pki_types::ServerName::try_from(bare.to_owned()).map_err(|_| bad("zła nazwa serwera"))?;
-                let session = rustls::ClientConnection::new(self.tls.clone(), name).map_err(io::Error::other)?;
-                Box::new(rustls::StreamOwned::new(session, s))
-            } else {
-                Box::new(s)
-            };
-            return Ok(BufReader::with_capacity(16 << 10, stream));
+            if !secure {
+                return Ok((s, None));
+            }
+            let name = rustls::pki_types::ServerName::try_from(bare.to_owned()).map_err(|_| bad("zła nazwa serwera"))?;
+            let mut session = rustls::ClientConnection::new(config.clone(), name).map_err(io::Error::other)?;
+            while session.is_handshaking() {
+                session.complete_io(&mut s)?;
+            }
+            return Ok((s, Some(session)));
         }
         Err(last)
     }
+}
 
-    fn exchange(&self, mut c: Conn, req: &Request, headers: &Headers, key: &(String, u16, bool)) -> io::Result<Raw> {
-        let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n", req.method, req.url.path, req.url.authority());
-        for (n, v) in headers {
-            head += &format!("{n}: {v}\r\n");
+fn buffered(sock: TcpStream, tls: Option<rustls::ClientConnection>) -> Conn {
+    let stream: Box<dyn Stream> = match tls {
+        Some(tls) => Box::new(rustls::StreamOwned::new(tls, sock)),
+        None => Box::new(sock),
+    };
+    BufReader::with_capacity(16 << 10, stream)
+}
+
+/// Jedno żądanie HTTP/1.1. Oddaje też połączenie, jeśli wolno go użyć ponownie.
+fn exchange(mut c: Conn, req: &Request, headers: &Headers) -> io::Result<(Raw, Option<Conn>)> {
+    let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n", req.method, req.url.path, req.url.authority());
+    for (n, v) in headers {
+        head += &format!("{n}: {v}\r\n");
+    }
+    if !req.reads() || !req.body.is_empty() {
+        head += &format!("Content-Length: {}\r\n", req.body.len());
+    }
+    head += "\r\n";
+    c.get_mut().write_all(head.as_bytes())?;
+    c.get_mut().write_all(&req.body)?;
+    c.get_mut().flush()?;
+    let (status, headers, http10) = loop {
+        let h = read_head(&mut c)?;
+        // Odpowiedzi 1xx tylko zapowiadają właściwą.
+        if h.0 >= 200 {
+            break h;
         }
-        if !req.reads() || !req.body.is_empty() {
-            head += &format!("Content-Length: {}\r\n", req.body.len());
-        }
-        head += "\r\n";
-        c.get_mut().write_all(head.as_bytes())?;
-        c.get_mut().write_all(&req.body)?;
-        c.get_mut().flush()?;
-        let (status, headers, http10) = loop {
-            let h = read_head(&mut c)?;
-            // Odpowiedzi 1xx tylko zapowiadają właściwą.
-            if h.0 >= 200 {
-                break h;
+    };
+    let get = |n: &str| find(&headers, n);
+    let mut raw = Vec::new();
+    let mut keep = !http10 && !get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
+    if req.method == "HEAD" || matches!(status, 204 | 304) {
+    } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+        loop {
+            let line = read_line(&mut c)?;
+            let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("zły rozmiar porcji"))?;
+            if size == 0 {
+                while !read_line(&mut c)?.is_empty() {}
+                break;
             }
-        };
-        let get = |n: &str| find(&headers, n);
-        let mut raw = Vec::new();
-        let mut keep = !http10 && !get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
-        if req.method == "HEAD" || matches!(status, 204 | 304) {
-        } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
-            loop {
-                let line = read_line(&mut c)?;
-                let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("zły rozmiar porcji"))?;
-                if size == 0 {
-                    while !read_line(&mut c)?.is_empty() {}
-                    break;
-                }
-                if size.saturating_add(raw.len() as u64) > MAX_BODY {
-                    return Err(bad("odpowiedź jest za duża"));
-                }
-                read_exactly(&mut c, size, &mut raw)?;
-                read_line(&mut c)?;
-            }
-        } else if let Some(n) = get("content-length").and_then(|v| v.trim().parse::<u64>().ok()) {
-            if n > MAX_BODY {
+            if size.saturating_add(raw.len() as u64) > MAX_BODY {
                 return Err(bad("odpowiedź jest za duża"));
             }
-            read_exactly(&mut c, n, &mut raw)?;
-        } else {
-            keep = false;
-            match c.by_ref().take(MAX_BODY).read_to_end(&mut raw) {
-                // Wiele serwerów zrywa TLS bez pożegnania. Bez podanej długości to normalny koniec.
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
-                r => drop(r?),
-            }
+            read_exactly(&mut c, size, &mut raw)?;
+            read_line(&mut c)?;
         }
-        if keep {
-            let mut idle = self.idle.lock().unwrap();
-            let list = idle.entry(key.clone()).or_default();
-            if list.len() < 6 {
-                list.push(c);
-            }
+    } else if let Some(n) = get("content-length").and_then(|v| v.trim().parse::<u64>().ok()) {
+        if n > MAX_BODY {
+            return Err(bad("odpowiedź jest za duża"));
         }
-        Ok(Raw { status, headers, body: raw.into() })
+        read_exactly(&mut c, n, &mut raw)?;
+    } else {
+        keep = false;
+        match c.by_ref().take(MAX_BODY).read_to_end(&mut raw) {
+            // Wiele serwerów zrywa TLS bez pożegnania. Bez podanej długości to normalny koniec.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
+            r => drop(r?),
+        }
     }
+    Ok((Raw { status, headers, body: raw.into() }, keep.then_some(c)))
 }
 
 /// Odpowiedź z rozpakowaną treścią.
