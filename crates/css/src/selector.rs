@@ -10,6 +10,8 @@ pub enum Pseudo {
     After,
     Marker,
     Placeholder,
+    /// Przycisk w polu wyboru pliku.
+    FileButton,
     FirstLetter,
     /// Rozpoznany, ale jeszcze nieobsługiwany pseudoelement.
     Other,
@@ -361,6 +363,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         "after" => Pseudo::After,
                         "marker" => Pseudo::Marker,
                         "placeholder" => Pseudo::Placeholder,
+                        "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
                         "first-letter" => Pseudo::FirstLetter,
                         // Obce prefiksy unieważniają selektor, tak jak w Chrome.
                         n if n.starts_with("-moz-") || n.starts_with("-ms-") => return None,

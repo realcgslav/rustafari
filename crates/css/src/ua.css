@@ -53,36 +53,49 @@ tfoot { display: table-footer-group; vertical-align: middle }
 tr { display: table-row; vertical-align: inherit }
 td, th { display: table-cell; padding: 1px; vertical-align: inherit }
 th { text-align: center }
-fieldset { margin-inline: 2px; border: 2px groove silver; padding: .35em .75em .625em }
+fieldset { margin-inline: 2px; border: 2px groove #efefef; min-width: min-content; padding: .35em .75em .625em }
 legend { padding-inline: 2px }
 img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }
 iframe { border: 2px inset }
 svg { overflow: hidden }
 svg * { transform-origin: 0 0 }
-input, select, button, textarea {
+/* Kontrolki. Wymiary i kolory zmierzone w Chrome. `-rf-native-*` działa, dopóki strona nie zmieni tła ani ramki, a `-rf-styled-*` potem. */
+input, select, button, textarea, ::file-selector-button {
   display: inline-block; margin: 0; font: 13.3333px sans-serif; color: black; letter-spacing: normal; word-spacing: normal;
-  text-transform: none; text-indent: 0; text-align: start; cursor: default; line-height: normal;
+  text-transform: none; text-indent: 0; text-align: start; cursor: default; line-height: normal; appearance: auto;
 }
-input, textarea { background: white; border: 1px solid #767676; padding: 1px 2px; cursor: text }
-input { white-space: pre }
-textarea { padding: 2px; font-family: monospace; white-space: pre-wrap; overflow: auto }
-select { background: white; border: 1px solid #767676; border-radius: 0; box-sizing: border-box; white-space: pre; padding: 1px 4px }
-select:is([multiple], [size]) { overflow: auto; padding: 0; vertical-align: text-bottom }
+input { background: white; border: 2px inset #767676; -rf-native-border-radius: 2px; padding: 1px 2px; cursor: text; white-space: pre }
+textarea {
+  background: white; border: 1px solid #767676; -rf-native-border-radius: 2px; padding: 2px; cursor: text;
+  font-family: monospace; white-space: pre-wrap; overflow: auto;
+}
+select {
+  background: #efefef; -rf-native-background: white; border: 1px solid #767676; -rf-native-border-radius: 2px;
+  box-sizing: border-box; white-space: pre; padding: 1px 4px;
+}
+select:is([multiple], [size]) { overflow: auto; padding: 0; vertical-align: text-bottom; background: white }
 select:is([multiple], [size]) option { padding: 0 2px 1px; min-height: 1.2em }
 select:is([multiple], [size]) option:checked { background: #cecece; color: #101010 }
-button, input:is([type=submit], [type=reset], [type=button]) {
-  background: #efefef; border: 1px solid #767676; border-radius: 3px; padding: 1px 6px; text-align: center; box-sizing: border-box;
-  cursor: default; white-space: pre;
+button, input:is([type=submit], [type=reset], [type=button]), ::file-selector-button {
+  background: #efefef; border: 2px outset black; -rf-native-border-color: #767676; -rf-native-border-radius: 3px; padding: 1px 6px;
+  text-align: center; box-sizing: border-box; cursor: default; white-space: pre;
 }
 button { white-space: inherit }
-button:hover, input:is([type=submit], [type=reset], [type=button]):hover { background: #e5e5e5; border-color: #4f4f4f }
-button:active, input:is([type=submit], [type=reset], [type=button]):active { background: #f5f5f5; border-color: #8d8d8d }
-input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; box-sizing: border-box; border-radius: 2px; cursor: default }
-input[type=radio] { border-radius: 50%; margin: 3px 3px 0 5px }
+button:hover, input:is([type=submit], [type=reset], [type=button]):hover { -rf-native-background: #e5e5e5; -rf-native-border-color: #4f4f4f }
+button:active, input:is([type=submit], [type=reset], [type=button]):active { -rf-native-background: #f5f5f5; -rf-native-border-color: #8d8d8d }
+:is(input, select, textarea):disabled { -rf-native-background: #f8f8f8 }
+input[type=file] { border: 0; padding: 0; background: none; cursor: default }
+::file-selector-button { margin-inline-end: 4px }
+input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid #767676; border-radius: 2px; box-sizing: border-box; cursor: default }
+input[type=radio] { border-radius: 50%; margin: 3px 3px 3px 5px }
 input[type=image] { border: 0; padding: 0; background: none }
+input[type=range] { margin: 2px; padding: 0; border: 0; background: none; cursor: default }
+input[type=color] { width: 50px; height: 27px; box-sizing: border-box; border: 1px solid #767676; padding: 1px 2px; background: #efefef; cursor: default }
+progress, meter { appearance: auto; display: inline-block; width: 10em; height: 1em; box-sizing: border-box; vertical-align: -.2em }
+meter { width: 5em }
 :disabled { color: #6d6d6d; cursor: default }
-:is(input, select, textarea):disabled { background: #fafafa; border-color: #d0d0d0 }
-:is(button, input:is([type=submit], [type=reset], [type=button])):disabled { color: #b2b2b2; background: #f7f7f7; border-color: #d0d0d0 }
+:is(input, select, textarea):disabled { border-color: #d0d0d0 }
+:is(button, input:is([type=submit], [type=reset], [type=button])):disabled { color: #b2b2b2; -rf-native-background: #eee; border-color: #d0d0d0 }
 ::placeholder { color: #757575 }
 q::before { content: open-quote }
 q::after { content: close-quote }

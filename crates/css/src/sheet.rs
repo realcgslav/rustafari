@@ -345,7 +345,7 @@ impl Sheet {
     }
 }
 
-const UNITS: Units = Units::new(16.0);
+pub(crate) const UNITS: Units = Units::new(16.0);
 
 /// Wyrażenie logiczne `not`, `and`, `or` z nawiasami. `leaf` ocenia pojedynczy człon.
 pub(crate) fn condition(src: &str, leaf: &dyn Fn(&str, bool) -> bool) -> bool {

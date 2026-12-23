@@ -11,7 +11,7 @@ mod tree;
 
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
 pub use partial::{Change, Update, relayout, restyle};
-pub use tree::{Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
+pub use tree::{ACCENT, Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
 
 use rf_css::{Cascade, Container, Containers, State, style::ContainerType};
 use rf_dom::Document;

@@ -132,12 +132,12 @@ fn nth<T: Clone>(l: &style::List<T>, i: usize) -> Option<T> {
     l.as_ref().map(|l| l[i % l.len()].clone())
 }
 
-struct Builder<'a> {
+pub(crate) struct Builder<'a> {
     tree: &'a Tree,
     fonts: &'a Fonts,
     images: Images<'a>,
     replaced: Replaced<'a>,
-    list: List,
+    pub(crate) list: List,
     clip_of: Vec<u32>,
     /// Pudełko, od którego tekst bierze podkreślenie.
     decorated: Vec<Option<Id>>,
@@ -262,7 +262,7 @@ impl Builder<'_> {
             self.outer.insert(id, outer);
         }
         let mut inner = if layer { 0 } else { clip };
-        let field = b.widget == Widget::Field;
+        let field = matches!(b.widget, Widget::Field { .. });
         if !plain && (s.overflow_hidden() || field) && id != self.page {
             let mut shape = self.shape(id, BgBox::Padding);
             let end = (shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom);
@@ -363,7 +363,7 @@ impl Builder<'_> {
         }
     }
 
-    fn push(&mut self, clip: u32, draw: Draw) {
+    pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
         self.list.items.push(Item { clip, draw });
     }
 
@@ -535,7 +535,7 @@ impl Builder<'_> {
         if !b.lines.is_empty() {
             let clip = b.children.first().map_or(self.clip_of[id], |&c| self.clip_of[c]);
             self.list.targets.push(Target::Lines { id: id as u32, clip });
-            if b.widget == Widget::Field || b.natural.is_some() {
+            if matches!(b.widget, Widget::Field { .. } | Widget::Area { .. }) {
                 self.push(clip, Draw::Caret(id));
             }
         }
@@ -786,11 +786,26 @@ impl Builder<'_> {
         if b.node.is_some() {
             self.list.targets.push(Target::Box { id: id as u32, clip });
         }
-        let (shape, style) = (self.shape(id, BgBox::Border), b.style.clone());
+        let (mut shape, style) = (self.shape(id, BgBox::Border), b.style.clone());
+        // Ramka zestawu pól biegnie przez środek legendy i przerywa się pod nią.
+        let legend = self.tree.legend(id).map(|l| &self.tree.boxes[l]);
+        if let Some(l) = legend {
+            shape.rect.y0 += ((l.h + l.margin.v() - b.border.top) / 2.0).max(0.0);
+        }
         self.decorate(&style, shape, [b.border, b.padding], clip, self.canvas == Some(id), None, (id, None));
         // Wspólne krawędzie maluje raz cała tabela.
-        self.frame(&style, shape, if b.merged { Edges::default() } else { b.border }, clip);
-        self.paint_widget(b.widget, shape, b.border.right, clip, &style);
+        let border = if b.merged { Edges::default() } else { b.border };
+        if let Some(l) = legend {
+            let r = shape.rect;
+            let below = Rect::new(l.x, r.y0 + border.top, l.w, r.h());
+            for part in [Rect { x1: l.x, ..r }, Rect { x0: l.x + l.w, ..r }, below] {
+                let clip = self.list.clip(part.into(), clip, Motion::None);
+                self.frame(&style, shape, border, clip);
+            }
+        } else {
+            self.frame(&style, shape, border, clip);
+        }
+        self.paint_widget(b.widget, shape, clip, &style);
         if b.kind == Kind::Replaced
             && let Some(picture) = (self.replaced)(id)
         {
@@ -810,38 +825,6 @@ impl Builder<'_> {
             let tile = Rect::new(area.rect.x0 + px.resolve(w - tw), area.rect.y0 + py.resolve(h - th), tw, th);
             self.push(clip, Draw::Image { shape: area, tile, tiling: Tiling::default(), picture });
         }
-    }
-
-    /// Znak zaznaczenia i strzałka listy rozwijanej.
-    fn paint_widget(&mut self, widget: Widget, shape: Shape, border: f32, clip: u32, s: &Style) {
-        let r = shape.rect;
-        match widget {
-            Widget::Check { round, on: true, off } => {
-                let accent = if off { Color::rgb(0xB8, 0xB8, 0xB8) } else { s.accent.unwrap_or(Color::rgb(0, 0x75, 0xFF)) };
-                let size = r.w().min(r.h());
-                if round {
-                    self.push(clip, Draw::Border { outer: shape, widths: [1.0; 4], colors: [accent; 4], styles: [BorderStyle::Solid; 4] });
-                    let gap = size * 0.23;
-                    self.push(clip, Draw::Fill(shape.grow([-gap; 4]), accent));
-                    return;
-                }
-                self.push(clip, Draw::Fill(shape, accent));
-                let light = 299 * accent.r as u32 + 587 * accent.g as u32 + 114 * accent.b as u32 > 170_000;
-                let mark = if light { Color::BLACK } else { Color::rgb(255, 255, 255) };
-                self.corner(clip, ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0 - size * 0.08), (size * 0.42, size * 0.75), (size * 0.16).max(1.0), mark);
-            }
-            Widget::Select => self.corner(clip, (r.x1 - border - 10.0, (r.y0 + r.y1) / 2.0 - 1.5), (6.0, 6.0), 1.5, s.color),
-            _ => {}
-        }
-    }
-
-    /// Dwie krawędzie prostokąta obróconego o 45 stopni: dają i „ptaszka”, i strzałkę w dół.
-    fn corner(&mut self, clip: u32, (x, y): (f32, f32), (w, h): (f32, f32), t: f32, color: Color) {
-        let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
-        let end = self.list.items.len() + 2;
-        self.push(clip, Draw::Layer { end, matrix: [cos, sin, -sin, cos, x, y], fixed: false, fx: Box::default() });
-        let outer = Rect::new(-w / 2.0, -h / 2.0, w, h).into();
-        self.push(0, Draw::Border { outer, widths: [0.0, t, t, 0.0], colors: [color; 4], styles: [BorderStyle::Solid; 4] });
     }
 
     /// Cienie i tło. `whole` to obszar, na którym układa się obraz tła, gdy pudełko jest tylko kawałkiem elementu.

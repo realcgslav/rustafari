@@ -9,6 +9,7 @@ mod raster;
 mod scene;
 mod scroll;
 mod shape;
+mod widget;
 
 pub use data::{Numbers, path_data, points};
 pub use hit::Hit;

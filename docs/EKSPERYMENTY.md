@@ -457,6 +457,21 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Rozwiązanie:** gniazdo zamyka ten wątek, który pisze ostatni. Po zmianie: 0 porażek na 120.
 - **Wniosek:** losowo padający test trzeba najpierw odtworzyć i policzyć, a dopiero potem tłumaczyć.
 
+## 43. Kontrolki formularzy z pomiaru zamiast z pamięci
+
+- **Pomysł:** zamiast zgadywać wymiary, zmierzyć w Chromium 159 wszystkie 35 odmian kontrolek w czterech fontach i odczytać kolory z pikseli zrzutu.
+- **Szerokość pola tekstowego:** `liczba znaków × średnia szerokość + (szerokość największego znaku − średnia)`, gdzie średnia jest podciągana do najbliższej liczby całkowitej, a największy znak to zaokrąglony obrys całego fontu. Wzór trafia we wszystkie 64 próbki z czterech krojów.
+- **Wygląd natywny bez osobnego malowania:** kontrolka ma w układzie ramkę 2 px. Dopóki strona nie zmieni tła ani ramki, kaskada zamienia ją na 1 px i 1 px dopełnienia. Rozmiar się nie zmienia, a rysuje to zwykły kod ramek. Arkusz przeglądarki podaje oba wyglądy przez `-rf-native-*` i `-rf-styled-*`.
+- **Ramki `inset`, `outset`, `groove`, `ridge`:** Chrome przesuwa najjaśniejszą składową koloru o 84 i zachowuje proporcje. U nas jaśniejszy bok zostawał bez zmian, więc ramki wyglądały płasko.
+- **Wynik:** bez własnego błędu jest 92,2% elementów strony z kontrolkami, a było 25,3%. Reszta to pola daty, które u nas wpisuje się z klawiatury.
+
+## 44. Wysokość wiersza na stronach bez `<!doctype>`
+
+- **Objaw:** na Hacker News pasek był 3 px za nisko, a dół strony 5 px.
+- **Przyczyna:** w trybie zgodności kontener bez własnego tekstu nie narzuca wierszowi swojej `line-height`. Nie znaliśmy tej reguły.
+- **Pomiar przed regułą:** specyfikacja nie mówi wszystkiego. W Chromium `<br>` liczy się tylko w pustym wierszu, spacja między elementami jest tekstem kontenera, a punktor listy przywraca zwykłą wysokość.
+- **Wynik:** na swoim miejscu jest 99,3% elementów Hacker News, a było 95,3%.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

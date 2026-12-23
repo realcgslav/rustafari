@@ -116,11 +116,7 @@ impl Len {
         Len::pct(1.0).add(self.mul(-1.0))
     }
 
-    pub fn plus(self, o: Len) -> Len {
-        self.add(o)
-    }
-
-    fn add(self, o: Len) -> Len {
+    pub fn add(self, o: Len) -> Len {
         match (&self, &o) {
             (Len::Linear { px: a, pct: b }, Len::Linear { px: c, pct: d }) => Len::Linear { px: a + c, pct: b + d },
             _ => Len::Calc(Rc::new(Calc::Sum(self, o))),

@@ -485,7 +485,8 @@ properties! { Style, LONGHANDS
         counter_set: List<(Rc<str>, i32)> = None, "counter-set";
         /// Prostokąt `clip`: góra, prawo, dół, lewo. Brak wartości to krawędź pudełka.
         clip: Option<[Option<f32>; 4]> = None, "clip";
-        native: bool = true, "appearance";
+        /// Czy kontrolkę rysuje przeglądarka. Włącza to arkusz przeglądarki.
+        native: bool = false, "appearance";
     }
     extra {
         vars: Vars = Rc::clone;
@@ -527,8 +528,8 @@ properties! { Rare, RARE
         variant_numeric: List<Feature> = None, "font-variant-numeric";
         variant_east_asian: List<Feature> = None, "font-variant-east-asian";
         variant_position: List<Feature> = None, "font-variant-position";
-        alternates: List<font::Alternate> = None, "font-variant-alternates";
-        historical_forms: bool = false, "font-variant-alternates";
+        /// Nazwane odmiany i to, czy włączyć dawne formy liter.
+        alternates: (List<font::Alternate>, bool) = (None, false), "font-variant-alternates";
         feature_settings: List<Feature> = None, "font-feature-settings";
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
@@ -604,7 +605,7 @@ impl Rare {
 impl Style {
     /// Zbiera ustawienia fontu w jedną listę cech.
     pub(crate) fn collect_features(&mut self, known: &[font::Named]) {
-        let named = self.rare.alternates.as_ref().map(|a| font::named(a, self.font_family.as_deref().unwrap_or_default(), known));
+        let named = self.rare.alternates.0.as_ref().map(|a| font::named(a, self.font_family.as_deref().unwrap_or_default(), known));
         self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0, named.unwrap_or_default()));
     }
 
@@ -615,6 +616,20 @@ impl Style {
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
     pub fn anchors(&self) -> bool {
         self.position != Position::Static || self.transformed() || self.rare.filter.is_some() || self.rare.backdrop.is_some()
+    }
+
+    /// Natywna kontrolka ma w układzie ramkę 2 px, ale widać z niej cienką linię, a reszta wygląda jak wnętrze.
+    pub(crate) fn flat_rim(&mut self) {
+        macro_rules! side {
+            ($($style:ident $width:ident $padding:ident)*) => { $(
+                self.$style = BorderStyle::Solid;
+                let inside = (self.$width - 1.0).max(0.0);
+                self.$width -= inside;
+                self.$padding = std::mem::replace(&mut self.$padding, Len::ZERO).add(Len::px(inside));
+            )* };
+        }
+        side!(border_top_style border_top_width padding_top border_right_style border_right_width padding_right
+            border_bottom_style border_bottom_width padding_bottom border_left_style border_left_width padding_left);
     }
 
     /// Czy style dają ten sam układ, więc po zmianie wystarczy przemalować. Lista działa na odwrót:
@@ -1203,12 +1218,11 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let v = font::variants(c)?;
             let r = Rc::make_mut(&mut s.rare);
             [r.variant_ligatures, r.variant_caps, r.variant_numeric, r.variant_east_asian, r.variant_position] = v.map(list);
-            (r.alternates, r.historical_forms) = (None, false);
+            r.alternates = (None, false);
         }
         "font-variant-alternates" => {
             let (named, old) = font::alternates(c)?;
-            let r = Rc::make_mut(&mut s.rare);
-            (r.alternates, r.historical_forms) = (list(named), old);
+            Rc::make_mut(&mut s.rare).alternates = (list(named), old);
         }
         "font-feature-settings" => set!(feature_settings = font::feature_settings(c).map(list)),
         "font-variation-settings" => set!(variation_settings = font::variation_settings(c).map(list)),
@@ -1961,7 +1975,7 @@ fn figure(c: &mut Cur) -> Option<Figure> {
         }
         "xywh" => {
             let (x, y, w, h) = (a.len()?, a.len()?, positive(a)?, positive(a)?);
-            let sides = [y.clone(), x.clone().plus(w).from_end(), y.plus(h).from_end(), x];
+            let sides = [y.clone(), x.clone().add(w).from_end(), y.add(h).from_end(), x];
             Figure::Inset(sides, round(a)?)
         }
         "circle" => {
