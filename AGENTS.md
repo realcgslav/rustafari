@@ -32,6 +32,14 @@ Uruchamiając subagenta, wklej mu te trzy priorytety i zasady pracy do promptu. 
 - **Nie bój się przebudowy i zmiany paradygmatu**, gdy pomiar pokazuje lepszą drogę. Stary wariant wtedy usuń.
 - O pomyśle decyduje pomiar. Wynik, także negatywny, dopisz do `docs/EKSPERYMENTY.md`.
 
+## Praca publiczna
+
+Projekt powstaje na oczach ludzi: https://github.com/realcgslav/rustafari
+
+- Małe commity, gdy testy przechodzą, wypychane na bieżąco. Podpisuje je tylko tożsamość z lokalnego `git config`, bez dopisków.
+- README zawsze opisuje stan faktyczny: co działa, czego brakuje i zmierzone liczby, także słabe.
+- Agent w osobnym worktree commituje na swojej gałęzi. Scala i wypycha główna sesja.
+
 ## Decyzje użytkownika
 
 - Własne: HTML, CSS, DOM, layout, malowanie, HTTP, UI i silnik JavaScript.

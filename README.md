@@ -49,6 +49,20 @@ Zasady: DRY, KISS i nieszablonowe pomysły, o których decyduje pomiar. Wyniki, 
 
 Najpierw Linux, później Windows.
 
+## Postęp
+
+Budujemy publicznie: postęp widać w [commitach](https://github.com/realcgslav/rustafari/commits/main), a pomiary i nieudane pomysły w [dzienniku eksperymentów](docs/EKSPERYMENTY.md).
+
+Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego wzorzec, a obrazy muszą być zgodne.
+
+| Data | Testy układu WPT | Co doszło |
+|---|---|---|
+| 23.12.2026 | 5401 z 7698 (70%) | pierwszy pomiar |
+
+*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
+
+**W toku:** silnik JavaScript, SVG i maski CSS, fonty ze stron i ciasteczka, formularze i karty.
+
 ## Co już jest
 
 - **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
@@ -90,6 +104,12 @@ cargo run --release -p rustafari -- --shot wikipedia.org strona.png 1280 800
 ```
 
 Testy: `cargo test --workspace`
+
+Testy referencyjne wymagają kopii [WPT](https://github.com/web-platform-tests/wpt):
+
+```sh
+cargo run --release -p rf-engine --example reftest -- ../wpt bledy.txt css/CSS2/floats css/css-flexbox
+```
 
 ## Budowa
 
