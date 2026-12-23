@@ -425,7 +425,7 @@ properties! { Rare, RARE
         mask_clip: List<BgBox> = None, "mask-clip";
         mask_origin: List<BgBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
-        mask_luminance: bool = false, "mask-mode";
+        mask_luminance: Option<bool> = None, "mask-mode";
     }
     extra {}
 }
@@ -987,7 +987,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mask-clip" => set!(mask_clip = commas(c, boxes)),
         "mask-origin" => set!(mask_origin = commas(c, boxes)),
         "mask-composite" => set!(mask_composite = commas(c, composite)),
-        "mask-mode" | "mask-type" => set!(mask_luminance = c.split_commas()[0].ident().map(|i| i == "luminance").inspect(|_| *c = Cur::new("", c.units))),
+        "mask-mode" | "mask-type" => set!(mask_luminance = c.split_commas()[0].ident().map(|i| Some(i == "luminance")).inspect(|_| *c = Cur::new("", c.units))),
         "mask" => {
             let v = mask(c)?;
             let r = Rc::make_mut(&mut s.rare);
@@ -1038,7 +1038,7 @@ struct Mask {
     origins: Vec<BgBox>,
     clips: Vec<BgBox>,
     composites: Vec<Composite>,
-    luminance: bool,
+    luminance: Option<bool>,
 }
 
 /// Skrót `mask`. Składnia warstwy jest jak w `background`, ale bez koloru.
@@ -1059,8 +1059,8 @@ fn mask(c: &mut Cur) -> Option<Mask> {
                 com = v;
             } else if let Some(v) = kw!(BgBox, c).or_else(|| c.keyword("no-clip").then_some(BgBox::Border)) {
                 boxes.push(v);
-            } else if let Some(v) = c.one_of(&[("alpha", false), ("luminance", true), ("match-source", false)]) {
-                m.luminance |= v;
+            } else if let Some(v) = c.one_of(&[("alpha", Some(false)), ("luminance", Some(true)), ("match-source", None)]) {
+                m.luminance = v;
             } else {
                 pos = Some(position(c).filter(|_| pos.is_none())?);
                 if c.delim('/') {
