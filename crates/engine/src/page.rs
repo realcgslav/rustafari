@@ -77,6 +77,8 @@ pub struct Page {
     later: HashMap<String, Url>,
     /// Boxes of those images and the areas they scroll with, until the next layout.
     lazy: Option<Vec<(Id, u32)>>,
+    /// Missing pictures that something other than an element's own content asked for, such as a background.
+    grounds: HashSet<String>,
     /// Adresy obrazów z obcych serwerów, których pikseli skrypt nie może czytać.
     foreign: HashSet<String>,
     /// Czy od ostatniej klatki przyszedł jakiś obraz.
@@ -220,7 +222,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -555,7 +557,9 @@ impl Page {
             // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
             let real = p.natural().ratio.unwrap_or(f32::NAN);
             let wrong = self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| !((*a / real - 1.0).abs() <= 0.02));
-            for n in wrong.map(|(&n, _)| n).collect::<Vec<_>>() {
+            let wrong: Vec<NodeId> = wrong.map(|(&n, _)| n).collect();
+            let wrong_size = !wrong.is_empty();
+            for n in wrong {
                 if n == NodeId::ROOT {
                     self.drawings.clear();
                     self.reflow = true;
@@ -563,10 +567,22 @@ impl Page {
                     self.refill(n);
                 }
             }
-            (self.repaint, self.arrived) = (true, true);
+            self.arrived = true;
+            self.repaint |= wrong_size || self.grounds.contains(&url) || !self.put_picture(&url, p);
         }
         self.image_arrived(&url, picture.as_ref());
         self.images.insert(url, picture);
+    }
+
+    /// Puts a picture in the places the finished list keeps for it. Building the whole list again for each of the hundreds
+    /// of pictures that come while scrolling is what used to make the page stutter.
+    fn put_picture(&mut self, url: &str, picture: &Picture) -> bool {
+        let Some((tree, list)) = &mut self.view else { return false };
+        let Some(nodes) = self.assumed.get(url) else { return true };
+        let ids = tree.boxes.iter().enumerate().filter(|(_, b)| b.kind == Kind::Replaced && b.node.is_some_and(|n| nodes.contains_key(&n)));
+        let ids: HashSet<Id> = ids.map(|(id, _)| id).collect();
+        list.place(tree, &ids, picture);
+        true
     }
 
     /// Czy są już wszystkie style, więc wolno pokazać stronę bez skoku wyglądu.
@@ -780,6 +796,14 @@ impl Page {
             }
         };
         let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
+        // Everything but the content of an element may use a picture in ways that only a new list can show.
+        let grounds = RefCell::new(HashSet::new());
+        let ground = |src: &str| {
+            image(src).or_else(|| {
+                grounds.borrow_mut().extend(self.resolve(src).map(|u| u.to_string()));
+                None
+            })
+        };
         let of_node = |n: NodeId| image(source(n)?.url);
         let note = |n: NodeId, ratio: f32| {
             if let Some(u) = source(n).and_then(|s| self.resolve(s.url)) {
@@ -817,7 +841,7 @@ impl Page {
         // Obraz użyty w `<svg>` jest częścią sceny, więc po pobraniu trzeba ją złożyć od nowa.
         let inner = |src: &str| {
             let u = self.resolve(src)?;
-            image(src).or_else(|| {
+            ground(src).or_else(|| {
                 // Scena powstaje razem z całym układem, więc wystarczy oznaczyć dokument.
                 assumed.borrow_mut().entry(u.to_string()).or_default().insert(NodeId::ROOT, 0.0);
                 None
@@ -827,7 +851,7 @@ impl Page {
             if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
                 natural(n, Some(u));
             }
-            rf_render::outline(s, b, &image)
+            rf_render::outline(s, b, &ground)
         };
         let (offsets, window) = (&self.offsets, self.scroll);
         let scrolled = |n: Option<NodeId>| n.map_or(window, |n| offsets.get(&n).copied().unwrap_or_default());
@@ -905,13 +929,13 @@ impl Page {
             }
             let replaced = |id: Id| {
                 if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
-                    return image(u);
+                    return ground(u);
                 }
                 let n = tree.boxes[id].node?;
                 let frame = || self.frame_key(n).map(Picture::Frame);
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| of_node(n))
             };
-            let mut list = rf_render::build(&tree, &own, &image, &replaced, &mut svg);
+            let mut list = rf_render::build(&tree, &own, &ground, &replaced, &mut svg);
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -925,6 +949,8 @@ impl Page {
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;
+        let grounds = grounds.into_inner();
+        if settled { self.grounds.extend(grounds) } else { self.grounds = grounds }
         self.lazy = self.lazy.take().filter(|_| settled);
         (self.dirty, self.reflow, self.repaint) = (false, false, false);
         self.restyle.clear();
@@ -990,6 +1016,19 @@ impl Page {
     /// Ile bajtów zajmują rozkodowane obrazy.
     pub fn decoded(&self) -> usize {
         self.photos().map(|p| p.bytes()).sum()
+    }
+
+    /// Whether some picture in the window isn't there yet: still loading, or waiting to be decoded.
+    pub fn missing(&self) -> bool {
+        let Some((tree, list)) = &self.view else { return false };
+        let nodes: HashSet<NodeId> = self.assumed.iter().filter(|(k, _)| matches!(self.images.get(*k), None | Some(None))).flat_map(|(_, a)| a.keys().copied()).collect();
+        let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| b.kind == Kind::Replaced && b.node.is_some_and(|n| nodes.contains(&n)));
+        let seen = |id: Id, b: &rf_layout::Box| {
+            let moved = list.clips[list.clip_of(id) as usize].total;
+            let r = Rect::new(b.x + moved.0 - self.scroll.0, b.y + moved.1 - self.scroll.1, b.w, b.h);
+            !r.and(&Rect::new(0.0, 0.0, self.size.0, self.size.1)).is_empty()
+        };
+        self.decoding.values().any(|shown| *shown) || boxes.into_iter().any(|(id, b)| seen(id, b))
     }
 
     fn photos(&self) -> impl Iterator<Item = &Arc<Photo>> {

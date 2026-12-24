@@ -22,6 +22,8 @@ const SLEEP: Duration = Duration::from_secs(30);
 const REST: Duration = Duration::from_secs(1);
 /// How long results from the network may be handled before the window gets its turn.
 const SLICE: Duration = Duration::from_millis(12);
+/// How long after the last movement of the page the mouse counts as resting on it.
+const STILL: Duration = Duration::from_millis(80);
 const BLINK: Duration = Duration::from_millis(530);
 /// Tak często odświeża się postęp pobierania.
 const STEP: Duration = Duration::from_millis(250);
@@ -204,6 +206,8 @@ pub struct Browser {
     touchpad: Touchpad,
     /// Whether the last touchpad movement moved the page, so that it may roll on.
     slid: bool,
+    /// When what lies under the still mouse is looked up again. While the page moves under it, nothing lights up.
+    rest: Option<Instant>,
     /// Zooming with the touchpad that hasn't added up to a step yet.
     stretch: f32,
     swipe: Swipe,
@@ -337,6 +341,7 @@ impl Browser {
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
+            rest: None,
             stretch: 1.0,
             swipe: Swipe::Unknown(0.0, 0.0),
             arrow: None,
@@ -1297,6 +1302,7 @@ impl Browser {
 
     /// Wciśnięcie lewego lub środkowego przycisku.
     pub fn press(&mut self, middle: bool) {
+        self.rested();
         let now = Instant::now();
         let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 5.0 && (a.1 - b.1).abs() < 5.0;
         let clicks = match self.last {
@@ -1444,6 +1450,7 @@ impl Browser {
         let Some((p, at)) = self.target(l) else { return };
         if smooth {
             self.slid = p.scroll_now(at, dx, dy);
+            self.rest = Some(Instant::now() + STILL);
         } else {
             p.wheel(at, dx, dy);
         }
@@ -1757,7 +1764,7 @@ impl Browser {
         let now = Instant::now();
         // Karta w tle nie rusza obrazem, więc budzi nas tylko ta, którą widać.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0)].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -1790,6 +1797,9 @@ impl Browser {
             system::trim_memory();
         }
         self.run_scripts(now);
+        if self.rest.is_some_and(|r| r <= now) {
+            self.rested();
+        }
         if let Some(i) = self.tabs.iter().position(|t| t.refresh.as_ref().is_some_and(|r| r.0 <= now)) {
             let (_, url) = self.tabs[i].refresh.take().unwrap();
             // Odświeżenie tej samej strony zachowuje miejsce, w którym czytamy.
@@ -1846,6 +1856,14 @@ impl Browser {
         while self.gliding() {
             self.advance(1.0 / 60.0);
         }
+        self.rested();
+    }
+
+    /// The page has stopped under the mouse.
+    fn rested(&mut self) {
+        if self.rest.take().is_some() {
+            self.moved(self.mouse);
+        }
     }
 
     // --- Obraz ---
@@ -1893,7 +1911,7 @@ impl Browser {
                     p.scroll_to((0.0, y));
                 }
                 // Po zmianie układu pod nieruchomą myszą może leżeć inny element.
-                if moved && p.moved_again() {
+                if moved && self.rest.is_none() && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));

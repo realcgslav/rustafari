@@ -81,6 +81,36 @@ pub enum Draw {
     Layer { end: usize, matrix: Plane, origin: (f32, f32), fixed: bool, owner: Option<Id>, fx: Box<Effects> },
 }
 
+/// The picture of a replaced element in its content `area`, as `object-fit` and its relatives say.
+fn fitted(style: &Style, area: Rect, mut shape: Shape, picture: Picture) -> Draw {
+    if matches!(picture, Picture::Wait(_)) {
+        return Draw::Image { shape, tile: area, tiling: Tiling::default(), picture };
+    }
+    let (w, h) = (area.w(), area.h());
+    let natural = picture.natural().by(style.rare.zoomed);
+    let (pw, ph) = natural.within((w, h));
+    let view = natural.w.zip(natural.h).and_then(|size| style.view_box(size));
+    let [vx, vy, iw, ih] = view.unwrap_or([0.0, 0.0, pw, ph]);
+    let (sx, sy) = (w / iw, h / ih);
+    let k = match style.object_fit {
+        ObjectFit::Fill => None,
+        ObjectFit::Contain => Some(sx.min(sy)),
+        ObjectFit::Cover => Some(sx.max(sy)),
+        ObjectFit::None => Some(1.0),
+        ObjectFit::ScaleDown => Some(sx.min(sy).min(1.0)),
+    };
+    let (tw, th) = k.map_or((w, h), |k| (iw * k, ih * k));
+    let (px, py) = &style.object_position;
+    let tile = Rect::new(area.x0 + px.resolve(w - tw), area.y0 + py.resolve(h - th), tw, th);
+    // The rest of the picture stays visible around the chosen part, wherever the box has room for it.
+    let (kx, ky) = (tw / iw, th / ih);
+    let tile = if (iw, ih) == (pw, ph) { tile } else { Rect::new(tile.x0 - vx * kx, tile.y0 - vy * ky, pw * kx, ph * ky) };
+    if matches!(picture, Picture::Photo(_)) && !shape.rounded() {
+        shape.rect = shape.rect.and(&tile);
+    }
+    Draw::Image { shape, tile, tiling: Tiling::of(style), picture }
+}
+
 /// Jak powtarza się obraz.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Tiling {
@@ -587,6 +617,19 @@ impl List {
             {
                 *s = new.clone();
                 self.touched.retain(|t| t.0 != at);
+                self.touched.push((at, self.stamp));
+            }
+        }
+    }
+
+    /// Puts a picture that has just come in the places left for it in these boxes.
+    pub fn place(&mut self, tree: &Tree, ids: &HashSet<Id>, picture: &Picture) {
+        self.stamp += 1;
+        for (at, item) in self.items.iter_mut().enumerate() {
+            if let Draw::Image { picture: Picture::Wait(w), .. } = &item.draw
+                && ids.contains(&w.0)
+            {
+                item.draw = fitted(&tree.boxes[w.0].style, w.1, w.2, picture.clone());
                 self.touched.push((at, self.stamp));
             }
         }
@@ -1958,34 +2001,11 @@ impl<'a> Builder<'a> {
         } else if b.node.is_some() {
             self.paint_widget(b.widget, shape, clip, &style);
         }
-        if b.kind == Kind::Replaced && !style.rare.contain.skip
-            && let Some(picture) = (self.replaced)(id)
-        {
-            let area = self.shape_in(id, BgBox::Content, rect);
-            let (w, h) = (area.rect.w(), area.rect.h());
-            let natural = picture.natural().by(style.rare.zoomed);
-            let (pw, ph) = natural.within((w, h));
-            let view = natural.w.zip(natural.h).and_then(|size| style.view_box(size));
-            let [vx, vy, iw, ih] = view.unwrap_or([0.0, 0.0, pw, ph]);
-            let (sx, sy) = (w / iw, h / ih);
-            let k = match style.object_fit {
-                ObjectFit::Fill => None,
-                ObjectFit::Contain => Some(sx.min(sy)),
-                ObjectFit::Cover => Some(sx.max(sy)),
-                ObjectFit::None => Some(1.0),
-                ObjectFit::ScaleDown => Some(sx.min(sy).min(1.0)),
-            };
-            let (tw, th) = k.map_or((w, h), |k| (iw * k, ih * k));
-            let (px, py) = &style.object_position;
-            let tile = Rect::new(area.rect.x0 + px.resolve(w - tw), area.rect.y0 + py.resolve(h - th), tw, th);
-            let mut shape = clip_shape(&style, |which| self.shape_in(id, which, rect));
-            // The rest of the picture stays visible around the chosen part, wherever the box has room for it.
-            let (kx, ky) = (tw / iw, th / ih);
-            let tile = if (iw, ih) == (pw, ph) { tile } else { Rect::new(tile.x0 - vx * kx, tile.y0 - vy * ky, pw * kx, ph * ky) };
-            if matches!(picture, Picture::Photo(_)) && !shape.rounded() {
-                shape.rect = shape.rect.and(&tile);
-            }
-            self.push(clip, Draw::Image { shape, tile, tiling: Tiling::of(&style), picture });
+        let picture = if b.kind == Kind::Replaced && !style.rare.contain.skip { Some((self.replaced)(id)) } else { None };
+        if let Some(picture) = picture {
+            let area = self.shape_in(id, BgBox::Content, rect).rect;
+            let shape = clip_shape(&style, |which| self.shape_in(id, which, rect));
+            self.push(clip, fitted(&style, area, shape, picture.unwrap_or_else(|| Picture::Wait(Rc::new((id, area, shape))))));
         }
     }
 

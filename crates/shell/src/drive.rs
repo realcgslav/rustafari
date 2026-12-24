@@ -22,7 +22,7 @@ pub struct Driver {
 }
 
 const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
-  | wheel DY [X Y] | flick DY [X Y] | swipe DX [X Y] | pinch DY | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
+  | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | swipe DX [X Y] | pinch DY | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
   | clipboard | sleep | mem | watch SECONDS | time N COMMAND [; COMMAND]
 TARGET is X Y in the window or #id of an element";
 
@@ -69,6 +69,11 @@ impl Driver {
             }
         }
         self.browser.settle();
+        self.show();
+    }
+
+    /// One frame as a window would show it, in the middle of whatever moves.
+    fn show(&mut self) {
         let (w, h) = self.browser.pixels();
         self.px.resize(w * h, 0);
         self.browser.draw(&mut self.px, 1);
@@ -109,6 +114,24 @@ impl Driver {
         }
         let (time, spent) = (start.elapsed().as_secs_f32(), system::cpu().zip(before).map_or(0.0, |(a, b)| a - b));
         format!("{:.0} frames/s, {:.0} wake-ups/s, {:.2}% of a core", frames as f32 / time, wakes as f32 / time, spent / time * 100.0)
+    }
+
+    /// Scrolls by `dy` in every frame, 60 times a second like a window, and says how long the frames took and how often a picture was missing.
+    fn roll(&mut self, dy: f32, frames: usize) -> String {
+        let (mut times, mut empty) = (Vec::new(), 0);
+        for _ in 0..frames {
+            let start = Instant::now();
+            self.browser.tick(start);
+            self.browser.wheel(0.0, dy, true);
+            self.show();
+            times.push(start.elapsed().as_secs_f32() * 1000.0);
+            empty += usize::from(self.browser.page().is_some_and(|p| p.missing()));
+            std::thread::sleep((start + Duration::from_micros(16_667)).saturating_duration_since(Instant::now()));
+        }
+        let slow = times.iter().filter(|t| **t > 8.0).count();
+        times.sort_by(f32::total_cmp);
+        let at = |part: f32| times[((times.len() - 1) as f32 * part) as usize];
+        format!("median {:.1} ms, 95% {:.1} ms, worst {:.1} ms, {slow} of {frames} over 8 ms, a picture missing in {empty}", at(0.5), at(0.95), at(1.0))
     }
 
     fn target(&self, words: &[&str]) -> Result<(f32, f32), String> {
@@ -204,6 +227,10 @@ impl Driver {
                     self.browser.slide((0.0, dy / 10.0), start + Duration::from_millis(i * 8));
                 }
                 self.browser.lift(start + Duration::from_millis(80));
+            }
+            "roll" => {
+                let (dy, n) = rest.split_once(' ').ok_or("roll DY FRAMES")?;
+                out = self.roll(dy.parse().map_err(|_| "bad DY")?, n.parse::<usize>().map_err(|_| "bad number")?.max(1));
             }
             "type" => {
                 for c in rest.chars() {

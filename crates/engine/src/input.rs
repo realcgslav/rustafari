@@ -1074,10 +1074,7 @@ impl Page {
             return true;
         }
         self.wheel(at, dx, dy);
-        self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to)) && {
-            self.moved(self.mouse);
-            true
-        }
+        self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to))
     }
 
     pub fn gliding(&self) -> bool {

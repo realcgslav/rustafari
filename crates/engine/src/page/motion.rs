@@ -242,6 +242,34 @@ mod tests {
         }
     }
 
+    /// A scrolled picture is the last one moved, with only the rest painted. It has to look like one painted from scratch.
+    #[test]
+    fn scrolled_picture() {
+        let fonts = Fonts::system();
+        let rows: String = (0..60)
+            .map(|i| format!("<p style='margin-left: {}px'>Row {i} of <a href=x>text</a> <b>bold</b><svg width=9 height=9><path d='M0 0h9L4 {}z' fill=red /></svg></p>", i % 7 * 9, i % 9))
+            .collect();
+        let mut p = page(&format!(
+            "<style>body {{ margin: 0; background: linear-gradient(#fff, #cde); height: 1700px }} header {{ position: fixed; top: 0; left: 0; right: 0; height: 30px; background: #fffc; backdrop-filter: blur(3px) }}
+            .s {{ position: sticky; top: 40px; float: right; width: 50px; height: 90px; border-radius: 9px; background: tomato; box-shadow: 0 0 8px }} .g {{ opacity: .5 }} .m {{ filter: blur(2px); height: 40px; background: #0a0 }}
+            .t {{ transform: rotate(8deg); width: 80px; height: 50px; background: repeating-linear-gradient(45deg, red 0 5px, gold 0 9px) }} .f {{ background: conic-gradient(red, blue, red) fixed; height: 60px }}
+            .o {{ overflow: auto; height: 70px; border: 3px dashed; border-radius: 12px }}</style>
+            <div class=s></div>{rows}<header>Header</header><div class=g>{rows}</div><div class=m></div><div class=t></div><div class=f></div><div class=o>{rows}</div>{rows}"
+        ));
+        p.update(SIZE, &fonts, None);
+        let (mut frame, mut glyphs) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default());
+        let mut y: f32 = 0.0;
+        for i in 0..160 {
+            y += [7.0, 31.0, 0.4, 63.0, -20.0, 111.0, -90.5, 500.0][i % 8];
+            p.scroll_to((0.0, y));
+            p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+            let fresh = whole(&mut p, &fonts, false);
+            // A curve at a fractional height may come out one shade different.
+            let off = frame.px.iter().zip(&fresh.px).filter(|(a, b)| a.to_le_bytes().iter().zip(b.to_le_bytes()).any(|(a, b)| a.abs_diff(b) > 1)).count();
+            assert_eq!(off, 0, "step {i}, scrolled to {y}");
+        }
+    }
+
     #[test]
     fn zrzut_strony_z_ruchem_bez_konca() {
         let (mut p, fonts, loader) = (page("<style>@keyframes a { to { opacity: 0 } } div { animation: a 1s infinite }</style><div>a</div>"), Fonts::system(), Loader::new(|| {}));
