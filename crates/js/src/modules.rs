@@ -54,7 +54,7 @@ enum Found {
 
 pub(crate) struct Module {
     name: String,
-    realm: usize,
+    pub(crate) realm: usize,
     ast: ModuleAst,
     deps: Vec<u32>,
     func: ObjId,
@@ -77,6 +77,14 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    /// Zapomina o module, którego realm już nie istnieje.
+    pub fn kill(&mut self) {
+        self.realm = usize::MAX;
+        self.ast = ModuleAst::default();
+        self.slots = FxMap::default();
+        self.exports = Vec::new();
+        self.error = None;
+    }
     pub fn trace(&self, m: &mut Marker, h: &Heap) {
         for o in [self.func, self.gen_obj, self.promise, self.ns, self.meta] {
             m.obj(o);

@@ -974,7 +974,62 @@ Razem **−39%** przy identycznym obrazie. Pełne przeliczenie skróciło się m
 
 **Sprawdzian.** W tymczasowym trybie każde trafienie było liczone też od nowa, a różnica przerywała program. Całe testy CSS i 9 żywych stron: cztery różnice, wszystkie z jednego starego błędu. `:lang()` i `:dir()` nie zgłaszały, że zależą od atrybutów `lang` i `dir`, więc zmiana języka ze skryptu działała tylko przy okazji pełnego układu. Po poprawce różnic nie ma.
 
+**Sprostowanie.** Ta pamięć jednak coś zepsuła, a przebieg testów obrazowych tego nie pokazał. `:empty + div` i `:nth-child(… of X)` też nie zgłaszały swojego zasięgu, więc po zmianie ze skryptu sąsiad zachowywał stary styl. Zauważył to agent w teście skryptowym. Po poprawce cztery pliki, które wcześniej w ogóle nie przechodziły, przechodzą w całości. Wniosek: zmiany w przeliczaniu stylów trzeba sprawdzać także przykładem `testharness`, na `css/selectors` i `css/css-cascade`.
+
+## 76. Ramki: jedna maszyna skryptów na kartę, osobny świat na dokument
+
+Ramka mogła dostać własny proces (jak w Chrome), własną maszynę skryptów albo miejsce we wspólnej. Wybraliśmy trzecie: cała karta ma jedną maszynę JavaScript, a każdy dokument osobny `realm` i osobny „świat” (DOM, zegary, zdarzenia). Strony z tej samej witryny sięgają do siebie wprost, bez przekazywania wiadomości. Strona z innego pochodzenia widzi tylko obiekt `Remote` z tym, na co pozwala specyfikacja, a reszta rzuca `SecurityError`.
+
+**Koszt jest uczciwy: to nie jest izolacja procesów.** Granicę między witrynami pilnuje nasz kod, a nie system operacyjny. Błąd pamięci w silniku nie zatrzyma się na ramce, tak jak zatrzymałby się w Chrome.
+
+Pamięć (PSS, `--release`, 1280×800, najmniejsza z trzech prób, ta sama strona w każdej ramce):
+
+| Strona | Pamięć |
+|---|---|
+| pusta, bez ramek | 19,7 MB (`main`: 19,2 MB) |
+| sama treść ramki, ze skryptem | 27,9 MB (`main`: 27,5 MB) |
+| 1 ramka ze skryptem | 28,3 MB |
+| 10 ramek ze skryptem, wszystkie w oknie | 69,0 MB |
+| 1 / 10 ramek bez skryptów | 25,2 / 53,8 MB |
+| 10 ramek daleko od okna, bez `loading=lazy` | 51,3 MB, a było 79,1 MB |
+| 10 ramek daleko od okna, z `loading=lazy` | 20,5 MB |
+
+Ramka daleko od okna oddaje układ i listę malowania zaraz po wczytaniu, a z `loading=lazy` w ogóle się nie zaczyna. Pomiar pokazał też, że strona ze skryptami po wczytaniu trzymała pamięć złożonych słów (1,7 MB na ramkę), chociaż przydaje się ona tylko w trakcie. Teraz ją oddaje, także zwykła strona bez ramek.
+
+**Nadal za drogo:** daleka ramka bez `lazy` kosztuje ok. 3 MB. Sam dokument to 0,2 MB. Przed oddaniem słów alokator trzymał dla dziesięciu takich ramek 59 MB, a w użyciu były 34 MB, więc podejrzewamy głównie dziury po układach liczonych na przemian. Po poprawce tego podziału nie mierzyliśmy.
+
+**Wynik (WPT, testharness, `main` sprzed zmian → teraz):** `the-iframe-element` 19 → **135** z 202, `browsers/windows` 4 z 104 → **37** ze 107, `webmessaging` 126 z 223 → **190** z 237. Liczba podtestów rośnie, bo więcej plików dochodzi do końca. Testy obrazowe liczymy razem z płótnem, w następnym punkcie.
+
+**Błąd bezpieczeństwa znaleziony po drodze:** przypisanie `iframe.sandbox = "…"` ze skryptu było po cichu ignorowane, więc strona myślała, że ramkę ograniczyła. Teraz działa, a `sandbox.supports()` mówi prawdę o tym, co znamy.
+
+**Czego brakuje:** `window.open` z uchwytem okna, Navigation API, `sandbox` z nagłówka CSP, `allow` i `allowfullscreen`, obrazów w ramce z `display: none`.
+
+## 77. Płótno na rasteryzatorze strony
+
+`<canvas>` nie ma osobnego rasteryzatora. Każde wywołanie zamienia się w te same polecenia, z których składa się strona (`crates/render/src/raster/surface.rs`), więc wygładzanie krawędzi, gradienty, tekst i cienie są w jednym miejscu. Doszły tylko tryby mieszania warstw z `globalCompositeOperation` i wzory.
+
+**Wynik (WPT):** `html/canvas` 52 z 4097 → **3067 z 4434** podtestów (`element` 64,0%, `offscreen` 81,2%). W całości przechodzi 2041 plików z 2240. Prawie wszystkie braki to rzeczy świadomie pominięte: WebGL, kolory 16-bitowe i P3, `filter`, `beginLayer`, wideo i `Worker`.
+
+**Wynik obrazowy** wobec `main` z tego samego dnia: 142 naprawione, 2 zepsute, cały CSS 75,8% → **76,3%** (Chrome 86,9%, Firefox 81,2%). Zepsute to `object-view-box-fit-contain-canvas` i `-none-canvas`: przechodziły, bo puste było i płótno, i wzorzec, a `object-view-box` nadal nie znamy.
+
+**Koszt:** plik programu urósł z 23,2 do 24,3 MB, razem z ramkami. Strona bez płótna nie wczytuje jego kodu JavaScript.
+
+**Pomiar, który się przydał:** pełny przebieg testów po scaleniu pokazał, że `createImageBitmap` i `toBlob` oddają `null` zamiast wyniku. Błąd wszedł przy drobnej poprawce kolejności zadań i zepsuł 433 podtesty, a test w repozytorium go nie widział. Teraz widzi.
+
+## 78. Speedometer 3.1 bez zmian w jego kodzie
+
+Dotąd uruchamialiśmy zestawy pojedynczo, własnym kodem w miejsce ramki. Teraz `examples/speedometer.rs` otwiera niezmienione `index.html` z lokalnej kopii repozytorium, a wynik czyta z jego strony.
+
+**Wynik: działają 32 z 32 zestawów.** Pełny przebieg domyślny (20 zestawów, 10 powtórzeń, `--release`) daje **4,45 ± 0,36** punktu na prawie spokojnym komputerze (obciążenie ok. 1,5). Przed zmianami z punktów 74 i 75 było 2,85 ± 0,66, ale wtedy komputer budował inne programy (obciążenie ok. 5), więc to porównanie jest orientacyjne. To nasz pierwszy oficjalny wynik, ale bez okna: rysujemy każdą klatkę 1280×800, a nie przekazujemy jej systemowi. Z Chrome go jeszcze nie porównaliśmy.
+
+Najwolniejsze: `TodoMVC-jQuery` 577 ms, `React-Stockcharts-SVG` 468 ms, `NewsSite-Next` 452 ms, `NewsSite-Nuxt` 421 ms. Najszybsze: `TodoMVC-WebComponents` 74 ms i `Editor-CodeMirror` 96 ms.
+
+**Błąd, którego nie widać w krótkim przebiegu:** pierwsza próba z 10 powtórzeniami stanęła po kilku minutach przy 1 GB pamięci. Każda strona zastąpiona w ramce zostawała na zawsze: okno zachowuje swój numer, a zawartość starego przenosi się pod nowy, i ten nowy numer nigdy nie schodził z dziennika świeżych wartości silnika. Po poprawce pamięć zatrzymuje się na ok. 180 MB. Pilnuje tego test w `crates/js`.
+
+**Po drodze:** ustawienie `iframe.src` na ten sam adres z `#` nie wczytuje strony od nowa, tylko przewija. Tak mówi specyfikacja, a skutek jest taki, że pojedynczy zestaw uruchomiony kilka razy z rzędu działa na jednym dokumencie. Wycieku nie było więc widać, dopóki zestawy się nie przeplatały.
+
 ## Do zbadania
 
+- `@font-face` w warstwach (`@layer`): wygrywa ostatni zapis, a powinna kolejność warstw. Test `layer-cssom-order-reverse` przechodził dotąd przypadkiem, bo fonty się nie wczytywały.
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
 - Skok na drugi koniec strony z wielkimi zdjęciami trwa ok. 120 ms, bo dekodują się w tej samej klatce. JPEG da się od razu dekodować w mniejszym rozmiarze, ale używany dekoder tego nie umie.

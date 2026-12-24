@@ -1,18 +1,20 @@
 //! Stan strony widziany przez funkcje natywne: dokument, obiekty węzłów, interfejsy i wspólne klucze.
 
 use crate::{
-    host::{Change, Host, Note},
+    Agent,
+    frames::Letter,
+    host::{Change, Note, Shared},
     iface,
     mutate::{Observers, Reactions},
     scripts::Scripts,
     timers::Timers,
 };
 use rf_dom::{Document, FastMap, NodeData, NodeId, Ns};
-use rf_js::{Args, Embedder, HostClass, JsResult, Marker, ObjId, PropKey, Throw, Value, Vm};
+use rf_js::{Args, Embedder, HostClass, JsResult, Marker, ObjId, PropKey, RealmId, Throw, Value, Vm};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Instant,
 };
 
@@ -67,6 +69,7 @@ pub(crate) struct Classes {
     pub dataset: Rc<crate::html::Dataset>,
     pub style: Rc<crate::style::Decls>,
     pub form: Rc<Form>,
+    pub canvas: Rc<crate::canvas::Class>,
 }
 
 impl Default for Classes {
@@ -81,12 +84,27 @@ impl Default for Classes {
             dataset: Rc::new(crate::html::Dataset),
             style: Rc::new(crate::style::Decls),
             form: Rc::new(Form),
+            canvas: Rc::new(crate::canvas::Class),
         }
     }
 }
 
 pub struct World {
-    pub(crate) host: RefCell<Box<dyn Host>>,
+    pub(crate) host: Shared,
+    pub(crate) agent: Weak<Agent>,
+    pub(crate) realm: RealmId,
+    /// Numer strony, po którym znajdują ją porty.
+    pub(crate) serial: u32,
+    /// Skrypty wyłączono albo strony nie ma już na ekranie.
+    pub(crate) dead: Cell<bool>,
+    /// Ile miejsc w dokumencie było po ostatnim sprzątaniu.
+    pub(crate) swept: Cell<usize>,
+    /// Czy strona ma lub miała ramki, więc zmiany drzewa mogą ich dotyczyć.
+    pub(crate) framed: Cell<bool>,
+    /// Wiadomości do portów, które jeszcze nie odbierają.
+    pub(crate) parked: RefCell<Vec<Letter>>,
+    /// Otwarte kanały `BroadcastChannel`.
+    pub(crate) channels: RefCell<Vec<(String, Value)>>,
     /// Obiekt JS każdego węzła, który go ma. Numer węzła jest indeksem.
     wrappers: RefCell<Vec<ObjId>>,
     /// Konstruktory i prototypy już utworzonych interfejsów, w kolejności `iface::table`.
@@ -104,7 +122,7 @@ pub struct World {
     pub(crate) reactions: RefCell<Reactions>,
     pub(crate) classes: Classes,
     /// Czy zdarzenie rozsyła przeglądarka, a nie skrypt.
-    pub(crate) outer: Cell<bool>,
+    pub(crate) outer: Rc<Cell<bool>>,
     /// Typy zdarzeń, na które ktokolwiek czeka. Bez nich zdarzenia myszy nic nie kosztują.
     pub(crate) awaited: RefCell<HashSet<PropKey>>,
     pub(crate) event: Cell<Value>,
@@ -148,7 +166,8 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn new(vm: &mut Vm, host: Box<dyn Host>, console: bool) -> World {
+    pub(crate) fn new(vm: &mut Vm, host: Shared, agent: &Rc<Agent>, realm: RealmId) -> World {
+        agent.serial.set(agent.serial.get() + 1);
         let keys = Keys {
             listeners: vm.private_key("listeners"),
             nodes: vm.private_key("nodes"),
@@ -160,7 +179,15 @@ impl World {
             prototype: vm.key("prototype"),
         };
         World {
-            host: RefCell::new(host),
+            host,
+            agent: Rc::downgrade(agent),
+            realm,
+            serial: agent.serial.get(),
+            dead: Cell::new(false),
+            swept: Cell::new(0),
+            framed: Cell::new(false),
+            parked: RefCell::default(),
+            channels: RefCell::default(),
             wrappers: RefCell::default(),
             ifaces: RefCell::default(),
             tags: RefCell::default(),
@@ -173,7 +200,7 @@ impl World {
             observers: RefCell::default(),
             reactions: RefCell::default(),
             classes: Classes::default(),
-            outer: Cell::new(false),
+            outer: agent.outer.clone(),
             awaited: RefCell::default(),
             event: Cell::new(Value::UNDEFINED),
             start: Instant::now(),
@@ -182,7 +209,7 @@ impl World {
             owners: RefCell::default(),
             xml: RefCell::default(),
             ready: Cell::new("loading"),
-            console,
+            console: agent.console,
             log: RefCell::default(),
             reporting: Cell::new(false),
             next_id: Cell::new(0),
@@ -198,6 +225,14 @@ impl World {
             gesture: Cell::new(false),
             later: RefCell::default(),
         }
+    }
+
+    /// Czy strona nadal jest na ekranie.
+    pub(crate) fn active(&self) -> bool {
+        !self.detached()
+    }
+    pub(crate) fn detached(&self) -> bool {
+        self.host.try_borrow().is_ok_and(|h| h.frame().is_none())
     }
 
     pub(crate) fn doc<T>(&self, f: impl FnOnce(&Document) -> T) -> T {
@@ -237,6 +272,19 @@ impl World {
     /// Istniejący obiekt węzła.
     pub(crate) fn wrapper(&self, n: NodeId) -> Option<ObjId> {
         self.wrappers.borrow().get(n.index()).copied().and_then(ObjId::some)
+    }
+
+    /// Odbiera węzłowi obiekt, który przechodzi na inną stronę.
+    pub(crate) fn unlink(&self, n: NodeId) -> Option<ObjId> {
+        let mut w = self.wrappers.borrow_mut();
+        std::mem::replace(w.get_mut(n.index())?, ObjId::NONE).some()
+    }
+    pub(crate) fn link(&self, n: NodeId, o: ObjId) {
+        let mut w = self.wrappers.borrow_mut();
+        if w.len() <= n.index() {
+            w.resize(n.index() + 1, ObjId::NONE);
+        }
+        w[n.index()] = o;
     }
 
     /// Dokument, do którego należy węzeł.
@@ -313,13 +361,15 @@ impl Embedder for World {
         self.observers.borrow().values().into_iter().for_each(|v| mark(m, v));
         self.reactions.borrow().values().into_iter().for_each(|v| mark(m, v));
         mark(m, self.event.get());
+        self.channels.borrow().iter().for_each(|c| mark(m, c.1));
+        self.parked.borrow().iter().chain(self.timers.borrow().letters()).for_each(|l| l.trace(m));
         self.awaited.borrow().iter().chain(self.made.borrow().iter()).for_each(|&k| m.key(k));
 
         // Obiekty węzłów jednego drzewa żyją razem: z każdego da się dojść do pozostałych.
         let wrappers = self.wrappers.borrow();
         let Ok(host) = self.host.try_borrow() else {
             wrappers.iter().filter(|o| !o.is_none()).for_each(|&o| mark(m, o.into()));
-            return more;
+            return more || m.has_new();
         };
         let d = host.doc();
         let mut live: HashSet<NodeId> = HashSet::from([NodeId::ROOT]);
@@ -334,7 +384,7 @@ impl Embedder for World {
             }
         }
         rest.into_iter().filter(|(r, _)| live.contains(r)).for_each(|(_, o)| mark(m, o.into()));
-        more
+        more || m.has_new()
     }
 
     fn missing(&self, vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Value> {
@@ -380,11 +430,7 @@ pub(crate) fn wrap_as(vm: &mut Vm, n: NodeId, proto: ObjId) -> Value {
     let w = world(vm);
     let (form, named) = w.doc(|d| (d.is_html(n, "form"), n == NodeId::ROOT || d.is_html(n, "select")));
     let o = if form { vm.new_host_object(w.classes.form.clone(), proto, Box::new(n)) } else { vm.new_foreign(proto, if named { NAMED } else { NODE }, n.raw()) };
-    let mut list = w.wrappers.borrow_mut();
-    if list.len() <= n.index() {
-        list.resize(n.index() + 1, ObjId::NONE);
-    }
-    list[n.index()] = o;
+    w.link(n, o);
     o.into()
 }
 
@@ -446,6 +492,15 @@ pub(crate) fn arg_node(vm: &mut Vm, a: &Args, i: usize, what: &str) -> R<NodeId>
     match as_node(vm, v) {
         Some(n) => Ok(n),
         None => Err(vm.type_error(&format!("Failed to execute '{what}': parameter {} is not of type 'Node'.", i + 1))),
+    }
+}
+
+/// Węzeł, który zaraz trafi do dokumentu bieżącej strony, także z innej strony.
+pub(crate) fn arg_taken(vm: &mut Vm, a: &Args, i: usize, what: &str) -> R<NodeId> {
+    let v = a.at(vm, i);
+    match crate::frames::take_in(vm, v)? {
+        Some(n) => Ok(n),
+        None => arg_node(vm, a, i, what),
     }
 }
 

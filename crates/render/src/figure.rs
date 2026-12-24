@@ -103,7 +103,7 @@ pub fn outline(s: &Style, b: &Outlined, images: Images) -> Option<Vec<[f32; 4]>>
         }
     };
     let mut out = Vec::new();
-    for l in path.flatten(&IDENTITY, 0.05) {
+    for l in path.flatten(&IDENTITY, 0.05, false) {
         let p: Vec<_> = l.points().collect();
         // Obszar zawsze jest zamknięty, także gdy ścieżka nie wraca do początku.
         out.extend((0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).map(|(a, b)| [a.0, a.1, b.0, b.1]));

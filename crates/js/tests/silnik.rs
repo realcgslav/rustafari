@@ -379,3 +379,46 @@ fn przechwycone_this_z_argumentami_i_wzorce() {
     "#;
     check(&[(src, "12,12,16,1,2,3,5,6")]);
 }
+
+#[test]
+fn kopia_do_innego_realmu() {
+    let mut vm = Vm::new();
+    vm.set_gc_stress(true);
+    let home = vm.current_realm();
+    let away = vm.new_realm();
+    let src = "const o = { s: 'x', n: [1, , 3], m: new Map([[{ k: 1 }, new Set(['z'])]]), d: new Date(5), r: /a/gi, e: new RangeError('zle', { cause: 7 }), t: new Uint16Array([1, 500]), b: Object(4) };
+        o.self = o; Object.defineProperty(o, 'g', { get() { return 'g' + this.s }, enumerable: true }); Object.defineProperty(o, 'ukryte', { value: 1 }); o[Symbol('q')] = 2; o";
+    let v = vm.eval(src, "t.js").unwrap();
+    let p = vm.pack(v, &[], &mut |_, _| Ok(None)).unwrap();
+    vm.in_realm(away, |vm| {
+        let v = vm.unpack(p, &mut |_, _| unreachable!()).unwrap();
+        let g = vm.global();
+        vm.define_value(g, "o", v, true);
+        let test = "const [k, s] = [...o.m][0]; [o instanceof Object, o.self === o, o.s, o.g, o.n.length, 1 in o.n, k.k, s instanceof Set && s.has('z'), +o.d, o.r.source + o.r.flags, o.e instanceof RangeError, o.e.message, o.e.cause,
+            o.t instanceof Uint16Array, o.t[1], o.b + 1, 'ukryte' in o, Object.getOwnPropertySymbols(o).length].join()";
+        assert_eq!(text(vm, test), "true,true,x,gx,3,false,1,true,5,agi,true,zle,7,true,500,5,false,0");
+    });
+    for bad in ["() => 1", "Symbol()", "({ f() {} })", "new WeakMap", "new Proxy({}, {})", "globalThis"] {
+        let v = vm.eval(&format!("({bad})"), "t.js").unwrap();
+        // Bez gospodarza okno jest zwykłym obiektem, ale i tak ma w sobie funkcje.
+        assert!(vm.pack(v, &[], &mut |_, _| Ok(None)).is_err() || bad == "globalThis", "{bad}");
+    }
+    assert!(vm.current_realm() == home);
+}
+
+/// Ramka zmienia strony, a jej okno zostaje pod tym samym numerem. Poprzednia strona ma zniknąć z pamięci.
+#[test]
+fn stara_strona_ramki_znika() {
+    let mut vm = Vm::new();
+    let mut page = vm.new_realm();
+    let window = vm.in_realm(page, |vm| vm.global());
+    let kept = vm.handle(window);
+    for _ in 0..5 {
+        let next = vm.renew_realm(window);
+        vm.in_realm(next, |vm| vm.scope(|vm| vm.eval("var big = new Array(1000).fill({})", "a.js").map(drop))).ok().unwrap();
+        vm.release_realm(page);
+        page = next;
+    }
+    vm.collect_garbage();
+    assert_eq!((vm.realms_alive(), kept.obj(&vm)), (2, Some(window)));
+}

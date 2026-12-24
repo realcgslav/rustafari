@@ -31,6 +31,8 @@ pub struct Stroke {
     /// Na przemian kreski i przerwy. Pusta lista to linia ciągła.
     pub dashes: Vec<f32>,
     pub offset: f32,
+    /// Czy odcinek bez długości zostawia kropkę. Tak jest w SVG, a w `<canvas>` nie.
+    pub dots: bool,
 }
 
 /// Największe odchylenie łamanej od krzywej, w pikselach ekranu.
@@ -73,6 +75,28 @@ impl Path {
 
     pub fn is_empty(&self) -> bool {
         self.points.len() < 2
+    }
+
+    /// Początek ostatniej części i miejsce, w którym skończyło się rysowanie.
+    pub fn pen(&self) -> Option<(Point, Point)> {
+        let last = self.verbs.iter().rposition(|v| *v == Verb::Move)?;
+        let after: usize = self.verbs[last + 1..].iter().map(|v| match v { Verb::Close => 0, Verb::Cubic => 3, _ => 1 }).sum();
+        let start = self.points[self.points.len() - after - 1];
+        Some((start, if self.verbs.last() == Some(&Verb::Close) { start } else { *self.points.last()? }))
+    }
+
+    /// Czy punkt leży w środku ścieżki albo na jej krawędzi.
+    pub fn holds(&self, m: &Matrix, at: Point, even_odd: bool) -> bool {
+        let mut e = Edges::new(EVERYWHERE);
+        e.fill(self, m);
+        e.holds(at, even_odd)
+    }
+
+    /// Czy punkt leży na obrysie.
+    pub fn stroke_holds(&self, s: &Stroke, m: &Matrix, at: Point) -> bool {
+        let mut e = Edges::new(EVERYWHERE);
+        e.stroke(self, s, m);
+        e.holds(at, false)
     }
 
     pub fn move_to(&mut self, p: Point) {
@@ -144,7 +168,7 @@ impl Path {
     }
 
     /// Dokłada łuk okręgu jednostkowego przekształconego przez `m`.
-    fn arc(&mut self, m: &Matrix, start: f32, turn: f32) {
+    pub fn arc(&mut self, m: &Matrix, start: f32, turn: f32) {
         let n = (turn.abs() / (PI / 2.0) - 1e-3).ceil().clamp(1.0, 4.0);
         let step = turn / n;
         let k = 4.0 / 3.0 * (step / 4.0).tan();
@@ -193,13 +217,17 @@ impl Path {
     }
 
     /// Zamienia ścieżkę na łamane. Krzywe dzieli tak, by po przekształceniu `m` błąd był niewidoczny.
-    pub fn flatten(&self, m: &Matrix, tolerance: f32) -> Vec<Line> {
+    /// Miejsce, w którym jedna krzywa gładko przechodzi w drugą, jest wierzchołkiem tylko dla znaczników (`every`).
+    pub fn flatten(&self, m: &Matrix, tolerance: f32, every: bool) -> Vec<Line> {
         let mut out: Vec<Line> = Vec::new();
         let mut points = self.points.iter().map(|&p| apply(m, p));
         let mut next = || points.next().unwrap_or_default();
         let mut start = (0.0, 0.0);
         let mut open = false;
+        // Kierunek, w którym skończyła się poprzednia krzywa.
+        let mut last: Option<Point> = None;
         for v in &self.verbs {
+            let before = last.take();
             if *v == Verb::Move {
                 start = next();
                 out.push(Line::new(start));
@@ -224,6 +252,13 @@ impl Path {
                 continue;
             }
             let (p, a, b, q) = (line.points[line.points.len() - 1].0, next(), next(), next());
+            if let Some(d) = before.filter(|_| !every)
+                && dot(d, sub(a, p)) > 0.0
+                && cross(d, sub(a, p)).abs() < 1e-3 * dot(d, sub(a, p))
+            {
+                line.points.last_mut().unwrap().1 = false;
+            }
+            last = Some(sub(q, b));
             let bend = |a: Point, b: Point, c: Point| {
                 let d = add(sub(a, scaled(b, 2.0)), c);
                 dot(d, d).sqrt()
@@ -245,7 +280,7 @@ impl Path {
         let around = |b: Rect, p: Point| Rect { x0: b.x0.min(p.0), y0: b.y0.min(p.1), x1: b.x1.max(p.0), y1: b.y1.max(p.1) };
         let rough = self.points.iter().map(|&p| apply(m, p)).fold(EMPTY, around);
         let tolerance = (rough.w().max(rough.h()) / 1000.0).max(1e-6);
-        let b = self.flatten(m, tolerance).iter().flat_map(|l| &l.points).fold(EMPTY, |b, p| around(b, p.0));
+        let b = self.flatten(m, tolerance, false).iter().flat_map(|l| &l.points).fold(EMPTY, |b, p| around(b, p.0));
         (b.x0 <= b.x1 && b.w().is_finite() && b.h().is_finite()).then_some(b)
     }
 
@@ -259,13 +294,13 @@ impl Path {
             let ends = l.closed.then(|| (l.points[l.points.len() - 1], l.points[0]));
             l.points.windows(2).map(|w| (w[0], w[1])).chain(ends).map(|(a, b)| (a.0.0 - b.0.0).hypot(a.0.1 - b.0.1)).sum()
         };
-        self.flatten(&crate::list::IDENTITY, TOLERANCE).iter().map(one).sum()
+        self.flatten(&crate::list::IDENTITY, TOLERANCE, false).iter().map(one).sum()
     }
 
     /// Kierunki na początku, w wierzchołkach i na końcu części, dla znaczników: położenie i styczna.
     pub fn vertices(&self) -> Vec<(Point, Point)> {
         let mut out = Vec::new();
-        for l in self.flatten(&crate::list::IDENTITY, 0.5) {
+        for l in self.flatten(&crate::list::IDENTITY, 0.5, true) {
             let p = &l.points;
             let n = p.len();
             let direction = |i: usize, j: usize| {
@@ -286,6 +321,7 @@ impl Path {
     }
 }
 
+const EVERYWHERE: Rect = Rect { x0: f32::MIN, y0: f32::MIN, x1: f32::MAX, y1: f32::MAX };
 const EMPTY: Rect = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
 
 /// Łamana. Znacznik przy punkcie mówi, czy to prawdziwy wierzchołek, czy środek krzywej.
@@ -320,6 +356,17 @@ impl Edges {
         Edges { list: Vec::new(), bounds: EMPTY, clip }
     }
 
+    /// Czy punkt albo coś tuż obok niego jest w środku. Dzięki temu krawędź też się liczy.
+    fn holds(&self, at: Point, even_odd: bool) -> bool {
+        const NEAR: f32 = 1e-3;
+        [(0.0, 0.0), (NEAR, NEAR), (-NEAR, NEAR), (NEAR, -NEAR), (-NEAR, -NEAR)].into_iter().any(|d| {
+            let (x, y) = add(at, d);
+            let right = |e: &&[f32; 4]| (e[1] <= y) != (e[3] <= y) && e[0] + (y - e[1]) / (e[3] - e[1]) * (e[2] - e[0]) > x;
+            let turns: i32 = self.list.iter().filter(right).map(|e| if e[3] > e[1] { 1 } else { -1 }).sum();
+            if even_odd { turns % 2 != 0 } else { turns != 0 }
+        })
+    }
+
     fn polygon(&mut self, points: impl Iterator<Item = Point>) {
         let mut points = points.filter(|p| p.0.is_finite() && p.1.is_finite());
         let Some(first) = points.next() else { return };
@@ -336,7 +383,7 @@ impl Edges {
     }
 
     pub fn fill(&mut self, path: &Path, m: &Matrix) {
-        for l in path.flatten(m, TOLERANCE) {
+        for l in path.flatten(m, TOLERANCE, false) {
             self.polygon(l.points.iter().map(|p| p.0));
         }
     }
@@ -348,7 +395,10 @@ impl Edges {
             return;
         }
         let tolerance = TOLERANCE / scale;
-        for line in path.flatten(&crate::list::IDENTITY, tolerance) {
+        for line in path.flatten(&crate::list::IDENTITY, tolerance, false) {
+            if !s.dots && line.points.iter().all(|p| p.0 == line.points[0].0) {
+                continue;
+            }
             for piece in dash(line, s) {
                 self.outline(&piece, s, tolerance, m);
             }
@@ -363,7 +413,7 @@ impl Edges {
             a.1 |= same && b.1;
             same
         });
-        let mut closed = line.closed;
+        let closed = line.closed;
         if closed && p.len() > 1 && p[0].0 == p[p.len() - 1].0 {
             p.pop();
         }
@@ -377,7 +427,6 @@ impl Edges {
             };
             return self.fill(&dot, m);
         }
-        closed &= p.len() > 2;
         let step = 2.0 * (1.0 - tolerance / r).clamp(-1.0, 1.0).acos().max(0.05);
         let mut out = Vec::with_capacity(p.len() * 2 + 8);
         // Dwa przejścia: tam jedną stroną linii i z powrotem drugą.
@@ -394,7 +443,7 @@ impl Edges {
                 let (at, corner) = p[i];
                 let next = normal(i);
                 if closed || i > 0 {
-                    join(&mut out, at, last, next, r, if corner { s.join } else { LineJoin::Round }, s.miter, step);
+                    join(&mut out, at, last, next, r, corner.then_some(s.join), s.miter, step);
                 } else {
                     out.push(add(at, next));
                 }
@@ -430,18 +479,19 @@ fn fan(out: &mut Vec<Point>, center: Point, from: Point, turn: f32, step: f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn join(out: &mut Vec<Point>, p: Point, a: Point, b: Point, r: f32, kind: LineJoin, miter: f32, step: f32) {
+/// Przejście między odcinkami o normalnych `a` i `b`. Brak rodzaju oznacza środek krzywej.
+fn join(out: &mut Vec<Point>, p: Point, a: Point, b: Point, r: f32, kind: Option<LineJoin>, miter: f32, step: f32) {
     let (turn, along) = (cross(a, b), dot(a, b) / (r * r));
     out.push(add(p, a));
     if along > 0.9999 {
         return;
     }
     if turn < 0.0 {
-        // Strona wewnętrzna: przejście przez wierzchołek nie wychodzi poza linię.
-        out.push(p);
-    } else if kind == LineJoin::Round {
-        fan(out, p, a, turn.atan2(along * r * r), step);
-    } else if kind == LineJoin::Miter && 2.0 <= miter * miter * (1.0 + along) {
+        // Strona wewnętrzna: przejście przez wierzchołek nie wychodzi poza linię. Krzywa odsuwa się w całości.
+        out.extend(kind.map(|_| p));
+    } else if matches!(kind, None | Some(LineJoin::Round)) {
+        fan(out, p, a, turn.atan2(along * r * r).abs(), step);
+    } else if kind == Some(LineJoin::Miter) && 2.0 <= miter * miter * (1.0 + along) {
         out.push(add(p, scaled(add(a, b), 1.0 / (1.0 + along))));
     }
     out.push(add(p, b));
@@ -657,7 +707,7 @@ mod tests {
         p
     }
     fn pen(width: f32, cap: LineCap, join: LineJoin) -> Stroke {
-        Stroke { width, cap, join, miter: 4.0, dashes: vec![], offset: 0.0 }
+        Stroke { width, cap, join, miter: 4.0, dashes: vec![], offset: 0.0, dots: true }
     }
     fn near(a: f32, b: f32, what: &str) {
         assert!((a - b).abs() < 0.3 + b * 0.015, "{what}: {a} zamiast {b}");

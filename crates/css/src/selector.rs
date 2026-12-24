@@ -253,8 +253,10 @@ pub enum Mention<'a> {
     Class(&'a str),
     Attr(&'a str),
     Tag(&'a str),
-    /// Położenie wśród rodzeństwa albo brak dzieci.
+    /// Położenie wśród rodzeństwa.
     Place,
+    /// Brak dzieci.
+    Empty,
 }
 
 /// Gdzie szukać elementów, które może zmienić stan innego elementu.
@@ -797,7 +799,11 @@ impl Selector {
                     Simple::Attr { name, .. } => f(Mention::Attr(name), reach),
                     Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().for_each(|s| s.mentions(reach, f)),
                     Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Anchor, f)),
-                    Simple::Nth { .. } | Simple::Empty => f(Mention::Place, reach),
+                    Simple::Nth { of, .. } => {
+                        f(Mention::Place, reach);
+                        of.iter().flat_map(|l| l.iter()).for_each(|s| s.mentions(reach.max(Reach::Siblings), f));
+                    }
+                    Simple::Empty => f(Mention::Empty, reach),
                     Simple::Link => f(Mention::Attr("href"), reach),
                     Simple::Lang(_) => ["lang", "xml:lang"].iter().for_each(|a| f(Mention::Attr(a), reach)),
                     Simple::Dir(_) => f(Mention::Attr("dir"), reach),

@@ -115,6 +115,60 @@ impl Document {
         self.templates.get(&contents).copied().filter(|&n| self.data(n) != NodeData::Fragment)
     }
 
+    /// Przenosi poddrzewo z innego dokumentu razem z cieniami, szablonami i stanem pól. Oddaje pary: numer tam i tutaj.
+    /// W tamtym dokumencie węzły zostają bez połączeń, a zwolni je jego sprzątanie.
+    pub fn transplant(&mut self, from: &mut Document, root: NodeId) -> Vec<(NodeId, NodeId)> {
+        let mut pairs = Vec::new();
+        // Węzeł do przeniesienia i jego nowy rodzic.
+        let mut todo = vec![(root, None)];
+        while let Some((n, parent)) = todo.pop() {
+            let new = match from.data(n) {
+                NodeData::Element { ns, name, .. } => {
+                    let new = self.create_element_ns(ns, from.names.str(name));
+                    for (k, v) in from.attrs(n) {
+                        self.set_attr(new, from.names.str(k), v);
+                    }
+                    if let Some(mut e) = from.extra.remove(&n) {
+                        e.attrs.iter_mut().for_each(|a| a.0 = self.names.intern(from.names.str(a.0)));
+                        self.extra.insert(new, e);
+                    }
+                    new
+                }
+                NodeData::Text(_) => self.create_text(from.text(n).unwrap_or_default()),
+                NodeData::Comment(_) => self.create_comment(from.text(n).unwrap_or_default()),
+                NodeData::Pi(_) => self.create_pi(from.text(n).unwrap_or_default()),
+                NodeData::Doctype(_) => self.create_doctype(from.text(n).unwrap_or_default()),
+                NodeData::Fragment | NodeData::Document => self.create_fragment(),
+            };
+            if let Some(l) = from.live.remove(&n) {
+                self.live.insert(new, l);
+            }
+            for (theirs, ours) in [(&mut from.shadows, &mut self.shadows), (&mut from.templates, &mut self.templates)] {
+                // Gospodarz idzie przed swoim cieniem, więc para powstaje, gdy przychodzi fragment.
+                if let Some(host) = theirs.get(&n).and_then(|h| pairs.iter().rfind(|p: &&(NodeId, NodeId)| p.0 == *h)).map(|p| p.1) {
+                    ours.insert(host, new);
+                    ours.insert(new, host);
+                }
+            }
+            if let Some(p) = parent {
+                self.append(p, new);
+            }
+            pairs.push((n, new));
+            todo.extend(std::iter::successors(from.last_child(n), |&c| from.prev(c)).map(|c| (c, Some(new))));
+            todo.extend([from.shadow(n), from.contents(n)].into_iter().flatten().map(|f| (f, None)));
+        }
+        for (old, _) in &pairs {
+            if let Some(other) = from.shadows.remove(old) {
+                from.shadows.remove(&other);
+            }
+            if let Some(other) = from.templates.remove(old) {
+                from.templates.remove(&other);
+            }
+            from.detach(*old);
+        }
+        pairs
+    }
+
     /// Miejsce, do którego parser i `innerHTML` wstawiają dzieci: dla szablonu jego treść, dla reszty sam węzeł.
     pub fn inside(&mut self, n: NodeId) -> NodeId {
         if !self.is_html(n, "template") {
@@ -370,5 +424,35 @@ mod tests {
         assert_eq!(d.by_id("x"), Some(b));
         d.set_attr(b, "id", "y");
         assert_eq!((d.by_id("x"), d.by_id("y")), (Some(a), Some(b)));
+    }
+
+    #[test]
+    fn przenoszenie_miedzy_dokumentami() {
+        let (mut a, mut b) = (Document::new(), Document::new());
+        let host = a.create_element("div");
+        a.append(NodeId::ROOT, host);
+        a.set_attr_ns(host, Some("urn:x"), "x:y", Some(1), "1");
+        let field = a.create_element("input");
+        a.append(host, field);
+        a.set_value(field, "wpisane".into());
+        let root = a.attach_shadow(host);
+        let inner = a.create_text("cień");
+        a.append(root, inner);
+        let template = a.create_element("template");
+        a.append(host, template);
+        let content = a.inside(template);
+        let deep = a.create_element("p");
+        a.append(content, deep);
+        b.create_element("zajete-miejsce");
+        let pairs = b.transplant(&mut a, host);
+        let new = |n: NodeId| pairs.iter().find(|p| p.0 == n).unwrap().1;
+        assert_eq!(pairs.len(), 7);
+        assert_eq!(b.children(new(host)).collect::<Vec<_>>(), [new(field), new(template)]);
+        assert_eq!((b.shadow(new(host)), b.host(new(root))), (Some(new(root)), Some(new(host))));
+        assert_eq!((b.contents(new(template)), b.first_child(new(content))), (Some(new(content)), Some(new(deep))));
+        assert_eq!((&*b.value(new(field)), b.text(new(inner))), ("wpisane", Some("cień")));
+        let name = b.names.get("x:y").unwrap();
+        assert_eq!(b.attr_parts(new(host), name), (Some("urn:x"), Some("x"), "y"));
+        assert_eq!((a.first_child(NodeId::ROOT), a.shadow(host)), (None, None));
     }
 }

@@ -1062,7 +1062,7 @@ impl Style {
     }
 
     /// Zbiera ustawienia fontu w jedną listę cech.
-    pub(crate) fn collect_features(&mut self, known: &[font::Named]) {
+    pub fn collect_features(&mut self, known: &[font::Named]) {
         let named = self.rare.alternates.0.as_ref().map(|a| font::named(a, self.font_family.as_deref().unwrap_or_default(), known));
         self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0, named.unwrap_or_default()));
     }
@@ -2489,6 +2489,15 @@ fn families(c: &mut Cur) -> Option<Vec<Box<str>>> {
                 return p.done().then(|| s.into());
             }
             let mut name = p.ident()?.into_owned();
+            // Nazwy ogólne nie zależą od wielkości liter, a słowa wspólne dla całego CSS nie mogą być krojem.
+            if p.done() {
+                let low = name.to_ascii_lowercase();
+                match &*low {
+                    "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default" => return None,
+                    "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "math" => name = low,
+                    _ => {}
+                }
+            }
             while !p.done() {
                 name = format!("{name} {}", p.ident()?);
             }

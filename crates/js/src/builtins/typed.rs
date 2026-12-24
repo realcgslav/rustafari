@@ -6,7 +6,7 @@ use crate::code::ErrKind;
 use crate::heap::WEC;
 use crate::string::StrBuf;
 
-const KINDS: [(Elem, I, I, &str); 12] = [
+pub(super) const KINDS: [(Elem, I, I, &str); 12] = [
     (Elem::I8, I::I8Proto, I::I8, "Int8Array"),
     (Elem::U8, I::U8Proto, I::U8, "Uint8Array"),
     (Elem::U8C, I::U8CProto, I::U8C, "Uint8ClampedArray"),

@@ -1,7 +1,7 @@
 //! `HTMLElement` i interfejsy poszczególnych elementów, w tym pola formularzy i skutki kliknięcia.
 
 use crate::{
-    chunks, element, events,
+    chunks, element, events, frames,
     host::Travel,
     iface::{self, Attr, BASE, Iface, Method},
     lists::{self, Query},
@@ -20,6 +20,9 @@ macro_rules! forward {
 fn text_of(vm: &mut Vm, n: NodeId, attr: &str) -> String {
     world(vm).doc(|d| d.attr(n, attr).unwrap_or_default().to_owned())
 }
+
+/// Metoda elementów, w których może leżeć inna strona.
+const GET_SVG: &[Method] = &[("getSVGDocument", 0, frames::content_document)];
 
 // --- Konstruktor ---
 
@@ -652,7 +655,7 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         let href = text_of(vm, n, "href");
         let href = href.trim_start();
         if href.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:")) {
-            return scripts::run_url(vm, &href[11..]);
+            return scripts::run_url(vm, &href[11..]).map(drop);
         }
         let here = w.host.borrow_mut().follow(n);
         if let Some(u) = here {
@@ -1354,7 +1357,7 @@ macro_rules! link_parts {
     ($($get:ident $set:ident $name:literal;)*) => {
         $(fn $get(vm: &mut Vm, a: Args) -> R { link_part(vm, a, $name, false) }
         fn $set(vm: &mut Vm, a: Args) -> R { link_part(vm, a, $name, true) })*
-        const LINK: &[Attr] = &[$(($name, $get, Some($set)),)* ("origin", link_origin, None), ("relList", rel_list, None), ("text", text_attr, Some(set_text_attr))];
+        const LINK: &[Attr] = &[$(($name, $get, Some($set)),)* ("origin", link_origin, None), ("relList", rel_list, Some(set_rel_list)), ("text", text_attr, Some(set_text_attr))];
     };
 }
 fn link_part(vm: &mut Vm, a: Args, name: &str, set: bool) -> R {
@@ -1387,6 +1390,19 @@ fn rel_list(vm: &mut Vm, a: Args) -> R {
 fn sandbox(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     lists::tokens(vm, n, "sandbox")
+}
+/// Przypisanie do listy znaczników zmienia cały atrybut.
+fn set_tokens(vm: &mut Vm, a: Args, attr: &str) -> R {
+    let n = this_element(vm, &a)?;
+    let v = arg_text(vm, &a, 0, attr)?;
+    mutate::set_attr(vm, n, attr, Some(&v))?;
+    Ok(Value::UNDEFINED)
+}
+fn set_rel_list(vm: &mut Vm, a: Args) -> R {
+    set_tokens(vm, a, "rel")
+}
+fn set_sandbox(vm: &mut Vm, a: Args) -> R {
+    set_tokens(vm, a, "sandbox")
 }
 fn text_attr(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
@@ -1460,6 +1476,7 @@ forward! {
     get_context "getContext";
     to_data_url "toDataURL";
     to_blob "toBlob";
+    transfer_control "transferControlToOffscreen";
     play "mediaPlay";
     media "mediaState";
     can_play "canPlayType";
@@ -1647,7 +1664,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
         name: "HTMLLinkElement",
         tags: "link",
         reflect: "href=u rel media hreflang type target rev integrity referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous disabled=b fetchPriority:fetchpriority imageSrcset:imagesrcset imageSizes as=e:audio,document,embed,fetch,font,image,json,manifest,object,report,script,sharedworker,style,text,track,video,worker,xslt charset",
-        attrs: &[&[("relList", rel_list, None), ("sheet", sheet, None)]],
+        attrs: &[&[("relList", rel_list, Some(set_rel_list)), ("sheet", sheet, None)]],
         ..HTML
     },
     Iface { name: "HTMLStyleElement", tags: "style", reflect: "media type", attrs: &[&[("sheet", sheet, None), ("disabled", lie, Some(nothing))]], ..HTML },
@@ -1684,16 +1701,17 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", ..HTML },
     Iface { name: "HTMLMapElement", tags: "map", reflect: "name", ..HTML },
     Iface { name: "HTMLParamElement", tags: "param", reflect: "name value type valueType:valuetype", ..HTML },
-    Iface { name: "HTMLObjectElement", tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
-    Iface { name: "HTMLEmbedElement", tags: "embed", reflect: "src=u type width height name align", ..HTML },
+    Iface { name: "HTMLObjectElement", methods: &[GET_SVG], tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None)]], ..HTML },
+    Iface { name: "HTMLEmbedElement", methods: &[GET_SVG], tags: "embed", reflect: "src=u type width height name align", ..HTML },
     Iface {
         name: "HTMLIFrameElement",
+        methods: &[GET_SVG],
         tags: "iframe",
         reflect: "src=u srcdoc name allow allowFullscreen:allowfullscreen=b width height referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url loading=e:lazy,eager,^eager,!eager align frameBorder:frameborder scrolling longDesc=u marginHeight=z marginWidth=z",
-        attrs: &[&[("contentDocument", null, None), ("contentWindow", null, None), ("sandbox", sandbox, None)]],
+        attrs: &[&[("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None), ("sandbox", sandbox, Some(set_sandbox))]],
         ..HTML
     },
-    Iface { name: "HTMLFrameElement", tags: "frame", reflect: "src=u name scrolling frameBorder longDesc=u noResize=b marginHeight=z marginWidth=z", attrs: &[&[("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
+    Iface { name: "HTMLFrameElement", tags: "frame", reflect: "src=u name scrolling frameBorder longDesc=u noResize=b marginHeight=z marginWidth=z", attrs: &[&[("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None)]], ..HTML },
     Iface {
         name: "HTMLAnchorElement",
         tags: "a",
@@ -1718,7 +1736,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
         name: "HTMLCanvasElement",
         tags: "canvas",
         reflect: "width=n:300 height=n:150",
-        methods: &[&[("getContext", 1, get_context), ("toDataURL", 0, to_data_url), ("toBlob", 1, to_blob)]],
+        methods: &[&[("getContext", 1, get_context), ("toDataURL", 0, to_data_url), ("toBlob", 1, to_blob), ("transferControlToOffscreen", 0, transfer_control)]],
         ..HTML
     },
     Iface {
@@ -1736,7 +1754,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
         name: "HTMLFormElement",
         tags: "form",
         reflect: "acceptCharset:accept-charset autocomplete=e:on,off,^on,!on enctype=e:application/x-www-form-urlencoded,multipart/form-data,text/plain,!application/x-www-form-urlencoded,^application/x-www-form-urlencoded encoding:enctype=e:application/x-www-form-urlencoded,multipart/form-data,text/plain,!application/x-www-form-urlencoded,^application/x-www-form-urlencoded name noValidate:novalidate=b target rel",
-        attrs: &[&[("elements", elements, None), ("length", form_length, None), ("action", form_action, Some(set_form_action)), ("method", form_method, Some(set_form_method)), ("relList", rel_list, None)]],
+        attrs: &[&[("elements", elements, None), ("length", form_length, None), ("action", form_action, Some(set_form_action)), ("method", form_method, Some(set_form_method)), ("relList", rel_list, Some(set_rel_list))]],
         methods: &[&[("submit", 0, form_submit), ("requestSubmit", 0, request_submit), ("reset", 0, form_reset), ("checkValidity", 0, check_validity), ("reportValidity", 0, report_validity)]],
         setup: Some(form_setup),
         ..HTML

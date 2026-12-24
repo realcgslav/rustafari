@@ -24,22 +24,37 @@ impl Page {
         scripted.unwrap_or_else(|| self.clock.start.elapsed().as_secs_f64() * 1e3 + self.clock.ahead)
     }
 
-    /// Za ile obraz zmieni się od samego upływu czasu. `None`, gdy nic się nie rusza.
+    /// Za ile obraz, także widocznej ramki, zmieni się od samego upływu czasu. `None`, gdy nic się nie rusza.
     pub fn moves_in(&self) -> Option<Duration> {
+        let kids = self.seen().into_iter().filter_map(|k| k.peek(Page::own_move));
+        kids.chain(self.own_move()).min()
+    }
+
+    fn own_move(&self) -> Option<Duration> {
         let m = self.motion.borrow();
         let wait = if m.has_events() { 0.0 } else { m.next()? - self.clock() };
         // Bardzo odległą chwilę i tak poprzedzi jakieś inne przebudzenie.
         Some(Duration::from_secs_f64(wait.clamp(0.0, 1e7) / 1e3))
     }
 
-    /// Za ile milisekund skończy się ruch, na który warto poczekać ze zrzutem.
-    pub(super) fn resting(&self, within: Duration) -> Option<f64> {
+    /// Czy trwa ruch, na którego koniec warto poczekać ze zrzutem.
+    pub(super) fn settling(&self, within: Duration) -> bool {
+        let own = |p: &Page| p.resting(within).is_some();
+        own(self) || self.any_kid(own)
+    }
+
+    /// Za ile milisekund skończy się taki ruch na samej stronie.
+    fn resting(&self, within: Duration) -> Option<f64> {
         self.motion.borrow().rest(within.as_secs_f64() * 1e3)
     }
 
-    /// Przesuwa stronę bez skryptów na koniec skończonych animacji.
+    /// Przesuwa stronę i ramki bez skryptów na koniec skończonych animacji.
     pub(super) fn skip(&mut self, within: Duration) {
+        self.each_kid(|p| p.skip(within));
         for _ in 0..4 {
+            if self.live.is_some() {
+                break;
+            }
             let Some(rest) = self.resting(within) else { break };
             self.clock.ahead += rest;
             self.animate();
@@ -84,6 +99,7 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::live::Live;
     use crate::{Frame, Glyphs, Loader};
     use rf_net::Url;
     use rf_text::Fonts;
@@ -92,6 +108,13 @@ mod tests {
 
     fn page(html: &str) -> Page {
         Page::from_html(Url::parse("https://a.pl/").unwrap(), html)
+    }
+
+    fn scripted(html: &str, loader: &Loader) -> Page {
+        let mut p = page("");
+        p.rooted(loader);
+        p.start(html, false, Live::new(loader, String::new(), None));
+        p
     }
 
     /// Prowadzi stronę klatka po klatce i porównuje obraz składany z kawałków z namalowanym od nowa.
@@ -168,21 +191,18 @@ mod tests {
     #[test]
     fn zdarzenia_usunietych_elementow() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-        let mut p = Page::new(Url::parse("https://a.pl/").unwrap(), Default::default(), 0);
-        p.start(
+        let mut p = scripted(
             "<style>@keyframes a { to { opacity: 0 } } b { animation: a 9s infinite }</style><div id=d></div><script>
                 let kept, seen = 0;
                 addEventListener('animationcancel', () => seen++, true);
                 setTimeout(() => { d.innerHTML = '<b></b>'.repeat(4000); kept = d.firstChild; kept.onanimationcancel = () => seen += 10 }, 1);
                 addEventListener('animationstart', () => setTimeout(() => { d.textContent = '' }, 1), {capture: true, once: true})</script>",
-            false,
-            None,
             &loader,
         );
         p.run(SIZE, &fonts, &loader);
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(20));
-            p.work(SIZE, &fonts, &loader);
+            p.work(SIZE, &fonts);
             p.frame();
             p.update(SIZE, &fonts, Some(&loader));
         }
@@ -193,13 +213,10 @@ mod tests {
     #[test]
     fn pamiec_stylow_po_zmianach() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-        let mut p = Page::new(Url::parse("https://a.pl/").unwrap(), Default::default(), 0);
-        p.start(
+        let mut p = scripted(
             "<!doctype html><style>*, ::before, ::after { box-sizing: border-box } .w { container-type: inline-size } @container (width > 300px) { i { height: 9px } }
-                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } h1::before { content: attr(id) } p { transition: color 1s }</style>
-                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><script></script>",
-            false,
-            None,
+                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s }</style>
+                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div id=e></div><p id=f>z</p><div><u id=u>1</u><u id=v>2</u></div><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><script></script>",
             &loader,
         );
         p.run(SIZE, &fonts, &loader);
@@ -210,6 +227,9 @@ mod tests {
             ("s.className = 'a'", "getComputedStyle(p).borderTopWidth", "2px"),
             ("b.className = 'b'", "q.offsetWidth", "50"),
             ("w.style.width = '400px'", "i.offsetHeight", "9"),
+            ("e.append('x')", "getComputedStyle(f).paddingLeft", "0px"),
+            ("e.textContent = ''", "getComputedStyle(f).paddingLeft", "4px"),
+            ("v.className = 'c'", "v.offsetWidth", "33"),
             ("s.className = ''", "getComputedStyle(p).borderTopWidth", "0px"),
             ("w.style.width = '100px'", "i.offsetHeight", "0"),
         ];

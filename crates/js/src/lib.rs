@@ -81,6 +81,7 @@ mod tz;
 mod unicode;
 mod value;
 
+pub use builtins::clone::Packed;
 pub use code::ErrKind;
 pub use heap::{HeapStats, Marker};
 pub use host::INTERNAL;
@@ -209,6 +210,8 @@ impl Vm {
             cur: Vm::empty_frame(),
             last_dst: 0,
             realm: 0,
+            caller: 0,
+            refuse_clone: None,
             realms: Vec::new(),
             jobs: VecDeque::new(),
             modules: Vec::new(),
@@ -235,8 +238,6 @@ impl Vm {
             gc_stress: false,
             gc_gap: 0,
             can_block: false,
-            data: None,
-            host: None,
         };
         // Ziarno z losowego skrótu biblioteki standardowej i zegara.
         use std::hash::{BuildHasher, Hasher};
@@ -249,9 +250,63 @@ impl Vm {
     /// Dodaje realm z własnymi obiektami wbudowanymi.
     pub fn new_realm(&mut self) -> RealmId {
         let mark = self.heap.temp.len();
-        let r = builtins::create_realm(self);
+        let global = self.heap.new_obj(ObjId::NONE, Kind::Ordinary);
+        let r = builtins::create_realm(self, global);
         self.heap.temp.truncate(mark);
         RealmId(r)
+    }
+    /// Nowy realm, którego obiektem globalnym staje się `window`. To, co było pod tym numerem, przenosi się pod
+    /// nowy razem ze swoim realmem, więc wszystkie dotychczasowe odwołania widzą odtąd nową stronę, jak `WindowProxy`.
+    pub fn renew_realm(&mut self, window: ObjId) -> RealmId {
+        self.vacate(window);
+        let mark = self.heap.temp.len();
+        let r = builtins::create_realm(self, window);
+        self.heap.temp.truncate(mark);
+        RealmId(r)
+    }
+    /// Przenosi zawartość obiektu pod nowy numer, a pod starym zostawia pusty obiekt.
+    fn vacate(&mut self, o: ObjId) {
+        let new = self.heap.new_obj(ObjId::NONE, Kind::Ordinary);
+        // Odtąd trzyma go już realm, a wpis na dzienniku zatrzymałby starą stronę na zawsze.
+        self.heap.temp.pop();
+        self.heap.swap_objects(o, new);
+        for r in self.realms.iter_mut().filter(|r| r.global == o) {
+            r.global = new;
+        }
+    }
+    /// Podstawia pod numer `window` obiekt gospodarza bez prototypu, np. okno strony z innej witryny.
+    pub fn replace_window(&mut self, window: ObjId, class: Rc<dyn HostClass>, data: Box<dyn Any>) {
+        self.vacate(window);
+        self.heap.objs[window.0].kind = Kind::Host(Box::new(HostData { class, data, realm: self.realm as u16 }));
+        self.heap.make_dict(window);
+    }
+    /// Odtąd realm żyje tylko tak długo, jak długo ktoś trzyma coś z niego.
+    pub fn release_realm(&mut self, r: RealmId) {
+        self.realms[r.0].pinned = false;
+    }
+    pub fn current_realm(&self) -> RealmId {
+        RealmId(self.realm)
+    }
+    /// Realm kodu, który wywołał działającą teraz funkcję natywną.
+    pub fn caller_realm(&self) -> RealmId {
+        RealmId(self.caller)
+    }
+    /// Realm najbliższego wywołującego, który nie działa w bieżącym realmie. Bez takiego: bieżący.
+    pub fn outer_realm(&self) -> RealmId {
+        let own = self.realm;
+        let other = self.frames.iter().skip(1).chain([&self.cur]).rev().map(|f| f.realm as usize).find(|&r| r != own);
+        RealmId(other.unwrap_or(own))
+    }
+    /// Realm węzła albo innego obiektu gospodarza.
+    pub fn realm_of(&self, v: Value) -> Option<RealmId> {
+        self.home_realm(v.as_obj()?).map(RealmId)
+    }
+    /// Realm, w którym powstała funkcja.
+    pub fn realm_of_function(&mut self, v: Value) -> Option<RealmId> {
+        self.function_realm(v.as_obj()?).ok().map(RealmId)
+    }
+    pub fn realms_alive(&self) -> usize {
+        self.realms.iter().filter(|r| !r.is_dead()).count()
     }
     /// Wykonuje `f` w podanym realmie.
     pub fn in_realm<T>(&mut self, r: RealmId, f: impl FnOnce(&mut Vm) -> T) -> T {
@@ -478,7 +533,7 @@ impl Vm {
     fn host_fn(&mut self, name: &str, len: u8, prefix: u8, ctor: bool, f: Rc<object::HostCall>) -> ObjId {
         let name = self.heap.key(name);
         // Pole `f` w `Native` jest tu nieużywane.
-        let n = Native { f: builtins::nothing, name, len, ctor, prefix, realm: self.realm as u16 };
+        let n = Native { f: builtins::nothing, name, len, ctor, prefix, realm: self.realm as u16, host: false };
         let proto = self.intr(builtins::I::FunctionProto);
         let o = self.heap.new_obj(proto, Kind::HostFn(Box::new(HostFn { f, n })));
         self.heap.objs[o.0].flags |= Obj::LAZY;
@@ -542,7 +597,7 @@ impl Vm {
     /// Obiekt z danymi Rusta i zachowaniem klasy `class`.
     pub fn new_host_object(&mut self, class: Rc<dyn HostClass>, proto: ObjId, data: Box<dyn Any>) -> ObjId {
         let exotic = class.exotic();
-        let o = self.heap.new_obj(proto, Kind::Host(Box::new(HostData { class, data })));
+        let o = self.heap.new_obj(proto, Kind::Host(Box::new(HostData { class, data, realm: self.realm as u16 })));
         if exotic {
             // Własna klasa pól, żeby pamięci podręczne nie pomyliły go ze zwykłym.
             self.heap.make_dict(o);
@@ -564,11 +619,16 @@ impl Vm {
     }
     /// Klucz ukrytych pól: niewidoczny dla kodu strony.
     pub fn private_key(&mut self, name: &str) -> PropKey {
+        // Realmy jednego silnika mają wspólne klucze, bo ich obiekty się spotykają.
+        if let Some(k) = self.pinned.iter().find(|p| *p.0 == *name) {
+            return k.1;
+        }
         let desc = self.heap.str_from(name);
         let v = self.heap.new_symbol(Some(desc), true, false);
         // Klucz trzyma gospodarz, więc symbol musi żyć zawsze.
-        self.pinned.push(self.handle(v));
-        PropKey(v.as_sym().unwrap_or(0))
+        let key = PropKey(v.as_sym().unwrap_or(0));
+        self.pinned.push((name.into(), key, self.handle(v)));
+        key
     }
     /// Zapisuje wartość w ukrytym polu obiektu.
     pub fn set_hidden(&mut self, o: ObjId, key: PropKey, v: Value) {

@@ -95,7 +95,11 @@ const an = document.createElement('a');
 an.href = '/q?x=1#z';
 check('odnośnik', [an.href, an.pathname, an.hash, an.host], ['https://example.com/q?x=1#z', '/q', '#z', 'example.com']);
 check('img', [new Image(3, 4).width, new Image().complete], [3, true]);
-check('canvas', document.createElement('canvas').getContext('2d'), null);
+const cv = document.createElement('canvas'), cx = cv.getContext('2d');
+cv.width = 4; cx.fillStyle = 'RED'; cx.fillRect(0, 0, 2, 9); cx.fillStyle = 'nic';
+check('canvas', [cx.canvas === cv, cv.getContext('2d') === cx, cv.getContext('webgl'), cx.fillStyle, [...cx.getImageData(1, 0, 2, 1).data]], [true, true, null, '#ff0000', [255, 0, 0, 255, 0, 0, 0, 0]]);
+cv.height = 5;
+check('canvas po zmianie rozmiaru', [cx.fillStyle, cx.getImageData(0, 0, 1, 1).data[3]], ['#000000', 0]);
 getSelection().selectAllChildren(m);
 check('selection', [String(getSelection()), getSelection().rangeCount], ['zzb', 1]);
 </script>

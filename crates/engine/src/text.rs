@@ -243,6 +243,9 @@ impl Page {
 
     /// Zaznaczony tekst z podziałem na wiersze takim, jaki widać na stronie.
     pub fn selected_text(&self) -> String {
+        if let Some(text) = self.focus_peek(Page::selected_text) {
+            return text;
+        }
         if let Some(e) = self.edit.as_ref().filter(|e| !e.range().is_empty()) {
             // Hasła nie da się wynieść z pola przez schowek.
             let secret = self.state.focus.is_some_and(|n| self.doc.control(n) == Some(Control::Password));

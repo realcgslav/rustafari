@@ -269,38 +269,70 @@
   };
   for (const u of ['px', 'em', 'rem', 'percent', 'vw', 'vh', 'deg', 's', 'ms', 'number']) CSS[u] = (value) => ({ value, unit: u, toString: () => `${value}${{ percent: '%', number: '' }[u] ?? u}` });
   Object.defineProperty(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });
+  // Czekający na fonty: warunek i to, co zrobić po jego spełnieniu.
+  let queue = [];
+  const settled = (ready, done) => { if (ready()) done(); else queue.push([ready, done]); };
+  const fontsTick = () => {
+    const old = queue;
+    queue = [];
+    for (const [ready, done] of old) settled(ready, done);
+  };
+  const ready = (font, text) => {
+    const r = $.fontsReady(font, text);
+    if (r === null) throw err(`Could not resolve '${font}' as a font.`, 'SyntaxError');
+    return r;
+  };
+  let faceCount = 0;
+  const base64 = (b) => $.use('base64')(ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b));
+  const rule = (f, family) => `@font-face{font-family:${JSON.stringify(family)};src:${f.source};font-style:${f.style};font-weight:${f.weight};font-stretch:${f.stretch};unicode-range:${f.unicodeRange};font-display:${f.display}}`;
+  const attach = (f, family) => {
+    const s = document.createElement('style');
+    s.textContent = rule(f, family);
+    document.head.append(s);
+    return s;
+  };
   class FontFace {
     #loaded = Promise.withResolvers();
-    constructor(family, source, o = {}) { Object.assign(this, { style: 'normal', weight: 'normal', stretch: 'normal', unicodeRange: 'U+0-10FFFF', display: 'auto', ...o, family: `${family}`, source, status: 'unloaded' }); }
+    constructor(family, source, o = {}) {
+      if (arguments.length < 2) throw new TypeError(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
+      Object.assign(this, { style: 'normal', weight: 'normal', stretch: 'normal', unicodeRange: 'U+0-10FFFF', display: 'auto', ...o, family: `${family}`, source: typeof source === 'object' ? `url(data:font/ttf;base64,${base64(source)})` : `${source}`, status: 'unloaded' });
+      if (typeof source === 'object') this.load();
+    }
     get loaded() { return this.#loaded.promise; }
     load() {
       if (this.status === 'unloaded') {
-        this.status = 'loaded';
-        if (typeof this.source === 'string') {
-          const s = document.createElement('style');
-          s.textContent = `@font-face{font-family:${JSON.stringify(this.family)};src:${this.source};font-style:${this.style};font-weight:${this.weight};unicode-range:${this.unicodeRange}}`;
-          this.sheet = s;
-          if (fontSet.has(this)) document.head.append(s);
-        }
-        this.#loaded.resolve(this);
+        this.status = 'loading';
+        // Plik pobiera się pod nazwą, której strona nie użyje. Po `add()` jest już gotowy.
+        const name = `\u0001${++faceCount}`, s = attach(this, name);
+        settled(() => ready(`10px ${JSON.stringify(name)}`, 'A'), () => { s.remove(); this.status = 'loaded'; this.#loaded.resolve(this); });
       }
       return this.loaded;
     }
   }
   class FontFaceSet extends EventTarget {
-    #set = new Set();
+    #set = new Map();
+    #ready = null;
     constructor(key) { only(key); super(); }
-    get status() { return 'loaded'; }
-    get ready() { return Promise.resolve(this); }
+    get status() { return ready() ? 'loaded' : 'loading'; }
+    get ready() {
+      return this.#ready ??= new Promise((ok) => settled(() => ready(), () => { this.#ready = null; ok(this); }));
+    }
     get size() { return this.#set.size; }
-    add(f) { this.#set.add(f); if (f.sheet) document.head.append(f.sheet); else f.load(); return this; }
-    delete(f) { f.sheet?.remove(); return this.#set.delete(f); }
-    clear() { for (const f of this.#set) this.delete(f); }
+    add(f) {
+      if (!this.#set.has(f)) this.#set.set(f, attach(f, f.family));
+      return this;
+    }
+    delete(f) {
+      this.#set.get(f)?.remove();
+      return this.#set.delete(f);
+    }
+    clear() { for (const f of [...this.#set.keys()]) this.delete(f); }
     has(f) { return this.#set.has(f); }
-    check() { return true; }
-    load() { return Promise.resolve([...this.#set]); }
-    forEach(f, that) { for (const x of this.#set) f.call(that, x, x, this); }
-    [Symbol.iterator]() { return this.#set.values(); }
+    check(font, text = ' ') { return ready(`${font}`, `${text}`); }
+    load(font, text = ' ') { return new Promise((ok) => settled(() => ready(`${font}`, `${text}`), () => ok([...this.#set.keys()]))); }
+    forEach(f, that) { for (const x of this.#set.keys()) f.call(that, x, x, this); }
+    values() { return this.#set.keys(); }
+    [Symbol.iterator]() { return this.#set.keys(); }
   }
   $.handlers(FontFaceSet.prototype, 'loading loadingdone loadingerror');
   const fontSet = new FontFaceSet($);
@@ -308,6 +340,6 @@
   $.brand(MediaList, CSSRuleList, CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSGroupingRule, CSSMediaRule, CSSSupportsRule, CSSLayerBlockRule, CSSKeyframesRule, CSSImportRule, StyleSheet, CSSStyleSheet, StyleSheetList, FontFace, FontFaceSet);
   return {
     CSS, StyleSheet, CSSStyleSheet, StyleSheetList, CSSRule, CSSRuleList, CSSStyleRule, CSSMediaRule, CSSSupportsRule, CSSImportRule, CSSFontFaceRule, CSSKeyframesRule, CSSKeyframeRule, CSSGroupingRule, CSSLayerBlockRule, MediaList, FontFace,
-    FontFaceSet, styleSheets, sheetOf, adoptedSheets, setAdoptedSheets, sheetModule: (css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s; }, saveSheets, fonts: fontSet
+    FontFaceSet, styleSheets, sheetOf, adoptedSheets, setAdoptedSheets, sheetModule: (css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s; }, saveSheets, fonts: fontSet, fontsTick
   };
 })

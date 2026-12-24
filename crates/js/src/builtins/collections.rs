@@ -265,7 +265,7 @@ impl Vm {
         }
         Some(r)
     }
-    fn table_set(&mut self, o: ObjId, k: Value, v: Value) {
+    pub(super) fn table_set(&mut self, o: ObjId, k: Value, v: Value) {
         let k = Table::normalize(&mut self.heap, k);
         self.edit_table(o, |t, h| t.set(h, k, v));
     }

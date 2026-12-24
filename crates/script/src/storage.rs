@@ -126,7 +126,8 @@ pub(crate) fn open(vm: &mut Vm, session: bool) -> R {
     let w = world(vm);
     let (origin, tab) = {
         let h = w.host.borrow();
-        (h.url().is_http().then(|| h.url().origin()), if session { h.tab() } else { 0 })
+        // Obca witryna w ramce ma osobne miejsce na każdej stronie, która ją pokazuje.
+        (h.place(), if session { h.tab() } else { 0 })
     };
     let Some(origin) = origin else {
         return Err(dom_err(vm, "SecurityError", "Access is denied for this document."));

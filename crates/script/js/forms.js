@@ -188,7 +188,7 @@
     ValidityState, validity, validationMessage, willValidate, checkValidity, reportValidity, setCustomValidity: (el, m) => { custom.set(el, `${m}`); }, valueAsNumber, setValueAsNumber, valueAsDate, setValueAsDate,
     stepUp: (el, n = 1) => move(el, n), stepDown: (el, n = 1) => move(el, -n), dataList, showDialog, showModal, closeDialog, returnValue: (d) => results.get(d) ?? '', setReturnValue: (d, v) => { results.set(d, `${v}`); },
     showPopover: (el) => toggle(el, true), hidePopover: (el) => toggle(el, false), togglePopover: (el, force) => { toggle(el, typeof force === 'boolean' ? force : !open.has(el)); return open.has(el); }, invokeTarget,
-    getContext: () => null, toDataURL: () => 'data:,', toBlob: (el, f) => $.task(f, null), mediaPlay: () => Promise.reject(err('The element has no supported sources.', 'NotSupportedError')), mediaState: () => ranges, canPlayType: () => '',
+    mediaPlay: () => Promise.reject(err('The element has no supported sources.', 'NotSupportedError')), mediaState: () => ranges, canPlayType: () => '',
     progressPosition: (el) => el.hasAttribute('value') ? Math.min(1, el.value / el.max) : -1, decodeImage
   };
 })

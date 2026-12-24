@@ -62,6 +62,8 @@ pub(crate) struct Scripts {
     modules: HashMap<String, Entry>,
     waiters: Vec<(String, Waiter)>,
     imports: Option<Handle>,
+    /// Obrazy, które zamówi koniec bieżącego kodu.
+    images: HashSet<NodeId>,
     /// Od tego węzła zaczynają się dodane przez parser po ostatnim sprawdzeniu.
     fresh: usize,
     interactive: bool,
@@ -240,8 +242,18 @@ pub(crate) fn finish_quietly(w: &World) {
         w.scripts.borrow_mut().parser = None;
         w.changed(Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT });
         w.changed(Change::Sheets);
+        let hosts: Vec<NodeId> = w.doc(|d| d.all_descendants(NodeId::ROOT).filter(|&n| crate::is_host(d, n)).collect());
+        hosts.into_iter().filter(|&n| w.host.borrow().child(n).is_none()).for_each(|n| _ = w.host.borrow_mut().embed(n, None));
     }
     w.ready.set("complete");
+}
+
+/// Strona wczytała się, zanim ktokolwiek zapytał o jej okno: skryptów nie miała, a zdarzenia końca może mieć jeszcze przed sobą.
+pub(crate) fn adopt_loaded(w: &World) {
+    let settled = w.host.borrow_mut().settled();
+    w.framed.set(true);
+    w.scripts.borrow_mut().content_loaded = true;
+    w.ready.set(if settled { "complete" } else { "interactive" });
 }
 
 // --- document.write ---
@@ -350,7 +362,7 @@ fn has_handler(b: &[u8]) -> bool {
 /// Skrypt trafił do dokumentu albo dostał treść. Uruchamia go lub ustawia w kolejce.
 pub(crate) fn prepare(vm: &mut Vm, n: NodeId) -> R<()> {
     let w = world(vm);
-    if w.scripts.borrow().started.contains(&n) {
+    if w.scripts.borrow().started.contains(&n) || !w.host.borrow().scripting() {
         return Ok(());
     }
     let parsed = w.scripts.borrow().parsed.contains(&n);
@@ -499,16 +511,41 @@ fn run(vm: &mut Vm, i: Item) -> R<()> {
     Ok(())
 }
 
-/// `javascript:` w odnośniku. Wynik tekstowy zastępuje stronę tylko w starych ramkach, więc go pomijamy.
-pub(crate) fn run_url(vm: &mut Vm, code: &str) -> R<()> {
+/// Uruchamia kod z adresu `javascript:`. Wynik tekstowy zastępuje stronę w ramce. Zwraca, czy tak się stało.
+pub(crate) fn run_url(vm: &mut Vm, code: &str) -> R<bool> {
     let src = rf_net::percent_decode(code);
     let name = world(vm).host.borrow().url().to_string();
-    enter(vm, |vm| vm.eval(&String::from_utf8_lossy(&src), &name).map(drop))
+    let mut replaced = false;
+    if !world(vm).host.borrow().scripting() {
+        return Ok(false);
+    }
+    enter(vm, |vm| {
+        let v = vm.eval(&String::from_utf8_lossy(&src), &name)?;
+        let w = world(vm);
+        let page = w.host.borrow().frame();
+        let Some(f) = page.filter(|f| v.is_string() && f.parent().is_some()) else { return Ok(()) };
+        f.write(vm.to_text(v)?, None, &w.host);
+        replaced = true;
+        Ok(())
+    })?;
+    Ok(replaced)
 }
 
 /// Atrybut `src` obrazu się zmienił. Obraz może się wczytywać, nawet gdy nie ma go w dokumencie.
+/// Zamówienie czeka do końca bieżącego kodu, bo strona często ustawia po `src` jeszcze `crossOrigin`.
 pub(crate) fn image_changed(vm: &mut Vm, n: NodeId) {
-    world(vm).host.borrow_mut().want_image(n);
+    if world(vm).scripts.borrow_mut().images.insert(n) {
+        let f = vm.native_fn("", 1, |vm, a| {
+            if let Some(n) = crate::world::as_node(vm, a.at(vm, 0)) {
+                let w = world(vm);
+                w.scripts.borrow_mut().images.remove(&n);
+                w.host.borrow_mut().want_image(n);
+            }
+            Ok(Value::UNDEFINED)
+        });
+        let el = wrap(vm, n);
+        vm.queue_microtask(f.into(), &[el]);
+    }
 }
 
 // --- Moduły ---

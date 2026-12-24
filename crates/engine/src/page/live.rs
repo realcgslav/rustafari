@@ -1,9 +1,9 @@
 //! Strona ze skryptami: pośredniczy między [`Runtime`] a dokumentem, układem i siecią.
 //!
-//! Na czas zadania skryptu cała strona przenosi się do [`Stage`], więc skrypt widzi ją taką, jaka jest, a układ liczy się
-//! dopiero wtedy, gdy ktoś o niego zapyta po zmianie.
+//! Na czas zadania skryptu cała strona leży w swojej komórce ([`Stage`]), więc skrypt widzi ją taką, jaka jest, a układ
+//! liczy się dopiero wtedy, gdy ktoś o niego zapyta po zmianie.
 
-use super::Page;
+use super::{Page, frames::referrer};
 use crate::{
     form,
     input::Act,
@@ -13,18 +13,18 @@ use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Di
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
-use rf_render::{Picture, css_transform};
-use rf_script::{Change, Fetch, Host, Metrics, Note, Reply, Runtime, Travel};
+use rf_render::{Picture, Surface, css_transform};
+use rf_script::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Runtime, Travel};
 use rf_text::Fonts;
 use std::{
-    any::Any,
+    cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
 
 /// Tyle czasu na raz dostają skrypty, zanim okno znów obsłuży wejście i obraz.
-const SLICE: Duration = Duration::from_millis(12);
+pub(super) const SLICE: Duration = Duration::from_millis(12);
 /// Tak długo po kliknięciu strona może otworzyć nową kartę.
 const GESTURE: Duration = Duration::from_secs(5);
 /// Przy większej liczbie zmienionych miejsc taniej ułożyć całą stronę.
@@ -32,18 +32,21 @@ const SCATTERED: usize = 24;
 
 /// Stan, którego strona bez skryptów nie potrzebuje.
 pub(super) struct Live {
-    /// Na czas zadania środowisko jest poza stroną.
     run: Option<Runtime>,
     loader: Loader,
+    /// Rozmiar okna, o którym skrypty już wiedzą.
     size: (f32, f32),
     pub(super) notes: Vec<Note>,
-    acts: Vec<Act>,
+    pub(super) acts: Vec<Act>,
     /// Czy trzeba na nowo zebrać arkusze, tytuł i adres bazowy.
     pub sheets: bool,
     /// Treść arkuszy zmieniona przez CSSOM.
     pub texts: HashMap<NodeId, String>,
     /// Arkusze z `adoptedStyleSheets` dokumentu i cieni.
     pub adopted: Vec<(NodeId, String)>,
+    /// Powierzchnie elementów `<canvas>` i to, czy zmieniły się od ostatniej klatki.
+    canvases: HashMap<NodeId, Rc<Surface>>,
+    painted: Cell<bool>,
     /// Rozmiary obrazów, które przyszły. Zero oznacza nieudane.
     pictures: HashMap<String, (f32, f32)>,
     /// Elementy `<img>` ustawione przez skrypt, które czekają na obraz.
@@ -58,14 +61,11 @@ pub(super) struct Live {
     near: HashSet<NodeId>,
     /// Style policzone bez układu oraz wersje drzewa i ruchu, dla których są ważne.
     asked: ((u64, u64), HashMap<NodeId, Rc<Style>>),
-    moved: bool,
     /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
     gesture: Option<Instant>,
     pub(super) apart: bool,
     /// Pole z fokusem i jego wartość z chwili, gdy fokus dostało.
     before: Option<(NodeId, String)>,
-    tab: u64,
-    past: u32,
     referrer: String,
     modified: Option<String>,
 }
@@ -84,21 +84,28 @@ impl Live {
 }
 
 /// Miejsce, w którym strona leży w trakcie zadania. Poza nim trzyma pustą atrapę.
-struct Stage(Page);
+pub(super) struct Stage(pub Page);
 
-fn console() -> bool {
+impl Default for Stage {
+    fn default() -> Stage {
+        Stage(Page::empty())
+    }
+}
+
+pub(super) fn console() -> bool {
     std::env::var_os("RUSTAFARI_KONSOLA").is_some()
 }
 
-impl Page {
-    /// Zaczyna wczytywać stronę ze skryptami. Dokument powstaje kawałkami w [`Page::work`].
-    pub(super) fn start(&mut self, html: &str, xml: bool, modified: Option<String>, loader: &Loader) {
-        let live = Live {
+impl Live {
+    pub fn new(loader: &Loader, referrer: String, modified: Option<String>) -> Live {
+        Live {
             run: None,
             loader: loader.clone(),
             size: (0.0, 0.0),
             notes: vec![],
             acts: vec![],
+            canvases: HashMap::new(),
+            painted: Cell::new(false),
             sheets: false,
             texts: HashMap::new(),
             adopted: vec![],
@@ -110,46 +117,49 @@ impl Page {
             boxes: None,
             near: HashSet::new(),
             asked: Default::default(),
-            moved: false,
             gesture: None,
             apart: false,
             before: None,
-            tab: 0,
-            past: 1,
-            referrer: String::new(),
+            referrer,
             modified,
-        };
+        }
+    }
+}
+
+impl Page {
+    /// Zaczyna wczytywać stronę ze skryptami. Dokument powstaje kawałkami w [`Page::work`].
+    pub(super) fn start(&mut self, html: &str, xml: bool, live: Live) {
         self.live = Some(Box::new(live));
         self.motion.borrow_mut().listen = true;
-        let stage = Stage(Page::new(self.url.clone(), Document::default(), 0));
-        let mut run = Runtime::new(Box::new(stage), console());
-        run.open(self, html, xml);
-        self.live.as_mut().unwrap().run = Some(run);
+        if let (Some(nest), Some(nook), Some(cell)) = (self.nest(), self.nook(), self.cell()) {
+            let agent = nest.agent().clone();
+            self.lend(|| {
+                agent.attach(cell);
+                agent.switched(&(nook as Rc<dyn Frame>));
+            });
+            self.script(|r| r.open(html, xml));
+        }
     }
 
     /// Miejsce strony w przeglądarce: numer karty, długość historii i adres, z którego tu przyszliśmy.
     pub fn join_tab(&mut self, tab: u64, past: usize, from: Option<&Url>) {
-        let Some(l) = &mut self.live else { return };
-        (l.tab, l.past) = (tab, past as u32);
-        // Obcy serwer dowiaduje się tylko, z jakiej witryny przyszliśmy.
-        l.referrer = match from {
-            Some(f) if f.origin() == self.url.origin() => Url { fragment: None, ..f.clone() }.to_string(),
-            Some(f) if f.is_http() && !(f.scheme == "https" && self.url.scheme == "http") => f.origin() + "/",
-            _ => String::new(),
-        };
+        if let Some(n) = self.nest() {
+            n.tab.set((tab, past as u32));
+        }
+        if let (Some(l), Some(f)) = (&mut self.live, from) {
+            l.referrer = referrer(f, &self.url);
+        }
     }
 
     /// Wykonuje `f` na środowisku skryptów. `None`, gdy strona go nie ma, wyłączyła je albo właśnie trwa zadanie.
-    pub(crate) fn script<T>(&mut self, f: impl FnOnce(&mut Runtime, &mut Page) -> T) -> Option<T> {
-        let l = self.live.as_mut()?;
-        let mut run = l.run.take()?;
+    pub(crate) fn script<T>(&mut self, f: impl FnOnce(&Runtime) -> T) -> Option<T> {
+        let run = self.runtime().filter(|r| !r.is_dead() && !r.is_busy())?;
         self.motion.borrow_mut().catch_up(run.clock());
-        if std::mem::take(&mut l.moved) {
-            run.moved();
-        }
-        let out = (!run.is_dead()).then(|| f(&mut run, self));
-        self.live.as_mut()?.run = Some(run);
-        out
+        Some(self.lend(|| f(&run)))
+    }
+
+    pub(super) fn runtime(&self) -> Option<Runtime> {
+        self.live.as_ref()?.run.clone()
     }
 
     /// Czy zdarzenia trafiają najpierw do skryptów.
@@ -164,7 +174,8 @@ impl Page {
 
     /// Czy strona czeka jeszcze na odpowiedzi, o które prosiły skrypty.
     pub fn fetching(&self) -> bool {
-        self.live.as_ref().is_some_and(|l| !l.fetches.is_empty())
+        let own = |p: &Page| p.live.as_ref().is_some_and(|l| !l.fetches.is_empty());
+        own(self) || self.any_nook(own)
     }
 
     /// Czy jest co pokazać: są style, a strona wczytywana kawałkami ma już treść.
@@ -177,24 +188,38 @@ impl Page {
     }
 
     /// Posuwa skrypty naprzód najwyżej o jeden kawałek czasu. Zwraca, za ile trzeba tu wrócić.
-    pub fn work(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) -> Option<Duration> {
+    pub fn work(&mut self, viewport: (f32, f32), fonts: &Fonts) -> Option<Duration> {
+        self.resize(viewport);
+        let own = self.work_here(fonts, Instant::now() + SLICE);
+        own.into_iter().chain(self.work_kids(fonts)).min()
+    }
+
+    /// Za ile strona będzie miała coś do zrobienia.
+    pub(super) fn due(&self) -> Option<Duration> {
+        let l = self.live.as_ref()?;
+        if l.notes.is_empty() && l.refused.is_empty() { l.run.as_ref()?.wait() } else { Some(Duration::ZERO) }
+    }
+
+    /// Posuwa naprzód skrypty tej strony, bez jej ramek, najwyżej do chwili `end`.
+    pub(super) fn work_here(&mut self, fonts: &Fonts, end: Instant) -> Option<Duration> {
+        let viewport = self.port();
         let l = self.live.as_mut()?;
+        let loader = l.loader.clone();
         let resized = std::mem::replace(&mut l.size, viewport);
         self.own(fonts);
         if resized != viewport && resized != (0.0, 0.0) {
-            self.script(|r, _| r.resized());
+            self.script(|r| r.resized());
         }
-        let end = Instant::now() + SLICE;
         loop {
             for id in std::mem::take(&mut self.live.as_mut()?.refused) {
                 self.deliver(id, Err("Failed to fetch".into()));
             }
             let quiet = self.live.as_ref()?.notes.is_empty();
-            let wait = self.script(|r, p| {
+            let wait = self.script(|r| {
                 if !quiet {
-                    r.flush(p);
+                    r.flush();
                 }
-                let wait = r.work(p, end.saturating_duration_since(Instant::now()));
+                let wait = r.work(end.saturating_duration_since(Instant::now()));
                 // Obrazy poznajemy dopiero z układu, a `load` ma na nie poczekać.
                 (wait, !r.is_loaded() && !r.is_parsing() && !r.is_dead())
             });
@@ -202,10 +227,10 @@ impl Page {
                 self.live.as_mut()?.notes.clear();
                 return None;
             };
-            if wait == Some(Duration::ZERO) || !(unfinished && self.styled() && self.outdated()) {
+            if wait == Some(Duration::ZERO) || !(unfinished && self.styled() && self.behind()) {
                 return if self.live.as_ref()?.refused.is_empty() { wait } else { Some(Duration::ZERO) };
             }
-            self.update(viewport, fonts, Some(loader));
+            self.relayout(viewport, fonts, Some(&loader));
             if Instant::now() >= end {
                 return Some(Duration::ZERO);
             }
@@ -219,52 +244,60 @@ impl Page {
 
     /// Czy na klatkę czekają skrypty.
     pub(super) fn asks_frame(&self) -> bool {
-        self.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(Runtime::wants_frame)
+        let own = |p: &Page| p.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(Runtime::wants_frame);
+        own(self) || self.any_kid(own)
     }
 
     /// Klatka animacji: ruch strony i jego zdarzenia, `requestAnimationFrame` i obserwatory. Zwraca, czy trzeba ją namalować.
     pub fn frame(&mut self) -> bool {
-        self.animate();
-        let told = self.live.as_ref().is_some_and(|l| !l.notes.is_empty());
-        let now = self.motion.borrow().now;
-        self.script(|r, p| {
-            if told || r.wants_frame() || r.follows() {
-                r.frame(p, now);
-            }
-        });
-        std::mem::take(&mut self.touched) || self.outdated()
+        let own = |p: &mut Page| {
+            p.animate();
+            let told = p.live.as_ref().is_some_and(|l| !l.notes.is_empty());
+            let now = p.motion.borrow().now;
+            p.script(|r| {
+                if told || r.wants_frame() || r.follows() {
+                    r.frame(now);
+                }
+            });
+            std::mem::take(&mut p.touched)
+        };
+        let mut drawn = own(self);
+        self.each_kid(|p| drawn |= own(p));
+        drawn || self.outdated()
     }
 
     /// Przejścia i inne prośby skryptów do przeglądarki.
     pub fn acts(&mut self) -> Vec<Act> {
-        self.live.as_mut().map(|l| std::mem::take(&mut l.acts)).unwrap_or_default()
+        let mut out = self.live.as_mut().map(|l| std::mem::take(&mut l.acts)).unwrap_or_default();
+        out.extend(self.nest_acts(&out));
+        out
     }
 
     /// Przejście w historii między wpisami, które zrobiła sama strona.
     pub fn step(&mut self, by: i32) -> bool {
-        self.script(|r, p| r.step(p, by)).unwrap_or(false)
+        self.retrace(by).unwrap_or_else(|| self.script(|r| r.step(by)).unwrap_or(false))
     }
 
     /// Uruchamia kod na stronie. Dla testów i narzędzi.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
-        self.script(|r, p| r.eval(p, code)).unwrap_or(Err("strona nie ma skryptów".into()))
+        self.script(|r| r.eval(code)).unwrap_or(Err("strona nie ma skryptów".into()))
     }
 
     /// Komunikaty konsoli od ostatniego pytania.
     pub fn console(&mut self) -> Vec<String> {
-        self.script(|r, _| r.take_log()).unwrap_or_default()
+        self.script(|r| r.take_log()).unwrap_or_default()
     }
 
     /// Bajty zajęte przez stertę skryptów.
     pub fn heap(&self) -> usize {
-        self.live.as_ref().and_then(|l| l.run.as_ref()).map_or(0, Runtime::heap_bytes)
+        self.nest().map_or(0, |n| n.heap())
     }
 
     pub(super) fn deliver(&mut self, id: u64, reply: Reply) {
         if let Some(l) = &mut self.live {
             l.fetches.remove(&id);
         }
-        self.script(|r, p| r.deliver(p, id, reply));
+        self.script(|r| r.deliver(id, reply));
     }
 
     pub(crate) fn note(&mut self, n: Note) {
@@ -283,11 +316,8 @@ impl Page {
 
     /// Obserwatory mają sprawdzić, co się przesunęło.
     fn look(&mut self) {
-        if let Some(l) = &mut self.live {
-            match &mut l.run {
-                Some(r) => r.moved(),
-                None => l.moved = true,
-            }
+        if let Some(r) = self.live.as_ref().and_then(|l| l.run.as_ref()) {
+            r.moved();
         }
     }
 
@@ -337,6 +367,11 @@ impl Page {
     }
 
     pub(super) fn image_arrived(&mut self, url: &str, picture: Option<&Picture>) {
+        if picture.is_none() && self.frames.is_some() {
+            // `<object>` i `<embed>` bez typu mogą zawierać stronę zamiast obrazu.
+            let hosts: Vec<NodeId> = self.assumed.get(url).into_iter().flat_map(|a| a.keys()).copied().filter(|&n| self.doc.is_html(n, "object") || self.doc.is_html(n, "embed")).collect();
+            hosts.into_iter().for_each(|n| self.try_page(n));
+        }
         let Some(l) = &mut self.live else { return };
         let size = picture.map(|p| p.natural()).map(|n| (n.w.unwrap_or(300.0), n.h.unwrap_or(150.0)));
         l.pictures.insert(url.to_owned(), size.unwrap_or_default());
@@ -349,16 +384,39 @@ impl Page {
         }
     }
 
+    // --- Płótna ---
+
+    pub(super) fn canvas(&self, n: NodeId) -> Option<Picture> {
+        Some(Picture::Canvas(self.live.as_ref()?.canvases.get(&n)?.clone()))
+    }
+
+    /// Czy jakieś płótno wygląda inaczej niż w ostatniej klatce.
+    pub(super) fn painted(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.painted.get())
+    }
+
+    pub(super) fn painted_now(&self) {
+        if let Some(l) = &self.live {
+            l.painted.set(false);
+        }
+    }
+
     // --- Układ ---
 
     /// Doprowadza układ do stanu dokumentu. Bez zmian nie robi nic.
-    fn fresh(&mut self) {
-        let Some(l) = &self.live else { return };
-        let (size, loader) = (l.size, l.loader.clone());
-        if (self.outdated() || size != self.size || self.reveal.is_some())
+    pub(super) fn fresh(&mut self) {
+        // Rozmiar ramki zależy od strony, w której leży.
+        if let Some(up) = self.nook().and_then(|n| n.outside())
+            && let Ok(mut up) = up.try_borrow_mut()
+        {
+            up.0.fresh();
+        }
+        let Some(loader) = self.nest().map(|n| n.loader.clone()) else { return };
+        let size = self.port();
+        if (self.behind() || size != self.size || self.reveal.is_some())
             && let Some(fonts) = self.fonts.clone()
         {
-            self.update(size, &fonts, Some(&loader));
+            self.relayout(size, &fonts, Some(&loader));
         }
     }
 
@@ -436,7 +494,7 @@ impl Page {
         l.boxes = None;
         l.asked.1.clear();
         self.look();
-        if self.script(|r, p| r.tidy(p)) == Some(true) {
+        if self.script(|r| r.tidy()) == Some(true) {
             self.forget_nodes();
         }
     }
@@ -464,7 +522,7 @@ impl Page {
         l.near.retain(alive);
         // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
         l.notes.retain(|n| match n {
-            Note::Focus { .. } | Note::Scroll(None) => true,
+            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts => true,
             Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } => alive(n),
             Note::Motion(e) => alive(&e.place.0),
         });
@@ -701,6 +759,7 @@ impl Page {
         }
         match name {
             _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
+            "width" | "height" if doc.is_html(n, "canvas") => self.stale.push(n),
             "style" | "dir" | "lang" | "xml:lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
@@ -720,8 +779,40 @@ impl Page {
 }
 
 impl Host for Stage {
-    fn swap(&mut self, page: &mut dyn Any) {
-        std::mem::swap(&mut self.0, page.downcast_mut().expect("strona silnika"));
+    fn frame(&self) -> Option<Rc<dyn Frame>> {
+        Some(self.0.nook()?)
+    }
+    fn origin(&self) -> Rc<str> {
+        self.0.origin()
+    }
+    fn site(&self) -> Url {
+        self.0.site()
+    }
+    fn place(&self) -> Option<String> {
+        self.0.storage()
+    }
+    fn runtime(&self) -> Option<Runtime> {
+        self.0.runtime()
+    }
+    fn set_runtime(&mut self, r: Runtime) {
+        if self.0.live.is_none() && let Some(nest) = self.0.nest() {
+            self.0.live = Some(Box::new(Live::new(&nest.loader, String::new(), None)));
+        }
+        if let Some(l) = &mut self.0.live {
+            l.run = Some(r);
+        }
+    }
+    fn scripting(&self) -> bool {
+        self.0.rules().scripts
+    }
+    fn child(&self, n: NodeId) -> Option<Rc<dyn Frame>> {
+        Some(self.0.kid(n)?)
+    }
+    fn embed(&mut self, n: NodeId, attr: Option<&str>) -> bool {
+        self.0.embed(n, attr)
+    }
+    fn unembed(&mut self, n: NodeId) {
+        self.0.unembed(n);
     }
     fn doc(&self) -> &Document {
         &self.0.doc
@@ -751,6 +842,19 @@ impl Host for Stage {
                 _ => None,
             };
             owner.and_then(|n| l.texts.remove(&n));
+        }
+        // Sam element i jego wnętrze układają się od nowa i bez tego.
+        let filled = match change {
+            Change::Child { parent, .. } => Some(parent),
+            Change::Text(n) => p.doc.parent(n),
+            _ => None,
+        };
+        if let Some(n) = filled.filter(|_| !p.dirty) {
+            match p.cascade.as_mut().and_then(|c| c.empty_reach()) {
+                Some(Reach::Siblings) => p.restyle.push(p.doc.parent(n).filter(|&q| q != NodeId::ROOT).unwrap_or(n)),
+                Some(Reach::Document) => p.dirty = true,
+                _ => {}
+            }
         }
         match change {
             Change::Attr { node, name, old } => p.attr_changed(node, name, old),
@@ -787,13 +891,13 @@ impl Host for Stage {
     }
 
     fn viewport(&self) -> (f32, f32) {
-        self.live().size
+        self.0.port()
     }
     fn ratio(&self) -> f32 {
         self.0.ratio
     }
     fn media(&self, query: &str) -> bool {
-        rf_css::sheet::media(query, self.live().size)
+        rf_css::sheet::media(query, self.0.port())
     }
     fn scroll(&self) -> (f32, f32) {
         self.0.scroll
@@ -848,7 +952,7 @@ impl Host for Stage {
 
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String> {
         let p = &mut self.0;
-        let early = if p.outdated() && !USED.contains(&name) { p.style_now(n) } else { None };
+        let early = if p.behind() && !USED.contains(&name) { p.style_now(n) } else { None };
         let now = early.is_some();
         let mut style = early.or_else(|| {
             p.fresh();
@@ -912,6 +1016,52 @@ impl Host for Stage {
         self.live().pictures.get(&self.0.image_key(n)?.to_string()).copied()
     }
 
+    fn set_surface(&mut self, n: NodeId, s: Rc<Surface>) {
+        let connected = self.0.doc.is_connected(n);
+        let l = self.live_mut();
+        // Powierzchnia, której nie trzyma już żaden kontekst, należała do usuniętego elementu.
+        l.canvases.retain(|_, s| Rc::strong_count(s) > 1);
+        l.canvases.insert(n, s);
+        self.0.repaint |= connected;
+    }
+    fn surface_drawn(&mut self, n: NodeId) {
+        if self.live().painted.get() || !self.0.doc.is_connected(n) {
+            return;
+        }
+        self.live().painted.set(true);
+    }
+    fn picture(&mut self, n: NodeId) -> Option<(Picture, bool)> {
+        let p = &self.0;
+        let url = if p.doc.ns(n) == Some(Ns::Svg) { p.resolve(p.doc.attr(n, "href").or_else(|| p.doc.attr(n, "xlink:href"))?)? } else { p.image_key(n)? }.to_string();
+        Some((p.images.get(&url)?.clone()?, !p.foreign.contains(&url)))
+    }
+    fn open(&self, file: Vec<u8>) -> Option<Picture> {
+        crate::loader::photo(file.into()).map(Picture::Photo)
+    }
+    fn encode(&self, kind: &str, quality: Option<f32>, size: (u32, u32), rgba: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
+        crate::loader::encode(kind, quality, size, rgba)
+    }
+    fn fonts(&mut self) -> Option<Rc<Fonts>> {
+        // Zmienione reguły mogą zawierać nowe fonty.
+        if self.0.dirty || self.live().sheets {
+            self.0.fresh();
+        }
+        self.0.fonts.clone()
+    }
+    fn want_fonts(&mut self) {
+        if let Some(f) = self.0.fonts.clone() {
+            let loader = self.live().loader.clone();
+            self.0.request_fonts(&f, &loader);
+        }
+    }
+    fn style(&mut self, n: NodeId) -> Option<Rc<Style>> {
+        let p = &mut self.0;
+        p.style_now(n).or_else(|| {
+            p.fresh();
+            p.style_of(n)
+        })
+    }
+
     fn set_sheet(&mut self, owner: NodeId, css: String) {
         let l = self.live_mut();
         l.texts.insert(owner, css);
@@ -948,6 +1098,12 @@ impl Host for Stage {
     fn set_focus(&mut self, n: Option<NodeId>) {
         let visible = n.is_some_and(|n| self.0.doc.is_editable(n)) || self.0.state.focus_visible;
         self.0.set_focus(n, visible);
+        // Fokus w ramce tej samej witryny zabiera go stronie nad nią.
+        if let Some(up) = self.0.nook().filter(|_| n.is_some()).and_then(|n| n.outside().map(|up| (up, n)))
+            && up.0.try_borrow().is_ok_and(|p| p.0.origin() == self.0.origin())
+        {
+            up.1.focus();
+        }
     }
     fn set_value(&mut self, n: NodeId, v: &str) {
         let p = &mut self.0;
@@ -998,26 +1154,32 @@ impl Host for Stage {
             return;
         };
         let key = url.to_string();
-        if let Some(size) = l.pictures.get(&key) {
+        let cors = p.doc.attr(n, "crossorigin").is_some();
+        // Obraz pobrany bez zgody serwera na czytanie trzeba poprosić o nią jeszcze raz.
+        let again = cors && p.foreign.contains(&key);
+        if let Some(size) = l.pictures.get(&key).filter(|_| !again) {
             l.notes.push(Note::Resource { node: n, ok: *size != (0.0, 0.0) });
             return;
         }
         l.wanted.entry(key.clone()).or_default().push(n);
-        if !p.images.contains_key(&key) {
-            p.images.insert(key, Default::default());
+        if again || !p.images.contains_key(&key) {
+            p.images.entry(key).or_default();
             p.waiting += 1;
-            l.loader.push(p.id, &p.url, Job::Image(url));
+            let loader = l.loader.clone();
+            p.push(&loader, Job::Image(url, cors));
         }
     }
 
     fn follow(&mut self, link: NodeId) -> Option<Url> {
         let url = self.0.link(link)?;
-        let tab = self.live().apart || self.0.doc.attr(link, "target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+        let target = self.0.doc.attr(link, "target").map(str::to_owned);
+        let apart = self.live().apart;
         let bare = |u: &Url| Url { fragment: None, ..u.clone() };
-        if !tab && url.fragment.is_some() && bare(&url) == bare(&self.0.url) {
+        let here = !apart && target.as_deref().is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("_self"));
+        if here && url.fragment.is_some() && bare(&url) == bare(&self.0.url) {
             return Some(url);
         }
-        self.live_mut().acts.push(Act::go(url.into(), tab));
+        self.leave(url.into(), target.as_deref(), apart, false);
         None
     }
     fn reset(&mut self, form: NodeId) {
@@ -1032,8 +1194,9 @@ impl Host for Stage {
         if !allowed {
             return l.refused.push(f.id);
         }
-        let request = Request { method: f.method, headers: f.headers, body: f.body, cors: f.cors, ..Request::part(f.url, &p.url) };
-        l.loader.push(p.id, &p.url, Job::Fetch { id: f.id, request, urgent: f.urgent });
+        let loader = l.loader.clone();
+        let request = Request { method: f.method, headers: f.headers, body: f.body, cors: f.cors, within: p.within(), ..Request::part(f.url, &p.sender()) };
+        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent });
     }
     fn abort(&mut self, id: u64) {
         let page = self.0.id;
@@ -1044,7 +1207,7 @@ impl Host for Stage {
 
     fn travel(&mut self, t: Travel) {
         let act = match t {
-            Travel::Go { url, replace } => Act::Go { request: url.into(), tab: false, replace },
+            Travel::Go { url, replace } => return self.leave(url.into(), Some("_self"), false, replace),
             Travel::Reload => Act::Reload,
             Travel::Step(n) => Act::Step(n),
             Travel::State { url, replace, scroll } => {
@@ -1062,33 +1225,39 @@ impl Host for Stage {
                 let p = &self.0;
                 let Some(request) = form::request(&p.doc, form, button, (0.0, 0.0), &p.url, p.base()) else { return };
                 let target = button.and_then(|b| p.doc.attr(b, "formtarget")).or_else(|| p.doc.attr(form, "target"));
-                Act::go(request, self.live().apart || target.is_some_and(|t| t.eq_ignore_ascii_case("_blank")))
+                if !p.rules().forms {
+                    return;
+                }
+                let (target, apart) = (target.map(str::to_owned), self.live().apart);
+                return self.leave(request, target.as_deref(), apart, false);
             }
             Travel::Open(url) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
                 if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {
                     return;
                 }
-                Act::go(url.into(), true)
+                return self.leave(url.into(), None, true, false);
             }
         };
         self.live_mut().acts.push(act);
     }
 
     fn cookies(&self) -> String {
-        self.live().loader.client().cookies(&self.0.url)
+        if self.0.foreign() { String::new() } else { self.live().loader.client().cookies(&self.0.sender()) }
     }
     fn set_cookie(&mut self, s: &str) {
-        self.live().loader.client().set_cookie(&self.0.url, s);
+        if !self.0.foreign() {
+            self.live().loader.client().set_cookie(&self.0.sender(), s);
+        }
     }
     fn tab(&self) -> u64 {
-        self.live().tab
+        self.0.nest().map_or(0, |n| n.tab.get().0)
     }
     fn modified(&self) -> Option<String> {
         self.live().modified.clone()
     }
     fn history_len(&self) -> u32 {
-        self.live().past
+        self.0.nest().map_or(1, |n| n.tab.get().1)
     }
 
     fn styled(&mut self) -> bool {
@@ -1098,11 +1267,18 @@ impl Host for Stage {
         self.0.styled()
     }
     fn settled(&mut self) -> bool {
-        self.0.waiting == 0 && !self.0.outdated()
+        self.0.loaded() || self.0.waiting == 0 && !self.0.behind() && self.0.kids_done()
     }
 }
 
 impl Stage {
+    /// Przejście, o które poprosił skrypt.
+    fn leave(&mut self, request: Request, target: Option<&str>, tab: bool, replace: bool) {
+        let act = self.0.leave_for(request, target, tab, replace);
+        if act != Act::Done {
+            self.live_mut().acts.push(act);
+        }
+    }
     fn live(&self) -> &Live {
         self.0.live.as_ref().expect("zadanie działa tylko na stronie ze skryptami")
     }

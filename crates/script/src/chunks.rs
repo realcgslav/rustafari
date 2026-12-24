@@ -33,28 +33,29 @@ static CHUNKS: &[Chunk] = &[
     chunk!(
         "window.js",
         "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure crypto Crypto SubtleCrypto matchMedia MediaQueryList \
-requestIdleCallback cancelIdleCallback postMessage MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport structuredClone reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
+requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
 Notification Image Audio Option",
-        "mediaTick lastModified"
+        "newPort mediaTick lastModified"
     ),
     chunk!(
         "animations.js",
         "Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline CSSAnimation CSSTransition",
         "timeline animate getAnimations motionTick motionEvents"
     ),
-    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData"),
+    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobOf base64"),
+    chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
     chunk!("range.js", "Range StaticRange Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",
         "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
 FontFace FontFaceSet",
-        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts saveSheets"
+        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts fontsTick saveSheets"
     ),
     chunk!(
         "forms.js",
         "ValidityState",
         "validity validationMessage willValidate checkValidity reportValidity setCustomValidity valueAsNumber setValueAsNumber valueAsDate setValueAsDate stepUp stepDown dataList showDialog showModal closeDialog returnValue \
-setReturnValue showPopover hidePopover togglePopover invokeTarget getContext toDataURL toBlob mediaPlay mediaState canPlayType progressPosition decodeImage"
+setReturnValue showPopover hidePopover togglePopover invokeTarget mediaPlay mediaState canPlayType progressPosition decodeImage"
     ),
 ];
 

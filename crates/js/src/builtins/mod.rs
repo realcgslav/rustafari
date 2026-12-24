@@ -1,6 +1,7 @@
 //! Obiekty wbudowane i budowa realmu.
 
 pub(crate) mod array;
+pub(crate) mod clone;
 pub(crate) mod collections;
 pub(crate) mod date;
 mod dispose;
@@ -69,7 +70,7 @@ impl Vm {
         PropKey((atoms::NAMES.len() + i) as u32)
     }
     pub(crate) fn native(&mut self, name: PropKey, len: u8, f: NativeFn, prefix: u8, ctor: bool) -> ObjId {
-        let n = Native { f, name, len, ctor, prefix, realm: self.realm as u16 };
+        let n = Native { f, name, len, ctor, prefix, realm: self.realm as u16, host: false };
         let shape = self.realms[self.realm].function_shape;
         let o = self.heap.new_obj_shaped(shape, Vec::new(), Kind::Native(n));
         self.heap.objs[o.0].flags |= Obj::LAZY;
@@ -168,13 +169,15 @@ impl Vm {
     }
 }
 
-pub(crate) fn create_realm(vm: &mut Vm) -> usize {
+/// Realm z obiektem globalnym `global`, który ma być pustym obiektem.
+pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
+    let slot = vm.realms.iter().position(|r| r.is_dead()).unwrap_or(vm.realms.len());
     let object_proto = vm.heap.new_obj(ObjId::NONE, Kind::Ordinary);
-    let nop = Native { f: nothing, name: PropKey::NONE, len: 0, ctor: false, prefix: 0, realm: vm.realms.len() as u16 };
+    let nop = Native { f: nothing, name: PropKey::NONE, len: 0, ctor: false, prefix: 0, realm: slot as u16, host: false };
     let function_proto = vm.heap.new_obj(object_proto, Kind::Native(nop));
     vm.heap.objs[function_proto.0].flags |= Obj::LAZY;
     let array_proto = vm.heap.new_obj(object_proto, Kind::Array(Vec::new()));
-    let global = vm.heap.new_obj(object_proto, Kind::Ordinary);
+    vm.heap.set_proto(global, object_proto);
     let object_shape = vm.heap.root_shape(object_proto);
     let array_shape = vm.heap.root_shape(array_proto);
     let function_shape = vm.heap.root_shape(function_proto);
@@ -184,7 +187,7 @@ pub(crate) fn create_realm(vm: &mut Vm) -> usize {
     intr[I::ObjectProto as usize] = object_proto;
     intr[I::FunctionProto as usize] = function_proto;
     intr[I::ArrayProto as usize] = array_proto;
-    vm.realms.push(Realm {
+    let realm = Realm {
         global,
         lex: Default::default(),
         lex_vals: Vec::new(),
@@ -195,8 +198,15 @@ pub(crate) fn create_realm(vm: &mut Vm) -> usize {
         result_shape,
         regexp_shape: object_shape,
         regexp_slots: Vec::new(),
-    });
-    let old = std::mem::replace(&mut vm.realm, vm.realms.len() - 1);
+        data: None,
+        host: None,
+        pinned: true,
+    };
+    match vm.realms.get_mut(slot) {
+        Some(r) => *r = realm,
+        None => vm.realms.push(realm),
+    }
+    let old = std::mem::replace(&mut vm.realm, slot);
     let id = vm.realm;
     vm.cur.realm = if vm.frames.is_empty() { id as u16 } else { vm.cur.realm };
     // Obiekt globalny ma ponad setkę pól: od razu dostaje klasę słownikową.

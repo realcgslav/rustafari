@@ -106,6 +106,45 @@ pub(crate) struct Realm {
     /// zgadzają, można pominąć wywołania, które mogłaby podmienić strona.
     pub regexp_shape: u32,
     pub regexp_slots: Vec<Value>,
+    /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
+    pub data: Option<Rc<dyn std::any::Any>>,
+    pub host: Option<Rc<dyn crate::object::Embedder>>,
+    /// Czy realm żyje, nawet gdy nikt go nie wskazuje. Realm zamkniętej ramki żyje, póki ktoś trzyma coś z niego.
+    pub pinned: bool,
+}
+
+impl Realm {
+    /// Miejsce po realmie, którego już nikt nie używa.
+    fn dead() -> Realm {
+        Realm {
+            global: ObjId::NONE,
+            lex: Default::default(),
+            lex_vals: Vec::new(),
+            intr: Vec::new(),
+            object_shape: NONE,
+            array_shape: NONE,
+            function_shape: NONE,
+            result_shape: NONE,
+            regexp_shape: NONE,
+            regexp_slots: Vec::new(),
+            data: None,
+            host: None,
+            pinned: false,
+        }
+    }
+    pub fn is_dead(&self) -> bool {
+        self.global.is_none()
+    }
+    fn trace(&self, m: &mut Marker, h: &Heap) {
+        m.obj(self.global);
+        self.intr.iter().for_each(|&o| m.obj(o));
+        self.lex.keys().for_each(|&k| m.key(k));
+        self.lex_vals.iter().for_each(|v| m.value(v.value));
+        m.values(&self.regexp_slots);
+        for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
+            m.shape(s, h);
+        }
+    }
 }
 
 pub(crate) enum Job {
@@ -130,6 +169,10 @@ pub struct Vm {
     /// Rejestr wołającego na wynik ostatnio zdjętej ramki.
     pub(crate) last_dst: R,
     pub(crate) realm: usize,
+    /// Realm kodu, który wywołał bieżącą funkcję natywną.
+    pub(crate) caller: usize,
+    /// Wyjątek gospodarza dla wartości, których nie da się skopiować.
+    pub(crate) refuse_clone: Option<fn(&mut Vm) -> Throw>,
     pub(crate) realms: Vec<Realm>,
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) modules: Vec<Module>,
@@ -155,15 +198,12 @@ pub struct Vm {
     /// Odczytane przez `WeakRef.deref()`: żyją do końca zadania.
     pub(crate) kept: Vec<Value>,
     /// Symbole kluczy ukrytych pól gospodarza.
-    pub(crate) pinned: Vec<crate::Handle>,
+    pub(crate) pinned: Vec<(Box<str>, PropKey, crate::Handle)>,
     /// `proto_epoch`, przy którym prototypy tablic nie miały indeksów.
     pub(crate) clean_protos: u32,
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
     pub(crate) can_block: bool,
-    /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
-    pub(crate) data: Option<Rc<dyn std::any::Any>>,
-    pub(crate) host: Option<Rc<dyn crate::object::Embedder>>,
 }
 
 const FUEL: i32 = 5_000;
@@ -320,14 +360,16 @@ impl Vm {
                     if ctor && !n.ctor {
                         return Err(self.not_callable(f, true));
                     }
-                    return self.call_native(n.f, n.realm, fo, at, argc, nt).map(Some);
+                    let realm = self.native_realm(&n, at);
+                    return self.call_native(n.f, realm, fo, at, argc, nt).map(Some);
                 }
                 Kind::NativeWith(n) => {
                     let n = n.n;
                     if ctor && !n.ctor {
                         return Err(self.not_callable(f, true));
                     }
-                    return self.call_native(n.f, n.realm, fo, at, argc, nt).map(Some);
+                    let realm = self.native_realm(&n, at);
+                    return self.call_native(n.f, realm, fo, at, argc, nt).map(Some);
                 }
                 Kind::HostFn(h) => {
                     let (g, n) = (h.f.clone(), h.n);
@@ -366,6 +408,22 @@ impl Vm {
         }
         Err(self.range_error("Maximum call stack size exceeded"))
     }
+    /// Realm, w którym ma działać funkcja natywna. Metoda węzła z innej ramki potrzebuje dokumentu tej ramki.
+    #[inline]
+    fn native_realm(&self, n: &Native, at: usize) -> u16 {
+        if !n.host || self.realms.len() == 1 {
+            return n.realm;
+        }
+        self.stack[at + 1].as_obj().and_then(|o| self.home_realm(o)).map_or(n.realm, |r| r as u16)
+    }
+    /// Realm obiektu gospodarza.
+    pub(crate) fn home_realm(&self, o: ObjId) -> Option<usize> {
+        match &self.heap.objs[o.0].kind {
+            Kind::Foreign(tag, _) => Some((tag >> 8) as usize),
+            Kind::Host(h) => Some(h.realm as usize),
+            _ => None,
+        }
+    }
     fn call_native(
         &mut self,
         f: impl Fn(&mut Vm, Args) -> JsResult,
@@ -379,8 +437,10 @@ impl Vm {
         let (top, old_realm, mark) = (self.top, self.realm, self.heap.temp.len());
         self.top = at + 2 + argc;
         self.realm = realm as usize;
+        let caller = std::mem::replace(&mut self.caller, old_realm);
         let this = self.stack[at + 1];
         let r = f(self, Args { callee, this, new_target, base: at + 2, argc });
+        self.caller = caller;
         self.top = top;
         self.realm = old_realm;
         self.heap.temp.truncate(mark);
@@ -563,7 +623,7 @@ impl Vm {
     /// Odśmiecanie na żądanie, np. gdy karta trafia w tło.
     pub fn collect_garbage(&mut self) {
         let Vm {
-            heap, stack, top, frames, cur, realms, jobs, modules, handles, weak, rejections, symbols, kept, host, ..
+            heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, kept, ..
         } = self;
         let roots = |m: &mut Marker, h: &Heap| {
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
@@ -575,16 +635,11 @@ impl Vm {
                 m.env(f.env, h);
                 m.value(f.new_target);
             }
-            for r in realms.iter() {
-                m.obj(r.global);
-                r.intr.iter().for_each(|&o| m.obj(o));
-                r.lex.keys().for_each(|&k| m.key(k));
-                r.lex_vals.iter().for_each(|v| m.value(v.value));
-                m.values(&r.regexp_slots);
-                for s in [r.object_shape, r.array_shape, r.function_shape, r.result_shape, r.regexp_shape] {
-                    m.shape(s, h);
-                }
+            for f in frames.iter().chain([&*cur]) {
+                m.realm(f.realm as usize);
             }
+            m.realm(*realm);
+            realms.iter().enumerate().filter(|r| r.1.pinned).for_each(|r| m.realm(r.0));
             for j in jobs.iter() {
                 match j {
                     Job::Reaction { reaction, value, .. } => {
@@ -602,7 +657,6 @@ impl Vm {
                     }
                 }
             }
-            modules.iter().for_each(|x| x.trace(m, h));
             handles.borrow().vals.iter().for_each(|v| m.value(v.0));
             rejections.iter().for_each(|&o| m.obj(o));
             m.values(kept);
@@ -611,14 +665,34 @@ impl Vm {
                 m.str(y);
             }
         };
-        let registries = heap.collect(roots, host.as_deref());
+        let mut done = vec![false; realms.len()];
+        let registries = heap.collect(roots, |m, h| {
+            let mut more = false;
+            for (i, r) in realms.iter().enumerate().filter(|r| !r.1.is_dead()) {
+                if !m.realms.get(i).is_some_and(|&on| on) {
+                    continue;
+                }
+                if !std::mem::replace(&mut done[i], true) {
+                    r.trace(m, h);
+                    modules.iter().filter(|x| x.realm == i).for_each(|x| x.trace(m, h));
+                    more = true;
+                }
+                more |= r.host.as_ref().is_some_and(|x| x.trace(m));
+            }
+            more
+        });
         for v in weak.borrow_mut().vals.iter_mut() {
             if !heap.is_marked(v.0) {
                 *v = (Value::UNDEFINED, v.1);
             }
         }
-        if let Some(h) = host {
-            h.swept(&|o| heap.is_marked(o.into()));
+        for (i, r) in realms.iter_mut().enumerate().filter(|r| !r.1.is_dead()) {
+            if done[i] {
+                r.host.iter().for_each(|h| h.swept(&|o| heap.is_marked(o.into())));
+            } else {
+                modules.iter_mut().filter(|x| x.realm == i).for_each(|x| x.kill());
+                *r = Realm::dead();
+            }
         }
         for r in registries {
             if let Kind::Registry(d) = &mut self.heap.objs[r.0].kind
@@ -2044,7 +2118,8 @@ impl Vm {
             return true;
         }
         for (r, i) in (0..self.realms.len()).flat_map(|r| [(r, I::ArrayProto), (r, I::ObjectProto)]) {
-            let o = self.realms[r].intr[i as usize];
+            // Zwolniony realm nie ma już swoich obiektów.
+            let Some(&o) = self.realms[r].intr.get(i as usize) else { continue };
             if matches!(&self.heap.objs[o.0].kind, Kind::Array(a) if !a.is_empty())
                 || self.heap.props(o).any(|(_, k, _)| k.as_index().is_some())
             {

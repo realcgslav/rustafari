@@ -82,25 +82,25 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Od 24.12 obowiązuje zgodność co do piksela, wcześniej 40 pikseli mogło się różnić. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
-Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: np. z osadzonymi stronami. Celem jest wynik wyższy niż u obu. Na razie udało się to w trzech dużych działach: `css-grid`, `css-counter-styles` i `css-text-decor`. W `css-break` i `css-multicol` wygrywamy z Firefoksem, ale jeszcze nie z Chrome. W `css-counter-styles` całą przewagę dają rzadkie style numeracji z dokumentu W3C, których Chrome i Firefox nie mają wbudowanych.
+Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy. Celem jest wynik wyższy niż u obu. Na razie udało się to w trzech dużych działach: `css-grid`, `css-counter-styles` i `css-text-decor`. W `css-break` i `css-multicol` wygrywamy z Firefoksem, ale jeszcze nie z Chrome, a w `css-writing-modes` odwrotnie. W `css-counter-styles` całą przewagę dają rzadkie style numeracji z dokumentu W3C, których Chrome i Firefox nie mają wbudowanych.
 
 | Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **Całość CSS** | 24 466 | **75,8%** | 86,9% | 81,2% |
-| `CSS2` | 6308 | 92,9% | 97,9% | 97,7% |
-| `css-grid` | 1856 | **83,2%** | 52,7% | 51,1% |
+| **Całość CSS** | 24 466 | **76,3%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 93,1% | 97,9% | 97,7% |
+| `css-grid` | 1856 | **83,7%** | 52,7% | 51,1% |
 | `css-text` | 1585 | 66,2% | 80,4% | 75,6% |
 | `css-break` | 1236 | 83,9% | 85,4% | 50,2% |
-| `css-writing-modes` | 1173 | 94,1% | 96,6% | 97,8% |
-| `css-flexbox` | 1030 | 76,1% | 98,9% | 92,0% |
+| `css-writing-modes` | 1173 | 97,2% | 96,6% | 97,8% |
+| `css-flexbox` | 1030 | 76,4% | 98,9% | 92,0% |
 | `css-ui` | 965 | 91,3% | 98,2% | 95,9% |
-| `css-transforms` | 798 | 86,3% | 99,0% | 98,7% |
-| `css-overflow` | 773 | 27,6% | 56,3% | 41,1% |
-| `css-sizing` | 618 | 47,7% | 89,6% | 79,0% |
-| `css-backgrounds` | 584 | 79,3% | 82,4% | 94,3% |
-| `css-images` | 497 | 72,0% | 79,5% | 86,1% |
+| `css-transforms` | 798 | 86,6% | 99,0% | 98,7% |
+| `css-overflow` | 773 | 27,7% | 56,3% | 41,1% |
+| `css-sizing` | 618 | 49,2% | 89,6% | 79,0% |
+| `css-backgrounds` | 584 | 82,2% | 82,4% | 94,3% |
+| `css-images` | 497 | 75,1% | 79,5% | 86,1% |
 | `css-counter-styles` | 423 | **90,8%** | 64,3% | 61,9% |
-| `css-color` | 321 | 88,2% | 92,5% | 91,9% |
+| `css-color` | 321 | 88,5% | 92,5% | 91,9% |
 | `css-multicol` | 474 | 96,2% | 97,9% | 81,9% |
 | `css-gaps` | 583 | 8,2% | 61,6% | 8,1% |
 
@@ -116,7 +116,7 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM, poprawce `:has()` i szerokości liczonej z `aspect-ratio`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
-**W toku:** `iframe` i `canvas` oraz przyspieszanie stron z dużą ilością skryptów.
+**W toku:** luki w układzie CSS (`shape-outside`, `anchor`, `css-sizing`, `css-gaps`) oraz przyspieszanie stron z dużą ilością skryptów.
 
 ## Co już jest
 
@@ -138,15 +138,18 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
 - **Silnik JavaScript:** współczesny język z modułami, klasami, `async` i generatorami, własne wyrażenia regularne, bez zależności i bez `unsafe`. Przechodzi 99,5% uruchomionych testów test262. Uruchamia m.in. lodash, prettier i kompilator TypeScriptu.
 - **Skrypty na stronach:** DOM, zdarzenia, moduły, `fetch`, historia, obserwatory, własne elementy i Shadow DOM ze skryptu. Strona bez skryptów nie uruchamia silnika JavaScript i nie płaci za niego pamięcią. Komunikaty konsoli wypisuje zmienna środowiskowa `RUSTAFARI_KONSOLA=1`.
+- **Osadzone strony:** `<iframe>`, `<object>` i `<embed>` ze skryptami, `postMessage`, `sandbox` i historią. Obca witryna nie zajrzy do środka drugiej, ale pilnuje tego nasz kod, a nie osobny proces. Strona z jedną ramką zajmuje 28 MB, a z dziesięcioma 69 MB.
+- **Płótno:** `canvas` 2D i `OffscreenCanvas` na tym samym rasteryzatorze co reszta strony.
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
 
 ## Czego jeszcze nie ma
 
 - szybkości na stronach z dużą ilością skryptów: strona główna GitHuba zajmuje procesorowi 2,7 s, a BBC 3,9 s
 - YouTube: pokazuje tylko szkielet strony
-- w skryptach: `canvas`, XPath, synchronicznego `XMLHttpRequest` i menu kontekstowego
+- izolacji witryn w osobnych procesach. Błąd pamięci w silniku nie zatrzyma się na granicy ramki, więc zabezpieczenie jest słabsze niż w Chrome
+- w skryptach: WebGL, `window.open` z uchwytem okna, XPath, synchronicznego `XMLHttpRequest` i menu kontekstowego
 - w silniku JavaScript: kompilacji do kodu maszynowego (JIT), `Temporal` i pełnego `Intl`
-- osadzonych stron (`<iframe>`, `<object>`), `::first-line`, `text-emphasis`, `zoom` i `offset-path`
+- `::first-line`, `zoom`, `offset-path`, `object-view-box` i kolejności `@font-face` według warstw
 - animacji sterowanych przewijaniem; płynna zmiana koloru jest droga, bo buduje całą listę malowania od nowa
 - filtrów, animacji i `foreignObject` w SVG
 - HTTP/3
@@ -171,10 +174,11 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 
 | Publiczny test | Stan |
 |---|---|
-| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 87% naszego zestawu, 75,8% całości CSS |
-| [WPT](https://wpt.fyi), skrypty | podtesty: `dom` 95,5%, `html/dom` 99,0%, `css/selectors` 90,0%. Liczą się tylko podtesty, które się zgłosiły: 1066 z 1229 plików dobiegło do końca |
+| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 87% naszego zestawu, 76,3% całości CSS |
+| [WPT](https://wpt.fyi), skrypty | podtesty: `dom` 95,5%, `html/dom` 99,0%, `css/selectors` 90,8%. Liczą się tylko podtesty, które się zgłosiły: 1066 z 1229 plików dobiegło do końca |
 | [test262](https://test262.fyi), język JavaScript | 44 296 z 54 111 (81,9%), a bez pominiętych 99,5%. Pominięte to głównie `Temporal`, którego nie mamy |
-| [Speedometer 3](https://browserbench.org/Speedometer3.1/), [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | oficjalnie jeszcze się nie uruchamiają, bo wymagają `iframe` i `canvas`. W naszym przebiegu bez `iframe` działa 30 z 32 zestawów Speedometera |
+| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | działa bez zmian w kodzie, wszystkie 32 zestawy. Wynik 4,45 ± 0,36, mierzony bez okna. Z Chrome i Firefoksem jeszcze nieporównany |
+| [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | jeszcze nieuruchamiane |
 | Mikrotesty JavaScript, sam interpreter | przegrywamy: 834 ms, a V8 bez JIT 462 ms. Z JIT różnica będzie większa |
 
 ## Pierwsze pomiary

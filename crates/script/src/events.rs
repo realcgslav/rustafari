@@ -238,6 +238,9 @@ fn ready(vm: &mut Vm, o: ObjId, kind: PropKey, name: &str) -> R<()> {
             id
         }
     };
+    if !w.host.borrow().scripting() {
+        return Ok(());
+    }
     let args = if name == "error" && o == vm.global() { "event, source, lineno, colno, error" } else { "event" };
     let src = format!("(function($d,$f,$e){{with($d)with($f)with($e)return function on{name}({args}){{\n{body}\n}}}})");
     let at = w.host.borrow().url().to_string();
@@ -1014,6 +1017,8 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                     fire_simple(vm, target, "scrollend", n.is_none())?;
                 }
                 Note::Resource { node, ok } => crate::scripts::resource(vm, node, ok)?,
+                Note::Fonts if w.exports.borrow().contains_key("fontsTick") => _ = crate::call_export(vm, "fontsTick", &[])?,
+                Note::Fonts => {}
                 Note::Changed(n) => {
                     let target = wrap(vm, n);
                     fire_simple(vm, target, "change", true)?;
