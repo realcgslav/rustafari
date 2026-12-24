@@ -77,6 +77,7 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 24.12.2026 | 6475 z 7696 (84%) | przesuwanie elementów w wierszu, proporcje, szerokość elementów pływających |
 | 24.12.2026 | 6432 z 7696 (84%) | ten sam kod, ale oficjalna reguła porównywania obrazów: zgodność co do piksela |
 | 24.12.2026 | 6516 z 7696 (85%) | siatka od nowa: podsiatki, `grid-lanes`, kolejność malowania według `order` |
+| 24.12.2026 | 6686 z 7696 (87%) | pismo od prawej, przekształcenia 3D, tło, kolory, znaczniki list, dekoracje tekstu |
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Od 24.12 obowiązuje zgodność co do piksela, wcześniej 40 pikseli mogło się różnić. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
@@ -84,21 +85,23 @@ Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi
 
 | Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **Całość CSS** | 24 466 | **47,8%** | 86,9% | 81,2% |
-| `CSS2` | 6308 | 83,6% | 97,9% | 97,7% |
-| `css-grid` | 1856 | **71,0%** | 52,7% | 51,1% |
-| `css-text` | 1585 | 49,8% | 80,4% | 75,6% |
-| `css-break` | 1236 | 11,5% | 85,4% | 50,2% |
-| `css-writing-modes` | 1173 | 18,6% | 96,6% | 97,8% |
-| `css-flexbox` | 1030 | 65,1% | 98,9% | 92,0% |
-| `css-ui` | 965 | 7,8% | 98,2% | 95,9% |
-| `css-transforms` | 798 | 54,3% | 99,0% | 98,7% |
-| `css-overflow` | 773 | 16,4% | 56,3% | 41,1% |
-| `css-sizing` | 618 | 41,1% | 89,6% | 79,0% |
-| `css-backgrounds` | 584 | 61,6% | 82,4% | 94,3% |
+| **Całość CSS** | 24 466 | **52,8%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 85,8% | 97,9% | 97,7% |
+| `css-grid` | 1856 | **72,1%** | 52,7% | 51,1% |
+| `css-text` | 1585 | 54,9% | 80,4% | 75,6% |
+| `css-break` | 1236 | 11,7% | 85,4% | 50,2% |
+| `css-writing-modes` | 1173 | 27,2% | 96,6% | 97,8% |
+| `css-flexbox` | 1030 | 66,5% | 98,9% | 92,0% |
+| `css-ui` | 965 | 7,9% | 98,2% | 95,9% |
+| `css-transforms` | 798 | 77,3% | 99,0% | 98,7% |
+| `css-overflow` | 773 | 17,9% | 56,3% | 41,1% |
+| `css-sizing` | 618 | 41,9% | 89,6% | 79,0% |
+| `css-backgrounds` | 584 | 69,7% | 82,4% | 94,3% |
+| `css-images` | 497 | 68,8% | 79,5% | 86,1% |
+| `css-color` | 321 | 85,4% | 92,5% | 91,9% |
 | `css-gaps` | 583 | 3,1% | 61,6% | 8,1% |
 
-*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z tą samą regułą: zgodność co do piksela, chyba że test sam deklaruje tolerancję. Testy ze skryptami liczą się nam jako porażki. **Sprostowanie:** wcześniej podawaliśmy tu 45,3%, ale nasze narzędzie dopuszczało 40 różnych pikseli. Według oficjalnej reguły tamta wersja miała 44,7%.*
+*Stan z 24.12.2026, największe działy oraz `css-images` i `css-color`. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z tą samą regułą: zgodność co do piksela, chyba że test sam deklaruje tolerancję. Testy ze skryptami liczą się nam jako porażki. **Sprostowanie:** wcześniej podawaliśmy tu 45,3%, ale nasze narzędzie dopuszczało 40 różnych pikseli. Według oficjalnej reguły tamta wersja miała 44,7%.*
 
 Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
@@ -115,7 +118,10 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 ## Co już jest
 
 - **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
-- **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
+- **CSS:** kaskada, warstwy, `@scope`, zmienne z `@property`, zagnieżdżanie, media queries, `@supports` i `@container`.
+- **Kolory:** `oklch`, `lab`, `color()`, `color-mix()`, kolory względne i `light-dark()`, także w gradientach.
+- **Efekty:** `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path`, `border-image`, tło nieruchome przy przewijaniu i przekształcenia 3D. Animacje pokazują stan końcowy, bez ruchu.
+- **Tekst:** pismo od prawej do lewej i mieszane, `text-wrap: balance` i `pretty`, podkreślenia omijające litery, obrys liter, miękkie łączniki i własne znaczniki list.
 - **Shadow DOM** zapisany w HTML: sloty, `:host`, `::slotted()`, `::part()` i style zamknięte w komponencie.
 - **Układ:** bloki, tekst, elementy pływające, flexbox, grid (z podsiatkami i `grid-lanes`), tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
@@ -133,6 +139,8 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 
 - skryptów na stronach, więc wiele nowoczesnych stron będzie pustych lub niepełnych. Silnik JavaScript już działa, ale nie ma jeszcze dostępu do DOM.
 - w silniku JavaScript: kompilacji do kodu maszynowego (JIT), `Temporal` i pełnego `Intl`
+- pisma pionowego, kolumn (`columns`), `::first-line`, `text-emphasis`, `zoom`, `offset-path` i `@counter-style`
+- ruchu w animacjach i przejściach CSS
 - filtrów, animacji i `foreignObject` w SVG
 - HTTP/3
 - `font-palette` i kolorowych fontów w formacie COLR 1 (starszy COLR 0 działa)
@@ -156,7 +164,7 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 
 | Publiczny test | Stan |
 |---|---|
-| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 84% naszego zestawu |
+| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 87% naszego zestawu, 52,8% całości CSS |
 | [test262](https://test262.fyi), język JavaScript | 44 296 z 54 111 (81,9%), a bez pominiętych 99,5%. Pominięte to głównie `Temporal`, którego nie mamy |
 | [Speedometer 3](https://browserbench.org/Speedometer3.1/), [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | jeszcze się nie uruchamiają, wymagają JavaScriptu na stronach |
 | Mikrotesty JavaScript, sam interpreter | przegrywamy: 834 ms, a V8 bez JIT 462 ms. Z JIT różnica będzie większa |
@@ -198,6 +206,12 @@ Testy referencyjne wymagają kopii [WPT](https://github.com/web-platform-tests/w
 
 ```sh
 cargo run --release -p rf-engine --example reftest -- ../wpt bledy.txt css/CSS2/floats css/css-flexbox
+```
+
+WPT porównuje silnik z nim samym. Żeby zobaczyć te same strony obok Chromium z Flatpaka, razem z różnicą:
+
+```sh
+cargo run --release -p rf-engine --example obok -- target/obok tools/wyglad/*.html
 ```
 
 ## Budowa

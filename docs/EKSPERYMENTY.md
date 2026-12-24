@@ -553,6 +553,49 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Niespodzianka:** najwięcej kosztuje limit mocy. Przy pełnym obciążeniu komputer zwalnia zegar rdzeni kilkukrotnie.
 - **Bezpiecznik:** `reftest` kończy pracę przy 4 GB. Wcześniej zapętlony układ zajął 10,4 GB i jądro musiało go zabić.
 
+## 55. CSS poza układem: kolory, tło, filtry, przekształcenia i tekst
+
+- **Pomiar przed i po:** te same testy WPT, ta sama reguła (zgodność co do piksela), main bez tej gałęzi i z nią. Bez testów, które wymagają skryptów.
+
+| Dział | Przed | Po | Z ilu |
+|---|---|---|---|
+| `compositing` | 2 | 38 | 52 |
+| `css-backgrounds` | 360 | 407 | 492 |
+| `css-cascade` | 18 | 28 | 41 |
+| `css-color` | 177 | 274 | 309 |
+| `css-images` | 176 | 354 | 443 |
+| `css-nesting` | 6 | 10 | 12 |
+| `css-pseudo` | 42 | 64 | 117 |
+| `css-text` | 789 | 870 | 1487 |
+| `css-text-decor` | 99 | 115 | 311 |
+| `css-transforms` | 433 | 617 | 717 |
+| `css-ui` | 75 | 76 | 117 |
+| `css-variables` | 142 | 175 | 181 |
+| `css-writing-modes` | 218 | 319 | 1132 |
+| `filter-effects` | 155 | 167 | 353 |
+| `selectors` | 52 | 105 | 120 |
+| **Razem** | **2744** | **3619** | **5884** |
+
+- **Zestaw z README:** 6516 → 6686 z 7696. Z całym gridem i fontami: 7634 → 7812. Trzy testy odpadły. W `block-in-inline-001` Chromium rysuje ten sam czerwony pasek, `content-counter-004` porównuje literę z kształtem, a `replaced-intrinsic-002` jest prawdziwą stratą.
+- **Całość CSS** (24 466 testów wspólnych z wpt.fyi): 47,8% → 52,8%. Chrome ma 86,9%, a Firefox 81,2%.
+- **Straty poza tymi działami:** 23 testy, które przechodziły na main, teraz nie przechodzą. Większość przechodziła przypadkiem, bo test i wzorzec były tak samo źle narysowane: na przykład `clip-path: path()` już działa, a wzorzec używa `clip-path: url()`, którego nie mamy. Prawdziwe braki to położenie wyjściowe elementów `absolute` w piśmie od prawej (2 testy) i procentowe przesunięcie bloku w elemencie wiersza (1 test).
+- **Czego nie zmierzyliśmy:** `css-conditional` nie ma w naszej kopii WPT.
+- **Porównanie z Chromium:** WPT sprawdza silnik sam ze sobą, więc nie widzi błędu wspólnego dla testu i wzorca. Nowe narzędzie `obok` rysuje strony z `tools/wyglad` w obu silnikach i liczy różne piksele. Gradienty: 67 819 → 0, filtry: 174 842 → 3423, mieszanie: 86 650 → 1855, tło: 54 396 → 5667, przycinanie: 101 686 → 10 016, dekoracje: 14 130 → 5130. Najgorzej jest z `::first-line` (32 960, nie mamy go wcale) i przekształceniami (66 694 → 24 653, reszta to `zoom` i `offset-path`).
+- **Przekształcenia 3D na procesorze:** płaski element obrócony w przestrzeni to rzut opisany macierzą 3×3, więc wystarczy podzielić współrzędne przez głębokość przy próbkowaniu. Pełnych macierzy 4×4 używają tylko strony, które mają trzeci wymiar. **Pułapka:** płaszczyzna widziana prawie z boku sięga nieskończenie daleko i zamówiła gigabajty pamięci, dlatego jej źródło jest przycięte.
+- **Omijanie liter przez podkreślenie:** zamiast liczyć przecięcia konturów, patrzymy na gotowe obrazki glifów w wysokości linii.
+- **Tekst dwukierunkowy:** własny algorytm Unicode zamiast kolejnej zależności. Na 400 000 losowych tekstów wynik jest identyczny z `unicode-bidi`. Strona bez takich znaków w ogóle go nie uruchamia.
+- **Kontenery (`@container`):** ich rozmiar znamy dopiero po ułożeniu, więc strona z nimi układa się co najmniej dwa razy. Strona bez nich nie płaci nic. Stary układ zwalniamy przed budową nowego, żeby w pamięci nie było dwóch.
+- **Animacje bez ruchu:** element z `animation-fill-mode: forwards` od razu dostaje ostatnią klatkę. Bez tego treść wjeżdżająca z `opacity: 0` była niewidoczna.
+- **Próbkowanie obróconych grup:** waga pikseli była ucinana, a nie zaokrąglana, więc brzeg obróconego prostokąta różnił się o jeden odcień.
+- **Koło barw w gradiencie:** przejście przez odcienie dzielimy co 5°, żeby trafić w załamania. Sztywne 20 odcinków dawało błąd do 58 na 255.
+
+**Koszt zwykłej strony** (mediana z 7 prób na przemian, profil `pomiar`, szczyt RSS): Wikipedia „Polska” 83,8 → 85,3 MB, MDN 28,0 → 29,2 MB, Hacker News 21,1 → 22,2 MB, pusta strona 16,8 → 17,8 MB. Stały 1 MB to głównie większy program. Najkrótszy czas procesora: 829 → 866 ms, 306 → 351 ms, 84 → 84 ms i 16 → 18 ms. Komputer był w tym czasie obciążony, a mediany różnią się między seriami bardziej niż obie wersje.
+
+- **Co pomiar wykrył:** pierwsza wersja miała na Wikipedii o 5 MB więcej, choć style zajmowały mniej niż przedtem. Powód: osiem ikon menu przyszło naraz i to samo menu przeliczało się osiem razy, za każdym razem zostawiając stare pudełka. Teraz robi to pierwsza z nich.
+- **Rzadkie właściwości** leżą we wspólnym obiekcie. Na Wikipedii ma on 81 egzemplarzy na 42 000 pudełek, a sam `Style` zmalał z 1328 do 1240 bajtów.
+
+**Czego brakuje najbardziej:** pisma pionowego (ok. 800 testów), `text-emphasis` (ok. 100), `::first-line`, filtrów SVG przez `url()`, `zoom`, `offset-path`, `@counter-style` i prawdziwego ruchu w animacjach.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
