@@ -1,7 +1,7 @@
 //! Zmiany bez układania całej strony: podmiana stylów w miejscu i przeliczanie najmniejszego wystarczającego poddrzewa.
 
 use crate::{
-    block::Layout,
+    block::{Layout, Strut},
     inline::Frag,
     tree::{Box, Id, Kind, NaturalOf, Tree, Widget, collapses, subtree},
 };
@@ -216,7 +216,7 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
 /// rozmiar mimo zmiany w środku pozostał ten sam, bo wtedy reszta strony się nie rusza.
 /// `false` oznacza, że takiego nie ma: drzewo jest wtedy niepełne i trzeba ułożyć całą stronę.
 pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
-    let Some(mut id) = [n].into_iter().chain(u.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n)) else { return false };
+    let Some(first) = [n].into_iter().chain(u.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n)) else { return false };
     // Porzucone pudełka zostają w tablicy. Gdy jest ich dużo, taniej ułożyć wszystko od nowa.
     if tree.wasted > 1000 + tree.boxes.len() / 4 {
         return false;
@@ -225,19 +225,22 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     // Każda nieudana próba to praca na darmo. Na dużej stronie razem nie mogą kosztować więcej niż połowę pełnego układu.
     let mut budget = (tree.boxes.len().saturating_sub(tree.wasted) / 2).max(500);
     let mut l = Layout::new(std::mem::take(tree), u.doc, u.fonts, u.cascade.viewport);
-    let done = loop {
-        if id == l.tree.root || parents[id] == id {
-            break false;
-        }
-        if boundary(&l, id) {
+    // Nieudana próba odcina fragment od drzewa, więc jego wpływ na otoczenie spisujemy przed pierwszą.
+    let floats = spans(&l, &parents);
+    let chain = std::iter::successors(Some(first), |&i| Some(parents[i])).take_while(|&i| i != l.tree.root && parents[i] != i);
+    let chain: Vec<_> = chain.map(|i| (i, struts(&l, i, width_around(&l, i, &parents)))).collect();
+    let mut done = false;
+    for (id, before) in chain {
+        if boundary(&l, id) && (l.isolates(id) || plain(&l, id, &parents, &floats)) {
             let size = l.tree.descendants(id).len();
             if size > budget {
-                break false;
+                break;
             }
             budget -= size;
             let mut start = l.tree.boxes.len();
-            if replace(&mut l, u, id, &parents, &mut start) {
-                break true;
+            if replace(&mut l, u, id, &parents, before, &mut start) {
+                done = true;
+                break;
             }
             // Po nieudanej próbie nie zostaje ani nowy fragment, ani odnośnik do starego.
             l.tree.boxes.truncate(start);
@@ -245,8 +248,7 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
             // Numery odrzuconych pudełek dostaną następne, więc nic, co o nich zapamiętano, nie może przetrwać.
             l = Layout::new(l.tree, l.doc, l.fonts, l.viewport);
         }
-        id = parents[id];
-    };
+    }
     *tree = l.tree;
     done
 }
@@ -255,11 +257,44 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
 fn boundary(l: &Layout, id: Id) -> bool {
     let b = &l.tree.boxes[id];
     // Przeciętego pudełka nie da się podmienić bez ponownego dzielenia całej treści kolumn.
-    b.node.is_some() && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
+    b.node.is_some() && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. })
+}
+
+/// Marginesy zwykłego bloku, które łączą się z sąsiadami.
+fn struts(l: &Layout, id: Id, around: f32) -> Option<(Strut, Strut)> {
+    (!l.isolates(id)).then(|| (l.top_strut(id, around), l.bottom_strut(id)))
+}
+
+/// Szerokość treści pudełka, w którym leży `id`.
+fn width_around(l: &Layout, id: Id, parents: &[Id]) -> f32 {
+    let mut p = parents[id];
+    while l.tree.boxes[p].kind == Kind::Inline && parents[p] != p {
+        p = parents[p];
+    }
+    let p = &l.tree.boxes[p];
+    p.w - p.border.h() - p.padding.h()
+}
+
+/// Najbliższy przodek, który zamyka w sobie elementy pływające i marginesy.
+fn context(l: &Layout, id: Id, parents: &[Id]) -> Option<Id> {
+    std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1).find(|&p| l.isolates(p))
+}
+
+/// Elementy pływające strony: ich kontekst, góra i dół.
+fn spans(l: &Layout, parents: &[Id]) -> Vec<(Option<Id>, f32, f32)> {
+    let floats = (0..parents.len()).filter(|&i| parents[i] != i && l.tree.is_float(i));
+    floats.map(|i| (i, &l.tree.boxes[i])).map(|(i, b)| (context(l, i, parents), b.y - b.margin.top, b.y + b.h + b.margin.bottom)).collect()
+}
+
+/// Czy zwykły blok da się przeliczyć osobno: obok niego nic nie pływa, a jego marginesy łączą się tylko przez brzegi.
+fn plain(l: &Layout, id: Id, parents: &[Id], floats: &[(Option<Id>, f32, f32)]) -> bool {
+    let b = &l.tree.boxes[id];
+    let own = context(l, id, parents);
+    b.h > 0.0 && !l.tree.annotated && !matches!(l.tree.boxes[parents[id]].kind, Kind::Lines | Kind::Inline) && !floats.iter().any(|f| f.0 == own && f.1 < b.y + b.h && f.2 > b.y)
 }
 
 /// `start` to miejsce, od którego leżą w tablicy pudełka nowego fragmentu.
-fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut Id) -> bool {
+fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Option<(Strut, Strut)>, start: &mut Id) -> bool {
     let up = |id: Id| std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1);
     let b = &l.tree.boxes[id];
     let n = b.node.unwrap();
@@ -272,10 +307,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     let owner = u.doc.flat_parent(n);
     let Some(inherit) = up(id).find(|&p| l.tree.boxes[p].node == owner).map(|p| l.tree.boxes[p].style.clone()) else { return false };
     let Some(container) = up(id).find(|&p| l.tree.boxes[p].kind != Kind::Inline) else { return false };
-    let around = {
-        let p = &l.tree.boxes[container];
-        p.w - p.border.h() - p.padding.h()
-    };
+    let around = width_around(l, id, parents);
     if b.style.grid_columns.subgrid || b.style.grid_rows.subgrid {
         // Ścieżki podsiatki zna tylko układ jej rodzica.
         return false;
@@ -325,22 +357,37 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         return false;
     }
     if absolute {
+        // Bez podanych krawędzi element leży tam, gdzie wypadłby w zwykłym przepływie. Zna to miejsce tylko układ rodzica,
+        // chyba że element już na nim leżał, a pismo od prawej nie liczy go od drugiego brzegu.
+        let (was, is) = (&old.style, &b.style);
+        let lost = |a: bool, b: bool| a && !b;
+        let across = set(&is.left, &is.right);
+        if lost(set(&was.top, &was.bottom), set(&is.top, &is.bottom)) || lost(set(&was.left, &was.right), across) || !across && l.tree.boxes[container].style.rtl {
+            return false;
+        }
         l.set_edges(new, area.2);
         let b = &mut l.tree.boxes[new];
         (b.x, b.y) = (old.x - b.margin.left, old.y - b.margin.top);
     } else {
-        if !old.style.same_layout(&style) {
+        // Szerokość pola tekstowego i listy wynika z atrybutów, a nie ze stylu.
+        let sized = matches!(old.widget, Widget::Field { .. } | Widget::Area { .. } | Widget::List { .. });
+        if !old.style.same_layout(&style) || sized && old.widget != b.widget {
             return false;
         }
-        // Rozmiar pola formularza nie zależy od tego, co w nim wpisano.
-        let control = u.doc.control(n).is_some_and(|_| !matches!(old.widget, Widget::None | Widget::Button));
-        if let (Some(a), false) = (old.intrinsic, control) {
+        if let Some(a) = old.intrinsic {
             let b = l.intrinsic(new);
             if (a.0 - b.0).abs() > 0.05 || (a.1 - b.1).abs() > 0.05 {
                 return false;
             }
+        } else if b.kind == Kind::Replaced && (l.replaced_size(new, Some(around), None).0 - old.w).abs() > 0.05 {
+            // Obraz, który dopiero przyszedł.
+            return false;
         }
-        l.layout_forced(new, around, None, old.w, control.then_some(old.h));
+        l.layout_forced(new, around, None, old.w, None);
+        // Marginesy zwykłego bloku sięgają sąsiadów, więc muszą zostać takie same.
+        if struts(l, new, around) != before || before.is_some() && l.tree.descendants(new).into_iter().any(|i| l.tree.is_float(i)) {
+            return false;
+        }
         let b = &mut l.tree.boxes[new];
         // Wiersz ustawia pudełko z `overflow` według jego dolnej krawędzi.
         let loose = b.style.overflow_hidden() && !matches!(kind, Kind::Flex | Kind::Grid);
