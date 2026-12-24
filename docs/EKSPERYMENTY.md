@@ -1344,6 +1344,105 @@ The tables come from before the merge with section 88. Together they pass 89.8% 
 
 **What is left:** `::selection` and `::highlight` (about 70 tests in `css-pseudo`), drop caps in vertical text and next to ruby, `text-box-trim` in columns, `baseline-shift` and `alignment-baseline`.
 
+## 90. JavaScript: objects without an allocation, faster built-ins, JetStream 3, and what a JIT would bring
+
+Measured with other programs running, so instructions count more than times. Node is version 24.12; "no JIT" means `--jitless`, which is V8's interpreter alone. Before = `9b17a90`.
+
+| Microbenchmarks, `--profile pomiar` | before | after | V8, no JIT | V8 with JIT |
+|---|---:|---:|---:|---:|
+| Sum, millions of instructions | 34,168 | 25,185 | 22,119 | |
+| Sum, ms (best of 5) | 1,022 | 721 | 589 | 138 |
+| loop and integers, ms | 120.9 | 64.5 | 87.8 | 3.5 |
+| new objects | 83.8 | 39.9 | 39.8 | 6.8 |
+| arrays | 70.7 | 50.0 | 28.9 | 13.7 |
+| sorting | 112.6 | 72.0 | 62.7 | 33.7 |
+| Map and Set | 67.4 | 50.8 | 29.2 | 16.9 |
+| JSON | 53.0 | 28.4 | 20.5 | 20.4 |
+| closures and destructuring | 196.1 | 117.8 | 126.7 | 2.7 |
+| `Float64Array` | 111.8 | 90.2 | 52.4 | 1.1 |
+| fields and methods of a class | 63.5 | 66.5 | 44.0 | 2.6 |
+| joining strings | 46.4 | 51.1 | 23.4 | 15.4 |
+
+**What helped:**
+
+- One or two fields, and one or two captured variables, lie in the entry of the object or environment itself (`Slots`). Only from the third is there a vector.
+- Free places on the heap are found from the bitmap of the last collection, so there is no list of them.
+- The fast loop calls native functions and constructors itself, and has instructions with a small constant in place of a register.
+- Callbacks of `map`, `sort` and the like cost less to enter. `JSON`, iteration, `for-in`, spread and turning numbers into text have paths of their own for unchanged built-ins.
+- A regular expression first searches for a text that every match must contain, and looks at the next character before it stores a place to return to. One pattern from Octane fell from 723 to 63 ms.
+
+| Peak memory of 500,000 pieces, MB | before | after | V8, no JIT | V8 with JIT |
+|---|---:|---:|---:|---:|
+| objects with 2 fields | 55.7 | 39.9 | 87.0 | 97.0 |
+| objects with 3 fields | 55.6 | 55.8 | 93.1 | 100.8 |
+| closures | 67.7 | 56.3 | 129.3 | 139.4 |
+| short strings | 33.5 | 26.9 | 74.6 | 84.6 |
+| promises | 63.1 | 62.4 | 90.9 | 100.4 |
+| empty script | 6.8 | 6.8 | 38.2 | 42.7 |
+
+**Live pages**, `--shot`, release builds of `main` and of this work in turns, median of 3. The content of the last three changes between loads, so only a trend can be read from them:
+
+| | instructions, millions | memory, MB |
+|---|---:|---:|
+| wikipedia.org (no scripts) | 766 → 764 | 48.3 → 48.5 |
+| github.com/rust-lang/rust | 7,631 → 7,371 | 100.7 → 100.7 |
+| react.dev | 3,216 → 2,898 | 65.7 → 68.9 |
+| onet.pl | 21,395 → 16,187 | 220.8 → 195.8 |
+| youtube.com | 53,846 → 48,529 | 172.5 → 157.9 |
+| bbc.com | 19,299 → 16,101 | 118.9 → 119.2 |
+
+**Speedometer 3.1 almost didn't move:** 0.6% fewer instructions, and the same score within noise. Most of its time goes to style, layout and built-in functions; the interpreter itself takes about 21%.
+
+**test262:** 44,304 → 44,496 passed, 215 → 49 failed, 9,566 skipped. 46 of the 49 are in `intl402`: words and formats of languages we have no data for, and calendars other than Gregorian. Rules of language tags, digits and regions come from CLDR in a 19 KB table.
+
+**JetStream 3, for the first time.** The shell version runs all 62 tests written in JavaScript; the tests with WebAssembly can't run. It revealed a slow `^`, copying of long strings by `slice`, missing old properties of `RegExp`, and an error in `super()` next to `eval`. Our score here is a geometric mean for 5 iterations of each test, the three engines in turns, so it is not comparable with published scores:
+
+| 62 tests | ours | V8, no JIT | V8 with JIT |
+|---|---:|---:|---:|
+| score, higher is better | 21.2 | 31.7 | 117.3 |
+| peak memory, geometric mean, MB | 30.7 | 92.6 | 109.1 |
+
+We use less memory than V8 in all 62. We are faster than its interpreter in the numeric tests (`crypto` 2.4 times, `stanford-crypto-aes` 1.7, `navier-stokes` 1.5), and slowest against it in `doxbee-promise` (4.5 times), `WSL` (3.4), `cdjs` (3.3), `bigint-noble` (2.9) and `OfflineAssembler` (2.4).
+
+**Pauses of the collector are not solved.** With 1.2 million live objects the longest pause is about 50 ms, before and after (V8 without JIT: 43–77 ms in the same test). It grows with the live heap, because we mark everything at once. Three frames are lost there. Marking in steps is the next thing to try.
+
+### What a JIT would bring and cost
+
+Not built. V8 with and without its JIT shows how much there is to win; whether ours would win as much is not known.
+
+| | gain from the JIT in V8 |
+|---|---:|
+| microbenchmarks | 4.3 times |
+| JetStream 3, JavaScript tests | 3.7 times |
+| of these: `raytrace`, `richards`, `mandreel` | 11, 19 and 30 times |
+| of these: code that runs once (`octane-code-load`, `first-inspector-code-load`, `babylonjs-startup`) | 1.0, 0.6 and 0.9 |
+| Speedometer 3.1 on our engine | at most 1.27 times, if the interpreter took no time at all |
+
+| Priority | cost |
+|---|---|
+| Rendering quality | none directly. A page with heavy computation, such as a game, would run more smoothly |
+| Memory | V8 takes 10–17 MB more with the JIT in the same tests (median 74.5 → 84.5 MB). That is about half of our whole peak in a typical JetStream test (18.9 MB) |
+| Startup | an empty script: no difference in V8 (73 million instructions both ways). Code that runs once gets slower, up to 1.7 times |
+| No `unsafe` | impossible to keep. Machine code needs memory that can be executed and a jump into it, and neither exists in safe Rust. A mistake in the generated code is a hole in security |
+| Windows port | a second way of getting memory (`VirtualAlloc`, `VirtualProtect`), registration of frames for exceptions (`RtlAddFunctionTable`) and another calling convention. Not measured, known from the documentation of the system |
+| Program size | not measured |
+
+**Conclusion:** not now. On pages like those in Speedometer a JIT can give 1.27 times at the very most, and the interpreter still has 1.5 times to catch up with V8's interpreter in JetStream without any of these costs. A JIT is worth coming back to when pages with long computation matter more, and then as WebAssembly first: there the types are known in advance and the compiler can be simple. That last sentence is a guess, not a measurement.
+
+**What got worse:**
+
+- Joining strings needs 11% more instructions (1,556 → 1,720 million), and class methods are no faster in time. A read of a property costs about 10 instructions more, because fields can lie in two kinds of places.
+- A new realm takes 5% more bytes (121 → 128 KB).
+- The release program grew by 198 KB, from 27,817 to 28,015 KB.
+- react.dev takes about 3 MB more; the runs differ by up to 5 MB.
+
+**What did not work:**
+
+- A stack of registers with a large constant size, to leave out range checks: clearing it made the start of a realm slower. It grows on demand now.
+- Comparing JetStream scores from separate runs: with other programs working, ours fell from 21.3 to 15.7 with the same number of instructions. Only running the engines in turns for each test gives a stable ratio.
+
+**What is left:** marking in steps, promises (6,700 instructions a cycle against about 2,000), arrays, `Map` and calls of getters, `Temporal`, WebAssembly.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
