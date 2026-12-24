@@ -1082,6 +1082,31 @@ Szczyt pamięci bez istotnej zmiany (GitHub 76,7 → 77,1 MB).
 
 **Sprawdzian:** każdy pełny układ policzony z pamięcią i bez niej, 26 375 porównań na testach CSS, żywych stronach i Speedometerze, bez ani jednej różnicy. Test `glebokie_zagniezdzenie` układa 40 poziomów i bez pamięci by się nie skończył.
 
+## 82. User data on disk without a slower start
+
+Cookies, history and bookmarks are plain text files, read only when something first needs them: cookies by the first network request, history by the first keystroke in the address bar. Other browsers put this in SQLite. We don't need a database here: history is appended line by line, and everything else is replaced through a temporary file and a rename.
+
+An empty window without a screen, `--release`, median of 9 runs (memory), best of 15 (instructions):
+
+| | main | with user data | with 10,000 pages and 3,000 cookies |
+|---|---:|---:|---:|
+| instructions until the first frame | 34 M | 34 M | 34 M |
+| private memory | 6,236 KB | 6,240 KB | 6,240 KB |
+| all memory (PSS) | 14,935 KB | 15,486 KB | 15,610 KB |
+| program size | 24.28 MB | 24.89 MB | |
+
+**The cost:** about 0.55 MB more memory in an empty window (+3.7%) and 0.61 MB more on disk (+2.5%). All of the memory is program code mapped from the file.
+
+Downloads go straight to disk. A 40 MB file raised memory from 16.6 to 18.3 MB, not by 40.
+
+**Found on the way:** cross-site frames were getting cookies. The check asked for the pages above the frame, but the parent was busy at that moment and the list came back empty, which meant "no third party". A frame now remembers its ancestors from the moment it is created. The new test failed before the fix.
+
+**First versions that were wrong:**
+
+- one invalid byte in the cookie file dropped every cookie from memory. Now only the damaged line is lost;
+- deleting history waited up to 5 seconds for the next save, so a crash could bring it back. It now starts at once;
+- typing a full path in the file picker and pressing Enter sent the file straight away. A page could open the picker while someone was typing and get a file they never meant to give. Enter now only points at the file, and choosing it takes a second one.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
