@@ -21,8 +21,16 @@ use std::{
 };
 
 const SIZE: (usize, usize) = (800, 600);
-/// Różnica kanału, której nie widać, i liczba pikseli, którym wolno ją przekroczyć (wygładzanie krawędzi).
-const TOLERANCE: (i32, usize) = (32, 40);
+
+/// Dopuszczalna największa różnica kanału i liczba różnych pikseli, obie jako zakres od–do.
+type Fuzzy = [(usize, usize); 2];
+
+struct Reference {
+    href: String,
+    /// Czy obraz ma być zgodny ze wzorcem, czy właśnie inny.
+    same: bool,
+    fuzzy: Fuzzy,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Outcome {
@@ -41,7 +49,7 @@ fn main() {
     let port = serve(root.clone());
     let mut tests = Vec::new();
     dirs.iter().for_each(|d| collect(&root.join(d), &root, &mut tests));
-    tests.sort();
+    tests.sort_by(|a, b| a.0.cmp(&b.0));
     let dump = (tests.len() <= 20).then(|| Path::new(report).parent().unwrap_or(Path::new(".")).to_path_buf());
     let ahem = std::fs::read(root.join("fonts/Ahem.ttf")).expect("fonts/Ahem.ttf");
     let next = AtomicUsize::new(0);
@@ -94,29 +102,28 @@ fn is_page(p: &Path) -> bool {
     p.extension().is_some_and(|e| matches!(&*e.to_string_lossy(), "html" | "htm" | "xht" | "xhtml"))
 }
 
-/// Testy z odnośnikami do wzorców: adres i czy obraz ma być zgodny.
-fn collect(at: &Path, root: &Path, out: &mut Vec<(String, Vec<(String, bool)>)>) {
+/// Testy z odnośnikami do wzorców.
+fn collect(at: &Path, root: &Path, out: &mut Vec<(String, Vec<Reference>)>) {
     if at.is_dir() {
         let entries = std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| e.path());
         return entries.filter(|p| p.is_dir() || is_page(p)).for_each(|p| collect(&p, root, out));
     }
     let text = String::from_utf8_lossy(&std::fs::read(at).unwrap_or_default()).into_owned();
-    let refs: Vec<_> = text
-        .split("<link")
-        .skip(1)
+    let tags = |name: &str| text.split(name).skip(1).filter_map(|t| Some(&t[..t.find('>')?])).collect::<Vec<_>>();
+    let metas: Vec<_> = tags("<meta").into_iter().filter(|t| attr(t, "name").as_deref() == Some("fuzzy")).filter_map(|t| attr(t, "content")).collect();
+    let limits: Vec<_> = metas.iter().filter_map(|m| fuzzy(m)).collect();
+    let refs: Vec<_> = tags("<link")
+        .into_iter()
         .filter_map(|l| {
-            let l = &l[..l.find('>')?];
-            let attr = |n: &str| {
-                let v = &l[l.find(&format!("{n}="))? + n.len() + 1..];
-                let quote = v.chars().next()?;
-                Some(if matches!(quote, '"' | '\'') { v[1..].split(quote).next()? } else { v.split_whitespace().next()? }.to_owned())
-            };
-            let same = match &*attr("rel")? {
+            let same = match &*attr(l, "rel")? {
                 "match" => true,
                 "mismatch" => false,
                 _ => return None,
             };
-            Some((attr("href")?, same))
+            let href = attr(l, "href")?;
+            let own = limits.iter().find(|f| f.0 == Some(&*href)).or(limits.iter().find(|f| f.0.is_none()));
+            let fuzzy = own.map_or([(0, 0); 2], |f| f.1);
+            Some(Reference { href, same, fuzzy })
         })
         .collect();
     if !refs.is_empty() {
@@ -124,23 +131,19 @@ fn collect(at: &Path, root: &Path, out: &mut Vec<(String, Vec<(String, bool)>)>)
     }
 }
 
-fn check(port: u16, path: &str, refs: &[(String, bool)], tools: &(Fonts, Loader), turn: &mut u64, dump: Option<&Path>) -> Outcome {
+fn check(port: u16, path: &str, refs: &[Reference], tools: &(Fonts, Loader), turn: &mut u64, dump: Option<&Path>) -> Outcome {
     if refs.is_empty() {
         return Outcome::Skipped;
     }
     let url = Url::parse(&format!("http://127.0.0.1:{port}/{path}")).unwrap();
     let test = draw(&url, tools, turn);
-    let close = |a: &[u32], b: &[u32]| {
-        let far = |a: u32, b: u32| [0, 8, 16].iter().any(|s| ((a >> s & 255) as i32 - (b >> s & 255) as i32).abs() > TOLERANCE.0);
-        a.iter().zip(b).filter(|(a, b)| far(**a, **b)).count() <= TOLERANCE.1
-    };
     // Zgodność z którymkolwiek wzorcem wystarcza, ale każda niezgodność wymagana musi zajść.
-    let compare = |(r, same): &(String, bool)| {
-        let wanted = draw(&url.join(r)?, tools, turn);
+    let compare = |r: &Reference| {
+        let wanted = draw(&url.join(&r.href)?, tools, turn);
         if let Some(dir) = dump {
             save(&dir.join(path.replace('/', "_")).with_extension("png"), &test, &wanted);
         }
-        Some((close(&test, &wanted), *same))
+        Some((alike(&test, &wanted, r.fuzzy), r.same))
     };
     let results: Vec<_> = refs.iter().filter_map(compare).collect();
     let wanted: Vec<_> = results.iter().filter(|r| r.1).collect();
@@ -150,6 +153,39 @@ fn check(port: u16, path: &str, refs: &[(String, bool)], tools: &(Fonts, Loader)
         true if test.iter().all(|p| *p == test[0]) => Outcome::Blank,
         true => Outcome::Pass,
     }
+}
+
+/// Reguła z `wptrunner`: obrazy są zgodne co do piksela, chyba że test sam deklaruje tolerancję.
+fn alike(a: &[u32], b: &[u32], [channel, pixels]: Fuzzy) -> bool {
+    let gap = |a: u32, b: u32| [0, 8, 16].map(|s| (a >> s & 255).abs_diff(b >> s & 255)).into_iter().max().unwrap() as usize;
+    let gaps = a.iter().zip(b).map(|(a, b)| gap(*a, *b)).filter(|g| *g > 0);
+    let (most, count) = gaps.fold((0, 0), |(m, n), g| (m.max(g), n + 1));
+    let within = |v: usize, r: (usize, usize)| r.0 <= v && v <= r.1;
+    a.len() == b.len() && (count == 0 && (channel.0 == 0 || pixels.0 == 0) || within(most, channel) && within(count, pixels))
+}
+
+/// `<meta name=fuzzy content="[wzorzec:]maxDifference=0-1;totalPixels=0-10">`, nazwy można pominąć.
+fn fuzzy(s: &str) -> Option<(Option<&str>, Fuzzy)> {
+    let (name, s) = s.rsplit_once(':').map_or((None, s), |(n, s)| (Some(n.trim()), s));
+    let mut out = [(0, 0); 2];
+    for (i, part) in s.split(';').enumerate() {
+        let (key, range) = part.split_once('=').map_or(("", part), |(k, r)| (k.trim(), r));
+        let (from, to) = range.split_once('-').unwrap_or((range, range));
+        let at = match key {
+            "maxDifference" => 0,
+            "totalPixels" => 1,
+            _ => i,
+        };
+        *out.get_mut(at)? = (from.trim().parse().ok()?, to.trim().parse().ok()?);
+    }
+    Some((name, out))
+}
+
+/// Wartość atrybutu z wnętrza znacznika.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let v = tag[tag.find(&format!("{name}="))? + name.len() + 1..].trim_start();
+    let quote = v.chars().next()?;
+    Some(if matches!(quote, '"' | '\'') { v[1..].split(quote).next()? } else { v.split_whitespace().next()? }.to_owned())
 }
 
 /// Trzy obrazy obok siebie: test, wzorzec i różnica na czarno.

@@ -542,6 +542,7 @@ pub fn blockify(d: Display) -> Display {
         | Display::Cell | Display::Column | Display::ColumnGroup | Display::Caption => Display::Block,
         Display::InlineFlex => Display::Flex,
         Display::InlineGrid => Display::Grid,
+        Display::InlineGridLanes => Display::GridLanes,
         Display::InlineTable => Display::Table,
         d => d,
     }

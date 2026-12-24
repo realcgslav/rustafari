@@ -488,6 +488,22 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Gdzie można wygrać:** Chrome 159 nie przechodzi 870 testów `grid-lanes`, 304 `line-clamp` i 158 dzielenia siatki. Tam nie trzeba gonić, tylko zrobić to pierwszym.
 - **Zastrzeżenie:** tolerancja naszego narzędzia nie jest identyczna z oficjalną, więc różnice rzędu 1% nic nie znaczą.
 
+## 47. Porównywanie obrazów według oficjalnej reguły
+
+- **Błąd w naszej mierze:** `reftest` uznawał obrazy za zgodne, gdy mocno różniło się najwyżej 40 pikseli. Oficjalne narzędzie wymaga zgodności co do piksela, chyba że test sam deklaruje tolerancję (`<meta name=fuzzy>`). Porównanie z Chrome i Firefoksem było więc dla nas zbyt łagodne.
+- **Skutek:** ta sama wersja ma 44,7% zamiast ogłoszonych 45,3%. Tracą głównie `css-overflow`, `css-transforms` i testy z fontem Ahem.
+- **Zysk:** surowsza reguła od razu pokazała błędy, których wcześniej nie było widać: suwak rysowany inaczej niż w teście i rozmyte krawędzie znaków, które powinny trafiać w piksele.
+
+## 48. Siatka od nowa: podsiatki i `grid-lanes`
+
+- **Pomysł:** Chrome 159 nie obsługuje `grid-lanes`, a testy już są. Zamiast dopisywać podsiatki do starego kodu, napisaliśmy siatkę od nowa tak, żeby zwykła siatka, podsiatka i `grid-lanes` korzystały z tych samych ścieżek, nazw linii i algorytmu rozmiarów.
+- **Wynik:** `css/css-grid` 31,4% → 71,0%. Chrome 159 ma 52,7%, a Firefox 162 51,1%. To pierwszy dział, w którym wygrywamy z oboma. Cały CSS: 44,7% → 47,8%.
+- **Prawdziwe strony:** MDN 99,1% → 99,6% elementów na miejscu, Hacker News i Wikipedia bez zmian.
+- **Koszt:** siatka z 8000 elementów układa się tak samo szybko. Przy siedmiu poziomach zagnieżdżenia cała strona trwa ok. 19 ms zamiast 16 ms.
+- **Obalone założenie:** elementy `grid-lanes` z `normal` rozciągaliśmy na wolne miejsce tak jak w zwykłej siatce. Testy pokazały, że w osi układania rozciąga dopiero jawne `stretch`: wynik spadł z 59,5% do 56,7%, a po poprawce wzrósł do 60,8%.
+- **Przy okazji:** elementy flex i siatki malują się teraz w całości jeden po drugim, w kolejności `order`. Linie siatki działają też dla dalszych potomków z `position: absolute`.
+- **Czego brakuje:** kierunku od prawej do lewej i pisma pionowego w siatce, `contain-intrinsic-size` oraz podsiatek w automatycznie rozmieszczanych wierszach `grid-lanes`.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

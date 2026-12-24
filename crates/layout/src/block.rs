@@ -40,6 +40,7 @@ pub struct Layout<'a> {
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
+    pub(crate) grids: crate::grid::Grids,
 }
 
 /// Początek i koniec w jednej osi. Brak wartości to krawędź kontenera.
@@ -57,7 +58,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new(), grids: Default::default() }
     }
 }
 
@@ -334,7 +335,7 @@ impl Layout<'_> {
     }
 
     /// Rozmiar obrazu z zachowaniem proporcji. Podstawy procentów mogą być nieznane.
-    fn replaced_size(&mut self, id: Id, base_w: Option<f32>, base_h: Option<f32>) -> (f32, f32) {
+    pub(crate) fn replaced_size(&mut self, id: Id, base_w: Option<f32>, base_h: Option<f32>) -> (f32, f32) {
         self.set_edges(id, base_w.unwrap_or(0.0));
         let b = &self.tree.boxes[id];
         let (ew, eh) = (b.border.h() + b.padding.h(), b.border.v() + b.padding.v());
@@ -398,13 +399,16 @@ impl Layout<'_> {
         let extra_v = border.v() + padding.v();
         let inner_w = (w - border.h() - padding.h()).max(0.0);
         let mut h = forced_h.or_else(|| self.specified_height(id, base_h));
+        let mut grows = false;
         if h.is_none()
             && let Some(r) = self.tree.boxes[id].style.aspect_ratio
             && kind != Kind::Replaced
         {
+            let s = &self.tree.boxes[id].style;
+            grows = s.min_height == Size::Auto && !s.overflow_hidden();
             h = Some(if self.tree.boxes[id].style.border_box { w / r } else { inner_w / r + extra_v });
         }
-        let h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
+        let mut h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
         let inner_h = h.map(|h| (h - extra_v).max(0.0));
         self.tree.boxes[id].w = w;
         let isolated = outer.is_none() || self.isolates(id);
@@ -446,6 +450,15 @@ impl Layout<'_> {
         let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
         let cell = matches!(kind, Kind::Cell { .. });
+        // Wysokość z proporcji nie może być mniejsza niż treść, chyba że autor na to pozwoli.
+        if grows && h.is_some_and(|h| auto > h + 0.01) {
+            let tall = self.clamp_height(id, auto, base_h);
+            // We flex i siatce od wysokości zależy położenie elementów.
+            if matches!(kind, Kind::Flex | Kind::Grid) && h.is_some_and(|h| tall > h + 0.01) {
+                return self.layout(id, base_w, base_h, w, Some(tall), None);
+            }
+            h = Some(tall);
+        }
         let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
@@ -515,10 +528,12 @@ impl Layout<'_> {
         if b.kind == Kind::Flex {
             return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(bottom(c), |v| v + self.tree.boxes[c].y));
         }
-        let first = flow.clone().next().filter(|_| b.kind == Kind::Grid).map(|&c| bottom(c));
+        if b.kind == Kind::Grid {
+            return self.grids.baselines.get(&id).copied();
+        }
         // Pusty przycisk stoi na linii bazowej dołem swojego wnętrza.
         let button = || b.node.is_some_and(|n| self.doc.is_html(n, "button")).then(|| b.h - b.border.bottom - b.padding.bottom);
-        flow.find_map(|&c| self.tree.boxes[c].baseline.map(|v| v + self.tree.boxes[c].y)).or(first).or_else(button)
+        flow.find_map(|&c| self.tree.boxes[c].baseline.map(|v| v + self.tree.boxes[c].y)).or_else(button)
     }
 
     pub(crate) fn shift_lines(&mut self, id: Id, dx: f32, dy: f32) {
@@ -744,8 +759,8 @@ impl Layout<'_> {
     /// Zapamiętuje położenie elementu wyjętego z przepływu w polu treści kontenera flex albo grid.
     pub(crate) fn anchor(&mut self, id: Id, area: (Side, Side), content: (f32, f32, f32, f32), (ax, ay): (Align, Align)) {
         let part = |a: Align| match a {
-            Align::Center | Align::Around | Align::Evenly => 0.5,
-            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right => 1.0,
+            Align::Center | Align::SafeCenter | Align::Around | Align::Evenly => 0.5,
+            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right | Align::LastBaseline | Align::SafeEnd | Align::FlowEnd => 1.0,
             _ => 0.0,
         };
         self.anchors.insert(id, Anchor { area, content, align: (part(ax), part(ay)) });
@@ -755,18 +770,19 @@ impl Layout<'_> {
         if self.tree.is_out_of_flow(id) {
             let area = if self.tree.boxes[id].style.position == Position::Fixed { (0.0, 0.0, self.viewport.0, self.viewport.1) } else { cb };
             // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
-            let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| a.area);
-            let cb = area;
-            let area = anchor.map_or(area, |((l, r), (t, b))| {
-                let (x0, y0) = (l.map_or(area.0, |v| parent.0 + v), t.map_or(area.1, |v| parent.1 + v));
-                let (x1, y1) = (r.map_or(area.0 + area.2, |v| parent.0 + v), b.map_or(area.1 + area.3, |v| parent.1 + v));
+            let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| (a.area, parent));
+            let anchor = anchor.or_else(|| self.grids.areas.get(&id).map(|a| (*a, (cb.0, cb.1))));
+            let (in_cols, in_rows) = anchor.map_or((false, false), |(((l, r), (t, b)), _)| (l.or(r).is_some(), t.or(b).is_some()));
+            let area = anchor.map_or(area, |(((l, r), (t, b)), at)| {
+                let (x0, y0) = (l.map_or(area.0, |v| at.0 + v), t.map_or(area.1, |v| at.1 + v));
+                let (x1, y1) = (r.map_or(area.0 + area.2, |v| at.0 + v), b.map_or(area.1 + area.3, |v| at.1 + v));
                 (x0, y0, x1 - x0, y1 - y0)
             });
             self.layout_absolute(id, area, |a: Option<&Anchor>, own, size, margin| {
                 let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
                 let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
-                let (x, w) = if area.0 != cb.0 || area.2 != cb.2 { (area.0, area.2) } else { (x, w) };
-                let (y, h) = if area.1 != cb.1 || area.3 != cb.3 { (area.1, area.3) } else { (y, h) };
+                let (x, w) = if in_cols { (area.0, area.2) } else { (x, w) };
+                let (y, h) = if in_rows { (area.1, area.3) } else { (y, h) };
                 (x + a.align.0 * (w - size.0 - margin.0), y + a.align.1 * (h - size.1 - margin.1))
             });
             let b = &mut self.tree.boxes[id];

@@ -75,28 +75,30 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
 | 24.12.2026 | 6465 z 7696 (84%) | kontrolki formularzy, cieniowane ramki, tryb zgodności, `<picture>` |
 | 24.12.2026 | 6475 z 7696 (84%) | przesuwanie elementów w wierszu, proporcje, szerokość elementów pływających |
+| 24.12.2026 | 6432 z 7696 (84%) | ten sam kod, ale oficjalna reguła porównywania obrazów: zgodność co do piksela |
+| 24.12.2026 | 6516 z 7696 (85%) | siatka od nowa: podsiatki, `grid-lanes`, kolejność malowania według `order` |
 
-*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
+*Zestaw: CSS 2, flexbox, tabele i część grid. Od 24.12 obowiązuje zgodność co do piksela, wcześniej 40 pikseli mogło się różnić. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
-Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, pismem pionowym i kolumnami. Celem jest wynik wyższy niż u obu.
+Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, pismem pionowym i kolumnami. Celem jest wynik wyższy niż u obu. Na razie udało się to w jednym dziale: `css-grid`.
 
 | Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **Całość CSS** | 24 466 | **45,3%** | 86,9% | 81,2% |
-| `CSS2` | 6308 | 84,2% | 97,9% | 97,7% |
-| `css-grid` | 1856 | 32,0% | 52,7% | 51,1% |
-| `css-text` | 1585 | 50,7% | 80,4% | 75,6% |
-| `css-break` | 1236 | 11,6% | 85,4% | 50,2% |
+| **Całość CSS** | 24 466 | **47,8%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 83,6% | 97,9% | 97,7% |
+| `css-grid` | 1856 | **71,0%** | 52,7% | 51,1% |
+| `css-text` | 1585 | 49,8% | 80,4% | 75,6% |
+| `css-break` | 1236 | 11,5% | 85,4% | 50,2% |
 | `css-writing-modes` | 1173 | 18,6% | 96,6% | 97,8% |
-| `css-flexbox` | 1030 | 64,8% | 98,9% | 92,0% |
+| `css-flexbox` | 1030 | 65,1% | 98,9% | 92,0% |
 | `css-ui` | 965 | 7,8% | 98,2% | 95,9% |
-| `css-transforms` | 798 | 56,8% | 99,0% | 98,7% |
-| `css-overflow` | 773 | 21,7% | 56,3% | 41,1% |
-| `css-sizing` | 618 | 37,9% | 89,6% | 79,0% |
+| `css-transforms` | 798 | 54,3% | 99,0% | 98,7% |
+| `css-overflow` | 773 | 16,4% | 56,3% | 41,1% |
+| `css-sizing` | 618 | 41,1% | 89,6% | 79,0% |
 | `css-backgrounds` | 584 | 61,6% | 82,4% | 94,3% |
-| `css-gaps` | 583 | 2,9% | 61,6% | 8,1% |
+| `css-gaps` | 583 | 3,1% | 61,6% | 8,1% |
 
-*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z podobną tolerancją. Testy ze skryptami liczą się nam jako porażki.*
+*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z tą samą regułą: zgodność co do piksela, chyba że test sam deklaruje tolerancję. Testy ze skryptami liczą się nam jako porażki. **Sprostowanie:** wcześniej podawaliśmy tu 45,3%, ale nasze narzędzie dopuszczało 40 różnych pikseli. Według oficjalnej reguły tamta wersja miała 44,7%.*
 
 Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
@@ -104,7 +106,7 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 |---|---|---|---|
 | Hacker News | 731 | 99,3% | 99,3% |
 | Wikipedia, „Polska” | 17 174 | 28,5% | 98,9% |
-| MDN, `display` | 1 848 | 99,1% | 99,6% |
+| MDN, `display` | 1 848 | 99,6% | 99,6% |
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM, poprawce `:has()` i szerokości liczonej z `aspect-ratio`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
@@ -115,7 +117,7 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 - **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
 - **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
 - **Shadow DOM** zapisany w HTML: sloty, `:host`, `::slotted()`, `::part()` i style zamknięte w komponencie.
-- **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
+- **Układ:** bloki, tekst, elementy pływające, flexbox, grid (z podsiatkami i `grid-lanes`), tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.

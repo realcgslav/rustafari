@@ -1,7 +1,7 @@
 use rf_css::{
     Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
-    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Size, Track},
+    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, Size, Track},
 };
 use rf_dom::{Document, NodeId};
 use std::{cell::RefCell, rc::Rc};
@@ -131,6 +131,20 @@ fn jednostki_i_dziedziczenie() {
 }
 
 #[test]
+fn siatka() {
+    let s = style("<p id=t>", "p{grid:subgrid [a b] [] repeat(auto-fill,[c]) / auto-flow dense 10px;grid-row:x 2/span y;display:inline grid-lanes}");
+    assert!(s.grid_rows.subgrid && s.grid_rows.parts.len() == 3 && s.grid_flow == (true, true) && s.grid_auto_columns.is_some());
+    assert_eq!((&s.grid_row_start, &s.grid_row_end), (&GridLine::Named("x".into(), Some(2)), &GridLine::Span(1, Some("y".into()))));
+    assert_eq!(s.display, Display::InlineGridLanes);
+    // Nierówne wiersze i obszary, które nie są prostokątami, unieważniają deklarację.
+    for bad in ["'a b' 'a'", "'a b' 'b a'", "'a b a'", "''"] {
+        assert!(style("<p id=t>", &format!("p{{grid-template-areas:{bad}}}")).grid_areas.is_none(), "{bad}");
+    }
+    let s = style("<p id=t>", "p{grid-lanes:row fill-reverse 'a ..b' 10px 1fr}");
+    assert_eq!((s.grid_rows.parts.len(), s.grid_areas.as_ref().unwrap().len(), s.grid_lanes.fill_reverse), (2, 3, true));
+}
+
+#[test]
 fn skroty() {
     let s = style("<p id=t>", "p{margin:1px 2px 3px;border:2px solid red;border-left:0;padding-inline:5px 6px;inset-block-start:7px}");
     assert_eq!([&s.margin_top, &s.margin_right, &s.margin_bottom, &s.margin_left].map(px), [1.0, 2.0, 3.0, 2.0]);
@@ -145,9 +159,10 @@ fn skroty() {
     assert_eq!(s.bg_image.as_deref().unwrap()[0], Image::Url("a.png".into()));
 
     let s = style("<p id=t>", "p{grid-template-columns:[a] 1fr repeat(2,minmax(10px,2fr)) [b];grid-area:2/span 3;place-items:center end}");
-    assert_eq!(s.grid_columns.list.len(), 3);
-    assert_eq!(s.grid_columns.list[0], Track::Fr(1.0));
-    assert_eq!((&s.grid_row_start, &s.grid_column_start, &s.grid_row_end), (&GridLine::Line(2), &GridLine::Span(3), &GridLine::Auto));
+    let parts = &s.grid_columns.parts;
+    assert_eq!(parts.iter().filter(|p| matches!(p, Part::Track(_))).count(), 3);
+    assert_eq!(parts[..2], [Part::Names(vec!["a".into()]), Part::Track(Track::Fr(1.0))]);
+    assert_eq!((&s.grid_row_start, &s.grid_column_start, &s.grid_row_end), (&GridLine::Line(2), &GridLine::Span(3, None), &GridLine::Auto));
     assert_eq!((s.align_items, s.justify_items), (Align::Center, Align::End));
 
     let s = style("<p id=t>", "p{background:linear-gradient(to right,red 10%,rgb(0 0 0/.5) 50% 60%)} p{outline:thin dotted}");
