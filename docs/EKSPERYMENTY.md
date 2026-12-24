@@ -1331,7 +1331,9 @@ Share of passed reference tests from WPT, the same list for all three browsers. 
 | Wikipedia, "Poland" | 1,817 | 1,864 |
 | HTML specification in one page | 51,955 | 52,657 |
 
-**What got worse.** Wikipedia needs 2.6% more instructions and 2.5 MB more memory. Most of the instructions go to the dictionaries, for 275 letters in the list of languages: without those letters the difference is 0.6%. The specification needs 1.4% more instructions and 8 to 12 MB more on top of about 805 MB. The program built with `--profile pomiar` grew from 26,493 to 27,789 KB, mostly by the dictionaries and patterns.
+**What got worse.** Wikipedia needs 2.6% more instructions and 2.5 MB more memory. Most of the instructions go to the dictionaries, for 275 letters in the list of languages: without those letters the difference is 0.6%. The specification needs 1.4% more instructions and 8 to 12 MB more on top of about 805 MB. The program built with `--profile pomiar` grew from 26,493 to 27,789 KB, mostly by the dictionaries and patterns. The release build with sections 88 and 89 together has 27,817 KB, against 26,443 KB with section 88 alone.
+
+The tables come from before the merge with section 88. Together they pass 89.8% of all CSS tests.
 
 **What did not work:**
 
