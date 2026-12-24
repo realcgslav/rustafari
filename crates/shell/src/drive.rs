@@ -63,8 +63,9 @@ impl Driver {
     pub fn draw(&mut self) {
         for want in std::mem::take(&mut self.browser.wants) {
             match want {
-                Want::MoveWindow | Want::Maximize | Want::WindowMenu | Want::Fullscreen | Want::NewWindow => self.window.push(want),
+                Want::MoveWindow | Want::Maximize | Want::WindowMenu | Want::Fullscreen | Want::NewWindow | Want::Minimize | Want::Launch(_) | Want::Reveal(_) => self.window.push(want),
                 Want::Copy(s) => self.clipboard = s,
+                Want::PasteAndGo => self.browser.go_to(&self.clipboard.clone()),
                 Want::Paste => self.browser.paste(&self.clipboard.clone()),
             }
         }
@@ -147,6 +148,8 @@ impl Driver {
 
     fn click(&mut self, at: (f32, f32), times: usize, middle: bool) {
         self.browser.moved(at);
+        // A hand is slower than a frame, so what appears under the mouse is there before the press.
+        self.draw();
         self.browser.last = None;
         for _ in 0..times {
             self.browser.press(middle);

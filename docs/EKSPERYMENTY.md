@@ -1620,6 +1620,47 @@ On other pages the longest stop is 2.4 to 2.9 ms (Onet, BBC, YouTube, react.dev,
 
 **What is left:** wp.pl and gazeta.pl still stutter. Single jobs of their scripts take 0.6 to 3.8 s, and the collector was about 14% of that. Hidden classes are still swept at once, about 1 ms for 13 thousand of them. The estimate of living memory counts the contents of an array twice, so a page may hold about 256 MB in arrays instead of the 512 MB we meant.
 
+## 95. The interface again: one line, where the active tab is the address
+
+The first interface was rejected as brutalist: a 260 px lion over a black slab, black pills for every choice, raw addresses. Three directions were drawn in our own HTML with real pages under them, each with 0, 1, 5 and 25 tabs, light and dark.
+
+| Direction | Height or width it takes | Why it stayed or went |
+|---|---|---|
+| One line: tabs, and the active one shows the site | 44 px always | **Chosen.** The page keeps 42 px more than before with several tabs, and nothing moves between one tab and five |
+| Two quiet lines | 44 px, or 82 px with several tabs | Says the site twice and leaves a wide empty field in the middle |
+| A column on the side | 220 px of width | Desktop pages laid out for 1280 px were cut off |
+
+Safari's compact tabs were disliked because the address jumps about. Here tabs have equal widths while they fit. The address opens over the tab where it stood, without pushing the others. Only when tabs get narrow does the active one stay wider, so then switching does move some tabs.
+
+**One set of tokens** at the top of `ui.rs`: surfaces, one transparent fill for hover and choice, two letter tones, corners of 8 and 14, letters of 12, 13 and 15. Red now means only that something is on its way.
+
+**Stumbles found and fixed**
+
+- Typing the start of a known site and pressing Enter searched for it. The rest of the name is now filled in and selected. Deleting removes it and it doesn't come back.
+- A click was lost when the bar was built anew between press and release, as it is while a page loads. The press now remembers what it hit.
+- Tab left the address field. Now it goes round the suggestions.
+- Icons without names: a name and shortcut appear after half a second. A narrow tab shows its whole title.
+- A download could only have its path copied. A click opens it, or shows it in its folder if its kind could run as a program.
+- The link's address stayed on the screen after leaving the page and over open popups.
+- Missing: "Paste and go", a bookmark item in the main menu, buttons for minimizing and maximizing on desktops that use them.
+- Panels were 600 px tall for two rows.
+- A reopened tab came back next to the current one. Now it returns to its old place.
+
+**A crash in the engine, found by the way:** selecting text on a page without scripts that styles `::selection` ended in a panic. Fixed, with a test.
+
+**Measured** (release builds, headless, 1280x860, the machine shared with other work). Every number is only the empty start or one local page:
+
+| | Before | After |
+|---|---|---|
+| Empty start | 22.6 M instructions, 24.6 MB | 23.4 M, 24.4–24.8 MB |
+| Program | 28,656,712 B | 28,661,512 B |
+
+The start costs 0.8 M instructions (3.5%) more. The program is 4.8 KB larger. An empty tab still draws nothing at rest.
+
+**What did not work:** two elements called `field` in the bar at once sent the typing to the wrong one. The first widths left the pointer over another tab's title after closing several tabs in a row, because the wider active tab slid under it.
+
+**What is left:** bar buttons can't be reached with Tab, only by shortcuts. Dark site icons are hard to see on the dark bar. A reopened tab loses its history and its place on the page. A dragged tab jumps between places instead of following the hand. The window still has square corners.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
