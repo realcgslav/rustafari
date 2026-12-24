@@ -908,6 +908,14 @@ properties! { Rare, RARE
         shape_margin: Len = Len::ZERO, "shape-margin";
         shape_threshold: f32 = 0.0, "shape-image-threshold";
         scrollbar_none: bool = false, "scrollbar-width";
+        scroll_margin_top: f32 = 0.0, "scroll-margin-top";
+        scroll_margin_right: f32 = 0.0, "scroll-margin-right";
+        scroll_margin_bottom: f32 = 0.0, "scroll-margin-bottom";
+        scroll_margin_left: f32 = 0.0, "scroll-margin-left";
+        scroll_padding_top: Size = Size::Auto, "scroll-padding-top";
+        scroll_padding_right: Size = Size::Auto, "scroll-padding-right";
+        scroll_padding_bottom: Size = Size::Auto, "scroll-padding-bottom";
+        scroll_padding_left: Size = Size::Auto, "scroll-padding-left";
         anchor_name: List<Rc<str>> = None, "anchor-name";
         anchor_scope: Option<Rc<anchor::Reach>> = None, "anchor-scope";
         position_anchor: anchor::Target = anchor::Target::Normal, "position-anchor";
@@ -1347,6 +1355,8 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("margin", &["margin-top", "margin-right", "margin-bottom", "margin-left"]),
     ("padding", &["padding-top", "padding-right", "padding-bottom", "padding-left"]),
     ("inset", &["top", "right", "bottom", "left"]),
+    ("scroll-margin", &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"]),
+    ("scroll-padding", &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"]),
     ("overflow", &["overflow-x", "overflow-y"]),
     ("line-clamp", &["max-lines", "continue", "block-ellipsis"]),
     ("text-box", &["text-box-trim", "text-box-edge"]),
@@ -2147,6 +2157,12 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
                 Rc::make_mut(&mut s.rare).$field = v;
             }
         }};
+        ($($field:ident),+ = $v:expr) => {{
+            let v = $v?;
+            c.done().then_some(())?;
+            let r = Rc::make_mut(&mut s.rare);
+            [$(r.$field),+] = v;
+        }};
     }
     let alpha = |c: &mut Cur| c.channel(1.0).map(|o| o.clamp(0.0, 1.0));
     // Długości w SVG mogą nie mieć jednostki.
@@ -2465,6 +2481,16 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             None
         }),
         "shape-outside" => set!(shape_outside = shape_outside(c)),
+        "scroll-margin" => set!(scroll_margin_top, scroll_margin_right, scroll_margin_bottom, scroll_margin_left = four(c, |c| c.px())),
+        "scroll-margin-top" => set!(scroll_margin_top = c.px()),
+        "scroll-margin-right" => set!(scroll_margin_right = c.px()),
+        "scroll-margin-bottom" => set!(scroll_margin_bottom = c.px()),
+        "scroll-margin-left" => set!(scroll_margin_left = c.px()),
+        "scroll-padding" => set!(scroll_padding_top, scroll_padding_right, scroll_padding_bottom, scroll_padding_left = four(c, clear)),
+        "scroll-padding-top" => set!(scroll_padding_top = clear(c)),
+        "scroll-padding-right" => set!(scroll_padding_right = clear(c)),
+        "scroll-padding-bottom" => set!(scroll_padding_bottom = clear(c)),
+        "scroll-padding-left" => set!(scroll_padding_left = clear(c)),
         "scrollbar-width" => set!(scrollbar_none = c.one_of(&[("auto", false), ("thin", false), ("none", true)])),
         "anchor-name" => set!(anchor_name = anchor::names(c)),
         "anchor-scope" => set!(anchor_scope = anchor::reach(c)),
@@ -2754,6 +2780,11 @@ fn positive_px(c: &mut Cur) -> Option<f32> {
 
 fn size(c: &mut Cur) -> Option<Size> {
     if c.keyword("auto") { Some(Size::Auto) } else { c.len().map(Size::Len) }
+}
+
+/// `scroll-padding`: `auto` or a length that isn't negative.
+fn clear(c: &mut Cur) -> Option<Size> {
+    if c.keyword("auto") { Some(Size::Auto) } else { positive(c).map(Size::Len) }
 }
 
 fn positive_size(c: &mut Cur) -> Option<Size> {

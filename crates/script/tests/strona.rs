@@ -108,7 +108,7 @@ impl Host for Page {
     fn scroll_to(&mut self, target: Option<NodeId>, _: (f32, f32)) {
         self.notes.push(Note::Scroll(target));
     }
-    fn reveal(&mut self, _: NodeId) {}
+    fn reveal(&mut self, _: NodeId, _: [rf_script::Fit; 2]) {}
     fn extent(&mut self) -> (f32, f32) {
         (1000.0, 2000.0)
     }
@@ -165,6 +165,11 @@ impl Host for Page {
         (0, 0)
     }
     fn set_selection(&mut self, _: NodeId, _: usize, _: usize) {}
+    fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
+        None
+    }
+    fn select(&mut self, _: Option<([(NodeId, usize); 2], bool)>) {}
+    fn highlight(&mut self, _: Vec<(u64, [(NodeId, usize); 2])>) {}
     fn notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.notes)
     }

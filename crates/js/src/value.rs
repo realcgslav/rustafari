@@ -77,6 +77,15 @@ impl Value {
     pub const fn obj(o: ObjId) -> Value {
         Value(OBJ << SHIFT | o.0 as u64)
     }
+    /// `document.all`: an object that pretends to be `undefined` in conditions, `typeof` and `== null`. It isn't tagged
+    /// as an object, so ordinary code pays nothing for it, and only reading a property looks at what is inside.
+    /// Whoever makes it keeps the object alive.
+    pub const fn ghost(o: ObjId) -> Value {
+        Value(SPECIAL << SHIFT | 1 << 32 | o.0 as u64)
+    }
+    pub fn as_ghost(self) -> Option<ObjId> {
+        (self.0 >> 32 == SPECIAL << (SHIFT - 32) | 1).then_some(ObjId(self.0 as u32))
+    }
     pub(crate) fn obj_or_null(o: ObjId) -> Value {
         if o.is_none() { Value::NULL } else { Value::obj(o) }
     }

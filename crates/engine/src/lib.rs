@@ -9,6 +9,7 @@ mod form;
 mod input;
 mod loader;
 mod lookahead;
+mod marks;
 mod page;
 mod text;
 

@@ -1497,6 +1497,50 @@ Not built. V8 with and without its JIT shows how much there is to win; whether o
 
 **What is left:** marking in steps, promises (6,700 instructions a cycle against about 2,000), arrays, `Map` and calls of getters, `Temporal`, WebAssembly.
 
+## 92. Live pages next to Chromium: what readers would notice, marked text, and animations that cost a whole core
+
+29 public pages (news, shops, forums, documentation, video, maps, an encyclopedia, government) were chosen and compared by eye with headless Chromium at 1280x800, also further down. Five of them refuse automated browsers and were skipped, two opened in neither browser. Differences were sorted by cause. No site has a rule of its own in the engine, nobody logged in and no consent dialog was accepted.
+
+| Seen on | Cause in the engine | State |
+|---|---|---|
+| YouTube: only a skeleton | `document.all` missing; the page never learned when it was drawn; `cssText` lost rules | the home page looks like Chromium's; on a video's page the video doesn't play |
+| Wykop, Spider's Web: no dialog | `super()` in a function whose arrow captured `this` | fixed |
+| Onet: broken header | sheets with `media="print"` switched on by a script | fixed |
+| Onet, WP, Gazeta: stuck under a dialog | a page with `overflow: hidden` couldn't be scrolled by scripts | fixed |
+| Spider's Web: missing letters | a font has the letter only in parts | fixed, put together from the parts |
+| Python docs: opened at the top | the fragment was looked for once, before scripts had finished | fixed, it is tried until the page has loaded or somebody scrolls |
+| Wikipedia: a core busy all the time | one flag for the whole page | fixed, below |
+
+| WPT, passed reference tests | before | after | Chrome | Firefox |
+|---|---:|---:|---:|---:|
+| All of CSS, 24,466 tests | 89.8% | 90.0% | 86.9% | 81.2% |
+| `css-pseudo` | 62.6% | 72.6% | 90.0% | 70.1% |
+| `css-counter-styles` | 89.6% | 93.1% | 64.3% | 61.9% |
+
+**Marked text has one path.** The user's selection, `::selection`, `::highlight()` and `::target-text` are marks over the finished display list, so selecting costs no layout. `getSelection()` and the user's selection are now the same thing.
+
+**One flag cost a whole core.** A changed transform or opacity is written into the finished list, but not when the page had columns or a third dimension *anywhere*. Wikipedia has columns in its references and one pulsating dot of 36 pixels, so 60 times a second the list of a page with tens of thousands of boxes was built from nothing. The flag now belongs to the group. Two maps of all boxes, made in every frame, went too.
+
+| Wikipedia, "Polska", nobody touches it | before | after |
+|---|---:|---:|
+| Frames per second | 15 to 24 | 60 |
+| Of one core | 97% | 8 to 10% |
+
+**Counters in Chinese, Japanese and Korean** were right. The numbers were wrong: CSS integers went through `f32` and lost digits, which also made `z-index: 2147483646` and `2147483647` equal.
+
+| `--profile pomiar`, instructions in millions | before | after |
+|---|---:|---:|
+| Hacker News | 118.2 | 119.2 |
+| MDN | 280 | 286 |
+| Wikipedia, "Polska" | 1,916 | 1,955 |
+| Onet | 5,813 | 6,066 |
+
+**What got worse:** 1 to 2% more instructions, 4% on Onet. Peak memory is the same except for Onet, 95 → 99 MB, and MDN, 32.6 → 33.4 MB. The program is 0.5% larger (28.70 → 28.85 MB, `--profile pomiar`). The causes of these costs were not looked for. 18 tests are newly broken. They passed only because highlights used to be invisible, in the test or in its reference: 11 need `caret-shape`, three `:visited`, which we deliberately never match, and four are single cases, such as a selection in uppercase text whose letters change in number.
+
+**What did not work:** `wait` in `--drive` waits for quiet and ignores a number. A search field looked as if it had no suggestions, only because it had not been given its 400 ms. `watch SECONDS` lets time pass.
+
+**What is left:** on the long Wikipedia article any change of layout builds the whole display list again, about 38 ms, and a child added to `<body>` costs 210 to 360 ms. Then typing in its search field drops to a few frames per second for some seconds. Web Workers (the map of OpenStreetMap), streams (the results of MDN's examples), `scroll-snap`, `caret-shape`, and shadows and underlines in `::highlight()` are missing.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

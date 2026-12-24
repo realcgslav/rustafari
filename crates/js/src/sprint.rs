@@ -75,7 +75,8 @@ impl Heap {
         {
             a == b
         } else if op.is_loose() && (a.is_nullish() || b.is_nullish()) {
-            a.is_nullish() && b.is_nullish()
+            let empty = |v: Value| v.is_nullish() || v.as_ghost().is_some();
+            empty(a) && empty(b)
         } else { return None };
         Some(op.equal(same))
     }

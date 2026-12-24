@@ -48,6 +48,25 @@ function test() {
 }
 </script>";
 
+/// A page held by a dialog, whose other sheets were loaded as if for print and then switched on.
+const LOCKED: &str = "<!doctype html><html style='overflow:hidden'>
+<link rel=stylesheet href='data:text/css,@media all{p{width:50px}}' media=print onload='this.media=`all`'>
+<link rel=stylesheet href='data:text/css,p{height:50px}' media=print>
+<body style='margin:0;height:30000px'><p id=p style='margin:0'>
+<script>const shape = () => [p.offsetWidth, p.offsetHeight === 50, document.styleSheets.length].join()</script>";
+
+/// Text to select, with the page's own colours for it.
+const PICK: &str = "<!doctype html><style>body { margin: 0; font: 20px monospace } p { margin: 0; padding: 10px } .own::selection { background: lime; color: blue }</style>
+<p id=a class=own>  one   <b id=b>two</b>
+   three</p><p id=c>four</p><script>let told = 0; document.addEventListener('selectionchange', () => told++);
+const ends = () => { const s = getSelection(); return [s.anchorNode?.data.trim(), s.anchorOffset, s.focusNode?.data.trim(), s.focusOffset, `${s}`.replace(/\\s+/g, ' ')].join('|') }</script>";
+
+/// A sticky header, a list with its own scrolling and places to go to.
+const PLACES: &str = "<!doctype html><style>html { scroll-padding-top: 60px } body { margin: 0; height: 9000px }
+#list { height: 200px; width: 300px; overflow: auto; margin-top: 1000px } #in { height: 40px; margin: 900px 0; width: 900px } #far { position: absolute; top: 5000px; scroll-margin-top: 15px }</style>
+<a id=go href='%23far'>far</a> <a id=go2 href='#far'>far</a> <a id=go3 href='#in'>in</a><div id=list><div id=in></div></div><p id=far style='margin:0'>far</p>
+<script>const at = () => [scrollY, list.scrollTop].map(Math.round).join()</script>";
+
 /// A page with frames: the same site, another one (`localhost` instead of 127.0.0.1), an empty one, `srcdoc` and a sandbox.
 const FRAMES: &str = "<!doctype html><title>Ramki</title><body style='margin:0'>
 <iframe id=a name=ra src=/w-ramce style='border:0;position:absolute;left:0;top:0;width:300px;height:200px'></iframe>
@@ -154,6 +173,10 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
+                        "/locked" => LOCKED.into(),
+                        "/places" => PLACES.into(),
+                        "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
+                        "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
@@ -897,6 +920,103 @@ fn the_bar_carries_the_window() {
     assert_eq!(std::mem::take(&mut d.window), [Want::Maximize]);
     run(&mut d, "click #quit");
     assert!(d.browser.quit);
+}
+
+/// Sites leave out parts of a page for a browser which doesn't say how fast it was.
+#[test]
+fn the_page_knows_when_it_was_drawn() {
+    let (mut d, _, _) = open("/locked");
+    run(&mut d, "watch 0.1");
+    let code = "const [n] = performance.getEntriesByType('navigation'), p = performance.getEntriesByName('first-contentful-paint'); \
+        [n instanceof PerformanceNavigationTiming, n.domInteractive > 0 && n.domInteractive <= n.loadEventEnd, n.duration === n.toJSON().loadEventEnd, p.length, p[0]?.startTime > 0, performance.timing.loadEventEnd >= performance.timing.navigationStart].join()";
+    assert_eq!(js(&mut d, code), "true,true,true,1,true,true");
+}
+
+/// What the user selects is what scripts read, and the other way round.
+#[test]
+fn scripts_and_the_user_share_the_selection() {
+    let (mut d, _, _) = open("/pick");
+    assert_eq!(js(&mut d, "ends()"), "|0||0|");
+    run(&mut d, "fill");
+    let at = js(&mut d, "const r = b.getBoundingClientRect(); [r.left + 15, r.top + 10].join(' ')");
+    run(&mut d, &format!("click {at}"));
+    assert_eq!(js(&mut d, "getSelection().type"), "Caret");
+    run(&mut d, "key Ctrl+a");
+    assert_eq!(js(&mut d, "ends()"), "one|0|four|4| one two threefour");
+    assert!(js(&mut d, "told").parse::<u32>().unwrap() >= 2);
+    js(&mut d, "getSelection().setBaseAndExtent(b.firstChild, 3, a.firstChild, 3)");
+    run(&mut d, "wait 100");
+    let marks = |d: &mut Driver| d.browser.page().unwrap().selected_text();
+    assert_eq!(marks(&mut d), "ne two");
+    js(&mut d, "getSelection().selectAllChildren(document.body)");
+    run(&mut d, "wait 100");
+    assert_eq!(marks(&mut d), "one two three\n\nfour");
+    js(&mut d, "getSelection().removeAllRanges()");
+    run(&mut d, "wait 100");
+    assert_eq!(marks(&mut d), "");
+}
+
+/// `:target` shows a hidden part of the page, and the page goes there, whether a script takes part or not.
+#[test]
+fn the_target_of_a_link_is_styled() {
+    let (mut d, _, _) = open("/target");
+    let state = |d: &mut Driver| {
+        run(d, "wait 100");
+        let p = d.browser.page().unwrap();
+        (p.scroll_y(), p.height())
+    };
+    let (_, before) = state(&mut d);
+    run(&mut d, "click #go");
+    assert_eq!(state(&mut d), (3000.0, before + 5000.0));
+    let (mut d, _, _) = open("/target#part");
+    assert_eq!(state(&mut d).0, 3000.0);
+}
+
+/// Links from search results name the words to show. The page doesn't see that part of the address.
+#[test]
+fn an_address_can_point_to_words() {
+    let (mut d, base, _) = open("/places#:~:text=nothing%20like%20it");
+    assert_eq!(js(&mut d, "at() + location.hash"), "0,0");
+    run(&mut d, &format!("open {base}/places#:~:text=in-,FAR"));
+    let y: f32 = js(&mut d, "scrollY").parse().unwrap();
+    assert!((4500.0..5000.0).contains(&y), "{y}");
+    js(&mut d, "scrollTo(0, 0); location.hash = '#:~:text=far'");
+    assert_eq!(js(&mut d, "at() + location.hash"), "0,0");
+}
+
+/// Links and scripts bring an element to its place in every area around it, below what covers their edges.
+#[test]
+fn elements_are_brought_to_their_place() {
+    let (mut d, _, _) = open("/places");
+    run(&mut d, "click #go2");
+    assert_eq!(js(&mut d, "at()"), "4925,0");
+    js(&mut d, "scrollTo(0, 0)");
+    let top: f32 = js(&mut d, "list.getBoundingClientRect().top").parse().unwrap();
+    run(&mut d, "click #go3");
+    assert_eq!(js(&mut d, "at()"), format!("{},900", (top - 60.0).round()));
+    assert_eq!(js(&mut d, "scrollTo(0, 0); list.scrollTop = 0; document.getElementById('in').scrollIntoView({ block: 'center' }); list.scrollTop"), "820");
+    assert_eq!(js(&mut d, "document.getElementById('in').scrollIntoView({ block: 'nearest', inline: 'end' }); [list.scrollTop, list.scrollLeft].join()"), "820,600");
+    assert_eq!(js(&mut d, "list.scrollTop = 830; document.getElementById('in').scrollIntoViewIfNeeded(); list.scrollTop"), "830");
+    assert_eq!(js(&mut d, "try { far.scrollIntoView({ block: 'middle' }) } catch (e) { e.name }"), "TypeError");
+}
+
+/// `overflow: hidden` on the page stops the reader but not the scripts.
+#[test]
+fn a_locked_page_scrolls_only_by_script() {
+    let (mut d, _, _) = open("/locked");
+    assert_eq!(js(&mut d, "document.documentElement.scrollHeight"), "30000");
+    assert_eq!(js(&mut d, "scrollTo(0, 500); scrollY"), "500");
+    run(&mut d, "wheel 90 400 300\nflick 60 400 300\nkey End");
+    assert_eq!(js(&mut d, "scrollY"), "500");
+}
+
+#[test]
+fn a_sheet_for_print_can_be_switched_on() {
+    let (mut d, _, _) = open("/locked");
+    assert_eq!(js(&mut d, "shape()"), "50,false,2");
+    // Old polyfills give every list the iterator of an array.
+    assert_eq!(js(&mut d, "StyleSheetList.prototype[Symbol.iterator] = function () { return [].values.call(this) }; [...document.styleSheets].map(s => s.cssRules.length).join()"), "1,1");
+    assert_eq!(js(&mut d, "document.querySelectorAll('link')[1].media = ''; shape()"), "50,true,2");
 }
 
 #[test]

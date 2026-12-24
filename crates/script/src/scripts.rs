@@ -5,7 +5,7 @@ use crate::{
     host::Change,
     mutate,
     net,
-    world::{R, World, world, wrap},
+    world::{R, Stage, World, world, wrap},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns};
 use rf_html::Parser;
@@ -215,7 +215,9 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
         }
         w.scripts.borrow_mut().content_loaded = true;
         let doc = wrap(vm, NodeId::ROOT);
+        w.reach(Stage::ContentStart);
         events::fire_simple(vm, doc, "DOMContentLoaded", true)?;
+        w.reach(Stage::ContentEnd);
         return Ok(true);
     }
     if w.ready.get() == "interactive" {
@@ -228,7 +230,9 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
         }
         ready(vm, "complete")?;
         let g = vm.global().into();
+        w.reach(Stage::LoadStart);
         events::fire_simple(vm, g, "load", false)?;
+        w.reach(Stage::LoadEnd);
         events::fire(vm, g, "PageTransitionEvent", "pageshow", (false, false, false), &[])?;
         return Ok(true);
     }
@@ -239,6 +243,7 @@ fn ready(vm: &mut Vm, state: &'static str) -> R<()> {
     let w = world(vm);
     trace(None, || format!("{} {state}", if w.host.borrow().frame().is_some_and(|f| f.parent().is_some()) { "frame" } else { "document" }));
     w.ready.set(state);
+    w.reach(if state == "complete" { Stage::Complete } else { Stage::Interactive });
     let doc = wrap(vm, NodeId::ROOT);
     events::fire_simple(vm, doc, "readystatechange", false).map(drop)
 }

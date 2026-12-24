@@ -263,7 +263,7 @@ impl Vm {
         } else if v.is_bigint() {
             I::BigIntProto
         } else {
-            return None;
+            return v.as_ghost();
         }))
     }
     /// Reading a property of any value, like `v.key` in code.
@@ -282,6 +282,9 @@ impl Vm {
                 let c = self.heap.flat(s).at(i as usize);
                 return Ok(Value::str(self.heap.char_str(c)));
             }
+        }
+        if let Some(o) = v.as_ghost() {
+            return self.get(o, key);
         }
         let Some(p) = self.proto_of_primitive(v) else { return Err(self.nullish_error(v, key, "read")) };
         let r = self.get_from(p, key, v)?;

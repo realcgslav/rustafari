@@ -10,13 +10,15 @@ use crate::{
     fonts,
     input::{Drag, Glide},
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
+    marks::Marked,
     text::Pos,
 };
-use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}};
+use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}, selector::stir};
 use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::{Response, Url, trace};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
+use rf_script::Fit;
 use rf_text::{Display, Fonts};
 use std::{
     cell::RefCell,
@@ -51,18 +53,42 @@ const SETTLE: Duration = Duration::from_secs(3);
 struct Slot {
     id: u32,
     sheet: Option<Rc<Sheet>>,
-    /// Nagłówki bloków, w których leży treść arkusza, np. `@media print{`.
+    /// The headers of the blocks around the sheet's text, such as `@media print{`.
     wrap: String,
-    /// Drzewo, w którym arkusz działa: dokument albo korzeń cienia.
+    /// Whether the page waits for it before it shows anything. A sheet for another medium doesn't hold the page back.
+    blocks: bool,
+    /// The tree in which the sheet works: the document or a shadow root.
     scope: NodeId,
-    /// Element arkusza i skrót jego źródła. Arkusze z `@import` mają te same co arkusz, który je włączył.
+    /// The sheet's element and a hash of its source. Imported sheets have the same as the sheet which imports them.
     owner: (NodeId, u64),
 }
+
+impl Slot {
+    /// The text of a sheet inside its blocks.
+    fn wrapped(&self, css: String) -> String {
+        if self.wrap.is_empty() { css } else { format!("{}{css}{}", self.wrap, "}".repeat(self.wrap.matches('{').count())) }
+    }
+
+    /// The sheet's text without the blocks around it.
+    fn text(&self) -> Option<&str> {
+        let text = self.sheet.as_ref()?.source();
+        let closing = self.wrap.matches('{').count();
+        Some(text.strip_prefix(&*self.wrap).and_then(|t| t.get(..t.len() - closing)).unwrap_or(text))
+    }
+
+    /// Pages use such sheets to load the rest of their styles without waiting: `media="print" onload="this.media='all'"`.
+    fn prints(&self) -> bool {
+        self.wrap.starts_with(PRINT)
+    }
+}
+
+const PRINT: &str = "@media print{";
 
 /// Arkusz znaleziony w dokumencie: treść albo adres.
 struct Found {
     scope: NodeId,
     wrap: String,
+    blocks: bool,
     owner: (NodeId, u64),
     source: Result<String, Url>,
 }
@@ -150,6 +176,9 @@ pub struct Page {
     pub(crate) selection: Option<(Pos, Pos)>,
     pub(crate) find: Find,
     pub(crate) marks: Vec<Mark>,
+    pub(crate) marked: Marked,
+    /// Where the page stood after it last looked for the place from its address, until it has loaded.
+    heading: Option<(f32, f32)>,
     /// Co po przeliczeniu układu trzeba mieć w oknie.
     pub(crate) reveal: Option<NodeId>,
     /// What keeps its place in the window when the layout changes.
@@ -239,7 +268,8 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -296,10 +326,12 @@ impl Page {
                 continue;
             }
             let media = doc.attr(n, "media").unwrap_or_default().trim();
-            let wrap = if media.is_empty() || media.eq_ignore_ascii_case("all") { String::new() } else { format!("@media {media}{{") };
+            let print = media.eq_ignore_ascii_case("print");
+            let wrap = if media.is_empty() || media.eq_ignore_ascii_case("all") { String::new() } else if print { PRINT.into() } else { format!("@media {media}{{") };
+            let blocks = wrap.is_empty() || !print && rf_css::sheet::media(media, self.port());
             let mut add = |source: Result<String, Url>| {
-                let owner = (n, hash((media, source.as_ref().map_err(Url::to_string))));
-                found.push(Found { scope: doc.scope(n), wrap: wrap.clone(), owner, source });
+                let owner = (n, hash(source.as_ref().map_err(Url::to_string)));
+                found.push(Found { scope: doc.scope(n), wrap: wrap.clone(), blocks, owner, source });
             };
             // Treść zmieniona przez skrypt ma pierwszeństwo przed tą z dokumentu.
             if let Some(css) = self.live.as_ref().and_then(|l| l.texts.get(&n)) {
@@ -310,27 +342,38 @@ impl Page {
                 && rel.split_ascii_whitespace().any(|r| r == "stylesheet")
                 && !rel.split_ascii_whitespace().any(|r| r == "alternate")
                 && doc.attr(n, "disabled").is_none()
-                && !media.eq_ignore_ascii_case("print")
+                // Without scripts nobody can put it to another use.
+                && (!print || self.live.is_some())
                 && let Some(u) = doc.attr(n, "href").and_then(|h| self.resolve(h))
             {
                 add(Err(u));
             }
         }
         for (n, css) in self.live.iter().flat_map(|l| &l.adopted).filter(|a| doc.is_connected(a.0)) {
-            found.push(Found { scope: *n, wrap: String::new(), owner: (*n, hash(css)), source: Ok(css.clone()) });
+            found.push(Found { scope: *n, wrap: String::new(), blocks: true, owner: (*n, hash(css)), source: Ok(css.clone()) });
         }
         let base = self.base().clone();
         let mut old = std::mem::take(&mut self.slots);
         let before: Vec<u32> = old.iter().filter(|s| s.sheet.is_some()).map(|s| s.id).collect();
         let mut fresh = Vec::new();
         for f in found {
-            let (keep, rest) = old.into_iter().partition(|s| s.owner == f.owner && s.scope == f.scope);
+            let (mut keep, rest): (Vec<Slot>, _) = old.into_iter().partition(|s| s.owner == f.owner && s.scope == f.scope);
             old = rest;
-            if Vec::is_empty(&keep) {
-                fresh.push((self.slot(self.slots.len(), f.scope, f.wrap, f.owner), f.source));
-            } else {
-                self.slots.extend::<Vec<Slot>>(keep);
+            let Some(main) = keep.last() else {
+                fresh.push((self.slot(self.slots.len(), f.scope, f.wrap, f.blocks, f.owner), f.source));
+                continue;
+            };
+            if main.wrap != f.wrap {
+                // Only the `media` attribute is different, so nothing has to be loaded again.
+                let was = main.wrap.clone();
+                for s in &mut keep {
+                    let text = s.text().map(str::to_owned);
+                    s.wrap = format!("{}{}", f.wrap, s.wrap.strip_prefix(&*was).unwrap_or(&s.wrap));
+                    s.sheet = text.map(|t| Rc::new(Sheet::parse(s.wrapped(t))));
+                }
+                (self.cascade, self.dirty) = (None, true);
             }
+            self.slots.extend(keep);
         }
         // A new sheet counts only once it is there.
         if !before.into_iter().eq(self.slots.iter().filter(|s| s.sheet.is_some()).map(|s| s.id)) {
@@ -345,9 +388,9 @@ impl Page {
         }
     }
 
-    fn slot(&mut self, at: usize, scope: NodeId, wrap: String, owner: (NodeId, u64)) -> u32 {
+    fn slot(&mut self, at: usize, scope: NodeId, wrap: String, blocks: bool, owner: (NodeId, u64)) -> u32 {
         self.next_slot += 1;
-        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, wrap, scope, owner });
+        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, wrap, blocks, scope, owner });
         self.next_slot
     }
 
@@ -360,8 +403,11 @@ impl Page {
         let Some(at) = self.slots.iter().position(|s| s.id == slot) else { return };
         let start = Instant::now();
         let css = absolute_urls(css, base);
-        let (wrap, scope, owner) = (&self.slots[at].wrap, self.slots[at].scope, self.slots[at].owner);
-        let css = if wrap.is_empty() { css } else { format!("{wrap}{css}{}", "}".repeat(wrap.matches('{').count())) };
+        let slot = &self.slots[at];
+        let (id, scope, owner, blocks, prints, outer) = (slot.id, slot.scope, slot.owner, slot.blocks, slot.prints(), slot.wrap.clone());
+        // Inside a block `@import` means nothing, so the imports come from the bare text.
+        let imports = if !outer.is_empty() && css.contains("@import") { Sheet::parse(css.clone()).imports } else { vec![] };
+        let css = slot.wrapped(css);
         // A component repeats its sheet with every use, and pages link to the same file several times. One copy is enough,
         // unless it has layers without a name: every copy makes new ones.
         let same = self.slots.iter().filter_map(|s| s.sheet.as_ref()).find(|s| s.source() == css && !s.layers.iter().any(|l| l.contains('\0'))).cloned();
@@ -370,15 +416,18 @@ impl Page {
         if let Some(l) = loader
             && self.slots.len() < 200
         {
-            for (i, (url, wrap)) in sheet.imports.iter().enumerate() {
+            for (i, (url, wrap)) in sheet.imports.iter().chain(&imports).enumerate() {
                 if let Some(u) = base.join(url).filter(|u| self.allowed(u)) {
-                    let id = self.slot(at + i, scope, wrap.clone(), owner);
+                    let id = self.slot(at + i, scope, format!("{outer}{wrap}"), blocks, owner);
                     self.request(id, u, l);
                 }
             }
         }
-        if let Some(s) = self.slots.iter_mut().find(|s| s.id == slot) {
+        if let Some(s) = self.slots.iter_mut().find(|s| s.id == id) {
             s.sheet = Some(sheet.clone());
+        }
+        if prints {
+            return;
         }
         self.forget_changed();
         let old = self.cascade.take();
@@ -604,7 +653,7 @@ impl Page {
 
     /// Czy są już wszystkie style, więc wolno pokazać stronę bez skoku wyglądu.
     pub fn styled(&self) -> bool {
-        self.slots.iter().all(|s| s.sheet.is_some())
+        self.slots.iter().all(|s| s.sheet.is_some() || !s.blocks)
     }
 
     pub fn loading(&self) -> bool {
@@ -695,6 +744,16 @@ impl Page {
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         self.resize(viewport);
         self.relayout(viewport, fonts, loader);
+        // The place from the address may come with a later part of the page or from a script. Whoever scrolls first gives up on it.
+        if self.heading.take() == Some(self.scroll) {
+            self.to_fragment();
+            // The rules for `:target` may have shown or moved the place.
+            if self.behind() {
+                self.relayout(viewport, fonts, loader);
+                self.to_fragment();
+            }
+            self.heading = self.scripts_loading().then_some(self.scroll);
+        }
         loader.into_iter().for_each(|l| self.approach(l));
         self.tend(fonts, loader);
     }
@@ -711,7 +770,7 @@ impl Page {
         let touched = self.motion.borrow_mut().take_touched();
         touched.into_iter().filter(|&n| n != NodeId::ROOT).for_each(|n| self.redo(n));
         self.prepare();
-        let marks = self.reveal.is_some() || self.behind();
+        let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
             let start = Instant::now();
             self.recompute(viewport, fonts, loader);
@@ -1082,13 +1141,16 @@ impl Page {
     /// Najmniejsze i największe przesunięcie strony w poziomie i w pionie.
     pub(crate) fn window_room(&self) -> [(f32, f32); 2] {
         let Some((tree, list)) = self.view.as_ref().filter(|_| !self.fixed()) else { return [(0.0, 0.0); 2] };
-        let axis = |on: bool, back: bool, start: f32, far: f32| match (on, back) {
-            (false, _) => (0.0, 0.0),
-            (_, true) => (start.min(0.0), 0.0),
-            _ => (0.0, far.max(0.0)),
-        };
-        let x = axis(list.free[0], tree.back.0, list.start.0, list.width - self.size.0);
-        [if wide(x) { x } else { (0.0, 0.0) }, axis(list.free[1], tree.back.1, list.start.1, list.height - self.size.1)]
+        let axis = |back: bool, start: f32, far: f32| if back { (start.min(0.0), 0.0) } else { (0.0, far.max(0.0)) };
+        let x = axis(tree.back.0, list.start.0, list.width - self.size.0);
+        [if wide(x) { x } else { (0.0, 0.0) }, axis(tree.back.1, list.start.1, list.height - self.size.1)]
+    }
+
+    /// The part of `window_room` the reader may use. `overflow: hidden` holds the page where a script has put it.
+    pub(crate) fn reader_room(&self) -> [(f32, f32); 2] {
+        let (room, at) = (self.window_room(), [self.scroll.0, self.scroll.1]);
+        let free = self.view.as_ref().map_or([true; 2], |v| v.1.free);
+        [0, 1].map(|i| if free[i] { room[i] } else { (at[i], at[i]) })
     }
 
     /// Przewija stronę w dozwolonych granicach. Zwraca, czy się ruszyła.
@@ -1120,7 +1182,7 @@ impl Page {
 
     /// Suwaki okna: położenie w oknie strony dla osi poziomej i pionowej.
     pub(crate) fn bars(&self) -> [Option<Rect>; 2] {
-        let ([mut x, mut y], s) = (self.window_room(), self.size);
+        let ([mut x, mut y], s) = (self.reader_room(), self.size);
         if self.view.as_ref().is_some_and(|(t, _)| t.boxes[t.root].style.rare.scrollbar_none) {
             (x, y) = ((0.0, 0.0), (0.0, 0.0));
         }
@@ -1147,6 +1209,7 @@ impl Page {
             _ => (self.scroll, scale, self.bars()),
         };
         let seen = self.draw(View { scroll, scale, marks: &self.marks, caret, whole, bars, moving, inner: None }, fonts, glyphs, frame);
+        self.note_drawn();
         self.decode(&seen, 0, loader);
         self.decode_kids(&seen, loader);
     }
@@ -1186,14 +1249,52 @@ impl Page {
         std::iter::successors(Some(n), |&n| self.doc.parent(n)).find_map(|n| self.doc.attr(n, "id"))
     }
 
-    /// Położenie elementu wskazanego przez `#fragment`.
-    pub fn anchor(&self, fragment: &str) -> Option<f32> {
-        if fragment.is_empty() {
-            return Some(0.0);
+    /// The element for `:target`. Its rules may show it, so its place is known only after another layout.
+    fn set_target(&mut self, n: Option<NodeId>) {
+        if self.state.target != n {
+            let touched: Vec<NodeId> = self.state.target.into_iter().chain(n).collect();
+            self.change(stir::TARGET, &touched, |p| p.state.target = n);
+            self.fresh();
         }
-        let named = |n: &NodeId| self.doc.attr(*n, "id") == Some(fragment) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(fragment);
-        let n = self.doc.descendants(NodeId::ROOT).find(named);
-        n.or_else(|| fragment.eq_ignore_ascii_case("top").then_some(NodeId::ROOT)).and_then(|n| if n == NodeId::ROOT { Some(0.0) } else { self.rect(n).map(|r| r.0.y0) })
+    }
+
+    /// Goes to the place named by the page's address, now and once more after the next layout.
+    pub fn head_for_fragment(&mut self) {
+        self.to_fragment();
+        self.heading = Some(self.scroll);
+    }
+
+    /// Scrolls to the place named by the fragment of the page's address.
+    pub(crate) fn to_fragment(&mut self) {
+        self.marked.cited.clear();
+        let Some(f) = self.url.fragment.clone() else { return self.set_target(None) };
+        // The words to look for stand behind the name: `#name:~:text=words`.
+        let (f, words) = f.split_once(":~:").map_or((&*f, None), |(f, w)| (f, Some(w)));
+        let decoded = String::from_utf8_lossy(&rf_net::percent_decode(f)).into_owned();
+        let named = |f: &str| {
+            let is = |n: &NodeId| self.doc.attr(*n, "id") == Some(f) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(f);
+            self.doc.descendants(NodeId::ROOT).find(is)
+        };
+        let target = named(f).or_else(|| named(&decoded)).filter(|_| !f.is_empty());
+        self.set_target(target);
+        if let Some(p) = words.and_then(|w| self.cite(w)) {
+            self.remark();
+            self.repaint = true;
+            let spot = self.texts().into_iter().find(|&t| self.view.as_ref().is_some_and(|v| v.0.boxes[t].node == Some(p.node))).and_then(|t| self.spot(t, p.at as u32));
+            if let Some((r, id)) = spot {
+                let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
+                self.bring(clip, r, [Fit::Near(0.0), Fit::Center]);
+            }
+            return;
+        }
+        if f.is_empty() && words.is_some() {
+            return;
+        }
+        match target {
+            Some(n) => self.bring_node(n, [Fit::Near(0.0), Fit::Start]),
+            None if f.is_empty() || decoded.eq_ignore_ascii_case("top") => _ = self.scroll_to((self.scroll.0, 0.0)),
+            None => {}
+        }
     }
 }
 

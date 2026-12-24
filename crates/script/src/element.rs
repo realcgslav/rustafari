@@ -2,10 +2,11 @@
 
 use crate::{
     chunks,
+    host::Fit,
     iface::{self, Attr, Method},
     lists::{self, Query},
     mutate, node, serialize,
-    world::{R, arg_opt, arg_taken, arg_text, as_node, dom_err, opt_text, part, this_element, this_node, world, wrap, wrap_opt},
+    world::{R, World, arg_opt, arg_taken, arg_text, as_node, dom_err, opt_text, part, this_element, this_node, world, wrap, wrap_opt},
 };
 use rf_css::State;
 use rf_dom::{Document, NodeData, NodeId, Ns};
@@ -907,31 +908,38 @@ fn scroll_into_view(vm: &mut Vm, a: Args) -> R {
         return Ok(Value::UNDEFINED);
     }
     let opt = a.at(vm, 0);
-    let mut block = String::from(if opt.is_undefined() || opt.is_object() || vm.truthy(opt) { "start" } else { "end" });
+    let mut fit = [Fit::Near(0.0), if opt.is_undefined() || opt.is_object() || vm.truthy(opt) { Fit::Start } else { Fit::End }];
     if opt.is_object() {
-        let k = vm.key("block");
-        let v = vm.get_v(opt, k)?;
-        if !v.is_undefined() {
-            block = vm.to_text(v)?;
+        for (i, name) in ["inline", "block"].into_iter().enumerate() {
+            let k = vm.key(name);
+            let v = vm.get_v(opt, k)?;
+            if !v.is_undefined() {
+                fit[i] = match &*vm.to_text(v)? {
+                    "start" => Fit::Start,
+                    "center" => Fit::Center,
+                    "end" => Fit::End,
+                    "nearest" => Fit::Near(0.0),
+                    other => return Err(vm.type_error(&format!("Failed to execute 'scrollIntoView' on 'Element': The provided value '{other}' is not a valid enum value of type ScrollLogicalPosition."))),
+                };
+            }
         }
     }
-    // Najpierw przewijane pudełka po drodze, potem samo okno.
-    let mut h = w.host.borrow_mut();
-    if h.rects(n).is_empty() {
-        // Ukryty element nie ma gdzie się pokazać.
-        return Ok(Value::UNDEFINED);
-    }
-    h.reveal(n);
-    let Some(r) = h.rects(n).first().copied() else { return Ok(Value::UNDEFINED) };
-    let (view, at) = (h.viewport(), h.scroll());
-    let y = match &*block {
-        "start" => at.1 + r[1],
-        "end" => at.1 + r[1] + r[3] - view.1,
-        "center" => at.1 + r[1] + (r[3] - view.1) / 2.0,
-        _ => return Ok(Value::UNDEFINED),
-    };
-    h.scroll_to(None, (at.0, y));
+    reveal(&w, n, fit);
     Ok(Value::UNDEFINED)
+}
+fn scroll_if_needed(vm: &mut Vm, a: Args) -> R {
+    let n = this_element(vm, &a)?;
+    let v = a.at(vm, 0);
+    let fit = if v.is_undefined() || vm.truthy(v) { Fit::Needed } else { Fit::Near(0.0) };
+    reveal(&world(vm), n, [fit; 2]);
+    Ok(Value::UNDEFINED)
+}
+/// A hidden element has no place to show itself.
+fn reveal(w: &World, n: NodeId, fit: [Fit; 2]) {
+    let mut h = w.host.borrow_mut();
+    if h.doc().is_connected(n) && !h.rects(n).is_empty() {
+        h.reveal(n, fit);
+    }
 }
 
 fn check_visibility(vm: &mut Vm, a: Args) -> R {
@@ -945,7 +953,7 @@ pub(crate) const BOX: &[Attr] = &[
     ("scrollHeight", scroll_height, None), ("scrollLeft", scroll_left, Some(set_scroll_left)), ("scrollTop", scroll_top, Some(set_scroll_top)),
 ];
 pub(crate) const BOX_METHODS: &[Method] = &[
-    ("getBoundingClientRect", 0, bounding_rect), ("getClientRects", 0, client_rects), ("scrollIntoView", 0, scroll_into_view), ("scrollIntoViewIfNeeded", 0, scroll_into_view), ("scroll", 0, scroll_to),
+    ("getBoundingClientRect", 0, bounding_rect), ("getClientRects", 0, client_rects), ("scrollIntoView", 0, scroll_into_view), ("scrollIntoViewIfNeeded", 0, scroll_if_needed), ("scroll", 0, scroll_to),
     ("scrollTo", 0, scroll_to), ("scrollBy", 0, scroll_by), ("checkVisibility", 0, check_visibility),
 ];
 

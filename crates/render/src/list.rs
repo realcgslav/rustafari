@@ -174,14 +174,12 @@ pub struct List {
     pub(crate) fluid: bool,
     /// Czy kolor tła podała sama strona.
     pub(crate) backed: bool,
-    /// Czy macierze grup zależą od siebie nawzajem, bo strona używa trzeciego wymiaru albo kolumn.
-    bound: bool,
     /// Whether something here refers to a clip, mask or filter from the document, which may change without a trace in any box.
     linked: bool,
     /// The box that gives the page its background.
     canvas: Option<Id>,
     /// Inny dla każdej listy i po każdym przewinięciu.
-    pub(crate) issue: u64,
+    pub issue: u64,
     /// Grupy zmienione przez `retouch` i numer ostatniej zmiany każdej z nich.
     touched: Vec<(usize, u64)>,
     /// How many times the finished list was changed in place.
@@ -310,7 +308,7 @@ struct Slices {
 }
 
 /// Przesunięcie i rozmycie cienia. Same zera to zwykłe malowanie.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Cast {
     pub dx: f32,
     pub dy: f32,
@@ -402,7 +400,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         images,
         replaced,
         defs,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
         clip_of: vec![0; n],
         within: HashMap::new(),
         unfixed: HashSet::new(),
@@ -434,7 +432,6 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
     if b.deep {
         b.above = tree.parents();
     }
-    b.list.bound = b.deep || !tree.ports.is_empty();
     for &table in tree.rules.keys().filter(|&&t| tree.boxes[t].kind == Kind::Table) {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
         let groups = parts(&[table]);
@@ -474,7 +471,7 @@ impl List {
     /// `false` oznacza, że któreś nie ma własnej grupy i lista musi powstać od nowa.
     pub fn retouch(&mut self, tree: &Tree, ids: &[Id]) -> bool {
         // Obszar filtra SVG zależy od elementu, więc wyznacza go dopiero nowa lista.
-        if self.bound || ids.iter().any(|&i| space::deep(&tree.boxes[i].style) || refers(&tree.boxes[i].style)) {
+        if ids.iter().any(|&i| space::deep(&tree.boxes[i].style) || refers(&tree.boxes[i].style)) {
             return false;
         }
         let mut found = 0;
@@ -1292,11 +1289,12 @@ impl<'a> Builder<'a> {
         if layer {
             let area = self.area(id);
             let whole = self.shape(id, BgBox::Border);
+            let owner = (!self.bound(id, outer)).then_some(id);
             self.enter(id);
             let backdrop = Some(self.filters(&s.rare.backdrop, s.color, &whole.rect, &whole.rect)).filter(|b| !b.is_empty()).map(|b| (whole, b));
             let reach = if refers(&s) { self.descendants(id).map_or(whole.rect, |d| d.or(&whole.rect)) } else { whole.rect };
             let fx = Effects { backdrop, clip: cut(&s, |a| self.ref_shape(id, a)), ..self.effects(&s, &whole.rect, &reach) };
-            let draw = Draw::Layer { end: 0, matrix: plane, origin: (area.x0, area.y0), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), owner: Some(id), fx: fx.into() };
+            let draw = Draw::Layer { end: 0, matrix: plane, origin: (area.x0, area.y0), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), owner, fx: fx.into() };
             self.push(self.slice(self.clip_of[id], self.only), draw);
             self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         }
@@ -2330,6 +2328,14 @@ impl<'a> Builder<'a> {
             Some(p) => Plane::of(&self.space(p)).after(&own),
             None => own,
         })
+    }
+
+    /// Whether the matrix of the group comes from more than the element's own style: from a column in which the element
+    /// lies or from the space of its parents. `room` is the space around it.
+    fn bound(&self, id: Id, room: Option<Id>) -> bool {
+        let spatial = |p: Id| self.tree.boxes[p].style.rare.perspective.is_some() || preserves(&self.tree.boxes[p].style);
+        let deep = || room.is_some() || spatial(id) || self.tree.boxes[id].style.rare.hide_back || self.element_above(id).is_some_and(spatial);
+        self.only != NONE || !tree_pieces(self.tree, id).is_empty() || self.deep && deep()
     }
 
     /// Rodzic, z którym element dzieli przestrzeń trójwymiarową.

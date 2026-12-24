@@ -4,12 +4,16 @@ use crate::{
     edit::{Edit, Step, word_at},
     page::Page,
 };
-use rf_css::Color;
+use rf_css::{Style, style::Size};
 use rf_dom::{Control, NodeId};
 use rf_layout::{Frag, Id, Kind, Tree, backwards, clusters, spec, x_at};
-use rf_render::{Mark, Motion, Rect};
+use rf_render::{Motion, Rect};
+use rf_script::Fit;
 use rf_text::{Fonts, Run};
 use std::{collections::HashMap, ops::Range};
+
+/// A stretch of the text of one box.
+pub(crate) type Piece = (Id, Range<usize>);
 
 /// Miejsce w tekście strony. Bajt liczy się w tekście po złączeniu białych znaków, więc przeżywa przeliczenie układu.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -18,8 +22,6 @@ pub struct Pos {
     pub at: usize,
 }
 
-const SELECTED: Color = Color { r: 255, g: 59, b: 47, a: 90 };
-
 /// Wiersz pola: zakres bajtów i numer wiersza w układzie.
 struct Row {
     start: usize,
@@ -27,9 +29,9 @@ struct Row {
 }
 
 /// Wiersze pola tekstowego.
-struct Rows<'a> {
+pub(crate) struct Rows<'a> {
     id: Id,
-    owner: Id,
+    pub(crate) owner: Id,
     text: &'a str,
     list: Vec<Row>,
 }
@@ -73,7 +75,7 @@ fn nearest(lines: &[rf_layout::Line], y: f32) -> usize {
 }
 
 impl Page {
-    fn rows(&self, n: NodeId) -> Option<Rows<'_>> {
+    pub(crate) fn rows(&self, n: NodeId) -> Option<Rows<'_>> {
         let (tree, _) = self.view.as_ref()?;
         let mut id = tree.box_of(n)?;
         while tree.boxes[id].lines.is_empty() {
@@ -96,7 +98,7 @@ impl Page {
     }
 
     /// Hasło pokazujemy jako kropki po trzy bajty, więc położenia trzeba przeliczać w obie strony.
-    fn shown(&self, n: NodeId, at: usize) -> usize {
+    pub(crate) fn shown(&self, n: NodeId, at: usize) -> usize {
         if self.doc.control(n) == Some(Control::Password) { self.doc.value(n)[..at].chars().count() * '•'.len_utf8() } else { at }
     }
 
@@ -227,9 +229,9 @@ impl Page {
         }
     }
 
-    /// Zaznaczone zakresy pudełek tekstu.
-    fn picked(&self) -> Vec<(Id, Range<usize>)> {
-        let (Some((a, b)), Some((tree, _))) = (self.selection.filter(|s| s.0 != s.1), &self.view) else { return vec![] };
+    /// The parts of text boxes between two places.
+    pub(crate) fn between(&self, (a, b): (Pos, Pos)) -> Vec<Piece> {
+        let Some((tree, _)) = &self.view else { return vec![] };
         let texts = self.texts();
         let find = |p: Pos| texts.iter().position(|&t| tree.boxes[t].node == Some(p.node)).map(|i| (i, p.at));
         let (Some(a), Some(b)) = (find(a), find(b)) else { return vec![] };
@@ -252,7 +254,7 @@ impl Page {
             return if secret { String::new() } else { e.selected().to_owned() };
         }
         let Some((tree, _)) = &self.view else { return String::new() };
-        let picked: HashMap<Id, Range<usize>> = self.picked().into_iter().collect();
+        let picked: HashMap<Id, Range<usize>> = self.selection.map(|s| self.between(s)).into_iter().flatten().collect();
         if picked.is_empty() {
             return String::new();
         }
@@ -298,22 +300,6 @@ impl Page {
             stack.extend(b.children.iter().rev().map(|&c| Ev::Enter(c)));
         }
         out
-    }
-
-    /// Składa podświetlenia z zaznaczenia, pola z fokusem i wyszukiwania.
-    pub(crate) fn remark(&mut self) {
-        self.refind();
-        let mark = |(owner, r): (Id, Range<usize>)| Mark { owner, from: r.start as u32, to: r.end as u32, color: SELECTED };
-        let mut marks: Vec<Mark> = self.picked().into_iter().map(mark).collect();
-        if let (Some(e), Some(n)) = (self.edit.as_ref().filter(|e| !e.range().is_empty()), self.state.focus)
-            && let Some(rows) = self.rows(n)
-        {
-            let r = e.range();
-            marks.push(mark((rows.owner, self.shown(n, r.start)..self.shown(n, r.end))));
-        }
-        marks.extend(self.find.marks());
-        marks.sort_by_key(|m| m.owner);
-        self.marks = marks;
     }
 
     /// Prostokąt miejsca w pudełku tekstu i jego kontener wierszy.
@@ -421,27 +407,39 @@ impl Page {
             && let Some((_, list)) = &self.view
         {
             let clip = list.clip_of_lines(id);
-            self.bring(clip, r, 0.0);
+            self.bring(clip, r, [Fit::Near(0.0); 2]);
         }
-        if let Some((r, clip)) = self.rect(n) {
-            self.bring(clip, r, 12.0);
-        }
+        self.bring_node(n, [Fit::Near(0.0), Fit::Near(12.0)]);
     }
 
-    /// Przewija wszystkie obszary od `clip` w górę tak, by prostokąt układu znalazł się w oknie z zapasem `gap`.
-    pub(crate) fn bring(&mut self, mut clip: u32, mut r: Rect, gap: f32) {
-        // Najmniejszy ruch, po którym odcinek mieści się w widoku. Za długi pokazuje swój początek.
-        let fit = |offset: f32, (a, b): (f32, f32), (lo, hi): (f32, f32), gap: f32| {
-            let end = b + gap - hi;
-            let start = a - gap - lo;
-            if offset > start { start } else { offset.max(end).min(start.max(offset)) }
+    /// Scrolls everything around the element, so that its place in each area is the asked one.
+    pub(crate) fn bring_node(&mut self, n: NodeId, fit: [Fit; 2]) {
+        let Some((r, clip)) = self.rect(n) else { return };
+        let own = self.view.as_ref().and_then(|(tree, _)| tree.box_of(n).map(|id| &tree.boxes[id].style.rare));
+        let r = match own {
+            Some(s) => {
+                r.grow([s.scroll_margin_top, s.scroll_margin_right, s.scroll_margin_bottom, s.scroll_margin_left])
+            }
+            None => r,
         };
+        self.bring(clip, r, fit);
+    }
+
+    /// Scrolls every area from `clip` up, so that the rectangle of the layout takes the asked place in each of them.
+    pub(crate) fn bring(&mut self, mut clip: u32, mut r: Rect, fit: [Fit; 2]) {
+        // The part of an area that `scroll-padding` leaves for what has been scrolled to. Sticky headers cover the rest.
+        let port = |p: Rect, s: &Style| {
+            let of = |v: &Size, base: f32| if let Size::Len(l) = v { l.resolve(base) } else { 0.0 };
+            let s = &s.rare;
+            p.grow([-of(&s.scroll_padding_top, p.h()), -of(&s.scroll_padding_right, p.w()), -of(&s.scroll_padding_bottom, p.h()), -of(&s.scroll_padding_left, p.w())])
+        };
+        let place = |r: &Rect, p: &Rect, o: (f32, f32)| (fit[0].place(o.0, (r.x0, r.x1), (p.x0, p.x1)), fit[1].place(o.1, (r.y0, r.y1), (p.y0, p.y1)));
         let Some((tree, list)) = &mut self.view else { return };
         while clip != 0 {
-            let (port, parent) = (list.clips[clip as usize].shape.rect, list.clips[clip as usize].parent);
+            let (shape, parent) = (list.clips[clip as usize].shape.rect, list.clips[clip as usize].parent);
             if let Motion::Scroll(s) = &list.clips[clip as usize].motion {
-                let (id, o) = (s.id, s.offset);
-                let to = (fit(o.0, (r.x0, r.x1), (port.x0, port.x1), 0.0), fit(o.1, (r.y0, r.y1), (port.y0, port.y1), 0.0));
+                let id = s.id;
+                let to = place(&r, &port(shape, &tree.boxes[id].style), s.offset);
                 list.scroll(clip as usize, to);
                 if let Motion::Scroll(s) = &list.clips[clip as usize].motion {
                     r = r.grow([s.offset.1, -s.offset.0, -s.offset.1, s.offset.0]);
@@ -452,7 +450,8 @@ impl Page {
             }
             clip = parent;
         }
-        let to = (fit(self.scroll.0, (r.x0, r.x1), (0.0, self.size.0), 0.0), fit(self.scroll.1, (r.y0, r.y1), (0.0, self.size.1), gap));
+        let window = port(Rect::new(0.0, 0.0, self.size.0, self.size.1), &tree.boxes[tree.root].style);
+        let to = place(&r, &window, self.scroll);
         if !self.scroll_to(to) {
             self.settle();
         }

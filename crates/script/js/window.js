@@ -68,8 +68,20 @@
     constructor(name, o) { super($, { name: `${name}`, entryType: 'mark', startTime: o?.startTime ?? $.now(), duration: 0, detail: o?.detail ?? null }); }
   }
   class PerformanceMeasure extends PerformanceEntry {}
-  let entries = [];
+  class PerformancePaintTiming extends PerformanceEntry {}
   const origin = $.start();
+  // When the page reached each stage, 0 for those still ahead. Sites cut themselves down for browsers which don't tell.
+  const STAGES = ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+  // The clock starts when the document arrives, so everything before it took no time.
+  const BEFORE = ['fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'secureConnectionStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd'];
+  const SIZES = ['transferSize', 'encodedBodySize', 'decodedBodySize', 'redirectCount', 'redirectStart', 'redirectEnd', 'unloadEventStart', 'unloadEventEnd', 'workerStart', 'activationStart'];
+  class PerformanceResourceTiming extends PerformanceEntry {}
+  class PerformanceNavigationTiming extends PerformanceResourceTiming {
+    get duration() { return this.loadEventEnd; }
+    toJSON() { return Object.fromEntries([...Object.keys(this), 'duration', ...STAGES].map((k) => [k, this[k]])); }
+  }
+  STAGES.forEach((k, i) => Object.defineProperty(PerformanceNavigationTiming.prototype, k, { get: () => $.stages()[i], enumerable: true, configurable: true }));
+  let entries = [new PerformanceNavigationTiming($, { name: $.pageURL(), entryType: 'navigation', initiatorType: 'navigation', type: 'navigate', startTime: 0, ...Object.fromEntries([...BEFORE, ...SIZES].map((k) => [k, 0])) })];
   const observers = new Set();
   const push = (e) => {
     if (entries.length > 10000) entries.shift();
@@ -77,9 +89,15 @@
     for (const o of observers) offer(o, e);
     return e;
   };
-  // Stary interfejs: same chwile w milisekundach od 1970 roku.
-  const timing = Object.fromEntries(['navigationStart', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd', 'domLoading', 'domInteractive',
-    'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'].map((k) => [k, Math.round(origin)]));
+  /** The first picture of the page, when it is there. */
+  const paintTick = () => {
+    const startTime = $.stages()[STAGES.length];
+    if (startTime) for (const name of ['first-paint', 'first-contentful-paint']) push(new PerformancePaintTiming($, { name, entryType: 'paint', startTime, duration: 0 }));
+  };
+  paintTick();
+  // The old interface: the same moments in milliseconds since 1970.
+  const timing = Object.fromEntries(['navigationStart', 'domLoading', ...BEFORE].map((k) => [k, Math.round(origin)]));
+  STAGES.forEach((k, i) => Object.defineProperty(timing, k, { get: () => { const t = $.stages()[i]; return t && Math.round(origin + t); }, enumerable: true }));
   class Performance extends EventTarget {
     constructor(key) { only(key); super(); }
     get timeOrigin() { return origin; }
@@ -107,7 +125,6 @@
     setResourceTimingBufferSize() {}
     getEntries() { return [...entries].sort((a, b) => a.startTime - b.startTime); }
     getEntriesByType(t) {
-      if (t === 'navigation') return [new PerformanceEntry($, { name: $.pageURL(), entryType: 'navigation', type: 'navigate', startTime: 0, duration: 0, responseStart: 0, domContentLoadedEventEnd: 0, loadEventEnd: 0, transferSize: 0 })];
       return this.getEntries().filter((e) => e.entryType === `${t}`);
     }
     getEntriesByName(n, t) { return this.getEntries().filter((e) => e.name === `${n}` && (t === undefined || e.entryType === `${t}`)); }
@@ -116,7 +133,7 @@
   class PerformanceObserver {
     #callback; #types = []; #queue = [];
     constructor(f) { this.#callback = f; }
-    static get supportedEntryTypes() { return Object.freeze(['mark', 'measure']); }
+    static get supportedEntryTypes() { return Object.freeze(['mark', 'measure', 'navigation', 'paint']); }
     observe(o = {}) {
       this.#types.push(...(o.entryTypes || [o.type]));
       observers.add(this);
@@ -363,12 +380,12 @@
   };
   const bar = { visible: true };
 
-  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, Performance, PerformanceObserver, SubtleCrypto, Crypto, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
+  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, Performance, PerformanceObserver, SubtleCrypto, Crypto, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
   const navigator = new Navigator($);
   return {
-    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, crypto: new Crypto($), Crypto,
+    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, crypto: new Crypto($), Crypto,
     SubtleCrypto, matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
     reportError: (e) => $.report(e), external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar, Notification, Image, Audio, Option,
-    newPort, mediaTick, lastModified
+    newPort, mediaTick, paintTick, lastModified
   };
 })

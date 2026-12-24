@@ -1866,6 +1866,9 @@ impl Vm {
                 {
                     return Ok(Value::int(self.heap.str_len(s) as i32));
                 }
+                if let Some(o) = v.as_ghost() {
+                    return self.get(o, key);
+                }
                 match self.proto_of_primitive(v) {
                     Some(p) => {
                         let c = ic.get();

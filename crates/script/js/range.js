@@ -225,22 +225,34 @@
 
   // --- Selection ---
   let picked = null, back = false, told = false;
-  const tell = () => { if (!told) { told = true; $.task(() => { told = false; $.fire(document, 'Event', 'selectionchange'); }); } };
-  const changed = (r) => { if (r === picked) tell(); };
+  const send = () => { if (picked) $.select(picked.startContainer, picked.startOffset, picked.endContainer, picked.endOffset, back); else $.select(); };
+  const tell = () => { send(); if (!told) { told = true; $.task(() => { told = false; $.fire(document, 'Event', 'selectionchange'); }); } };
+  const changed = (r) => { if (r === picked) tell(); if (named.size) renew(); };
+  /** The selected range, together with what the user has selected in the meantime. */
+  const at = () => {
+    const s = $.selected();
+    if (s) {
+      const [a, i, b, j] = s;
+      picked = a ? new Range() : null;
+      back = !!a && order(a, i, b, j) > 0;
+      if (a) if (back) set(picked, b, j, a, i); else set(picked, a, i, b, j);
+    }
+    return picked;
+  };
   class Selection {
     constructor(key) { if (key !== $) throw new TypeError('Illegal constructor'); }
-    get rangeCount() { return picked ? 1 : 0; }
-    get isCollapsed() { return !picked || picked.collapsed; }
-    get type() { return !picked ? 'None' : picked.collapsed ? 'Caret' : 'Range'; }
-    get direction() { return !picked || picked.collapsed ? 'none' : back ? 'backward' : 'forward'; }
-    get anchorNode() { return picked && (back ? picked.endContainer : picked.startContainer); }
-    get anchorOffset() { return picked ? back ? picked.endOffset : picked.startOffset : 0; }
-    get focusNode() { return picked && (back ? picked.startContainer : picked.endContainer); }
-    get focusOffset() { return picked ? back ? picked.startOffset : picked.endOffset : 0; }
-    getRangeAt(i) { if (i !== 0 || !picked) throw err(`${i} is not a valid index.`, 'IndexSizeError'); return picked; }
-    addRange(r) { if (!picked && r.startContainer.isConnected) { picked = r; back = false; tell(); } }
-    removeRange(r) { if (r !== picked) throw err('The given range isn\'t in document.', 'NotFoundError'); picked = null; tell(); }
-    removeAllRanges() { if (picked) { picked = null; tell(); } }
+    get rangeCount() { return at() ? 1 : 0; }
+    get isCollapsed() { return !at() || picked.collapsed; }
+    get type() { return !at() ? 'None' : picked.collapsed ? 'Caret' : 'Range'; }
+    get direction() { return !at() || picked.collapsed ? 'none' : back ? 'backward' : 'forward'; }
+    get anchorNode() { return at() && (back ? picked.endContainer : picked.startContainer); }
+    get anchorOffset() { return at() ? back ? picked.endOffset : picked.startOffset : 0; }
+    get focusNode() { return at() && (back ? picked.startContainer : picked.endContainer); }
+    get focusOffset() { return at() ? back ? picked.startOffset : picked.endOffset : 0; }
+    getRangeAt(i) { if (i !== 0 || !at()) throw err(`${i} is not a valid index.`, 'IndexSizeError'); return picked; }
+    addRange(r) { if (!at() && r.startContainer.isConnected) { picked = r; back = false; tell(); } }
+    removeRange(r) { if (r !== at()) throw err('The given range isn\'t in document.', 'NotFoundError'); picked = null; tell(); }
+    removeAllRanges() { if (at()) { picked = null; tell(); } }
     empty() { this.removeAllRanges(); }
     collapse(n, i = 0) {
       if (n === null) return this.removeAllRanges();
@@ -249,9 +261,9 @@
       picked = r; back = false; tell();
     }
     setPosition(n, i) { this.collapse(n, i); }
-    collapseToStart() { if (!picked) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.startContainer, picked.startOffset); }
-    collapseToEnd() { if (!picked) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.endContainer, picked.endOffset); }
-    extend(n, i = 0) { if (!picked) throw err('This Selection object doesn\'t have any Ranges.', 'InvalidStateError'); this.setBaseAndExtent(this.anchorNode, this.anchorOffset, n, i); }
+    collapseToStart() { if (!at()) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.startContainer, picked.startOffset); }
+    collapseToEnd() { if (!at()) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.endContainer, picked.endOffset); }
+    extend(n, i = 0) { if (!at()) throw err('This Selection object doesn\'t have any Ranges.', 'InvalidStateError'); this.setBaseAndExtent(this.anchorNode, this.anchorOffset, n, i); }
     setBaseAndExtent(a, i, b, j) {
       i = check(a, i); j = check(b, j);
       const r = new Range(), turned = order(a, i, b, j) > 0;
@@ -259,10 +271,55 @@
       picked = r; back = turned; tell();
     }
     selectAllChildren(n) { this.setBaseAndExtent(n, 0, n, size(n)); }
-    deleteFromDocument() { picked?.deleteContents(); }
-    containsNode(n, part = false) { return !!picked && (part ? picked.intersectsNode(n) : picked.comparePoint(n, 0) === 0 && picked.comparePoint(n, size(n)) === 0); }
+    deleteFromDocument() { at()?.deleteContents(); }
+    containsNode(n, part = false) { return !!at() && (part ? picked.intersectsNode(n) : picked.comparePoint(n, 0) === 0 && picked.comparePoint(n, size(n)) === 0); }
     modify() {}
-    toString() { return picked ? `${picked}` : ''; }
+    toString() { return at() ? `${picked}` : ''; }
+  }
+
+  // --- Highlight ---
+  const named = new Map();
+  let late = false;
+  /** Many ranges are usually added one after another, so they go to the page together. */
+  const renew = () => {
+    if (late) return;
+    late = true;
+    queueMicrotask(() => {
+      late = false;
+      const out = [];
+      for (const [name, h] of [...named].sort((a, b) => a[1].priority - b[1].priority)) for (const r of h) if (!r.collapsed) out.push(name, r.startContainer, r.startOffset, r.endContainer, r.endOffset);
+      $.highlight(...out);
+    });
+  };
+  class Highlight {
+    #set = new Set(); #priority = 0; type = 'highlight';
+    constructor(...ranges) { ranges.forEach((r) => this.add(r)); }
+    get priority() { return this.#priority; }
+    set priority(v) { this.#priority = v | 0; renew(); }
+    get size() { return this.#set.size; }
+    add(r) { if (!(r instanceof AbstractRange)) throw new TypeError("Failed to execute 'add' on 'Highlight': parameter 1 is not of type 'AbstractRange'."); this.#set.add(r); renew(); return this; }
+    delete(r) { renew(); return this.#set.delete(r); }
+    clear() { this.#set.clear(); renew(); }
+    has(r) { return this.#set.has(r); }
+    keys() { return this.#set.keys(); }
+    values() { return this.#set.values(); }
+    entries() { return this.#set.entries(); }
+    forEach(f, self) { this.#set.forEach((r) => f.call(self, r, r, this)); }
+    [Symbol.iterator]() { return this.#set.values(); }
+  }
+  class HighlightRegistry {
+    constructor(key) { if (key !== $) throw new TypeError('Illegal constructor'); }
+    get size() { return named.size; }
+    set(name, h) { if (!(h instanceof Highlight)) throw new TypeError("Failed to execute 'set' on 'HighlightRegistry': parameter 2 is not of type 'Highlight'."); named.set(`${name}`, h); renew(); return this; }
+    get(name) { return named.get(`${name}`); }
+    delete(name) { renew(); return named.delete(`${name}`); }
+    clear() { named.clear(); renew(); }
+    has(name) { return named.has(`${name}`); }
+    keys() { return named.keys(); }
+    values() { return named.values(); }
+    entries() { return named.entries(); }
+    forEach(f, self) { named.forEach((h, name) => f.call(self, h, name, this)); }
+    [Symbol.iterator]() { return named.entries(); }
   }
 
   // --- TreeWalker i NodeIterator ---
@@ -460,9 +517,9 @@
   class XPathResult {}
 
   const show = (v) => v === undefined ? 0xFFFFFFFF : v >>> 0;
-  $.brand(AbstractRange, StaticRange, Range, Selection, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult);
+  $.brand(AbstractRange, StaticRange, Range, Selection, Highlight, HighlightRegistry, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult);
   return {
-    Range, StaticRange, Selection, NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult, moved, selection: new Selection($),
+    Range, StaticRange, Selection, Highlight, HighlightRegistry, highlights: new HighlightRegistry($), NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult, moved, selection: new Selection($),
     createRange: (doc) => { const r = new Range(); set(r, doc, 0, doc, 0); return r; },
     createTreeWalker: (doc, root, what, f) => new TreeWalker($, node(root, 'createTreeWalker'), show(what), f),
     createNodeIterator: (doc, root, what, f) => new NodeIterator($, node(root, 'createNodeIterator'), show(what), f)

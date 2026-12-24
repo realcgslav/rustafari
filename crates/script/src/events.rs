@@ -4,7 +4,7 @@ use crate::{
     host::Note,
     html,
     iface::{self, Attr, BASE, Iface, Method},
-    world::{R, as_node, world, wrap, wrap_opt},
+    world::{R, Stage, as_node, world, wrap, wrap_opt},
 };
 use rf_dom::{Document, NodeId};
 use rf_js::{Args, HostClass, INTERNAL, Marker, ObjId, PropKey, Throw, Value, Vm};
@@ -1019,6 +1019,12 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                 Note::Resource { node, ok } => crate::scripts::resource(vm, node, ok)?,
                 Note::Fonts if w.exports.borrow().contains_key("fontsTick") => _ = crate::call_export(vm, "fontsTick", &[])?,
                 Note::Fonts => {}
+                Note::Painted => {
+                    w.reach(Stage::Painted);
+                    if w.exports.borrow().contains_key("paintTick") {
+                        crate::call_export(vm, "paintTick", &[])?;
+                    }
+                }
                 Note::Changed(n) => {
                     let target = wrap(vm, n);
                     fire_simple(vm, target, "change", true)?;

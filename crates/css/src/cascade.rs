@@ -79,7 +79,7 @@ struct Scope {
     /// Osobno dla elementów i dla każdego pseudoelementu, bo tych reguł jest niewiele.
     index: FastMap<(Via, Option<Pseudo>), Index>,
     /// Selectors that depend on each kind of state in [`stir::ALL`], by the elements whose state they see. GitHub has thousands.
-    dynamic: [Index; 4],
+    dynamic: [Index; stir::ALL.len()],
 }
 
 /// A selector that depends on state, with the scope it lies in, and an element it matches.
@@ -860,16 +860,20 @@ impl Cascade {
     }
 
     /// Styl `::before` i podobnych. `None`, gdy żadna reguła ich nie dotyczy.
+    /// Whether any rule is about this pseudo-element. Most pages don't use most of them.
+    pub fn knows(&self, pseudo: Pseudo) -> bool {
+        self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))))
+    }
+
     pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
-        // Większość stron nie zna większości pseudoelementów.
-        let known = self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))));
-        if known { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
+        if self.knows(pseudo) { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
     }
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
         let parent = parent.unwrap_or(&self.root).clone();
         let still = |c: &Cascade, s: &Rc<Style>| c.motion.as_ref().is_none_or(|m| m.borrow_mut().rests(&(n, None), s));
-        let bit = pseudo.map_or(0, |p| 1 << p as u8);
+        // An element without one highlight may have another.
+        let bit = pseudo.filter(|p| *p != Pseudo::Highlight).map_or(0, |p| 1 << p as u8);
         // A parent with a new style often passes on the same values, and a flexible box always has a style of its own.
         if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| pseudo.is_none() && !Rc::ptr_eq(&k.parent, &parent) && !k.needs.parent && k.parent.passes_same(&parent)) {
             k.parent = parent.clone();
@@ -889,6 +893,10 @@ impl Cascade {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             Some(Pseudo::Marker | Pseudo::BeforeMarker | Pseudo::AfterMarker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
+            Some(p @ (Pseudo::Selection | Pseudo::TargetText)) => {
+                let Color { r, g, b, a } = p.back();
+                (format!("background-color:#{r:02x}{g:02x}{b:02x}{a:02x}").into(), "")
+            }
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };

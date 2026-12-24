@@ -214,7 +214,7 @@ fn colored(colr: &[u8]) -> Vec<u8> {
     with_tables(&[(b"COLR", colr), (b"CPAL", &[0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 14, 0, 0, 0, 0, 0, 255])])
 }
 
-/// Font testowy z dołożonymi tabelami. Kształty CFF zastępują jego własne.
+/// The test font with tables added or replaced. CFF outlines replace its own.
 fn with_tables(extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let font = decode_font(TTF).unwrap();
     let count = u16::from_be_bytes([font[4], font[5]]) as usize;
@@ -224,7 +224,7 @@ fn with_tables(extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
             let at = |i: usize| u32::from_be_bytes(r[i..i + 4].try_into().unwrap()) as usize;
             (&r[..4], &font[at(8)..at(8) + at(12)])
         })
-        .filter(|t| extra.iter().all(|e| e.0 != b"CFF ") || !matches!(t.0, b"glyf" | b"loca"))
+        .filter(|t| extra.iter().all(|e| e.0 != t.0 && (e.0 != b"CFF " || !matches!(t.0, b"glyf" | b"loca"))))
         .collect();
     tables.extend(extra.iter().map(|e| (&e.0[..], e.1)));
     tables.sort();
@@ -324,4 +324,19 @@ fn splatane_podprogramy_cff() {
         assert!(!own, "tekst dostaje inny krój");
         assert!(time < Duration::from_secs(20), "{time:?}");
     }
+}
+
+/// Google's fonts for a consent dialog have `s` and an accent but no `ś`: the letter used to vanish.
+#[test]
+fn letters_put_together_from_parts() {
+    let words = |w: &[u32]| w.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+    let cmap = [&[0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0][..], &words(&[40, 0, 2, 'a' as u32, 'a' as u32, 5, 0x301, 0x301, 9])].concat();
+    let fonts = Fonts::system();
+    fonts.set_faces(vec![face("x")]);
+    let fam: Vec<Box<str>> = vec!["Strona".into()];
+    fonts.shape("a", &spec(&fam));
+    fonts.loaded("x", decode_font(&with_tables(&[(b"cmap", &cmap)])));
+    let runs = fonts.shape("aáa", &spec(&fam));
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].glyphs.iter().map(|g| (g.id, g.cluster)).collect::<Vec<_>>(), [(5, 0), (5, 1), (9, 1), (5, 3)]);
 }
