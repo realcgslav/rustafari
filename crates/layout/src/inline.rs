@@ -8,7 +8,7 @@ use crate::{
 };
 use rf_css::{
     FontUnits, Style,
-    style::{Display, LineBreak, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle, WritingMode},
+    style::{Display, Emphasis, LineBreak, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle, WritingMode},
 };
 use rf_dom::Quirks;
 use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec, Stance};
@@ -156,6 +156,8 @@ pub struct Pieces {
     rtl: Vec<bool>,
     /// Czy w tekście są zachowane tabulatory. Ich szerokość zależy od miejsca w wierszu.
     tabs: bool,
+    /// Czy są tu ruby albo znaki wyróżnienia, które mogą rozsunąć wiersze.
+    noted: bool,
 }
 
 pub fn spec(s: &Style) -> Spec<'_> {
@@ -194,6 +196,13 @@ pub fn font_units(fonts: &Fonts, s: &Style) -> FontUnits {
     }
 }
 
+/// Ile tekst o wysokości wiersza `lh` sięga nad i pod linię bazową.
+fn leading(lh: f32, m: &Metrics) -> (f32, f32) {
+    // Jak w Chrome: górna połowa w dół do pełnego piksela, żeby linia bazowa nie wypadała między pikselami.
+    let above = ((lh - m.ascent - m.descent) / 2.0).floor();
+    (m.ascent + above, lh - m.ascent - above)
+}
+
 fn wraps(w: WhiteSpace) -> bool {
     !matches!(w, WhiteSpace::Nowrap | WhiteSpace::Pre)
 }
@@ -226,6 +235,7 @@ impl Layout<'_> {
         let lead = text.len();
         // Spacja na początku wiersza i po innej spacji znika.
         let mut after_space = true;
+        let mut noted = false;
         // O łamaniu między dwoma znakami decyduje `white-space` ich najbliższego wspólnego przodka.
         let mut ancestors = vec![wraps(self.tree.boxes[id].style.white_space)];
         let mut common = 0;
@@ -252,6 +262,7 @@ impl Layout<'_> {
                     let start = text.len();
                     self.collect_text(t, &b.style, &mut text, &mut after_space);
                     if text.len() > start {
+                        noted |= b.style.rare.emphasis != Emphasis::None;
                         events.push(Ev::Item(Item { owner: c, range: start..text.len(), wrap: ancestors[common] }));
                         common = ancestors.len() - 1;
                     }
@@ -271,6 +282,7 @@ impl Layout<'_> {
                 _ => {
                     text.push('\u{FFFC}');
                     after_space = false;
+                    noted |= b.kind == Kind::Ruby;
                     events.push(Ev::Piece(Piece::Atomic(c), ancestors[common], "\u{FFFC}"));
                     common = ancestors.len() - 1;
                 }
@@ -330,7 +342,7 @@ impl Layout<'_> {
                 Ev::Piece(..) => last = None,
             }
         }
-        let mut out = Pieces { list: Vec::new(), breaks: Vec::new(), levels: Vec::new(), rtl: rights, tabs: text.contains('\t') };
+        let mut out = Pieces { list: Vec::new(), breaks: Vec::new(), levels: Vec::new(), rtl: rights, tabs: text.contains('\t'), noted };
         let mut at = lead;
         for (ev, joined) in events.into_iter().zip(joined) {
             match ev {
@@ -702,6 +714,10 @@ impl Layout<'_> {
         let strut = self.fonts.metrics(&spec(&style));
         let min_line = style.line_height_px(strut.line_height());
         let mut lines: Vec<Line> = Vec::new();
+        // W samej podstawie ruby miejsce na dopiski robi dopiero wiersz, w którym stoi para.
+        let noted = pieces.noted && !self.tree.noted.contains_key(&id);
+        // Dopiski pierwszego wiersza mogą wejść w odstęp nad treścią.
+        let mut room = self.flows.room;
         let mut open: Vec<Id> = Vec::new();
         let (mut i, mut y) = (0, 0.0f32);
         let mut pending: Vec<Piece> = pieces.list.clone();
@@ -739,6 +755,12 @@ impl Layout<'_> {
                     p @ (Piece::Open(_) | Piece::Close(_)) => (self.side(p, width), 0.0),
                     Piece::Atomic(b) => {
                         self.layout_atomic(*b, width, height);
+                        if self.tree.boxes[*b].kind == Kind::Ruby {
+                            let edge = |p: &&Piece| !matches!(p, Piece::Open(_) | Piece::Close(_));
+                            let text = |p: Option<&Piece>| matches!(p, Some(Piece::Text { .. }));
+                            let beside = (text(pending[line_start..i].iter().rev().find(edge)), text(pending[i + 1..].iter().find(edge)));
+                            self.overhang(*b, beside);
+                        }
                         let b = &self.tree.boxes[*b];
                         (b.w + b.margin.h(), 0.0)
                     }
@@ -870,12 +892,27 @@ impl Layout<'_> {
                     line.base = base;
                     line.frags = vec![Frag::Text { owner, x: left - origin.0, y: y + base, w: 0.0, runs: Vec::new() }];
                 }
+                if noted {
+                    let push = self.make_room(&line, &style, &mut room);
+                    line.shift(&mut self.tree.boxes, 0.0, push);
+                    // Odstęp należy do wiersza, żeby kolumny cięły treść między wierszami.
+                    (line.y, line.h, line.base) = (line.y - push, line.h + push, line.base + push);
+                }
                 y += line.h;
                 lines.push(line);
             }
             below.into_iter().for_each(|b| self.tree.boxes[b].y = y);
             first = false;
         }
+        // Dopiski pod ostatnim wierszem też zajmują miejsce.
+        if noted {
+            let below = -room.min(0.0);
+            lines.iter_mut().rev().take(1).for_each(|l| l.h += below);
+            y += below;
+        } else if self.tree.annotated && let Some(l) = lines.last() {
+            self.make_room(l, &style, &mut room);
+        }
+        self.flows.room = room.max(0.0);
         let b = &mut self.tree.boxes[id];
         lines.shrink_to_fit();
         b.lines = lines;
@@ -1088,11 +1125,6 @@ impl Layout<'_> {
         let container = self.tree.boxes[id].style.clone();
         let root = self.fonts.metrics(&spec(&container));
         // Pionowy zasięg wiersza względem jego linii bazowej.
-        let leading = |lh: f32, m: &Metrics| {
-            // Jak w Chrome: górna połowa w dół do pełnego piksela, żeby linia bazowa nie wypadała między pikselami.
-            let above = ((lh - m.ascent - m.descent) / 2.0).floor();
-            (m.ascent + above, lh - m.ascent - above)
-        };
         // W `vertical-lr` pierwszy wiersz jest z lewej, a litery stoją górą w prawo. Liczymy jak zwykle, a na końcu odbijamy wiersz.
         let flipped = container.writing_mode == WritingMode::VerticalLr;
         let over = |e: &Edges| if flipped { e.bottom } else { e.top };

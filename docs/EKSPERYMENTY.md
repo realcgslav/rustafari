@@ -827,6 +827,25 @@ Doszły przy tym:
 
 **Fałszywy alarm:** w trakcie prac artykuł „Rust” z angielskiej Wikipedii spadł z 99,0% do 81,9% elementów bez własnego błędu. Starsze wersje silnika dawały to samo, więc winny był pomiar: dla `monospace` i `Times` Chromium z Flatpaka brało inne fonty niż my. `tools/geometria.py` podaje mu teraz te, które wybiera nasz silnik. Po poprawce: „Rust” 99,1% (wysokość strony 35 726 px wobec 35 725 px), „Polska” 99,5%, MDN 100%, Hacker News 99,3%.
 
+## 70. Ruby i znaki wyróżnienia
+
+Ruby (czytanie nad znakami, `<ruby>` i `<rt>`) wypisywaliśmy dotąd zwykłym tekstem w wierszu, a `text-emphasis` nie było wcale. Oba potrzebne są stronom japońskim i chińskim. Zamiast nowego trybu układu wierszy każda para „podstawa i dopisek” jest pudełkiem w wierszu.
+
+Pierwszy model, w którym dopisek po prostu powiększa wiersz, był zły. Pomiar 16 przypadków w Chromium pokazał inną regułę:
+
+- podstawa i dopisek stykają się ramkami em (z metryk `typo` fontu), a nie górą i dołem liter,
+- wiersz odsuwa się tylko o tyle, ile brakuje po zużyciu wolnego miejsca pod poprzednim wierszem, także w marginesie i w poprzednim akapicie,
+- dopisek szerszy od podstawy zachodzi na tekst obok, najwyżej na pół swojej litery,
+- znaki z `text-emphasis` podlegają dokładnie tej samej regule, więc obsługuje je ten sam kod.
+
+**Wynik:** 109 ze 109 elementów na stronach próbnych w tym samym miejscu co w Chromium. `css-text-decor` 41,9% → **73,7%**, cały CSS 74,3% → **74,8%**.
+
+**Koszt:** strona bez ruby wykonuje tyle samo instrukcji co przed zmianą (694 mln). Wolne miejsce między wierszami liczymy dopiero, gdy na stronie jest jakiś dopisek.
+
+**Czego brakuje:** rozkładania liter dopisku na szerokość podstawy (`ruby-align`), łamania wiersza wewnątrz pary i sprawdzenia na prawdziwej japońskiej stronie. Na tym komputerze nie ma fontów z tymi znakami.
+
+Przy okazji porównanie z Chromium znalazło trzy błędy na Wikipedii: nadmiar szerokości komórki przez kilka kolumn trafiał do złej kolumny, `word-spacing` pomijał twardą spację, a linia bazowa wiersza z obrazkiem wyrównanym do środka była zgadywana. Artykuł „Rust”: 99,1% → 99,5%.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

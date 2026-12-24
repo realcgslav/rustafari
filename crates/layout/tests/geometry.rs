@@ -544,3 +544,17 @@ fn linia_bazowa_wiersza_z_wyrownanym_obrazkiem() {
         &[("a", [0., 0., 800., 44.])],
     );
 }
+
+#[test]
+fn ruby() {
+    // Liczby zmierzone w Chromium: dopisek stoi na ramce em podstawy i podnosi wiersz tylko o tyle, ile brakuje miejsca.
+    let pair = "<ruby>ab<rt id=t>gg</rt></ruby>";
+    let html = |s: &str| format!("<body style='font:20px/20px Arial'>{s}");
+    check(&html(&format!("<p id=a style='margin:0'>{pair}")), &[("a", [0., 0., 800., 29.]), ("t", [0., -1., 22.25, 11.])]);
+    check(&html(&format!("<p id=a style='margin:0'>x<br>{pair}<br>x")), &[("a", [0., 0., 800., 69.])]);
+    // Szeroka interlinia i margines mieszczą dopisek bez ruszania wierszy.
+    check(&html(&format!("<p id=a style='margin:0;line-height:40px'>x<br><span style='line-height:20px'>{pair}</span>")), &[("a", [0., 0., 800., 80.])]);
+    check(&html(&format!("<p style='margin:0'>x<p id=a style='margin:30px 0'>{pair}")), &[("a", [0., 50., 800., 20.])]);
+    check(&html(&format!("<p id=a style='margin:0;ruby-position:under'>x<br>{pair}")), &[("a", [0., 0., 800., 51.])]);
+    check(&html("<p id=a style='margin:0;text-emphasis:circle'>ab<br>cd"), &[("a", [0., 0., 800., 58.])]);
+}

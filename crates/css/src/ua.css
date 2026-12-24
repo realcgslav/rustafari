@@ -100,8 +100,9 @@ meter { inline-size: 5em }
 q::before { content: open-quote }
 q::after { content: close-quote }
 details:not([open]) > :not(summary:first-of-type) { display: none }
-ruby { display: inline }
-rt { font-size: 50% }
+ruby { display: ruby; text-indent: 0 }
+ruby > rt { display: ruby-text }
+rt { font-size: 50%; line-height: normal; text-indent: 0; text-emphasis: none }
 frameset, frame { display: block }
 
 /* Najwyższej warstwy jeszcze nie ma, więc zastępuje ją z-index, a tło pod oknem rysuje cień. */

@@ -326,6 +326,24 @@ impl Style {
                 }
                 out
             }
+            "text-emphasis-style" => match &s.rare.emphasis {
+                Emphasis::None => "none".into(),
+                Emphasis::Text(t) => crate::canon::string(t),
+                Emphasis::Shape { open, shape } => match (open, shape.map(|v| word(EmphasisShape::TABLE, v))) {
+                    (false, None) => "filled".into(),
+                    (true, None) => "open".into(),
+                    (false, Some(v)) => v,
+                    (true, Some(v)) => format!("open {v}"),
+                },
+            },
+            "text-emphasis-color" => color(s.rare.emphasis_color),
+            "text-emphasis" => format!("{} {}", get("text-emphasis-style"), get("text-emphasis-color")),
+            "text-emphasis-position" => match s.rare.emphasis_position {
+                None => "auto".into(),
+                Some((under, false)) => kw(under, "under", "over"),
+                Some((under, true)) => kw(under, "under left", "over left"),
+            },
+            "ruby-position" => kw(s.rare.ruby_under, "under", "over"),
             "text-overflow" => kw(s.ellipsis, "ellipsis", "clip"),
             "line-clamp" | "-webkit-line-clamp" => if s.line_clamp == 0 { "none".into() } else { s.line_clamp.to_string() },
             "flex-direction" => word(FlexDirection::TABLE, s.flex_direction),

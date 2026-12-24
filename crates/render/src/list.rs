@@ -12,11 +12,11 @@ use crate::{
 use rf_css::{
     Color, Len, Style,
     style::{
-        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
+        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Emphasis, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, decoration,
     },
 };
-use rf_layout::{Edges, Frag, Id, Kind, Mark, Piece, Tree, Turn, Widget, grows_back, spec, symbol_size};
+use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Piece, Tree, Turn, Widget, grows_back, spec, symbol_size};
 use rf_text::{Fonts, Run, Spec, Stance};
 use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
@@ -1019,8 +1019,41 @@ impl<'a> Builder<'a> {
         if s.rare.text_stroke > 0.0 {
             self.stroke_text(s, (line_box, line, frag), clip);
         }
+        if s.rare.emphasis != Emphasis::None {
+            self.paint_emphasis(owner, (line_box, line, frag), clip);
+        }
         for d in lines {
             self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::LINE_THROUGH);
+        }
+    }
+
+    /// Znaki z `text-emphasis`, po jednym na środku każdej litery.
+    fn paint_emphasis(&mut self, id: Id, (owner, line, frag): (Id, usize, usize), clip: u32) {
+        let (b, holder) = (&self.tree.boxes[id], &self.tree.boxes[owner]);
+        let (Kind::Text(src), Frag::Text { x, y, w, runs, .. }) = (&b.kind, &holder.lines[line].frags[frag]) else { return };
+        let s = &b.style;
+        let Some(mark) = Emphasized::new(self.fonts, s) else { return };
+        let spec = spec(s);
+        let (up, down) = self.fonts.em_box(&spec);
+        // Dopisek ruby po tej samej stronie stoi bliżej tekstu.
+        let past = self.tree.noted.get(&owner).filter(|n| n.1 != mark.over).map_or(0.0, |n| n.0);
+        let y = if mark.over { y - up - past - mark.em.1 } else { y + down + past + mark.em.0 };
+        let mut centers = Vec::new();
+        if s.rare.text_combine > 0 && spec.stance != Stance::Along {
+            centers.push(x + w / 2.0);
+        } else {
+            for r in runs {
+                for g in r.glyphs.chunk_by(|a, b| a.cluster == b.cluster) {
+                    if src[g[0].cluster as usize..].chars().next().is_some_and(Emphasized::covers) {
+                        centers.push(x + g[0].x + (g.iter().map(|g| g.advance).sum::<f32>() - s.letter_spacing) / 2.0);
+                    }
+                }
+            }
+        }
+        let color = s.rare.emphasis_color.resolve(s.color);
+        let turn = self.tree.turn(owner);
+        for c in centers {
+            self.push(clip, Draw::Glyphs { x: c - mark.width / 2.0, y, size: mark.size, color, runs: mark.runs.clone(), turn });
         }
     }
 

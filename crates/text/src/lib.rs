@@ -478,6 +478,23 @@ impl Fonts {
         m.standing_in(spec.stance)
     }
 
+    /// Ile ramka em, wysoka na rozmiar fontu, sięga nad i pod linię bazową. Od niej odmierzają się dopiski ruby.
+    pub fn em_box(&self, spec: &Spec) -> (f32, f32) {
+        if spec.stance != Stance::Along {
+            return (spec.size / 2.0, spec.size / 2.0);
+        }
+        let m = self.metrics(spec);
+        let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut());
+        let typo = face.and_then(|f| f.guard(|| {
+            let table = f.font().table(swash::tag_from_bytes(b"OS/2"))?;
+            let at = |i: usize| Some(i16::from_be_bytes([*table.get(i)?, *table.get(i + 1)?]) as f32);
+            Some((at(68)?, -at(70)?)).filter(|t| t.0 + t.1 > 0.0)
+        }).flatten());
+        let (up, down) = typo.unwrap_or((m.ascent, m.descent));
+        let up = (spec.size * up / (up + down)).round();
+        (up, spec.size - up)
+    }
+
     /// Szerokość znaku w podstawowym kroju. `None`, gdy krój go nie ma.
     pub fn advance(&self, c: char, spec: &Spec) -> Option<f32> {
         let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).filter(|f| f.has(c))?;
