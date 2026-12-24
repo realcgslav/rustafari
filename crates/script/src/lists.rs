@@ -77,7 +77,8 @@ fn refresh(vm: &mut Vm, o: ObjId) -> usize {
     }
     let version = w.doc(|d| d.version);
     if l.version != version {
-        let root = as_node(vm, l.root).unwrap();
+        // Węzeł mógł przejść do innej strony razem ze swoim obiektem.
+        let Some(root) = as_node(vm, l.root) else { return 0 };
         let nodes = w.doc(|d| compute(d, root, &l.query));
         let l = vm.host_data_mut::<List>(o).unwrap();
         (l.nodes, l.version) = (nodes, version);
@@ -384,7 +385,11 @@ fn supports(vm: &mut Vm, a: Args) -> R {
         return Err(vm.type_error("Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens."));
     }
     let t = crate::world::arg_text(vm, &a, 0, "supports")?;
-    Ok(matches!(&*t.to_ascii_lowercase(), "stylesheet" | "alternate" | "icon" | "noopener" | "noreferrer").into())
+    let known: &[&str] = match attr {
+        "rel" => &["stylesheet", "alternate", "icon", "noopener", "noreferrer"],
+        _ => &["allow-scripts", "allow-same-origin", "allow-forms", "allow-popups", "allow-top-navigation", "allow-top-navigation-by-user-activation"],
+    };
+    Ok(known.contains(&&*t.to_ascii_lowercase()).into())
 }
 
 fn token_length(vm: &mut Vm, a: Args) -> R {

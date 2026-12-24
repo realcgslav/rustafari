@@ -1,8 +1,11 @@
 //! Granica między skryptami a stroną. Silnik strony daje to, czego skrypt nie policzy sam: układ, sieć i nawigację.
 
 use rf_dom::{Document, NodeId};
+use rf_css::Style;
 use rf_net::{Response, Url};
-use std::any::Any;
+use rf_render::{Picture, Surface};
+use rf_text::Fonts;
+use std::{cell::RefCell, rc::Rc};
 
 /// Zmiana drzewa, po której strona może wymagać przeliczenia.
 #[derive(Clone, Debug)]
@@ -69,16 +72,90 @@ pub enum Note {
     Scroll(Option<NodeId>),
     /// Zasób elementu (obraz, arkusz) przyszedł albo się nie udał.
     Resource { node: NodeId, ok: bool },
+    /// Przyszedł font albo minął czas czekania na niego.
+    Fonts,
     /// Użytkownik skończył zmieniać pole.
     Changed(NodeId),
     /// Zaczęło się albo skończyło przejście lub animacja.
     Motion(rf_css::motion::Event),
 }
 
+/// Miejsce na stronę: okno karty albo ramka. Trwa dłużej niż strony, które się w nim zmieniają.
+pub trait Frame {
+    fn id(&self) -> u64;
+    /// Strona, która jest tu teraz.
+    fn page(&self) -> Shared;
+    fn parent(&self) -> Option<Rc<dyn Frame>>;
+    /// Element strony nadrzędnej, w którym leży ramka.
+    fn element(&self) -> Option<NodeId>;
+    fn children(&self) -> Vec<Rc<dyn Frame>>;
+    fn name(&self) -> String;
+    fn rename(&self, name: &str);
+    /// Przejście, o które prosi strona `from`. Zwraca, czy jej wolno.
+    fn go(&self, url: Url, replace: bool, from: &Shared) -> bool;
+    /// Zastępuje stronę treścią od skryptu strony `from`. Bez adresu zostaje dotychczasowy.
+    fn write(&self, html: String, url: Option<Url>, from: &Shared);
+    /// Czy ramkę usunięto ze strony.
+    fn closed(&self) -> bool;
+    fn focus(&self);
+}
+
+/// Ramka o podanej nazwie widziana z ramki `from`: słowa `_self`, `_parent` i `_top`, potem ramki wewnątrz niej
+/// i wreszcie całe drzewo.
+pub fn find_frame(from: Rc<dyn Frame>, name: &str) -> Option<Rc<dyn Frame>> {
+    let top = || std::iter::successors(Some(from.clone()), |f| f.parent()).last();
+    match &*name.to_ascii_lowercase() {
+        "" | "_self" => return Some(from),
+        "_parent" => return from.parent().or(Some(from)),
+        "_top" => return top(),
+        _ => {}
+    }
+    fn within(f: Rc<dyn Frame>, name: &str) -> Option<Rc<dyn Frame>> {
+        if f.name() == name { Some(f) } else { f.children().into_iter().find_map(|c| within(c, name)) }
+    }
+    within(from.clone(), name).or_else(|| within(top()?, name))
+}
+
+/// Strona, do której skrypty innych stron też mają dostęp.
+pub type Shared = Rc<RefCell<dyn Host>>;
+
 /// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
 pub trait Host {
-    /// Zamienia miejscami stronę w środku z podaną. Poza zadaniem skryptu w środku leży pusta atrapa.
-    fn swap(&mut self, page: &mut dyn Any);
+    /// Ramka strony. `None`, gdy strony nie ma już na ekranie.
+    fn frame(&self) -> Option<Rc<dyn Frame>> {
+        None
+    }
+    /// Pochodzenie: serwer albo niepowtarzalna nazwa strony, która do żadnego nie należy.
+    fn origin(&self) -> Rc<str> {
+        self.url().origin().into()
+    }
+    /// Adres, od którego zależy dostęp do ciasteczek i pamięci. Pusta ramka ma go po stronie, która ją założyła.
+    fn site(&self) -> Url {
+        self.url().clone()
+    }
+    /// Nazwa miejsca na `localStorage`. `None`, gdy strona nie może nic zapisywać.
+    fn place(&self) -> Option<String> {
+        self.url().is_http().then(|| self.url().origin())
+    }
+    /// Środowisko skryptów strony, jeśli już powstało.
+    fn runtime(&self) -> Option<crate::Runtime> {
+        None
+    }
+    fn set_runtime(&mut self, _: crate::Runtime) {}
+    /// Czy `sandbox` pozwala stronie na skrypty.
+    fn scripting(&self) -> bool {
+        true
+    }
+    /// Ramka w elemencie `<iframe>`, `<object>` albo `<embed>`.
+    fn child(&self, _: NodeId) -> Option<Rc<dyn Frame>> {
+        None
+    }
+    /// Element trafił do dokumentu albo zmienił się jego atrybut `attr`. Zwraca, czy pusta strona jest gotowa od razu.
+    fn embed(&mut self, _: NodeId, _attr: Option<&str>) -> bool {
+        false
+    }
+    /// Element zniknął z dokumentu razem ze swoją stroną.
+    fn unembed(&mut self, _: NodeId) {}
     fn doc(&self) -> &Document;
     fn doc_mut(&mut self) -> &mut Document;
     fn changed(&mut self, change: Change);
@@ -110,6 +187,30 @@ pub trait Host {
     fn flush(&mut self);
     /// Stan obrazu `<img>`: `None`, gdy jeszcze nie przyszedł, a zerowy rozmiar, gdy się nie udał.
     fn image(&self, n: NodeId) -> Option<(f32, f32)>;
+    /// Powierzchnia, na której rysuje element `<canvas>`.
+    fn set_surface(&mut self, _: NodeId, _: Rc<Surface>) {}
+    /// Powierzchnia elementu wygląda inaczej niż w ostatniej klatce.
+    fn surface_drawn(&mut self, _: NodeId) {}
+    /// Pobrany obraz elementu i to, czy strona może czytać jego piksele.
+    fn picture(&mut self, _: NodeId) -> Option<(Picture, bool)> {
+        None
+    }
+    /// Obraz z treści pliku.
+    fn open(&self, _file: Vec<u8>) -> Option<Picture> {
+        None
+    }
+    /// Plik podanego typu z pikseli RGBA i typ, który naprawdę powstał.
+    fn encode(&self, _kind: &str, _quality: Option<f32>, _size: (u32, u32), _rgba: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
+        None
+    }
+    fn fonts(&mut self) -> Option<Rc<Fonts>> {
+        None
+    }
+    /// Pobiera fonty, których zabrakło przy ostatnim składaniu tekstu.
+    fn want_fonts(&mut self) {}
+    fn style(&mut self, _: NodeId) -> Option<Rc<Style>> {
+        None
+    }
     /// Zmienia treść arkusza należącego do elementu. Używa tego CSSOM.
     fn set_sheet(&mut self, owner: NodeId, css: String);
     fn sheet(&self, owner: NodeId) -> Option<String>;

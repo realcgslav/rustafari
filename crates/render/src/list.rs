@@ -131,6 +131,10 @@ pub struct List {
     pub background: Color,
     /// Czy strona używa `mix-blend-mode`, a sama nie ma koloru tła.
     pub(crate) bare: bool,
+    /// Czy są tu płótna albo ramki, których zawartość zmienia się bez zmiany listy.
+    pub(crate) fluid: bool,
+    /// Czy kolor tła podała sama strona.
+    pub(crate) backed: bool,
     /// Czy macierze grup zależą od siebie nawzajem, bo strona używa trzeciego wymiaru albo kolumn.
     bound: bool,
     /// Inny dla każdej listy i po każdym przewinięciu.
@@ -237,7 +241,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, cli
         images,
         replaced,
         clips,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
         outer_line: HashMap::new(),
@@ -281,7 +285,8 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, cli
         b.list.background = Some(color(id)).filter(|c| c.a > 0).unwrap_or(b.list.background);
         b.canvas = Some(id);
     }
-    b.list.bare = b.blends && source.is_none_or(|id| color(id).a == 0);
+    b.list.backed = source.is_some_and(|id| color(id).a > 0);
+    b.list.bare = b.blends && !b.list.backed;
     // `overflow` strony pochodzi z `<html>`, a gdy ten go nie ustawia, z `<body>`.
     b.page = [root].into_iter().chain(body).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
@@ -615,6 +620,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
+        self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_), .. });
         self.list.items.push(Item { clip, draw });
     }
 
@@ -1338,7 +1344,7 @@ impl<'a> Builder<'a> {
         } else if b.node.is_some() {
             self.paint_widget(b.widget, shape, clip, &style);
         }
-        if b.kind == Kind::Replaced
+        if b.kind == Kind::Replaced && !style.rare.contain.skip
             && let Some(picture) = (self.replaced)(id)
         {
             let area = self.shape_in(id, BgBox::Content, rect);

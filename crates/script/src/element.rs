@@ -5,7 +5,7 @@ use crate::{
     iface::{self, Attr, Method},
     lists::{self, Query},
     mutate, node, serialize,
-    world::{R, arg_node, arg_opt, arg_text, as_node, dom_err, opt_text, part, this_element, this_node, world, wrap, wrap_opt},
+    world::{R, arg_opt, arg_taken, arg_text, as_node, dom_err, opt_text, part, this_element, this_node, world, wrap, wrap_opt},
 };
 use rf_css::State;
 use rf_dom::{Document, NodeData, NodeId, Ns};
@@ -666,7 +666,7 @@ fn adjacent_text(vm: &mut Vm, a: Args) -> R {
 fn adjacent_element(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     let place = arg_text(vm, &a, 0, "insertAdjacentElement' on 'Element")?;
-    let new = arg_node(vm, &a, 1, "insertAdjacentElement' on 'Element")?;
+    let new = arg_taken(vm, &a, 1, "insertAdjacentElement' on 'Element")?;
     let r = adjacent(vm, n, &place, |_, _| Ok(new))?;
     Ok(wrap_opt(vm, r))
 }

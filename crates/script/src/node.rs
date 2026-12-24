@@ -1,11 +1,11 @@
 //! `Node`, `CharacterData`, `Text` oraz wspólne metody rodziców i dzieci.
 
 use crate::{
-    element,
+    element, frames,
     iface::{self, Attr, Method},
     lists::{self, Query},
     mutate,
-    world::{R, World, arg_node, arg_opt, arg_text, as_node, dom_err, opt_text, this_node, world, wrap, wrap_opt},
+    world::{R, World, arg_node, arg_opt, arg_taken, arg_text, as_node, dom_err, opt_text, this_node, world, wrap, wrap_opt},
 };
 use rf_css::{State, selector::Selector};
 use rf_dom::{Document, NodeData, NodeId, Ns};
@@ -387,6 +387,10 @@ pub(crate) fn precedes(d: &Document, a: NodeId, b: NodeId) -> bool {
 
 fn compare(vm: &mut Vm, a: Args) -> R {
     let n = this_node(vm, &a)?;
+    let other = a.at(vm, 0);
+    if as_node(vm, other).is_none() && frames::is_node(vm, other) {
+        return Ok(Value::int(1 | 32 | 4));
+    }
     let o = arg_node(vm, &a, 0, "compareDocumentPosition")?;
     Ok(Value::int(world(vm).doc(|d| {
         if n == o {
@@ -411,7 +415,7 @@ fn contains(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
     match as_node(vm, v) {
         Some(o) => Ok(world(vm).doc(|d| d.contains(n, o)).into()),
-        None if v.is_null() || v.is_undefined() || element::is_attr(vm, v) => Ok(false.into()),
+        None if v.is_null() || v.is_undefined() || element::is_attr(vm, v) || frames::is_node(vm, v) => Ok(false.into()),
         None => Err(vm.type_error("Failed to execute 'contains' on 'Node': parameter 1 is not of type 'Node'.")),
     }
 }
@@ -486,7 +490,7 @@ fn lookup_prefix(vm: &mut Vm, a: Args) -> R {
 
 fn append_child(vm: &mut Vm, a: Args) -> R {
     let p = this_node(vm, &a)?;
-    let n = arg_node(vm, &a, 0, "appendChild' on 'Node")?;
+    let n = arg_taken(vm, &a, 0, "appendChild' on 'Node")?;
     mutate::insert(vm, p, n, None)?;
     Ok(a.at(vm, 0))
 }
@@ -494,7 +498,7 @@ fn append_child(vm: &mut Vm, a: Args) -> R {
 fn insert_before(vm: &mut Vm, a: Args) -> R {
     let p = this_node(vm, &a)?;
     vm.need_args(&a, 2, "insertBefore' on 'Node")?;
-    let n = arg_node(vm, &a, 0, "insertBefore' on 'Node")?;
+    let n = arg_taken(vm, &a, 0, "insertBefore' on 'Node")?;
     let b = a.at(vm, 1);
     let b = if b.is_null() || b.is_undefined() { None } else { Some(arg_node(vm, &a, 1, "insertBefore' on 'Node")?) };
     mutate::insert(vm, p, n, b)?;
@@ -503,7 +507,7 @@ fn insert_before(vm: &mut Vm, a: Args) -> R {
 
 fn replace_child(vm: &mut Vm, a: Args) -> R {
     let p = this_node(vm, &a)?;
-    let n = arg_node(vm, &a, 0, "replaceChild' on 'Node")?;
+    let n = arg_taken(vm, &a, 0, "replaceChild' on 'Node")?;
     let old = arg_node(vm, &a, 1, "replaceChild' on 'Node")?;
     mutate::replace(vm, p, n, old)?;
     Ok(a.at(vm, 1))

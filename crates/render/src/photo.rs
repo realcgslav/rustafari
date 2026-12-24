@@ -94,7 +94,7 @@ impl Photo {
     }
 }
 
-fn half(p: &Pixels) -> Pixels {
+pub(crate) fn half(p: &Pixels) -> Pixels {
     let (w, h) = (p.w / 2, p.h / 2);
     let at = |x: u32, y: u32| p.data[(y * p.w + x) as usize];
     let data = (0..h)

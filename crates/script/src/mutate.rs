@@ -1,7 +1,7 @@
 //! Zmiany drzewa. Każda przechodzi tędy, więc obserwatory, własne elementy, skrypty i układ widzą to samo.
 
 use crate::{
-    chunks, events,
+    chunks, events, frames,
     host::{Change, Note},
     lists, scripts,
     world::{R, as_node, dom_err, top, world, wrap, wrap_opt},
@@ -45,6 +45,10 @@ impl Observers {
 
 /// `$.observe(obserwator, funkcja, węzeł, flagi, filtr)`.
 pub(crate) fn observe(vm: &mut Vm, a: Args) -> R {
+    let target = a.at(vm, 2);
+    if as_node(vm, target).is_none() && frames::is_node(vm, target) {
+        return frames::at_node(vm, target, |vm| observe(vm, a));
+    }
     let (Some(observer), Some(node)) = (a.at(vm, 0).as_obj(), as_node(vm, a.at(vm, 2))) else { return Ok(Value::UNDEFINED) };
     let (callback, flags, filter) = (a.at(vm, 1), a.at(vm, 3).as_int().unwrap_or(0), a.at(vm, 4));
     let filter = if filter.is_undefined() {
@@ -67,19 +71,21 @@ pub(crate) fn observe(vm: &mut Vm, a: Args) -> R {
 
 pub(crate) fn unobserve(vm: &mut Vm, a: Args) -> R {
     let observer = a.at(vm, 0).as_obj();
-    let w = world(vm);
-    let mut o = w.observers.borrow_mut();
-    o.list.retain(|x| Some(x.observer) != observer);
-    o.gone.values_mut().for_each(|l| l.retain(|x| Some(x.observer) != observer));
-    o.pending.retain(|p| Some(p.0) != observer);
+    // Obserwator może patrzeć też na strony w ramkach.
+    for w in frames::all(vm) {
+        let mut o = w.observers.borrow_mut();
+        o.list.retain(|x| Some(x.observer) != observer);
+        o.gone.values_mut().for_each(|l| l.retain(|x| Some(x.observer) != observer));
+        o.pending.retain(|p| Some(p.0) != observer);
+    }
     Ok(Value::UNDEFINED)
 }
 
 pub(crate) fn take_records(vm: &mut Vm, a: Args) -> R {
     let observer = a.at(vm, 0).as_obj();
-    let w = world(vm);
-    let list = w.observers.borrow_mut().pending.iter_mut().find(|p| Some(p.0) == observer).map(|p| std::mem::take(&mut p.2));
-    Ok(vm.array(list.unwrap_or_default()).into())
+    let take = |w: &crate::world::World| w.observers.borrow_mut().pending.iter_mut().find(|p| Some(p.0) == observer).map(|p| std::mem::take(&mut p.2));
+    let list: Vec<Value> = frames::all(vm).filter_map(|w| take(&w)).flatten().collect();
+    Ok(vm.array(list).into())
 }
 
 /// Szczegóły zapisu zależne od rodzaju zmiany.
@@ -610,6 +616,7 @@ fn joined(vm: &mut Vm, list: &[NodeId]) -> R<()> {
     let w = world(vm);
     let custom = !w.reactions.borrow().defs.is_empty();
     let mut special = Vec::new();
+    let mut hosts = Vec::new();
     let mut elements = Vec::new();
     w.doc(|d| {
         for &root in list {
@@ -619,6 +626,9 @@ fn joined(vm: &mut Vm, list: &[NodeId]) -> R<()> {
                 }
                 if notable(d, n) {
                     special.push(n);
+                }
+                if frames::is_host(d, n) {
+                    hosts.push(n);
                 }
                 if custom {
                     elements.push(n);
@@ -643,6 +653,12 @@ fn joined(vm: &mut Vm, list: &[NodeId]) -> R<()> {
             scripts::prepare(vm, n)?;
         }
     }
+    for n in hosts {
+        // Zdarzenie poprzedniej ramki mogło wyjąć następną.
+        if w.doc(|d| d.is_connected(n)) {
+            frames::embed(vm, n, None)?;
+        }
+    }
     Ok(())
 }
 
@@ -651,6 +667,10 @@ pub(crate) fn parsed(vm: &mut Vm, nodes: Vec<NodeId>) -> R<()> {
     let w = world(vm);
     let watched = !w.observers.borrow().list.is_empty();
     let custom = !w.reactions.borrow().defs.is_empty();
+    let hosts: Vec<NodeId> = w.doc(|d| nodes.iter().copied().filter(|&n| frames::is_host(d, n) && d.is_connected(n)).collect());
+    for n in hosts {
+        frames::embed(vm, n, None)?;
+    }
     if !watched && !custom {
         return Ok(());
     }
@@ -697,6 +717,10 @@ fn take(vm: &mut Vm, n: NodeId, tell: bool) -> R<()> {
     let sheets = w.doc(|d| std::iter::once(n).chain(d.all_descendants(n)).any(|n| notable(d, n) && d.tag(n) != Some("script")));
     if sheets || w.doc(|d| d.is_html(parent, "style")) {
         w.changed(Change::Sheets);
+    }
+    if w.framed.get() {
+        let hosts: Vec<NodeId> = w.doc(|d| std::iter::once(n).chain(d.all_descendants(n)).filter(|&n| frames::is_host(d, n)).collect());
+        hosts.into_iter().for_each(|n| w.host.borrow_mut().unembed(n));
     }
     let gone = |f: Option<NodeId>| f.is_some_and(|f| !w.doc(|d| d.is_connected(f)));
     let focus = w.host.borrow().focus();
@@ -759,7 +783,9 @@ pub(crate) fn set_attr_full(vm: &mut Vm, n: NodeId, ns: Option<&str>, name: &str
     match (&*tag, name) {
         ("link", "href" | "rel" | "media" | "disabled" | "type") | ("style", "media" | "type") | ("base", "href") if page => w.changed(Change::Sheets),
         ("script", "src") if value.is_some() && w.doc(|d| d.is_connected(n)) => scripts::prepare(vm, n)?,
-        ("img", "src" | "srcset") => scripts::image_changed(vm, n),
+        ("iframe" | "frame", "src" | "srcdoc" | "name" | "sandbox" | "loading" | "scrolling") | ("object", "data" | "type" | "name") | ("embed", "src" | "type" | "name") if w.doc(|d| d.is_connected(n)) => frames::embed(vm, n, Some(name))?,
+        ("canvas", "width" | "height") => crate::canvas::resized(vm, n),
+        ("img", "src" | "srcset" | "crossorigin") => scripts::image_changed(vm, n),
         _ => {}
     }
     flush(vm)
@@ -786,7 +812,7 @@ pub(crate) fn gather(vm: &mut Vm, a: &Args, owner: NodeId) -> R<Option<NodeId>> 
     let w = world(vm);
     let mut nodes = Vec::new();
     for v in a.rest(vm, 0) {
-        nodes.push(match as_node(vm, v) {
+        nodes.push(match frames::take_in(vm, v)? {
             Some(n) => n,
             None => {
                 let s = vm.to_text(v)?;

@@ -158,7 +158,7 @@ fn collect(at: &Path, root: &Path, out: &mut Vec<(String, Vec<Reference>)>) {
 }
 
 fn check(port: u16, path: &str, refs: &[Reference], tools: &(Fonts, Loader), turn: &mut u64, dump: Option<&Path>) -> Outcome {
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/{path}")).unwrap();
+    let url = Url::parse(&format!("http://{}:{port}/{path}", server::HOST)).unwrap();
     let Some(test) = draw(&url, tools, turn) else { return Outcome::Late };
     // Zgodność z którymkolwiek wzorcem wystarcza, ale każda niezgodność wymagana musi zajść.
     let compare = |r: &Reference| {

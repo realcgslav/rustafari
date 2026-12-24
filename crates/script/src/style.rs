@@ -1,6 +1,7 @@
 //! `CSSStyleDeclaration`: atrybut `style`, wartości obliczone i deklaracje reguł.
 
 use crate::{
+    frames,
     iface::{self, Attr, Method},
     mutate,
     world::{R, arg_text, as_node, dom_err, part, this_element, world, wrap},
@@ -517,6 +518,9 @@ pub(crate) fn set_inline(vm: &mut Vm, a: Args) -> R {
 /// `getComputedStyle(element, pseudo)`.
 pub(crate) fn get_computed(vm: &mut Vm, a: Args) -> R {
     let el = a.at(vm, 0);
+    if as_node(vm, el).is_none() && frames::is_node(vm, el) {
+        return frames::at_node(vm, el, |vm| get_computed(vm, a));
+    }
     let Some(n) = as_node(vm, el).filter(|&n| world(vm).doc(|d| d.element_name(n).is_some())) else {
         return Err(vm.type_error("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."));
     };

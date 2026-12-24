@@ -3,8 +3,13 @@
 use rf_css::State;
 use rf_dom::{Document, NodeId};
 use rf_net::{Response, Url};
-use rf_script::{Change, Fetch, Host, Metrics, Note, Runtime, Travel};
-use std::{any::Any, collections::HashMap, time::Duration};
+use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Note, Runtime, Shared, Travel};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
 /// Strona w pamięci: dokument, fokus i odpowiedzi serwera.
 struct Page {
@@ -17,34 +22,73 @@ struct Page {
     changes: Vec<String>,
     cookies: Vec<String>,
     motion: rf_css::motion::Handle,
+    window: Weak<Window>,
+    run: Option<Runtime>,
+}
+
+/// Okno karty bez ramek.
+struct Window(Weak<RefCell<Page>>);
+
+impl Frame for Window {
+    fn id(&self) -> u64 {
+        1
+    }
+    fn page(&self) -> Shared {
+        self.0.upgrade().unwrap()
+    }
+    fn parent(&self) -> Option<Rc<dyn Frame>> {
+        None
+    }
+    fn element(&self) -> Option<NodeId> {
+        None
+    }
+    fn children(&self) -> Vec<Rc<dyn Frame>> {
+        vec![]
+    }
+    fn name(&self) -> String {
+        String::new()
+    }
+    fn rename(&self, _: &str) {}
+    fn go(&self, _: Url, _: bool, _: &Shared) -> bool {
+        true
+    }
+    fn write(&self, _: String, _: Option<Url>, _: &Shared) {}
+    fn closed(&self) -> bool {
+        false
+    }
+    fn focus(&self) {}
 }
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default() }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None }
     }
 }
 
-struct Stub(Page);
-
-impl Host for Stub {
-    fn swap(&mut self, page: &mut dyn Any) {
-        std::mem::swap(&mut self.0, page.downcast_mut().unwrap());
+impl Host for Page {
+    fn frame(&self) -> Option<Rc<dyn Frame>> {
+        Some(self.window.upgrade()?)
+    }
+    fn runtime(&self) -> Option<Runtime> {
+        self.run.clone()
+    }
+    fn set_runtime(&mut self, r: Runtime) {
+        self.run = Some(r);
     }
     fn doc(&self) -> &Document {
-        &self.0.doc
+        &self.doc
     }
     fn doc_mut(&mut self) -> &mut Document {
-        &mut self.0.doc
+        &mut self.doc
     }
     fn changed(&mut self, c: Change) {
-        self.0.changes.push(format!("{c:?}"));
+        self.changes.push(format!("{c:?}"));
     }
     fn url(&self) -> &Url {
-        &self.0.url
+        &self.url
     }
     fn base(&self) -> &Url {
-        &self.0.url
+        &self.url
     }
     fn referrer(&self) -> String {
         String::new()
@@ -62,7 +106,7 @@ impl Host for Stub {
         (0.0, 0.0)
     }
     fn scroll_to(&mut self, target: Option<NodeId>, _: (f32, f32)) {
-        self.0.notes.push(Note::Scroll(target));
+        self.notes.push(Note::Scroll(target));
     }
     fn reveal(&mut self, _: NodeId) {}
     fn extent(&mut self) -> (f32, f32) {
@@ -84,45 +128,45 @@ impl Host for Stub {
         true
     }
     fn motion(&self) -> rf_css::motion::Handle {
-        self.0.motion.clone()
+        self.motion.clone()
     }
     fn flush(&mut self) {}
     fn image(&self, _: NodeId) -> Option<(f32, f32)> {
         None
     }
     fn set_sheet(&mut self, _: NodeId, css: String) {
-        self.0.changes.push(css);
+        self.changes.push(css);
     }
     fn sheet(&self, owner: NodeId) -> Option<String> {
-        Some(self.0.doc.text_content(owner))
+        Some(self.doc.text_content(owner))
     }
     fn adopt(&mut self, _: NodeId, css: String) {
-        self.0.changes.push(css);
+        self.changes.push(css);
     }
     fn state(&self) -> State {
-        State { focus: self.0.focus, ..State::default() }
+        State { focus: self.focus, ..State::default() }
     }
     fn focus(&self) -> Option<NodeId> {
-        self.0.focus
+        self.focus
     }
     fn set_focus(&mut self, to: Option<NodeId>) {
-        let from = std::mem::replace(&mut self.0.focus, to);
+        let from = std::mem::replace(&mut self.focus, to);
         if from != to {
-            self.0.notes.push(Note::Focus { from, to });
+            self.notes.push(Note::Focus { from, to });
         }
     }
     fn set_value(&mut self, n: NodeId, v: &str) {
-        self.0.doc.set_value(n, v.into());
+        self.doc.set_value(n, v.into());
     }
     fn set_checked(&mut self, n: NodeId, on: bool) {
-        self.0.doc.set_checked(n, on);
+        self.doc.set_checked(n, on);
     }
     fn selection(&self, _: NodeId) -> (usize, usize) {
         (0, 0)
     }
     fn set_selection(&mut self, _: NodeId, _: usize, _: usize) {}
     fn notes(&mut self) -> Vec<Note> {
-        std::mem::take(&mut self.0.notes)
+        std::mem::take(&mut self.notes)
     }
     fn want_image(&mut self, _: NodeId) {}
     fn follow(&mut self, _: NodeId) -> Option<Url> {
@@ -130,22 +174,22 @@ impl Host for Stub {
     }
     fn reset(&mut self, _: NodeId) {}
     fn fetch(&mut self, f: Fetch) {
-        self.0.fetches.push(f);
+        self.fetches.push(f);
     }
     fn abort(&mut self, id: u64) {
-        self.0.fetches.retain(|f| f.id != id);
+        self.fetches.retain(|f| f.id != id);
     }
     fn travel(&mut self, t: Travel) {
         if let Travel::State { url, .. } = &t {
-            self.0.url = url.clone();
+            self.url = url.clone();
         }
-        self.0.travels.push(t);
+        self.travels.push(t);
     }
     fn cookies(&self) -> String {
-        self.0.cookies.join("; ")
+        self.cookies.join("; ")
     }
     fn set_cookie(&mut self, s: &str) {
-        self.0.cookies.push(s.split(';').next().unwrap().to_owned());
+        self.cookies.push(s.split(';').next().unwrap().to_owned());
     }
     fn tab(&self) -> u64 {
         1
@@ -164,23 +208,32 @@ impl Host for Stub {
     }
 }
 
+/// Strona razem z tym, co ją trzyma przy życiu.
+struct Tab {
+    run: Runtime,
+    page: Rc<RefCell<Page>>,
+    agent: Rc<Agent>,
+    _window: Rc<Window>,
+}
+
 /// Wczytuje stronę do końca. Serwer zna pliki z `files`; reszta to 404.
-fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
-    let mut page = Page::new();
-    let mut run = Runtime::new(Box::new(Stub(Page::new())), false);
-    run.open(&mut page, html);
+fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
+    let page = Rc::new(RefCell::new(Page::new()));
+    let window = Rc::new(Window(Rc::downgrade(&page)));
+    page.borrow_mut().window = Rc::downgrade(&window);
+    let agent = Agent::new(false);
+    agent.attach(page.clone());
+    let run = page.borrow().run.clone().unwrap();
+    run.open(html);
     for _ in 0..2000 {
-        let wait = run.work(&mut page, Duration::from_millis(50));
+        let wait = run.work(Duration::from_millis(50));
         if run.wants_frame() {
-            let now = run.clock();
-            run.frame(&mut page, now);
+            run.frame(run.clock());
         }
-        let steps: Vec<i32> = page.travels.iter().filter_map(|t| if let Travel::Step(n) = t { Some(*n) } else { None }).collect();
-        page.travels.retain(|t| !matches!(t, Travel::Step(_)));
-        steps.iter().for_each(|&n| {
-            run.step(&mut page, n);
-        });
-        let all = std::mem::take(&mut page.fetches);
+        let steps: Vec<i32> = page.borrow().travels.iter().filter_map(|t| if let Travel::Step(n) = t { Some(*n) } else { None }).collect();
+        page.borrow_mut().travels.retain(|t| !matches!(t, Travel::Step(_)));
+        steps.iter().for_each(|&n| _ = run.step(n));
+        let all = std::mem::take(&mut page.borrow_mut().fetches);
         let quiet = all.is_empty() && steps.is_empty();
         // Odpowiedzi przychodzą w odwrotnej kolejności, żeby wykryć błędy szeregowania.
         for f in all.into_iter().rev() {
@@ -195,7 +248,7 @@ fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
                 }
                 None => Ok(Response { url: f.url, status: 404, headers: vec![], body: Vec::new().into() }),
             };
-            run.deliver(&mut page, f.id, reply);
+            run.deliver(f.id, reply);
         }
         match wait {
             None if quiet && !run.wants_frame() => break,
@@ -203,7 +256,7 @@ fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
             None => {}
         }
     }
-    (run, page)
+    Tab { run, page, agent, _window: window }
 }
 
 /// Funkcje sprawdzające. Wyniki czyta test.
@@ -226,13 +279,13 @@ fn strony() {
         let mut parts = src.split("\n=== ");
         let html = parts.next().unwrap().replacen("<!doctype html>", &format!("<!doctype html>{CHECK}"), 1);
         let files = parts.filter_map(|p| p.split_once('\n')).map(|(k, v)| (k, v.trim_end().to_owned())).collect();
-        let (mut run, mut page) = load(&html, &files);
+        let t = load(&html, &files);
         let name = path.file_name().unwrap().to_string_lossy();
-        let log: Vec<_> = run.take_log().into_iter().filter(|l| !(l.contains("celowy") || l.contains("brak"))).collect();
+        let log: Vec<_> = t.run.take_log().into_iter().filter(|l| !(l.contains("celowy") || l.contains("brak"))).collect();
         if !log.is_empty() {
             bad += &format!("{name}: konsola\n  {}\n", log.join("\n  "));
         }
-        let out = run.eval(&mut page, "done ? results.join('\\n  ') : 'nic nie sprawdzono'").unwrap_or_else(|e| e);
+        let out = t.run.eval("done ? results.join('\\n  ') : 'nic nie sprawdzono'").unwrap_or_else(|e| e);
         if !out.is_empty() {
             bad += &format!("{name}:\n  {out}\n");
         }
@@ -242,30 +295,30 @@ fn strony() {
 
 #[test]
 fn petla_bez_konca_nie_zawiesza_karty() {
-    let (mut run, mut page) = load("<p>a<script>for(;;);</script><p>b", &HashMap::new());
-    assert!(run.take_log()[0].contains("przerwano"));
-    assert_eq!(run.eval(&mut page, "document.querySelectorAll('p').length"), Ok("2".into()));
+    let t = load("<p>a<script>for(;;);</script><p>b", &HashMap::new());
+    assert!(t.run.take_log()[0].contains("przerwano"));
+    assert_eq!(t.run.eval("document.querySelectorAll('p').length"), Ok("2".into()));
 }
 
 #[test]
 fn usuniete_wezly_oddaja_pamiec() {
-    let (mut run, mut page) = load("<div id=a></div><script>var a = document.getElementById('a'), keep = document.createElement('b'); keep.append('x');</script>", &HashMap::new());
+    let t = load("<div id=a></div><script>var a = document.getElementById('a'), keep = document.createElement('b'); keep.append('x');</script>", &HashMap::new());
     let mut most = 0;
     for _ in 0..40 {
-        run.eval(&mut page, "for (let i = 0; i < 1000; i++) { a.innerHTML = '<p><b>tekst</b></p>'; a.firstChild.firstChild; } 1").unwrap();
-        run.tidy(&mut page);
-        most = most.max(page.doc.slots_used());
+        t.run.eval("for (let i = 0; i < 1000; i++) { a.innerHTML = '<p><b>tekst</b></p>'; a.firstChild.firstChild; } 1").unwrap();
+        t.run.tidy();
+        most = most.max(t.page.borrow().doc.slots_used());
     }
     assert!(most < 30_000, "dokument urósł do {most} węzłów");
-    assert_eq!(run.eval(&mut page, "keep.outerHTML + a.innerHTML"), Ok("<b>x</b><p><b>tekst</b></p>".into()));
+    assert_eq!(t.run.eval("keep.outerHTML + a.innerHTML"), Ok("<b>x</b><p><b>tekst</b></p>".into()));
 }
 
 /// Zadania bez pętli i wywołań nie mijają punktu bezpiecznego w interpreterze, więc śmieci sprząta się między nimi.
 #[test]
 fn krotkie_zadania_oddaja_pamiec() {
-    let (mut run, mut page) = load("<script>var a</script>", &HashMap::new());
+    let t = load("<script>var a</script>", &HashMap::new());
     for _ in 0..30_000 {
-        run.eval(&mut page, "a = [1, 2, 3, 4, { b: [5, 6, 7, 8] }]; 1").unwrap();
+        t.run.eval("a = [1, 2, 3, 4, { b: [5, 6, 7, 8] }]; 1").unwrap();
     }
-    assert!(run.heap_bytes() < 40 << 20, "sterta urosła do {} MB", run.heap_bytes() >> 20);
+    assert!(t.agent.heap_bytes() < 40 << 20, "sterta urosła do {} MB", t.agent.heap_bytes() >> 20);
 }

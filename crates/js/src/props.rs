@@ -62,6 +62,14 @@ impl Vm {
             _ => false,
         }
     }
+    /// Wykonuje `f` w realmie, z którego pochodzi obiekt gospodarza.
+    fn at_home<T>(&mut self, o: ObjId, f: impl FnOnce(&mut Vm) -> T) -> T {
+        let old = self.realm;
+        self.realm = self.home_realm(o).unwrap_or(old);
+        let out = f(self);
+        self.realm = old;
+        out
+    }
     pub(crate) fn root(&mut self, v: Value) {
         self.heap.temp.push(v);
     }
@@ -166,7 +174,7 @@ impl Vm {
                         None => true,
                     }
                 };
-                if visible && let Some(v) = class.get(self, o, key)? {
+                if visible && let Some(v) = self.at_home(o, |vm| class.get(vm, o, key))? {
                     self.root(v);
                     let e = if key.as_index().is_some() || class.names_enumerable() { E } else { 0 };
                     let w = if class.writable() { W } else { 0 };
@@ -179,8 +187,7 @@ impl Vm {
         let found = self.own(o, key);
         // Okno strony tworzy swoje właściwości dopiero wtedy, gdy ktoś o nie zapyta.
         if found.is_none()
-            && self.host.is_some()
-            && o == self.global()
+            && self.heap.objs[o.0].flags & Obj::GLOBAL != 0
             && let Some(p) = self.heap.proto_of(o).some()
         {
             self.has_property(p, key)?;
@@ -228,10 +235,9 @@ impl Vm {
     /// Wynik odczytu, który nic nie znalazł. Ostatnie słowo ma gospodarz.
     pub(crate) fn absent(&mut self, recv: Value, key: PropKey) -> Value {
         let Some(o) = recv.as_obj() else { return Value::UNDEFINED };
-        match (&self.heap.objs[o.0].kind, &self.host) {
-            (Kind::Foreign(..), Some(h)) => h.clone().missing(self, o, key).unwrap_or(Value::UNDEFINED),
-            _ => Value::UNDEFINED,
-        }
+        let Kind::Foreign(tag, _) = self.heap.objs[o.0].kind else { return Value::UNDEFINED };
+        let Some(h) = self.realms[(tag >> 8) as usize].host.clone() else { return Value::UNDEFINED };
+        self.at_home(o, |vm| h.missing(vm, o, key)).unwrap_or(Value::UNDEFINED)
     }
     pub(crate) fn own_value(&mut self, p: Own, recv: Value) -> JsResult {
         match p.v.as_accessor() {
@@ -322,7 +328,7 @@ impl Vm {
 
     /// Zapis ([[Set]]) od obiektu `start` z odbiorcą `recv`.
     pub(crate) fn set_on(&mut self, start: ObjId, key: PropKey, v: Value, recv: Value) -> JsResult<bool> {
-        if self.host.is_some() && start == self.global() {
+        if self.heap.objs[start.0].flags & Obj::GLOBAL != 0 {
             self.get_own(start, key)?;
         }
         let mut o = start;
@@ -352,10 +358,10 @@ impl Vm {
                             && key.as_index().is_none()
                             && !proto.is_none()
                             && self.has_property(proto, key)?;
-                        if !inherited && class.set(self, o, key, v)? {
+                        if !inherited && self.at_home(o, |vm| class.set(vm, o, key, v))? {
                             return Ok(true);
                         }
-                        if !inherited && !class.writable() && class.get(self, o, key)?.is_some() {
+                        if !inherited && !class.writable() && self.at_home(o, |vm| class.get(vm, o, key))?.is_some() {
                             return Ok(false);
                         }
                     } else if let Some(p) = own
@@ -628,7 +634,7 @@ impl Vm {
                 let class = h.class.clone();
                 if let Some(v) = d.value
                     && self.own(o, key).is_none()
-                    && class.set(self, o, key, v)?
+                    && self.at_home(o, |vm| class.set(vm, o, key, v))?
                 {
                     return Ok(true);
                 }
@@ -779,7 +785,7 @@ impl Vm {
             Kind::Host(h) if h.class.exotic() => {
                 let class = h.class.clone();
                 if self.own(o, key).is_none()
-                    && let Some(r) = class.delete(self, o, key)?
+                    && let Some(r) = self.at_home(o, |vm| class.delete(vm, o, key))?
                 {
                     return Ok(r);
                 }
@@ -854,7 +860,7 @@ impl Vm {
             }
             Kind::Host(h) if h.class.exotic() => {
                 let class = h.class.clone();
-                out = class.keys(self, o)?;
+                out = self.at_home(o, |vm| class.keys(vm, o))?;
             }
             Kind::Array(a) => {
                 out.extend(a.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| PropKey::index(i as u32)))

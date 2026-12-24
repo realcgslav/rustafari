@@ -831,7 +831,7 @@ impl Vm {
 
     /// Funkcja natywna, która przechwytuje wartości; odczytuje je [`Vm::captured`].
     pub fn native_with(&mut self, f: NativeFn, name: PropKey, len: u8, data: Vec<Value>) -> ObjId {
-        let n = Native { f, name, len, ctor: false, prefix: 0, realm: self.realm as u16 };
+        let n = Native { f, name, len, ctor: false, prefix: 0, realm: self.realm as u16, host: false };
         let proto = self.intr(I::FunctionProto);
         let o = self.heap.new_obj(proto, Kind::NativeWith(Box::new(NativeWith { n, data })));
         self.heap.objs[o.0].flags |= Obj::LAZY;

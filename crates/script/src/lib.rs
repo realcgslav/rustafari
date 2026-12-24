@@ -4,10 +4,12 @@
 //! wątku co układ, bo czyta i zmienia ten sam dokument; przed zawieszeniem chroni limit czasu jednego zadania.
 //! Wszystko, czego nie policzy sam dokument, daje strona przez [`Host`].
 
+mod canvas;
 mod chunks;
 mod document;
 mod element;
 mod events;
+mod frames;
 mod host;
 mod html;
 mod iface;
@@ -26,15 +28,18 @@ mod url;
 mod window;
 mod world;
 
-pub use host::{Change, Fetch, Host, Metrics, Note, Reply, Travel};
+pub use canvas::size as canvas_size;
+pub use frames::{is_host, own_source};
+pub use host::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Shared, Travel, find_frame};
 pub use rf_dom::NodeId;
 pub use scripts::preload;
 pub use storage::forget_tab;
 
-use rf_js::{Args, Throw, Value, Vm};
+use rf_js::{Args, Handle, Throw, Value, Vm};
 use std::{
-    any::Any,
-    rc::Rc,
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 use world::{R, World, world, wrap};
@@ -55,13 +60,68 @@ pub enum Field {
     Window,
 }
 
-/// Środowisko skryptów jednej strony.
+/// Silnik JavaScript karty. Strona i jej ramki mają w nim osobne realmy.
+pub struct Agent {
+    vm: RefCell<Vm>,
+    /// Okna, które mają już obiekt: ramka i pochodzenie stron, które ten obiekt widzą.
+    windows: RefCell<HashMap<(u64, Rc<str>), Handle>>,
+    worlds: RefCell<Vec<Weak<World>>>,
+    /// Czy realm, z którym powstaje silnik, jest jeszcze wolny.
+    first: Cell<bool>,
+    outer: Rc<Cell<bool>>,
+    serial: Cell<u32>,
+    /// Realmy stron, które odeszły w trakcie zadania. Zwalnia je jego koniec.
+    left: RefCell<Vec<rf_js::RealmId>>,
+    console: bool,
+}
+
+impl Agent {
+    /// `console` włącza wypisywanie komunikatów na standardowe wyjście błędów.
+    pub fn new(console: bool) -> Rc<Agent> {
+        let mut vm = Vm::new();
+        vm.set_memory_limit(MEMORY);
+        vm.set_clone_error(frames::clone_error);
+        scripts::setup(&mut vm);
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), serial: Cell::new(0), left: RefCell::default(), console })
+    }
+
+    /// Zakłada środowisko strony. Strona dostaje je przez [`Host::set_runtime`].
+    pub fn attach(self: &Rc<Self>, page: Shared) {
+        self.vm.borrow_mut().scope(|vm| frames::attach(vm, self, page));
+    }
+
+    /// Ramka pokazuje odtąd inną stronę.
+    pub fn switched(self: &Rc<Self>, f: &Rc<dyn Frame>) {
+        self.vm.borrow_mut().scope(|vm| frames::switched(vm, self, f));
+    }
+
+    /// Ramki już nie ma: jej okna znikają, gdy przestaną ich używać skrypty.
+    pub fn removed(&self, frame: u64) {
+        self.windows.borrow_mut().retain(|k, _| k.0 != frame);
+    }
+
+    /// Czy właśnie działa jakiś skrypt.
+    pub fn is_busy(&self) -> bool {
+        self.vm.try_borrow_mut().is_err()
+    }
+
+    /// Bajty zajęte przez stertę skryptów wszystkich stron karty.
+    pub fn heap_bytes(&self) -> usize {
+        self.vm.try_borrow().map_or(0, |vm| vm.stats().bytes)
+    }
+
+    fn each(&self) -> impl Iterator<Item = Rc<World>> + use<> {
+        self.worlds.borrow().iter().filter_map(Weak::upgrade).collect::<Vec<_>>().into_iter()
+    }
+}
+
+/// Środowisko skryptów jednej strony. Kopie wskazują na to samo.
+///
+/// Na czas zadania strona musi leżeć w swoim [`Shared`], a razem z nią wszystkie strony, w których jest zagnieżdżona.
+#[derive(Clone)]
 pub struct Runtime {
-    vm: Vm,
-    world: Rc<World>,
-    dead: bool,
-    /// Ile miejsc w dokumencie było po ostatnim sprzątaniu.
-    swept: usize,
+    agent: Weak<Agent>,
+    world: Weak<World>,
 }
 
 /// Wywołuje kod strony tak, jak robi to pętla zdarzeń: błąd trafia do konsoli, a po powrocie biegną mikrozadania.
@@ -91,73 +151,80 @@ pub(crate) fn checkpoint(vm: &mut Vm) -> R<()> {
 }
 
 impl Runtime {
-    /// `console` włącza wypisywanie komunikatów na standardowe wyjście błędów.
-    pub fn new(host: Box<dyn Host>, console: bool) -> Runtime {
-        let mut vm = Vm::new();
-        vm.set_memory_limit(MEMORY);
-        let world = Rc::new(World::new(&mut vm, host, console));
-        vm.set_host(world.clone());
-        vm.scope(window::setup);
-        scripts::setup(&mut vm);
-        Runtime { vm, world, dead: false, swept: 0 }
+    fn of(agent: &Rc<Agent>, world: &Rc<World>) -> Runtime {
+        Runtime { agent: Rc::downgrade(agent), world: Rc::downgrade(world) }
+    }
+    fn world(&self) -> Option<Rc<World>> {
+        self.world.upgrade()
     }
 
-    /// Wykonuje jedno zadanie na stronie. `None`, gdy skrypt przerwano albo skrypty są wyłączone.
-    fn task<T>(&mut self, page: &mut dyn Any, f: impl FnOnce(&mut Vm) -> R<T>) -> Option<T> {
-        if self.dead {
+    /// Wykonuje jedno zadanie na stronie. `None`, gdy skrypt przerwano, skrypty są wyłączone albo właśnie działa inny.
+    fn task<T>(&self, f: impl FnOnce(&mut Vm) -> R<T>) -> Option<T> {
+        let (agent, w) = (self.agent.upgrade()?, self.world()?);
+        if w.dead.get() {
             return None;
         }
-        self.world.host.borrow_mut().swap(page);
-        self.vm.set_deadline(Some(Instant::now() + LIMIT));
-        self.world.outer.set(true);
-        let out = self.vm.scope(|vm| {
-            let r = f(vm)?;
-            events::notes(vm)?;
-            checkpoint(vm)?;
-            events::rejections(vm)?;
-            Ok(r)
+        let vm = &mut *agent.vm.try_borrow_mut().ok()?;
+        vm.set_deadline(Some(Instant::now() + LIMIT));
+        w.outer.set(true);
+        let out = vm.in_realm(w.realm, |vm| {
+            vm.scope(|vm| {
+                let r = f(vm)?;
+                events::notes(vm)?;
+                checkpoint(vm)?;
+                events::rejections(vm)?;
+                Ok(r)
+            })
         });
-        self.world.outer.set(false);
-        self.vm.set_deadline(None);
-        // Póki strona jest podstawiona, bo odśmiecanie pyta dokument, które węzły jeszcze żyją.
+        w.outer.set(false);
+        vm.set_deadline(None);
+        agent.left.take().into_iter().for_each(|r| vm.release_realm(r));
+        // Póki strona leży na swoim miejscu, bo odśmiecanie pyta dokument, które węzły jeszcze żyją.
         if out.is_ok() {
-            self.vm.collect_if_due();
+            vm.collect_if_due();
         }
-        self.world.host.borrow_mut().swap(page);
         match out {
             Ok(r) => Some(r),
             Err(t) => {
                 let t: Throw = t;
-                self.world.strikes.set(self.world.strikes.get() + 1);
-                self.dead = self.world.strikes.get() >= STRIKES;
-                let info = self.vm.describe(t);
-                self.world.print("error", &format!("{}: przerwano skrypt po {} s lub {} MB{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if self.dead { ", skrypty wyłączone" } else { "" }));
+                w.strikes.set(w.strikes.get() + 1);
+                w.dead.set(w.strikes.get() >= STRIKES);
+                let info = vm.in_realm(w.realm, |vm| vm.describe(t));
+                w.print("error", &format!("{}: przerwano skrypt po {} s lub {} MB{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", skrypty wyłączone" } else { "" }));
                 None
             }
         }
     }
 
+    /// Czy właśnie działa jakiś skrypt karty, więc nowe zadanie musi poczekać.
+    pub fn is_busy(&self) -> bool {
+        self.agent.upgrade().is_none_or(|a| a.is_busy())
+    }
+
     /// Czy skrypty strony wyłączono, bo zbyt często się zawieszały.
     pub fn is_dead(&self) -> bool {
-        self.dead
+        self.world().is_none_or(|w| w.dead.get())
     }
 
     /// Zaczyna stronę od źródła HTML. Dokument w `page` powinien być pusty.
-    pub fn open(&mut self, page: &mut dyn Any, html: &str) {
-        self.task(page, |vm| scripts::open(vm, html));
+    pub fn open(&self, html: &str) {
+        self.task(|vm| scripts::open(vm, html));
     }
 
     /// Posuwa stronę naprzód: parsowanie, skrypty, zegary. Kończy po upływie `budget` i mówi, za ile trzeba wrócić.
-    pub fn work(&mut self, page: &mut dyn Any, budget: Duration) -> Option<Duration> {
+    pub fn work(&self, budget: Duration) -> Option<Duration> {
         let end = Instant::now() + budget;
+        let w = self.world()?;
         loop {
-            let more = self.task(page, |vm| Ok(scripts::step(vm)? || timers::run_one(vm)?));
-            if self.dead {
-                self.task_dead(page);
+            let more = self.task(|vm| Ok(scripts::step(vm)? || timers::run_one(vm)?));
+            if w.dead.get() {
+                // Po wyłączeniu skryptów reszta strony ma się jeszcze doczytać.
+                scripts::finish_quietly(&w);
                 return None;
             }
-            if more == Some(false) {
-                return self.world.timers.borrow().wait(self.world.now());
+            // Strona mogła w tym czasie usunąć samą siebie razem z ramką.
+            if more == Some(false) || w.detached() {
+                return self.wait();
             }
             if Instant::now() >= end {
                 return Some(Duration::ZERO);
@@ -165,51 +232,54 @@ impl Runtime {
         }
     }
 
-    /// Po wyłączeniu skryptów reszta strony ma się jeszcze doczytać.
-    fn task_dead(&mut self, page: &mut dyn Any) {
-        self.world.host.borrow_mut().swap(page);
-        scripts::finish_quietly(&self.world);
-        self.world.host.borrow_mut().swap(page);
+    /// Za ile strona będzie miała coś do zrobienia. `None`, gdy czeka tylko na zdarzenia z zewnątrz.
+    pub fn wait(&self) -> Option<Duration> {
+        let w = self.world().filter(|w| !w.dead.get())?;
+        w.timers.borrow().wait(w.now())
     }
 
     /// Czy strona jeszcze się parsuje.
     pub fn is_parsing(&self) -> bool {
-        self.world.scripts.borrow().is_parsing()
+        self.world().is_some_and(|w| w.scripts.borrow().is_parsing())
     }
 
     /// Czy strona zgłosiła już `load`.
     pub fn is_loaded(&self) -> bool {
-        self.world.ready.get() == "complete"
+        self.world().is_none_or(|w| w.ready.get() == "complete")
     }
 
     /// Czy trzeba zawołać [`Runtime::frame`] przed najbliższym malowaniem.
     pub fn wants_frame(&self) -> bool {
-        !self.dead && (self.world.timers.borrow().wants_frame() || self.world.look.get() || self.world.resized.get() || self.world.moving.get())
+        self.world().is_some_and(|w| !w.dead.get() && (w.timers.borrow().wants_frame() || w.look.get() || w.resized.get() || w.moving.get()))
     }
 
     /// Czy skrypt używa Web Animations, więc po każdej klatce ruchu trzeba uzgodnić jego obiekty.
     pub fn follows(&self) -> bool {
-        self.world.exports.borrow().contains_key("motionTick")
+        self.world().is_some_and(|w| w.exports.borrow().contains_key("motionTick"))
     }
 
     /// Układ albo przewinięcie się zmieniły, więc obserwatory mają co sprawdzić.
-    pub fn moved(&mut self) {
-        self.world.look.set(self.world.watching.get());
+    pub fn moved(&self) {
+        if let Some(w) = self.world() {
+            w.look.set(w.watching.get());
+        }
     }
 
-    pub fn resized(&mut self) {
-        self.world.resized.set(true);
+    pub fn resized(&self) {
+        if let Some(w) = self.world() {
+            w.resized.set(true);
+        }
         self.moved();
     }
 
     /// Czas strony w milisekundach, ten sam co `performance.now()`.
     pub fn clock(&self) -> f64 {
-        self.world.now()
+        self.world().map_or(0.0, |w| w.now())
     }
 
     /// Klatka z chwili `now`: zmiana rozmiaru okna, zdarzenia ruchu, `requestAnimationFrame` i obserwatory.
-    pub fn frame(&mut self, page: &mut dyn Any, now: f64) {
-        self.task(page, |vm| {
+    pub fn frame(&self, now: f64) {
+        self.task(|vm| {
             let w = world(vm);
             if w.resized.take() {
                 let g = vm.global().into();
@@ -236,22 +306,21 @@ impl Runtime {
     }
 
     /// Oddaje odpowiedź na żądanie z [`Host::fetch`].
-    pub fn deliver(&mut self, page: &mut dyn Any, id: u64, reply: Reply) {
-        self.task(page, |vm| net::deliver(vm, id, reply));
+    pub fn deliver(&self, id: u64, reply: Reply) {
+        self.task(|vm| net::deliver(vm, id, reply));
     }
 
     /// Czy ktokolwiek może czekać na zdarzenie tego typu.
-    pub fn wants(&mut self, page: &mut dyn Any, kind: &str) -> bool {
-        self.world.host.borrow_mut().swap(page);
-        let out = !self.dead && events::wanted(&mut self.vm, kind);
-        self.world.host.borrow_mut().swap(page);
-        out
+    pub fn wants(&self, kind: &str) -> bool {
+        let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) else { return false };
+        let Ok(mut vm) = agent.vm.try_borrow_mut() else { return false };
+        !w.dead.get() && vm.in_realm(w.realm, |vm| events::wanted(vm, kind))
     }
 
     /// Rozsyła zdarzenie od użytkownika do węzła, a bez węzła do okna. Zwraca `false`, gdy skrypt je zatrzymał.
     /// `flags`: bąbelkowanie, możliwość zatrzymania i wychodzenie z cienia.
-    pub fn dispatch(&mut self, page: &mut dyn Any, target: Option<NodeId>, iface: &str, kind: &str, flags: (bool, bool, bool), fields: &[(&str, Field)]) -> bool {
-        self.task(page, |vm| {
+    pub fn dispatch(&self, target: Option<NodeId>, iface: &str, kind: &str, flags: (bool, bool, bool), fields: &[(&str, Field)]) -> bool {
+        self.task(|vm| {
             let target = target.map_or(vm.global().into(), |n| wrap(vm, n));
             let mut list = Vec::new();
             for (k, f) in fields {
@@ -271,34 +340,34 @@ impl Runtime {
     }
 
     /// Wykonuje domyślne działanie, które może wywołać kolejne zdarzenia, np. wysłanie formularza klawiszem Enter.
-    pub fn submit(&mut self, page: &mut dyn Any, form: NodeId, button: Option<NodeId>) {
-        self.task(page, |vm| match button {
+    pub fn submit(&self, form: NodeId, button: Option<NodeId>) {
+        self.task(|vm| match button {
             Some(b) => html::click_node(vm, b),
             None => html::submit(vm, form, None, true),
         });
     }
 
     /// Kliknięcie wywołane klawiaturą.
-    pub fn click(&mut self, page: &mut dyn Any, n: NodeId) {
-        self.task(page, |vm| html::click_node(vm, n));
+    pub fn click(&self, n: NodeId) {
+        self.task(|vm| html::click_node(vm, n));
     }
 
     /// Użytkownik zmienił pole: `input` z rodzajem zmiany.
-    pub fn typed(&mut self, page: &mut dyn Any, n: NodeId, kind: &str, data: &str) {
-        self.task(page, |vm| html::changed(vm, n, kind, data));
+    pub fn typed(&self, n: NodeId, kind: &str, data: &str) {
+        self.task(|vm| html::changed(vm, n, kind, data));
     }
 
     /// Przesyła zmiany, które strona zrobiła sama (fokus, przewinięcie, obrazy).
-    pub fn flush(&mut self, page: &mut dyn Any) {
-        self.task(page, |_| Ok(()));
+    pub fn flush(&self) {
+        self.task(|_| Ok(()));
     }
 
     /// Cofnięcie lub przejście naprzód w historii, którą strona zbudowała przez `pushState`.
-    pub fn step(&mut self, page: &mut dyn Any, by: i32) -> bool {
-        if !self.world.exports.borrow().contains_key("historyStep") {
+    pub fn step(&self, by: i32) -> bool {
+        if !self.world().is_some_and(|w| w.exports.borrow().contains_key("historyStep")) {
             return false;
         }
-        self.task(page, |vm| {
+        self.task(|vm| {
             let v = call_export(vm, "historyStep", &[Value::int(by)])?;
             Ok(vm.truthy(v))
         })
@@ -306,51 +375,54 @@ impl Runtime {
     }
 
     /// Strona zaraz zniknie.
-    pub fn close(&mut self, page: &mut dyn Any) {
-        self.task(page, |vm| {
+    pub fn close(&self) {
+        self.task(|vm| {
             let g: Value = vm.global().into();
             events::fire(vm, g, "PageTransitionEvent", "pagehide", (false, false, false), &[])?;
             events::fire_simple(vm, g, "unload", false).map(drop)
         });
     }
 
+    /// Strony nie ma już w ramce, więc jej środowisko znika, gdy przestaną go używać inne strony.
+    pub fn leave(&self) {
+        if let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) {
+            w.dead.set(true);
+            w.timers.take();
+            match agent.vm.try_borrow_mut() {
+                Ok(mut vm) => vm.release_realm(w.realm),
+                Err(_) => agent.left.borrow_mut().push(w.realm),
+            }
+        }
+    }
+
     /// Zwalnia węzły, których nie widzi ani dokument, ani skrypt. Wołamy tylko, gdy układ jest aktualny i nie trwa parsowanie.
     /// Zwraca, czy cokolwiek zniknęło.
-    pub fn tidy(&mut self, page: &mut dyn Any) -> bool {
+    pub fn tidy(&self) -> bool {
+        let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) else { return false };
+        let Ok(mut vm) = agent.vm.try_borrow_mut() else { return false };
         if self.is_parsing() {
             return false;
         }
-        let used = self.swap_in(page, |w| w.doc(|d| d.slots_used()));
-        self.swept = self.swept.min(used);
-        if used < self.swept * 3 / 2 + 2000 {
+        let used = w.doc(|d| d.slots_used());
+        let swept = w.swept.get().min(used);
+        w.swept.set(swept);
+        if used < swept * 3 / 2 + 2000 {
             return false;
         }
-        self.world.host.borrow_mut().swap(page);
-        self.vm.collect_garbage();
-        self.world.host.borrow_mut().swap(page);
-        let gone = self.swap_in(page, |w| {
-            let pins = w.pins();
-            let gone = w.edit(|d| d.sweep(pins.into_iter()));
-            if gone > 0 {
-                w.forget();
-            }
-            gone
-        });
-        self.swept = used - gone;
+        vm.collect_garbage();
+        let pins = w.pins();
+        let gone = w.edit(|d| d.sweep(pins.into_iter()));
+        if gone > 0 {
+            w.forget();
+        }
+        w.swept.set(used - gone);
         gone > 0
     }
 
-    fn swap_in<T>(&self, page: &mut dyn Any, f: impl FnOnce(&World) -> T) -> T {
-        self.world.host.borrow_mut().swap(page);
-        let out = f(&self.world);
-        self.world.host.borrow_mut().swap(page);
-        out
-    }
-
     /// Uruchamia kod i zwraca wynik jako tekst. Dla testów i narzędzi.
-    pub fn eval(&mut self, page: &mut dyn Any, src: &str) -> Result<String, String> {
+    pub fn eval(&self, src: &str) -> Result<String, String> {
         let mut out = Err("przerwano".to_owned());
-        self.task(page, |vm| {
+        self.task(|vm| {
             let w = world(vm);
             let outer = w.outer.replace(false);
             let r = vm.eval(src, "test");
@@ -366,13 +438,8 @@ impl Runtime {
     }
 
     /// Komunikaty konsoli od ostatniego pytania.
-    pub fn take_log(&mut self) -> Vec<String> {
-        self.world.log.take()
-    }
-
-    /// Bajty zajęte przez stertę skryptów.
-    pub fn heap_bytes(&self) -> usize {
-        self.vm.stats().bytes
+    pub fn take_log(&self) -> Vec<String> {
+        self.world().map(|w| w.log.take()).unwrap_or_default()
     }
 }
 

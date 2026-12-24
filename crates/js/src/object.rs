@@ -23,6 +23,8 @@ impl Obj {
     pub const LAZY: u8 = 4;
     /// Tablica z zablokowaną długością.
     pub const LEN_RO: u8 = 8;
+    /// Obiekt globalny. Gospodarz tworzy jego właściwości dopiero na żądanie.
+    pub const GLOBAL: u8 = 16;
 }
 
 impl Entry for Obj {
@@ -80,6 +82,7 @@ pub enum Kind {
     RawJson,
     Host(Box<HostData>),
     /// Rzecz gospodarza opisana rodzajem i numerem, np. węzeł DOM. Nic nie alokuje.
+    /// Górne bity rodzaju to numer realmu.
     Foreign(u32, u32),
     Intl(Box<crate::builtins::intl::IntlData>),
     DisposeStack(DisposeStack),
@@ -103,6 +106,8 @@ pub struct Native {
     /// Przedrostek nazwy: 0 brak, 1 `get`, 2 `set`.
     pub prefix: u8,
     pub realm: u16,
+    /// Funkcja gospodarza: działa w realmie obiektu, na którym ją wywołano.
+    pub host: bool,
 }
 
 pub struct NativeWith {
@@ -360,6 +365,8 @@ pub struct DisposeStack {
 pub struct HostData {
     pub class: Rc<dyn HostClass>,
     pub data: Box<dyn Any>,
+    /// Realm, w którym obiekt powstał. Tylko tam numery w `data` coś znaczą.
+    pub realm: u16,
 }
 
 /// Zachowanie obiektów gospodarza, których nie da się opisać zwykłymi
@@ -608,7 +615,24 @@ impl Kind {
             _ => 0,
         }
     }
+    /// Realm, bez którego obiekt nie działa.
+    fn realm(&self) -> Option<u16> {
+        Some(match self {
+            Kind::Function(c) => c.realm,
+            Kind::Native(n) => n.realm,
+            Kind::NativeWith(n) => n.n.realm,
+            Kind::HostFn(n) => n.n.realm,
+            Kind::Foreign(tag, _) => (tag >> 8) as u16,
+            Kind::Host(h) => h.realm,
+            Kind::RegExp(r) => r.realm,
+            Kind::Generator(g) => g.realm,
+            _ => return None,
+        })
+    }
     pub fn trace(&self, m: &mut Marker, h: &Heap) {
+        if let Some(r) = self.realm() {
+            m.realm(r as usize);
+        }
         match self {
             Kind::Array(v) => m.values(v),
             Kind::Function(c) => {

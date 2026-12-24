@@ -14,7 +14,7 @@ const MIDDLE: (f64, f64) = (1.0, 4.0);
 impl Page {
     /// Rozsyła zdarzenie, o ile ktoś na nie czeka. `false`, gdy skrypt zatrzymał domyślne działanie.
     fn send(&mut self, target: Option<NodeId>, iface: &str, kind: &str, flags: (bool, bool, bool), fields: &[(&str, Field)]) -> bool {
-        self.script(|r, p| !r.wants(p, kind) || r.dispatch(p, target, iface, kind, flags, fields)).unwrap_or(true)
+        self.script(|r| !r.wants(kind) || r.dispatch(target, iface, kind, flags, fields)).unwrap_or(true)
     }
 
     /// Element, do którego trafia zdarzenie bez konkretnego celu.
@@ -112,7 +112,7 @@ impl Page {
             // Środkowy przycisk otwiera odnośnik w nowej karcie, o ile strona go nie zatrzyma.
             let link = self.anchor_of(n);
             let go = self.mouse(Some(n), "auxclick", at, mods, &[("button", Field::Num(1.0)), ("detail", Field::Num(1.0))]);
-            return Some(link.filter(|_| go).and_then(|n| self.link(n)).map(|u| Act::go(u.into(), true)));
+            return Some(link.filter(|_| go).and_then(|n| self.link(n)).map(|u| self.leave_for(u.into(), None, true, false)));
         }
         let list = self.doc.ancestors(n).find(|&p| self.doc.is_html(n, "option") && self.doc.control(p) == Some(Control::Select));
         if let Some(list) = list {
@@ -132,7 +132,7 @@ impl Page {
             ("detail", Field::Num(clicks as f64)),
         ];
         // Kliknięcie rozsyłamy zawsze, bo nawet bez nasłuchów wykonuje działanie elementu.
-        self.script(|r, p| r.dispatch(p, Some(n), "PointerEvent", "click", (true, true, true), &fields));
+        self.script(|r| r.dispatch(Some(n), "PointerEvent", "click", (true, true, true), &fields));
         if clicks == 2 {
             self.mouse(Some(n), "dblclick", at, mods, &[("detail", Field::Num(2.0))]);
         }
@@ -173,25 +173,28 @@ impl Page {
 
     /// Puszczenie klawisza.
     pub fn key_up(&mut self, key: &Key, mods: Mods) {
+        if self.key_up_kid(key, mods) {
+            return;
+        }
         self.tell_key("keyup", key, mods);
     }
 
     /// Użytkownik zmienił pole.
     pub(crate) fn tell_input(&mut self, n: NodeId, kind: &str, data: &str) {
         self.gesture(false);
-        self.script(|r, p| r.typed(p, n, kind, data));
+        self.script(|r| r.typed(n, kind, data));
     }
 
     /// Kliknięcie klawiaturą. `false`, gdy strona nie ma skryptów.
     pub(crate) fn click_by_key(&mut self, n: NodeId, apart: bool) -> bool {
         self.gesture(apart);
-        self.scripted() && self.script(|r, p| r.click(p, n)).is_some()
+        self.scripted() && self.script(|r| r.click(n)).is_some()
     }
 
     /// Wysłanie formularza klawiszem Enter. `false`, gdy strona nie ma skryptów.
     pub(crate) fn submit_by_script(&mut self, form: NodeId, button: Option<NodeId>) -> bool {
         self.gesture(false);
-        self.scripted() && self.script(|r, p| r.submit(p, form, button)).is_some()
+        self.scripted() && self.script(|r| r.submit(form, button)).is_some()
     }
 }
 
