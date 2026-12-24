@@ -135,6 +135,45 @@ impl Driver {
         format!("median {:.1} ms, 95% {:.1} ms, worst {:.1} ms, {slow} of {frames} over 8 ms, a picture missing in {empty}", at(0.5), at(0.95), at(1.0))
     }
 
+    /// Fingers that move by `dy` 60 times a second whatever the browser is doing. Says how long the reader waits for each movement
+    /// to be seen, which is what `roll` can't tell: there the fingers wait for the browser.
+    fn ride(&mut self, dy: f32, secs: f32) -> String {
+        const STEP: f32 = 1.0 / 60.0;
+        let (start, before) = (Instant::now(), system::cpu());
+        let (mut waits, mut gaps, mut done, mut last) = (Vec::new(), Vec::new(), 0, start);
+        while start.elapsed().as_secs_f32() < secs {
+            let now = Instant::now();
+            self.browser.tick(now);
+            let due = (start.elapsed().as_secs_f32() / STEP) as usize + 1;
+            for _ in done..due {
+                self.browser.wheel(0.0, dy, true);
+            }
+            if self.browser.needs_draw() {
+                rf_net::trace(None, || "frame".into());
+                self.show();
+                rf_net::trace(None, || "shown".into());
+            }
+            let end = start.elapsed().as_secs_f32();
+            waits.extend((done..due).map(|i| (end - i as f32 * STEP) * 1000.0));
+            if due > done {
+                gaps.push(last.elapsed().as_secs_f32() * 1000.0);
+                last = Instant::now();
+            }
+            done = due;
+            let next = start + Duration::from_secs_f32(due as f32 * STEP);
+            let wake = self.browser.wake_at().map_or(next, |w| w.min(next));
+            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+        }
+        let spent = system::cpu().zip(before).map_or(0.0, |(a, b)| a - b) / start.elapsed().as_secs_f32();
+        let told = |v: &mut Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            let at = |part: f32| v[((v.len() - 1) as f32 * part) as usize];
+            format!("median {:.1} ms, 95% {:.1} ms, worst {:.1} ms", at(0.5), at(0.95), at(1.0))
+        };
+        let slow = gaps.iter().filter(|g| **g > 20.0).count();
+        format!("wait {}; between frames {}, {slow} of {} over 20 ms; {:.0}% of a core", told(&mut waits), told(&mut gaps), gaps.len(), spent * 100.0)
+    }
+
     fn target(&self, words: &[&str]) -> Result<(f32, f32), String> {
         if let Some(id) = words.first().and_then(|w| w.strip_prefix('#')) {
             return self.browser.locate(id).ok_or(format!("no element {id} on the screen"));
@@ -239,6 +278,10 @@ impl Driver {
             "roll" => {
                 let (dy, n) = rest.split_once(' ').ok_or("roll DY FRAMES")?;
                 out = self.roll(dy.parse().map_err(|_| "bad DY")?, n.parse::<usize>().map_err(|_| "bad number")?.max(1));
+            }
+            "ride" => {
+                let (dy, secs) = rest.split_once(' ').ok_or("ride DY SECONDS")?;
+                out = self.ride(dy.parse().map_err(|_| "bad DY")?, secs.parse().map_err(|_| "bad number")?);
             }
             "type" => {
                 for c in rest.chars() {

@@ -773,8 +773,12 @@ impl Page {
         let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
             let start = Instant::now();
+            let why = [(self.dirty, "all styles"), (self.reflow, "whole layout"), (self.repaint, "list"), (!self.restyle.is_empty(), "styles"), (!self.stale.is_empty() || !self.soft.1.is_empty(), "parts")];
             self.recompute(viewport, fonts, loader);
-            trace(Some(start), || format!("layout, height {}", self.height()));
+            trace(Some(start), || {
+                let why: Vec<&str> = why.into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
+                format!("layout{}, height {}: {}", if self.nested() { " of a frame" } else { "" }, self.height(), why.join(", "))
+            });
         }
         if marks {
             let fonts = &*self.own(fonts);
@@ -978,6 +982,7 @@ impl Page {
             stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
         });
         let partial_failed = partial.is_none();
+        let start = Instant::now();
         kept = kept.filter(|_| !partial_failed);
         let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled));
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
@@ -999,6 +1004,9 @@ impl Page {
             // Stary układ oddaje pamięć, zanim powstanie nowy.
             drop(tree.take());
             tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled);
+        }
+        if partial_failed {
+            trace(Some(start), || "from nothing".into());
         }
         // Wnętrza rysunków nie zapamiętujemy, bo zostają całe sceny.
         let known = cascade.known.take().unwrap_or_default();
@@ -1034,7 +1042,9 @@ impl Page {
                 let frame = || self.frame_key(n).map(Picture::Frame);
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| of_node(n))
             };
+            let start = Instant::now();
             let mut list = rf_render::build(&tree, &own, &ground, &replaced, &mut svg);
+            trace(Some(start), || format!("list of {} boxes", tree.boxes.len()));
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -1208,7 +1218,9 @@ impl Page {
             (Some((to, _)), Some((k, _))) => (to, scale * k, [None; 2]),
             _ => (self.scroll, scale, self.bars()),
         };
+        let start = Instant::now();
         let seen = self.draw(View { scroll, scale, marks: &self.marks, caret, whole, bars, moving, inner: None }, fonts, glyphs, frame);
+        trace(Some(start), || format!("paint {}x{}", frame.w, frame.h));
         self.note_drawn();
         self.decode(&seen, 0, loader);
         self.decode_kids(&seen, loader);
