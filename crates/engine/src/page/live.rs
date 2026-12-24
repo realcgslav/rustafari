@@ -189,7 +189,8 @@ impl Page {
             let body = self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.is_html(n, "body"));
             body.is_some_and(|b| self.doc.first_child(b).is_some()) || !self.scripts_loading()
         };
-        self.view.is_some() && self.live.is_some() || self.styled() && (self.live.is_none() || content())
+        // A script may ask about the layout before the sheets come, but that is nothing to look at.
+        self.shown && self.live.is_some() || self.styled() && (self.live.is_none() || content())
     }
 
     /// Posuwa skrypty naprzód najwyżej o jeden kawałek czasu. Zwraca, za ile trzeba tu wrócić.
@@ -228,6 +229,10 @@ impl Page {
                 // Obrazy poznajemy dopiero z układu, a `load` ma na nie poczekać.
                 (wait, !r.is_loaded() && !r.is_parsing() && !r.is_dead())
             });
+            // Whether the first picture has to wait for a sheet is known only once the new ones are listed.
+            if !self.shown && self.live.as_ref()?.sheets {
+                self.prepare();
+            }
             let Some((wait, unfinished)) = wait else {
                 self.live.as_mut()?.notes.clear();
                 return None;

@@ -246,6 +246,20 @@ mod tests {
         }
     }
 
+    /// The first picture waits for the sheets of the page, also when the parser has stopped at a script that is still on its way.
+    #[test]
+    fn nothing_to_show_without_sheets() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let html = "<!doctype html><link rel=stylesheet href='http://127.0.0.1:9/a.css'><body><p>text<script src='http://127.0.0.1:9/a.js'></script>";
+        let mut p = scripted(html, &loader);
+        for _ in 0..5 {
+            p.work(SIZE, &fonts);
+            assert!(!p.ready());
+        }
+        p.stop();
+        assert!(p.ready());
+    }
+
     /// After any series of changes, the remembered styles must equal those computed from scratch.
     #[test]
     fn remembered_styles_under_random_changes() {
