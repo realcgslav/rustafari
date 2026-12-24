@@ -801,6 +801,14 @@ Pomiary sprzed zmiennych, na mało obciążonym komputerze. Wcześniejsze 3,9 s 
 
 BBC (2,0 s) i GitHub (1,3 s) to głównie skrypty samych stron: na BBC 81% czasu spędza silnik JavaScript.
 
+## 68. Kursywa po poprzedniej stronie
+
+Jeden test fontów przechodził raz na kilka prób. Powód okazał się prawdziwym błędem: `swash` pamięta osie fontu zmiennego po poprzednim użyciu, a `variations()` ustawia tylko te podane. Po stronie z pochylonym fontem następna strona z fontem zmiennym mogła narysować się kursywą. Osie są teraz zerowane przed każdym użyciem: 25 prób z rzędu bez błędu, wcześniej zawodziło 5 z 12.
+
+Uboczny skutek: `font-slant-2c` przechodził dotąd tylko dzięki temu błędowi i teraz zawodzi za każdym razem. Jawne `font-style: normal` w `@font-face` powinno zabraniać użycia osi pochylenia, a my kątów pochylenia jeszcze nie rozróżniamy.
+
+**Wniosek:** niestabilny test traktujemy jak błąd, a nie jak szum.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
