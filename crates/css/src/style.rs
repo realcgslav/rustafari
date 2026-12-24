@@ -1537,7 +1537,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 light |= word.eq_ignore_ascii_case("light");
                 dark |= word.eq_ignore_ascii_case("dark");
             }
-            set!(dark = Some(dark && !light));
+            set!(dark = Some(dark && (!light || crate::sheet::dark())));
         }
         "font-family" => set!(font_family = families(c).map(list)),
         "font-size" => (s.font_size, s.absolute_size) = font_size(c, cx.parent)?,

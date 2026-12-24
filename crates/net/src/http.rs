@@ -302,6 +302,7 @@ impl Client {
                     }
                     r
                 }
+                "about" if req.url.path == "blank" => Response { body: Vec::new().into(), url: req.url.clone(), status: 200, headers: vec![("content-type".into(), "text/html".into())] },
                 _ => return Err(bad("nieobsługiwany rodzaj adresu")),
             };
             if req.cors && req.url.is_http() && req.crosses() {
