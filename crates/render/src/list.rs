@@ -22,7 +22,7 @@ use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Natural, Piece, Tree, T
 use rf_text::{Fonts, Run, Spec, Stance};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -282,6 +282,8 @@ pub struct Cast {
 struct Nest {
     /// Przycinanie wokół grupy.
     clip: u32,
+    /// The element has a transform, even one that is still being animated.
+    turned: bool,
     plane: Option<Plane>,
     /// Stoi w oknie, niezależnie od przewinięcia strony.
     fixed: bool,
@@ -345,6 +347,8 @@ pub(crate) struct Builder<'a> {
     group: HashMap<Id, Id>,
     /// Wiersze i obrys pozycjonowanych elementów śródliniowych. Maluje się je razem z innymi pozycjonowanymi, poza kolejnością wierszy.
     spans: HashMap<Id, Span>,
+    /// Elements with a fixed background inside a transformed one, where it scrolls like any other.
+    unfixed: HashSet<Id>,
     /// Czy element leży w śródliniowym z `position: sticky`.
     glued: bool,
     /// Grupa, w której leży grupa śródliniowa.
@@ -362,6 +366,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
         clip_of: vec![0; n],
         within: HashMap::new(),
+        unfixed: HashSet::new(),
         decorated: vec![None; n],
         outer_line: HashMap::new(),
         reaches: Reaches::default(),
@@ -645,7 +650,7 @@ impl<'a> Builder<'a> {
         let mut inner = if layer { 0 } else { clip };
         if layer {
             let fixed = !plain && s.position == Position::Fixed && !self.held;
-            self.nest.push(Nest { clip, plane: moved_by(b, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
+            self.nest.push(Nest { clip, turned: s.transformed(), plane: moved_by(b, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
         }
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
         if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
@@ -698,8 +703,11 @@ impl<'a> Builder<'a> {
                 self.sliced.insert(inner, Slices { outer: parent, parts: list, rest });
             }
         }
-        let attached = s.rare.bg_attach.iter().flat_map(|l| l.iter()).any(|a| *a == Attach::Local);
-        if b.kind != Kind::Table && inner != clip && (attached || self.tree.rules.contains_key(&id) || !b.lines.is_empty()) {
+        let attached = |to| s.rare.bg_attach.iter().flat_map(|l| l.iter()).any(|a| *a == to);
+        if attached(Attach::Fixed) && self.nest.iter().any(|n| n.turned) {
+            self.unfixed.insert(id);
+        }
+        if b.kind != Kind::Table && inner != clip && (attached(Attach::Local) || self.tree.rules.contains_key(&id) || !b.lines.is_empty()) {
             self.within.insert(id, inner);
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
@@ -1851,6 +1859,7 @@ impl<'a> Builder<'a> {
             self.inked(clip, which, owner, edge, |b, clip| b.push(clip, Draw::Fill(shape, color)));
         }
         let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach, near: Tiling::of(s).near };
+        let (loose, unfixed) = (Tiles { attach: &None, ..tiles }, self.unfixed.contains(&owner.0));
         for (i, image) in images.iter().enumerate().rev() {
             let which = nth(&r.bg_clip, i).unwrap_or(BgBox::Border);
             let place = match nth(&r.bg_origin, i).unwrap_or(BgBox::Padding) {
@@ -1867,7 +1876,7 @@ impl<'a> Builder<'a> {
                     b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { blend, ..Effects::default() }.into() });
                     clip = 0;
                 }
-                b.paint_tiles(&tiles, i, image, shape, place, s.color, clip);
+                b.paint_tiles(if unfixed { &loose } else { &tiles }, i, image, shape, place, s.color, clip);
                 if blend != Blend::Normal {
                     b.close(start, None);
                 }
@@ -2094,7 +2103,7 @@ impl<'a> Builder<'a> {
             return Some(css_transform(b, &self.area(id)).map_or(Plane::IDENTITY, Plane::from));
         }
         let own = self.space(id);
-        if b.style.rare.hide_back && space::is_back(&own) {
+        if b.style.rare.hide_back && space::is_back(&own) || space::is_flat(&own) {
             return None;
         }
         let own = Plane::of(&own);

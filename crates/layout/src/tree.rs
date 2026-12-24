@@ -1104,6 +1104,7 @@ impl Builder<'_> {
             top: t.top.clone(), right: t.right.clone(), bottom: t.bottom.clone(), left: t.left.clone(),
             margin_top: t.margin_top.clone(), margin_right: t.margin_right.clone(), margin_bottom: t.margin_bottom.clone(), margin_left: t.margin_left.clone(),
             width: if auto { Size::FitContent } else { t.width.clone() },
+            opacity: t.opacity, transform: t.transform.clone(), translate: t.translate.clone(), rotate: t.rotate.clone(), scale: t.scale.clone(), transform_origin: t.transform_origin.clone(),
             // Podana szerokość nie ściska tabeli poniżej jej treści.
             min_width: Size::MinContent,
             border_box: true,
@@ -1113,6 +1114,7 @@ impl Builder<'_> {
             display: Display::Table, position: Position::Static, float: Float::None,
             margin_top: zero.clone(), margin_right: zero.clone(), margin_bottom: zero.clone(), margin_left: zero,
             width: if auto { Size::Auto } else { Size::Stretch },
+            opacity: 1.0, transform: None, translate: None, rotate: None, scale: None,
             ..t
         };
         if inner.rare.contain.any {

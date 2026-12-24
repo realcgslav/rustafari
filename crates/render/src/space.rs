@@ -127,6 +127,11 @@ pub fn depth(s: &Space, (x, y): (f32, f32)) -> f32 {
     at(2) / at(3).max(1e-3)
 }
 
+/// Whether a transform squeezes space into nothing, so that the element does not show.
+pub fn is_flat(s: &Space) -> bool {
+    volume(s) == 0.0
+}
+
 /// Wyznacznik macierzy 4×4.
 fn volume(s: &Space) -> f32 {
     let at = |c: usize, r: usize| s[c * 4 + r];

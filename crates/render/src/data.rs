@@ -13,6 +13,11 @@ impl<'a> Numbers<'a> {
         Numbers { src, pos: 0 }
     }
 
+    /// Whether nothing but numbers was there. A comma at the end promises one more.
+    pub fn whole(&self) -> bool {
+        self.pos == self.src.len() && !self.src.trim_ascii_end().ends_with(',')
+    }
+
     fn peek(&self) -> Option<u8> {
         self.src.as_bytes().get(self.pos).copied()
     }

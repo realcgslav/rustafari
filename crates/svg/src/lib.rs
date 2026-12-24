@@ -341,7 +341,9 @@ impl<'a> Builder<'a> {
             let outer = matches!(style.rare.transform_box, TransformBox::Stroke | TransformBox::Border);
             area = self.measure(n, tag, style, cx, outer).unwrap_or_default();
         }
-        let m = if style.transformed() { flat(style, &area) } else { number::transform(attr?) };
+        // The attribute stands in for the `transform` property, after `translate`, `rotate` and `scale`.
+        let own = attr.filter(|_| style.transform.is_none()).map_or(IDENTITY, number::transform);
+        let m = mul(&flat(style, &area), &own);
         Some(about(origin(style, &area).unwrap_or((area.x0, area.y0)), &m))
     }
 
