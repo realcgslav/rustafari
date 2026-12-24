@@ -71,7 +71,7 @@ impl Vm {
         PropKey((atoms::NAMES.len() + i) as u32)
     }
     pub(crate) fn native(&mut self, name: PropKey, len: u8, f: NativeFn, prefix: u8, ctor: bool) -> ObjId {
-        let n = Native { f, name, len, ctor, prefix, realm: self.realm as u16, host: false };
+        let n = Native { f, quick: None, name, len, ctor, prefix, realm: self.realm as u16, host: false };
         let shape = self.realms[self.realm].function_shape;
         let o = self.heap.new_obj_shaped(shape, Slots::None, Kind::Native(n));
         self.heap.objs[o.0].flags |= Obj::LAZY;
@@ -89,6 +89,19 @@ impl Vm {
     pub(crate) fn methods(&mut self, o: ObjId, defs: &[Def]) {
         for d in defs {
             self.method(o, d);
+        }
+    }
+    /// Gives methods that `o` already has their quick versions.
+    pub(crate) fn quicken(&mut self, o: ObjId, defs: &[(&'static str, Quick)]) {
+        for d in defs {
+            let key = self.def_key(d.0);
+            let ob = &self.heap.objs[o.0];
+            let f = self.heap.find(ob.shape, key).and_then(|(slot, _)| ob.slots[slot as usize].as_obj());
+            if let Some(f) = f
+                && let Kind::Native(n) = &mut self.heap.objs[f.0].kind
+            {
+                n.quick = Some(d.1);
+            }
         }
     }
     pub(crate) fn getter(&mut self, o: ObjId, name: &str, g: NativeFn, s: Option<NativeFn>) {
@@ -174,7 +187,7 @@ impl Vm {
 pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
     let slot = vm.realms.iter().position(|r| r.is_dead()).unwrap_or(vm.realms.len());
     let object_proto = vm.heap.new_obj(ObjId::NONE, Kind::Ordinary);
-    let nop = Native { f: nothing, name: PropKey::NONE, len: 0, ctor: false, prefix: 0, realm: slot as u16, host: false };
+    let nop = Native { f: nothing, quick: None, name: PropKey::NONE, len: 0, ctor: false, prefix: 0, realm: slot as u16, host: false };
     let function_proto = vm.heap.new_obj(object_proto, Kind::Native(nop));
     vm.heap.objs[function_proto.0].flags |= Obj::LAZY;
     let array_proto = vm.heap.new_obj(object_proto, Kind::Array(Vec::new()));

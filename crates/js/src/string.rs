@@ -296,8 +296,15 @@ impl From<&str> for JsStr {
         if s.is_ascii() {
             return JsStr::latin1(s.as_bytes());
         }
-        let u: Vec<u16> = s.encode_utf16().collect();
-        JsStr::wide(&u)
+        if s.chars().all(|c| c < '\u{100}') {
+            return JsStr::latin1(&s.chars().map(|c| c as u8).collect::<Vec<u8>>());
+        }
+        // Never more units than bytes.
+        let (mut u, mut n) = (vec![0; s.len()], 0);
+        for c in s.chars() {
+            n += c.encode_utf16(&mut u[n..]).len();
+        }
+        JsStr::Wide(u[..n].into())
     }
 }
 impl From<String> for JsStr {

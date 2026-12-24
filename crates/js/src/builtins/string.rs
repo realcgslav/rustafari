@@ -1,6 +1,7 @@
 //! `String`.
 
 use super::*;
+use crate::heap::{Heap, StrData};
 use crate::string::{JsStr, MAX_LEN, StrBuf, View, trim};
 
 pub(crate) fn init(vm: &mut Vm) {
@@ -72,13 +73,8 @@ pub(crate) fn init(vm: &mut Vm) {
                 Ok(unit(vm, &s, i).unwrap_or(Value::str(atoms::empty.str())))
             }),
             ("charCodeAt", 1, |vm, a| {
-                let (t, x) = (a.this, a.at(vm, 0));
-                if let (Some(s), Some(i)) = (t.as_str(), x.as_int()) {
-                    let v = vm.heap.flat(s);
-                    return Ok(if (i as usize) < v.len() { Value::int(v.at(i as usize) as i32) } else { Value::num(f64::NAN) });
-                }
                 let s = this(vm, a, "charCodeAt")?;
-                let i = vm.to_integer(x)?;
+                let i = vm.to_integer(a.at(vm, 0))?;
                 let ok = i >= 0.0 && i < s.len() as f64;
                 Ok(Value::num(if ok { s.at(i as usize) as f64 } else { f64::NAN }))
             }),
@@ -230,6 +226,22 @@ pub(crate) fn init(vm: &mut Vm) {
             ("sup", 0, |vm, a| html(vm, a, "sup", "sup", "")),
         ],
     );
+    vm.quicken(
+        p,
+        &[
+            ("at", |h, this, a| unit_at(h, this, a)?.map(|c| h.char_str(c).into())),
+            ("charAt", |h, this, a| Some(unit_at(h, this, a)?.map_or(atoms::empty.str(), |c| h.char_str(c)).into())),
+            ("charCodeAt", |h, this, a| Some(unit_at(h, this, a)?.map_or(Value::num(f64::NAN), |c| Value::int(c as i32)))),
+            ("endsWith", |h, this, a| sought(h, this, a).map(|(s, t)| affixed(s, t, "endsWith", None).into())),
+            ("includes", |h, this, a| sought(h, this, a).map(|(s, t)| s.find(t, 0).is_some().into())),
+            ("indexOf", |h, this, a| sought(h, this, a).map(|(s, t)| Value::int(s.find(t, 0).map_or(-1, |i| i as i32)))),
+            ("slice", quick_part),
+            ("startsWith", |h, this, a| sought(h, this, a).map(|(s, t)| affixed(s, t, "startsWith", None).into())),
+            ("substring", quick_part),
+            ("toString", |_, this, _| this.is_string().then_some(this)),
+            ("valueOf", |_, this, _| this.is_string().then_some(this)),
+        ],
+    );
     // Old names point to the same function.
     for (name, old, f) in [
         ("trimStart", "trimLeft", (|vm, a| trimmed(vm, a, "trimStart", true, false)) as NativeFn),
@@ -294,6 +306,34 @@ fn sub(vm: &mut Vm, s: &JsStr, from: f64, to: f64) -> Value {
     }
     vm.string(s.slice(from as usize, to as usize))
 }
+/// Both texts of a search from the default place.
+fn sought<'a>(h: &'a mut Heap, this: Value, a: &[Value]) -> Option<(View<'a>, View<'a>)> {
+    let &[t] = a else { return None };
+    let (s, t) = (this.as_str()?, t.as_str()?);
+    for x in [s, t] {
+        if matches!(h.strs[x.0].data, StrData::Rope { .. }) {
+            h.flat(x);
+        }
+    }
+    Some((h.peek(s), h.peek(t)))
+}
+/// The unit that a whole number points at. `Some(None)`: outside of the text.
+fn unit_at(h: &mut Heap, this: Value, a: &[Value]) -> Option<Option<u16>> {
+    let (s, i) = (this.as_str()?, a.first()?.as_int()?);
+    let s = h.flat(s);
+    Some(((i as usize) < s.len()).then(|| s.at(i as usize)))
+}
+/// `slice` and `substring` between two places in the right order.
+fn quick_part(h: &mut Heap, this: Value, a: &[Value]) -> Option<Value> {
+    let (s, from) = (this.as_str()?, a.first()?.as_int()?);
+    let n = h.str_len(s) as i32;
+    let to = a.get(1).map_or(Some(n), |v| v.as_int())?.min(n);
+    if from < 0 || to <= from {
+        return None;
+    }
+    let part = h.str(s).slice(from as usize, to as usize);
+    Some(h.str_from(part).into())
+}
 fn affix(vm: &mut Vm, a: Args, name: &str) -> JsResult {
     let s = this(vm, a, name)?;
     let v = a.at(vm, 0);
@@ -301,17 +341,17 @@ fn affix(vm: &mut Vm, a: Args, name: &str) -> JsResult {
         return Err(vm.type_error(&format!("First argument to String.prototype.{name} must not be a regular expression")));
     }
     let t = vm.to_js(v)?;
-    let n = s.len() as f64;
     let pos = a.at(vm, 1);
-    let default = if name == "endsWith" { n } else { 0.0 };
-    let pos = if pos.is_undefined() { default } else { vm.to_integer(pos)?.clamp(0.0, n) } as usize;
-    let (s, t) = (s.view(), t.view());
-    Ok(match name {
+    let pos = if pos.is_undefined() { None } else { Some(vm.to_integer(pos)?.clamp(0.0, s.len() as f64) as usize) };
+    Ok(affixed(s.view(), t.view(), name, pos).into())
+}
+fn affixed(s: View, t: View, name: &str, pos: Option<usize>) -> bool {
+    let pos = pos.unwrap_or(if name == "endsWith" { s.len() } else { 0 });
+    match name {
         "includes" => s.find(t, pos).is_some(),
         "startsWith" => pos + t.len() <= s.len() && s.slice(pos, pos + t.len()).eq(t),
         _ => t.len() <= pos && s.slice(pos - t.len(), pos).eq(t),
     }
-    .into())
 }
 fn pad(vm: &mut Vm, a: Args, name: &str) -> JsResult {
     let s = this(vm, a, name)?;

@@ -121,6 +121,7 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
         ],
     );
+    vm.quicken(p, &[("toString", |h, this, a| if a.is_empty() { Some(h.int_str(this.as_int()?).into()) } else { None })]);
 
     let p = vm.heap.new_obj(op, Kind::Primitive(Value::FALSE));
     vm.set_intr(I::BooleanProto, p);
@@ -234,16 +235,16 @@ fn as_n(vm: &mut Vm, a: Args, signed: bool) -> JsResult {
 // ----- Math -----
 
 macro_rules! unary {
-    ($($name:literal $f:expr),* $(,)?) => {
-        &[$(($name, 1, |vm: &mut Vm, a: Args| {
+    ($vm:expr, $m:expr, $($name:literal $f:expr),* $(,)?) => {
+        $vm.methods($m, &[$(($name, 1, |vm: &mut Vm, a: Args| {
             let f: fn(f64) -> f64 = $f;
-            let x = a.at(vm, 0);
-            let x = match x.as_num() {
-                Some(x) => x,
-                None => vm.to_number(x)?,
-            };
+            let x = vm.to_number(a.at(vm, 0))?;
             Ok(Value::num(f(x)))
-        })),*]
+        })),*]);
+        $vm.quicken($m, &[$(($name, |_, _, a| {
+            let f: fn(f64) -> f64 = $f;
+            Some(Value::num(f(a.first()?.as_num()?)))
+        })),*]);
     };
 }
 
@@ -262,9 +263,8 @@ fn math(vm: &mut Vm) {
     ] {
         vm.constant_prop(m, n, Value::num(v));
     }
-    vm.methods(
-        m,
-        unary![
+    unary!(
+        vm, m,
             "abs" f64::abs, "acos" f64::acos, "acosh" f64::acosh, "asin" f64::asin, "asinh" asinh, "atan" f64::atan,
             "atanh" f64::atanh, "cbrt" f64::cbrt, "ceil" f64::ceil, "cos" f64::cos, "cosh" f64::cosh, "exp" f64::exp,
             "expm1" f64::exp_m1, "floor" f64::floor, "fround" |x| x as f32 as f64, "log" f64::ln,
@@ -272,7 +272,6 @@ fn math(vm: &mut Vm) {
             "sqrt" f64::sqrt, "tan" f64::tan, "tanh" f64::tanh, "trunc" f64::trunc, "round" round,
             "sign" |x| if x == 0.0 || x.is_nan() { x } else { x.signum() },
             "f16round" |x| typed::f16_to_f64(typed::f64_to_f16(x)),
-        ],
     );
     vm.methods(
         m,
@@ -330,6 +329,7 @@ fn math(vm: &mut Vm) {
             ("sumPrecise", 1, sum_precise),
         ],
     );
+    vm.quicken(m, &[("max", |_, _, a| quick_extreme(a, true)), ("min", |_, _, a| quick_extreme(a, false))]);
 }
 fn asinh(x: f64) -> f64 {
     if x == 0.0 || !x.is_finite() { x } else { x.asinh() }
@@ -343,10 +343,22 @@ fn round(x: f64) -> f64 {
     let r = if x - f >= 0.5 { f + 1.0 } else { f };
     if r == 0.0 && x < 0.0 { -0.0 } else { r }
 }
-fn extreme(vm: &mut Vm, a: Args, max: bool) -> JsResult {
-    if let (2, Some(x), Some(y)) = (a.len(), a.at(vm, 0).as_int(), a.at(vm, 1).as_int()) {
-        return Ok(Value::int(if max { x.max(y) } else { x.min(y) }));
+fn quick_extreme(a: &[Value], max: bool) -> Option<Value> {
+    let &[x, y] = a else { return None };
+    if let Some((x, y)) = x.ints(y) {
+        return Some(Value::int(if max { x.max(y) } else { x.min(y) }));
     }
+    let (x, y) = x.nums(y)?;
+    // Equal ones may be zeros of different signs.
+    if x < y {
+        Some(Value::num(if max { y } else { x }))
+    } else if x > y {
+        Some(Value::num(if max { x } else { y }))
+    } else {
+        None
+    }
+}
+fn extreme(vm: &mut Vm, a: Args, max: bool) -> JsResult {
     let mut r = if max { f64::NEG_INFINITY } else { f64::INFINITY };
     for i in 0..a.len() {
         let x = vm.to_number(a.at(vm, i))?;
