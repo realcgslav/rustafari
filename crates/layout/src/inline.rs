@@ -32,6 +32,11 @@ impl std::fmt::Debug for Line {
 }
 
 impl Line {
+    /// Linia bazowa w układzie kontenera. Wiersz bez treści jej nie ma.
+    pub(crate) fn baseline(&self) -> Option<f32> {
+        (!self.frags.is_empty()).then_some(self.y + self.base)
+    }
+
     /// Przesuwa wiersz razem z elementami, które w nim stoją.
     pub(crate) fn shift(&mut self, boxes: &mut [crate::tree::Box], dx: f32, dy: f32) {
         self.y += dy;
@@ -862,6 +867,7 @@ impl Layout<'_> {
                     line.h = if owner == id || self.doc.quirks == Quirks::No { own.max(min_line) } else { own };
                     // Pusty tekst trzyma linię bazową wiersza.
                     let base = m.ascent + ((own - m.ascent - m.descent) / 2.0).floor();
+                    line.base = base;
                     line.frags = vec![Frag::Text { owner, x: left - origin.0, y: y + base, w: 0.0, runs: Vec::new() }];
                 }
                 y += line.h;

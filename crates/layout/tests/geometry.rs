@@ -535,3 +535,12 @@ fn komorka_przez_kilka_kolumn() {
     check(&table("width:1%", "width:100%"), &[("a", [0., 20., 50., 20.]), ("b", [50., 20., 750., 20.])]);
     check(&table("width:50px", ""), &[("a", [0., 20., 50., 20.]), ("b", [50., 20., 350., 20.])]);
 }
+
+#[test]
+fn linia_bazowa_wiersza_z_wyrownanym_obrazkiem() {
+    // Element flex z obrazkiem na środku wiersza ma linię bazową tekstu, a nie dolną krawędź obrazka. Liczby z Chromium.
+    check(
+        "<div id=a style='font-size:12px;line-height:24px'><span style='display:inline-flex;align-items:center;height:44px;font-size:16px;line-height:32px'><b><img width=88 height=31 style='vertical-align:middle;width:88px;height:31px'></b></span></div>",
+        &[("a", [0., 0., 800., 44.])],
+    );
+}
