@@ -2004,8 +2004,9 @@ fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, origin: (i32, i32), w: 
 /// Maluje polecenia na tym, co już jest w obrazie.
 fn lay(ops: &[Op], glyphs: &[Bitmap], origin: (i32, i32), w: usize, px: &mut [u32]) {
     let mut rest = ops;
-    // Filtr tła czeka, aż wszystko pod nim będzie gotowe.
-    while let Some(i) = rest.iter().position(waits) {
+    let own = Rect::new(origin.0 as f32, origin.1 as f32, w as f32, (px.len() / w.max(1)) as f32);
+    // A backdrop filter waits until everything under it is ready.
+    while let Some(i) = rest.iter().position(|o| waits(o) && !o.bounds.and(&o.clip).and(&own).is_empty()) {
         bands(&rest[..i], glyphs, origin, w, px);
         if let OpKind::Layer { content: Content::Over(o), .. } = &rest[i].kind {
             let flat = Content::Flat(o.flatten(glyphs, origin, w, px));
