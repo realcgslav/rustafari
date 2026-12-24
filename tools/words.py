@@ -6,7 +6,8 @@
 The sources are thaidict.txt, laodict.txt, khmerdict.txt and burmesedict.txt from ICU
 (icu4c/source/data/brkitr/dictionaries). A file holds sorted words. A word is the number of its first
 letters taken over from the word before, then the other letters: 32 and the distance from the start
-of the Unicode block. Everything is compressed with brotli.
+of the Unicode block. Every 16th word is written in full, so a search can start there. Everything is
+compressed with brotli.
 """
 import pathlib, subprocess, sys
 
@@ -18,9 +19,9 @@ for name, base in FILES.items():
     words = {line.split('#')[0].split('\t')[0].strip() for line in lines}
     words = sorted(w for w in words if w and all(base <= ord(c) < base + 0x80 for c in w))
     out, last = bytearray(), ''
-    for w in words:
+    for i, w in enumerate(words):
         same = 0
-        while same < min(len(last), len(w), 31) and last[same] == w[same]:
+        while i % 16 and same < min(len(last), len(w), 31) and last[same] == w[same]:
             same += 1
         out.append(same)
         out += bytes(32 + ord(c) - base for c in w[same:])

@@ -479,7 +479,7 @@ impl Layout<'_> {
                             let old = &self.tree.boxes[p.owner].style;
                             let cursive = |c: Option<char>| c.is_some_and(rf_text::cursive);
                             before = if Rc::ptr_eq(old, style) || spec(old) == spec(style) {
-                                Bond::Shared
+                                if self.apart(&text[..start], &text[start..], style) { Bond::None } else { Bond::Shared }
                             } else if cursive(text[..start].chars().next_back()) && cursive(text[start..].chars().next()) {
                                 Bond::Joined
                             } else {
@@ -625,7 +625,10 @@ impl Layout<'_> {
                 let (from, to) = ((s.range.start - start + skip) as u32, (s.range.end - start + skip) as u32);
                 let mut own = Vec::new();
                 for r in &mut runs {
-                    let glyphs: Vec<Glyph> = r.glyphs.iter().filter(|g| (from..to).contains(&g.cluster)).map(|g| Glyph { cluster: g.cluster - from, ..*g }).collect();
+                    let inside = || r.glyphs.iter().filter(|g| (from..to).contains(&g.cluster));
+                    // Counted first: these lists live as long as the page, so they carry no spare room.
+                    let mut glyphs = Vec::with_capacity(inside().count());
+                    glyphs.extend(inside().map(|g| Glyph { cluster: g.cluster - from, ..*g }));
                     if !glyphs.is_empty() {
                         own.push(Run { face: r.face.clone(), glyphs });
                     }
@@ -725,6 +728,18 @@ impl Layout<'_> {
                 from += 1;
                 first = false;
             }
+        }
+    }
+
+    /// Whether texts that meet at a space may be shaped separately, because the font doesn't kern the space
+    /// with the letter beside it. Shorter texts are more often shaped already.
+    fn apart(&self, before: &str, after: &str, style: &Style) -> bool {
+        let (Some(a), Some(b)) = (before.chars().next_back(), after.chars().next()) else { return true };
+        let width = |s: &str| self.fonts.width(s, &spec(style));
+        (a == ' ' || b == ' ') && {
+            let pair = String::from_iter([a, b]);
+            let (first, second) = pair.split_at(a.len_utf8());
+            (width(&pair) - width(first) - width(second)).abs() < 0.001
         }
     }
 

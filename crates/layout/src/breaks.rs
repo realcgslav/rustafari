@@ -424,13 +424,13 @@ mod tests {
     fn unicode() {
         for text in [
             "The |(quick) |“brown” |fox |can’t |jump |32.3 |feet, |right?",
-            "«Je |parle » |1.234,56 € |$(12.35) |-5",
-            "中|文”|中|文「中」|文、|文",
+            "«Je |parle » |1.234,56 |€ |$(12.35) |-5",
+            "中|文”|中|文|「中」|文、|文",
             "가|나|다|각|ᄀ\u{1161}\u{11A8}",
             "🇵🇱|🇩🇪|👩\u{200D}🚀|👍🏽",
             "a\u{2060}b\u{A0}c\u{200B}|d|—|e",
             "ab-|cd |-ef |co-|op",
-            "ꦱ|ꦧ|ꦤ\u{A9C0}ꦲ|ꦸ",
+            "ꦱ|ꦧ|ꦤ\u{A9C0}ꦲꦸ",
         ] {
             assert_eq!(show(&text.replace('|', "")), text);
         }

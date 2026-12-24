@@ -15,45 +15,57 @@ const PACKED: [(u32, &[u8]); 4] = [
     (0x1000, include_bytes!("../words/burmese.br")),
 ];
 
-/// Sorted words, each ended with zero, and places where they start.
+/// Every which word is written in full.
+const BLOCK: usize = 16;
+
+/// Sorted words. Each takes over some first letters of the word before: the number of them stands before its other letters.
+/// A list of plain words with their places would be faster to search and take three times the memory.
 struct Dictionary {
-    letters: Vec<u8>,
-    starts: Vec<u32>,
+    data: Vec<u8>,
+    /// Places of the words written in full.
+    full: Vec<u32>,
 }
 
 impl Dictionary {
-    fn unpack(data: &[u8]) -> Option<Dictionary> {
-        let mut raw = Vec::new();
-        brotli_decompressor::Decompressor::new(data, 4096).read_to_end(&mut raw).ok()?;
-        let (mut letters, mut starts) = (Vec::with_capacity(raw.len() * 2), Vec::new());
-        for &b in &raw {
-            if b < 32 {
-                let last = starts.last().map_or(0, |&s| s as usize);
-                if !letters.is_empty() {
-                    letters.push(0);
-                }
-                starts.push(letters.len() as u32);
-                letters.extend_from_within(last..last + b as usize);
-            } else {
-                letters.push(b);
+    fn unpack(packed: &[u8]) -> Option<Dictionary> {
+        let mut data = Vec::new();
+        brotli_decompressor::Decompressor::new(packed, 4096).read_to_end(&mut data).ok()?;
+        data.shrink_to_fit();
+        let words = data.iter().enumerate().filter(|b| *b.1 < 32);
+        let full = words.step_by(BLOCK).map(|b| b.0 as u32).collect();
+        Some(Dictionary { data, full })
+    }
+
+    /// Whether the text is a word and whether a longer word starts with it.
+    fn find(&self, text: &[u8]) -> (bool, bool) {
+        let letters = |at: usize| {
+            let rest = &self.data[at + 1..];
+            &rest[..rest.iter().position(|&b| b < 32).unwrap_or(rest.len())]
+        };
+        let block = self.full.partition_point(|&at| letters(at as usize) <= text).saturating_sub(1);
+        let (mut at, mut word, mut exact) = (self.full[block] as usize, Vec::new(), false);
+        while let Some(&same) = self.data.get(at) {
+            let own = letters(at);
+            word.truncate(same as usize);
+            word.extend_from_slice(own);
+            if word.as_slice() > text {
+                return (exact, word.starts_with(text));
             }
+            exact = word == text;
+            at += 1 + own.len();
         }
-        letters.push(0);
-        letters.shrink_to_fit();
-        Some(Dictionary { letters, starts })
+        (exact, false)
     }
 
     /// Lengths of the words which start the text, from the shortest.
     fn prefixes(&self, text: &[u8], mut found: impl FnMut(usize)) {
-        let mut range = &self.starts[..];
-        for (n, &c) in text.iter().enumerate() {
-            let at = |&s: &u32| self.letters[s as usize + n];
-            range = &range[range.partition_point(|s| at(s) < c)..];
-            range = &range[..range.partition_point(|s| at(s) == c)];
-            let Some(&first) = range.first() else { return };
-            if self.letters[first as usize + n + 1] == 0 {
-                found(n + 1);
-                range = &range[1..];
+        for n in 1..=text.len() {
+            let (word, longer) = self.find(&text[..n]);
+            if word {
+                found(n);
+            }
+            if !longer {
+                return;
             }
         }
     }
@@ -130,7 +142,7 @@ mod tests {
         assert_eq!(show("ខ្ញុំស្រលាញ់ភាសាខ្មែរ"), "ខ្ញុំ|ស្រលាញ់|ភាសា|ខ្មែរ");
         assert_eq!(show("မြန်မာစာမြန်မာစာ"), "မြန်မာစာ|မြန်မာစာ");
         for p in PACKED {
-            assert!(Dictionary::unpack(p.1).is_some_and(|d| d.starts.len() > 20_000));
+            assert!(Dictionary::unpack(p.1).is_some_and(|d| d.full.len() * BLOCK > 20_000));
         }
     }
 }
