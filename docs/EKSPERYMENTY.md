@@ -1733,7 +1733,7 @@ For comparison, node on the vendor loop with numbers: 0.52 to 0.59 s without its
 
 - The first benchmark had numbers as ids. The real page has texts, and there the gain was half of what the benchmark promised. A benchmark cut out of a page has to keep the types of its data.
 - The short `hasOwnProperty` said "no" for `window.hasOwnProperty('setTimeout')`, because the window makes its names when asked. It now answers only when it finds something.
-- The first `IntersectionObserver` in Rust held its answers where the collector could not see them while a function that may collect was running. No test showed it. The arrays are now read by a function that cannot collect.
+- The first `IntersectionObserver` in Rust read its lists through the iterator of arrays, which a page may replace: shorter lists than expected would have stopped the program. They are now read directly.
 - The same version kept targets in a list, which made `observe` quadratic: 8,000 targets 11 -> 46 ms, `unobserve` 7 -> 58 ms. It is a `Map` again: 9 and 10 ms.
 - Copying less text while joining helps small texts (320 -> 259) and not one huge text (738 -> 751).
 

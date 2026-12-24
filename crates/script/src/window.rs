@@ -521,7 +521,7 @@ fn is_node(vm: &mut Vm, a: Args) -> R {
 /// `[index, limits crossed, ratio, box, what is seen of it]`.
 fn overlaps(vm: &mut Vm, a: Args) -> R {
     crate::save_sheets(vm)?;
-    // From here on nothing runs scripts or collects garbage, so the answers need no roots.
+    // The lists are read without the iterator of arrays, which a page may replace.
     let (size, observers) = (numbers(vm, a.at(vm, 0)), a.at(vm, 1));
     let &[width, height] = &size[..] else { return Ok(Value::NULL) };
     let w = world(vm);

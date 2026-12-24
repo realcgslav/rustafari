@@ -301,6 +301,27 @@ fn strony() {
     assert!(bad.is_empty(), "\n{bad}");
 }
 
+/// What an observer finds is gathered in values that no script holds yet: only the journal of fresh values keeps them.
+#[test]
+fn answers_of_observers_survive_a_collection() {
+    let t = load("<div id=box></div>", &HashMap::new());
+    // Collections are the densest right after they are asked for, so whole ones fit into a single pass.
+    t.agent.set_gc_stress(true);
+    let observe = "
+        seen = 0, bad = 0;
+        for (let i = 0; i < 100; i++) box.append(document.createElement('p'));
+        check = (list) => { for (const e of list) {
+            const r = e.boundingClientRect, c = e.intersectionRect;
+            seen++;
+            if (e.target.parentNode !== box || !e.isIntersecting || e.intersectionRatio !== 1 || [r.x, r.y, r.width, r.height, c.x, c.width].join() !== '10,20,100,50,10,100') bad++;
+        } };
+        for (let i = 0; i < 20; i++) { const o = new IntersectionObserver(check); for (const p of box.children) o.observe(p); }";
+    t.run.eval(observe).unwrap();
+    t.run.frame(t.run.clock());
+    t.agent.set_gc_stress(false);
+    assert_eq!(t.run.eval("[seen, bad].join()"), Ok("2000,0".into()), "{:?}", t.run.take_log());
+}
+
 #[test]
 fn petla_bez_konca_nie_zawiesza_karty() {
     let t = load("<p>a<script>for(;;);</script><p>b", &HashMap::new());
