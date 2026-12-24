@@ -28,6 +28,8 @@ const SLICE: Duration = Duration::from_millis(12);
 const STILL: Duration = Duration::from_millis(80);
 /// How long the fingers may rest before a zoomed page is laid out.
 const PAUSE: Duration = Duration::from_millis(250);
+/// How long the mouse rests on a button before its name appears.
+const TIP: Duration = Duration::from_millis(500);
 const BLINK: Duration = Duration::from_millis(530);
 /// How often the progress of downloads is refreshed.
 const STEP: Duration = Duration::from_millis(250);
@@ -143,6 +145,12 @@ pub enum Want {
     MoveWindow,
     /// Fill the screen, or go back to the previous size.
     Maximize,
+    Minimize,
+    /// Open a downloaded file in its program, or show it in its folder.
+    Launch(PathBuf),
+    Reveal(PathBuf),
+    /// Go to the address in the clipboard, or search for the text.
+    PasteAndGo,
     /// Show the system's window menu.
     WindowMenu,
     Fullscreen,
@@ -158,16 +166,26 @@ pub struct Browser {
     pub tabs: Vec<Tab>,
     pub at: usize,
     turn: u64,
-    closed: Vec<Url>,
+    closed: Vec<(Url, usize)>,
     pub focus: Focus,
     /// Size of the window in CSS pixels, and the number of screen pixels in one of them.
     pub size: (f32, f32),
     scale: f32,
     pub bar: Option<Overlay>,
-    /// Width that tabs keep after one is closed with the mouse, so that the next cross comes under the pointer.
-    held: Option<f32>,
+    /// Widths that tabs keep after one is closed with the mouse, so that the next cross comes under the pointer.
+    held: Option<(f32, f32)>,
     /// The tab being dragged to another place.
     dragged: Option<u64>,
+    /// What was pressed on the interface. The page under the mouse may be built anew before the release.
+    pressed: Option<String>,
+    /// When the name of the button or tab under the still mouse appears, and whether it is there.
+    tip: (Option<Instant>, bool),
+    /// What the user typed into the address field, without the end that was filled in.
+    pub own: String,
+    /// The site the typed text was completed to.
+    pub completed: Option<Url>,
+    /// Whether the window needs its own buttons for minimizing and maximizing.
+    pub buttons: bool,
     /// What an empty tab shows: the logo and the address field, which moves here from the bar.
     start: Option<Overlay>,
     find: Option<Overlay>,
@@ -278,7 +296,7 @@ fn float(out: &mut [u32], w: usize, f: &Frame, (x0, y0): (usize, usize), k: f32,
         let part = |s: u32| ((a >> s & 255) * (256 - t) + (b >> s & 255) * t) >> 8 << s;
         0xFF00_0000 | part(16) | part(8) | part(0)
     };
-    let (dark, corner) = (if rf_css::sheet::dark() { 0.5 } else { 0.2 }, r.ceil() as i32);
+    let (dark, corner) = (if rf_css::sheet::dark() { 0.32 } else { 0.12 }, r.ceil() as i32);
     let (left, top, right, bottom) = (x0 as i32, y0 as i32, (x0 + f.w) as i32, (y0 + f.h) as i32);
     for y in (top - reach).max(0)..(bottom + reach).min((out.len() / w) as i32) {
         let row = &mut out[y as usize * w..][..w];
@@ -342,6 +360,11 @@ impl Browser {
             bar: None,
             held: None,
             dragged: None,
+            pressed: None,
+            tip: (None, false),
+            own: String::new(),
+            completed: None,
+            buttons: false,
             start: None,
             find: None,
             found: (0, 0),
@@ -481,12 +504,19 @@ impl Browser {
         self.tabs[at].page.as_mut()
     }
 
+    /// Does something with the current page that shows, and may run its scripts.
+    fn busy_seen<T>(&mut self, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        let out = self.busy(self.at, |p, _| f(p));
+        self.stale[0] = true;
+        out
+    }
+
     /// Height of the interface above the page.
     pub fn top(&self) -> f32 {
         if self.full && !self.peek && self.focus != Focus::Field {
             return 0.0;
         }
-        ui::BAR + if self.tabs.len() > 1 { ui::TABS } else { 0.0 }
+        ui::BAR
     }
 
     pub fn resize(&mut self, size: (f32, f32), scale: f32) {
@@ -551,6 +581,8 @@ impl Browser {
         self.close_list();
         self.close_find();
         self.note = None;
+        // The name of a link that is no longer under the mouse.
+        self.status = None;
         self.start = None;
         self.stale = [true; 2];
     }
@@ -568,7 +600,7 @@ impl Browser {
         tab.page.iter().for_each(|p| self.loader.cancel(p.id()));
         rf_engine::forget_tab(tab.id);
         let kept = tab.later.as_ref().and_then(|_| tab.history.first()).map(|e| e.request.url.clone());
-        self.closed.extend(tab.page.map(|p| p.url).or(kept));
+        self.closed.extend(tab.page.map(|p| p.url).or(kept).map(|u| (u, i)));
         if self.tabs.is_empty() {
             self.quit = true;
             return self.new_tab(None, true);
@@ -608,7 +640,7 @@ impl Browser {
         }
     }
 
-    // --- Nawigacja ---
+    // --- Navigation ---
 
     pub fn open(&mut self, request: Request) {
         self.open_in(self.at, request, false);
@@ -752,7 +784,7 @@ impl Browser {
             // The newest of those that have finished, because the user doesn't know about it yet.
             let text = self.files.iter().find_map(|d| match d.state() {
                 State::Done => Some(format!("Downloaded {}", d.name())),
-                State::Failed(e) => Some(format!("Couldn't download {}: {e}", d.name())),
+                State::Failed(_) => Some(format!("Couldn't download {}", d.name())),
                 _ => None,
             });
             text.into_iter().for_each(|t| self.say(t));
@@ -1076,12 +1108,13 @@ impl Browser {
         self.stale = [true; 2];
     }
 
-    // --- Fokus i pasek ---
+    // --- Focus and the bar ---
 
     pub fn set_focus(&mut self, f: Focus) {
         // An empty tab has nothing else to type in.
         let f = if f == Focus::Page && self.tab().blank() { Focus::Field } else { f };
         self.focus = f;
+        (self.own, self.completed) = (String::new(), None);
         if f != Focus::Field && self.popup.as_ref().is_some_and(Popup::is_hints) {
             self.close_list();
         }
@@ -1106,21 +1139,20 @@ impl Browser {
 
     fn refresh_bar(&mut self) {
         let t = self.tab();
-        let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
+        let titles: Vec<String> = self.tabs.iter().map(|t| if t.pending.is_some() && !t.by_page { t.url() } else { t.title() }).collect();
         let url = t.url();
         let own = t.page.is_some() && Url::parse(&url).is_some_and(|u| u.is_http() || u.scheme == "file");
         let marked = own.then(|| self.store.marked(&url));
         let t = self.tab();
         let blank = t.blank();
         let look = Look {
-            blank,
             url: &url,
             typing: self.focus == Focus::Field,
             back: t.at > 0,
             forward: t.at + 1 < t.history.len(),
             // Steps rather than a moving bar: an idle wait must not cost a frame.
             loading: t.loading().then(|| if t.pending.is_some() { 0.15 } else if t.page.as_ref().is_some_and(Page::ready) { 0.7 } else { 0.4 }),
-            zoom: Some(self.zoomed()).filter(|z| *z != self.settings.zoom),
+            zoom: self.odd_zoom(),
             marked,
             files: (!self.files.is_empty()).then(|| self.portion()),
             tabs: self.tabs.iter().zip(&titles).map(|(t, title)| ui::Tab {
@@ -1132,7 +1164,9 @@ impl Browser {
                 blank: t.blank(),
             }).collect(),
             at: self.at,
-            width: self.tab_width(),
+            widths: self.widths(),
+            window: self.size.0,
+            buttons: self.buttons,
         };
         let html = ui::bar(&look);
         let rect = Rect::new(0.0, 0.0, self.size.0, self.top());
@@ -1150,15 +1184,19 @@ impl Browser {
         }
     }
 
-    fn tab_width(&self) -> f32 {
-        self.held.unwrap_or_else(|| ui::tab_width(self.tabs.len(), self.size.0))
+    /// The zoom, when it is not the usual one.
+    fn odd_zoom(&self) -> Option<f32> {
+        Some(self.zoomed()).filter(|z| *z != self.settings.zoom)
     }
 
-    /// Orders the icons of loaded pages. A single tab doesn't show its icon, so it doesn't pay for it.
+    /// Width of a tab and of the active one.
+    fn widths(&self) -> (f32, f32) {
+        let extra = if self.files.is_empty() { 0.0 } else { 32.0 } + if self.odd_zoom().is_some() { 52.0 } else { 0.0 } + if self.buttons { 64.0 } else { 0.0 };
+        self.held.unwrap_or_else(|| ui::tab_widths(self.tabs.len(), self.size.0, extra))
+    }
+
+    /// Orders the icons of loaded pages.
     fn order_icons(&mut self) {
-        if self.tabs.len() < 2 {
-            return;
-        }
         for t in self.tabs.iter_mut().filter(|t| !t.loading()) {
             let Some(p) = &t.page else { continue };
             let Some(url) = p.icon() else {
@@ -1176,16 +1214,21 @@ impl Browser {
 
     /// Closes a tab with the mouse.
     fn close_here(&mut self, i: usize) {
-        let width = self.tab_width();
+        let (width, own) = self.widths();
+        // The active tab is wider. It will come under the pointer too, unless it is on the left, where its size keeps the rest in place.
+        let own = if i < self.at { width } else { own };
         self.close(i);
-        self.held = Some(width);
+        self.held = Some((width, own));
     }
 
     /// Moves the dragged tab to the place under the mouse.
     fn drag_tab(&mut self) {
         let Some(from) = self.dragged.and_then(|id| self.tabs.iter().position(|t| t.id == id)) else { return };
-        let to = ((self.mouse.0 - 8.0) / (self.tab_width() + 4.0)).max(0.0) as usize;
-        let to = to.min(self.tabs.len() - 1);
+        let (width, own) = self.widths();
+        let (step, x) = (width + ui::GAP, self.mouse.0 - ui::FIRST);
+        // The dragged tab is the active one, so it may be wider than the rest.
+        let past = x - from as f32 * step - own - ui::GAP;
+        let to = if past >= 0.0 { from + 1 + (past / step) as usize } else { from.min((x / step).max(0.0) as usize) }.min(self.tabs.len() - 1);
         if to != from {
             let tab = self.tabs.remove(from);
             self.tabs.insert(to, tab);
@@ -1203,16 +1246,18 @@ impl Browser {
             "new" => self.new_tab(None, true),
             "zoom" => self.zoom(0),
             "quit" => self.quit = self.may_quit(),
+            // The first click selects the whole address, the next one places the caret.
             "field" if self.focus != Focus::Field => {
-                // The first click selects the whole address, the next one places the caret.
                 self.last = None;
-                self.enter_field();
+                if middle { self.close_here(self.at) } else { self.enter_field() }
             }
             "prev" => self.find_step(-1),
             "next" => self.find_step(1),
             "close" => self.close_find(),
             "star" => self.star(),
             "files" => self.toggle_panel(Section::Files),
+            "least" => self.wants.push(Want::Minimize),
+            "most" => self.wants.push(Want::Maximize),
             // The press has already closed an open menu, so the button toggles it.
             "books" => self.main_menu(),
             _ => {
@@ -1349,8 +1394,8 @@ impl Browser {
     }
 
     fn refresh_find(&mut self) {
-        let w = 400.0_f32.min(self.size.0);
-        let rect = Rect::new((self.size.0 - w - 16.0).max(0.0), self.top() + 8.0, w, 46.0);
+        let w = 360.0_f32.min(self.size.0);
+        let rect = Rect::new((self.size.0 - w - 8.0).max(0.0), self.top() + 4.0, w, 44.0);
         Overlay::show(&mut self.find, ui::find(&self.query, self.found), rect);
         self.stale[0] = true;
     }
@@ -1447,7 +1492,7 @@ impl Browser {
                 self.stale = [true; 2];
             }
         }
-        if self.held.is_some() && !(0.0..ui::TABS).contains(&to.1) {
+        if self.held.is_some() && !(0.0..ui::BAR).contains(&to.1) {
             (self.held, self.stale[1]) = (None, true);
         }
         let now = self.grabbed.unwrap_or_else(|| self.layer());
@@ -1462,29 +1507,62 @@ impl Browser {
                 self.mark(l);
             }
         }
+        let wait = now == Layer::Bar && self.grabbed.is_none() && self.tip_text().is_some();
+        self.tip = if wait { (Some(Instant::now() + TIP).filter(|_| !self.tip.1), self.tip.1) } else { (None, false) };
         if now == Layer::List && self.grabbed.is_some() && self.popup.as_ref().is_some_and(Popup::is_colors) {
             self.colors_changed();
         }
         self.refresh_status();
     }
 
-    /// The address of the link under the mouse, or the message next to a field.
+    /// What the button or the tab under the mouse is: its name, something quieter, and where it begins.
+    fn tip_text(&self) -> Option<(String, String, f32)> {
+        let p = &self.bar.as_ref()?.page;
+        let mut id = p.node_at(self.mouse).and_then(|n| p.id_of(n))?;
+        let named = |name: &str, keys: &str| Some((name.to_owned(), keys.to_owned()));
+        let tab = id.strip_prefix('t').and_then(|s| s.parse::<u64>().ok()).and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let (text, more) = match id {
+            "back" if self.can_go(-1) => named("Back", "Alt+Left"),
+            "forward" if self.can_go(1) => named("Forward", "Alt+Right"),
+            "reload" => if self.tab().loading() { named("Stop", "Esc") } else { named("Reload", "Ctrl+R") },
+            "new" => named("New tab", "Ctrl+T"),
+            "star" => named(if self.page().is_some_and(|p| self.store.starred(&p.url.to_string())) { "Remove bookmark" } else { "Bookmark this page" }, "Ctrl+D"),
+            "files" => named("Downloads", "Ctrl+J"),
+            "books" => named("Menu", ""),
+            "zoom" => named("Back to the usual size", "Ctrl+0"),
+            "least" => named("Minimize", ""),
+            "most" => named("Maximize", ""),
+            "quit" => named("Close window", "Ctrl+Q"),
+            // The whole title, which a tab rarely has room for.
+            _ => {
+                let t = tab.or_else(|| Some(self.tab()).filter(|_| id == "field" && self.focus != Focus::Field))?;
+                id = if tab.is_some() { id } else { "field" };
+                Some((t.title(), ui::site(&t.url()).unwrap_or_default())).filter(|_| !t.blank())
+            }
+        }?;
+        Some((text, more, p.window_rect(p.by_id(id)?)?.x0))
+    }
+
+    /// The address of the link under the mouse, the message next to a field, or the name of a button.
     fn refresh_status(&mut self) {
         let (size, top, zoom) = (self.size, self.top(), self.tab().zoom);
         let page = self.tabs[self.at].page.as_ref();
-        let link = || page.and_then(Page::hovered_link).map(|u| u.to_string());
+        let link = || page.filter(|_| self.popup.is_none()).and_then(Page::hovered_link).map(|u| u.to_string());
         let old = self.status.as_ref().map(|o| (o.html.clone(), o.rect));
-        let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link);
-        if let Some(text) = text {
+        let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link).map(|t| (t, String::new(), None));
+        let tip = || self.tip_text().filter(|_| self.tip.1).map(|(text, more, x)| (text, more, Some(x)));
+        if let Some((text, more, under)) = text.or_else(tip) {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
-            let w = (self.fonts.width(&text, &spec) + 25.0).min(size.0 * 0.6).ceil();
+            let width = |s: &str| if s.is_empty() { 0.0 } else { self.fonts.width(s, &spec) + 8.0 };
+            let w = (width(&text) + width(&more) + 13.0).min(size.0 * 0.6).ceil();
             let field = page.filter(|_| self.note.as_ref().is_some_and(|n| n.field)).and_then(Page::focus_rect);
             let (x, y) = match field {
-                Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - 28.0)),
+                _ if let Some(x) = under => (x.min(size.0 - w - 8.0).max(8.0), top + 4.0),
+                Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - ui::NOTE)),
                 // The label makes way for the mouse by going to the other side of the window.
-                None => (if self.mouse.0 < w + 30.0 && self.mouse.1 > size.1 - 60.0 { size.0 - w - 8.0 } else { 8.0 }, size.1 - 36.0),
+                None => (if self.mouse.0 < w + 30.0 && self.mouse.1 > size.1 - 60.0 { size.0 - w - 8.0 } else { 8.0 }, size.1 - ui::NOTE - 8.0),
             };
-            Overlay::show(&mut self.status, ui::bubble(&text), Rect::new(x, y, w, 28.0));
+            Overlay::show(&mut self.status, ui::bubble(&text, &more), Rect::new(x, y, w, ui::NOTE));
         } else {
             self.status = None;
         }
@@ -1531,6 +1609,7 @@ impl Browser {
             }
         }
         self.grabbed = Some(l);
+        (self.tip, self.pressed) = ((None, false), self.id_under(l));
         self.touch();
         let was_typing = self.focus == Focus::Field;
         match l {
@@ -1547,13 +1626,19 @@ impl Browser {
         if l == Layer::Bar {
             let id = p.node_at(at).and_then(|n| p.id_of(n));
             let (on_field, empty) = (id == Some("field"), empty(id));
-            let tab = id.and_then(|id| id.strip_prefix('t')).and_then(|id| id.parse::<u64>().ok());
+            let own = if on_field && !was_typing { Some(self.tab().id) } else { None };
+            let Some((p, _)) = self.target(l) else { return };
+            let id = p.node_at(at).and_then(|n| p.id_of(n));
+            let tab = own.or_else(|| id?.strip_prefix('t')?.parse::<u64>().ok());
             // While an address is being typed, dragging over it selects text.
             self.carried = (!(on_field && was_typing)).then_some(self.mouse);
-            if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == tab) {
+            // The only tab has nowhere else to go, so it carries the window like the rest of the bar.
+            if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == tab).filter(|_| self.tabs.len() > 1) {
                 (self.dragged, self.carried) = (tab, None);
                 if i != self.at {
                     self.switch(i);
+                    // This click has done its work and must not open the address too.
+                    self.pressed = None;
                 }
             }
             if empty && clicks == 2 {
@@ -1587,6 +1672,7 @@ impl Browser {
         }
         self.close_list();
         self.note = None;
+        self.tip = (None, false);
         let (l, typing) = (self.layer(), self.focus == Focus::Field);
         let Some((p, at)) = self.target(l) else { return };
         let node = p.node_at(at);
@@ -1608,7 +1694,7 @@ impl Browser {
                 self.field_menu();
             }
             Layer::Bar => {
-                if let Some(tab) = id.strip_prefix(['t', 'x']).and_then(|s| s.parse().ok()) {
+                if let Some(tab) = id.strip_prefix(['t', 'x']).and_then(|s| s.parse().ok()).or_else(|| Some(self.tab().id).filter(|_| id == "star")) {
                     self.tab_menu(tab);
                 }
             }
@@ -1620,19 +1706,28 @@ impl Browser {
         }
     }
 
+    /// The identifier of what lies under the mouse on a layer of the interface.
+    fn id_under(&mut self, l: Layer) -> Option<String> {
+        let (p, at) = self.target(l).filter(|_| l != Layer::Page)?;
+        p.node_at(at).and_then(|n| p.id_of(n)).map(str::to_owned)
+    }
+
     pub fn release(&mut self, middle: bool) {
         if self.aimed || self.grabbed.is_some_and(|l| self.waits(l)) && !self.page().is_some_and(Page::pulled) {
             return self.redo(move |b| b.release(middle));
         }
-        (self.carried, self.dragged) = (None, None);
+        let dragged = self.dragged.take().is_some() && self.last.is_some_and(|l| (l.1.0 - self.mouse.0).abs() > 5.0);
+        self.carried = None;
         let Some(l) = self.grabbed.take() else { return };
-        let mods = self.mods;
-        let tab = self.tab().id;
+        let (mods, pressed, tab) = (self.mods, self.pressed.take().filter(|_| !dragged), self.tab().id);
+        let same = self.id_under(l).filter(|id| Some(id) == pressed.as_ref());
         let done = self.reach(l, |p, at| {
             let (node, act) = p.release(at, mods, middle);
             (act, node.and_then(|n| p.id_of(n)).map(str::to_owned))
         });
         let Some((act, id)) = done else { return };
+        // A popup's own click may begin on one part of a row and end on another.
+        let id = if l == Layer::List { id.or(same) } else { same };
         self.mark(l);
         match (l, id) {
             (Layer::Page, _) => {
@@ -1714,7 +1809,7 @@ impl Browser {
         let (back, part) = (x < 0.0, (x.abs() / SWIPE).min(1.0));
         if self.can_go(if back { -1 } else { 1 }) {
             let slide = 20.0 * part;
-            let rect = Rect::new(if back { slide } else { self.size.0 - 48.0 - slide }, (self.top() + self.size.1) / 2.0 - 24.0, 48.0, 48.0);
+            let rect = Rect::new(if back { slide } else { self.size.0 - 40.0 - slide }, (self.top() + self.size.1) / 2.0 - 20.0, 40.0, 40.0);
             Overlay::show(&mut self.arrow, ui::swipe(back, part >= 1.0), rect);
         } else {
             self.arrow = None;
@@ -1761,7 +1856,7 @@ impl Browser {
         self.warned = false;
     }
 
-    // --- Klawiatura ---
+    // --- Keyboard ---
 
     pub fn key(&mut self, key: Key) {
         if self.keys_wait() && !self.is_shortcut(&key) {
@@ -1811,8 +1906,12 @@ impl Browser {
             Key::Text(t) if ctrl && !alt => match (t.as_str(), shift) {
                 ("t", false) => self.new_tab(None, true),
                 ("t", true) => {
-                    if let Some(u) = self.closed.pop() {
+                    if let Some((u, place)) = self.closed.pop() {
                         self.new_tab(Some(u.into()), true);
+                        // Back to the place it was closed at.
+                        let tab = self.tabs.remove(self.at);
+                        self.at = place.min(self.tabs.len());
+                        self.tabs.insert(self.at, tab);
                     }
                 }
                 ("w", _) => self.close(self.at),
@@ -1909,10 +2008,12 @@ impl Browser {
         }
         self.typed = Instant::now();
         if self.focus == Focus::Page && !self.popup.as_ref().is_some_and(Popup::types) {
-            self.busy(self.at, |p, _| p.paste(text));
+            self.busy_seen(|p| p.paste(text));
         } else if let Some(p) = self.focused_page() {
             p.paste(text);
         }
+        self.completed = None;
+        self.own = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();
         self.typed_in();
     }
 
@@ -1921,7 +2022,7 @@ impl Browser {
         match key {
             Key::Enter => {
                 let text = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();
-                if let Some(u) = ui::address(&text, self.engine()) {
+                if let Some(u) = self.completed.take().or_else(|| ui::address(&text, self.engine())) {
                     if mods.alt { self.new_tab(Some(u.into()), true) } else { self.open(u.into()) }
                 }
             }
@@ -1937,9 +2038,39 @@ impl Browser {
                 if let Some(b) = self.field_mut() {
                     b.page.key(key, mods);
                 }
+                let new = text(self);
                 // Moving the caret alone doesn't open the suggestions.
-                if text(self) != old { self.typed_in() } else { self.mark_field() }
+                if new == old {
+                    return self.mark_field();
+                }
+                let new = new.unwrap_or_default();
+                // Only writing on is completed, so that deleting really deletes.
+                let on = matches!(key, Key::Text(t) if new.strip_prefix(&*self.own) == Some(t));
+                (self.own, self.completed) = (new, None);
+                if on {
+                    self.complete();
+                }
+                self.typed_in();
             }
+        }
+    }
+
+    /// Writes the rest of a known site after the typed text. It stays selected, so the next letter replaces it.
+    fn complete(&mut self) {
+        let Some((url, rest)) = self.store.complete(&self.own) else { return };
+        self.completed = Some(url);
+        if let Some(p) = self.field_mut().map(|b| &mut b.page) {
+            p.paste(&rest);
+            for _ in rest.chars() {
+                p.key(&Key::Left, Mods { shift: true, ..Mods::default() });
+            }
+        }
+    }
+
+    /// Opens the text from the clipboard as if it had been typed.
+    pub fn go_to(&mut self, text: &str) {
+        if let Some(u) = ui::address(&text.split_whitespace().collect::<Vec<_>>().join(" "), self.engine()) {
+            self.open(u.into());
         }
     }
 
@@ -1962,7 +2093,7 @@ impl Browser {
         let mods = self.mods;
         let idle = !self.gliding();
         let tab = self.tab().id;
-        let act = self.busy(self.at, |p, _| p.key(key, mods)).flatten();
+        let act = self.busy_seen(|p| p.key(key, mods)).flatten();
         if idle {
             self.frame = Instant::now();
         }
@@ -2004,7 +2135,7 @@ impl Browser {
         let now = Instant::now();
         // A background tab doesn't move the picture, so only the visible one wakes us.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.pinched].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -2042,6 +2173,10 @@ impl Browser {
         }
         if self.rest.is_some_and(|r| r <= now) {
             self.rested();
+        }
+        if self.tip.0.is_some_and(|t| t <= now) {
+            self.tip = (None, true);
+            self.refresh_status();
         }
         if let Some(i) = self.tabs.iter().position(|t| t.refresh.as_ref().is_some_and(|r| r.0 <= now)) {
             let (_, url) = self.tabs[i].refresh.take().unwrap();
@@ -2109,7 +2244,7 @@ impl Browser {
         }
     }
 
-    // --- Obraz ---
+    // --- The picture ---
 
     pub fn pixels(&self) -> (usize, usize) {
         ((self.size.0 * self.scale).round() as usize, (self.size.1 * self.scale).round() as usize)
@@ -2221,7 +2356,7 @@ impl Browser {
                 out[y * w + x..][..pw].copy_from_slice(&frame.px[own * w + x..][..pw]);
             }
         }
-        for (o, active, round) in [(&mut self.arrow, false, 24.0), (&mut self.status, false, ui::ROUND), (&mut self.find, self.focus == Focus::Find, ui::ROUND), (&mut self.list, true, ui::ROUND)] {
+        for (o, active, round) in [(&mut self.arrow, false, 20.0), (&mut self.status, false, ui::SMALL), (&mut self.find, self.focus == Focus::Find, ui::ROUND), (&mut self.list, true, ui::ROUND)] {
             let Some(o) = o else { continue };
             o.page.focused = active;
             o.page.update((o.rect.w(), o.rect.h()), &self.fonts, None);
@@ -2272,7 +2407,7 @@ impl Browser {
 
     /// Runs code on the current page.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
-        self.busy(self.at, |p, _| p.eval(code)).ok_or("no page")?
+        self.busy_seen(|p| p.eval(code)).ok_or("no page")?
     }
 
     /// Puts all background tabs to sleep at once.

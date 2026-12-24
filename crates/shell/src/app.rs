@@ -63,7 +63,7 @@ struct Front {
 const EDGE: f32 = 4.0;
 const CORNER: f32 = 16.0;
 /// The line around a window that doesn't fill the screen. It separates it from windows underneath.
-const LINE: u32 = 0x00b9_b4ab;
+const LINES: [u32; 2] = [0x00c9_c9c5, 0x0042_4240];
 
 pub fn run(start: Option<&str>) {
     let (tx, events) = channel();
@@ -82,6 +82,7 @@ pub fn run(start: Option<&str>) {
         let _ = tx.send(Msg::Wake);
     }), Dirs::own());
     browser.recolor(system::dark());
+    browser.buttons = system::window_buttons();
     if let Some(u) = start.and_then(|s| ui::address(s, browser.engine())) {
         browser.open(u.into());
     } else {
@@ -186,10 +187,11 @@ impl Screen {
         let age = buffer.age();
         let fresh = b.draw(&mut buffer, age).unwrap_or_else(|| vec![[0, 0, w, h]]);
         if floats(window) {
-            buffer[..w].fill(LINE);
-            buffer[w * (h - 1)..].fill(LINE);
+            let line = LINES[usize::from(rf_css::sheet::dark())];
+            buffer[..w].fill(line);
+            buffer[w * (h - 1)..].fill(line);
             for row in buffer.chunks_exact_mut(w) {
-                (row[0], row[w - 1]) = (LINE, LINE);
+                (row[0], row[w - 1]) = (line, line);
             }
         }
         window.pre_present_notify();
@@ -213,15 +215,19 @@ impl Screen {
 
     /// After every event: the clipboard, the title, the cursor and perhaps a new frame.
     fn follow(me: &Rc<RefCell<Screen>>, b: &mut Browser) {
-        let mut pasted = Vec::new();
+        let mut pasted: Vec<(fn(&mut Browser, &str), String)> = Vec::new();
         for want in std::mem::take(&mut b.wants) {
             let me = &mut *me.borrow_mut();
             let Some((_, window)) = &me.window else { continue };
             match want {
                 Want::Copy(s) => me.clipboard.iter_mut().for_each(|c| c.set(s.clone())),
-                Want::Paste => {
-                    pasted.push(me.clipboard.as_mut().map(Clipboard::get).unwrap_or_default());
+                Want::Paste | Want::PasteAndGo => {
+                    let put = if want == Want::Paste { Browser::paste } else { Browser::go_to };
+                    pasted.push((put, me.clipboard.as_mut().map(Clipboard::get).unwrap_or_default()));
                 }
+                Want::Launch(path) => system::launch(path),
+                Want::Reveal(path) => system::reveal(path),
+                Want::Minimize => window.set_minimized(true),
                 // A system that can't do one of these leaves the window as it is.
                 Want::MoveWindow => _ = window.drag_window(),
                 Want::Maximize => window.set_maximized(!window.is_maximized()),
@@ -236,7 +242,7 @@ impl Screen {
             }
         }
         // Scripts may run now, so nobody holds the window.
-        pasted.iter().for_each(|text| b.paste(text));
+        pasted.iter().for_each(|(put, text)| put(b, text));
         let me = &mut *me.borrow_mut();
         let Some((_, window)) = &me.window else { return };
         let title = b.tab().title();

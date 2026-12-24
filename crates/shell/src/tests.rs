@@ -299,7 +299,7 @@ fn a_required_field_and_forbidden_targets() {
     assert!(run(&mut d, "state").contains("tresc=\"\""), "fokus przechodzi do pustego pola");
     run(&mut d, "click #zly\nclick #plik\nwait");
     assert_eq!(url(&d), format!("{base}/"));
-    assert_eq!(*log.lock().unwrap(), ["GET /"]);
+    assert!(log.lock().unwrap().iter().all(|l| l == "GET /" || l == "GET /favicon.ico"));
 }
 
 #[test]
@@ -833,6 +833,10 @@ fn downloading_files() {
     };
     let mut d = place.driver();
     run(&mut d, &format!("open {base}/dalej\nopen {base}/pliki\nclick #serwer\nwait"));
+    // A click on the row opens the file, and the folder is one more click away.
+    let file = place.0.join("pobrane/raport roczny.csv");
+    run(&mut d, "key Ctrl+j\nclick #o0\nclick #f0\nkey Escape");
+    assert_eq!(std::mem::take(&mut d.window), [Want::Launch(file.clone()), Want::Reveal(file)]);
     // The name can't lead out of the folder, and the tab stays on its page and in its history.
     assert_eq!((files(), url(&d)), (vec!["raport roczny.csv".to_owned()], format!("{base}/pliki")));
     assert_eq!(std::fs::metadata(place.0.join("pobrane/raport roczny.csv")).unwrap().len(), 300_000);
@@ -1011,16 +1015,16 @@ fn calendar_slider_and_colour() {
 #[test]
 fn the_bar_carries_the_window() {
     let (mut d, _, _) = open("/");
-    // The address field moves the window too, and only a click without movement starts typing.
+    // The only tab moves the window too, and only a click without movement starts typing.
     run(&mut d, "drag 300 24 360 40");
     assert_eq!(std::mem::take(&mut d.window), [Want::MoveWindow]);
     assert!(d.browser.focus != Focus::Field);
-    run(&mut d, "click 300 24");
+    run(&mut d, "click 200 24");
     assert!(d.browser.focus == Focus::Field);
     // Dragging over an address being typed selects its text.
     run(&mut d, "drag 300 24 200 24\nkey Escape");
     assert_eq!(d.window, []);
-    run(&mut d, "dblclick 3 3");
+    run(&mut d, "dblclick 600 3");
     assert_eq!(std::mem::take(&mut d.window), [Want::Maximize]);
     run(&mut d, "click #quit");
     assert!(d.browser.quit);
@@ -1058,6 +1062,17 @@ fn scripts_and_the_user_share_the_selection() {
     js(&mut d, "getSelection().removeAllRanges()");
     run(&mut d, "wait 100");
     assert_eq!(marks(&mut d), "");
+}
+
+/// The page's own colours of selected text work without scripts too.
+#[test]
+fn selected_text_has_its_colours_without_scripts() {
+    let (mut d, _, _) = open("/dalej");
+    run(&mut d, "open data:text/html,<!doctype html><style>::selection { background: lime }</style><input id=f value=abc style='font: 40px monospace'><p id=p style='font: 40px monospace'>word\nclick #f\nkey Ctrl+a");
+    let count = |d: &Driver| d.px.iter().filter(|p| **p & 0xFF_FFFF == 0x00FF00).count();
+    assert!(count(&d) > 500);
+    run(&mut d, "dblclick #p\ndblclick 30 110");
+    assert!(count(&d) > 500);
 }
 
 /// `:target` shows a hidden part of the page, and the page goes there, whether a script takes part or not.
@@ -1165,7 +1180,7 @@ fn an_empty_tab_is_ready_to_type() {
     let mut d = place.driver();
     // The first frame already has the lion and the field with the keyboard.
     let (x, y) = d.browser.locate("field").unwrap();
-    assert!(y > 300.0 && d.pixel((x + 100.0, y)) == 0x161513 && d.pixel((x, y - 420.0)) == 0xF6F5F3);
+    assert!(y > 300.0 && d.pixel((x + 100.0, y)) == 0xFFFFFF && d.pixel((x, y - 200.0)) == 0xF1F1EF);
     run(&mut d, &format!("type {base}/dalej\nkey Enter\nwait"));
     assert_eq!(url(&d), format!("{base}/dalej"));
     assert!(d.browser.locate("field").unwrap().1 < 48.0, "with a page open the field is back in the bar");
@@ -1186,12 +1201,19 @@ fn tabs_follow_the_mouse() {
     }
     let order = |d: &Driver| d.browser.tabs.iter().map(|t| t.page.as_ref().unwrap().url.path.clone()).collect::<Vec<_>>().join(" ");
     let id = |d: &Driver, i: usize| d.browser.tabs[i].id;
-    // Dragging puts the first tab in the third place and shows it. The window stays where it is.
+    // Dragging puts the first tab in the third place. The window stays where it is.
+    run(&mut d, "key Ctrl+1\nmove 300 400");
     let (first, third) = (d.browser.locate(&format!("t{}", id(&d, 0))).unwrap(), d.browser.locate(&format!("t{}", id(&d, 2))).unwrap());
     run(&mut d, &format!("drag {} {} {} {}", first.0, first.1, third.0, third.1));
     assert_eq!((order(&d).as_str(), d.browser.at), ("/zielona /tall /dalej /typ2 /statyczna", 2));
     assert_eq!(d.window, []);
+    // A tab opened again returns to its place.
+    run(&mut d, "key Ctrl+2\nkey Ctrl+w\nkey Ctrl+4\nkey Ctrl+Shift+t\nwait");
+    assert_eq!((order(&d).as_str(), d.browser.at), ("/zielona /tall /dalej /typ2 /statyczna", 1));
+    run(&mut d, "key Ctrl+3");
     // Closing with the mouse leaves the next cross under the pointer, however many tabs are left.
+    let next = format!("move #t{}", id(&d, 1));
+    run(&mut d, &next);
     let cross = d.browser.locate(&format!("x{}", id(&d, 1))).unwrap();
     for left in [4, 3, 2] {
         run(&mut d, &format!("click {} {}", cross.0, cross.1));
@@ -1200,6 +1222,70 @@ fn tabs_follow_the_mouse() {
     assert_eq!(order(&d), "/zielona /statyczna");
     run(&mut d, "move 300 400\nkey Ctrl+Shift+T\nwait");
     assert_eq!(d.browser.tabs.len(), 3);
+    // The first click on a tab shows it, the next one opens its address, and dragging it does neither.
+    let first = d.browser.locate(&format!("t{}", id(&d, 0))).unwrap();
+    run(&mut d, &format!("click {} {}", first.0, first.1));
+    assert_eq!((d.browser.at, d.browser.focus), (0, Focus::Page));
+    run(&mut d, &format!("drag {} {} {} {}", first.0, first.1, first.0 + 20.0, first.1));
+    assert_eq!((d.browser.at, d.browser.focus), (0, Focus::Page));
+    run(&mut d, "click #field");
+    assert_eq!(d.browser.focus, Focus::Field);
+    run(&mut d, "key Escape\nmiddle #field");
+    assert_eq!(d.browser.tabs.len(), 2);
+}
+
+/// Whatever the number of tabs, the site of the active one can be read and nothing runs out of the window.
+#[test]
+fn tabs_fit_in_the_window() {
+    for window in [360.0, 800.0, 1280.0, 1920.0] {
+        for n in 1..=20 {
+            let (one, active) = ui::tab_widths(n, window, 0.0);
+            let end = ui::FIRST + (one + ui::GAP) * (n - 1) as f32 + active + ui::GAP + 32.0;
+            assert!(one >= 24.0 && active >= 88.0, "{n} in {window}: {one} {active}");
+            assert!(end <= window - 70.0 || one == 24.0, "{n} in {window} end at {end}");
+        }
+    }
+}
+
+#[test]
+fn a_known_site_is_completed() {
+    let ((base, _), place) = (server(), Place::new("complete"));
+    let mut d = place.driver();
+    let site = base.trim_start_matches("http://");
+    run(&mut d, &format!("open {base}/dalej\nkey Ctrl+t\ntype 12"));
+    assert_eq!(d.browser.field().unwrap().page.text_in("field"), site);
+    // Deleting takes the offer away and doesn't bring it back, and the next letter goes on where the user was.
+    run(&mut d, "key Backspace");
+    assert_eq!(d.browser.field().unwrap().page.text_in("field"), "12");
+    run(&mut d, "type 7");
+    assert_eq!(d.browser.field().unwrap().page.text_in("field"), site);
+    run(&mut d, "key Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/"), "the same scheme as before");
+    // Tab goes round the suggestions: the site, a search for what was typed, and pages.
+    run(&mut d, "key Ctrl+t\ntype 12\nkey Tab");
+    assert_eq!(d.browser.popup.as_ref().unwrap().at, Some(1));
+    run(&mut d, "key Shift+Tab");
+    assert_eq!(d.browser.popup.as_ref().unwrap().at, Some(0));
+    d.clipboard = format!(" {base}/zielona\n");
+    run(&mut d, "key Ctrl+l\nright #field");
+    let at = match &d.browser.popup.as_ref().unwrap().kind {
+        crate::popup::Kind::Menu(all) => all.iter().position(|i| i.0 == "Paste and go").unwrap(),
+        _ => panic!("no menu"),
+    };
+    run(&mut d, &format!("click #o{at}\nwait"));
+    assert_eq!(url(&d), format!("{base}/zielona"));
+}
+
+/// A click counts even when the bar is built anew between the press and the release, as it is while a page loads.
+#[test]
+fn a_click_survives_a_change_of_the_bar() {
+    let (mut d, base, _) = open("/dalej");
+    run(&mut d, &format!("open {base}/skrypty\nmove #back"));
+    d.browser.press(false);
+    run(&mut d, "js document.title = 'other'; 1");
+    d.browser.release(false);
+    run(&mut d, "wait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
 }
 
 #[test]
@@ -1322,7 +1408,7 @@ fn a_full_screen_belongs_to_the_page() {
     assert!(!green(&d, 1.0));
     // Dark colours reach the interface and a page that asks about them, without loading it again.
     run(&mut d, &format!("open {base}/dusk\ndark"));
-    assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x0000FF, 0x1B1A18));
+    assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x0000FF, 0x1B1B1A));
     run(&mut d, "light");
-    assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x00FF00, 0xF6F5F3));
+    assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x00FF00, 0xF1F1EF));
 }

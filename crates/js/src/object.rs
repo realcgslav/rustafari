@@ -498,16 +498,16 @@ pub trait HostClass {
     fn writable(&self) -> bool {
         false
     }
-    /// Shows the collector the JS values held in the data of the object.
+    /// Shows the collector the JS values held in the data of the object. Such data may change only through
+    /// [`Vm::host_data_mut`], otherwise a collection in progress would not learn about it.
     fn trace(&self, data: &dyn Any, m: &mut Marker) {}
 }
 
 /// A host that knows by itself that some objects keep others alive, such as nodes of one tree.
 #[allow(unused_variables)]
 pub trait Embedder {
-    /// Marks what follows from the objects already marked. `true` when there was something new; the engine will then
-    /// ask again.
-    fn trace(&self, m: &mut Marker) -> bool;
+    /// Marks what follows from the objects already marked. The engine asks again as long as there is something new.
+    fn trace(&self, m: &mut Marker);
     /// The end of a collection. `live` tells which objects survived; numbers of the others will go to new objects.
     fn swept(&self, live: &dyn Fn(ObjId) -> bool);
     /// A property that neither an object [`Vm::new_foreign`] nor its prototypes have, such as `document.nameOfForm`.
@@ -729,7 +729,7 @@ impl Kind {
         match self {
             Kind::Array(v) => m.values(v),
             Kind::Function(c) => {
-                c.tpl.trace(m, h);
+                c.tpl.trace(m);
                 m.env(c.env, h);
                 m.obj(c.home);
                 m.obj(c.fields);

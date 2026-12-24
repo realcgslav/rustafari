@@ -170,7 +170,7 @@ fn main() {
     if stats {
         let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let peak = s.lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default();
-        eprintln!("realm: {ready:?}, {:?}, {peak}", vm.stats());
+        eprintln!("realm: {ready:?}, {:?}, longest pause: {:?}, {peak}", vm.stats(), vm.longest_pause());
     }
     std::process::exit(code);
 }

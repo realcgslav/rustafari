@@ -209,6 +209,7 @@ impl Vm {
                         s = self.heap.shape_add(s, k, WEC);
                     }
                     l.shape.set(s);
+                    self.heap.keep_shape(s);
                 }
                 let slots = Slots::from(&self.stack[from(first)..][..l.keys.len()]);
                 (dst, Value::obj(self.heap.new_obj_shaped(l.shape.get(), slots, Kind::Ordinary)))

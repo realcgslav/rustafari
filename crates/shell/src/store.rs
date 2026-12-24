@@ -335,6 +335,13 @@ impl Store {
         hints(text, self.marks.as_deref().unwrap_or_default(), self.past.as_deref().unwrap_or_default(), date::now())
     }
 
+    /// The site that starts with the typed text and is visited most: its address and the letters that are missing.
+    pub fn complete(&mut self, typed: &str) -> Option<(Url, String)> {
+        self.past();
+        self.marks();
+        complete(typed, self.past.iter().chain(&self.marks).flatten(), date::now())
+    }
+
     // --- Bookmarks ---
 
     pub fn marks(&mut self) -> &[Site] {
@@ -352,6 +359,11 @@ impl Store {
             change(&mut all, &self.todo.lock().unwrap().marks);
             self.marks = Some(all);
         }
+    }
+
+    /// The same without reading the disk, once the bar has asked.
+    pub fn starred(&self, url: &str) -> bool {
+        self.marks.iter().flatten().any(|m| m.url == url)
     }
 
     pub fn marked(&mut self, url: &str) -> bool {
@@ -485,6 +497,32 @@ pub struct Hint {
 pub fn short(url: &str) -> &str {
     let s = url.split_once("://").map_or(url, |p| p.1);
     s.strip_prefix("www.").unwrap_or(s)
+}
+
+fn complete<'a>(typed: &str, sites: impl Iterator<Item = &'a Site>, now: u64) -> Option<(Url, String)> {
+    let start = typed.to_lowercase();
+    let start = start.strip_prefix("www.").unwrap_or(&start);
+    if start.is_empty() {
+        return None;
+    }
+    let mut all: HashMap<&str, (f32, &str)> = HashMap::new();
+    for s in sites {
+        let host = short(&s.url).split(['/', '?', '#']).next().unwrap_or_default();
+        if host.len() > start.len() && host.starts_with(start) && s.url.starts_with("http") {
+            let days = now.saturating_sub(s.time) as f32 / 86_400.0;
+            let e = all.entry(host).or_insert((0.0, &s.url));
+            e.0 += (1.0 + s.count as f32) / (1.0 + days / 14.0);
+        }
+    }
+    let (host, (_, url)) = all.into_iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0).then_with(|| b.0.cmp(a.0)))?;
+    let front = Url::parse(&url[..url.find(host)? + host.len()])?;
+    Some((front, host[start.len()..].to_owned()))
+}
+
+/// The address as it is shown: a front page is only the name of its site.
+pub fn shown(url: &str) -> &str {
+    let s = short(url);
+    s.strip_suffix('/').filter(|host| !host.contains('/')).unwrap_or(s)
 }
 
 /// Pages matching the typed text, best first.
@@ -641,5 +679,9 @@ mod tests {
         assert_eq!(find("język wiki"), ["https://www.wiki.pl/Rust"]);
         assert!(find("nic takiego").is_empty() && find("  ").is_empty());
         assert!(hints("std", &marks, &past, now)[0].marked);
+        let whole = |t: &str| complete(t, past.iter().chain(&marks), now).map(|(url, rest)| (url.to_string(), rest));
+        assert_eq!(whole("wi"), Some(("https://www.wiki.pl/".into(), "ki.pl".into())));
+        assert_eq!(whole("www.WIK"), Some(("https://www.wiki.pl/".into(), "i.pl".into())));
+        assert_eq!((whole(""), whole("wiki.pl"), whole("lang")), (None, None, None));
     }
 }
