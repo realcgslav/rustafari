@@ -294,7 +294,7 @@ fn in_lanes(s: &Style, a: Align) -> Align {
 }
 
 /// Wyrównanie elementu wzdłuż wierszy. `self-start` liczy się od jego własnego kierunku pisma.
-fn justified(own: &Style, grid: &Style) -> Align {
+pub(crate) fn justified(own: &Style, grid: &Style) -> Align {
     match pick(own.justify_self, grid.justify_items) {
         Align::SelfStart if own.rtl != grid.rtl => Align::End,
         Align::SelfEnd if own.rtl != grid.rtl => Align::Start,
@@ -564,8 +564,11 @@ impl Layout<'_> {
                     wide - self.tree.boxes[id].margin.h()
                 }
             };
-            // The last baseline can only be read from finished content.
-            self.recall(id, width, None, w, None, last);
+            if last {
+                self.recall_last(id, width, w);
+            } else {
+                self.recall(id, width, None, w, None, false);
+            }
         }
         let b = &self.tree.boxes[id];
         b.h + b.margin.v()
@@ -669,7 +672,8 @@ impl Layout<'_> {
         let line = if along == COL {
             None
         } else if last {
-            Some(self.last_line(inner, false).unwrap_or(self.tree.boxes[inner].h))
+            let line = if self.memo.last.0 == inner { self.memo.last.1 } else { self.last_line(inner, false) };
+            Some(line.unwrap_or(self.tree.boxes[inner].h))
         } else {
             self.tree.boxes[inner].baseline
         };

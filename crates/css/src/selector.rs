@@ -660,8 +660,8 @@ pub(crate) fn rtl(doc: &Document, n: NodeId) -> bool {
 /// Kierunek pierwszej litery w elemencie. Pomija fragmenty, które mają własny kierunek.
 fn strong(doc: &Document, n: NodeId, top: bool) -> Option<bool> {
     if let Some(t) = doc.text(n) {
-        return t.chars().find(|c| c.is_alphabetic()).map(|c| {
-            matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
+        return t.chars().find(|&c| c.is_alphabetic() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{61C}')).map(|c| {
+            matches!(c, '\u{200F}' | '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
         });
     }
     if !top && (doc.attr(n, "dir").is_some() || ["bdi", "script", "style", "textarea"].iter().any(|t| doc.is_html(n, t))) {

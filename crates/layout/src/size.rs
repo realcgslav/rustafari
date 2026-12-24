@@ -72,7 +72,14 @@ impl Layout<'_> {
     }
 
     pub(crate) fn set_edges(&mut self, id: Id, base: f32) {
-        let (border, padding, margin) = self.edges(id, base);
+        let (border, padding, mut margin) = self.edges(id, base);
+        if let Some([_, top, _, bottom]) = self.initial_ink(id) {
+            let [baseline, least, lowered] = self.tree.boxes[id].style.rare.letter;
+            // The box stands at the first line, which the letter pushed down.
+            margin.top += baseline - top - lowered;
+            let tall = margin.top + border.v() + padding.v() + top + bottom;
+            margin.bottom += (least - lowered - tall).max(0.0);
+        }
         let b = &mut self.tree.boxes[id];
         (b.border, b.padding, b.margin) = (border, padding, margin);
     }
@@ -183,8 +190,8 @@ impl Layout<'_> {
     /// Stosuje `min-height` i `max-height`. `content` to wysokość wynikająca z treści, jeśli jest już znana.
     pub(crate) fn limit_height(&self, id: Id, h: f32, base: Option<f32>, content: Option<f32>) -> f32 {
         let s = &self.tree.boxes[id].style;
-        // Pole z `max-height` w procentach da się ścisnąć, więc jego treść nie wyznacza minimum.
-        let content = content.filter(|_| !(self.squeezes(id) && percent(&s.max_height)));
+        // A field with a height in percent can be squeezed, so its content sets no minimum.
+        let content = content.filter(|_| !(self.squeezes(id) && (percent(&s.max_height) || percent(&s.height))));
         let get = |z: &Size| self.border_size(id, z, base, true).or(content.filter(|_| matches!(z, Size::MinContent | Size::MaxContent | Size::FitContent)));
         let h = get(&s.max_height).map_or(h, |max| h.min(max));
         get(&s.min_height).map_or(h, |min| h.max(min)).max(self.extra(id).1)
@@ -232,7 +239,7 @@ impl Layout<'_> {
 
     /// Podstawa procentów wysokości dla dzieci mierzonego pudełka.
     fn inner_base(&self, id: Id) -> Option<f32> {
-        if self.see_through(id) || self.tree.boxes[id].kind == Kind::Inline {
+        if self.see_through(id) || self.tree.boxes[id].kind == Kind::Inline || self.old_through(id) && self.definite_height(id, self.heights.base).is_none() {
             return self.heights.base;
         }
         if matches!(self.tree.boxes[id].kind, Kind::Cell { .. } | Kind::Row | Kind::RowGroup | Kind::Table | Kind::Turn(_)) {

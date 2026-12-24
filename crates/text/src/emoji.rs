@@ -23,7 +23,7 @@ const PRESENTATION: &[(u32, u32)] = &[
 /// a cyfra jest emoji tylko w klawiszu, np. `1️⃣`.
 pub fn starts(c: char, after: &str) -> bool {
     if (c as u32) < 0xA9 {
-        return c.is_emoji() && after.trim_start_matches('\u{FE0F}').starts_with('\u{20E3}');
+        return matches!(c, '#' | '*' | '0'..='9') && after.trim_start_matches('\u{FE0F}').starts_with('\u{20E3}');
     }
     match after.chars().next() {
         Some('\u{FE0E}') => false,

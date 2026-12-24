@@ -1,7 +1,6 @@
 //! Arkusz stylów. Struktura reguł powstaje od razu, a ich ciała dopiero przy pierwszym trafieniu.
 
 use crate::{
-    font,
     lexer::{Lexer, Token},
     selector::{self, Selector},
     style::{self, Context, Style},
@@ -77,16 +76,29 @@ pub struct Sheet {
     /// Adres i nagłówki bloków, w których ma się znaleźć importowany arkusz.
     pub imports: Vec<(String, String)>,
     pub properties: Vec<Property>,
-    /// Ciała reguł `@font-face` i ich warunki.
-    font_faces: Vec<(Span, Option<u32>)>,
-    /// Nazwy i ciała reguł `@counter-style` oraz ich warunki.
-    counters: Vec<(Span, Span, Option<u32>)>,
-    /// Rodziny i ciała reguł `@font-feature-values`.
-    feature_values: Vec<(Span, Span)>,
-    /// Nazwy, ciała i warunki reguł `@keyframes`.
-    keyframes: Vec<(Span, Span, Option<u32>)>,
-    /// Tak samo dla `@position-try`.
-    places: Vec<(Span, Span, Option<u32>)>,
+    definitions: Vec<Definition>,
+}
+
+/// At-rules that define something instead of styling elements.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    FontFace,
+    /// `@font-feature-values`
+    Features,
+    /// `@font-palette-values`
+    Palette,
+    CounterStyle,
+    Keyframes,
+    PositionTry,
+}
+
+struct Definition {
+    kind: Kind,
+    /// What stands between the name of the rule and its body, usually the defined name.
+    head: Span,
+    body: Span,
+    condition: Option<u32>,
+    layer: Option<u32>,
 }
 
 #[derive(Clone, Default)]
@@ -196,7 +208,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), begun: false, rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![], places: vec![] };
+            Sheet { src: String::new(), begun: false, rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], definitions: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -371,29 +383,35 @@ impl Sheet {
                 }
                 self.imports.push((url.into_owned(), wrap));
             }
-            ("font-feature-values", Some(body)) => self.feature_values.push((Span::new(prelude), Span::new(body))),
             // `none` i słowa wspólne dla wszystkich właściwości mogą być nazwą tylko w cudzysłowie.
             ("keyframes" | "-webkit-keyframes", Some(_)) if ["none", "initial", "inherit", "unset", "revert", "revert-layer", "default"].iter().any(|w| head.eq_ignore_ascii_case(w)) => {}
-            ("keyframes" | "-webkit-keyframes", Some(body)) => self.keyframes.push((Span::new(prelude), Span::new(body), scope.condition)),
-            ("position-try", Some(body)) => self.places.push((Span::new(prelude), Span::new(body), scope.condition)),
-            ("counter-style", Some(body)) => self.counters.push((Span::new(prelude), Span::new(body), scope.condition)),
-            ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
+            (name, Some(body)) => {
+                let kind = match name {
+                    "font-face" => Kind::FontFace,
+                    "font-feature-values" => Kind::Features,
+                    "font-palette-values" => Kind::Palette,
+                    "counter-style" => Kind::CounterStyle,
+                    "keyframes" | "-webkit-keyframes" => Kind::Keyframes,
+                    "position-try" => Kind::PositionTry,
+                    _ => return,
+                };
+                self.definitions.push(Definition { kind, head: Span::new(prelude), body: Span::new(body), condition: scope.condition, layer: scope.layer });
+            }
             _ => {}
         }
     }
 
-    /// Czy warunki `@media` reguły są spełnione.
     /// Whether the sheet has only rules, layers and `@keyframes`, and doesn't reach into components.
     pub fn is_plain(&self) -> bool {
-        let named = [self.places.len(), self.counters.len(), self.properties.len(), self.font_faces.len(), self.feature_values.len(), self.imports.len()];
-        named == [0; 6] && !["::part(", "::slotted(", ":host"].iter().any(|s| self.src.contains(s))
+        self.definitions.iter().all(|d| d.kind == Kind::Keyframes) && self.properties.is_empty() && self.imports.is_empty() && !["::part(", "::slotted(", ":host"].iter().any(|s| self.src.contains(s))
     }
 
     /// The names of all `@keyframes`.
     pub fn motions(&self) -> Vec<&str> {
-        self.keyframes.iter().map(|k| k.0.of(&self.src)).collect()
+        self.definitions.iter().filter(|d| d.kind == Kind::Keyframes).map(|d| d.head.of(&self.src).trim().trim_matches(['"', '\''])).collect()
     }
 
+    /// Czy warunki `@media` reguły są spełnione.
     pub fn applies(&self, rule: &Rule, viewport: (f32, f32)) -> bool {
         self.holds(rule.condition, viewport)
     }
@@ -407,29 +425,15 @@ impl Sheet {
         std::iter::successors(condition, |&c| self.conditions[c as usize].parent).map(|c| &self.conditions[c as usize].test)
     }
 
-    /// Ciała obowiązujących reguł `@font-face`.
-    pub fn font_faces(&self, viewport: (f32, f32)) -> impl Iterator<Item = &str> {
-        self.font_faces.iter().filter(move |f| self.holds(f.1, viewport)).map(|f| f.0.of(&self.src))
+    /// Definitions of one kind whose conditions hold, in the order of the source: the layer, what the rule names and its body.
+    pub fn defined(&self, kind: Kind, viewport: (f32, f32)) -> impl DoubleEndedIterator<Item = (Option<u32>, &str, &str)> {
+        let own = move |d: &&Definition| d.kind == kind && self.holds(d.condition, viewport);
+        self.definitions.iter().filter(own).map(|d| (d.layer, d.head.of(&self.src).trim(), d.body.of(&self.src)))
     }
 
-    /// Ciało ostatniej obowiązującej reguły `@keyframes` o tej nazwie.
-    pub(crate) fn keyframes(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
-        let named = |s: Span| s.of(&self.src).trim().trim_matches(['"', '\'']) == name;
-        self.keyframes.iter().rfind(|k| named(k.0) && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
-    }
-
-    /// Ciało ostatniej obowiązującej reguły `@position-try` o tej nazwie.
-    pub(crate) fn place(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
-        self.places.iter().rfind(|k| k.0.of(&self.src).trim() == name && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
-    }
-
-    /// Nazwy i ciała obowiązujących reguł `@counter-style`.
-    pub fn counters(&self, viewport: (f32, f32)) -> impl Iterator<Item = (&str, &str)> {
-        self.counters.iter().filter(move |r| self.holds(r.2, viewport)).map(|r| (r.0.of(&self.src).trim(), r.1.of(&self.src)))
-    }
-
-    pub(crate) fn feature_values(&self) -> impl Iterator<Item = font::Named> {
-        self.feature_values.iter().flat_map(|(families, body)| font::feature_values(families.of(&self.src), body.of(&self.src)))
+    /// Body of the last definition with this name, which may be quoted.
+    pub(crate) fn definition(&self, kind: Kind, name: &str, viewport: (f32, f32)) -> Option<&str> {
+        self.defined(kind, viewport).rfind(|d| d.1.trim_matches(['"', '\'']) == name).map(|d| d.2)
     }
 
     /// Czy arkusz ma reguły `@starting-style`.

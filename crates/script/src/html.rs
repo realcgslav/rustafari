@@ -453,9 +453,9 @@ fn offset_edge(vm: &mut Vm, a: &Args, axis: usize) -> R {
     }
     let p = parent_box(vm, n);
     let mut h = w.host.borrow_mut();
-    let own = h.metrics(n).map_or(0.0, |m| m.rect[axis] + [m.stuck.0, m.stuck.1][axis]);
+    let (own, k) = h.metrics(n).map_or((0.0, 1.0), |m| (m.rect[axis] + [m.stuck.0, m.stuck.1][axis], m.scale()));
     let from = p.filter(|&p| !h.doc().is_html(p, "body")).and_then(|p| h.metrics(p)).map_or(0.0, |m| m.rect[axis] + m.border[if axis == 0 { 3 } else { 0 }]);
-    Ok(Value::int((own - from).round() as i32))
+    Ok(Value::int(((own - from) / k).round() as i32))
 }
 fn offset_left(vm: &mut Vm, a: Args) -> R {
     offset_edge(vm, &a, 0)
@@ -467,7 +467,7 @@ fn offset_size(vm: &mut Vm, a: &Args, i: usize) -> R {
     let n = this_element(vm, a)?;
     let w = world(vm);
     let m = if w.doc(|d| d.is_connected(n)) { w.host.borrow_mut().metrics(n) } else { None };
-    Ok(Value::int(m.map_or(0, |m| m.rect[i].round() as i32)))
+    Ok(Value::int(m.map_or(0, |m| m.own().rect[i].round() as i32)))
 }
 fn offset_width(vm: &mut Vm, a: Args) -> R {
     offset_size(vm, &a, 2)

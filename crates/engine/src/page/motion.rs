@@ -91,6 +91,12 @@ impl Page {
         if !self.repaint && which.iter().all(|&i| light(&changes[i])) && list.retouch(tree, &ids) {
             self.touched = true;
             self.updated();
+            return;
+        }
+        let colors: Vec<_> = which.iter().zip(&ids).map(|(&i, &id)| (id, changes[i].old.clone())).collect();
+        if !self.repaint && list.recolor(tree, &colors) {
+            self.touched = true;
+            self.updated();
         } else {
             self.repaint = true;
         }
@@ -118,8 +124,23 @@ mod tests {
         p
     }
 
-    /// Prowadzi stronę klatka po klatce i porównuje obraz składany z kawałków z namalowanym od nowa.
-    /// Zwraca liczbę klatek, w których wystarczył kawałek.
+    /// The page painted whole, from a display list built again when `anew`.
+    fn whole(p: &mut Page, fonts: &Fonts, anew: bool) -> Frame {
+        if anew {
+            p.repaint = true;
+            p.update(SIZE, fonts, None);
+        }
+        let mut f = Frame::new(SIZE.0 as usize, SIZE.1 as usize);
+        p.paint(1.0, fonts, &mut Glyphs::default(), &mut f, None);
+        f
+    }
+
+    fn differing(a: &Frame, b: &Frame) -> usize {
+        a.px.iter().zip(&b.px).filter(|(a, b)| a != b).count()
+    }
+
+    /// Runs the page frame by frame and compares the picture put together from patches with one painted anew.
+    /// Returns the number of frames in which patches were enough.
     fn same(html: &str) -> usize {
         let (mut p, fonts, mut glyphs) = (page(html), Fonts::system(), Glyphs::default());
         let mut frame = Frame::new(SIZE.0 as usize, SIZE.1 as usize);
@@ -133,10 +154,9 @@ mod tests {
             p.update(SIZE, &fonts, None);
             p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
             parts += frame.fresh.is_some() as usize;
-            let mut whole = Frame::new(frame.w, frame.h);
-            p.paint(1.0, &fonts, &mut Glyphs::default(), &mut whole, None);
-            let wrong = frame.px.iter().zip(&whole.px).filter(|(a, b)| a != b).count();
-            assert_eq!(wrong, 0, "klatka {step}: {html}");
+            for anew in [false, step % 3 == 2] {
+                assert_eq!(differing(&frame, &whole(&mut p, &fonts, anew)), 0, "frame {step}, list built again: {anew}: {html}");
+            }
         }
         parts
     }
@@ -150,6 +170,7 @@ mod tests {
             @keyframes blur { 50% { filter: blur(4px) } }
             @keyframes away { to { translate: 0 700px } }
             @keyframes grow { to { width: 90px } }
+            @keyframes tint { from { color: red; background: #ff08; border-color: lime } to { color: blue; background: #0f0; border-color: #0000 } }
             i { display: block; width: 40px; height: 20px; margin: 5px; background: #48c; animation: 1s infinite }</style>
             <p>Zażółć gęślą jaźń</p>";
         let few = |body: &str| same(&format!("{STYLE}{body}<div style='height: 900px'>dalej</div>"));
@@ -157,6 +178,9 @@ mod tests {
         assert!(few("<i style='animation-name: glow'>a</i>") > 10);
         assert!(few("<i style='animation-name: blur'>a</i><i style='animation-name: away'>b</i>") > 10);
         assert!(few("<i style='animation-name: grow'>a</i>") > 10);
+        for style in ["", "border: 2px solid; border-radius: 6px", "text-decoration: underline wavy", "display: inline; border: 1px solid", "display: list-item", "text-shadow: 1px 1px", "outline: 2px solid", "opacity: .5", "background-clip: text"] {
+            assert!(few(&format!("<i style='animation-name: tint; {style}'>some <b>bold</b> text</i>")) > 8, "{style}");
+        }
         // Grupa w grupie, zaokrąglone przycinanie i rozmyte tło nad ruchem.
         few("<div style='opacity: .7'><i style='animation-name: turn'>a</i>tekst</div>");
         few("<div style='overflow: hidden; border-radius: 9px; width: 60px'><i style='animation-name: turn; width: 90px'>a</i></div>");
@@ -167,7 +191,7 @@ mod tests {
     #[test]
     fn sam_obrot_nie_buduje_listy_od_nowa() {
         let fonts = Fonts::system();
-        for (name, light) in [("transform: rotate(1turn)", true), ("opacity: 0", true), ("filter: blur(9px)", true), ("color: red", false), ("width: 9px", false)] {
+        for (name, light) in [("transform: rotate(1turn)", true), ("opacity: 0", true), ("filter: blur(9px)", true), ("color: red", true), ("background: red", false), ("box-shadow: 0 0 9px red", false), ("width: 9px", false)] {
             let mut p = page(&format!("<style>@keyframes a {{ to {{ {name} }} }} div {{ animation: a 1s infinite }}</style><div>a</div>"));
             // Czas animacji płynie od pierwszej klatki po jej ułożeniu.
             p.update(SIZE, &fonts, None);
@@ -177,6 +201,36 @@ mod tests {
             assert!(p.frame(), "{name}: obraz się zmienił");
             assert_eq!(!p.outdated(), light, "{name}");
         }
+    }
+
+    /// New colours written into the finished list look like a list built from scratch.
+    #[test]
+    fn recolored_list() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted(
+            "<!doctype html><style>div, td { border: 1px solid; background: #eee } .r { color: red } .g { background: #0a0 } .b { border-color: blue } .n { background: none } .s { box-shadow: 0 0 5px } .w { width: 90px }
+                #f::first-line { color: green } .r #i { color: blue } .r path { fill: red }</style>
+                <div id=a>some <a href=x>link</a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
+                <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>",
+            &loader,
+        );
+        p.run(SIZE, &fonts, &loader);
+        let mut kept = 0;
+        for id in ["a", "i", "l", "t", "r", "f", "o", "v", "z", "document.body"] {
+            for class in ["r", "g", "b", "r g b", "n", "n r", "s", "s r", "w", ""] {
+                p.eval(&format!("{id}.className = '{class}'")).unwrap();
+                let before = p.view.as_ref().unwrap().1.items.as_ptr();
+                p.update(SIZE, &fonts, None);
+                kept += (p.view.as_ref().unwrap().1.items.as_ptr() == before) as usize;
+                let quick = whole(&mut p, &fonts, false);
+                assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
+            }
+        }
+        p.eval("c.checked = true").unwrap();
+        p.update(SIZE, &fonts, None);
+        let quick = whole(&mut p, &fonts, false);
+        assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
+        assert!(kept > 20, "{kept}");
     }
 
     #[test]
@@ -258,6 +312,17 @@ mod tests {
         }
         p.stop();
         assert!(p.ready());
+    }
+
+    /// `load` comes at once also when a script has asked about the layout before the first picture, not when something else wakes the page.
+    #[test]
+    fn load_does_not_wait_for_a_wake_up() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        // The line break after the script counts: the parser adds it once the layout already exists.
+        let mut p = scripted("<!doctype html><style>p { color: red }</style><p>text</p><script>document.body.offsetTop</script>\n</html>", &loader);
+        while p.scripts_loading() {
+            assert!(p.work(SIZE, &fonts).is_some() || !p.scripts_loading(), "nothing would wake the page");
+        }
     }
 
     /// After any series of changes, the remembered styles must equal those computed from scratch.

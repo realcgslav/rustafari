@@ -89,6 +89,13 @@ pub(crate) fn stand(align: Align, back: bool, mirrored: bool) -> Stand {
     (at, if safe { f32::from(u8::from(mirrored)) } else { at })
 }
 
+/// Where a box of the given size begins in a place starting at `at` with `free` space left. `safe` works only when
+/// the box would also stick out of `bounds`, the containing block: its start and size.
+pub(crate) fn shift(s: Stand, at: f32, free: f32, size: f32, (from, room): (f32, f32)) -> f32 {
+    let near = at + free * s.0;
+    if free < 0.0 && (near < from || near + size > from + room) { at + free * s.1 } else { near }
+}
+
 pub fn resolve_align(own: Align, parent: Align) -> Align {
     match if own == Align::Auto { parent } else { own } {
         Align::Normal => Align::Stretch,

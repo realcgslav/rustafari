@@ -22,7 +22,7 @@ use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Natural, Piece, Tree, T
 use rf_text::{Fonts, Run, Spec, Stance};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -52,6 +52,8 @@ pub fn mul(a: &Matrix, b: &Matrix) -> Matrix {
 
 pub struct Item {
     pub clip: u32,
+    /// The box whose style gives this item its colour, or [`NONE`] when the colour comes from elsewhere.
+    pub ink: u32,
     pub draw: Draw,
 }
 
@@ -144,6 +146,10 @@ pub struct List {
     pub(crate) backed: bool,
     /// Czy macierze grup zależą od siebie nawzajem, bo strona używa trzeciego wymiaru albo kolumn.
     bound: bool,
+    /// Whether something here refers to a clip, mask or filter from the document, which may change without a trace in any box.
+    linked: bool,
+    /// The box that gives the page its background.
+    canvas: Option<Id>,
     /// Inny dla każdej listy i po każdym przewinięciu.
     pub(crate) issue: u64,
     /// Grupy zmienione przez `retouch` i numer ostatniej zmiany każdej z nich.
@@ -170,6 +176,8 @@ pub struct Tiles<'a> {
     pub attach: &'a style::List<Attach>,
     /// See [`Tiling::near`].
     pub near: bool,
+    /// `zoom` enlarges the natural size of a picture.
+    pub zoom: f32,
 }
 
 fn absolute(s: &Style) -> bool {
@@ -282,6 +290,8 @@ pub struct Cast {
 struct Nest {
     /// Przycinanie wokół grupy.
     clip: u32,
+    /// The element has a transform, even one that is still being animated.
+    turned: bool,
     plane: Option<Plane>,
     /// Stoi w oknie, niezależnie od przewinięcia strony.
     fixed: bool,
@@ -345,6 +355,8 @@ pub(crate) struct Builder<'a> {
     group: HashMap<Id, Id>,
     /// Wiersze i obrys pozycjonowanych elementów śródliniowych. Maluje się je razem z innymi pozycjonowanymi, poza kolejnością wierszy.
     spans: HashMap<Id, Span>,
+    /// Elements with a fixed background inside a transformed one, where it scrolls like any other.
+    unfixed: HashSet<Id>,
     /// Czy element leży w śródliniowym z `position: sticky`.
     glued: bool,
     /// Grupa, w której leży grupa śródliniowa.
@@ -359,9 +371,10 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         images,
         replaced,
         defs,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
         clip_of: vec![0; n],
         within: HashMap::new(),
+        unfixed: HashSet::new(),
         decorated: vec![None; n],
         outer_line: HashMap::new(),
         reaches: Reaches::default(),
@@ -406,7 +419,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         if !grouped(&tree.boxes[root].style) {
             b.list.background = Some(color(id)).filter(|c| c.a > 0).unwrap_or(b.list.background);
         }
-        b.canvas = Some(id);
+        (b.canvas, b.list.canvas) = (Some(id), Some(id));
     }
     // A page that asks for dark colours but paints no background gets the one Chrome gives it.
     if tree.boxes[root].style.dark && source.is_none_or(|id| color(id).a == 0) {
@@ -440,7 +453,7 @@ impl List {
             if ids.contains(id) {
                 let b = &tree.boxes[*id];
                 let rect = Rect::new(b.x, b.y, b.w, b.h);
-                let new = css_transform(&b.style, &rect).map_or(Plane::IDENTITY, Plane::from);
+                let new = css_transform(tree, *id, &rect).map_or(Plane::IDENTITY, Plane::from);
                 if !b.style.rare.lifted.0 && *matrix != new {
                     // Element, który wyznacza albo zmieni rozmiar strony, wymaga policzenia go od nowa.
                     let (old, now) = (matrix.bounds(&rect), new.bounds(&rect));
@@ -459,14 +472,72 @@ impl List {
         found == ids.len()
     }
 
+    /// Gives the finished list the new colours of the boxes in `changes`, which come with their previous styles.
+    /// `false` means that something else changed too, or a colour reaches further, and the list has to be built again.
+    pub fn recolor(&mut self, tree: &Tree, changes: &[(Id, Rc<Style>)]) -> bool {
+        if self.linked || !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) {
+            return false;
+        }
+        self.stamp += 1;
+        if changes.is_empty() {
+            return true;
+        }
+        for (at, item) in self.items.iter_mut().enumerate().filter(|i| i.1.ink != NONE) {
+            let s = &tree.boxes[item.ink as usize].style;
+            let changed = match &mut item.draw {
+                Draw::Fill(_, c) => set(c, s.bg_color.resolve(s.color)),
+                Draw::Text { color, .. } => set(color, s.ink()),
+                Draw::Line { color, .. } => set(color, s.decoration_color.resolve(s.color)),
+                Draw::Border { colors, .. } => set(colors, s.border_colors()),
+                _ => false,
+            };
+            if changed {
+                self.touched.retain(|t| t.0 != at);
+                self.touched.push((at, self.stamp));
+            }
+        }
+        true
+    }
+
+    /// Puts a new drawing of the same size in place of the old one.
+    pub fn redraw(&mut self, old: &Rc<crate::Scene>, new: &Rc<crate::Scene>) {
+        self.stamp += 1;
+        for (at, item) in self.items.iter_mut().enumerate() {
+            if let Draw::Image { picture: Picture::Scene(s), .. } = &mut item.draw
+                && Rc::ptr_eq(s, old)
+            {
+                *s = new.clone();
+                self.touched.retain(|t| t.0 != at);
+                self.touched.push((at, self.stamp));
+            }
+        }
+    }
+
+    /// Whether the change of one box is only in the colours of its marked items.
+    fn only_ink(&self, tree: &Tree, id: Id, old: &Rc<Style>) -> bool {
+        let b = &tree.boxes[id];
+        let new = &b.style;
+        // Styles of a first line live outside the boxes, and a part with visible colour may have no item yet.
+        let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
+        let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
+        let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.marker.is_none();
+        let ok = plain && tree.leads.is_empty() && self.canvas != Some(id) && !new.border_collapse && old.same_but_colors(new);
+        ok && !border() && !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
+    }
+
     /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.
     pub(crate) fn touched_in(&self, items: &Range<usize>, stamp: u64) -> bool {
         self.touched.iter().any(|t| t.1 > stamp && items.contains(&t.0))
     }
 
-    /// Pierwsza grupa, która zaczyna się od elementu `from` albo dalej.
-    pub(crate) fn group_after(&self, from: usize) -> Option<(usize, usize)> {
-        self.items[from..].iter().enumerate().find_map(|(i, item)| if let Draw::Layer { end, .. } = item.draw { Some((from + i, end)) } else { None })
+    /// The end of the part that starts at `from`: one group, or up to 64 items outside groups.
+    /// After a change only the parts it touched are prepared for painting again.
+    pub(crate) fn part_end(&self, from: usize) -> usize {
+        if let Draw::Layer { end, .. } = self.items[from].draw {
+            return end;
+        }
+        let loose = self.items[from..].iter().take(64).take_while(|i| !matches!(i.draw, Draw::Layer { .. })).count();
+        from + loose
     }
 
     pub(crate) fn renew(&mut self) {
@@ -496,8 +567,8 @@ fn layered(s: &Style) -> bool {
 }
 
 /// Przekształcenie, które przesuwa treść strony. Trwająca animacja się nie liczy, bo jej klatki nie układają strony od nowa.
-fn moved_by(s: &Style, b: &Rect) -> Option<Plane> {
-    css_transform(s, b).filter(|_| !s.rare.lifted.0).map(Plane::from)
+fn moved_by(tree: &Tree, id: Id, area: &Rect) -> Option<Plane> {
+    css_transform(tree, id, area).filter(|_| !tree.boxes[id].style.rare.lifted.0).map(Plane::from)
 }
 
 /// Czy dzieci elementu zostają we wspólnej przestrzeni. Efekty na całym elemencie ją spłaszczają.
@@ -517,12 +588,29 @@ fn clustered(s: &Style) -> bool {
 }
 
 /// Czy element używa filtra SVG.
+/// Puts in a new value and tells whether it differs.
+fn set<T: PartialEq>(place: &mut T, new: T) -> bool {
+    let differs = *place != new;
+    *place = new;
+    differs
+}
+
+/// Whether `currentColor` may reach items that are not marked with their box.
+fn spreads(s: &Style) -> bool {
+    let r = &s.rare;
+    let drawn = |l: &style::List<Image>| l.iter().flat_map(|l| l.iter()).any(|i| matches!(i, Image::Gradient(_)));
+    let outlined = s.outline_width > 0.0 && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden);
+    let shaded = s.box_shadow.is_some() || s.text_shadow.is_some() || r.filter.is_some() || r.backdrop.is_some();
+    shaded || outlined || drawn(&r.bg_image) || drawn(&r.mask_image) || r.border_image.is_some() || r.mask_border.is_some()
+        || r.emphasis != Emphasis::None || r.text_stroke > 0.0 || r.column_rule_width.is_some() || r.row_rule_width.is_some()
+}
+
 fn refers(s: &Style) -> bool {
     s.rare.filter.iter().flat_map(|l| l.iter()).any(|f| matches!(f, Filter::Url(_)))
 }
 
 fn masked(s: &Style) -> bool {
-    s.rare.mask_image.iter().flat_map(|l| l.iter()).any(|i| *i != Image::None)
+    s.rare.mask_image.iter().flat_map(|l| l.iter()).any(|i| *i != Image::None) || s.rare.mask_border.as_ref().is_some_and(|b| b.source != Image::None)
 }
 
 /// Miejsce pozycjonowanych elementów śródliniowych w wierszach.
@@ -613,7 +701,7 @@ impl<'a> Builder<'a> {
         self.clip_of[id] = if plain || !pieces.is_empty() { clip } else { self.slice(clip, port) };
         if s.position != Position::Fixed && !b.clamped && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
             let rect = Rect::new(b.x, b.y, b.w, b.h);
-            let plane = moved_by(s, &rect);
+            let plane = moved_by(self.tree, id, &rect);
             let seen = |r: Rect| plane.as_ref().map_or(r, |p| p.bounds(&r));
             if pieces.is_empty() {
                 self.extend(clip, seen(rect));
@@ -645,7 +733,7 @@ impl<'a> Builder<'a> {
         let mut inner = if layer { 0 } else { clip };
         if layer {
             let fixed = !plain && s.position == Position::Fixed && !self.held;
-            self.nest.push(Nest { clip, plane: moved_by(s, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
+            self.nest.push(Nest { clip, turned: s.transformed(), plane: moved_by(self.tree, id, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
         }
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
         if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
@@ -698,8 +786,11 @@ impl<'a> Builder<'a> {
                 self.sliced.insert(inner, Slices { outer: parent, parts: list, rest });
             }
         }
-        let attached = s.rare.bg_attach.iter().flat_map(|l| l.iter()).any(|a| *a == Attach::Local);
-        if b.kind != Kind::Table && inner != clip && (attached || self.tree.rules.contains_key(&id) || !b.lines.is_empty()) {
+        let attached = |to| s.rare.bg_attach.iter().flat_map(|l| l.iter()).any(|a| *a == to);
+        if attached(Attach::Fixed) && self.nest.iter().any(|n| n.turned) {
+            self.unfixed.insert(id);
+        }
+        if b.kind != Kind::Table && inner != clip && (attached(Attach::Local) || self.tree.rules.contains_key(&id) || !b.lines.is_empty()) {
             self.within.insert(id, inner);
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
@@ -926,7 +1017,13 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
         self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_), .. });
-        self.list.items.push(Item { clip, draw });
+        self.list.items.push(Item { clip, ink: NONE, draw });
+    }
+
+    /// An item that [`List::recolor`] can give a new colour from the style of `id`.
+    fn push_inked(&mut self, clip: u32, id: Id, draw: Draw) {
+        self.push(clip, draw);
+        self.list.items.last_mut().unwrap().ink = id as u32;
     }
 
     /// Suwaki przewijanego pudełka, malowane po jego treści. Ich położenie ustala `List::settle`.
@@ -1044,7 +1141,7 @@ impl<'a> Builder<'a> {
         if layer {
             let whole = self.shape(id, BgBox::Border).rect;
             self.enter(id);
-            let new = self.paint_mask(&s, &whole, |b, which| vec![(b.ref_shape(id, which), None)]);
+            let new = self.paint_mask(&s, &whole, self.tree.boxes[id].border, |b, which| vec![(b.ref_shape(id, which), None)]);
             self.finish(start, first, new);
         }
         self.room = outer;
@@ -1056,7 +1153,7 @@ impl<'a> Builder<'a> {
             let s = &self.tree.boxes[c].style;
             let own = (layered(s) || s.position != Position::Static).then(|| self.shape(c, BgBox::Border).rect);
             let all = own.into_iter().chain(self.descendants(c)).reduce(|a, b| a.or(&b))?;
-            Some(css_transform(s, &self.area(c)).map_or(all, |m| Plane::from(m).bounds(&all)))
+            Some(css_transform(self.tree, c, &self.area(c)).map_or(all, |m| Plane::from(m).bounds(&all)))
         };
         self.tree.boxes[id].children.iter().filter(|&&c| self.tree.boxes[c].style.position != Position::Fixed).filter_map(one).reduce(|a, b| a.or(&b))
     }
@@ -1308,7 +1405,7 @@ impl<'a> Builder<'a> {
                         });
                         let clip = self.slice(clip, self.port_of(id, li));
                         self.decorate(s, shape.normalize(), [edges, Edges::default()], clip, false, whole, (*owner, Some(id)));
-                        self.frame(s, shape.normalize(), edges, clip);
+                        self.frame(*owner, s, shape.normalize(), edges, clip);
                     }
                     Frag::Text { owner, y, .. } => self.paint_text(id, li, fi, *owner, *y),
                 }
@@ -1366,7 +1463,7 @@ impl<'a> Builder<'a> {
         content(self);
         // Obraz maski, tak jak tło, układa się na częściach ułożonych jedna za drugą.
         self.enter(g);
-        let mask = self.paint_mask(&s, &whole, |_, which| {
+        let mask = self.paint_mask(&s, &whole, self.tree.boxes[g].border, |_, which| {
             let strip = |&((x, y, _, h), past): &((f32, f32, f32, f32), f32)| boxed(turn.rect((x - past, y, before, h)).into(), which).rect;
             parts.iter().map(|p| (boxed(turn.rect(p.0).into(), which), Some(strip(p)))).collect()
         });
@@ -1374,14 +1471,18 @@ impl<'a> Builder<'a> {
     }
 
     fn enter(&mut self, id: Id) {
-        if let Some(n) = self.tree.boxes[id].node {
-            self.defs.enter(n);
+        let b = &self.tree.boxes[id];
+        if let Some(n) = b.node {
+            self.defs.enter(n, b.style.rare.zoomed);
         }
     }
 
     fn filters(&mut self, list: &style::List<Filter>, current: Color, area: &Rect, reach: &Rect) -> Vec<Effect> {
         let reach = Rect::new(reach.x0 - area.x0, reach.y0 - area.y0, reach.w(), reach.h());
-        effects(list, current, |u, tainted| self.defs.filter(u, area, &reach, tainted))
+        effects(list, current, |u, tainted| {
+            self.list.linked = true;
+            self.defs.filter(u, area, &reach, tainted)
+        })
     }
 
     /// Efekty ze stylu elementu, którego pudełko zajmuje `area`.
@@ -1447,14 +1548,14 @@ impl<'a> Builder<'a> {
                 self.push(clip, text(color, dx, dy, sh.blur));
             }
         }
-        let ink = s.rare.text_fill.map_or(s.color, |c| c.resolve(s.color));
+        let ink = s.ink();
         // Najpierw linie elementów zewnętrznych.
         lines.reverse();
         for &d in &lines {
             self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::UNDERLINE | decoration::OVERLINE, None);
         }
         if ink.a > 0 {
-            self.push(clip, text(ink, 0.0, 0.0, 0.0));
+            self.push_inked(clip, owner, text(ink, 0.0, 0.0, 0.0));
         }
         if s.rare.text_stroke > 0.0 {
             self.stroke_text(s, (line_box, line, frag), clip);
@@ -1485,7 +1586,7 @@ impl<'a> Builder<'a> {
             for r in runs {
                 for g in r.glyphs.chunk_by(|a, b| a.cluster == b.cluster) {
                     if src[g[0].cluster as usize..].chars().next().is_some_and(Emphasized::covers) {
-                        centers.push(x + g[0].x + (g.iter().map(|g| g.advance).sum::<f32>() - s.letter_spacing) / 2.0);
+                        centers.push(x + g[0].x + (g.iter().map(|g| g.advance).sum::<f32>() - s.letter_gap()) / 2.0);
                     }
                 }
             }
@@ -1569,6 +1670,9 @@ impl<'a> Builder<'a> {
                 let (spans, whole) = self.strokes(id, (owner, line, frag));
                 for span in spans {
                     self.push(clip, Draw::Line { owner, line: line as u32, frag: frag as u32, span, whole, y, thick, style: s.decoration_style, color, down, skip, exact, cast });
+                    if shade.is_none() {
+                        self.list.items.last_mut().unwrap().ink = id as u32;
+                    }
                 }
             }
         }
@@ -1648,7 +1752,7 @@ impl<'a> Builder<'a> {
             Mark::Image(u, (w, h)) => {
                 let Some(picture) = (self.images)(u) else { return };
                 let (along, across) = if turn.swap { (*h, *w) } else { (*w, *h) };
-                let shape = Shape::from(Rect::from(turn.rect((at(along, 7.0), base - across, along, across))));
+                let shape = Shape::from(Rect::from(turn.rect((at(along, m.gap()), base - across, along, across))));
                 self.push(clip, Draw::Image { shape, tile: shape.rect, tiling: Tiling::of(&m.style), picture });
             }
         }
@@ -1754,10 +1858,10 @@ impl<'a> Builder<'a> {
             let below = Rect::new(l.x, r.y0 + border.top, l.w, r.h());
             for part in [Rect { x1: l.x, ..r }, Rect { x0: l.x + l.w, ..r }, below] {
                 let clip = self.list.clip(part.into(), clip, Motion::None);
-                self.frame(&style, shape, border, clip);
+                self.frame(id, &style, shape, border, clip);
             }
         } else {
-            self.frame(&style, shape, border, clip);
+            self.frame(id, &style, shape, border, clip);
         }
         // Wnętrze kontrolki, która pisze inaczej niż otoczenie, zna jej rodzaj tylko ze względu na wymiary.
         if let Widget::Symbol(k) = b.widget {
@@ -1772,7 +1876,10 @@ impl<'a> Builder<'a> {
         {
             let area = self.shape_in(id, BgBox::Content, rect);
             let (w, h) = (area.rect.w(), area.rect.h());
-            let (iw, ih) = picture.natural().within((w, h));
+            let natural = picture.natural().by(style.rare.zoomed);
+            let (pw, ph) = natural.within((w, h));
+            let view = natural.w.zip(natural.h).and_then(|size| style.view_box(size));
+            let [vx, vy, iw, ih] = view.unwrap_or([0.0, 0.0, pw, ph]);
             let (sx, sy) = (w / iw, h / ih);
             let k = match style.object_fit {
                 ObjectFit::Fill => None,
@@ -1785,6 +1892,9 @@ impl<'a> Builder<'a> {
             let (px, py) = &style.object_position;
             let tile = Rect::new(area.rect.x0 + px.resolve(w - tw), area.rect.y0 + py.resolve(h - th), tw, th);
             let mut shape = clip_shape(&style, |which| self.shape_in(id, which, rect));
+            // The rest of the picture stays visible around the chosen part, wherever the box has room for it.
+            let (kx, ky) = (tw / iw, th / ih);
+            let tile = if (iw, ih) == (pw, ph) { tile } else { Rect::new(tile.x0 - vx * kx, tile.y0 - vy * ky, pw * kx, ph * ky) };
             if matches!(picture, Picture::Photo(_)) && !shape.rounded() {
                 shape.rect = shape.rect.and(&tile);
             }
@@ -1848,9 +1958,10 @@ impl<'a> Builder<'a> {
             let last = images.len().max(1) - 1;
             let which = nth(&r.bg_clip, last).unwrap_or(BgBox::Border);
             let (clip, shape) = local(last, which).map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
-            self.inked(clip, which, owner, edge, |b, clip| b.push(clip, Draw::Fill(shape, color)));
+            self.inked(clip, which, owner, edge, |b, clip| b.push_inked(clip, owner.0, Draw::Fill(shape, color)));
         }
-        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach, near: Tiling::of(s).near };
+        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach, near: Tiling::of(s).near, zoom: r.zoomed };
+        let (loose, unfixed) = (Tiles { attach: &None, ..tiles }, self.unfixed.contains(&owner.0));
         for (i, image) in images.iter().enumerate().rev() {
             let which = nth(&r.bg_clip, i).unwrap_or(BgBox::Border);
             let place = match nth(&r.bg_origin, i).unwrap_or(BgBox::Padding) {
@@ -1867,7 +1978,7 @@ impl<'a> Builder<'a> {
                     b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { blend, ..Effects::default() }.into() });
                     clip = 0;
                 }
-                b.paint_tiles(&tiles, i, image, shape, place, s.color, clip);
+                b.paint_tiles(if unfixed { &loose } else { &tiles }, i, image, shape, place, s.color, clip);
                 if blend != Blend::Normal {
                     b.close(start, None);
                 }
@@ -1995,16 +2106,16 @@ impl<'a> Builder<'a> {
     }
 
     /// Ramka i obrys.
-    fn frame(&mut self, s: &Style, outer: Shape, border: Edges, clip: u32) {
+    fn frame(&mut self, id: Id, s: &Style, outer: Shape, border: Edges, clip: u32) {
         if !s.visible {
             return;
         }
         let widths = [border.top, border.right, border.bottom, border.left];
         let replaced = s.rare.border_image.as_ref().is_some_and(|v| self.border_image(v, outer.rect, &border, s, clip));
-        let colors = [s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color].map(|c| c.resolve(s.color));
+        let colors = s.border_colors();
         if !replaced && (0..4).any(|i| widths[i] > 0.0 && colors[i].a > 0) {
             let styles = [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style];
-            self.push(clip, Draw::Border { outer, widths, colors, styles });
+            self.push_inked(clip, id, Draw::Border { outer, widths, colors, styles });
         }
         if s.outline_width > 0.0 && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden) {
             // Ujemny odstęp najwyżej ściska obrys do środka pudełka.
@@ -2017,16 +2128,19 @@ impl<'a> Builder<'a> {
 
     /// Dokłada na koniec listy warstwy maski elementu, którego pudełko zajmuje `whole`. `parts` podaje jego części
     /// i obszary, na których układa się obraz, jeśli są inne niż same części.
-    fn paint_mask(&mut self, s: &Style, whole: &Rect, parts: impl Fn(&Self, RefBox) -> Vec<(Shape, Option<Rect>)>) -> Option<LayerMask> {
+    fn paint_mask(&mut self, s: &Style, whole: &Rect, border: Edges, parts: impl Fn(&Self, RefBox) -> Vec<(Shape, Option<Rect>)>) -> Option<LayerMask> {
         let r = &s.rare;
         let cut = match r.clip_path.as_deref() {
-            Some(ClipPath::Url(u)) => self.defs.clip(u, whole),
+            Some(ClipPath::Url(u)) => {
+                self.list.linked = true;
+                self.defs.clip(u, whole)
+            }
             _ => None,
         };
         if cut.is_none() && !masked(s) {
             return None;
         }
-        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None, near: Tiling::of(s).near };
+        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None, near: Tiling::of(s).near, zoom: r.zoomed };
         let (start, mut layers) = (self.list.items.len(), Vec::new());
         // Rysunek z dokumentu zaczyna się w rogu pudełka, a jego miary są w pikselach CSS.
         let drawing = |b: &mut Self, picture| b.push(0, Draw::Image { shape: (*whole).into(), tile: *whole, tiling: Tiling::default(), picture });
@@ -2035,9 +2149,14 @@ impl<'a> Builder<'a> {
             drawing(self, picture);
             layers.push((self.list.items.len(), Composite::Intersect, false));
         }
-        for (i, image) in r.mask_image.iter().filter(|_| masked(s)).flat_map(|l| l.iter()).enumerate() {
+        if let Some(v) = r.mask_border.as_ref().filter(|v| v.source != Image::None) {
+            self.border_image(v, *whole, &border, s, 0);
+            layers.push((self.list.items.len(), Composite::Add, r.mask_border_luminance));
+        }
+        for (i, image) in r.mask_image.iter().filter(|l| l.iter().any(|i| *i != Image::None)).flat_map(|l| l.iter()).enumerate() {
             let mode = nth(&r.mask_mode, i).flatten();
             let mut luminance = mode.unwrap_or(false);
+            self.list.linked |= matches!(image, Image::Url(_));
             let found = if let Image::Url(u) = image { self.defs.mask(u, whole) } else { None };
             if let Some((picture, own)) = found {
                 luminance = mode.unwrap_or(own);
@@ -2069,7 +2188,7 @@ impl<'a> Builder<'a> {
         };
         let fixed = nth(tiles.attach, i) == Some(Attach::Fixed);
         let area = if fixed { Rect::new(0.0, 0.0, self.tree.viewport.0, self.tree.viewport.1) } else { area };
-        let natural = picture.as_ref().map(Picture::natural).unwrap_or_default();
+        let natural = picture.as_ref().map(Picture::natural).unwrap_or_default().by(tiles.zoom);
         let Some((tile, tiling)) = tiles.place(i, &natural, &area) else { return };
         let tiling = Tiling { fixed, ..tiling };
         let draw = match (picture, image) {
@@ -2091,10 +2210,10 @@ impl<'a> Builder<'a> {
     fn plane(&self, id: Id) -> Option<Plane> {
         let b = &self.tree.boxes[id];
         if !self.deep {
-            return Some(css_transform(&b.style, &self.area(id)).map_or(Plane::IDENTITY, Plane::from));
+            return Some(css_transform(self.tree, id, &self.area(id)).map_or(Plane::IDENTITY, Plane::from));
         }
         let own = self.space(id);
-        if b.style.rare.hide_back && space::is_back(&own) {
+        if b.style.rare.hide_back && space::is_back(&own) || space::is_flat(&own) {
             return None;
         }
         let own = Plane::of(&own);
@@ -2120,7 +2239,8 @@ impl<'a> Builder<'a> {
             (&self.tree.boxes[id].style, self.area(id))
         };
         let (s, r) = at(id);
-        let mut out = space::space(s, &r);
+        let r = space::reference(&self.tree.boxes[id], &r);
+        let mut out = space::space(s, &r, crate::offset::of_box(self.tree, id, &r));
         if let Some(p) = self.element_above(id) {
             let (s, r) = at(p);
             if let Some(eye) = space::perspective(s, &r) {

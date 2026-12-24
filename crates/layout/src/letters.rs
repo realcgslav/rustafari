@@ -1,6 +1,6 @@
 //! `text-transform`: wielkość liter z regułami języków, w których nie wystarczy zamiana znak po znaku.
 
-use rf_css::style::TextTransform;
+use rf_css::style::{Case, TextTransform};
 
 fn mark(c: char) -> bool {
     matches!(c, '\u{300}'..='\u{36F}' | '\u{483}'..='\u{487}' | '\u{591}'..='\u{5BD}' | '\u{610}'..='\u{61A}' | '\u{64B}'..='\u{65F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
@@ -16,16 +16,97 @@ fn begins(before: &str) -> bool {
     before.chars().rev().find(|&c| !mark(c) && !quote(c)).is_none_or(|c| !c.is_alphanumeric() && c != '·')
 }
 
-/// Zmienia wielkość liter w `out` od miejsca `from`. To, co stoi wcześniej, mówi tylko, czy słowo już trwa.
+/// Applies `text-transform` to `out` from `from` on. What comes earlier only tells whether a word has already begun.
 pub(crate) fn change(out: &mut String, from: usize, how: TextTransform, lang: Option<&str>) {
+    if how.case != Case::Keep {
+        recase(out, from, how.case, lang);
+    }
+    let math = how.math && out[from..].chars().count() == 1;
+    for (_, f) in [(how.kana, large_kana as fn(char) -> char), (how.wide, wide), (math, slanted)].iter().filter(|f| f.0) {
+        let src = out.split_off(from);
+        out.extend(src.chars().map(f));
+    }
+}
+
+/// The full-width form of a character.
+fn wide(c: char) -> char {
+    const KATAKANA: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン\u{3099}\u{309A}";
+    let at = |base: u32, from: u32| base + c as u32 - from;
+    let code = match c {
+        ' ' => 0x3000,
+        '!'..='~' => at(0xFF01, 0x21),
+        '⦅' | '⦆' => at(0xFF5F, 0x2985),
+        '¢' | '£' => at(0xFFE0, 0xA2),
+        '¬' => 0xFFE2,
+        '¯' => 0xFFE3,
+        '¦' => 0xFFE4,
+        '¥' => 0xFFE5,
+        '₩' => 0xFFE6,
+        '｡'..='ﾟ' => return KATAKANA.chars().nth(c as usize - 0xFF61).unwrap_or(c),
+        '\u{FFA0}' => 0x3164,
+        '\u{FFA1}'..='\u{FFBE}' => at(0x3131, 0xFFA1),
+        '\u{FFC2}'..='\u{FFC7}' => at(0x314F, 0xFFC2),
+        '\u{FFCA}'..='\u{FFCF}' => at(0x3155, 0xFFCA),
+        '\u{FFD2}'..='\u{FFD7}' => at(0x315B, 0xFFD2),
+        '\u{FFDA}'..='\u{FFDC}' => at(0x3161, 0xFFDA),
+        '￨' => 0x2502,
+        '￩'..='￬' => at(0x2190, 0xFFE9),
+        '￭' => 0x25A0,
+        '￮' => 0x25CB,
+        _ => return c,
+    };
+    char::from_u32(code).unwrap_or(c)
+}
+
+/// The full-size form of a small kana.
+fn large_kana(c: char) -> char {
+    const PAIRS: &str = "ぁあぃいぅうぇえぉおゕかゖけっつゃやゅゆょよゎわァアィイゥウェエォオヵカヶケッツャヤュユョヨヮワㇰクㇱシㇲスㇳトㇴヌㇵハㇶヒㇷフㇸヘㇹホㇺムㇻラㇼリㇽルㇾレㇿロｧｱｨｲｩｳｪｴｫｵｬﾔｭﾕｮﾖｯﾂ𛄲こ𛅐ゐ𛅑ゑ𛅒を𛅕コ𛅤ヰ𛅥ヱ𛅦ヲ𛅧ン";
+    if c < 'ぁ' {
+        return c;
+    }
+    let mut rest = PAIRS.chars();
+    while let (Some(small), Some(large)) = (rest.next(), rest.next()) {
+        if small == c {
+            return large;
+        }
+    }
+    c
+}
+
+/// The mathematical italic form of a letter.
+fn slanted(c: char) -> char {
+    let at = |base: u32, from: char| base + c as u32 - from as u32;
+    let code = match c {
+        'h' => 0x210E,
+        'A'..='Z' => at(0x1D434, 'A'),
+        'a'..='z' => at(0x1D44E, 'a'),
+        'ı' => 0x1D6A4,
+        'ȷ' => 0x1D6A5,
+        'Α'..='Ω' => at(0x1D6E2, 'Α'),
+        'ϴ' => 0x1D6F3,
+        '∇' => 0x1D6FB,
+        'α'..='ω' => at(0x1D6FC, 'α'),
+        '∂' => 0x1D715,
+        'ϵ' => 0x1D716,
+        'ϑ' => 0x1D717,
+        'ϰ' => 0x1D718,
+        'ϕ' => 0x1D719,
+        'ϱ' => 0x1D71A,
+        'ϖ' => 0x1D71B,
+        _ => return c,
+    };
+    char::from_u32(code).unwrap_or(c)
+}
+
+fn recase(out: &mut String, from: usize, case: Case, lang: Option<&str>) {
     let src = out.split_off(from);
     let mut parts = lang.unwrap_or_default().split(['-', '_']);
     let lang = parts.next().unwrap().to_ascii_lowercase();
     // Reguły języka dotyczą jego zwykłego pisma, a nie na przykład tureckiego zapisanego cyrylicą.
     let foreign = parts.next().is_some_and(|s| s.len() == 4 && !s.eq_ignore_ascii_case("latn") && lang != "el");
     let lang = if foreign { String::new() } else { lang };
-    match how {
-        TextTransform::Uppercase => match &*lang {
+    match case {
+        Case::Upper => match &*lang {
             "el" => greek(&src, out),
             "tr" | "az" => src.chars().for_each(|c| if c == 'i' { out.push('İ') } else { out.extend(c.to_uppercase()) }),
             "lt" => {
@@ -40,8 +121,8 @@ pub(crate) fn change(out: &mut String, from: usize, how: TextTransform, lang: Op
             }
             _ => src.chars().for_each(|c| out.extend(c.to_uppercase())),
         },
-        TextTransform::Lowercase => lower(&src, &lang, out),
-        TextTransform::Capitalize => {
+        Case::Lower => lower(&src, &lang, out),
+        Case::Capital => {
             let mut rest = src.chars().peekable();
             while let Some(c) = rest.next() {
                 // Litery w kółkach są symbolami.
@@ -57,7 +138,7 @@ pub(crate) fn change(out: &mut String, from: usize, how: TextTransform, lang: Op
                 }
             }
         }
-        _ => out.push_str(&src),
+        Case::Keep => out.push_str(&src),
     }
 }
 
@@ -190,15 +271,28 @@ mod tests {
     fn jezyki() {
         let to = |before: &str, s: &str, how, lang| {
             let mut out = before.to_owned() + s;
-            change(&mut out, before.len(), how, lang);
+            change(&mut out, before.len(), TextTransform { case: how, ..TextTransform::NONE }, lang);
             out.split_off(before.len())
         };
-        use TextTransform::{Capitalize, Lowercase, Uppercase};
+        use Case::{Capital as Capitalize, Lower as Lowercase, Upper as Uppercase};
         assert_eq!(to("", "ijsland it's 'raz' ǆ", Capitalize, Some("nl-NL")), "IJsland It's 'Raz' ǅ");
         assert_eq!((&*to("p", "ass", Capitalize, None), &*to("e\u{301}", "a", Capitalize, None)), ("ass", "a"));
         assert_eq!(to("", "καλημέρα Νεράιδα ή ευφυΐα", Uppercase, Some("el")), "ΚΑΛΗΜΕΡΑ ΝΕΡΑΪΔΑ Ή ΕΥΦΥΪΑ");
         assert_eq!((&*to("", "iı", Uppercase, Some("tr")), &*to("", "Iİ", Lowercase, Some("az"))), ("İI", "ıi"));
         assert_eq!(to("", "ΟΔΥΣΣΕΥΣ Σ", Lowercase, None), "οδυσσευς σ");
         assert_eq!((&*to("", "i\u{307}\u{300}", Uppercase, Some("lt")), &*to("", "Ì", Lowercase, Some("lt"))), ("I\u{300}", "i\u{307}\u{300}"));
+    }
+
+    #[test]
+    fn letter_shapes() {
+        let to = |s: &str, how: TextTransform| {
+            let mut out = s.to_owned();
+            change(&mut out, 0, how, None);
+            out
+        };
+        let none = TextTransform::NONE;
+        assert_eq!(to("ab ｱﾜ\u{FFDC}", TextTransform { case: Case::Upper, wide: true, ..none }), "ＡＢ　アワ\u{3163}");
+        assert_eq!(to("ぁㇿｯ", TextTransform { kana: true, ..none }), "あロﾂ");
+        assert_eq!((&*to("x", TextTransform { math: true, ..none }), &*to("xy", TextTransform { math: true, ..none })), ("𝑥", "xy"));
     }
 }

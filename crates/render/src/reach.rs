@@ -56,7 +56,7 @@ impl Builder<'_> {
             open = true;
         }
         // Rozstrzelenie za ostatnią literą też jest odstępem.
-        out.iter_mut().for_each(|s| s.1 -= b.style.letter_spacing.clamp(0.0, s.1 - s.0));
+        out.iter_mut().for_each(|s| s.1 -= b.style.letter_gap().clamp(0.0, s.1 - s.0));
         out
     }
 

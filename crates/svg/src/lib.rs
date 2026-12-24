@@ -14,7 +14,7 @@ use rf_css::{
 };
 use rf_dom::{Document, Name, NodeId, Ns, Quirks};
 use rf_layout::Natural;
-use rf_render::{Defs, Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, apply, effects, flat, graph::Program, invert, mul, origin};
+use rf_render::{Defs, Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, motion, apply, effects, flat, graph::Program, invert, mul, origin};
 use rf_text::Fonts;
 use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -42,6 +42,8 @@ pub struct Builder<'a> {
     /// Elementy właśnie rozwijane przez odwołania. Powtórzenie oznacza cykl.
     active: Vec<NodeId>,
     depth: usize,
+    /// The `zoom` of the page element that uses a clip or a mask.
+    zoom: f32,
     budget: usize,
 }
 
@@ -194,26 +196,36 @@ fn spills(s: &Style) -> bool {
 
 impl<'a> Builder<'a> {
     pub fn new(doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, fonts: &'a Fonts, images: Images<'a>) -> Self {
-        Builder { doc, cascade, state, fonts, images, ids: HashMap::new(), scope: NodeId::ROOT, styles: HashMap::new(), ramps: HashMap::new(), active: vec![], depth: 0, budget: BUDGET }
+        Builder { doc, cascade, state, fonts, images, ids: HashMap::new(), scope: NodeId::ROOT, styles: HashMap::new(), ramps: HashMap::new(), active: vec![], depth: 0, zoom: 1.0, budget: BUDGET }
     }
 
     /// Rysunek z elementu `<svg>` o znanym stylu i rozmiarze pudełka w pikselach CSS.
     pub fn scene(&mut self, svg: NodeId, style: &Rc<Style>, size: (f32, f32)) -> Scene {
         self.scope = self.doc.scope(svg);
-        let view = view_box(self.doc, svg);
+        // Inside, one unit is one CSS pixel. `zoom` enlarges the finished drawing.
+        let k = style.rare.zoomed;
+        let (plain, size) = if k == 1.0 { (style.clone(), size) } else { (Rc::new(style.magnified(1.0 / k)), (size.0 / k, size.1 / k)) };
+        let style = &plain;
+        let mut view = view_box(self.doc, svg);
         let (mut nodes, before) = (Vec::new(), self.budget);
         if self.doc.attr(svg, "viewBox").is_none() || view.is_some() {
             let cx = Cx { matrix: IDENTITY, size: view.map_or(size, |v| (v.w(), v.h())), mode: Mode::Paint };
             self.children(svg, style, &cx, &mut nodes);
         }
-        Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: spills(style), back: None, weight: before - self.budget }
+        let mut fit = fit(self.doc, svg);
+        if view.is_none() && k != 1.0 {
+            view = Some(Rect::new(0.0, 0.0, size.0, size.1)).filter(|v| !v.is_empty());
+            fit.align = None;
+        }
+        Scene { nodes, natural: natural(self.doc, svg), view, fit, overflow: spills(style), back: None, weight: before - self.budget }
     }
 
     /// Rysunek dla elementu strony, którego pudełko zajmuje `area`. Układ współrzędnych zaczyna się w rogu pudełka.
     fn overlay(&mut self, n: NodeId, area: &Rect, f: impl FnOnce(&mut Self, &Rect, &Cx, &mut Vec<Node>)) -> Picture {
-        let size = (area.w(), area.h());
+        let k = self.zoom;
+        let size = (area.w() / k, area.h() / k);
         let (mut nodes, before) = (Vec::new(), self.budget);
-        self.guarded(n, |this| f(this, &Rect::new(0.0, 0.0, size.0, size.1), &Cx { matrix: IDENTITY, size, mode: Mode::Paint }, &mut nodes));
+        self.guarded(n, |this| f(this, &Rect::new(0.0, 0.0, size.0, size.1), &Cx { matrix: [k, 0.0, 0.0, k, 0.0, 0.0], size, mode: Mode::Paint }, &mut nodes));
         Picture::Scene(Rc::new(Scene { nodes, overflow: true, weight: before - self.budget, ..Scene::default() }))
     }
 
@@ -341,8 +353,12 @@ impl<'a> Builder<'a> {
             let outer = matches!(style.rare.transform_box, TransformBox::Stroke | TransformBox::Border);
             area = self.measure(n, tag, style, cx, outer).unwrap_or_default();
         }
-        let m = if style.transformed() { flat(style, &area) } else { number::transform(attr?) };
-        Some(about(origin(style, &area).unwrap_or((area.x0, area.y0)), &m))
+        // The attribute stands in for the `transform` property, after `translate`, `rotate` and `scale`.
+        let own = attr.filter(|_| style.transform.is_none()).map_or(IDENTITY, number::transform);
+        let pivot = origin(style, &area).unwrap_or((area.x0, area.y0));
+        let motion = motion(style, &area, pivot, (0.0, 0.0), &|_| Rect::new(0.0, 0.0, cx.size.0, cx.size.1).into());
+        let m = mul(&flat(style, &area, motion), &own);
+        Some(about(pivot, &m))
     }
 
     /// Prostokąt otaczający element w jego własnym układzie, z obrysem albo bez niego. `None`, gdy nie ma w nim żadnego kształtu.
@@ -539,7 +555,8 @@ impl<'a> Builder<'a> {
 }
 
 impl Defs for Builder<'_> {
-    fn enter(&mut self, n: NodeId) {
+    fn enter(&mut self, n: NodeId, zoom: f32) {
+        self.zoom = zoom;
         self.scope = self.doc.scope(n);
     }
 

@@ -2,13 +2,15 @@
 
 use crate::{
     list::{IDENTITY, Matrix, mul},
+    offset,
     shape::Rect,
 };
 use rf_css::{
     space::all,
-    style::{Style, Transform},
+    style::{Style, Transform, TransformBox},
 };
 pub use rf_css::space::{Space, product};
+use rf_layout::{Id, Tree};
 
 /// Odwzorowanie płaszczyzny: część afiniczna i mianownik `w = p.0 * x + p.1 * y + p.2`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,10 +103,10 @@ pub fn deep(s: &Style) -> bool {
 }
 
 /// Przekształcenie elementu o pudełku `b`, liczone z trzecim wymiarem.
-pub fn space(s: &Style, b: &Rect) -> Space {
+pub fn space(s: &Style, b: &Rect, motion: Option<Matrix>) -> Space {
     let (x, y) = origin(s, b).unwrap_or(b.center());
     let z = s.transform_origin.as_ref().map_or(0.0, |o| o.2);
-    product(&product(&shift(x, y, z), &all(s.steps(), b.w(), b.h())), &shift(-x, -y, -z))
+    product(&product(&shift(x, y, z), &steps(s, b, motion)), &shift(-x, -y, -z))
 }
 
 /// Perspektywa, którą element nakłada na swoje dzieci.
@@ -127,6 +129,11 @@ pub fn depth(s: &Space, (x, y): (f32, f32)) -> f32 {
     at(2) / at(3).max(1e-3)
 }
 
+/// Whether a transform squeezes space into nothing, so that the element does not show.
+pub fn is_flat(s: &Space) -> bool {
+    volume(s) == 0.0
+}
+
 /// Wyznacznik macierzy 4×4.
 fn volume(s: &Space) -> f32 {
     let at = |c: usize, r: usize| s[c * 4 + r];
@@ -135,9 +142,23 @@ fn volume(s: &Space) -> f32 {
         + pair(0, 1, 1, 2) * pair(2, 3, 0, 3) - pair(0, 1, 1, 3) * pair(2, 3, 0, 2) + pair(0, 1, 2, 3) * pair(2, 3, 0, 1)
 }
 
-/// Przekształcenie z CSS na płaszczyźnie dla elementu o podanym pudełku.
-pub fn css_transform(s: &Style, b: &Rect) -> Option<Matrix> {
-    s.transformed().then(|| about(origin(s, b).unwrap_or(b.center()), &flat(s, b)))
+/// The part of a box from which `transform-box` measures. `area` is its border box.
+pub fn reference(b: &rf_layout::Box, area: &Rect) -> Rect {
+    if !matches!(b.style.rare.transform_box, TransformBox::Content | TransformBox::Fill) {
+        return *area;
+    }
+    let (e, p) = (&b.border, &b.padding);
+    Rect::new(area.x0 + e.left + p.left, area.y0 + e.top + p.top, area.w() - e.left - e.right - p.left - p.right, area.h() - e.top - e.bottom - p.top - p.bottom)
+}
+
+/// CSS transform of a box in the plane of the page. `area` is its border box.
+pub fn css_transform(tree: &Tree, id: Id, area: &Rect) -> Option<Matrix> {
+    let b = &tree.boxes[id];
+    let s = &b.style;
+    s.transformed().then(|| {
+        let r = reference(b, area);
+        about(origin(s, &r).unwrap_or(r.center()), &flat(s, &r, offset::of_box(tree, id, &r)))
+    })
 }
 
 /// Przekształcenie `m` wokół punktu.
@@ -151,8 +172,16 @@ pub fn origin(s: &Style, b: &Rect) -> Option<(f32, f32)> {
 }
 
 /// Kroki przekształcenia na płaszczyźnie, liczone od początku układu.
-pub fn flat(s: &Style, b: &Rect) -> Matrix {
-    Plane::of(&all(s.steps(), b.w(), b.h())).m
+pub fn flat(s: &Style, b: &Rect, motion: Option<Matrix>) -> Matrix {
+    Plane::of(&steps(s, b, motion)).m
+}
+
+/// All steps of the transform. The motion path acts between `scale` and `transform`.
+fn steps(s: &Style, b: &Rect, motion: Option<Matrix>) -> Space {
+    let Some([a, b_, c, d, e, f]) = motion else { return all(s.steps(), b.w(), b.h()) };
+    let path = [a, b_, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, e, f, 0.0, 1.0];
+    let n = s.steps_before();
+    product(&product(&all(s.steps().take(n), b.w(), b.h()), &path), &all(s.steps().skip(n), b.w(), b.h()))
 }
 
 #[cfg(test)]
