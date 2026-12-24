@@ -395,6 +395,8 @@ pub struct Builder<'a> {
     split: Vec<Id>,
     /// Markers standing in the text.
     markers: Vec<Id>,
+    /// The latest style of a numbered item and the style of its marker.
+    numbers: Option<(Rc<Style>, Rc<Style>)>,
     /// Czy budowany element jest dzieckiem kontenera flex lub grid, a więc blokiem.
     item: bool,
 }
@@ -421,7 +423,7 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, outside: false, split: Vec::new(), markers: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, outside: false, split: Vec::new(), markers: Vec::new(), numbers: None, item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
@@ -917,10 +919,11 @@ impl Builder<'_> {
     }
 
     fn marker(&mut self, n: NodeId, own: &Rc<Style>, which: Pseudo) -> Option<Marker> {
-        let style = self.cascade.pseudo(self.doc, n, which, own, self.state).unwrap_or(own.clone());
+        let ruled = self.cascade.pseudo(self.doc, n, which, own, self.state);
+        let style = ruled.clone().unwrap_or_else(|| own.clone());
         let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((own.font_size, own.font_size))));
         let kind = own.list_style_type;
-        let mark = if let Some(content) = style.content.clone().filter(|_| !Rc::ptr_eq(&style, own)) {
+        let mark = if let Some(content) = style.content.clone().filter(|_| ruled.is_some()) {
             if *content == [Content::None] {
                 return None;
             }
@@ -946,6 +949,15 @@ impl Builder<'_> {
         } else {
             let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
             Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
+        };
+        let style = match (&mark, ruled) {
+            (_, Some(s)) => s,
+            (Mark::Text(_), None) => {
+                // Items of a list usually share their style, so their markers do too.
+                let last = self.numbers.take().filter(|p| Rc::ptr_eq(&p.0, own));
+                self.numbers.insert(last.unwrap_or_else(|| (own.clone(), Rc::new(own.marker())))).1.clone()
+            }
+            (_, None) => style,
         };
         if style.text_transform == TextTransform::NONE {
             return Some(Marker { style, mark, shift: 0.0, tight: false });
@@ -977,8 +989,7 @@ impl Builder<'_> {
                 let mut style = Style::anonymous(&m.style, Display::Inline);
                 // Znacznik nie miesza się z treścią, gdy obie mają różne kierunki pisma.
                 if bidi::needed(&t) || style.rtl {
-                    let kind = if Rc::ptr_eq(&m.style, own) { UnicodeBidi::Isolate } else { m.style.rare.unicode_bidi };
-                    Rc::make_mut(&mut style.rare).unicode_bidi = kind;
+                    Rc::make_mut(&mut style.rare).unicode_bidi = m.style.rare.unicode_bidi;
                 }
                 self.push(None, Rc::new(style), Kind::Inline, vec![text])
             }
@@ -998,7 +1009,8 @@ impl Builder<'_> {
                 let style = gap(if matches!(k, ListStyle::Open | ListStyle::Closed) { 0.4 * em } else { em + 1.0 });
                 let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
                 self.boxes[id].widget = Widget::Symbol(k);
-                id
+                // The symbol stands for a letter, so its line is as high as the marker's.
+                self.push(None, Rc::new(Style::anonymous(&m.style, Display::Inline)), Kind::Inline, vec![id])
             }
         }
     }

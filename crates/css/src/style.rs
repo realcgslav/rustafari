@@ -1111,6 +1111,16 @@ impl Style {
         self.font_features = list(font::features(&self.rare, self.letter_spacing != Len::ZERO, named.unwrap_or_default()));
     }
 
+    /// The style of a list marker without its own rules: all its digits are equally wide.
+    pub fn marker(&self) -> Style {
+        let mut s = self.clone();
+        let own = self.font_features.iter().flat_map(|l| l.iter()).copied();
+        s.font_features = list(std::iter::once((font::tag(b"tnum"), 1)).chain(own).collect());
+        Rc::make_mut(&mut s.rare).unicode_bidi = UnicodeBidi::Isolate;
+        s.text_transform = TextTransform::NONE;
+        s
+    }
+
     /// Space added after every letter, in pixels.
     pub fn letter_gap(&self) -> f32 {
         self.letter_spacing.resolve(self.font_size)
