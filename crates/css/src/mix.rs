@@ -407,6 +407,9 @@ impl Mix for Figure {
             (Figure::Polygon { even_odd, points }, Figure::Polygon { even_odd: e, points: q }) if even_odd == e && points.len() == q.len() => {
                 Figure::Polygon { even_odd: *even_odd, points: points.mix(q, t, k)? }
             }
+            (Figure::Path { even_odd, steps }, Figure::Path { even_odd: e, steps: to }) if even_odd == e && steps.len() == to.len() => {
+                Figure::Path { even_odd: *even_odd, steps: steps.iter().zip(&**to).map(|(a, b)| a.mix(b, t)).collect::<Option<_>>()? }
+            }
             _ => return None,
         })
     }

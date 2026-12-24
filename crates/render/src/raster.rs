@@ -206,7 +206,7 @@ pub(crate) enum OpKind {
     /// Grupa z przezroczystością, maską lub obrotem. `inverse` prowadzi z ekranu do układu grupy.
     Layer { content: Content, opacity: f32, inverse: Option<Plane>, mask: Option<Mask>, blend: Blend },
     /// Filtry nałożone na to, co już jest namalowane. Sięgają poza jeden pas obrazu, więc wykonuje je `paint`.
-    Backdrop { shape: Shape, filters: Box<[Filter]>, scale: f32, opacity: f32 },
+    Backdrop { shape: Shape, filters: Box<[Filter]>, scale: f32, opacity: f32, mask: Option<Mask> },
 }
 
 /// Zawartość grupy: polecenia albo gotowe piksele, gdy potrzebny był cały jej obraz naraz.
@@ -719,20 +719,43 @@ impl Lower<'_> {
                     if fx.opacity <= 0.0 {
                         continue;
                     }
-                    if let Some((shape, filters)) = fx.backdrop.as_ref().filter(|_| simple) {
-                        let shape = snap(shape, &full);
-                        add(shape.rect, OpKind::Backdrop { shape, filters: filters.iter().flat_map(|l| l.iter()).cloned().collect(), scale: full[0], opacity: fx.opacity });
-                    }
-                    let filters = fx.filter.as_deref().unwrap_or_default();
-                    // Zawartość i maska korzystają z tego samego układu współrzędnych.
-                    let group = |this: &mut Self, m: &Matrix, zones: &Zones| -> Option<(Content, Option<Mask>, Rect)> {
+                    // Maska z obrazów i kształt z `clip-path`. `None`, gdy kształt nie zostawia nic widocznego.
+                    let masked = |this: &mut Self, m: &Matrix, zones: &Zones| -> Option<(Option<Mask>, Option<Rect>)> {
                         let mut from = fx.mask.as_ref().map_or(*end, |k| k.start);
-                        let far = [effect::reach(filters, m[0]); 4];
-                        let ops = this.lower(at + 1..from, m, &zones.map(|z| if z.is_empty() { z } else { z.grow(far) }));
                         let mut mask = fx.mask.as_ref().map(|k| Mask {
                             layers: k.layers.iter().map(|&(end, how)| (this.lower(std::mem::replace(&mut from, end)..end, m, zones), how)).collect(),
                             luminance: k.luminance,
                         });
+                        let Some((path, even_odd)) = &fx.clip else { return Some((mask, None)) };
+                        let visible = zones[0];
+                        let mut edges = Edges::new(visible);
+                        match path.as_rect().filter(|_| m[1] == 0.0 && m[2] == 0.0) {
+                            // Prostokąt trafia w te same piksele co tło elementu, więc nie zostawia szarych brzegów.
+                            Some(r) => edges.fill(&snap(&r.into(), m).path(), &IDENTITY),
+                            None => edges.fill(path, m),
+                        }
+                        if edges.list.is_empty() {
+                            return None;
+                        }
+                        let bounds = edges.bounds;
+                        let kind = OpKind::Path { edges: edges.list, even_odd: *even_odd, crisp: false, ink: Ink::Flat(u32::MAX) };
+                        let shape = vec![Op { clip: visible, rounded: vec![], bounds, kind }];
+                        mask.get_or_insert_with(|| Mask { layers: vec![], luminance: false }).layers.insert(0, (shape, Composite::Intersect));
+                        Some((mask, Some(bounds)))
+                    };
+                    if let Some((shape, filters)) = fx.backdrop.as_ref().filter(|_| simple)
+                        && let Some((mask, _)) = masked(self, &full, &zones)
+                    {
+                        let shape = snap(shape, &full);
+                        add(shape.rect, OpKind::Backdrop { shape, filters: filters.iter().flat_map(|l| l.iter()).cloned().collect(), scale: full[0], opacity: fx.opacity, mask });
+                    }
+                    let filters = fx.filter.as_deref().unwrap_or_default();
+                    // Zawartość i maska korzystają z tego samego układu współrzędnych.
+                    let group = |this: &mut Self, m: &Matrix, zones: &Zones| -> Option<(Content, Option<Mask>, Rect)> {
+                        let from = fx.mask.as_ref().map_or(*end, |k| k.start);
+                        let far = [effect::reach(filters, m[0]); 4];
+                        let ops = this.lower(at + 1..from, m, &zones.map(|z| if z.is_empty() { z } else { z.grow(far) }));
+                        let (mask, cut) = masked(this, m, zones)?;
                         let visible = &zones[0];
                         let mut bounds = union(&ops)?.grow(far).and(&visible.grow(far));
                         if bounds.is_empty() {
@@ -747,21 +770,8 @@ impl Lower<'_> {
                         } else {
                             Content::Ops(ops)
                         };
-                        if let Some((path, even_odd)) = &fx.clip {
-                            let mut edges = Edges::new(*visible);
-                            match path.as_rect().filter(|_| m[1] == 0.0 && m[2] == 0.0) {
-                                // Prostokąt trafia w te same piksele co tło elementu, więc nie zostawia szarych brzegów.
-                                Some(r) => edges.fill(&snap(&r.into(), m).path(), &IDENTITY),
-                                None => edges.fill(path, m),
-                            }
-                            if edges.list.is_empty() {
-                                return None;
-                            }
-                            bounds = bounds.and(&edges.bounds);
-                            let kind = OpKind::Path { edges: edges.list, even_odd: *even_odd, crisp: false, ink: Ink::Flat(u32::MAX) };
-                            let shape = vec![Op { clip: *visible, rounded: vec![], bounds: edges.bounds, kind }];
-                            let mask = mask.get_or_insert_with(|| Mask { layers: vec![], luminance: false });
-                            mask.layers.insert(0, (shape, Composite::Intersect));
+                        if let Some(cut) = cut {
+                            bounds = bounds.and(&cut);
                         }
                         Some((content, mask, bounds))
                     };
@@ -938,7 +948,7 @@ impl Lower<'_> {
                     let mask = mask.as_ref().and_then(|(nodes, luminance)| {
                         let mut ops = Vec::new();
                         self.nodes(nodes, m, clip, &mut ops);
-                        (!covers(&ops, &bounds)).then(|| Mask { layers: vec![(ops, Composite::Add)], luminance: *luminance })
+                        (!covers(&ops, &bounds.and(clip))).then(|| Mask { layers: vec![(ops, Composite::Add)], luminance: *luminance })
                     });
                     if *opacity >= 1.0 && mask.is_none() {
                         out.extend(ops);
@@ -1012,11 +1022,10 @@ fn pen(width: f32) -> Stroke {
     Stroke { width, cap: LineCap::Butt, join: LineJoin::Miter, miter: 4.0, dashes: vec![], offset: 0.0 }
 }
 
-/// Czy maska to jeden prostokąt, który zakrywa całe `bounds`. Programy graficzne dodają takie do każdej ikony.
-fn covers(mask: &[Op], bounds: &Rect) -> bool {
-    let [Op { kind: OpKind::Path { edges, ink: Ink::Flat(0xFFFF_FFFF | 0xFF00_0000), .. }, clip, .. }] = mask else { return false };
+/// Czy maska to jeden prostokąt, który zakrywa cały obszar `b0`. Programy graficzne dodają takie do każdej ikony.
+fn covers(mask: &[Op], b0: &Rect) -> bool {
+    let [Op { kind: OpKind::Path { edges, ink: Ink::Flat(0xFFFF_FFFF | 0xFF00_0000), .. }, .. }] = mask else { return false };
     let [a, b] = edges.as_slice() else { return false };
-    let b0 = bounds.and(clip);
     let vertical = |e: &[f32; 4]| e[0] == e[2] && e[1].min(e[3]) <= b0.y0 && e[1].max(e[3]) >= b0.y1;
     vertical(a) && vertical(b) && a[0].min(b[0]) <= b0.x0 && a[0].max(b[0]) >= b0.x1
 }
@@ -1562,7 +1571,7 @@ fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, origin: (i32, i32), w: 
     // Filtr tła czeka, aż wszystko pod nim będzie gotowe.
     while let Some(i) = rest.iter().position(|o| matches!(o.kind, OpKind::Backdrop { .. })) {
         bands(&rest[..i], glyphs, origin, w, px);
-        backdrop(&rest[i], origin, w, px);
+        backdrop(&rest[i], glyphs, origin, w, px);
         rest = &rest[i + 1..];
     }
     bands(rest, glyphs, origin, w, px);
@@ -1587,8 +1596,8 @@ fn bands(ops: &[Op], glyphs: &[Bitmap], (x, y): (i32, i32), w: usize, px: &mut [
     });
 }
 
-fn backdrop(op: &Op, (x, y): (i32, i32), w: usize, px: &mut [u32]) {
-    let OpKind::Backdrop { shape, filters, scale, opacity } = &op.kind else { return };
+fn backdrop(op: &Op, glyphs: &[Bitmap], (x, y): (i32, i32), w: usize, px: &mut [u32]) {
+    let OpKind::Backdrop { shape, filters, scale, opacity, mask } = &op.kind else { return };
     let own = Rect::new(x as f32, y as f32, w as f32, (px.len() / w.max(1)) as f32);
     let mut part = Flat::empty(&shape.rect.and(&own));
     if part.data.is_empty() {
@@ -1599,6 +1608,10 @@ fn backdrop(op: &Op, (x, y): (i32, i32), w: usize, px: &mut [u32]) {
         row.copy_from_slice(&px[start..start + row.len()]);
     }
     part.filter(filters, *scale, Color::BLACK, Edge::Mirror);
+    if let Some(mask) = mask {
+        let mask = mask.alpha(part.x, part.y, part.w, part.data.len() / part.w, glyphs);
+        part.data.iter_mut().zip(mask).for_each(|(px, a)| *px = scale_px(*px, a));
+    }
     let k = (opacity * 255.0 + 0.5) as u32;
     let rect = part.rect();
     let color = |cx: f32, cy: f32| {

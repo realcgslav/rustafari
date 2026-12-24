@@ -173,6 +173,14 @@ impl<'a> Builder<'a> {
         Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: !style.overflow_hidden(), back: None, weight: before - self.budget }
     }
 
+    /// Kształt `<clipPath>` dla elementu strony o podanym rozmiarze. Układ współrzędnych zaczyna się w rogu jego ramki.
+    pub fn clip(&mut self, id: &str, size: (f32, f32)) -> Option<Scene> {
+        let c = self.target(id, "clipPath")?;
+        let (mut nodes, before) = (Vec::new(), self.budget);
+        self.guarded(c, |this| this.clip_shapes(c, &Rect::new(0.0, 0.0, size.0, size.1), &Cx { matrix: IDENTITY, size, clip: false }, &mut nodes));
+        Some(Scene { nodes, natural: Natural::default(), view: None, fit: Fit::default(), overflow: true, back: None, weight: before - self.budget })
+    }
+
     fn attr(&self, n: NodeId, name: &str) -> Option<&'a str> {
         self.doc.attr(n, name)
     }
@@ -284,7 +292,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Przekształcenie z CSS albo z atrybutu. Punkt odniesienia to początek układu, o ile autor nie podał innego.
-    fn own_transform(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx) -> Option<Matrix> {
+    pub(crate) fn own_transform(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx) -> Option<Matrix> {
         let attr = self.attr(n, "transform");
         if !style.transformed() && attr.is_none() {
             return None;

@@ -13,7 +13,7 @@ fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32>
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
     let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None).unwrap();
-    let mut list = build(&tree, &fonts, &|_| None, &|_| None);
+    let mut list = build(&tree, &fonts, &|_| None, &|_| None, &|_| None);
     list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
     let mut frame = Frame::new(W, W);
     let view = View { whole: true, scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None, bars: [None; 2], moving: false };
@@ -151,7 +151,7 @@ fn mysz_trafia_w_kolumne() {
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
     let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None).unwrap();
-    let mut list = build(&tree, &fonts, &|_| None, &|_| None);
+    let mut list = build(&tree, &fonts, &|_| None, &|_| None, &|_| None);
     list.settle(&rf_render::Rect::new(0.0, 0.0, W as f32, W as f32));
     let tag = |x: f32, y: f32| list.hit(&tree, (x, y), (0.0, 0.0)).and_then(|h| tree.boxes[h.id].node).and_then(|n| doc.tag(n));
     assert_eq!([tag(20.0, 25.0), tag(80.0, 10.0), tag(80.0, 22.0), tag(50.0, 10.0)], [Some("div"), Some("div"), Some("p"), Some("main")]);

@@ -11,7 +11,7 @@ use crate::{
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
 };
-use rf_css::{Cascade, Container, Containers, Sheet, State, style::Content};
+use rf_css::{Cascade, Container, Containers, Sheet, State, style::{ClipPath, Content}};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::Url;
@@ -658,10 +658,18 @@ impl Page {
             drop(tree.take());
             tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural);
         }
+        let mut clips: HashMap<Id, Picture> = HashMap::new();
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
             let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.flat_ancestors(n)).collect();
             let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
+            for (i, b) in tree.boxes.iter().enumerate().filter(|(_, b)| b.node.is_some()) {
+                if let Some(ClipPath::Url(id)) = b.style.rare.clip_path.as_deref()
+                    && let Some(shape) = svg.clip(id, (b.w, b.h))
+                {
+                    clips.insert(i, Picture::Scene(Rc::new(shape)));
+                }
+            }
             for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
                 let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) else { continue };
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
@@ -682,7 +690,7 @@ impl Page {
                 let n = tree.boxes[id].node?;
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(|| of_node(n))
             };
-            let mut list = rf_render::build(&tree, &own, &image, &replaced);
+            let mut list = rf_render::build(&tree, &own, &image, &replaced, &|id| clips.get(&id).cloned());
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))

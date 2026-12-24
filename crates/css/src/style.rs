@@ -3,6 +3,7 @@
 use crate::{
     counter::Numbering,
     color::{self, Color, Method, Paint, Raw, Space},
+    figure,
     font::{self, Feature, Tag},
     mix::{Mix, Mixer},
     timing::{self, Easing},
@@ -222,7 +223,7 @@ pub enum Figure {
     /// Promienie i środek. Koło ma `true` i liczy się z pierwszego promienia.
     Ellipse { circle: bool, rx: Radius, ry: Radius, at: (Len, Len) },
     Polygon { even_odd: bool, points: Rc<[(Len, Len)]> },
-    Path { even_odd: bool, data: Rc<str> },
+    Path { even_odd: bool, steps: Rc<[figure::Step]> },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -2263,7 +2264,7 @@ fn shadows(c: &mut Cur) -> Option<List<Shadow>> {
 }
 
 /// Pozycja tła: `center`, `left 10px top 20px`, `50% 0` i tak dalej.
-fn position(c: &mut Cur) -> Option<(Len, Len)> {
+pub(crate) fn position(c: &mut Cur) -> Option<(Len, Len)> {
     place(c, 4)
 }
 
@@ -2608,7 +2609,11 @@ fn figure(c: &mut Cur) -> Option<Figure> {
             let points = a.split_commas().into_iter().map(|mut p| Some((p.len()?, p.len()?)).filter(|_| p.done())).collect::<Option<Vec<_>>>()?;
             return Some(Figure::Polygon { even_odd, points: points.into() });
         }
-        "path" => Figure::Path { even_odd: rule(a), data: a.string()?.into() },
+        "path" => Figure::Path { even_odd: rule(a), steps: figure::path(&a.string()?)? },
+        "shape" => {
+            let even_odd = a.one_of(&[("nonzero", false), ("evenodd", true)]).unwrap_or(false);
+            return Some(Figure::Path { even_odd, steps: figure::shape(a)? });
+        }
         _ => return None,
     };
     a.done().then_some(figure)

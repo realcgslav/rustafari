@@ -6,6 +6,7 @@ pub mod color;
 mod computed;
 pub mod counter;
 mod has;
+pub mod figure;
 pub mod font;
 pub mod lexer;
 mod mix;

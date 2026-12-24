@@ -11,6 +11,7 @@ use crate::{
 };
 use rf_css::{
     Color, Len, Style,
+    figure::data,
     style::{
         self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, decoration,
@@ -175,6 +176,7 @@ pub(crate) struct Builder<'a> {
     fonts: &'a Fonts,
     images: Images<'a>,
     replaced: Replaced<'a>,
+    clips: Replaced<'a>,
     pub(crate) list: List,
     clip_of: Vec<u32>,
     /// Pudełko, od którego tekst bierze podkreślenie.
@@ -215,13 +217,15 @@ pub(crate) struct Builder<'a> {
     outer: HashMap<Id, Option<Id>>,
 }
 
-pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
+/// `clips` podaje kształt z `clip-path: url(#id)`.
+pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, clips: Replaced) -> List {
     let (n, root) = (tree.boxes.len(), tree.root);
     let mut b = Builder {
         tree,
         fonts,
         images,
         replaced,
+        clips,
         list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
@@ -344,7 +348,7 @@ fn preserves(s: &Style) -> bool {
 /// Efekty, które działają na element jako całość, także śródliniowy.
 fn grouped(s: &Style) -> bool {
     let r = &s.rare;
-    s.opacity < 1.0 || r.filter.is_some() || r.blend != Blend::Normal || masked(s) || matches!(r.clip_path.as_deref(), Some(ClipPath::Shape(..)))
+    s.opacity < 1.0 || r.filter.is_some() || r.blend != Blend::Normal || masked(s) || r.clip_path.is_some()
 }
 
 /// Maski z `<mask>` dokumentu (`url(#id)`) działają tylko w SVG.
@@ -711,7 +715,8 @@ impl<'a> Builder<'a> {
             }
         }
         if layer {
-            let new = masked(&s).then(|| self.paint_mask(id, &s));
+            let clip = s.rare.clip_path.as_ref().and_then(|_| (self.clips)(id));
+            let new = (masked(&s) || clip.is_some()).then(|| self.paint_mask(id, &s, clip));
             self.finish(start, first, new);
         }
         self.room = outer;
@@ -1017,9 +1022,9 @@ impl<'a> Builder<'a> {
                 path.close();
                 (path, *even_odd)
             }
-            Some(Figure::Path { even_odd, data }) => {
+            Some(Figure::Path { even_odd, steps }) => {
                 let mut path = Path::default();
-                path.extend(&path_data(data), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
+                path.extend(&path_data(&data(steps, (w, h))), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
                 (path, *even_odd)
             }
         })
@@ -1488,18 +1493,24 @@ impl<'a> Builder<'a> {
     }
 
     /// Dokłada na koniec listy warstwy maski elementu.
-    fn paint_mask(&mut self, id: Id, s: &Style) -> LayerMask {
+    fn paint_mask(&mut self, id: Id, s: &Style, cut: Option<Picture>) -> LayerMask {
         let r = &s.rare;
         let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, fixed: &None };
         let start = self.list.items.len();
-        let layers = r.mask_image.iter().flat_map(|l| l.iter()).enumerate().map(|(i, image)| {
+        // Kształt przycinania to jeszcze jedna warstwa maski, wspólna część z resztą.
+        let cut = cut.map(|picture| {
+            let shape = self.shape(id, BgBox::Border);
+            self.push(0, Draw::Image { shape: shape.rect.into(), tile: shape.rect, tiling: Tiling::default(), picture });
+            (self.list.items.len(), Composite::Intersect)
+        });
+        let layers = r.mask_image.iter().filter(|_| masked(s)).flat_map(|l| l.iter()).enumerate().map(|(i, image)| {
             let area = |l| self.shape(id, nth(l, i).unwrap_or(BgBox::Border));
             let (shape, origin) = (area(&r.mask_clip), area(&r.mask_origin).rect);
             // Obraz, którego nie ma, zakrywa cały element, tak jak w specyfikacji.
             self.paint_tiles(&tiles, i, image, shape, origin, s.color, 0);
             (self.list.items.len(), nth(&r.mask_composite, i).unwrap_or(Composite::Add))
         });
-        LayerMask { start, layers: layers.collect(), luminance: r.mask_luminance.unwrap_or(false) }
+        LayerMask { start, layers: cut.into_iter().chain(layers).collect(), luminance: r.mask_luminance.unwrap_or(false) }
     }
 
     #[allow(clippy::too_many_arguments)]
