@@ -98,7 +98,7 @@ pub fn request(doc: &Document, form: NodeId, button: Option<NodeId>, at: (f32, f
         "text/plain" => ("text/plain; charset=UTF-8".into(), list.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect()),
         _ => ("application/x-www-form-urlencoded".into(), coded),
     };
-    Some(Request::post(url, &kind, data.into()))
+    Some(Request::post(url, &kind, data.into_bytes()))
 }
 
 fn multipart(doc: &Document, form: NodeId, list: &[(String, String)]) -> (String, String) {
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn post() {
-        let body = |html: &str| send(html, None).map(|r| (r.headers[0].1.clone(), String::from_utf8(r.body).unwrap())).unwrap();
+        let body = |html: &str| send(html, None).map(|r| (r.headers[0].1.clone(), std::io::read_to_string(r.body.read()).unwrap())).unwrap();
         let (kind, data) = body("<form method=POST><input name=a value='1 2'><input name=b value=ż>");
         assert_eq!((kind.as_str(), data.as_str()), ("application/x-www-form-urlencoded", "a=1+2&b=%C5%BC"));
         let (kind, data) = body("<form method=post enctype=multipart/form-data><input name='a\"' value=----FormBoundary><input type=file name=p>");

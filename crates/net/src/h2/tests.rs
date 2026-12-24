@@ -132,7 +132,7 @@ fn text(r: io::Result<Response>) -> String {
 }
 
 fn post(port: u16, body: &str) -> Request {
-    Request::post(url(port, "/p"), "text/plain", body.into())
+    Request::post(url(port, "/p"), "text/plain", body.as_bytes().to_vec())
 }
 
 /// Serwer, który zapisuje ścieżki żądań w kanale.
@@ -263,6 +263,47 @@ fn kontrola_przeplywu() {
     assert_eq!(text(client.get(&url(port, "/"))), "ok");
     let r = client.send(post(port, &"x".repeat(200_000)), &Cancel::default()).unwrap();
     assert!(r.body.len() == 40 << 20 && r.body.iter().all(|b| *b == 7));
+}
+
+#[test]
+fn zapis_prosto_do_celu() {
+    let (port, _seen) = logged(|_, s, id, path| {
+        s.head(id, 0, &[(":status", "200"), ("content-length", if path == "/zle" { "5" } else { "41943040" })]);
+        if path == "/zle" {
+            s.send(kind::DATA, END_STREAM, id, b"abc");
+            return true;
+        }
+        let (mut left, mut window) = (40 << 20, STREAM_WINDOW);
+        while left > 0 {
+            while window < MAX_FRAME {
+                let f = s.wait(kind::WINDOW).unwrap();
+                window += if f.2 == id { number(&f.3) as usize } else { 0 };
+            }
+            left -= MAX_FRAME;
+            window -= MAX_FRAME;
+            s.send(kind::DATA, if left == 0 { END_STREAM } else { 0 }, id, &[7; MAX_FRAME]);
+        }
+        true
+    });
+    let c = client();
+    let (tx, rx) = channel();
+    struct Sink(std::sync::mpsc::Sender<usize>);
+    impl Write for Sink {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            assert!(b.iter().all(|b| *b == 7 || b.is_ascii_lowercase()));
+            self.0.send(b.len()).unwrap();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let save = |path: &str| c.save(url(port, path).into(), &Cancel::default(), &mut |_, _, _| Some(Box::new(Sink(tx.clone()))));
+    assert!(save("/duze").unwrap().body.is_empty());
+    assert_eq!(rx.try_iter().sum::<usize>(), 40 << 20);
+    assert!(save("/zle").is_err());
+    // Połączenie działa dalej, a wybór pamięci daje zwykłą odpowiedź.
+    assert_eq!(c.get(&url(port, "/duze")).unwrap().body.len(), 40 << 20);
 }
 
 #[test]
@@ -633,7 +674,7 @@ fn state() -> State {
 }
 
 fn open(s: &mut State, id: u32, budget: &Arc<Budget>) {
-    let stream = Stream { share: budget.share(false), ready: Arc::default(), head: None, body: vec![], end: None, send: 0, unread: 0, head_only: false, progress: Instant::now() };
+    let stream = Stream { share: budget.share(false), ready: Arc::default(), head: None, body: vec![], got: 0, taken: false, end: None, send: 0, unread: 0, head_only: false, progress: Instant::now() };
     s.streams.insert(id, stream);
     s.next = id + 2;
 }

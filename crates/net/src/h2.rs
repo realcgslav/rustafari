@@ -8,7 +8,7 @@ use crate::{
     cache::{Headers, Raw},
     cancel::Cancel,
     hpack::{Decoder, Encoder},
-    http::{MAX_BODY, MAX_HEADERS, Request, TIMEOUT, find},
+    http::{MAX_BODY, MAX_HEADERS, Out, Request, TIMEOUT, find},
 };
 use std::{
     collections::HashMap,
@@ -120,6 +120,10 @@ struct Stream {
     ready: Arc<Condvar>,
     head: Option<(u16, Headers)>,
     body: Vec<u8>,
+    /// Ile treści przyszło razem.
+    got: u64,
+    /// Treść zabiera na bieżąco wątek żądania i to on potwierdza jej odbiór. Dzięki temu nie zbiera się w pamięci.
+    taken: bool,
     end: Option<Result<(), Fail>>,
     /// Ile jeszcze możemy wysłać. Serwer może tę liczbę zmniejszyć poniżej zera.
     send: i64,
@@ -141,7 +145,7 @@ impl Stream {
     fn complete(&mut self) -> Result<(), &'static str> {
         let (status, headers) = self.head.as_ref().ok_or("odpowiedź bez nagłówków")?;
         let length = find(headers, "content-length").filter(|_| !self.head_only && !matches!(status, 204 | 304));
-        if length.is_some_and(|l| l.trim().parse() != Ok(self.body.len())) {
+        if length.is_some_and(|l| l.trim().parse() != Ok(self.got)) {
             return Err("odpowiedź ma inną długość niż zapowiedziana");
         }
         self.finish(Ok(()));
@@ -404,6 +408,8 @@ impl State {
             Some((code::PROTOCOL, "treść przed nagłówkami"))
         } else if s.unread > STREAM_WINDOW {
             Some((code::FLOW, "serwer przekroczył okno strumienia"))
+        } else if s.taken {
+            None
         } else if s.body.len() + body.len() > MAX_BODY as usize {
             Some((code::CANCEL, "odpowiedź jest za duża"))
         } else if !s.share.grow(body.len(), s.head.as_ref().and_then(|h| find(&h.1, "content-length")?.trim().parse().ok())) {
@@ -417,12 +423,15 @@ impl State {
         }
         if !body.is_empty() {
             s.body.extend_from_slice(body);
+            s.got += body.len() as u64;
             s.progress = Instant::now();
         }
         if last {
             if let Err(text) = s.complete() {
                 self.reset(id, code::PROTOCOL, Fail::bad(text));
             }
+        } else if s.taken {
+            s.ready.notify_all();
         } else if s.unread >= STREAM_WINDOW / 2 {
             frame(&mut self.out, kind::WINDOW, 0, id, &(s.unread as u32).to_be_bytes());
             s.unread = 0;
@@ -644,7 +653,7 @@ impl Connection {
     }
 
     /// Wysyła jedno żądanie i czeka na całą odpowiedź. Przerwane kończy tylko swój strumień.
-    pub fn send(self: &Arc<Self>, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share) -> Result<Raw, Fail> {
+    pub fn send(self: &Arc<Self>, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share, out: &mut Out) -> Result<Raw, Fail> {
         let ready = Arc::new(Condvar::new());
         let (c, wake) = (self.clone(), ready.clone());
         // Blokada stanu gwarantuje, że wątek już czeka albo dopiero sprawdzi, czy go przerwano.
@@ -682,14 +691,17 @@ impl Connection {
             kind = kind::CONTINUATION;
         }
         let now = Instant::now();
-        let stream = Stream { share: share.take(), ready: ready.clone(), head: None, body: Vec::new(), end: None, send: s.stream_window, unread: 0, head_only: req.method == "HEAD", progress: now };
+        let stream = Stream { share: share.take(), ready: ready.clone(), head: None, body: Vec::new(), got: 0, taken: false, end: None, send: s.stream_window, unread: 0, head_only: req.method == "HEAD", progress: now };
         s.streams.insert(id, stream);
         let doubt = s.heard.elapsed() >= DOUBT;
         if doubt {
             frame(&mut s.out, kind::PING, 0, 0, &[0; 8]);
         }
         let mut s = self.flush(s);
-        let mut left = &req.body[..];
+        let (mut asked, mut saved) = (false, None);
+        // Treść czyta się porcjami i bez blokady, bo może leżeć na dysku.
+        let (mut body, mut left) = (req.body.read(), req.body.len());
+        let mut chunk = Vec::new();
         loop {
             let (window, heard) = (s.send, s.heard);
             let Some(st) = s.streams.get_mut(&id) else { return Err(Fail::bad("zgubiona odpowiedź")) };
@@ -700,14 +712,43 @@ impl Connection {
                 s.reset(id, code::CANCEL, Fail::cancelled());
                 break;
             }
-            let part = left.len().min(MAX_FRAME).min(st.send.min(window).max(0) as usize);
+            if left == 0
+                && let Some((status, headers)) = st.head.clone()
+                && !asked
+            {
+                asked = true;
+                drop(s);
+                let taken = out.takes(status, &headers);
+                s = self.lock();
+                if taken && let Some(st) = s.streams.get_mut(&id) {
+                    st.taken = true;
+                    drop(s);
+                    saved = Some(out.copy(&headers, Incoming { c: self, id, ready: &ready, cancel, now: vec![], at: 0 }));
+                    s = self.lock();
+                    s.reset(id, code::CANCEL, Fail::bad("nie udało się zapisać odpowiedzi"));
+                    break;
+                }
+                continue;
+            }
+            if left > 0 && chunk.is_empty() {
+                drop(s);
+                chunk.resize(left.min(MAX_FRAME as u64) as usize, 0);
+                let read = body.read_exact(&mut chunk);
+                s = self.lock();
+                if read.is_err() {
+                    s.reset(id, code::CANCEL, Fail::bad("nie udało się odczytać wysyłanego pliku"));
+                    break;
+                }
+                continue;
+            }
+            let part = chunk.len().min(st.send.min(window).max(0) as usize);
             if part > 0 {
-                let (now, later) = left.split_at(part);
-                left = later;
+                let now: Vec<u8> = chunk.drain(..part).collect();
+                left -= part as u64;
                 st.send -= part as i64;
                 st.progress = Instant::now();
                 s.send -= part as i64;
-                frame(&mut s.out, kind::DATA, if left.is_empty() { END_STREAM } else { 0 }, id, now);
+                frame(&mut s.out, kind::DATA, if left == 0 { END_STREAM } else { 0 }, id, &now);
                 s = self.flush(s);
                 continue;
             }
@@ -729,7 +770,7 @@ impl Connection {
         let Some(st) = s.streams.remove(&id) else { return Err(Fail::bad("zgubiona odpowiedź")) };
         *share = st.share;
         s.used = Instant::now();
-        if !left.is_empty() && matches!(st.end, Some(Ok(()))) {
+        if left > 0 && matches!(st.end, Some(Ok(()))) {
             // Serwer odpowiedział, nie czekając na resztę treści.
             frame(&mut s.out, kind::RESET, 0, id, &code::NONE.to_be_bytes());
         }
@@ -739,6 +780,13 @@ impl Connection {
         drop(s);
         if done {
             self.close();
+        }
+        if let Some(Err(e)) = saved {
+            // Powód z sieci jest dokładniejszy niż błąd dekodera, który nie dostał reszty danych.
+            return Err(match st.end {
+                Some(Err(f)) if f.kind != ErrorKind::InvalidData => f,
+                _ => Fail::new(Again::Never, e.kind(), "nie udało się zapisać odpowiedzi"),
+            });
         }
         match (st.end, st.head) {
             (Some(Ok(())), Some((status, headers))) => Ok(Raw { status, headers, body: st.body.into() }),
@@ -785,6 +833,55 @@ impl Connection {
             self.slots.notify_all();
         }
         result.map(|_| s)
+    }
+}
+
+/// Treść odpowiedzi czytana na bieżąco przez wątek żądania.
+struct Incoming<'a> {
+    c: &'a Connection,
+    id: u32,
+    ready: &'a Condvar,
+    cancel: &'a Cancel,
+    now: Vec<u8>,
+    at: usize,
+}
+
+impl Read for Incoming<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.at == self.now.len() {
+            (self.at, self.now) = (0, Vec::new());
+            let mut s = self.c.lock();
+            loop {
+                let Some(st) = s.streams.get_mut(&self.id) else { return Ok(0) };
+                if !st.body.is_empty() {
+                    self.now = std::mem::take(&mut st.body);
+                    st.progress = Instant::now();
+                    let read = std::mem::take(&mut st.unread) as u32;
+                    if st.end.is_none() && read > 0 {
+                        frame(&mut s.out, kind::WINDOW, 0, self.id, &read.to_be_bytes());
+                        drop(self.c.flush(s));
+                    }
+                    break;
+                }
+                if let Some(end) = st.end {
+                    return end.map(|_| 0).map_err(Into::into);
+                }
+                if self.cancel.cancelled() {
+                    s.reset(self.id, code::CANCEL, Fail::cancelled());
+                    continue;
+                }
+                let wait = TIMEOUT.saturating_sub(st.progress.elapsed());
+                if wait.is_zero() {
+                    self.c.expire(&mut s, self.id);
+                    continue;
+                }
+                s = self.ready.wait_timeout(s, wait).unwrap().0;
+            }
+        }
+        let n = buf.len().min(self.now.len() - self.at);
+        buf[..n].copy_from_slice(&self.now[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
     }
 }
 

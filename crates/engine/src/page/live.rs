@@ -1180,7 +1180,7 @@ impl Host for Stage {
             return l.refused.push(f.id);
         }
         let loader = l.loader.clone();
-        let request = Request { method: f.method, headers: f.headers, body: f.body, cors: f.cors, within: p.within(), ..Request::part(f.url, &p.sender()) };
+        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, within: p.within(), ..Request::part(f.url, &p.sender()) };
         p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent });
     }
     fn abort(&mut self, id: u64) {
