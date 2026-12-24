@@ -1,7 +1,7 @@
 //! Selektory: parsowanie i dopasowanie do DOM.
 
 use crate::lexer::{Lexer, Token};
-use rf_dom::{Document, FastHasher, Name, NodeId, Ns};
+use rf_dom::{Document, FastHasher, Name, NodeData, NodeId, Ns};
 use std::{hash::Hasher, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -52,6 +52,8 @@ pub enum Simple {
     /// `of` ogranicza liczone rodzeństwo do pasującego do selektorów.
     Nth { a: i32, b: i32, last: bool, of_type: bool, of: Option<Rc<[Selector]>> },
     Root,
+    /// `:scope`: element, od którego zaczęło się szukanie, a w arkuszu korzeń.
+    Scope,
     Empty,
     Link,
     Hover,
@@ -63,6 +65,8 @@ pub enum Simple {
     Disabled,
     Enabled,
     PlaceholderShown,
+    /// `:valid` i `:invalid`.
+    Valid(bool),
     /// `:host`, `:host(…)` i `:host-context(…)`. Pusta lista oznacza każdego gospodarza.
     Host { list: Rc<[Selector]>, context: bool },
     Part(Box<[Box<str>]>),
@@ -214,6 +218,19 @@ pub struct State {
     pub focus: Option<NodeId>,
     /// Czy pokazać obrys fokusu: po przejściu klawiaturą i w polach tekstowych.
     pub focus_visible: bool,
+    /// Element, na którym wywołano `querySelector`.
+    pub scope: Option<NodeId>,
+}
+
+/// Nazwa, od której zależy selektor.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Mention<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Attr(&'a str),
+    Tag(&'a str),
+    /// Położenie wśród rodzeństwa albo brak dzieci.
+    Place,
 }
 
 /// Gdzie szukać elementów, które może zmienić stan innego elementu.
@@ -225,6 +242,8 @@ pub enum Reach {
     /// Rodzeństwo i jego potomkowie.
     Siblings,
     Document,
+    /// Nazwa z wnętrza `:has()`. Zasięg zależy od tego, czy zmienił się jego wynik.
+    Anchor,
 }
 
 const ID: u32 = 1 << 20;
@@ -258,7 +277,7 @@ fn split(src: &str) -> Vec<&str> {
     loop {
         let at = l.pos;
         match l.next() {
-            Some(Token::Open(_) | Token::Function(_)) => l.skip_block(),
+            Some(Token::Open(_) | Token::Function(_)) => { l.skip_block(); }
             Some(Token::Comma) => {
                 parts.push(&src[start..at]);
                 start = l.pos;
@@ -338,9 +357,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 _ => return None,
             },
             Token::Open(b'[') => {
-                let start = l.pos;
-                l.skip_block();
-                simples.push(attribute(&src[start..l.pos - 1])?);
+                simples.push(attribute(l.skip_block())?);
             }
             Token::Colon => {
                 let mut t = l.next()?;
@@ -350,11 +367,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 }
                 let (name, args) = match t {
                     Token::Ident(n) => (n, None),
-                    Token::Function(n) => {
-                        let start = l.pos;
-                        l.skip_block();
-                        (n, Some(&src[start..l.pos.checked_sub(1)?]))
-                    }
+                    Token::Function(n) => (n, Some(l.skip_block())),
                     _ => return None,
                 };
                 let name = name.to_ascii_lowercase();
@@ -442,14 +455,14 @@ fn attribute(src: &str) -> Option<Simple> {
     l.skip_ws();
     let flag = match l.next() {
         None => None,
-        Some(Token::Ident(f)) => Some(f.eq_ignore_ascii_case("i")),
+        Some(Token::Ident(f)) if f.eq_ignore_ascii_case("i") || f.eq_ignore_ascii_case("s") => Some(f.eq_ignore_ascii_case("i")),
         _ => return None,
     };
     let ignore_case = flag.unwrap_or(CASELESS_ATTRS.contains(&&*name));
     Some(Simple::Attr { name, op, value: value.into(), ignore_case })
 }
 
-fn nth(args: &str) -> Option<(i32, i32)> {
+pub(crate) fn nth(args: &str) -> Option<(i32, i32)> {
     let mut s = args.trim().to_ascii_lowercase();
     // Odstęp może stać tylko przy znaku po `n`: `2n + 1`.
     if let Some((a, b)) = s.split_once('n') {
@@ -462,7 +475,11 @@ fn nth(args: &str) -> Option<(i32, i32)> {
         "even" => return Some((2, 0)),
         _ => {}
     }
-    let num = |s: &str| s.strip_prefix('+').unwrap_or(s).parse::<i32>().ok();
+    let num = |s: &str| {
+        let s = s.strip_prefix('+').unwrap_or(s);
+        // Za duże liczby zostają na końcu zakresu.
+        s.parse::<i32>().ok().or_else(|| s.strip_prefix('-').unwrap_or(s).bytes().all(|b| b.is_ascii_digit()).then_some(if s.starts_with('-') { i32::MIN } else { i32::MAX })).filter(|_| s.bytes().any(|b| b.is_ascii_digit()))
+    };
     let Some((a, b)) = s.split_once('n') else { return Some((0, num(&s)?)) };
     let a = match a {
         "" | "+" => 1,
@@ -476,7 +493,8 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
     let index = |a, b, last, of_type| Some(Simple::Nth { a, b, last, of_type, of: None });
     let Some(args) = args else {
         return match name {
-            "root" | "scope" => Some(Simple::Root),
+            "root" => Some(Simple::Root),
+            "scope" => Some(Simple::Scope),
             "host" => Some(Simple::Host { list: Rc::new([]), context: false }),
             "empty" => Some(Simple::Empty),
             "first-child" => index(0, 1, false, false),
@@ -497,15 +515,23 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "placeholder-shown" => Some(Simple::PlaceholderShown),
             "has-slotted" => Some(Simple::HasSlotted),
             "defined" => Some(Simple::Is(Rc::new([]))),
-            "open" => alias("details[open], dialog[open]"),
-            "required" => alias("input[required], select[required], textarea[required]"),
-            "optional" => alias("input:not([required]), select:not([required]), textarea:not([required])"),
-            "read-write" => alias(EDITABLE),
-            "read-only" => Some(Simple::Not(parse_list(EDITABLE, None)?.into())),
+            "valid" => Some(Simple::Valid(true)),
+            "invalid" => Some(Simple::Valid(false)),
+            "required" => like(":is(input,select,textarea)[required]"),
+            "optional" => like(":is(input,select,textarea):not([required])"),
+            "read-write" => like(WRITABLE),
+            "read-only" => Some(Simple::Not(alias(WRITABLE)?)),
+            "default" => like("input:is([type=checkbox],[type=radio])[checked],option[selected]"),
+            "indeterminate" => like("progress:not([value])"),
+            "open" => like(":is(details,dialog)[open]"),
+            // Zakłada je nasz `showModal()` i `showPopover()`.
+            "modal" => like("dialog[data-rf-modal]"),
+            "popover-open" => like("[data-rf-popover-open]"),
+            "heading" => like("h1,h2,h3,h4,h5,h6"),
             // Poprawne pseudoklasy stanów, w których strona nigdy u nas nie jest.
-            "visited" | "target" | "fullscreen" | "modal" | "popover-open" | "invalid" | "user-invalid" | "autofill"
-            | "-webkit-autofill" | "indeterminate" | "picture-in-picture" | "paused" | "playing" => Some(Simple::Never),
-            "valid" | "user-valid" | "in-range" | "out-of-range" | "default" => Some(Simple::Never),
+            "visited" | "target" | "fullscreen" | "user-invalid" | "user-valid" | "in-range" | "out-of-range" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "paused" | "playing" => {
+                Some(Simple::Never)
+            }
             _ => None,
         };
     };
@@ -554,6 +580,10 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
         }
         "host" | "host-context" => Simple::Host { list: parse_inner(args, parent)?.into(), context: name != "host" },
         "state" => Simple::Never,
+        "heading" => {
+            let levels = args.split(',').map(|v| v.trim().parse::<u8>().ok()).collect::<Option<Vec<_>>>()?;
+            like(&levels.iter().filter(|l| (1..=6).contains(*l)).map(|l| format!("h{l}")).collect::<Vec<_>>().join(",")).unwrap_or(Simple::Never)
+        }
         _ => return None,
     })
 }
@@ -591,12 +621,17 @@ fn non_empty(list: Rc<[Selector]>) -> Simple {
     if list.is_empty() { Simple::Never } else { Simple::Is(list) }
 }
 
-const EDITABLE: &str = "input:not([readonly], :disabled, [type=checkbox], [type=radio], [type=range], [type=color], [type=file], \
-    [type=hidden], [type=submit], [type=reset], [type=button], [type=image]), textarea:not([readonly], :disabled), [contenteditable]:not([contenteditable=false])";
+/// Pola, które użytkownik może zmieniać.
+const WRITABLE: &str = "input:not([type=hidden],[type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=submit],[type=reset],[type=button],[type=image],[readonly],:disabled),\
+textarea:not([readonly],:disabled),[contenteditable]:not([contenteditable=false])";
 
-/// Pseudoklasa zapisana innym selektorem, z wagą jednej klasy.
-fn alias(list: &str) -> Option<Simple> {
-    Some(Simple::Is(parse_list(list, None)?.into_iter().map(|s| Selector { specificity: CLASS, ..s }).collect()))
+/// Pseudoklasa, którą można zapisać innymi selektorami. Liczy się jak jedna klasa.
+fn alias(src: &str) -> Option<Rc<[Selector]>> {
+    Some(parse_list(src, None)?.into_iter().map(|s| Selector { specificity: CLASS, ..s }).collect())
+}
+
+fn like(src: &str) -> Option<Simple> {
+    alias(src).map(Simple::Is)
 }
 
 /// Czy język `tag` mieści się w zakresie z `:lang()`. Człony zakresu muszą wystąpić w tej samej kolejności,
@@ -702,6 +737,40 @@ impl Selector {
 }
 
 impl Selector {
+    /// Wylicza nazwy, od których zależy selektor, i jak daleko od elementu sięga zmiana każdej z nich.
+    /// `Reach::Descendants` oznacza element z potomkami, bo style i tak się dziedziczą.
+    pub fn mentions<'a>(&'a self, base: Reach, f: &mut dyn FnMut(Mention<'a>, Reach)) {
+        for (i, part) in self.parts.iter().enumerate() {
+            let before = &self.parts[..i];
+            let reach = base.max(if before.iter().any(|p| matches!(p.comb, Comb::Slot | Comb::Host)) {
+                Reach::Document
+            } else if before.iter().any(|p| matches!(p.comb, Comb::Next | Comb::Later)) {
+                Reach::Siblings
+            } else {
+                Reach::Descendants
+            });
+            for s in &part.simples {
+                match s {
+                    Simple::Id(n) => f(Mention::Id(n), reach),
+                    Simple::Class(n) => f(Mention::Class(n), reach),
+                    Simple::Tag(n) => f(Mention::Tag(n), reach),
+                    Simple::Attr { name, .. } => f(Mention::Attr(name), reach),
+                    Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().for_each(|s| s.mentions(reach, f)),
+                    Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Anchor, f)),
+                    Simple::Nth { .. } | Simple::Empty => f(Mention::Place, reach),
+                    Simple::Link => f(Mention::Attr("href"), reach),
+                    Simple::Checked => ["checked", "selected", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
+                    Simple::Disabled | Simple::Enabled => f(Mention::Attr("disabled"), reach),
+                    Simple::Valid(_) => ["required", "value", "type", "checked", "selected", "min", "max", "disabled", "readonly"].iter().for_each(|a| f(Mention::Attr(a), reach)),
+                    Simple::PlaceholderShown => ["placeholder", "value", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
+                    Simple::Part(_) => f(Mention::Attr("part"), Reach::Document),
+                    Simple::HasSlotted => f(Mention::Attr("slot"), Reach::Document),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Czy wynik zależy od stanu, który zmienia użytkownik: wskazania, fokusu, zaznaczenia lub wpisanego tekstu.
     pub fn is_dynamic(&self) -> bool {
         self.parts.iter().flat_map(|p| &p.simples).any(Simple::is_dynamic)
@@ -735,7 +804,7 @@ impl Selector {
 
 impl Simple {
     /// Czy warunek dotyczy gospodarza cienia: na pewno (`always`) albo w którejś z możliwości.
-    fn is_host(&self, always: bool) -> bool {
+    pub(crate) fn is_host(&self, always: bool) -> bool {
         let host = |s: &Selector| s.parts.len() == 1 && s.parts[0].simples.iter().any(|s| s.is_host(always));
         match self {
             Simple::Host { .. } => true,
@@ -745,9 +814,9 @@ impl Simple {
         }
     }
 
-    fn is_dynamic(&self) -> bool {
+    pub(crate) fn is_dynamic(&self) -> bool {
         match self {
-            Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown => true,
+            Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown | Simple::Valid(_) => true,
             Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(Selector::is_dynamic),
             Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
             _ => false,
@@ -764,7 +833,7 @@ impl Simple {
         }
     }
 
-    fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
+    pub(crate) fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
         let is = |tags: &[&str]| tags.iter().any(|t| doc.is_html(n, t));
         match self {
             Simple::Tag(t) => doc.tag(n).is_some_and(|tag| tag == &**t || tag.eq_ignore_ascii_case(t)),
@@ -806,7 +875,8 @@ impl Simple {
                 let diff = count - b;
                 if *a == 0 { diff == 0 } else { diff % a == 0 && diff / a >= 0 }
             }
-            Simple::Root => doc.parent(n) == Some(NodeId::ROOT),
+            Simple::Root => doc.parent(n).is_some_and(|p| doc.data(p) == NodeData::Document),
+            Simple::Scope => state.scope.map_or_else(|| doc.parent(n) == Some(NodeId::ROOT), |s| s == n),
             Simple::Empty => doc.children(n).all(|c| doc.element_name(c).is_none() && doc.text(c).is_none_or(str::is_empty)),
             Simple::Link => is(&["a", "area"]) && doc.attr(n, "href").is_some(),
             Simple::Hover => contains(doc, n, state.hover),
@@ -817,6 +887,7 @@ impl Simple {
             Simple::Checked => is(&["input", "option"]) && doc.is_checked(n),
             Simple::Disabled => is(FORM) && doc.is_disabled(n),
             Simple::Enabled => is(FORM) && !doc.is_disabled(n),
+            Simple::Valid(want) => doc.is_valid(n) == Some(*want),
             Simple::PlaceholderShown => doc.is_editable(n) && doc.attr(n, "placeholder").is_some() && doc.value(n).is_empty(),
             Simple::Host { list, context } => {
                 let fits = |n: NodeId| list.is_empty() || doc.element_name(n).is_some() && list.iter().any(|s| s.matches(doc, n, state));

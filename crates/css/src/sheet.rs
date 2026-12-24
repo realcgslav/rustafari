@@ -110,7 +110,7 @@ pub fn declarations(src: &str, base: usize) -> Vec<Decl> {
         loop {
             let at = l.pos;
             match l.next() {
-                Some(Token::Open(_) | Token::Function(_)) => l.skip_block(),
+                Some(Token::Open(_) | Token::Function(_)) => { l.skip_block(); }
                 // Liczy się pierwszy wykrzyknik, więc podwójne `!important` jest błędem.
                 Some(Token::Delim('!')) => bang = bang.or(Some(at)),
                 Some(Token::Close(_)) => ok = false,
@@ -169,7 +169,7 @@ fn sound(value: &str) -> bool {
         let mut inner = l.clone();
         loop {
             match inner.next() {
-                Some(Token::Open(_) | Token::Function(_)) => inner.skip_block(),
+                Some(Token::Open(_) | Token::Function(_)) => { inner.skip_block(); }
                 Some(Token::Delim('!') | Token::Semi) => return false,
                 Some(Token::Close(_)) | None => break,
                 Some(_) => {}
@@ -217,7 +217,7 @@ impl Sheet {
                 let at = l.pos;
                 match l.next() {
                     None => break None,
-                    Some(Token::Open(b'{')) if custom => l.skip_block(),
+                    Some(Token::Open(b'{')) if custom => { l.skip_block(); }
                     Some(Token::Open(b'{')) => break Some((at, true)),
                     // Poza regułą stylu średnik kończy tylko `@reguły`. Inaczej psuje następny selektor, jak w Chrome.
                     Some(Token::Semi) if scope.parent.is_some() || matches!(first, Some(Token::At(_))) => break Some((at, false)),
@@ -245,8 +245,7 @@ impl Sheet {
             self.add_rule(plain..start, scope);
             let mut body = l.pos..l.pos;
             if braces {
-                l.skip_block();
-                body.end = if src[..l.pos].ends_with('}') && l.pos > body.start { l.pos - 1 } else { l.pos };
+                body.end += l.skip_block().len();
             }
             plain = l.pos;
             match at_rule {
@@ -432,8 +431,7 @@ pub(crate) fn condition(src: &str, leaf: &dyn Fn(&str, bool) -> bool) -> bool {
                 _ => leaf(&w, false),
             },
             Some(Token::Open(_)) => {
-                l.skip_block();
-                let inner = l.src[start + 1..l.pos.max(start + 2) - 1].trim();
+                let inner = l.skip_block().trim();
                 let nested = inner.starts_with('(') || inner.to_ascii_lowercase().starts_with("not");
                 if nested { condition(inner, leaf) } else { leaf(inner, true) }
             }
@@ -465,13 +463,21 @@ pub fn supports(src: &str) -> bool {
         }
         let parsed = declarations(s, 0);
         let [d] = &parsed[..] else { return false };
-        if s.trim_end().ends_with(';') {
-            return false;
-        }
-        let (name, value) = (d.name.of(s), d.value.of(s));
-        let cx = Context { units: UNITS, parent: &Style::default(), step: None };
-        name.starts_with("--") && name.len() > 2 || has_var(value) || style::apply(&mut Style::default(), name, value, &cx).is_some()
+        !s.trim_end().ends_with(';') && accepts(d.name.of(s), d.value.of(s))
     })
+}
+
+/// Czy silnik rozumie właściwość z taką wartością. Tej z `var()` nie da się sprawdzić przed użyciem.
+pub fn accepts(name: &str, value: &str) -> bool {
+    let cx = Context { units: UNITS, parent: &Style::default(), step: None };
+    name.starts_with("--") && name.len() > 2 || has_var(value) || style::apply(&mut Style::default(), name, value, &cx).is_some()
+}
+
+/// Wartość części skrótu, np. `background-color` z `background: red`.
+pub fn part(shorthand: &str, value: &str, name: &str) -> Option<String> {
+    let mut s = Style::default();
+    style::apply(&mut s, shorthand, value, &Context { units: UNITS, parent: &Style::default(), step: None })?;
+    s.css(name)
 }
 
 pub fn media(src: &str, viewport: (f32, f32)) -> bool {

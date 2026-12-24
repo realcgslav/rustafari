@@ -34,6 +34,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// Te same argumenty dla innego obiektu.
+    pub fn with_this(self, this: Value) -> Args {
+        Args { this, ..self }
+    }
+
     /// Argument o numerze `i` albo undefined.
     #[inline]
     pub fn at(&self, vm: &Vm, i: usize) -> Value {
@@ -156,6 +161,9 @@ pub struct Vm {
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
     pub(crate) can_block: bool,
+    /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
+    pub(crate) data: Option<Rc<dyn std::any::Any>>,
+    pub(crate) host: Option<Rc<dyn crate::object::Embedder>>,
 }
 
 const FUEL: i32 = 5_000;
@@ -545,10 +553,17 @@ impl Vm {
         self.heap.fuel -= 1;
         if self.heap.fuel < 0 { self.safepoint() } else { Ok(()) }
     }
+    /// Odśmiecanie między zadaniami. Krótkie zadanie bez pętli i wywołań nie trafia na żaden punkt bezpieczny,
+    /// więc strona złożona z samych takich zadań nigdy nie oddałaby pamięci.
+    pub fn collect_if_due(&mut self) {
+        if self.heap.debt > self.heap.threshold {
+            self.collect_garbage();
+        }
+    }
     /// Odśmiecanie na żądanie, np. gdy karta trafia w tło.
     pub fn collect_garbage(&mut self) {
         let Vm {
-            heap, stack, top, frames, cur, realms, jobs, modules, handles, weak, rejections, symbols, kept, ..
+            heap, stack, top, frames, cur, realms, jobs, modules, handles, weak, rejections, symbols, kept, host, ..
         } = self;
         let roots = |m: &mut Marker, h: &Heap| {
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
@@ -596,11 +611,14 @@ impl Vm {
                 m.str(y);
             }
         };
-        let registries = heap.collect(roots);
+        let registries = heap.collect(roots, host.as_deref());
         for v in weak.borrow_mut().vals.iter_mut() {
             if !heap.is_marked(v.0) {
                 *v = (Value::UNDEFINED, v.1);
             }
+        }
+        if let Some(h) = host {
+            h.swept(&|o| heap.is_marked(o.into()));
         }
         for r in registries {
             if let Kind::Registry(d) = &mut self.heap.objs[r.0].kind
@@ -1954,7 +1972,7 @@ impl Vm {
             }
             o = self.heap.proto_of(o);
             if o.is_none() {
-                return Ok(Value::UNDEFINED);
+                return Ok(self.absent(v, key));
             }
             if self.heap.objs[o.0].flags & Obj::LAZY != 0 && is_fn_prop(key) {
                 self.materialize(o);

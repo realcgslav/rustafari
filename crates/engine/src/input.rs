@@ -46,11 +46,23 @@ pub enum Act {
     /// Strona obsłużyła zdarzenie sama.
     Done,
     /// Przejście pod adres, w nowej karcie albo w tej samej.
-    Go { request: Request, tab: bool },
+    Go { request: Request, tab: bool, replace: bool },
+    /// Skrypt odświeża stronę albo chodzi po historii karty.
+    Reload,
+    Step(i32),
+    /// Skrypt zmienił adres bez wczytywania strony.
+    State { url: Url, replace: bool },
     /// Otwarcie listy pozycji pola `<select>`.
     List(NodeId),
     /// Komunikat dla użytkownika.
     Note(&'static str),
+}
+
+impl Act {
+    /// Przejście, które zostawia wpis w historii.
+    pub(crate) fn go(request: Request, tab: bool) -> Act {
+        Act::Go { request, tab, replace: false }
+    }
 }
 
 /// Pozycja rozwijanej listy.
@@ -70,6 +82,16 @@ pub enum Drag {
     Field(NodeId),
     /// Suwak okna albo pudełka, oś i miejsce chwytu na suwaku.
     Bar { target: Option<NodeId>, axis: usize, grab: f32 },
+}
+
+impl Drag {
+    pub(crate) fn node(&self) -> Option<NodeId> {
+        match *self {
+            Drag::Page => None,
+            Drag::Field(n) => Some(n),
+            Drag::Bar { target, .. } => target,
+        }
+    }
 }
 
 /// Płynne przewijanie do celu. Bez elementu przewija się cała strona.
@@ -140,11 +162,18 @@ impl Page {
 
     /// Ruch myszy. Zwraca, czy trzeba odświeżyć obraz.
     pub fn moved(&mut self, at: Option<(f32, f32)>) -> bool {
-        self.mouse = at;
+        let new = std::mem::replace(&mut self.mouse, at) != at;
         if let (Some(drag), Some(at)) = (self.drag, at) {
+            let old = self.state.hover;
+            if self.scripted() {
+                self.set_hover(self.node_at(at));
+            }
+            self.tell_move(old, new);
             return self.dragged(drag, at);
         }
+        let old = self.state.hover;
         self.set_hover(at.and_then(|p| self.node_at(p)));
+        self.tell_move(old, new);
         self.outdated()
     }
 
@@ -210,6 +239,12 @@ impl Page {
         let n = self.node_at(at);
         self.set_hover(n);
         self.set_active(n);
+        self.clicks = clicks;
+        if !self.tell_press(n, at, clicks, mods, false) {
+            return Some(Act::Done);
+        }
+        // Skrypt mógł przebudować stronę pod myszą.
+        let n = n.filter(|&n| self.doc.is_connected(n));
         let chain: Vec<NodeId> = n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.flat_ancestors(n))).collect();
         let target = chain.iter().copied().find(|&n| self.focusable(n));
         let same = target.is_some() && target == self.state.focus;
@@ -245,22 +280,26 @@ impl Page {
 
     /// Puszczenie lewego lub środkowego przycisku. Kliknięcie liczy się, gdy wciśnięto go nad tym samym elementem.
     pub fn release(&mut self, at: (f32, f32), mods: Mods, middle: bool) -> (Option<NodeId>, Option<Act>) {
-        let pressed = self.state.active;
+        let up = self.node_at(at);
+        self.tell_release(up, at, mods, middle);
+        let pressed = self.state.active.filter(|&n| self.doc.is_connected(n));
         self.set_active(None);
         let drag = self.drag.take();
         let selected = drag == Some(Drag::Page) && self.selection.is_some_and(|s| s.0 != s.1);
-        if selected || matches!(drag, Some(Drag::Bar { .. } | Drag::Field(_))) {
+        if matches!(drag, Some(Drag::Bar { .. })) || !self.scripted() && (selected || matches!(drag, Some(Drag::Field(_)))) {
             return (None, None);
         }
-        let up = self.node_at(at);
         let chain = |n: Option<NodeId>| n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.flat_ancestors(n)));
         let Some(n) = chain(pressed).find(|&a| chain(up).any(|b| a == b)) else { return (None, None) };
-        (Some(n), self.activate(n, at, middle || mods.ctrl))
+        let clicks = std::mem::replace(&mut self.clicks, 1);
+        let act = self.tell_click(n, at, clicks, mods, middle);
+        (Some(n), act.unwrap_or_else(|| self.activate(n, at, middle || mods.ctrl)))
     }
 
     /// Wciśnięcie środkowego przycisku nie przenosi fokusu ani nie zaznacza tekstu.
     pub fn press_middle(&mut self, at: (f32, f32)) {
         self.set_active(self.node_at(at));
+        self.tell_press(self.state.active, at, 1, Mods::default(), true);
     }
 
     /// Działanie klikniętego elementu albo jego najbliższego przodka, który ma jakieś działanie.
@@ -269,7 +308,7 @@ impl Page {
             if self.anchor_of(n) == Some(n) {
                 let url = self.link(n)?;
                 let tab = tab || self.doc.attr(n, "target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
-                return Some(Act::Go { request: url.into(), tab });
+                return Some(Act::go(url.into(), tab));
             }
             if let Some(kind) = self.doc.control(n) {
                 if self.doc.is_disabled(n) {
@@ -350,16 +389,22 @@ impl Page {
         let touched = self.touched(old, n);
         self.change(&touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
         if old != n {
-            self.edit = n.filter(|&n| self.doc.is_editable(n)).map(|n| {
-                let max = self.doc.attr(n, "maxlength").and_then(|m| m.trim().parse().ok());
-                Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max)
-            });
+            self.focus_moved(old, n);
+            self.reset_edit();
             // Opuszczone pole znów pokazuje swój początek.
             if let Some(o) = old.filter(|&o| self.doc.is_editable(o) && self.doc.control(o) != Some(Control::TextArea)) {
                 self.scroll_target(Some(o), (0.0, 0.0));
             }
             self.remark();
         }
+    }
+
+    /// Zaczyna pisanie od bieżącej wartości pola z fokusem.
+    pub(crate) fn reset_edit(&mut self) {
+        self.edit = self.state.focus.filter(|&n| self.doc.is_editable(n)).map(|n| {
+            let max = self.doc.attr(n, "maxlength").and_then(|m| m.trim().parse().ok());
+            Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max)
+        });
     }
 
     /// Przenosi fokus do następnego lub poprzedniego elementu. Zwraca `false` za ostatnim.
@@ -414,6 +459,8 @@ impl Page {
         if !self.doc.is_listbox(select) {
             self.stale.push(select);
         }
+        self.tell_input(select, "", "");
+        self.note(rf_script::Note::Changed(select));
     }
 
     /// Pozycje listy razem z nagłówkami grup.
@@ -430,7 +477,7 @@ impl Page {
             .collect()
     }
 
-    fn reset(&mut self, form: NodeId) {
+    pub(crate) fn reset(&mut self, form: NodeId) {
         let fields: Vec<NodeId> = self.doc.controls(Some(form)).collect();
         let all: Vec<NodeId> = fields.iter().copied().chain(fields.iter().flat_map(|&f| self.doc.options(f))).collect();
         self.change(&all, |p| all.iter().for_each(|&n| p.doc.reset_control(n)));
@@ -449,18 +496,19 @@ impl Page {
         }
         let request = form::request(&self.doc, form, button, at, &self.url, self.base())?;
         let target = button.and_then(|b| self.doc.attr(b, "formtarget")).or_else(|| self.doc.attr(form, "target"));
-        Some(Act::Go { request, tab: tab || target.is_some_and(|t| t.eq_ignore_ascii_case("_blank")) })
+        Some(Act::go(request, tab || target.is_some_and(|t| t.eq_ignore_ascii_case("_blank"))))
     }
 
     /// Enter w polu wysyła formularz tak, jakby naciśnięto jego pierwszy przycisk.
     fn submit_by_enter(&mut self, n: NodeId) -> Option<Act> {
+        self.settle_field(n);
         let form = self.doc.form_of(n)?;
         if let Some(b) = form::default_button(&self.doc, form) {
-            return if self.doc.is_disabled(b) { Some(Act::Done) } else { self.submit(form, Some(b), (0.0, 0.0), false) };
+            return if self.doc.is_disabled(b) || self.submit_by_script(form, Some(b)) { Some(Act::Done) } else { self.submit(form, Some(b), (0.0, 0.0), false) };
         }
         // Bez przycisku wysyła się tylko formularz z jednym polem tekstowym.
         let fields = self.doc.controls(Some(form)).filter(|&f| matches!(self.doc.control(f), Some(Control::Text | Control::Password))).count();
-        if fields > 1 { Some(Act::Done) } else { self.submit(form, None, (0.0, 0.0), false) }
+        if fields > 1 || self.submit_by_script(form, None) { Some(Act::Done) } else { self.submit(form, None, (0.0, 0.0), false) }
     }
 
     /// Po zmianie w edytowanym polu przepisuje wartość do dokumentu.
@@ -475,30 +523,38 @@ impl Page {
         self.reveal = Some(n);
     }
 
-    /// Zmienia pole z fokusem, o ile wolno w nim pisać.
-    fn write(&mut self, f: impl FnOnce(&mut Edit) -> bool) -> bool {
+    /// Zmienia pole z fokusem, o ile wolno w nim pisać. `kind` i `data` opisują zmianę skryptom.
+    fn write(&mut self, kind: &str, data: &str, f: impl FnOnce(&mut Edit) -> bool) -> bool {
         if self.state.focus.is_none_or(|n| self.doc.attr(n, "readonly").is_some()) {
             return false;
         }
         let Some(e) = &mut self.edit else { return false };
         let changed = f(e);
         self.commit(changed);
+        if let Some(n) = self.state.focus.filter(|_| changed) {
+            self.tell_input(n, kind, data);
+        }
         true
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
-        self.write(|e| e.insert(text))
+        self.write("insertFromPaste", text, |e| e.insert(text))
     }
 
     /// Usuwa zaznaczony tekst pola po wycięciu do schowka.
     pub fn cut(&mut self) {
-        self.write(|e| !e.range().is_empty() && e.delete(Step::Left));
+        self.write("deleteByCut", "", |e| !e.range().is_empty() && e.delete(Step::Left));
     }
 
     // --- Klawiatura ---
 
     /// `None` oznacza, że strona nie używa tego klawisza.
     pub fn key(&mut self, key: &Key, mods: Mods) -> Option<Act> {
+        self.gesture(false);
+        let printed = matches!(key, Key::Enter) || matches!(key, Key::Text(_)) && !mods.ctrl && !mods.alt;
+        if !self.tell_key("keydown", key, mods) || printed && !self.tell_key("keypress", key, mods) {
+            return Some(Act::Done);
+        }
         if let Some(act) = self.key_in_control(key, mods) {
             return Some(act);
         }
@@ -573,12 +629,17 @@ impl Page {
                 let at = group.iter().position(|&r| r == n)?;
                 let step = if matches!(key, Key::Up | Key::Left) { group.len() - 1 } else { 1 };
                 let next = group[(at + step) % group.len()];
-                self.check(&self.doc.radio_group(n), next, true);
+                if !self.click_by_key(next, false) {
+                    self.check(&self.doc.radio_group(n), next, true);
+                }
                 self.set_focus(Some(next), true);
                 Some(Act::Done)
             }
             (Some(Control::Check | Control::Radio), Key::Enter) => self.submit_by_enter(n),
             (Some(Control::Text | Control::Password | Control::TextArea | Control::Select | Control::Hidden), _) => None,
+            (Some(_), _) if (space || *key == Key::Enter) && self.click_by_key(n, false) => Some(Act::Done),
+            (None, Key::Enter) if self.click_by_key(n, mods.ctrl) => Some(Act::Done),
+            (None, _) if space && self.doc.is_html(n, "summary") && self.click_by_key(n, false) => Some(Act::Done),
             (Some(_), _) if space || *key == Key::Enter => self.activate(n, (0.0, 0.0), false).or(Some(Act::Done)),
             (None, Key::Enter) => self.activate(n, (0.0, 0.0), mods.ctrl),
             (None, _) if space && self.doc.is_html(n, "summary") => self.activate(n, (0.0, 0.0), false),
@@ -629,14 +690,14 @@ impl Page {
                     self.edit.as_mut()?.select_all();
                     self.commit(false);
                 }
-                "z" => drop(self.write(|e| e.undo(mods.shift))),
-                "y" => drop(self.write(|e| e.undo(true))),
+                "z" => drop(self.write("historyUndo", "", |e| e.undo(mods.shift))),
+                "y" => drop(self.write("historyRedo", "", |e| e.undo(true))),
                 _ => return None,
             },
-            Key::Text(t) if !mods.alt => drop(self.write(|e| e.insert(t))),
-            Key::Backspace => drop(self.write(|e| e.delete(if word { Step::WordLeft } else { Step::Left }))),
-            Key::Delete => drop(self.write(|e| e.delete(if word { Step::WordRight } else { Step::Right }))),
-            Key::Enter if lines => drop(self.write(|e| e.insert("\n"))),
+            Key::Text(t) if !mods.alt => drop(self.write("insertText", t, |e| e.insert(t))),
+            Key::Backspace => drop(self.write("deleteContentBackward", "", |e| e.delete(if word { Step::WordLeft } else { Step::Left }))),
+            Key::Delete => drop(self.write("deleteContentForward", "", |e| e.delete(if word { Step::WordRight } else { Step::Right }))),
+            Key::Enter if lines => drop(self.write("insertLineBreak", "", |e| e.insert("\n"))),
             Key::Enter => return self.submit_by_enter(n),
             Key::Up | Key::Down | Key::PageUp | Key::PageDown if lines || matches!(key, Key::Up | Key::Down) => {
                 let rows = match key {
@@ -666,24 +727,24 @@ impl Page {
 
     // --- Przewijanie ---
 
-    fn scroller_of(&self, n: NodeId) -> Option<usize> {
+    pub(crate) fn scroller_of(&self, n: NodeId) -> Option<usize> {
         let (tree, list) = self.view.as_ref()?;
         list.clips.iter().rposition(|c| matches!(&c.motion, Motion::Scroll(s) if tree.boxes[s.id].node == Some(n)))
     }
 
-    fn offset(&self, target: Option<NodeId>) -> (f32, f32) {
+    pub(crate) fn offset(&self, target: Option<NodeId>) -> (f32, f32) {
         let Some(n) = target else { return self.scroll };
         self.offsets.get(&n).copied().unwrap_or_default()
     }
 
-    fn room(&self, target: Option<NodeId>) -> [(f32, f32); 2] {
+    pub(crate) fn room(&self, target: Option<NodeId>) -> [(f32, f32); 2] {
         match target {
             None => self.window_room(),
             Some(n) => self.scroller_of(n).map_or([(0.0, 0.0); 2], |i| self.view.as_ref().unwrap().1.room(i)),
         }
     }
 
-    fn scroll_target(&mut self, target: Option<NodeId>, to: (f32, f32)) -> bool {
+    pub(crate) fn scroll_target(&mut self, target: Option<NodeId>, to: (f32, f32)) -> bool {
         let Some(n) = target else { return self.scroll_to(to) };
         let Some(i) = self.scroller_of(n) else { return false };
         let (_, list) = self.view.as_mut().unwrap();
@@ -692,6 +753,9 @@ impl Page {
             self.offsets.insert(n, s.offset);
         }
         self.settle();
+        if moved {
+            self.scrolled(target);
+        }
         moved
     }
 
@@ -741,6 +805,9 @@ impl Page {
 
     /// Kółko myszy przewija najgłębsze pudełko pod wskaźnikiem, które ma jeszcze dokąd się przewinąć.
     pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) {
+        if self.tell_wheel(at, dx, dy) {
+            return;
+        }
         let mut clip = self.hit(at).map_or(0, |h| {
             // Puste miejsce w przewijanym pudełku należy do niego, a nie do obszaru, w którym ono leży.
             let own = |c: &rf_render::Clip| matches!(&c.motion, Motion::Scroll(s) if s.id == h.id);

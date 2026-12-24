@@ -29,7 +29,8 @@ const ATTEMPTS: usize = 3;
 /// Przedstawiamy się własną nazwą. Udawanie Chrome szkodzi: łączymy się inaczej niż on i DuckDuckGo bierze nas za robota.
 /// Wyjątkiem jest Google Fonts, bo nieznanym przeglądarkom wysyła wielokrotnie większe pliki, a ze starszych
 /// adresów takie bez polskich liter.
-fn agent(host: &str) -> String {
+/// Nazwa przeglądarki wysyłana serwerowi `host`. Skrypty widzą tę samą.
+pub fn agent(host: &str) -> String {
     let compat = if host == "fonts.googleapis.com" { "Chrome/143.0.0.0 Safari/537.36 " } else { "" };
     format!("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) {compat}Rustafari/{}", env!("CARGO_PKG_VERSION"))
 }
@@ -628,7 +629,8 @@ impl PathBytes for [u8] {
     }
 }
 
-fn percent_decode(s: &str) -> Vec<u8> {
+/// Zamienia `%xx` na bajty.
+pub fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

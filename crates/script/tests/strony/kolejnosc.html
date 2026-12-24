@@ -1,0 +1,60 @@
+<!doctype html>
+<script>
+var log = [];
+document.addEventListener('DOMContentLoaded', () => log.push('dcl ' + document.readyState));
+document.addEventListener('readystatechange', () => log.push('rs ' + document.readyState));
+</script>
+<script defer src="/defer1.js"></script>
+<script type="module">import { a } from '/mod.js'; log.push('moduł ' + a, typeof document.currentScript); export {};</script>
+<script defer src="/defer2.js"></script>
+<script src="/blok1.js"></script>
+<script>log.push('po bloku', document.getElementById('dalej') === null, document.currentScript.tagName);</script>
+<script src="/blok2.js"></script>
+<div id="dalej"></div>
+<script src="/brak.js" onerror="log.push('onerror')" onload="log.push('zle')"></script>
+<script>
+const s = document.createElement('script');
+s.textContent = 'log.push("wstawiony " + (document.currentScript === s))';
+document.body.append(s);
+log.push('po wstawieniu');
+const x = document.createElement('script');
+x.src = '/dyn.js';
+x.onload = () => log.push('dyn załadowany');
+document.head.append(x);
+Promise.resolve().then(() => log.push('mikro'));
+queueMicrotask(() => log.push('mikro2'));
+document.write('<i id="zapis">z</i><script>log.push("z write " + !!document.getElementById("zapis"))<\/script>');
+log.push('koniec skryptu');
+</script>
+<script>
+addEventListener('load', async () => {
+  log.push('load ' + document.readyState);
+  const m = await import('/mod.js');
+  log.push('import ' + m.a);
+  const order = [];
+  setTimeout(() => order.push('t1'), 1);
+  setTimeout((v) => order.push(v), 0, 't0');
+  const i = setInterval(() => { order.push('i'); if (order.filter((v) => v === 'i').length === 3) clearInterval(i); }, 1);
+  clearTimeout(setTimeout(() => order.push('zle'), 0));
+  await new Promise((r) => requestAnimationFrame((t) => { order.push('raf ' + (t > 0)); r(); }));
+  await new Promise((r) => setTimeout(r, 30));
+  check('zegary', [order.includes('t0'), order.includes('t1'), order.includes('raf true'), order.filter((v) => v === 'i').length, order.includes('zle')], [true, true, true, 3, false]);
+  const at = (v) => log.findIndex((x) => x === v);
+  check('kolejność', log.filter((v) => !String(v).startsWith('dyn')), ['blok1', 'mikro w bloku', 'po bloku', true, 'SCRIPT', 'blok2', 'onerror', 'wstawiony true', 'po wstawieniu', 'z write true', 'koniec skryptu', 'mikro', 'mikro2', 'rs interactive', 'defer1', 'moduł 42', 'object', 'defer2', 'dcl interactive', 'rs complete', 'load complete', 'import 42']);
+  check('dynamiczny przed load', at('dyn') >= 0 && at('dyn') < at('dyn załadowany') && at('dyn załadowany') < at('load complete'), true);
+});
+</script>
+=== /defer1.js
+log.push('defer1');
+=== /defer2.js
+log.push('defer2');
+=== /blok1.js
+log.push('blok1'); Promise.resolve().then(() => log.push('mikro w bloku'));
+=== /blok2.js
+log.push('blok2');
+=== /dyn.js
+log.push('dyn');
+=== /mod.js
+import b from './deep.mjs'; export const a = b * 2;
+=== /deep.mjs
+export default 21;

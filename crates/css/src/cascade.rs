@@ -1,13 +1,14 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
-    counter::Counters,
     animation,
     color::Color,
+    counter::Counters,
     font,
+    has::Anchors,
     lexer::{Lexer, Token},
     picture,
-    selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
+    selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
     style::{self, BorderStyle, Clear, Contain, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
@@ -15,7 +16,7 @@ use crate::{
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     rc::Rc,
 };
@@ -161,6 +162,21 @@ pub struct Cascade {
     top: Rc<Style>,
     shared: FastMap<ShareKey, Rc<Style>>,
     root: Rc<Style>,
+    /// Nazwy użyte w selektorach, z zasięgiem ich zmiany. Powstaje przy pierwszej zmianie ze skryptu.
+    names: Option<Names>,
+}
+
+/// Zasięg zmiany klas, identyfikatorów, atrybutów i znaczników wymienionych w selektorach.
+#[derive(Default)]
+struct Names {
+    all: FastMap<(u8, Box<str>), Reach>,
+    /// Nazwy wymienione wewnątrz `:has()`.
+    within: FastMap<(u8, Box<str>), ()>,
+    /// Czy jakieś `:has()` zależy od samego układu drzewa.
+    has_place: bool,
+    anchors: Anchors,
+    /// Czy arkusze czytają atrybuty przez `attr()`.
+    attr_values: bool,
 }
 
 struct Matched<'a> {
@@ -203,6 +219,7 @@ impl Cascade {
             top: Rc::default(),
             shared: FastMap::default(),
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
+            names: None,
         };
         author.iter().flat_map(|s| s.counters(viewport)).for_each(|(name, body)| c.counters.add(name, body));
         c.scope(sheets);
@@ -223,6 +240,7 @@ impl Cascade {
     }
 
     fn scope(&mut self, sheets: Vec<Rc<Sheet>>) -> usize {
+        self.names = None;
         let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Vec::new() };
         for (si, sheet) in sheets.into_iter().enumerate() {
             self.named.extend(sheet.feature_values());
@@ -279,7 +297,7 @@ impl Cascade {
                     Some(Reach::Own) => test(n),
                     Some(Reach::Descendants) => doc.all_descendants(n).for_each(&mut test),
                     Some(Reach::Siblings) => doc.all_descendants(doc.parent(n).unwrap_or(n)).for_each(&mut test),
-                    Some(Reach::Document) => {
+                    Some(Reach::Document | Reach::Anchor) => {
                         doc.all_descendants(NodeId::ROOT).for_each(&mut test);
                         break;
                     }
@@ -289,6 +307,109 @@ impl Cascade {
         out.sort_unstable_by_key(|h| (h.0, h.1.index()));
         out.dedup();
         out
+    }
+
+    fn names(&mut self) -> &Names {
+        self.names.get_or_insert_with(|| {
+            let mut out = Names::default();
+            for sheet in &self.sheets {
+                out.attr_values |= sheet.source().contains("attr(");
+                for sel in sheet.rules.iter().flat_map(|r| r.selectors.iter()) {
+                    out.anchors.note(sel);
+                    sel.mentions(Reach::Descendants, &mut |m, reach| {
+                        let key = match m {
+                            Mention::Id(n) => (0, n.into()),
+                            Mention::Class(n) => (1, n.into()),
+                            Mention::Attr(n) => (2, n.to_ascii_lowercase().into()),
+                            Mention::Tag(n) => (3, n.to_ascii_lowercase().into()),
+                            Mention::Place => {
+                                out.has_place |= reach == Reach::Anchor;
+                                return;
+                            }
+                        };
+                        if reach == Reach::Anchor {
+                            out.within.insert(key, ());
+                            return;
+                        }
+                        let r = out.all.entry(key).or_insert(reach);
+                        *r = (*r).max(reach);
+                    });
+                }
+            }
+            out
+        })
+    }
+
+    /// Jak daleko od elementu sięga zmiana atrybutu z `old` na `new`. `None`, gdy żaden selektor jej nie widzi.
+    /// Druga wartość mówi, czy zmiana dotyczy wnętrza jakiegoś `:has()`; wtedy rozstrzygnie [`Cascade::anchors`].
+    pub fn attr_reach(&mut self, name: &str, old: Option<&str>, new: Option<&str>) -> (Option<Reach>, bool) {
+        let names = self.names();
+        let mut out = (names.attr_values.then_some(Reach::Descendants), false);
+        let mut see = |kind: u8, n: &str| {
+            let key = (kind, Box::from(n));
+            out = (out.0.max(names.all.get(&key).copied()), out.1 || names.within.contains_key(&key));
+        };
+        see(2, name);
+        match name {
+            "id" => [old, new].into_iter().flatten().for_each(|v| see(0, v)),
+            "class" => {
+                let set = |v: Option<&str>| v.unwrap_or_default().split_ascii_whitespace().map(str::to_owned).collect::<std::collections::HashSet<_>>();
+                set(old).symmetric_difference(&set(new)).for_each(|c| see(1, c));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Czy dodanie albo usunięcie poddrzewa `n` może zmienić elementy poza jego rodzicem: na pewno i przez `:has()`.
+    pub fn tree_reach(&mut self, doc: &Document, n: NodeId) -> (bool, bool) {
+        let names = self.names();
+        let mut out = (false, names.has_place);
+        let far = names.all.values().any(|r| *r == Reach::Document);
+        if !far && (names.within.is_empty() || names.has_place) {
+            return out;
+        }
+        let mut see = |kind: u8, v: &str| {
+            let key = (kind, Box::from(v));
+            out = (out.0 || names.all.get(&key) == Some(&Reach::Document), out.1 || names.within.contains_key(&key));
+        };
+        for n in std::iter::once(n).chain(doc.descendants(n)) {
+            doc.tag(n).into_iter().for_each(|t| see(3, t));
+            for (k, v) in doc.attrs(n) {
+                match k {
+                    Name::ID => see(0, v),
+                    Name::CLASS => v.split_ascii_whitespace().for_each(|c| see(1, c)),
+                    k => see(2, doc.names.str(k)),
+                }
+            }
+        }
+        out
+    }
+
+    /// Elementy, dla których zmiana dzieci węzłów `up` odwróciła wynik jakiegoś `:has()`, i zasięg tej zmiany.
+    /// Zbiór musi zawierać też przodków.
+    pub fn anchors(&mut self, doc: &Document, state: &State, up: &HashSet<NodeId>) -> Vec<(NodeId, Reach)> {
+        self.names();
+        self.names.as_mut().map_or(vec![], |n| n.anchors.changed(doc, state, up))
+    }
+
+    /// Czy trzeba zgłaszać zmiany, bo jakieś `:has()` ma zapamiętany wynik.
+    pub fn watching(&self) -> bool {
+        self.names.as_ref().is_some_and(|n| n.anchors.watching())
+    }
+
+    /// Zapomina wyniki `:has()` zależne od stanu, który właśnie się zmienił.
+    pub fn touched(&mut self) {
+        if let Some(n) = &mut self.names {
+            n.anchors.touched();
+        }
+    }
+
+    /// Zapomina węzły, których już nie ma.
+    pub fn retain(&mut self, alive: impl Fn(&NodeId) -> bool) {
+        if let Some(n) = &mut self.names {
+            n.anchors.retain(alive);
+        }
     }
 
     /// Zapomina policzone style. Zostają tylko te, których używa układ strony.
@@ -827,9 +948,7 @@ fn substitute(src: &str, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u3
         if !var && !env {
             continue; // Wnętrze innych funkcji przejrzymy w tej samej pętli.
         }
-        let start = l.pos;
-        l.skip_block();
-        let args = &src[start..if src[..l.pos].ends_with(')') { l.pos - 1 } else { l.pos }];
+        let args = l.skip_block();
         let (name, fallback) = args.split_once(',').map_or((args, None), |(n, f)| (n, Some(f)));
         out.push_str(&src[copied..at]);
         copied = l.pos;

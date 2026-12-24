@@ -9,7 +9,7 @@
 
 use crate::atoms;
 use crate::bigint::BigInt;
-use crate::object::{Kind, Obj};
+use crate::object::{Embedder, Kind, Obj};
 use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
@@ -778,7 +778,7 @@ impl Heap {
     // ----- odśmiecanie -----
 
     /// Zaznacza wszystko osiągalne z `roots`, potem usuwa resztę.
-    pub fn collect(&mut self, roots: impl FnOnce(&mut Marker, &Heap)) -> Vec<ObjId> {
+    pub fn collect(&mut self, roots: impl FnOnce(&mut Marker, &Heap), host: Option<&dyn Embedder>) -> Vec<ObjId> {
         self.gc_count += 1;
         self.objs.clear_marks();
         self.strs.clear_marks();
@@ -823,6 +823,7 @@ impl Heap {
                     }
                 }
             }
+            more |= host.is_some_and(|h| h.trace(&mut m));
             if !more {
                 break;
             }
@@ -959,8 +960,9 @@ pub struct HeapStats {
 
 /// Zbiera zaznaczenia. Trzyma mapy bitowe na czas przebiegu, żeby czytać stertę
 /// i jednocześnie zapisywać znaki.
+/// Stan zaznaczania. Gospodarz dostaje go w `trace` i zgłasza nim swoje wartości.
 pub struct Marker {
-    pub gc_id: u32,
+    pub(crate) gc_id: u32,
     todo: Vec<ObjId>,
     weak_maps: Vec<ObjId>,
     weak_refs: Vec<ObjId>,
@@ -969,7 +971,7 @@ pub struct Marker {
     bigs: Vec<u64>,
     envs: Vec<u64>,
     shapes: Vec<u64>,
-    pub bytes: usize,
+    pub(crate) bytes: usize,
 }
 
 fn set(bits: &mut [u64], i: u32) -> bool {

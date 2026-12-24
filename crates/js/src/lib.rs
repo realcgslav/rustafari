@@ -66,6 +66,7 @@ mod code;
 mod compiler;
 mod coroutine;
 mod heap;
+mod host;
 mod interp;
 mod lexer;
 mod modules;
@@ -81,10 +82,11 @@ mod unicode;
 mod value;
 
 pub use code::ErrKind;
-pub use heap::HeapStats;
+pub use heap::{HeapStats, Marker};
+pub use host::INTERNAL;
 pub use interp::{Args, Vm};
 pub use modules::{ImportRequest, ModuleId};
-pub use object::{HostClass, JsResult, NativeFn, Throw};
+pub use object::{Embedder, HostClass, JsResult, NativeFn, Throw};
 pub use string::{JsStr, View};
 pub use value::{ObjId, PropKey, StrId, Value};
 
@@ -233,6 +235,8 @@ impl Vm {
             gc_stress: false,
             gc_gap: 0,
             can_block: false,
+            data: None,
+            host: None,
         };
         // Ziarno z losowego skrótu biblioteki standardowej i zegara.
         use std::hash::{BuildHasher, Hasher};
@@ -425,6 +429,9 @@ impl Vm {
                 info.file = f.script.name.clone();
             }
             info.stack = self.stack_text(o);
+        } else if let Some(s) = e.0.as_obj().and_then(|o| self.own(o, atoms::stack)).and_then(|p| p.v.as_str()) {
+            // `DOMException` nie jest wbudowanym błędem, ale też wie, skąd się wziął.
+            info.stack = self.text(s);
         }
         info
     }

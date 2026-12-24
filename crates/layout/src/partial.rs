@@ -187,6 +187,8 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
             // Po nieudanej próbie nie zostaje ani nowy fragment, ani odnośnik do starego.
             l.tree.boxes.truncate(start);
             l.tree.boxes[parents[id]].children.retain(|&c| c != id);
+            // Numery odrzuconych pudełek dostaną następne, więc nic, co o nich zapamiętano, nie może przetrwać.
+            l = Layout::new(l.tree, l.doc, l.fonts, l.viewport);
         }
         id = parents[id];
     };

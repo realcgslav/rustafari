@@ -1,0 +1,101 @@
+<!doctype html>
+<x-early a="1"></x-early>
+<div id="host"><span slot="s">w slocie</span>luzem</div>
+<div id="m"></div>
+<script>
+const log = [];
+const take = () => log.splice(0);
+class Early extends HTMLElement {
+  static observedAttributes = ['a'];
+  constructor() { super(); log.push('ctor'); }
+  connectedCallback() { log.push('conn ' + this.isConnected); }
+  disconnectedCallback() { log.push('disc'); }
+  attributeChangedCallback(n, o, v) { log.push(`${n} ${o} ${v}`); }
+}
+customElements.define('x-early', Early);
+check('ulepszenie', take(), ['ctor', 'a null 1', 'conn true']);
+const e = document.querySelector('x-early');
+check('klasa', e instanceof Early, true);
+e.setAttribute('a', '2');
+e.setAttribute('b', '2');
+check('atrybut', take(), ['a 1 2']);
+e.remove();
+document.body.append(e);
+check('przepięcie', take(), ['disc', 'conn true']);
+const n = document.createElement('x-early');
+check('createElement', [take(), n instanceof Early, n.localName], [['ctor'], true, 'x-early']);
+const k = new Early();
+check('new', [take(), k.tagName], [['ctor'], 'X-EARLY']);
+document.getElementById('m').innerHTML = '<x-early a="z"></x-early>';
+check('z innerHTML', take(), ['ctor', 'a null z', 'conn true']);
+throws('dwa razy', () => customElements.define('x-early', class extends HTMLElement {}), 'NotSupportedError');
+throws('bez rejestracji', () => new (class extends HTMLElement {})(), 'TypeError');
+const host = document.getElementById('host');
+const root = host.attachShadow({ mode: 'open' });
+root.innerHTML = '<style>p{}</style><p><slot name="s"></slot><slot></slot></p>';
+check('shadow', [host.shadowRoot === root, root.host === host, root.querySelector('p').isConnected, document.querySelector('slot'), root.mode], [true, true, true, null, 'open']);
+check('sloty', [root.querySelector('slot').assignedNodes()[0].textContent, host.firstChild.assignedSlot.name], ['w slocie', 's']);
+root.querySelector('p').addEventListener('c', (ev) => log.push(ev.target.tagName, ev.composedPath().length > 5));
+host.addEventListener('c', (ev) => log.push(ev.target.tagName));
+root.querySelector('p').dispatchEvent(new Event('c', { bubbles: true, composed: true }));
+check('retarget', take(), ['P', true, 'DIV']);
+const m = document.getElementById('m');
+m.replaceChildren('c');
+take();
+const mo = new MutationObserver((list, o) => log.push(...list.map((r) => `${r.type} ${r.target.id} ${r.addedNodes.length} ${r.removedNodes.length} ${r.attributeName} ${r.oldValue}`), o === mo));
+mo.observe(m, { childList: true, attributes: true, attributeOldValue: true, subtree: true, characterData: true });
+m.replaceChildren('a', 'b');
+m.title = 'x';
+m.title = 'y';
+m.firstChild.data = 'zz';
+Promise.resolve().then(() => {
+  check('MutationObserver', take(), ['childList m 2 1 null null', 'attributes m 0 0 title null', 'attributes m 0 0 title x', 'characterData undefined 0 0 null null', true]);
+  m.append('q');
+  check('takeRecords', mo.takeRecords().length, 1);
+  mo.disconnect();
+});
+const io = new IntersectionObserver((l) => check('IntersectionObserver', [l.length, l[0].isIntersecting, l[0].intersectionRatio, l[0].target === m], [1, true, 1, true]));
+io.observe(m);
+new ResizeObserver((l) => check('ResizeObserver', [l[0].contentRect.width, l[0].borderBoxSize[0].inlineSize], [94, 100])).observe(m);
+check('układ', [m.getBoundingClientRect().width, m.offsetWidth, m.clientHeight, m.offsetTop, getComputedStyle(m).display], [100, 100, 48, 20, 'block']);
+const st = document.createElement('style');
+st.textContent = '@media print { a { color: red } } b { top: 1px }';
+document.head.append(st);
+check('CSSOM', [st.sheet.cssRules.length, st.sheet.cssRules[1].selectorText, st.sheet.cssRules[1].style.top, st.sheet.cssRules[0].cssRules[0].cssText], [2, 'b', '1px', 'a { color: red; }']);
+st.sheet.insertRule('i { left: 0px }', 0);
+check('insertRule', [st.sheet.cssRules[0].selectorText, document.styleSheets.length], ['i', 1]);
+check('selektor w CSSOM', [':is(b ,i>u):before', '[a=b]', ':nth-child(2N + 0)'].map((s) => { st.sheet.cssRules[0].selectorText = s; return st.sheet.cssRules[0].selectorText; }), [':is(b, i > u)::before', '[a="b"]', ':nth-child(2n)']);
+st.firstChild.data = 'u { } :zła { } s { }';
+check('nowa treść arkusza', [...st.sheet.cssRules].map((r) => r.selectorText), ['u', 's']);
+check('CSS.supports', [CSS.supports('display: grid'), CSS.supports('(display: grid) and selector(:has(a))'), CSS.supports('selector(:zła)'), CSS.supports('color', 'zły')], [true, true, false, false]);
+{
+  const f = document.createElement('div');
+  f.innerHTML = '<form><input required id=a><input type=email value=x id=b><input value=y readonly id=c><details open id=d></details><dialog id=e></dialog></form>';
+  document.body.append(f);
+  const ids = (s) => [...f.querySelectorAll(s)].map((e) => e.id || e.localName).join();
+  check('stany pól', [ids(':invalid'), ids(':valid'), ids(':optional'), ids(':read-write'), ids(':open'), ids(':modal')], ['form,a,b', '', 'b,c', 'a,b', 'd', '']);
+  f.querySelector('#a').value = 'x'; f.querySelector('#b').value = 'a@b.pl'; f.querySelector('#e').showModal();
+  check('stany pól po zmianie', [ids(':invalid'), ids(':valid'), ids(':open'), ids(':modal')], ['', 'form,a,b', 'd,e', 'e']);
+  f.innerHTML = 'a<b>b</b>c <p>e</p>';
+  f.querySelector('b').outerText = 'x';
+  check('outerText', [f.firstChild.data, f.childNodes.length], ['axc ', 2]);
+  f.remove();
+}
+throws('zła reguła', () => st.sheet.insertRule('i { left', 99), 'IndexSizeError');
+const ss = new CSSStyleSheet();
+ss.replaceSync('p { color: blue }');
+document.adoptedStyleSheets = [ss];
+check('adoptedStyleSheets', document.adoptedStyleSheets[0] === ss, true);
+const inp = document.createElement('input');
+inp.type = 'number'; inp.min = '5'; inp.value = '3'; inp.required = true;
+check('validity', [inp.validity.rangeUnderflow, inp.checkValidity(), inp.valueAsNumber], [true, false, 3]);
+inp.stepUp(3);
+check('stepUp', inp.value, '6');
+const an = document.createElement('a');
+an.href = '/q?x=1#z';
+check('odnośnik', [an.href, an.pathname, an.hash, an.host], ['https://example.com/q?x=1#z', '/q', '#z', 'example.com']);
+check('img', [new Image(3, 4).width, new Image().complete], [3, true]);
+check('canvas', document.createElement('canvas').getContext('2d'), null);
+getSelection().selectAllChildren(m);
+check('selection', [String(getSelection()), getSelection().rangeCount], ['zzb', 1]);
+</script>

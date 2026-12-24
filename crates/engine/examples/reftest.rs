@@ -5,21 +5,25 @@
 //! Wynik każdego testu trafia do `PLIK_Z_BŁĘDAMI.tsv`, z którego korzysta `tools/wptfyi.py`.
 //! Przy najwyżej 20 testach obok raportu powstają obrazy: test, wzorzec i różnica.
 
+#[path = "wpt/server.rs"]
+mod server;
+
 use rf_engine::{Frame, Glyphs, Loader, Page};
 use rf_net::Url;
 use rf_text::Fonts;
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
+/// WPT daje testowi 10 s.
+const LIMIT: Duration = Duration::from_secs(10);
 const SIZE: (usize, usize) = (800, 600);
 
 /// Dopuszczalna największa różnica kanału i liczba różnych pikseli, obie jako zakres od–do.
@@ -39,14 +43,15 @@ enum Outcome {
     Blank,
     Fail,
     Panic,
-    Skipped,
+    /// Test nie zgłosił gotowości na czas.
+    Late,
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, report, dirs @ ..] = &args[..] else { panic!("użycie: reftest KATALOG_WPT PLIK_Z_BŁĘDAMI KATALOGI...") };
     let root = PathBuf::from(root).canonicalize().expect("katalog WPT");
-    let port = serve(root.clone());
+    let port = server::serve(root.clone(), "");
     let mut tests = Vec::new();
     dirs.iter().for_each(|d| collect(&root.join(d), &root, &mut tests));
     tests.sort_by(|a, b| a.0.cmp(&b.0));
@@ -67,11 +72,15 @@ fn main() {
                 let mut tools = fresh();
                 let mut turn = 0;
                 while let Some((path, refs)) = tests.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let start = Instant::now();
                     let run = catch_unwind(AssertUnwindSafe(|| check(port, path, refs, &tools, &mut turn, dump.as_deref())));
                     let outcome = run.unwrap_or_else(|_| {
                         tools = fresh();
                         Outcome::Panic
                     });
+                    if start.elapsed() > Duration::from_secs(5) {
+                        eprintln!("{:.0} s: {path}", start.elapsed().as_secs_f32());
+                    }
                     results.lock().unwrap().push((path.clone(), outcome));
                 }
             });
@@ -86,12 +95,16 @@ fn main() {
         for key in [dir, "RAZEM".into()] {
             dirs.entry(key).or_default()[*o as usize] += 1;
         }
-        all += &format!("{}\t{path}\n", ["dobry", "pusty", "zły", "panika", "pominięty"][*o as usize]);
-        if matches!(o, Outcome::Fail | Outcome::Panic) {
-            bad += &format!("{}{path}\n", if *o == Outcome::Panic { "PANIKA " } else { "" });
+        all += &format!("{}\t{path}\n", ["dobry", "pusty", "zły", "panika", "spóźniony"][*o as usize]);
+        if matches!(o, Outcome::Fail | Outcome::Panic | Outcome::Late) {
+            bad += &format!("{}{path}\n", match o {
+                Outcome::Panic => "PANIKA ",
+                Outcome::Late => "SPÓŹNIONY ",
+                _ => "",
+            });
         }
     }
-    println!("{:46} {:>6} {:>6} {:>6} {:>6} {:>7}", "katalog", "dobre", "puste", "złe", "panika", "pominięte");
+    println!("{:46} {:>6} {:>6} {:>6} {:>6} {:>7}", "katalog", "dobre", "puste", "złe", "panika", "spóźnione");
     for (d, c) in dirs {
         println!("{d:46} {:6} {:6} {:6} {:6} {:7}", c[0], c[1], c[2], c[3], c[4]);
     }
@@ -103,7 +116,7 @@ fn main() {
 fn guard() {
     let pages = || std::fs::read_to_string("/proc/self/statm").ok()?.split(' ').nth(1)?.parse::<usize>().ok();
     while pages().is_some_and(|p| p < 1 << 20) {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
     }
     if pages().is_some() {
         eprintln!("reftest: ponad 4 GB pamięci, przerywam");
@@ -140,19 +153,16 @@ fn collect(at: &Path, root: &Path, out: &mut Vec<(String, Vec<Reference>)>) {
         })
         .collect();
     if !refs.is_empty() {
-        out.push((at.strip_prefix(root).unwrap().to_string_lossy().into_owned(), if text.contains("<script") { vec![] } else { refs }));
+        out.push((at.strip_prefix(root).unwrap().to_string_lossy().into_owned(), refs));
     }
 }
 
 fn check(port: u16, path: &str, refs: &[Reference], tools: &(Fonts, Loader), turn: &mut u64, dump: Option<&Path>) -> Outcome {
-    if refs.is_empty() {
-        return Outcome::Skipped;
-    }
     let url = Url::parse(&format!("http://127.0.0.1:{port}/{path}")).unwrap();
-    let test = draw(&url, tools, turn);
+    let Some(test) = draw(&url, tools, turn) else { return Outcome::Late };
     // Zgodność z którymkolwiek wzorcem wystarcza, ale każda niezgodność wymagana musi zajść.
     let compare = |r: &Reference| {
-        let wanted = draw(&url.join(&r.href)?, tools, turn);
+        let wanted = draw(&url.join(&r.href)?, tools, turn)?;
         if let Some(dir) = dump {
             save(&dir.join(path.replace('/', "_")).with_extension("png"), &test, &wanted);
         }
@@ -220,72 +230,27 @@ fn save(to: &Path, test: &[u32], wanted: &[u32]) {
     image.save(to).expect("zapis obrazu");
 }
 
-fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Vec<u32> {
+/// Obraz strony. Ta z klasą `reftest-wait` sama mówi, kiedy jest gotowa, zdejmując klasę.
+fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Option<Vec<u32>> {
     *turn += 1;
+    let size = (SIZE.0 as f32, SIZE.1 as f32);
     let mut frame = Frame { w: SIZE.0, h: SIZE.1, px: vec![] };
-    if let Some(mut p) = Page::load(*turn, url, (SIZE.0 as f32, SIZE.1 as f32), fonts, loader) {
-        p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame, None);
-    }
-    frame.px
-}
-
-/// Serwer plików, bo testy używają adresów od korzenia, np. `/css/support/`.
-fn serve(root: PathBuf) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").expect("gniazdo");
-    let port = l.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            let root = root.clone();
-            std::thread::spawn(move || {
-                let mut r = BufReader::new(s);
-                let mut line = String::new();
-                while r.read_line(&mut line).is_ok_and(|n| n > 0) {
-                    let path = line.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap().trim_start_matches('/').replace("%20", " ");
-                    while line != "\r\n" && !line.is_empty() {
-                        line.clear();
-                        let _ = r.read_line(&mut line);
-                    }
-                    let file = root.join(path);
-                    // Odnośnik symboliczny lub `..` nie może wyprowadzić poza katalog testów.
-                    let body = file.canonicalize().ok().filter(|f| f.starts_with(&root)).and_then(|f| std::fs::read(f).ok());
-                    let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
-                    let mut body = body.unwrap_or_default();
-                    let kind = match file.extension().map(|e| e.to_string_lossy().into_owned()).as_deref() {
-                        Some("xht" | "xhtml") => {
-                            body = html(&String::from_utf8_lossy(&body)).into_bytes();
-                            "text/html; charset=utf-8"
-                        }
-                        Some("html" | "htm") => "text/html",
-                        Some("css") => "text/css",
-                        _ => "application/octet-stream",
-                    };
-                    // Jeden zapis: dwa małe kosztowałyby 40 ms czekania na potwierdzenie TCP.
-                    let mut answer = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
-                    answer.append(&mut body);
-                    if r.get_mut().write_all(&answer).is_err() {
-                        return;
-                    }
-                    line.clear();
-                }
-            });
+    if let Some(mut p) = Page::load(*turn, url, size, fonts, loader) {
+        let start = Instant::now();
+        let waits = |p: &mut Page| p.eval("document.documentElement.classList.contains('reftest-wait')").is_ok_and(|v| v == "true");
+        if waits(&mut p) {
+            let _ = p.eval("document.documentElement.dispatchEvent(new Event('TestRendered', { bubbles: true }))");
         }
-    });
-    port
-}
-
-/// Zapisuje XHTML tak, żeby parser HTML zbudował to samo drzewo.
-fn html(s: &str) -> String {
-    const VOID: [&str; 10] = ["area", "base", "br", "col", "hr", "img", "input", "link", "meta", "param"];
-    let s = s.replace("<![CDATA[", "").replace("]]>", "");
-    let mut out = String::with_capacity(s.len());
-    let mut rest = &s[..];
-    while let Some(i) = rest.find("/>") {
-        let (before, after) = rest.split_at(i);
-        out += before;
-        let open = before.rfind('<').map_or("", |j| &before[j + 1..]);
-        let name = open.split(|c: char| c.is_whitespace()).next().unwrap_or_default();
-        out += &if name.is_empty() || VOID.contains(&name) || !name.chars().all(|c| c.is_ascii_alphanumeric()) { "/>".into() } else { format!("></{name}>") };
-        rest = &after[2..];
+        while waits(&mut p) {
+            if start.elapsed() > LIMIT {
+                loader.cancel(*turn);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+            p.run(size, fonts, loader);
+        }
+        p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame, None);
+        loader.cancel(*turn);
     }
-    out + rest
+    Some(frame.px)
 }

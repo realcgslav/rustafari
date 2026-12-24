@@ -136,6 +136,8 @@ fn to_string(vm: &mut Vm, a: Args) -> JsResult {
         return Err(vm.type_error("Function.prototype.toString requires that 'this' be a Function"));
     };
     let name = match &vm.heap.objs[o.0].kind {
+        // Interfejsy gospodarza napisane w JS udają funkcje wbudowane.
+        Kind::Function(c) if c.tpl.script.name.starts_with(crate::INTERNAL) => Some((c.tpl.func.name, 0)),
         Kind::Function(c) => {
             let t = &c.tpl;
             let src = &t.script.src;

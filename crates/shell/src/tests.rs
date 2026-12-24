@@ -9,6 +9,39 @@ use std::{
 };
 
 const PAGE: &str = include_str!("../testy/formularz.html");
+const SCRIPTS: &str = include_str!("../testy/skrypty.html");
+
+/// Wysokość każdego elementu zależy od `:has()`. Skrypt zmienia drzewo losowo, ale zawsze tak samo.
+const HAS: &str = "<!doctype html><style>
+body { margin: 0 } div { height: 60px; width: 90%; box-sizing: border-box; overflow: hidden }
+div:has(> .x) { padding-top: 2px } .k:has(.x .y) { padding-top: 5px } div:has(+ .y) { margin-top: 3px }
+.y:not(:has(.x)) > div { padding-bottom: 4px } div:has(:empty) ~ div { width: 50% } .k { &:has(~ .x) .y { margin-left: 7px } } .k .x { &:has(.y) { padding-left: 6px } }
+body:has(.k > .k > .x) div { border-top: 1px solid } div:has(input:checked) { padding-right: 9px }
+</style><body><div id=r style='width: 600px; height: 400px; overflow: hidden; position: absolute'></div><script>
+let seed = 7; const rnd = (n) => (seed = seed * 48271 % 2147483647) % n;
+const all = () => [r, ...r.querySelectorAll('div')];
+const shape = () => all().map((e) => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].join(); }).join('|');
+function step() {
+  const l = all(), e = l[rnd(l.length)], o = l[rnd(l.length)], names = ['', 'x', 'y', 'k', 'x k'];
+  const d = document.createElement(rnd(6) ? 'div' : 'input'); d.type = 'checkbox'; d.className = names[rnd(5)];
+  switch (rnd(7)) {
+    case 0: case 1: case 2: e.append(d); break;
+    case 3: if (e !== r && l.length > 9) e.remove(); break;
+    case 4: if (e !== r && !e.contains(o)) o.prepend(e); break;
+    case 5: e.className = names[rnd(5)]; break;
+    case 6: { const c = r.querySelector('input'); if (c) c.checked = !c.checked; }
+  }
+}
+function test() {
+  let a;
+  // Po każdej zmianie układ liczy się częściowo, a na końcu porównuje się go z policzonym od zera.
+  for (let i = 0; i < 25; i++) { for (let k = rnd(3); k >= 0; k--) step(); a = shape(); }
+  document.head.append(document.createElement('style'));
+  const b = shape();
+  if (a !== b) return r.outerHTML + '\\n' + a + '\\n' + b;
+  return 'zgodne';
+}
+</script>";
 
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
@@ -50,6 +83,9 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                             format!("<!doctype html><title>Galeria</title><style>body{{margin:0}}</style>{list}<img src=/obraz/zly width=9 height=9>").into()
                         }
                         "/" => PAGE.into(),
+                        "/skrypty" => SCRIPTS.into(),
+                        "/has" => HAS.into(),
+                        "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
                         p => format!("<!doctype html><title>Wynik</title><p>{p}").into(),
                     };
@@ -267,4 +303,75 @@ fn obrazy_maja_piksele_tylko_blisko_okna() {
     let before = near(&d);
     run(&mut d, "key Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++");
     assert!(near(&d) >= 4 * ONE && near(&d) > before / 2, "{}", near(&d));
+}
+
+/// Wynik kodu na stronie. Lista `log` jest po odczytaniu pusta.
+fn js(d: &mut Driver, code: &str) -> String {
+    run(d, &format!("js {code}"))
+}
+
+#[test]
+fn skrypty_kolejnosc_i_uklad() {
+    let (mut d, _, _) = open("/skrypty");
+    assert_eq!(js(&mut d, "order.join()"), "głowa:loading:true,ciało:114:true,dcl,load");
+    assert_eq!(js(&mut d, "el('nowe').textContent"), format!("{} znaków", "<!doctype html><title>Wynik</title><p>/dane".len()));
+    assert_eq!(js(&mut d, "klatki"), "3");
+    let at = d.browser.locate("kolor").unwrap();
+    assert_eq!(d.pixel(at), 0xFF0000);
+    run(&mut d, "click #guzik");
+    assert_eq!(d.pixel(at), 0x008000);
+    assert_eq!(js(&mut d, "log.splice(0).join()"), "rozmiar 100,klik true 1,rozmiar 200");
+    assert_eq!(js(&mut d, "el('nowe').innerHTML = 'a <i style=\"visibility: hidden\">b</i> <span style=\"text-transform: uppercase\">c</span>'; el('nowe').innerText"), "a C");
+    // Układ policzony w środku skryptu widzi zmianę od razu.
+    assert_eq!(js(&mut d, "el('kolor').style.width = '30px'; el('kolor').getBoundingClientRect().width + getComputedStyle(el('kolor')).width + el('potem').offsetTop"), "44" .to_owned() + "30px64");
+    assert_eq!(js(&mut d, "el('potem').className = 'ukryty'; [el('potem').offsetWidth, el('potem').offsetParent, getComputedStyle(el('potem')).display, el('f').offsetTop].join()"), "0,,none,64");
+}
+
+/// Układ po zmianach drzewa jest taki sam jak policzony od zera, także gdy style zależą od `:has()`.
+#[test]
+fn skrypty_has() {
+    let (mut d, _, _) = open("/has");
+    for i in 0..12 {
+        assert_eq!(js(&mut d, "test()"), "zgodne", "przebieg {i}");
+    }
+}
+
+#[test]
+fn skrypty_wejscie() {
+    let (mut d, base, seen) = open("/skrypty");
+    js(&mut d, "log.length = 0");
+    run(&mut d, "click #pole\ntype ab\nkey Backspace\nclick #ptak");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "focus |keydown a|input a|keydown b|input b|keydown Backspace|input a|change a|blur a");
+    run(&mut d, "click #stop\nclick #wyslij\nwait");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "stop|submit q=a&p=on");
+    assert_eq!(url(&d), format!("{base}/skrypty"));
+    run(&mut d, "wheel 50 #lista");
+    assert_eq!(js(&mut d, "log.splice(0).join('|') + el('lista').scrollTop"), "scroll 5050");
+    // Bez zatrzymania formularz wysyła się jak zwykle.
+    run(&mut d, "click #ptak\nclick #pole\nkey Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/wynik?q=a"));
+    assert!(seen.lock().unwrap().iter().all(|l| !l.contains("/dalej")));
+}
+
+#[test]
+fn skrypty_historia() {
+    let (mut d, base, _) = open("/skrypty");
+    js(&mut d, "log.length = 0");
+    run(&mut d, "click #dalej");
+    assert_eq!(url(&d), format!("{base}/stan?1"));
+    assert_eq!(js(&mut d, "history.length + JSON.stringify(history.state)"), "2{\"n\":1}");
+    run(&mut d, "key Alt+Left");
+    assert_eq!(url(&d), format!("{base}/skrypty"));
+    run(&mut d, "key Alt+Right");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "popstate null /skrypty|popstate {\"n\":1} /stan");
+    js(&mut d, "history.back()");
+    run(&mut d, "wait\nclick #wewnatrz\nwait");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "popstate null /skrypty|popstate null /skrypty|hash #cel");
+    assert!(d.browser.page().unwrap().scroll_y() > 1000.0);
+    assert_eq!(url(&d), format!("{base}/skrypty#cel"));
+    // Przejście w trakcie wczytywania zastępuje wpis, więc Wstecz nie wpada w pętlę.
+    run(&mut d, &format!("open {base}/odeslij\nwait"));
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "key Alt+Left\nwait");
+    assert_eq!(url(&d), format!("{base}/skrypty#cel"));
 }

@@ -103,6 +103,16 @@ fn uklad_fragmentu() {
     assert!(hover(&format!("{table} td:hover{{font-size:20px}}"), html).1);
 }
 
+/// Element nie mieści się w starym rozmiarze, więc przeliczanie idzie wyżej, a numery pudełek dostają nowi właściciele.
+#[test]
+fn nieudana_proba_nie_zostawia_sladu() {
+    let css = "#o{height:200px;overflow:hidden} span{display:inline-block} #x:hover{width:90px}";
+    let deep = |n: usize| format!("{}<span id=x>a</span> b{}", "<span>c <i>d</i> ".repeat(n), "</span>".repeat(n));
+    for n in 0..6 {
+        assert!(hover(css, &format!("<p>e</p><div id=o>{}</div>", deep(n))).1, "{n}");
+    }
+}
+
 #[test]
 fn pismo_pionowe() {
     // Element pisany w poprzek otoczenia i zwykłe pudełko, w którym taki element się zmienia.

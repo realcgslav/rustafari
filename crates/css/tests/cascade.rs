@@ -653,3 +653,12 @@ fn pozycje() {
     // Trzeci człon punktu odniesienia to głębokość.
     assert_eq!(style("<p id=t>", "p{transform-origin:10px 20px 5px}").transform_origin, Some((px(10.0), px(20.0))));
 }
+
+#[test]
+fn blok_konczy_nawias_do_pary() {
+    let color = |css: &str| style("<p id=t>", css).color;
+    let green = Color::rgb(0, 128, 0);
+    assert_eq!(color("p{color:var(--a);--a:green;--a:red);}"), green);
+    assert_eq!(color("p{color:red];color:green}"), green);
+    assert_eq!(color("p{color:green}q{x:[ } ];}"), green);
+}

@@ -196,6 +196,11 @@ impl ApplicationHandler for App {
                     b.key(k);
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(k) = key(event, b.mods) {
+                    b.key_up(&k);
+                }
+            }
             WindowEvent::Ime(Ime::Commit(text)) => b.paste(&text),
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.as_ref().map_or(1.0, |w| w.1.scale_factor() as f32);

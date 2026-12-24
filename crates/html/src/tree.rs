@@ -61,6 +61,8 @@ const SVG_HTML: &[&str] = &["foreignObject", "desc", "title"];
 
 pub struct Parser {
     pub doc: Document,
+    /// Rodzic wszystkiego, co powstaje: dokument, a dla fragmentu element `<html>`.
+    pub root: NodeId,
     tokens: Tokenizer,
     scripting: bool,
     mode: Mode,
@@ -87,8 +89,14 @@ fn all_ws(s: &str) -> bool {
 
 impl Parser {
     pub fn new(input: &str, scripting: bool) -> Self {
+        Parser::inside(Document::new(), NodeId::ROOT, input, scripting)
+    }
+
+    /// Parsuje do węzła `root` istniejącego dokumentu, np. założonego przez `DOMParser`.
+    pub fn inside(doc: Document, root: NodeId, input: &str, scripting: bool) -> Self {
         Parser {
-            doc: Document::new(),
+            doc,
+            root,
             tokens: Tokenizer::new(input),
             scripting,
             mode: Mode::Initial,
@@ -108,10 +116,9 @@ impl Parser {
         }
     }
 
-    /// Parser fragmentu (`innerHTML`). Wynikiem są dzieci elementu `<html>` w `doc`.
-    pub fn fragment(input: &str, ns: Ns, context: &str, quirks: Quirks, scripting: bool) -> Self {
-        let mut p = Parser::new(input, scripting);
-        p.doc.quirks = quirks;
+    /// Parser fragmentu (`innerHTML`). Wynikiem są dzieci węzła `root`, który nie należy do drzewa dokumentu.
+    pub fn fragment(doc: Document, input: &str, ns: Ns, context: &str, scripting: bool) -> Self {
+        let mut p = Parser::inside(doc, NodeId::ROOT, input, scripting);
         let ctx = p.doc.create_element_ns(ns, context);
         p.context = Some(ctx);
         if ns == Ns::Html {
@@ -126,7 +133,7 @@ impl Parser {
             p.tokens.set_content(content, "");
         }
         let html = p.doc.create_element("html");
-        p.doc.append(NodeId::ROOT, html);
+        p.root = html;
         p.open.push(html);
         if p.doc.is_html(ctx, "template") {
             p.template_modes.push(Mode::InTemplate);
@@ -138,9 +145,23 @@ impl Parser {
         p
     }
 
-    /// `document.write`: wstawia tekst tuż za bieżącym miejscem parsowania.
-    pub fn write(&mut self, s: &str) {
+    /// `document.write`: wstawia tekst tuż za bieżącym miejscem parsowania. Wynik to granica dla `run_to`.
+    pub fn write(&mut self, s: &str) -> usize {
+        let mark = self.tokens.left();
         self.tokens.insert(s);
+        mark
+    }
+
+    /// Parsuje tylko to, co wstawił `write`, i zatrzymuje się na granicy albo na skrypcie.
+    pub fn run_to(&mut self, mark: usize) -> Option<NodeId> {
+        while !self.done {
+            let cdata = self.adjusted_current().is_some_and(|n| self.doc.ns(n) != Some(Ns::Html));
+            let token = self.tokens.next_before(cdata, mark)?;
+            if let Some(script) = self.feed_one(token) {
+                return Some(script);
+            }
+        }
+        None
     }
 
     /// Parsuje do końca albo do zamknięcia skryptu. Skrypt należy wykonać i wywołać `run` ponownie.
@@ -148,16 +169,26 @@ impl Parser {
         while !self.done {
             let cdata = self.adjusted_current().is_some_and(|n| self.doc.ns(n) != Some(Ns::Html));
             let token = self.tokens.next(cdata);
-            let script = match (&token, self.open.last()) {
-                (Token::End(t), Some(&n)) if t.name == "script" && self.doc.tag(n) == Some("script") => Some(n),
-                _ => None,
-            };
-            self.feed(token);
-            if script.is_some() {
-                return script;
+            if let Some(script) = self.feed_one(token) {
+                return Some(script);
             }
         }
         None
+    }
+
+    /// Przetwarza token i zwraca skrypt, który się na nim skończył.
+    fn feed_one(&mut self, token: Token) -> Option<NodeId> {
+        let script = match (&token, self.open.last()) {
+            (Token::End(t), Some(&n)) if t.name == "script" && self.doc.tag(n) == Some("script") => Some(n),
+            _ => None,
+        };
+        self.feed(token);
+        script
+    }
+
+    /// Czy cały dokument jest już w drzewie.
+    pub fn is_done(&self) -> bool {
+        self.done
     }
 
     fn feed(&mut self, token: Token) {
@@ -285,8 +316,13 @@ impl Parser {
 
     // --- Pomocnicze: wstawianie ---
 
-    /// Miejsce na nowy węzeł. Treść zabłąkana w tabeli trafia przed nią („foster parenting”).
-    fn place(&self, target: NodeId) -> (NodeId, Option<NodeId>) {
+    /// Miejsce na nowy węzeł. Dzieci szablonu trafiają do jego treści, a treść zabłąkana w tabeli trafia przed nią („foster parenting”).
+    fn place(&mut self, target: NodeId) -> (NodeId, Option<NodeId>) {
+        let (parent, before) = self.place_in(target);
+        (self.doc.inside(parent), before)
+    }
+
+    fn place_in(&self, target: NodeId) -> (NodeId, Option<NodeId>) {
         if !self.foster || !self.html_in(target, &["table", "tbody", "tfoot", "thead", "tr"]) {
             return (target, None);
         }
@@ -568,7 +604,8 @@ impl Parser {
         let fits = |&h: &NodeId| d.ns(h) == Some(Ns::Html) && d.shadow(h).is_none() && d.tag(h).is_some_and(|t| HOSTS.contains(&t) || t.contains('-'));
         let Some(host) = d.parent(template).filter(fits) else { return };
         let root = d.attach_shadow(host);
-        while let Some(c) = d.first_child(template) {
+        let contents = d.inside(template);
+        while let Some(c) = d.first_child(contents) {
             d.append(root, c);
         }
         d.detach(template);
@@ -610,7 +647,7 @@ impl Parser {
     fn initial(&mut self, token: Token) -> Option<Token> {
         match token {
             Token::Text(s) if all_ws(&s) => None,
-            t @ (Token::Comment(_) | Token::Pi(_)) => self.insert_comment(t, Some(NodeId::ROOT)),
+            t @ (Token::Comment(_) | Token::Pi(_)) => self.insert_comment(t, Some(self.root)),
             Token::Doctype(d) => {
                 self.doc.quirks = quirks(&d);
                 let mut s = d.name;
@@ -619,7 +656,7 @@ impl Parser {
                     s += &format!(" \"{public}\" \"{system}\"");
                 }
                 let n = self.doc.create_doctype(&s);
-                self.doc.append(NodeId::ROOT, n);
+                self.doc.append(self.root, n);
                 self.mode = Mode::BeforeHtml;
                 None
             }
@@ -635,12 +672,12 @@ impl Parser {
             Token::Doctype(_) => return None,
             Token::Text(ref s) if all_ws(s) => return None,
             Token::End(ref t) if !matches!(t.name.as_str(), "head" | "body" | "html" | "br") => return None,
-            t @ (Token::Comment(_) | Token::Pi(_)) => return self.insert_comment(t, Some(NodeId::ROOT)),
+            t @ (Token::Comment(_) | Token::Pi(_)) => return self.insert_comment(t, Some(self.root)),
             Token::Start(ref t) if t.name == "html" => Some(t.clone()),
             _ => None,
         };
         let html = self.create(Ns::Html, &tag.clone().unwrap_or(Tag { name: "html".into(), ..Tag::default() }));
-        self.doc.append(NodeId::ROOT, html);
+        self.doc.append(self.root, html);
         self.open.push(html);
         self.mode = Mode::BeforeHead;
         if tag.is_some() { None } else { Some(token) }
@@ -1476,7 +1513,7 @@ impl Parser {
 
     fn after_after_body(&mut self, token: Token) -> Option<Token> {
         match token {
-            t @ (Token::Comment(_) | Token::Pi(_)) => self.insert_comment(t, Some(NodeId::ROOT)),
+            t @ (Token::Comment(_) | Token::Pi(_)) => self.insert_comment(t, Some(self.root)),
             Token::Doctype(_) => self.in_body(token),
             Token::Text(ref s) if all_ws(s) => self.in_body(token),
             Token::Start(ref t) if t.name == "html" => self.in_body(token),
@@ -1487,7 +1524,7 @@ impl Parser {
 
     fn after_after_frameset(&mut self, token: Token) -> Option<Token> {
         match token {
-            t @ (Token::Comment(_) | Token::Pi(_)) => self.insert_comment(t, Some(NodeId::ROOT)),
+            t @ (Token::Comment(_) | Token::Pi(_)) => self.insert_comment(t, Some(self.root)),
             Token::Text(s) => self.insert_ws_only(&s),
             Token::Start(ref t) if t.name == "html" => self.in_body(token),
             Token::Start(ref t) if t.name == "noframes" => self.in_head(token),

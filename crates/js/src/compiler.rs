@@ -824,7 +824,9 @@ impl Compiler<'_> {
     fn store_pseudo(&mut self) -> CResult {
         let Some(s) = self.fs.scopes.last() else { return Ok(()) };
         let own = |b: &&Bind| matches!(b.kind, DeclKind::Pseudo | DeclKind::FnName) && !matches!(b.loc, Loc::Callee);
-        let binds: Vec<Bind> = s.binds.iter().filter(own).copied().collect();
+        let mut binds: Vec<Bind> = s.binds.iter().filter(own).copied().collect();
+        // `arguments` pierwsze: jego rejestr jest zapełniony od wejścia, więc `this` nie może go użyć jako chwilowego.
+        binds.sort_by_key(|b| b.name != atoms::arguments);
         for b in binds {
             if b.name == atoms::arguments && b.kind == DeclKind::Pseudo {
                 // Obiekt tworzy wejście do funkcji. Rejestr zostaje zajęty, bo
@@ -887,12 +889,13 @@ impl Compiler<'_> {
         if f.simple {
             self.place_params(&params);
         }
-        self.store_pseudo()?;
+        // Tablicę reszty tworzy wejście do funkcji, więc jej rejestr musi być zajęty przed pierwszą wartością pośrednią.
         let mut rest = 0;
         if has_rest {
             rest = self.tmp()?;
             self.fs.rest_reg = Some(rest);
         }
+        self.store_pseudo()?;
         if !f.simple {
             self.fs.in_params = true;
             for (i, &p) in params.iter().enumerate() {

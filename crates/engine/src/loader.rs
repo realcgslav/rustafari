@@ -6,6 +6,7 @@ use rf_render::{Photo, Pixels, shrink};
 use std::{
     collections::{HashMap, VecDeque},
     io::Cursor,
+    rc::Rc,
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{Receiver, Sender, channel},
@@ -22,12 +23,14 @@ pub struct Event {
 pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
-    Sheet { slot: u32, url: Url, css: String },
+    Sheet { slot: u32, url: Url, css: String, ok: bool },
     Image { url: String, image: Option<Raw> },
     /// Obraz ma już piksele w zamówionym rozmiarze.
     Decoded(Arc<Photo>),
     /// Font rozpakowany przez `decode_font`.
     Font { url: String, data: Option<Vec<u8>> },
+    /// Odpowiedź na żądanie skryptu.
+    Fetch { id: u64, reply: Result<Response, String> },
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
     FontsLate,
 }
@@ -63,6 +66,8 @@ pub enum Job {
     Image(Url),
     /// Adres i jego zapis z arkusza.
     Font(Url, String),
+    /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
+    Fetch { id: u64, request: Request, urgent: bool },
     /// Obraz i zmniejszenie, jak w `Photo::level`.
     Decode(Arc<Photo>, u32),
 }
@@ -160,6 +165,8 @@ impl Queue {
                 }
             }
             Job::Decode(..) => self.decode.push_front(task),
+            // Na ten skrypt czeka parser strony.
+            Job::Fetch { urgent: true, .. } => self.urgent.push_front(task),
             _ => self.urgent.push_back(task),
         }
     }
@@ -191,9 +198,11 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
+/// Kopie dzielą wątki, ciasteczka i kolejkę wyników.
+#[derive(Clone)]
 pub struct Loader {
     shared: Arc<Shared>,
-    pub events: Receiver<Event>,
+    pub events: Rc<Receiver<Event>>,
 }
 
 /// Wątki głównie czekają na sieć, a HTTP/2 przyjmuje wiele żądań naraz. Osiem zostaje zawsze dla stylów i fontów.
@@ -215,7 +224,7 @@ impl Loader {
         // Serwer z HTTP/2 od razu dostaje więcej miejsc.
         let weak = Arc::downgrade(&shared);
         shared.client.on_open(move || weak.upgrade().iter().for_each(|s| s.staff(&mut s.queue.lock().unwrap())));
-        Loader { shared, events }
+        Loader { shared, events: Rc::new(events) }
     }
 
     pub fn open(&self, page: u64, request: Request) {
@@ -229,6 +238,16 @@ impl Loader {
         let cancel = q.pages.remove(&page);
         drop(q);
         cancel.iter().for_each(|c| c.cancel());
+    }
+
+    /// Porzuca żądanie skryptu, o ile jeszcze nie wyszło.
+    pub(crate) fn abort(&self, page: u64, fetch: u64) {
+        self.shared.queue.lock().unwrap().urgent.retain(|t| t.page != page || !matches!(t.job, Job::Fetch { id, .. } if id == fetch));
+    }
+
+    /// Klient HTTP z ciasteczkami wspólnymi dla wszystkich kart.
+    pub(crate) fn client(&self) -> &Client {
+        &self.shared.client
     }
 
     /// `from` to adres strony, która zamawia.
@@ -315,8 +334,9 @@ impl Shared {
             Job::Sheet { slot, url } => {
                 let r = send(Request::part(url.clone(), &from));
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
-                Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
+                Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
+            Job::Fetch { id, request, .. } => Done::Fetch { id, reply: self.client.send(request, &cancel).map_err(|e| e.to_string()) },
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url) => {
                 let r = send(Request { late: true, ..Request::part(url.clone(), &from) });

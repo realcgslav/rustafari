@@ -78,7 +78,7 @@ impl Url {
     }
 
     pub fn parse(s: &str) -> Option<Url> {
-        let s: String = s.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        let s: String = s.trim_matches(|c| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
         let (scheme, rest) = s.split_once(':')?;
         if !scheme.starts_with(|c: char| c.is_ascii_alphabetic()) || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)) {
             return None;
@@ -113,7 +113,7 @@ impl Url {
 
     /// Adres względny wobec tego.
     pub fn join(&self, s: &str) -> Option<Url> {
-        let s = s.trim();
+        let s = s.trim_matches(|c| c <= ' ');
         if let Some(u) = Url::parse(s) {
             return Some(u);
         }

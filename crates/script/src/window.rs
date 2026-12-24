@@ -1,0 +1,517 @@
+//! Obiekt `window`. Właściwości powstają dopiero, gdy skrypt o nie zapyta, więc strona płaci tylko za to, czego używa.
+
+use crate::{
+    chunks, document, element, events, iface, net, nothing, storage, style, timers, url,
+    host::Travel,
+    iface::{Attr, Method},
+    mutate, serialize,
+    world::{R, arg_text, as_node, dom_err, part, world, wrap, wrap_opt},
+};
+use rf_dom::NodeId;
+use rf_js::{Args, HostClass, ObjId, PropKey, Value, Vm};
+use std::rc::Rc;
+
+/// Obiekt w łańcuchu prototypów okna (`WindowProperties`). Odpowiada za nazwy, których okno jeszcze nie ma.
+struct Names;
+
+impl HostClass for Names {
+    fn exotic(&self) -> bool {
+        true
+    }
+    fn overrides(&self) -> bool {
+        true
+    }
+    fn writable(&self) -> bool {
+        true
+    }
+    fn names_enumerable(&self) -> bool {
+        false
+    }
+    fn get(&self, vm: &mut Vm, _: ObjId, key: PropKey) -> R<Option<Value>> {
+        if vm.is_symbol(key) || key.as_index().is_some() {
+            return Ok(None);
+        }
+        let name = vm.key_text(key);
+        if make(vm, key, &name)? {
+            let g = vm.global();
+            return vm.get(g, key).map(Some);
+        }
+        let n = document::window_named(&world(vm), &name);
+        Ok(n.map(|n| wrap(vm, n)))
+    }
+}
+
+pub(crate) fn setup(vm: &mut Vm) {
+    let (_, proto) = iface::get(vm, iface::index("Window"));
+    let (_, target) = iface::get(vm, iface::index("EventTarget"));
+    let names = vm.new_host_object(Rc::new(Names), target, Box::new(()));
+    vm.set_prototype(proto, Some(names));
+    let g = vm.global();
+    vm.set_prototype(g, Some(proto));
+}
+
+/// Tworzy w oknie właściwość o podanej nazwie, jeśli należy ona do przeglądarki.
+fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
+    let g = vm.global();
+    // Raz usunięta przez stronę nie wraca.
+    if world(vm).made.borrow().contains(&key) {
+        return Ok(false);
+    }
+    if let Some(&(name, get, set)) = ATTRS.iter().find(|a| a.0 == name) {
+        if set.is_some() || FIXED.contains(&name) {
+            vm.add_accessor(g, name, get, set);
+        } else {
+            let data = [vm.string(name)];
+            vm.add_accessor_with(g, name, get, Some(replace), &data);
+        }
+    } else if let Some(&(name, len, f)) = METHODS.iter().find(|m| m.0 == name) {
+        vm.add_method(g, name, len, f);
+    } else if let Some(kind) = name.strip_prefix("on").filter(|k| events::is_window_event(k)) {
+        events::define(vm, g, kind);
+    } else if let Some(i) = iface::find(name) {
+        let (ctor, _) = iface::get(vm, i);
+        vm.add_value(g, key, ctor.into(), false);
+    } else if let Some(alias) = ALIASES.iter().find(|a| a.0 == name) {
+        let k = vm.key(alias.1);
+        let v = vm.get(g, k)?;
+        vm.add_value(g, key, v, false);
+    } else if chunks::is_global(name) {
+        let v = chunks::export(vm, name)?;
+        vm.add_value(g, key, v, false);
+    } else {
+        return Ok(false);
+    }
+    world(vm).made.borrow_mut().insert(key);
+    Ok(true)
+}
+
+const ALIASES: &[(&str, &str)] = &[("webkitURL", "URL"), ("WebKitMutationObserver", "MutationObserver"), ("SVGPoint", "DOMPoint"), ("SVGMatrix", "DOMMatrix"), ("WebKitCSSMatrix", "DOMMatrix"), ("SVGRect", "DOMRect")];
+
+/// Zapis do właściwości tylko do odczytu zastępuje ją zwykłą, np. `var screen = ...`.
+fn replace(vm: &mut Vm, a: Args) -> R {
+    let name = vm.captured(a.callee, 0);
+    let name = vm.to_text(name)?;
+    let g = vm.global();
+    vm.define_value(g, &name, a.at(vm, 0), true);
+    Ok(Value::UNDEFINED)
+}
+
+/// Tych strona nie może podmienić.
+const FIXED: &[&str] = &["window", "document", "top"];
+
+fn window(vm: &mut Vm, _: Args) -> R {
+    Ok(vm.global().into())
+}
+fn the_document(vm: &mut Vm, _: Args) -> R {
+    Ok(wrap(vm, NodeId::ROOT))
+}
+fn event(vm: &mut Vm, _: Args) -> R {
+    Ok(world(vm).event.get())
+}
+fn width(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::int(world(vm).host.borrow().viewport().0.round() as i32))
+}
+fn height(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::int(world(vm).host.borrow().viewport().1.round() as i32))
+}
+fn scroll_x(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::num(world(vm).host.borrow().scroll().0 as f64))
+}
+fn scroll_y(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::num(world(vm).host.borrow().scroll().1 as f64))
+}
+fn ratio(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::num(world(vm).host.borrow().ratio() as f64))
+}
+fn zero(_: &mut Vm, _: Args) -> R {
+    Ok(Value::ZERO)
+}
+fn no(_: &mut Vm, _: Args) -> R {
+    Ok(false.into())
+}
+fn null(_: &mut Vm, _: Args) -> R {
+    Ok(Value::NULL)
+}
+fn secure(vm: &mut Vm, _: Args) -> R {
+    let w = world(vm);
+    let h = w.host.borrow();
+    let u = h.url();
+    Ok((u.scheme == "https" || u.scheme == "file" || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")).into())
+}
+fn origin(vm: &mut Vm, _: Args) -> R {
+    let s = {
+        let w = world(vm);
+        let h = w.host.borrow();
+        if h.url().is_http() { h.url().origin() } else { "null".into() }
+    };
+    Ok(vm.string(s))
+}
+fn local_storage(vm: &mut Vm, _: Args) -> R {
+    let g = vm.global().into();
+    part(vm, g, "localStorage", |vm| storage::open(vm, false))
+}
+fn session_storage(vm: &mut Vm, _: Args) -> R {
+    let g = vm.global().into();
+    part(vm, g, "sessionStorage", |vm| storage::open(vm, true))
+}
+fn text(vm: &mut Vm, name: &str, set: Option<Value>) -> R {
+    let g: Value = vm.global().into();
+    let empty = vm.string("");
+    let old = part(vm, g, name, |_| Ok(empty))?;
+    if let Some(v) = set {
+        let v = Value::str(vm.to_str(v)?);
+        let parts = vm.hidden(vm.global(), world(vm).keys.parts).as_obj().unwrap();
+        let k = vm.key(name);
+        vm.put_own(parts, k, v);
+    }
+    Ok(old)
+}
+fn name(vm: &mut Vm, _: Args) -> R {
+    text(vm, "name", None)
+}
+fn set_name(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    text(vm, "name", Some(v)).map(|_| Value::UNDEFINED)
+}
+fn status(vm: &mut Vm, _: Args) -> R {
+    text(vm, "status", None)
+}
+fn set_status(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    text(vm, "status", Some(v)).map(|_| Value::UNDEFINED)
+}
+fn location(vm: &mut Vm, _: Args) -> R {
+    chunks::export(vm, "location")
+}
+fn set_location(vm: &mut Vm, a: Args) -> R {
+    let l = chunks::export(vm, "location")?.as_obj().unwrap();
+    let k = vm.key("href");
+    vm.set(l, k, a.at(vm, 0))?;
+    Ok(Value::UNDEFINED)
+}
+
+const ATTRS: &[Attr] = &[
+    ("window", window, None), ("self", window, None), ("frames", window, None), ("top", window, None), ("parent", window, None), ("document", the_document, None), ("location", location, Some(set_location)),
+    ("event", event, None), ("innerWidth", width, None), ("innerHeight", height, None), ("outerWidth", width, None), ("outerHeight", height, None), ("scrollX", scroll_x, None), ("scrollY", scroll_y, None),
+    ("pageXOffset", scroll_x, None), ("pageYOffset", scroll_y, None), ("screenX", zero, None), ("screenY", zero, None), ("screenLeft", zero, None), ("screenTop", zero, None), ("devicePixelRatio", ratio, None),
+    ("length", zero, None), ("closed", no, None), ("opener", null, None), ("frameElement", null, None), ("isSecureContext", secure, None), ("crossOriginIsolated", no, None), ("origin", origin, None),
+    ("localStorage", local_storage, None), ("sessionStorage", session_storage, None), ("name", name, Some(set_name)), ("status", status, Some(set_status)),
+];
+
+fn microtask(vm: &mut Vm, a: Args) -> R {
+    let f = a.at(vm, 0);
+    if !vm.is_function(f) {
+        return Err(vm.type_error("Failed to execute 'queueMicrotask' on 'Window': parameter 1 is not of type 'Function'."));
+    }
+    vm.queue_microtask(f, &[]);
+    Ok(Value::UNDEFINED)
+}
+fn scroll_to(vm: &mut Vm, a: Args) -> R {
+    let t = element::target(vm, &a)?;
+    let w = world(vm);
+    let from = w.host.borrow().scroll();
+    w.host.borrow_mut().scroll_to(None, (t[0].unwrap_or(from.0), t[1].unwrap_or(from.1)));
+    Ok(Value::UNDEFINED)
+}
+fn scroll_by(vm: &mut Vm, a: Args) -> R {
+    let t = element::target(vm, &a)?;
+    let w = world(vm);
+    let from = w.host.borrow().scroll();
+    w.host.borrow_mut().scroll_to(None, (from.0 + t[0].unwrap_or(0.0), from.1 + t[1].unwrap_or(0.0)));
+    Ok(Value::UNDEFINED)
+}
+/// Okna dialogowe zatrzymałyby całą przeglądarkę, więc na razie tylko zapisujemy treść w konsoli.
+fn alert(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let s = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
+    world(vm).print("alert", &s);
+    Ok(Value::UNDEFINED)
+}
+fn confirm(vm: &mut Vm, a: Args) -> R {
+    alert(vm, a).map(|_| false.into())
+}
+fn prompt(vm: &mut Vm, a: Args) -> R {
+    alert(vm, a).map(|_| Value::NULL)
+}
+/// Nowe okno tylko w odpowiedzi na działanie użytkownika, inaczej strona zasypałaby go kartami.
+fn open(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let s = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
+    let target = a.at(vm, 1);
+    let target = if target.is_undefined() { String::new() } else { vm.to_text(target)? };
+    let w = world(vm);
+    let u = w.host.borrow().base().join(&s).filter(|_| !s.is_empty());
+    if let Some(u) = u.filter(|u| u.is_http()) {
+        if matches!(&*target, "_self" | "_top" | "_parent") {
+            w.host.borrow_mut().travel(Travel::Go { url: u, replace: false });
+            return Ok(vm.global().into());
+        }
+        if w.gesture.get() {
+            w.host.borrow_mut().travel(Travel::Open(u));
+        }
+    }
+    Ok(Value::NULL)
+}
+fn stop(_: &mut Vm, _: Args) -> R {
+    Ok(Value::UNDEFINED)
+}
+
+const METHODS: &[Method] = &[
+    ("setTimeout", 1, timers::set_timeout), ("setInterval", 1, timers::set_interval), ("clearTimeout", 0, timers::clear), ("clearInterval", 0, timers::clear), ("requestAnimationFrame", 1, timers::request_frame),
+    ("cancelAnimationFrame", 1, timers::cancel_frame), ("webkitRequestAnimationFrame", 1, timers::request_frame), ("webkitCancelAnimationFrame", 1, timers::cancel_frame), ("queueMicrotask", 1, microtask),
+    ("getComputedStyle", 1, style::get_computed), ("scroll", 0, scroll_to), ("scrollTo", 0, scroll_to), ("scrollBy", 0, scroll_by), ("alert", 0, alert), ("confirm", 0, confirm), ("prompt", 0, prompt), ("open", 0, open),
+    ("close", 0, stop), ("stop", 0, stop), ("focus", 0, stop), ("blur", 0, stop), ("print", 0, stop), ("moveTo", 0, stop), ("moveBy", 0, stop), ("resizeTo", 0, stop), ("resizeBy", 0, stop),
+    ("getSelection", 0, document::get_selection), ("atob", 1, atob), ("btoa", 1, btoa), ("captureEvents", 0, nothing), ("releaseEvents", 0, nothing),
+];
+
+fn atob(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "atob' on 'Window")?;
+    match net::base64(s.as_bytes()) {
+        Some(b) => Ok(vm.string(rf_js::JsStr::latin1(&b))),
+        None => Err(dom_err(vm, "InvalidCharacterError", "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded.")),
+    }
+}
+fn btoa(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "btoa' on 'Window")?;
+    let Some(b) = s.chars().map(|c| u8::try_from(c as u32).ok()).collect::<Option<Vec<u8>>>() else {
+        return Err(dom_err(vm, "InvalidCharacterError", "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."));
+    };
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let v = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i > c.len() { '=' } else { ABC[(v >> (18 - 6 * i)) as usize & 63] as char });
+        }
+    }
+    Ok(vm.string(out))
+}
+
+// --- Funkcje dla plików JS ---
+
+/// `$.fire(cel, interfejs, typ, pola, bąbelkowanie, możliwość zatrzymania)`.
+fn fire(vm: &mut Vm, a: Args) -> R {
+    let target = a.at(vm, 0);
+    let (iface, kind) = (arg_text(vm, &a, 1, "fire")?, arg_text(vm, &a, 2, "fire")?);
+    if !events::wanted(vm, &kind) {
+        return Ok(true.into());
+    }
+    let (bubbles, cancelable) = (a.at(vm, 4), a.at(vm, 5));
+    let flags = (vm.truthy(bubbles), vm.truthy(cancelable), false);
+    let e = events::make(vm, &iface, &kind, flags, &[]);
+    if let Some(o) = a.at(vm, 3).as_obj() {
+        for k in vm.own_keys(o)? {
+            let v = vm.get(o, k)?;
+            let name = vm.key_text(k);
+            events::put(vm, e, &name, v);
+        }
+    }
+    events::dispatch(vm, target, e).map(Value::from)
+}
+/// `$.handlers(prototyp, "load error")` dodaje właściwości `onload`, `onerror`.
+fn handlers(vm: &mut Vm, a: Args) -> R {
+    let names = arg_text(vm, &a, 1, "handlers")?;
+    events::define(vm, a.at(vm, 0).as_obj().unwrap(), &names);
+    Ok(Value::UNDEFINED)
+}
+/// `$.brand(klasa, ...)`: metody klas stają się wyliczalne, a obiekty dostają nazwę, jak w interfejsach WebIDL.
+fn brand(vm: &mut Vm, a: Args) -> R {
+    for c in a.rest(vm, 0) {
+        let c = c.as_obj().unwrap();
+        let (proto, name) = (world(vm).keys.prototype, vm.key("name"));
+        let (p, name) = (vm.get(c, proto)?.as_obj().unwrap(), vm.get(c, name)?);
+        vm.make_enumerable(p)?;
+        let tag = vm.well_known("toStringTag");
+        vm.add_value(p, tag, name, false);
+    }
+    Ok(Value::UNDEFINED)
+}
+fn report(vm: &mut Vm, a: Args) -> R {
+    let e = a.at(vm, 0);
+    events::report(vm, rf_js::Throw::new(e))?;
+    Ok(Value::UNDEFINED)
+}
+fn print(vm: &mut Vm, a: Args) -> R {
+    let (level, s) = (arg_text(vm, &a, 0, "print")?, arg_text(vm, &a, 1, "print")?);
+    world(vm).print(&level, &s);
+    Ok(Value::UNDEFINED)
+}
+fn now(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::num(world(vm).now()))
+}
+fn start(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::num(world(vm).wall))
+}
+/// `$.go(adres, zastąp)` rozpoczyna przejście na inną stronę.
+fn go(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "go")?;
+    let replace = a.at(vm, 1);
+    let replace = vm.truthy(replace);
+    if let Some(code) = s.get(..11).filter(|p| p.eq_ignore_ascii_case("javascript:")).map(|_| s[11..].to_owned()) {
+        let code = vm.string(code);
+        let f = vm.native_fn("", 1, |vm, a| {
+            let c = arg_text(vm, &a, 0, "go")?;
+            crate::scripts::run_url(vm, &c)?;
+            Ok(Value::UNDEFINED)
+        });
+        world(vm).timers.borrow_mut().queue(f.into(), vec![code]);
+    } else if let Some(url) = rf_net::Url::parse(&s).filter(|u| u.is_http() || u.scheme == "file" && world(vm).host.borrow().url().scheme == "file") {
+        world(vm).host.borrow_mut().travel(Travel::Go { url, replace });
+    }
+    Ok(Value::UNDEFINED)
+}
+fn reload(vm: &mut Vm, _: Args) -> R {
+    world(vm).host.borrow_mut().travel(Travel::Reload);
+    Ok(Value::UNDEFINED)
+}
+fn step(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let n = vm.to_int32(v)?;
+    world(vm).host.borrow_mut().travel(Travel::Step(n));
+    Ok(Value::UNDEFINED)
+}
+/// `$.state(adres, zastąp, przewiń)`: nowy adres bez wczytywania strony.
+fn state(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "state")?;
+    let (replace, scroll) = (a.at(vm, 1), a.at(vm, 2));
+    let (replace, scroll) = (vm.truthy(replace), vm.truthy(scroll));
+    if let Some(url) = rf_net::Url::parse(&s) {
+        world(vm).host.borrow_mut().travel(Travel::State { url, replace, scroll });
+    }
+    Ok(Value::UNDEFINED)
+}
+fn history_length(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::int(world(vm).host.borrow().history_len() as i32))
+}
+fn page_url(vm: &mut Vm, _: Args) -> R {
+    let s = world(vm).host.borrow().url().to_string();
+    Ok(vm.string(s))
+}
+fn base_url(vm: &mut Vm, _: Args) -> R {
+    let s = world(vm).host.borrow().base().to_string();
+    Ok(vm.string(s))
+}
+fn agent(vm: &mut Vm, _: Args) -> R {
+    let s = rf_net::agent(&world(vm).host.borrow().url().host);
+    Ok(vm.string(s))
+}
+fn random(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let mut b = vec![0; vm.to_int32(v)?.clamp(0, 65536) as usize];
+    rf_net::random(&mut b);
+    Ok(vm.uint8_array(b).into())
+}
+/// `$.encode(napis)`: bajty UTF-8.
+fn encode(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let s = vm.to_text(v)?;
+    Ok(vm.uint8_array(s.into_bytes()).into())
+}
+/// `$.decode(bajty, kodowanie, błąd przy złych, zostaw BOM)` albo `null`, gdy tekst jest zły.
+fn decode(vm: &mut Vm, a: Args) -> R {
+    let label = arg_text(vm, &a, 1, "decode")?;
+    let (fatal, keep) = (a.at(vm, 2), a.at(vm, 3));
+    let (fatal, keep) = (vm.truthy(fatal), vm.truthy(keep));
+    let e = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::UTF_8);
+    let (text, bad) = {
+        let b = a.at(vm, 0).as_obj().and_then(|o| vm.bytes(o)).unwrap_or_default();
+        let (t, bad) = if keep { e.decode_without_bom_handling(b) } else { e.decode_with_bom_removal(b) };
+        (t.into_owned(), bad)
+    };
+    Ok(if bad && fatal { Value::NULL } else { vm.string(text) })
+}
+/// Nazwa kodowania albo `null`.
+fn encoding(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "encoding")?;
+    let e = encoding_rs::Encoding::for_label(s.trim().as_bytes()).map(|e| e.name().to_ascii_lowercase());
+    Ok(crate::world::opt_text(vm, e))
+}
+fn is_node(vm: &mut Vm, a: Args) -> R {
+    Ok(as_node(vm, a.at(vm, 0)).is_some().into())
+}
+/// Prostokąt obrysu elementu w oknie albo `null`, gdy nie ma go na ekranie.
+fn rect(vm: &mut Vm, a: Args) -> R {
+    let w = world(vm);
+    let Some(n) = as_node(vm, a.at(vm, 0)).filter(|&n| w.doc(|d| d.is_connected(n))) else { return Ok(Value::NULL) };
+    let r = w.host.borrow_mut().rects(n);
+    if r.is_empty() {
+        return Ok(Value::NULL);
+    }
+    let v = element::bounds(&r).map(|v| Value::num(v as f64)).to_vec();
+    Ok(vm.array(v).into())
+}
+/// Rozmiar pudełka: treść, obramowanie i położenie treści. Dla SVG obrys.
+fn sizes(vm: &mut Vm, a: Args) -> R {
+    let w = world(vm);
+    let Some(n) = as_node(vm, a.at(vm, 0)).filter(|&n| w.doc(|d| d.is_connected(n))) else { return Ok(Value::NULL) };
+    let Some(m) = w.host.borrow_mut().metrics(n) else { return Ok(Value::NULL) };
+    let (p, b) = (m.padding, m.border);
+    let all = if m.inline { [0.0; 6] } else { [m.rect[2] - b[1] - b[3] - p[1] - p[3], m.rect[3] - b[0] - b[2] - p[0] - p[2], m.rect[2], m.rect[3], p[3], p[0]] };
+    Ok(vm.array(all.map(|v| Value::num(v.max(0.0) as f64)).to_vec()).into())
+}
+/// `$.watch(tak)`: czy przed klatką wołać `layoutTick`.
+fn watch(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let w = world(vm);
+    w.watching.set(vm.truthy(v));
+    w.look.set(w.watching.get());
+    Ok(Value::UNDEFINED)
+}
+fn media(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "matchMedia")?;
+    Ok(world(vm).host.borrow().media(&s).into())
+}
+fn accepts(vm: &mut Vm, a: Args) -> R {
+    let (k, v) = (arg_text(vm, &a, 0, "supports")?, arg_text(vm, &a, 1, "supports")?);
+    Ok(rf_css::sheet::accepts(&k, &v).into())
+}
+/// Treść arkusza elementu `<style>` albo `<link>`, a z drugim argumentem jej zmiana.
+fn sheet_text(vm: &mut Vm, a: Args) -> R {
+    let w = world(vm);
+    let Some(n) = as_node(vm, a.at(vm, 0)) else { return Ok(Value::NULL) };
+    if a.len() > 1 {
+        let s = arg_text(vm, &a, 1, "sheet")?;
+        w.host.borrow_mut().set_sheet(n, s);
+        return Ok(Value::UNDEFINED);
+    }
+    let s = w.host.borrow().sheet(n);
+    Ok(crate::world::opt_text(vm, s))
+}
+/// `$.adopt(dokument lub cień, treść)`: arkusze z `adoptedStyleSheets`.
+fn adopt(vm: &mut Vm, a: Args) -> R {
+    if let Some(n) = as_node(vm, a.at(vm, 0)) {
+        let s = arg_text(vm, &a, 1, "adopt")?;
+        world(vm).host.borrow_mut().adopt(n, s);
+    }
+    Ok(Value::UNDEFINED)
+}
+/// `$.focus()` elementu z fokusem.
+fn focused(vm: &mut Vm, _: Args) -> R {
+    let f = world(vm).host.borrow().focus();
+    Ok(wrap_opt(vm, f))
+}
+fn image(vm: &mut Vm, a: Args) -> R {
+    let Some(n) = as_node(vm, a.at(vm, 0)) else { return Ok(Value::NULL) };
+    let s = world(vm).host.borrow().image(n);
+    Ok(s.map_or(Value::NULL, |s| Value::num(s.0 as f64)))
+}
+fn wall(vm: &mut Vm, _: Args) -> R {
+    let s = world(vm).host.borrow().modified();
+    Ok(s.map_or(Value::NULL, |s| vm.string(s)))
+}
+
+/// `$.live(czy)`: od teraz zmiany drzewa mają przesuwać zakresy.
+fn live(vm: &mut Vm, a: Args) -> R {
+    let on = a.at(vm, 0);
+    world(vm).live.set(vm.truthy(on));
+    Ok(Value::UNDEFINED)
+}
+
+pub(crate) const PRIMITIVES: &[Method] = &[
+    ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
+    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
+    ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
+    ("live", 0, live), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
+];

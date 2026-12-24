@@ -1612,6 +1612,36 @@ fn data(vm: &Vm, v: Value) -> Option<&IntlData> {
         _ => None,
     }
 }
+/// Najczęstsze pismo i region języka, z danych CLDR „likely subtags”.
+fn likely(lang: &str) -> (&'static str, &'static str) {
+    const LATIN: &str = "en-US pl-PL de-DE fr-FR es-ES it-IT pt-BR nl-NL cs-CZ sk-SK hu-HU ro-RO sv-SE da-DK nb-NO no-NO nn-NO fi-FI is-IS et-EE lv-LV lt-LT sl-SI hr-HR bs-BA sq-AL tr-TR az-AZ vi-VN id-ID ms-MY fil-PH sw-TZ af-ZA ca-ES eu-ES gl-ES ga-IE cy-GB mt-MT";
+    match lang {
+        "ru" => ("Cyrl", "RU"),
+        "uk" => ("Cyrl", "UA"),
+        "be" => ("Cyrl", "BY"),
+        "bg" => ("Cyrl", "BG"),
+        "sr" => ("Cyrl", "RS"),
+        "mk" => ("Cyrl", "MK"),
+        "kk" => ("Cyrl", "KZ"),
+        "el" => ("Grek", "GR"),
+        "he" => ("Hebr", "IL"),
+        "ar" => ("Arab", "EG"),
+        "fa" => ("Arab", "IR"),
+        "ur" => ("Arab", "PK"),
+        "hi" => ("Deva", "IN"),
+        "mr" => ("Deva", "IN"),
+        "bn" => ("Beng", "BD"),
+        "ta" => ("Taml", "IN"),
+        "te" => ("Telu", "IN"),
+        "th" => ("Thai", "TH"),
+        "zh" => ("Hans", "CN"),
+        "ja" => ("Jpan", "JP"),
+        "ko" => ("Kore", "KR"),
+        "ka" => ("Geor", "GE"),
+        "hy" => ("Armn", "AM"),
+        _ => LATIN.split(' ').filter_map(|p| p.split_once('-')).find(|p| p.0 == lang).map_or(("", ""), |p| ("Latn", p.1)),
+    }
+}
 fn make(vm: &mut Vm, a: Args, i: I, locale: String, kind: IntlKind) -> JsResult {
     let nt = if a.is_new() { a.new_target } else { a.callee.into() };
     let p = vm.proto_from_ctor(nt, i)?;
@@ -2047,6 +2077,14 @@ pub(crate) fn init(vm: &mut Vm) {
             None => Err(vm.range_error("Incorrect locale information provided")),
         }
     });
+    /// Nowy `Locale` po zmianie języka, pisma albo regionu.
+    fn other(vm: &mut Vm, a: Args, f: fn(&mut Tag)) -> JsResult {
+        let Some(mut t) = locale_of(vm, a.this) else { return Err(vm.incompatible("Intl.Locale method", a.this)) };
+        f(&mut t);
+        let proto = vm.intr(I::LocaleProto);
+        let full = t.full();
+        Ok(vm.heap.new_obj(proto, Kind::Intl(Box::new(IntlData { kind: IntlKind::Locale(t), locale: full, bound: Value::EMPTY }))).into())
+    }
     fn field(vm: &mut Vm, a: Args, f: fn(&Tag) -> Option<String>) -> JsResult {
         match locale_of(vm, a.this) {
             Some(t) => Ok(f(&t).filter(|s| !s.is_empty()).map_or(Value::UNDEFINED, |s| vm.string(s))),
@@ -2072,4 +2110,21 @@ pub(crate) fn init(vm: &mut Vm) {
         ],
     );
     vm.method(p, &("toString", 0, |vm, a| field(vm, a, |t| Some(t.full()))));
+    vm.method(p, &("maximize", 0, |vm, a| other(vm, a, |t| {
+        let (script, region) = likely(&t.lang);
+        for (slot, v) in [(&mut t.script, script), (&mut t.region, region)] {
+            if slot.is_empty() {
+                *slot = v.into();
+            }
+        }
+    })));
+    vm.method(p, &("minimize", 0, |vm, a| other(vm, a, |t| {
+        let (script, region) = likely(&t.lang);
+        if t.script == script {
+            t.script.clear();
+        }
+        if t.region == region {
+            t.region.clear();
+        }
+    })));
 }

@@ -3,6 +3,7 @@
 //! Węzeł ma 32 bajty, a tekst i wartości atrybutów leżą w jednym buforze dokumentu.
 //! Zamknięcie strony zwalnia więc kilka dużych bloków zamiast tysięcy małych.
 
+mod edit;
 mod form;
 mod shadow;
 
@@ -26,6 +27,15 @@ impl NodeId {
         self.0.get() as usize - 1
     }
 
+    /// Numer do przechowania poza Rustem, np. w obiekcie skryptu.
+    pub fn raw(self) -> u32 {
+        self.0.get()
+    }
+
+    pub fn from_raw(n: u32) -> Option<Self> {
+        NonZeroU32::new(n).map(NodeId)
+    }
+
     fn from_index(i: usize) -> Self {
         let n = u32::try_from(i + 1).expect("za dużo węzłów w dokumencie");
         NodeId(NonZeroU32::new(n).unwrap())
@@ -40,6 +50,7 @@ impl Name {
     // Atrybuty czytane przy każdym dopasowaniu selektora mają stałe numery, więc nie wymagają szukania w słowniku.
     pub const ID: Name = Name(0);
     pub const CLASS: Name = Name(1);
+    pub const NAME: Name = Name(3);
     pub const STYLE: Name = Name(2);
 }
 
@@ -70,6 +81,9 @@ impl Hasher for FastHasher {
     }
 }
 
+/// Przy tylu zmarnowanych bajtach tekstu nie czekamy na koniec zadania.
+const SPARE: usize = 16 << 20;
+
 pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 /// Słownik nazw jednego dokumentu.
@@ -81,7 +95,7 @@ pub struct Names {
 impl Default for Names {
     fn default() -> Self {
         let mut n = Names { ids: FastMap::default(), strings: Vec::new() };
-        for (s, name) in [("id", Name::ID), ("class", Name::CLASS), ("style", Name::STYLE)] {
+        for (s, name) in [("id", Name::ID), ("class", Name::CLASS), ("style", Name::STYLE), ("name", Name::NAME)] {
             assert_eq!(n.intern(s), name);
         }
         n
@@ -123,11 +137,13 @@ struct Attr {
     value: Span,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ns {
     Html,
     Svg,
     MathMl,
+    /// Każda inna, także żadna. Może powstać tylko ze skryptu.
+    Other,
 }
 
 /// Tryb zgodności wynikający z DOCTYPE. Wpływa na CSS i layout.
@@ -173,6 +189,18 @@ pub struct Document {
     live: FastMap<NodeId, form::Live>,
     /// Pary gospodarz i korzeń cienia, zapisane w obie strony.
     shadows: FastMap<NodeId, NodeId>,
+    /// Pary szablon i jego treść, zapisane w obie strony.
+    templates: FastMap<NodeId, NodeId>,
+    extra: FastMap<NodeId, edit::Extra>,
+    /// Miejsca po zwolnionych węzłach.
+    free: Vec<NodeId>,
+    /// Bajty tekstu i atrybuty, do których nic już nie prowadzi.
+    wasted: usize,
+    lost: usize,
+    /// Kandydaci dla `by_id` i `by_name`: węzły, które miały kiedyś taki `id` albo `name`.
+    ids: Option<FastMap<Box<str>, Vec<NodeId>>>,
+    /// Rośnie przy każdej zmianie, więc pozwala sprawdzić, czy wynik szukania jest aktualny.
+    pub version: u64,
     pub names: Names,
     pub quirks: Quirks,
 }
@@ -185,14 +213,19 @@ impl Default for Document {
 
 impl Document {
     pub fn new() -> Self {
-        let mut doc = Document { nodes: Vec::new(), attrs: Vec::new(), text: String::new(), live: FastMap::default(), shadows: FastMap::default(), names: Names::default(), quirks: Quirks::No };
+        let mut doc = Document { nodes: Vec::new(), attrs: Vec::new(), text: String::new(), live: FastMap::default(), shadows: FastMap::default(), templates: FastMap::default(), extra: FastMap::default(), free: Vec::new(), wasted: 0, lost: 0, ids: None, version: 0, names: Names::default(), quirks: Quirks::No };
         doc.create(NodeData::Document);
         doc
     }
 
     fn create(&mut self, data: NodeData) -> NodeId {
+        let node = Node { parent: None, first_child: None, last_child: None, prev: None, next: None, data };
+        if let Some(id) = self.free.pop() {
+            self.nodes[id.index()] = node;
+            return id;
+        }
         let id = NodeId::from_index(self.nodes.len());
-        self.nodes.push(Node { parent: None, first_child: None, last_child: None, prev: None, next: None, data });
+        self.nodes.push(node);
         id
     }
 
@@ -224,7 +257,21 @@ impl Document {
             *attrs = self.attrs.len() as u32;
             self.attrs.extend_from_within(old..old + *attr_count as usize);
         }
-        self.create(data)
+        let copy = self.create(data);
+        if let Some(e) = self.extra.get(&n).cloned() {
+            self.extra.insert(copy, e);
+        }
+        if let Some(l) = self.live.get(&n).cloned() {
+            self.live.insert(copy, l);
+        }
+        for a in [Name::ID, Name::NAME] {
+            if self.ids.is_some()
+                && let Some(v) = self.attr_named(copy, a).map(str::to_owned)
+            {
+                self.note_id(copy, &v);
+            }
+        }
+        copy
     }
 
     pub fn create_text(&mut self, s: &str) -> NodeId {
@@ -251,6 +298,8 @@ impl Document {
     pub fn clone_deep(&mut self, n: NodeId) -> NodeId {
         let copy = self.clone_shallow(n);
         let (mut src, mut dst) = (n, copy);
+        // Szablony w szablonach są rzadkie, a ich głębokość ogranicza parser.
+        self.clone_contents(src, dst);
         loop {
             let (next, parent) = if let Some(c) = self.first_child(src) {
                 (c, dst)
@@ -265,7 +314,16 @@ impl Document {
             };
             src = next;
             dst = self.clone_shallow(src);
+            self.clone_contents(src, dst);
             self.append(parent, dst);
+        }
+    }
+
+    fn clone_contents(&mut self, from: NodeId, to: NodeId) {
+        if let Some(c) = self.contents(from) {
+            let copy = self.clone_deep(c);
+            self.templates.insert(to, copy);
+            self.templates.insert(copy, to);
         }
     }
 
@@ -366,6 +424,7 @@ impl Document {
         }
         assert!(before.is_none_or(|b| self.parent(b) == Some(parent)), "`before` nie jest dzieckiem `parent`");
         self.detach(child);
+        self.version += 1;
         let prev = before.map_or(self.last_child(parent), |b| self.prev(b));
         let c = &mut self.nodes[child.index()];
         (c.parent, c.prev, c.next) = (Some(parent), prev, before);
@@ -375,6 +434,7 @@ impl Document {
 
     pub fn detach(&mut self, n: NodeId) {
         let Node { parent: Some(parent), prev, next, .. } = self.nodes[n.index()] else { return };
+        self.version += 1;
         self.link(parent, prev, next, true);
         self.link(parent, next, prev, false);
         let node = &mut self.nodes[n.index()];
@@ -400,9 +460,11 @@ impl Document {
         } else {
             let start = self.store("").start;
             self.text.extend_from_within(old.start as usize..(old.start + old.len) as usize);
+            self.wasted += old.len as usize;
             start
         };
         let added = self.store(s);
+        self.version += 1;
         self.nodes[n.index()].data = NodeData::Text(Span { start, len: added.start + added.len - start });
     }
 
@@ -426,11 +488,19 @@ impl Document {
     }
 
     pub fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
+        if self.wasted > SPARE {
+            self.tidy();
+        }
         let NodeData::Element { ns, name: tag, attrs, attr_count } = self.data(n) else { return };
         let name = self.names.intern(name);
+        self.version += 1;
+        if name == Name::ID || name == Name::NAME {
+            self.note_id(n, value);
+        }
         let value = self.store(value);
         let (start, end) = (attrs as usize, attrs as usize + attr_count as usize);
         if let Some(a) = self.attrs[start..end].iter_mut().find(|a| a.name == name) {
+            self.wasted += a.value.len as usize;
             a.value = value;
             return;
         }
@@ -441,6 +511,7 @@ impl Document {
         } else {
             let moved = self.attrs.len();
             self.attrs.extend_from_within(start..end);
+            self.lost += end - start;
             moved
         };
         self.attrs.push(Attr { name, value });
@@ -451,6 +522,9 @@ impl Document {
         let (NodeData::Element { ns, name: tag, attrs, attr_count }, Some(name)) = (self.data(n), self.names.get(name)) else { return };
         let own = &mut self.attrs[attrs as usize..][..attr_count as usize];
         if let Some(i) = own.iter().position(|a| a.name == name) {
+            self.wasted += own[i].value.len as usize;
+            self.lost += 1;
+            self.version += 1;
             own[i..].rotate_left(1);
             self.nodes[n.index()].data = NodeData::Element { ns, name: tag, attrs, attr_count: attr_count - 1 };
         }

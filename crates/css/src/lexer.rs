@@ -172,16 +172,26 @@ impl<'a> Lexer<'a> {
     }
 
     /// Przewija do końca bloku lub funkcji, której otwarcie właśnie przeczytano.
-    pub fn skip_block(&mut self) {
-        let mut depth = 1;
-        while depth > 0 {
+    /// Zwraca treść bez nawiasu zamykającego, którego na końcu tekstu może zabraknąć.
+    pub fn skip_block(&mut self) -> &'a str {
+        let start = self.pos;
+        let pair = |open: u8| if open == b'(' { b')' } else { open + 2 };
+        // Blok kończy tylko nawias do pary. Inny zamykający jest w nim zwykłym znakiem.
+        let mut end = self.src.as_bytes().get(start.wrapping_sub(1)).map_or(b')', |b| pair(*b));
+        let mut outer = Vec::new();
+        loop {
             match self.next() {
-                Some(Token::Open(_) | Token::Function(_)) => depth += 1,
-                Some(Token::Close(_)) => depth -= 1,
+                Some(Token::Open(b)) => outer.push(std::mem::replace(&mut end, pair(b))),
+                Some(Token::Function(_)) => outer.push(std::mem::replace(&mut end, b')')),
+                Some(Token::Close(b)) if b == end => match outer.pop() {
+                    Some(o) => end = o,
+                    None => break,
+                },
                 Some(_) => {}
-                None => return,
+                None => return &self.src[start.min(self.src.len())..],
             }
         }
+        &self.src[start..self.pos - 1]
     }
 }
 

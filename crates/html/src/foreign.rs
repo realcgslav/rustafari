@@ -24,7 +24,7 @@ fn fix_case(name: &mut String, list: &str) {
 
 pub fn adjust(tag: &mut Tag, ns: Ns) {
     let attrs = match ns {
-        Ns::Html => return,
+        Ns::Html | Ns::Other => return,
         Ns::Svg => {
             fix_case(&mut tag.name, SVG_TAGS);
             SVG_ATTRS

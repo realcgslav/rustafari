@@ -893,6 +893,13 @@ fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     }
 }
 
+/// Właściwości, na które rozkłada się skrót. Zwykła właściwość daje samą siebie, a nieznana nic.
+pub fn parts(name: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    expand(name, &mut |n| out.push(n));
+    out
+}
+
 fn longhand(name: &str) -> Option<&'static (&'static str, bool)> {
     LONGHANDS.iter().chain(RARE).find(|l| l.0 == name)
 }
@@ -2504,7 +2511,7 @@ fn tracks(c: &mut Cur) -> Option<Tracks> {
         return Some(Tracks::default());
     }
     let subgrid = c.keyword("subgrid");
-    parts(c, subgrid).map(|parts| Tracks { parts, subgrid })
+    pieces(c, subgrid).map(|parts| Tracks { parts, subgrid })
 }
 
 fn line_names(c: &mut Cur) -> Option<Part> {
@@ -2513,7 +2520,7 @@ fn line_names(c: &mut Cur) -> Option<Part> {
     b.done().then_some(Part::Names(names))
 }
 
-fn parts(c: &mut Cur, subgrid: bool) -> Option<Vec<Part>> {
+fn pieces(c: &mut Cur, subgrid: bool) -> Option<Vec<Part>> {
     let mut out = Vec::new();
     while !c.done() {
         if let Some(names) = c.attempt(line_names) {
@@ -2534,7 +2541,7 @@ fn parts(c: &mut Cur, subgrid: bool) -> Option<Vec<Part>> {
         let auto = a.one_of(&[("auto-fill", false), ("auto-fit", true)]);
         let count = if auto.is_some() { 1 } else { a.integer().filter(|n| *n > 0)?.min(1000) };
         a.comma().then_some(())?;
-        let inner = parts(&mut a, subgrid)?;
+        let inner = pieces(&mut a, subgrid)?;
         if inner.is_empty() || inner.iter().any(is_auto) {
             return None;
         }
@@ -2696,7 +2703,7 @@ fn grid_lanes(s: &mut Style, c: &mut Cur) -> Option<()> {
         // Lista ścieżek kończy się na pierwszym słowie kierunku albo napisie.
         let rest = c.rest();
         let end = ["row", "column", "fill-reverse", "track-reverse", "\"", "'"].iter().filter_map(|w| rest.find(&format!(" {w}"))).min().unwrap_or(rest.len());
-        list.extend(parts(&mut Cur::new(&rest[..end], c.units), false)?);
+        list.extend(pieces(&mut Cur::new(&rest[..end], c.units), false)?);
         *c = Cur::new(&rest[end..], c.units);
     }
     let tracks = Rc::new(Tracks { parts: list, subgrid: false });
