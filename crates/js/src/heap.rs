@@ -495,6 +495,7 @@ impl Heap {
         let (x, y) = (self.strs[a.0].atom, self.strs[b.0].atom);
         if x != NONE && y != NONE { Some(x == y) } else { None }
     }
+    #[inline]
     pub fn str_len(&self, s: StrId) -> usize {
         match &self.strs[s.0].data {
             StrData::Flat(s) => s.len(),
@@ -522,6 +523,7 @@ impl Heap {
         }
     }
     /// Like [`Heap::flat`], when it is known that the string is not a joined one (such as a unique one).
+    #[inline]
     pub fn peek(&self, s: StrId) -> View<'_> {
         match &self.strs[s.0].data {
             StrData::Flat(s) => s.view(),
