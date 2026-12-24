@@ -11,7 +11,7 @@ mod page;
 mod text;
 
 pub use form::urlencode;
-pub use input::{Act, Item, Key, Mods};
+pub use input::{Act, FLING, Item, Key, Mods};
 pub use loader::{Event, Loader};
 pub use page::{Page, escape};
 pub use rf_css::style::Cursor;

@@ -13,11 +13,11 @@ use std::{
 };
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
-    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
+    dpi::{LogicalPosition, LogicalSize},
+    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle},
     keyboard::{Key as WinitKey, NamedKey},
-    window::{CursorIcon, Window, WindowId},
+    window::{CursorIcon, ResizeDirection, Window, WindowId},
 };
 
 type Surface = softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>;
@@ -28,8 +28,17 @@ struct App {
     clipboard: Option<Clipboard>,
     window: Option<(Surface, Rc<Window>)>,
     title: String,
-    cursor: Cursor,
+    /// `None` when the page hides it.
+    cursor: Option<CursorIcon>,
+    /// The window edge under the mouse.
+    edge: Option<ResizeDirection>,
 }
+
+/// How far from its edge the window can be resized, and the same along the edge near a corner.
+const EDGE: f32 = 4.0;
+const CORNER: f32 = 16.0;
+/// The line around a window that doesn't fill the screen. It separates it from windows underneath.
+const LINE: u32 = 0x00b9_b4ab;
 
 pub fn run(start: Option<&str>) {
     let events = EventLoop::new().expect("brak systemu okien");
@@ -40,7 +49,7 @@ pub fn run(start: Option<&str>) {
     if let Some(u) = start.and_then(ui::address) {
         browser.open(u.into());
     }
-    let mut app = App { browser, clipboard: None, window: None, title: String::new(), cursor: Cursor::Default };
+    let mut app = App { browser, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None };
     if let Err(e) = events.run_app(&mut app) {
         eprintln!("okno zakończyło się błędem: {e}");
     }
@@ -57,6 +66,13 @@ impl App {
         let Ok(mut buffer) = surface.buffer_mut() else { return };
         let age = buffer.age();
         let fresh = self.browser.draw(&mut buffer, age).unwrap_or_else(|| vec![[0, 0, w, h]]);
+        if floats(window) {
+            buffer[..w].fill(LINE);
+            buffer[w * (h - 1)..].fill(LINE);
+            for row in buffer.chunks_exact_mut(w) {
+                (row[0], row[w - 1]) = (LINE, LINE);
+            }
+        }
         window.pre_present_notify();
         // Tylko te miejsca system okien musi przenieść na ekran.
         let side = |v: usize| NonZeroU32::new(v as u32);
@@ -78,13 +94,17 @@ impl App {
     /// Po każdym zdarzeniu: schowek, tytuł, kursor i ewentualna nowa klatka.
     fn follow(&mut self, events: &ActiveEventLoop) {
         for want in std::mem::take(&mut self.browser.wants) {
-            let Some(c) = &mut self.clipboard else { continue };
+            let Some((_, window)) = &self.window else { continue };
             match want {
-                Want::Copy(s) => c.set(s),
+                Want::Copy(s) => self.clipboard.iter_mut().for_each(|c| c.set(s.clone())),
                 Want::Paste => {
-                    let text = c.get();
+                    let text = self.clipboard.as_mut().map(Clipboard::get).unwrap_or_default();
                     self.browser.paste(&text);
                 }
+                // A system that can't do one of these leaves the window as it is.
+                Want::MoveWindow => _ = window.drag_window(),
+                Want::Maximize => window.set_maximized(!window.is_maximized()),
+                Want::WindowMenu => window.show_window_menu(LogicalPosition::new(self.browser.mouse.0, self.browser.mouse.1)),
             }
         }
         if self.browser.quit {
@@ -96,16 +116,43 @@ impl App {
             window.set_title(&title);
             self.title = title;
         }
-        let cursor = self.browser.cursor();
+        let cursor = match self.edge {
+            Some(e) => Some(e.into()),
+            None => Some(self.browser.cursor()).filter(|c| *c != Cursor::None).map(icon),
+        };
         if cursor != self.cursor {
             self.cursor = cursor;
-            window.set_cursor_visible(cursor != Cursor::None);
-            window.set_cursor(icon(cursor));
+            window.set_cursor_visible(cursor.is_some());
+            window.set_cursor(cursor.unwrap_or_default());
         }
         if self.browser.needs_draw() {
             window.request_redraw();
         }
     }
+}
+
+/// Whether the window has free edges.
+fn floats(w: &Window) -> bool {
+    !w.is_maximized() && w.fullscreen().is_none()
+}
+
+/// The edge or corner of a window of size `(w, h)` under the point.
+fn edge((x, y): (f32, f32), (w, h): (f32, f32)) -> Option<ResizeDirection> {
+    if x.min(y).min(w - x).min(h - y) >= EDGE {
+        return None;
+    }
+    use ResizeDirection::*;
+    let side = |v: f32, size: f32| if v < CORNER { -1 } else if v > size - CORNER { 1 } else { 0 };
+    Some(match (side(x, w), side(y, h)) {
+        (-1, -1) => NorthWest,
+        (1, -1) => NorthEast,
+        (-1, 1) => SouthWest,
+        (1, 1) => SouthEast,
+        (-1, _) => West,
+        (1, _) => East,
+        (_, -1) => North,
+        _ => South,
+    })
 }
 
 fn icon(c: Cursor) -> CursorIcon {
@@ -160,7 +207,12 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("Rustafari").with_inner_size(LogicalSize::new(1280.0, 860.0));
+        let attrs = Window::default_attributes()
+            .with_title("Rustafari")
+            .with_inner_size(LogicalSize::new(1280.0, 860.0))
+            .with_min_inner_size(LogicalSize::new(360.0, 240.0))
+            // The tabs and the address bar are the title bar.
+            .with_decorations(false);
         let window = Rc::new(events.create_window(attrs).expect("nie udało się utworzyć okna"));
         window.set_ime_allowed(true);
         let context = softbuffer::Context::new(events.owned_display_handle()).expect("brak dostępu do ekranu");
@@ -209,23 +261,40 @@ impl ApplicationHandler for App {
             WindowEvent::Ime(Ime::Commit(text)) => b.paste(&text),
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.as_ref().map_or(1.0, |w| w.1.scale_factor() as f32);
-                b.moved((position.x as f32 / k, position.y as f32 / k));
+                let at = (position.x as f32 / k, position.y as f32 / k);
+                self.edge = self.window.as_ref().filter(|w| floats(&w.1)).and_then(|w| edge(at, w.1.inner_size().to_logical::<f32>(k as f64).into()));
+                b.moved(at);
             }
-            WindowEvent::CursorLeft { .. } => b.left_window(),
+            WindowEvent::CursorLeft { .. } => {
+                self.edge = None;
+                b.left_window();
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.edge.is_some() => {
+                if let (Some(e), Some((_, w))) = (self.edge, &self.window) {
+                    _ = w.drag_resize_window(e);
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => b.press(false),
                 (MouseButton::Left, _) => b.release(false),
                 (MouseButton::Middle, ElementState::Pressed) => b.press(true),
                 (MouseButton::Middle, _) => b.release(true),
+                (MouseButton::Right, ElementState::Pressed) => b.press_right(),
                 (MouseButton::Back, ElementState::Pressed) => b.go(-1),
                 (MouseButton::Forward, ElementState::Pressed) => b.go(1),
                 _ => {}
             },
-            WindowEvent::MouseWheel { delta, .. } => match delta {
+            WindowEvent::MouseWheel { delta, phase, .. } => match delta {
                 MouseScrollDelta::LineDelta(x, y) => b.wheel(-x * 100.0, -y * 100.0, false),
                 MouseScrollDelta::PixelDelta(p) => {
                     let k = self.window.as_ref().map_or(1.0, |w| w.1.scale_factor());
-                    b.wheel((-p.x / k) as f32, (-p.y / k) as f32, true);
+                    let now = Instant::now();
+                    if (p.x, p.y) != (0.0, 0.0) {
+                        b.slide(((-p.x / k) as f32, (-p.y / k) as f32), now);
+                    }
+                    if phase == TouchPhase::Ended {
+                        b.lift(now);
+                    }
                 }
             },
             _ => {}
