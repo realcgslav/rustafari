@@ -35,7 +35,7 @@ fn any(l: &[Selector], f: &dyn Fn(&Simple) -> bool) -> bool {
 fn has(s: &Simple) -> bool {
     match s {
         Simple::Has(_) => true,
-        Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => any(l, &has),
+        Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } | Simple::Nth { of: Some(l), .. } => any(l, &has),
         _ => false,
     }
 }
@@ -49,10 +49,13 @@ fn around(s: &Simple) -> bool {
 }
 
 impl Anchors {
-    pub fn note(&mut self, sel: &Selector) {
+    /// Returns the numbers of new watches.
+    pub fn note(&mut self, sel: &Selector) -> std::ops::Range<u32> {
+        let start = self.list.len() as u32;
         if any(std::slice::from_ref(sel), &has) {
             self.dig(sel, Reach::Descendants, &[]);
         }
+        start..self.list.len() as u32
     }
 
     /// `outer` to warunki, które musi spełnić ten sam element, gdy selektor jest zagnieżdżony w innym.
@@ -102,9 +105,10 @@ impl Anchors {
 
     /// Elementy, dla których wynik `:has()` jest inny niż poprzednio albo jeszcze nieznany, i zasięg tej zmiany.
     /// `up` to rodzice zmienionych węzłów i wszyscy ich przodkowie.
-    pub fn changed(&mut self, doc: &Document, state: &State, up: &HashSet<NodeId>) -> Vec<(NodeId, Reach)> {
+    /// The last value is the number of the watch.
+    pub fn changed(&mut self, doc: &Document, state: &State, up: &HashSet<NodeId>) -> Vec<(NodeId, Reach, u32)> {
         if self.blunt {
-            return vec![(NodeId::ROOT, Reach::Document)];
+            return vec![(NodeId::ROOT, Reach::Document, 0)];
         }
         let wide: Vec<NodeId> = if self.list.iter().any(|w| w.around) { up.iter().flat_map(|&n| doc.children(n)).filter(|n| !up.contains(n)).collect() } else { vec![] };
         let mut out = Vec::new();
@@ -118,7 +122,7 @@ impl Anchors {
                 }
                 let now = w.has.matches(doc, n, state);
                 if self.seen.insert(key, now) != Some(now) {
-                    out.push((n, w.reach));
+                    out.push((n, w.reach, i as u32));
                 }
             }
         }
@@ -136,12 +140,12 @@ mod tests {
         let mut d = rf_html::parse("<div id=a class=k><p id=b></p><p id=c></p></div>");
         let sels: Vec<Selector> = [".k:has(.x)", "p:not(:has(+ .x))", ".q :is(.z:has(.x))"].iter().flat_map(|s| parse_list(s, None).unwrap()).collect();
         let mut an = Anchors::default();
-        sels.iter().for_each(|s| an.note(s));
+        sels.iter().for_each(|s| drop(an.note(s)));
         assert!(!an.blunt);
         let [a, b, c] = ["a", "b", "c"].map(|i| d.by_id(i).unwrap());
         let up: HashSet<NodeId> = [a].into_iter().chain(d.ancestors(a)).collect();
         let mut step = |d: &Document| {
-            let mut v = an.changed(d, &State::default(), &up);
+            let mut v: Vec<_> = an.changed(d, &State::default(), &up).into_iter().map(|c| (c.0, c.1)).collect();
             v.sort_by_key(|p| p.0.index());
             v
         };

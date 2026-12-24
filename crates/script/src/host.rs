@@ -14,6 +14,8 @@ pub enum Change<'a> {
     Attr { node: NodeId, name: &'a str, old: Option<&'a str> },
     /// Do `parent` doszło poddrzewo albo z niego zniknęło (wtedy `node` nie ma już rodzica).
     Child { parent: NodeId, node: NodeId },
+    /// The parser added content in some places, but what had been there before is as it was.
+    Grown,
     /// Treść węzła tekstowego.
     Text(NodeId),
     /// Stan pola: wartość albo zaznaczenie.

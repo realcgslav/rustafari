@@ -12,6 +12,7 @@ use crate::{
 };
 use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
 use rf_dom::{Control, Document, NodeId, Ns};
+use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
 use rf_render::{Picture, Surface, css_transform};
@@ -424,6 +425,17 @@ impl Page {
         }
     }
 
+    /// Whether the text is white space that disappears at the end of a block.
+    fn trails(&mut self, parent: NodeId, text: NodeId) -> bool {
+        let blank = |d: &Document, n: NodeId| d.is_comment(n) || d.text(n).map_or_else(|| HIDDEN.iter().any(|t| d.is_html(n, t)), |t| t.trim_ascii().is_empty());
+        if self.doc.text(text).is_none() || !std::iter::successors(Some(text), |&n| self.doc.next(n)).all(|n| blank(&self.doc, n)) {
+            return false;
+        }
+        let Some(id) = self.box_id(parent) else { return false };
+        let s = &self.view.as_ref().unwrap().0.boxes[id].style;
+        matches!(s.display, Display::Block | Display::Flex | Display::Grid) && rf_layout::collapses(s.white_space)
+    }
+
     /// The content of `n` changed, though not the styles inside it.
     pub(super) fn refill(&mut self, n: NodeId) {
         let n = self.doc.host(n).unwrap_or(n);
@@ -434,7 +446,7 @@ impl Page {
     /// Forgets the styles that could be different after what scripts changed so far.
     pub(super) fn forget_changed(&mut self) {
         if let Some(c) = &mut self.cascade {
-            c.settle(&self.doc).iter().for_each(|n| drop(self.known.remove(n)));
+            c.settle(&self.doc).into_iter().for_each(|n| self.redo(n));
         }
     }
 
@@ -459,11 +471,7 @@ impl Page {
             // Także przed pełnym układem, żeby zapamiętane wyniki zgadzały się ze stylami, które zaraz powstaną.
             let turned = if near.is_empty() { vec![] } else { c.anchors(&self.doc, &self.state, &near) };
             for (n, reach) in turned {
-                match reach {
-                    Reach::Document | Reach::Anchor => self.dirty = true,
-                    Reach::Siblings => self.restyle.push(self.doc.parent(n).filter(|&p| p != NodeId::ROOT).unwrap_or(n)),
-                    _ => self.restyle.push(n),
-                }
+                if matches!(reach, Reach::Document | Reach::Anchor) { self.dirty = true } else { self.redo(n) }
             }
         }
         self.forget_changed();
@@ -484,10 +492,12 @@ impl Page {
         // Element bez pudełka jest ukryty albo `display: contents`. Rozstrzygną to jego style.
         let (stale, hidden): (HashSet<NodeId>, HashSet<NodeId>) = stale.into_iter().partition(|n| boxes.contains_key(n));
         restyle.extend(hidden);
+        let boxed: HashSet<NodeId> = restyle.iter().copied().filter(|n| boxes.contains_key(n)).collect();
         let within = |n: NodeId, set: &HashSet<NodeId>| self.doc.flat_ancestors(n).any(|p| set.contains(&p));
         self.stale = stale.iter().copied().filter(|&n| !within(n, &stale)).collect();
         self.restyle = restyle.iter().copied().filter(|&n| !stale.contains(&n) && !within(n, &stale) && !within(n, &restyle)).collect();
-        if self.stale.len() + self.restyle.len() > SCATTERED {
+        // Most elements without a box are hidden, and it takes just their style to tell.
+        if self.stale.len() + self.restyle.iter().filter(|n| boxed.contains(n)).count() > SCATTERED {
             self.reflow = true;
         }
     }
@@ -812,6 +822,7 @@ impl Page {
             }
             "loading" if doc.is_html(n, "img") => self.stale.push(n),
             "slot" => self.stale.extend(doc.parent(n)),
+            "name" if doc.is_html(n, "slot") => self.stale.extend(doc.host(doc.scope(n))),
             _ => {}
         }
     }
@@ -896,6 +907,13 @@ impl Host for Stage {
             _ => None,
         };
         if let Some(n) = filled.filter(|_| !p.dirty) {
+            // With `dir=auto` the text decides about the direction.
+            let auto = std::iter::once(n).chain(p.doc.ancestors(n)).find(|&m| p.doc.is_html(m, "bdi") || p.doc.attr(m, "dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")));
+            if let Some(m) = auto
+                && p.known.get(&m).is_none_or(|k| k.turned(&p.doc, m))
+            {
+                p.attr_changed(m, "dir", None);
+            }
             match p.cascade.as_mut().and_then(|c| c.empty_reach()) {
                 Some(Reach::Siblings) => p.restyle.push(p.doc.parent(n).filter(|&q| q != NodeId::ROOT).unwrap_or(n)),
                 Some(Reach::Document) => p.dirty = true,
@@ -904,8 +922,19 @@ impl Host for Stage {
         }
         match change {
             Change::Attr { node, name, old } => p.attr_changed(node, name, old),
-            // A comment beside the root element, for example one after `</html>`, changes nothing.
-            Change::Child { parent, node } if parent == NodeId::ROOT => p.dirty |= p.doc.element_name(node).is_some(),
+            Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
+            Change::Child { node, .. } if p.doc.is_comment(node) => {}
+            Change::Grown => {
+                p.reflow = true;
+                if let Some(c) = &mut p.cascade {
+                    c.moved(NodeId::ROOT);
+                    if c.has_anchors()
+                        && let Some(l) = &mut p.live
+                    {
+                        l.near.extend(p.doc.all_descendants(NodeId::ROOT));
+                    }
+                }
+            }
             Change::Child { parent, node } if !p.dirty || p.cascade.as_ref().is_some_and(|c| c.watching()) => {
                 let (far, has) = p.cascade.as_mut().map_or((true, false), |c| c.tree_reach(&p.doc, node));
                 if let Some(l) = p.live.as_mut().filter(|_| has) {
@@ -915,8 +944,15 @@ impl Host for Stage {
                 // A moved element had other rules and ancestors in its old place.
                 p.forget.push(node);
                 if !p.dirty {
-                    p.cascade.iter_mut().for_each(|c| c.moved(parent));
-                    p.refill(parent);
+                    if p.doc.element_name(node).is_some() {
+                        p.cascade.iter_mut().for_each(|c| c.moved(parent));
+                    }
+                    let connected = p.doc.is_connected(node);
+                    if connected && HIDDEN.iter().any(|t| p.doc.is_html(node, t)) {
+                        p.soft.0.push(node);
+                    } else if !connected || !p.trails(parent, node) {
+                        p.refill(parent);
+                    }
                 }
             }
             Change::Text(n) => p.doc.parent(n).into_iter().for_each(|n| p.refill(n)),
@@ -955,7 +991,17 @@ impl Host for Stage {
     fn scroll_to(&mut self, target: Option<NodeId>, to: (f32, f32)) {
         self.0.fresh();
         self.0.glide = None;
-        self.0.scroll_target(target, to);
+        let p = &mut self.0;
+        if p.scroll_target(target, to)
+            && let (Some(n), Some((tree, _))) = (target, &p.view)
+        {
+            // An anchored element follows the scrolling by itself, but the range of scrolling and references to other anchors
+            // count from its new place.
+            let inside = |id: &Id| tree.boxes[*id].node.is_some_and(|m| p.doc.flat_ancestors(m).any(|a| a == n));
+            if tree.followers.iter().any(|(id, f)| inside(id) || inside(&f.anchor)) {
+                p.reflow = true;
+            }
+        }
     }
     fn reveal(&mut self, n: NodeId) {
         self.0.fresh();

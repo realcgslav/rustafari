@@ -131,10 +131,19 @@ fn grown(vm: &mut Vm) -> R<()> {
     let from = w.scripts.borrow().fresh;
     let to = w.doc(|d| d.slots_used());
     w.scripts.borrow_mut().fresh = to;
+    let growth = parse(&w, |p| std::mem::take(&mut p.growth)).unwrap_or_default();
+    if growth.disturbed || growth.content {
+        w.changed(if growth.disturbed { Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT } } else { Change::Grown });
+    } else {
+        for node in growth.hidden {
+            if let Some(parent) = w.doc(|d| d.parent(node)) {
+                w.changed(Change::Child { parent, node });
+            }
+        }
+    }
     if from == to {
         return Ok(());
     }
-    w.changed(Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT });
     w.changed(Change::Sheets);
     let nodes = (from..to).filter_map(|i| NodeId::from_raw(i as u32 + 1));
     mutate::parsed(vm, nodes.collect())

@@ -127,6 +127,11 @@ struct Needs {
 }
 
 impl Known {
+    /// Whether the direction that the `dir` and the text of the element ask for is no longer the one in its style.
+    pub fn turned(&self, doc: &Document, n: NodeId) -> bool {
+        self.style.rtl != crate::selector::rtl(doc, n)
+    }
+
     /// Whether the element is animated by any of these `@keyframes`.
     pub fn runs(&self, names: &[&str]) -> bool {
         self.style.rare.moves.as_ref().and_then(|m| m.animation_name.as_ref()).is_some_and(|l| l.iter().any(|n| n.as_deref().is_some_and(|n| names.contains(&n))))
@@ -218,6 +223,8 @@ type Word = (u8, Box<str>);
 const PLACE: u8 = 4;
 /// The place decides about everything inside the element.
 const PLACE_INSIDE: u8 = 5;
+/// The result of the `:has()` with this number.
+const HAS: u8 = 6;
 
 /// Zasięg zmiany klas, identyfikatorów, atrybutów i znaczników wymienionych w selektorach.
 #[derive(Default)]
@@ -496,7 +503,9 @@ impl Cascade {
                 out.attr_values |= sheet.source().contains("attr(");
                 let all = sheet.rules.iter().enumerate().flat_map(|(ri, r)| r.selectors.iter().enumerate().map(move |(i, s)| (Entry { sheet: si as u32, rule: ri as u32, selector: i as u32 }, s)));
                 for (entry, sel) in all {
-                    out.anchors.note(sel);
+                    for i in out.anchors.note(sel) {
+                        out.beyond.insert((HAS, i.to_string().into()), vec![entry]);
+                    }
                     let alone = sel.is_alone();
                     let place = if sel.places_inside() { PLACE_INSIDE } else { PLACE };
                     let mut beyond = |key: Word| {
@@ -541,7 +550,7 @@ impl Cascade {
         })
     }
 
-    /// The children of `n` changed, so the ones that remain may have a different place.
+    /// The children of `n` changed, so the ones that remain may have a different place. For the document it means all elements.
     pub fn moved(&mut self, n: NodeId) {
         self.names();
         self.names.as_mut().unwrap().changed.extend([(n, (PLACE, "".into())), (n, (PLACE_INSIDE, "".into()))]);
@@ -562,7 +571,11 @@ impl Cascade {
             }
             let fits = |n: &NodeId| doc.element_name(*n).is_some() && index.candidates(doc, *n).any(|e| sel(e).may_end_at(doc, *n));
             if only_children {
-                out.extend(roots.iter().flat_map(|&n| doc.children(n)).filter(fits));
+                if roots.contains(&NodeId::ROOT) {
+                    out.extend(doc.all_descendants(NodeId::ROOT).filter(fits));
+                } else {
+                    out.extend(roots.iter().flat_map(|&n| doc.children(n)).filter(fits));
+                }
             } else {
                 let tops = roots.iter().filter(|&&n| !doc.flat_ancestors(n).any(|p| roots.contains(&p)));
                 out.extend(tops.flat_map(|&n| doc.all_descendants(n)).filter(fits));
@@ -632,10 +645,23 @@ impl Cascade {
     }
 
     /// Elementy, dla których zmiana dzieci węzłów `up` odwróciła wynik jakiegoś `:has()`, i zasięg tej zmiany.
-    /// Zbiór musi zawierać też przodków.
+    /// Zbiór musi zawierać też przodków. Like with [`Cascade::attr_reach`], `settle` tells which elements it concerns.
     pub fn anchors(&mut self, doc: &Document, state: &State, up: &HashSet<NodeId>) -> Vec<(NodeId, Reach)> {
         self.names();
-        self.names.as_mut().map_or(vec![], |n| n.anchors.changed(doc, state, up))
+        let names = self.names.as_mut().unwrap();
+        let mut out = Vec::new();
+        for (n, reach, i) in names.anchors.changed(doc, state, up) {
+            let root = if reach == Reach::Siblings { doc.parent(n).unwrap_or(n) } else { n };
+            names.changed.push((root, (HAS, i.to_string().into())));
+            out.push((root, reach));
+        }
+        out
+    }
+
+    /// Whether any selector has `:has()`.
+    pub fn has_anchors(&mut self) -> bool {
+        let n = self.names();
+        n.has_place || !n.within.is_empty()
     }
 
     /// Czy trzeba zgłaszać zmiany, bo jakieś `:has()` ma zapamiętany wynik.

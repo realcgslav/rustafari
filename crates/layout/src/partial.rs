@@ -89,7 +89,7 @@ impl Tree {
             (Kind::Text(x), Kind::Text(y)) => a.node == b.node && (x == y || a.node.is_some() && collapses(a.style.white_space)),
             (x, y) => x == y,
         };
-        let moves = a.style.anchors() != b.style.anchors() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
+        let moves = holds(&a.style) != holds(&b.style) && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c) || self.boxes[c].style.rare.column_span_all);
         // Kolory wspólnych krawędzi rozstrzyga układ całej tabeli.
         let table = matches!(b.kind, Kind::Table | Kind::RowGroup | Kind::Row | Kind::Cell { .. } | Kind::Column { .. }) && b.style.border_collapse;
         let borders = |s: &Style| {
@@ -138,7 +138,7 @@ pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> (Vec<NodeId>, Vec<(u
     for (at, (c, ids)) in changes.iter().zip(found).enumerate() {
         let fits = |new: &Rc<Style>| {
             let held = || !ids.iter().any(|&i| tree.descendants(i).iter().any(|&d| tree.is_out_of_flow(d)));
-            let light = c.old.same_layout(new) && (c.old.anchors() == new.anchors() || held()) && !(new.border_collapse && c.old.color != new.color);
+            let light = c.old.same_layout(new) && (holds(&c.old) == holds(new) || held()) && !(new.border_collapse && c.old.color != new.color);
             // Zmianę dziedziczoną widzą tylko dzieci, a tekst ma ten sam styl co element.
             let leaf = || ids.iter().all(|&i| tree.boxes[i].children.iter().all(|c| ids.contains(c)));
             light && !tree.vertical && !ids.is_empty() && (c.old.passes_same(new) || leaf())
@@ -238,7 +238,9 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     let chain: Vec<_> = chain.map(|i| (i, struts(&l, i, width_around(&l, i, &parents)))).collect();
     let mut done = false;
     for (id, before) in chain {
-        if boundary(&l, id) && (l.isolates(id) || plain(&l, id, &parents, &floats)) {
+        // Columns cut their content as a whole.
+        let cut = std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1).any(|p| l.is_columns(p));
+        if !cut && boundary(&l, id) && (l.isolates(id) || plain(&l, id, &parents, &floats)) {
             let size = l.tree.descendants(id).len();
             if size > budget {
                 break;
@@ -259,6 +261,11 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     }
     *tree = l.tree;
     done
+}
+
+/// Which descendants out of the flow refer to an element with this style: absolute and fixed ones.
+fn holds(s: &Style) -> (bool, bool) {
+    (s.anchors(), s.anchors_fixed())
 }
 
 /// Czy wnętrze pudełka nie wpływa na otoczenie inaczej niż przez swój rozmiar.
@@ -362,6 +369,9 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     }
     *start = l.tree.boxes.len();
     let Some(new) = subtree(&mut l.tree, u.doc, u.cascade, u.state, u.natural, n, Some(&inherit)) else { return false };
+    if l.tree.boxes[*start..].iter().any(|b| b.style.attached() || b.style.rare.anchor_name.is_some()) {
+        return false;
+    }
     // The old number may already be out of range or belong to a box inside the new fragment, and layout looks for parents.
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
         *c = new;
@@ -372,6 +382,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     l.merge_borders(*start);
     let b = &l.tree.boxes[new];
     if b.node != Some(n) || matches!(b.kind, Kind::Inline | Kind::Break) || absolute != l.tree.is_out_of_flow(new) {
+        return false;
+    }
+    if holds(&old.style) != holds(&style) {
+        // Something inside may refer to an element further up from now on, or stop doing so.
         return false;
     }
     if absolute && old.style.was_block != style.was_block {

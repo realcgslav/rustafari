@@ -6,7 +6,7 @@ mod tree;
 mod xml;
 
 pub use tokenizer::Tag;
-pub use tree::{Parser, update_selected_content};
+pub use tree::{Growth, HIDDEN, Parser, update_selected_content};
 
 use rf_dom::Document;
 
