@@ -450,7 +450,7 @@ impl Sheet {
 /// Skąd wiadomo, że użytkownik nie chce animacji. Ustawia to okno przeglądarki, a pytamy dopiero, gdy strona ma taką regułę.
 pub static CALM: OnceLock<fn() -> bool> = OnceLock::new();
 
-fn calm() -> bool {
+pub fn calm() -> bool {
     static KNOWN: OnceLock<bool> = OnceLock::new();
     *KNOWN.get_or_init(|| CALM.get().is_some_and(|f| f()))
 }

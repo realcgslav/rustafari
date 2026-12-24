@@ -421,7 +421,8 @@ impl Browser {
         let known = self.store.hints(&typed);
         // The completed site is on the list already, so it only lends its name.
         let name = self.completed.as_ref().and_then(|u| known.iter().find(|h| h.url == u.to_string())).map(|h| h.title.clone()).unwrap_or_default();
-        let more = known.into_iter().filter(|h| list.iter().enumerate().all(|(i, l)| l.url != h.url || i < first && self.completed.is_none())).collect::<Vec<_>>();
+        // The first row already offers the typed address, so the same page from the history is worth a row only for its title.
+        let more = known.into_iter().filter(|h| list.iter().enumerate().all(|(i, l)| l.url != h.url || i < first && self.completed.is_none() && !h.title.is_empty())).collect::<Vec<_>>();
         list.extend(more);
         list.truncate(8);
         let (Some(r), false) = (rect, list.is_empty()) else {
