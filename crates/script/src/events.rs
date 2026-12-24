@@ -79,8 +79,8 @@ fn add(vm: &mut Vm, a: Args) -> R {
     let o = this_target(vm, &a)?;
     vm.need_args(&a, 2, "addEventListener' on 'EventTarget")?;
     let (kind, callback, opts) = (a.at(vm, 0), a.at(vm, 1), a.at(vm, 2));
-    let kind = vm.to_str(kind)?;
-    let kind = vm.to_key(Value::str(kind))?;
+    let name = vm.to_text(kind)?;
+    let kind = vm.key(&name);
     let (capture, mut once, mut passive, mut signal);
     (once, passive, signal) = (false, None, Value::UNDEFINED);
     if opts.is_object() {
@@ -107,11 +107,15 @@ fn add(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     w.awaited.borrow_mut().insert(kind);
     let id = w.new_id() as u32;
-    let l = list(vm, o);
-    if l.iter().any(|l| l.kind == kind && l.callback == callback && l.capture == capture && !l.handler) {
+    if list(vm, o).iter().any(|l| l.kind == kind && l.callback == callback && l.capture == capture && !l.handler) {
         return Ok(Value::UNDEFINED);
     }
-    l.push(Listener { kind, callback, id, capture, once, passive: passive.unwrap_or(false), handler: false, lazy: false });
+    // Dotyk i kółko na całej stronie domyślnie nie blokują przewijania.
+    let passive = passive.unwrap_or_else(|| {
+        let touch = matches!(&*name, "touchstart" | "touchmove" | "wheel" | "mousewheel");
+        touch && (o == vm.global() || as_node(vm, o.into()).is_some_and(|n| w.doc(|d| n == NodeId::ROOT || d.is_html(n, "html") || d.is_html(n, "body"))))
+    });
+    list(vm, o).push(Listener { kind, callback, id, capture, once, passive, handler: false, lazy: false });
     if signal.is_object() {
         let off = vm.native_fn_with("", 0, drop_listener, vec![o.into(), Value::int(id as i32)]);
         let abort = vm.key("abort");

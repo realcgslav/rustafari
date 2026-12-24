@@ -125,6 +125,12 @@ impl HostClass for Items {
         }
         Ok(named(vm, this, &name).map(|n| wrap(vm, n)))
     }
+    fn set(&self, _: &mut Vm, _: ObjId, key: PropKey, _: Value) -> R<bool> {
+        Ok(key.as_index().is_some())
+    }
+    fn delete(&self, vm: &mut Vm, this: ObjId, key: PropKey) -> R<Option<bool>> {
+        Ok(self.get(vm, this, key)?.map(|_| false))
+    }
     fn keys(&self, vm: &mut Vm, this: ObjId) -> R<Vec<PropKey>> {
         let n = refresh(vm, this);
         let mut out: Vec<PropKey> = (0..n as u32).map(PropKey::index).collect();

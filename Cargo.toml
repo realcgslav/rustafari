@@ -43,3 +43,10 @@ opt-level = 2
 
 [profile.release]
 lto = "thin"
+
+# Szybkie budowanie do pomiarów układu. Czas i pamięć mierzymy tylko na `release`.
+[profile.pomiar]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 64

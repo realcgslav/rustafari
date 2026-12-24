@@ -429,6 +429,9 @@ impl Vm {
                 info.file = f.script.name.clone();
             }
             info.stack = self.stack_text(o);
+        } else if let Some(s) = e.0.as_obj().and_then(|o| self.own(o, atoms::stack)).and_then(|p| p.v.as_str()) {
+            // `DOMException` nie jest wbudowanym błędem, ale też wie, skąd się wziął.
+            info.stack = self.text(s);
         }
         info
     }

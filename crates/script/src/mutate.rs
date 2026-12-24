@@ -8,11 +8,12 @@ use crate::{
 };
 use rf_dom::{Document, FastMap, NodeData, NodeId, Ns};
 use rf_js::{Args, ObjId, Value, Vm};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{collections::{HashMap, HashSet, VecDeque}, rc::Rc};
 
 // --- MutationObserver ---
 
 /// Rejestracja obserwatora na węźle.
+#[derive(Clone)]
 pub(crate) struct Watch {
     pub observer: ObjId,
     pub node: NodeId,
@@ -22,12 +23,14 @@ pub(crate) struct Watch {
     subtree: bool,
     old_attr: bool,
     old_text: bool,
-    filter: Option<Vec<String>>,
+    filter: Option<Rc<[String]>>,
 }
 
 #[derive(Default)]
 pub(crate) struct Observers {
     pub list: Vec<Watch>,
+    /// Poddrzewa usunięte w tym zadaniu. Kto obserwował ich dawnych przodków, widzi je jeszcze do oddania zapisów.
+    gone: FastMap<NodeId, Vec<Watch>>,
     /// Funkcja zwrotna i zebrane zapisy każdego obserwatora.
     pending: Vec<(ObjId, Value, Vec<Value>)>,
     queued: bool,
@@ -48,12 +51,13 @@ pub(crate) fn observe(vm: &mut Vm, a: Args) -> R {
         None
     } else {
         let items = vm.iterate(filter)?;
-        Some(items.into_iter().map(|v| vm.to_text(v)).collect::<R<Vec<_>>>()?)
+        Some(items.into_iter().map(|v| vm.to_text(v)).collect::<R<Vec<_>>>()?.into())
     };
     let on = |i: i32| flags & 1 << i != 0;
     let w = world(vm);
     let mut o = w.observers.borrow_mut();
     o.list.retain(|x| x.observer != observer || x.node != node);
+    o.gone.values_mut().for_each(|l| l.retain(|x| x.observer != observer || x.node != node));
     o.list.push(Watch { observer, node, child: on(0), attrs: on(1), text: on(2), subtree: on(3), old_attr: on(4), old_text: on(5), filter });
     if !o.pending.iter().any(|p| p.0 == observer) {
         o.pending.push((observer, callback, Vec::new()));
@@ -66,6 +70,7 @@ pub(crate) fn unobserve(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let mut o = w.observers.borrow_mut();
     o.list.retain(|x| Some(x.observer) != observer);
+    o.gone.values_mut().for_each(|l| l.retain(|x| Some(x.observer) != observer));
     o.pending.retain(|p| Some(p.0) != observer);
     Ok(Value::UNDEFINED)
 }
@@ -80,8 +85,25 @@ pub(crate) fn take_records(vm: &mut Vm, a: Args) -> R {
 /// Szczegóły zapisu zależne od rodzaju zmiany.
 enum What<'a> {
     Child { added: &'a [NodeId], removed: &'a [NodeId], prev: Option<NodeId>, next: Option<NodeId> },
-    Attr { name: &'a str, old: Option<&'a str> },
+    Attr { name: &'a str, ns: Option<&'a str>, old: Option<&'a str> },
     Text { old: &'a str },
+}
+
+/// Przesuwa żywe zakresy i iteratory. Znaczenie argumentów opisuje `moves` w range.js.
+pub(crate) fn shift(vm: &mut Vm, kind: &str, nodes: &[NodeId], numbers: &[usize]) -> R<()> {
+    if !world(vm).live.get() {
+        return Ok(());
+    }
+    let f = chunks::export(vm, "moved")?;
+    let mut args = vec![vm.string(kind)];
+    args.extend(nodes.iter().map(|&n| wrap(vm, n)));
+    args.extend(numbers.iter().map(|&i| Value::int(i as i32)));
+    vm.call(f, Value::UNDEFINED, &args).map(drop)
+}
+
+/// Które to dziecko swojego rodzica.
+fn index(vm: &Vm, n: NodeId) -> usize {
+    world(vm).doc(|d| std::iter::successors(d.prev(n), |&p| d.prev(p)).count())
 }
 
 fn record(vm: &mut Vm, target: NodeId, what: What) -> R<()> {
@@ -92,13 +114,15 @@ fn record(vm: &mut Vm, target: NodeId, what: What) -> R<()> {
     // Obserwator i to, czy chce starej wartości.
     let mut interested: Vec<(ObjId, bool)> = Vec::new();
     w.doc(|d| {
-        for x in &w.observers.borrow().list {
+        let o = w.observers.borrow();
+        let gone = std::iter::successors(Some(target), |&n| d.parent(n)).filter(|_| !o.gone.is_empty()).filter_map(|n| o.gone.get(&n)).flatten();
+        for (x, transient) in o.list.iter().map(|x| (x, false)).chain(gone.map(|x| (x, true))) {
             let kind = match &what {
                 What::Child { .. } => x.child,
                 What::Attr { name, .. } => x.attrs && x.filter.as_ref().is_none_or(|f| f.iter().any(|n| n == name)),
                 What::Text { .. } => x.text,
             };
-            if !kind || !(x.node == target || x.subtree && d.contains(x.node, target)) {
+            if !kind || !(transient || x.node == target || x.subtree && d.contains(x.node, target)) {
                 continue;
             }
             let old = matches!(what, What::Attr { .. }) && x.old_attr || matches!(what, What::Text { .. }) && x.old_text;
@@ -113,14 +137,17 @@ fn record(vm: &mut Vm, target: NodeId, what: What) -> R<()> {
     }
     let class = chunks::export(vm, "MutationRecord")?.as_obj().unwrap();
     let proto = vm.get(class, w.keys.prototype)?.as_obj();
+    // Kolejność utworzenia obserwatorów, a nie kolejność ich rejestracji.
+    interested.sort_by_key(|i| w.observers.borrow().pending.iter().position(|p| p.0 == i.0));
     for (observer, with_old) in interested {
         let o = vm.object_with_proto(proto);
-        let (mut kind, mut added, mut removed, mut prev, mut next, mut name, mut old) = ("childList", &[][..], &[][..], None, None, Value::NULL, Value::NULL);
+        let (mut kind, mut added, mut removed, mut prev, mut next, mut name, mut space, mut old) = ("childList", &[][..], &[][..], None, None, Value::NULL, Value::NULL, Value::NULL);
         match &what {
             What::Child { added: a, removed: r, prev: p, next: n } => (added, removed, prev, next) = (a, r, *p, *n),
-            What::Attr { name: n, old: v } => {
+            What::Attr { name: n, ns, old: v } => {
                 kind = "attributes";
                 name = vm.string(*n);
+                space = crate::world::opt_text(vm, ns.map(str::to_owned));
                 if let Some(v) = v.filter(|_| with_old) {
                     old = vm.string(v);
                 }
@@ -140,7 +167,7 @@ fn record(vm: &mut Vm, target: NodeId, what: What) -> R<()> {
             ("previousSibling", wrap_opt(vm, prev)),
             ("nextSibling", wrap_opt(vm, next)),
             ("attributeName", name),
-            ("attributeNamespace", Value::NULL),
+            ("attributeNamespace", space),
             ("oldValue", old),
         ];
         for (k, v) in fields {
@@ -150,19 +177,47 @@ fn record(vm: &mut Vm, target: NodeId, what: What) -> R<()> {
         if let Some(p) = obs.pending.iter_mut().find(|p| p.0 == observer) {
             p.2.push(o.into());
         }
-        if !std::mem::replace(&mut obs.queued, true) {
-            drop(obs);
-            let f = vm.native_fn("", 0, deliver);
-            vm.queue_microtask(f.into(), &[]);
-        }
+        drop(obs);
+        notice(vm);
     }
     Ok(())
+}
+
+/// Zamawia mikrozadanie z zapisami.
+fn notice(vm: &mut Vm) {
+    if !std::mem::replace(&mut world(vm).observers.borrow_mut().queued, true) {
+        let f = vm.native_fn("", 0, deliver);
+        vm.queue_microtask(f.into(), &[]);
+    }
+}
+
+/// Węzeł zaraz zniknie z `parent`: obserwujący całe poddrzewo mają go widzieć do końca zadania.
+fn outlive(vm: &mut Vm, n: NodeId, parent: NodeId) {
+    let w = world(vm);
+    let mut o = w.observers.borrow_mut();
+    if !o.list.iter().any(|x| x.subtree) {
+        return;
+    }
+    let mut watch: Vec<Watch> = w.doc(|d| {
+        let up = std::iter::successors(Some(parent), |&n| d.parent(n));
+        let gone = up.filter_map(|n| o.gone.get(&n)).flatten();
+        o.list.iter().filter(|x| x.subtree && (x.node == parent || d.contains(x.node, parent))).chain(gone).cloned().collect()
+    });
+    if !watch.is_empty() {
+        o.gone.entry(n).or_default().append(&mut watch);
+        drop(o);
+        notice(vm);
+    }
 }
 
 /// Mikrozadanie, które oddaje zapisy obserwatorom.
 fn deliver(vm: &mut Vm, _: Args) -> R {
     let w = world(vm);
-    w.observers.borrow_mut().queued = false;
+    {
+        let mut o = w.observers.borrow_mut();
+        o.queued = false;
+        o.gone.clear();
+    }
     let ready: Vec<(ObjId, Value, Vec<Value>)> = w.observers.borrow_mut().pending.iter_mut().filter(|p| !p.2.is_empty()).map(|p| (p.0, p.1, std::mem::take(&mut p.2))).collect();
     for (observer, callback, records) in ready {
         let list = vm.array(records);
@@ -463,6 +518,9 @@ pub(crate) fn replace(vm: &mut Vm, parent: NodeId, node: NodeId, old: NodeId) ->
     if node == old {
         return put(vm, parent, node, before, &[]);
     }
+    if w.doc(|d| d.parent(node).is_some()) {
+        take(vm, node, true)?;
+    }
     take(vm, old, false)?;
     put(vm, parent, node, before, &[old])
 }
@@ -504,6 +562,10 @@ fn put(vm: &mut Vm, parent: NodeId, node: NodeId, before: Option<NodeId>, remove
     let (from, to) = if w.owners.borrow().is_empty() { (NodeId::ROOT, NodeId::ROOT) } else { (w.owner(node), w.owner(parent)) };
     let prev = w.doc(|d| before.map_or(d.last_child(parent), |b| d.prev(b)));
     w.edit(|d| list.iter().for_each(|&n| d.insert_before(parent, n, before)));
+    if w.live.get() {
+        let at = index(vm, list[0]);
+        shift(vm, "insert", &[parent], &[at, list.len()])?;
+    }
     if from != to {
         let mut owners = w.owners.borrow_mut();
         owners.retain(|n, _| !list.contains(n));
@@ -619,6 +681,11 @@ fn take(vm: &mut Vm, n: NodeId, tell: bool) -> R<()> {
             w.owners.borrow_mut().insert(n, o);
         }
     }
+    if w.live.get() {
+        let at = index(vm, n);
+        shift(vm, "remove", &[n, parent], &[at])?;
+    }
+    outlive(vm, n, parent);
     w.edit(|d| d.detach(n));
     if tell {
         record(vm, parent, What::Child { added: &[], removed: &[n], prev, next })?;
@@ -667,12 +734,19 @@ pub(crate) fn set_attr_full(vm: &mut Vm, n: NodeId, ns: Option<&str>, name: &str
     if value.is_some() {
         full(vm)?;
     }
+    // Przestrzeń i nazwa lokalna atrybutu, póki jest na miejscu.
+    let watched = !w.observers.borrow().list.is_empty();
+    let split = || w.doc(|d| d.attrs(n).find(|a| d.names.str(a.0) == name).map(|(k, _)| d.attr_parts(n, k)).map(|(ns, _, local)| (ns.map(str::to_owned), local.to_owned())));
+    let parts = if watched { split() } else { None };
     w.edit(|d| match value {
         Some(v) if ns.is_some() => d.set_attr_ns(n, ns, name, prefix, v),
         Some(v) => d.set_attr(n, name, v),
         None => d.remove_attr(n, name),
     });
-    record(vm, n, What::Attr { name, old: old.as_deref() })?;
+    if watched {
+        let (ns, local) = parts.or_else(split).unwrap_or((None, name.to_owned()));
+        record(vm, n, What::Attr { name: &local, ns: ns.as_deref(), old: old.as_deref() })?;
+    }
     react_attr(vm, n, name, old.as_deref(), value);
     if let Some(kind) = name.strip_prefix("on") {
         events::attr_changed(vm, n, kind);

@@ -11,7 +11,7 @@
     constructor(message = '', name = 'Error') {
       this.#message = `${message}`;
       this.#name = typeof name === 'object' && name ? (name.name === undefined ? 'Error' : `${name.name}`) : `${name}`;
-      Object.defineProperty(this, 'stack', { value: `${this.#name}: ${this.#message}`, writable: true, configurable: true });
+      Object.defineProperty(this, 'stack', { value: `${this.#name}: ${this.#message}\n${new Error().stack.split('\n').slice(2).join('\n')}`, writable: true, configurable: true });
     }
     get name() { return this.#name; }
     get message() { return this.#message; }
@@ -28,6 +28,8 @@
   const own = {};
   class AbortSignal extends EventTarget {
     #aborted = false; #reason; #after = [];
+    /** Dla sygnału z `any`: od czego zależy. Dla zwykłego: co zależy od niego. */
+    #sources = null; #dependent = [];
     constructor(key) {
       if (key !== own) throw new TypeError('Illegal constructor');
       super();
@@ -43,23 +45,30 @@
     }
     static timeout(ms) {
       const s = new AbortSignal(own);
-      setTimeout(() => AbortSignal.fire(s, new DOMException('signal timed out', 'TimeoutError')), ms);
+      setTimeout(() => abortSignal(s, new DOMException('signal timed out', 'TimeoutError')), ms);
       return s;
     }
     static any(signals) {
       const s = new AbortSignal(own);
+      signals = [...signals];
+      if (!signals.every((x) => x instanceof AbortSignal)) throw new TypeError("Failed to execute 'any' on 'AbortSignal': Failed to convert value to 'AbortSignal'.");
       for (const x of signals) {
         if (x.aborted) { s.#aborted = true; s.#reason = x.reason; return s; }
       }
-      for (const x of signals) x.#after.push(() => AbortSignal.fire(s, x.reason));
+      s.#sources = new Set(signals.flatMap((x) => x.#sources ? [...x.#sources] : [x]));
+      for (const x of s.#sources) x.#dependent.push(s);
       return s;
     }
     static fire(s, reason) {
       if (s.#aborted) return;
       s.#aborted = true;
       s.#reason = reason === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : reason;
-      for (const f of s.#after.splice(0)) f();
-      $.fire(s, 'Event', 'abort');
+      const all = [s, ...s.#dependent.splice(0).filter((x) => !x.#aborted)];
+      for (const x of all) { x.#aborted = true; x.#reason = s.#reason; }
+      for (const x of all) {
+        for (const f of x.#after.splice(0)) f();
+        $.fire(x, 'Event', 'abort');
+      }
     }
     static after(s, f) { s.#after.push(f); }
   }

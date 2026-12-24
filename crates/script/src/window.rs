@@ -500,11 +500,18 @@ fn wall(vm: &mut Vm, _: Args) -> R {
     Ok(s.map_or(Value::NULL, |s| vm.string(s)))
 }
 
+/// `$.live(czy)`: od teraz zmiany drzewa mają przesuwać zakresy.
+fn live(vm: &mut Vm, a: Args) -> R {
+    let on = a.at(vm, 0);
+    world(vm).live.set(vm.truthy(on));
+    Ok(Value::UNDEFINED)
+}
+
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
     ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
-    ("rule", 0, style::of_rule), ("supports", 0, style::supports),
+    ("live", 0, live), ("rule", 0, style::of_rule), ("supports", 0, style::supports),
 ];

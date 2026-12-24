@@ -129,6 +129,7 @@
       const time = (m, d) => {
         if (m === undefined || m === null) return d;
         if (typeof m === 'number') return m;
+        if (m in timing) return timing[m] - timing.navigationStart;
         const e = entries.findLast((e) => e.entryType === 'mark' && e.name === `${m}`);
         if (!e) throw err(`Failed to execute 'measure' on 'Performance': The mark '${m}' does not exist.`, 'SyntaxError');
         return e.startTime;

@@ -359,3 +359,23 @@ fn uszkodzone_zrodla() {
     }
 }
 
+
+/// Błędy znalezione na prawdziwych stronach.
+#[test]
+fn przechwycone_this_z_argumentami_i_wzorce() {
+    let src = r#"
+        const wołaj = (f) => f();
+        const obiekt = {
+            argumenty() { return wołaj(() => this.x + arguments.length); },
+            reszta(a, ...r) { return wołaj(() => this.x) + r.length; },
+            obie(...r) { return wołaj(() => this.x + arguments.length) + r.length; },
+            x: 10
+        };
+        let a, b, c, d;
+        ({ a = 1, b, ...c } = { b: 2, z: 3 });
+        const wzorzec = [a, b, c.z];
+        [{ a = 5 }, d] = [{}, 6];
+        [obiekt.argumenty(1, 2), obiekt.reszta(1, 2, 3), obiekt.obie(1, 2, 3), ...wzorzec, a, d].join();
+    "#;
+    check(&[(src, "12,12,16,1,2,3,5,6")]);
+}

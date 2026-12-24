@@ -1313,6 +1313,15 @@ impl<'a> Parser<'a> {
     }
     /// Wyrażenie, które może się jeszcze okazać wzorcem: błędy odkłada `cover_err`.
     fn assign_cover(&mut self) -> PResult<NodeId> {
+        // Odłożony błąd wcześniejszego elementu nie może zepsuć następnego: `({ a = 1, ...b } = c)`.
+        let earlier = std::mem::replace(&mut self.cover_err, NO_POS);
+        let n = self.assign_or_pattern()?;
+        if earlier != NO_POS {
+            self.cover_err = earlier;
+        }
+        Ok(n)
+    }
+    fn assign_or_pattern(&mut self) -> PResult<NodeId> {
         self.guard()?;
         let start = self.tok.start;
         if let Some(known) = self.known

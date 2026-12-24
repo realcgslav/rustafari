@@ -159,7 +159,16 @@ fn data_of(d: &Document, n: NodeId) -> &str {
     if let NodeData::Pi(_) = d.data(n) { t.split_once(' ').map_or("", |s| s.1) } else { t }
 }
 
+/// Podmienia całą treść węzła.
 pub(crate) fn set_data(vm: &mut Vm, n: NodeId, s: &str) -> R<()> {
+    if world(vm).live.get() {
+        let old = units(&world(vm), n).len();
+        mutate::shift(vm, "data", &[n], &[0, old, s.encode_utf16().count()])?;
+    }
+    write_data(vm, n, s)
+}
+
+fn write_data(vm: &mut Vm, n: NodeId, s: &str) -> R<()> {
     let target = world(vm).doc(|d| matches!(d.data(n), NodeData::Pi(_)).then(|| d.text(n).unwrap_or_default().split(' ').next().unwrap_or_default().to_owned()));
     match target {
         Some(t) => mutate::set_text(vm, n, &format!("{t} {s}")),
@@ -279,8 +288,9 @@ fn normalize(vm: &mut Vm, a: Args) -> R {
             mutate::remove(vm, t)?;
         } else if kept.is_some() && before == kept {
             let k = kept.unwrap();
-            let whole = w.doc(|d| d.text(k).unwrap_or_default().to_owned()) + &s;
-            mutate::set_text(vm, k, &whole)?;
+            let old = w.doc(|d| d.text(k).unwrap_or_default().to_owned());
+            mutate::set_text(vm, k, &(old.clone() + &s))?;
+            mutate::shift(vm, "merge", &[t, k], &[old.encode_utf16().count()])?;
             mutate::remove(vm, t)?;
         } else {
             kept = Some(t);
@@ -417,12 +427,12 @@ fn ns_start(d: &Document, n: NodeId) -> Option<NodeId> {
 }
 
 fn find_ns(d: &Document, n: NodeId, prefix: Option<&str>) -> Option<String> {
+    let mut at = ns_start(d, n);
     match prefix {
-        Some("xml") => return Some("http://www.w3.org/XML/1998/namespace".into()),
-        Some("xmlns") => return Some("http://www.w3.org/2000/xmlns/".into()),
+        Some("xml") => return at.map(|_| "http://www.w3.org/XML/1998/namespace".into()),
+        Some("xmlns") => return at.map(|_| "http://www.w3.org/2000/xmlns/".into()),
         _ => {}
     }
-    let mut at = ns_start(d, n);
     while let Some(e) = at {
         let own = d.split_name(e).and_then(|s| s.0);
         if let Some(uri) = d.ns_uri(e).filter(|_| own == prefix) {
@@ -733,14 +743,17 @@ fn substring(vm: &mut Vm, a: Args) -> R {
 /// Podmienia wycinek tekstu.
 fn splice(vm: &mut Vm, n: NodeId, u: &[u16], from: usize, to: usize, new: &str) -> R<()> {
     let s: Vec<u16> = u[..from].iter().copied().chain(new.encode_utf16()).chain(u[to..].iter().copied()).collect();
-    set_data(vm, n, &String::from_utf16_lossy(&s))
+    if world(vm).live.get() {
+        mutate::shift(vm, "data", &[n], &[from, to - from, new.encode_utf16().count()])?;
+    }
+    write_data(vm, n, &String::from_utf16_lossy(&s))
 }
 
 fn append_data(vm: &mut Vm, a: Args) -> R {
     let n = this_node(vm, &a)?;
     let s = arg_text(vm, &a, 0, "appendData")?;
     let old = world(vm).doc(|d| data_of(d, n).to_owned());
-    set_data(vm, n, &(old + &s))?;
+    write_data(vm, n, &(old + &s))?;
     Ok(Value::UNDEFINED)
 }
 
@@ -781,6 +794,7 @@ fn split_text(vm: &mut Vm, a: Args) -> R {
     if let Some(p) = w.doc(|d| d.parent(n)) {
         let next = w.doc(|d| d.next(n));
         mutate::insert(vm, p, new, next)?;
+        mutate::shift(vm, "split", &[n, new], &[from])?;
     }
     splice(vm, n, &u, from, u.len(), "")?;
     Ok(out)

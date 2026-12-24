@@ -27,25 +27,53 @@
     return i;
   };
 
-  // Żywe zakresy muszą przesuwać się po zmianach drzewa. Zamiast śledzić każdą zmianę, poprawiamy punkt przy odczycie:
-  // gdy węzeł wypadł z drzewa, cofa się do najbliższego przodka, a przesunięcie nie wychodzi poza długość.
+  // Zakresy i iteratory, które muszą nadążać za zmianami drzewa. Trzymamy je słabo, a dopóki nie ma żadnego,
+  // Rust nie woła `moved` i zmiany drzewa nic nie kosztują.
+  let live = [], limit = 32;
+  const watch = (o) => {
+    if (live.length >= limit) { live = live.filter((w) => w.deref()); limit = Math.max(32, live.length * 2); }
+    if (live.push(new WeakRef(o)) === 1) $.live(true);
+  };
   class AbstractRange {
     #a; #i; #b; #j;
     constructor(a, i, b, j) { this.#a = a; this.#i = i; this.#b = b; this.#j = j; }
     static set(r, a, i, b, j) { r.#a = a; r.#i = i; r.#b = b; r.#j = j; }
+    /** Przesuwa oba końce funkcją `f(węzeł, przesunięcie)`, która oddaje nowy punkt albo nic. */
+    static shift(r, f) {
+      const p = f(r.#a, r.#i), q = f(r.#b, r.#j);
+      if (p) [r.#a, r.#i] = p;
+      if (q) [r.#b, r.#j] = q;
+      if (p || q) changed(r);
+    }
     get startContainer() { return this.#a; }
-    get startOffset() { return Math.min(this.#i, size(this.#a)); }
+    get startOffset() { return this.#i; }
     get endContainer() { return this.#b; }
-    get endOffset() { return Math.min(this.#j, size(this.#b)); }
-    get collapsed() { return this.#a === this.#b && this.startOffset === this.endOffset; }
+    get endOffset() { return this.#j; }
+    get collapsed() { return this.#a === this.#b && this.#i === this.#j; }
   }
-  const { set } = AbstractRange;
+  const { set, shift } = AbstractRange;
   delete AbstractRange.set;
+  delete AbstractRange.shift;
+  /** Reguły „live range” ze specyfikacji DOM. Usunięcie woła nas jeszcze przed odłączeniem węzła. */
+  const moves = {
+    insert: (p, at, count) => (n, i) => n === p && i > at ? [n, i + count] : null,
+    remove: (x, p, at) => (n, i) => n === p ? i > at ? [n, i - 1] : null : x.contains(n) ? [p, at] : null,
+    data: (x, at, count, len) => (n, i) => n === x && i > at ? [n, i <= at + count ? at : i + len - count] : null,
+    split: (x, fresh, at) => { const p = x.parentNode, k = p && index(x) + 1; return (n, i) => n === x && i > at ? [fresh, i - at] : n === p && i === k ? [n, i + 1] : null; },
+    merge: (x, into, len) => { const p = x.parentNode, k = index(x); return (n, i) => n === x ? [into, i + len] : n === p && i === k ? [into, len] : null; }
+  };
+  const moved = (kind, ...args) => {
+    const f = moves[kind](...args);
+    for (const w of live) {
+      const o = w.deref();
+      if (o instanceof Range) shift(o, f); else if (o && kind === 'remove') skip(o, args[0]);
+    }
+  };
   class StaticRange extends AbstractRange {
     constructor(o) { super(o.startContainer, o.startOffset, o.endContainer, o.endOffset); }
   }
   class Range extends AbstractRange {
-    constructor() { super(document, 0, document, 0); }
+    constructor() { super(document, 0, document, 0); watch(this); }
     get commonAncestorContainer() { let n = this.startContainer; while (!n.contains(this.endContainer)) n = n.parentNode; return n; }
     #put(a, i, b, j) { set(this, a, i, b, j); changed(this); }
     setStart(n, i) {
@@ -67,6 +95,7 @@
     selectNode(n) { const p = this.#parent(n, 'selectNode'), i = index(n); this.#put(p, i, p, i + 1); }
     selectNodeContents(n) { check(n, 0); this.#put(n, 0, n, size(n)); }
     compareBoundaryPoints(how, r) {
+      how &= 0xFFFF;
       if (how > 3) throw err("The comparison method provided must be one of 'START_TO_START', 'START_TO_END', 'END_TO_END', or 'END_TO_START'.", 'NotSupportedError');
       if (this.startContainer.getRootNode() !== r.startContainer.getRootNode()) throw err('The source range is in a different document than this range.', 'WrongDocumentError');
       const mine = how === 0 || how === 3 ? [this.startContainer, this.startOffset] : [this.endContainer, this.endOffset];
@@ -336,7 +365,14 @@
   }
   class NodeIterator extends Walk {
     #at; #before = true;
-    constructor(key, root, show, filter) { super(key, root, show, filter); this.#at = root; }
+    constructor(key, root, show, filter) { super(key, root, show, filter); this.#at = root; watch(this); }
+    static skip(it, gone) {
+      if (!gone.contains(it.#at) || gone.contains(it.root)) return;
+      if (it.#before) { const n = after(gone, it.root); if (n) { it.#at = n; return; } it.#before = false; }
+      let p = gone.previousSibling;
+      if (p) while (p.lastChild) p = p.lastChild;
+      it.#at = p ?? gone.parentNode;
+    }
     get referenceNode() { return this.#at; }
     get pointerBeforeReferenceNode() { return this.#before; }
     #go(forward) {
@@ -359,6 +395,9 @@
     previousNode() { return this.#go(false); }
     detach() {}
   }
+
+  const { skip } = NodeIterator;
+  delete NodeIterator.skip;
 
   // --- DOMParser i XMLSerializer ---
   const kinds = ['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'];
@@ -423,7 +462,7 @@
   const show = (v) => v === undefined ? 0xFFFFFFFF : v >>> 0;
   $.brand(AbstractRange, StaticRange, Range, Selection, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult);
   return {
-    Range, StaticRange, Selection, NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult, selection: new Selection($),
+    Range, StaticRange, Selection, NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult, moved, selection: new Selection($),
     createRange: (doc) => { const r = new Range(); set(r, doc, 0, doc, 0); return r; },
     createTreeWalker: (doc, root, what, f) => new TreeWalker($, node(root, 'createTreeWalker'), show(what), f),
     createNodeIterator: (doc, root, what, f) => new NodeIterator($, node(root, 'createNodeIterator'), show(what), f)

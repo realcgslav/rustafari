@@ -137,6 +137,8 @@ pub struct World {
     pub(crate) made: RefCell<HashSet<PropKey>>,
     /// Czy trwa obsługa kliknięcia lub klawisza. Tylko wtedy strona może otworzyć nową kartę.
     pub(crate) gesture: Cell<bool>,
+    /// Czy strona ma zakresy lub iteratory, które trzeba przesuwać po zmianach drzewa.
+    pub(crate) live: Cell<bool>,
     /// Zdarzenia strony, które poczekają na koniec zadania.
     pub(crate) later: RefCell<Vec<Note>>,
 }
@@ -159,6 +161,7 @@ impl World {
             ifaces: RefCell::default(),
             tags: RefCell::default(),
             selectors: RefCell::default(),
+            live: Cell::default(),
             exports: RefCell::default(),
             keys,
             scripts: RefCell::default(),
