@@ -264,7 +264,7 @@ fn boundary(l: &Layout, id: Id) -> bool {
     // Kształt omijany przez tekst obok zależy od obrazu, a nie tylko od rozmiaru.
     let plain = b.style.rare.shape_outside.is_none();
     // Przeciętego pudełka nie da się podmienić bez ponownego dzielenia całej treści kolumn.
-    b.node.is_some() && plain && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
+    b.node.is_some() && plain && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Column { .. } | Kind::Cell { .. }) && l.isolates(id)
 }
 
 /// `start` to miejsce, od którego leżą w tablicy pudełka nowego fragmentu.
@@ -305,7 +305,9 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         let s = &l.tree.boxes[i].style;
         s.position == Position::Absolute && crate::grid::in_grid(s)
     };
-    if own.iter().any(anchored) {
+    // Zwinięta kolumna zabrała tabeli szerokość, której nie da się już odczytać z pudełka.
+    let shrunk = |&i: &Id| matches!(l.tree.boxes[i].kind, Kind::Column { .. }) && l.tree.boxes[i].style.folded;
+    if own.iter().any(|i| anchored(i) || shrunk(i)) {
         // Linie siatki zna tylko układ jej kontenera.
         return false;
     }
@@ -386,7 +388,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     }
     // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
     l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
-    l.from_end = up(id).find(|&p| l.tree.boxes[p].style.anchors()).is_some_and(|p| l.tree.boxes[p].style.rtl);
+    l.from_end = l.tree.boxes[up(id).find(|&p| l.tree.boxes[p].style.anchors()).unwrap_or(l.tree.root)].style.rtl;
     l.finish_all(new, (0.0, 0.0), area);
     l.restore();
     let b = &l.tree.boxes[new];
