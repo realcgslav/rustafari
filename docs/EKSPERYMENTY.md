@@ -1499,7 +1499,7 @@ Not built. V8 with and without its JIT shows how much there is to win; whether o
 
 ## 92. Live pages next to Chromium: what readers would notice, marked text, and animations that cost a whole core
 
-29 public pages (news, shops, forums, documentation, video, maps, an encyclopedia, government) were opened in our browser and in headless Chromium at 1280x800, also further down, and compared by eye. Differences were sorted by cause. No site has a rule of its own in the engine, nobody logged in and no consent dialog was accepted.
+29 public pages (news, shops, forums, documentation, video, maps, an encyclopedia, government) were chosen and compared by eye with headless Chromium at 1280x800, also further down. Five of them refuse automated browsers and were skipped, two opened in neither browser. Differences were sorted by cause. No site has a rule of its own in the engine, nobody logged in and no consent dialog was accepted.
 
 | Seen on | Cause in the engine | State |
 |---|---|---|
@@ -1535,9 +1535,9 @@ Not built. V8 with and without its JIT shows how much there is to win; whether o
 | Wikipedia, "Polska" | 1,916 | 1,955 |
 | Onet | 5,813 | 6,066 |
 
-**What got worse:** 1 to 2% more instructions, 4% on Onet. Peak memory is the same except for Onet, 95 → 99 MB, and MDN, 32.6 → 33.4 MB. The program is 0.5% larger (28.70 → 28.85 MB, `--profile pomiar`). The causes of these costs were not looked for. 18 tests are newly broken. They passed only because highlights used to be invisible, in the test or in its reference: 11 need `caret-shape`, others `:visited`, which we deliberately never match.
+**What got worse:** 1 to 2% more instructions, 4% on Onet. Peak memory is the same except for Onet, 95 → 99 MB, and MDN, 32.6 → 33.4 MB. The program is 0.5% larger (28.70 → 28.85 MB, `--profile pomiar`). The causes of these costs were not looked for. 18 tests are newly broken. They passed only because highlights used to be invisible, in the test or in its reference: 11 need `caret-shape`, three `:visited`, which we deliberately never match, and four are single cases, such as a selection in uppercase text whose letters change in number.
 
-**What did not work:** `wait` in `--drive` waits for quiet and ignores a number. An hour went into a search field "without suggestions" that only had not been given its 400 ms. `watch SECONDS` lets time pass.
+**What did not work:** `wait` in `--drive` waits for quiet and ignores a number. A search field looked as if it had no suggestions, only because it had not been given its 400 ms. `watch SECONDS` lets time pass.
 
 **What is left:** on the long Wikipedia article any change of layout builds the whole display list again, about 38 ms, and a child added to `<body>` costs 210 to 360 ms. Then typing in its search field drops to a few frames per second for some seconds. Web Workers (the map of OpenStreetMap), streams (the results of MDN's examples), `scroll-snap`, `caret-shape`, and shadows and underlines in `::highlight()` are missing.
 
