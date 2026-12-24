@@ -98,7 +98,7 @@ impl Browser {
         let look = s.dark.map_or(0, |d| 1 + usize::from(d));
         let html = ui::settings(look, s.engine, s.restore, s.zoom, &folder, &data, armed);
         let (top, size) = (self.top(), self.size);
-        let (w, most) = (600.0f32.min(size.0 - 16.0), (size.1 - top - 24.0).max(1.0));
+        let (w, most) = (560.0f32.min(size.0 - 16.0), (size.1 - top - 24.0).max(1.0));
         // A question makes the sheet longer, but nothing may move from under the mouse.
         let held = self.list.as_ref().filter(|_| matches!(&self.popup, Some(Popup { kind: Kind::Settings(_), .. }))).map(|l| l.rect.y0);
         let rect = |h: f32| {
