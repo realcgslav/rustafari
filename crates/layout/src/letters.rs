@@ -193,12 +193,12 @@ mod tests {
             change(&mut out, before.len(), how, lang);
             out.split_off(before.len())
         };
-        use TextTransform::*;
+        use TextTransform::{Capitalize, Lowercase, Uppercase};
         assert_eq!(to("", "ijsland it's 'raz' ǆ", Capitalize, Some("nl-NL")), "IJsland It's 'Raz' ǅ");
-        assert_eq!([to("p", "ass", Capitalize, None), to("e\u{301}", "a", Capitalize, None)], ["ass", "a"]);
+        assert_eq!((&*to("p", "ass", Capitalize, None), &*to("e\u{301}", "a", Capitalize, None)), ("ass", "a"));
         assert_eq!(to("", "καλημέρα Νεράιδα ή ευφυΐα", Uppercase, Some("el")), "ΚΑΛΗΜΕΡΑ ΝΕΡΑΪΔΑ Ή ΕΥΦΥΪΑ");
-        assert_eq!([to("", "iı", Uppercase, Some("tr")), to("", "Iİ", Lowercase, Some("az"))], ["İI", "ıi"]);
+        assert_eq!((&*to("", "iı", Uppercase, Some("tr")), &*to("", "Iİ", Lowercase, Some("az"))), ("İI", "ıi"));
         assert_eq!(to("", "ΟΔΥΣΣΕΥΣ Σ", Lowercase, None), "οδυσσευς σ");
-        assert_eq!([to("", "i\u{307}\u{300}", Uppercase, Some("lt")), to("", "Ì", Lowercase, Some("lt"))], ["I\u{300}", "i\u{307}\u{300}"]);
+        assert_eq!((&*to("", "i\u{307}\u{300}", Uppercase, Some("lt")), &*to("", "Ì", Lowercase, Some("lt"))), ("I\u{300}", "i\u{307}\u{300}"));
     }
 }

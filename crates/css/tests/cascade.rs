@@ -377,7 +377,7 @@ fn jednostki_z_fontu() {
 fn kolejnosc_wartosci_zaleznych() {
     // Kolor, `color-scheme` i `line-height` działają w innych właściwościach bez względu na kolejność w regule.
     let s = style("<p id=t>", "p { background-color: color-mix(in srgb, currentColor, white); height: 2lh; line-height: 30px; color: #000 }");
-    assert_eq!(s.bg_color, Paint::Color(Color::rgb(128, 128, 128)));
+    assert_eq!(s.bg_color.resolve(s.color), Color::rgb(128, 128, 128));
     let s = style("<p id=t>", "p { background-color: light-dark(#fff, #123); color-scheme: dark }");
     assert_eq!(s.bg_color, Paint::Color(Color::rgb(0x11, 0x22, 0x33)));
 }

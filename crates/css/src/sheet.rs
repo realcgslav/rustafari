@@ -662,3 +662,20 @@ pub(crate) fn size_feature(s: &str, units: Units, feature: &dyn Fn(&str) -> Opti
             _ => n[i] == n[i + 1],
         }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zapytania_o_media() {
+        let yes = |q: &str| media(q, (800.0, 600.0));
+        for q in ["", "screen", "not print", "only screen and (width >= 800px)", "not all and (color-gamut: p3)", "(resolution: calc(96dpi))", "(hover) and (not (width < 5px))", "(bzdura) or (width > 1px)", "print, (orientation: landscape)"] {
+            assert!(yes(q), "{q}");
+        }
+        // Zaprzeczenie nieznanego członu dalej jest nieznane, a `and` z `or` bez nawiasów to błąd.
+        for q in ["print", "not screen", "not (bzdura)", "(bzdura) and (width > 1px)", "(width) and (height) or (color)", "(hover: nie)", "not", "or", "(update: none)"] {
+            assert!(!yes(q), "{q}");
+        }
+    }
+}

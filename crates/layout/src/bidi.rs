@@ -374,4 +374,11 @@ mod tests {
         assert!(!needed("Zażółć gęślą jaźń – 123 €"));
         assert!(needed("abc א"));
     }
+
+    #[test]
+    fn kawalki() {
+        assert_eq!(pieces("foo.", true), [(".", true), ("foo", false)]);
+        assert_eq!(pieces("a \u{5D0}\u{5D1}", false), [("a ", false), ("\u{5D0}\u{5D1}", true)]);
+        assert!(pieces("", true).is_empty());
+    }
 }

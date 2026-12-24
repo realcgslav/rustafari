@@ -591,6 +591,7 @@ mod tests {
             ("round(down, 29px, 10px)", 20.0),
             ("calc(mod(17px, 5px) + rem(-17px, 5px) + 1px * pow(2, 3))", 8.0),
             ("min(50%, 30px)", 30.0),
+            ("min(30px, calc(1px / 0))", 30.0),
             ("clamp(10px, 80%, 90px)", 90.0),
             ("max(1px, calc(10% + min(5px, 50%)))", 25.0),
         ] {
@@ -629,13 +630,15 @@ mod tests {
             ("color-mix(in hsl longer hue, red, lime)", rgba(0, 0, 255, 255)),
             // Szary nie ma odcienia, więc bierze go od czerwonego.
             ("color-mix(in hsl, #808080, red)", rgba(191, 64, 64, 255)),
-            ("color-mix(in srgb, currentColor, white)", rgba(128, 128, 128, 255)),
             ("color-mix(in srgb, red 20%, blue 20%)", rgba(128, 0, 128, 102)),
             ("light-dark(red, blue)", rgba(255, 0, 0, 255)),
             ("rgb(none 128 255)", rgba(0, 128, 255, 255)),
         ] {
             assert_eq!(color::parse(&mut cur(s)), want, "{s}");
         }
+        // Wyrażenie z `currentColor` liczy się dopiero przy użyciu, bo kolor bywa inny u każdego, kto je dziedziczy.
+        let late = color::parse(&mut cur("color-mix(in srgb, currentColor, white)")).unwrap();
+        assert_eq!([late.resolve(Color::BLACK), late.resolve(Color::WHITE)], [Color::rgb(128, 128, 128), Color::WHITE]);
     }
 
     #[test]

@@ -642,3 +642,34 @@ fn siatka_statycznie_i_procenty() {
         &[("a", [0., 0., 100., 30.])],
     );
 }
+
+#[test]
+fn tabele_z_podpisem_i_kolumny() {
+    // Podpis stoi nad siatką tabeli i nie liczy się do `min-height`, które rozciąga wiersze.
+    check(
+        "<table id=t style='border-spacing:0;min-height:100px'><caption id=c>x</caption><tr id=r><td style='padding:0;width:50px'>x</table>",
+        &[("t", [0., 20., 50., 100.]), ("c", [0., 0., 50., 20.]), ("r", [0., 20., 50., 100.])],
+    );
+}
+
+#[test]
+fn starszy_flex_i_strona_bez_doctype() {
+    check(
+        "<div style='display:-webkit-box;width:300px'><div id=a style='-webkit-box-flex:1'></div><div id=b style='-webkit-box-flex:2;height:10px'></div></div>",
+        &[("a", [0., 0., 100., 10.]), ("b", [100., 0., 200., 10.])],
+    );
+    // Bez doctype `body` wypełnia okno, a procent wysokości przechodzi przez pudełka bez wysokości.
+    check_page("<div><div id=a style='height:50%'></div></div>", &[("a", [0., 0., 800., 300.])]);
+}
+
+#[test]
+fn punkty_listy_w_wierszu() {
+    // Punkt `inline flow-root` stoi w wierszu, a znacznik obok niego nie zajmuje miejsca.
+    check(
+        "<style>i{display:inline flow-root list-item;width:30px;height:10px}</style><div style='font-size:0;line-height:0'><i id=a></i><i id=b></i></div>",
+        &[("a", [0., 0., 30., 10.]), ("b", [30., 0., 30., 10.])],
+    );
+    // Punkt listy z `::before` dostaje znacznik, a zwykły `::before` nie.
+    let (_, tree) = page("<style>p::before{content:'x';display:list-item}b::before{content:'y'}</style><p></p><b></b>");
+    assert_eq!(tree.boxes.iter().filter(|b| b.marker.is_some()).count(), 1);
+}
