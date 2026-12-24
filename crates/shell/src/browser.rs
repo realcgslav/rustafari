@@ -2,7 +2,8 @@
 
 use crate::{
     popup::{Popup, Section},
-    store::Store,
+    settings::Settings,
+    store::{Open, Store},
     system::{self, Dirs},
     touchpad::Touchpad,
     ui::{self, Look},
@@ -31,7 +32,6 @@ const BLINK: Duration = Duration::from_millis(530);
 const STEP: Duration = Duration::from_millis(250);
 /// Tyle plików strona może pobrać, zanim użytkownik znów czegoś dotknie.
 const FILES: u32 = 10;
-const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
 
 struct Entry {
     request: Request,
@@ -67,6 +67,8 @@ pub struct Tab {
     files: u32,
     /// Address of the page's icon and the icon itself, once it is here.
     icon: Option<(String, Option<String>)>,
+    /// Title of a tab from the last time that nobody has looked at yet. Its page is fetched when it is shown.
+    later: Option<String>,
 }
 
 impl Tab {
@@ -76,6 +78,7 @@ impl Tab {
             (Some(_), Some(p)) if self.by_page => p.url.to_string(),
             (Some(u), _) => u.to_string(),
             (None, Some(p)) => p.url.to_string(),
+            _ if self.later.is_some() => self.history[self.at].request.url.to_string(),
             _ => String::new(),
         }
     }
@@ -83,14 +86,15 @@ impl Tab {
     pub fn title(&self) -> String {
         match (&self.page, &self.pending) {
             (Some(p), _) if !p.title.is_empty() => p.title.clone(),
-            (None, None) => "New tab".into(),
+            (None, None) if self.later.as_ref().is_some_and(|t| !t.is_empty()) => self.later.clone().unwrap_or_default(),
+            (None, None) if self.later.is_none() => "New tab".into(),
             _ => self.url(),
         }
     }
 
     /// Nothing is open here and nothing is on its way.
     fn blank(&self) -> bool {
-        self.page.is_none() && self.pending.is_none()
+        self.page.is_none() && self.pending.is_none() && self.later.is_none()
     }
 
     fn loading(&self) -> bool {
@@ -146,6 +150,7 @@ pub enum Want {
 
 pub struct Browser {
     pub loader: Loader,
+    pub settings: Settings,
     pub store: Store,
     pub fonts: Fonts,
     glyphs: Glyphs,
@@ -299,8 +304,10 @@ fn empty(id: Option<&str>) -> bool {
 
 impl Browser {
     pub fn new(loader: Loader, dirs: Dirs) -> Browser {
+        let mut store = Store::new(dirs.data.clone(), loader.client());
         let mut b = Browser {
-            store: Store::new(dirs.data.clone(), loader.client()),
+            settings: store.settings(),
+            store,
             loader,
             fonts: Fonts::system(),
             glyphs: Glyphs::default(),
@@ -354,11 +361,77 @@ impl Browser {
             flooded: false,
             covered: false,
         };
+        if let Some(d) = &b.settings.downloads {
+            b.dirs.downloads = Some(d.clone());
+        }
         if let Some(d) = &b.dirs.downloads {
             b.loader.save_in(d.clone());
         }
         b.new_tab(None, true);
         b
+    }
+
+    /// Address of the chosen search engine, up to the query.
+    pub fn engine(&self) -> &'static str {
+        ui::ENGINES[self.settings.engine].1
+    }
+
+    /// Puts the changed settings to work without a restart.
+    pub fn apply(&mut self, old: &Settings) {
+        let new = self.settings.clone();
+        if new.dark != old.dark {
+            self.recolor(system::dark());
+        }
+        if new.downloads != old.downloads
+            && let Some(d) = new.downloads
+        {
+            self.loader.save_in(d.clone());
+            self.dirs.downloads = Some(d);
+        }
+        // Pages that someone zoomed on their own stay as they are.
+        self.tabs.iter_mut().filter(|t| t.zoom == old.zoom).for_each(|t| t.zoom = new.zoom);
+        if old.restore && !new.restore {
+            self.store.keep_tabs(&[]);
+        }
+        self.keep_tabs();
+        self.stale = [true; 2];
+    }
+
+    /// Brings back the tabs from the last time, if the user wants them. Only the one in front is fetched.
+    pub fn restore(&mut self) {
+        // A second window starts empty, otherwise every tab would be open twice.
+        if !self.settings.restore || !self.store.claim_tabs() {
+            return;
+        }
+        let tabs: Vec<(Open, Url)> = self.store.tabs().into_iter().filter_map(|o| Some((Url::parse(&o.url)?, o))).map(|(u, o)| (o, u)).collect();
+        if tabs.is_empty() {
+            return;
+        }
+        let front = tabs.iter().position(|t| t.0.front).unwrap_or(0);
+        for (open, url) in tabs {
+            self.new_tab(None, false);
+            if let Some(t) = self.tabs.last_mut() {
+                (t.history, t.later) = (vec![Entry { request: url.into(), scroll: open.scroll, doc: 0 }], Some(open.title));
+            }
+        }
+        // The empty tab every window begins with.
+        self.tabs.remove(0);
+        self.at = front;
+        self.switch(front);
+    }
+
+    /// Notes down the open tabs, so that they are not lost even if the computer loses power.
+    fn keep_tabs(&mut self) {
+        if !self.settings.restore || !self.store.claim_tabs() {
+            return;
+        }
+        let open = |(i, t): (usize, &Tab)| {
+            let e = t.history.get(t.at).filter(|_| !t.blank())?;
+            let scroll = t.page.as_ref().filter(|_| t.pending.is_none()).map_or(e.scroll, Page::scroll_y);
+            Some(Open { url: t.url(), title: t.title(), scroll, front: i == self.at })
+        };
+        let tabs: Vec<Open> = self.tabs.iter().enumerate().filter_map(open).collect();
+        self.store.keep_tabs(&tabs);
     }
 
     pub fn tab(&self) -> &Tab {
@@ -407,8 +480,9 @@ impl Browser {
         self.close_list();
     }
 
-    /// Follows the system's light or dark colours, here and on every page.
-    pub fn recolor(&mut self, dark: bool) {
+    /// Follows the system's light or dark colours, here and on every page, unless the user has chosen others.
+    pub fn recolor(&mut self, system: bool) {
+        let dark = self.settings.dark.unwrap_or(system);
         if rf_css::sheet::DARK.swap(dark, std::sync::atomic::Ordering::Relaxed) == dark {
             return;
         }
@@ -429,7 +503,7 @@ impl Browser {
 
     pub fn new_tab(&mut self, request: Option<Request>, show: bool) {
         (self.turn, self.held) = (self.turn + 1, None);
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None };
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, later: None };
         // Karta z odnośnika staje zaraz za tą, z której powstała.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
@@ -450,6 +524,9 @@ impl Browser {
         self.at = to;
         let tab = &mut self.tabs[to];
         (tab.hidden, tab.due) = (None, None);
+        if self.tab().later.is_some() {
+            self.load(to);
+        }
         self.set_focus(if self.tab().blank() { Focus::Field } else { Focus::Page });
     }
 
@@ -471,7 +548,8 @@ impl Browser {
         self.loader.cancel(tab.turn);
         tab.page.iter().for_each(|p| self.loader.cancel(p.id()));
         rf_engine::forget_tab(tab.id);
-        self.closed.extend(tab.page.map(|p| p.url));
+        let kept = tab.later.as_ref().and_then(|_| tab.history.first()).map(|e| e.request.url.clone());
+        self.closed.extend(tab.page.map(|p| p.url).or(kept));
         if self.tabs.is_empty() {
             self.quit = true;
             return self.new_tab(None, true);
@@ -480,6 +558,7 @@ impl Browser {
         let same = i != self.at;
         self.at = to;
         if same { self.stale = [true; 2] } else { self.switch(to) }
+        self.keep_tabs();
         system::trim_memory();
     }
 
@@ -547,6 +626,7 @@ impl Browser {
         // Dotychczasowa strona jest widoczna aż do nadejścia nowej.
         t.page.iter_mut().for_each(Page::detach);
         (t.turn, t.refresh, t.by_page, t.fresh) = (self.turn, None, false, true);
+        t.later = None;
         let e = &mut t.history[t.at];
         e.doc = self.turn;
         t.pending = Some(e.request.url.clone());
@@ -757,7 +837,7 @@ impl Browser {
                 // A page that couldn't be opened is replaced by an explanation with a way out.
                 let e = match e {
                     Event { page, done: Done::Document(Err(why)) } => {
-                        let body = ui::failed(&url, &why).into_bytes().into();
+                        let body = ui::failed(&url, &why, ui::ENGINES[self.settings.engine].1).into_bytes().into();
                         let headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
                         Event { page, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
                     }
@@ -793,6 +873,7 @@ impl Browser {
                     self.loader.cancel(old.id());
                     system::trim_memory();
                 }
+                self.keep_tabs();
             } else if let Some(p) = &mut t.page {
                 // Obraz rozkodowany na zapas nie wymaga nowej klatki.
                 let changed = p.accept(e, &self.loader);
@@ -1004,14 +1085,14 @@ impl Browser {
             forward: t.at + 1 < t.history.len(),
             // Steps rather than a moving bar: an idle wait must not cost a frame.
             loading: t.loading().then(|| if t.pending.is_some() { 0.15 } else if t.page.as_ref().is_some_and(Page::ready) { 0.7 } else { 0.4 }),
-            zoom: self.zoomed(),
+            zoom: Some(self.zoomed()).filter(|z| *z != self.settings.zoom),
             marked,
             files: (!self.files.is_empty()).then(|| self.portion()),
             tabs: self.tabs.iter().zip(&titles).map(|(t, title)| ui::Tab {
                 id: t.id,
                 title,
                 icon: t.icon.as_ref().and_then(|i| i.1.as_deref()),
-                host: t.page.as_ref().map(|p| p.url.host.trim_start_matches("www.").to_owned()).unwrap_or_default(),
+                host: t.page.as_ref().map(|p| &p.url).or_else(|| Some(&t.history.first().filter(|_| t.later.is_some())?.request.url)).map(|u| u.host.trim_start_matches("www.").to_owned()).unwrap_or_default(),
                 loading: t.loading(),
                 blank: t.blank(),
             }).collect(),
@@ -1144,9 +1225,9 @@ impl Browser {
         self.close_list();
         let z = self.tab().zoom;
         let to = match step {
-            0 => Some(1.0),
-            1 => ZOOMS.into_iter().find(|&v| v > z + 0.001),
-            _ => ZOOMS.into_iter().rev().find(|&v| v < z - 0.001),
+            0 => Some(self.settings.zoom),
+            1 => ui::ZOOMS.into_iter().find(|&v| v > z + 0.001),
+            _ => ui::ZOOMS.into_iter().rev().find(|&v| v < z - 0.001),
         };
         if let Some(to) = to {
             let t = self.tab_mut();
@@ -1176,7 +1257,7 @@ impl Browser {
         let (zoom, at) = (self.tab().zoom, (self.mouse.0, self.mouse.1 - self.top()));
         let Some(p) = self.page_mut() else { return };
         let (k, at) = p.loupe.unwrap_or((1.0, (at.0 / zoom, at.1 / zoom)));
-        p.loupe = Some(((k * (-dy / 250.0).exp()).clamp(ZOOMS[0] / zoom, ZOOMS[ZOOMS.len() - 1] / zoom), at));
+        p.loupe = Some(((k * (-dy / 250.0).exp()).clamp(ui::ZOOMS[0] / zoom, ui::ZOOMS[ui::ZOOMS.len() - 1] / zoom), at));
         self.pinched = Some(Instant::now() + PAUSE);
         self.stale = [true; 2];
     }
@@ -1641,6 +1722,7 @@ impl Browser {
                 ("o", true) => self.toggle_panel(Section::Marks),
                 ("j", _) => self.toggle_panel(Section::Files),
                 ("h", _) => self.toggle_panel(Section::History),
+                (",", _) => self.toggle_settings(),
                 ("c" | "x", _) => {
                     let Some(p) = self.focused_page() else { return true };
                     let text = p.selected_text();
@@ -1726,7 +1808,7 @@ impl Browser {
         match key {
             Key::Enter => {
                 let text = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();
-                if let Some(u) = ui::address(&text) {
+                if let Some(u) = ui::address(&text, self.engine()) {
                     if mods.alt { self.new_tab(Some(u.into()), true) } else { self.open(u.into()) }
                 }
             }
@@ -2054,6 +2136,7 @@ impl Browser {
         while self.running() > 0 && start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(5));
         }
+        self.keep_tabs();
         self.store.finish(self.loader.client());
     }
 

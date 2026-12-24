@@ -110,7 +110,8 @@ pub struct Look<'a> {
     pub forward: bool,
     /// How much of the page is here, from 0 to 1, while it loads.
     pub loading: Option<f32>,
-    pub zoom: f32,
+    /// The zoom, when it is not the usual one.
+    pub zoom: Option<f32>,
     /// Whether the page is bookmarked. An empty tab has no star.
     pub marked: Option<bool>,
     /// Whether anything was downloaded, and how far the running downloads are.
@@ -187,7 +188,7 @@ pub fn bar(l: &Look) -> String {
         } else {
             button("back", BACK, l.back) + &button("forward", FORWARD, l.forward) + &button("reload", if l.loading.is_some() { CROSS } else { RELOAD }, true)
         },
-        if l.zoom == 1.0 { String::new() } else { format!("<div id=zoom>{:.0}%</div>", l.zoom * 100.0) },
+        l.zoom.map(|z| format!("<div id=zoom>{:.0}%</div>", z * 100.0)).unwrap_or_default(),
         button("books", MENU, true),
         if strip { "" } else { &plus },
         if strip { "" } else { &quit },
@@ -410,6 +411,56 @@ pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], e
     )
 }
 
+/// A kind of data that the settings can delete.
+pub struct Data {
+    pub id: &'static str,
+    pub title: &'static str,
+    /// How much of it there is.
+    pub now: String,
+    /// What exactly goes and what stays.
+    pub ask: String,
+    pub act: &'static str,
+}
+
+/// The sheet with settings. A choice is a groove with a lock in it, as everywhere: the solid pill is the current one.
+#[allow(clippy::too_many_arguments)]
+pub fn settings(look: usize, engine: usize, restore: bool, zoom: f32, folder: &str, data: &[Data], armed: Option<&str>) -> String {
+    let choice = |id: &str, names: &[&str], at: usize| {
+        let one = |(i, n): (usize, &&str)| format!("<button id={id}{i}{}>{n}</button>", if i == at { " class=on" } else { "" });
+        format!("<div class=c>{}</div>", names.iter().enumerate().map(one).collect::<String>())
+    };
+    let row = |title: &str, now: &str, control: &str| format!("<div class=r><div class=l>{title}{}</div>{control}</div>", if now.is_empty() { String::new() } else { format!("<div class=u>{}</div>", escape(now)) });
+    let engines: Vec<&str> = ENGINES.iter().map(|e| e.0).collect();
+    let steps = format!("<div class=c><button id=less aria-label=Smaller>{}</button><div id=size>{:.0}%</div><button id=more aria-label=Bigger>{}</button></div>", icon("M3.5 8h9"), zoom * 100.0, icon(PLUS));
+    let clear = |d: &Data| {
+        if armed == Some(d.id) {
+            // The question stands where the button was, and the way out comes first.
+            return format!("<div class='r ask'><div class=l>{}<div class=u>{}</div></div><div class=c2><button id=keep>Keep</button><button class=sure id={}>{}</button></div></div>", d.title, escape(&d.ask), d.id, d.act);
+        }
+        row(d.title, &d.now, &format!("<button class=plain id={}>Delete…</button>", d.id))
+    };
+    format!(
+        "{BASE}{POPUP}
+        body {{ height: calc(100vh - 2px); overflow-y: auto }} #all {{ padding: 20px 24px 14px }}
+        #top {{ display: flex; align-items: center; margin-bottom: 8px }} h1 {{ flex: 1; margin: 0; font-size: 20px; font-weight: 600 }} #done {{ width: 32px; height: 32px; padding: 0; justify-content: center; margin-right: -8px }}
+        .r {{ display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; min-height: 58px; padding: 10px 0; border-top: 1px solid var(--line) }} .r.first {{ border: 0 }}
+        .l {{ flex: 1; min-width: 130px; font-weight: 600 }} .u {{ font-weight: 400; font-size: 13px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere }}
+        .c {{ flex: none; display: flex; align-items: center; padding: 3px; border-radius: 18px; background: var(--soft) }} .c button:hover {{ background: var(--line) }}
+        .c .on, .c .on:hover {{ background: var(--ink); color: var(--paper) }} #size {{ width: 48px; text-align: center; font-size: 13px }} #less, #more {{ padding: 0; width: 30px; justify-content: center }}
+        .plain {{ background: var(--soft); color: var(--ink) }} .plain:hover {{ background: var(--line) }}
+        .ask {{ flex-direction: column; align-items: stretch }} .ask .u {{ color: var(--ink); font-size: 14px; line-height: 20px; margin-top: 2px }} .c2 {{ display: flex; justify-content: flex-end; gap: 6px }}
+        #keep {{ background: var(--ink); color: var(--paper) }} .sure {{ color: var(--alert); outline: 2px solid var(--alert); outline-offset: -2px; font-weight: 600 }}
+        </style><body><div id=all><div id=top><h1>Settings</h1><button id=done aria-label=Close>{}</button></div>{}{}{}{}{}{}</div>",
+        icon(CROSS),
+        row("Appearance", "", &choice("look", &["System", "Light", "Dark"], look)).replacen("class=r", "class='r first'", 1),
+        row("Search with", "", &choice("engine", &engines, engine)),
+        row("Start with", "", &choice("start", &["Start page", "Last tabs"], usize::from(restore))),
+        row("Page zoom", "", &steps),
+        row("Downloads", folder, "<button class=plain id=folder>Change…</button>"),
+        data.iter().map(clear).collect::<String>()
+    )
+}
+
 pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// Name of a day counted from the start of 1970.
@@ -435,7 +486,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 /// Takes the place of a page that couldn't be opened. `why` comes from the network code.
-pub fn failed(url: &Url, why: &str) -> String {
+pub fn failed(url: &Url, why: &str, engine: &str) -> String {
     let low = why.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     let (title, text, search) = match () {
@@ -446,7 +497,7 @@ pub fn failed(url: &Url, why: &str) -> String {
         _ if has(&["certificate", "tls", "handshake"]) => ("This connection can't be trusted", "The site couldn't prove that it is what it claims to be, so nothing was sent to it.", false),
         _ => ("This page can't be opened", "The connection broke before the page arrived.", false),
     };
-    let mut query = String::from(ENGINE);
+    let mut query = String::from(engine);
     urlencode(&url.host, &mut query);
     let search = if search { format!("<a class=second href='{query}'>Search for {}</a>", escape(&url.host)) } else { String::new() };
     trouble(title, text, url, &format!("{search}<details><summary>Details</summary><div>{}</div><div>{}</div></details>", escape(&url.to_string()), escape(why)))
@@ -486,11 +537,19 @@ pub fn page(html: &str) -> Page {
     Page::from_html(Url::parse("about:ui").expect("a constant address"), html)
 }
 
-/// The search engine's address, up to the query.
-pub const ENGINE: &str = "https://html.duckduckgo.com/html/?q=";
+/// Search engines: the name and the address up to the query. The first one is the default.
+pub const ENGINES: [(&str, &str); 4] = [
+    ("DuckDuckGo", "https://html.duckduckgo.com/html/?q="),
+    ("Google", "https://www.google.com/search?q="),
+    ("Brave", "https://search.brave.com/search?q="),
+    ("Bing", "https://www.bing.com/search?q="),
+];
 
-/// Turns typed text into an address or a search.
-pub fn address(s: &str) -> Option<Url> {
+/// The steps of the zoom.
+pub const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
+
+/// Turns typed text into an address or a search with `engine`.
+pub fn address(s: &str, engine: &str) -> Option<Url> {
     let s = s.trim();
     if s.is_empty() {
         return None;
@@ -507,12 +566,12 @@ pub fn address(s: &str) -> Option<Url> {
         let local = name == "localhost" || name.parse::<std::net::Ipv4Addr>().is_ok();
         return Url::parse(&format!("{}://{s}", if local { "http" } else { "https" }));
     }
-    search(s)
+    search(s, engine)
 }
 
 /// The search engine's answer to `text`.
-pub fn search(text: &str) -> Option<Url> {
-    let mut query = String::from(ENGINE);
+pub fn search(text: &str, engine: &str) -> Option<Url> {
+    let mut query = String::from(engine);
     urlencode(text.trim(), &mut query);
     Url::parse(&query)
 }
@@ -531,7 +590,7 @@ mod tests {
             ("rust", "https://html.duckduckgo.com/html/?q=rust"),
             ("/tmp/a.html", "file:///tmp/a.html"),
         ] {
-            assert_eq!(address(text).unwrap().to_string(), want);
+            assert_eq!(address(text, ENGINES[0].1).unwrap().to_string(), want);
         }
     }
 }

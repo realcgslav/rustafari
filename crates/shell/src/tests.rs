@@ -654,6 +654,49 @@ fn data_survives_closing() {
 }
 
 #[test]
+fn settings_work_at_once_and_next_time() {
+    let place = Place::new("settings");
+    let (base, _) = server();
+    let mut d = place.driver();
+    d.browser.restore();
+    run(&mut d, &format!("open {base}/\nwait\nkey Ctrl+,\nclick #start1\nclick #engine1\nclick #more\nclick #look1"));
+    assert_eq!(d.browser.tab().zoom, 1.1, "an open page follows the usual zoom");
+    // The system's colours no longer matter.
+    d.browser.recolor(true);
+    assert!(!rf_css::sheet::dark());
+    // A folder chosen from the list.
+    std::fs::create_dir_all(place.0.join("dom/files")).unwrap();
+    run(&mut d, &format!("click #folder\npaste {}\nkey Enter\nclick #ok", place.0.join("dom/files").display()));
+    assert_eq!(d.browser.settings.downloads, Some(place.0.join("dom/files")));
+    // Deleting asks first, and backing out deletes nothing.
+    run(&mut d, "click #wipe\nclick #keep");
+    assert!(!d.browser.store.past().is_empty());
+    run(&mut d, "click #wipe\nclick #wipe\nkey Escape");
+    assert!(d.browser.store.past().is_empty());
+
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/wynik?a=1\nwait\nkey Ctrl+1"));
+    let mut second = place.driver();
+    second.browser.restore();
+    assert_eq!((second.browser.tabs.len(), second.browser.page().is_none()), (1, true), "the tabs belong to the first window");
+    second.browser.finish();
+    d.browser.finish();
+    drop(d);
+
+    let mut d = place.driver();
+    d.browser.restore();
+    run(&mut d, "wait");
+    assert_eq!(d.browser.settings.engine, 1);
+    assert_eq!((d.browser.tabs.len(), url(&d), d.browser.tab().zoom), (2, format!("{base}/"), 1.1));
+    assert!(d.browser.tabs[1].page.is_none(), "a tab nobody has looked at is not fetched");
+    run(&mut d, "key Ctrl+2\nwait");
+    assert_eq!(url(&d), format!("{base}/wynik?a=1"));
+    // Whoever turns it off leaves no trace of the tabs.
+    run(&mut d, "key Ctrl+,\nclick #start0");
+    d.browser.finish();
+    assert_eq!(std::fs::read_to_string(place.0.join("dane/tabs")).unwrap(), "");
+}
+
+#[test]
 fn downloading_files() {
     let ((base, _), place) = (server(), Place::new("pliki"));
     let files = || {
@@ -717,7 +760,8 @@ fn cancelled_downloads_and_abuse() {
     assert!(d.browser.files.is_empty());
     // Odpowiedź z błędem nie udaje pliku, a strona nie zasypie dysku.
     run(&mut d, "key Escape\njs wiele(50)\nwait");
-    assert_eq!(count(), 10);
+    // Threads that were already writing the surplus need a moment to clean up.
+    until(&mut d, &|_| count() == 10);
     run(&mut d, "click #powolny");
     // Okno jeszcze nie wie o tym pobraniu, gdy program się kończy.
     while count() == 10 {
@@ -1014,7 +1058,7 @@ fn waiting_for_a_sheet_draws_nothing() {
     let (mut d, _, _) = open("/dalej");
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let page = format!("data:text/html,<!doctype html><link rel=stylesheet href=http://{}/a.css><p>text<script>1</script>", silent.local_addr().unwrap());
-    d.browser.open(ui::address(&page).unwrap().into());
+    d.browser.open(ui::address(&page, ui::ENGINES[0].1).unwrap().into());
     let mut drawn = 0;
     for _ in 0..200 {
         d.browser.tick(Instant::now());

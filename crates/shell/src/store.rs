@@ -3,7 +3,7 @@
 //! Every file is a list of lines with tab-separated fields. Several windows share the same files, so each one applies
 //! only its own changes, under a common lock. A background thread does the writing.
 
-use crate::system;
+use crate::{settings::Settings, system};
 use rf_net::{Changes, Client, Url, date, record};
 use std::{
     collections::HashMap,
@@ -23,6 +23,8 @@ const MOST: usize = 10_000;
 const COOKIES: &str = "cookies";
 const HISTORY: &str = "history";
 const MARKS: &str = "bookmarks";
+const SETTINGS: &str = "settings";
+const TABS: &str = "tabs";
 
 /// A page from the history, or a bookmark.
 #[derive(Clone, PartialEq, Debug)]
@@ -43,6 +45,27 @@ impl Site {
     fn from_line(line: &str) -> Option<Site> {
         let [url, title, time, count] = <[String; 4]>::try_from(record::fields(line)).ok()?;
         Some(Site { url, title, time: time.parse().ok()?, count: count.parse().ok()? }).filter(|s| !s.url.is_empty())
+    }
+}
+
+/// An open tab, as it comes back at the next start.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Open {
+    pub url: String,
+    pub title: String,
+    pub scroll: f32,
+    /// Whether this is the one on the screen.
+    pub front: bool,
+}
+
+impl Open {
+    fn line(&self) -> String {
+        record::line(&[&self.url, &self.title, &format!("{:.0}", self.scroll), if self.front { "1" } else { "0" }]) + "\n"
+    }
+
+    fn from_line(line: &str) -> Option<Open> {
+        let [url, title, scroll, front] = <[String; 4]>::try_from(record::fields(line)).ok()?;
+        Some(Open { url, title, scroll: scroll.parse().ok()?, front: front == "1" })
     }
 }
 
@@ -106,11 +129,14 @@ struct Todo {
     visits: Vec<Site>,
     /// An address and its bookmark; `None` removes it.
     marks: Vec<(String, Option<Site>)>,
+    /// The whole new content of a file.
+    settings: Option<String>,
+    tabs: Option<String>,
 }
 
 impl Todo {
     fn is_empty(&self) -> bool {
-        self.cookies.is_none() && self.gone.is_empty() && !self.wiped && !self.compact && self.visits.is_empty() && self.marks.is_empty()
+        self.cookies.is_none() && self.gone.is_empty() && !self.wiped && !self.compact && self.visits.is_empty() && self.marks.is_empty() && self.settings.is_none() && self.tabs.is_none()
     }
 
     fn forget(&mut self, url: &str) {
@@ -133,6 +159,8 @@ impl Todo {
         self.compact |= later.compact;
         self.visits.extend(later.visits);
         self.marks.extend(later.marks);
+        self.settings = later.settings.or(self.settings.take());
+        self.tabs = later.tabs.or(self.tabs.take());
         match (&mut self.cookies, later.cookies) {
             (Some(a), Some(b)) => a.join(b),
             (a, b) => *a = a.take().or(b),
@@ -161,6 +189,11 @@ impl Todo {
             let mut f = system::private_file().append(true).open(&history)?;
             let text: String = self.visits.iter().map(Site::line).collect();
             f.write_all(format!("{}{text}", if ends_whole(&history) { "" } else { "\n" }).as_bytes())?;
+        }
+        for (name, text) in [(SETTINGS, &self.settings), (TABS, &self.tabs)] {
+            if let Some(t) = text {
+                update(&dir.join(name), |_| t.clone())?;
+            }
         }
         if !self.marks.is_empty() {
             update(&dir.join(MARKS), |old| {
@@ -204,6 +237,8 @@ pub struct Store {
     marks: Option<Vec<Site>>,
     /// The history, only while someone types in the address bar or browses it.
     past: Option<Vec<Site>>,
+    /// The lock that makes the open tabs this window's to remember.
+    own: Option<File>,
 }
 
 impl Store {
@@ -331,6 +366,48 @@ impl Store {
         self.marks.iter_mut().for_each(|m| change(m, std::slice::from_ref(&one)));
         self.change(|t| t.marks.push(one));
         self.save_now();
+    }
+
+    // --- Settings and tabs ---
+
+    /// The newest content of a small file, saved or still waiting to be.
+    fn text(&mut self, name: &str, waiting: impl Fn(&Todo) -> Option<String>) -> String {
+        self.join_worker();
+        let waiting = waiting(&self.todo.lock().unwrap());
+        waiting.or_else(|| read(&self.dir.as_ref()?.join(name)).ok()).unwrap_or_default()
+    }
+
+    pub fn settings(&mut self) -> Settings {
+        Settings::read(&self.text(SETTINGS, |t| t.settings.clone()))
+    }
+
+    pub fn set(&mut self, s: &Settings) {
+        self.change(|t| t.settings = Some(s.lines()));
+        self.save_now();
+    }
+
+    /// Whether the open tabs are this window's to remember. The first window that asks has them until it closes.
+    pub fn claim_tabs(&mut self) -> bool {
+        if self.own.is_none() {
+            let file = self.dir.as_ref().and_then(|d| {
+                // The very first change of a setting comes before the folder exists.
+                system::private_dir(d).ok()?;
+                system::private_file().write(true).truncate(false).open(d.join("window")).ok()
+            });
+            self.own = file.filter(|f| f.try_lock().is_ok());
+        }
+        self.own.is_some()
+    }
+
+    /// Tabs from the last time.
+    pub fn tabs(&mut self) -> Vec<Open> {
+        self.text(TABS, |t| t.tabs.clone()).lines().filter_map(Open::from_line).collect()
+    }
+
+    /// Remembers the open tabs, or with none of them forgets the old ones.
+    pub fn keep_tabs(&mut self, tabs: &[Open]) {
+        let text: String = tabs.iter().map(Open::line).collect();
+        self.change(|t| t.tabs = Some(text));
     }
 
     // --- Saving ---

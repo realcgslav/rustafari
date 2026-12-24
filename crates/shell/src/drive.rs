@@ -164,7 +164,7 @@ impl Driver {
         match cmd {
             "" | "#" => {}
             "open" => {
-                self.browser.open(ui::address(rest).ok_or("bad address")?.into());
+                self.browser.open(ui::address(rest, self.browser.engine()).ok_or("bad address")?.into());
                 self.wait()?;
             }
             "wait" => self.wait()?,
