@@ -1148,7 +1148,7 @@ impl Layout<'_> {
                 continue;
             }
             let mark = self.block_ellipsis(id).map(|t| self.phrase(&t, &plain, *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false)));
-            let reserve = mark.as_ref().map_or(0.0, Slice::width);
+            let reserve = self.reserve(mark.as_ref().map_or(0.0, Slice::width));
             // Założona wysokość wiersza. Gdy wyższy wiersz trafia na węższe miejsce, układamy go jeszcze raz.
             let (tall, again, locked) = higher.take().unwrap_or((min_line, false, false));
             let start = (floats.len(), open.clone());
@@ -1561,6 +1561,7 @@ impl Layout<'_> {
             None => None,
         };
         let reserve = kept.and(style.rare.block_ellipsis.as_deref()).map_or(0.0, |t| self.phrase(t, &style, style.rtl).width());
+        let reserve = self.reserve(reserve);
         // Szerokość, odstęp na końcu i czy wolno złamać przed kawałkiem.
         let mut units: Vec<(f32, f32, bool)> = Vec::with_capacity(pieces.list.len());
         for (p, &can) in pieces.list.iter().zip(&pieces.breaks) {
@@ -2065,7 +2066,9 @@ impl Layout<'_> {
             (free, dx, spread)
         };
         let mut content_end = content_end;
-        if let Some(mark) = &lb.mark {
+        // An ellipsis for which no room was left takes the place of the last letters.
+        let tight = lb.mark.as_ref().is_some_and(|m| has_content && content_end + m.width() > lb.avail + 0.05 && self.reserve(1.0) == 0.0);
+        if let Some(mark) = lb.mark.as_ref().filter(|_| !tight) {
             // Wielokropek należy do kontenera, nie zmienia wysokości wiersza i stoi za całą jego treścią.
             let w = mark.width();
             if !has_content {
@@ -2105,7 +2108,7 @@ impl Layout<'_> {
         let (up, down) = real(extents.line);
         let down = down.max(tallest(true) - up);
         let up = up.max(tallest(false) - down);
-        let cut = container.ellipsis.as_deref().filter(|_| container.overflow_hidden() && content_end > lb.avail + 0.5);
+        let cut = if tight { container.rare.block_ellipsis.as_deref() } else { container.ellipsis.as_deref().filter(|_| container.overflow_hidden() && content_end > lb.avail + 0.5) };
         let (free, dx, spread) = aligned(content_end);
         pins.into_iter().for_each(|(b, x)| self.tree.boxes[b].x = x + dx);
         if spread {

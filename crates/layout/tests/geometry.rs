@@ -772,3 +772,12 @@ fn wiersz_pola_tekstowego_nie_nizszy_niz_normal() {
     check(&field("1"), &[("a", [0., 0., 100., 18.])]);
     check(&field("3"), &[("a", [0., 0., 100., 48.])]);
 }
+
+/// The old `-webkit-line-clamp` cuts letters off the line that is full anyway, the new one breaks the line before a whole word.
+#[test]
+fn the_ellipsis_of_a_clamped_line() {
+    let second = |css: &str| line_texts(&format!("<div style='width:60px;overflow:hidden;{css}'>aaaaaaaaaa aaa bbbbbb aaaaaaaaaa</div>"))[1];
+    let old = second("display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2");
+    assert_eq!(second("line-clamp:2"), "aaa…".chars().count());
+    assert_eq!(old, "aaa bbbbb…".chars().count());
+}

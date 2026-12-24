@@ -73,6 +73,13 @@ impl Layout<'_> {
         self.tree.boxes[id].style.rare.block_ellipsis.clone().filter(|_| here)
     }
 
+    /// How much of the line the ellipsis takes before the text is broken. With the old `-webkit-line-clamp` nothing: browsers
+    /// break the line as if there were no ellipsis and then cut letters off its end, like `text-overflow`.
+    pub(crate) fn reserve(&self, mark: f32) -> f32 {
+        let old = self.clamp.as_ref().is_some_and(|c| self.tree.boxes[c.owner].style.rare.carry == Continue::Legacy);
+        if old { 0.0 } else { mark }
+    }
+
     /// Układa treść pudełka z `line-clamp`. `limit` to miejsce, w którym ma się zmieścić przy `auto`.
     pub(crate) fn layout_clamped(&mut self, id: Id, limit: Option<f32>, flow: &mut dyn FnMut(&mut Self) -> f32) -> f32 {
         self.tree.descendants(id).into_iter().for_each(|c| self.tree.boxes[c].clamped = false);
