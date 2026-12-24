@@ -512,7 +512,11 @@ impl Layout<'_> {
         self.center_control(id, content);
         let align = self.tree.boxes[id].style.align_content;
         if align != Align::Normal && matches!(kind, Kind::Lines | Kind::Block) && !self.is_columns(id) {
-            let dy = align_block(align, h - extra_v - content);
+            let free = h - extra_v - content;
+            let dy = align_block(align, if self.tree.boxes[id].style.overflow_hidden() { free.max(0.0) } else { free });
+            if self.flows.inside && dy != 0.0 {
+                self.flows.aligned.insert(id, dy);
+            }
             self.shift_lines(id, 0.0, dy);
             if kind == Kind::Block {
                 self.tree.boxes[id].children.clone().into_iter().for_each(|c| self.tree.boxes[c].y += dy);
@@ -626,8 +630,9 @@ impl Layout<'_> {
         if border.top + padding.top > 0.0 || self.isolates(id) || self.tree.boxes[id].kind != Kind::Block {
             return own;
         }
+        let spanner = |c: Id| self.spanner(c) && !self.tree.boxes[id].style.holds_fixed();
         match self.first_in_flow(id) {
-            Some(c) if self.tree.boxes[c].style.clear == Clear::None && !self.spanner(c) => own.join(self.top_strut(c, base)),
+            Some(c) if self.tree.boxes[c].style.clear == Clear::None && !spanner(c) => own.join(self.top_strut(c, base)),
             _ => own,
         }
     }
@@ -652,7 +657,7 @@ impl Layout<'_> {
             return own;
         }
         let last = b.children.iter().rev().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-        last.filter(|&c| !self.spanner(c)).map_or(own, |c| own.join(self.bottom_strut(c)))
+        last.filter(|&c| !self.spanner(c) || b.style.holds_fixed()).map_or(own, |c| own.join(self.bottom_strut(c)))
     }
 
     /// Układa dzieci blokowe jedno pod drugim. Zwraca wysokość treści.

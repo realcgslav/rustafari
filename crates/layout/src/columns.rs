@@ -105,6 +105,10 @@ pub(crate) struct Flow {
     done: bool,
     /// O ile co najmniej trzeba podnieść rząd, żeby coś się w nim zmieniło.
     pub short: f32,
+    /// To samo z prób przerwanych cofnięciem.
+    carry: f32,
+    /// Czy to właściwe układanie, a nie pomiar paska, który potnie ktoś wyżej.
+    last: bool,
     /// Czy jakiś podział wypadł w miejscu, którego lepiej unikać.
     pub violated: bool,
     /// Najwyższa rzecz, której nie da się przeciąć.
@@ -192,7 +196,10 @@ impl Layout<'_> {
         let root = self.flows.list.len();
         let b = &self.tree.boxes[id];
         let corner = (-b.border.left - b.padding.left, -b.border.top - b.padding.top);
-        self.flows.list.push(Flow::new(id, strip, corner, None));
+        let mut flow = Flow::new(id, strip, corner, None);
+        flow.last = !nested;
+        flow.start.y = self.under_legend(id);
+        self.flows.list.push(flow);
         // Pomiar może wypaść w środku dzielenia kogoś wyżej, gdy układa się tam element pozycjonowany.
         let saved = std::mem::replace(&mut self.flows.cx, Cx::of(root));
         let jobs = std::mem::take(&mut self.flows.jobs);
@@ -209,7 +216,7 @@ impl Layout<'_> {
         self.flows.cx = saved;
         (self.flows.spots, self.flows.pending, self.flows.jobs) = (spots, pending, jobs);
         let f = &self.flows.list[root];
-        let tall = f.rows.last().map_or(0.0, |r| r.at.y) + f.tail() + f.margin.max(0.0);
+        let tall = f.rows.last().map_or(0.0, |r| r.at.y) + f.tail();
         if nested {
             // Potnie go kontener wyżej, więc tu liczy się tylko wysokość.
             self.flows.list.truncate(root);
@@ -247,7 +254,7 @@ impl Layout<'_> {
         let flow = self.flows.list.len();
         let outer = Outer { cx: self.flows.cx.clone(), x };
         let mut f = Flow::new(id, self.flows.strips[&id], corner, Some(outer));
-        f.start = start;
+        f.start = At { y: start.y + self.under_legend(id), ..start };
         self.flows.list.push(f);
         let saved = std::mem::replace(&mut self.flows.cx, Cx::of(flow));
         let spots = std::mem::take(&mut self.flows.spots);
@@ -256,7 +263,7 @@ impl Layout<'_> {
         let (_, lines) = r?;
         let (up, f) = (self.flows.cx.flow, &self.flows.list[flow]);
         let last = f.rows.last().unwrap();
-        let end = At { y: last.at.y + f.tail() + f.margin.max(0.0), ..last.at };
+        let end = At { y: last.at.y + f.tail(), ..last.at };
         let (tallest, short) = (f.tallest, f.short);
         let up = &mut self.flows.list[up];
         up.tallest = up.tallest.max(tallest);
@@ -278,7 +285,11 @@ impl Layout<'_> {
                 out = self.pass(f, mark, Trial::Fill)?;
             }
             let height = self.flows.list[f].rows.get(r).map_or(f32::INFINITY, |r| r.h);
-            if matches!(out, Err(Halt { why: Why::Span, .. })) || height.is_infinite() {
+            if out.is_ok() && height.is_infinite() && self.flows.list[f].last {
+                // Bez ograniczenia wysokości `column-fill: auto` mieści wszystko w jednej kolumnie.
+                let flow = &mut self.flows.list[f];
+                flow.rows[r].h = flow.ports.iter().filter(|p| p.row == r).map(|p| p.end).fold(0.0, f32::max);
+            } else if matches!(out, Err(Halt { why: Why::Span, .. })) || height.is_infinite() {
                 let measured = self.pass(f, mark, Trial::Measure)?;
                 let limit = self.flows.list[f].rows[r].limit;
                 let mut h = self.flows.list[f].guess(r).min(limit);
@@ -324,6 +335,7 @@ impl Layout<'_> {
     fn pass(&mut self, f: usize, mark: (usize, usize, usize), trial: Trial) -> Res<Res<(At, Vec<(f32, f32)>)>> {
         self.flows.spots.clear();
         self.flows.stubborn = false;
+        self.flows.list[f].carry = f32::INFINITY;
         loop {
             self.flows.list.truncate(f + 1);
             self.flows.plan.truncate(mark.0);
@@ -341,6 +353,8 @@ impl Layout<'_> {
             match run {
                 Err(h) if h.flow != f => return Err(h),
                 Err(Halt { why: Why::Rewind(spot), .. }) => {
+                    let flow = &mut self.flows.list[f];
+                    flow.carry = flow.carry.min(flow.short);
                     // Ten sam podział drugi raz niczego nie poprawi.
                     self.flows.stubborn = !self.flows.spots.insert(spot);
                 }
@@ -384,7 +398,7 @@ impl Layout<'_> {
             // Element pozycjonowany sięga dalej niż reszta treści.
             None if flow.done => if limit.is_finite() { limit } else { flow.decided[r - 1] },
             None => {
-                (flow.short, flow.tallest, flow.violated) = (f32::INFINITY, 0.0, false);
+                (flow.short, flow.tallest, flow.violated) = (flow.carry, 0.0, false);
                 match flow.trial {
                     Trial::Measure => f32::INFINITY,
                     Trial::Fill => limit,
@@ -511,8 +525,9 @@ impl Layout<'_> {
         let m = self.tree.boxes[id].margin;
         let h = self.tree.boxes[id].h;
         let flow = &mut self.flows.list[f];
-        let above = flow.margin.max(m.top);
-        flow.margin = 0.0;
+        // Margines poprzedniego takiego elementu wlicza się już w położenie pustego rzędu, więc łączymy z nim nasz.
+        let known = if empty { std::mem::take(&mut flow.margin) } else { 0.0 };
+        let above = known.max(m.top).max(0.0) + known.min(m.top).min(0.0) - known;
         if let Some(size) = flow.strip.unit().filter(|_| flow.strip.wrap) {
             let (at, rest) = flow.cell(At { y: row.at.y + used, ..row.at });
             if above + h > rest + EPS && rest < size - EPS {
@@ -540,7 +555,6 @@ impl Layout<'_> {
         };
         self.flows.list[f].margin = m.bottom;
         self.row(f, At { y: end.y + m.bottom, ..end })?;
-        self.flows.list[f].margin = 0.0;
         Ok(At { port: self.flows.list[f].ports.len() - 1, y: 0.0 })
     }
 
@@ -590,6 +604,8 @@ impl Flow {
             trial: Trial::Measure,
             done: false,
             short: f32::INFINITY,
+            carry: f32::INFINITY,
+            last: true,
             violated: false,
             tallest: 0.0,
             margin: 0.0,

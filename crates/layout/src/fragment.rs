@@ -167,6 +167,8 @@ pub(crate) struct Flows {
     pub strips: HashMap<Id, Strip>,
     /// Położenie, jakie pudełko miałoby bez elementów pływających, które zepchnęły je niżej.
     pub pushed: HashMap<Id, f32>,
+    /// O ile `align-content` przesunęło treść bloku.
+    pub aligned: HashMap<Id, f32>,
     /// Elementy na wszystkie kolumny, które rzeczywiście leżą w kontekście kontenera.
     pub spanners: HashSet<Id>,
     pub bands: HashMap<Id, Vec<Vec<Band>>>,
@@ -254,7 +256,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         matches!(b.kind, Kind::Replaced)
-            || matches!(s.overflow_y, Overflow::Auto | Overflow::Scroll)
+            || matches!(s.overflow_y, Overflow::Auto | Overflow::Scroll | Overflow::Hidden)
             || s.rare.contain & contain::SIZE != 0
             || !matches!(b.widget, Widget::None | Widget::Fieldset | Widget::Legend)
             || self.tree.is_inline_level(id)
@@ -731,9 +733,10 @@ impl Layout<'_> {
         }
     }
 
+    /// Skąd liczyć odstęp pierwszego dziecka. Treść wyrównana przez `align-content` zaczyna się niżej tylko w całym pudełku.
     fn content_top(&self, id: Id) -> f32 {
         let b = &self.tree.boxes[id];
-        b.border.top + b.padding.top
+        b.border.top + b.padding.top + self.flows.aligned.get(&id).copied().unwrap_or(0.0)
     }
 
     /// Pudełka jedno pod drugim.
@@ -759,6 +762,13 @@ impl Layout<'_> {
                     at = self.below_floats(at, oy + cy - m);
                 }
                 self.float(c, at, x + cx, corner, oy + cy)?;
+                continue;
+            }
+            if legend == Some(c) && self.flows.strips.contains_key(&id) {
+                // Kolumny zaczynają się dopiero pod legendą, a ona leży obok nich, w kontenerze.
+                let flow = self.flows.cx.flow;
+                self.flows.plan.push(Entry::whole(c, flow, cur, (cx, cy)));
+                orig += self.under_legend(id);
                 continue;
             }
             if legend == Some(c) {
@@ -808,6 +818,13 @@ impl Layout<'_> {
             margin = self.margin_below(c);
         }
         Ok(Done { at: cur, orig, margin, lines: Vec::new(), ports: Vec::new() })
+    }
+
+    /// O ile legenda wystaje pod górną ramkę.
+    pub(crate) fn under_legend(&self, id: Id) -> f32 {
+        let Some(l) = self.tree.legend(id) else { return 0.0 };
+        let l = &self.tree.boxes[l];
+        (l.h + l.margin.v() - self.tree.boxes[id].border.top).max(0.0)
     }
 
     /// Zapamiętuje miejsce elementu wyjętego z przepływu. Ułoży go dopiero ostatni przebieg.
@@ -1044,6 +1061,10 @@ impl Layout<'_> {
                 self.offer(appeal(i, pieces, avoid), (id, i));
             }
             spots.push(pos);
+            if h > self.room(pos) + EPS {
+                // Za wysoki wiersz wystaje poza kolumnę razem z pudełkami, w których leży.
+                self.set_height(pos.port, pos.y + h + self.flows.cx.bottom);
+            }
             let f = &mut self.flows.list[self.flows.cx.flow];
             f.tallest = f.tallest.max(h);
             let y = lines[i].0;
@@ -1152,7 +1173,7 @@ impl Layout<'_> {
                     self.gate((lead, WHOLE), cur, gap, (if appeal == Appeal::Perfect { head } else { least }, want), appeal)?
                 };
                 let best = self.flows.cx.best;
-                let mut end = self.advance(at, band.h)?;
+                let mut end = at;
                 let mut stretched = Vec::new();
                 let mut grown: Vec<(usize, f32)> = Vec::new();
                 for &c in &band.items {
@@ -1170,12 +1191,12 @@ impl Layout<'_> {
                         self.short(from.port, q.want.max(q.least) - self.room(from));
                         from = self.next_port(from)?;
                     }
-                    let natural = self.advance(from, ch)?;
                     let slot = self.flows.plan.len();
                     // Kolumnę wydłużoną przez niepodzielną treść widzi tylko ten element, a nie jego sąsiedzi.
                     let heights: Vec<f32> = self.flow().ports.iter().map(|p| p.h).collect();
                     let mut to = self.place(c, from, x + cx, corner, oy + cy)?;
                     let own: Vec<(usize, f32)> = heights.iter().enumerate().map(|(i, h)| (i, self.flow().ports[i].h, h)).filter(|g| g.1 > *g.2).map(|g| (g.0, g.1)).collect();
+                    let natural = self.advance(from, ch)?;
                     heights.iter().enumerate().for_each(|(i, &h)| self.set_height(i, h));
                     if fills && !spans && (cell || band.margin.is_none() && (ch + margin.v() - band.h).abs() < 0.1) {
                         stretched.push((slot, from, to, margin.bottom, own.clone()));
@@ -1190,6 +1211,10 @@ impl Layout<'_> {
                         end = later(end, natural);
                     }
                 }
+                for (i, h) in grown {
+                    self.set_height(i, h.max(self.flow().ports[i].h));
+                }
+                end = later(self.advance(at, band.h)?, end);
                 for (slot, from, to, margin, own) in stretched {
                     let until = At { y: (end.y - margin).max(self.flows.cx.top), ..end };
                     if until > to {
@@ -1198,9 +1223,6 @@ impl Layout<'_> {
                         self.extend(slot, from, until);
                         heights.iter().for_each(|&(i, h)| self.set_height(i, h));
                     }
-                }
-                for (i, h) in grown {
-                    self.set_height(i, h.max(self.flow().ports[i].h));
                 }
                 self.flows.cx.best = if end.port == at.port { best } else { None };
                 (cur, orig, last, first) = (end, band.y + band.h, after, false);
