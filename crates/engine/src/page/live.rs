@@ -442,9 +442,8 @@ impl Page {
 
     /// Zapomina o węzłach, których już nie ma, bo ich numery dostaną następne.
     fn forget_nodes(&mut self) {
-        let gone = self.doc.vacant();
-        gone.iter().for_each(|&n| self.motion.borrow_mut().forget(n));
-        let alive = |n: &NodeId| !gone.contains(n);
+        let alive = &self.doc.alive();
+        self.motion.borrow_mut().retain(alive);
         let keep = |n: Option<NodeId>| n.filter(alive);
         self.offsets.retain(|n, _| alive(n));
         self.drawings.retain(|n, _| alive(n));
@@ -461,6 +460,17 @@ impl Page {
         let Some(l) = &mut self.live else { return };
         l.texts.retain(|n, _| alive(n));
         l.near.retain(alive);
+        // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
+        l.notes.retain(|n| match n {
+            Note::Focus { .. } | Note::Scroll(None) => true,
+            Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } => alive(n),
+            Note::Motion(e) => alive(&e.place.0),
+        });
+        for n in &mut l.notes {
+            if let Note::Focus { from, to } = n {
+                (*from, *to) = (from.filter(alive), to.filter(alive));
+            }
+        }
         if let Some(c) = &mut self.cascade {
             c.retain(alive);
         }

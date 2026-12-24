@@ -358,11 +358,10 @@ impl Motion {
         lost.into_iter().for_each(|p| self.end(p));
     }
 
-    /// Zapomina element, którego już nie ma.
-    pub fn forget(&mut self, n: NodeId) {
-        if !self.entries.is_empty() {
-            self.entries.retain(|p, _| p.0 != n);
-        }
+    /// Zapomina elementy, których już nie ma.
+    pub fn retain(&mut self, alive: impl Fn(&NodeId) -> bool) {
+        self.entries.retain(|p, _| alive(&p.0));
+        self.events.retain(|e| alive(&e.place.0));
     }
 
     /// Element wypadł ze strony. Jego ruch ustaje, nawet jeśli zaraz wróci w inne miejsce.

@@ -248,8 +248,14 @@ impl Document {
     }
 
     /// Wolne miejsca, które dostaną następne węzły.
-    pub fn vacant(&self) -> std::collections::HashSet<NodeId> {
+    fn vacant(&self) -> std::collections::HashSet<NodeId> {
         self.free.iter().copied().collect()
+    }
+
+    /// Sprawdza, które węzły zostały po [`Document::sweep`]. Numery z końca mogły zniknąć razem ze swoimi miejscami.
+    pub fn alive(&self) -> impl Fn(&NodeId) -> bool + use<> {
+        let (free, len) = (self.vacant(), self.nodes.len());
+        move |n| n.index() < len && !free.contains(n)
     }
 
     /// Przepisuje bufor tekstu i atrybuty bez dziur, gdy zmarnowane miejsce przekroczyło połowę.

@@ -164,6 +164,30 @@ mod tests {
         assert!(p.moves_in().is_some());
     }
 
+    /// Usunięte węzły oddają pamięć w tej samej chwili, w której powstają zdarzenia o przerwaniu ich ruchu.
+    #[test]
+    fn zdarzenia_usunietych_elementow() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = Page::new(Url::parse("https://a.pl/").unwrap(), Default::default(), 0);
+        p.start(
+            "<style>@keyframes a { to { opacity: 0 } } b { animation: a 9s infinite }</style><div id=d></div><script>
+                let kept, seen = 0;
+                addEventListener('animationcancel', () => seen++, true);
+                setTimeout(() => { d.innerHTML = '<b></b>'.repeat(4000); kept = d.firstChild; kept.onanimationcancel = () => seen += 10 }, 1);
+                setTimeout(() => { d.textContent = '' }, 200)</script>",
+            None,
+            &loader,
+        );
+        p.run(SIZE, &fonts, &loader);
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(20));
+            p.work(SIZE, &fonts, &loader);
+            p.frame();
+            p.update(SIZE, &fonts, Some(&loader));
+        }
+        assert_eq!(p.eval("d.childNodes.length + ' ' + seen").as_deref(), Ok("0 10"));
+    }
+
     #[test]
     fn strona_bez_ruchu_nie_budzi() {
         let (mut p, fonts) = (page("<style>div { animation: a 1s; transition: all 1s }</style><div>a</div>"), Fonts::system());

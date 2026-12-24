@@ -272,8 +272,7 @@ impl World {
 
     /// Zapomina o zwolnionych węzłach, zanim ich numery dostaną nowe.
     pub(crate) fn forget(&self) {
-        let free = self.doc(|d| d.vacant());
-        let live = |n: &NodeId| !free.contains(n) && n.index() < free.len() + self.doc(|d| d.slots_used());
+        let live = &self.doc(Document::alive);
         self.closed.borrow_mut().retain(live);
         self.owners.borrow_mut().retain(|n, o| live(n) && live(o));
         self.xml.borrow_mut().retain(live);
