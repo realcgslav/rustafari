@@ -1550,7 +1550,7 @@ impl Type {
         for (name, v) in EXTRA.iter().zip(&self.extra).filter(|e| !matches!(&**e.1, "0px" | "auto" | "normal")) {
             let _ = rf_css::style::apply(&mut s, name, &v.to_ascii_lowercase(), &CssContext { units, parent: &parent, step: None });
         }
-        s.collect_features(&[]);
+        s.collect_features(&[], &[]);
         if &*self.lang != "inherit" {
             s.locale = Some(self.lang.clone());
         }

@@ -5,7 +5,7 @@ use crate::{
     counter::Numbering,
     color::{self, Color, Method, Paint, Raw, Space},
     figure,
-    font::{self, Feature, Tag},
+    font::{self, Feature, FontPalette, Tag},
     gaps::{self, Beside, Cut, Inset, Run},
     mix::{Mix, Mixer},
     timing::{self, Easing},
@@ -772,6 +772,8 @@ properties! { Style, LONGHANDS
         rare: Rc<Rare> = Rare::pass;
         // Cechy OpenType, które razem dają `font-variant-*`, `font-feature-settings` i `letter-spacing`.
         font_features: List<Feature> = Clone::clone;
+        // What `font-palette` means for the families of this element.
+        font_palettes: List<font::Palette> = Clone::clone;
     }
 }
 
@@ -816,6 +818,7 @@ properties! { Rare, RARE
         feature_settings: List<Feature> = None, "font-feature-settings";
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
+        palette: FontPalette = FontPalette::Normal, "font-palette";
         size_adjust: Option<font::Adjust> = None, "font-size-adjust";
         orphans: u16 = 2, "orphans";
         widows: u16 = 2, "widows";
@@ -1097,9 +1100,17 @@ impl Style {
     }
 
     /// Zbiera ustawienia fontu w jedną listę cech.
-    pub fn collect_features(&mut self, known: &[font::Named]) {
+    pub fn collect_features(&mut self, known: &[font::Named], palettes: &[font::NamedPalette]) {
         let named = self.rare.alternates.0.as_ref().map(|a| font::named(a, self.font_family.as_deref().unwrap_or_default(), known));
         self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0, named.unwrap_or_default()));
+        let any = |base| Some([(None, base, Vec::new())].into());
+        self.font_palettes = match &self.rare.palette {
+            FontPalette::Normal => None,
+            FontPalette::Light => any(-1),
+            FontPalette::Dark => any(-2),
+            // The last rule wins, so it comes first.
+            FontPalette::Named(name) => list(palettes.iter().rev().filter(|p| *p.0 == **name).flat_map(|p| p.1.iter().cloned()).collect()),
+        };
     }
 
     pub fn transformed(&self) -> bool {
@@ -1232,7 +1243,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("container", &["container-name", "container-type"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("list-style-type", &["list-style-type", "list-style-text"]),
-    ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-size-adjust", "font-feature-settings", "font-variation-settings"]),
+    ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-size-adjust", "font-palette", "font-feature-settings", "font-variation-settings"]),
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-wrap", &["white-space", "text-wrap-style"]),
@@ -2062,6 +2073,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             }))
         }
         "font-optical-sizing" => set!(optical_sizing = c.one_of(&[("auto", true), ("none", false)])),
+        "font-palette" => set!(palette = font::palette(c)),
         "font-size-adjust" => set!(size_adjust = font::adjust(c)),
         "font-synthesis" => set!(synthesis = synthesis(c)),
         "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => {

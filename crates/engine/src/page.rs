@@ -632,7 +632,7 @@ impl Page {
         }
         let own = self.own(fonts);
         if self.dirty {
-            own.set_faces(fonts::faces(self.slots.iter().filter_map(|s| s.sheet.as_deref()), viewport));
+            own.set_faces(fonts::faces(&self.slots.iter().filter_map(|s| s.sheet.clone()).collect::<Vec<_>>(), viewport));
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();

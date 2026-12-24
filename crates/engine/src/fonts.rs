@@ -1,16 +1,18 @@
 //! Reguły `@font-face` z arkuszy.
 
-use rf_css::{Sheet, Units, font, lexer::Token, sheet::declarations, values::Cur};
+use rf_css::{Kind, Sheet, Units, defined, font, lexer::Token, sheet::declarations, values::Cur};
 use rf_text::{Display, FontSource, Tune, WebFace};
+use std::rc::Rc;
 
 const UNITS: Units = Units::new(16.0);
 
-pub fn faces<'a>(sheets: impl Iterator<Item = &'a Sheet>, viewport: (f32, f32)) -> Vec<WebFace> {
-    sheets.flat_map(|s| s.font_faces(viewport)).filter_map(face).collect()
+pub fn faces(sheets: &[Rc<Sheet>], viewport: (f32, f32)) -> Vec<WebFace> {
+    defined(sheets, Kind::FontFace, viewport).into_iter().filter_map(|d| face(d.1)).collect()
 }
 
 /// Reguła bez nazwy albo bez źródła jest nieważna.
 fn face(body: &str) -> Option<WebFace> {
+    let mut family = None;
     let mut f = WebFace {
         family: "".into(),
         sources: vec![],
@@ -30,7 +32,7 @@ fn face(body: &str) -> Option<WebFace> {
         // Błędna wartość nie zmienia poprzedniej.
         let _: Option<()> = (|| {
             match d.name.of(body).to_ascii_lowercase().as_str() {
-                "font-family" => f.family = name(&mut c)?,
+                "font-family" => family = Some(font::family(&mut c)?),
                 "src" => f.sources = Some(sources(&mut c)).filter(|s| !s.is_empty())?,
                 "font-weight" => f.weight = auto(&mut c, weight)?,
                 "font-stretch" | "font-width" => f.stretch = auto(&mut c, font::stretch)?,
@@ -56,27 +58,19 @@ fn face(body: &str) -> Option<WebFace> {
             Some(())
         })();
     }
-    (!f.family.is_empty() && !f.sources.is_empty()).then_some(f)
-}
-
-/// Nazwa w cudzysłowie albo kilka słów bez niego.
-fn name(c: &mut Cur) -> Option<Box<str>> {
-    if let Some(s) = c.string() {
-        return Some(s.into());
-    }
-    let words: Vec<_> = std::iter::from_fn(|| c.ident()).collect();
-    (!words.is_empty() && c.done()).then(|| words.join(" ").into())
+    f.family = family?;
+    (!f.sources.is_empty()).then_some(f)
 }
 
 /// Źródła w formatach, które umiemy odczytać. Pozostałych nie warto pobierać.
 fn sources(c: &mut Cur) -> Vec<FontSource> {
     const FORMATS: [&str; 9] =
         ["woff2", "woff", "truetype", "opentype", "collection", "woff2-variations", "woff-variations", "truetype-variations", "opentype-variations"];
-    const TECHS: [&str; 5] = ["variations", "features-opentype", "color-colrv0", "palettes", "features-graphite"];
+    const TECHS: [&str; 6] = ["variations", "features-opentype", "color-colrv0", "color-colrv1", "palettes", "features-graphite"];
     let one = |mut c: Cur| {
         let Some(url) = c.url() else {
             let (f, mut inner) = c.function()?;
-            return f.eq_ignore_ascii_case("local").then(|| name(&mut inner)).flatten().map(FontSource::Local);
+            return f.eq_ignore_ascii_case("local").then(|| font::family(&mut inner)).flatten().map(FontSource::Local);
         };
         while let Some((f, mut inner)) = c.function() {
             let known = if f.eq_ignore_ascii_case("format") { &FORMATS[..] } else { &TECHS[..] };
@@ -145,7 +139,7 @@ mod tests {
               src:url(x.eot);src:local('Fira Sans Medium'),local(Fira Sans),url('a.eot?#x') format('embedded-opentype'),url(a.woff2) format(woff2) tech(variations),url(\"a.svg\") format(svg),url(a.ttf);
               unicode-range:U+0-7f, u+4??,U+20AC;font-feature-settings:'ss01', 'cv02' 2;font-variation-settings:'wdth' 80;font-feature-settings:'za długa';ascent-override:90%;size-adjust:107.5%}
             @font-face{font-family:Druga Rodzina;src:url(data:font/woff2;base64,AA==)}";
-        let f = faces([Sheet::parse(css.into())].iter(), (800.0, 600.0));
+        let f = faces(&[Rc::new(Sheet::parse(css.into()))], (800.0, 600.0));
         assert_eq!(f.len(), 2);
         assert_eq!((&*f[0].family, f[0].weight, f[0].upright, f[0].italic, f[0].display), ("Fira Sans", Some((200, 900)), true, true, Display::Optional));
         assert_eq!(f[0].stretch, Some((75.0, 100.0)));

@@ -83,7 +83,7 @@ discrete! {
     u8 Rc<str> Box<str> TextAlign TextTransform WhiteSpace WordBreak LineBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
     Align GridLine Lanes Rendering ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Attach Repeat BgBox RefBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis UnderlineAt SkipSpaces
     TextEdge TextTrim Continue Target Rc<Reach> Zone Visibility Try Order Rc<Style> Cut Beside Run<BorderStyle>
-    font::Alternate Direction FillMode Stacking Easing Vec<Box<str>>
+    font::Alternate font::FontPalette font::Palette Direction FillMode Stacking Easing Vec<Box<str>>
 }
 
 fn mid(a: f32, b: f32, t: f32) -> f32 {

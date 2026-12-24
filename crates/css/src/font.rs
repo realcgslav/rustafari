@@ -1,6 +1,6 @@
 //! Cechy OpenType i osie fontów zmiennych: `font-variant-*`, `font-feature-settings`, `font-variation-settings`.
 
-use crate::{sheet, style::Rare, values::Cur};
+use crate::{color::{self, Paint}, sheet, style::Rare, values::Cur};
 use std::rc::Rc;
 
 /// Cztery znaki nazwy cechy albo osi, tak jak w pliku fontu.
@@ -184,6 +184,68 @@ pub(crate) fn named(wanted: &[Alternate], families: &[Box<str>], known: &[Named]
     let of = |f: &Box<str>| known.iter().filter(|k| k.family.eq_ignore_ascii_case(f)).collect::<Vec<_>>();
     let own = families.iter().map(of).find(|k| !k.is_empty()).unwrap_or_default();
     wanted.iter().filter_map(|w| own.iter().rev().find(|k| k.alternate == *w)).flat_map(|k| k.features.iter().copied()).collect()
+}
+
+/// `font-palette`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum FontPalette {
+    Normal,
+    Light,
+    Dark,
+    Named(Rc<str>),
+}
+
+/// Colours for one font family, or for all without a name: the number of the palette in the font
+/// (-1 is the first one for light backgrounds and -2 for dark ones) and the entries replaced in it.
+pub type Palette = (Option<Rc<str>>, i32, Vec<(u16, [u8; 4])>);
+
+/// A name from `@font-palette-values` and what it means for each listed family.
+pub type NamedPalette = (Box<str>, Vec<Palette>);
+
+pub(crate) fn palette(c: &mut Cur) -> Option<FontPalette> {
+    let word = c.ident()?;
+    Some(match &*word.to_ascii_lowercase() {
+        "normal" => FontPalette::Normal,
+        "light" => FontPalette::Light,
+        "dark" => FontPalette::Dark,
+        _ if word.starts_with("--") => FontPalette::Named(word.into()),
+        _ => return None,
+    })
+}
+
+pub fn palette_values(name: &str, body: &str) -> Option<NamedPalette> {
+    name.starts_with("--").then_some(())?;
+    let (mut families, mut base, mut colors) = (Vec::new(), 0, Vec::new());
+    for d in sheet::declarations(body, 0) {
+        let mut c = Cur::new(d.value.of(body), sheet::UNITS);
+        let _: Option<()> = (|| {
+            match &*d.name.of(body).to_ascii_lowercase() {
+                "font-family" => families = c.split_commas().into_iter().map(|mut c| family(&mut c)).collect::<Option<Vec<Rc<str>>>>()?,
+                "base-palette" => base = c.one_of(&[("light", -1), ("dark", -2)]).or_else(|| c.integer().filter(|n| *n >= 0)).filter(|_| c.done())?,
+                "override-colors" => {
+                    let one = |mut c: Cur| {
+                        // A number past the end of the palette is allowed and changes nothing.
+                        let i = c.integer().filter(|i| *i >= 0).map(|i| u16::try_from(i).unwrap_or(u16::MAX))?;
+                        let Paint::Color(v) = color::parse(&mut c).filter(|_| c.done())? else { return None };
+                        Some((i, [v.r, v.g, v.b, v.a]))
+                    };
+                    colors = c.split_commas().into_iter().map(one).collect::<Option<_>>()?
+                }
+                _ => {}
+            }
+            Some(())
+        })();
+    }
+    (!families.is_empty()).then(|| (name.into(), families.into_iter().map(|f| (Some(f), base, colors.clone())).collect()))
+}
+
+/// Name of a font family: quoted or several words.
+pub fn family<T: From<String>>(c: &mut Cur) -> Option<T> {
+    if let Some(s) = c.string() {
+        return Some(s.to_string().into());
+    }
+    let words: Vec<_> = std::iter::from_fn(|| c.ident()).collect();
+    (!words.is_empty() && c.done()).then(|| words.join(" ").into())
 }
 
 fn no_ligatures() -> Vec<Feature> {
