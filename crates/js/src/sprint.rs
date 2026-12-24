@@ -180,8 +180,7 @@ impl Vm {
         let mark = self.heap.temp.len();
         let (dst, v) = match op {
             Op::PushEnv { n, undef } => {
-                let mut vars = vec![Value::EMPTY; n as usize].into_boxed_slice();
-                vars[..undef as usize].fill(Value::UNDEFINED);
+                let vars = Slots::vars(n as usize, undef as usize);
                 self.cur.env = self.heap.new_env(self.cur.env, vars);
                 self.cur.envs += 1;
                 return true;
@@ -268,6 +267,38 @@ impl Vm {
                 }
                 let Some(v) = self.quick_concat(&[a, Value::int(i as i32)]) else { return false };
                 (dst, v)
+            }
+            Op::GetIter { is_async: false, it, src } => {
+                let v = r!(src);
+                let Some(o) = v.as_obj() else { return false };
+                if !self.plain_array_iteration(o) {
+                    return false;
+                }
+                let at = from(it);
+                self.stack[at..at + 3].copy_from_slice(&[v, Value::EMPTY, Value::ZERO]);
+                return true;
+            }
+            Op::ArraySpread { arr, src } => {
+                let (Some(to), Some(o)) = (r!(arr).as_obj(), r!(src).as_obj()) else { return false };
+                if !self.plain_array_iteration(o) {
+                    return false;
+                }
+                let Kind::Array(items) = &self.heap.objs[o.0].kind else { return false };
+                if items.iter().any(|v| v.is_empty()) {
+                    return false;
+                }
+                // Both arrays are in the same place, so the copied one is taken out for a moment.
+                let mut out = match &mut self.heap.objs[to.0].kind {
+                    Kind::Array(a) if to != o => std::mem::take(a),
+                    _ => return false,
+                };
+                let before = out.capacity();
+                if let Kind::Array(items) = &self.heap.objs[o.0].kind {
+                    out.extend_from_slice(items);
+                }
+                self.heap.charge((out.capacity() - before) * 8);
+                self.heap.objs[to.0].kind = Kind::Array(out);
+                return true;
             }
             Op::Concat { dst, first, n } => {
                 let mut parts = [Value::UNDEFINED; 16];
@@ -737,7 +768,74 @@ impl Vm {
                 | Op::SetPrivate { .. }
                 | Op::Typeof { .. }
                 | Op::Concat { .. }
+                | Op::GetIter { is_async: false, .. }
+                | Op::ArraySpread { .. }
                 | Op::InstanceOf { .. }) => quick!(op),
+                Op::RequireObj { src } => {
+                    if r!(src).is_nullish() {
+                        stop!();
+                    }
+                }
+                Op::ToKey { dst, src } => {
+                    let v = r!(src);
+                    if !(v.is_int() || v.is_string() || v.is_symbol()) {
+                        stop!();
+                    }
+                    r!(dst) = v;
+                }
+                Op::ArrayPush { arr, val } => {
+                    if let Some(o) = r!(arr).as_obj() {
+                        heap.array_push(o, r!(val));
+                    }
+                }
+                Op::DefField { obj, val, ic } => {
+                    let Some(o) = r!(obj).as_obj() else { stop!() };
+                    let (c, ob) = (code.ics[ic as usize].get(), &mut heap.objs[o.0]);
+                    if ob.shape != c.shape || ob.flags & (Obj::IS_PROTO | Obj::LAZY) != 0 {
+                        stop!();
+                    }
+                    ob.slots.push(r!(val));
+                    ob.shape = c.next;
+                    heap.charge(8);
+                }
+                Op::StoreEnvChecked { src, depth, slot } => {
+                    let v = r!(src);
+                    let e = heap.env_above(env, depth);
+                    let var = &mut heap.envs[e].vars[slot as usize];
+                    if var.is_empty() {
+                        stop!();
+                    }
+                    *var = v;
+                }
+                // The next element of an ordinary array. The operation after this one handles the end.
+                Op::IterNext { dst, it } => {
+                    let (o, next, i) = (r!(it), r!(it + 1), r!(it + 2));
+                    if let (Some(o), true, Some(i)) = (o.as_obj(), next.is_empty(), i.as_int())
+                        && let Kind::Array(a) = &heap.objs[o.0].kind
+                    {
+                        match a.get(i as usize) {
+                            Some(&v) if !v.is_empty() => {
+                                r!(dst) = v;
+                                r!(it + 2) = Value::int(i + 1);
+                                pc += 1;
+                            }
+                            None => {
+                                r!(it) = Value::UNDEFINED;
+                                r!(dst) = Value::UNDEFINED;
+                            }
+                            _ => stop!(),
+                        }
+                    } else {
+                        stop!();
+                    }
+                }
+                Op::IterClose { it, .. } => {
+                    // Finished already, or an array, which has nothing to close.
+                    if r!(it).is_object() && !(r!(it + 1).is_empty() && r!(it + 2).is_int()) {
+                        stop!();
+                    }
+                    r!(it) = Value::UNDEFINED;
+                }
                 Op::Call { dst, base: b, argc } => {
                     burn!();
                     self.cur.pc = pc as u32 + 1;
@@ -775,8 +873,7 @@ impl Vm {
                     return Some(Pause::Moved);
                 }
                 // Listed one by one: with no `_` the jump table needs no range check.
-                Op::StoreEnvChecked { .. }
-                | Op::LoadImport { .. }
+                Op::LoadImport { .. }
                 | Op::PushWith { .. }
                 | Op::PushVarObj
                 | Op::WithHas { .. }
@@ -802,8 +899,7 @@ impl Vm {
                 | Op::NewPrivate { .. }
                 | Op::Delete { .. }
                 | Op::DeleteSuper
-                | Op::ToKey { .. }
-                | Op::Exp { .. }
+                                | Op::Exp { .. }
                 | Op::In { .. }
                 | Op::CallSpread { .. }
                 | Op::NewSpread { .. }
@@ -815,11 +911,8 @@ impl Vm {
                 | Op::CallEval { .. }
                 | Op::Ext(..)
                 | Op::Throw { .. }
-                | Op::ArrayPush { .. }
-                | Op::ArrayHole { .. }
-                | Op::ArraySpread { .. }
-                | Op::DefField { .. }
-                | Op::DefElem { .. }
+                                | Op::ArrayHole { .. }
+                                                | Op::DefElem { .. }
                 | Op::DefMethod { .. }
                 | Op::SetProto { .. }
                 | Op::CopyProps { .. }
@@ -830,16 +923,13 @@ impl Vm {
                 | Op::SetFields { .. }
                 | Op::RegExp { .. }
                 | Op::TemplateObj { .. }
-                | Op::RequireObj { .. }
-                | Op::MapArgs { .. }
+                                | Op::MapArgs { .. }
                 | Op::ImportMeta { .. }
                 | Op::ImportCall { .. }
-                | Op::GetIter { .. }
-                | Op::IterNext { .. }
-                | Op::IterCall { .. }
+                | Op::GetIter { is_async: true, .. }
+                                | Op::IterCall { .. }
                 | Op::IterUnpack { .. }
-                | Op::IterClose { .. }
-                | Op::IterReturn { .. }
+                                | Op::IterReturn { .. }
                 | Op::CheckObject { .. }
                 | Op::IterRest { .. }
                 | Op::ForInStart { .. }

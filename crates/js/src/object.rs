@@ -30,6 +30,17 @@ impl Slots {
     pub fn heap_bytes(&self) -> usize {
         if let Slots::Many(v) = self { v.capacity() * 8 } else { 0 }
     }
+    /// `n` places for variables, the first `undef` of them undefined and the others not initialised yet.
+    #[inline]
+    pub fn vars(n: usize, undef: usize) -> Slots {
+        let v = |i| if i < undef { Value::UNDEFINED } else { Value::EMPTY };
+        match n {
+            0 => Slots::None,
+            1 => Slots::One([v(0)]),
+            2 => Slots::Two([v(0), v(1)]),
+            _ => Slots::Many((0..n).map(v).collect()),
+        }
+    }
     #[inline]
     pub fn push(&mut self, v: Value) {
         *self = match self {

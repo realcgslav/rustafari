@@ -168,7 +168,7 @@ impl Vm {
     /// Moduł z gotową wartością eksportu domyślnego (np. `type: "json"`).
     pub fn value_module(&mut self, name: &str, v: Value) -> ModuleId {
         let ast = ModuleAst { locals: vec![(atoms::default, atoms::default)], ..ModuleAst::default() };
-        let env = self.heap.new_env(NONE, Box::new([v]));
+        let env = self.heap.new_env(NONE, crate::object::Slots::One([v]));
         let promise = self.new_promise();
         self.fulfill_promise(promise, Value::UNDEFINED);
         let i = self.add_module(name, ast, ObjId::NONE);

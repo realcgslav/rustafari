@@ -420,6 +420,20 @@ fn enumerable(vm: &mut Vm, a: Args, what: u8) -> JsResult {
     Ok(vm.new_array(out).into())
 }
 pub(crate) fn enumerable_of(vm: &mut Vm, o: ObjId, what: u8) -> JsResult<Vec<Value>> {
+    if let Some(props) = vm.heap.plain_fields(o) {
+        let slots = &vm.heap.objs[o.0].slots;
+        let names = props.iter().map(|p| Value::str(p.0.str()));
+        if what == 0 {
+            return Ok(names.collect());
+        }
+        if !slots.iter().any(|v| v.is_accessor()) {
+            if what == 1 {
+                return Ok(slots.to_vec());
+            }
+            let pairs: Vec<_> = names.zip(slots.iter()).map(|(k, &v)| vec![k, v]).collect();
+            return Ok(pairs.into_iter().map(|p| vm.new_array(p).into()).collect());
+        }
+    }
     let mut out = Vec::new();
     for k in vm.own_keys(o)? {
         if vm.heap.is_symbol_key(k) || vm.get_own(o, k)?.is_none_or(|p| p.flags & E == 0) {

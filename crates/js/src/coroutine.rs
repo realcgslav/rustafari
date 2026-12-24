@@ -578,7 +578,7 @@ impl Vm {
     // ----- iteracja -----
 
     /// Czy iterowanie zwykłej tablicy to po prostu przejście po elementach.
-    fn plain_array_iteration(&mut self, o: ObjId) -> bool {
+    pub(crate) fn plain_array_iteration(&self, o: ObjId) -> bool {
         let ob = &self.heap.objs[o.0];
         if !matches!(ob.kind, Kind::Array(_)) || ob.shape != self.realms[self.realm].array_shape {
             return false;
@@ -587,12 +587,15 @@ impl Vm {
             (I::ArrayProto, atoms::sym_iterator, I::ArrayValues),
             (I::ArrayIteratorProto, atoms::next, I::ArrayIterNext),
         ];
-        check.into_iter().all(|(p, k, f)| {
-            let p = self.intr(p);
-            let shape = self.heap.objs[p.0].shape;
-            self.heap
-                .find(shape, k)
-                .is_some_and(|(s, _)| self.heap.objs[p.0].slots[s as usize] == Value::obj(self.intr(f)))
+        check.into_iter().zip(&self.iter_places).all(|((p, k, f), place)| {
+            let p = &self.heap.objs[self.intr(p).0];
+            // A hidden class can only get another meaning after a collection.
+            let key = (self.heap.gc_count, p.shape);
+            if place.get().0 != key {
+                let Some((slot, _)) = self.heap.find(p.shape, k) else { return false };
+                place.set((key, slot));
+            }
+            p.slots[place.get().1 as usize] == Value::obj(self.intr(f))
         })
     }
     pub(crate) fn iter_open(&mut self, v: Value) -> JsResult<Iter> {

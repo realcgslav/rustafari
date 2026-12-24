@@ -176,11 +176,11 @@ impl Entry for BigInt {
 /// Zmienne przechwycone przez domknięcia.
 pub struct Env {
     pub parent: u32,
-    pub vars: Box<[Value]>,
+    pub vars: Slots,
 }
 impl Entry for Env {
     fn dead() -> Self {
-        Env { parent: NONE, vars: Box::new([]) }
+        Env { parent: NONE, vars: Slots::None }
     }
 }
 
@@ -584,8 +584,8 @@ impl Heap {
         self.temp.push(v);
         v
     }
-    pub fn new_env(&mut self, parent: u32, vars: Box<[Value]>) -> u32 {
-        self.charge(48 + vars.len() * 8);
+    pub fn new_env(&mut self, parent: u32, vars: Slots) -> u32 {
+        self.charge(size_of::<Env>() + vars.heap_bytes());
         // Środowisko trafia od razu do ramki, więc nie wymaga wpisu w dzienniku.
         self.envs.alloc(Env { parent, vars })
     }
@@ -808,6 +808,24 @@ impl Heap {
             .enumerate()
             .filter(|(_, p)| p.0 != PropKey::NONE)
             .map(|(i, p)| (i as u32, p.0, p.1))
+    }
+
+    /// The fields of an ordinary object whose own names are all enumerable strings that don't look like numbers, so
+    /// they are already in the order in which scripts see them.
+    pub fn plain_fields(&self, o: ObjId) -> Option<&[(PropKey, u8)]> {
+        let ob = &self.objs[o.0];
+        let s = &self.shapes[ob.shape];
+        if !matches!(ob.kind, Kind::Ordinary) || s.holes > 0 {
+            return None;
+        }
+        let props = &self.tables[s.table].props[..s.len as usize];
+        let plain = |&(k, flags): &(PropKey, u8)| {
+            k.as_atom().is_some_and(|a| match &self.strs[a].data {
+                StrData::Flat(s) => flags & E != 0 && (s.is_empty() || !(48..58).contains(&s.at(0))),
+                _ => false,
+            })
+        };
+        props.iter().all(plain).then_some(props)
     }
 
     // ----- obiekty -----
@@ -1111,7 +1129,8 @@ impl Marker {
         while e != NONE && set(&mut self.envs, e) {
             let env = &h.envs[e];
             self.bytes += 48;
-            self.values(&env.vars);
+            self.bytes += env.vars.heap_bytes();
+            env.vars.iter().for_each(|&v| self.value(v));
             e = env.parent;
         }
     }

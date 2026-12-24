@@ -92,7 +92,7 @@ pub use object::{Embedder, HostClass, JsResult, NativeFn, Throw};
 pub use string::{JsStr, View};
 pub use value::{ObjId, PropKey, StrId, Value};
 
-use heap::{C, E, W, WC, WEC};
+use heap::{C, E, NONE, W, WC, WEC};
 use interp::{GenOut, HandleSlab};
 use object::{Closure, HostData, HostFn, Kind, Native, Obj, PState};
 use parser::{Ctx, Options, stack_addr};
@@ -207,6 +207,8 @@ impl Vm {
             heap: heap::Heap::new(),
             stack: Vec::new(),
             stack_end: 0,
+            bare_protos: (0, 0, NONE),
+            iter_places: [const { std::cell::Cell::new(((0, NONE), 0)) }; 2],
             top: 0,
             frames: Vec::new(),
             cur: Vm::empty_frame(),

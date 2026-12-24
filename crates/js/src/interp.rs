@@ -183,6 +183,12 @@ pub struct Vm {
     pub(crate) heap: Heap,
     /// The registers of all frames, with a spare window at the end.
     pub(crate) stack: Vec<Value>,
+    /// The hidden class whose prototypes were last seen to have nothing for `for-in`, with the number of the last
+    /// collection and the epoch of that.
+    pub(crate) bare_protos: (u32, u32, u32),
+    /// Where the methods that iterating an array depends on were found: the number of the last collection, the
+    /// hidden class and the place.
+    pub(crate) iter_places: [Cell<((u32, u32), u32)>; 2],
     /// `stack` without the spare window.
     pub(crate) stack_end: usize,
     /// Pierwsze wolne miejsce stosu dla wywołań z Rusta.
@@ -930,12 +936,12 @@ impl Vm {
                     }
                     Op::PushWith { obj } => {
                         let o = self.to_object(r!(obj))?;
-                        self.cur.env = self.heap.new_env(self.cur.env, Box::new([Value::obj(o)]));
+                        self.cur.env = self.heap.new_env(self.cur.env, Slots::One([Value::obj(o)]));
                         self.cur.envs += 1;
                     }
                     Op::PushVarObj => {
                         let o = self.heap.new_obj(ObjId::NONE, Kind::VarObj);
-                        self.cur.env = self.heap.new_env(self.cur.env, Box::new([Value::obj(o)]));
+                        self.cur.env = self.heap.new_env(self.cur.env, Slots::One([Value::obj(o)]));
                         self.cur.envs += 1;
                     }
                     Op::WithHas { dst, depth, k } => {
@@ -1253,6 +1259,7 @@ impl Vm {
                     | Op::ObjLit { .. }
                     | Op::NewArray { .. }
                     | Op::Closure { .. }
+                    | Op::ArrayPush { .. }
                     | Op::Not { .. } => unreachable!("handled by `sprint`"),
                     Op::Return { src } => {
                         let mut v = r!(src);
@@ -1274,11 +1281,6 @@ impl Vm {
                     }
                     Op::Throw { src } => return Err(Throw(r!(src))),
 
-                    Op::ArrayPush { arr, val } => {
-                        if let Some(o) = r!(arr).as_obj() {
-                            self.heap.array_push(o, r!(val));
-                        }
-                    }
                     Op::ArrayHole { arr } => {
                         if let Some(o) = r!(arr).as_obj() {
                             self.heap.array_push(o, Value::EMPTY);
@@ -1296,14 +1298,6 @@ impl Vm {
                         let (t, v) = (r!(obj), r!(val));
                         let ic = &code.ics[ic as usize];
                         if let Some(o) = t.as_obj() {
-                            let c = ic.get();
-                            let ob = &mut self.heap.objs[o.0];
-                            if ob.shape == c.shape && ob.flags & (Obj::IS_PROTO | Obj::LAZY) == 0 {
-                                ob.slots.push(v);
-                                ob.shape = c.next;
-                                self.heap.charge(8);
-                                continue;
-                            }
                             self.define_field_ic(o, v, ic)?;
                         }
                     }
@@ -1404,18 +1398,6 @@ impl Vm {
                     }
                     Op::IterNext { dst, it } => {
                         let at = base + it as usize;
-                        // Najczęstszy przypadek: zwykła tablica.
-                        if self.stack[at + 1].is_empty()
-                            && let (Some(o), Some(i)) = (self.stack[at].as_obj(), self.stack[at + 2].as_int())
-                            && let Kind::Array(a) = &self.heap.objs[o.0].kind
-                            && let Some(&v) = a.get(i as usize)
-                            && !v.is_empty()
-                        {
-                            r!(dst) = v;
-                            self.stack[at + 2] = Value::int(i + 1);
-                            pc += 1;
-                            continue;
-                        }
                         let mut i = Iter { it: self.stack[at], next: self.stack[at + 1], pos: self.stack[at + 2] };
                         // Gdy `next` rzuci wyjątek, iterator uchodzi za skończony.
                         self.stack[at] = Value::UNDEFINED;
@@ -2118,6 +2100,9 @@ impl Vm {
         Ok(Value::obj(o))
     }
     fn for_in_keys(&mut self, o: ObjId) -> JsResult<Vec<PropKey>> {
+        if let Some(props) = self.heap.plain_fields(o) {
+            return Ok(props.iter().map(|p| p.0).collect());
+        }
         let mut keys = self.own_keys(o)?;
         keys.retain(|&k| !self.heap.is_symbol_key(k));
         Ok(keys)
@@ -2153,6 +2138,16 @@ impl Vm {
             // Dalej prototyp. Zbiór odwiedzonych nazw powstaje dopiero, gdy ten ma
             // coś wyliczalnego, czyli prawie nigdy.
             let visited = std::mem::take(&mut st.keys);
+            let first = st.seen.is_none();
+            let shape = self.heap.objs[obj.0].shape;
+            let bare = (self.heap.gc_count, self.heap.proto_epoch, shape);
+            if self.bare_protos == bare {
+                if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind {
+                    st.obj = ObjId::NONE;
+                }
+                return Ok(None);
+            }
+            let mut ordinary = first && !self.heap.shapes[shape].dict && !self.is_exotic(obj);
             let mut p = self.get_proto(obj)?;
             let mut keys = Vec::new();
             while let Some(o) = p {
@@ -2161,13 +2156,19 @@ impl Vm {
                     break;
                 }
                 // Niewyliczalne nazwy też przesłaniają dalsze prototypy.
-                let names: Vec<PropKey> = self.heap.props(o).map(|p| p.1).collect();
-                if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind
-                    && let Some(s) = &mut st.seen
-                {
-                    s.extend(names.into_iter().map(|k| (k, ())));
+                if matches!(&self.heap.objs[it.0].kind, Kind::ForIn(st) if st.seen.is_some()) {
+                    let names: Vec<PropKey> = self.heap.props(o).map(|p| p.1).collect();
+                    if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind
+                        && let Some(s) = &mut st.seen
+                    {
+                        s.extend(names.into_iter().map(|k| (k, ())));
+                    }
                 }
+                ordinary &= matches!(self.heap.objs[o.0].kind, Kind::Ordinary);
                 p = self.get_proto(o)?;
+            }
+            if p.is_none() && ordinary {
+                self.bare_protos = bare;
             }
             let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind else { return Ok(None) };
             if p.is_some() {
