@@ -22,6 +22,7 @@ body { background: #f6f5f3 }
 .x { flex: none; width: 20px; height: 20px; border-radius: 6px; text-align: center; line-height: 19px; color: #8b867e }
 .x:hover { background: #dcd8d1; color: #24221f }
 #bar { height: 48px; display: flex; align-items: center; gap: 4px; padding: 0 12px; border-bottom: 1px solid #dcd9d4 }
+#bar.blank { border-color: transparent }
 .b { flex: none; width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 18px }
 #quit { flex: none; align-self: stretch; width: 44px; margin: 0 -12px 0 auto; display: flex; align-items: center; justify-content: center; color: #5d5850 }
 #quit div { width: 28px; height: 28px; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: #e6e3de }
@@ -48,6 +49,8 @@ input#field { border: 2px solid #1f7a4d; padding: 0 11px; outline: none; user-se
 ";
 
 pub struct Look<'a> {
+    /// An empty tab: the address field is on the start page and there is nowhere to go back to.
+    pub blank: bool,
     pub url: &'a str,
     /// Czy pisze się w pasku adresu.
     pub typing: bool,
@@ -87,14 +90,16 @@ pub fn bar(l: &Look) -> String {
     } else {
         String::new()
     };
-    let field = if l.typing {
+    let field = if l.blank {
+        String::new()
+    } else if l.typing {
         format!("<input id=field value='{}'>", escape(l.url))
     } else {
         // Poza edycją wyróżniamy nazwę serwera, bo to ona mówi, gdzie jesteśmy.
         let host = Url::parse(l.url).filter(Url::is_http).map(|u| u.authority());
         let text = match host.as_ref().and_then(|h| l.url.split_once(h.as_str()).map(|(a, b)| (a, h, b))) {
             Some((a, h, b)) => format!("<span class=dim>{}</span>{}<span class=dim>{}</span>", escape(a), escape(h), escape(b)),
-            None if l.url.is_empty() => "<span class=dim>Wpisz adres lub szukaj</span>".into(),
+            None if l.url.is_empty() => "<span class=dim>Search or enter address</span>".into(),
             None => escape(l.url),
         };
         let star = l.marked.map(|on| format!("<div id=star>{}</div>", star(on))).unwrap_or_default();
@@ -110,15 +115,32 @@ pub fn bar(l: &Look) -> String {
         button("files", &format!("{FILES}{done}"), true)
     }).unwrap_or_default();
     format!(
-        "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar>{}{}{}<div id=address>{field}</div>{}{}{}{}</div>{}",
-        button("back", "←", l.back),
-        button("forward", "→", l.forward),
-        button("reload", if l.loading { "×" } else { "↻" }, true),
+        "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar{}>{}<div id=address>{field}</div>{}{}{}{}</div>{}",
+        if l.blank { " class=blank" } else { "" },
+        if l.blank {
+            String::new()
+        } else {
+            button("back", "←", l.back) + &button("forward", "→", l.forward) + &button("reload", if l.loading { "×" } else { "↻" }, true)
+        },
         if l.zoom == 1.0 { String::new() } else { format!("<div id=zoom>{:.0}%</div>", l.zoom * 100.0) },
         files + &button("books", MENU, true),
         if l.tabs.len() > 1 { "" } else { &plus },
         if l.tabs.len() > 1 { "" } else { QUIT },
         if l.loading { "<div id=load></div>" } else { "" }
+    )
+}
+
+/// The start page: the lion, and under it the address field shaped like one of its locks.
+pub fn start() -> String {
+    format!(
+        "<!doctype html><style>{COLORS}
+        body {{ height: 100vh; background: #f6f5f3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: min(44px, 5vh) }}
+        svg {{ display: block; height: min(260px, 36vh); margin-top: -6vh }}
+        #address {{ width: min(600px, 100% - 48px) }}
+        #field {{ display: block; width: 100%; height: 60px; border: 0; border-radius: 30px; padding: 0 28px; background: #161513; color: #f6f5f3; font: 20px system-ui; outline: none; user-select: auto; cursor: text }}
+        #field::placeholder {{ color: #a9a49b }}
+        </style><body>{}<div id=address><input id=field placeholder='Search or enter address'></div>",
+        include_str!("../../../assets/logo/mark.svg")
     )
 }
 
@@ -339,7 +361,7 @@ pub fn address(s: &str) -> Option<Url> {
     if s.is_empty() {
         return None;
     }
-    if let Some(u) = Url::parse(s).filter(|u| u.is_http() || matches!(u.scheme.as_str(), "file" | "data")) {
+    if let Some(u) = Url::parse(s).filter(|u| u.is_http() || matches!(u.scheme.as_str(), "file" | "data") || u.to_string() == "about:blank") {
         return Some(u);
     }
     if s.starts_with('/') {

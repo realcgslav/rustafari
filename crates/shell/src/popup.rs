@@ -369,9 +369,9 @@ impl Browser {
 
     /// Shows pages matching the text in the address bar.
     pub fn refresh_hints(&mut self) {
-        let Some(b) = self.bar.as_ref().filter(|_| self.focus == Focus::Field) else { return };
+        let Some(b) = self.field().filter(|_| self.focus == Focus::Field) else { return };
         let text = b.page.text_in("field");
-        let rect = b.page.by_id("address").and_then(|n| b.page.window_rect(n));
+        let rect = b.page.by_id("address").and_then(|n| b.page.window_rect(n)).map(|r| Rect { y0: r.y0 + b.rect.y0, y1: r.y1 + b.rect.y0, ..r });
         let list = self.store.hints(&text);
         let (Some(r), false) = (rect, list.is_empty()) else {
             // The history stays in memory until the field is left, as it will be needed again in a moment.

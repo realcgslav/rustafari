@@ -881,3 +881,22 @@ fn a_crash_costs_only_its_own_page() {
     assert_eq!(url(&d), format!("{base}/dalej"));
     assert!(d.browser.crashed() && d.browser.crashed() && !d.browser.crashed(), "a fault that keeps coming back ends the program");
 }
+
+#[test]
+fn an_empty_tab_is_ready_to_type() {
+    let ((base, _), place) = (server(), Place::new("start"));
+    let mut d = place.driver();
+    // The first frame already has the lion and the field with the keyboard.
+    let (x, y) = d.browser.locate("field").unwrap();
+    assert!(y > 300.0 && d.pixel((x + 100.0, y)) == 0x161513 && d.pixel((x, y - 420.0)) == 0xF6F5F3);
+    run(&mut d, &format!("type {base}/dalej\nkey Enter\nwait"));
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    assert!(d.browser.locate("field").unwrap().1 < 48.0, "with a page open the field is back in the bar");
+    // Clicking beside the field, zooming and Escape leave a new tab ready to type, and every new tab starts clean.
+    run(&mut d, "key Ctrl+t\nkey Ctrl++\ntype x\nclick 100 300\ntype y\nkey Ctrl+a\nkey Ctrl+c");
+    assert_eq!(d.clipboard, "xy");
+    run(&mut d, "key Escape\ntype z\nkey Ctrl+t\ntype dale\nkey Down\nkey Enter\nwait");
+    assert_eq!((d.browser.tabs.len(), url(&d)), (3, format!("{base}/dalej")), "suggestions work there too");
+    run(&mut d, "key Ctrl+l\ntype about:blank\nkey Enter\nwait");
+    assert_eq!(url(&d), "about:blank");
+}
