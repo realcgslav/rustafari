@@ -689,6 +689,10 @@ fn finish(s: &mut Style) {
     if s.float == Float::None && s.position == Position::Static && s.display == Display::None {
         s.clear = Clear::None;
     }
+    // Odcięcie wnętrza nie dotyczy tekstu w wierszu ani wnętrza tabeli poza komórkami.
+    if s.rare.contain && matches!(s.display, Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup) {
+        Rc::make_mut(&mut s.rare).contain = false;
+    }
     // `visible` w jednej osi nie może sąsiadować z przewijaniem w drugiej.
     let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
     if scrolls(s.overflow_x) != scrolls(s.overflow_y) {

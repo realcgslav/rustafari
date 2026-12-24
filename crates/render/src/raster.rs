@@ -475,7 +475,7 @@ impl Lower<'_> {
                     }
                 }
                 Draw::Image { shape, tile, tiling, picture } => {
-                    let size = (tile.w(), tile.h());
+                    let size = tiling.view.unwrap_or((tile.w(), tile.h()));
                     let (shape, tile) = (snap(shape, m), snap(&(*tile).into(), if tiling.fixed { &self.screen } else { m }).rect);
                     let tiling = tiling.scaled(m);
                     let area = shape.rect.and(&clip);
@@ -658,7 +658,11 @@ impl Lower<'_> {
                         };
                         if let Some((path, even_odd)) = &fx.clip {
                             let mut edges = Edges::new(*visible);
-                            edges.fill(path, m);
+                            match path.as_rect().filter(|_| m[1] == 0.0 && m[2] == 0.0) {
+                                // Prostokąt trafia w te same piksele co tło elementu, więc nie zostawia szarych brzegów.
+                                Some(r) => edges.fill(&snap(&r.into(), m).path(), &IDENTITY),
+                                None => edges.fill(path, m),
+                            }
                             if edges.list.is_empty() {
                                 return None;
                             }

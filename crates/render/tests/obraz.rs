@@ -58,6 +58,10 @@ fn przyciecie_ksztaltem() {
     assert_eq!(pixels(BOX, &css, 0.0, &[(20, 20), (20, 5)]), [0xFF0000, 0xFFFFFF]);
     let css = format!("{RED} clip-path: polygon(0 0, 100% 0, 0 100%) }}");
     assert_eq!(pixels(BOX, &css, 0.0, &[(5, 5), (35, 35)]), [0xFF0000, 0xFFFFFF]);
+    // Prostokąt na ułamkowej pozycji trafia w te same piksele co tło, a w wierszu liczy się pudełko treści.
+    assert_eq!(pixels(BOX, &format!("{RED} margin-left: 8.4px; clip-path: inset(0) }}"), 0.0, &[(7, 5), (8, 5), (47, 5), (48, 5)]), [0xFFFFFF, 0xFF0000, 0xFF0000, 0xFFFFFF]);
+    let css = "span { font: 20px/20px monospace; background: #f00; padding: 0 20px; clip-path: inset(0) content-box }";
+    assert_eq!(pixels("<span>&nbsp;&nbsp;", css, 0.0, &[(10, 10), (30, 10), (60, 10)]), [0xFFFFFF, 0xFF0000, 0xFFFFFF]);
     // Tak ukrywa się treść przeznaczoną dla czytników ekranu.
     assert_eq!(pixels(BOX, &format!("{RED} clip-path: inset(50%) }}"), 0.0, &[(20, 20)]), [0xFFFFFF]);
 }

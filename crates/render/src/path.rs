@@ -96,6 +96,14 @@ impl Path {
         self.cubic_to(toward(from), toward(p), p);
     }
 
+    /// Prostokąt o bokach równoległych do osi, jeśli ścieżka jest właśnie nim.
+    pub fn as_rect(&self) -> Option<Rect> {
+        let [a, b, c, d] = self.points[..] else { return None };
+        let straight = self.verbs.starts_with(&[Verb::Move, Verb::Line, Verb::Line, Verb::Line]);
+        let square = a.1 == b.1 && b.0 == c.0 && c.1 == d.1 && d.0 == a.0 || a.0 == b.0 && b.1 == c.1 && c.0 == d.0 && d.1 == a.1;
+        (straight && square).then(|| Rect { x0: a.0.min(c.0), y0: a.1.min(c.1), x1: a.0.max(c.0), y1: a.1.max(c.1) })
+    }
+
     pub fn close(&mut self) {
         self.verbs.push(Verb::Close);
     }

@@ -665,7 +665,7 @@ properties! { Rare, RARE
         hide_back: bool = false, "backface-visibility";
         /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
         will: (bool, bool) = (false, false), "will-change";
-        contain: (bool, bool) = (false, false), "contain";
+        contain: bool = false, "contain";
         // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
         origin_z: f32 = 0.0, "transform-origin-z";
         lift: f32 = 0.0, "translate-z";
@@ -705,7 +705,7 @@ impl Style {
     /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
     pub fn anchors_fixed(&self) -> bool {
         let r = &self.rare;
-        self.transformed() || r.filter.is_some() || r.backdrop.is_some() || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.1
+        self.transformed() || r.filter.is_some() || r.backdrop.is_some() || r.perspective.is_some() || r.preserve || r.will.1 || r.contain
     }
 
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
@@ -1387,10 +1387,10 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             set!(will = Some(v))
         }
         "contain" => {
-            let mut v = (false, false);
+            let mut v = false;
             while !c.done() {
                 let strong = c.one_of(&[("strict", true), ("content", true), ("layout", true), ("paint", true), ("size", false), ("inline-size", false), ("style", false), ("none", false)])?;
-                v = (v.0 || strong, v.1 || strong);
+                v |= strong;
             }
             set!(contain = Some(v))
         }

@@ -378,6 +378,7 @@ fn znaczniki_list() {
     assert_eq!(marks("<ul style='list-style-type:\"→ \"'><li>x</ul>"), [text("→ ")]);
     // Obok elementu pływającego punktor przesuwa się razem z wierszem.
     assert_eq!(marks("<div style='float:left;width:60px;height:10px'></div><ul><li>x</ul>"), [(Mark::Symbol(ListStyle::Disc), 20.0)]);
+    assert_eq!(marks("<ul><li><div><div style='float:left;width:60px;height:10px'></div>x</div></ul>"), [(Mark::Symbol(ListStyle::Disc), 0.0)]);
 }
 
 #[test]

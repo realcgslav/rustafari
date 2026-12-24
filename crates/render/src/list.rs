@@ -70,6 +70,8 @@ pub struct Tiling {
     pub gap: (f32, f32),
     /// Czy obraz stoi w miejscu przy przewijaniu. Kafelek jest wtedy we współrzędnych okna.
     pub fixed: bool,
+    /// Rozmiar, w którym układa się rysunek wektorowy, gdy kafelek go rozciąga.
+    pub view: Option<(f32, f32)>,
 }
 
 impl Tiling {
@@ -226,7 +228,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
 
 fn layered(s: &Style) -> bool {
     let r = &s.rare;
-    s.transformed() || s.position == Position::Fixed || grouped(s) || r.backdrop.is_some() || r.isolate || r.perspective.is_some() || r.preserve || r.will.0 || r.contain.0
+    s.transformed() || s.position == Position::Fixed || grouped(s) || r.backdrop.is_some() || r.isolate || r.perspective.is_some() || r.preserve || r.will.0 || r.contain
 }
 
 /// Czy dzieci elementu zostają we wspólnej przestrzeni. Efekty na całym elemencie ją spłaszczają.
@@ -708,7 +710,15 @@ impl<'a> Builder<'a> {
                     area = Some(area.map_or(r, |a| Rect { x0: a.x0.min(r.x0), y0: a.y0.min(r.y0), x1: a.x1.max(r.x1), y1: a.y1.max(r.y1) }));
                 }
             }
-            let clip = area.and_then(|a| self.clip_path(&s, |_| a.into()));
+            let border = [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width];
+            let padding = [&s.padding_top, &s.padding_right, &s.padding_bottom, &s.padding_left].map(|l| l.resolve(0.0));
+            // O ile pudełko z `clip-path` jest mniejsze od obszaru z ramką.
+            let less = |which| match which {
+                BgBox::Border => [0.0; 4],
+                BgBox::Padding => border.map(|v| -v),
+                BgBox::Content | BgBox::Text => std::array::from_fn(|i| -border[i] - padding[i]),
+            };
+            let clip = area.and_then(|a| self.clip_path(&s, |which| Shape::from(a).grow(less(which))));
             self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, fixed: false, fx: Effects { clip, ..effects(&s) }.into() });
             self.lines(id, Some(g));
             self.close(start, None);
@@ -1117,7 +1127,7 @@ impl<'a> Builder<'a> {
                     for &(x, kx) in &xs {
                         let shape = Rect::new(area.x0 + x, area.y0 + y, s.0.1 * kx, s.1.1 * ky).and(&part).into();
                         let tile = Rect::new(area.x0 + x - s.0.0 * kx, area.y0 + y - s.1.0 * ky, iw * kx, ih * ky);
-                        let tiling = Tiling::default();
+                        let tiling = Tiling { view: Some((iw, ih)), ..Tiling::default() };
                         self.push(clip, match (&picture, &v.source) {
                             (None, Image::Gradient(g)) => Draw::Gradient { shape, tile, tiling, gradient: g.clone(), current },
                             (Some(p), _) => Draw::Image { shape, tile, tiling, picture: p.clone() },
@@ -1230,7 +1240,7 @@ impl<'a> Builder<'a> {
         };
         let ((x, repeat_x, gap_x), (y, repeat_y, gap_y)) = (axis(rx, &px, w, aw), axis(ry, &py, h, ah));
         let tile = Rect::new(area.x0 + x, area.y0 + y, w, h);
-        let tiling = Tiling { repeat: (repeat_x, repeat_y), gap: (gap_x, gap_y), fixed };
+        let tiling = Tiling { repeat: (repeat_x, repeat_y), gap: (gap_x, gap_y), fixed, view: None };
         let draw = match (picture, image) {
             (Some(picture), _) => Draw::Image { shape, tile, tiling, picture },
             (None, Image::Gradient(g)) => Draw::Gradient { shape, tile, tiling, gradient: g.clone(), current },

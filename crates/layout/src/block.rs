@@ -451,6 +451,8 @@ impl Layout<'_> {
                     Some((f, (x, y))) if !isolated => (f, (x + border.left + padding.left, y + border.top + padding.top)),
                     _ => (&mut own, (0.0, 0.0)),
                 };
+                // Znacznik ustępuje elementom pływającym sprzed punktu listy, ale nie tym z jego treści.
+                let (left, right) = floats.band(origin.1, 1.0, origin.0, origin.0 + inner_w);
                 let content = if kind == Kind::Lines {
                     let c = self.layout_lines(id, inner_w, inner_h, floats, origin);
                     self.shift_lines(id, border.left + padding.left, border.top + padding.top);
@@ -460,7 +462,6 @@ impl Layout<'_> {
                 };
                 let (rtl, marker) = (self.tree.boxes[id].style.rtl, &mut self.tree.boxes[id].marker);
                 if let Some(m) = marker {
-                    let (left, right) = floats.band(origin.1, 1.0, origin.0, origin.0 + inner_w);
                     m.shift = if rtl { origin.0 + inner_w - right } else { left - origin.0 };
                 }
                 if isolated { content.max(own.bottom()) } else { content }

@@ -662,7 +662,7 @@ impl Builder<'_> {
 
     fn marker(&mut self, n: NodeId, own: &Rc<Style>) -> Option<Marker> {
         let style = self.cascade.pseudo(self.doc, n, Pseudo::Marker, own, self.state).unwrap_or(own.clone());
-        let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((300.0, 150.0))));
+        let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((own.font_size, own.font_size))));
         let kind = own.list_style_type;
         let mark = if let Some(content) = style.content.clone().filter(|_| !Rc::ptr_eq(&style, own)) {
             if *content == [Content::None] {

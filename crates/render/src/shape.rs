@@ -59,6 +59,9 @@ impl From<Rect> for Shape {
 impl Shape {
     pub fn path(&self) -> Path {
         let r = &self.rect;
+        if !self.rounded() {
+            return Path::rect(r.x0, r.y0, r.w(), r.h(), 0.0, 0.0);
+        }
         // Róg leży między dwoma punktami, a krzywa trzeciego stopnia przybliża ćwiartkę elipsy.
         const K: f32 = 0.552_284_8;
         let mut p = Path::default();
