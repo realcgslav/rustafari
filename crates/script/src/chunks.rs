@@ -42,7 +42,13 @@ Notification Image Audio Option",
         "Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline CSSAnimation CSSTransition",
         "timeline animate getAnimations motionTick motionEvents"
     ),
-    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobData blobType blobOf base64"),
+    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles fileList formData blobBytes blobPage blobData blobType blobOf base64"),
+    chunk!(
+        "platform.js",
+        "DataTransferItem DataTransferItemList DataTransfer ClipboardItem Clipboard GeolocationPositionError GeolocationPosition GeolocationCoordinates Geolocation MediaDevices PermissionStatus Permissions StorageManager UserActivation \
+Lock LockManager Scheduler scheduler",
+        "clipboard geolocation mediaDevices permissions storage userActivation locks execCommand opened"
+    ),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
     chunk!("idb.js", "indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory", ""),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),

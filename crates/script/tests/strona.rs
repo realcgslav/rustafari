@@ -93,6 +93,9 @@ impl Host for Page {
     fn referrer(&self) -> String {
         String::new()
     }
+    fn active(&self, _: bool) -> bool {
+        true
+    }
     fn viewport(&self) -> (f32, f32) {
         (1000.0, 600.0)
     }
@@ -301,7 +304,7 @@ fn strony() {
 #[test]
 fn petla_bez_konca_nie_zawiesza_karty() {
     let t = load("<p>a<script>for(;;);</script><p>b", &HashMap::new());
-    assert!(t.run.take_log()[0].contains("przerwano"));
+    assert!(t.run.take_log()[0].contains("terminated after"));
     assert_eq!(t.run.eval("document.querySelectorAll('p').length"), Ok("2".into()));
 }
 

@@ -1,0 +1,42 @@
+<!doctype html>
+<p id=i>some text</p>
+<script>
+const fails = (p) => p.then(() => 'ok', (e) => e.name);
+(async () => {
+  const no = await new Promise((ok) => navigator.geolocation.getCurrentPosition(() => ok(null), ok));
+  check('position', [no instanceof GeolocationPositionError, no.code, no.code === no.PERMISSION_DENIED, GeolocationPositionError.TIMEOUT], [true, 1, true, 3]);
+  check('devices', [await navigator.mediaDevices.enumerateDevices(), await fails(navigator.mediaDevices.getUserMedia({ audio: true })), 'serviceWorker' in navigator, 'connection' in navigator], [[], 'NotAllowedError', false, false]);
+  check('permissions', [(await navigator.permissions.query({ name: 'geolocation' })).state, await fails(navigator.permissions.query({ name: 'x' }))], ['denied', 'TypeError']);
+  check('storage', (await navigator.storage.estimate()).quota > 1e6, true);
+
+  // Copying: the buttons next to code and links.
+  check('clipboard', [await fails(navigator.clipboard.writeText('a')), await fails(navigator.clipboard.write([new ClipboardItem({ 'text/plain': 'b' })])), await fails(navigator.clipboard.readText()), document.execCommand('bold')], ['ok', 'ok', 'NotAllowedError', false]);
+  getSelection().selectAllChildren(i);
+  let copied;
+  i.oncopy = (e) => { copied = e.clipboardData.types.length; };
+  check('execCommand', [document.execCommand('copy'), copied], [true, 0]);
+  i.oncopy = (e) => { e.clipboardData.setData('text', 'other'); e.preventDefault(); copied = e.clipboardData.getData('text/plain'); };
+  check('execCommand with an event', [document.execCommand('copy'), copied], [true, 'other']);
+  const t = new DataTransfer();
+  t.setData('text/html', '<b>');
+  t.items.add(new File(['x'], 'x.txt'));
+  check('DataTransfer', [t.types, t.files.length, t.files[0].name, t.items[1].kind, t.getData('text/html'), t.getData('url')], [['text/html', 'Files'], 1, 'x.txt', 'file', '<b>', '']);
+
+  const w = open('https://example.com/other');
+  check('open', [w.closed, typeof w.focus], [false, 'function']);
+
+  const order = [];
+  let free;
+  const first = navigator.locks.request('a', () => new Promise((ok) => { order.push(1); free = ok; }));
+  const second = navigator.locks.request('a', async (l) => { order.push(l.name); return 5; });
+  const none = await navigator.locks.request('a', { ifAvailable: true }, (l) => l);
+  await new Promise((ok) => setTimeout(ok));
+  check('locks', [none, order.slice(), (await navigator.locks.query()).pending.length], [null, [1], 1]);
+  free();
+  check('the next one', [await second, order], [5, [1, 'a']]);
+
+  const seen = [];
+  await Promise.all([scheduler.postTask(() => seen.push('low'), { priority: 'background' }), scheduler.postTask(() => seen.push('mid')), scheduler.postTask(() => seen.push('high'), { priority: 'user-blocking' })]);
+  check('tasks', [seen, await scheduler.postTask(() => 7), await scheduler.yield()], [['high', 'mid', 'low'], 7, undefined]);
+})().catch((e) => check('exception', e.stack, ''));
+</script>

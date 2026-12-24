@@ -565,5 +565,5 @@
     Object.setPrototypeOf(C.prototype, Object.prototype);
   }
   $.brand(TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
-  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles, formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobData, blobType, blobOf, base64 };
+  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles, fileList: (l) => new FileList($, l), formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobData, blobType, blobOf, base64 };
 })

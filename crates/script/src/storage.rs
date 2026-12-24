@@ -209,4 +209,13 @@ fn db_count(vm: &mut Vm, a: Args) -> R {
     Ok(Value::num(n as f64))
 }
 
-pub(crate) const PRIMITIVES: &[Method] = &[("dbGet", 0, db_get), ("dbPut", 0, db_put), ("dbUndo", 0, db_undo), ("dbKeys", 0, db_keys), ("dbCount", 0, db_count)];
+/// `$.dbSize()`: the answer of `navigator.storage.estimate()`.
+fn db_size(vm: &mut Vm, _: Args) -> R {
+    let used = records(vm)?.borrow().used();
+    let o = vm.object();
+    vm.define_value(o, "quota", Value::num(DB_QUOTA as f64), true);
+    vm.define_value(o, "usage", Value::num(used as f64), true);
+    Ok(o.into())
+}
+
+pub(crate) const PRIMITIVES: &[Method] = &[("dbSize", 0, db_size), ("dbGet", 0, db_get), ("dbPut", 0, db_put), ("dbUndo", 0, db_undo), ("dbKeys", 0, db_keys), ("dbCount", 0, db_count)];

@@ -163,8 +163,6 @@ pub struct World {
     pub(crate) resized: Cell<bool>,
     /// Właściwości okna, które już powstały.
     pub(crate) made: RefCell<HashSet<PropKey>>,
-    /// Czy trwa obsługa kliknięcia lub klawisza. Tylko wtedy strona może otworzyć nową kartę.
-    pub(crate) gesture: Cell<bool>,
     /// Czy strona ma zakresy lub iteratory, które trzeba przesuwać po zmianach drzewa.
     pub(crate) live: Cell<bool>,
     /// Zdarzenia strony, które poczekają na koniec zadania.
@@ -245,7 +243,6 @@ impl World {
             unsaved: Cell::new(false),
             resized: Cell::new(false),
             made: RefCell::default(),
-            gesture: Cell::new(false),
             later: RefCell::default(),
             stages: Cell::default(),
         }

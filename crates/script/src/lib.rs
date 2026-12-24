@@ -45,8 +45,8 @@ use std::{
 };
 use world::{R, World, world, wrap};
 
-/// Tyle może trwać jedno zadanie skryptu. Potem przerywamy je, żeby karta odpowiadała.
-const LIMIT: Duration = Duration::from_secs(5);
+/// The longest a single job of a script may take. Then it is stopped, so that the tab responds. Firefox asks after the same time.
+const LIMIT: Duration = Duration::from_secs(10);
 /// Po tylu przerwaniach strona działa dalej bez skryptów.
 const STRIKES: u32 = 3;
 const MEMORY: usize = 512 << 20;
@@ -201,7 +201,7 @@ impl Runtime {
                 w.strikes.set(w.strikes.get() + 1);
                 w.dead.set(w.strikes.get() >= STRIKES);
                 let info = vm.in_realm(w.realm, |vm| vm.describe(t));
-                w.print("error", &format!("{}: przerwano skrypt po {} s lub {} MB{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", skrypty wyłączone" } else { "" }));
+                w.print("error", &format!("{} after {} s or {} MB{}{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", scripts are off" } else { "" }, info.stack));
                 None
             }
         }

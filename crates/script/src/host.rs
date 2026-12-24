@@ -116,6 +116,8 @@ pub enum Travel {
     State { url: Url, replace: bool, scroll: bool },
     Submit { form: NodeId, button: Option<NodeId> },
     Open(Url),
+    /// Text for the system clipboard.
+    Copy(String),
     /// Okienko pola: wybór plików, koloru, dnia albo pozycji listy.
     Pick(NodeId),
 }
@@ -306,6 +308,10 @@ pub trait Host {
     fn fetch(&mut self, f: Fetch);
     fn abort(&mut self, id: u64);
     fn travel(&mut self, t: Travel);
+    /// Whether the user has just done something here, so the page may open a tab or write to the clipboard. With `ever`: whether at any time.
+    fn active(&self, _ever: bool) -> bool {
+        false
+    }
     fn cookies(&self) -> String;
     fn set_cookie(&mut self, s: &str);
     /// Numer karty. Dzieli `sessionStorage` między kartami.

@@ -1113,6 +1113,7 @@ impl Browser {
                 }
             }
             Some(Act::Pick(n)) if i == self.at => self.open_field(n),
+            Some(Act::Copy(s)) => self.wants.push(Want::Copy(s)),
             Some(Act::Note(s)) => self.note = Some(Note { text: s.to_owned(), field: true }),
             Some(Act::Done | Act::Pick(_)) | None => {}
         }

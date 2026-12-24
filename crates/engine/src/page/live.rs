@@ -67,6 +67,8 @@ pub(super) struct Live {
     asked: ((u64, u64), HashMap<NodeId, Rc<Style>>),
     /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
     gesture: Option<Instant>,
+    /// Whether there has been one at any time.
+    acted: bool,
     pub(super) apart: bool,
     /// Pole z fokusem i jego wartość z chwili, gdy fokus dostało.
     before: Option<(NodeId, String)>,
@@ -125,6 +127,7 @@ impl Live {
             near: HashSet::new(),
             asked: Default::default(),
             gesture: None,
+            acted: false,
             apart: false,
             before: None,
             referrer,
@@ -350,7 +353,7 @@ impl Page {
     /// Zapamiętuje działanie użytkownika, po którym strona może otworzyć kartę.
     pub(crate) fn gesture(&mut self, apart: bool) {
         if let Some(l) = &mut self.live {
-            (l.gesture, l.apart) = (Some(Instant::now()), apart);
+            (l.gesture, l.apart, l.acted) = (Some(Instant::now()), apart, true);
         }
     }
 
@@ -1402,6 +1405,11 @@ impl Host for Stage {
         l.loader.abort(page, id);
     }
 
+    fn active(&self, ever: bool) -> bool {
+        let l = self.live();
+        if ever { l.acted } else { l.gesture.is_some_and(|t| t.elapsed() <= GESTURE) }
+    }
+
     fn travel(&mut self, t: Travel) {
         let act = match t {
             Travel::Go { url, replace } => return self.leave(url.into(), Some("_self"), false, replace),
@@ -1435,6 +1443,7 @@ impl Host for Stage {
                 }
                 Act::Pick(n)
             }
+            Travel::Copy(text) => Act::Copy(text),
             Travel::Open(url) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
                 if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {

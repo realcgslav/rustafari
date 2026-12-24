@@ -251,12 +251,41 @@ fn open(vm: &mut Vm, a: Args) -> R {
         }
         return Ok(frames::window_of(vm, &f));
     }
+    if !w.host.borrow().active(false) {
+        return Ok(Value::NULL);
+    }
     if let Some(u) = u.filter(|u| u.is_http()) {
-        if w.gesture.get() {
+        w.host.borrow_mut().travel(Travel::Open(u));
+    }
+    // An address given later opens the tab as well, unless this one already did.
+    let go = vm.native_fn("", 1, |vm, a| {
+        let s = arg_text(vm, &a, 0, "open")?;
+        let w = world(vm);
+        let u = w.host.borrow().base().join(&s).filter(|u| u.is_http());
+        if let Some(u) = u {
             w.host.borrow_mut().travel(Travel::Open(u));
         }
+        Ok(Value::UNDEFINED)
+    });
+    let make = crate::chunks::export(vm, "opened")?;
+    vm.call(make, Value::UNDEFINED, &[go.into()])
+}
+/// `$.active(ever)`: whether the user has just, or ever, done something on the page.
+fn active(vm: &mut Vm, a: Args) -> R {
+    let ever = a.at(vm, 0);
+    let ever = vm.truthy(ever);
+    let yes = world(vm).host.borrow().active(ever);
+    Ok(yes.into())
+}
+/// `$.copy(text)`: writes to the clipboard, if the user has just done something.
+fn copy(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "copy")?;
+    let w = world(vm);
+    let yes = w.host.borrow().active(false);
+    if yes {
+        w.host.borrow_mut().travel(Travel::Copy(s));
     }
-    Ok(Value::NULL)
+    Ok(yes.into())
 }
 fn stop(_: &mut Vm, _: Args) -> R {
     Ok(Value::UNDEFINED)
@@ -638,7 +667,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),

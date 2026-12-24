@@ -34,16 +34,16 @@
     javaEnabled() { return false; }
     vibrate() { return false; }
     sendBeacon(url, data) { $.use('fetch')(url, { method: 'POST', body: data, mode: 'no-cors', credentials: 'include' }).catch(() => {}); return true; }
-    get clipboard() { return clipboard; }
-    get permissions() { return permissions; }
-    get mediaDevices() { return undefined; }
-    get connection() { return undefined; }
-    get serviceWorker() { return undefined; }
+    get clipboard() { return $.use('clipboard'); }
+    get geolocation() { return $.use('geolocation'); }
+    get locks() { return $.use('locks'); }
+    get mediaDevices() { return $.use('mediaDevices'); }
+    get permissions() { return $.use('permissions'); }
+    get storage() { return $.use('storage'); }
+    get userActivation() { return $.use('userActivation'); }
+    getGamepads() { return []; }
   }
-  for (const k of ['mediaDevices', 'connection', 'serviceWorker']) delete Navigator.prototype[k];
   const plugins = new PluginArray();
-  const clipboard = { writeText: () => Promise.reject(err('Write permission denied.', 'NotAllowedError')), readText: () => Promise.reject(err('Read permission denied.', 'NotAllowedError')) };
-  const permissions = { query: ({ name }) => Promise.resolve(Object.assign(new EventTarget(), { name, state: 'denied', onchange: null })) };
 
   class Screen {
     constructor(key) { only(key); }

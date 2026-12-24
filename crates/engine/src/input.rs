@@ -57,6 +57,8 @@ pub enum Act {
     State { url: Url, replace: bool },
     /// Otwarcie okienka, w którym wypełnia się pole: listy, kalendarza, kolorów albo wyboru plików.
     Pick(NodeId),
+    /// A script puts text on the clipboard.
+    Copy(String),
     /// Komunikat dla użytkownika.
     Note(&'static str),
 }
