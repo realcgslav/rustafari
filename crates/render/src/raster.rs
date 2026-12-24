@@ -214,12 +214,14 @@ pub(crate) enum OpKind {
 pub(crate) enum Content {
     Ops(Vec<Op>),
     Flat(Flat),
+    /// Polecenia, które nie zmieniają się od klatki do klatki, razem z gotowymi pikselami.
+    Kept(Vec<Op>, Arc<Flat>),
 }
 
 impl Content {
     fn bounds(&self) -> Option<Rect> {
         match self {
-            Content::Ops(ops) => union(ops),
+            Content::Ops(ops) | Content::Kept(ops, _) => union(ops),
             Content::Flat(f) => Some(f.rect()),
         }
     }
@@ -523,7 +525,7 @@ impl Lower<'_> {
             let rounded = rounded.clone();
             let mut add = |bounds: Rect, kind: OpKind| {
                 if !bounds.and(&clip).is_empty() {
-                    out.push(Op { clip, rounded: rounded.clone(), bounds, kind });
+                    out.push(Op { clip: tight(&clip, &bounds), rounded: rounded.clone(), bounds, kind });
                 }
             };
             match &item.draw {
@@ -794,6 +796,23 @@ impl Lower<'_> {
         flat
     }
 
+    /// Grupa, która się rusza, ale w środku jest taka sama jak w poprzedniej klatce, maluje swoją treść tylko raz.
+    fn keep(&self, old: &[Op], new: &mut [Op]) {
+        for (a, b) in old.iter().zip(new) {
+            let (OpKind::Layer { content: was, .. }, OpKind::Layer { content: now @ Content::Ops(_), .. }) = (&a.kind, &mut b.kind) else { continue };
+            let Content::Ops(ops) = now else { continue };
+            let flat = match was {
+                Content::Kept(o, flat) if o == ops => flat.clone(),
+                Content::Ops(o) if o == ops => match union(ops) {
+                    Some(r) if r.w() * r.h() <= self.area => self.flatten(ops, &r).into(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            *now = Content::Kept(std::mem::take(ops), flat);
+        }
+    }
+
     /// Podświetlone odcinki części wiersza: początek i szerokość.
     fn marked<'b>(&'b self, owner: Id, w: f32, runs: &'b [Run]) -> impl Iterator<Item = ((f32, f32), Color)> + use<'b> {
         let marks = self.view.marks;
@@ -864,7 +883,7 @@ impl Lower<'_> {
         for n in nodes {
             let mut add = |bounds: Rect, kind: OpKind| {
                 if !bounds.and(clip).is_empty() {
-                    out.push(Op { clip: *clip, rounded: vec![], bounds, kind });
+                    out.push(Op { clip: tight(clip, &bounds), rounded: vec![], bounds, kind });
                 }
             };
             match n {
@@ -1000,6 +1019,12 @@ fn covers(mask: &[Op], bounds: &Rect) -> bool {
     let b0 = bounds.and(clip);
     let vertical = |e: &[f32; 4]| e[0] == e[2] && e[1].min(e[3]) <= b0.y0 && e[1].max(e[3]) >= b0.y1;
     vertical(a) && vertical(b) && a[0].min(b[0]) <= b0.x0 && a[0].max(b[0]) >= b0.x1
+}
+
+/// Przycinanie, które nic nie obcina, zależy od samego polecenia, a nie od tego, ile strony akurat widać.
+fn tight(clip: &Rect, bounds: &Rect) -> Rect {
+    let own = damage::pixels(bounds);
+    if own.and(clip) == own { own } else { *clip }
 }
 
 fn union(ops: &[Op]) -> Option<Rect> {
@@ -1265,6 +1290,7 @@ impl<'a> Canvas<'a> {
                     match content {
                         Content::Ops(ops) => Canvas::new(x, y, w, &mut part.data).run(ops, glyphs),
                         Content::Flat(f) => part.copy(f),
+                        Content::Kept(_, f) => part.copy(f),
                     }
                     let mut data = part.data;
                     if let Some(mask) = mask {
@@ -1277,6 +1303,7 @@ impl<'a> Canvas<'a> {
                             Some(m) => m.apply((cx, cy)).map_or(0, |p| sample(&data, w as i32, h as i32, p.0 - x as f32, p.1 - y as f32, false)),
                         };
                         match mode {
+                            Blend::Normal if c == 0 => {}
                             Blend::Normal => blend(px, c, clip * opacity),
                             _ => effect::mix(px, scale_px(c, (clip * opacity * 255.0 + 0.5) as u32), *mode),
                         }
@@ -1427,8 +1454,13 @@ fn sample(data: &[u32], w: i32, h: i32, x: f32, y: f32, extend: bool) -> u32 {
     let at = |x: i32, y: i32| {
         if extend || (0..w).contains(&x) && (0..h).contains(&y) { data[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize] } else { 0 }
     };
+    let [a, b, c, d] = [at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1)];
+    // Jednolite wnętrze to większość obrazu, a mieszanie tylko zaokrągliłoby jego kolor.
+    if a == b && c == d && a == c {
+        return a;
+    }
     let lerp = |a: u32, b: u32, t: u32| scale_px(a, 255 - t) + scale_px(b, t);
-    lerp(lerp(at(ix, iy), at(ix + 1, iy), fx), lerp(at(ix, iy + 1), at(ix + 1, iy + 1), fx), fy)
+    lerp(lerp(a, b, fx), lerp(c, d, fx), fy)
 }
 
 /// Prostokąt powiększony z każdej strony o `k` swoich rozmiarów.
@@ -1457,7 +1489,8 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             for (items, range) in &mut last.groups {
                 *range = range.start.strict_add_signed(shift)..range.end.strict_add_signed(shift);
                 if list.touched_in(items, last.stamp) {
-                    let new = lower.lower(items.clone(), &page, &zones);
+                    let mut new = lower.lower(items.clone(), &page, &zones);
+                    lower.keep(&last.ops[range.clone()], &mut new);
                     damage::changed(&last.ops[range.clone()], &new, &visible, found.as_mut().unwrap());
                     let end = range.start + new.len();
                     shift += end as isize - range.end as isize;

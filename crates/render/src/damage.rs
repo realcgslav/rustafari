@@ -69,7 +69,8 @@ fn area(r: &Rect) -> f32 {
     r.w() * r.h()
 }
 
-fn pixels(r: &Rect) -> Rect {
+/// Najmniejszy obszar z pełnych pikseli.
+pub fn pixels(r: &Rect) -> Rect {
     Rect { x0: r.x0.floor(), y0: r.y0.floor(), x1: r.x1.ceil(), y1: r.y1.ceil() }
 }
 

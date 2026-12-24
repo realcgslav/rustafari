@@ -48,3 +48,10 @@ pub fn memory() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
     s.lines().find_map(|l| l.strip_prefix("Pss:"))?.trim().trim_end_matches(" kB").parse().ok()
 }
+
+/// Czas procesora zużyty przez cały program, w sekundach.
+pub fn cpu() -> Option<f32> {
+    let tasks = std::fs::read_dir("/proc/self/task").ok()?;
+    let spent = |t: std::fs::DirEntry| std::fs::read_to_string(t.path().join("schedstat")).ok()?.split(' ').next()?.parse::<u64>().ok();
+    Some(tasks.flatten().filter_map(spent).sum::<u64>() as f32 / 1e9)
+}
