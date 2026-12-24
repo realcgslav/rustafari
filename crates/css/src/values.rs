@@ -381,8 +381,13 @@ impl<'a> Cur<'a> {
     }
 
     pub fn integer(&mut self) -> Option<i32> {
+        // A token keeps 24 bits of a number, too few to tell 2147483646 from 2147483647, a common pair of z-indexes.
+        let text = self.rest().trim_start();
+        let digits = text.trim_start_matches(['+', '-']);
+        let long = text.len() - digits.len() + digits.bytes().take_while(u8::is_ascii_digit).count();
+        let exact = text[..long].parse::<i64>().ok().map(|n| n.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
         // Zaokrągla się tylko wynik `calc()`, a zapis `2.0` jest błędem.
-        self.attempt(|c| if c.accept(|t| matches!(t, Token::Real(_)).then_some(())).is_some() { None } else { c.number() }).map(|n| n.round() as i32)
+        self.attempt(|c| if c.accept(|t| matches!(t, Token::Real(_)).then_some(())).is_some() { None } else { c.number() }).map(|n| exact.filter(|e| *e as f32 == n).unwrap_or(n.round() as i32))
     }
 
     /// Procent jako ułamek.
