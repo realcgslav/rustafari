@@ -1479,7 +1479,7 @@ impl Page {
 /// Strona z komunikatem zamiast tej, której nie ma.
 pub(super) fn sorry(url: &Url, why: &str) -> String {
     format!(
-        "<!doctype html><title>Nie można otworzyć strony</title><body style='font:16px/1.5 system-ui;max-width:560px;margin:15vh auto;color:#333'><h1 style='font-size:24px'>Nie można otworzyć strony</h1><p>{}<p style='color:#777'>{}",
+        "<!doctype html><title>This page can't be opened</title><body style='font:16px/1.5 system-ui;max-width:560px;margin:15vh auto;color:#333'><h1 style='font-size:24px'>This page can't be opened</h1><p>{}<p style='color:#777'>{}",
         escape(&url.to_string()),
         escape(why)
     )

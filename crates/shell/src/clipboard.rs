@@ -1,4 +1,4 @@
-//! Schowek systemowy: Wayland i X11. Na innych systemach działa na razie tylko wewnątrz przeglądarki.
+//! The system clipboard: Wayland and X11. On other systems it works only inside the browser for now.
 
 use winit::window::Window;
 
@@ -13,13 +13,13 @@ enum Kind {
 pub struct Clipboard(Kind);
 
 impl Clipboard {
-    /// Okno musi żyć dłużej niż schowek, bo na Waylandzie dzielą połączenie.
+    /// The window has to outlive the clipboard, because on Wayland they share a connection.
     pub fn new(window: &Window) -> Clipboard {
         #[cfg(target_os = "linux")]
         {
             use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
             if let Ok(RawDisplayHandle::Wayland(d)) = window.display_handle().map(|h| h.as_raw()) {
-                // SAFETY: wskaźnik pochodzi z działającego okna, a pola `App` zwalniają schowek przed nim.
+                // SAFETY: the pointer comes from a live window, and the fields of `App` drop the clipboard before it.
                 return Clipboard(Kind::Wayland(unsafe { smithay_clipboard::Clipboard::new(d.display.as_ptr()) }));
             }
             if let Ok(c) = x11_clipboard::Clipboard::new() {
@@ -38,7 +38,7 @@ impl Clipboard {
             Kind::X11(c) => {
                 let a = &c.setter.atoms;
                 if let Err(e) = c.store(a.clipboard, a.utf8_string, text) {
-                    eprintln!("nie udało się skopiować: {e}");
+                    eprintln!("couldn't copy: {e}");
                 }
             }
             Kind::Own(s) => *s = text,
@@ -52,7 +52,7 @@ impl Clipboard {
             #[cfg(target_os = "linux")]
             Kind::X11(c) => {
                 let a = &c.getter.atoms;
-                // Właściciel schowka może nie odpowiadać, więc czekamy krótko.
+                // The clipboard's owner may not answer, so the wait is short.
                 let r = c.load(a.clipboard, a.utf8_string, a.property, std::time::Duration::from_millis(500));
                 r.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
             }

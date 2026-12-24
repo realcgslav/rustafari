@@ -78,6 +78,7 @@ const LOWER: &str = "M8 3v9.500M4 8.800L8 13l4-4.2";
 const WARNING: &str = "M8 2.300L14.2 13H1.800zM8 6.500v3M8 11.300v.1";
 pub const SEARCH: &str = "M11 11l3 3M7 12A5 5 0 1 1 7 2a5 5 0 0 1 0 10z";
 pub const GLOBE: &str = "M8 14A6 6 0 1 1 8 2a6 6 0 0 1 0 12zM2 8h12M8 2c-4 4-4 8 0 12M8 2c4 4 4 8 0 12";
+pub const TABBED: &str = "M4.5 5.5V4a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 13.5 4v5a1.5 1.5 0 0 1-1.5 1.5h-1.5M4 5.5h5A1.5 1.5 0 0 1 10.5 7v5A1.5 1.5 0 0 1 9 13.5H4A1.5 1.5 0 0 1 2.5 12V7A1.5 1.5 0 0 1 4 5.5z";
 pub const PAST: &str = "M8 14A6 6 0 1 1 8 2a6 6 0 0 1 0 12zM8 4.800V8l2.3 1.5";
 
 /// The bookmark star, empty or full.
@@ -204,7 +205,7 @@ pub fn start() -> String {
         #field {{ display: block; width: 100%; height: 60px; border: 0; border-radius: 30px; padding: 0 28px; background: var(--ink); color: var(--paper); font: 20px system-ui; cursor: text }}
         #field::placeholder {{ color: #a9a49b }} @media (prefers-color-scheme: dark) {{ #field::placeholder {{ color: #625d54 }} }}
         </style><body>{}<div id=address><input id=field placeholder='Search or enter address'></div>",
-        if rf_css::sheet::dark() { include_str!("../../../assets/logo/mark-dark.svg") } else { include_str!("../../../assets/logo/mark.svg") }
+        mark()
     )
 }
 
@@ -364,6 +365,28 @@ pub fn hints(list: &[Row]) -> String {
     format!("{BASE}{POPUP}{ROWS} body {{ padding: 5px }} .o {{ padding: 0 10px }}</style><body>{}", rows(list))
 }
 
+/// Height of a menu's row and of the line between its parts.
+pub const ITEM: f32 = 32.0;
+pub const RULE: f32 = 9.0;
+
+/// A menu. An item has a label and its keyboard shortcut; an empty label draws a line.
+pub fn menu(items: &[(&str, &str)]) -> String {
+    let row = |(i, (label, keys)): (usize, &(&str, &str))| match *label {
+        "" => "<div class=r></div>".into(),
+        _ => format!("<div class=o id=o{i}><div class='main n'>{}</div><div class=v>{keys}</div></div>", escape(label)),
+    };
+    format!(
+        "{BASE}{POPUP}{ROWS} body {{ padding: 5px }} .o {{ min-height: 32px; border-radius: 16px }} .r {{ height: 1px; margin: 4px 12px; background: var(--line) }}</style><body>{}",
+        items.iter().enumerate().map(row).collect::<String>()
+    )
+}
+
+/// The sign of a two-finger swipe that goes back or forward once the fingers lift.
+pub fn swipe(back: bool, ready: bool) -> String {
+    let colors = if ready { "background: var(--ink); color: var(--paper)" } else { "background: var(--card); color: var(--dim)" };
+    format!("{BASE} body {{ height: 48px; display: flex; align-items: center; justify-content: center; {colors} }}</style><body>{}", icon(if back { BACK } else { FORWARD }))
+}
+
 /// A panel with sections `names`. `foot` holds the buttons at the bottom: an identifier, a label and a question to ask first.
 #[allow(clippy::too_many_arguments)]
 pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>) -> String {
@@ -411,17 +434,46 @@ pub fn size(bytes: u64) -> String {
     if unit == "B" || v >= 99.95 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") }
 }
 
+/// Takes the place of a page that couldn't be opened. `why` comes from the network code.
+pub fn failed(url: &Url, why: &str) -> String {
+    let low = why.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    let (title, text, search) = match () {
+        _ if url.scheme == "file" => ("This file can't be opened", "Check that it exists and that you may read it.", false),
+        _ if has(&["lookup", "name or service", "resolve", "no address"]) => ("No such site", "Nothing answers under this name. Check the spelling and your connection.", true),
+        _ if has(&["refused"]) => ("The site refused the connection", "The server is there, but it isn't serving pages right now.", false),
+        _ if has(&["timed out", "timeout"]) => ("The site takes too long", "It didn't answer in time. It may be busy, or your connection may be down.", false),
+        _ if has(&["certificate", "tls", "handshake"]) => ("This connection can't be trusted", "The site couldn't prove that it is what it claims to be, so nothing was sent to it.", false),
+        _ => ("This page can't be opened", "The connection broke before the page arrived.", false),
+    };
+    let mut query = String::from(ENGINE);
+    urlencode(&url.host, &mut query);
+    let search = if search { format!("<a class=second href='{query}'>Search for {}</a>", escape(&url.host)) } else { String::new() };
+    trouble(title, text, url, &format!("{search}<details><summary>Details</summary><div>{}</div><div>{}</div></details>", escape(&url.to_string()), escape(why)))
+}
+
 /// Takes the place of a page that crashed.
 pub fn crashed(url: &Url) -> String {
-    let url = escape(&url.to_string());
+    trouble("This page crashed", "Rustafari hit a bug while showing it. Your other tabs are fine.", url, "")
+}
+
+fn trouble(title: &str, text: &str, url: &Url, more: &str) -> String {
     format!(
-        "<!doctype html><title>This page crashed</title>{}
-        body {{ background: var(--paper); padding: 18vh 24px 0; text-align: center }} h1 {{ font-size: 24px; font-weight: 600; margin: 0 0 8px }}
-        p {{ margin: 0 auto 24px; max-width: 460px; line-height: 21px; color: var(--dim) }}
-        a {{ display: inline-block; padding: 0 22px; line-height: 40px; border-radius: 20px; background: var(--ink); color: var(--paper); text-decoration: none }}
-        </style><body><h1>This page crashed</h1><p>Rustafari hit a bug while showing it. Your other tabs are fine.</p><a id=again href='{url}'>Try again</a>",
-        BASE.trim_start_matches("<!doctype html>")
+        "{BASE}
+        body {{ background: var(--paper); padding: 16vh 24px 0; text-align: center; user-select: auto }} svg {{ margin: 0 auto 28px; height: 96px }}
+        h1 {{ font-size: 24px; font-weight: 600; margin: 0 0 8px }} p {{ margin: 0 auto 28px; max-width: 460px; font-size: 15px; line-height: 23px; color: var(--dim) }}
+        a {{ display: inline-block; margin: 0 4px; padding: 0 22px; line-height: 40px; border-radius: 20px; background: var(--ink); color: var(--paper); text-decoration: none }}
+        a.second {{ background: var(--soft); color: var(--ink) }} a:focus-visible {{ outline: 2px solid var(--ink); outline-offset: 2px }}
+        details {{ margin: 36px auto 0; max-width: 560px; font-size: 12px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere }} details * {{ user-select: text }} summary {{ cursor: pointer }}
+        </style><title>{title}</title><body>{}<h1>{title}</h1><p>{text}</p><a id=again href='{}'>Try again</a>{more}",
+        mark(),
+        escape(&url.to_string())
     )
+}
+
+/// The lion for light or dark surroundings.
+fn mark() -> &'static str {
+    if rf_css::sheet::dark() { include_str!("../../../assets/logo/mark-dark.svg") } else { include_str!("../../../assets/logo/mark.svg") }
 }
 
 /// Whether the server is this very computer, so nobody can listen in.
@@ -455,8 +507,13 @@ pub fn address(s: &str) -> Option<Url> {
         let local = name == "localhost" || name.parse::<std::net::Ipv4Addr>().is_ok();
         return Url::parse(&format!("{}://{s}", if local { "http" } else { "https" }));
     }
+    search(s)
+}
+
+/// The search engine's answer to `text`.
+pub fn search(text: &str) -> Option<Url> {
     let mut query = String::from(ENGINE);
-    urlencode(s, &mut query);
+    urlencode(text.trim(), &mut query);
     Url::parse(&query)
 }
 

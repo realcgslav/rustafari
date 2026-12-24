@@ -153,6 +153,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
+                        "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/pliki" => FILES.into(),
@@ -380,14 +381,14 @@ fn przewijanie_i_przyklejanie() {
 fn szukanie_i_powiekszenie() {
     let (mut d, _, _) = open("/");
     run(&mut d, "key Ctrl+f\ntype GĘŚLĄ jaźń");
-    assert!(run(&mut d, "state").contains("znalezione (1, 1)"), "dopasowanie przechodzi przez <b>");
+    assert!(run(&mut d, "state").contains("found (1, 1)"), "dopasowanie przechodzi przez <b>");
     run(&mut d, "key Ctrl+a\ntype gęślą\nkey Enter");
-    assert!(run(&mut d, "state").contains("znalezione (2, 2)"));
+    assert!(run(&mut d, "state").contains("found (2, 2)"));
     assert!(d.browser.locate("dol").is_some(), "strona przewinęła się do wyniku");
     run(&mut d, "key Escape\nkey Home\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++");
-    assert!(run(&mut d, "state").contains("powiększenie 1.5"));
+    assert!(run(&mut d, "state").contains("zoom 1.5"));
     run(&mut d, "click #zgoda");
-    assert!(run(&mut d, "state").contains("fokus Page zgoda"), "mysz trafia także po powiększeniu");
+    assert!(run(&mut d, "state").contains("focus Page zgoda"), "mysz trafia także po powiększeniu");
 }
 
 #[test]
@@ -899,4 +900,111 @@ fn an_empty_tab_is_ready_to_type() {
     assert_eq!((d.browser.tabs.len(), url(&d)), (3, format!("{base}/dalej")), "suggestions work there too");
     run(&mut d, "key Ctrl+l\ntype about:blank\nkey Enter\nwait");
     assert_eq!(url(&d), "about:blank");
+}
+
+#[test]
+fn tabs_follow_the_mouse() {
+    let (mut d, base, _) = open("/dalej");
+    for path in ["/zielona", "/tall", "/typ2", "/statyczna"] {
+        run(&mut d, &format!("key Ctrl+t\nopen {base}{path}"));
+    }
+    let order = |d: &Driver| d.browser.tabs.iter().map(|t| t.page.as_ref().unwrap().url.path.clone()).collect::<Vec<_>>().join(" ");
+    let id = |d: &Driver, i: usize| d.browser.tabs[i].id;
+    // Dragging puts the first tab in the third place and shows it. The window stays where it is.
+    let (first, third) = (d.browser.locate(&format!("t{}", id(&d, 0))).unwrap(), d.browser.locate(&format!("t{}", id(&d, 2))).unwrap());
+    run(&mut d, &format!("drag {} {} {} {}", first.0, first.1, third.0, third.1));
+    assert_eq!((order(&d).as_str(), d.browser.at), ("/zielona /tall /dalej /typ2 /statyczna", 2));
+    assert_eq!(d.window, []);
+    // Closing with the mouse leaves the next cross under the pointer, however many tabs are left.
+    let cross = d.browser.locate(&format!("x{}", id(&d, 1))).unwrap();
+    for left in [4, 3, 2] {
+        run(&mut d, &format!("click {} {}", cross.0, cross.1));
+        assert_eq!(d.browser.tabs.len(), left);
+    }
+    assert_eq!(order(&d), "/zielona /statyczna");
+    run(&mut d, "move 300 400\nkey Ctrl+Shift+T\nwait");
+    assert_eq!(d.browser.tabs.len(), 3);
+}
+
+#[test]
+fn menus_do_what_they_say() {
+    let (mut d, base, _) = open("/dalej");
+    let item = |d: &Driver, label: &str| match &d.browser.popup.as_ref().unwrap().kind {
+        crate::popup::Kind::Menu(all) => format!("click #o{}", all.iter().position(|i| i.0 == label).unwrap_or_else(|| panic!("{label} is not in {all:?}"))),
+        _ => panic!("no menu"),
+    };
+    run(&mut d, "right #nowa");
+    let click = item(&d, "Open link in new tab");
+    run(&mut d, &format!("{click}\nwait"));
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (2, 0), "a new tab from the menu waits in the background");
+    run(&mut d, "right #nowa");
+    let click = item(&d, "Copy link address");
+    run(&mut d, &click);
+    assert_eq!(d.clipboard, format!("{base}/"));
+    // The keyboard works too, and Escape closes the menu.
+    run(&mut d, "dblclick #tu\nright #tu\nkey Down\nkey Enter");
+    assert_eq!(d.clipboard, "Następna");
+    run(&mut d, "right #tu\nkey Escape");
+    assert!(d.browser.popup.is_none());
+    let tab = d.browser.tabs[1].id;
+    run(&mut d, &format!("right #t{tab}"));
+    let click = item(&d, "Close other tabs");
+    run(&mut d, &click);
+    assert_eq!((d.browser.tabs.len(), url(&d)), (1, format!("{base}/")));
+    // A field gets text from the clipboard.
+    run(&mut d, "right #imie");
+    let click = item(&d, "Paste");
+    run(&mut d, &click);
+    assert_eq!(d.browser.page().unwrap().text_in("imie"), "Następna");
+    run(&mut d, "click #books");
+    let click = item(&d, "New tab");
+    run(&mut d, &format!("{click}\ntype x"));
+    assert_eq!((d.browser.tabs.len(), d.browser.focus), (2, Focus::Field));
+}
+
+#[test]
+fn fingers_go_back_and_zoom() {
+    let (mut d, base, _) = open("/dalej");
+    run(&mut d, &format!("open {base}/tall\nswipe -60 400 300"));
+    assert_eq!(url(&d), format!("{base}/tall"), "a short swipe changes nothing");
+    run(&mut d, "swipe -200\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "swipe -200\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"), "there is nothing before the first page");
+    run(&mut d, "swipe 200\nwait\npinch -30");
+    assert_eq!(url(&d), format!("{base}/tall"));
+    let zoom = d.browser.tab().zoom;
+    assert!((1.05..1.2).contains(&zoom), "{zoom}");
+}
+
+#[test]
+fn a_page_that_fails_offers_a_way_out() {
+    let (mut d, base, _) = open("/dalej");
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    run(&mut d, &format!("open http://{dead}/"));
+    assert_eq!((d.browser.page().unwrap().title.as_str(), url(&d)), ("The site refused the connection", format!("http://{dead}/")));
+    assert!(d.browser.locate("again").is_some());
+    run(&mut d, "key Alt+Left\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+}
+
+#[test]
+fn a_full_screen_belongs_to_the_page() {
+    let (mut d, base, _) = open("/zielona");
+    let green = |d: &Driver, y: f32| d.pixel((450.0, y)) == 0x00FF00;
+    run(&mut d, "move 400 300\nfill");
+    assert!(green(&d, 1.0));
+    run(&mut d, "move 400 1");
+    assert!(!green(&d, 1.0) && green(&d, 60.0), "the mouse at the edge calls the bar");
+    run(&mut d, "move 400 300");
+    assert!(green(&d, 1.0));
+    run(&mut d, "key Ctrl+l");
+    assert!(!green(&d, 1.0));
+    run(&mut d, "key Escape\nfill off");
+    assert!(!green(&d, 1.0));
+    // Dark colours reach the interface and a page that asks about them, without loading it again.
+    run(&mut d, &format!("open {base}/dusk\ndark"));
+    assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x0000FF, 0x1B1A18));
+    run(&mut d, "light");
+    assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x00FF00, 0xF6F5F3));
 }

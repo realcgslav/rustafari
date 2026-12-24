@@ -2,7 +2,8 @@
 //! At most one is open at a time.
 
 use crate::{
-    browser::{Browser, Focus, Overlay, Want},
+    browser::{Browser, Focus, Overlay, Tab, Want},
+    menu::{Do, Item as MenuItem},
     store::{Hint, Site, short},
     system,
     pick::{Calendar, Chooser, Colors},
@@ -31,6 +32,7 @@ pub enum Kind {
     Colors(Colors),
     Chooser(Chooser),
     Hints(Vec<Hint>),
+    Menu(Vec<MenuItem>),
     Panel { section: Section, sites: Vec<Site>, armed: Option<String> },
     Files(Vec<Arc<Download>>),
 }
@@ -65,12 +67,17 @@ impl Popup {
 
     /// Whether row `i` can be picked.
     fn free(&self, i: usize) -> bool {
-        i < self.count && !matches!(&self.kind, Kind::Select(options) if options[i].disabled)
+        i < self.count
+            && match &self.kind {
+                Kind::Select(options) => !options[i].disabled,
+                Kind::Menu(items) => items[i].1 != Do::Line,
+                _ => true,
+            }
     }
 }
 
 impl Browser {
-    fn show_popup(&mut self, kind: Kind, count: usize, html: String, rect: Rect) {
+    pub fn show_popup(&mut self, kind: Kind, count: usize, html: String, rect: Rect) {
         Overlay::show(&mut self.list, html, rect);
         self.popup = Some(Popup { kind, field: NodeId::ROOT, page: 0, at: None, count });
         self.stale[0] = true;
@@ -258,7 +265,16 @@ impl Browser {
                 return self.close_list();
             }
             Some(Kind::Chooser(_)) => return self.choose_file(i),
-            Some(Kind::Hints(list)) => &list[i].url,
+            Some(Kind::Menu(items)) => {
+                let act = items[i].1.clone();
+                return self.choose_item(act);
+            }
+            Some(Kind::Hints(list)) => {
+                if let Some(at) = list[i].tab.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
+                    return self.switch(at);
+                }
+                &list[i].url
+            }
             Some(Kind::Panel { sites, .. }) => &sites[i].url,
             Some(Kind::Files(list)) => {
                 // We never open files: a downloaded program could run that way.
@@ -285,7 +301,7 @@ impl Browser {
         let Some(p) = self.popup.as_ref().filter(|p| i < p.count) else { return };
         let at = p.at;
         match &p.kind {
-            Kind::Hints(list) if i > 0 && !list[i].marked => {
+            Kind::Hints(list) if i > 0 && !list[i].marked && list[i].tab.is_none() => {
                 let url = list[i].url.clone();
                 self.store.forget(&url);
                 self.refresh_hints();
@@ -372,9 +388,20 @@ impl Browser {
         let text = b.page.text_in("field");
         let rect = b.page.by_id("address").and_then(|n| b.page.window_rect(n)).map(|r| Rect { y0: r.y0 + b.rect.y0, y1: r.y1 + b.rect.y0, ..r });
         // The first row says what Enter will do with the text: open an address or search.
-        let typed = ui::address(&text).map(|u| Hint { url: u.to_string(), title: text.trim().to_owned(), marked: false });
+        let typed = ui::address(&text).map(|u| Hint { url: u.to_string(), title: text.trim().to_owned(), marked: false, tab: None });
         let search = typed.as_ref().is_some_and(|h| h.url.starts_with(ui::ENGINE));
-        let list: Vec<Hint> = typed.into_iter().chain(self.store.hints(&text)).collect();
+        // A page already open in another tab is a better answer than opening it again.
+        let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let open = |t: &Tab| {
+            let p = t.page.as_ref().filter(|_| t.id != self.tab().id)?;
+            let h = Hint { url: p.url.to_string(), title: t.title(), marked: false, tab: Some(t.id) };
+            let all = format!("{} {}", short(&h.url), h.title).to_lowercase();
+            words.iter().all(|w| all.contains(w)).then_some(h)
+        };
+        let mut list: Vec<Hint> = typed.into_iter().chain(self.tabs.iter().filter_map(open).take(3)).collect();
+        let more = self.store.hints(&text).into_iter().filter(|h| list.iter().all(|l| l.tab.is_none() || l.url != h.url)).collect::<Vec<_>>();
+        list.extend(more);
+        list.truncate(8);
         let (Some(r), false) = (rect, list.is_empty()) else {
             // The history stays in memory until the field is left, as it will be needed again in a moment.
             if self.popup.take().is_some() {
@@ -388,8 +415,8 @@ impl Browser {
             .enumerate()
             .map(|(i, h)| Row {
                 title: if h.title.is_empty() { short(&h.url) } else { &h.title },
-                side: if i > 0 { short(&h.url) } else if search { "Search with DuckDuckGo" } else { "Open address" },
-                sign: if i > 0 { ui::PAST } else if search { ui::SEARCH } else { ui::GLOBE },
+                side: if h.tab.is_some() { "Switch to this tab" } else if i > 0 { short(&h.url) } else if search { "Search with DuckDuckGo" } else { "Open address" },
+                sign: if h.tab.is_some() { ui::TABBED } else if i > 0 { ui::PAST } else if search { ui::SEARCH } else { ui::GLOBE },
                 star: h.marked,
                 ..Row::default()
             })

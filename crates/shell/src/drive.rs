@@ -1,8 +1,9 @@
-//! Sterowanie przeglądarką bez okna: `rustafari --steruj [SZERxWYS[@SKALA]]` czyta polecenia ze standardowego wejścia.
-//! Te same polecenia prowadzą testy.
+//! Driving the browser without a window: `rustafari --drive [WIDTHxHEIGHT[@SCALE]]` reads commands from standard input.
+//! The tests use the same commands.
 
 use crate::{
     browser::{Browser, Want},
+    menu,
     system::{self, Dirs},
     ui,
 };
@@ -20,9 +21,10 @@ pub struct Driver {
     pub window: Vec<Want>,
 }
 
-const HELP: &str = "polecenia: open ADRES | wait | move CEL | click CEL | dblclick CEL | tripleclick CEL | middle CEL | drag X Y X Y | wheel DY [X Y] | flick DY [X Y]
-  | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | js KOD | clipboard | sleep | mem | watch SEKUNDY | time N POLECENIE [; POLECENIE]
-CEL to X Y w oknie albo #identyfikator elementu";
+const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
+  | wheel DY [X Y] | flick DY [X Y] | swipe DX [X Y] | pinch DY | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
+  | clipboard | sleep | mem | watch SECONDS | time N COMMAND [; COMMAND]
+TARGET is X Y in the window or #id of an element";
 
 pub fn run(args: &[String]) {
     let (size, scale) = args.first().map_or(("1280x800", "1"), |a| a.split_once('@').unwrap_or((a, "1")));
@@ -43,7 +45,7 @@ pub fn run(args: &[String]) {
 }
 
 impl Driver {
-    /// Kolor piksela okna.
+    /// Colour of a pixel of the window.
     #[cfg(test)]
     pub fn pixel(&self, (x, y): (f32, f32)) -> u32 {
         self.px[y as usize * self.browser.pixels().0 + x as usize] & 0x00FF_FFFF
@@ -57,11 +59,11 @@ impl Driver {
         d
     }
 
-    /// Obsługuje to, co w oknie robi pętla zdarzeń.
+    /// Does what the event loop does in a window.
     fn draw(&mut self) {
         for want in std::mem::take(&mut self.browser.wants) {
             match want {
-                Want::MoveWindow | Want::Maximize | Want::WindowMenu => self.window.push(want),
+                Want::MoveWindow | Want::Maximize | Want::WindowMenu | Want::Fullscreen | Want::NewWindow => self.window.push(want),
                 Want::Copy(s) => self.clipboard = s,
                 Want::Paste => self.browser.paste(&self.clipboard.clone()),
             }
@@ -83,13 +85,13 @@ impl Driver {
                 return Ok(());
             }
             if start.elapsed() > Duration::from_secs(25) {
-                return Err("strona nie wczytała się w 25 s".into());
+                return Err("the page didn't load within 25 s".into());
             }
             std::thread::sleep(Duration::from_millis(2));
         }
     }
 
-    /// Zostawia stronę samą sobie, jak pętla zdarzeń okna przy 60 klatkach na sekundę, i liczy, ile to kosztuje.
+    /// Leaves the page to itself, like the window's event loop at 60 frames a second, and counts what it costs.
     fn watch(&mut self, secs: f32) -> String {
         let (start, before) = (Instant::now(), system::cpu());
         let (mut frames, mut wakes) = (0, 0);
@@ -108,16 +110,16 @@ impl Driver {
             std::thread::sleep(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_secs(1)));
         }
         let (time, spent) = (start.elapsed().as_secs_f32(), system::cpu().zip(before).map_or(0.0, |(a, b)| a - b));
-        format!("{:.0} klatek/s, {:.0} pobudek/s, procesor {:.2}% rdzenia", frames as f32 / time, wakes as f32 / time, spent / time * 100.0)
+        format!("{:.0} frames/s, {:.0} wake-ups/s, {:.2}% of a core", frames as f32 / time, wakes as f32 / time, spent / time * 100.0)
     }
 
     fn target(&self, words: &[&str]) -> Result<(f32, f32), String> {
         if let Some(id) = words.first().and_then(|w| w.strip_prefix('#')) {
-            return self.browser.locate(id).ok_or(format!("nie ma na ekranie elementu {id}"));
+            return self.browser.locate(id).ok_or(format!("no element {id} on the screen"));
         }
         match words {
-            [x, y, ..] => Ok((x.parse().map_err(|_| "zły X")?, y.parse().map_err(|_| "zły Y")?)),
-            _ => Err("brak celu".into()),
+            [x, y, ..] => Ok((x.parse().map_err(|_| "bad X")?, y.parse().map_err(|_| "bad Y")?)),
+            _ => Err("no target".into()),
         }
     }
 
@@ -132,7 +134,7 @@ impl Driver {
         }
     }
 
-    /// Wykonuje polecenie i odświeża obraz.
+    /// Runs a command and refreshes the picture.
     pub fn run(&mut self, line: &str) -> Result<String, String> {
         let (cmd, rest) = line.trim_start().split_once(' ').unwrap_or((line.trim(), ""));
         let words: Vec<&str> = rest.split_whitespace().collect();
@@ -140,7 +142,7 @@ impl Driver {
         match cmd {
             "" | "#" => {}
             "open" => {
-                self.browser.open(ui::address(rest).ok_or("zły adres")?.into());
+                self.browser.open(ui::address(rest).ok_or("bad address")?.into());
                 self.wait()?;
             }
             "wait" => self.wait()?,
@@ -149,6 +151,34 @@ impl Driver {
             "dblclick" => self.click(self.target(&words)?, 2, false),
             "tripleclick" => self.click(self.target(&words)?, 3, false),
             "middle" => self.click(self.target(&words)?, 1, true),
+            "right" => {
+                self.browser.moved(self.target(&words)?);
+                self.browser.press_right();
+            }
+            "fill" => self.browser.fill(rest != "off"),
+            "dark" | "light" => self.browser.recolor(cmd == "dark"),
+            // Two fingers sideways, stopped halfway by a missing lift when DX ends with `~`.
+            "swipe" => {
+                if words.len() > 1 {
+                    self.browser.moved(self.target(&words[1..])?);
+                }
+                let (dx, lift) = words.first().map(|w| w.strip_suffix('~').map_or((*w, true), |w| (w, false))).ok_or("bad DX")?;
+                let dx: f32 = dx.parse().map_err(|_| "bad DX")?;
+                for _ in 0..10 {
+                    self.browser.slide((dx / 10.0, 0.0), Instant::now());
+                }
+                if lift {
+                    self.browser.lift(Instant::now());
+                }
+            }
+            "pinch" => {
+                self.browser.mods.ctrl = true;
+                for _ in 0..10 {
+                    self.browser.slide((0.0, words.first().and_then(|w| w.parse::<f32>().ok()).ok_or("bad DY")? / 10.0), Instant::now());
+                }
+                self.browser.mods.ctrl = false;
+                self.browser.lift(Instant::now());
+            }
             "drag" => {
                 let (from, to) = (self.target(&words)?, self.target(words.get(2..).unwrap_or_default())?);
                 self.browser.moved(from);
@@ -163,7 +193,7 @@ impl Driver {
                 if words.len() > 1 {
                     self.browser.moved(self.target(&words[1..])?);
                 }
-                self.browser.wheel(0.0, words.first().and_then(|w| w.parse().ok()).ok_or("zły DY")?, false);
+                self.browser.wheel(0.0, words.first().and_then(|w| w.parse().ok()).ok_or("bad DY")?, false);
             }
             // A quick touchpad gesture. DY is how far the fingers travel, in ten movements 8 ms apart.
             "flick" => {
@@ -196,13 +226,13 @@ impl Driver {
             "clipboard" => out = self.clipboard.clone(),
             "mem" => {
                 let images = self.browser.page().map_or(0, |p| p.decoded());
-                out = format!("PSS {} KB, w tym obrazy {} KB", system::memory().unwrap_or(0), images >> 10);
+                out = format!("PSS {} KB, images {} KB", system::memory().unwrap_or(0), images >> 10);
             }
-            "watch" => out = self.watch(rest.parse().map_err(|_| "watch SEKUNDY")?),
+            "watch" => out = self.watch(rest.parse().map_err(|_| "watch SECONDS")?),
             "time" => {
-                let (n, line) = rest.split_once(' ').ok_or("time N POLECENIE")?;
+                let (n, line) = rest.split_once(' ').ok_or("time N COMMAND")?;
                 let mut times: Vec<f32> = Vec::new();
-                for _ in 0..n.parse::<usize>().map_err(|_| "zła liczba")?.max(1) {
+                for _ in 0..n.parse::<usize>().map_err(|_| "bad number")?.max(1) {
                     for step in line.split(" ; ") {
                         let t = Instant::now();
                         self.run(step)?;
@@ -210,7 +240,7 @@ impl Driver {
                     }
                 }
                 times.sort_by(f32::total_cmp);
-                return Ok(format!("{line}: mediana {:.2} ms, najgorzej {:.2} ms", times[times.len() / 2], times[times.len() - 1]));
+                return Ok(format!("{line}: median {:.2} ms, worst {:.2} ms", times[times.len() / 2], times[times.len() - 1]));
             }
             "shot" => {
                 self.draw();
@@ -223,33 +253,7 @@ impl Driver {
     }
 
     fn key(&mut self, s: &str) -> Result<(), String> {
-        let (mut mods, mut name) = (Mods::default(), s.trim());
-        while let Some((m, rest)) = name.split_once('+').filter(|p| !p.1.is_empty()) {
-            match m {
-                "Ctrl" => mods.ctrl = true,
-                "Shift" => mods.shift = true,
-                "Alt" => mods.alt = true,
-                _ => return Err(format!("nieznany modyfikator {m}")),
-            }
-            name = rest;
-        }
-        let key = match name {
-            "Enter" => Key::Enter,
-            "Tab" => Key::Tab,
-            "Escape" => Key::Escape,
-            "Backspace" => Key::Backspace,
-            "Delete" => Key::Delete,
-            "Left" => Key::Left,
-            "Right" => Key::Right,
-            "Up" => Key::Up,
-            "Down" => Key::Down,
-            "Home" => Key::Home,
-            "End" => Key::End,
-            "PageUp" => Key::PageUp,
-            "PageDown" => Key::PageDown,
-            "Space" => Key::Text(" ".into()),
-            c => Key::Text(c.to_lowercase()),
-        };
+        let (mods, key) = menu::keys(s).ok_or_else(|| format!("unknown modifier in {s}"))?;
         self.browser.mods = mods;
         self.browser.key(key.clone());
         self.browser.key_up(&key);

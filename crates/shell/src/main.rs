@@ -4,6 +4,7 @@ mod app;
 mod browser;
 mod clipboard;
 mod drive;
+mod menu;
 mod pick;
 mod popup;
 mod shot;
@@ -22,10 +23,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--shot") => shot::run(&args[1..]),
-        Some("--steruj") => drive::run(&args[1..]),
-        // Literówka w opcji nie może otworzyć okna ani wysłać jej do wyszukiwarki.
+        Some("--drive") => drive::run(&args[1..]),
+        // A misspelled option must not open a window or end up in the search engine.
         Some(a) if a.starts_with("--") => {
-            eprintln!("nieznana opcja {a}");
+            eprintln!("unknown option {a}");
             std::process::exit(2);
         }
         start => app::run(start),
