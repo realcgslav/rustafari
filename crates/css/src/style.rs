@@ -816,6 +816,7 @@ properties! { Rare, RARE
         feature_settings: List<Feature> = None, "font-feature-settings";
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
+        size_adjust: Option<font::Adjust> = None, "font-size-adjust";
         orphans: u16 = 2, "orphans";
         widows: u16 = 2, "widows";
         synthesis: [bool; 3] = [true; 3], "font-synthesis";
@@ -1165,7 +1166,7 @@ impl Style {
             let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), (r.position_anchor.clone(), r.item), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
             let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
-            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
+            (r.variation_settings.clone(), r.variant_caps.clone(), (r.optical_sizing, r.size_adjust), r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
         };
         s == *o && rare(self) == rare(o)
     }
@@ -1231,7 +1232,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("container", &["container-name", "container-type"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("list-style-type", &["list-style-type", "list-style-text"]),
-    ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
+    ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-size-adjust", "font-feature-settings", "font-variation-settings"]),
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-wrap", &["white-space", "text-wrap-style"]),
@@ -2061,6 +2062,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             }))
         }
         "font-optical-sizing" => set!(optical_sizing = c.one_of(&[("auto", true), ("none", false)])),
+        "font-size-adjust" => set!(size_adjust = font::adjust(c)),
         "font-synthesis" => set!(synthesis = synthesis(c)),
         "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => {
             let mut v = s.rare.synthesis;

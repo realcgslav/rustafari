@@ -218,6 +218,22 @@ pub fn variation_settings(c: &mut Cur) -> Option<Vec<(Tag, f32)>> {
     settings(c, |c| c.number())
 }
 
+/// Dimensions of a font that `font-size-adjust` can hold constant.
+pub(crate) const DIMENSIONS: [&str; 5] = ["ex-height", "cap-height", "ch-width", "ic-width", "ic-height"];
+
+/// `font-size-adjust`: a place in `DIMENSIONS` and its size relative to the font size. No size means `from-font`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Adjust(pub u8, pub Option<f32>);
+
+pub(crate) fn adjust(c: &mut Cur) -> Option<Option<Adjust>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    let dimension = c.try_ident(|s| DIMENSIONS.iter().position(|d| d.eq_ignore_ascii_case(s))).unwrap_or(0);
+    let size = if c.keyword("from-font") { None } else { Some(c.number().filter(|n| *n >= 0.0)?) };
+    Some(Some(Adjust(dimension as u8, size)))
+}
+
 /// Szerokość kroju w procentach.
 pub fn stretch(c: &mut Cur) -> Option<f32> {
     let word = c.one_of(&[

@@ -162,6 +162,32 @@ impl Face {
         self.metrics(size / self.tune.size).map_or((size, size), |m| (m.ascent + m.descent, m.ascent))
     }
 
+    /// Width of a character, or its height when it stands in a column.
+    fn advance(&self, c: char, size: f32, stands: bool) -> Option<f32> {
+        self.guard(|| {
+            let font = self.font();
+            let coords: Vec<_> = font.variations().normalized_coords(self.variations(size)).collect();
+            let (glyph, size) = (font.charmap().map(c), size * self.tune.size);
+            let m = font.glyph_metrics(&coords).scale(size);
+            if stands { self.standing(&m, glyph, size).0 } else { m.advance_width(glyph) }
+        })
+    }
+
+    /// One dimension of the font relative to its size: x-height, cap height, width of `0`, width or height of `水`.
+    fn proportion(&self, dimension: u8) -> f32 {
+        // Large enough for rounded values not to matter.
+        const EM: f32 = 1000.0;
+        let of = |c: char, stands: bool| if self.has(c) { self.advance(c, EM, stands) } else { None };
+        let size = match dimension {
+            0 => self.metrics(EM).map(|m| m.x_height),
+            1 => self.metrics(EM).map(|m| m.cap_height),
+            2 => of('0', false),
+            3 => of('水', false).or(Some(EM)),
+            _ => of('水', true).or(Some(EM)),
+        };
+        size.filter(|s| *s > 0.0).unwrap_or(EM / 2.0) / (EM * self.tune.size.max(1e-3))
+    }
+
     /// Odległość od początku znaku w kolumnie do jego linii bazowej.
     pub fn standing_base(&self, glyph: u16, size: f32) -> f32 {
         let scaled = size * self.tune.size;
@@ -357,6 +383,9 @@ pub struct Spec<'a> {
     /// Cechy z `font-variant-caps`. Gdy font nie ma którejś, kapitaliki dorabiamy.
     pub caps: &'a [(Tag, u16)],
     pub optical: bool,
+    /// `font-size-adjust`: what to keep constant (see `Face::proportion`) and its size relative to the font size.
+    /// No size means the size it has in the primary font.
+    pub adjust: Option<(u8, Option<f32>)>,
     /// Czy wolno dorobić pogrubienie, pochylenie i kapitaliki, gdy font ich nie ma.
     pub synthesis: [bool; 3],
     /// Czy pismo biegnie od prawej. Glify wychodzą i tak od lewej do prawej, więc numery klastrów maleją.
@@ -377,6 +406,7 @@ impl Default for Spec<'_> {
             variations: &[],
             caps: &[],
             optical: true,
+            adjust: None,
             synthesis: [true; 3],
             rtl: false,
             stance: Stance::Along,
@@ -565,14 +595,7 @@ impl Fonts {
     /// Szerokość znaku w podstawowym kroju. `None`, gdy krój go nie ma.
     pub fn advance(&self, c: char, spec: &Spec) -> Option<f32> {
         let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).filter(|f| f.has(c))?;
-        face.guard(|| {
-            let font = face.font();
-            let coords: Vec<_> = font.variations().normalized_coords(face.variations(spec.size)).collect();
-            let (glyph, size) = (font.charmap().map(c), spec.size * face.tune.size);
-            let m = font.glyph_metrics(&coords).scale(size);
-            let stands = spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || true);
-            if stands { face.standing(&m, glyph, size).0 } else { m.advance_width(glyph) }
-        })
+        face.advance(c, spec.size, spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || true))
     }
 
     /// Średnia szerokość znaku i szerokość największego znaku. Z nich Chrome liczy rozmiar pól formularza,
@@ -904,16 +927,16 @@ fn face_for(c: char, marks: &str, emoji: bool, faces: &[Candidate], used: &mut V
         }
     }
     let found = found
-        .or_else(|| if emoji { sys.family("emoji", &Spec::default()).filter(|f| f.has(c)) } else { None })
+        .or_else(|| if emoji { sys.family("emoji", &Spec::default()).filter(|f| f.has(c)).map(|f| web.adjusted(f, sys)) } else { None })
         .or_else(|| used.iter().find(|f| f.composes(c, marks)).cloned())
         .or_else(|| {
-            let f = [c].into_iter().chain(marks.chars()).find_map(|m| sys.fallback(m, spec).filter(|f| f.composes(c, marks)))?;
+            let f = [c].into_iter().chain(marks.chars()).find_map(|m| sys.fallback(m, spec).filter(|f| f.composes(c, marks))).map(|f| web.adjusted(f, sys))?;
             used.push(f.clone());
             Some(f)
         })
         // Żaden krój nie ma całości, więc ważniejsza jest litera niż znaki nad nią.
         .or_else(|| faces.iter().filter(|f| web.covers(f, c)).find_map(|f| f.face.clone().filter(|f| f.composes(c, ""))))
-        .or_else(|| sys.fallback(c, spec))
+        .or_else(|| sys.fallback(c, spec).map(|f| web.adjusted(f, sys)))
         .or_else(|| faces.iter().find_map(|f| f.face.clone().filter(|f| !f.broken.get())))?;
     Some(if hide { web.hide(&found, sys) } else { found })
 }

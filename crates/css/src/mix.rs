@@ -127,6 +127,12 @@ impl Mix for u16 {
     }
 }
 
+impl Mix for font::Adjust {
+    fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
+        (self.0 == to.0).then(|| Some(font::Adjust(self.0, Some(self.1?.mix(&to.1?, t, k)?))))?
+    }
+}
+
 impl Mix for i32 {
     fn mix(&self, to: &i32, t: f32, _: &Mixer) -> Option<i32> {
         Some((mid(*self as f32, *to as f32, t) + 0.5).floor() as i32)

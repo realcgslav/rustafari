@@ -4,7 +4,7 @@ use crate::{
     anchor::{Area, Axis, Edge, Extent, Order, Reach, Tactic, Target, Try, Want, Zone},
     color::{Color, Paint},
     counter::Numbering,
-    space,
+    font, space,
     style::*,
     values::{Calc, Len},
 };
@@ -210,6 +210,10 @@ impl Style {
             "font-size" => px(s.font_size),
             "font-weight" => s.font_weight.to_string(),
             "font-style" => kw(s.italic, "italic", "normal"),
+            "font-size-adjust" => s.rare.size_adjust.map_or("none".into(), |a| {
+                let size = a.1.map_or("from-font".into(), number);
+                if a.0 == 0 { size } else { format!("{} {size}", font::DIMENSIONS[a.0 as usize]) }
+            }),
             "font-stretch" => number(s.font_stretch) + "%",
             "font-variant" | "font-kerning" | "font-variant-caps" | "font-variant-ligatures" | "font-feature-settings" => "normal".into(),
             "font" => format!("{}{}{} / {} {}", if s.italic { "italic " } else { "" }, if s.font_weight == 400 { String::new() } else { format!("{} ", s.font_weight) }, px(s.font_size), get("line-height"), get("font-family")),
