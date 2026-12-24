@@ -237,7 +237,7 @@ impl Vm {
             tz: None,
             locale: "en-US".into(),
             gen_out: GenOut::Done,
-            kept: Vec::new(),
+            kept: Default::default(),
             pinned: Vec::new(),
             clean_protos: 0,
             gc_stress: false,
@@ -404,10 +404,19 @@ impl Vm {
     pub fn stats(&self) -> HeapStats {
         self.heap.stats()
     }
-    /// Collecting garbage at every occasion; only for testing the engine.
+    /// How many collections have finished.
+    pub fn collections(&self) -> u32 {
+        self.heap.gc_count
+    }
+    /// The longest time for which the collector stopped scripts.
+    pub fn longest_pause(&self) -> std::time::Duration {
+        self.heap.longest_pause
+    }
+    /// A step of the collector at every occasion, with every result checked; only for testing the engine.
     #[doc(hidden)]
     pub fn set_gc_stress(&mut self, on: bool) {
         self.gc_stress = on;
+        self.heap.verify = on;
     }
     /// Allows `Atomics.wait` (forbidden in the thread of a window).
     pub fn set_can_block(&mut self, on: bool) {

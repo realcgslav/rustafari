@@ -119,7 +119,7 @@ pub(crate) fn init(vm: &mut Vm) {
                 return Err(vm.type_error("WeakRef: target must be an object"));
             }
             let p = vm.proto_from_ctor(a.new_target, I::WeakRefProto)?;
-            vm.kept.push(v);
+            vm.kept.insert(v, ());
             Ok(vm.heap.new_obj(p, Kind::WeakRef(v)).into())
         },
         p,
@@ -127,7 +127,7 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.method(p, &("deref", 0, |vm, a| match a.this.as_obj().map(|o| &vm.heap.objs[o.0].kind) {
         Some(Kind::WeakRef(v)) => {
             let v = *v;
-            vm.kept.push(v);
+            vm.kept.insert(v, ());
             Ok(v)
         }
         _ => Err(vm.incompatible("WeakRef.prototype.deref", a.this)),
