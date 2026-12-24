@@ -243,6 +243,7 @@ impl Page {
             }
         }
         self.remark();
+        self.tell_selection();
         true
     }
 
@@ -316,6 +317,7 @@ impl Page {
             self.dragged(drag, at);
         }
         self.remark();
+        self.tell_selection();
         let list = target.filter(|&n| self.doc.control(n) == Some(Control::Select) && !self.doc.is_listbox(n));
         Some(list.map_or(Act::Done, Act::Pick))
     }
@@ -720,6 +722,7 @@ impl Page {
             Key::Text(t) if mods.ctrl && t == "a" => {
                 self.select_page();
                 self.remark();
+                self.tell_selection();
             }
             Key::Left | Key::Right if mods.shift && self.selection.is_some() => {
                 let step = match (own.as_ref().unwrap_or(key), word) {
@@ -730,10 +733,12 @@ impl Page {
                 };
                 self.extend_selection(step, 0);
                 self.remark();
+                self.tell_selection();
             }
             Key::Up | Key::Down if mods.shift && self.selection.is_some() => {
                 self.extend_selection(Step::Left, if own.as_ref() == Some(&Key::Up) { -1 } else { 1 });
                 self.remark();
+                self.tell_selection();
             }
             _ if mods.alt => return None,
             _ if self.scroll_key(key, mods, page) => {

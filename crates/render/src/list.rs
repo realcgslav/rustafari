@@ -279,7 +279,7 @@ struct Slices {
 }
 
 /// Przesunięcie i rozmycie cienia. Same zera to zwykłe malowanie.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Cast {
     pub dx: f32,
     pub dy: f32,

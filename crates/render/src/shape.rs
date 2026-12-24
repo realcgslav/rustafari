@@ -40,6 +40,17 @@ impl Rect {
         ((self.x0 + self.x1) / 2.0, (self.y0 + self.y1) / 2.0)
     }
     /// Odsuwa krawędzie na zewnątrz: góra, prawo, dół, lewo.
+    /// What is left of the rectangle outside `o`.
+    pub fn without(&self, o: &Rect) -> impl Iterator<Item = Rect> + use<> {
+        let i = self.and(o);
+        let parts = if i.is_empty() {
+            [*self, Rect::default(), Rect::default(), Rect::default()]
+        } else {
+            [Rect { y1: i.y0, ..*self }, Rect { y0: i.y1, ..*self }, Rect { x1: i.x0, y0: i.y0, y1: i.y1, ..*self }, Rect { x0: i.x1, y0: i.y0, y1: i.y1, ..*self }]
+        };
+        parts.into_iter().filter(|r| !r.is_empty())
+    }
+
     pub fn grow(&self, [t, r, b, l]: [f32; 4]) -> Rect {
         Rect { x0: self.x0 - l, y0: self.y0 - t, x1: self.x1 + r, y1: self.y1 + b }
     }

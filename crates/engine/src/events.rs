@@ -180,6 +180,14 @@ impl Page {
     }
 
     /// Użytkownik zmienił pole.
+    /// The user changed what is selected on the page.
+    pub(crate) fn tell_selection(&mut self) {
+        if self.selection != self.heard {
+            self.heard = self.selection;
+            self.script(|r| r.dispatch(Some(NodeId::ROOT), "Event", "selectionchange", (false, false, false), &[]));
+        }
+    }
+
     pub(crate) fn tell_input(&mut self, n: NodeId, kind: &str, data: &str) {
         self.gesture(false);
         self.script(|r| r.typed(n, kind, data));

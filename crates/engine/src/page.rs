@@ -144,6 +144,11 @@ pub struct Page {
     pub(crate) selection: Option<(Pos, Pos)>,
     pub(crate) find: Find,
     pub(crate) marks: Vec<Mark>,
+    /// The range that a script selected, before the text it covers has been found in the layout: its ends in the document and whether it runs backwards.
+    pub(crate) chosen: Option<([(NodeId, usize); 2], bool)>,
+    /// The selection as scripts know it, and as they were last told that it changed.
+    pub(crate) shared: Option<(Pos, Pos)>,
+    pub(crate) heard: Option<(Pos, Pos)>,
     /// Co po przeliczeniu układu trzeba mieć w oknie.
     pub(crate) reveal: Option<NodeId>,
     /// Element, który po zmianie układu ma wrócić na górę okna, i jaka jego część jest już przewinięta.
@@ -229,7 +234,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], chosen: None, shared: None, heard: None, reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -643,7 +648,7 @@ impl Page {
         }
         self.restyle.extend(self.motion.borrow_mut().take_touched().into_iter().filter(|&n| n != NodeId::ROOT));
         self.prepare();
-        let marks = self.reveal.is_some() || self.behind();
+        let marks = self.reveal.is_some() || self.chosen.is_some() || self.behind();
         if self.behind() {
             self.recompute(viewport, fonts, loader);
         }

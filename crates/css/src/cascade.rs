@@ -83,6 +83,9 @@ struct Scope {
 }
 
 /// Zasięg arkuszy przeglądarki, który obejmuje każde drzewo.
+/// The background of selected text on pages that don't choose their own.
+pub const SELECTED: Color = Color { r: 255, g: 59, b: 47, a: 90 };
+
 const BROWSER: usize = 0;
 const DOCUMENT: usize = 1;
 
@@ -703,10 +706,13 @@ impl Cascade {
     }
 
     /// Styl `::before` i podobnych. `None`, gdy żadna reguła ich nie dotyczy.
+    /// Whether any rule is about this pseudo-element. Most pages don't use most of them.
+    pub fn knows(&self, pseudo: Pseudo) -> bool {
+        self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))))
+    }
+
     pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
-        // Większość stron nie zna większości pseudoelementów.
-        let known = self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))));
-        if known { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
+        if self.knows(pseudo) { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
     }
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
@@ -728,6 +734,10 @@ impl Cascade {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             Some(Pseudo::Marker | Pseudo::BeforeMarker | Pseudo::AfterMarker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
+            Some(Pseudo::Selection) => {
+                let Color { r, g, b, a } = SELECTED;
+                (format!("background-color:#{r:02x}{g:02x}{b:02x}{a:02x}").into(), "")
+            }
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };

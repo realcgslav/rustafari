@@ -80,7 +80,7 @@ impl Page {
                 for &(_, owner, from, to) in &text[i..i + query.len()] {
                     match parts.last_mut() {
                         Some(m) if m.owner == owner => m.to = to as u32,
-                        _ => parts.push(Mark { owner, from: from as u32, to: to as u32, color: FOUND }),
+                        _ => parts.push(Mark { owner, from: from as u32, to: to as u32, color: FOUND, ink: None }),
                     }
                 }
                 hits.push(parts);

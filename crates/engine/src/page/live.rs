@@ -523,6 +523,7 @@ impl Page {
         self.reveal = keep(self.reveal);
         self.top = self.top.filter(|t| alive(&t.0));
         self.selection = self.selection.filter(|(a, b)| alive(&a.node) && alive(&b.node));
+        self.chosen = self.chosen.filter(|(ends, _)| ends.iter().all(|e| alive(&e.0)));
         self.glide = self.glide.filter(|g| g.target.as_ref().is_none_or(alive));
         if self.state.focus.is_none() {
             self.edit = None;
@@ -566,7 +567,7 @@ impl Page {
     }
 
     /// Styl obliczony, także elementu ukrytego.
-    fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
+    pub(crate) fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
         if let Some(id) = self.box_id(n) {
             return Some(self.view.as_ref()?.0.boxes[id].style.clone());
         }
@@ -978,6 +979,7 @@ impl Host for Stage {
             "backdrop" => Some(Pseudo::Backdrop),
             "first-letter" => Some(Pseudo::FirstLetter),
             "first-line" => Some(Pseudo::FirstLine),
+            "selection" => Some(Pseudo::Selection),
             _ => Some(Pseudo::Other),
         };
         if let Some(which) = which {
@@ -1169,6 +1171,17 @@ impl Host for Stage {
             e.go(to, true);
             p.repaint = true;
         }
+    }
+    fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
+        self.0.unshared()
+    }
+    fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>) {
+        let p = &mut self.0;
+        match range {
+            Some(_) => p.chosen = range,
+            None => (p.chosen, p.selection, p.shared, p.heard, p.marks) = (None, None, None, None, vec![]),
+        }
+        p.repaint = true;
     }
     fn notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.live_mut().notes)

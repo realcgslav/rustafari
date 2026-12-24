@@ -22,7 +22,7 @@ pub mod style;
 pub mod timing;
 pub mod values;
 
-pub use cascade::{defined, Cascade, Container, Containers};
+pub use cascade::{SELECTED, defined, Cascade, Container, Containers};
 pub use color::{Color, Paint};
 pub use computed::{number, px};
 pub use selector::{Pseudo, State};

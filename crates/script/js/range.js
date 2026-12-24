@@ -225,22 +225,34 @@
 
   // --- Selection ---
   let picked = null, back = false, told = false;
-  const tell = () => { if (!told) { told = true; $.task(() => { told = false; $.fire(document, 'Event', 'selectionchange'); }); } };
+  const send = () => { if (picked) $.select(picked.startContainer, picked.startOffset, picked.endContainer, picked.endOffset, back); else $.select(); };
+  const tell = () => { send(); if (!told) { told = true; $.task(() => { told = false; $.fire(document, 'Event', 'selectionchange'); }); } };
   const changed = (r) => { if (r === picked) tell(); };
+  /** The selected range, together with what the user has selected in the meantime. */
+  const at = () => {
+    const s = $.selected();
+    if (s) {
+      const [a, i, b, j] = s;
+      picked = a ? new Range() : null;
+      back = !!a && order(a, i, b, j) > 0;
+      if (a) if (back) set(picked, b, j, a, i); else set(picked, a, i, b, j);
+    }
+    return picked;
+  };
   class Selection {
     constructor(key) { if (key !== $) throw new TypeError('Illegal constructor'); }
-    get rangeCount() { return picked ? 1 : 0; }
-    get isCollapsed() { return !picked || picked.collapsed; }
-    get type() { return !picked ? 'None' : picked.collapsed ? 'Caret' : 'Range'; }
-    get direction() { return !picked || picked.collapsed ? 'none' : back ? 'backward' : 'forward'; }
-    get anchorNode() { return picked && (back ? picked.endContainer : picked.startContainer); }
-    get anchorOffset() { return picked ? back ? picked.endOffset : picked.startOffset : 0; }
-    get focusNode() { return picked && (back ? picked.startContainer : picked.endContainer); }
-    get focusOffset() { return picked ? back ? picked.startOffset : picked.endOffset : 0; }
-    getRangeAt(i) { if (i !== 0 || !picked) throw err(`${i} is not a valid index.`, 'IndexSizeError'); return picked; }
-    addRange(r) { if (!picked && r.startContainer.isConnected) { picked = r; back = false; tell(); } }
-    removeRange(r) { if (r !== picked) throw err('The given range isn\'t in document.', 'NotFoundError'); picked = null; tell(); }
-    removeAllRanges() { if (picked) { picked = null; tell(); } }
+    get rangeCount() { return at() ? 1 : 0; }
+    get isCollapsed() { return !at() || picked.collapsed; }
+    get type() { return !at() ? 'None' : picked.collapsed ? 'Caret' : 'Range'; }
+    get direction() { return !at() || picked.collapsed ? 'none' : back ? 'backward' : 'forward'; }
+    get anchorNode() { return at() && (back ? picked.endContainer : picked.startContainer); }
+    get anchorOffset() { return at() ? back ? picked.endOffset : picked.startOffset : 0; }
+    get focusNode() { return at() && (back ? picked.startContainer : picked.endContainer); }
+    get focusOffset() { return at() ? back ? picked.startOffset : picked.endOffset : 0; }
+    getRangeAt(i) { if (i !== 0 || !at()) throw err(`${i} is not a valid index.`, 'IndexSizeError'); return picked; }
+    addRange(r) { if (!at() && r.startContainer.isConnected) { picked = r; back = false; tell(); } }
+    removeRange(r) { if (r !== at()) throw err('The given range isn\'t in document.', 'NotFoundError'); picked = null; tell(); }
+    removeAllRanges() { if (at()) { picked = null; tell(); } }
     empty() { this.removeAllRanges(); }
     collapse(n, i = 0) {
       if (n === null) return this.removeAllRanges();
@@ -249,9 +261,9 @@
       picked = r; back = false; tell();
     }
     setPosition(n, i) { this.collapse(n, i); }
-    collapseToStart() { if (!picked) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.startContainer, picked.startOffset); }
-    collapseToEnd() { if (!picked) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.endContainer, picked.endOffset); }
-    extend(n, i = 0) { if (!picked) throw err('This Selection object doesn\'t have any Ranges.', 'InvalidStateError'); this.setBaseAndExtent(this.anchorNode, this.anchorOffset, n, i); }
+    collapseToStart() { if (!at()) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.startContainer, picked.startOffset); }
+    collapseToEnd() { if (!at()) throw err('there is no selection.', 'InvalidStateError'); this.collapse(picked.endContainer, picked.endOffset); }
+    extend(n, i = 0) { if (!at()) throw err('This Selection object doesn\'t have any Ranges.', 'InvalidStateError'); this.setBaseAndExtent(this.anchorNode, this.anchorOffset, n, i); }
     setBaseAndExtent(a, i, b, j) {
       i = check(a, i); j = check(b, j);
       const r = new Range(), turned = order(a, i, b, j) > 0;
@@ -259,10 +271,10 @@
       picked = r; back = turned; tell();
     }
     selectAllChildren(n) { this.setBaseAndExtent(n, 0, n, size(n)); }
-    deleteFromDocument() { picked?.deleteContents(); }
-    containsNode(n, part = false) { return !!picked && (part ? picked.intersectsNode(n) : picked.comparePoint(n, 0) === 0 && picked.comparePoint(n, size(n)) === 0); }
+    deleteFromDocument() { at()?.deleteContents(); }
+    containsNode(n, part = false) { return !!at() && (part ? picked.intersectsNode(n) : picked.comparePoint(n, 0) === 0 && picked.comparePoint(n, size(n)) === 0); }
     modify() {}
-    toString() { return picked ? `${picked}` : ''; }
+    toString() { return at() ? `${picked}` : ''; }
   }
 
   // --- TreeWalker i NodeIterator ---

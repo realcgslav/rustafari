@@ -281,6 +281,11 @@ pub trait Host {
     /// Zaznaczenie w polu tekstowym, w bajtach.
     fn selection(&self, n: NodeId) -> (usize, usize);
     fn set_selection(&mut self, n: NodeId, from: usize, to: usize);
+    /// What the user selected on the page since the last question, from the place where they began to the other end.
+    /// `Some(None)` when nothing is selected any more.
+    fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>>;
+    /// Selects a range of the document, given in its order, and tells whether it runs backwards.
+    fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>);
     /// Zdarzenia powstałe od ostatniego pytania.
     fn notes(&mut self) -> Vec<Note>;
 

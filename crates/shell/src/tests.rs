@@ -54,6 +54,12 @@ const LOCKED: &str = "<!doctype html><html style='overflow:hidden'>
 <body style='margin:0;height:30000px'><p id=p style='margin:0'>
 <script>const shape = () => [p.offsetWidth, p.offsetHeight === 50, document.styleSheets.length].join()</script>";
 
+/// Text to select, with the page's own colours for it.
+const PICK: &str = "<!doctype html><style>body { margin: 0; font: 20px monospace } p { margin: 0; padding: 10px } .own::selection { background: lime; color: blue }</style>
+<p id=a class=own>  one   <b id=b>two</b>
+   three</p><p id=c>four</p><script>let told = 0; document.addEventListener('selectionchange', () => told++);
+const ends = () => { const s = getSelection(); return [s.anchorNode?.data.trim(), s.anchorOffset, s.focusNode?.data.trim(), s.focusOffset, `${s}`.replace(/\\s+/g, ' ')].join('|') }</script>";
+
 /// A sticky header, a list with its own scrolling and places to go to.
 const PLACES: &str = "<!doctype html><style>html { scroll-padding-top: 60px } body { margin: 0; height: 9000px }
 #list { height: 200px; width: 300px; overflow: auto; margin-top: 1000px } #in { height: 40px; margin: 900px 0; width: 900px } #far { position: absolute; top: 5000px; scroll-margin-top: 15px }</style>
@@ -168,6 +174,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
                         "/locked" => LOCKED.into(),
                         "/places" => PLACES.into(),
+                        "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
@@ -878,6 +885,30 @@ fn the_page_knows_when_it_was_drawn() {
     let code = "const [n] = performance.getEntriesByType('navigation'), p = performance.getEntriesByName('first-contentful-paint'); \
         [n instanceof PerformanceNavigationTiming, n.domInteractive > 0 && n.domInteractive <= n.loadEventEnd, n.duration === n.toJSON().loadEventEnd, p.length, p[0]?.startTime > 0, performance.timing.loadEventEnd >= performance.timing.navigationStart].join()";
     assert_eq!(js(&mut d, code), "true,true,true,1,true,true");
+}
+
+/// What the user selects is what scripts read, and the other way round.
+#[test]
+fn scripts_and_the_user_share_the_selection() {
+    let (mut d, _, _) = open("/pick");
+    assert_eq!(js(&mut d, "ends()"), "|0||0|");
+    run(&mut d, "fill");
+    let at = js(&mut d, "const r = b.getBoundingClientRect(); [r.left + 15, r.top + 10].join(' ')");
+    run(&mut d, &format!("click {at}"));
+    assert_eq!(js(&mut d, "getSelection().type"), "Caret");
+    run(&mut d, "key Ctrl+a");
+    assert_eq!(js(&mut d, "ends()"), "one|0|four|4| one two threefour");
+    assert!(js(&mut d, "told").parse::<u32>().unwrap() >= 2);
+    js(&mut d, "getSelection().setBaseAndExtent(b.firstChild, 3, a.firstChild, 3)");
+    run(&mut d, "wait 100");
+    let marks = |d: &mut Driver| d.browser.page().unwrap().selected_text();
+    assert_eq!(marks(&mut d), "ne two");
+    js(&mut d, "getSelection().selectAllChildren(document.body)");
+    run(&mut d, "wait 100");
+    assert_eq!(marks(&mut d), "one two three\n\nfour");
+    js(&mut d, "getSelection().removeAllRanges()");
+    run(&mut d, "wait 100");
+    assert_eq!(marks(&mut d), "");
 }
 
 /// Links and scripts bring an element to its place in every area around it, below what covers their edges.

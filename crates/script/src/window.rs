@@ -349,6 +349,26 @@ fn stages(vm: &mut Vm, _: Args) -> R {
     let all = world(vm).stages.get().map(Value::num);
     Ok(vm.array(all.to_vec()).into())
 }
+/// `$.selected()`: the ends of what the user selected, an empty list when they cleared it, and nothing when it hasn't changed.
+fn selected(vm: &mut Vm, _: Args) -> R {
+    let Some(now) = world(vm).host.borrow_mut().selected() else { return Ok(Value::UNDEFINED) };
+    let mut out = vec![];
+    for (n, i) in now.into_iter().flatten() {
+        out.extend([wrap(vm, n), Value::num(i as f64)]);
+    }
+    Ok(vm.array(out).into())
+}
+/// `$.select(start, offset, end, offset, backwards)`, or nothing to clear the selection.
+fn select(vm: &mut Vm, a: Args) -> R {
+    let v: [Value; 5] = std::array::from_fn(|i| a.at(vm, i));
+    let (from, to) = (as_node(vm, v[0]), as_node(vm, v[2]));
+    let range = match (from, to) {
+        (Some(from), Some(to)) => Some(([(from, vm.to_int32(v[1])? as usize), (to, vm.to_int32(v[3])? as usize)], vm.truthy(v[4]))),
+        _ => None,
+    };
+    world(vm).host.borrow_mut().select(range);
+    Ok(Value::UNDEFINED)
+}
 fn start(vm: &mut Vm, _: Args) -> R {
     Ok(Value::num(world(vm).wall))
 }
@@ -571,7 +591,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const PRIMITIVES: &[Method] = &[
-    ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
     ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
