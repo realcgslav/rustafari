@@ -295,6 +295,17 @@ fn typing_before_the_first_frame_of_a_tab() {
     assert_eq!(d.browser.field().unwrap().page.text_in("field"), "clip");
 }
 
+/// A page without a title goes by its address, and typing that address offers it once.
+#[test]
+fn a_page_without_a_title() {
+    let (mut d, base, _) = open("/kto");
+    let address = base.split_once("://").unwrap().1.to_owned() + "/kto";
+    assert_eq!(d.browser.tabs[0].title(), address);
+    run(&mut d, &format!("key Ctrl+t\ntype {address}"));
+    let Some(crate::popup::Kind::Hints(list)) = d.browser.popup.as_ref().map(|p| &p.kind) else { panic!("no suggestions") };
+    assert_eq!(list.iter().filter(|h| h.tab.is_none()).count(), 1);
+}
+
 /// Links opened in the background stand in the order they were opened, and the address of a link goes when the link does.
 #[test]
 fn links_opened_one_by_one() {

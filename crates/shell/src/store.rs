@@ -504,7 +504,7 @@ pub struct Hint {
 
 /// The address without the parts nobody types.
 pub fn short(url: &str) -> &str {
-    let s = url.split_once("://").map_or(url, |p| p.1);
+    let s = url.split_once("://").filter(|p| !p.0.contains(':')).map_or(url, |p| p.1);
     s.strip_prefix("www.").unwrap_or(s)
 }
 

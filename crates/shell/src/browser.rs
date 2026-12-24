@@ -100,7 +100,7 @@ impl Tab {
             (Some(p), _) if !p.title.is_empty() => p.title.clone(),
             (None, None) if self.later.as_ref().is_some_and(|t| !t.is_empty()) => self.later.clone().unwrap_or_default(),
             (None, None) if self.later.is_none() => "New tab".into(),
-            _ => self.url(),
+            _ => crate::store::shown(&self.url()).to_owned(),
         }
     }
 
