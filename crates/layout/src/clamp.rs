@@ -44,6 +44,18 @@ impl Layout<'_> {
         b.style.rare.carry != Continue::Normal && matches!(b.kind, Kind::Block | Kind::Lines) && matches!(b.widget, Widget::None | Widget::Button) && !b.style.multicol()
     }
 
+    /// Shows everything hidden in a box. What a box inside has hidden itself only its own layout can hide again.
+    pub(crate) fn show(&mut self, id: Id) -> bool {
+        let mut some = std::mem::take(&mut self.tree.boxes[id].clamped);
+        for i in 0..self.tree.boxes[id].children.len() {
+            some |= self.show(self.tree.boxes[id].children[i]);
+        }
+        if some {
+            self.tree.boxes[id].key = 0;
+        }
+        some
+    }
+
     /// Mija punkt ucięcia. Zwraca, czy dalsza treść jest ukryta.
     pub(crate) fn clamp_point(&mut self) -> bool {
         let Some(c) = &mut self.clamp else { return false };
@@ -82,7 +94,7 @@ impl Layout<'_> {
 
     /// Układa treść pudełka z `line-clamp`. `limit` to miejsce, w którym ma się zmieścić przy `auto`.
     pub(crate) fn layout_clamped(&mut self, id: Id, limit: Option<f32>, flow: &mut dyn FnMut(&mut Self) -> f32) -> f32 {
-        self.tree.descendants(id).into_iter().for_each(|c| self.tree.boxes[c].clamped = false);
+        self.show(id);
         let (most, auto) = self.tree.boxes[id].style.rare.max_lines;
         let mut run = |l: &mut Self, cut, even| {
             l.clamp = Some(Clamp { owner: id, cut, even, ..Clamp::default() });

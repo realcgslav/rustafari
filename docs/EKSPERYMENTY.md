@@ -1697,6 +1697,111 @@ The start is now below the 22.6 M from before the new interface. The program gre
 
 **What is left:** the window has square corners. Bar buttons are reached as one group, so Tab doesn't stop at each of them. The Rust icon on the dark bar shows only its white R.
 
+## 97. Layout that keeps what did not change
+
+A page used to be laid out whole whenever a size changed: Wikipedia ("Polska", about 90,000 px high, 32,000 boxes) 7 or 8 times before `load`. Now a layout starts from the old tree. Boxes of elements that nobody touched stay where they are, with their finished lines. A box is laid out again only when its content, the room it gets or the floats around it differ. What only moved is shifted in the last pass. This is one mechanism: the separate partial layout and the in-place change of styles are gone (about 440 lines).
+
+**Where others tripped.** [Chromium's LayoutNG](https://developer.chrome.com/docs/chromium/layoutng) came to be because a tree changed in place kept stale values, and results depended on what had been there before. Gecko had the same with dirty bits (bugs 1159042 and 1474771). So nothing here marks boxes as dirty. The key of a box is a hash of everything it was laid out for, and a test compares every result with a layout from nothing.
+
+**Two prototypes were measured on Wikipedia.**
+
+| | flow of one relayout | the rest of it |
+|---|---:|---|
+| before | 173 to 330 ms | 57 to 240 ms to build the boxes |
+| A: build a whole new tree, take over the layout of equal parts | 1 to 59 ms | building stayed, and taking over cost 30 to 98 ms more |
+| B: only changed elements get new boxes, behind the old ones in the same vector | 1 to 60 ms | 34 to 570 ms to build with styles, taking over under 0.01 ms outside the build |
+
+B stayed. 71% of its building time is matching selectors, so the rest is a matter of styles. The times were taken under load.
+
+**Against `main` (8e956f6), `--profile pomiar`, live pages, median of 3:**
+
+| | instructions, millions | peak memory, MB |
+|---|---:|---:|
+| Wikipedia | 16,147 → 13,191 | 125.8 → 132.4 |
+| GitHub | 9,365 → 8,883 | 111.8 → 110.7 |
+| MDN | 5,796 → 5,568 | 65.1 → 66.8 |
+| HTML specification, saved, 2 layouts | 50,236 → 48,709 | 808 → 815 |
+| HTML specification, saved, 3 layouts | 67,969 → 69,044 | 806 → 818 |
+
+The specification is laid out 2 or 3 times depending on timing, and each row has only one or two runs. Memory at rest (PSS, median of 5): Wikipedia 112.9 → 108.3 MB, GitHub 107.4 → 106.9 MB.
+
+**The `load` event, release builds, median of 5 (range), ms.** "Before" is e07bd08. The computer was busy with other work (load average 10 to 17), so compare only within a row.
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| Wikipedia | 5556 (5038-6046) | 4260 (1580-4522) | 1728 (1455-4151) |
+| gazeta.pl | 6830 (4658-8867) | 5913 (2269-7673) | 1167 (1078-1505) |
+| MDN | 1666 (848-1992) | 1581 (1165-1865) | 750 (555-1026) |
+| wp.pl | 2182 (2074-2839) | 2132 (1935-2550) | 1586 (1189-2756) |
+| GitHub | 3180 (1747-5673) | 3486 (1886-6515) | 2440 (1541-3198) |
+
+Only Wikipedia is clearly better. The other differences are smaller than the spread. Chromium is still ahead on all five.
+
+**wp.pl and gazeta.pl** with the consent dialog taken out by a script: until `load`, all layouts together took 4041 → 1715 ms and 3556 → 2543 ms (`pomiar`, median of 5, load average above 10, so roughly). After `load` nothing changed on wp.pl: 2888 → 2907 ms in about 55 relayouts. The flow itself takes 1 to 2 ms there. The rest is matching styles, up to 320 ms at once when a sheet arrives.
+
+**Found on the way:**
+
+- A least width of `fit-content` counted as `max-content`, so BBC News below 1280 px was 4,675 px wide. Now it has its columns.
+- The parser says in which elements the page grew, instead of "somewhere". On gazeta.pl a new piece used to restyle about 2,000 elements, now often fewer than 100. This also covers `dir=auto` and `:empty`, which were left out before.
+- Sets of CSS variables are compared by a hash. Without it GitHub needed 44% more instructions, because joining the trees compares many styles.
+- The random changes found older bugs too: panics in `::first-letter`, columns and anchors, form controls that let floats out, and captioned tables with stale edges.
+
+**The tests:** random documents and changes (floats, columns, tables, grids with subgrid, containers, anchors with fallbacks, clamping, counters, slots), and pages that arrive in pieces with a layout after each. The last rounds were three ranges of seeds, 5 minutes each, without a difference. On 15 live sites 223 relayouts were equal to fresh ones. That was before the last fixes. WPT: 4 tests fixed, none broken apart from `font-display-change.html`, which passed 3 of 6 runs in a row with the same program.
+
+**What did not work:**
+
+- The first version of B raised the peak on Wikipedia from 124 to between 145 and 161 MB, because a vector that doubles held two trees. It grows by an eighth now and gives the rest back.
+- The random tests missed what WPT found: a width kept although the height it came from had changed, and an anchored box that kept the layout of another fallback. Both kinds of styles are in the random tests now.
+- Keeping boxes of elements that were restyled to the same style: not built, because the time goes to matching, not to boxes.
+
+**What got worse:** the peak on Wikipedia is 5% higher and on MDN 3%. Pages with vertical text or `::first-line` reuse nothing, so hovering there costs a whole layout even when only a colour changes. Pages with ruby or `text-emphasis`, such as the HTML specification, only keep their layout when nothing but the look changes.
+
+**What is left:** the display list is built whole after every layout (50 to 75 ms on Wikipedia), also when a script only asks for a position and when a lazy picture has other proportions than its attributes said. Then matching styles. A change on `<body>` no longer builds a tree to throw it away, but this was not measured on its own.
+
+## 98. What scripts of gazeta.pl and wp.pl spend their time on: many small things, and no half
+
+The aim was half the script time. It was **not reached**: 11% less on gazeta.pl, 17% less on wp.pl. The longest stop is 26% and 33% shorter.
+
+`--profile pomiar`, on a busy computer. Processor time of the thread, not the clock. Four runs of each program in turns against the live pages, averages; the consent dialog is hidden by a local script and nothing is accepted. "Before" is f356c41. "After" also holds what others merged since then. The pages and their ads differ from run to run, so the spread is large: on gazeta.pl the fourth run after was slower than the one before (9,543 against 8,604 ms).
+
+| CPU, ms | gazeta.pl before | after | wp.pl before | after |
+|---|---:|---:|---:|---:|
+| all script tasks | 9,293 | 8,232 (-11%) | 5,026 | 4,156 (-17%) |
+| layout forced inside them | 3,171 | 3,353 (+6%) | 2,853 | 2,139 (-25%) |
+| the rest | 6,122 | 4,880 (-20%) | 2,172 | 2,017 (-7%) |
+| longest task | 3,119 | 2,320 (-26%) | 967 | 644 (-33%) |
+
+**Where the rest of the time went.** The first guess, `querySelectorAll` and `textContent`, was wrong for this scenario: 1.1% and under 0.3% of the script time on gazeta.pl. The biggest single part is the consent manager, which goes through lists of vendors with `indexOf`, `hasOwnProperty`, `toString` and joined texts.
+
+**What helped**, in millions of instructions:
+
+| | before | after |
+|---|---:|---:|
+| the vendor loop, ids are numbers | 7,211 | 3,640 (-50%) |
+| the vendor loop, ids are texts, as on the real page | 5,732 | 3,502 (-39%) |
+| opening a page of 6,000 elements with 50 variables on `*`, as Tailwind writes them | 1,916 | 657 (-66%), the same picture |
+| 600 observed targets, 16 levels deep, 8 s of scrolling | 23,999 | 4,270 (-82%) |
+| Speedometer 3.1, one round, one run each | 58,584 | 57,304 (-2.2%) |
+
+- **Small built-ins stay in the fast loop.** A built-in may have a second, short entry that can neither throw, run scripts nor collect garbage. It answers, or says "not me" and the ordinary call follows. Strings, `Math`, `Map`, `Set`, `Array.isArray` and `hasOwnProperty` have one.
+- **Elements with the same declarations share one set of variables.** The cascade used to build the set anew for each element.
+- **`IntersectionObserver` is one pass in Rust** over all observers, before any callback. It asked for each box twice and built a computed style for every ancestor of every target in every frame. Such a page took 67% of a core while scrolling and takes 12%. One more WPT test passes.
+- **The estimate of living memory counted arrays twice**, so collections came too late. Peak memory in Speedometer 149 -> 142 MB, with instructions within the noise.
+
+For comparison, node on the vendor loop with numbers: 0.52 to 0.59 s without its JIT and 0.22 to 0.25 s with it. We take 0.55 to 0.75 s, and took 1.26 to 1.54 s.
+
+**What did not work, and mistakes on the way:**
+
+- The first benchmark had numbers as ids. The real page has texts, and there the gain was half of what the benchmark promised. A benchmark cut out of a page has to keep the types of its data.
+- The short `hasOwnProperty` said "no" for `window.hasOwnProperty('setTimeout')`, because the window makes its names when asked. It now answers only when it finds something.
+- The first `IntersectionObserver` in Rust read its lists through the iterator of arrays, which a page may replace: shorter lists than expected would have stopped the program. They are now read directly.
+- The same version kept targets in a list, which made `observe` quadratic: 8,000 targets 11 -> 46 ms, `unobserve` 7 -> 58 ms. It is a `Map` again: 9 and 10 ms.
+- Copying less text while joining helps small texts (320 -> 259) and not one huge text (738 -> 751).
+
+**What got worse:** the program grew by 33 KB from the short entries.
+
+**What is left.** On gazeta.pl 41% and on wp.pl 51% of the script time is now layout that scripts force by asking for sizes, 130 to 142 times in a visit at 29 to 43 ms each. More speed in the JavaScript engine cannot touch that part; layout of only what changed can. The remainder is spread over generators, promises and decoding of consent strings, without one place that stands out. The same tasks in Chromium were not measured.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

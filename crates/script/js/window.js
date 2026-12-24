@@ -82,6 +82,7 @@
   }
   STAGES.forEach((k, i) => Object.defineProperty(PerformanceNavigationTiming.prototype, k, { get: () => $.stages()[i], enumerable: true, configurable: true }));
   let entries = [new PerformanceNavigationTiming($, { name: $.pageURL(), entryType: 'navigation', initiatorType: 'navigation', type: 'navigate', startTime: 0, ...Object.fromEntries([...BEFORE, ...SIZES].map((k) => [k, 0])) })];
+  const chosen = (f) => entries.filter(f).sort((a, b) => a.startTime - b.startTime);
   const observers = new Set();
   const push = (e) => {
     if (entries.length > 10000) entries.shift();
@@ -123,11 +124,9 @@
     clearMeasures(name) { entries = entries.filter((e) => e.entryType !== 'measure' || name !== undefined && e.name !== `${name}`); }
     clearResourceTimings() {}
     setResourceTimingBufferSize() {}
-    getEntries() { return [...entries].sort((a, b) => a.startTime - b.startTime); }
-    getEntriesByType(t) {
-      return this.getEntries().filter((e) => e.entryType === `${t}`);
-    }
-    getEntriesByName(n, t) { return this.getEntries().filter((e) => e.name === `${n}` && (t === undefined || e.entryType === `${t}`)); }
+    getEntries() { return chosen(() => true); }
+    getEntriesByType(t) { t = `${t}`; return chosen((e) => e.entryType === t); }
+    getEntriesByName(n, t) { n = `${n}`; return chosen((e) => e.name === n && (t === undefined || e.entryType === `${t}`)); }
     toJSON() { return { timeOrigin: origin }; }
   }
   class PerformanceObserver {

@@ -977,11 +977,13 @@ impl Layout<'_> {
     /// Najmniejsza i największa szerokość wierszy.
     /// How far the drawing of an initial letter reaches to the left, up, right and down from its origin, in whole pixels.
     /// It is the whole content of its box, as in Chromium.
-    pub(crate) fn initial_ink(&self, id: Id) -> Option<[f32; 4]> {
-        let b = &self.tree.boxes[id];
-        if b.style.rare.letter[1] == 0.0 {
+    pub(crate) fn initial_ink(&mut self, id: Id) -> Option<[f32; 4]> {
+        if self.tree.boxes[id].style.rare.letter[1] == 0.0 {
             return None;
         }
+        // `text-transform` changes the letter only here.
+        self.cached_pieces(id);
+        let b = &self.tree.boxes[id];
         let Kind::Text(text) = &self.tree.boxes[*b.children.first()?].kind else { return None };
         let mut runs = Vec::new();
         append(&mut runs, &self.phrase(text, &b.style, b.style.rtl), 0.0);
@@ -1432,7 +1434,7 @@ impl Layout<'_> {
                 }
             }
             let last = end >= pending.len() || forced;
-            if floats.shaped() {
+            if floats.shaped(origin.1 + y, tall) {
                 // Przy łuku wiersz zaczyna się w pełnym pikselu, żeby litery nie rozmywały się w każdym inaczej.
                 (left, right) = (left.round(), right.round());
             }
@@ -1502,7 +1504,7 @@ impl Layout<'_> {
                 self.place_float(b, floats, origin, width, origin.1 + y);
             }
             if cleared != Clear::None {
-                let below = floats.clear(cleared) - origin.1;
+                let below = floats.clear(cleared, origin.1 + y) - origin.1;
                 self.broken = (id, below);
                 y = y.max(below);
             }
@@ -1984,7 +1986,7 @@ impl Layout<'_> {
                 Piece::Atomic(b) => {
                     if self.tree.boxes[*b].clamped {
                         // Ślad po `text-overflow` z poprzedniego układu.
-                        self.tree.descendants(*b).into_iter().for_each(|c| self.tree.boxes[c].clamped = false);
+                        self.show(*b);
                     }
                     let bx = &self.tree.boxes[*b];
                     let outer = bx.h + bx.margin.v();

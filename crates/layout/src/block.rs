@@ -6,6 +6,7 @@ use crate::{
     flex::{Stand, distribute, shift, stand},
     grid::justified,
     inline::{Frag, Line, Pieces, spec},
+    reuse::{Origins, hash},
     tree::{Edges, Id, Kind, Tree, Widget},
     turn::{Recast, Space, Turn},
 };
@@ -15,7 +16,7 @@ use rf_css::{
 };
 use rf_text::Fonts;
 use rf_dom::{Document, FastMap};
-use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::Rc};
 
 /// Szerokość elementów pływających stojących obok siebie, z lewej i z prawej.
 #[derive(Default)]
@@ -47,9 +48,6 @@ pub struct Layout<'a> {
     /// Kawałki złożone stylem `::first-line`.
     pub(crate) lead_pieces: HashMap<Id, Rc<Pieces>>,
     pub(crate) doc: &'a Document,
-    pub(crate) anchors: HashMap<Id, Anchor>,
-    /// Boxes out of flow without edges which don't simply begin where they would in the flow.
-    pub(crate) leans: HashMap<Id, Lean>,
     /// Szerokości liter bez zbliżenia do sąsiada: klucz to krój, rozmiar i numer glifu.
     pub(crate) letters: RefCell<FastMap<u64, f32>>,
     /// Whether a letter and a space may be shaped apart, in texts of the style asked about last.
@@ -68,10 +66,10 @@ pub struct Layout<'a> {
     pub(crate) grids: crate::grid::Grids,
     pub(crate) scrolled: ScrolledOf<'a>,
     pub(crate) later: Vec<Later>,
+    /// Those of them that still wait while the others are laid out.
+    pub(crate) waiting: HashSet<Id>,
     pub(crate) paths: Paths,
     pub(crate) heights: crate::size::Heights,
-    /// Pierwsza i ostatnia linia bazowa kontenerów flex i siatek.
-    pub(crate) bases: HashMap<Id, (f32, f32)>,
     /// Czy pierwszy wiersz następnego pudełka ma stracić odstęp nad tekstem (`text-box-trim`).
     pub(crate) trim: bool,
     /// Pudełko z wierszami, w którym `<br>` ominął elementy pływające, i dokąd sięgnął.
@@ -80,25 +78,26 @@ pub struct Layout<'a> {
     pub(crate) from_end: bool,
     /// Układamy albo mierzymy wnętrze elastycznego kontenera, siatki lub komórki, więc tabela w środku nie rozpycha się ponad treść.
     pub(crate) packed: bool,
-    /// Pudełka odsunięte przez `clear` pod element pływający: ich marginesy nie łączą się z tym, co wyżej.
-    cleared: HashSet<Id>,
     /// Pierwsze pudełka, które nie zmieściły się obok elementu pływającego albo zeszły pod niego przez `clear`.
     /// Ich górny margines nie należy do rodzica. Wiadomo to dopiero po ułożeniu, więc rodzic układa się wtedy jeszcze raz.
     apart: HashSet<Id>,
     /// Czy od ostatniego sprawdzenia przybyło czegoś w `apart`.
     parted: bool,
+    /// Counts how many times `apart` mattered. The key of a box doesn't tell about it.
+    parts: usize,
     /// `line-clamp` kontekstu, którego treść właśnie powstaje.
     pub(crate) clamp: Option<crate::clamp::Clamp>,
     pub(crate) memo: Memo,
+    pub(crate) origins: Origins,
 }
 
 /// Wymiary, dla których układa się element flex, siatki albo tabeli: szerokość i wysokość odniesienia, własna szerokość i narzucona wysokość.
 /// The last number packs whatever else around the box changes its layout (see `Layout::trial`).
-type Room = [u32; 5];
+pub(crate) type Room = [u32; 5];
 
 /// What a parent reads from a box laid out on trial.
 #[derive(Clone, Copy)]
-struct Known {
+pub(crate) struct Known {
     h: f32,
     baseline: Option<f32>,
     /// Whether the layout asked for a percentage height, and whether it got no answer.
@@ -109,14 +108,8 @@ struct Known {
 /// Rodzic układa dziecko kilka razy: najpierw na próbę, potem ostatecznie. Bez pamięci koszt podwaja się z każdym zagnieżdżeniem.
 #[derive(Default)]
 pub(crate) struct Memo {
-    /// Last baselines of boxes laid out on trial, and the one from the latest trial. It can only be read from finished
-    /// content, so without this every level of nested grids aligned to it would lay out the next one twice.
-    lasts: HashMap<(Id, Room), Option<f32>>,
+    /// The last baseline from the latest trial.
     pub last: (Id, Option<f32>),
-    /// Dla jakich wymiarów jest teraz ułożone wnętrze pudełka.
-    pub laid: FastMap<Id, Room>,
-    /// Wysokość i linia bazowa dla wymiarów, które już były.
-    sizes: FastMap<(Id, Room), Known>,
     /// Pudełka z podsiatką w środku.
     bound: Option<HashSet<Id>>,
 }
@@ -127,12 +120,18 @@ pub(crate) type Side = (Option<f32>, Option<f32>);
 /// Co kontener flex albo grid mówi elementowi wyjętemu z przepływu. Współrzędne od rogu kontenera.
 #[derive(Clone, Copy)]
 pub(crate) struct Anchor {
-    owner: Id,
+    pub owner: Id,
     /// Obszar siatki: poziomo i pionowo.
     area: (Side, Side),
     /// Element bez podanych krawędzi: początek i rozmiar pola, w którym stoi, oraz część wolnego miejsca przed nim (osobno, gdy miejsca brakuje).
     content: (f32, f32, f32, f32),
     align: (Stand, Stand),
+}
+
+impl Anchor {
+    pub fn moved(self, to: &[Option<Id>]) -> Option<Anchor> {
+        Some(Anchor { owner: to[self.owner]?, ..self })
+    }
 }
 
 /// How a box out of flow stands in its static position: the size of that place and the part of its free space
@@ -149,7 +148,7 @@ pub(crate) fn packs(kind: &Kind) -> bool {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), leans: HashMap::new(), letters: RefCell::default(), gaps: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, clamp: None, memo: Memo::default() }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, letters: RefCell::default(), gaps: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), waiting: HashSet::new(), paths: Paths::default(), heights: Default::default(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, apart: HashSet::new(), parted: false, parts: 0, clamp: None, memo: Memo::default(), origins: Origins::default() }
     }
 }
 
@@ -169,6 +168,8 @@ struct FloatRect {
 #[derive(Default, Debug)]
 pub struct Floats {
     list: Vec<FloatRect>,
+    /// The highest place somebody asked about.
+    top: Cell<Option<f32>>,
 }
 
 /// Najmniejsza różnica położeń, która się liczy: jednostka układu w Chrome. Suma ułamków `f32` potrafi się rozminąć o włos.
@@ -182,6 +183,19 @@ impl FloatRect {
 }
 
 impl Floats {
+    /// Notes that the layout depends on floats which reach below `y`.
+    fn ask(&self, y: f32) {
+        self.top.set(Some(self.top.get().map_or(y, |t| t.min(y))));
+    }
+
+    /// Everything about the floats reaching below `y` that a layout there depends on, relative to `origin`.
+    /// `None` with a shape among them.
+    fn around(&self, y: f32, origin: (f32, f32)) -> Option<u64> {
+        let unit = |v: f32| (v / TICK).round() as i64;
+        let near = self.list.iter().filter(|f| f.bottom > y);
+        near.fold(Some(0), |h, f| h.filter(|_| f.shape.is_none()).map(|h| hash((h, unit(f.left - origin.0), unit(f.right - origin.0), unit(f.top - origin.1), unit(f.bottom - origin.1), f.side == Float::Left, f.letter))))
+    }
+
     /// The end of the lowest initial letter on the given side.
     pub(crate) fn under_letters(&self, side: Float) -> f32 {
         self.list.iter().filter(|f| f.letter && f.side == side).map(|f| f.bottom).fold(f32::MIN, f32::max)
@@ -200,6 +214,7 @@ impl Floats {
     }
 
     fn free(&self, counts: impl Fn(&FloatRect) -> bool, y: f32, h: f32, mut left: f32, mut right: f32) -> (f32, f32) {
+        self.ask(y);
         for f in self.list.iter().filter(|f| counts(f) && f.meets(y, h)) {
             match f.side {
                 Float::Left => left = left.max(f.right),
@@ -211,9 +226,10 @@ impl Floats {
 
     /// Wolny pas dla wiersza, który może wejść na elementy pływające z `shape-outside`.
     pub fn wrap(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
-        if !self.shaped() {
+        if !self.shaped(y, h) {
             return self.band(y, h, left, right);
         }
+        self.ask(y);
         let (mut l, mut r) = (left, right);
         for f in self.list.iter().filter(|f| f.meets(y, h)) {
             let edge = match &f.shape {
@@ -229,8 +245,9 @@ impl Floats {
         (l, r.max(l))
     }
 
-    pub fn shaped(&self) -> bool {
-        self.list.iter().any(|f| f.shape.is_some())
+    /// Whether a line at this height stands next to a float with `shape-outside`.
+    pub fn shaped(&self, y: f32, h: f32) -> bool {
+        self.list.iter().any(|f| f.shape.is_some() && f.meets(y, h))
     }
 
     /// Następna wysokość, na której wiersz może mieć więcej miejsca. Wzdłuż kształtu schodzi się po pikselu.
@@ -251,10 +268,13 @@ impl Floats {
 
     /// Najbliższy dolny brzeg elementu pływającego poniżej `y`.
     pub fn next_edge(&self, y: f32) -> Option<f32> {
+        self.ask(y);
         self.list.iter().map(|f| f.bottom).filter(|b| *b > y + TICK).reduce(f32::min)
     }
 
-    pub(crate) fn clear(&self, clear: Clear) -> f32 {
+    /// The bottom of the floats that `clear` avoids. It matters to what would otherwise stand at `y`.
+    pub(crate) fn clear(&self, clear: Clear, y: f32) -> f32 {
+        self.ask(y);
         self.list
             .iter()
             .filter(|f| match clear {
@@ -319,7 +339,7 @@ impl Layout<'_> {
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
             || s.rare.container_type != ContainerType::Normal
-            || matches!(b.widget, Widget::Fieldset | Widget::Legend)
+            || b.widget != Widget::None
             || s.align_content != Align::Normal
             || s.rare.contain.layout
             || s.rare.contain.paint
@@ -330,11 +350,157 @@ impl Layout<'_> {
     }
 
     /// Układa pudełko o znanej szerokości. `floats` i `origin` dotyczą zawartości zwykłego przepływu.
+    /// A box already laid out for the same room keeps its content.
     pub(crate) fn layout(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
+        let mut outer = outer.filter(|_| !self.isolates(id));
+        let room = self.setting(id, base_w, base_h, w, forced_h, outer.is_some());
+        let key = |outer: &Option<(&mut Floats, (f32, f32))>, reach: f32| {
+            let around = outer.as_ref().map_or(Some(0), |(f, at)| f.around(at.1 - reach, *at));
+            room.zip(around).map_or(0, hash)
+        };
+        let b = &self.tree.boxes[id];
+        if b.key != 0 && b.key == key(&outer, b.reach) {
+            let (asked, missed, reach) = (b.asked, b.missed, b.reach);
+            self.heights.vague = None;
+            self.heights.asked.set(self.heights.asked.get() || asked);
+            self.heights.missed.set(self.heights.missed.get() || missed);
+            self.set_edges(id, base_w);
+            if let Some((floats, at)) = &mut outer {
+                floats.ask(at.1 - reach);
+                if self.tree.boxes[id].leaks {
+                    self.leave_floats(id, floats, *at);
+                }
+            }
+            return;
+        }
+        let above = (self.heights.asked.replace(false), self.heights.missed.replace(false));
+        let (parts, mark) = (self.parts, outer.as_ref().map_or(0, |o| o.0.len()));
+        let top = outer.as_ref().and_then(|o| o.0.top.take());
+        self.forget_place(id);
+        self.lay(id, base_w, base_h, w, forced_h, outer.as_mut().map(|o| (&mut *o.0, o.1)));
+        let (mut reach, mut leaks, mut plain) = (0.0, 0, true);
+        if let Some((floats, at)) = &outer {
+            reach = floats.top.get().map_or(0.0, |t| (at.1 - t).max(0.0));
+            top.into_iter().for_each(|t| floats.ask(t));
+            leaks = floats.len() - mark;
+            // Floats moved after they were placed can't be put back from their boxes.
+            plain = leaks == 0 || self.leaked(id).is_some_and(|l| l.len() == leaks);
+        }
+        // The floats that were there before decide, not those from the inside.
+        let around = match &mut outer {
+            None => Some(0),
+            Some((f, at)) => {
+                let inner = f.list.split_off(mark);
+                let around = f.around(at.1 - reach, *at);
+                f.list.extend(inner);
+                around
+            }
+        };
+        let known = room.zip(around).filter(|_| plain && self.parts == parts).map_or(0, hash);
+        let b = &mut self.tree.boxes[id];
+        (b.key, b.reach, b.leaks) = (known, reach, leaks > 0);
+        (b.asked, b.missed) = (self.heights.asked.get(), self.heights.missed.get());
+        self.heights.asked.set(above.0 || b.asked);
+        self.heights.missed.set(above.1 || b.missed);
+    }
+
+    /// Everything around a box that decides about its layout, except floats. `None` when it also depends on something else.
+    fn setting(&self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>, open: bool) -> Option<(Room, bool, bool)> {
+        let b = &self.tree.boxes[id];
+        let known = self.trim || self.heights.roof.is_some() || self.heights.known.is_some_and(|k| k.0 == id) || self.clamp.is_some();
+        let part = matches!(b.kind, Kind::Cell { .. } | Kind::Replaced) || b.item && b.captioned || self.grids.shares(id);
+        let tree = &self.tree;
+        let sought = self.flows.cut && b.free && self.origins.get(id).is_some();
+        if known || part || sought || tree.vertical || tree.annotated || !tree.leads.is_empty() || self.flows.inside || self.flows.span.is_some() {
+            return None;
+        }
+        Some((self.trial(id, base_w, base_h, w, h), open, self.isolates(id)))
+    }
+
+    /// Prepares a taken over box for a new layout. The places it holds are no longer relative to anything.
+    fn forget_place(&mut self, id: Id) {
+        self.origins.forget(id);
+        for i in 0..self.tree.boxes[id].children.len() {
+            let c = self.tree.boxes[id].children[i];
+            // Not every parent tells all its children where they stand.
+            if self.origins.get(c).is_some() {
+                self.tree.boxes[c].detach();
+                self.tree.trimmed.remove(&c);
+                self.tree.notes.anchors.remove(&c);
+                self.tree.notes.leans.remove(&c);
+            }
+            // Nobody lays these out.
+            if matches!(self.tree.boxes[c].kind, Kind::Row | Kind::RowGroup | Kind::Column { .. } | Kind::Inline) {
+                self.forget_place(c);
+            }
+        }
+    }
+
+    /// Floats that a box leaves to its surroundings. `None` when their boxes don't tell where they were placed.
+    fn leaked(&self, id: Id) -> Option<Vec<Id>> {
+        let b = &self.tree.boxes[id];
+        let mut out = Vec::new();
+        let mut stack: Vec<Id> = b.children.iter().rev().copied().collect();
+        while let Some(c) = stack.pop() {
+            let b = &self.tree.boxes[c];
+            if self.tree.is_float(c) && !self.tree.is_out_of_flow(c) {
+                if b.style.position != Position::Static || b.style.rare.shape_outside.is_some() {
+                    return None;
+                }
+                out.push(c);
+            } else if b.kind == Kind::Inline {
+                if b.style.position != Position::Static {
+                    return None;
+                }
+                stack.extend(b.children.iter().rev());
+            } else if matches!(b.kind, Kind::Block | Kind::Lines) && !self.tree.is_out_of_flow(c) && !self.isolates(c) {
+                if b.style.position != Position::Static {
+                    return None;
+                }
+                stack.extend(b.children.iter().rev());
+            }
+        }
+        Some(out)
+    }
+
+    /// Puts back the floats that come out of a box whose content stays. `at` is its corner among the floats.
+    fn leave_floats(&self, id: Id, floats: &mut Floats, at: (f32, f32)) {
+        for c in self.leaked(id).unwrap_or_default() {
+            let place = self.place_in(id, c);
+            let b = &self.tree.boxes[c];
+            let (left, top) = (at.0 + place.0 - b.margin.left, at.1 + place.1 - b.margin.top);
+            floats.list.push(FloatRect { left, right: left + b.w + b.margin.h(), top, bottom: top + b.h + b.margin.v(), side: b.style.float, letter: b.style.rare.letter[1] > 0.0, shape: None });
+        }
+    }
+
+    /// Where a float from the inside stands relative to the box `id`.
+    fn place_in(&self, id: Id, float: Id) -> (f32, f32) {
+        if let Some(o) = self.origins.get(id) {
+            let b = &self.tree.boxes[float];
+            return (b.x - o.0, b.y - o.1);
+        }
+        fn path(l: &Layout, at: Id, to: Id) -> Option<(f32, f32)> {
+            l.tree.boxes[at].children.iter().find_map(|&c| {
+                let b = &l.tree.boxes[c];
+                if c == to {
+                    return Some((b.x, b.y));
+                }
+                if b.kind == Kind::Inline {
+                    return path(l, c, to);
+                }
+                path(l, c, to)?;
+                let p = l.place_in(c, to);
+                Some((b.x + p.0, b.y + p.1))
+            })
+        }
+        path(self, id, float).unwrap_or_default()
+    }
+
+    fn lay(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
+        self.tree.laid += 1;
+        self.tree.boxes[id].placed = false;
         let trim = std::mem::take(&mut self.trim);
-        self.memo.laid.remove(&id);
         self.set_edges(id, base_w);
-        self.keep_line_height(id);
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
         let extra_v = border.v() + padding.v();
@@ -387,7 +553,7 @@ impl Layout<'_> {
             self.tree.boxes[id].h = if let Some(h) = forced_h { h } else { self.scaled(id, Some(w), Some(base_w), base_h).1 };
             return;
         }
-        let isolated = outer.is_none() || self.isolates(id);
+        let isolated = outer.is_none();
         let mut own = Floats::default();
         // Element na wszystkie kolumny musi leżeć w tym samym kontekście co kontener, a całego pudełka nikt nie potnie.
         let above = (self.flows.span, self.flows.inside);
@@ -506,7 +672,7 @@ impl Layout<'_> {
             let tall = if auto > own + 0.01 { self.clamp_height(id, auto, base_h) } else { own };
             // We flex i siatce od wysokości zależy położenie elementów.
             if split {
-                return self.layout(id, base_w, base_h, w, Some(tall), None);
+                return self.lay(id, base_w, base_h, w, Some(tall), None);
             }
             h = Some(tall);
         }
@@ -515,7 +681,7 @@ impl Layout<'_> {
         if let Some(own) = h.filter(|_| forced_h.is_none() && !cell && limits(&self.tree.boxes[id].style)) {
             let tall = self.limit_height(id, self.specified_height(id, base_h).unwrap_or(own), base_h, Some(auto));
             if split && tall != own {
-                return self.layout(id, base_w, base_h, w, Some(tall), None);
+                return self.lay(id, base_w, base_h, w, Some(tall), None);
             }
             h = Some(tall);
         }
@@ -548,6 +714,10 @@ impl Layout<'_> {
             }
         }
         let baseline = self.find_baseline(id);
+        if self.is_columns(id) && !self.flows.inside {
+            let last = self.last_line(id, true);
+            self.tree.notes.bases.insert(id, (baseline, last));
+        }
         let b = &mut self.tree.boxes[id];
         // Scrolled away content doesn't take the baseline out of the box.
         b.baseline = if b.style.scrolls() { baseline.map(|v| v.clamp(0.0, b.h.max(0.0))) } else { baseline };
@@ -563,6 +733,10 @@ impl Layout<'_> {
     }
 
     /// Wiersz pola tekstowego nie jest niższy niż `normal`, a systemowa lista rozwijana zawsze ma taki.
+    pub(crate) fn keep_line_heights(&mut self, from: Id) {
+        (from..self.tree.boxes.len()).filter(|&i| matches!(self.tree.boxes[i].widget, Widget::Field { .. } | Widget::Select)).collect::<Vec<_>>().into_iter().for_each(|i| self.keep_line_height(i));
+    }
+
     fn keep_line_height(&mut self, id: Id) {
         let b = &self.tree.boxes[id];
         let (field, list) = (matches!(b.widget, Widget::Field { .. }), b.widget == Widget::Select && b.style.native);
@@ -655,12 +829,17 @@ impl Layout<'_> {
     /// Linia bazowa ostatniego wiersza: na niej stoi `inline-block`. Taki element (`inline`) bierze z flexa i siatki
     /// pierwszą linię, a wyrównanie `last baseline` ostatnią.
     pub(crate) fn last_line(&self, id: Id, inline: bool) -> Option<f32> {
+        self.last_line_from(id, inline, self.origins.get(id).map(|o| o.1))
+    }
+
+    /// `top` is where the box stood on the page if its content still has places from there.
+    fn last_line_from(&self, id: Id, inline: bool, top: Option<f32>) -> Option<f32> {
         let b = &self.tree.boxes[id];
         if b.style.rare.contain.layout {
             return None;
         }
         if let Some(l) = b.lines.last() {
-            return l.baseline();
+            return l.baseline().map(|v| v - top.unwrap_or(0.0));
         }
         if b.clamped {
             return None;
@@ -668,11 +847,14 @@ impl Layout<'_> {
         match b.kind {
             Kind::Turn(t) => self.turned_baseline(b, t, self.last_line(b.children[0], inline)),
             _ if self.is_columns(id) => {
+                if top.is_some() {
+                    return self.tree.notes.bases.get(&id).and_then(|b| b.1);
+                }
                 let mut found = HashMap::new();
                 self.column_baselines(id, (0, 0.0), true, &mut found);
                 found.into_values().max_by(f32::total_cmp)
             }
-            Kind::Grid | Kind::Flex if !inline => self.bases.get(&id).map(|b| b.1),
+            Kind::Grid | Kind::Flex if !inline => self.tree.notes.bases.get(&id).and_then(|b| b.1),
             // Jak w Chrome: tabela w środku się nie liczy.
             Kind::Table => None,
             Kind::Block | Kind::Lines => {
@@ -681,9 +863,12 @@ impl Layout<'_> {
                     let b = &self.tree.boxes[c];
                     // A block with its own scrolling counts as one piece, down to its margin.
                     let piece = inline && matches!(b.kind, Kind::Block | Kind::Lines) && b.style.scrolls();
-                    if piece { Some(b.h + b.margin.bottom) } else { self.last_line(c, inline) }
+                    // The old place includes the shift of `position: relative`, which moves no baselines.
+                    let at = top.map_or(b.y, |t| b.y - t - self.relative_shift(c, (0.0, None, false)).1);
+                    let v = if piece { Some(b.h + b.margin.bottom) } else { self.last_line_from(c, inline, top.map_or_else(|| self.origins.get(c).map(|o| o.1), |_| Some(b.y))) };
+                    v.map(|v| v + at)
                 };
-                flow.map(|&c| (c, line(c))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
+                flow.copied().find_map(line)
             }
             _ => b.baseline,
         }
@@ -716,7 +901,7 @@ impl Layout<'_> {
             return self.table_baseline(id);
         }
         if matches!(b.kind, Kind::Grid | Kind::Flex) {
-            return self.bases.get(&id).map(|b| b.0);
+            return self.tree.notes.bases.get(&id).and_then(|b| b.0);
         }
         // Pusty przycisk stoi na linii bazowej dołem swojego wnętrza.
         let button = || b.node.is_some_and(|n| self.doc.is_html(n, "button")).then(|| b.h - b.border.bottom - b.padding.bottom);
@@ -820,6 +1005,7 @@ impl Layout<'_> {
     /// Pierwsze pudełko `id` ma mieć margines osobny od marginesu rodzica.
     fn part(&mut self, id: Id) {
         self.parted |= self.apart.insert(id);
+        self.parts += 1;
     }
 
     /// Marginesy, które łączą się z dolnym marginesem ułożonego pudełka.
@@ -837,7 +1023,7 @@ impl Layout<'_> {
                 break;
             }
             let empty = self.flat(c);
-            if empty && self.cleared.contains(&c) {
+            if empty && self.tree.boxes[c].cleared {
                 return Strut::of(b.margin.bottom);
             }
             strut = strut.join(self.bottom_strut(c));
@@ -935,14 +1121,15 @@ impl Layout<'_> {
                 continue;
             }
             self.set_edges(c, width);
-            let clear = floats.clear(self.tree.boxes[c].style.clear) - origin.1;
+            let clear = floats.clear(self.tree.boxes[c].style.clear, f32::INFINITY) - origin.1;
             let auto = auto_margins(&self.tree.boxes[c].style);
             let margin = self.tree.boxes[c].margin;
             let isolated = self.isolates(c);
             // Szerokość tych pudełek wynika z treści, a nie z wolnego miejsca.
             let table = matches!(self.tree.boxes[c].kind, Kind::Table | Kind::Turn(Turn { swap: true, .. }));
             // Marginesy pudełka mogą zachodzić na element pływający, a ono samo nie. Tabelę treść może rozepchnąć ponad podaną szerokość.
-            let beside = isolated && !floats.list.is_empty();
+            let from = origin.1 + y + pending.value().min(0.0) + margin.top.min(0.0);
+            let beside = isolated && floats.list.iter().any(|f| f.bottom > from);
             self.measure_turned(c, height);
             // `justify-self` also aligns blocks. Such a block hugs its content, unless it is to be stretched.
             let justify = match self.tree.boxes[c].node {
@@ -966,7 +1153,7 @@ impl Layout<'_> {
             let sides = (origin.0 + margin.left, origin.0 + width - margin.right);
             let mark = floats.len();
             // Ustalenia z poprzedniego układu, np. przy innej szerokości, już nie obowiązują.
-            let known = if first && top_collapses { None } else { Some(std::mem::take(&mut self.apart)) };
+            let known = if first && top_collapses { None } else { Some((std::mem::take(&mut self.apart), self.parts)) };
             let mut strut = pending.join(self.top_strut(c, width).0);
             // Miejsce i wysokość, na której musi się zmieścić, ustalone w poprzedniej próbie.
             let (mut from, mut tall) = (f32::NEG_INFINITY, 1.0f32);
@@ -975,13 +1162,13 @@ impl Layout<'_> {
                     self.part(c);
                 }
                 let joined = first && top_collapses && !self.apart.contains(&c);
+                self.parts += usize::from(first && top_collapses && !joined);
                 // Margines albo odsunął już rodzica, albo przepadł, bo pudełko ma leżeć zaraz pod elementem pływającym.
                 let natural = y + if first && top_collapses { 0.0 } else { strut.value() };
-                if clear > natural {
-                    self.cleared.insert(c);
-                } else {
-                    self.cleared.remove(&c);
+                if self.tree.boxes[c].style.clear != Clear::None {
+                    floats.ask(origin.1 + natural);
                 }
+                self.tree.boxes[c].cleared = clear > natural;
                 let mut top = natural.max(clear).max(from);
                 let (mut left, mut avail) = (margin.left, width - margin.h());
                 while beside {
@@ -1054,12 +1241,12 @@ impl Layout<'_> {
                 break (top, joined);
             };
             if let Some(known) = known {
-                self.apart = known;
+                (self.apart, self.parts) = known;
             }
             let bottom = self.bottom_strut(c);
             if self.flat(c) {
                 trim &= self.blank(c);
-                held |= self.cleared.contains(&c);
+                held |= self.tree.boxes[c].cleared;
                 if held {
                     y = top - strut.value();
                 }
@@ -1094,7 +1281,7 @@ impl Layout<'_> {
             let across = if aligned { stand(justify, false, mirrored) } else { stand(Align::Start, false, mirrored) };
             let down = if set(align) { stand(align, false, false) } else { (0.0, 0.0) };
             let (w, h) = room.unwrap_or_default();
-            self.leans.insert(id, Lean { room: (if aligned { w } else { 0.0 }, h), part: (across, down) });
+            self.tree.notes.leans.insert(id, Lean { room: (if aligned { w } else { 0.0 }, h), part: (across, down) });
         }
         aligned
     }
@@ -1121,7 +1308,7 @@ impl Layout<'_> {
         let letter = b.style.rare.letter[1] > 0.0;
         // Floats stand under an initial letter, and the letter beside earlier floats, always at the first line.
         let least = if letter { f32::MIN } else { floats.list.iter().map(|f| f.top).fold(floats.under_letters(side), f32::max) };
-        let mut y = top.max(floats.clear(b.style.clear)).max(least);
+        let mut y = top.max(floats.clear(b.style.clear, top)).max(least);
         let (left, right) = loop {
             let band = floats.band(y, h, origin.0, origin.0 + width);
             // Za szeroki dla całego rodzica trafia obok, o ile po tej stronie nic mu nie zabiera miejsca.
@@ -1150,12 +1337,6 @@ impl Layout<'_> {
     /// Układa pudełko w narzuconym miejscu. Używają tego flex, grid i tabele.
     pub(crate) fn layout_forced(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>) {
         self.recall(id, base_w, base_h, w, h, true);
-    }
-
-    /// Ustala samą wysokość i linię bazową. Wnętrze może zostać ułożone dla innych wymiarów, więc na koniec trzeba wywołać `layout_forced`.
-    /// `true` oznacza, że wnętrze jest już ułożone właśnie dla tych.
-    pub(crate) fn measure_forced(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>) -> bool {
-        self.recall(id, base_w, base_h, w, h, false)
     }
 
     /// Czy układ pudełka zależy od czegoś więcej niż wymiary: od podziału na kolumny albo od ścieżek siatki wyżej.
@@ -1193,10 +1374,10 @@ impl Layout<'_> {
     /// `recall` for a parent who also reads the last baseline.
     pub(crate) fn recall_last(&mut self, id: Id, base_w: f32, w: f32) {
         let key = (id, self.trial(id, base_w, None, w, None));
-        let known = self.memo.lasts.get(&key).copied().filter(|_| !self.varies(id));
+        let known = self.tree.notes.lasts.get(&key).copied().filter(|_| !self.varies(id));
         self.recall(id, base_w, None, w, None, known.is_none());
         let last = known.unwrap_or_else(|| self.last_line(id, false));
-        self.memo.lasts.insert(key, last);
+        self.tree.notes.lasts.insert(key, last);
         self.memo.last = (id, last);
     }
 
@@ -1207,16 +1388,17 @@ impl Layout<'_> {
             return true;
         }
         let room = self.trial(id, base_w, base_h, w, h);
-        let laid = self.memo.laid.get(&id) == Some(&room);
-        let known = self.memo.sizes.get(&(id, room)).copied().filter(|_| laid || !inside);
+        let laid = self.setting(id, base_w, base_h, w, h, false).is_some_and(|r| self.tree.boxes[id].key == hash((r, 0u64)));
+        let known = self.tree.notes.sizes.get(&(id, room)).copied().filter(|_| laid || !inside);
         let laid = laid || known.is_none();
         let known = known.unwrap_or_else(|| {
+            // An earlier trial has overwritten the size of the box.
+            self.tree.boxes[id].key = 0;
             let above = (self.heights.asked.replace(false), self.heights.missed.replace(false));
             self.layout(id, base_w, base_h, w, h, None);
             let b = &self.tree.boxes[id];
             let known = Known { h: b.h, baseline: b.baseline, asked: self.heights.asked.replace(above.0), missed: self.heights.missed.replace(above.1) };
-            self.memo.sizes.insert((id, room), known);
-            self.memo.laid.insert(id, room);
+            self.tree.notes.sizes.insert((id, room), known);
             known
         });
         self.heights.vague = None;
@@ -1230,15 +1412,18 @@ impl Layout<'_> {
 
     // --- Ostatni przebieg: współrzędne strony i elementy pozycjonowane ---
 
-    /// Zamienia położenia względne na bezwzględne. `cb` to obszar odniesienia dla `position: absolute`.
     /// Zapamiętuje położenie elementu wyjętego z przepływu w polu treści kontenera flex albo grid.
     pub(crate) fn anchor(&mut self, owner: Id, id: Id, area: (Side, Side), content: (f32, f32, f32, f32), align: (Stand, Stand)) {
-        self.anchors.insert(id, Anchor { owner, area, content, align });
+        self.tree.notes.anchors.insert(id, Anchor { owner, area, content, align });
     }
 
+    /// Zamienia położenia względne na bezwzględne. `cb` to obszar odniesienia dla `position: absolute`.
     pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32), positioned: bool) {
         // Element, którego obszar odniesienia leży w kolumnach, ułożyło już dzielenie.
+        self.tree.notes.still.remove(&id);
         if self.tree.is_out_of_flow(id) && !self.flows.settled.contains_key(&id) {
+            let b = &self.tree.boxes[id];
+            self.tree.notes.still.insert(id, (b.x, b.y));
             let area = if self.tree.boxes[id].style.position == Position::Fixed { self.fixed.unwrap_or_else(|| self.window()) } else { cb };
             if self.waits(id) {
                 return self.postpone(id, parent, area, cb, positioned);
@@ -1248,29 +1433,39 @@ impl Layout<'_> {
             let b = &mut self.tree.boxes[id];
             (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
         }
-        self.finish_placed(id, cb);
-    }
-
-    /// Reszta przebiegu dla pudełka, którego róg ma już współrzędne strony.
-    pub(crate) fn finish_placed(&mut self, id: Id, cb: (f32, f32, f32, f32)) {
-        let s = self.tree.boxes[id].style.clone();
         let shift = self.relative_shift(id, self.around);
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
+        self.finish_placed(id, cb);
+    }
+
+    /// Reszta przebiegu dla pudełka, którego róg ma już ostateczne współrzędne strony.
+    pub(crate) fn finish_placed(&mut self, id: Id, cb: (f32, f32, f32, f32)) {
+        let s = self.tree.boxes[id].style.clone();
+        // Content that stayed as it was moves along with the box. Its places already include every shift inside.
+        let kept = self.origins.get(id);
+        self.origins.forget(id);
+        let b = &mut self.tree.boxes[id];
+        b.placed = true;
         let (x, y) = (b.x, b.y);
+        let by = kept.map_or((x, y), |o| (x - o.0, y - o.1));
+        let still = kept.is_some() && !b.free;
+        if still && by == (0.0, 0.0) {
+            return;
+        }
         let mut lines = std::mem::take(&mut b.lines);
         let outer = self.around;
         let (mut moved, mut holders) = (HashMap::new(), HashMap::new());
-        if b.kind == Kind::Lines {
+        if b.kind == Kind::Lines && !still {
             self.around = self.relative_base(id, id, outer);
             self.inline_shifts(id, (0.0, 0.0), None, &mut moved, &mut holders);
         }
         for l in &mut lines {
-            l.y += y;
+            l.y += by.1;
             for f in &mut l.frags {
                 if let Frag::Text { x: fx, y: fy, owner, .. } | Frag::Box { x: fx, y: fy, owner, .. } = f {
-                    let (dx, dy) = moved.get(owner).copied().unwrap_or_default();
-                    (*fx, *fy) = (*fx + x + dx, *fy + y + dy);
+                    let (dx, dy) = moved.get(owner).copied().filter(|_| kept.is_none()).unwrap_or_default();
+                    (*fx, *fy) = (*fx + by.0 + dx, *fy + by.1 + dy);
                 }
             }
         }
@@ -1286,17 +1481,26 @@ impl Layout<'_> {
         if s.anchors_fixed() {
             self.fixed = Some(own);
         }
+        let mut free = false;
         if b.kind == Kind::Lines {
             let mut kids = self.loose_children(id);
             kids.extend(self.tree.boxes[id].lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some(*a) } else { None }));
             for c in kids {
+                free |= self.tree.is_out_of_flow(c);
+                let carried = kept.is_some() && self.carry(c, by);
                 let (dx, dy) = moved.get(&c).copied().unwrap_or_default();
                 // Element śródliniowy z `position: relative` też bywa punktem odniesienia. Pusty leży tam, gdzie jego dziecko.
                 let area = holders.get(&c).map_or(cb, |&h| match self.inline_area(id, h) {
                     Some([(_, x0, y0), (_, x1, y1)]) => (x0, y0, x1 - x0, y1 - y0),
+                    None if carried => (self.tree.boxes[c].x, self.tree.boxes[c].y, 0.0, 0.0),
                     None => (x + dx + self.tree.boxes[c].x, y + dy + self.tree.boxes[c].y, 0.0, 0.0),
                 });
-                self.finish(c, (x + dx, y + dy), area, false);
+                if carried {
+                    self.finish_placed(c, area);
+                } else {
+                    self.finish(c, (x + dx, y + dy), area, false);
+                }
+                free |= self.tree.boxes[c].free;
             }
         } else if let Kind::Turn(t) = b.kind {
             self.finish_turned(id, t, cb, positioned);
@@ -1304,26 +1508,44 @@ impl Layout<'_> {
             let positioned = positioned || self.turned.inner == Some(id);
             for c in self.tree.boxes[id].children.clone() {
                 self.around = self.relative_base(id, c, outer);
-                self.finish(c, (x, y), cb, positioned);
+                if kept.is_some() && self.carry(c, by) {
+                    self.finish_placed(c, cb);
+                } else {
+                    self.finish(c, (x, y), cb, positioned);
+                }
+                free |= self.tree.boxes[c].free || self.tree.is_out_of_flow(c);
             }
         }
+        self.tree.boxes[id].free = free;
         (self.fixed, self.around, self.from_end) = (fixed, outer, from_end);
         if let Some(space) = self.space {
             self.settle(id, space);
         }
     }
 
+    /// Moves a box together with the content it belongs to. A box out of flow gets back its place in the flow instead,
+    /// because what it refers to may lie further up. Tells whether the box is in place.
+    fn carry(&mut self, id: Id, by: (f32, f32)) -> bool {
+        if self.flows.settled.contains_key(&id) {
+            return false;
+        }
+        let still = self.tree.notes.still.get(&id).filter(|_| self.tree.is_out_of_flow(id));
+        let b = &mut self.tree.boxes[id];
+        (b.x, b.y) = still.copied().unwrap_or((b.x + by.0, b.y + by.1));
+        still.is_none()
+    }
+
     /// Układa element z `position: absolute` albo `fixed` względem obszaru `area`. Położenie wpisuje w tym samym
     /// układzie współrzędnych, w którym podano obszar i róg rodzica.
     pub(crate) fn layout_out_of_flow(&mut self, id: Id, parent: (f32, f32), area: (f32, f32, f32, f32), positioned: bool) {
         // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
-        let own = self.anchors.get(&id).filter(|a| {
+        let own = self.tree.notes.anchors.get(&id).filter(|a| {
             let (s, holder) = (&self.tree.boxes[id].style, &self.tree.boxes[a.owner]);
             holder.kind == Kind::Grid && if s.position == Position::Fixed { holder.style.anchors_fixed() } else { positioned }
         });
         let gridded = own.is_some();
         let anchor = own.map(|a| (a.area, parent));
-        let anchor = anchor.or_else(|| self.grids.areas.get(&id).map(|a| (*a, (area.0, area.1))));
+        let anchor = anchor.or_else(|| self.tree.notes.areas.get(&id).map(|a| (a.1, (area.0, area.1))));
         let (in_cols, in_rows) = anchor.map_or((false, false), |(((l, r), (t, b)), _)| (gridded || l.or(r).is_some(), gridded || t.or(b).is_some()));
         let bounds = area;
         let area = anchor.map_or(area, |(((l, r), (t, b)), at)| {
@@ -1331,7 +1553,7 @@ impl Layout<'_> {
             let (x1, y1) = (r.map_or(area.0 + area.2, |v| at.0 + v), b.map_or(area.1 + area.3, |v| at.1 + v));
             (x0, y0, x1 - x0, y1 - y0)
         });
-        let pieces = self.anchors.get(&id).and_then(|a| self.tree.pieces.get(&a.owner)).filter(|_| !self.flows.inside).cloned().unwrap_or_default();
+        let pieces = self.tree.notes.anchors.get(&id).and_then(|a| self.tree.pieces.get(&a.owner)).filter(|_| !self.flows.inside).cloned().unwrap_or_default();
         let flow = move |a: Option<&Anchor>, own: (f32, f32), size: (f32, f32), margin: (f32, f32)| {
             let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
             let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
@@ -1482,9 +1704,9 @@ impl Layout<'_> {
             if part == 0.0 { after } else if part == 1.0 { before } else { 2.0 * before.min(after) }
         };
         let beside = {
-            let part = self.leans.get(&id).map(|l| l.part).or(self.anchors.get(&id).map(|a| a.align)).filter(|_| !lifted);
+            let part = self.tree.notes.leans.get(&id).map(|l| l.part).or(self.tree.notes.anchors.get(&id).map(|a| a.align)).filter(|_| !lifted);
             let part = part.map_or((if lifted && from_end { 1.0 } else { 0.0 }, 0.0), |p| (p.0.0, p.1.0));
-            let at = still(&self.tree.boxes[id], &self.leans, &self.anchors, (0.0, 0.0), (0.0, 0.0));
+            let at = still(&self.tree.boxes[id], &self.tree.notes.leans, &self.tree.notes.anchors, (0.0, 0.0), (0.0, 0.0));
             (reach(at.0, part.0, (cx, cw)), reach(at.1, part.1, (cy, ch)))
         };
         let deep = if top.or(bottom).is_none() { beside.1 } else { ch - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) };
@@ -1530,7 +1752,7 @@ impl Layout<'_> {
         let edges = (left.unwrap_or(0.0), right.unwrap_or(0.0));
         // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
         let left = left.filter(|_| !(from_end && right.is_some() && (replaced || s.width != Size::Auto) && !auto[1] && !auto[3]));
-        let flow = still(b, &self.leans, &self.anchors, (b.w, b.h), (margin.h(), margin.v()));
+        let flow = still(b, &self.tree.notes.leans, &self.tree.notes.anchors, (b.w, b.h), (margin.h(), margin.v()));
         let (whole_w, whole_h) = (b.w + margin.h(), b.h + margin.v());
         let (x_room, y_room) = ((cx + edges.0, cx + cw - edges.1), (cy + top.unwrap_or(0.0), cy + ch - bottom.unwrap_or(0.0)));
         let x = match spots[0] {

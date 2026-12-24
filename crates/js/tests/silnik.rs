@@ -77,6 +77,28 @@ fn skladnia() {
     ]);
 }
 
+/// Small built-in functions called over and over take a shorter way, which has to give up on anything unusual.
+#[test]
+fn the_short_way_into_small_functions() {
+    check(&[
+        ("[NaN, -1, 1.5, 9, '1', undefined].map(i => 'abc'.charCodeAt(i)).join()", "97,NaN,98,NaN,98,97"),
+        ("[-1, 1, 3].map(i => 'abc'.charAt(i) + '|' + 'abc'.at(i)).join()", "|c,b|b,|undefined"),
+        ("'abcd'.slice(1, 3) + 'abcd'.slice(-2) + 'abcd'.substring(3, 1) + 'abcd'.slice(2, 9) + 'abcd'.slice(3, 1)", "bccdbccd"),
+        ("'a1b'.includes(1) + '|' + 'aa'.indexOf('a', 1) + '|' + 'ab'.startsWith('b', 1) + '|' + 'ab'.endsWith('a', 1)", "true|1|true|true"),
+        ("let r = 'x'.repeat(30); (r + 'żółw').includes('żó') + '|' + (r + r).indexOf(r + 'x')", "true|0"),
+        ("try { 'a'.includes(/a/) } catch (e) { e.name }", "TypeError"),
+        ("(300).toString() + (300).toString(16) + (-300).toString() + (3.5).toString() + (300).toString()", "30012c-3003.5300"),
+        ("[Math.max(-0, 0), Math.min(0, -0)].map(v => 1 / v).join() + Math.max(1, NaN) + Math.max('3', 2) + Math.min(1.5, 2)", "Infinity,-InfinityNaN31.5"),
+        ("const m = new Map([[1, 'a'], ['k', 'b'], [NaN, 'c'], [0, 'd']]); m.get(1) + m.get('k') + m.get(NaN) + m.get(-0) + m.get(2) + m.has('k') + m.has()", "abcdundefinedtruefalse"),
+        ("try { Map.prototype.get.call(new Set, 1) } catch (e) { e.name }", "TypeError"),
+        ("const w = new WeakMap, k = {}; w.set(k, 5); w.get(k) + '|' + w.get({}) + '|' + w.has(1)", "5|undefined|false"),
+        ("const o = { a: 1, 7: 1 }; [o.hasOwnProperty('a'), o.hasOwnProperty('b'), o.hasOwnProperty('7'), o.hasOwnProperty(7), [1].hasOwnProperty('length')].join()", "true,false,true,true,true"),
+        ("[Array.isArray([]), Array.isArray(new Proxy([], {})), Array.isArray(), Array.isArray({})].join()", "true,true,false,false"),
+        // A text of a number has to survive collections and be right for numbers that share a place.
+        ("let t = 0; for (let i = 0; i < 200000; i++) { const s = i.toString() + ':' + (i % 512).toString(); if (s !== `${i}:${i % 512}`) t++; } t", "0"),
+    ]);
+}
+
 #[test]
 fn wbudowane() {
     check(&[

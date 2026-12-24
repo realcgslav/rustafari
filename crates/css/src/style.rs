@@ -13,7 +13,10 @@ use crate::{
     values::{Cur, Len, Units},
 };
 use rf_dom::FastMap;
-use std::rc::Rc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
 
 /// Lista, która zwykle jest pusta i wtedy nic nie alokuje.
 pub type List<T> = Option<Rc<[T]>>;
@@ -491,17 +494,38 @@ pub type Vars = Rc<Layer>;
 
 /// Zmienne `--nazwa`: własne elementu, a reszta we wspólnym zestawie rodzica.
 /// Kopia wszystkich zmiennych w każdym elemencie zajmowała na dużych stronach dziesiątki megabajtów.
-/// `Eq` jest tu ważne: dzięki niemu `Rc` nie porównuje wartości, gdy oba wskaźniki są te same.
-/// Najtańsze pola stoją pierwsze, bo w tej kolejności się porównują.
-#[derive(Default, PartialEq, Eq, Debug)]
+/// Thanks to `Eq` an `Rc` doesn't look at the values when both pointers are the same.
+#[derive(Default, Debug)]
 pub struct Layer {
+    /// A hash of this layer and those under it, because comparing thousands of variables for every element takes too long.
+    mark: u64,
     depth: u8,
     parent: Option<Vars>,
     /// `None` zasłania wartość rodzica.
     own: FastMap<Box<str>, Option<Rc<str>>>,
 }
 
+impl PartialEq for Layer {
+    fn eq(&self, o: &Layer) -> bool {
+        (self.mark, self.depth, self.own.len()) == (o.mark, o.depth, o.own.len())
+    }
+}
+
+impl Eq for Layer {}
+
 impl Layer {
+    fn new(own: FastMap<Box<str>, Option<Rc<str>>>, parent: Option<Vars>) -> Vars {
+        let hash = |v: &dyn Fn(&mut DefaultHasher)| {
+            let mut h = DefaultHasher::new();
+            v(&mut h);
+            h.finish()
+        };
+        // The order in the map means nothing, so the sum of the entries mustn't depend on it.
+        let sum = own.iter().fold(0u64, |sum, e| sum.wrapping_add(hash(&|h| e.hash(h))));
+        let mark = hash(&|h| (sum, parent.as_ref().map(|p| p.mark)).hash(h));
+        Rc::new(Layer { mark, depth: parent.as_ref().map_or(0, |p| p.depth + 1), parent, own })
+    }
+
     pub fn get(&self, name: &str) -> Option<&Rc<str>> {
         let mut l = self;
         loop {
@@ -521,7 +545,7 @@ impl Layer {
         }
         // Krótki łańcuch oznacza szybkie szukanie, więc co kilka poziomów zaczynamy od nowa.
         if parent.depth < 8 {
-            return Rc::new(Layer { own, parent: Some(parent.clone()), depth: parent.depth + 1 });
+            return Layer::new(own, Some(parent.clone()));
         }
         // Duży zestaw, np. tysiąc kolorów z korzenia strony, zostaje wspólny: łączymy tylko warstwy leżące przed nim.
         let mut rest = Some(parent);
@@ -536,7 +560,7 @@ impl Layer {
         if rest.is_none() {
             own.retain(|_, v| v.is_some());
         }
-        Rc::new(Layer { own, parent: rest.cloned(), depth: rest.map_or(0, |l| l.depth + 1) })
+        Layer::new(own, rest.cloned())
     }
 }
 

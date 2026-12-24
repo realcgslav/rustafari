@@ -373,13 +373,19 @@ mod tests {
         }
     }
 
-    /// After any series of changes, the remembered styles must equal those computed from scratch.
-    #[test]
-    fn remembered_styles_under_random_changes() {
-        const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
+    /// Rules with every reach that a change can have.
+    const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
             p:last-child > * { border-top: 3px solid } .d:not(.a .d) { padding-right: 4px } :not(.b) > .a { margin-left: 5px } .a:not(:empty) .c { margin-top: 6px } [data-x] .b, .c[data-x='1'] { padding-bottom: 7px }
             .d:has(.a) { width: 60px } p:has(+ .b) .c { height: 8px } :is(.a, .b) :is(.c, .d) { letter-spacing: 1px } .b::before { content: attr(data-x); width: 9px } .a .d::before { content: 'x'; width: 10px } .e .a { --v: 13px } .d { min-width: var(--v, 0px) }
             #i .a .b { max-width: 77px } .c:empty { min-height: 14px } u + p, .e > u { height: 15px } @layer m { .d { opacity: .5 } } .c > .e { opacity: inherit; width: inherit } .a.b { display: flex; font-size: 20px } .b .d { max-width: 3em } .d:dir(rtl) + .c { word-spacing: 2px }";
+
+    /// What a script sees of every element.
+    const LOOK: &str = r"const look = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script').map((n, i) => { const s = getComputedStyle(n), b = getComputedStyle(n, '::before'), r = n.getBoundingClientRect();
+        return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }).join('\n');";
+
+    /// After any series of changes, the remembered styles must equal those computed from scratch.
+    #[test]
+    fn remembered_styles_under_random_changes() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         let mut p = scripted(
             &format!(
@@ -397,8 +403,7 @@ mod tests {
                      () => n.style.transform = any(['', 'translateX(4px)']), () => n.style.position = any(['', 'absolute', 'fixed', 'relative']), () => n.style.left = any(['', '9px']), () => n.dir = any(['', 'auto', 'rtl']),
                      () => n.append('\u{5d0}')][next(19)]();
                 }}
-                const look = () => all().map((n, i) => {{ const s = getComputedStyle(n), b = getComputedStyle(n, '::before'), r = n.getBoundingClientRect();
-                    return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }}).join('\\n');
+                {LOOK}
                 </script>"
             ),
             &loader,
@@ -408,12 +413,47 @@ mod tests {
         for round in 0..500 {
             let got = p.eval("for (let i = next(4); i >= 0; i--) change(); document.body.offsetHeight; look()").unwrap();
             kept += p.known.len();
-            (p.dirty, p.cascade) = (true, None);
+            (p.dirty, p.cascade, p.view) = (true, None, None);
             let want = p.eval("document.body.offsetHeight; look()").unwrap();
             let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
             assert!(got == want, "round {round}: {bad:?}");
         }
         assert!(kept > 500 * 20, "{kept}");
+    }
+
+    /// A page laid out many times while it was arriving must equal one laid out at once.
+    #[test]
+    fn a_page_that_grows_in_pieces() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        for seed in 1..60 {
+            let mut state = seed * 7919_u32;
+            let mut next = |n: usize| {
+                state = state.wrapping_mul(1103515245).wrapping_add(12345) % (1 << 31);
+                (state >> 8) as usize % n
+            };
+            let (mut body, mut open) = (String::new(), vec![]);
+            for _ in 0..90 {
+                match next(9) {
+                    0..=2 => {
+                        let (tag, dir) = (["div", "p", "u", "div", "table"][next(5)], ["", "", "", " dir=auto", " data-x=1"][next(5)]);
+                        let class = |i: usize| ["a", "b", "c", "d", "e"][i];
+                        body += &format!("<{tag}{dir} class='{} {}'>", class(next(5)), class(next(5)));
+                        open.push(tag);
+                    }
+                    3 | 4 => open.pop().into_iter().for_each(|t| body += &format!("</{t}>")),
+                    5 => body += ["text ", " ", "\u{5d0}", "<!-- -->"][next(4)],
+                    6 => body += &format!("<style>.{} .b {{ text-indent: {}px }}</style>", ["a", "c", "d"][next(3)], next(30)),
+                    _ => body += "<script>document.body.offsetHeight</script>",
+                }
+            }
+            let mut p = scripted(&format!("<!doctype html><style>{CSS}</style><script>{LOOK}</script><body>{body}"), &loader);
+            p.run(SIZE, &fonts, &loader);
+            let got = p.eval("document.body.offsetHeight; look()").unwrap();
+            (p.dirty, p.cascade, p.view) = (true, None, None);
+            let want = p.eval("document.body.offsetHeight; look()").unwrap();
+            let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
+            assert!(got.lines().count() > 5 && got == want, "seed {seed}: {bad:?}\n{body}");
+        }
     }
 
     #[test]
