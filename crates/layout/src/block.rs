@@ -886,9 +886,9 @@ impl Layout<'_> {
         let (x, y) = (b.x, b.y);
         let mut lines = std::mem::take(&mut b.lines);
         let content = (0.0, 0.0, b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
-        let mut moved = HashMap::new();
+        let (mut moved, mut holders) = (HashMap::new(), HashMap::new());
         if b.kind == Kind::Lines {
-            self.inline_shifts(id, (0.0, 0.0), content, &mut moved);
+            self.inline_shifts(id, (0.0, 0.0), None, content, &mut moved, &mut holders);
         }
         for l in &mut lines {
             l.y += y;
@@ -913,7 +913,7 @@ impl Layout<'_> {
             kids.extend(self.tree.boxes[id].lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some(*a) } else { None }));
             for c in kids {
                 // Element śródliniowy z `position: relative` też bywa punktem odniesienia.
-                let area = if self.tree.is_out_of_flow(c) { self.inline_containing_block(id, c).unwrap_or(cb) } else { cb };
+                let area = holders.get(&c).and_then(|&h| self.inline_area(id, h)).map_or(cb, |[(_, x0, y0), (_, x1, y1)]| (x0, y0, x1 - x0, y1 - y0));
                 let (dx, dy) = moved.get(&c).copied().unwrap_or_default();
                 self.finish(c, (x + dx, y + dy), area, false);
             }
@@ -946,8 +946,8 @@ impl Layout<'_> {
         });
     }
 
-    /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`.
-    fn inline_shifts(&self, id: Id, by: (f32, f32), cb: (f32, f32, f32, f32), out: &mut HashMap<Id, (f32, f32)>) {
+    /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`, i najbliższy taki element.
+    fn inline_shifts(&self, id: Id, by: (f32, f32), holder: Option<Id>, cb: (f32, f32, f32, f32), out: &mut HashMap<Id, (f32, f32)>, holders: &mut HashMap<Id, Id>) {
         for &c in &self.tree.boxes[id].children {
             let mut by = by;
             let inline = self.tree.boxes[c].kind == Kind::Inline;
@@ -959,7 +959,10 @@ impl Layout<'_> {
                 out.insert(c, by);
             }
             if inline {
-                self.inline_shifts(c, by, cb, out);
+                let own = Some(c).filter(|_| self.tree.boxes[c].style.position != Position::Static);
+                self.inline_shifts(c, by, own.or(holder), cb, out, holders);
+            } else if let Some(h) = holder {
+                holders.insert(c, h);
             }
         }
     }
@@ -1004,11 +1007,6 @@ impl Layout<'_> {
         let first = parts.next()?;
         let last = parts.last().unwrap_or(first);
         Some([(first.0, first.1 + b.left, first.2 + b.top), (last.0, last.3 - b.right, last.4 - b.bottom)])
-    }
-
-    fn inline_containing_block(&self, container: Id, target: Id) -> Option<(f32, f32, f32, f32)> {
-        let [(_, x0, y0), (_, x1, y1)] = self.inline_area(container, self.inline_holder(container, target)?)?;
-        Some((x0, y0, x1 - x0, y1 - y0))
     }
 
     /// `flow` podaje położenie na wypadek braku krawędzi: z kotwicy, własnego położenia, rozmiaru i marginesów.

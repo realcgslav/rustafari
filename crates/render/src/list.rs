@@ -664,6 +664,17 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Kolumna i linia bazowa pierwszego wiersza w podzielonym pudełku.
+    fn first_line(&self, id: Id, port: u32) -> Option<(u32, f32)> {
+        let b = &self.tree.boxes[id];
+        if let Some(l) = b.lines.first() {
+            let y = l.frags.iter().find_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None })?;
+            return Some((tree_pieces(self.tree, id).iter().find(|p| p.lines.1 > 0).map_or(port, |p| p.port), y));
+        }
+        let flow = b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
+        flow.into_iter().find_map(|&c| self.first_line(c, self.tree.ports.get(&c).copied().unwrap_or(port)))
+    }
+
     fn paint_marker(&mut self, id: Id) {
         let b = &self.tree.boxes[id];
         let (Some(m), true) = (&b.marker, b.style.visible) else { return };
@@ -671,8 +682,17 @@ impl<'a> Builder<'a> {
         let runs = self.fonts.shape(m, &sp);
         let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
         let metrics = self.fonts.metrics(&sp);
-        let base = b.baseline.unwrap_or(metrics.ascent) + b.y;
-        self.push(self.clip_of[id], Draw::Glyphs { x: b.x + b.border.left + b.padding.left - w, y: base, size: b.style.font_size, color: b.style.color, runs });
+        let mut base = b.baseline.unwrap_or(metrics.ascent) + b.y;
+        let (mut clip, mut dx) = (self.clip_of[id], 0.0);
+        let pieces = tree_pieces(self.tree, id);
+        if !pieces.is_empty()
+            && let Some((port, y)) = self.first_line(id, pieces[0].port)
+        {
+            // Punktor idzie za pierwszym wierszem do jego kolumny.
+            (base, clip) = (y, self.slice(clip, port));
+            dx = pieces.iter().find(|p| p.port == port).map_or(0.0, |p| p.x);
+        }
+        self.push(clip, Draw::Glyphs { x: dx + b.x + b.border.left + b.padding.left - w, y: base, size: b.style.font_size, color: b.style.color, runs });
     }
 
     fn paint_box(&mut self, id: Id, clip: u32) {
