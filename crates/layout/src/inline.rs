@@ -677,7 +677,7 @@ impl Layout<'_> {
             let pm = this.fonts.metrics(&spec(parent_style));
             let lh = s.line_height_px(m.line_height());
             let part = part_of(&s.vertical_align, parent_part, extents, to_top);
-            let shift = if part == parent_part { parent_shift + vertical_shift(&s.vertical_align, parent_style, &pm, (m.ascent, m.descent), lh) } else { 0.0 };
+            let shift = if part == parent_part { parent_shift + vertical_shift(&s.vertical_align, parent_style, &pm, leading(lh, &m), lh) } else { 0.0 };
             let e = this.edges(b, width);
             if !quirks || e.0.h() + e.1.h() + e.2.h() != 0.0 {
                 grow(&mut extents[part], leading(lh, &m), shift);
