@@ -779,6 +779,8 @@ impl Selector {
                     Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Anchor, f)),
                     Simple::Nth { .. } | Simple::Empty => f(Mention::Place, reach),
                     Simple::Link => f(Mention::Attr("href"), reach),
+                    Simple::Lang(_) => ["lang", "xml:lang"].iter().for_each(|a| f(Mention::Attr(a), reach)),
+                    Simple::Dir(_) => f(Mention::Attr("dir"), reach),
                     Simple::Checked => ["checked", "selected", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
                     Simple::Disabled | Simple::Enabled => f(Mention::Attr("disabled"), reach),
                     Simple::Valid(_) => ["required", "value", "type", "checked", "selected", "min", "max", "disabled", "readonly"].iter().for_each(|a| f(Mention::Attr(a), reach)),

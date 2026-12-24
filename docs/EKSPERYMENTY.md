@@ -947,6 +947,33 @@ Samo scalenie animacji pogorszyło więc GitHuba o co najmniej jedną czwartą. 
 
 **Co dalej:** 125 ms na przeliczenie to nadal dużo, a część drobnych zmian wciąż kończy się pełnym układem.
 
+## 75. Pełny układ nie liczy stylów od nowa
+
+Gdy zmiana nie mieści się w układzie częściowym, strona układa się cała, a dotąd razem z nią liczyły się wszystkie style. Tymczasem wiadomo dokładnie, których elementów zmiana dotknęła, bo układ częściowy i tak na tym polega.
+
+**Pomiar.** Żywy GitHub się nie nadaje: zrzut kończy się po ustalonym czasie, więc szybszy silnik wykonuje w nim więcej klatek i suma stoi w miejscu. `tools/zapisz.py` zapisuje stronę ze stylami, bez jej skryptów, i dokłada 40 zmian nagłówków z pytaniem o wymiary.
+
+| Krok | Instrukcje (mln) |
+|---|---|
+| przed (wpis 74) | 23 800 |
+| style tylko przy zmianie rozmiaru lub kroju, gdy styl od niego zależy | 23 400 |
+| pamięć stylu na element, sceny SVG zostają | 17 200 |
+| elementy z `transition`, na których nic nie trwa | 16 700 |
+| `::before` i `::after` bez treści | 15 800 |
+| `@container` zapomina tylko wnętrza zmienionych kontenerów | 14 500 |
+
+Razem **−39%** przy identycznym obrazie. Pełne przeliczenie skróciło się mniej więcej o połowę.
+
+**Koszt:** szczyt pamięci na tej stronie wzrósł o ok. 3–4 MB (z 72–73 do ok. 76 MB). Pamięć działa tylko na stronach ze skryptami, inne nic nie płacą.
+
+**Chybione hipotezy:**
+
+- Winne miały być fonty, których nadejście czyściło wszystkie style. Zdarza się to raz na stronę.
+- Potem kopie stylu z zakończonego ruchu. Było ich 2448, ale mediana przeliczenia nie drgnęła. Poprawka została, bo jest słuszna i mała.
+- Dodatkowa pamięć miała pochodzić ze scen SVG, a potem z ich wnętrz. Nie pochodzi. Dokładnej przyczyny nie ustaliłem.
+
+**Sprawdzian.** W tymczasowym trybie każde trafienie było liczone też od nowa, a różnica przerywała program. Całe testy CSS i 9 żywych stron: cztery różnice, wszystkie z jednego starego błędu. `:lang()` i `:dir()` nie zgłaszały, że zależą od atrybutów `lang` i `dir`, więc zmiana języka ze skryptu działała tylko przy okazji pełnego układu. Po poprawce różnic nie ma.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

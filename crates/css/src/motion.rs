@@ -322,6 +322,16 @@ impl Motion {
         !self.entries.is_empty() && self.entries.contains_key(place)
     }
 
+    /// Element z niezmienionym stylem, na którym nic nie trwa: wystarczy odnotować, że nadal jest na stronie.
+    pub(crate) fn rests(&mut self, place: &Place, style: &Rc<Style>) -> bool {
+        let Some(e) = self.entries.get_mut(place) else { return style.rare.moves.is_none() };
+        let same = e.run.is_none() && e.base.as_ref().is_some_and(|b| Rc::ptr_eq(b, style));
+        if same {
+            (e.seen, e.last) = (self.pass, e.base.clone());
+        }
+        same
+    }
+
     /// Zapamiętuje styl, który element ma teraz na ekranie. `newer` zastępuje zapamiętany wcześniej.
     pub fn remember(&mut self, n: NodeId, style: &Rc<Style>, newer: bool) {
         if newer {
@@ -514,6 +524,10 @@ impl Motion {
                 gone.iter().filter(|f| f.id <= first).for_each(|f| self.cancel(place, f, now));
                 out = sample(&mut run.effects, &under, now);
             }
+        }
+        // Skończony albo wstrzymany ruch daje w kółko to samo. Nowy adres kazałby liczyć od nowa style wszystkich potomków.
+        if !Rc::ptr_eq(&out, &run.shown) && out == run.shown {
+            out = run.shown.clone();
         }
         (run.shown, run.at) = (out.clone(), Some(now));
         e.run = Some(run).filter(|r| !r.effects.is_empty());

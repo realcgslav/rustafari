@@ -1,7 +1,7 @@
 """Profil programu bez `perf` i uprawnień: profil.py PROGRAM ARG…
 
 Próbka stosu co 10 ms czasu procesora. Program ładuje próbnik sam dla siebie przez LD_PRELOAD.
-KTO=fragment nazwy pokazuje, skąd jest wołana dana funkcja."""
+KTO=fragment nazwy pokazuje, skąd jest wołana dana funkcja, a W=fragment ogranicza profil do jej wnętrza."""
 import bisect,collections,os,re,struct,subprocess,sys
 T=os.path.dirname(os.path.abspath(__file__)); D=os.path.join(T,'..','target','tmp',''); F=D+'probki.bin'; prog=os.path.abspath(sys.argv[1])
 os.makedirs(D,exist_ok=True)
@@ -17,6 +17,8 @@ def name(a):
 d=open(F,'rb').read(); i=0; S=[]
 while i+8<=len(d):
     n,=struct.unpack('q',d[i:i+8]); i+=8; S.append([name(a) for a in struct.unpack(f'{n}q',d[i:i+8*n])][2:]); i+=8*n
+if os.environ.get('W'):
+    S=[x[:i+1] for x in S for i in [next((i for i,f in enumerate(x) if os.environ['W'] in f),None)] if i is not None]
 top=collections.Counter(next((x for x in s if x!='[lib]'),'?') for s in S); inc=collections.Counter(x for s in S for x in set(s))
 N=len(S); print('próbek',N); print('--- samo'); [print(f'{100*v/N:5.1f}% {k[-150:]}') for k,v in top.most_common(18)]; print('--- razem z wołanymi'); [print(f'{100*v/N:5.1f}% {k[:130]}') for k,v in inc.most_common(45)]
 

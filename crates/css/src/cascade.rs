@@ -9,11 +9,12 @@ use crate::{
     motion, picture,
     selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
-    style::{self, BorderStyle, Clear, Contain, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
+    style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
+    cell::Cell,
     borrow::Cow,
     collections::HashSet,
     hash::{Hash, Hasher},
@@ -106,6 +107,14 @@ enum Origin {
 }
 
 /// Klucz współdzielenia: rodzic, trafione reguły, style zapisane w samym elemencie i bity rozmiaru kontenera.
+/// Styl elementu z poprzedniego przeliczenia. Jest aktualny, dopóki rodzic ma ten sam styl, a zmiana nie dotknęła elementu.
+pub struct Known {
+    parent: Rc<Style>,
+    style: Rc<Style>,
+    /// Pseudoelementy bez reguł albo bez treści, czyli takie, których nie widać.
+    without: u8,
+}
+
 type ShareKey = (Same, Vec<u64>, String, [u32; 2]);
 
 /// Styl porównywany po adresie. Trzyma go przy życiu, więc adres nie trafi do innego stylu.
@@ -171,10 +180,15 @@ pub struct Cascade {
     top: Rc<Style>,
     /// Style policzone dla tych samych reguł i tego samego rodzica. Zostają między przeliczeniami, więc element,
     /// którego nic nie dotknęło, dostaje ten sam obiekt.
-    shared: FastMap<ShareKey, Rc<Style>>,
+    /// Druga wartość mówi, czy styl zależy od wymiarów kroju.
+    shared: FastMap<ShareKey, (Rc<Style>, bool)>,
+    /// Czy liczony właśnie styl pytał o wymiary kroju.
+    measured: Cell<bool>,
     /// Ile stylów może tu leżeć, zanim wyrzucimy te, których nikt już nie używa.
     keep: usize,
     root: Rc<Style>,
+    /// Style elementów z poprzedniego przeliczenia. `None`, gdy nie wiadomo, co się od niego zmieniło.
+    pub known: Option<FastMap<NodeId, Known>>,
     /// Nazwy użyte w selektorach, z zasięgiem ich zmiany. Powstaje przy pierwszej zmianie ze skryptu.
     names: Option<Names>,
 }
@@ -311,6 +325,8 @@ impl Cascade {
             top: Rc::default(),
             keep: 0,
             shared: FastMap::default(),
+            measured: Cell::new(false),
+            known: None,
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
             names: None,
         };
@@ -510,7 +526,7 @@ impl Cascade {
     pub fn forget(&mut self) {
         self.path.clear();
         if self.shared.len() > self.keep {
-            self.shared.retain(|_, s| Rc::strong_count(s) > 1);
+            self.shared.retain(|_, s| Rc::strong_count(&s.0) > 1);
             self.shared.shrink_to_fit();
             self.keep = 2 * self.shared.len() + 64;
         }
@@ -518,7 +534,8 @@ impl Cascade {
 
     /// Wymiary fontów się zmieniły, a zależą od nich jednostki w rodzaju `ch`.
     pub fn fonts_changed(&mut self) {
-        self.shared.clear();
+        // Potomkom wystarczy nowy styl rodzica, bo jest częścią ich klucza.
+        self.shared.retain(|_, s| !s.1);
     }
 
     /// Filtr przodków elementu. Przy przejściu w głąb drzewa kosztuje jeden krok.
@@ -667,8 +684,17 @@ impl Cascade {
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
         let parent = parent.unwrap_or(&self.root).clone();
+        let still = |c: &Cascade, s: &Rc<Style>| c.motion.as_ref().is_none_or(|m| m.borrow_mut().rests(&(n, None), s));
+        let bit = pseudo.map_or(0, |p| 1 << p as u8);
+        match self.known.as_ref().and_then(|k| k.get(&n)) {
+            Some(k) if pseudo.is_none() && Rc::ptr_eq(&k.parent, &parent) && still(self, &k.style) => return Some(k.style.clone()),
+            // Układ podaje tu styl dopasowany do rodzaju pudełka. Regułom wystarczą te same zmienne.
+            Some(k) if k.without & bit != 0 && Rc::ptr_eq(&k.style.vars, &parent.vars) => return None,
+            _ => {}
+        }
         let matched = self.matching(doc, n, pseudo, &parent, state);
         if pseudo.is_some() && matched.is_empty() {
+            self.lacks(n, &parent, bit);
             return None;
         }
         let (hints, inline) = match pseudo {
@@ -681,15 +707,22 @@ impl Cascade {
         let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
         let size = self.container_size(doc, n, pseudo);
         let key: ShareKey = (Same(parent.clone()), rules, own, [size.0.to_bits(), size.1.to_bits()]);
-        let known = self.shared.get(&key).filter(|_| !self.plain).cloned();
+        let known = self.shared.get(&key).filter(|_| !self.plain).map(|s| s.0.clone());
         let mut one = One { cascade: self, doc, n, pseudo, parent, state, matched, hints, inline, size };
         let style = known.unwrap_or_else(|| {
+            one.cascade.measured.set(false);
             let style = Rc::new(one.resolve(""));
             if !one.cascade.plain {
-                one.cascade.shared.insert(key, style.clone());
+                let measured = one.cascade.measured.get();
+                one.cascade.shared.insert(key, (style.clone(), measured));
             }
             style
         });
+        if pseudo.is_none() {
+            one.cascade.known.iter_mut().for_each(|k| drop(k.insert(n, Known { parent: one.parent.clone(), style: style.clone(), without: 0 })));
+        } else if matches!(pseudo, Some(Pseudo::Before | Pseudo::After)) && style.rare.moves.is_none() && style.content.as_deref().is_none_or(|c| *c == [Content::None]) {
+            one.cascade.lacks(n, &one.parent, bit);
+        }
         let Some(motion) = one.cascade.motion.clone().filter(|_| !one.cascade.plain) else { return Some(style) };
         if style.rare.moves.is_none() && !motion.borrow().knows(&(n, pseudo)) {
             return Some(style);
@@ -697,6 +730,13 @@ impl Cascade {
         let parent = one.parent.clone();
         let out = motion.borrow_mut().flow(doc, (n, pseudo), style, &parent, &mut one);
         Some(out)
+    }
+
+    /// Pseudoelement nie ma reguł albo treści, więc nie powstanie z niego pudełko.
+    fn lacks(&mut self, n: NodeId, own: &Style, bit: u8) {
+        if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| Rc::ptr_eq(&k.style.vars, &own.vars)) {
+            k.without |= bit;
+        }
     }
 
     /// `extra` to deklaracje ruchu. Wygrywają ze zwykłymi regułami, ale nie z `!important`.
@@ -831,6 +871,7 @@ impl Cascade {
                 if let (Some(measure), None) = (&self.measure, cx.units.font)
                     && value.as_deref().is_some_and(FontUnits::needed)
                 {
+                    self.measured.set(true);
                     cx.units.font = Some(measure(if step <= Step::Font { parent } else { &s }));
                     cx.units.root_font = Some(measure(&self.top));
                 }

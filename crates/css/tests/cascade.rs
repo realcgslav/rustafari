@@ -671,6 +671,7 @@ fn natywny_wyglad_kontrolki() {
 #[test]
 fn style_zostaja_miedzy_przeliczeniami() {
     let (_, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["div{--a:red}p{color:var(--a);width:2ch}"]);
+    c.measure = Some(Rc::new(|s: &Style| FontUnits { ex: 1.0, ch: s.font_size, cap: 1.0, ic: 1.0, lh: 1.0 }));
     let div = doc.parent(t).unwrap();
     let mut run = |c: &mut Cascade| {
         let parent = c.style(&doc, div, None, &State::default());
@@ -680,7 +681,10 @@ fn style_zostaja_miedzy_przeliczeniami() {
     c.forget();
     // Niezmieniony element dostaje ten sam obiekt, a nie jego kopię.
     assert!(Rc::ptr_eq(&first, &run(&mut c)));
+    // Nowy font zmienia tylko style, które pytały o jego wymiary.
+    let above = c.style(&doc, div, None, &State::default());
     c.fonts_changed();
+    assert!(Rc::ptr_eq(&above, &c.style(&doc, div, None, &State::default())));
     assert!(!Rc::ptr_eq(&first, &run(&mut c)));
     // Porzucone style nie zbierają się bez końca.
     for i in 0..2000 {

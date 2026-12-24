@@ -188,6 +188,41 @@ mod tests {
         assert_eq!(p.eval("d.childNodes.length + ' ' + seen").as_deref(), Ok("0 10"));
     }
 
+    /// Style zapamiętane z poprzedniego układu dają to samo co policzone od nowa, a pełny układ nie zapomina reszty strony.
+    #[test]
+    fn pamiec_stylow_po_zmianach() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = Page::new(Url::parse("https://a.pl/").unwrap(), Default::default(), 0);
+        p.start(
+            "<!doctype html><style>*, ::before, ::after { box-sizing: border-box } .w { container-type: inline-size } @container (width > 300px) { i { height: 9px } }
+                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } h1::before { content: attr(id) } p { transition: color 1s }</style>
+                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><script></script>",
+            None,
+            &loader,
+        );
+        p.run(SIZE, &fonts, &loader);
+        // Po każdej zmianie rośnie też nagłówek, więc układ częściowy nie wystarczy.
+        let steps = [
+            ("s.lang = 'pl'", "getComputedStyle(p).marginTop", "7px"),
+            ("s.dir = 'rtl'", "getComputedStyle(p).paddingTop", "3px"),
+            ("s.className = 'a'", "getComputedStyle(p).borderTopWidth", "2px"),
+            ("b.className = 'b'", "q.offsetWidth", "50"),
+            ("w.style.width = '400px'", "i.offsetHeight", "9"),
+            ("s.className = ''", "getComputedStyle(p).borderTopWidth", "0px"),
+            ("w.style.width = '100px'", "i.offsetHeight", "0"),
+        ];
+        for (change, ask, want) in steps {
+            let got = p.eval(&format!("{change}; h.textContent += ' długi nagłówek strony, który się zawija'; document.body.offsetHeight + '|' + ({ask})"));
+            let got = got.unwrap();
+            let (high, value) = got.split_once('|').unwrap();
+            assert_eq!(value, want, "{change}");
+            assert!(p.known.len() > 8, "{change}: {}", p.known.len());
+            p.known.clear();
+            p.dirty = true;
+            assert_eq!(p.eval("document.body.offsetHeight + ''").as_deref(), Ok(high), "{change}");
+        }
+    }
+
     #[test]
     fn strona_bez_ruchu_nie_budzi() {
         let (mut p, fonts) = (page("<style>div { animation: a 1s; transition: all 1s }</style><div>a</div>"), Fonts::system());
