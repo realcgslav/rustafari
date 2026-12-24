@@ -760,6 +760,7 @@ impl Page {
         match name {
             _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
             "width" | "height" if doc.is_html(n, "canvas") => self.stale.push(n),
+            "size" if doc.control(n).is_some() => self.stale.push(n),
             "style" | "dir" | "lang" | "xml:lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {

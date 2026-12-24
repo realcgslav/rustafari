@@ -155,6 +155,8 @@ pub struct Box {
     pub(crate) captioned: bool,
     /// Leży za punktem ucięcia `line-clamp`, więc go nie widać.
     pub clamped: bool,
+    /// Wysokość nie wynika z treści, więc dolne marginesy dzieci zostają w środku.
+    pub(crate) closed: bool,
 }
 
 impl Box {
@@ -187,6 +189,7 @@ impl Box {
             merged: false,
             captioned: false,
             clamped: false,
+            closed: false,
         }
     }
 }
@@ -251,6 +254,17 @@ impl Tree {
     /// Styl tekstu z tego wiersza. Wielokropek, czyli tekst samego pudełka z wierszami, nie należy do `::first-line`.
     pub fn text_style(&self, row: (Id, usize), owner: Id) -> &Rc<Style> {
         if owner == row.0 { &self.boxes[owner].style } else { self.line_style(row, owner) }
+    }
+
+    /// Usuwa to, co układ zapisał o pudełku poza nim samym. Jego numer może dostać inne.
+    pub(crate) fn forget(&mut self, id: Id) {
+        self.rules.remove(&id);
+        self.grids.remove(&id);
+        self.pieces.remove(&id);
+        self.ports.remove(&id);
+        self.noted.remove(&id);
+        self.trimmed.remove(&id);
+        self.unseen.remove(&id);
     }
 
     pub(crate) fn add(&mut self, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
@@ -476,7 +490,13 @@ impl Builder<'_> {
             if v.1 {
                 let placeholder = self.cascade.pseudo(self.doc, n, Pseudo::Placeholder, style, self.state);
                 let id = *out.last().unwrap();
-                self.boxes[id].style = placeholder.unwrap_or(style.clone());
+                let mut hint = placeholder.unwrap_or(style.clone());
+                if hint.opacity < 1.0 {
+                    // Podpowiedź to sam tekst bez własnego pudełka, więc przezroczystość niesie jego kolor.
+                    let s = Rc::make_mut(&mut hint);
+                    s.color.a = (f32::from(s.color.a) * s.opacity).round() as u8;
+                }
+                self.boxes[id].style = hint;
             }
         } else {
             let doc = self.doc;

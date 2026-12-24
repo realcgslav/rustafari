@@ -55,7 +55,8 @@ impl Layout<'_> {
         // Wiersze i kolumny tabeli nie mają własnych krawędzi, a komórka marginesu. Wyjątkiem są krawędzie scalone.
         let part = matches!(b.kind, Kind::Row | Kind::RowGroup | Kind::Column { .. });
         let border = if b.merged {
-            self.merged[&id]
+            // Pudełko ułożone wcześniej ma już rozstrzygniętą krawędź u siebie.
+            self.merged.get(&id).copied().unwrap_or(b.border)
         } else if part {
             Edges::default()
         } else {

@@ -1028,7 +1028,41 @@ Najwolniejsze: `TodoMVC-jQuery` 577 ms, `React-Stockcharts-SVG` 468 ms, `NewsSit
 
 **Po drodze:** ustawienie `iframe.src` na ten sam adres z `#` nie wczytuje strony od nowa, tylko przewija. Tak mówi specyfikacja, a skutek jest taki, że pojedynczy zestaw uruchomiony kilka razy z rzędu działa na jednym dokumencie. Wycieku nie było więc widać, dopóki zestawy się nie przeplatały.
 
-## 79. Układ CSS: jeden model, a nie osobna ścieżka na właściwość
+## 79. Usterki z żywych stron: trzy podejrzenia, dwa błędy
+
+- **GitHub, dwie podpowiedzi naraz w polu e-mail:** błąd nasz. `::placeholder` nie znał `opacity`. Podpowiedź to sam tekst bez własnego pudełka, więc przezroczystość niesie jego kolor.
+- **Wikipedia, akapit 230 px za nisko:** błąd nasz. Przy `overflow-wrap: break-word` słowo ma wypełnić szczelinę między obrazkami, jeśli mieści się w niej choć jeden znak. Schodziliśmy z całym słowem pod obrazki. Teraz zgadza się z Chromium także w przypadkach granicznych.
+- **BBC, pusty pas u góry:** nie błąd. Strona sama daje mu `height: 278px` na reklamę.
+
+Testy CSS: 1 naprawiony, 0 zepsutych. Testy skryptowe bez zmian. 28,7% elementów Wikipedii „na miejscu” to suma ułamków piksela na 94 tys. pikseli wysokości, a nie jeden duży błąd. `tools/geometria.py` nie dolicza `transform`, więc przesunięte nim elementy zgłasza fałszywie.
+
+## 80. Układ częściowy: granicą może być zwykły blok
+
+Na GitHubie drobne zmiany (przewijany tekst, kursor, licznik) kończyły się układem całej strony. Powód zawsze ten sam: przeliczanie szło w górę do pudełka, które zamyka w sobie marginesy i elementy pływające, a takiego między akapitem a `<body>` zwykle nie ma.
+
+Teraz wystarczy zwykły blok, jeśli po przeliczeniu ma te same: rozmiar i marginesy łączące się z sąsiadami, a w nim i obok niego nic nie pływa.
+
+| Zapisany GitHub, te same 40 zmian | przed | po |
+|---|---:|---:|
+| instrukcje | 14 571 mln | 12 735 mln (−13%) |
+| pamięć w szczycie | 75,9 MB | 76,7 MB |
+
+Obraz identyczny co do bajtu.
+
+**Pierwsza wersja była błędna.** Nieudana próba odcina element od drzewa, więc próba piętro wyżej nie widziała już jego marginesów ani opływania i przyjmowała zły układ. Wykrył to nowy test. Teraz spisujemy je przed pierwszą próbą.
+
+**Sprawdzian:** po każdym udanym układzie częściowym liczyliśmy pełny i porównywaliśmy położenia. Na testach skryptowych i 8 stronach 2930 z 2942 zgodnych. Pozostałe 12 dawał też stary kod. Ten sam sprawdzian na testach obrazowych pokazał kolejne dawne błędy, a po poprawkach 3813 porównań jest zgodnych. Naprawione przy okazji:
+
+- dopisanie dłuższej opcji do `<select>` albo zmiana `cols` nie zmieniały szerokości pola, bo układ zakładał, że pole ma stały rozmiar. Wyjątek usunięty;
+- zmiana `size` nie docierała do układu wcale;
+- obraz bez podanej szerokości zostawał po wczytaniu z szerokością 0;
+- element `position: absolute` po usunięciu `top` lub `left` nie wracał na miejsce z przepływu.
+
+Testy CSS: 9 naprawionych, 0 zepsutych (76,3 → 76,4%). Pełny zestaw był potrzebny: tabele ze wspólnymi krawędziami panikowały, a testy jednostkowe i strony tego nie pokazały.
+
+Różnice na Wikipedii (do 0,6 px, do wczytania reszty strony) są zamierzone: obraz o proporcjach bliższych niż 2% od zapowiedzianych nie przesuwa treści.
+
+## 81. Układ CSS: jeden model, a nie osobna ścieżka na właściwość
 
 Zadanie: testy css/ z WPT, które przechodzą Chrome i Firefox, a my nie. Punkt wyjścia: `main` z punktu 78.
 
@@ -1059,6 +1093,8 @@ Co się nie sprawdziło:
 **Koszt:** @KOSZT@
 
 ## Do zbadania
+
+- Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
 
 - `@font-face` w warstwach (`@layer`): wygrywa ostatni zapis, a powinna kolejność warstw. Test `layer-cssom-order-reverse` przechodził dotąd przypadkiem, bo fonty się nie wczytywały.
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

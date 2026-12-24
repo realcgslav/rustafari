@@ -919,8 +919,16 @@ impl Layout<'_> {
                         i = b;
                         break;
                     }
-                    if !content && (mark.is_none() || over > reserve) && (left > origin.0 || right < origin.0 + width) {
-                        // Obok elementów pływających jest za ciasno: schodzimy niżej.
+                    let cut = |force| {
+                        let Piece::Text { owner, text, .. } = &pending[i] else { return None };
+                        let s = &self.tree.boxes[*owner].style;
+                        let splits = wraps(s.white_space) && (s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord);
+                        let rtl = levels.get(i).is_some_and(|l| l % 2 == 1);
+                        splits.then(|| text.split(avail - x, force, rtl))?.map(|p| (*owner, p))
+                    };
+                    let part = cut(false);
+                    if !content && part.is_none() && (mark.is_none() || over > reserve) && (left > origin.0 || right < origin.0 + width) {
+                        // Obok elementów pływających nie zmieści się nawet kawałek słowa: schodzimy niżej.
                         if let Some(next) = floats.next_room(origin.1 + y) {
                             y = next - origin.1;
                             (left, right) = floats.wrap(origin.1 + y, tall, origin.0, origin.0 + width);
@@ -952,16 +960,10 @@ impl Layout<'_> {
                         }
                         break;
                     }
-                    if let Piece::Text { owner, text, .. } = &pending[i] {
-                        let s = &self.tree.boxes[*owner].style;
-                        let split = s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord;
-                        if split && wraps(s.white_space)
-                            && let Some(parts) = text.split(avail - x, !content, levels.get(i).is_some_and(|l| l % 2 == 1))
-                        {
-                            cut_text(*owner, parts, i, &mut pending, &mut breaks, &mut levels);
-                            i += 1;
-                            break;
-                        }
+                    if let Some((owner, parts)) = part.or_else(|| cut(!content)) {
+                        cut_text(owner, parts, i, &mut pending, &mut breaks, &mut levels);
+                        i += 1;
+                        break;
                     }
                 }
                 x += w;

@@ -84,8 +84,6 @@ pub struct Layout<'a> {
     apart: HashSet<Id>,
     /// Czy od ostatniego sprawdzenia przybyło czegoś w `apart`.
     parted: bool,
-    /// Pudełka, których wysokość nie wynika z treści, więc dolne marginesy dzieci zostają w środku.
-    closed: HashSet<Id>,
     /// `line-clamp` kontekstu, którego treść właśnie powstaje.
     pub(crate) clamp: Option<crate::clamp::Clamp>,
 }
@@ -111,7 +109,7 @@ pub(crate) fn packs(kind: &Kind) -> bool {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, clamp: None }
     }
 }
 
@@ -229,8 +227,8 @@ impl Floats {
 }
 
 /// Łączące się marginesy: największy dodatni i najmniejszy ujemny.
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
-struct Strut {
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct Strut {
     pos: f32,
     neg: f32,
 }
@@ -478,11 +476,7 @@ impl Layout<'_> {
             }
         };
         // Margines ostatniego dziecka wychodzi z pudełka tylko wtedy, gdy o wysokości zdecydowała treść.
-        if fixed || (h - auto).abs() > 0.01 {
-            self.closed.insert(id);
-        } else {
-            self.closed.remove(&id);
-        }
+        self.tree.boxes[id].closed = fixed || (h - auto).abs() > 0.01;
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
         let align = self.tree.boxes[id].style.align_content;
@@ -690,7 +684,7 @@ impl Layout<'_> {
 
     /// Marginesy, które łączą się z górnym marginesem pudełka, i czy pudełko jest puste, czyli przepuszcza je dalej w dół.
     /// Własnego dolnego marginesu pustego pudełka tu nie ma.
-    fn top_strut(&self, id: Id, base: f32) -> (Strut, bool) {
+    pub(crate) fn top_strut(&self, id: Id, base: f32) -> (Strut, bool) {
         let (border, padding, margin) = self.edges(id, base);
         let mut strut = Strut::of(margin.top);
         let b = &self.tree.boxes[id];
@@ -761,10 +755,10 @@ impl Layout<'_> {
     }
 
     /// Marginesy, które łączą się z dolnym marginesem ułożonego pudełka.
-    fn bottom_strut(&self, id: Id) -> Strut {
+    pub(crate) fn bottom_strut(&self, id: Id) -> Strut {
         let b = &self.tree.boxes[id];
         let mut strut = Strut::of(b.margin.bottom);
-        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || self.closed.contains(&id) {
+        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || b.closed {
             return strut;
         }
         for &c in b.children.iter().rev() {
