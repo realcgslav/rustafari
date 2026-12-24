@@ -125,7 +125,7 @@ impl Layout<'_> {
 
     fn column_gap(&self, id: Id, base: f32) -> f32 {
         let s = &self.tree.boxes[id].style;
-        if s.gap_normal { s.font_size } else { s.column_gap.resolve(base) }
+        s.column_gap.as_ref().map_or(s.font_size, |g| g.resolve(base))
     }
 
     fn strip(&self, id: Id, width: f32, height: Option<f32>) -> Strip {
@@ -149,7 +149,7 @@ impl Layout<'_> {
             cols,
             width: ((width - gap * (cols - 1) as f32) / cols as f32).max(0.0),
             gap,
-            row_gap: s.row_gap.resolve(height.unwrap_or(0.0)),
+            row_gap: s.row_gap.as_ref().map_or(0.0, |g| g.resolve(height.unwrap_or(0.0))),
             whole: width,
             height: height.filter(|_| s.height != Size::Auto || b.item || height.is_some()),
             max: max.max(min),
@@ -241,7 +241,7 @@ impl Layout<'_> {
     }
 
     /// Kontener kolumn wewnątrz innych kolumn. `start` to początek jego treści w ciągu wyżej.
-    pub(crate) fn nested(&mut self, id: Id, start: At, x: f32, corner: (f32, f32)) -> Res<(At, Vec<(f32, f32)>)> {
+    pub(crate) fn nested_columns(&mut self, id: Id, start: At, x: f32, corner: (f32, f32)) -> Res<(At, Vec<(f32, f32)>)> {
         let b = &self.tree.boxes[id];
         let x = x + b.border.left + b.padding.left;
         let flow = self.flows.list.len();

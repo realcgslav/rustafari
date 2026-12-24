@@ -582,7 +582,7 @@ impl Layout<'_> {
             self.flows.cx.last = Some(self.advance(start, h - before - after)?.port);
         }
         let done = if self.flows.strips.contains_key(&id) {
-            let (at, lines) = self.nested(id, start, x, corner)?;
+            let (at, lines) = self.nested_columns(id, start, x, corner)?;
             Done { at, orig: h - after, margin: 0.0, lines, ports: Vec::new() }
         } else {
             self.contents(id, start, x, corner, oy)?

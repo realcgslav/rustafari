@@ -167,7 +167,7 @@ impl Web {
     pub fn word(&mut self, text: &str, spec: &Spec, sys: &mut System) -> Option<Vec<Run>> {
         self.matched(spec, sys);
         let w = self.words.get(&(self.recent, spec.size.to_bits()))?.get(text)?;
-        w.lang.as_deref().is_none_or(|l| l == spec.lang).then(|| w.runs.clone())
+        (w.lang.as_deref().is_none_or(|l| l == spec.lang) && !w.runs.iter().any(|r| r.face.broken.get())).then(|| w.runs.clone())
     }
 
     /// Zapamiętuje słowo ułożone przed chwilą dla tego samego opisu. `fallback` mówi, czy szukało kroju w systemie.

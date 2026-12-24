@@ -212,6 +212,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         let p = &l.tree.boxes[container];
         p.w - p.border.h() - p.padding.h()
     };
+    if b.style.grid_columns.subgrid || b.style.grid_rows.subgrid {
+        // Ścieżki podsiatki zna tylko układ jej rodzica.
+        return false;
+    }
     if absolute && matches!(l.tree.boxes[parents[id]].kind, Kind::Flex | Kind::Grid) {
         // Położenie w takim kontenerze wyznacza jego układ, a nie sam element.
         return false;
@@ -221,6 +225,14 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
 
     // Kawałek przeliczany raz za razem, np. pole, w którym się pisze, leży na końcu tablicy i nie zostawia śmieci.
     let own = l.tree.descendants(id);
+    let anchored = |&i: &Id| {
+        let s = &l.tree.boxes[i].style;
+        s.position == Position::Absolute && crate::grid::in_grid(s)
+    };
+    if own.iter().any(anchored) {
+        // Linie siatki zna tylko układ jej kontenera.
+        return false;
+    }
     let first = *own.iter().min().unwrap();
     own.iter().for_each(|i| {
         l.tree.rules.remove(i);

@@ -1,7 +1,7 @@
 //! Fonty ze stron: formaty, zamawianie na żądanie i odporność na uszkodzone pliki.
 
 use rf_text::{Display, FontSource, Fonts, Spec, Tune, WebFace, decode_font};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use swash::{FontRef, scale::ScaleContext};
 
 const TTF: &[u8] = include_bytes!("data/t.ttf");
@@ -182,8 +182,12 @@ fn wymiary_wiersza_zamawiaja_kroj_ze_spacja() {
 
 /// Font testowy z dołożoną tabelą `COLR` i jednobarwną paletą.
 fn colored(colr: &[u8]) -> Vec<u8> {
+    with_tables(&[(b"COLR", colr), (b"CPAL", &[0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 14, 0, 0, 0, 0, 0, 255])])
+}
+
+/// Font testowy z dołożonymi tabelami. Kształty CFF zastępują jego własne.
+fn with_tables(extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let font = decode_font(TTF).unwrap();
-    let palette = [0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 14, 0, 0, 0, 0, 0, 255];
     let count = u16::from_be_bytes([font[4], font[5]]) as usize;
     let mut tables: Vec<(&[u8], &[u8])> = font[12..12 + count * 16]
         .chunks(16)
@@ -191,8 +195,9 @@ fn colored(colr: &[u8]) -> Vec<u8> {
             let at = |i: usize| u32::from_be_bytes(r[i..i + 4].try_into().unwrap()) as usize;
             (&r[..4], &font[at(8)..at(8) + at(12)])
         })
+        .filter(|t| extra.iter().all(|e| e.0 != b"CFF ") || !matches!(t.0, b"glyf" | b"loca"))
         .collect();
-    tables.extend([(&b"COLR"[..], colr), (&b"CPAL"[..], &palette[..])]);
+    tables.extend(extra.iter().map(|e| (&e.0[..], e.1)));
     tables.sort();
     let mut out = [&font[..4], &(tables.len() as u16).to_be_bytes(), &[0; 6]].concat();
     let mut at = 12 + tables.len() * 16;
@@ -232,4 +237,63 @@ fn kolorowe_glify() {
     let space = FontRef::from_index(TTF, 0).unwrap().charmap().map(' ').to_be_bytes();
     assert!(decode_font(&colored(&v1(glyph))).is_some());
     assert!(decode_font(&colored(&v1(space))).is_none());
+}
+
+/// Tabela CFF, w której każdy glif woła podprogram zerowy. `routines` to treść kolejnych podprogramów.
+fn cff(routines: &[Vec<u8>]) -> Vec<u8> {
+    let index = |items: &[&[u8]]| {
+        let mut out = (items.len() as u16).to_be_bytes().to_vec();
+        let mut at = 1u32;
+        out.push(4);
+        out.extend(at.to_be_bytes());
+        for i in items {
+            at += i.len() as u32;
+            out.extend(at.to_be_bytes());
+        }
+        out.extend(items.concat());
+        out
+    };
+    let int = |v: usize| [&[29][..], &(v as u32).to_be_bytes()].concat();
+    // Współrzędne `0 0 rmoveto`, wywołanie podprogramu zerowego i `endchar`.
+    let glyph = [139, 139, 21, 32, 29, 14];
+    let count = FontRef::from_index(TTF, 0).unwrap().metrics(&[]).glyph_count as usize;
+    let routines = index(&routines.iter().map(|r| &r[..]).collect::<Vec<_>>());
+    let start = |glyphs: usize| {
+        let top = [int(glyphs), vec![17], int(0), int(glyphs), vec![18]].concat();
+        [&[1, 0, 4, 4][..], &index(&[b"A"]), &index(&[&top]), &[0, 0], &routines].concat()
+    };
+    [start(start(0).len()), index(&vec![&glyph[..]; count])].concat()
+}
+
+/// Podprogramy CFF wołają się nawzajem po sto razy. Bez żadnego limitu jeden glif trwałby lata, a biblioteka
+/// przerywa go po milionie kroków. To nadal dziesiątki milisekund, więc bardzo wolny font ma się wyłączyć.
+#[test]
+fn splatane_podprogramy_cff() {
+    let draw = |routines: &[Vec<u8>], size: f32, limit: u64| {
+        let data = decode_font(&with_tables(&[(b"CFF ", &cff(routines))])).unwrap();
+        let fonts = Fonts::system().for_page();
+        let fam: Vec<Box<str>> = vec!["Strona".into()];
+        fonts.set_faces(vec![face("x")]);
+        fonts.shape("A", &spec(&fam));
+        fonts.loaded("x", Some(data));
+        let run = fonts.shape("A", &spec(&fam)).remove(0);
+        assert!(run.face.web_data().is_some());
+        let start = Instant::now();
+        let seen = (0..limit).filter(|i| fonts.rasterize(&run.face, run.glyphs[0].id, size + *i as f32, 0.0, [0; 3]).is_some_and(|b| b.width > 0)).count();
+        (seen as u64, start.elapsed(), fonts.shape("A", &spec(&fam))[0].face.web_data().is_some())
+    };
+    // Zwykły kształt: prostokąt 100 na 100.
+    let square = vec![239, 139, 139, 239, 39, 139, 5, 11];
+    let (seen, _, own) = draw(&[square], 500.0, 100);
+    assert!(seen == 100 && own);
+    let calls = |k: usize, n| [[33 + k as u8, 29].repeat(n), vec![11]].concat();
+    let mut endless: Vec<_> = (0..9).map(|k| calls(k, 100)).collect();
+    endless.push(vec![11]);
+    // Tuż poniżej limitu biblioteki: 430 tysięcy odcinków, które naprawdę trzeba narysować.
+    let line = [[239, 139, 39, 239, 139, 39].repeat(8), vec![5]].concat();
+    for routines in [endless, vec![calls(0, 95), calls(1, 95), [line.repeat(2), vec![11]].concat()]] {
+        let (_, time, own) = draw(&routines, 2000.0, 100_000);
+        assert!(!own, "tekst dostaje inny krój");
+        assert!(time < Duration::from_secs(20), "{time:?}");
+    }
 }
