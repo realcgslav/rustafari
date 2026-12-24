@@ -1861,12 +1861,8 @@ impl Browser {
                 let start = Instant::now();
                 let own = !self.popup.as_ref().is_some_and(Popup::types);
                 (p.focused, p.ratio) = (self.focus == Focus::Page && own, k * zoom);
-                let first = p.height() == 0.0;
                 let moved = p.outdated();
                 p.update(view, &self.fonts, Some(&self.loader));
-                if first && t.history[t.at].scroll == 0.0 {
-                    p.to_fragment();
-                }
                 // Po zmianie układu pod nieruchomą myszą może leżeć inny element.
                 if moved && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));

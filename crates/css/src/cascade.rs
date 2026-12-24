@@ -83,9 +83,6 @@ struct Scope {
 }
 
 /// Zasięg arkuszy przeglądarki, który obejmuje każde drzewo.
-/// The background of selected text on pages that don't choose their own.
-pub const SELECTED: Color = Color { r: 255, g: 59, b: 47, a: 90 };
-
 const BROWSER: usize = 0;
 const DOCUMENT: usize = 1;
 
@@ -718,7 +715,8 @@ impl Cascade {
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
         let parent = parent.unwrap_or(&self.root).clone();
         let still = |c: &Cascade, s: &Rc<Style>| c.motion.as_ref().is_none_or(|m| m.borrow_mut().rests(&(n, None), s));
-        let bit = pseudo.map_or(0, |p| 1 << p as u8);
+        // An element without one highlight may have another.
+        let bit = pseudo.filter(|p| *p != Pseudo::Highlight).map_or(0, |p| 1 << p as u8);
         match self.known.as_ref().and_then(|k| k.get(&n)) {
             Some(k) if pseudo.is_none() && Rc::ptr_eq(&k.parent, &parent) && still(self, &k.style) => return Some(k.style.clone()),
             // Układ podaje tu styl dopasowany do rodzaju pudełka. Regułom wystarczą te same zmienne.
@@ -734,8 +732,8 @@ impl Cascade {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             Some(Pseudo::Marker | Pseudo::BeforeMarker | Pseudo::AfterMarker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
-            Some(Pseudo::Selection) => {
-                let Color { r, g, b, a } = SELECTED;
+            Some(p @ (Pseudo::Selection | Pseudo::TargetText)) => {
+                let Color { r, g, b, a } = p.back();
                 (format!("background-color:#{r:02x}{g:02x}{b:02x}{a:02x}").into(), "")
             }
             Some(_) => (String::new(), ""),

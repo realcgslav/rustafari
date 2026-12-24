@@ -286,6 +286,8 @@ pub trait Host {
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>>;
     /// Selects a range of the document, given in its order, and tells whether it runs backwards.
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>);
+    /// The ranges from `CSS.highlights` with their names, from the lowest one.
+    fn highlight(&mut self, ranges: Vec<(u64, [(NodeId, usize); 2])>);
     /// Zdarzenia powstałe od ostatniego pytania.
     fn notes(&mut self) -> Vec<Note>;
 

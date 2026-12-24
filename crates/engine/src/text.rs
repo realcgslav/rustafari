@@ -4,31 +4,16 @@ use crate::{
     edit::{Edit, Step, word_at},
     page::Page,
 };
-use rf_css::{Color, Pseudo, SELECTED, Style, style::Size};
+use rf_css::{Style, style::Size};
 use rf_dom::{Control, NodeId};
 use rf_layout::{Frag, Id, Kind, Tree, backwards, clusters, spec, x_at};
-use rf_render::{Mark, Motion, Rect};
+use rf_render::{Motion, Rect};
 use rf_script::Fit;
 use rf_text::{Fonts, Run};
 use std::{collections::HashMap, ops::Range};
 
-/// The background and, when it changes, the text colour of selected text.
-type Colors = Option<(Color, Option<Color>)>;
-
-/// The byte at which `i` UTF-16 units of the text end.
-fn byte_of(s: &str, i: usize) -> usize {
-    let mut units = 0;
-    s.char_indices().find(|(_, c)| { units += c.len_utf16(); units > i }).map_or(s.len(), |c| c.0)
-}
-
-/// The same place in another version of the text, which differs in white space: the source keeps all of it and the layout collapses it.
-fn carry(from: &str, at: usize, to: &str) -> usize {
-    let solid = |c: &char| !c.is_whitespace();
-    let count = from[..at].chars().filter(solid).count();
-    let spaces = from[..at].chars().rev().take_while(|c| !solid(c)).count();
-    let start = if count == 0 { 0 } else { to.char_indices().filter(|c| solid(&c.1)).nth(count - 1).map_or(to.len(), |(i, c)| i + c.len_utf8()) };
-    start + to[start..].chars().take_while(|c| !solid(c)).take(spaces).map(char::len_utf8).sum::<usize>()
-}
+/// A stretch of the text of one box.
+pub(crate) type Piece = (Id, Range<usize>);
 
 /// Miejsce w tekście strony. Bajt liczy się w tekście po złączeniu białych znaków, więc przeżywa przeliczenie układu.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,9 +29,9 @@ struct Row {
 }
 
 /// Wiersze pola tekstowego.
-struct Rows<'a> {
+pub(crate) struct Rows<'a> {
     id: Id,
-    owner: Id,
+    pub(crate) owner: Id,
     text: &'a str,
     list: Vec<Row>,
 }
@@ -90,7 +75,7 @@ fn nearest(lines: &[rf_layout::Line], y: f32) -> usize {
 }
 
 impl Page {
-    fn rows(&self, n: NodeId) -> Option<Rows<'_>> {
+    pub(crate) fn rows(&self, n: NodeId) -> Option<Rows<'_>> {
         let (tree, _) = self.view.as_ref()?;
         let mut id = tree.box_of(n)?;
         while tree.boxes[id].lines.is_empty() {
@@ -113,7 +98,7 @@ impl Page {
     }
 
     /// Hasło pokazujemy jako kropki po trzy bajty, więc położenia trzeba przeliczać w obie strony.
-    fn shown(&self, n: NodeId, at: usize) -> usize {
+    pub(crate) fn shown(&self, n: NodeId, at: usize) -> usize {
         if self.doc.control(n) == Some(Control::Password) { self.doc.value(n)[..at].chars().count() * '•'.len_utf8() } else { at }
     }
 
@@ -244,9 +229,9 @@ impl Page {
         }
     }
 
-    /// Zaznaczone zakresy pudełek tekstu.
-    fn picked(&self) -> Vec<(Id, Range<usize>)> {
-        let (Some((a, b)), Some((tree, _))) = (self.selection.filter(|s| s.0 != s.1), &self.view) else { return vec![] };
+    /// The parts of text boxes between two places.
+    pub(crate) fn between(&self, (a, b): (Pos, Pos)) -> Vec<Piece> {
+        let Some((tree, _)) = &self.view else { return vec![] };
         let texts = self.texts();
         let find = |p: Pos| texts.iter().position(|&t| tree.boxes[t].node == Some(p.node)).map(|i| (i, p.at));
         let (Some(a), Some(b)) = (find(a), find(b)) else { return vec![] };
@@ -269,7 +254,7 @@ impl Page {
             return if secret { String::new() } else { e.selected().to_owned() };
         }
         let Some((tree, _)) = &self.view else { return String::new() };
-        let picked: HashMap<Id, Range<usize>> = self.picked().into_iter().collect();
+        let picked: HashMap<Id, Range<usize>> = self.selection.map(|s| self.between(s)).into_iter().flatten().collect();
         if picked.is_empty() {
             return String::new();
         }
@@ -315,106 +300,6 @@ impl Page {
             stack.extend(b.children.iter().rev().map(|&c| Ev::Enter(c)));
         }
         out
-    }
-
-    /// Składa podświetlenia z zaznaczenia, pola z fokusem i wyszukiwania.
-    pub(crate) fn remark(&mut self) {
-        self.refind();
-        self.settle_choice();
-        let mut picked = self.picked();
-        if let (Some(e), Some(n)) = (self.edit.as_ref().filter(|e| !e.range().is_empty()), self.state.focus)
-            && let Some(rows) = self.rows(n)
-        {
-            let r = e.range();
-            picked.push((rows.owner, self.shown(n, r.start)..self.shown(n, r.end)));
-        }
-        let mut known = HashMap::new();
-        let mut marks = Vec::with_capacity(picked.len());
-        for (owner, r) in picked {
-            let (color, ink) = self.selection_colors(owner, &mut known).unwrap_or((SELECTED, None));
-            marks.push(Mark { owner, from: r.start as u32, to: r.end as u32, color, ink });
-        }
-        marks.extend(self.find.marks());
-        marks.sort_by_key(|m| m.owner);
-        self.marks = marks;
-    }
-
-    /// The background and the text colour that the page gives to selected text with `::selection`. The nearest element with a rule decides.
-    fn selection_colors(&mut self, text: Id, known: &mut HashMap<NodeId, Colors>) -> Colors {
-        if !self.cascade.as_ref()?.knows(Pseudo::Selection) {
-            return None;
-        }
-        let node = self.view.as_ref()?.0.boxes[text].node?;
-        let chain = [node].into_iter().chain(self.doc.flat_ancestors(node)).filter(|&n| self.doc.element_name(n).is_some());
-        let (mut path, mut found) = (vec![], None);
-        for n in chain.collect::<Vec<_>>() {
-            if let Some(c) = known.get(&n) {
-                found = *c;
-                break;
-            }
-            path.push(n);
-            if let Some(own) = self.style_of(n)
-                && let Some(s) = self.cascade.as_mut()?.pseudo(&self.doc, n, Pseudo::Selection, &own, &self.state)
-            {
-                let (back, ink) = (s.bg_color.resolve(s.color), Some(s.ink()).filter(|&c| c != own.ink()));
-                // A page that changes one of the colours gives up our choice of the other one.
-                if back != SELECTED || ink.is_some() {
-                    found = Some((if back == SELECTED { Color { a: 0, ..back } } else { back }, ink));
-                    break;
-                }
-            }
-        }
-        known.extend(path.into_iter().map(|n| (n, found)));
-        found
-    }
-
-    /// Finds the text covered by the range that a script selected.
-    fn settle_choice(&mut self) {
-        let Some(([a, b], back)) = self.chosen.take() else { return };
-        let Some((tree, _)) = &self.view else { return };
-        let texts: HashMap<NodeId, Id> = self.texts().into_iter().filter_map(|t| Some((tree.boxes[t].node?, t))).collect();
-        // The first node behind a place between the children of an element.
-        let behind = |(n, i): (NodeId, usize)| match self.doc.text(n) {
-            Some(_) => Some(n),
-            None => self.doc.children(n).nth(i).or_else(|| [n].into_iter().chain(self.doc.ancestors(n)).find_map(|n| self.doc.next(n))),
-        };
-        let (from, to) = (behind(a), behind(b));
-        let (mut inside, mut ends) = (false, None);
-        for n in self.doc.descendants(NodeId::ROOT) {
-            inside |= Some(n) == from;
-            let last = Some(n) == to;
-            if last && n != b.0 {
-                break;
-            }
-            if let Some(&t) = texts.get(&n).filter(|_| inside) {
-                let shown = text_of(tree, t);
-                let at = |i: usize| self.doc.text(n).map_or(0, |d| carry(d, byte_of(d, i), shown));
-                let start = if n == a.0 { at(a.1) } else { 0 };
-                let end = Pos { node: n, at: if n == b.0 { at(b.1) } else { shown.len() } };
-                ends = Some((ends.map_or(Pos { node: n, at: start }, |e: (Pos, Pos)| e.0), end));
-            }
-            if last {
-                break;
-            }
-        }
-        self.selection = ends.filter(|e| e.0 != e.1).map(|(a, b)| if back { (b, a) } else { (a, b) });
-        (self.shared, self.heard) = (self.selection, self.selection);
-    }
-
-    /// The selection made by the user, as places in the document, when scripts don't know it yet.
-    pub(crate) fn unshared(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
-        if self.chosen.is_some() || self.selection == self.shared {
-            return None;
-        }
-        self.shared = self.selection;
-        let (tree, _) = self.view.as_ref()?;
-        let texts = self.texts();
-        let place = |p: Pos| {
-            let (t, data) = (texts.iter().find(|&&t| tree.boxes[t].node == Some(p.node))?, self.doc.text(p.node)?);
-            let shown = text_of(tree, *t);
-            Some((p.node, data[..carry(shown, p.at.min(shown.len()), data)].encode_utf16().count()))
-        };
-        Some(self.selection.and_then(|(a, b)| Some([place(a)?, place(b)?])))
     }
 
     /// Prostokąt miejsca w pudełku tekstu i jego kontener wierszy.

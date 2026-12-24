@@ -22,10 +22,10 @@ pub mod style;
 pub mod timing;
 pub mod values;
 
-pub use cascade::{SELECTED, defined, Cascade, Container, Containers};
+pub use cascade::{defined, Cascade, Container, Containers};
 pub use color::{Color, Paint};
 pub use computed::{number, px};
-pub use selector::{Pseudo, State};
+pub use selector::{Pseudo, State, highlight};
 pub use sheet::{Kind, Sheet};
 pub use style::Style;
 pub use values::{FontUnits, Len, Units};

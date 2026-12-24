@@ -254,6 +254,7 @@
 
   // --- CSS i fonty ---
   const CSS = {
+    get highlights() { return $.use('highlights'); },
     supports: (a, b) => $.supports(a, b),
     escape(s) {
       s = `${s}`;

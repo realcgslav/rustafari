@@ -182,8 +182,8 @@ impl Page {
     /// Użytkownik zmienił pole.
     /// The user changed what is selected on the page.
     pub(crate) fn tell_selection(&mut self) {
-        if self.selection != self.heard {
-            self.heard = self.selection;
+        if self.selection != self.marked.heard {
+            self.marked.heard = self.selection;
             self.script(|r| r.dispatch(Some(NodeId::ROOT), "Event", "selectionchange", (false, false, false), &[]));
         }
     }

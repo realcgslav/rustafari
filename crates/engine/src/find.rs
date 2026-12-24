@@ -2,7 +2,7 @@
 
 use crate::{page::Page, text::text_of};
 use rf_css::Color;
-use rf_layout::{Frag, Id, Kind};
+use rf_layout::{Frag, Id, Kind, Tree};
 use rf_render::Mark;
 use rf_script::Fit;
 use std::collections::HashSet;
@@ -25,8 +25,11 @@ impl Find {
     }
 }
 
+/// A character to compare, its text box and the bytes it takes there.
+pub(crate) type Letter = (char, Id, usize, usize);
+
 /// Znak do porównania: małe litery i zwykła spacja zamiast twardej.
-fn fold(c: char) -> impl Iterator<Item = char> {
+pub(crate) fn fold(c: char) -> impl Iterator<Item = char> {
     if c == '\u{A0}' { ' ' } else { c }.to_lowercase()
 }
 
@@ -67,9 +70,7 @@ impl Page {
             return;
         }
         let mut hits = Vec::new();
-        // Tekst bieżącego kontenera: znak, pudełko i zakres bajtów.
-        let mut text: Vec<(char, Id, usize, usize)> = Vec::new();
-        let mut search = |text: &mut Vec<(char, Id, usize, usize)>| {
+        for text in self.stretches(tree) {
             let mut i = 0;
             while i + query.len() <= text.len() {
                 if !text[i..].iter().zip(query).all(|(t, q)| t.0 == *q) {
@@ -80,15 +81,20 @@ impl Page {
                 for &(_, owner, from, to) in &text[i..i + query.len()] {
                     match parts.last_mut() {
                         Some(m) if m.owner == owner => m.to = to as u32,
-                        _ => parts.push(Mark { owner, from: from as u32, to: to as u32, color: FOUND, ink: None }),
+                        _ => parts.push(Mark { owner, from: from as u32, to: to as u32, color: FOUND, ink: None, tall: true }),
                     }
                 }
                 hits.push(parts);
                 i += query.len();
             }
-            text.clear();
-        };
-        let mut container = None;
+        }
+        self.find.at = self.find.at.min(hits.len().saturating_sub(1));
+        self.find.hits = hits;
+    }
+
+    /// The text of the page, one container of lines after another.
+    pub(crate) fn stretches(&self, tree: &Tree) -> Vec<Vec<Letter>> {
+        let (mut out, mut container) = (Vec::<Vec<Letter>>::new(), None);
         let parents = tree.parents();
         for id in self.texts() {
             let mut block = parents[id];
@@ -96,12 +102,11 @@ impl Page {
                 block = parents[block];
             }
             if container.replace(block) != Some(block) {
-                search(&mut text);
+                out.push(vec![]);
             }
-            text.extend(text_of(tree, id).char_indices().flat_map(|(i, c)| fold(c).map(move |f| (f, id, i, i + c.len_utf8()))));
+            let letters = text_of(tree, id).char_indices().flat_map(|(i, c)| fold(c).map(move |f| (f, id, i, i + c.len_utf8())));
+            out.last_mut().unwrap().extend(letters);
         }
-        search(&mut text);
-        self.find.at = self.find.at.min(hits.len().saturating_sub(1));
-        self.find.hits = hits;
+        out
     }
 }

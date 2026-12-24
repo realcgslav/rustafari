@@ -227,7 +227,7 @@
   let picked = null, back = false, told = false;
   const send = () => { if (picked) $.select(picked.startContainer, picked.startOffset, picked.endContainer, picked.endOffset, back); else $.select(); };
   const tell = () => { send(); if (!told) { told = true; $.task(() => { told = false; $.fire(document, 'Event', 'selectionchange'); }); } };
-  const changed = (r) => { if (r === picked) tell(); };
+  const changed = (r) => { if (r === picked) tell(); if (named.size) renew(); };
   /** The selected range, together with what the user has selected in the meantime. */
   const at = () => {
     const s = $.selected();
@@ -275,6 +275,51 @@
     containsNode(n, part = false) { return !!at() && (part ? picked.intersectsNode(n) : picked.comparePoint(n, 0) === 0 && picked.comparePoint(n, size(n)) === 0); }
     modify() {}
     toString() { return at() ? `${picked}` : ''; }
+  }
+
+  // --- Highlight ---
+  const named = new Map();
+  let late = false;
+  /** Many ranges are usually added one after another, so they go to the page together. */
+  const renew = () => {
+    if (late) return;
+    late = true;
+    queueMicrotask(() => {
+      late = false;
+      const out = [];
+      for (const [name, h] of [...named].sort((a, b) => a[1].priority - b[1].priority)) for (const r of h) if (!r.collapsed) out.push(name, r.startContainer, r.startOffset, r.endContainer, r.endOffset);
+      $.highlight(...out);
+    });
+  };
+  class Highlight {
+    #set = new Set(); #priority = 0; type = 'highlight';
+    constructor(...ranges) { ranges.forEach((r) => this.add(r)); }
+    get priority() { return this.#priority; }
+    set priority(v) { this.#priority = v | 0; renew(); }
+    get size() { return this.#set.size; }
+    add(r) { if (!(r instanceof AbstractRange)) throw new TypeError("Failed to execute 'add' on 'Highlight': parameter 1 is not of type 'AbstractRange'."); this.#set.add(r); renew(); return this; }
+    delete(r) { renew(); return this.#set.delete(r); }
+    clear() { this.#set.clear(); renew(); }
+    has(r) { return this.#set.has(r); }
+    keys() { return this.#set.keys(); }
+    values() { return this.#set.values(); }
+    entries() { return this.#set.entries(); }
+    forEach(f, self) { this.#set.forEach((r) => f.call(self, r, r, this)); }
+    [Symbol.iterator]() { return this.#set.values(); }
+  }
+  class HighlightRegistry {
+    constructor(key) { if (key !== $) throw new TypeError('Illegal constructor'); }
+    get size() { return named.size; }
+    set(name, h) { if (!(h instanceof Highlight)) throw new TypeError("Failed to execute 'set' on 'HighlightRegistry': parameter 2 is not of type 'Highlight'."); named.set(`${name}`, h); renew(); return this; }
+    get(name) { return named.get(`${name}`); }
+    delete(name) { renew(); return named.delete(`${name}`); }
+    clear() { named.clear(); renew(); }
+    has(name) { return named.has(`${name}`); }
+    keys() { return named.keys(); }
+    values() { return named.values(); }
+    entries() { return named.entries(); }
+    forEach(f, self) { named.forEach((h, name) => f.call(self, h, name, this)); }
+    [Symbol.iterator]() { return named.entries(); }
   }
 
   // --- TreeWalker i NodeIterator ---
@@ -472,9 +517,9 @@
   class XPathResult {}
 
   const show = (v) => v === undefined ? 0xFFFFFFFF : v >>> 0;
-  $.brand(AbstractRange, StaticRange, Range, Selection, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult);
+  $.brand(AbstractRange, StaticRange, Range, Selection, Highlight, HighlightRegistry, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult);
   return {
-    Range, StaticRange, Selection, NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult, moved, selection: new Selection($),
+    Range, StaticRange, Selection, Highlight, HighlightRegistry, highlights: new HighlightRegistry($), NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult, moved, selection: new Selection($),
     createRange: (doc) => { const r = new Range(); set(r, doc, 0, doc, 0); return r; },
     createTreeWalker: (doc, root, what, f) => new TreeWalker($, node(root, 'createTreeWalker'), show(what), f),
     createNodeIterator: (doc, root, what, f) => new NodeIterator($, node(root, 'createNodeIterator'), show(what), f)

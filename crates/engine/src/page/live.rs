@@ -523,7 +523,7 @@ impl Page {
         self.reveal = keep(self.reveal);
         self.top = self.top.filter(|t| alive(&t.0));
         self.selection = self.selection.filter(|(a, b)| alive(&a.node) && alive(&b.node));
-        self.chosen = self.chosen.filter(|(ends, _)| ends.iter().all(|e| alive(&e.0)));
+        self.marked.keep(alive);
         self.glide = self.glide.filter(|g| g.target.as_ref().is_none_or(alive));
         if self.state.focus.is_none() {
             self.edit = None;
@@ -1178,10 +1178,19 @@ impl Host for Stage {
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>) {
         let p = &mut self.0;
         match range {
-            Some(_) => p.chosen = range,
-            None => (p.chosen, p.selection, p.shared, p.heard, p.marks) = (None, None, None, None, vec![]),
+            Some(_) => p.marked.chosen = range,
+            None => {
+                (p.selection, p.marked.chosen, p.marked.shared, p.marked.heard) = Default::default();
+                p.remark();
+            }
         }
         p.repaint = true;
+    }
+    fn highlight(&mut self, ranges: Vec<(u64, [(NodeId, usize); 2])>) {
+        self.0.marked.named = ranges;
+        // The ranges find their text after the next layout, or right away when nothing else has changed.
+        self.0.marked.fresh = true;
+        self.0.repaint = true;
     }
     fn notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.live_mut().notes)

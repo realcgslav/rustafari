@@ -369,6 +369,18 @@ fn select(vm: &mut Vm, a: Args) -> R {
     world(vm).host.borrow_mut().select(range);
     Ok(Value::UNDEFINED)
 }
+/// `$.highlight(name, start, offset, end, offset, ...)`: all ranges at once.
+fn highlight(vm: &mut Vm, a: Args) -> R {
+    let mut out = vec![];
+    for i in (0..a.len()).step_by(5) {
+        let name = arg_text(vm, &a, i, "highlight")?;
+        let ends = [i + 1, i + 3].map(|k| (as_node(vm, a.at(vm, k)), a.at(vm, k + 1)));
+        let [(Some(from), x), (Some(to), y)] = ends else { continue };
+        out.push((rf_css::highlight(&name), [(from, vm.to_int32(x)? as usize), (to, vm.to_int32(y)? as usize)]));
+    }
+    world(vm).host.borrow_mut().highlight(out);
+    Ok(Value::UNDEFINED)
+}
 fn start(vm: &mut Vm, _: Args) -> R {
     Ok(Value::num(world(vm).wall))
 }
@@ -421,6 +433,8 @@ fn history_length(vm: &mut Vm, _: Args) -> R {
 }
 fn page_url(vm: &mut Vm, _: Args) -> R {
     let s = world(vm).host.borrow().url().to_string();
+    // What a link asks the browser to find on the page is not for the page.
+    let s = s.split_once(":~:").filter(|p| p.0.contains('#')).map_or(&*s, |p| p.0.strip_suffix('#').unwrap_or(p.0)).to_owned();
     Ok(vm.string(s))
 }
 fn base_url(vm: &mut Vm, _: Args) -> R {
@@ -591,7 +605,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const PRIMITIVES: &[Method] = &[
-    ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
     ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),

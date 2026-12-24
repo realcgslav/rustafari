@@ -911,6 +911,18 @@ fn scripts_and_the_user_share_the_selection() {
     assert_eq!(marks(&mut d), "");
 }
 
+/// Links from search results name the words to show. The page doesn't see that part of the address.
+#[test]
+fn an_address_can_point_to_words() {
+    let (mut d, base, _) = open("/places#:~:text=nothing%20like%20it");
+    assert_eq!(js(&mut d, "at() + location.hash"), "0,0");
+    run(&mut d, &format!("open {base}/places#:~:text=in-,FAR"));
+    let y: f32 = js(&mut d, "scrollY").parse().unwrap();
+    assert!((4500.0..5000.0).contains(&y), "{y}");
+    js(&mut d, "scrollTo(0, 0); location.hash = '#:~:text=far'");
+    assert_eq!(js(&mut d, "at() + location.hash"), "0,0");
+}
+
 /// Links and scripts bring an element to its place in every area around it, below what covers their edges.
 #[test]
 fn elements_are_brought_to_their_place() {

@@ -10,6 +10,7 @@ use crate::{
     fonts,
     input::{Drag, Glide},
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
+    marks::Marked,
     text::Pos,
 };
 use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}};
@@ -144,11 +145,9 @@ pub struct Page {
     pub(crate) selection: Option<(Pos, Pos)>,
     pub(crate) find: Find,
     pub(crate) marks: Vec<Mark>,
-    /// The range that a script selected, before the text it covers has been found in the layout: its ends in the document and whether it runs backwards.
-    pub(crate) chosen: Option<([(NodeId, usize); 2], bool)>,
-    /// The selection as scripts know it, and as they were last told that it changed.
-    pub(crate) shared: Option<(Pos, Pos)>,
-    pub(crate) heard: Option<(Pos, Pos)>,
+    pub(crate) marked: Marked,
+    /// Where the page stood after it last looked for the place from its address, until it has loaded.
+    heading: Option<(f32, f32)>,
     /// Co po przeliczeniu układu trzeba mieć w oknie.
     pub(crate) reveal: Option<NodeId>,
     /// Element, który po zmianie układu ma wrócić na górę okna, i jaka jego część jest już przewinięta.
@@ -234,7 +233,8 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], chosen: None, shared: None, heard: None, reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -634,6 +634,11 @@ impl Page {
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         self.resize(viewport);
         self.relayout(viewport, fonts, loader);
+        // The place from the address may come with a later part of the page or from a script. Whoever scrolls first gives up on it.
+        if self.heading.take() == Some(self.scroll) {
+            self.to_fragment();
+            self.heading = self.scripts_loading().then_some(self.scroll);
+        }
         self.tend(fonts, loader);
     }
 
@@ -648,7 +653,7 @@ impl Page {
         }
         self.restyle.extend(self.motion.borrow_mut().take_touched().into_iter().filter(|&n| n != NodeId::ROOT));
         self.prepare();
-        let marks = self.reveal.is_some() || self.chosen.is_some() || self.behind();
+        let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
             self.recompute(viewport, fonts, loader);
         }
@@ -1047,13 +1052,29 @@ impl Page {
 
     /// Scrolls to the place named by the fragment of the page's address.
     pub fn to_fragment(&mut self) {
+        self.marked.cited.clear();
         let Some(f) = self.url.fragment.clone() else { return };
-        let decoded = String::from_utf8_lossy(&rf_net::percent_decode(&f)).into_owned();
+        // The words to look for stand behind the name: `#name:~:text=words`.
+        let (f, words) = f.split_once(":~:").map_or((&*f, None), |(f, w)| (f, Some(w)));
+        if let Some(p) = words.and_then(|w| self.cite(w)) {
+            self.remark();
+            self.repaint = true;
+            let spot = self.texts().into_iter().find(|&t| self.view.as_ref().is_some_and(|v| v.0.boxes[t].node == Some(p.node))).and_then(|t| self.spot(t, p.at as u32));
+            if let Some((r, id)) = spot {
+                let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
+                self.bring(clip, r, [Fit::Near(0.0), Fit::Center]);
+            }
+            return;
+        }
+        if f.is_empty() && words.is_some() {
+            return;
+        }
+        let decoded = String::from_utf8_lossy(&rf_net::percent_decode(f)).into_owned();
         let named = |f: &str| {
             let is = |n: &NodeId| self.doc.attr(*n, "id") == Some(f) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(f);
             self.doc.descendants(NodeId::ROOT).find(is)
         };
-        match named(&f).or_else(|| named(&decoded)).filter(|_| !f.is_empty()) {
+        match named(f).or_else(|| named(&decoded)).filter(|_| !f.is_empty()) {
             Some(n) => self.bring_node(n, [Fit::Near(0.0), Fit::Start]),
             None if f.is_empty() || decoded.eq_ignore_ascii_case("top") => _ = self.scroll_to((self.scroll.0, 0.0)),
             None => {}

@@ -20,7 +20,7 @@ use rf_css::{
     Color, Len,
     style::{Blend, BorderStyle, Composite, Gradient, GradientKind, Image, LineCap, LineJoin, LineStyle, RadialSize},
 };
-use rf_layout::{Frag, Id, Line, Tree, Turn, backwards, clusters, x_at};
+use rf_layout::{Frag, Id, Tree, Turn, backwards, clusters, spec, x_at};
 use rf_text::{Bitmap, Fonts, Run};
 use std::{
     collections::HashMap,
@@ -88,6 +88,8 @@ pub struct Mark {
     pub color: Color,
     /// The colour of the text itself, when it changes too.
     pub ink: Option<Color>,
+    /// Whether the background takes the whole height of the row, not only of the letters.
+    pub tall: bool,
 }
 
 /// Gotowy obraz w formacie ARGB, takim jakiego oczekuje system okien.
@@ -699,9 +701,9 @@ impl Lower<'_> {
                     let turn = self.tree.turn(*owner);
                     let row = (*owner, *line as usize);
                     let l = &self.tree.boxes[*owner].lines[row.1];
-                    let Frag::Text { owner, x, y, w, runs } = &l.frags[*frag as usize] else { continue };
+                    let Frag::Text { owner, x, y, runs, .. } = &l.frags[*frag as usize] else { continue };
                     let plain = (*dx, *dy, *blur) == (0.0, 0.0, 0.0);
-                    let marks = if plain { self.marks_on(*owner, *x, *w, l, turn, runs, m) } else { vec![] };
+                    let marks = if plain { self.marks_on(row, *frag, m) } else { vec![] };
                     if plain && under != Some((row, *frag)) {
                         marks.iter().for_each(|k| add(k.back.rect, OpKind::Fill(k.back.clone(), pack(k.color))));
                     }
@@ -743,8 +745,8 @@ impl Lower<'_> {
                 }
                 Draw::Line { owner, line, frag, span, whole, y, thick, style, color, down, skip, exact, cast } => {
                     let l = &self.tree.boxes[*owner].lines[*line as usize];
-                    let Frag::Text { owner: text, x, y: base, w, runs } = &l.frags[*frag as usize] else { continue };
-                    let marks = if *cast == Default::default() { self.marks_on(*text, *x, *w, l, self.tree.turn(*owner), runs, m) } else { vec![] };
+                    let Frag::Text { owner: text, x, y: base, runs, .. } = &l.frags[*frag as usize] else { continue };
+                    let marks = if *cast == Default::default() { self.marks_on((*owner, *line as usize), *frag, m) } else { vec![] };
                     // The background of selected text lies under its lines too, so the first of them paints it.
                     if !marks.is_empty() && under.replace(((*owner, *line as usize), *frag)) != Some(((*owner, *line as usize), *frag)) {
                         marks.iter().for_each(|k| add(k.back.rect, OpKind::Fill(k.back.clone(), pack(k.color))));
@@ -1074,16 +1076,26 @@ impl Lower<'_> {
         }
     }
 
-    /// The marked stretches of a piece of a line, `w` wide from `x`, on the screen.
-    fn marks_on(&self, owner: Id, x: f32, w: f32, l: &Line, turn: Turn, runs: &[Run], m: &[f32; 6]) -> Vec<Marked> {
+    /// The marked stretches of a piece of a line, on the screen.
+    fn marks_on(&self, row: (Id, usize), frag: u32, m: &Matrix) -> Vec<Marked> {
+        let l = &self.tree.boxes[row.0].lines[row.1];
+        let Frag::Text { owner, x, y, w, runs } = &l.frags[frag as usize] else { return vec![] };
+        let (owner, w, turn) = (*owner, *w, self.tree.turn(row.0));
         let marks = self.view.marks;
         let marks = marks[marks.partition_point(|k| k.owner < owner)..].iter().take_while(|k| k.owner == owner);
+        if marks.clone().next().is_none() {
+            return vec![];
+        }
         let (start, end) = clusters(runs).map_or((0, 0), |(a, b)| (a as u32, b as u32));
+        let k = self.fonts.metrics(&spec(self.tree.text_style(row, owner)));
+        let (top, bottom) = (y - k.ascent, y + k.descent);
         marks.filter(|k| k.from <= end && k.to > start).map(|k| {
             let x0 = x_at(runs, k.from as usize);
             let x1 = if k.to > end && !backwards(runs) { w } else { x_at(runs, k.to as usize) };
             let (x0, x1) = (x0.min(x1), x0.max(x1));
-            let place = |x0: f32, x1: f32, over: f32| snap(&Rect::from(turn.rect((x + x0, l.y - over, x1 - x0, l.h + 2.0 * over))).into(), m);
+            // Selected rows meet each other, however far apart they are.
+            let (top, bottom) = if k.tall { (top.min(l.y), bottom.max(l.y + l.h)) } else { (top, bottom) };
+            let place = |x0: f32, x1: f32, over: f32| snap(&Rect::from(turn.rect((x + x0, top - over, x1 - x0, bottom - top + 2.0 * over))).into(), m);
             // Letters reach out of their row, and the first and the last one also to the sides.
             let far = 4.0 * l.h;
             let ink = place(if x0 <= 0.5 { -far } else { x0 }, if x1 >= w - 0.5 { w + far } else { x1 }, far);
@@ -1401,8 +1413,9 @@ struct Marked {
 /// don't show around the new one.
 fn recolored(bounds: Rect, color: Color, marks: &[Marked]) -> Vec<(Rect, Color)> {
     let (mut rest, mut out) = (vec![bounds], vec![]);
-    for (s, c) in marks.iter().filter_map(|k| k.ink) {
-        out.push((bounds.and(&s), c));
+    // The last mark lies on top. One without its own colour leaves what is under it.
+    for (s, c) in marks.iter().rev().filter_map(|k| k.ink) {
+        out.extend(rest.iter().map(|r| (r.and(&s), c)).filter(|r| !r.0.is_empty()));
         rest = rest.iter().flat_map(|r| r.without(&s)).collect();
     }
     out.extend(rest.into_iter().map(|r| (r, color)));

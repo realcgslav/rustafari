@@ -1,8 +1,14 @@
 //! Selektory: parsowanie i dopasowanie do DOM.
 
-use crate::lexer::{Lexer, Token};
+use crate::{
+    color::Color,
+    lexer::{Lexer, Token},
+};
 use rf_dom::{Document, FastHasher, Name, NodeData, NodeId, Ns};
-use std::{hash::Hasher, rc::Rc};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Pseudo {
@@ -20,12 +26,17 @@ pub enum Pseudo {
     AfterMarker,
     /// The colours of selected text.
     Selection,
+    /// The words that the address points to with `#:~:text=`.
+    TargetText,
+    /// Ranges that scripts keep under a name in `CSS.highlights`.
+    Highlight,
     /// Rozpoznany, ale jeszcze nieobsługiwany pseudoelement.
     Other,
 }
 
 impl Pseudo {
-    const NAMES: [(&'static str, Pseudo); 9] = [
+    const NAMES: [(&'static str, Pseudo); 10] = [
+        ("::target-text", Pseudo::TargetText),
         ("::selection", Pseudo::Selection),
         ("::before", Pseudo::Before),
         ("::after", Pseudo::After),
@@ -39,6 +50,15 @@ impl Pseudo {
 
     pub fn css(self) -> &'static str {
         Self::NAMES.iter().find(|n| n.1 == self).map_or("", |n| n.0)
+    }
+
+    /// The background of marked text on pages that don't choose their own.
+    pub fn back(self) -> Color {
+        match self {
+            Pseudo::Selection => Color { r: 255, g: 59, b: 47, a: 90 },
+            Pseudo::TargetText => Color { r: 255, g: 214, b: 0, a: 150 },
+            _ => Color { r: 0, g: 0, b: 0, a: 0 },
+        }
     }
 
     /// Pseudoelement o nazwie w rodzaju `::before`.
@@ -108,6 +128,8 @@ pub enum Simple {
     /// `:dir()`, prawda oznacza pismo od prawej.
     Dir(bool),
     Never,
+    /// The name in `::highlight()`.
+    Highlight(u64),
 }
 
 /// Z którego drzewa selektor sięga po element, gdy leży w arkuszu komponentu.
@@ -254,6 +276,15 @@ pub struct State {
     pub scope: Option<NodeId>,
     /// Element, na który wskazuje część adresu po `#`.
     pub target: Option<NodeId>,
+    /// The name whose `::highlight()` is asked for, as [`highlight`] writes it.
+    pub highlight: u64,
+}
+
+/// The name of a highlight as a number that fits in [`State`].
+pub fn highlight(name: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish()
 }
 
 /// Nazwa, od której zależy selektor.
@@ -353,7 +384,7 @@ fn combinator(t: &Token) -> Option<Comb> {
 
 /// Pseudoelementy, które rozumiemy tylko jako poprawny selektor.
 const PSEUDO_ELEMENTS: &[&str] = &[
-    "target-text", "spelling-error", "grammar-error", "search-text", "highlight", "cue", "cue-region", "details-content", "checkmark", "picker", "picker-icon", "column",
+    "spelling-error", "grammar-error", "search-text", "cue", "cue-region", "details-content", "checkmark", "picker", "picker-icon", "column",
     "scroll-marker", "scroll-marker-group", "scroll-button", "interest-hint", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new",
 ];
 
@@ -446,6 +477,11 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         "first-line" => Pseudo::FirstLine,
                         "backdrop" => Pseudo::Backdrop,
                         "selection" => Pseudo::Selection,
+                        "target-text" => Pseudo::TargetText,
+                        "highlight" => {
+                            simples.push(Simple::Highlight(highlight(args?.trim())));
+                            Pseudo::Highlight
+                        }
                         // Nieznana nazwa unieważnia selektor, chyba że zaczyna się od `-webkit-`, jak w Chrome.
                         n if n.starts_with("-webkit-") || PSEUDO_ELEMENTS.contains(&n) => Pseudo::Other,
                         _ => return None,
@@ -970,6 +1006,7 @@ impl Simple {
             }
             Simple::Dir(right) => rtl(doc, n) == *right,
             Simple::Never => false,
+            Simple::Highlight(name) => state.highlight == *name,
         }
     }
 }

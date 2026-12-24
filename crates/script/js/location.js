@@ -118,6 +118,8 @@
     if (!replace) { entries.length = ++at; }
     entries[at] = { url, state };
     $.state(url, replace, scroll);
+    // Without the words to find on the page.
+    if (url.includes(':~:')) entries[at].url = $.pageURL();
   };
   const historyStep = (n) => {
     if (n === 0 || at + n < 0 || at + n >= entries.length) return false;

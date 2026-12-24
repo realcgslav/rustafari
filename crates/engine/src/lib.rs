@@ -8,6 +8,7 @@ mod fonts;
 mod form;
 mod input;
 mod loader;
+mod marks;
 mod page;
 mod text;
 
