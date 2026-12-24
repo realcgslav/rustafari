@@ -48,7 +48,9 @@ impl Frame for Window {
         String::new()
     }
     fn rename(&self, _: &str) {}
-    fn go(&self, _: Url, _: bool, _: &Shared) {}
+    fn go(&self, _: Url, _: bool, _: &Shared) -> bool {
+        true
+    }
     fn write(&self, _: String, _: Option<Url>, _: &Shared) {}
     fn closed(&self) -> bool {
         false

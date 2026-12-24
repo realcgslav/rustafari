@@ -516,6 +516,9 @@ pub(crate) fn run_url(vm: &mut Vm, code: &str) -> R<bool> {
     let src = rf_net::percent_decode(code);
     let name = world(vm).host.borrow().url().to_string();
     let mut replaced = false;
+    if !world(vm).host.borrow().scripting() {
+        return Ok(false);
+    }
     enter(vm, |vm| {
         let v = vm.eval(&String::from_utf8_lossy(&src), &name)?;
         let w = world(vm);

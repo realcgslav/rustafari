@@ -361,7 +361,13 @@ fn go(vm: &mut Vm, a: Args) -> R {
             Ok(Value::UNDEFINED)
         });
         world(vm).timers.borrow_mut().queue(f.into(), vec![code]);
-    } else if let Some(url) = rf_net::Url::parse(&s).filter(|u| u.is_http() || u.scheme == "file" && world(vm).host.borrow().url().scheme == "file") {
+    } else if let Some(url) = rf_net::Url::parse(&s).filter(|u| match &*u.scheme {
+        "http" | "https" => true,
+        "file" => world(vm).host.borrow().url().scheme == "file",
+        "data" | "about" => frames::embedded(&world(vm)),
+        _ => false,
+    }) && !frames::sent(vm, &url, replace)?
+    {
         world(vm).host.borrow_mut().travel(Travel::Go { url, replace });
     }
     Ok(Value::UNDEFINED)

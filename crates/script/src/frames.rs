@@ -429,11 +429,24 @@ fn go(vm: &mut Vm, f: &Rc<dyn Frame>, v: Value, replace: bool) -> R<()> {
     let url = w.host.borrow().base().join(&s);
     let Some(url) = url else { return Err(dom_err(vm, "SyntaxError", &format!("'{s}' is not a valid URL."))) };
     // Kod uruchomiony w obcej stronie miałby jej prawa.
-    if url.scheme != "javascript" {
-        let from = w.host.clone();
-        f.go(url, replace, &from);
+    if url.scheme != "javascript" && !f.go(url, replace, &w.host) {
+        return Err(dom_err(vm, "SecurityError", "The current window does not have permission to navigate the target frame."));
     }
     Ok(())
+}
+
+/// Przejście bieżącej strony, o które mogła poprosić inna przez jej `location`. Zwraca, czy tak było.
+pub(crate) fn sent(vm: &mut Vm, url: &Url, replace: bool) -> R<bool> {
+    let from = vm.outer_realm();
+    let own = frame(&world(vm));
+    let Some(f) = own.filter(|_| from != vm.current_realm()) else { return Ok(false) };
+    let asks = vm.in_realm(from, |vm| world(vm).host.clone());
+    if f.go(url.clone(), replace, &asks) { Ok(true) } else { Err(dom_err(vm, "SecurityError", "The current window does not have permission to navigate the target frame.")) }
+}
+
+/// Czy strona leży w ramce.
+pub(crate) fn embedded(w: &World) -> bool {
+    frame(w).is_some_and(|f| f.parent().is_some())
 }
 
 // --- Wiadomości ---

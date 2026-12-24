@@ -89,8 +89,8 @@ pub trait Frame {
     fn children(&self) -> Vec<Rc<dyn Frame>>;
     fn name(&self) -> String;
     fn rename(&self, name: &str);
-    /// Przejście, o które prosi strona `from`.
-    fn go(&self, url: Url, replace: bool, from: &Shared);
+    /// Przejście, o które prosi strona `from`. Zwraca, czy jej wolno.
+    fn go(&self, url: Url, replace: bool, from: &Shared) -> bool;
     /// Zastępuje stronę treścią od skryptu strony `from`. Bez adresu zostaje dotychczasowy.
     fn write(&self, html: String, url: Option<Url>, from: &Shared);
     /// Czy ramkę usunięto ze strony.

@@ -259,9 +259,9 @@ impl Frame for Nook {
     fn rename(&self, name: &str) {
         *self.name.borrow_mut() = name.to_owned();
     }
-    fn go(&self, url: Url, replace: bool, from: &Shared) {
+    fn go(&self, url: Url, replace: bool, from: &Shared) -> bool {
         let by = from.borrow().frame().map(|f| f.id());
-        self.travel(url.into(), Heir::of(from), by, replace);
+        self.travel(url.into(), Heir::of(from), by, replace)
     }
     fn write(&self, html: String, url: Option<Url>, from: &Shared) {
         let heir = Heir::of(from);
@@ -406,25 +406,27 @@ impl Nook {
         own == FREE && self.me.upgrade().into_iter().chain(above(self)).any(|n| n.page.borrow().try_borrow().is_ok_and(|p| *p.0.origin() == *origin))
     }
 
-    /// Przejście, o które poprosiła strona z ramki `by`.
-    fn travel(&self, request: Request, heir: Heir, by: Option<u64>, replace: bool) {
-        let Some(nest) = self.nest.upgrade() else { return };
-        if self.closed.get() || !self.yields(by, &nest, &heir.origin) {
-            return;
+    /// Przejście, o które poprosiła strona z ramki `by`. Zwraca, czy jej wolno.
+    fn travel(&self, request: Request, heir: Heir, by: Option<u64>, replace: bool) -> bool {
+        let Some(nest) = self.nest.upgrade().filter(|_| !self.closed.get()) else { return true };
+        if !self.yields(by, &nest, &heir.origin) {
+            return false;
         }
         if self.up.is_none() {
             let request = Request { from: Some(heir.from), ..request };
-            return nest.acts.borrow_mut().push(Act::Go { request, tab: false, replace });
+            nest.acts.borrow_mut().push(Act::Go { request, tab: false, replace });
+            return true;
         }
         let source = match request.url.scheme.as_str() {
             "about" => Source::Blank,
             "http" | "https" | "data" => Source::Net(request.into()),
             // Plik z dysku otworzy tylko strona z dysku.
             "file" if heir.site.scheme == "file" => Source::Net(request.into()),
-            _ => return,
+            _ => return true,
         };
         self.lazy.set(false);
         self.navigate(source, heir, replace);
+        true
     }
 
     fn navigate(&self, mut source: Source, heir: Heir, replace: bool) {

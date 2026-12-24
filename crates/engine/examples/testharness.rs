@@ -5,7 +5,7 @@
 #[path = "wpt/server.rs"]
 mod server;
 
-use rf_engine::{Loader, Page};
+use rf_engine::{Act, Loader, Page};
 use rf_net::Url;
 use rf_text::Fonts;
 use std::{
@@ -134,6 +134,12 @@ fn check(port: u16, path: &str, (fonts, loader): &(Fonts, Loader), turn: u64) ->
             _ => {}
         }
         std::thread::sleep(Duration::from_millis(3));
+        // Historią karty zajmuje się okno. Tu wystarczą kroki między wpisami jednej strony.
+        for act in page.acts() {
+            if let Act::Step(n) = act {
+                page.step(n);
+            }
+        }
         quiet = page.run(size, fonts, loader);
     };
     let console: String = page.console().iter().take(6).map(|l| format!("  konsola: {}\n", l.lines().next().unwrap_or_default().chars().take(300).collect::<String>())).collect();

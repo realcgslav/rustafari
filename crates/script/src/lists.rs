@@ -385,7 +385,11 @@ fn supports(vm: &mut Vm, a: Args) -> R {
         return Err(vm.type_error("Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens."));
     }
     let t = crate::world::arg_text(vm, &a, 0, "supports")?;
-    Ok(matches!(&*t.to_ascii_lowercase(), "stylesheet" | "alternate" | "icon" | "noopener" | "noreferrer").into())
+    let known: &[&str] = match attr {
+        "rel" => &["stylesheet", "alternate", "icon", "noopener", "noreferrer"],
+        _ => &["allow-scripts", "allow-same-origin", "allow-forms", "allow-popups", "allow-top-navigation", "allow-top-navigation-by-user-activation"],
+    };
+    Ok(known.contains(&&*t.to_ascii_lowercase()).into())
 }
 
 fn token_length(vm: &mut Vm, a: Args) -> R {

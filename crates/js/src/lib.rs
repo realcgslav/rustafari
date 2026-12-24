@@ -289,6 +289,12 @@ impl Vm {
     pub fn caller_realm(&self) -> RealmId {
         RealmId(self.caller)
     }
+    /// Realm najbliższego wywołującego, który nie działa w bieżącym realmie. Bez takiego: bieżący.
+    pub fn outer_realm(&self) -> RealmId {
+        let own = self.realm;
+        let other = self.frames.iter().skip(1).chain([&self.cur]).rev().map(|f| f.realm as usize).find(|&r| r != own);
+        RealmId(other.unwrap_or(own))
+    }
     /// Realm węzła albo innego obiektu gospodarza.
     pub fn realm_of(&self, v: Value) -> Option<RealmId> {
         self.home_realm(v.as_obj()?).map(RealmId)
