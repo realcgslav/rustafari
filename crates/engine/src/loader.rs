@@ -1,14 +1,16 @@
 //! Pobieranie i dekodowanie w tle.
 
+use crate::download::{Download, is_attachment, is_shown};
 use image::{ImageDecoder, metadata::Orientation};
 use rf_net::{Cancel, Client, Request, Response, Url};
 use rf_render::{Photo, Pixels, shrink};
 use std::{
     collections::{HashMap, VecDeque},
     io::Cursor,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         mpsc::{Receiver, Sender, channel},
     },
     time::Duration,
@@ -32,6 +34,8 @@ pub enum Done {
     Font { url: String, data: Option<Vec<u8>> },
     /// Odpowiedź na żądanie skryptu.
     Fetch { id: u64, reply: Result<Response, String> },
+    /// Zamiast strony zaczęło się pobieranie pliku.
+    Download(Arc<Download>),
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
     FontsLate,
 }
@@ -67,7 +71,12 @@ pub fn photo(data: Arc<[u8]>) -> Option<Arc<Photo>> {
 }
 
 pub enum Job {
-    Document(Request),
+    /// Strona i to, czy zamiast niej wolno pobrać plik.
+    Document(Request, bool),
+    /// Plik z odnośnika `<a download>`.
+    Save(Request, Arc<Download>),
+    /// To samo z treścią, którą strona ma u siebie, i jej typem.
+    Store(Arc<Download>, String, Vec<u8>),
     Sheet { slot: u32, url: Url },
     /// Obraz i to, czy strona prosi o niego w trybie CORS.
     Image(Url, bool),
@@ -205,6 +214,8 @@ struct Shared {
     ready: Condvar,
     tx: Sender<Event>,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// Katalog pobrań. Bez niego niczego nie zapisujemy.
+    saves: OnceLock<PathBuf>,
 }
 
 /// Kopie dzielą wątki, ciasteczka i kolejkę wyników.
@@ -229,7 +240,7 @@ impl Loader {
     /// `wake` budzi pętlę okna, gdy coś jest gotowe.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, events) = channel();
-        let shared = Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), tx, wake: Box::new(wake) });
+        let shared = Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), tx, wake: Box::new(wake), saves: OnceLock::new() });
         // Serwer z HTTP/2 od razu dostaje więcej miejsc.
         let weak = Arc::downgrade(&shared);
         shared.client.on_open(move || weak.upgrade().iter().for_each(|s| s.staff(&mut s.queue.lock().unwrap())));
@@ -237,7 +248,28 @@ impl Loader {
     }
 
     pub fn open(&self, page: u64, request: Request) {
-        self.push(page, &request.url.clone(), &Arc::default(), Job::Document(request));
+        self.push(page, &request.url.clone(), &Arc::default(), Job::Document(request, true));
+    }
+
+    /// Wybiera katalog, do którego trafiają pobrane pliki.
+    pub fn save_in(&self, dir: PathBuf) {
+        let _ = self.shared.saves.set(dir);
+    }
+
+    /// Pobiera plik z odnośnika. `data` to treść, którą strona ma już u siebie, i jej typ.
+    pub fn save(&self, request: Request, name: &str, data: Option<(String, Vec<u8>)>) -> Option<Arc<Download>> {
+        let cancel = Arc::<Cancel>::default();
+        let d = Download::new(request.url.clone(), Some(name), self.shared.saves.get()?, cancel.clone());
+        let from = request.url.clone();
+        let job = match data {
+            Some((kind, data)) => Job::Store(d.clone(), kind, data),
+            None => Job::Save(request, d.clone()),
+        };
+        let mut q = self.shared.queue.lock().unwrap();
+        // Pobranie nie należy do żadnej strony, więc jej zamknięcie go nie przerywa.
+        q.put(Task { page: u64::MAX, from, within: Arc::default(), job, cancel });
+        self.shared.staff(&mut q);
+        Some(d)
     }
 
     /// Porzuca prace strony: czekające znikają, a trwające pobrania się przerywają. Ich wyniki już nie przyjdą.
@@ -322,7 +354,7 @@ impl Shared {
             let image = if let Job::Image(url, _) = &task.job { Some(url.origin()) } else { None };
             let decode = matches!(task.job, Job::Decode(..));
             let done = self.run(task);
-            let closed = !cancel.cancelled() && self.tx.send(Event { page, done }).is_err();
+            let closed = done.is_some_and(|done| !cancel.cancelled() && self.tx.send(Event { page, done }).is_err());
             (self.wake)();
             q = self.queue.lock().unwrap();
             q.decoding -= decode as usize;
@@ -336,11 +368,54 @@ impl Shared {
         }
     }
 
-    fn run(&self, Task { from, within, job, cancel, .. }: Task) -> Done {
+    /// Zaczyna zapis odpowiedzi do pliku i mówi o tym oknu.
+    fn divert(&self, page: u64, url: &Url, headers: &[(String, String)], dir: &Path, cancel: &Arc<Cancel>, nested: bool) -> (Arc<Download>, Box<dyn std::io::Write>) {
+        // Od teraz wyłącznik należy do pobrania, a nie do karty, która zaraz wróci do swojej strony.
+        self.queue.lock().unwrap().pages.remove(&page);
+        let d = Download::new(url.clone(), None, dir, cancel.clone());
+        let sink = d.begin(url, headers);
+        let _ = self.tx.send(Event { page, done: Done::Download(d.clone()) });
+        if nested {
+            // Ramka dowiaduje się, że nie ma nic do pokazania.
+            let r = Response { url: url.clone(), status: 204, headers: vec![], body: Arc::default() };
+            let _ = self.tx.send(Event { page, done: Done::Document(Ok(r)) });
+        }
+        (self.wake)();
+        (d, sink)
+    }
+
+    /// Wynik pracy albo nic, jeśli okno wie już wszystko.
+    fn run(&self, Task { page, from, within, job, cancel }: Task) -> Option<Done> {
         let part = |url: Url| Request { within: within.clone(), ..Request::part(url, &from) };
         let send = |r: Request| self.client.send(r, &cancel).ok().filter(|r| r.status < 400);
-        match job {
-            Job::Document(request) => Done::Document(self.client.send(request, &cancel).map_err(|e| e.to_string())),
+        Some(match job {
+            Job::Document(request, saves) => {
+                let nested = !within.is_empty();
+                let mut made = None;
+                let r = self.client.save(request, &cancel, &mut |url, status, headers| {
+                    let dir = self.saves.get().filter(|_| saves && status < 400)?;
+                    // Ramki pobierają tylko to, co serwer wprost każe zapisać.
+                    let file = is_attachment(headers) || !nested && !is_shown(headers);
+                    let (d, sink) = file.then(|| self.divert(page, url, headers, dir, &cancel, nested))?;
+                    made = Some(d);
+                    Some(sink)
+                });
+                let r = r.map_err(|e| e.to_string());
+                if let Some(d) = made {
+                    d.finish(r.map(drop));
+                    return None;
+                }
+                Done::Document(r)
+            }
+            Job::Save(request, d) => {
+                let r = self.client.save(request, &cancel, &mut |url, status, headers| (status < 400).then(|| d.begin(url, headers)));
+                d.finish(r.map_err(|e| e.to_string()).and_then(|r| if r.status < 400 { Ok(()) } else { Err(format!("serwer odpowiedział kodem {}", r.status)) }));
+                return None;
+            }
+            Job::Store(d, kind, data) => {
+                d.store(&kind, &data);
+                return None;
+            }
             Job::Sheet { slot, url } => {
                 let r = send(part(url.clone()));
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
@@ -357,7 +432,7 @@ impl Shared {
                 photo.get(level);
                 Done::Decoded(photo)
             }
-        }
+        })
     }
 }
 

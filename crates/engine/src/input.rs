@@ -47,6 +47,8 @@ pub enum Act {
     Done,
     /// Przejście pod adres, w nowej karcie albo w tej samej.
     Go { request: Request, tab: bool, replace: bool },
+    /// Zapisanie pliku. `data` to treść, którą strona ma u siebie, i jej typ.
+    Save { request: Request, name: String, data: Option<(String, Vec<u8>)> },
     /// Skrypt odświeża stronę albo chodzi po historii karty.
     Reload,
     Step(i32),
@@ -319,6 +321,9 @@ impl Page {
         for n in [n].into_iter().chain(self.doc.flat_ancestors(n)).collect::<Vec<_>>() {
             if self.anchor_of(n) == Some(n) {
                 let url = self.link(n)?;
+                if let Some(act) = self.save(n, &url, None) {
+                    return Some(act);
+                }
                 let target = self.doc.attr(n, "target").map(str::to_owned);
                 return Some(self.leave_for(url.into(), target.as_deref(), tab, false));
             }

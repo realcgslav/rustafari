@@ -1157,6 +1157,10 @@ impl Host for Stage {
 
     fn follow(&mut self, link: NodeId) -> Option<Url> {
         let url = self.0.link(link)?;
+        if let Some(act) = self.0.save(link, &url, None) {
+            self.push(act);
+            return None;
+        }
         let target = self.0.doc.attr(link, "target").map(str::to_owned);
         let apart = self.live().apart;
         let bare = |u: &Url| Url { fragment: None, ..u.clone() };
@@ -1166,6 +1170,11 @@ impl Host for Stage {
         }
         self.leave(url.into(), target.as_deref(), apart, false);
         None
+    }
+    fn save(&mut self, link: NodeId, kind: String, data: Vec<u8>) {
+        if let Some(act) = self.0.link(link).and_then(|u| self.0.save(link, &u, Some((kind, data)))) {
+            self.push(act);
+        }
     }
     fn reset(&mut self, form: NodeId) {
         self.0.reset(form);
@@ -1260,6 +1269,9 @@ impl Stage {
     /// Przejście, o które poprosił skrypt.
     fn leave(&mut self, request: Request, target: Option<&str>, tab: bool, replace: bool) {
         let act = self.0.leave_for(request, target, tab, replace);
+        self.push(act);
+    }
+    fn push(&mut self, act: Act) {
         if act != Act::Done {
             self.live_mut().acts.push(act);
         }

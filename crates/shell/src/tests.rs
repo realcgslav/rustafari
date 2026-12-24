@@ -81,10 +81,19 @@ load(location.origin.replace('127.0.0.1', 'localhost') + '/obraz/5', 'obcy z cor
 c.onclick = (e) => { x.fillStyle = '#0000ff'; x.fillRect(e.offsetX / 2 - 10, e.offsetY / 2 - 10, 20, 20); };
 </script>";
 
+/// Wszystkie drogi do pobrania pliku.
+const FILES: &str = "<!doctype html><title>Pliki</title><body style='margin:0'>
+<a id=serwer href=/raport>raport</a> <a id=typ href=/typ>typ</a> <a id=wlasny href=/dalej download='za\u{17c}\u{f3}\u{142}\u{107}.exe\u{202e}txt'>w\u{142}asny</a>
+<a id=karta href=/raport target=_blank>karta</a> <a id=blob>blob</a> <a id=powolny href=/powolny>powolny</a> <a id=brak href=/brak download=brak.txt>brak</a>
+<iframe id=ramka style='width:100px;height:50px'></iframe>
+<script>blob.onclick = () => { blob.href = URL.createObjectURL(new Blob(['a,b\\n'], { type: 'text/csv' })); blob.download = 'dane'; setTimeout(() => URL.revokeObjectURL(blob.href)); };
+const wiele = (n) => { for (let i = 0; i < n; i++) { const a = document.createElement('a'); a.href = '/typ'; a.download = 'x'; a.click(); } };</script>";
+
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let port = listener.local_addr().unwrap().port();
     let log = Arc::new(Mutex::new(Vec::new()));
     let seen = log.clone();
     std::thread::spawn(move || {
@@ -97,7 +106,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if r.read_line(&mut line).unwrap_or(0) == 0 {
                         return;
                     }
-                    let mut length = 0;
+                    let (mut length, mut cookie) = (0, String::new());
                     loop {
                         let mut h = String::new();
                         if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
@@ -105,6 +114,9 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         }
                         if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
                             length = v.trim().parse().unwrap();
+                        }
+                        if let Some(v) = h.strip_prefix("Cookie:") {
+                            cookie = v.trim().to_owned();
                         }
                     }
                     let mut body = vec![0; length];
@@ -130,14 +142,32 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
+                        "/pliki" => FILES.into(),
+                        "/osadza" => format!("<iframe src=//localhost:{port}/kto?1></iframe><iframe id=druga></iframe><script>1</script>").into(),
+                        p if p.starts_with("/kto") => {
+                            seen.lock().unwrap().push(format!("{p} ma [{cookie}]"));
+                            vec![]
+                        }
+                        "/raport" => vec![b'x'; 300_000],
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
                         p => format!("<!doctype html><title>Wynik</title><p>{p}").into(),
                     };
+                    if path == "/powolny" {
+                        // Zapowiada dużo, wysyła trochę i czeka, aż ktoś przerwie.
+                        let w = r.get_mut();
+                        let _ = w.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 9000000\r\n\r\n");
+                        while w.write_all(&[7; 1000]).is_ok() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        return;
+                    }
+                    let kind = if path == "/typ" { "application/octet-stream" } else { "text/html; charset=utf-8" };
                     let extra = match path.as_str() {
+                        "/raport" => "Content-Disposition: attachment; filename=\"../../raport roczny.csv\"\r\n",
                         "/ciastka" => "Set-Cookie: trwale=1; Max-Age=1000\r\nSet-Cookie: sesja=1\r\n",
                         _ => "",
                     };
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n{extra}Content-Length: {}\r\n\r\n", html.len());
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\n\r\n", html.len());
                     if r.get_mut().write_all(&[head.as_bytes(), &html].concat()).is_err() {
                         return;
                     }
@@ -585,4 +615,93 @@ fn dane_zostaja_po_zamknieciu() {
     for f in ["ciasteczka", "historia", "zakladki"] {
         assert_eq!(std::fs::read_to_string(place.0.join("dane").join(f)).unwrap(), "", "{f}");
     }
+}
+
+#[test]
+fn pobieranie_plikow() {
+    let ((base, _), place) = (server(), Place::new("pliki"));
+    let files = || {
+        let mut l: Vec<String> = std::fs::read_dir(place.0.join("pobrane")).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect();
+        l.sort();
+        l
+    };
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/dalej\nopen {base}/pliki\nclick #serwer\nwait"));
+    // Nazwa nie wyprowadza poza katalog, a karta zostaje na swojej stronie i w swojej historii.
+    assert_eq!((files(), url(&d)), (vec!["raport roczny.csv".to_owned()], format!("{base}/pliki")));
+    assert_eq!(std::fs::metadata(place.0.join("pobrane/raport roczny.csv")).unwrap().len(), 300_000);
+    assert_eq!(js(&mut d, "history.length"), "2");
+    run(&mut d, "click #typ\nwait\nclick #karta\nwait\nclick #blob\nwait\nclick #wlasny\nwait");
+    assert_eq!(files(), ["dane.csv", "raport roczny (1).csv", "raport roczny.csv", "typ", "zażółć.exetxt"]);
+    assert_eq!((d.browser.tabs.len(), std::fs::read_to_string(place.0.join("pobrane/dane.csv")).unwrap()), (1, "a,b\n".into()));
+    #[cfg(unix)]
+    for f in std::fs::read_dir(place.0.join("pobrane")).unwrap().flatten() {
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions()) & 0o111, 0, "plik nie może dać się uruchomić");
+    }
+    run(&mut d, "key Alt+Left\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "key Alt+Right\nwait");
+    // Ramka pobiera tylko to, co serwer każe zapisać, a w piaskownicy nic.
+    run(&mut d, "js ramka.src = '/raport'; 1\nwait");
+    assert_eq!(files().len(), 6);
+    run(&mut d, "js ramka.src = '/typ'; 1\nwait\njs ramka.sandbox = ''; ramka.src = '/raport?2'; 1\nwait");
+    assert_eq!(files().len(), 6);
+    // Pusta karta po pobraniu zostaje pusta.
+    run(&mut d, &format!("key Ctrl+t\nkey Ctrl+t\nkey Ctrl+l\ntype {base}/raport\nkey Enter\nwait"));
+    assert_eq!((files().len(), d.browser.tabs.len()), (7, 2));
+}
+
+#[test]
+fn przerwane_pobieranie_i_naduzycia() {
+    let ((base, _), place) = (server(), Place::new("przerwane"));
+    let count = || std::fs::read_dir(place.0.join("pobrane")).unwrap().count();
+    let until = |d: &mut Driver, done: &dyn Fn(&Driver) -> bool| {
+        let start = std::time::Instant::now();
+        while !done(d) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            d.run("move 5 600").unwrap();
+            d.browser.receive();
+            d.browser.tick(std::time::Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/pliki\nclick #powolny"));
+    until(&mut d, &|d| d.browser.files.first().is_some_and(|f| f.progress().0 > 5000));
+    assert_eq!((count(), d.browser.files[0].progress().1), (1, Some(9_000_000)));
+    // Strona działa dalej, a zamknięcie programu najpierw ostrzega.
+    assert_eq!(js(&mut d, "document.title"), "Pliki");
+    run(&mut d, "key Ctrl+w");
+    assert!(!d.browser.quit);
+    run(&mut d, "key Ctrl+j");
+    assert!(d.browser.locate("o0").is_some());
+    run(&mut d, "click #x0");
+    until(&mut d, &|d| !d.browser.files[0].is_running());
+    assert_eq!((count(), d.browser.files[0].state()), (0, rf_engine::State::Cancelled));
+    run(&mut d, "click #x0");
+    assert!(d.browser.files.is_empty());
+    // Odpowiedź z błędem nie udaje pliku, a strona nie zasypie dysku.
+    run(&mut d, "key Escape\njs wiele(50)\nwait");
+    assert_eq!(count(), 10);
+    run(&mut d, "click #powolny");
+    // Okno jeszcze nie wie o tym pobraniu, gdy program się kończy.
+    while count() == 10 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    d.browser.finish();
+    assert_eq!(count(), 10, "koniec programu sprząta po przerwanym pobieraniu");
+    // Bez katalogu pobrań nic nie trafia na dysk.
+    let mut d = Driver::new((900.0, 700.0), 1.0, Dirs::default());
+    run(&mut d, &format!("open {base}/pliki\nclick #wlasny\nwait"));
+    assert!(d.browser.files.is_empty());
+}
+
+#[test]
+fn ramka_obcej_witryny_nie_dostaje_ciasteczek() {
+    let ((base, log), place) = (server(), Place::new("ramka"));
+    let other = base.replace("127.0.0.1", "localhost");
+    let mut d = place.driver();
+    run(&mut d, &format!("open {other}/ciastka\nopen {other}/kto?0\nopen {base}/osadza\njs druga.src = '{other}/kto?2'; 1\nwait"));
+    let seen: Vec<String> = log.lock().unwrap().iter().filter(|l| l.contains(" ma ")).cloned().collect();
+    assert_eq!(seen, ["/kto?0 ma [trwale=1; sesja=1]", "/kto?1 ma []", "/kto?2 ma []"]);
 }

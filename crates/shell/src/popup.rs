@@ -2,14 +2,15 @@
 //! Naraz otwarte jest najwyżej jedno.
 
 use crate::{
-    browser::{Browser, Focus, Overlay},
+    browser::{Browser, Focus, Overlay, Want},
     store::{Hint, Site, short},
     system,
     ui::{self, Row},
 };
-use rf_engine::{Item, Key, NodeId, Rect, Request};
+use rf_engine::{Download, Item, Key, NodeId, Rect, Request, State};
 use rf_net::{Url, date};
 use rf_text::Spec;
+use std::sync::Arc;
 
 /// Tyle wierszy pokazuje panel. Dalsze znajduje się szukaniem.
 const ROWS: usize = 300;
@@ -18,14 +19,16 @@ const ROWS: usize = 300;
 pub enum Section {
     Marks,
     History,
+    Files,
 }
 
-pub const SECTIONS: [(Section, &str); 2] = [(Section::Marks, "Zakładki"), (Section::History, "Historia")];
+pub const SECTIONS: [(Section, &str); 3] = [(Section::Marks, "Zakładki"), (Section::History, "Historia"), (Section::Files, "Pobrane")];
 
 pub enum Kind {
     Select { select: NodeId, options: Vec<Item> },
     Hints(Vec<Hint>),
     Panel { section: Section, sites: Vec<Site>, armed: Option<String> },
+    Files(Vec<Arc<Download>>),
 }
 
 pub struct Popup {
@@ -38,7 +41,7 @@ pub struct Popup {
 impl Popup {
     /// Czy okienko ma własne pole, w którym się pisze.
     pub fn types(&self) -> bool {
-        matches!(self.kind, Kind::Panel { .. })
+        matches!(self.kind, Kind::Panel { .. } | Kind::Files(_))
     }
 
     pub fn is_select(&self) -> bool {
@@ -177,9 +180,7 @@ impl Browser {
     /// Pole okienka mogło się zmienić.
     pub fn typed_popup(&mut self) {
         self.stale[0] = true;
-        if let Some(Popup { kind: Kind::Panel { .. }, .. }) = &self.popup {
-            self.refresh_panel();
-        }
+        self.refresh_panel();
     }
 
     /// Wybiera pozycję: w bieżącej karcie albo w nowej, na wierzchu lub w tle.
@@ -195,6 +196,14 @@ impl Browser {
             }
             Some(Kind::Hints(list)) => &list[i].url,
             Some(Kind::Panel { sites, .. }) => &sites[i].url,
+            Some(Kind::Files(list)) => {
+                // Plików nie otwieramy: pobrany program mógłby się wtedy uruchomić.
+                if let Some(p) = list[i].path() {
+                    self.wants.push(Want::Copy(p.to_string_lossy().into_owned()));
+                    self.say("Skopiowano ścieżkę do pliku".into());
+                }
+                return;
+            }
             None => return,
         };
         let Some(url) = Url::parse(url) else { return };
@@ -219,10 +228,14 @@ impl Browser {
             }
             Kind::Panel { section, sites, .. } => {
                 let (section, url) = (*section, sites[i].url.clone());
-                match section {
-                    Section::Marks => self.store.mark(&url, None),
-                    Section::History => self.store.forget(&url),
-                }
+                if section == Section::Marks { self.store.mark(&url, None) } else { self.store.forget(&url) }
+                self.stale[1] = true;
+                self.refresh_panel();
+            }
+            Kind::Files(list) => {
+                let d = list[i].clone();
+                // Trwające pobieranie najpierw się przerywa, a dopiero następne kliknięcie zabiera je z listy.
+                if d.is_running() { d.cancel() } else { self.files.retain(|f| !Arc::ptr_eq(f, &d)) }
                 self.stale[1] = true;
                 self.refresh_panel();
             }
@@ -311,7 +324,12 @@ impl Browser {
 
     /// Otwiera panel na wybranej części, a otwarty już na niej zamyka.
     pub fn toggle_panel(&mut self, to: Section) {
-        if matches!(&self.popup, Some(Popup { kind: Kind::Panel { section, .. }, .. }) if *section == to) {
+        let now = match self.popup.as_ref().map(|p| &p.kind) {
+            Some(Kind::Panel { section, .. }) => Some(*section),
+            Some(Kind::Files(_)) => Some(Section::Files),
+            _ => None,
+        };
+        if now == Some(to) {
             return self.close_list();
         }
         self.open_panel(to);
@@ -322,8 +340,11 @@ impl Browser {
         if self.focus == Focus::Field {
             self.set_focus(Focus::Page);
         }
-        self.store.refresh_marks();
-        self.popup = Some(Popup { kind: Kind::Panel { section, sites: vec![], armed: None }, at: None, count: 0 });
+        if section == Section::Marks {
+            self.store.refresh_marks();
+        }
+        let kind = if section == Section::Files { Kind::Files(vec![]) } else { Kind::Panel { section, sites: vec![], armed: None } };
+        self.popup = Some(Popup { kind, at: None, count: 0 });
         self.refresh_panel();
         if let Some(l) = &mut self.list {
             l.page.focus_on("query");
@@ -331,17 +352,30 @@ impl Browser {
     }
 
     pub fn refresh_panel(&mut self) {
-        let Some(Popup { kind: Kind::Panel { section, armed, .. }, .. }) = &mut self.popup else { return };
-        let (section, armed) = (*section, armed.take());
+        let at = self.popup.as_ref().and_then(|p| p.at);
+        let (section, armed) = match self.popup.as_mut().map(|p| &mut p.kind) {
+            Some(Kind::Panel { section, armed, .. }) => (*section, armed.take()),
+            Some(Kind::Files(_)) => (Section::Files, None),
+            _ => return,
+        };
         let query = self.list.as_ref().map(|l| l.page.text_in("query")).unwrap_or_default();
         let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
         let fits = |s: &&Site| {
             let text = format!("{} {}", s.url, s.title).to_lowercase();
             words.iter().all(|w| text.contains(w))
         };
+        if section == Section::Files {
+            let files: Vec<_> = self.files.iter().filter(|d| words.iter().all(|w| d.name().to_lowercase().contains(w))).cloned().collect();
+            let lines: Vec<_> = files.iter().map(|d| describe(d)).collect();
+            let rows: Vec<Row> = lines.iter().map(|(title, under, part)| Row { title, under, part: *part, close: true, ..Row::default() }).collect();
+            let empty = if words.is_empty() { "Od uruchomienia programu nic nie pobrano." } else { "Nic nie pasuje." };
+            self.show_panel(section, &query, &rows, empty, &[], None, Kind::Files(files.clone()));
+            // Lista odświeża się w trakcie pobierania, więc wskazanie musi zostać.
+            return self.point_at(at.filter(|&i| i < files.len()));
+        }
         let sites: Vec<Site> = match section {
             Section::Marks => self.store.marks().iter().rev().filter(fits).take(ROWS).cloned().collect(),
-            Section::History => self.store.past().iter().filter(fits).take(ROWS).cloned().collect(),
+            _ => self.store.past().iter().filter(fits).take(ROWS).cloned().collect(),
         };
         let now = date::now() as i64;
         let local = |t: u64| t as i64 + system::time_offset(t as i64);
@@ -367,19 +401,39 @@ impl Browser {
         let empty = match (section, words.is_empty()) {
             (_, false) => "Nic nie pasuje.",
             (Section::Marks, _) => "Nie ma jeszcze zakładek. Dodaje je gwiazdka w pasku adresu albo Ctrl+D.",
-            (Section::History, _) => "Historia jest pusta.",
+            _ => "Historia jest pusta.",
         };
         let foot: &[(&str, &str, &str)] = match section {
             Section::Marks => &[],
-            Section::History => &[("wipe", "Wyczyść historię", "Usunąć całą historię?"), ("cookies", "Usuń ciasteczka", "Wylogować ze wszystkich stron?")],
+            _ => &[("wipe", "Wyczyść historię", "Usunąć całą historię?"), ("cookies", "Usuń ciasteczka", "Wylogować ze wszystkich stron?")],
         };
+        let kind = Kind::Panel { section, sites: sites.clone(), armed: armed.clone() };
+        self.show_panel(section, &query, &rows, empty, foot, armed.as_deref(), kind);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_panel(&mut self, section: Section, query: &str, rows: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>, kind: Kind) {
         let names: Vec<&str> = SECTIONS.iter().map(|s| s.1).collect();
         let at = SECTIONS.iter().position(|s| s.0 == section).unwrap_or(0);
-        let html = ui::panel(&names, at, &query, &rows, empty, foot, armed.as_deref());
+        let html = ui::panel(&names, at, query, rows, empty, foot, armed);
         let (top, size) = (self.top(), self.size);
         let w = 440.0f32.min(size.0);
         let rect = Rect::new((size.0 - w - 12.0).max(0.0), top, w, (size.1 - top - 12.0).clamp(1.0, 600.0));
-        let count = sites.len();
-        self.show_popup(Kind::Panel { section, sites, armed }, count, html, rect);
+        self.show_popup(kind, rows.len(), html, rect);
     }
+}
+
+/// Nazwa pobranego pliku, jego stan słowami i postęp.
+fn describe(d: &Download) -> (String, String, Option<f32>) {
+    let host = d.url.host.clone();
+    let from = if host.is_empty() { String::new() } else { format!(" · {host}") };
+    let (got, total) = d.progress();
+    let (text, part) = match (d.state(), total) {
+        (State::Running, Some(t)) => (format!("{} z {}", ui::size(got), ui::size(t)), Some(got as f32 / t.max(1) as f32)),
+        (State::Running, None) => (ui::size(got), Some(0.35)),
+        (State::Done, _) => (ui::size(got), None),
+        (State::Cancelled, _) => ("Przerwane".into(), None),
+        (State::Failed(e), _) => (format!("Nie udało się: {e}"), None),
+    };
+    (d.name(), text + &from, part.map(|p| p.min(1.0)))
 }

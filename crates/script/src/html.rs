@@ -566,6 +566,8 @@ pub(crate) fn before_click(vm: &mut Vm, path: &[NodeId]) -> Action {
             Some(_) => false,
             None => is_link(d, n) || d.is_html(n, "label") || d.is_html(n, "summary"),
         })
+        // Adres może dopisać dopiero nasłuch kliknięcia.
+        .or_else(|| path.iter().copied().find(|&n| d.is_html(n, "a")))
     });
     let Some(n) = found else { return Action::Nothing };
     let (kind, off) = w.doc(|d| (d.control(n), d.control(n).is_some() && d.is_disabled(n)));
@@ -654,6 +656,15 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         if href.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:")) {
             return scripts::run_url(vm, &href[11..]).map(drop);
         }
+        if href.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("blob:")) {
+            let arg = vm.string(href);
+            let (data, kind) = (crate::call_export(vm, "blobData", &[arg])?, crate::call_export(vm, "blobType", &[arg])?);
+            if let Some(data) = data.as_obj().and_then(|b| vm.bytes(b)).map(<[u8]>::to_vec) {
+                let kind = vm.to_text(kind)?;
+                w.host.borrow_mut().save(n, kind, data);
+            }
+            return Ok(());
+        }
         let here = w.host.borrow_mut().follow(n);
         if let Some(u) = here {
             let (f, u) = (chunks::export(vm, "navigate")?, vm.string(u.to_string()));
@@ -671,7 +682,7 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         }
         return Ok(());
     }
-    if let Some(c) = labeled(vm, n) {
+    if let Some(c) = labeled(vm, n).filter(|_| w.doc(|d| d.is_html(n, "label"))) {
         if trusted {
             focus_node(vm, c)?;
         }

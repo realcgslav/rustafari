@@ -6,16 +6,23 @@ use crate::{
     system::{self, Dirs},
     ui::{self, Look},
 };
-use rf_engine::{Act, Cursor, Done, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request};
+use rf_engine::{Act, Cursor, Done, Download, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request, State};
 use rf_net::Url;
 use rf_text::{Fonts, Spec};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// Po takim czasie karta w tle oddaje układ i obrazy.
 const SLEEP: Duration = Duration::from_secs(30);
 /// Karta w tle uruchamia zegary skryptów najwyżej tak często, a uśpiona wcale.
 const REST: Duration = Duration::from_secs(1);
 const BLINK: Duration = Duration::from_millis(530);
+/// Tak często odświeża się postęp pobierania.
+const STEP: Duration = Duration::from_millis(250);
+/// Tyle plików strona może pobrać, zanim użytkownik znów czegoś dotknie.
+const FILES: u32 = 10;
 const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
 
 struct Entry {
@@ -48,6 +55,8 @@ pub struct Tab {
     drawn: (Instant, Duration),
     /// Od kiedy strona jest wczytana.
     loaded: Option<Instant>,
+    /// Ile plików pobrała strona od ostatniego działania użytkownika.
+    files: u32,
 }
 
 impl Tab {
@@ -134,6 +143,12 @@ pub struct Browser {
     pub list: Option<Overlay>,
     pub popup: Option<Popup>,
     note: Option<Note>,
+    /// Pliki pobrane od startu programu, od najnowszego.
+    pub files: Vec<Arc<Download>>,
+    /// Kiedy odświeżyć postęp i ile pobrań wtedy trwało.
+    saving: Option<(Instant, usize)>,
+    /// Użytkownik już raz chciał zamknąć program w trakcie pobierania.
+    warned: bool,
     /// Czy nowa karta z odnośnika ma zostać w tle.
     aside: bool,
     frames: [Frame; 2],
@@ -193,6 +208,9 @@ impl Browser {
             list: None,
             popup: None,
             note: None,
+            files: vec![],
+            saving: None,
+            warned: false,
             aside: false,
             frames: Default::default(),
             before: None,
@@ -208,6 +226,9 @@ impl Browser {
             quit: false,
             covered: false,
         };
+        if let Some(d) = dirs.downloads {
+            b.loader.save_in(d);
+        }
         b.new_tab(None, true);
         b
     }
@@ -245,7 +266,7 @@ impl Browser {
 
     pub fn new_tab(&mut self, request: Option<Request>, show: bool) {
         self.turn += 1;
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None };
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0 };
         // Karta z odnośnika staje zaraz za tą, z której powstała.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
@@ -278,6 +299,9 @@ impl Browser {
     }
 
     fn close(&mut self, i: usize) {
+        if self.tabs.len() == 1 && !self.may_quit() {
+            return;
+        }
         let tab = self.tabs.remove(i);
         self.loader.cancel(tab.turn);
         tab.page.iter().for_each(|p| self.loader.cancel(p.id()));
@@ -410,9 +434,102 @@ impl Browser {
         self.stale[1] = true;
     }
 
+    // --- Pobieranie plików ---
+
+    /// Strona w karcie `i` zaczęła pobierać plik.
+    fn saved(&mut self, i: Option<usize>, d: Arc<Download>) {
+        if let Some(t) = i.map(|i| &mut self.tabs[i]) {
+            t.files += 1;
+            if t.files > FILES {
+                d.cancel();
+                return self.say("Strona próbuje pobrać za dużo plików".into());
+            }
+        }
+        self.say(format!("Pobieranie: {}", d.name()));
+        self.files.insert(0, d);
+        self.saving = Some((Instant::now(), self.running() + 1));
+        self.refresh_panel();
+        self.stale[1] = true;
+    }
+
+    fn running(&self) -> usize {
+        self.files.iter().filter(|d| d.is_running()).count()
+    }
+
+    /// Pokazuje postęp i koniec pobierania.
+    fn follow_files(&mut self, now: Instant) {
+        let Some((due, before)) = self.saving else { return };
+        let running = self.running();
+        if now < due && running == before {
+            return;
+        }
+        if running < before {
+            // Najświeższy z tych, które się skończyły, bo o nim użytkownik jeszcze nie wie.
+            let text = self.files.iter().find_map(|d| match d.state() {
+                State::Done => Some(format!("Pobrano: {}", d.name())),
+                State::Failed(e) => Some(format!("Nie udało się pobrać {}: {e}", d.name())),
+                _ => None,
+            });
+            text.into_iter().for_each(|t| self.say(t));
+        }
+        self.saving = (running > 0).then_some((now + STEP, running));
+        self.refresh_panel();
+        self.stale[1] = true;
+    }
+
+    /// Odpowiedź okazała się plikiem, więc karta zostaje przy tym, co pokazywała.
+    fn go_nowhere(&mut self, i: usize) {
+        self.turn += 1;
+        let (turn, alone) = (self.turn, self.tabs.len() == 1);
+        let t = &mut self.tabs[i];
+        t.pending = None;
+        match &mut t.page {
+            Some(p) => {
+                // Zaczęte przejście przerwało wczytywanie reszty strony.
+                p.stop();
+                t.turn = p.id();
+                if t.at > 0 && t.history[t.at - 1].doc == t.turn {
+                    t.history.remove(t.at);
+                    t.at -= 1;
+                } else {
+                    t.history[t.at] = Entry { request: p.url.clone().into(), scroll: p.scroll_y(), doc: t.turn };
+                }
+            }
+            None if !alone => {
+                // Karta otwarta tylko dla pliku znika, a wraca ta, z której powstała.
+                if i == self.at && i > 0 {
+                    self.switch(i - 1);
+                }
+                self.close(i);
+            }
+            None => {
+                t.history.clear();
+                (t.turn, t.at) = (turn, 0);
+            }
+        }
+        self.stale = [true; 2];
+    }
+
+    /// Czy można zamknąć program. Za pierwszym razem ostrzega, że przerwie to pobieranie.
+    pub fn may_quit(&mut self) -> bool {
+        if self.running() == 0 || std::mem::replace(&mut self.warned, true) {
+            return true;
+        }
+        self.say("Trwa pobieranie. Zamknij jeszcze raz, żeby je przerwać.".into());
+        false
+    }
+
     /// Przyjmuje wyniki pracy w tle.
     pub fn receive(&mut self) {
         while let Ok(e) = self.loader.events.try_recv() {
+            if let Done::Download(d) = e.done {
+                let i = self.tabs.iter().position(|t| t.turn == e.page || t.page.as_ref().is_some_and(|p| p.holds(e.page)));
+                self.saved(i, d);
+                if let Some(i) = i.filter(|&i| self.tabs[i].turn == e.page && self.tabs[i].pending.is_some()) {
+                    self.go_nowhere(i);
+                }
+                continue;
+            }
             // Strona dostaje też wyniki dla swoich ramek.
             let Some(i) = self.tabs.iter().position(|t| t.turn == e.page || t.pending.is_none() && t.page.as_ref().is_some_and(|p| p.holds(e.page))) else { continue };
             let t = &mut self.tabs[i];
@@ -544,6 +661,14 @@ impl Browser {
                     }
                 }
             }
+            Some(Act::Save { request, name, data }) => {
+                let from = self.tabs.get(i).and_then(|t| t.page.as_ref()).map(|p| p.url.scheme.clone());
+                if (data.is_some() || request.url.is_http() || request.url.scheme == "data" || Some(&request.url.scheme) == from.as_ref())
+                    && let Some(d) = self.loader.save(request, &name, data)
+                {
+                    self.saved(Some(i), d);
+                }
+            }
             Some(Act::Reload) => {
                 self.reload_in(i);
                 self.tabs[i].by_page = true;
@@ -632,6 +757,7 @@ impl Browser {
             loading: t.loading(),
             zoom: t.zoom,
             marked,
+            files: (!self.files.is_empty()).then(|| self.portion()),
             tabs: titles.iter().map(|(id, s)| (*id, s.as_str())).collect(),
             at: self.at,
         };
@@ -657,6 +783,7 @@ impl Browser {
             "next" => self.find_step(1),
             "close" => self.close_find(),
             "star" => self.star(),
+            "files" => self.toggle_panel(Section::Files),
             "books" => self.toggle_panel(Section::Marks),
             _ => {
                 if let Some(i) = id.strip_prefix('x').and_then(|s| tab(s, self)) {
@@ -666,6 +793,15 @@ impl Browser {
                 }
             }
         }
+    }
+
+    /// Jaka część trwających pobrań już jest. `None`, gdy nic nie trwa.
+    fn portion(&self) -> Option<f32> {
+        let all: Vec<_> = self.files.iter().filter(|d| d.is_running()).map(|d| d.progress()).collect();
+        let (got, total) = all.iter().fold((0, 0), |a, p| (a.0 + p.0, a.1 + p.1.unwrap_or(0)));
+        // Bez zapowiedzianej długości pasek stoi w miejscu, ale widać, że coś trwa.
+        let known = all.iter().all(|p| p.1.is_some()) && total > 0;
+        (!all.is_empty()).then(|| if known { (got as f32 / total as f32).min(1.0) } else { 0.35 })
     }
 
     /// Komunikat na dole okna.
@@ -831,6 +967,7 @@ impl Browser {
             }
         }
         self.grabbed = Some(l);
+        self.touch();
         let was_typing = self.focus == Focus::Field;
         match l {
             Layer::Page => self.set_focus(Focus::Page),
@@ -929,11 +1066,20 @@ impl Browser {
         }
     }
 
+    /// Działanie użytkownika odnawia limit pobrań strony i kasuje ostrzeżenie przed zamknięciem.
+    fn touch(&mut self) {
+        self.tab_mut().files = 0;
+        self.warned = false;
+    }
+
     // --- Klawiatura ---
 
     pub fn key(&mut self, key: Key) {
         self.typed = Instant::now();
         self.note = None;
+        if !(self.mods.ctrl && key == Key::Text("w".into())) {
+            self.touch();
+        }
         // Rozwinięta lista jest częścią strony i przejmuje całą klawiaturę, a inne okienka ustępują skrótom.
         if self.popup.as_ref().is_some_and(Popup::is_select) {
             self.popup_key(&key);
@@ -979,6 +1125,7 @@ impl Browser {
                 ("0", _) => self.zoom(0),
                 ("d", _) => self.star(),
                 ("o", true) => self.toggle_panel(Section::Marks),
+                ("j", _) => self.toggle_panel(Section::Files),
                 ("h", _) => self.toggle_panel(Section::History),
                 ("c" | "x", _) => {
                     let Some(p) = self.focused_page() else { return true };
@@ -1138,7 +1285,7 @@ impl Browser {
         let now = Instant::now();
         // Karta w tle nie rusza obrazem, więc budzi nas tylko ta, którą widać.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.next_blink(now), self.store.wake_at()].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0)].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -1158,6 +1305,7 @@ impl Browser {
     pub fn tick(&mut self, now: Instant) {
         self.sleep(now);
         self.store.tick(now, self.loader.client());
+        self.follow_files(now);
         // Gotowa strona jest już na ekranie, więc oddajemy to, co zajmowało samo wczytywanie.
         let t = &mut self.tabs[self.at];
         let ready = t.fresh && !t.loading() && !self.stale[0];
@@ -1331,6 +1479,18 @@ impl Browser {
 
     /// Zapisuje dane użytkownika przed końcem programu.
     pub fn finish(&mut self) {
+        // O najświeższych pobraniach okno mogło się jeszcze nie dowiedzieć.
+        while let Ok(e) = self.loader.events.try_recv() {
+            if let Done::Download(d) = e.done {
+                self.files.push(d);
+            }
+        }
+        self.files.iter().for_each(|d| d.cancel());
+        // Przerwane pobrania muszą jeszcze po sobie posprzątać.
+        let start = Instant::now();
+        while self.running() > 0 && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.store.finish(self.loader.client());
     }
 
@@ -1341,7 +1501,7 @@ impl Browser {
         let t = self.tab();
         let busy = t.page.as_ref().is_some_and(Page::fetching) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
         // Zegary i zapytania strony mogą nie mieć końca, więc czekamy na nie tylko chwilę.
-        !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
+        self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
     }
 
     /// Uruchamia kod na bieżącej stronie.

@@ -188,7 +188,11 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let b = &mut self.browser;
         match event {
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => {
+                if b.may_quit() {
+                    events.exit();
+                }
+            }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Occluded(on) => b.covered = on,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),

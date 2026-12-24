@@ -30,6 +30,9 @@ div#field { line-height: 32px; padding-right: 38px; overflow: hidden; white-spac
 input#field { border: 2px solid #1f7a4d; padding: 0 11px; outline: none; user-select: auto }
 #star { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center }
 #star:hover { background: #eceae6 }
+#files { position: relative }
+#all { position: absolute; left: 6px; right: 6px; bottom: 2px; height: 3px; border-radius: 2px; background: #dcd8d1; overflow: hidden }
+#part { height: 3px; background: #1f7a4d }
 .dim { color: #8b867e }
 #zoom { flex: none; height: 26px; line-height: 26px; padding: 0 9px; border-radius: 8px; font-size: 12px; background: #e6e3de }
 #load { position: absolute; left: 0; bottom: 0; height: 2px; width: 35%; background: #1f7a4d }
@@ -45,12 +48,16 @@ pub struct Look<'a> {
     pub zoom: f32,
     /// Czy strona jest w zakładkach. Pusta karta nie ma gwiazdki.
     pub marked: Option<bool>,
+    /// Czy coś pobrano, a w trakcie pobierania jaka część już jest.
+    pub files: Option<Option<f32>>,
     /// Numery i tytuły kart oraz pozycja bieżącej.
     pub tabs: Vec<(u64, &'a str)>,
     pub at: usize,
 }
 
 const MENU: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=currentColor stroke-width=1.6 stroke-linecap=round><path d='M3 5h12M3 9h12M3 13h12'/></svg>";
+
+const FILES: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=currentColor stroke-width=1.6 stroke-linecap=round stroke-linejoin=round><path d='M9 3v8M5.5 7.8L9 11.3l3.5-3.5M3.5 14.5h11'/></svg>";
 
 /// Gwiazdka zakładki, pusta albo pełna.
 fn star(on: bool) -> String {
@@ -84,13 +91,17 @@ pub fn bar(l: &Look) -> String {
         let star = l.marked.map(|on| format!("<div id=star>{}</div>", star(on))).unwrap_or_default();
         format!("<div id=field>{text}</div>{star}")
     };
+    let files = l.files.map(|part| {
+        let done = part.map(|p| format!("<div id=all><div id=part style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
+        button("files", &format!("{FILES}{done}"), true)
+    }).unwrap_or_default();
     format!(
         "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar>{}{}{}<div id=address>{field}</div>{}{}{}</div>{}",
         button("back", "←", l.back),
         button("forward", "→", l.forward),
         button("reload", if l.loading { "×" } else { "↻" }, true),
         if l.zoom == 1.0 { String::new() } else { format!("<div id=zoom>{:.0}%</div>", l.zoom * 100.0) },
-        button("books", MENU, true),
+        files + &button("books", MENU, true),
         if l.tabs.len() > 1 { "" } else { &plus },
         if l.loading { "<div id=load></div>" } else { "" }
     )
@@ -145,6 +156,8 @@ pub struct Row<'a> {
     pub under: &'a str,
     pub side: &'a str,
     pub star: bool,
+    /// Postęp pobierania od 0 do 1.
+    pub part: Option<f32>,
     /// Czy wiersz da się usunąć.
     pub close: bool,
 }
@@ -161,6 +174,7 @@ const ROWS: &str = "
 .v { flex: none; font-size: 12px; color: #8b867e; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .x { flex: none; width: 24px; height: 24px; border-radius: 6px; text-align: center; line-height: 23px; color: #8b867e }
 .x:hover { background: #dcd8d1; color: #24221f }
+.p { height: 4px; margin: 4px 0 2px; border-radius: 2px; background: #e6e3de; overflow: hidden } .q { height: 4px; background: #1f7a4d }
 .h { padding: 12px 10px 4px; font-size: 12px; font-weight: 600; color: #5d5850 }
 ";
 
@@ -170,8 +184,9 @@ fn rows(list: &[Row]) -> String {
         let under = if r.under.is_empty() { String::new() } else { format!("<div class=u>{}</div>", escape(r.under)) };
         let side = if r.side.is_empty() { String::new() } else { format!("<div class=v>{}</div>", escape(r.side)) };
         format!(
-            "{head}<div class=o id=o{i}><div class=main><div class=n>{}</div>{under}</div>{side}{}{}</div>",
+            "{head}<div class=o id=o{i}><div class=main><div class=n>{}</div>{under}{}</div>{side}{}{}</div>",
             escape(r.title),
+            r.part.map(|p| format!("<div class=p><div class=q style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default(),
             if r.star { star(true) } else { String::new() },
             if r.close { format!("<div class=x id=x{i}>×</div>") } else { String::new() }
         )
@@ -217,6 +232,18 @@ pub fn day(day: i64, today: i64) -> String {
         1 => "Wczoraj".into(),
         _ => format!("{d} {} {y}", MONTHS[m as usize - 1]),
     }
+}
+
+/// Rozmiar pliku w jednostkach dziesiętnych.
+pub fn size(bytes: u64) -> String {
+    let (mut v, mut unit) = (bytes as f64, "B");
+    for next in ["kB", "MB", "GB", "TB"] {
+        if v < 999.5 {
+            break;
+        }
+        (v, unit) = (v / 1000.0, next);
+    }
+    if unit == "B" || v >= 99.95 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}").replace('.', ",") }
 }
 
 /// Strona interfejsu z gotowego HTML.

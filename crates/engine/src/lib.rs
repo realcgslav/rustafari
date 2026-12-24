@@ -1,5 +1,6 @@
 //! Strona od adresu do obrazu: ładowanie, układ i malowanie.
 
+mod download;
 mod edit;
 mod events;
 mod find;
@@ -10,6 +11,7 @@ mod loader;
 mod page;
 mod text;
 
+pub use download::{Download, State};
 pub use form::urlencode;
 pub use input::{Act, Item, Key, Mods};
 pub use loader::{Done, Event, Loader};
