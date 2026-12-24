@@ -2,8 +2,8 @@
 //! so the menu always shows the shortcut that really works, and there is one place where each thing is done.
 
 use crate::{
-    browser::{Browser, Want},
-    popup::Kind,
+    browser::{Browser, Focus, Want},
+    popup::{Kind, Popup},
     ui,
 };
 use rf_engine::{Key, Mods, Rect, Request};
@@ -18,6 +18,7 @@ pub enum Do {
     /// Opens in a new tab, in front or in the background.
     Open(Url, bool),
     Copy(String),
+    PasteAndGo,
     /// Closes every tab but this one.
     CloseOthers(u64),
     Reload(u64),
@@ -81,7 +82,7 @@ impl Browser {
         let rows: Vec<(&str, &str)> = items.iter().map(|(label, act)| (label.as_str(), if let Do::Keys(k) = act { *k } else { "" })).collect();
         let html = ui::menu(&rows);
         let h = items.iter().map(|i| if i.1 == Do::Line { ui::RULE } else { ui::ITEM }).sum::<f32>() + 12.0;
-        let (w, h) = (272.0f32.min(size.0), h.min(size.1 - top));
+        let (w, h) = (256.0f32.min(size.0), h.min(size.1 - top));
         let rect = Rect::new(at.0.min(size.0 - w - 8.0).max(0.0), at.1.min(size.1 - h - 8.0).max(0.0), w, h);
         let count = items.len();
         self.show_popup(Kind::Menu(items), count, html, rect);
@@ -93,8 +94,9 @@ impl Browser {
             items.push(press("Reopen closed tab", "Ctrl+Shift+T"));
         }
         items.extend([line(), press("Bookmarks", "Ctrl+Shift+O"), press("History", "Ctrl+H"), press("Downloads", "Ctrl+J")]);
-        if self.page().is_some() {
-            items.extend([line(), press("Find on this page", "Ctrl+F"), press("Zoom in", "Ctrl++"), press("Zoom out", "Ctrl+-"), press("Actual size", "Ctrl+0")]);
+        if let Some(p) = self.page() {
+            let marked = self.store.starred(&p.url.to_string());
+            items.extend([line(), press(if marked { "Remove bookmark" } else { "Bookmark this page" }, "Ctrl+D"), press("Find on this page", "Ctrl+F"), press("Zoom in", "Ctrl++"), press("Zoom out", "Ctrl+-"), press("Actual size", "Ctrl+0")]);
         }
         items.extend([line(), press("Settings", "Ctrl+,"), press("Full screen", "F11"), press("Close window", "Ctrl+Q")]);
         self.open_menu(items, (self.size.0, self.top() + 4.0));
@@ -118,7 +120,11 @@ impl Browser {
     pub fn field_menu(&mut self) {
         let chosen = self.focused_page().is_some_and(|p| !p.selected_text().is_empty());
         let mut items = if chosen { vec![press("Cut", "Ctrl+X"), press("Copy", "Ctrl+C")] } else { vec![] };
-        items.extend([press("Paste", "Ctrl+V"), press("Select all", "Ctrl+A")]);
+        items.push(press("Paste", "Ctrl+V"));
+        if self.focus == Focus::Field && !self.popup.as_ref().is_some_and(Popup::types) {
+            items.push(("Paste and go".into(), Do::PasteAndGo));
+        }
+        items.push(press("Select all", "Ctrl+A"));
         self.open_menu(items, self.mouse);
     }
 
@@ -140,7 +146,7 @@ impl Browser {
         if self.can_go(1) {
             items.push(press("Forward", "Alt+Right"));
         }
-        items.extend([press("Reload", "Ctrl+R"), line(), press("Select all", "Ctrl+A"), press("Bookmark this page", "Ctrl+D"), ("Copy page address".into(), Do::Copy(url.to_string()))]);
+        items.extend([press("Reload", "Ctrl+R"), line(), press("Select all", "Ctrl+A"), press(if self.store.starred(&url.to_string()) { "Remove bookmark" } else { "Bookmark this page" }, "Ctrl+D"), ("Copy page address".into(), Do::Copy(url.to_string()))]);
         self.open_menu(items, self.mouse);
     }
 
@@ -162,6 +168,7 @@ impl Browser {
                 self.wants.push(Want::Copy(text));
                 self.say("Copied".into());
             }
+            Do::PasteAndGo => self.wants.push(Want::PasteAndGo),
             Do::CloseOthers(id) => self.close_others(id),
             Do::Reload(id) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.id == id) {

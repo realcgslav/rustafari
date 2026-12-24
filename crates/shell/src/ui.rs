@@ -1,77 +1,76 @@
 //! The browser's interface: ordinary HTML pages drawn by the same engine.
 //!
-//! One idea holds it together, taken from the logo: whatever is current is a lock, a solid ink pill. Red is kept for what
-//! is alive: the caret, loading, a running download, a bookmark. Something wrong is told by a sign and words, not by red alone.
+//! The page is what matters, so the interface takes one line: the tabs, and the active one is the address. What is current is
+//! told by a lighter surface and darker letters, never by a loud colour. Red has one meaning: something is on its way.
 
 use rf_engine::{Page, escape, urlencode};
 use rf_net::{Url, date};
 
-/// Height of the bar with the address and of the tab strip above it.
-pub const BAR: f32 = 48.0;
-pub const TABS: f32 = 38.0;
+/// Height of the bar.
+pub const BAR: f32 = 44.0;
+/// Where the tabs begin: after the margin and three buttons.
+pub const FIRST: f32 = 108.0;
+/// The space between tabs.
+pub const GAP: f32 = 4.0;
 /// Tabs are this wide, or narrower when they don't fit. Below `SLIM` there is only room for the icon.
-pub const TAB: f32 = 220.0;
-const SLIM: f32 = 76.0;
-/// What the tab strip needs besides the tabs.
-const STRIP: f32 = 104.0;
+const TAB: f32 = 240.0;
+const SLIM: f32 = 72.0;
+/// The active tab stays wide enough to tell the site.
+const SITE: f32 = 212.0;
+const LEAST: f32 = 24.0;
+/// Width of the address while it is being typed.
+pub const FIELD: f32 = 600.0;
 
-/// Colours and base styles of every interface page. All text pairs have a contrast of at least 4.5.
+/// The only place with colours, and what every interface page shares. Spaces are multiples of 4, corners are 8, or 14 around
+/// everything that floats, letters are 12, 13 and 15 pixels tall. All pairs of text and background have a contrast of at least 4.5.
+/// `fill` lies on anything, so it is transparent.
 const BASE: &str = "<!doctype html><style>
-:root { --ink: #161513; --paper: #f6f5f3; --card: #fff; --soft: #e8e5e0; --line: #dad6cf; --dim: #625d54; --off: #b9b4ab; --red: #ff3b2f; --alert: #c8261b }
-@media (prefers-color-scheme: dark) { :root { --ink: #f6f5f3; --paper: #1b1a18; --card: #262421; --soft: #35322e; --line: #45413c; --dim: #a9a49b; --off: #6b665e; --alert: #ff7468 } }
-* { box-sizing: border-box; user-select: none } body { margin: 0; font: 14px system-ui; color: var(--ink); background: var(--card) }
-svg { display: block; flex: none } input { user-select: auto; outline: none; color: var(--ink); caret-color: var(--red) }
+:root { --bar: #f1f1ef; --card: #fff; --tab: #fff; --on: #fff; --fill: #1c1c1b12; --press: #1c1c1b20; --line: #1c1c1b1c; --ink: #1c1c1b; --dim: #63635d; --off: #aeaea8; --ring: #85857e; --mark: #d3d3ce; --red: #ff3b2f; --alert: #c0271c }
+@media (prefers-color-scheme: dark) { :root { --bar: #1b1b1a; --card: #2b2b29; --tab: #353533; --on: #4b4b48; --fill: #ececea14; --press: #ececea24; --line: #ececea1c; --ink: #ececea; --dim: #a9a9a3; --off: #666661; --ring: #8d8d87; --mark: #5b5b57; --alert: #ff8378 } }
+* { box-sizing: border-box; user-select: none } body { margin: 0; font: 13px system-ui; color: var(--ink); background: var(--card) }
+svg { display: block; flex: none } input { user-select: auto; outline: none; color: var(--ink); caret-color: var(--ink) } input::placeholder { color: var(--dim) } input::selection { background: var(--mark); color: var(--ink) }
+.b { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
+.b:hover { background: var(--fill); color: var(--ink) } .b:active { background: var(--press) } .b.off { color: var(--off); background: none }
+.dim { color: var(--dim) }
 ";
 
 const CSS: &str = "
-body { background: var(--paper) }
-#tabs { height: 38px; display: flex; align-items: center; gap: 4px; padding: 4px 8px 0 }
-.t { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 5px; border-radius: 15px; color: var(--dim); font-size: 13px }
-.t:hover { background: var(--soft); color: var(--ink) }
-.t.on { background: var(--ink); color: var(--paper) }
-.name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.i { flex: none; width: 20px; height: 20px; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; text-transform: uppercase; background: var(--soft); color: var(--ink) }
-.i.pic { border-radius: 5px; background: none } .on .i.pic { background: #fff } .i img { width: 16px; height: 16px }
-.slim { justify-content: center; padding: 0 } .slim .name { display: none }
-.x { flex: none; width: 20px; height: 20px; border-radius: 10px; display: flex; align-items: center; justify-content: center }
-.x:hover { background: var(--line) } .on .x:hover { background: var(--dim) }
-#bar { position: relative; height: 48px; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line) }
-#bar.blank { border-color: transparent }
-.b { flex: none; width: 32px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center }
-.b:hover { background: var(--soft) } .b:active { background: var(--line) } .b.off { color: var(--off); background: none }
-#quit { flex: none; align-self: stretch; width: 44px; margin: 0 -8px 0 auto; display: flex; align-items: center; justify-content: center }
-#tabs #quit { margin-top: -4px }
-#quit div { width: 26px; height: 26px; border-radius: 13px; display: flex; align-items: center; justify-content: center; background: var(--soft) }
-#quit:hover div { background: var(--ink); color: var(--paper) }
-#address { flex: 1; min-width: 0; display: flex; position: relative; margin: 0 6px }
-#field { flex: 1; min-width: 0; height: 34px; border-radius: 17px; background: var(--card); border: 1px solid var(--line); padding: 0 15px; font: 14px system-ui }
-div#field { display: flex; align-items: center; padding-right: 38px; overflow: hidden; white-space: pre; cursor: text }
-div#field:hover { border-color: var(--off) }
-input#field { border: 2px solid var(--ink); padding: 0 14px }
-.url { min-width: 0; overflow: hidden; text-overflow: ellipsis }
-.title { flex: 1 1 0; min-width: 0; padding-left: 24px; text-align: right; overflow: hidden; text-overflow: ellipsis; color: var(--dim); font-size: 13px }
-#open { flex: none; display: flex; align-items: center; gap: 5px; margin: 0 9px 0 -9px; padding: 0 9px 0 7px; height: 22px; border-radius: 11px; background: var(--soft); font-size: 12px }
-#star { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
-#star:hover { background: var(--soft) }
-#files { position: relative }
-#all { position: absolute; left: 6px; right: 6px; bottom: 1px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden }
-#part { height: 3px; background: var(--red) }
-.dim { color: var(--dim) }
-#zoom { flex: none; height: 26px; line-height: 26px; padding: 0 10px; border-radius: 13px; font-size: 12px; background: var(--soft) }
-#load { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--red) }
+body { background: var(--bar) }
+#bar { position: relative; height: 44px; display: flex; align-items: center; padding: 0 6px }
+#nav { flex: none; width: 102px; display: flex } .blank #nav { visibility: hidden }
+#tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden }
+.t { position: relative; flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; color: var(--dim) }
+.t:hover { background: var(--fill); color: var(--ink) } .t.on { background: var(--tab); color: var(--ink); padding: 0 6px 0 0; gap: 0 }
+.field { flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; gap: 8px; padding-left: 8px }
+.name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis } .name .dim { margin-left: 8px }
+.i { flex: none; width: 16px; height: 16px; border-radius: 4px; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; text-transform: uppercase; background: var(--press); color: var(--ink) }
+.i.pic { background: none; color: inherit } .i img { width: 16px; height: 16px }
+.slim { justify-content: center; padding: 0 }
+.x { flex: none; width: 24px; height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
+.x:hover { background: var(--press); color: var(--ink) } .t:not(.on) .x { display: none; margin: 0 -4px } .t:not(.on):hover .x { display: flex }
+#star { display: none } .t:hover #star, #star.yes { display: flex } #star.yes { color: var(--ink) }
+#load { position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px } .part { height: 2px; border-radius: 1px; background: var(--red) }
+#quit { flex: none; align-self: stretch; display: flex; align-items: center; margin-right: -6px; padding-right: 6px } #quit:hover .b { background: var(--fill); color: var(--ink) }
+#files { position: relative } #all { position: absolute; left: 7px; right: 7px; bottom: 3px; height: 2px; border-radius: 1px; background: var(--line) }
+#zoom { flex: none; height: 32px; line-height: 32px; padding: 0 8px; border-radius: 8px; font-size: 12px; color: var(--dim) } #zoom:hover { background: var(--fill); color: var(--ink) }
+#address { position: absolute; top: 6px; height: 32px }
+#address svg { position: absolute; left: 8px; top: 8px; color: var(--dim) }
+#address input { width: 100%; height: 32px; border: 1px solid var(--ring); border-radius: 8px; background: var(--card); padding: 0 12px 0 31px; font: 13px system-ui }
 ";
 
 /// A drawing made of lines on a square of 16, in the colour of the text around it.
 fn icon(path: &str) -> String {
-    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill=none stroke=currentColor stroke-width=1.6 stroke-linecap=round stroke-linejoin=round><path d='{path}'/></svg>")
+    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill=none stroke=currentColor stroke-width=1.5 stroke-linecap=round stroke-linejoin=round><path d='{path}'/></svg>")
 }
 
-const BACK: &str = "M13 8H3.5M7.5 3.500L3 8l4.5 4.5";
-const FORWARD: &str = "M3 8h9.500M8.5 3.500L13 8l-4.5 4.5";
+const BACK: &str = "M9.8 3.500L5.300 8l4.5 4.5";
+const FORWARD: &str = "M6.2 3.500L10.700 8l-4.5 4.5";
 const RELOAD: &str = "M13 8a5 5 0 1 1-1.6-3.700L13 5.800M13 2.500v3.300H9.7";
-const CROSS: &str = "M4 4l8 8M12 4l-8 8";
-const PLUS: &str = "M8 3v10M3 8h10";
-const MENU: &str = "M2.5 4.500h11M2.5 8h11M2.5 11.500h11";
+const CROSS: &str = "M4.5 4.500l7 7M11.5 4.500l-7 7";
+const PLUS: &str = "M8 3.500v9M3.5 8h9";
+const MINUS: &str = "M3.5 8h9";
+const MOST: &str = "M4 4.500h8v7H4z";
+const MENU: &str = "M3 4.500h10M3 8h10M3 11.500h10";
 const DOWNLOAD: &str = "M8 2.500v7.500M4.7 7L8 10.3 11.3 7M3 13.500h10";
 const HIGHER: &str = "M8 13V3.500M4 7.200L8 3l4 4.2";
 const LOWER: &str = "M8 3v9.500M4 8.800L8 13l4-4.2";
@@ -83,12 +82,12 @@ pub const PAST: &str = "M8 14A6 6 0 1 1 8 2a6 6 0 0 1 0 12zM8 4.800V8l2.3 1.5";
 
 /// The bookmark star, empty or full.
 fn star(on: bool) -> String {
-    let (fill, stroke) = if on { ("#ff3b2f", "#ff3b2f") } else { ("none", "currentColor") };
-    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill='{fill}' stroke='{stroke}' stroke-width=1.3 stroke-linejoin=round><path d='M8 1.6l1.95 4.1 4.45.6-3.25 3.1.8 4.45L8 11.7l-3.95 2.15.8-4.45L1.6 6.3l4.45-.6z'/></svg>")
+    let fill = if on { "currentColor" } else { "none" };
+    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill={fill} stroke=currentColor stroke-width=1.3 stroke-linejoin=round><path d='M8 1.6l1.95 4.1 4.45.6-3.25 3.1.8 4.45L8 11.7l-3.95 2.15.8-4.45L1.6 6.3l4.45-.6z'/></svg>")
 }
 
 /// The lion's nose stands in for a tab's icon while its page loads.
-const NOSE: &str = "<svg width=14 height=14 viewBox='0 0 14 14'><path fill=#ff3b2f stroke=#ff3b2f stroke-width=2 stroke-linejoin=round d='M2.5 4.200h9L7 10z'/></svg>";
+const NOSE: &str = "<svg width=12 height=12 viewBox='0 0 14 14'><path fill=#ff3b2f stroke=#ff3b2f stroke-width=2 stroke-linejoin=round d='M2.5 4.200h9L7 10z'/></svg>";
 
 pub struct Tab<'a> {
     pub id: u64,
@@ -101,10 +100,9 @@ pub struct Tab<'a> {
 }
 
 pub struct Look<'a> {
-    /// An empty tab: the address field is on the start page and there is nowhere to go back to.
-    pub blank: bool,
+    /// Address of the active tab.
     pub url: &'a str,
-    /// Whether the address is being typed.
+    /// Whether the address is being typed. An empty tab has its field on the start page.
     pub typing: bool,
     pub back: bool,
     pub forward: bool,
@@ -118,93 +116,114 @@ pub struct Look<'a> {
     pub files: Option<Option<f32>>,
     pub tabs: Vec<Tab<'a>>,
     pub at: usize,
-    /// Width of one tab.
-    pub width: f32,
+    /// Width of a tab and of the active one.
+    pub widths: (f32, f32),
+    pub window: f32,
+    /// Whether the user's windows have buttons for minimizing and maximizing.
+    pub buttons: bool,
 }
 
-/// Width of one of `n` tabs in a window this wide.
-pub fn tab_width(n: usize, window: f32) -> f32 {
-    ((window - STRIP) / n as f32 - 4.0).clamp(12.0, TAB).floor()
+/// Width of one of `n` tabs and of the active one in a window this wide, where `extra` is taken by buttons that come and go.
+pub fn tab_widths(n: usize, window: f32, extra: f32) -> (f32, f32) {
+    // The new tab button, the menu, the closing of the window, margins, and a place to grab the window by.
+    let grab = if window > 700.0 { 48.0 } else { 0.0 };
+    let room = window - FIRST - 32.0 - 2.0 * GAP - 32.0 - 38.0 - extra - grab;
+    let same = (room / n as f32 - GAP).min(TAB).floor();
+    if same >= SITE || n == 1 {
+        return (same, same);
+    }
+    let others = n as f32 - 1.0;
+    let on = SITE.min(room - others * (LEAST + GAP)).max(88.0);
+    (((room - on) / others - GAP).max(LEAST).floor(), on.floor())
 }
 
-fn tab(t: &Tab, on: bool, width: f32) -> String {
+/// The site an address belongs to, as people say it: without `www.` and without the rest of the address.
+pub fn site(url: &str) -> Option<String> {
+    let u = Url::parse(url)?;
+    match &*u.scheme {
+        "http" | "https" => Some(u.authority().trim_start_matches("www.").to_owned()),
+        "file" => Some(u.path.rsplit('/').find(|p| !p.is_empty()).unwrap_or("/").to_owned()),
+        _ => None,
+    }
+}
+
+/// Whether anyone on the way can read what this page sends.
+fn open(url: &str) -> bool {
+    Url::parse(url).is_some_and(|u| u.scheme == "http" && !local(&u.host))
+}
+
+fn tab(t: &Tab, on: bool, l: &Look) -> String {
+    let width = if on { l.widths.1 } else { l.widths.0 };
     let sign = match t.icon {
-        _ if t.loading => format!("<div class=i>{NOSE}</div>"),
-        _ if t.blank => format!("<div class='i pic'>{}</div>", include_str!("../../../assets/logo/favicon.svg").replacen("<svg", "<svg width=20 height=20", 1)),
+        _ if t.loading => format!("<div class='i pic'>{NOSE}</div>"),
+        _ if t.blank => format!("<div class='i pic'>{}</div>", icon(SEARCH)),
         Some(src) => format!("<div class='i pic'><img src='{}'></div>", escape(src)),
         None => format!("<div class=i>{}</div>", escape(&t.host.chars().chain(t.title.chars()).next().unwrap_or('·').to_string())),
     };
-    let slim = width < SLIM;
-    // A narrow tab has no room for a cross that could be hit by accident; the middle button and Ctrl+W still close it.
-    let cross = if slim || width < 110.0 && !on { String::new() } else { format!("<div class=x id=x{}>{}</div>", t.id, icon(CROSS).replace("=16 ", "=12 ")) };
-    let class = format!("t{}{}", if on { " on" } else { "" }, if slim { " slim" } else { "" });
-    format!("<div class='{class}' id=t{} style='width: {width}px'>{sign}<div class=name>{}</div>{cross}</div>", t.id, escape(t.title))
+    let cross = format!("<div class=x id=x{}>{}</div>", t.id, icon(CROSS).replace("=16 ", "=14 "));
+    let head = |class: &str| format!("<div class='t{class}' id=t{} style='width: {width}px'>", t.id);
+    if !on {
+        // A narrow tab has no room for a cross that could be hit by accident; the middle button and Ctrl+W still close it.
+        return if width < SLIM { format!("{}{sign}</div>", head(" slim")) } else { format!("{}{sign}<div class=name>{}</div>{cross}</div>", head(""), escape(t.title)) };
+    }
+    if t.blank {
+        return format!("{}<div class=field>{sign}<div class=name>{}</div></div>{cross}</div>", head(" on"), escape(t.title));
+    }
+    // The site first, and after it what the page is about, or that the way to it is open to others. A scrap of a title tells nothing.
+    let room = |s: &str| width - 72.0 - 7.0 * s.chars().count() as f32 > 56.0;
+    let name = match site(l.url) {
+        Some(s) if open(l.url) => format!("{}<span class=dim>Not secure</span>", escape(&s)),
+        Some(s) if t.title != l.url && room(&s) => format!("{}<span class=dim>{}</span>", escape(&s), escape(t.title)),
+        Some(s) => escape(&s),
+        None => escape(t.title),
+    };
+    let sign = if open(l.url) && !t.loading { icon(WARNING) } else { sign };
+    let star = l.marked.filter(|_| width >= SITE).map(|on| format!("<div class='x{}' id=star>{}</div>", if on { " yes" } else { "" }, star(on).replace("=16 ", "=14 "))).unwrap_or_default();
+    let load = l.loading.map(|p| format!("<div id=load><div class=part style='width: {:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
+    // While the address is being typed, the field with this name is another one.
+    let field = if l.typing { "field" } else { "field id=field" };
+    format!("{}<div class={field}>{sign}<div class=name>{name}</div></div>{star}{cross}{load}</div>", head(" on"))
 }
 
 pub fn bar(l: &Look) -> String {
     let button = |id: &str, sign: &str, on: bool| format!("<div class='b{}' id={id}>{}</div>", if on { "" } else { " off" }, icon(sign));
-    let plus = button("new", PLUS, true);
-    // Closes the window. It reaches into the corner, so a maximized window closes without aiming.
-    let quit = format!("<div id=quit><div>{}</div></div>", icon(CROSS).replace("1.6", "1.8"));
-    // A single tab needs no strip, so the page gets its place.
-    let strip = l.tabs.len() > 1;
-    let tabs = if strip {
-        let all: String = l.tabs.iter().enumerate().map(|(i, t)| tab(t, i == l.at, l.width)).collect();
-        format!("<div id=tabs>{all}{plus}{quit}</div>")
+    let blank = l.tabs[l.at].blank;
+    // A new window has only its start page, and nothing to say about it.
+    let tabs = if blank && l.tabs.len() == 1 { String::new() } else { l.tabs.iter().enumerate().map(|(i, t)| tab(t, i == l.at, l)).collect::<String>() + &button("new", PLUS, true) };
+    let field = if l.typing && !blank {
+        // The address opens where it stood, over the other tabs, so nothing moves.
+        let wide = FIELD.min(l.window - 12.0);
+        let x = (FIRST + l.at as f32 * (l.widths.0 + GAP)).min(l.window - wide - 6.0);
+        format!("<div id=address style='left: {x}px; width: {wide}px'><input id=field value='{}'>{}</div>", escape(l.url), icon(SEARCH))
     } else {
         String::new()
-    };
-    let field = if l.blank {
-        String::new()
-    } else if l.typing {
-        format!("<input id=field value='{}'>", escape(l.url))
-    } else {
-        // The server's name stands out, because it says where we are.
-        let site = Url::parse(l.url).filter(Url::is_http);
-        let host = site.as_ref().map(Url::authority);
-        let text = match host.as_ref().and_then(|h| l.url.split_once("://")?.1.split_once(h.as_str()).map(|(_, b)| (h, b))) {
-            Some((h, b)) => format!("{}<span class=dim>{}</span>", escape(h), if b == "/" { String::new() } else { escape(b) }),
-            None if l.url.is_empty() => "<span class=dim>Search or enter address</span>".into(),
-            None => escape(l.url),
-        };
-        let open = site.filter(|u| u.scheme == "http" && !local(&u.host)).map(|_| format!("<div id=open>{}Not secure</div>", icon(WARNING))).unwrap_or_default();
-        let star = l.marked.map(|on| format!("<div id=star>{}</div>", star(on))).unwrap_or_default();
-        // Without the tab strip the page's title gets the room the address leaves.
-        let title = match &l.tabs[..] {
-            [t] if !l.url.is_empty() && t.title != l.url => format!("<div class=title>{}</div>", escape(t.title)),
-            _ => String::new(),
-        };
-        format!("<div id=field>{open}<div class=url>{text}</div>{title}</div>{star}")
     };
     let files = l.files.map(|part| {
-        let done = part.map(|p| format!("<div id=all><div id=part style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
+        let done = part.map(|p| format!("<div id=all><div class=part style='width: {:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
         format!("<div class=b id=files>{}{done}</div>", icon(DOWNLOAD))
     }).unwrap_or_default();
     format!(
-        "{BASE}{CSS}</style><body>{tabs}<div id=bar{}>{}<div id=address>{field}</div>{}{files}{}{}{}{}</div>",
-        if l.blank { " class=blank" } else { "" },
-        if l.blank {
-            String::new()
-        } else {
-            button("back", BACK, l.back) + &button("forward", FORWARD, l.forward) + &button("reload", if l.loading.is_some() { CROSS } else { RELOAD }, true)
-        },
+        "{BASE}{CSS}</style><body><div id=bar{}><div id=nav>{}{}{}</div><div id=tabs>{tabs}</div>{}{files}{}{}{}{field}</div>",
+        if blank { " class=blank" } else { "" },
+        button("back", BACK, l.back),
+        button("forward", FORWARD, l.forward),
+        button("reload", if l.loading.is_some() { CROSS } else { RELOAD }, true),
         l.zoom.map(|z| format!("<div id=zoom>{:.0}%</div>", z * 100.0)).unwrap_or_default(),
         button("books", MENU, true),
-        if strip { "" } else { &plus },
-        if strip { "" } else { &quit },
-        l.loading.map(|p| format!("<div id=load style='width:{:.0}%'></div>", p * 100.0)).unwrap_or_default()
+        if l.buttons { button("least", MINUS, true) + &button("most", MOST, true) } else { String::new() },
+        // The last one reaches into the corner, so a maximized window closes without aiming.
+        format_args!("<div id=quit>{}</div>", button("", CROSS, true).replacen(" id=", "", 1)),
     )
 }
 
-/// The start page: the lion, and under it the address field shaped like one of its locks.
+/// The start page: the lion and the address field under it.
 pub fn start() -> String {
     format!(
         "{BASE}
-        body {{ height: 100vh; background: var(--paper); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: min(44px, 5vh) }}
-        svg {{ height: min(260px, 36vh); margin-top: -6vh }}
-        #address {{ width: min(600px, 100% - 48px) }}
-        #field {{ display: block; width: 100%; height: 60px; border: 0; border-radius: 30px; padding: 0 28px; background: var(--ink); color: var(--paper); font: 20px system-ui; cursor: text }}
-        #field::placeholder {{ color: #a9a49b }} @media (prefers-color-scheme: dark) {{ #field::placeholder {{ color: #625d54 }} }}
+        body {{ height: 100vh; background: var(--bar); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 32px; padding-bottom: 14vh }}
+        svg {{ height: 72px }}
+        #address {{ width: min(560px, 100% - 48px) }}
+        #field {{ display: block; width: 100%; height: 44px; border: 1px solid var(--line); border-radius: 14px; padding: 0 16px; background: var(--card); font: 15px system-ui; cursor: text }}
         </style><body>{}<div id=address><input id=field placeholder='Search or enter address'></div>",
         mark()
     )
@@ -215,8 +234,8 @@ pub fn find(text: &str, (at, all): (usize, usize)) -> String {
     let count = if text.is_empty() { String::new() } else if all == 0 { "No matches".into() } else { format!("{at} of {all}") };
     format!(
         "{BASE}{POPUP}
-        body {{ height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 6px }}
-        #query {{ flex: 1; min-width: 0 }} #count {{ flex: none; min-width: 72px; text-align: right; padding: 0 8px; font-size: 12px; color: {} }}
+        body {{ height: 42px; display: flex; align-items: center; padding: 0 5px }}
+        #query {{ flex: 1; min-width: 0; border: 0; background: none; padding: 0 8px }} #count {{ flex: none; padding: 0 8px; font-size: 12px; color: {} }}
         </style><body><input id=query placeholder='Find on this page' value='{}'><div id=count>{count}</div><div class=b id=prev>{}</div><div class=b id=next>{}</div><div class=b id=close>{}</div>",
         if all == 0 { "var(--alert)" } else { "var(--dim)" },
         escape(text),
@@ -226,21 +245,28 @@ pub fn find(text: &str, (at, all): (usize, usize)) -> String {
     )
 }
 
-/// A short note over the page: the address of a link, or a message.
-pub fn bubble(text: &str) -> String {
-    format!("{BASE} body {{ height: 28px; line-height: 28px; padding: 0 12px; background: var(--ink); color: var(--paper); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }}</style><body>{}", escape(text))
+/// Height of a short note.
+pub const NOTE: f32 = 28.0;
+
+/// A short note over the page: the address of a link, the name of a button, or a message. `more` is quieter.
+pub fn bubble(text: &str, more: &str) -> String {
+    let more = if more.is_empty() { String::new() } else { format!("<span class=dim>{}</span>", escape(more)) };
+    format!("{BASE} html {{ border: 1px solid var(--line); border-radius: 8px }} body {{ height: 26px; line-height: 26px; padding: 0 9px; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }} .dim {{ margin-left: 8px }}</style><body>{}{more}", escape(text))
 }
 
-/// Corner radius of everything that floats over the page. The browser cuts the corners and casts the shadow.
+/// Corner radius of what floats over the page, and of small notes. The browser cuts the corners and casts the shadow.
 pub const ROUND: f32 = 14.0;
+pub const SMALL: f32 = 8.0;
 
 /// What popups have in common.
 const POPUP: &str = "
 html { border: 1px solid var(--line); border-radius: 14px }
-button { display: flex; align-items: center; gap: 6px; font: 13px system-ui; border: 0; border-radius: 15px; background: none; color: var(--dim); height: 30px; padding: 0 13px }
-button:hover { background: var(--soft); color: var(--ink) } button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px }
-.b { flex: none; width: 30px; height: 30px; border-radius: 15px; display: flex; align-items: center; justify-content: center } .b:hover { background: var(--soft) }
-#query, #hex { height: 32px; border: 1px solid var(--line); border-radius: 16px; padding: 0 13px; font: 14px system-ui; background: var(--paper) } #query:focus, #hex:focus { border: 2px solid var(--ink); padding: 0 12px }
+button { display: flex; align-items: center; gap: 6px; font: 13px system-ui; border: 0; border-radius: 8px; background: none; color: var(--ink); height: 32px; padding: 0 12px }
+button:hover { background: var(--fill) } button:active { background: var(--press) } button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px }
+#query, #hex { height: 32px; border: 1px solid transparent; border-radius: 8px; padding: 0 11px; font: 13px system-ui; background: var(--fill) } #hex:focus { border-color: var(--ring) }
+.c { flex: none; display: flex; align-items: center; padding: 2px; border-radius: 8px; background: var(--fill) } .c button { height: 28px; border-radius: 6px; justify-content: center; color: var(--dim) }
+.c button:hover { background: none; color: var(--ink) } .c .on, .c .on:hover { background: var(--on); color: var(--ink) }
+.plain { background: var(--fill) } .plain:hover { background: var(--press) } .sure, .sure:hover { background: var(--fill); color: var(--alert); font-weight: 500 }
 ";
 
 /// Height of a row of a drop-down list.
@@ -253,10 +279,10 @@ pub fn list(items: &[rf_engine::Item]) -> String {
         format!("<div id=o{i} class='o {class}'>{}</div>", escape(&o.label))
     };
     format!(
-        "{BASE}{POPUP} body {{ padding: 4px }}
-        .o {{ height: 28px; line-height: 28px; padding: 0 12px; border-radius: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }}
-        .o:hover {{ background: var(--soft) }} .o.on {{ background: var(--ink); color: var(--paper) }}
-        .o.d {{ color: var(--off); background: none }} .o.g {{ color: var(--dim); font-weight: 600; background: none }}
+        "{BASE}{POPUP} body {{ padding: 5px }}
+        .o {{ height: 28px; line-height: 28px; padding: 0 10px; border-radius: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }}
+        .o:hover, .o.on {{ background: var(--fill) }} .o.on {{ font-weight: 500 }}
+        .o.d {{ color: var(--off); background: none }} .o.g {{ color: var(--dim); font-size: 12px; font-weight: 500; background: none }}
         </style><body>{}",
         items.iter().enumerate().map(row).collect::<String>()
     )
@@ -269,12 +295,16 @@ pub struct Row<'a> {
     pub head: &'a str,
     pub title: &'a str,
     pub under: &'a str,
+    /// Quieter words right after the title.
+    pub after: &'a str,
     pub side: &'a str,
     /// A drawing before the title.
     pub sign: &'a str,
     pub star: bool,
     /// Progress of a download, from 0 to 1.
     pub part: Option<f32>,
+    /// Whether there is a file to show in its folder.
+    pub file: bool,
     /// Whether the row can be removed.
     pub close: bool,
 }
@@ -283,17 +313,16 @@ pub struct Row<'a> {
 pub const LINE: f32 = 36.0;
 
 const ROWS: &str = "
-.o { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px; border-radius: 18px }
-.o > svg { color: var(--dim) } .o:hover { background: var(--soft) }
-.o.on { background: var(--ink); color: var(--paper) } .o.on .u, .o.on .v, .o.on .x, .o.on > svg { color: inherit }
+.o { display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 0 10px; border-radius: 8px }
+.o > svg { color: var(--dim) } .o:hover, .o.on { background: var(--fill) }
 .main { flex: 1; min-width: 0 }
 .n, .u { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.u { font-size: 12px; color: var(--dim); line-height: 16px }
-.v { flex: none; font-size: 12px; color: var(--dim); max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.x { flex: none; width: 24px; height: 24px; border-radius: 12px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
-.x:hover { background: var(--line) } .on .x:hover { background: var(--dim) }
-.p { height: 4px; margin: 4px 0 2px; border-radius: 2px; background: var(--line); overflow: hidden } .q { height: 4px; background: var(--red) }
-.h { padding: 12px 12px 4px; font-size: 12px; font-weight: 600; color: var(--dim) }
+.u { font-size: 12px; color: var(--dim); line-height: 16px } .n .dim { margin-left: 8px }
+.v { flex: none; font-size: 12px; color: var(--dim) }
+.x { flex: none; width: 24px; height: 24px; margin-right: -4px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--dim); visibility: hidden }
+.o:hover .x, .on .x { visibility: visible } .x:hover { background: var(--press); color: var(--ink) }
+.p { height: 2px; margin: 5px 0 3px; border-radius: 1px; background: var(--line) } .q { height: 2px; border-radius: 1px; background: var(--red) }
+.h { padding: 12px 10px 4px; font-size: 12px; font-weight: 500; color: var(--dim) }
 ";
 
 fn rows(list: &[Row]) -> String {
@@ -301,13 +330,15 @@ fn rows(list: &[Row]) -> String {
         let head = if r.head.is_empty() { String::new() } else { format!("<div class=h>{}</div>", escape(r.head)) };
         let under = if r.under.is_empty() { String::new() } else { format!("<div class=u>{}</div>", escape(r.under)) };
         let side = if r.side.is_empty() { String::new() } else { format!("<div class=v>{}</div>", escape(r.side)) };
+        let after = if r.after.is_empty() { String::new() } else { format!("<span class=dim>{}</span>", escape(r.after)) };
         format!(
-            "{head}<div class=o id=o{i}>{}<div class=main><div class=n>{}</div>{under}{}</div>{side}{}{}</div>",
+            "{head}<div class=o id=o{i}>{}<div class=main><div class=n>{}{after}</div>{under}{}</div>{side}{}{}{}</div>",
             if r.sign.is_empty() { String::new() } else { icon(r.sign) },
             escape(r.title),
             r.part.map(|p| format!("<div class=p><div class=q style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default(),
-            if r.star { star(true) } else { String::new() },
-            if r.close { format!("<div class=x id=x{i}>{}</div>", icon(CROSS)) } else { String::new() }
+            if r.star { star(true).replace("=16 ", "=14 ") } else { String::new() },
+            if r.file { format!("<div class=x id=f{i}>{}</div>", icon(FOLDER).replace("=16 ", "=14 ")) } else { String::new() },
+            if r.close { format!("<div class=x id=x{i}>{}</div>", icon(CROSS).replace("=16 ", "=14 ")) } else { String::new() }
         )
     };
     list.iter().enumerate().map(row).collect()
@@ -324,12 +355,12 @@ pub fn calendar(title: &str, columns: usize, grid: &str, now: &str) -> String {
     format!(
         "{BASE}{POPUP}
         body {{ padding: 8px }}
-        #top {{ display: flex; align-items: center; height: 32px }} #title {{ flex: 1; text-align: center; font-weight: 600 }}
-        #grid {{ display: grid; grid-template-columns: repeat({columns}, 1fr); height: 234px }}
-        .w {{ text-align: center; font-size: 12px; color: var(--dim); line-height: 30px }}
-        .c {{ display: flex; align-items: center; justify-content: center; border-radius: 17px; border: 2px solid transparent }}
-        .c:hover {{ background: var(--soft) }} .out {{ color: var(--dim) }} .now {{ color: var(--alert); font-weight: 600 }} .off {{ color: var(--off); background: none }}
-        .c.at {{ border-color: var(--ink) }} .c.on {{ background: var(--ink); color: var(--paper) }} .c.on.at {{ border-color: var(--dim) }}
+        #top {{ display: flex; align-items: center; height: 32px }} #title {{ flex: 1; text-align: center; font-weight: 500 }}
+        #grid {{ display: grid; grid-template-columns: repeat({columns}, 1fr); grid-auto-rows: 1fr; height: 234px }}
+        .w {{ text-align: center; font-size: 12px; color: var(--dim); line-height: 32px }}
+        .d {{ display: flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid transparent }}
+        .d:hover {{ background: var(--fill) }} .out {{ color: var(--dim) }} .now {{ font-weight: 600; text-decoration: underline }} .off {{ color: var(--off); background: none }}
+        .d.on {{ background: var(--press); font-weight: 600 }} .d.at {{ border-color: var(--ring) }}
         #foot {{ display: flex; justify-content: space-between; margin-top: 4px }}
         </style><body><div id=top><div class=b id=prev>{}</div><div id=title>{title}</div><div class=b id=next>{}</div></div>
         <div id=grid>{grid}</div><div id=foot><button id=today>{now}</button><button id=clear>Clear</button></div>",
@@ -347,13 +378,13 @@ pub fn colors(now: &str) -> String {
     format!(
         "{BASE}{POPUP}
         body {{ padding: 10px 12px }}
-        label {{ display: flex; align-items: center; height: 30px }} span {{ width: 76px; font-size: 13px; color: var(--dim) }}
+        label {{ display: flex; align-items: center; height: 30px }} span {{ width: 76px; color: var(--dim) }}
         input[type=range] {{ appearance: none; flex: 1; min-width: 0; margin: 0; height: 16px; border-radius: 8px; accent-color: #fff; outline: 1px solid var(--line) }}
-        input[type=range]:focus-visible {{ outline: 2px solid var(--ink); outline-offset: 1px }}
+        input[type=range]:focus-visible {{ outline: 2px solid var(--ring); outline-offset: 1px }}
         #h {{ background: linear-gradient(to right, #f00, #ff0 16.7%, #0f0 33.3%, #0ff 50%, #00f 66.7%, #f0f 83.3%, #f00) }}
         #row {{ display: flex; align-items: center; gap: 8px; margin: 8px 0 }}
-        #now {{ width: 68px; height: 32px; border-radius: 16px; border: 1px solid var(--line) }} #hex {{ flex: 1; min-width: 0 }}
-        #all {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px }} .w {{ height: 22px; border-radius: 11px; border: 1px solid var(--line) }} .w:hover {{ border-color: var(--ink) }}
+        #now {{ width: 68px; height: 32px; border-radius: 8px; border: 1px solid var(--line) }} #hex {{ flex: 1; min-width: 0 }}
+        #all {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px }} .w {{ height: 22px; border-radius: 6px; border: 1px solid var(--line) }} .w:hover {{ border-color: var(--ring) }}
         </style><body>{}{}{}<div id=row><div id=now></div><input id=hex value='{now}'></div><div id=all>{swatches}</div>",
         slider("h", "Hue", 360),
         slider("s", "Saturation", 100),
@@ -363,7 +394,7 @@ pub fn colors(now: &str) -> String {
 
 /// Suggestions under the address field.
 pub fn hints(list: &[Row]) -> String {
-    format!("{BASE}{POPUP}{ROWS} body {{ padding: 5px }} .o {{ padding: 0 10px }}</style><body>{}", rows(list))
+    format!("{BASE}{POPUP}{ROWS} body {{ padding: 5px }}</style><body>{}", rows(list))
 }
 
 /// Height of a menu's row and of the line between its parts.
@@ -377,34 +408,33 @@ pub fn menu(items: &[(&str, &str)]) -> String {
         _ => format!("<div class=o id=o{i}><div class='main n'>{}</div><div class=v>{keys}</div></div>", escape(label)),
     };
     format!(
-        "{BASE}{POPUP}{ROWS} body {{ padding: 5px }} .o {{ min-height: 32px; border-radius: 16px }} .r {{ height: 1px; margin: 4px 12px; background: var(--line) }}</style><body>{}",
+        "{BASE}{POPUP}{ROWS} body {{ padding: 5px }} .o {{ min-height: 32px }} .r {{ height: 1px; margin: 4px 10px; background: var(--line) }}</style><body>{}",
         items.iter().enumerate().map(row).collect::<String>()
     )
 }
 
 /// The sign of a two-finger swipe that goes back or forward once the fingers lift.
 pub fn swipe(back: bool, ready: bool) -> String {
-    let colors = if ready { "background: var(--ink); color: var(--paper)" } else { "background: var(--card); color: var(--dim)" };
-    format!("{BASE} body {{ height: 48px; display: flex; align-items: center; justify-content: center; {colors} }}</style><body>{}", icon(if back { BACK } else { FORWARD }))
+    let color = if ready { "ink" } else { "off" };
+    format!("{BASE} body {{ height: 40px; display: flex; align-items: center; justify-content: center; color: var(--{color}) }}</style><body>{}", icon(if back { BACK } else { FORWARD }))
 }
 
 /// A panel with sections `names`. `foot` holds the buttons at the bottom: an identifier, a label and a question to ask first.
 #[allow(clippy::too_many_arguments)]
 pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>) -> String {
-    let tab = |(i, n): (usize, &&str)| format!("<button class='s{}' id=s{i}>{n}</button>", if i == at { " on" } else { "" });
-    let button = |(id, name, ask): &(&str, &str, &str)| if armed == Some(id) { format!("<button class=sure id={id}>{}{ask}</button>", icon(WARNING)) } else { format!("<button id={id}>{name}</button>") };
+    let tab = |(i, n): (usize, &&str)| format!("<button{} id=s{i}>{n}</button>", if i == at { " class=on" } else { "" });
+    let button = |(id, name, ask): &(&str, &str, &str)| if armed == Some(id) { format!("<button class=sure id={id}>{ask}</button>") } else { format!("<button id={id}>{name}</button>") };
     let body = if list.is_empty() { format!("<div id=none>{empty}</div>") } else { rows(list) };
     let foot: String = foot.iter().map(button).collect();
     format!(
         "{BASE}{POPUP}{ROWS}
         body {{ height: calc(100vh - 2px); display: flex; flex-direction: column }}
-        #names {{ flex: none; display: flex; gap: 2px; padding: 10px 10px 0 }} .s.on {{ background: var(--ink); color: var(--paper) }}
-        #query {{ flex: none; margin: 10px }}
-        #rows {{ flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px }} .o {{ min-height: 46px; border-radius: 23px; padding: 0 16px }}
-        #none {{ padding: 24px 14px; color: var(--dim); line-height: 20px }}
-        #foot {{ flex: none; display: flex; gap: 2px; padding: 7px 10px; border-top: 1px solid var(--line) }}
-        .sure {{ background: none; color: var(--alert); outline: 2px solid var(--alert); outline-offset: -2px; font-weight: 600 }} #ok {{ background: var(--ink); color: var(--paper) }}
-        </style><body><div id=names>{}</div><input id=query placeholder='{hint}' value='{}'><div id=rows>{body}</div>{}",
+        #names {{ margin: 11px 11px 0 }} #names button {{ flex: 1 }}
+        #query {{ flex: none; margin: 8px 11px }}
+        #rows {{ flex: 1; min-height: 0; overflow-y: auto; padding: 0 11px 11px }} .o {{ min-height: 44px }}
+        #none {{ padding: 24px 10px; color: var(--dim); line-height: 20px }}
+        #foot {{ flex: none; display: flex; gap: 4px; padding: 7px; border-top: 1px solid var(--line) }} #foot button {{ color: var(--dim) }} #foot .sure {{ color: var(--alert) }} #foot #ok {{ background: var(--fill); color: var(--ink) }}
+        </style><body><div id=names class=c>{}</div><input id=query placeholder='{hint}' value='{}'><div id=rows>{body}</div>{}",
         names.iter().enumerate().map(tab).collect::<String>(),
         escape(query),
         if foot.is_empty() { String::new() } else { format!("<div id=foot>{foot}</div>") }
@@ -422,42 +452,39 @@ pub struct Data {
     pub act: &'static str,
 }
 
-/// The sheet with settings. A choice is a groove with a lock in it, as everywhere: the solid pill is the current one.
+/// The sheet with settings. A choice is a groove, and the current one lies on top.
 #[allow(clippy::too_many_arguments)]
 pub fn settings(look: usize, engine: usize, restore: bool, zoom: f32, folder: &str, data: &[Data], armed: Option<&str>) -> String {
     let choice = |id: &str, names: &[&str], at: usize| {
         let one = |(i, n): (usize, &&str)| format!("<button id={id}{i}{}>{n}</button>", if i == at { " class=on" } else { "" });
         format!("<div class=c>{}</div>", names.iter().enumerate().map(one).collect::<String>())
     };
-    let row = |title: &str, now: &str, control: &str| format!("<div class=r><div class=l>{title}{}</div>{control}</div>", if now.is_empty() { String::new() } else { format!("<div class=u>{}</div>", escape(now)) });
+    let row = |title: &str, now: &str, control: &str| format!("<div class='r'><div class=l>{title}{}</div>{control}</div>", if now.is_empty() { String::new() } else { format!("<div class=u>{}</div>", escape(now)) });
     let engines: Vec<&str> = ENGINES.iter().map(|e| e.0).collect();
-    let steps = format!("<div class=c><button id=less aria-label=Smaller>{}</button><div id=size>{:.0}%</div><button id=more aria-label=Bigger>{}</button></div>", icon("M3.5 8h9"), zoom * 100.0, icon(PLUS));
+    let steps = format!("<div class=c><button id=less aria-label=Smaller>{}</button><div id=size>{:.0}%</div><button id=more aria-label=Bigger>{}</button></div>", icon(MINUS), zoom * 100.0, icon(PLUS));
     let clear = |d: &Data| {
         if armed == Some(d.id) {
             // The question stands where the button was, and the way out comes first.
-            return format!("<div class='r ask'><div class=l>{}<div class=u>{}</div></div><div class=c2><button id=keep>Keep</button><button class=sure id={}>{}</button></div></div>", d.title, escape(&d.ask), d.id, d.act);
+            return format!("<div class='r ask'><div class=l>{}<div class=u>{}</div></div><div class=c2><button class=plain id=keep>Keep</button><button class=sure id={}>{}</button></div></div>", d.title, escape(&d.ask), d.id, d.act);
         }
         row(d.title, &d.now, &format!("<button class=plain id={}>Delete…</button>", d.id))
     };
     format!(
         "{BASE}{POPUP}
-        body {{ height: calc(100vh - 2px); overflow-y: auto }} #all {{ padding: 20px 24px 14px }}
-        #top {{ display: flex; align-items: center; margin-bottom: 8px }} h1 {{ flex: 1; margin: 0; font-size: 20px; font-weight: 600 }} #done {{ width: 32px; height: 32px; padding: 0; justify-content: center; margin-right: -8px }}
-        .r {{ display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; min-height: 58px; padding: 10px 0; border-top: 1px solid var(--line) }} .r.first {{ border: 0 }}
-        .l {{ flex: 1; min-width: 130px; font-weight: 600 }} .u {{ font-weight: 400; font-size: 13px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere }}
-        .c {{ flex: none; display: flex; align-items: center; padding: 3px; border-radius: 18px; background: var(--soft) }} .c button:hover {{ background: var(--line) }}
-        .c .on, .c .on:hover {{ background: var(--ink); color: var(--paper) }} #size {{ width: 48px; text-align: center; font-size: 13px }} #less, #more {{ padding: 0; width: 30px; justify-content: center }}
-        .plain {{ background: var(--soft); color: var(--ink) }} .plain:hover {{ background: var(--line) }}
-        .ask {{ flex-direction: column; align-items: stretch }} .ask .u {{ color: var(--ink); font-size: 14px; line-height: 20px; margin-top: 2px }} .c2 {{ display: flex; justify-content: flex-end; gap: 6px }}
-        #keep {{ background: var(--ink); color: var(--paper) }} .sure {{ color: var(--alert); outline: 2px solid var(--alert); outline-offset: -2px; font-weight: 600 }}
+        body {{ height: calc(100vh - 2px); overflow-y: auto }} #all {{ padding: 15px 23px 15px }}
+        #top {{ display: flex; align-items: center; margin: 0 -8px 8px 0 }} h1 {{ flex: 1; margin: 0; font-size: 15px; font-weight: 600 }} #done {{ width: 32px; padding: 0; justify-content: center; color: var(--dim) }}
+        .r {{ display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; min-height: 48px; padding: 8px 0 }} .r.cut {{ border-top: 1px solid var(--line); margin-top: 8px; padding-top: 16px }}
+        .l {{ flex: 1; min-width: 130px }} .u {{ font-size: 12px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere }}
+        #size {{ width: 44px; text-align: center }} #less, #more {{ padding: 0; width: 28px }}
+        .ask {{ align-items: flex-end }} .c2 {{ flex: none; display: flex; gap: 8px; margin-left: auto }}
         </style><body><div id=all><div id=top><h1>Settings</h1><button id=done aria-label=Close>{}</button></div>{}{}{}{}{}{}</div>",
         icon(CROSS),
-        row("Appearance", "", &choice("look", &["System", "Light", "Dark"], look)).replacen("class=r", "class='r first'", 1),
+        row("Appearance", "", &choice("look", &["System", "Light", "Dark"], look)),
         row("Search with", "", &choice("engine", &engines, engine)),
         row("Start with", "", &choice("start", &["Start page", "Last tabs"], usize::from(restore))),
         row("Page zoom", "", &steps),
         row("Downloads", folder, "<button class=plain id=folder>Change…</button>"),
-        data.iter().map(clear).collect::<String>()
+        data.iter().map(clear).collect::<String>().replacen("class='r", "class='r cut", 1)
     )
 }
 
@@ -511,11 +538,11 @@ pub fn crashed(url: &Url) -> String {
 fn trouble(title: &str, text: &str, url: &Url, more: &str) -> String {
     format!(
         "{BASE}
-        body {{ background: var(--paper); padding: 16vh 24px 0; text-align: center; user-select: auto }} svg {{ margin: 0 auto 28px; height: 96px }}
-        h1 {{ font-size: 24px; font-weight: 600; margin: 0 0 8px }} p {{ margin: 0 auto 28px; max-width: 460px; font-size: 15px; line-height: 23px; color: var(--dim) }}
-        a {{ display: inline-block; margin: 0 4px; padding: 0 22px; line-height: 40px; border-radius: 20px; background: var(--ink); color: var(--paper); text-decoration: none }}
-        a.second {{ background: var(--soft); color: var(--ink) }} a:focus-visible {{ outline: 2px solid var(--ink); outline-offset: 2px }}
-        details {{ margin: 36px auto 0; max-width: 560px; font-size: 12px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere }} details * {{ user-select: text }} summary {{ cursor: pointer }}
+        body {{ background: var(--bar); padding: 20vh 24px 0; text-align: center; user-select: auto }} svg {{ margin: 0 auto 24px; height: 48px }}
+        h1 {{ font-size: 20px; font-weight: 600; margin: 0 0 8px }} p {{ margin: 0 auto 24px; max-width: 440px; font-size: 15px; line-height: 22px; color: var(--dim) }}
+        a {{ display: inline-block; margin: 0 4px; padding: 0 16px; line-height: 36px; border-radius: 8px; background: var(--press); color: var(--ink); text-decoration: none }}
+        a.second {{ background: none; color: var(--dim) }} a:hover {{ background: var(--press); color: var(--ink) }} a:focus-visible {{ outline: 2px solid var(--ring); outline-offset: 2px }}
+        details {{ margin: 32px auto 0; max-width: 560px; font-size: 12px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere }} details * {{ user-select: text }} summary {{ cursor: pointer }}
         </style><title>{title}</title><body>{}<h1>{title}</h1><p>{text}</p><a id=again href='{}'>Try again</a>{more}",
         mark(),
         escape(&url.to_string())
