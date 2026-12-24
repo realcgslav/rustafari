@@ -1583,6 +1583,43 @@ No frame had a missing picture. At 400 px a frame BBC used to miss some in about
 
 **What is left:** the slow frames are those where the display list is built again, because a lazy picture has other proportions than its attributes said (about 38 ms on Wikipedia). BBC below 1280 px, so also when zoomed in, is laid out 4,675 px wide: the `fr` columns of a grid grow to the natural size of its pictures. It was so before this work. Nothing here was measured against Chrome or Firefox.
 
+## 94. JavaScript: the garbage collector in steps, so that scripts stop for 4 ms and not for 57
+
+`--profile pomiar`, one computer shared with other work (load 8 to 20). Pauses are therefore given in the thread's own CPU time, which the system counts in steps of about 1 ms. "Before" is `main` at e07bd08 for the two portals, Speedometer and the program size. The other numbers were taken earlier, on the code of section 92.
+
+**Needless work first.** Every function noted the names of all scopes around it for `eval` and the debugger, and marking walked the whole chain again for each of them. On a YouTube video's page that was 422 million visits in one collection, and pauses of up to 655 ms. A scope now keeps the number of the collection that marked it: at most 75 ms, and 71 → 42 billion instructions for the page.
+
+**Then steps.** Marking runs in steps between which the script goes on. The trap for others is the write barrier: one forgotten place in hundreds, and a living object is freed. Here the barrier sits in the only function that gives write access to an entry of the heap (`Arena::index_mut`), so no write to an object, string or scope can miss it. Only what compiled code remembers for itself is outside of the heap, and its few places tell the collector by themselves. A marked entry that is written to loses its mark and is looked at again. The collection ends when the roots and everything that changed fit in one step. Sweeping is lazy, also in steps.
+
+| Consent dialog hidden by a local script, 10 screens scrolled, two runs each | before | after |
+|---|---:|---:|
+| wp.pl, longest stop | 57, 56 ms | 3.9, 4.0 ms |
+| wp.pl, all stops together | 241, 308 ms | 168, 168 ms |
+| gazeta.pl, longest stop | 31, 45 ms | 4.4, 3.0 ms |
+| gazeta.pl, all stops together | 557, 611 ms | 592, 593 ms |
+| gazeta.pl, stops over 16 ms by the clock | 21, 27 | 0, 0 |
+
+On other pages the longest stop is 2.4 to 2.9 ms (Onet, BBC, YouTube, react.dev, measured when the computer was less busy). With the load at 13 the clock showed up to 8.5 ms on wp.pl, waiting for a core included.
+
+| Cost, instructions in millions | before | after |
+|---|---:|---:|
+| Speedometer 3.1, one round (the score stays within its noise) | 58,266 | 58,521 (+0.4%) |
+| Our microbenchmarks | 42,199 | 43,346 (+2.7%) |
+| 1.2 million living objects, longest gap | 56 ms | 2.0 ms (node with a JIT: 55 ms) |
+| the same, instructions | 8,105 | 9,853 (+21%) |
+
+**Checked** by collecting in steps of every size at every possible moment, each time marking everything again at once and comparing. All of test262 ran that way: no living entry was missed, and one test more than usual ran out of time. To know that the check sees anything, the barrier and three of the notes for compiled code were removed one at a time: 40 to 1,780 tests noticed each.
+
+**What did not work:**
+
+- The first version emptied a `WeakMap` through the barrier at the very end of a collection. The map lost its own mark and was freed: `items.set is not a function` in the engine's CSSOM. The comparison didn't see it, because it ran *before* that point. It now runs after it, right before the first entry is freed.
+- `WeakRef.deref()` noted its object for the rest of the job every time, also the same one a million times. The old collector walked that list once in a collection, the new one in every step, and counted it as living memory: 913 MB in a process of 54, so the page's script was stopped for its memory. It is a set now. The tests in `dom/ranges` that showed it need 43 → 25 MB.
+- Small heaps reached the point at which marking stops waiting and does the rest at once: 9 ms on Onet. That point is now 16 MB of new memory at the earliest.
+
+**What got worse:** the instructions above. Peak or final memory is 3% larger on wp.pl and gazeta.pl (117 → 121 and 141 → 146 MB) and in Speedometer (142 → 147 MB), because what dies during marking waits for the next collection. The program grew by 65 KB (0.2%).
+
+**What is left:** wp.pl and gazeta.pl still stutter. Single jobs of their scripts take 0.6 to 3.8 s, and the collector was about 14% of that. Hidden classes are still swept at once, about 1 ms for 13 thousand of them. The estimate of living memory counts the contents of an array twice, so a page may hold about 256 MB in arrays instead of the 512 MB we meant.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
