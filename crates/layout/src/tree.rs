@@ -9,7 +9,7 @@ use rf_css::{
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::{HashMap, HashSet}, rc::Rc};
 
 pub type Id = usize;
 
@@ -202,6 +202,9 @@ pub struct Tree {
     pub columns: Vec<u32>,
     /// Rozmiar okna, dla którego powstał układ.
     pub viewport: (f32, f32),
+    /// Elementy, które przesuwają się za kotwicami, i te, które ukrywa `position-visibility`.
+    pub followers: HashMap<Id, crate::attach::Follow>,
+    pub unseen: HashSet<Id>,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.

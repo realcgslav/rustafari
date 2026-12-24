@@ -1,6 +1,7 @@
 //! Właściwości CSS. Tekst deklaracji zamieniamy wprost na wartość końcową w `Style`.
 
 use crate::{
+    anchor,
     counter::Numbering,
     color::{self, Color, Method, Paint, Raw, Space},
     font::{self, Feature, Tag},
@@ -61,7 +62,7 @@ keywords! {
         FlexStart = "flex-start", FlexEnd = "flex-end", SelfStart = "self-start", SelfEnd = "self-end",
         Left = "left", Right = "right", Baseline = "baseline", LastBaseline = "-rf-last-baseline",
         SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
-        Evenly = "space-evenly",
+        Evenly = "space-evenly", AnchorCenter = "anchor-center",
     }
     // Linia pod, nad lub przez tekst.
     LineStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" }
@@ -726,6 +727,16 @@ properties! { Rare, RARE
         shape_outside: Option<Rc<Outside>> = None, "shape-outside";
         shape_margin: Len = Len::ZERO, "shape-margin";
         shape_threshold: f32 = 0.0, "shape-image-threshold";
+        scrollbar_none: bool = false, "scrollbar-width";
+        anchor_name: List<Rc<str>> = None, "anchor-name";
+        anchor_scope: Option<Rc<anchor::Reach>> = None, "anchor-scope";
+        position_anchor: anchor::Target = anchor::Target::Normal, "position-anchor";
+        position_area: Option<anchor::Area> = None, "position-area";
+        position_visibility: anchor::Visibility = anchor::Visibility::INITIAL, "position-visibility";
+        try_fallbacks: List<anchor::Try> = None, "position-try-fallbacks";
+        try_order: anchor::Order = anchor::Order::Normal, "position-try-order";
+        /// Gotowe style miejsc zapasowych. Wylicza je kaskada.
+        options: List<Rc<Style>> = None, "-rf-position-options";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
         // Przesunięcie linii bazowej tekstu w górę, w ułamku wielkości pisma.
@@ -855,7 +866,8 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold);
+            let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), r.position_anchor.clone(), r.position_area, r.position_visibility, r.try_order, r.options.clone());
+            let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text, shape)
         };
@@ -912,6 +924,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("place-content", &["align-content", "justify-content"]),
     ("place-items", &["align-items", "justify-items"]),
     ("place-self", &["align-self", "justify-self"]),
+    ("position-try", &["position-try-order", "position-try-fallbacks"]),
     ("grid-row", &["grid-row-start", "grid-row-end"]),
     ("grid-column", &["grid-column-start", "grid-column-end"]),
     ("grid-area", &["grid-row", "grid-column"]),
@@ -1702,6 +1715,20 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "isolation" => set!(isolate = c.one_of(&[("auto", false), ("isolate", true)])),
         "clip-path" => set!(clip_path = clip_path(c)),
         "shape-outside" => set!(shape_outside = shape_outside(c)),
+        "scrollbar-width" => set!(scrollbar_none = c.one_of(&[("auto", false), ("thin", false), ("none", true)])),
+        "anchor-name" => set!(anchor_name = anchor::names(c)),
+        "anchor-scope" => set!(anchor_scope = anchor::reach(c)),
+        "position-anchor" => set!(position_anchor = anchor::target(c)),
+        "position-area" => set!(position_area = anchor::area(c)),
+        "position-visibility" => set!(position_visibility = anchor::visibility(c)),
+        "position-try-fallbacks" => set!(try_fallbacks = anchor::fallbacks(c)),
+        "position-try-order" => set!(try_order = anchor::order(c)),
+        "position-try" => {
+            let order = c.attempt(anchor::order).unwrap_or(anchor::Order::Normal);
+            let list = anchor::fallbacks(c)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.try_order, r.try_fallbacks) = (order, list);
+        }
         "shape-margin" => set!(shape_margin = positive(c)),
         "shape-image-threshold" => set!(shape_threshold = alpha(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
@@ -2994,7 +3021,8 @@ fn two_word_display(c: &mut Cur) -> Option<Display> {
         }
     }
     if words < 2 {
-        return None;
+        // Samo `flow` to zwykły blok.
+        return inner.filter(|&d| d == Display::Block);
     }
     Some(match (inner.unwrap_or(Display::Block), inline) {
         _ if item => Display::ListItem,

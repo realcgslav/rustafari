@@ -1072,7 +1072,7 @@ impl Layout<'_> {
     /// Czy pudełko jest obszarem odniesienia dla elementu.
     fn holds(&self, job: &Job, id: Id) -> bool {
         let style = &self.tree.boxes[job.id].style;
-        (self.tree.boxes[id].style.position == Position::Absolute || style.anchors_fixed()) && id != job.id && self.tree.descendants(job.id).contains(&id)
+        (self.tree.boxes[id].style.position == Position::Absolute || style.anchors_fixed()) && id != job.id && !self.waits(id) && self.tree.descendants(job.id).contains(&id)
     }
 
     /// Suma przesunięć `position: relative` na drodze od pudełka `top` do elementu `fixed`. Element `absolute` takich nie ma,

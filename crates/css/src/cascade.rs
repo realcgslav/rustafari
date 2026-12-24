@@ -1,6 +1,7 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    anchor::Try,
     animation,
     color::Color,
     counter::Counters,
@@ -179,6 +180,7 @@ struct Names {
     attr_values: bool,
 }
 
+#[derive(Clone, Copy)]
 struct Matched<'a> {
     name: &'a str,
     value: &'a str,
@@ -631,10 +633,46 @@ impl Cascade {
         for (src, ds, layer) in browser.iter().map(rule) {
             push(src, ds, true, layer);
         }
-        let s = self.apply_all(&decls, own, parent, container, quirks);
-        if !decls.iter().any(|d| animation::animated(d.name)) {
-            return s;
+        let mut s = self.apply_all(&decls, own, parent, container, quirks);
+        if decls.iter().any(|d| animation::animated(d.name)) {
+            let frames = self.last_frames(&s, &decls, normal);
+            if !frames.is_empty() {
+                splice(&mut decls, normal, frames);
+                s = self.apply_all(&decls, own, parent, container, quirks);
+            }
         }
+        if s.rare.try_fallbacks.is_some() && matches!(s.position, Position::Absolute | Position::Fixed) {
+            let options = self.options(&s, &decls, normal, |d| self.apply_all(d, own, parent, container, quirks));
+            Rc::make_mut(&mut s.rare).options = Some(options);
+        }
+        s
+    }
+
+    /// Style miejsc zapasowych. Deklaracje z `@position-try` wygrywają ze zwykłymi regułami.
+    fn options(&self, s: &Style, decls: &[Matched], normal: usize, apply: impl Fn(&[Matched]) -> Style) -> Rc<[Rc<Style>]> {
+        let one = |t: &Try| {
+            let mut new = match t {
+                Try::Rule(Some(name), _) => {
+                    let body = self.sheets.iter().rev().find_map(|s| s.place(name, self.viewport))?;
+                    let extra = sheet::declarations(body, 0);
+                    let mut all = decls.to_vec();
+                    splice(&mut all, normal, extra.iter().filter(|d| !d.important).map(|d| Matched { name: d.name.of(body), value: d.value.of(body), from: normal }).collect());
+                    apply(&all)
+                }
+                _ => s.clone(),
+            };
+            match t {
+                Try::Area(a) => Rc::make_mut(&mut new.rare).position_area = Some(*a),
+                Try::Rule(_, tactics) => tactics.iter().for_each(|&t| new.flip(t)),
+            }
+            Rc::make_mut(&mut new.rare).try_fallbacks = None;
+            Some(Rc::new(new))
+        };
+        s.rare.try_fallbacks.iter().flat_map(|l| l.iter()).filter_map(one).collect()
+    }
+
+    /// Deklaracje z końcowych klatek animacji.
+    fn last_frames<'a>(&'a self, s: &Style, decls: &[Matched], normal: usize) -> Vec<Matched<'a>> {
         // Końcowa klatka wygrywa ze zwykłymi regułami, ale nie z `!important`.
         let value = |d: &Matched| (d.name.to_owned(), substitute(d.value, &mut |n| s.var(n).cloned(), 0).unwrap_or_default());
         let settings: Vec<_> = decls.iter().filter(|d| animation::animated(d.name)).map(value).collect();
@@ -647,12 +685,7 @@ impl Cascade {
                 frames.extend(new.map(|d| Matched { name: d.name.of(text), value: d.value.of(text), from: normal }));
             }
         }
-        if frames.is_empty() {
-            return s;
-        }
-        decls[normal..].iter_mut().filter(|d| d.from >= normal).for_each(|d| d.from += frames.len());
-        decls.splice(normal..normal, frames);
-        self.apply_all(&decls, own, parent, container, quirks)
+        frames
     }
 
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
@@ -787,6 +820,12 @@ impl Cascade {
         finish(&mut s);
         s
     }
+}
+
+/// Wstawia deklaracje za pierwszymi `at`.
+fn splice<'a>(decls: &mut Vec<Matched<'a>>, at: usize, new: Vec<Matched<'a>>) {
+    decls[at..].iter_mut().filter(|d| d.from >= at).for_each(|d| d.from += new.len());
+    decls.splice(at..at, new);
 }
 
 /// Stare strony bez DOCTYPE piszą `width: 100` bez jednostki.

@@ -1,5 +1,6 @@
 //! CSS: arkusze, selektory, kaskada i wartości końcowe.
 
+pub mod anchor;
 mod animation;
 pub mod canon;
 pub mod cascade;

@@ -50,6 +50,7 @@ fn in_flow(a: Align) -> Align {
     match a {
         Align::FlowStart => Align::FlexStart,
         Align::FlowEnd => Align::FlexEnd,
+        Align::AnchorCenter => Align::Center,
         a => a,
     }
 }

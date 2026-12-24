@@ -172,7 +172,8 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
 pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     let Some(mut id) = [n].into_iter().chain(u.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n)) else { return false };
     // Porzucone pudełka zostają w tablicy. Gdy jest ich dużo, taniej ułożyć wszystko od nowa.
-    if tree.wasted > 1000 + tree.boxes.len() / 4 {
+    // Położenie kotwic zależy od całej strony.
+    if tree.wasted > 1000 + tree.boxes.len() / 4 || tree.boxes.iter().any(|b| b.style.attached() || b.style.rare.anchor_name.is_some()) {
         return false;
     }
     let parents = tree.parents();
@@ -307,7 +308,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     }
     // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
     l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
-    l.finish(new, (0.0, 0.0), area, false);
+    l.finish_all(new, (0.0, 0.0), area);
     l.restore();
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
         *c = new;

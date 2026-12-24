@@ -1,6 +1,7 @@
 //! Zapis wartości obliczonych jako tekst CSS, np. dla `getComputedStyle`.
 
 use crate::{
+    anchor::{Area, Axis, Edge, Extent, Order, Reach, Tactic, Target, Try, Want, Zone},
     color::{Color, Paint},
     counter::Numbering,
     style::*,
@@ -45,6 +46,34 @@ fn len(l: &Len) -> String {
             Calc::Max(v) => format!("max({})", join(v, len, ", ")),
             Calc::Sum(a, b) => format!("calc({} + {})", len(a), len(b)),
             Calc::Mul(a, k) => format!("calc({} * {})", len(a), number(*k)),
+            Calc::Anchor(r) => {
+                let part = |p: f32, own: bool| match p {
+                    0.0 => if own { "self-start" } else { "start" }.into(),
+                    1.0 => if own { "self-end" } else { "end" }.into(),
+                    0.5 => "center".into(),
+                    p => number(p * 100.0) + "%",
+                };
+                let (name, want) = match r.want {
+                    Want::Edge(e) => ("anchor", match e {
+                        Edge::Top => "top".into(),
+                        Edge::Right => "right".into(),
+                        Edge::Bottom => "bottom".into(),
+                        Edge::Left => "left".into(),
+                        Edge::Inside => "inside".into(),
+                        Edge::Outside => "outside".into(),
+                        Edge::Part(p, own) => part(p, own),
+                    }),
+                    Want::Extent(e) => ("anchor-size", match e {
+                        Extent::Same => String::new(),
+                        Extent::Width => "width".into(),
+                        Extent::Height => "height".into(),
+                        Extent::Flow(along, own) => format!("{}{}", if own { "self-" } else { "" }, if along { "inline" } else { "block" }),
+                    }),
+                };
+                let head: Vec<&str> = r.name.as_deref().into_iter().chain(Some(&*want)).filter(|s| !s.is_empty()).collect();
+                let tail = r.fallback.as_ref().map(len).unwrap_or_default();
+                format!("{name}({}{}{tail})", head.join(" "), if tail.is_empty() || head.is_empty() { "" } else { ", " })
+            }
         },
     }
 }
@@ -397,6 +426,31 @@ impl Style {
                 Some(Outside::Image(i)) => image(i),
                 Some(Outside::Shape(f, b)) => shape(f, b.map(|b| word(BgBox::TABLE, b)), "margin-box"),
             },
+            "scrollbar-width" => if s.rare.scrollbar_none { "none" } else { "auto" }.into(),
+            "anchor-name" => list(&s.rare.anchor_name, |n| n.to_string(), "none"),
+            "anchor-scope" => match s.rare.anchor_scope.as_deref() {
+                None => "none".into(),
+                Some(Reach::All) => "all".into(),
+                Some(Reach::Names(n)) => join(n, |n| n.to_string(), ", "),
+            },
+            "position-anchor" => match &s.rare.position_anchor {
+                Target::Normal => "normal".into(),
+                Target::None => "none".into(),
+                Target::Auto => "auto".into(),
+                Target::Name(n) => n.to_string(),
+            },
+            "position-area" => s.rare.position_area.map_or("none".into(), |a| area(&a)),
+            "position-try-order" => order(s.rare.try_order).into(),
+            "position-try-fallbacks" => list(&s.rare.try_fallbacks, fallback, "none"),
+            "position-try" => {
+                let (order, list) = (order(s.rare.try_order), get("position-try-fallbacks"));
+                if order == "normal" { list } else { format!("{order} {list}") }
+            }
+            "position-visibility" => {
+                let v = s.rare.position_visibility;
+                let words: Vec<&str> = [(v.anchor_valid, "anchors-valid"), (v.anchor_visible, "anchors-visible"), (v.no_overflow, "no-overflow")].iter().filter(|w| w.0).map(|w| w.1).collect();
+                if words.is_empty() { "always".into() } else { words.join(" ") }
+            }
             "shape-margin" => len(&s.rare.shape_margin),
             "shape-image-threshold" => number(s.rare.shape_threshold),
             "contain" if !s.rare.contain.any => "none".into(),
@@ -418,6 +472,73 @@ impl Style {
             "color-scheme" => kw(s.dark, "dark", "normal"),
             _ => return self.var(name).map(|v| v.trim().to_owned()),
         })
+    }
+}
+
+fn area(a: &Area) -> String {
+    let word = |z: &Zone, named: bool| {
+        if z.bands == (0, 2) {
+            return "span-all".into();
+        }
+        if z.bands == (1, 1) {
+            return "center".to_owned();
+        }
+        let (span, end) = (z.bands.0 != z.bands.1, z.bands.1 == 2);
+        let span = if span { "span-" } else { "" };
+        if !z.flow {
+            return format!("{span}{}", match (z.axis, end) {
+                (Axis::X, false) => "left",
+                (Axis::X, true) => "right",
+                (_, false) => "top",
+                (_, true) => "bottom",
+            });
+        }
+        let axis = match z.axis {
+            _ if !named => "",
+            Axis::X => "x-",
+            Axis::Y => "y-",
+            Axis::Inline => "inline-",
+            Axis::Block => "block-",
+        };
+        format!("{span}{}{axis}{}", if z.own { "self-" } else { "" }, if end { "end" } else { "start" })
+    };
+    // Kolejność: najpierw oś pozioma albo w poprzek wierszy.
+    let [a, b] = if matches!(a[0].axis, Axis::Y | Axis::Inline) { [a[1], a[0]] } else { *a };
+    let plain = |z: &Zone| !z.flow || z.bands == (0, 2) || z.bands == (1, 1);
+    let named = matches!(a.axis, Axis::X) || plain(&a) != plain(&b) || a.bands == (0, 2) || b.bands == (0, 2);
+    let (x, y) = (word(&a, named), word(&b, named));
+    if y == "span-all" && !plain(&a) || y == "span-all" && !a.flow && x != "span-all" && x != "center" || x == y && matches!(a.axis, Axis::Block) {
+        x
+    } else if x == "span-all" && y != "center" {
+        y
+    } else {
+        format!("{x} {y}")
+    }
+}
+
+fn order(o: Order) -> &'static str {
+    match o {
+        Order::Normal => "normal",
+        Order::Width => "most-width",
+        Order::Height => "most-height",
+        Order::Inline => "most-inline-size",
+        Order::Block => "most-block-size",
+    }
+}
+
+fn fallback(t: &Try) -> String {
+    match t {
+        Try::Area(a) => area(a),
+        Try::Rule(name, tactics) => {
+            let word = |t: &Tactic| match t {
+                Tactic::Block => "flip-block",
+                Tactic::Inline => "flip-inline",
+                Tactic::X => "flip-x",
+                Tactic::Y => "flip-y",
+                Tactic::Start => "flip-start",
+            };
+            name.as_deref().into_iter().chain(tactics.iter().map(word)).collect::<Vec<_>>().join(" ")
+        }
     }
 }
 

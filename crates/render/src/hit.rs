@@ -76,7 +76,8 @@ impl List {
                     if let Draw::Layer { matrix, fixed, .. } = &item.draw
                         && self.uncovered(item.clip, p)
                     {
-                        let base = if *fixed { screen } else { local(item.clip) };
+                        let t = self.clips[item.clip as usize].total;
+                        let base = if *fixed { (screen.0 - t.0, screen.1 - t.1) } else { local(item.clip) };
                         let inside = if *matrix == Plane::IDENTITY { Some(base) } else { matrix.invert().and_then(|m| m.apply(base)) };
                         best = inside.and_then(|q| self.hit_in(tree, i..end as usize, q, screen)).or(best);
                     }

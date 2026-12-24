@@ -248,6 +248,8 @@ fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Option<
                 return None;
             }
         }
+        // Zdarzenie mogło zmienić stronę tuż przed zdjęciem klasy.
+        p.update(size, fonts, Some(loader));
         p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame, None);
         loader.cancel(*turn);
     }

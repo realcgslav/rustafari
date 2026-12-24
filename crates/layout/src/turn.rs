@@ -90,9 +90,9 @@ impl Turn {
 }
 
 /// Położenie obszaru: obrót i przesunięcie.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Space {
-    turn: Turn,
+    pub turn: Turn,
     at: (f32, f32),
 }
 
@@ -275,7 +275,7 @@ fn table(s: &Style) -> (Style, Style) {
 }
 
 /// Styl z osiami obszaru, w którym leży pudełko.
-fn recast(s: &Style, mode: WritingMode) -> Style {
+pub(crate) fn recast(s: &Style, mode: WritingMode) -> Style {
     let t = Turn::of(mode);
     let mut out = s.clone();
     out.writing_mode = mode;
@@ -309,7 +309,7 @@ fn recast(s: &Style, mode: WritingMode) -> Style {
 /// Style sprzed zamiany osi. Po ułożeniu strony wracają do pudełek, bo malowanie potrzebuje prawdziwych.
 #[derive(Default)]
 pub(crate) struct Recast {
-    original: Vec<(Id, Rc<Style>)>,
+    pub original: HashMap<Id, Rc<Style>>,
     /// Zamienione style, wspólne dla pudełek, które dzieliły też oryginał.
     done: HashMap<(*const Style, WritingMode), Rc<Style>>,
     /// Miejsce wzdłuż wiersza dla elementu, który pisze w poprzek otoczenia, gdy otoczenie nie ma ustalonej wysokości.
@@ -358,7 +358,7 @@ impl Layout<'_> {
                 self.turned.room.insert(id, if inside.vertical() { room.1 } else { room.0 });
             }
         }
-        self.turned.original.push((id, style));
+        self.turned.original.insert(id, style);
         for i in 0..self.tree.boxes[id].children.len() {
             let c = self.tree.boxes[id].children[i];
             self.recast(c, inside, port, next);

@@ -1,5 +1,6 @@
 //! Układ strony: od DOM i stylów do pudełek z położeniem w pikselach CSS.
 
+mod attach;
 mod bidi;
 mod block;
 mod columns;
@@ -13,6 +14,7 @@ mod table;
 mod tree;
 mod turn;
 
+pub use attach::{Follow, ScrolledOf};
 pub use fragment::Piece;
 pub use block::symbol_size;
 pub use contour::{OutlineOf, Outlined};
@@ -33,11 +35,13 @@ pub fn containers(tree: &Tree) -> Containers {
 }
 
 /// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów, a `outline` kształty do omijania.
-pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf) -> Option<Tree> {
+/// `scrolled` mówi, o ile przewinięto element albo (`None`) całą stronę. Zależy od tego położenie względem kotwic.
+pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf) -> Option<Tree> {
     let viewport = cascade.viewport;
     let tree = tree::build(doc, cascade, state, natural)?;
     let mut l = block::Layout::new(tree, doc, fonts, outline, viewport);
     l.tree.viewport = viewport;
+    l.scrolled = scrolled;
     let turn = l.turn_page();
     l.merge_borders(0);
     let root = l.tree.root;
@@ -50,7 +54,7 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let w = l.clamp_width(root, w, viewport.0);
     l.layout_forced(root, viewport.0, Some(viewport.1), w, None);
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);
-    l.finish(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1), false);
+    l.finish_all(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1));
     l.restore();
     Some(l.tree)
 }

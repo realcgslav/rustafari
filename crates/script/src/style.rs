@@ -47,7 +47,8 @@ white-space-collapse widows width will-change word-break word-spacing word-wrap 
 -webkit-appearance -webkit-background-clip -webkit-box-align -webkit-box-direction -webkit-box-flex -webkit-box-orient -webkit-box-pack -webkit-box-shadow -webkit-font-smoothing -webkit-line-clamp \
 -webkit-mask -webkit-mask-image -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-tap-highlight-color -webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke \
 -webkit-text-stroke-color -webkit-text-stroke-width -webkit-transform -webkit-transform-origin -webkit-transition -webkit-animation -webkit-animation-name -webkit-user-select -webkit-user-drag \
--webkit-overflow-scrolling -webkit-filter -webkit-backdrop-filter -webkit-perspective -webkit-transform-style -webkit-backface-visibility -webkit-flex -webkit-border-radius -webkit-box-sizing";
+-webkit-overflow-scrolling -webkit-filter -webkit-backdrop-filter -webkit-perspective -webkit-transform-style -webkit-backface-visibility -webkit-flex -webkit-border-radius -webkit-box-sizing \
+anchor-name anchor-scope position-anchor position-area position-try position-try-order position-try-fallbacks position-visibility";
 
 fn known(name: &str) -> bool {
     static SET: OnceLock<HashSet<&str>> = OnceLock::new();

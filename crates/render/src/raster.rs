@@ -645,7 +645,7 @@ impl Lower<'_> {
                     }
                 }
                 Draw::Layer { end, matrix, origin, fixed, fx } => {
-                    let base = if *fixed { self.screen } else { *m };
+                    let base = if *fixed { moved(&self.screen, list.clips[item.clip as usize].total) } else { *m };
                     let full = mul(&base, &matrix.m);
                     let simple = matrix.flat() && full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[0] == full[3];
                     if fx.opacity <= 0.0 {

@@ -50,7 +50,7 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
     let on = State { hover: Some(x), ..off };
     FONTS.with(|fonts| {
         let mut c = cascade();
-        let mut tree = layout(&doc, &mut c, &off, fonts, &natural, &|_, _, _| None).unwrap();
+        let mut tree = layout(&doc, &mut c, &off, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0)).unwrap();
         let mut last = (vec![], true);
         // Tam i z powrotem, bo druga zmiana trafia już na podmienione pudełka.
         for (from, to) in [(off, on), (on, off), (off, on)] {
@@ -60,7 +60,7 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
             let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural, outline: &|_, _, _| None };
             let changes = restyle(&mut tree, &mut u, &nodes);
             let local = changes.iter().all(|ch| if let Change::Layout(n) = ch { relayout(&mut tree, &mut u, *n) } else { true });
-            let fresh = layout(&doc, &mut cascade(), &to, fonts, &natural, &|_, _, _| None).unwrap();
+            let fresh = layout(&doc, &mut cascade(), &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0)).unwrap();
             if !local {
                 tree = fresh;
             } else {

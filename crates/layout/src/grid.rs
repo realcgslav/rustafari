@@ -247,7 +247,7 @@ fn offset(free: f32, align: Align, margins: (bool, bool)) -> f32 {
         (true, false) => free.max(0.0),
         (false, true) => 0.0,
         _ => match align {
-            Align::Center => free / 2.0,
+            Align::Center | Align::AnchorCenter => free / 2.0,
             Align::SafeCenter => free.max(0.0) / 2.0,
             Align::SafeEnd => free.max(0.0),
             Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right | Align::LastBaseline | Align::FlowEnd => free,

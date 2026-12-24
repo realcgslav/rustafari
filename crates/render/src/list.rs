@@ -5,7 +5,7 @@ use crate::{
     figure::{box_shape, clip_path},
     hit::Target,
     path::Path,
-    scroll::{Clip, Motion, Scroll, Sticky, wide},
+    scroll::{Clip, Follower, Motion, Scroll, Sticky, wide},
     shape::{Rect, Shape},
     space::{self, Plane, Space, css_transform},
 };
@@ -256,6 +256,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
     b.prepare(root, (0, 0, 0), None, false, Rect::default(), NONE);
+    b.hold_anchors();
     b.context(root);
     b.list.items.shrink_to_fit();
     b.list
@@ -321,6 +322,14 @@ impl<'a> Builder<'a> {
             Position::Absolute => abs,
             Position::Sticky => self.sticky(id, flow, area),
             _ => flow,
+        };
+        let clip = if self.tree.unseen.contains(&id) { self.list.clip(Rect::NONE.into(), clip, Motion::None) } else { clip };
+        let clip = match self.tree.followers.get(&id) {
+            Some(&follow) => {
+                let follower = Follower { id, follow, with: vec![], own: vec![clip], page: 0.0 };
+                self.list.clip(Rect::ALL.into(), clip, Motion::Follow(Box::new(follower)))
+            }
+            None => clip,
         };
         let clip = match s.clip.filter(|_| !plain && matches!(s.position, Position::Absolute | Position::Fixed)) {
             Some([t, r, bottom, l]) => {
@@ -436,7 +445,7 @@ impl<'a> Builder<'a> {
                     _ => (0.0, 0.0),
                 };
                 // W zwykłym bloku prawy margines bywa pomijany, bo szerokość jest już wyznaczona.
-                let right = if matches!(b.kind, Kind::Flex | Kind::Grid) { c.margin.right } else { 0.0 };
+                let right = if matches!(b.kind, Kind::Flex | Kind::Grid) || c.style.width != Size::Auto { c.margin.right } else { 0.0 };
                 let left = if right != 0.0 { c.margin.left } else { 0.0 };
                 let r = Rect::new(c.x - dx, c.y - dy, c.w, c.h);
                 self.list.extend(inner, r.grow([c.margin.top + pad.top, right + pad.right, c.margin.bottom + pad.bottom, left + pad.left]));
@@ -474,6 +483,27 @@ impl<'a> Builder<'a> {
         self.held = held;
     }
 
+    /// Wpisuje obszary, które przesuwają kotwice. Są znane dopiero po przejściu całego drzewa.
+    fn hold_anchors(&mut self) {
+        if self.tree.followers.is_empty() {
+            return;
+        }
+        let parents = self.tree.parents();
+        let above = |id: Id| std::iter::successors(Some(id), |&i| Some(parents[i]).filter(|&p| p != i));
+        let layers = |b: &Self, id: Id| above(id).skip(1).filter(|&p| p != b.tree.root && b.layer(p)).map(|p| b.clip_of[p]).collect::<Vec<_>>();
+        // Czy element stoi w oknie i nie rusza się razem ze stroną.
+        let pinned = |b: &Self, id: Id| above(id).any(|p| b.tree.boxes[p].style.position == Position::Fixed && !b.anchored.contains(&p));
+        for i in 1..self.list.clips.len() {
+            let Motion::Follow(f) = &self.list.clips[i].motion else { continue };
+            let (id, anchor, own) = (f.id, f.follow.anchor, f.own[0]);
+            let with: Vec<u32> = [self.clip_of[anchor]].into_iter().chain(layers(self, anchor)).collect();
+            let own: Vec<u32> = [own].into_iter().chain(layers(self, id)).collect();
+            let page = f32::from(u8::from(pinned(self, id))) - f32::from(u8::from(pinned(self, anchor)));
+            let Motion::Follow(f) = &mut self.list.clips[i].motion else { continue };
+            (f.with, f.own, f.page) = (with, own, page);
+        }
+    }
+
     /// Czy element maluje się jako osobna grupa.
     fn layer(&self, id: Id) -> bool {
         let s = &self.tree.boxes[id].style;
@@ -489,8 +519,16 @@ impl<'a> Builder<'a> {
         let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
         let inset = [get(&s.top, size.1), get(&s.right, size.0), get(&s.bottom, size.1), get(&s.left, size.0)];
         let m = &b.margin;
+        // Wprost w przewijanym pudełku element może iść aż do końca jego treści.
+        let whole = match &self.list.clips[port as usize].motion {
+            Motion::Scroll(p) if self.tree.boxes[p.id].children.contains(&id) => {
+                let r = &self.list.clips[port as usize].shape.rect;
+                Some([area.y0 - r.y0 + m.top, r.x1 - area.x1 + m.right, r.y1 - area.y1 + m.bottom, area.x0 - r.x0 + m.left])
+            }
+            _ => None,
+        };
         let area = area.grow([-m.top, -m.right, -m.bottom, -m.left]);
-        self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: Rect::new(b.x, b.y, b.w, b.h), area, inset, port })))
+        self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: Rect::new(b.x, b.y, b.w, b.h), area, inset, port, whole })))
     }
 
     /// Kolumna i te, w których leży jej kontener.
@@ -543,7 +581,7 @@ impl<'a> Builder<'a> {
     fn thumbs(&mut self, id: Id) {
         let clip = if self.layer(id) && id != self.tree.root { 0 } else { self.clip_of[id] };
         let found = self.list.clips.iter().position(|c| matches!(&c.motion, Motion::Scroll(s) if s.id == id));
-        let Some(i) = found else { return };
+        let Some(i) = found.filter(|_| !self.tree.boxes[id].style.rare.scrollbar_none) else { return };
         for axis in 0..2 {
             let Motion::Scroll(s) = &self.list.clips[i].motion else { return };
             if [s.user.0, s.user.1][axis] && wide(self.list.room(i)[axis]) {

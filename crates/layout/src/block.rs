@@ -1,6 +1,7 @@
 //! Układ blokowy, elementy pływające, pozycjonowanie i wymiary wspólne dla wszystkich rodzajów układu.
 
 use crate::{
+    attach::{Later, Paths, ScrolledOf, Spot},
     contour::{Contour, OutlineOf},
     flex::distribute,
     inline::{Frag, Line, Pieces, spec},
@@ -57,6 +58,9 @@ pub struct Layout<'a> {
     /// Obszar pisma, w którym jest właśnie kończone pudełko. `None` to zwykłe pismo poziome.
     pub(crate) space: Option<Space>,
     pub(crate) grids: crate::grid::Grids,
+    pub(crate) scrolled: ScrolledOf<'a>,
+    pub(crate) later: Vec<Later>,
+    pub(crate) paths: Paths,
 }
 
 /// Początek i koniec w jednej osi. Brak wartości to krawędź kontenera.
@@ -75,7 +79,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default() }
     }
 }
 
@@ -1038,13 +1042,20 @@ impl Layout<'_> {
         // Element, którego obszar odniesienia leży w kolumnach, ułożyło już dzielenie.
         if self.tree.is_out_of_flow(id) && !self.flows.settled.contains_key(&id) {
             let area = if self.tree.boxes[id].style.position == Position::Fixed { self.fixed.unwrap_or_else(|| self.window()) } else { cb };
+            if self.waits(id) {
+                return self.postpone(id, parent, area, cb, positioned);
+            }
             self.layout_out_of_flow(id, parent, area, positioned);
+        } else {
             let b = &mut self.tree.boxes[id];
-            (b.x, b.y) = (b.x - parent.0, b.y - parent.1);
+            (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
         }
-        let b = &mut self.tree.boxes[id];
-        (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
-        let s = b.style.clone();
+        self.finish_placed(id, cb);
+    }
+
+    /// Reszta przebiegu dla pudełka, którego róg ma już współrzędne strony.
+    pub(crate) fn finish_placed(&mut self, id: Id, cb: (f32, f32, f32, f32)) {
+        let s = self.tree.boxes[id].style.clone();
         let shift = self.relative_shift(id, self.around);
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
@@ -1105,13 +1116,14 @@ impl Layout<'_> {
         let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| (a.area, parent));
         let anchor = anchor.or_else(|| self.grids.areas.get(&id).map(|a| (*a, (area.0, area.1))));
         let (in_cols, in_rows) = anchor.map_or((false, false), |(((l, r), (t, b)), _)| (l.or(r).is_some(), t.or(b).is_some()));
+        let bounds = area;
         let area = anchor.map_or(area, |(((l, r), (t, b)), at)| {
             let (x0, y0) = (l.map_or(area.0, |v| at.0 + v), t.map_or(area.1, |v| at.1 + v));
             let (x1, y1) = (r.map_or(area.0 + area.2, |v| at.0 + v), b.map_or(area.1 + area.3, |v| at.1 + v));
             (x0, y0, x1 - x0, y1 - y0)
         });
         let pieces = self.anchors.get(&id).and_then(|a| self.tree.pieces.get(&a.owner)).filter(|_| !self.flows.inside).cloned().unwrap_or_default();
-        self.layout_absolute(id, area, |a: Option<&Anchor>, own, size, margin| {
+        let flow = move |a: Option<&Anchor>, own: (f32, f32), size: (f32, f32), margin: (f32, f32)| {
             let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
             let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
             let (x, w) = if in_cols { (area.0, area.2) } else { (x, w) };
@@ -1121,7 +1133,12 @@ impl Layout<'_> {
             let deep = at.1 - parent.1;
             let piece = pieces.iter().rev().find(|p| p.skip.1 <= deep + 0.5 && !in_rows);
             piece.map_or(at, |p| (at.0 + p.x, parent.1 + p.y + deep - p.skip.1))
-        });
+        };
+        if self.waits(id) {
+            self.attach(id, area, bounds, &flow);
+        } else {
+            self.layout_absolute(id, area, area, [None; 2], &flow);
+        }
     }
 
     /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`, i najbliższy taki element.
@@ -1215,7 +1232,8 @@ impl Layout<'_> {
     }
 
     /// `flow` podaje położenie na wypadek braku krawędzi: z kotwicy, własnego położenia, rozmiaru i marginesów.
-    fn layout_absolute(&mut self, id: Id, (cx, cy, cw, ch): (f32, f32, f32, f32), flow: impl Fn(Option<&Anchor>, (f32, f32), (f32, f32), (f32, f32)) -> (f32, f32)) {
+    /// `spots` to wyrównanie w obu osiach, a `bounds` granice, w których trzyma się wtedy element. Zwraca, czy się zmieścił.
+    pub(crate) fn layout_absolute(&mut self, id: Id, (cx, cy, cw, ch): (f32, f32, f32, f32), bounds: (f32, f32, f32, f32), spots: [Option<Spot>; 2], flow: &dyn Fn(Option<&Anchor>, (f32, f32), (f32, f32), (f32, f32)) -> (f32, f32)) -> bool {
         self.set_edges(id, cw);
         self.measure_turned(id, Some(ch));
         let s = self.tree.boxes[id].style.clone();
@@ -1227,7 +1245,7 @@ impl Layout<'_> {
         // Krawędzie rozciągają najpierw oś wierszy elementu, a drugą wyznaczają jego proporcje.
         let across = matches!(self.tree.boxes[id].kind, Kind::Turn(Turn { swap: true, .. }));
         let tall = match (top, bottom) {
-            (Some(t), Some(b)) if s.aspect_ratio.is_some() && !replaced && s.width == Size::Auto && s.height == Size::Auto && (across || left.is_none() || right.is_none()) => {
+            (Some(t), Some(b)) if s.aspect_ratio.is_some() && spots[1].is_none() && !replaced && s.width == Size::Auto && s.height == Size::Auto && (across || left.is_none() || right.is_none()) => {
                 Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch)))
             }
             _ => None,
@@ -1237,14 +1255,14 @@ impl Layout<'_> {
             _ if replaced => self.replaced_size(id, Some(cw), Some(ch)).0,
             (Some(w), ..) => w,
             // Tabela zawsze kurczy się do treści.
-            (None, Some(l), Some(r)) if self.tree.boxes[id].kind != Kind::Table => cw - l - r - margin.h(),
+            (None, Some(l), Some(r)) if self.tree.boxes[id].kind != Kind::Table && spots[0].is_none() => cw - l - r - margin.h(),
             _ => self.fit_content(id, cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.h()),
         };
         let w = if replaced { w } else { self.clamp_width(id, w, cw) };
         let h = match (self.specified_height(id, Some(ch)), top, bottom) {
             _ if replaced => None,
             _ if tall.is_some() => tall,
-            (None, Some(t), Some(b)) if s.aspect_ratio.is_none() => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
+            (None, Some(t), Some(b)) if s.aspect_ratio.is_none() && spots[1].is_none() => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
             _ => None,
         };
         self.layout(id, cw, Some(ch), w, h, None);
@@ -1259,12 +1277,23 @@ impl Layout<'_> {
             (None, Some(e)) => origin + area - e - size - m.1,
             (None, None) => fallback + m.0,
         };
+        let edges = (left.unwrap_or(0.0), right.unwrap_or(0.0));
         // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
         let left = left.filter(|_| !(s.rtl && right.is_some() && s.width != Size::Auto && !auto[1] && !auto[3]));
         let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
         let flow = (flow.0 - if self.from_right.contains(&id) { b.w + margin.h() } else { 0.0 }, flow.1);
-        let x = place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0);
-        let y = place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1);
+        let (whole_w, whole_h) = (b.w + margin.h(), b.h + margin.v());
+        let (x_room, y_room) = ((cx + edges.0, cx + cw - edges.1), (cy + top.unwrap_or(0.0), cy + ch - bottom.unwrap_or(0.0)));
+        let x = match spots[0] {
+            Some(s) => s.place(whole_w, x_room, (bounds.0, bounds.0 + bounds.2)) + margin.left,
+            None => place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0),
+        };
+        let y = match spots[1] {
+            Some(s) => s.place(whole_h, y_room, (bounds.1, bounds.1 + bounds.3)) + margin.top,
+            None => place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1),
+        };
         (b.x, b.y) = (x, y);
+        let holds = |at: f32, size: f32, room: (f32, f32)| at >= room.0 - 0.05 && at + size <= room.1 + 0.05;
+        holds(x - margin.left, whole_w, x_room) && holds(y - margin.top, whole_h, y_room)
     }
 }

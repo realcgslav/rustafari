@@ -1,6 +1,7 @@
 //! Czytanie wartości CSS: kursor po tokenach, długości i `calc()`.
 
 use crate::{
+    anchor::{self, Reference},
     color::Color,
     lexer::{Lexer, Token},
 };
@@ -72,6 +73,7 @@ pub enum Calc {
     Max(Vec<Len>),
     Sum(Len, Len),
     Mul(Len, f32),
+    Anchor(Reference),
 }
 
 impl Len {
@@ -94,6 +96,7 @@ impl Len {
                 Calc::Max(v) => v.iter().map(|l| l.resolve(base)).fold(f32::NEG_INFINITY, f32::max),
                 Calc::Sum(a, b) => a.resolve(base) + b.resolve(base),
                 Calc::Mul(a, k) => a.resolve(base) * k,
+                Calc::Anchor(r) => r.fallback.as_ref().map_or(0.0, |l| l.resolve(base)),
             },
         }
     }
@@ -125,7 +128,7 @@ impl Len {
         }
     }
 
-    fn mul(self, k: f32) -> Len {
+    pub(crate) fn mul(self, k: f32) -> Len {
         match self {
             Len::Linear { px, pct } => Len::Linear { px: px * k, pct: pct * k },
             l => Len::Calc(Rc::new(Calc::Mul(l, k))),
@@ -393,6 +396,9 @@ impl<'a> Cur<'a> {
         }
         let (name, mut args) = self.function()?;
         let name = name.to_ascii_lowercase();
+        if name == "anchor" || name == "anchor-size" {
+            return anchor::reference(name != "anchor", &mut args).map(|r| Math::Len(Len::Calc(Rc::new(Calc::Anchor(r)))));
+        }
         let step = if name == "round" { args.one_of(&[("nearest", 0), ("up", 1), ("down", 2), ("to-zero", 3)]) } else { None };
         args.comma();
         if name == "calc" || name == "-webkit-calc" {

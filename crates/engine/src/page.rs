@@ -523,6 +523,7 @@ impl Page {
                 self.show(n, fonts);
             }
             self.settle();
+            self.stale.clear();
             self.remark();
             self.updated();
         }
@@ -610,6 +611,8 @@ impl Page {
             }
             rf_render::outline(s, b, &image)
         };
+        let (offsets, window) = (&self.offsets, self.scroll);
+        let scrolled = |n: Option<NodeId>| n.map_or(window, |n| offsets.get(&n).copied().unwrap_or_default());
         // Zmiana wewnątrz rysunku dotyczy tylko jego sceny, bo jego części nie mają pudełek.
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
         let restyled: Vec<NodeId> = self.restyle.iter().copied().filter(|&n| !drawn(n)).collect();
@@ -629,7 +632,7 @@ impl Page {
         if partial.is_none() {
             drawings.clear();
         }
-        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline));
+        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled));
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
         for _ in 0..4 {
             let found = tree.as_ref().map(rf_layout::containers).unwrap_or_default();
@@ -642,7 +645,7 @@ impl Page {
             cascade.forget();
             // Stary układ oddaje pamięć, zanim powstanie nowy.
             drop(tree.take());
-            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline);
+            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled);
         }
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
@@ -773,14 +776,20 @@ impl Page {
 
     pub(crate) fn settle(&mut self) {
         let window = Rect::new(self.scroll.0, self.scroll.1, self.size.0, self.size.1);
-        if let Some((_, list)) = &mut self.view {
-            list.settle(&window);
+        if let Some((_, list)) = &mut self.view
+            && list.settle(&window)
+        {
+            // Po przewinięciu element z miejscami zapasowymi może potrzebować innego. Liczy się wtedy cały układ, ale style zostają.
+            self.stale.push(NodeId::ROOT);
         }
     }
 
     /// Suwaki okna: położenie w oknie strony dla osi poziomej i pionowej.
     pub(crate) fn bars(&self) -> [Option<Rect>; 2] {
-        let ([x, y], s) = (self.window_room(), self.size);
+        let ([mut x, mut y], s) = (self.window_room(), self.size);
+        if self.view.as_ref().is_some_and(|(t, _)| t.boxes[t.root].style.rare.scrollbar_none) {
+            (x, y) = ((0.0, 0.0), (0.0, 0.0));
+        }
         let x = wide(x).then(|| thumb(self.scroll.0, s.0, x)).map(|(a, l)| Rect::new(a, s.1 - 8.0, l, 5.0));
         let y = wide(y).then(|| thumb(self.scroll.1, s.1, y)).map(|(a, l)| Rect::new(s.0 - 8.0, a, 5.0, l));
         [x, y]

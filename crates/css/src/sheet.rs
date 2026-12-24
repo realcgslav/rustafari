@@ -80,6 +80,8 @@ pub struct Sheet {
     feature_values: Vec<(Span, Span)>,
     /// Nazwy, ciała i warunki reguł `@keyframes`.
     keyframes: Vec<(Span, Span, Option<u32>)>,
+    /// Tak samo dla `@position-try`.
+    places: Vec<(Span, Span, Option<u32>)>,
 }
 
 #[derive(Clone, Default)]
@@ -183,7 +185,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![] };
+            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![], places: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -357,6 +359,7 @@ impl Sheet {
             }
             ("font-feature-values", Some(body)) => self.feature_values.push((Span::new(prelude), Span::new(body))),
             ("keyframes" | "-webkit-keyframes", Some(body)) => self.keyframes.push((Span::new(prelude), Span::new(body), scope.condition)),
+            ("position-try", Some(body)) => self.places.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("counter-style", Some(body)) => self.counters.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
             _ => {}
@@ -386,6 +389,11 @@ impl Sheet {
     pub(crate) fn keyframes(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
         let named = |s: Span| s.of(&self.src).trim().trim_matches(['"', '\'']) == name;
         self.keyframes.iter().rfind(|k| named(k.0) && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
+    }
+
+    /// Ciało ostatniej obowiązującej reguły `@position-try` o tej nazwie.
+    pub(crate) fn place(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
+        self.places.iter().rfind(|k| k.0.of(&self.src).trim() == name && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
     }
 
     /// Nazwy i ciała obowiązujących reguł `@counter-style`.
