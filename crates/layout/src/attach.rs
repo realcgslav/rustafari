@@ -232,7 +232,7 @@ impl Layout<'_> {
                 return (sum.0 + window.0, sum.1 + window.1);
             };
             let b = &self.tree.boxes[p];
-            if let Some(n) = b.node.filter(|_| b.style.overflow_hidden() && p != page) {
+            if let Some(n) = b.node.filter(|_| b.style.scrolls() && p != page) {
                 let by = (self.scrolled)(Some(n));
                 sum = (sum.0 + by.0, sum.1 + by.1);
             }

@@ -347,7 +347,7 @@ impl Layout<'_> {
         if b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
             let fixed = |z: &Size| if let Size::Len(l) = z { l.resolve_opt(None) } else { None };
             let limit = |size: &Size, max: &Size, min: &Size, port: f32| fixed(size).or(fixed(max)).map_or(port, |v| v.max(fixed(min).unwrap_or(0.0)).min(port));
-            let scrolls = style.overflow_hidden() && style.overflow_x != Overflow::Clip;
+            let scrolls = style.scrolls();
             if scrolls {
                 // Liczy się tylko najbliższy przewijany przodek, a gdy nie ma ustalonego rozmiaru, to okno.
                 port = self.viewport;
@@ -479,8 +479,13 @@ impl Layout<'_> {
 
     /// Układa wnętrze elementu, który pisze w poprzek otoczenia. Powtórzone zlecenie nic nie kosztuje,
     /// bo inaczej każde zagnieżdżenie podwajałoby pracę.
-    fn lay_inner(&mut self, inner: Id, line: f32, height: Option<f32>) {
+    fn lay_inner(&mut self, id: Id, line: f32, height: Option<f32>) {
+        let inner = self.tree.boxes[id].children[0];
+        // `max-width` elementu to miejsce na wiersze jego wnętrza.
+        let limits = self.clamps(inner) && height.is_none();
+        let roof = if limits { self.border_size(id, &self.tree.boxes[id].style.max_width, None, false).map(|w| w - self.extra(id).0) } else { None };
         if self.turned.laid.insert(inner, (line, height)) != Some((line, height)) {
+            self.heights.roof = roof;
             self.layout_forced(inner, line, None, line, height);
         }
     }
@@ -507,12 +512,12 @@ impl Layout<'_> {
         // Szerokość wynikająca z treści nie jest podstawą procentów w jej środku.
         let b = &self.tree.boxes[id];
         if b.style.width != Size::Auto || b.item || self.tree.is_out_of_flow(id) {
-            self.lay_inner(inner, line, Some(width));
+            self.lay_inner(id, line, Some(width));
         } else {
-            self.lay_inner(inner, line, None);
+            self.lay_inner(id, line, None);
             let b = &self.tree.boxes[inner];
             if !matches!(b.kind, Kind::Block | Kind::Lines) && (b.h - width).abs() > 0.01 {
-                self.lay_inner(inner, line, Some(width));
+                self.lay_inner(id, line, Some(width));
             }
         }
         line
@@ -534,7 +539,7 @@ impl Layout<'_> {
         if self.turned_table(id) {
             line = line.max(self.min_content(inner));
         }
-        self.lay_inner(inner, line, None);
+        self.lay_inner(id, line, None);
         let b = &self.tree.boxes[id];
         let w = self.tree.boxes[inner].h + b.border.h() + b.padding.h();
         self.tree.boxes[id].intrinsic = Some((w, w));

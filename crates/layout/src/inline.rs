@@ -1017,6 +1017,16 @@ impl Layout<'_> {
         if !(balance || style.rare.wrap_style == WrapStyle::Pretty) || !wraps(style.white_space) || floats.next_edge(origin.1).is_some() {
             return NONE;
         }
+        // Przy `line-clamp` wyrównują się dopiero wiersze, które zostają, a w ostatnim trzeba zmieścić wielokropek.
+        let kept = match &mut self.clamp {
+            Some(c) if !c.even => {
+                c.uneven = true;
+                return NONE;
+            }
+            Some(c) => c.kept(),
+            None => None,
+        };
+        let reserve = kept.and(style.rare.block_ellipsis.as_deref()).map_or(0.0, |t| self.phrase(t, &style, style.rtl).width());
         // Szerokość, odstęp na końcu i czy wolno złamać przed kawałkiem.
         let mut units: Vec<(f32, f32, bool)> = Vec::with_capacity(pieces.list.len());
         for (p, &can) in pieces.list.iter().zip(&pieces.breaks) {
@@ -1034,6 +1044,7 @@ impl Layout<'_> {
         }
         // Początki wierszy o szerokości `avail`, zwężonej od wiersza `from`. Nic, gdy jakieś słowo się nie mieści.
         let indent = style.text_indent.resolve(width);
+        // Z `line-clamp` ostatni wpis to początek ukrytej treści.
         let lines = |from: usize, limit: f32| -> Option<Vec<(usize, f32)>> {
             let mut out = vec![(0, 0.0)];
             let (mut x, mut last, mut i) = (indent, None, 0);
@@ -1042,10 +1053,14 @@ impl Layout<'_> {
                 if can && i > out.last()?.0 {
                     last = Some((i, x - units[i - 1].1));
                 }
-                if x + w - space > if out.len() > from { limit } else { width } + 0.01 {
+                let avail = if out.len() > from { limit } else { width } - if Some(out.len()) == kept { reserve } else { 0.0 };
+                if x + w - space > avail + 0.01 {
                     let (at, end) = last.take()?;
                     out.last_mut()?.1 = end;
                     out.push((at, 0.0));
+                    if kept.is_some_and(|k| out.len() > k) {
+                        break;
+                    }
                     (i, x) = (at, 0.0);
                     continue;
                 }
@@ -1063,7 +1078,7 @@ impl Layout<'_> {
             let (mut lo, mut hi) = (0.0, width);
             while hi - lo > 0.5 {
                 let mid = (lo + hi) / 2.0;
-                if lines(0, mid).is_some_and(|l| l.len() <= n) { hi = mid } else { lo = mid }
+                if lines(0, mid).is_some_and(|l| l.len() <= n && (kept != Some(n - 1) || l.last().map(|l| l.0) >= natural.last().map(|l| l.0))) { hi = mid } else { lo = mid }
             }
             return (0, hi);
         }
@@ -1362,7 +1377,7 @@ impl Layout<'_> {
                     // Bez wierszy w środku linią bazową jest dolny margines.
                     let block = bx.style.display == Display::InlineBlock;
                     let own = if block && matches!(bx.widget, Widget::None | Widget::Button) { self.last_line(*b, true).or(bx.baseline.filter(|_| bx.widget == Widget::Button)) } else { bx.baseline };
-                    let base = own.filter(|_| !block || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| {
+                    let base = own.filter(|_| !block || !bx.style.scrolls()).map_or(if centered { outer / 2.0 } else { outer }, |v| {
                         // Te kontrolki stoją na linii bazowej dolną krawędzią, a w kolumnie znaków stojących prosto środkiem.
                         let edge = matches!(bx.widget, Widget::Check { .. } | Widget::Range { .. } | Widget::Color(_));
                         over(&bx.margin) + if edge && centered { bx.h / 2.0 } else if edge || !flipped { v } else { bx.h - v }

@@ -24,7 +24,17 @@ pub(crate) struct Clamp {
     cut: Option<(usize, Option<usize>)>,
     /// Czy układanie minęło wybrany punkt.
     done: bool,
+    /// Czy wyrównywać wiersze (`text-wrap: balance`). Punkt ucięcia wybiera się bez tego. `uneven` mówi, że było co wyrównać.
+    pub even: bool,
+    pub uneven: bool,
     hidden: Vec<Id>,
+}
+
+impl Clamp {
+    /// Ile wierszy, które zaraz powstaną, zostanie razem z tym, który dostanie wielokropek.
+    pub fn kept(&self) -> Option<usize> {
+        self.cut?.1?.checked_sub(self.lines).filter(|n| *n > 0)
+    }
 }
 
 impl Layout<'_> {
@@ -67,29 +77,40 @@ impl Layout<'_> {
     pub(crate) fn layout_clamped(&mut self, id: Id, limit: Option<f32>, flow: &mut dyn FnMut(&mut Self) -> f32) -> f32 {
         self.tree.descendants(id).into_iter().for_each(|c| self.tree.boxes[c].clamped = false);
         let (most, auto) = self.tree.boxes[id].style.rare.max_lines;
-        let mut run = |l: &mut Self, cut| {
-            l.clamp = Some(Clamp { owner: id, cut, ..Clamp::default() });
+        let mut run = |l: &mut Self, cut, even| {
+            l.clamp = Some(Clamp { owner: id, cut, even, ..Clamp::default() });
             l.clamp_point();
             let height = flow(l);
             let c = l.clamp.take().unwrap_or_default();
             c.hidden.iter().for_each(|&h| l.tree.boxes[h].clamped = false);
             (height, c)
         };
-        let (height, all) = run(self, None);
+        let (height, all) = run(self, None, false);
         let points = all.points;
         let cut = |k: usize| (k, points[k].1.then_some(points[k].0));
+        let limit = limit.filter(|_| auto);
         let mut best = points.iter().position(|p| most > 0 && p.0 >= most as usize);
-        if let Some(limit) = limit.filter(|l| auto && height > l + 0.01) {
+        if let Some(limit) = limit.filter(|l| height > l + 0.01) {
             // Wysokość rośnie z każdym punktem, więc ostatni, przy którym treść się mieści, znajduje połowienie.
             let (mut low, mut high) = (0, best.map_or(points.len(), |b| b + 1));
             while high - low > 1 {
                 let mid = (low + high) / 2;
-                if run(self, Some(cut(mid))).0 <= limit + 0.01 { low = mid } else { high = mid }
+                if run(self, Some(cut(mid)), false).0 <= limit + 0.01 { low = mid } else { high = mid }
             }
             best = Some(low);
         }
-        let Some(k) = best else { return height };
-        let (height, last) = run(self, Some(cut(k)));
+        let (mut height, mut last) = if best.is_some() { run(self, best.map(cut), false) } else { (height, Clamp { uneven: all.uneven, ..Clamp::default() }) };
+        if last.uneven {
+            // Wyrównane wiersze bywają wyższe, więc czasem trzeba uciąć wcześniej.
+            loop {
+                (height, last) = run(self, best.map(cut), true);
+                let earlier = best.unwrap_or(points.len()).checked_sub(1);
+                if earlier.is_none() || limit.is_none_or(|l| height <= l + 0.01) {
+                    break;
+                }
+                best = earlier;
+            }
+        }
         for h in last.hidden {
             self.hide(h, false, false);
         }

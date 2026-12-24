@@ -1528,7 +1528,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
             (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (l, col, st, th);
         }
-        "text-overflow" => set!(ellipsis = if c.keyword("clip") { Some(None) } else if c.keyword("ellipsis") { Some(Some("…".into())) } else { c.string().map(|t| Some(t.as_ref().into())) }),
+        "text-overflow" => set!(ellipsis = if c.keyword("clip") { Some(None) } else if c.keyword("ellipsis") { Some(Some("…".into())) } else { one_line(c).map(|t| Some(t.into())) }),
         "line-clamp" => {
             let (mut lines, mut mark, mut carry) = (None, None, Continue::Collapse);
             if c.keyword("none") {
@@ -3278,7 +3278,11 @@ fn block_ellipsis(c: &mut Cur) -> Option<Option<Rc<str>>> {
     if let Some(word) = c.one_of(&[("no-ellipsis", None), ("ellipsis", Some("…"))]) {
         return Some(word.map(Rc::from));
     }
-    // Ciąg końców wiersza staje się jednym odstępem.
+    one_line(c).map(|t| (!t.is_empty()).then(|| t.into()))
+}
+
+/// Napis, w którym każdy ciąg końców wiersza staje się jednym odstępem.
+fn one_line(c: &mut Cur) -> Option<String> {
     let (mut out, mut broken) = (String::new(), false);
     for ch in c.string()?.chars() {
         let ends = matches!(ch, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
@@ -3287,7 +3291,7 @@ fn block_ellipsis(c: &mut Cur) -> Option<Option<Rc<str>>> {
         }
         broken = ends;
     }
-    Some((!out.is_empty()).then(|| out.into()))
+    Some(out)
 }
 
 /// `inline grid`, `block flow-root` i podobne zapisy z dwóch słów.

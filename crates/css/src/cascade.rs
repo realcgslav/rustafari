@@ -958,6 +958,11 @@ impl Style {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    /// Czy pudełko da się przewinąć, choćby tylko skryptem. `clip` samo przycina.
+    pub fn scrolls(&self) -> bool {
+        self.overflow_hidden() && self.overflow_x != Overflow::Clip && self.overflow_y != Overflow::Clip
+    }
+
     /// Wysokość linii w pikselach. `normal` podaje font.
     pub fn line_height_px(&self, normal: f32) -> f32 {
         match self.line_height {

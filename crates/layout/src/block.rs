@@ -222,7 +222,7 @@ impl Layout<'_> {
         let s = &b.style;
         !matches!(b.kind, Kind::Block | Kind::Lines)
             || b.item
-            || s.overflow_hidden() && id != self.tree.page()
+            || s.scrolls() && id != self.tree.page()
             || s.float != Float::None
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
@@ -253,7 +253,7 @@ impl Layout<'_> {
         let ratio = !matches!(kind, Kind::Replaced | Kind::Table) && self.tree.boxes[id].style.aspect_ratio.is_some_and(|r| r.value().is_some());
         if h.is_none() && ratio {
             let s = &self.tree.boxes[id].style;
-            grows = s.min_height == Size::Auto && !s.overflow_hidden();
+            grows = s.min_height == Size::Auto && !s.scrolls();
             h = self.ratio_height(id, w);
         }
         let mut h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
@@ -292,7 +292,7 @@ impl Layout<'_> {
             Kind::Table => self.layout_table(id, inner_w, inner_h),
             Kind::Turn(t) => self.layout_turned(id, t, inner_w, inner_h, base_h),
             Kind::Lines | Kind::Block if self.clamps(id) => {
-                let limit = h.unwrap_or_else(|| self.limit_height(id, f32::INFINITY, base_h, None)) - extra_v;
+                let limit = self.heights.roof.take().unwrap_or_else(|| h.unwrap_or_else(|| self.limit_height(id, f32::INFINITY, base_h, None)) - extra_v);
                 let lines = kind == Kind::Lines;
                 let content = self.layout_clamped(id, Some(limit).filter(|l| l.is_finite()), &mut |l| {
                     // Elementy pływające nie powiększają takiego pudełka.
@@ -368,7 +368,7 @@ impl Layout<'_> {
         let align = self.tree.boxes[id].style.align_content;
         if align != Align::Normal && matches!(kind, Kind::Lines | Kind::Block) && !self.is_columns(id) {
             let free = h - extra_v - content;
-            let dy = align_block(align, if self.tree.boxes[id].style.overflow_hidden() { free.max(0.0) } else { free });
+            let dy = align_block(align, if self.tree.boxes[id].style.scrolls() { free.max(0.0) } else { free });
             if self.flows.inside && dy != 0.0 {
                 self.flows.aligned.insert(id, dy);
             }

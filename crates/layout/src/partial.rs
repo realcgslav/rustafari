@@ -309,7 +309,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         l.layout_forced(new, around, None, old.w, control.then_some(old.h));
         let b = &mut l.tree.boxes[new];
         // Wiersz ustawia pudełko z `overflow` według jego dolnej krawędzi.
-        let loose = b.style.overflow_hidden() && !matches!(kind, Kind::Flex | Kind::Grid);
+        let loose = b.style.scrolls() && !matches!(kind, Kind::Flex | Kind::Grid);
         let base = |v: Option<f32>| v.filter(|_| !loose).unwrap_or(-1.0);
         if (b.h - old.h).abs() > 0.05 || (base(b.baseline) - base(old.baseline)).abs() > 0.05 || (b.padding, b.border) != (old.padding, old.border) {
             return false;

@@ -439,7 +439,7 @@ impl<'a> Builder<'a> {
                 self.sliced.insert(inner, Slices { outer: parent, parts: list, rest });
             }
         }
-        if b.kind != Kind::Table && inner != clip && self.tree.rules.contains_key(&id) {
+        if b.kind != Kind::Table && inner != clip && (self.tree.rules.contains_key(&id) || !b.lines.is_empty()) {
             self.within.insert(id, inner);
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
@@ -447,7 +447,7 @@ impl<'a> Builder<'a> {
         let out = |e: Edges| [e.top, e.right, e.bottom, e.left];
         let turn = self.tree.turn(id);
         let more = out(if field { Edges::default() } else { pad });
-        for l in &b.lines {
+        for l in b.lines.iter().filter(|_| !b.clamped) {
             for f in &l.frags {
                 if let Frag::Text { x, w, .. } = f {
                     let r = Rect::from(turn.rect((*x, l.y, *w, l.h)));
@@ -455,7 +455,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if let Some(l) = b.lines.last() {
+        if let Some(l) = b.lines.last().filter(|_| !b.clamped) {
             let r = Rect::from(turn.rect((0.0, l.y, 0.0, l.h)));
             // Długość wiersza tu nie obowiązuje, bo liczy się tylko jego tekst.
             let none = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
@@ -1012,7 +1012,9 @@ impl<'a> Builder<'a> {
         if !self.tree.boxes[owner].seen() {
             return;
         }
-        let clip = self.slice(self.clip_of[owner], self.port_of(line_box, line));
+        // Wielokropek należy wprost do pudełka z wierszami, ale przycina się jak jego treść.
+        let own = self.within.get(&owner).copied().filter(|_| owner == line_box).unwrap_or(self.clip_of[owner]);
+        let clip = self.slice(own, self.port_of(line_box, line));
         let text = |color: Color, dx: f32, dy: f32, blur: f32| Draw::Text { owner: line_box, line: line as u32, frag: frag as u32, color, dx, dy, blur };
         let turn = self.tree.turn(line_box);
         let mut lines: Vec<Id> = std::iter::successors(self.decorated[owner], |d| self.outer_line.get(d).copied()).collect();

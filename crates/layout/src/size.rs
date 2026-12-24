@@ -30,6 +30,8 @@ pub(crate) struct Heights {
     pub known: Option<(Id, f32)>,
     /// Pudełko o wysokości, która nie jest podstawą procentów, bo kontener wziął ją z treści.
     pub vague: Option<Id>,
+    /// Miejsce na wiersze pudełka z `line-clamp`, które pisze w poprzek otoczenia.
+    pub roof: Option<f32>,
     /// Czy coś zapytało o procent wysokości i czy zostało bez odpowiedzi.
     pub asked: Cell<bool>,
     pub missed: Cell<bool>,
@@ -93,7 +95,7 @@ impl Layout<'_> {
     // --- Rozmiary z CSS ---
 
     /// Zamienia wartość `width` albo `height` (`tall`) na wymiar całego obramowania.
-    fn border_size(&self, id: Id, size: &Size, base: Option<f32>, tall: bool) -> Option<f32> {
+    pub(crate) fn border_size(&self, id: Id, size: &Size, base: Option<f32>, tall: bool) -> Option<f32> {
         let extra = if tall { self.extra(id).1 } else { self.extra(id).0 };
         let b = &self.tree.boxes[id];
         if tall && percent(size) {
@@ -268,7 +270,7 @@ impl Layout<'_> {
     pub(crate) fn ratio_width_with_content(&mut self, id: Id, h: f32) -> Option<f32> {
         let w = self.ratio_width(id, h)?;
         let s = &self.tree.boxes[id].style;
-        let grows = s.min_width == Size::Auto && !s.overflow_hidden();
+        let grows = s.min_width == Size::Auto && !s.scrolls();
         Some(if grows { w.max(self.content_widths(id).0) } else { w })
     }
 
