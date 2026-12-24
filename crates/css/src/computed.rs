@@ -384,9 +384,11 @@ impl Style {
                 let sides = ["border-top", "border-right", "border-bottom", "border-left"].map(get);
                 if sides.iter().all(|x| *x == sides[0]) { sides[0].clone() } else { String::new() }
             }
-            _ if name.starts_with("border-image") => {
-                let initial = BorderImage::default();
-                let v = s.rare.border_image.as_deref().unwrap_or(&initial);
+            "mask-border-mode" => kw(s.rare.mask_border_luminance, "luminance", "alpha"),
+            _ if name.starts_with("border-image") || name.starts_with("mask-border") => {
+                let mask = name.starts_with("mask");
+                let (initial, own) = if mask { (BorderImage::mask(), &s.rare.mask_border) } else { (BorderImage::default(), &s.rare.border_image) };
+                let v = own.as_deref().unwrap_or(&initial);
                 let edge = |e: &EdgeWidth| match e {
                     EdgeWidth::Auto => "auto".into(),
                     EdgeWidth::Times(n) => number(*n),
@@ -394,12 +396,12 @@ impl Style {
                 };
                 // Liczby bez jednostki trzymamy jak piksele.
                 let cut = |l: &Len| len(l).trim_end_matches("px").to_string();
-                match name {
-                    "border-image-source" => image(&v.source),
-                    "border-image-slice" => four(v.slice.each_ref().map(cut)) + if v.fill { " fill" } else { "" },
-                    "border-image-width" => four(v.width.each_ref().map(edge)),
-                    "border-image-outset" => four(v.outset.each_ref().map(edge)),
-                    "border-image-repeat" => pair(word(Spread::TABLE, v.repeat.0), word(Spread::TABLE, v.repeat.1)),
+                match &name[if mask { "mask-border" } else { "border-image" }.len()..] {
+                    "-source" => image(&v.source),
+                    "-slice" => four(v.slice.each_ref().map(cut)) + if v.fill { " fill" } else { "" },
+                    "-width" => four(v.width.each_ref().map(edge)),
+                    "-outset" => four(v.outset.each_ref().map(edge)),
+                    "-repeat" => pair(word(Spread::TABLE, v.repeat.0), word(Spread::TABLE, v.repeat.1)),
                     _ => return None,
                 }
             }

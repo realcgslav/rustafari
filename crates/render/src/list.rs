@@ -529,7 +529,7 @@ fn refers(s: &Style) -> bool {
 }
 
 fn masked(s: &Style) -> bool {
-    s.rare.mask_image.iter().flat_map(|l| l.iter()).any(|i| *i != Image::None)
+    s.rare.mask_image.iter().flat_map(|l| l.iter()).any(|i| *i != Image::None) || s.rare.mask_border.as_ref().is_some_and(|b| b.source != Image::None)
 }
 
 /// Miejsce pozycjonowanych elementów śródliniowych w wierszach.
@@ -1054,7 +1054,7 @@ impl<'a> Builder<'a> {
         if layer {
             let whole = self.shape(id, BgBox::Border).rect;
             self.enter(id);
-            let new = self.paint_mask(&s, &whole, |b, which| vec![(b.ref_shape(id, which), None)]);
+            let new = self.paint_mask(&s, &whole, self.tree.boxes[id].border, |b, which| vec![(b.ref_shape(id, which), None)]);
             self.finish(start, first, new);
         }
         self.room = outer;
@@ -1376,7 +1376,7 @@ impl<'a> Builder<'a> {
         content(self);
         // Obraz maski, tak jak tło, układa się na częściach ułożonych jedna za drugą.
         self.enter(g);
-        let mask = self.paint_mask(&s, &whole, |_, which| {
+        let mask = self.paint_mask(&s, &whole, self.tree.boxes[g].border, |_, which| {
             let strip = |&((x, y, _, h), past): &((f32, f32, f32, f32), f32)| boxed(turn.rect((x - past, y, before, h)).into(), which).rect;
             parts.iter().map(|p| (boxed(turn.rect(p.0).into(), which), Some(strip(p)))).collect()
         });
@@ -2035,7 +2035,7 @@ impl<'a> Builder<'a> {
 
     /// Dokłada na koniec listy warstwy maski elementu, którego pudełko zajmuje `whole`. `parts` podaje jego części
     /// i obszary, na których układa się obraz, jeśli są inne niż same części.
-    fn paint_mask(&mut self, s: &Style, whole: &Rect, parts: impl Fn(&Self, RefBox) -> Vec<(Shape, Option<Rect>)>) -> Option<LayerMask> {
+    fn paint_mask(&mut self, s: &Style, whole: &Rect, border: Edges, parts: impl Fn(&Self, RefBox) -> Vec<(Shape, Option<Rect>)>) -> Option<LayerMask> {
         let r = &s.rare;
         let cut = match r.clip_path.as_deref() {
             Some(ClipPath::Url(u)) => self.defs.clip(u, whole),
@@ -2053,7 +2053,11 @@ impl<'a> Builder<'a> {
             drawing(self, picture);
             layers.push((self.list.items.len(), Composite::Intersect, false));
         }
-        for (i, image) in r.mask_image.iter().filter(|_| masked(s)).flat_map(|l| l.iter()).enumerate() {
+        if let Some(v) = r.mask_border.as_ref().filter(|v| v.source != Image::None) {
+            self.border_image(v, *whole, &border, s, 0);
+            layers.push((self.list.items.len(), Composite::Add, r.mask_border_luminance));
+        }
+        for (i, image) in r.mask_image.iter().filter(|l| l.iter().any(|i| *i != Image::None)).flat_map(|l| l.iter()).enumerate() {
             let mode = nth(&r.mask_mode, i).flatten();
             let mut luminance = mode.unwrap_or(false);
             let found = if let Image::Url(u) = image { self.defs.mask(u, whole) } else { None };

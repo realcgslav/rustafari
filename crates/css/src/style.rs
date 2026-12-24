@@ -309,6 +309,13 @@ pub enum EdgeWidth {
     Len(Len),
 }
 
+impl BorderImage {
+    /// Initial values of `mask-border`: a mask has no border of its own to measure by.
+    pub fn mask() -> BorderImage {
+        BorderImage { slice: std::array::from_fn(|_| Len::ZERO), width: std::array::from_fn(|_| EdgeWidth::Auto), ..BorderImage::default() }
+    }
+}
+
 impl Default for BorderImage {
     fn default() -> Self {
         let times = |n: f32| std::array::from_fn(|_| EdgeWidth::Times(n));
@@ -928,6 +935,8 @@ properties! { Rare, RARE
         /// Czy maskuje jasność, a nie alfa. `None` zostawia wybór źródłu maski.
         mask_mode: List<Option<bool>> = None, "mask-mode";
         mask_alpha: bool = false, "mask-type";
+        mask_border: Option<Rc<BorderImage>> = None, "mask-border";
+        mask_border_luminance: bool = false, "mask-border-mode";
         column_count: Option<u16> = None, "column-count";
         column_width: Option<f32> = None, "column-width";
         column_height: Option<f32> = None, "column-height";
@@ -1314,7 +1323,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
         "background",
         &["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment"],
     ),
-    ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
+    ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode", "mask-border", "mask-border-mode"]),
     ("container", &["container-name", "container-type"]),
     ("offset", &["offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
@@ -1358,6 +1367,11 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("grid-gap", "gap"),
     ("grid-row-gap", "row-gap"),
     ("grid-column-gap", "column-gap"),
+    ("mask-box-image-source", "mask-border-source"),
+    ("mask-box-image-slice", "mask-border-slice"),
+    ("mask-box-image-width", "mask-border-width"),
+    ("mask-box-image-outset", "mask-border-outset"),
+    ("mask-box-image-repeat", "mask-border-repeat"),
 ];
 
 /// Wymiary i rogi o nazwach logicznych: odpowiednik w piśmie poziomym i w pionowym albo krawędzie, które się w rogu schodzą.
@@ -2275,8 +2289,32 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "background-attachment" => set!(bg_attach = commas(c, |c| kw!(Attach, c))),
         "background-blend-mode" => set!(bg_blend = commas(c, |c| kw!(Blend, c))),
         "border-image" | "border-image-source" | "border-image-slice" | "border-image-width" | "border-image-outset" | "border-image-repeat" => {
-            let v = border_image(s.rare.border_image.as_deref(), name, c)?;
+            let v = border_image(s.rare.border_image.as_deref(), BorderImage::default(), &name["border-image".len()..], c)?;
             set!(border_image = Some(v.map(Rc::new)))
+        }
+        "mask-border" => {
+            // The mode may stand anywhere in the shorthand.
+            let (mut text, mut luminance) = (String::new(), false);
+            while !c.done() {
+                if let Some(v) = c.one_of(&[("alpha", false), ("luminance", true)]) {
+                    luminance = v;
+                } else {
+                    text = format!("{text} {}", if c.delim('/') { "/" } else { token_text(c)? });
+                }
+            }
+            let v = border_image(None, BorderImage::mask(), "", &mut Cur::new(&text, c.units))?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.mask_border, r.mask_border_luminance) = (v.map(Rc::new), luminance);
+        }
+        "mask-border-source" | "mask-border-slice" | "mask-border-width" | "mask-border-outset" | "mask-border-repeat" => {
+            let v = border_image(s.rare.mask_border.as_deref(), BorderImage::mask(), &name["mask-border".len()..], c)?;
+            set!(mask_border = Some(v.map(Rc::new)))
+        }
+        "mask-border-mode" => set!(mask_border_luminance = c.one_of(&[("alpha", false), ("luminance", true)])),
+        // The old name always masks the middle too.
+        "mask-box-image" => {
+            let v = border_image(None, BorderImage::mask(), "", c)?;
+            set!(mask_border = Some(v.map(|v| Rc::new(BorderImage { fill: true, ..v }))))
         }
         "filter" => set!(filter = filters(c)),
         "backdrop-filter" => set!(backdrop = filters(c)),
@@ -2395,6 +2433,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let v = mask(c)?;
             let r = Rc::make_mut(&mut s.rare);
             (r.mask_image, r.mask_position, r.mask_size, r.mask_repeat) = (list(v.images), list(v.positions), list(v.sizes), list(v.repeats));
+            (r.mask_border, r.mask_border_luminance) = (None, false);
             (r.mask_origin, r.mask_clip, r.mask_composite, r.mask_mode) = (list(v.origins), list(v.clips), list(v.composites), list(v.modes));
         }
         "orphans" => set!(orphans = whole(c)),
@@ -2939,8 +2978,8 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
     Some(())
 }
 
-/// Skrót `border-image` albo jedna z jego części nałożona na dotychczasową wartość.
-fn border_image(old: Option<&BorderImage>, name: &str, c: &mut Cur) -> Option<Option<BorderImage>> {
+/// The shorthand `border-image` or `mask-border`, or one of its parts applied to the previous value.
+fn border_image(old: Option<&BorderImage>, initial: BorderImage, part: &str, c: &mut Cur) -> Option<Option<BorderImage>> {
     let edge = |c: &mut Cur| {
         if c.keyword("auto") { Some(EdgeWidth::Auto) } else { c.number().map(EdgeWidth::Times).or_else(|| positive(c).map(EdgeWidth::Len)) }
     };
@@ -2951,15 +2990,15 @@ fn border_image(old: Option<&BorderImage>, name: &str, c: &mut Cur) -> Option<Op
         v.fill |= c.keyword("fill");
         Some(())
     };
-    let mut v = old.cloned().unwrap_or_default();
-    match name {
-        "border-image-source" => v.source = image(c)?,
-        "border-image-slice" => slice(c, &mut v)?,
-        "border-image-width" => v.width = four(c, edge)?,
-        "border-image-outset" => v.outset = four(c, edge)?,
-        "border-image-repeat" => v.repeat = pair(c, |c| kw!(Spread, c))?,
+    let mut v = old.cloned().unwrap_or_else(|| initial.clone());
+    match part {
+        "-source" => v.source = image(c)?,
+        "-slice" => slice(c, &mut v)?,
+        "-width" => v.width = four(c, edge)?,
+        "-outset" => v.outset = four(c, edge)?,
+        "-repeat" => v.repeat = pair(c, |c| kw!(Spread, c))?,
         _ => {
-            v = BorderImage::default();
+            v = initial.clone();
             while !c.done() {
                 if let Some(i) = image(c) {
                     v.source = i;
@@ -2977,7 +3016,7 @@ fn border_image(old: Option<&BorderImage>, name: &str, c: &mut Cur) -> Option<Op
             }
         }
     }
-    c.done().then(|| (v != BorderImage::default()).then_some(v))
+    c.done().then(|| (v != initial).then_some(v))
 }
 
 /// Lista funkcji `filter`. Sąsiednie zmiany kolorów łączą się w jedną macierz.

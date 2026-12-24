@@ -32,7 +32,7 @@ forced-color-adjust gap grid grid-area grid-auto-columns grid-auto-flow grid-aut
 grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens image-orientation image-rendering inline-size inset inset-block inset-block-end \
 inset-block-start inset-inline inset-inline-end inset-inline-start isolation justify-content justify-items justify-self left letter-spacing lighting-color line-break line-clamp line-height list-style \
 list-style-image list-style-position list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right \
-margin-top marker marker-end marker-mid marker-start mask mask-clip mask-composite mask-image mask-mode mask-origin mask-position mask-repeat mask-size mask-type max-block-size max-height max-inline-size \
+margin-top marker marker-end marker-mid marker-start mask mask-border mask-border-mode mask-border-outset mask-border-repeat mask-border-slice mask-border-source mask-border-width mask-clip mask-composite mask-image mask-mode mask-origin mask-position mask-repeat mask-size mask-type max-block-size max-height max-inline-size \
 max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit object-position object-view-box offset offset-anchor offset-distance offset-path offset-position offset-rotate opacity order orphans \
 outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-clip-margin overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x \
 overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page \
@@ -46,7 +46,7 @@ text-underline-offset text-underline-position text-wrap text-wrap-mode text-wrap
 transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi unicode-range user-select vector-effect vertical-align view-transition-name visibility white-space \
 white-space-collapse widows width will-change word-break word-spacing word-wrap writing-mode x y z-index zoom \
 -webkit-appearance -webkit-background-clip -webkit-box-align -webkit-box-direction -webkit-box-flex -webkit-box-orient -webkit-box-pack -webkit-box-shadow -webkit-font-smoothing -webkit-line-clamp \
--webkit-mask -webkit-mask-image -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-tap-highlight-color -webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke \
+-webkit-mask -webkit-mask-box-image -webkit-mask-image -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-tap-highlight-color -webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke \
 -webkit-text-stroke-color -webkit-text-stroke-width -webkit-transform -webkit-transform-origin -webkit-transition -webkit-animation -webkit-animation-name -webkit-user-select -webkit-user-drag \
 -webkit-overflow-scrolling -webkit-filter -webkit-backdrop-filter -webkit-perspective -webkit-transform-style -webkit-backface-visibility -webkit-flex -webkit-border-radius -webkit-box-sizing \
 text-box text-box-trim text-box-edge line-clamp max-lines continue block-ellipsis \
