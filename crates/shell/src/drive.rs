@@ -30,6 +30,8 @@ pub struct Driver {
 /// What `ride` measures, in milliseconds.
 struct Ride {
     px: Vec<u32>,
+    /// Movements that no frame has shown yet.
+    moved: Vec<Instant>,
     waits: Vec<f32>,
     gaps: Vec<f32>,
     last: Instant,
@@ -169,10 +171,12 @@ impl Driver {
                 waiting.store(true, Ordering::Relaxed);
             }
         });
-        let ride = Rc::new(RefCell::new(Ride { px: std::mem::take(&mut self.px), waits: vec![], gaps: vec![], last: start }));
+        let ride = Rc::new(RefCell::new(Ride { px: std::mem::take(&mut self.px), moved: vec![], waits: vec![], gaps: vec![], last: start }));
         let mine = ride.clone();
         let serve = move |b: &mut Browser, moves: Vec<Instant>| {
             moves.iter().for_each(|_| b.wheel(0.0, dy, true));
+            // Whichever frame comes first shows them, also one in the middle of the scripts below.
+            ride.borrow_mut().moved.extend(moves);
             if !b.needs_draw() {
                 return;
             }
@@ -183,8 +187,9 @@ impl Driver {
             ride.px.resize(w * h, 0);
             b.draw(&mut ride.px, 1);
             rf_net::trace(None, || "shown".into());
-            if !moves.is_empty() {
-                ride.waits.extend(moves.iter().map(|at| at.elapsed().as_secs_f32() * 1000.0));
+            let moved = std::mem::take(&mut ride.moved);
+            if !moved.is_empty() {
+                ride.waits.extend(moved.iter().map(|at| at.elapsed().as_secs_f32() * 1000.0));
                 ride.gaps.push(std::mem::replace(&mut ride.last, Instant::now()).elapsed().as_secs_f32() * 1000.0);
             }
         };
