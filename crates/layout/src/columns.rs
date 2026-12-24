@@ -130,7 +130,7 @@ impl Layout<'_> {
     pub(crate) fn is_columns(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
         let r = &b.style.rare;
-        (r.column_count.is_some() || r.column_width.is_some() || r.column_height.is_some()) && matches!(b.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
+        b.style.multicol() && matches!(b.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
     }
 
     fn column_gap(&self, id: Id, base: f32) -> f32 {
@@ -218,7 +218,7 @@ impl Layout<'_> {
         if !nested {
             let jobs = std::mem::take(&mut self.flows.jobs);
             // Wszystkie kolumny są już ustalone, więc nic tego nie przerwie.
-            let _ = self.settle(jobs);
+            let _ = self.settle_jobs(jobs);
         }
         self.flows.cx = saved;
         (self.flows.spots, self.flows.pending, self.flows.jobs) = (spots, pending, jobs);

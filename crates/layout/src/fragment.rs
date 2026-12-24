@@ -25,9 +25,10 @@ pub struct Piece {
     /// Położenie względem rogu pudełka, czyli jego pierwszej części.
     pub x: f32,
     pub y: f32,
+    pub w: f32,
     pub h: f32,
-    /// Ile wysokości pudełka zużyły części poprzednie.
-    pub skip: f32,
+    /// Róg części względem rogu całego pudełka, gdyby nikt go nie przeciął. W poprzek wierszy to miejsce zużyte przez części poprzednie.
+    pub skip: (f32, f32),
     /// Pierwszy wiersz i liczba wierszy w tej części.
     pub lines: (u32, u32),
     /// Numer kolumny. Potomkowie przecięci w tym samym miejscu mają ten sam.
@@ -276,7 +277,7 @@ impl Layout<'_> {
     pub(crate) fn solid(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
         let s = &b.style;
-        matches!(b.kind, Kind::Replaced)
+        matches!(b.kind, Kind::Replaced | Kind::Turn(_))
             || matches!(s.overflow_y, Overflow::Auto | Overflow::Scroll | Overflow::Hidden)
             || s.rare.contain & contain::SIZE != 0
             || !matches!(b.widget, Widget::None | Widget::Fieldset | Widget::Legend)
@@ -763,7 +764,7 @@ impl Layout<'_> {
             // Ustalona wysokość skończyła się przed ostatnim elementem na wszystkie kolumny. Dalej pudełko już tylko trzyma treść.
             split.h = 0.0;
             for p in &mut split.pieces {
-                p.skip = split.h;
+                p.skip.1 = split.h;
                 if p.port as usize >= own.port {
                     let left = own.y + after - if own.port == at.port { at.y } else { self.top_of(own.port) };
                     p.h = if p.port as usize == own.port { p.h.min(left) } else { 0.0 };
@@ -823,7 +824,7 @@ impl Layout<'_> {
             let h = (y1 - y0).max(0.0);
             let from = ports.partition_point(|&p| p < i) as u32;
             let to = ports.partition_point(|&p| p <= i) as u32;
-            out.pieces.push(Piece { x: p.x - first.x, y: p.y + y0 - first.y - start.y, h, skip: out.h, lines: (from, to), port: i as u32 });
+            out.pieces.push(Piece { x: p.x - first.x, y: p.y + y0 - first.y - start.y, w: 0.0, h, skip: (0.0, out.h), lines: (from, to), port: i as u32 });
             out.h += h;
         }
         out
@@ -1031,7 +1032,7 @@ impl Layout<'_> {
     }
 
     /// Układa i dzieli elementy pozycjonowane, dla których obszarem odniesienia jest któreś z pudełek `jobs`.
-    pub(crate) fn settle(&mut self, jobs: Vec<Job>) -> Res<()> {
+    pub(crate) fn settle_jobs(&mut self, jobs: Vec<Job>) -> Res<()> {
         for job in jobs {
             while let Some(i) = self.flows.pending.iter().position(|p| self.holds(&job, p.id)) {
                 let p = self.flows.pending.remove(i);
@@ -1039,7 +1040,7 @@ impl Layout<'_> {
                 self.settle_one(&job, p)?;
                 // To, co leży w ułożonym elemencie, odnosi się najpierw do niego, a dopiero potem do przodków.
                 let inner = std::mem::take(&mut self.flows.jobs);
-                self.settle(inner)?;
+                self.settle_jobs(inner)?;
             }
         }
         Ok(())
@@ -1054,7 +1055,7 @@ impl Layout<'_> {
         let f = &mut self.flows;
         let (outer, pending, plan, list, spots) = (std::mem::take(&mut f.jobs), f.pending.clone(), f.plan.len(), f.list.len(), std::mem::take(&mut f.spots));
         let settled = std::mem::take(&mut self.flows.settled);
-        let out = self.settle(jobs.clone());
+        let out = self.settle_jobs(jobs.clone());
         for (id, at) in std::mem::replace(&mut self.flows.settled, settled) {
             (self.tree.boxes[id].x, self.tree.boxes[id].y) = at;
         }
@@ -1463,7 +1464,7 @@ impl Layout<'_> {
             if b.kind == Kind::Lines {
                 self.move_lines(e.id, &split.lines);
             }
-            let pieces: Vec<Piece> = split.pieces.into_iter().map(|p| Piece { port: number(e.port.0, p.port as usize), ..p }).collect();
+            let pieces: Vec<Piece> = split.pieces.into_iter().map(|p| Piece { port: number(e.port.0, p.port as usize), w: self.tree.boxes[e.id].w, ..p }).collect();
             for p in &pieces {
                 let lines = self.tree.boxes[e.id].lines.iter().take(p.lines.1 as usize).skip(p.lines.0 as usize);
                 self.tree.ports.extend(lines.flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some((*a, p.port)) } else { None }));
@@ -1475,9 +1476,9 @@ impl Layout<'_> {
         for e in empty {
             let (b, port, first) = (&self.tree.boxes[e.id], number(e.port.0, e.port.1), self.tree.ports[&e.id]);
             let n = b.lines.len() as u32;
-            let whole = || vec![Piece { x: 0.0, y: 0.0, h: b.h, skip: 0.0, lines: (0, n), port: first }];
+            let whole = || vec![Piece { x: 0.0, y: 0.0, w: b.w, h: b.h, skip: (0.0, 0.0), lines: (0, n), port: first }];
             if port > first && self.tree.pieces.get(&e.id).is_none_or(|p| p.iter().all(|p| p.port != port)) {
-                self.tree.pieces.entry(e.id).or_insert_with(whole).push(Piece { x: e.rel.0, y: e.rel.1, h: 0.0, skip: b.h, lines: (n, n), port });
+                self.tree.pieces.entry(e.id).or_insert_with(whole).push(Piece { x: e.rel.0, y: e.rel.1, w: b.w, h: 0.0, skip: (0.0, b.h), lines: (n, n), port });
             }
         }
     }

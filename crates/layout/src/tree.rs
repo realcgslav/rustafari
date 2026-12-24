@@ -1,5 +1,6 @@
 //! Drzewo pudełek: DOM i style zamienione na strukturę, którą da się układać.
 
+use crate::turn::Turn;
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
@@ -34,6 +35,8 @@ pub enum Kind {
     Cell { colspan: usize, rowspan: usize },
     /// `<col>` albo `<colgroup>`: daje kolumnom szerokość i tło, sama nic nie zawiera.
     Column { span: usize },
+    /// Zewnętrzna część elementu, który pisze w innym kierunku niż otoczenie. Jedyne dziecko układa jego treść.
+    Turn(Turn),
 }
 
 /// Kontrolka, której część rysuje przeglądarka, a nie CSS strony.
@@ -49,6 +52,8 @@ pub enum Widget {
     /// Przycisk i opis wybranego pliku.
     File,
     Check { round: bool, on: bool, off: bool },
+    /// Trzyma treść pośrodku. Rysuje go zwykły CSS.
+    Button,
     /// Lista rozwijana ze strzałką.
     Select,
     /// Lista, która pokazuje kilka pozycji naraz.
@@ -113,6 +118,34 @@ pub struct Box {
     pub merged: bool,
 }
 
+impl Box {
+    pub(crate) fn new(node: Option<NodeId>, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Box {
+        let edges = Edges::default();
+        Box {
+            node,
+            style,
+            kind,
+            children,
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            border: edges,
+            padding: edges,
+            margin: edges,
+            lines: Vec::new(),
+            baseline: None,
+            marker: None,
+            widget: Widget::None,
+            natural: None,
+            intrinsic: None,
+            item: false,
+            opened: false,
+            merged: false,
+        }
+    }
+}
+
 /// Odcinek wspólnej krawędzi komórek. Położenie liczone od rogu tabeli.
 #[derive(Clone, Debug)]
 pub struct Rule {
@@ -138,9 +171,20 @@ pub struct Tree {
     pub columns: Vec<u32>,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
+    /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
+    pub(crate) vertical: bool,
+    /// Kierunek pisma całej strony.
+    pub flow: Turn,
+    /// Czy treść strony rośnie w lewo i w górę.
+    pub back: (bool, bool),
 }
 
 impl Tree {
+    pub(crate) fn add(&mut self, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
+        self.boxes.push(Box::new(None, style, kind, children));
+        self.boxes.len() - 1
+    }
+
     pub fn is_out_of_flow(&self, id: Id) -> bool {
         matches!(self.boxes[id].style.position, Position::Absolute | Position::Fixed) && !matches!(self.boxes[id].kind, Kind::Text(_) | Kind::Break)
     }
@@ -213,6 +257,7 @@ pub struct Builder<'a> {
     pub state: &'a State,
     pub natural: NaturalOf<'a>,
     boxes: Vec<Box>,
+    vertical: bool,
     quotes: usize,
     counters: Vec<Counter>,
     /// Głębokość bieżącego elementu, od której zależy zasięg liczników.
@@ -239,11 +284,11 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), quotes: 0, counters: Vec::new(), level: 0, outside: false };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), vertical: tree.vertical, quotes: 0, counters: Vec::new(), level: 0, outside: false };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
-    tree.boxes = b.boxes;
+    (tree.boxes, tree.vertical) = (b.boxes, b.vertical);
     // Lista rośnie dwukrotnie, a pudełka są duże.
     tree.boxes.shrink_to_fit();
     // Numeracji, która zależy od wcześniejszych części strony, nie da się policzyć z samego fragmentu.
@@ -273,28 +318,8 @@ fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
 
 impl Builder<'_> {
     fn push(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
-        self.boxes.push(Box {
-            node,
-            style,
-            kind,
-            children,
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
-            border: Edges::default(),
-            padding: Edges::default(),
-            margin: Edges::default(),
-            lines: Vec::new(),
-            baseline: None,
-            marker: None,
-            widget: Widget::None,
-            natural: None,
-            intrinsic: None,
-            item: false,
-            opened: false,
-            merged: false,
-        });
+        self.vertical |= style.writing_mode.vertical();
+        self.boxes.push(Box::new(node, style, kind, children));
         self.boxes.len() - 1
     }
 
@@ -522,6 +547,7 @@ impl Builder<'_> {
                 Widget::Range { at: part(value, range), off: d.is_disabled(n) }
             }
             Control::Color => Widget::Color(hex(d.value(n).trim()).unwrap_or(Color::BLACK)),
+            Control::Submit | Control::Reset | Control::Button => Widget::Button,
             _ => Widget::None,
         }
     }

@@ -374,6 +374,28 @@ impl Layout<'_> {
         w
     }
 
+    /// Linia bazowa tabeli to linia bazowa jej pierwszego wiersza, a bez niej dolna krawędź treści jego komórek.
+    pub(crate) fn table_baseline(&self, id: Id) -> Option<f32> {
+        let at = |c: Id| &self.tree.boxes[c];
+        for &c in &at(id).children {
+            match at(c).kind {
+                Kind::RowGroup => {
+                    if let Some(v) = self.table_baseline(c) {
+                        return Some(v + at(c).y);
+                    }
+                }
+                Kind::Row => {
+                    let cells = at(c).children.iter().map(|&c| at(c)).filter(|b| matches!(b.kind, Kind::Cell { .. }));
+                    let aligned = cells.clone().filter(|b| b.style.vertical_align == VAlign::Baseline).find_map(|b| Some(b.y + b.baseline?));
+                    let bottom = cells.map(|b| b.y + b.h - b.border.bottom - b.padding.bottom).reduce(f32::max);
+                    return aligned.or(bottom).map(|v| v + at(c).y);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     pub(crate) fn layout_table(&mut self, id: Id, width: f32, height: Option<f32>) -> f32 {
         let g = self.table_grid(id);
         if g.rows.is_empty() {
@@ -467,7 +489,9 @@ impl Layout<'_> {
                 _ => 0.0,
             }
             .max(0.0);
-            for k in self.tree.boxes[c.id].children.clone() {
+            let kids = self.tree.boxes[c.id].children.clone();
+            let turned = self.align_turned(c.id, h);
+            for k in kids.into_iter().filter(|_| !turned) {
                 self.tree.boxes[k].y += dy;
             }
             let b = &mut self.tree.boxes[c.id];

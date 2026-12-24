@@ -25,7 +25,7 @@ fn picture(t: &Tree) -> Vec<String> {
             }
         }
         for p in t.pieces.get(&id).into_iter().flatten() {
-            out.push(format!("kawałek {} {} {} {} {:?}", r(p.x), r(p.y), r(p.h), r(p.skip), p.lines));
+            out.push(format!("kawałek {} {} {} {} {} {:?}", r(p.x), r(p.y), r(p.w), r(p.h), r(p.skip.1), p.lines));
         }
         for r in t.rules.get(&id).into_iter().flatten() {
             out.push(format!("linia {} {} {} {} {:?}", r.x, r.y, r.w, r.h, r.color));
@@ -117,4 +117,17 @@ fn uklad_fragmentu_w_kolumnach() {
     hover(&format!("{css} b:hover{{height:90px}}"), "<main><s></s><b id=x>a</b><p>c</main>");
     // Cały kontener kolumn o stałym rozmiarze da się podmienić.
     hover(&format!("{css} main{{overflow:hidden}} b:hover{{height:90px}}"), "<main><s></s><b id=x>a</b><p>c</main><p>d");
+}
+
+#[test]
+fn pismo_pionowe() {
+    // Element pisany w poprzek otoczenia i zwykłe pudełko, w którym taki element się zmienia.
+    let css = "#x{writing-mode:vertical-rl;width:90px;height:70px;overflow:hidden} #x:hover b{font-size:15px}";
+    assert!(hover(css, "<p>a</p><div id=x><p>jeden <b>dwa</b></p><i>trzy</i></div><p>b").1);
+    let css = "#x{width:90px;height:70px;overflow:hidden} b{display:block;writing-mode:vertical-lr;height:40px} #x:hover b{font-size:15px;color:red}";
+    assert!(hover(css, "<div id=x>a<b>dwa trzy</b></div>").1);
+    // Zmiana koloru nie wymaga układu także wewnątrz pisma pionowego.
+    assert_eq!(hover("div{writing-mode:sideways-lr} b:hover{color:red}", "<div>a <b id=x>b</b></div>"), (vec![Change::Paint], true));
+    // Wewnątrz obszaru pionowego fragment układa się razem z całą stroną.
+    hover("div{writing-mode:vertical-rl} p{width:50px;height:60px;overflow:hidden} p:hover{padding:3px}", "<div>a<p id=x>b c d</p></div>");
 }

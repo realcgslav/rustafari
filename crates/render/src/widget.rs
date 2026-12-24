@@ -5,7 +5,7 @@ use crate::{
     scroll::Motion,
     shape::{Rect, Shape},
 };
-use rf_css::{Color, Style, style::BorderStyle};
+use rf_css::{Color, Style, style::{BorderStyle, WritingMode}};
 use rf_layout::{ACCENT, Widget};
 
 /// Kolor wyłączonego zaznaczenia.
@@ -18,13 +18,40 @@ fn round(rect: Rect, r: f32) -> Shape {
 
 impl Builder<'_> {
     pub(crate) fn paint_widget(&mut self, widget: Widget, shape: Shape, clip: u32, s: &Style) {
-        if !s.native {
-            return;
-        }
         let r = shape.rect;
         let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
         let accent = |off: bool| if off { OFF } else { s.accent.unwrap_or(ACCENT) };
+        // Paski i suwaki rosną wzdłuż wiersza. Liczymy je w poziomie, od lewej, a `place` przenosi wynik na właściwe miejsce.
+        let vertical = s.writing_mode.vertical();
+        let back = s.rtl != (s.writing_mode == WritingMode::SidewaysLr);
+        let line = if vertical { Rect::new(r.x0, r.y0, r.h(), r.w()) } else { r };
+        let place = |b: Rect| {
+            let b = if back { Rect { x0: line.x0 + line.x1 - b.x1, x1: line.x0 + line.x1 - b.x0, ..b } } else { b };
+            if vertical { Rect { x0: r.x0 + b.y0 - r.y0, y0: r.y0 + b.x0 - r.x0, x1: r.x0 + b.y1 - r.y0, y1: r.y0 + b.x1 - r.x0 } } else { b }
+        };
+        let middle = (line.y0 + line.y1) / 2.0;
         match widget {
+            Widget::Color(color) => {
+                let gap = if vertical { [-5.0, -6.0, -5.0, -6.0] } else { [-6.0, -5.0, -6.0, -5.0] };
+                let swatch = r.grow(gap);
+                self.push(clip, Draw::Fill(swatch.into(), color));
+                self.outline(clip, swatch.into(), Color::rgb(0x77, 0x77, 0x77));
+            }
+            Widget::Range { at, off } => {
+                let size = 16.0f32.min(line.h());
+                let x = line.x0 + (line.w() - size) * at;
+                if s.native {
+                    let track = Rect::new(line.x0 + 1.0, middle - 4.0, line.w() - 2.0, 8.0);
+                    self.track(clip, round(place(track), 4.0), place(Rect { x1: x + size / 2.0, ..track }), accent(off), off);
+                }
+                self.push(clip, Draw::Fill(round(place(Rect::new(x, middle - size / 2.0, size, size)), size / 2.0), accent(off)));
+            }
+            // Tak wygląda w Chrome pasek, któremu strona zabrała natywny wygląd.
+            Widget::Bar { at, color: ACCENT } if !s.native => {
+                self.push(clip, Draw::Fill(r.into(), Color::rgb(0x80, 0x80, 0x80)));
+                self.push(clip, Draw::Fill(place(Rect { x1: line.x0 + line.w() * at.unwrap_or(0.0), ..line }).into(), Color::rgb(0, 0x80, 0)));
+            }
+            _ if !s.native => {}
             Widget::Check { round: true, on: true, off } => {
                 self.push(clip, Draw::Border { outer: shape, widths: [1.0; 4], colors: [accent(off); 4], styles: [BorderStyle::Solid; 4] });
                 let gap = r.w().min(r.h()) * 0.23;
@@ -39,31 +66,26 @@ impl Builder<'_> {
                     (_, true) => Color::BLACK,
                     _ => Color::rgb(255, 255, 255),
                 };
-                self.corner(clip, (cx, cy - size * 0.08), (size * 0.42, size * 0.75), (size * 0.16).max(1.0), mark);
+                self.corner(clip, (cx, cy - size * 0.08), (size * 0.42, size * 0.75), { let t = (size * 0.16).max(1.0); [0.0, t, t, 0.0] }, mark);
             }
-            Widget::Select => self.corner(clip, (r.x1 - 9.0, cy - 2.0), (7.0, 7.0), 2.0, s.color),
-            Widget::Color(color) => {
-                let swatch = r.grow([-6.0, -5.0, -6.0, -5.0]);
-                self.push(clip, Draw::Fill(swatch.into(), color));
-                self.outline(clip, swatch.into(), Color::rgb(0x77, 0x77, 0x77));
+            Widget::Select => {
+                // Strzałka stoi na końcu wiersza i pokazuje, gdzie otworzy się lista.
+                let (left, t) = (s.writing_mode == WritingMode::VerticalRl || s.writing_mode == WritingMode::SidewaysRl, 2.0);
+                let edges = if !vertical { [0.0, t, t, 0.0] } else if left { [0.0, 0.0, t, t] } else { [t, t, 0.0, 0.0] };
+                let tip = place(Rect::new(line.x1 - 9.0, middle, 0.0, 0.0));
+                let at = if !vertical { (tip.x0, cy - 2.0) } else { (cx + if left { 2.0 } else { -2.0 }, tip.y0) };
+                self.corner(clip, at, (7.0, 7.0), edges, s.color);
             }
             Widget::Bar { at, color } => {
-                let track = Rect::new(r.x0, cy - 4.0, r.w(), 8.0);
+                let track = Rect::new(line.x0, middle - 4.0, line.w(), 8.0);
                 let color = if color == ACCENT { accent(false) } else { color };
                 let end = track.x0 + track.w() * at.unwrap_or(0.0);
-                self.track(clip, round(track, 4.0), Rect { x1: end, ..track }, color, false);
+                self.track(clip, round(place(track), 4.0), place(Rect { x1: end, ..track }), color, false);
                 if at.is_none() {
                     // Bez animacji pokazujemy kawałek, tak jak pierwsza klatka w Chrome.
                     let w = track.w() * 0.2;
-                    self.push(clip, Draw::Fill(round(Rect::new(track.x0 + 3.0, track.y0, w, track.h()), 4.0), color));
+                    self.push(clip, Draw::Fill(round(place(Rect::new(track.x0 + 3.0, track.y0, w, track.h())), 4.0), color));
                 }
-            }
-            Widget::Range { at, off } => {
-                let size = 16.0f32.min(r.h());
-                let x = r.x0 + (r.w() - size) * at;
-                let track = Rect::new(r.x0 + 1.0, cy - 4.0, r.w() - 2.0, 8.0);
-                self.track(clip, round(track, 4.0), Rect { x1: x + size / 2.0, ..track }, accent(off), off);
-                self.push(clip, Draw::Fill(round(Rect::new(x, cy - size / 2.0, size, size), size / 2.0), accent(off)));
             }
             _ => {}
         }
@@ -85,12 +107,12 @@ impl Builder<'_> {
         self.push(clip, Draw::Border { outer, widths: [1.0; 4], colors: [color; 4], styles: [BorderStyle::Solid; 4] });
     }
 
-    /// Dwie krawędzie prostokąta obróconego o 45 stopni: dają i „ptaszka”, i strzałkę w dół.
-    fn corner(&mut self, clip: u32, (x, y): (f32, f32), (w, h): (f32, f32), t: f32, color: Color) {
+    /// Dwie krawędzie prostokąta obróconego o 45 stopni: dają i „ptaszka”, i strzałkę.
+    fn corner(&mut self, clip: u32, (x, y): (f32, f32), (w, h): (f32, f32), widths: [f32; 4], color: Color) {
         let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
         let end = self.list.items.len() + 2;
         self.push(clip, Draw::Layer { end, opacity: 1.0, matrix: [cos, sin, -sin, cos, x, y], origin: (0.0, 0.0), fixed: false, mask: None });
         let outer = Rect::new(-w / 2.0, -h / 2.0, w, h).into();
-        self.push(0, Draw::Border { outer, widths: [0.0, t, t, 0.0], colors: [color; 4], styles: [BorderStyle::Solid; 4] });
+        self.push(0, Draw::Border { outer, widths, colors: [color; 4], styles: [BorderStyle::Solid; 4] });
     }
 }

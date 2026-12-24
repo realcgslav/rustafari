@@ -57,10 +57,11 @@ impl List {
                 }
                 Target::Lines { id, clip } => {
                     let at = local(clip);
-                    let lines = tree.boxes[id as usize].lines.iter().filter(|l| at.1 >= l.y && at.1 < l.y + l.h);
+                    let across = tree.turn(id as Id).inverse().point(at);
+                    let lines = tree.boxes[id as usize].lines.iter().filter(|l| across.1 >= l.y && across.1 < l.y + l.h);
                     let found = lines.flat_map(|l| l.frags.iter().map(move |f| (l, f))).filter_map(|(l, f)| match f {
-                        Frag::Text { owner, x, w, .. } => Rect::new(*x, l.y, *w, l.h).holds(at).then_some(*owner),
-                        Frag::Box { owner, x, y, w, h, .. } => Rect::new(*x, *y, *w, *h).holds(at).then_some(*owner),
+                        Frag::Text { owner, x, w, .. } => Rect::new(*x, l.y, *w, l.h).holds(across).then_some(*owner),
+                        Frag::Box { owner, x, y, w, h, .. } => Rect::new(*x, *y, *w, *h).holds(across).then_some(*owner),
                         Frag::Atomic(_) => None,
                     });
                     let shown = |o: &Id| tree.boxes[*o].style.visible && tree.boxes[*o].style.pointer_events;

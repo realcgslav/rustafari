@@ -9,11 +9,13 @@ mod inline;
 mod partial;
 mod table;
 mod tree;
+mod turn;
 
 pub use fragment::Piece;
 pub use inline::{Frag, Line, font_units, spec, x_at};
 pub use partial::{Change, Update, relayout, restyle};
 pub use tree::{ACCENT, Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
+pub use turn::{Turn, grows_back};
 
 use rf_css::{Cascade, State};
 use rf_dom::Document;
@@ -24,8 +26,11 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let viewport = cascade.viewport;
     let tree = tree::build(doc, cascade, state, natural)?;
     let mut l = block::Layout::new(tree, doc, fonts, viewport);
+    let turn = l.turn_page();
     l.merge_borders(0);
     let root = l.tree.root;
+    // W piśmie pionowym strona układa się w oknie z zamienionymi osiami.
+    let viewport = if turn.swap { (viewport.1, viewport.0) } else { viewport };
     l.set_edges(root, viewport.0);
     let margin = l.tree.boxes[root].margin;
     let w = l.specified_width(root, viewport.0).unwrap_or(viewport.0 - margin.h());
@@ -33,5 +38,6 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     l.layout_forced(root, viewport.0, Some(viewport.1), w, None);
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);
     l.finish(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1), false);
+    l.restore();
     Some(l.tree)
 }

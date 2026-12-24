@@ -201,7 +201,7 @@ impl Layout<'_> {
                 return b.h + b.margin.v();
             }
             let row = Some(area(&rows, p.at[ROW]).1);
-            if l.tree.boxes[p.id].kind == Kind::Replaced || l.shared(p.id, ROW).is_some() {
+            if l.tree.boxes[p.id].kind == Kind::Replaced || l.given(p.id, ROW).is_some() {
                 l.lay_in_lane(id, p, plan, width, height, row, 0.0);
                 let b = &l.tree.boxes[p.id];
                 return b.w + b.margin.h();
@@ -244,17 +244,12 @@ impl Layout<'_> {
             let b = &self.tree.boxes[p.id];
             let real = if g == ROW { b.w + b.margin.h() } else { b.h + b.margin.v() };
             let start = if fill_reverse { room - start - real - whole } else { start + whole };
-            let shim = self.grids.shims.get(&p.id).copied().unwrap_or(0.0);
+            let ((justify, dx), (align, dy)) = (self.on_baseline(p.id, COL, justify), self.on_baseline(p.id, ROW, align));
             let b = &mut self.tree.boxes[p.id];
             let (x, y) = if g == COL {
-                (from + offset(span - b.w - b.margin.h(), justify, (auto[3], auto[1])), start)
+                (from + offset(span - b.w - b.margin.h(), justify, (auto[3], auto[1])) + dx, start)
             } else {
-                let shim = match align {
-                    Align::Baseline => shim,
-                    Align::LastBaseline => -shim,
-                    _ => 0.0,
-                };
-                (start, from + offset(span - b.h - b.margin.v(), align, (auto[0], auto[2])) + shim)
+                (start, from + offset(span - b.h - b.margin.v(), align, (auto[0], auto[2])) + dy)
             };
             (b.x, b.y) = (off.0 + x + b.margin.left, off.1 + y + b.margin.top);
         }
@@ -289,7 +284,7 @@ impl Layout<'_> {
         let forced = row.and_then(|h| {
             let align = pick(st.align_self, s.align_items);
             let stretch = align == Align::Stretch || align == Align::Normal && st.aspect_ratio.is_none();
-            let fills = self.shared(p.id, ROW).is_some();
+            let fills = self.given(p.id, ROW).is_some();
             (fills || stretch && !auto[0] && !auto[2] && st.height == Size::Auto).then(|| if fills { h - margin } else { self.clamp_height(p.id, h - margin, Some(h)) })
         });
         let forced = forced.or_else(|| (row.is_none() && more > 0.0).then(|| self.clamp_height(p.id, self.tree.boxes[p.id].h + more, base)));
