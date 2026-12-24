@@ -1107,6 +1107,20 @@ Downloads go straight to disk. A 40 MB file raised memory from 16.6 to 18.3 MB, 
 - deleting history waited up to 5 seconds for the next save, so a crash could bring it back. It now starts at once;
 - typing a full path in the file picker and pressing Enter sent the file straight away. A page could open the picker while someone was typing and get a file they never meant to give. Enter now only points at the file, and choosing it takes a second one.
 
+## 83. Crashes, touchpad scrolling and a window without a title bar
+
+The user reported three things about a real window: it crashes, scrolling is slow, and the title bar is in the way.
+
+**Two crashes, both ours.** An error with no name and no message made two functions describe it by asking each other, until the stack ran out. The other one was worse: the layout memory from entry 81 broke the live GitHub home page every time. The saved copy of that page, on which we had measured everything, never showed it. When a replaced fragment sits at the end of the box table and the new one is smaller, the parent pointed for a moment at a box that no longer existed, and with a subgrid on the page layout looked for parents at exactly that moment. The full WPT run hadn't caught either crash.
+
+What we change: live pages are part of the check before a build goes out, not only saved ones. A panic now closes only the page that caused it. Running out of stack can't be caught, so it still ends the program.
+
+**Touchpad.** We moved the page by exactly as much as the system reported. GTK multiplies that by 2.5 and Firefox by about 4. Ours goes from 2 for slow, precise movement to 4 for fast. Rolling after the fingers lift needed no second mechanism: it follows the same curve as our smooth wheel scrolling (the remaining distance shrinks exponentially), only 8 times slower. Speed comes from the last 80 ms, and reports that a slow frame delivered all at once count as spaced out, or the page would shoot off.
+
+**Window.** The tabs and the address bar are the title bar. The address field drags the window as well: a press that moves carries the window, one that doesn't starts typing. winit's default frame and the libraries it brought are gone (88 lines of `Cargo.lock`). The price is a window without a shadow or rounded corners; a one-pixel line separates it from what is underneath.
+
+We tested the real window on a hidden desktop (`mutter --headless`) with simulated input: rolling took 77 and 124 frames in two runs and then no frames at all, and moving, resizing, maximizing and closing from the corner of the screen all worked.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
