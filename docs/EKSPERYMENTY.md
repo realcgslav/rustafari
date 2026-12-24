@@ -1256,6 +1256,46 @@ test262: the same 215 failures as before, none new, also when collecting memory 
 
 The release build grew from 25,777 to 26,007 KB. The WPT CSS set (24,466 tests) shows no test fixed and none broken against `main`.
 
+## 88. Text and layout: own line breaking, words without spaces, drop caps and alignment of blocks
+
+Share of passed reference tests from WPT, the same list for all three browsers. The numbers of Chrome 159 and Firefox 162 come from wpt.fyi.
+
+| | before | after | Chrome | Firefox |
+|---|---:|---:|---:|---:|
+| All of CSS, 24,466 tests | 88.1% | 89.4% | 86.9% | 81.2% |
+| `css-text` | 68.5% | 80.8% | 80.4% | 75.6% |
+| `css-inline` | 50.0% | 66.8% | 85.2% | 58.2% |
+| `css-align` | 69.0% | 88.1% | 95.2% | 77.4% |
+| `css-position` | 84.7% | 92.5% | 98.9% | 78.0% |
+| `css-pseudo` | 57.7% | 62.6% | 90.0% | 70.1% |
+| `css-sizing` | 82.4% | 84.5% | 89.6% | 79.0% |
+
+**Line breaking** follows UAX #14 with our own rules, hyphenation uses patterns, and Thai, Lao, Khmer and Burmese are divided into words with dictionaries. The dictionaries keep a full word every 16 entries and only the differences between them: about 0.87 MB in memory instead of 2.3 MB. They are read only when a page has such letters.
+
+**A drop cap is a float.** `initial-letter` has no layout mode of its own. The first letter becomes a float whose content is the ink of its glyphs, as measured in Chromium. Its size comes from the height of capitals. Only three small rules are special: letters clear each other, a raised letter lowers the first line, and the indent moves the letter.
+
+**`justify-self` and `justify-items` align blocks**, because Chrome 159 does it in ordinary block layout. A block with its own scrolling gives an `inline-block` its bottom margin as the baseline.
+
+**Nested grids with `align-items: last baseline`** took exponential time. 14 levels fell from 1,238 to 17 million instructions, because the last baseline is remembered with the size.
+
+| `--profile pomiar`, instructions in millions | before | after |
+|---|---:|---:|
+| Hacker News | 92 | 93 |
+| MDN | 268 | 268 |
+| Wikipedia, "Poland" | 1,817 | 1,864 |
+| HTML specification in one page | 51,955 | 52,657 |
+
+**What got worse.** Wikipedia needs 2.6% more instructions and 2.5 MB more memory. Most of the instructions go to the dictionaries, for 275 letters in the list of languages: without those letters the difference is 0.6%. The specification needs 1.4% more instructions and 8 to 12 MB more on top of about 805 MB. The program built with `--profile pomiar` grew from 26,493 to 27,789 KB, mostly by the dictionaries and patterns.
+
+**What did not work:**
+
+- A word graph (DAWG) instead of the lists of words halves the memory, but its files are 1.5 times larger.
+- "Nothing joins across a space" as a shortcut for shaping: fonts do kern the space with a letter such as T. The pair is measured now, once for each style.
+- The first version cost 5% on the specification. The line breaker went through every letter inside a word, kerning with the space was measured at every word, and each list item copied the rare part of its style.
+- 18 tests are newly broken. Most of them passed only because missing glyphs were invisible, and now they are boxes. Nine are counter styles in Chinese, Japanese and Korean, where the counters themselves are wrong for very large values.
+
+**What is left:** `::selection` and `::highlight` (about 70 tests in `css-pseudo`), drop caps in vertical text and next to ruby, `text-box-trim` in columns, `baseline-shift` and `alignment-baseline`.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
