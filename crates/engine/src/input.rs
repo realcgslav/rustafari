@@ -992,11 +992,20 @@ impl Page {
     /// Przejmuje pisanie i mysz z poprzedniej wersji tej samej strony interfejsu.
     pub fn adopt(&mut self, old: &mut Page) {
         (self.mouse, self.focused, self.blink) = (old.mouse, old.focused, old.blink);
-        let node = old.state.focus.and_then(|n| old.doc.attr(n, "id")).and_then(|id| self.by_id(id));
-        if let (Some(n), Some(e)) = (node, old.edit.take()) {
-            self.doc.set_value(n, e.text().to_owned());
-            self.set_focus(Some(n), true);
-            self.edit = Some(e);
+        let same = |p: &Page, n: NodeId| old.doc.attr(n, "id").and_then(|id| p.by_id(id));
+        self.scroll = old.scroll;
+        for (&n, &at) in &old.offsets {
+            if let Some(n) = same(self, n) {
+                self.offsets.insert(n, at);
+            }
+        }
+        if let Some(n) = old.state.focus.and_then(|n| same(self, n)) {
+            let edit = old.edit.take();
+            if let Some(e) = &edit {
+                self.doc.set_value(n, e.text().to_owned());
+            }
+            self.set_focus(Some(n), old.state.focus_visible);
+            self.edit = edit;
         }
     }
 

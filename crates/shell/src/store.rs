@@ -1,0 +1,558 @@
+//! Dane użytkownika na dysku: ciasteczka, historia odwiedzin i zakładki.
+//!
+//! Każdy plik to lista wierszy z polami po tabulatorze. Kilka okien dzieli te same pliki, więc każde nanosi na nie
+//! tylko własne zmiany, pod wspólną blokadą. Zapisuje wątek w tle.
+
+use crate::system;
+use rf_net::{Changes, Client, Url, date, record};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+/// Tyle czekamy od pierwszej zmiany, żeby zapisać kilka naraz.
+const DELAY: Duration = Duration::from_secs(5);
+/// Tyle stron pamięta historia. Starsze znikają.
+const MOST: usize = 10_000;
+
+const COOKIES: &str = "ciasteczka";
+const HISTORY: &str = "historia";
+const MARKS: &str = "zakladki";
+
+/// Strona z historii albo zakładka.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Site {
+    pub url: String,
+    pub title: String,
+    /// Kiedy ostatnio ją otwarto albo kiedy powstała zakładka, w sekundach.
+    pub time: u64,
+    /// Liczba odwiedzin.
+    pub count: u32,
+}
+
+impl Site {
+    fn line(&self) -> String {
+        record::line(&[&self.url, &self.title, &self.time.to_string(), &self.count.to_string()]) + "\n"
+    }
+
+    fn from_line(line: &str) -> Option<Site> {
+        let [url, title, time, count] = <[String; 4]>::try_from(record::fields(line)).ok()?;
+        Some(Site { url, title, time: time.parse().ok()?, count: count.parse().ok()? }).filter(|s| !s.url.is_empty())
+    }
+}
+
+/// Łączy wpisy o tym samym adresie, podane od najstarszego. W wyniku najnowsze są pierwsze.
+fn merged(all: Vec<Site>) -> Vec<Site> {
+    let (mut list, mut at): (Vec<Site>, HashMap<String, usize>) = Default::default();
+    for s in all.into_iter().rev() {
+        match at.get(&s.url) {
+            Some(&i) => {
+                let old = &mut list[i];
+                old.count = old.count.saturating_add(s.count);
+                old.time = old.time.max(s.time);
+                if old.title.is_empty() {
+                    old.title = s.title;
+                }
+            }
+            None => {
+                at.insert(s.url.clone(), list.len());
+                list.push(s);
+            }
+        }
+    }
+    list.sort_by_key(|s| std::cmp::Reverse(s.time));
+    list
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        // Pliku, którego nie da się odczytać, nie wolno zastąpić pustym.
+        Err(e) => Err(e),
+    }
+}
+
+/// Zastępuje plik nową treścią. Przerwanie w dowolnej chwili zostawia starą albo nową całość.
+fn update(path: &Path, f: impl FnOnce(&str) -> String) -> io::Result<()> {
+    let old = read(path)?;
+    let new = f(&old);
+    if new == old {
+        return Ok(());
+    }
+    let temp = path.with_extension("nowe");
+    let mut file = system::private_file().write(true).truncate(true).open(&temp)?;
+    file.write_all(new.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temp, path)
+}
+
+/// Zmiany, które czekają na zapis.
+#[derive(Default)]
+struct Todo {
+    cookies: Option<Changes>,
+    /// Adresy usunięte z historii. Zapis robi to przed dopisaniem nowych odwiedzin.
+    gone: Vec<String>,
+    wiped: bool,
+    /// Historia urosła i trzeba ją złożyć od nowa.
+    compact: bool,
+    visits: Vec<Site>,
+    /// Adres i zakładka, a `None` oznacza jej usunięcie.
+    marks: Vec<(String, Option<Site>)>,
+}
+
+impl Todo {
+    fn is_empty(&self) -> bool {
+        self.cookies.is_none() && self.gone.is_empty() && !self.wiped && !self.compact && self.visits.is_empty() && self.marks.is_empty()
+    }
+
+    fn forget(&mut self, url: &str) {
+        self.visits.retain(|v| v.url != url);
+        self.gone.push(url.to_owned());
+    }
+
+    fn wipe(&mut self) {
+        (self.wiped, self.compact) = (true, false);
+        self.visits.clear();
+        self.gone.clear();
+    }
+
+    /// Dokłada zmiany, które powstały po tych.
+    fn join(&mut self, later: Todo) {
+        if later.wiped {
+            self.wipe();
+        }
+        later.gone.iter().for_each(|u| self.forget(u));
+        self.compact |= later.compact;
+        self.visits.extend(later.visits);
+        self.marks.extend(later.marks);
+        match (&mut self.cookies, later.cookies) {
+            (Some(a), Some(b)) => a.join(b),
+            (a, b) => *a = a.take().or(b),
+        }
+    }
+
+    fn write(&self, dir: &Path) -> io::Result<()> {
+        system::private_dir(dir)?;
+        let lock = system::private_file().write(true).truncate(false).open(dir.join("blokada"))?;
+        // Niektóre dyski sieciowe nie mają blokad. Wtedy zapis i tak jest bezpieczny, tylko dwa okna mogą się wyprzedzić.
+        let _ = lock.lock();
+        if let Some(c) = &self.cookies {
+            update(&dir.join(COOKIES), |old| c.apply(old))?;
+        }
+        let history = dir.join(HISTORY);
+        if self.wiped {
+            update(&history, |_| String::new())?;
+        } else if self.compact || !self.gone.is_empty() {
+            update(&history, |old| {
+                let all = merged(old.lines().filter_map(Site::from_line).filter(|s| !self.gone.contains(&s.url)).collect());
+                all.iter().take(MOST).rev().map(Site::line).collect()
+            })?;
+        }
+        if !self.visits.is_empty() {
+            // Dopisanie wiersza kosztuje tyle samo przy każdej długości historii. Ucięty wiersz pomija odczyt.
+            let mut f = system::private_file().append(true).open(&history)?;
+            let text: String = self.visits.iter().map(Site::line).collect();
+            f.write_all(format!("{}{text}", if ends_whole(&history) { "" } else { "\n" }).as_bytes())?;
+        }
+        if !self.marks.is_empty() {
+            update(&dir.join(MARKS), |old| {
+                let mut all: Vec<Site> = old.lines().filter_map(Site::from_line).collect();
+                change(&mut all, &self.marks);
+                all.iter().map(Site::line).collect()
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Czy ostatni wiersz pliku jest pełny.
+fn ends_whole(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut last = [b'\n'];
+    if let Ok(mut f) = File::open(path)
+        && f.seek(SeekFrom::End(-1)).is_ok()
+    {
+        let _ = f.read(&mut last);
+    }
+    last == *b"\n"
+}
+
+fn change(all: &mut Vec<Site>, by: &[(String, Option<Site>)]) {
+    for (url, mark) in by {
+        all.retain(|s| s.url != *url);
+        all.extend(mark.clone());
+    }
+}
+
+#[derive(Default)]
+pub struct Store {
+    /// Bez katalogu wszystko działa tylko do zamknięcia programu.
+    dir: Option<PathBuf>,
+    todo: Arc<Mutex<Todo>>,
+    /// Kiedy zapisać czekające zmiany.
+    due: Option<Instant>,
+    worker: Option<JoinHandle<()>>,
+    /// Zakładki od najstarszej, od pierwszego pytania o nie.
+    marks: Option<Vec<Site>>,
+    /// Historia na czas pisania w pasku adresu i przeglądania.
+    past: Option<Vec<Site>>,
+}
+
+impl Store {
+    pub fn new(dir: Option<PathBuf>, client: &Client) -> Store {
+        if let Some(d) = &dir {
+            client.keep_cookies(d.join(COOKIES));
+        }
+        Store { dir, ..Store::default() }
+    }
+
+    fn change(&mut self, f: impl FnOnce(&mut Todo)) {
+        f(&mut self.todo.lock().unwrap());
+        self.due.get_or_insert_with(|| Instant::now() + DELAY);
+    }
+
+    fn sites(&self, name: &str) -> Vec<Site> {
+        let text = self.dir.as_ref().and_then(|d| read(&d.join(name)).ok()).unwrap_or_default();
+        text.lines().filter_map(Site::from_line).collect()
+    }
+
+    // --- Historia ---
+
+    pub fn visit(&mut self, url: &Url, title: &str) {
+        self.add(url, title, 1);
+    }
+
+    /// Strona podała tytuł dopiero po wczytaniu.
+    pub fn titled(&mut self, url: &Url, title: &str) {
+        self.add(url, title, 0);
+    }
+
+    fn add(&mut self, url: &Url, title: &str, count: u32) {
+        // Reszta to treść wpisana w adres albo strony samej przeglądarki.
+        if !(url.is_http() || url.scheme == "file") {
+            return;
+        }
+        let url = url.to_string();
+        self.past = None;
+        self.change(|t| match t.visits.iter_mut().rfind(|v| v.url == url && count == 0) {
+            Some(v) => v.title = title.to_owned(),
+            None => t.visits.push(Site { url, title: title.to_owned(), time: date::now(), count }),
+        });
+        if self.dir.is_none() {
+            // Bez dysku lista nie może rosnąć bez końca.
+            let mut t = self.todo.lock().unwrap();
+            let over = t.visits.len().saturating_sub(MOST);
+            t.visits.drain(..over);
+        }
+    }
+
+    /// Strony od ostatnio odwiedzonej.
+    pub fn past(&mut self) -> &[Site] {
+        if self.past.is_none() {
+            // Trwający zapis mógł już zabrać zmiany, a jeszcze ich nie dopisać.
+            self.join_worker();
+            let mut all = self.sites(HISTORY);
+            let lines = all.len();
+            let todo = self.todo.clone();
+            let t = todo.lock().unwrap();
+            all.retain(|s| !t.wiped && !t.gone.contains(&s.url));
+            all.extend(t.visits.iter().cloned());
+            drop(t);
+            let mut list = merged(all);
+            if self.dir.is_some() && (list.len() > MOST + MOST / 10 || lines > 2 * list.len() + MOST / 2) {
+                self.change(|t| t.compact = true);
+            }
+            list.truncate(MOST);
+            self.past = Some(list);
+        }
+        self.past.as_deref().unwrap_or_default()
+    }
+
+    /// Zwalnia historię z pamięci.
+    pub fn rest(&mut self) {
+        self.past = None;
+    }
+
+    pub fn forget(&mut self, url: &str) {
+        self.past.iter_mut().for_each(|p| p.retain(|s| s.url != url));
+        self.change(|t| t.forget(url));
+    }
+
+    pub fn wipe_history(&mut self) {
+        self.past = None;
+        self.change(Todo::wipe);
+    }
+
+    /// Podpowiedzi do tekstu wpisanego w pasku adresu.
+    pub fn hints(&mut self, text: &str) -> Vec<Hint> {
+        self.past();
+        self.marks();
+        hints(text, self.marks.as_deref().unwrap_or_default(), self.past.as_deref().unwrap_or_default(), date::now())
+    }
+
+    // --- Zakładki ---
+
+    pub fn marks(&mut self) -> &[Site] {
+        if self.marks.is_none() {
+            self.marks = Some(self.sites(MARKS));
+        }
+        self.marks.as_deref().unwrap_or_default()
+    }
+
+    /// Czyta zakładki od nowa, bo mogło je zmienić inne okno.
+    pub fn refresh_marks(&mut self) {
+        if self.dir.is_some() {
+            self.join_worker();
+            let mut all = self.sites(MARKS);
+            change(&mut all, &self.todo.lock().unwrap().marks);
+            self.marks = Some(all);
+        }
+    }
+
+    pub fn marked(&mut self, url: &str) -> bool {
+        self.marks().iter().any(|m| m.url == url)
+    }
+
+    /// Dodaje albo usuwa zakładkę.
+    pub fn mark(&mut self, url: &str, title: Option<&str>) {
+        let new = title.map(|t| Site { url: url.to_owned(), title: t.to_owned(), time: date::now(), count: 0 });
+        self.marks();
+        let one = (url.to_owned(), new);
+        self.marks.iter_mut().for_each(|m| change(m, std::slice::from_ref(&one)));
+        self.change(|t| t.marks.push(one));
+        // Zakładka to świadoma decyzja, więc nie czeka na inne zmiany.
+        self.due = Some(Instant::now());
+    }
+
+    // --- Zapis ---
+
+    pub fn wake_at(&self) -> Option<Instant> {
+        self.due.filter(|_| self.dir.is_some())
+    }
+
+    /// Zapisuje w tle to, co czeka wystarczająco długo.
+    pub fn tick(&mut self, now: Instant, client: &Client) {
+        let Some(dir) = self.dir.clone() else { return };
+        if self.due.is_none() && client.cookies_changed() {
+            self.due = Some(now + DELAY);
+        }
+        if self.due.is_none_or(|d| d > now) || self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            return;
+        }
+        self.due = None;
+        self.gather(client);
+        let todo = self.todo.clone();
+        self.worker = std::thread::Builder::new().name("zapis".into()).spawn(move || save(&todo, &dir)).ok();
+    }
+
+    fn gather(&self, client: &Client) {
+        let cookies = client.cookie_changes();
+        self.todo.lock().unwrap().join(Todo { cookies, ..Todo::default() });
+    }
+
+    fn join_worker(&mut self) {
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+
+    /// Zapisuje wszystko od razu, na przykład przed końcem programu.
+    pub fn finish(&mut self, client: &Client) {
+        let Some(dir) = self.dir.clone() else { return };
+        self.join_worker();
+        self.gather(client);
+        self.due = None;
+        save(&self.todo, &dir);
+    }
+}
+
+fn save(todo: &Mutex<Todo>, dir: &Path) {
+    let mine = std::mem::take(&mut *todo.lock().unwrap());
+    if mine.is_empty() {
+        return;
+    }
+    if let Err(e) = mine.write(dir) {
+        eprintln!("nie udało się zapisać danych w {}: {e}", dir.display());
+        // Zmiany zostają i pójdą z następnym zapisem.
+        let mut now = todo.lock().unwrap();
+        let later = std::mem::replace(&mut *now, mine);
+        now.join(later);
+    }
+}
+
+/// Podpowiedź w pasku adresu.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Hint {
+    pub url: String,
+    pub title: String,
+    pub marked: bool,
+}
+
+/// Adres bez tego, czego nikt nie wpisuje.
+pub fn short(url: &str) -> &str {
+    let s = url.split_once("://").map_or(url, |p| p.1);
+    s.strip_prefix("www.").unwrap_or(s)
+}
+
+/// Strony pasujące do wpisanego tekstu, od najlepszej.
+fn hints(text: &str, marks: &[Site], past: &[Site], now: u64) -> Vec<Hint> {
+    let typed = text.trim().to_lowercase();
+    let whole = short(&typed);
+    let words: Vec<&str> = typed.split_whitespace().map(short).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    let starts = |text: &str, w: &str| text.match_indices(w).any(|(i, _)| !text[..i].chars().next_back().is_some_and(char::is_alphanumeric));
+    let score = |s: &Site| -> Option<f32> {
+        let (url, title) = (short(&s.url).to_lowercase(), s.title.to_lowercase());
+        let host = url.split('/').next().unwrap_or_default();
+        let mut fit = if url.starts_with(whole) { 8.0 } else { 0.0 };
+        for w in &words {
+            fit += match () {
+                _ if starts(host, w) => 4.0,
+                _ if starts(&title, w) => 3.0,
+                _ if starts(&url, w) => 2.0,
+                _ if url.contains(w) || title.contains(w) => 1.0,
+                _ => return None,
+            };
+        }
+        // Strona główna serwera jest zwykle lepsza niż przypadkowa podstrona.
+        fit += if url.trim_end_matches('/') == host { 1.0 } else { 0.0 };
+        let days = now.saturating_sub(s.time) as f32 / 86_400.0;
+        Some(fit * (1.0 + (1.0 + s.count as f32).ln()) * (0.4 + 1.0 / (1.0 + days / 14.0)))
+    };
+    let mut best: HashMap<&str, (f32, &Site, bool)> = HashMap::new();
+    for (list, marked) in [(past, false), (marks, true)] {
+        for s in list {
+            if let Some(v) = score(s) {
+                let e = best.entry(&s.url).or_insert((0.0, s, false));
+                e.0 += if marked { v * 1.5 } else { v };
+                e.2 |= marked;
+            }
+        }
+    }
+    let mut list: Vec<_> = best.into_values().collect();
+    list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.url.cmp(&b.1.url)));
+    list.into_iter().take(7).map(|(_, s, marked)| Hint { url: s.url.clone(), title: s.title.clone(), marked }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rustafari-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn at(url: &str) -> Url {
+        Url::parse(url).unwrap()
+    }
+
+    fn urls(list: &[Site]) -> Vec<&str> {
+        list.iter().map(|s| &*s.url).collect()
+    }
+
+    #[test]
+    fn dwa_okna_na_jednym_pliku() {
+        let (d, client) = (dir("okna"), Client::default());
+        let mut a = Store::new(Some(d.clone()), &client);
+        let mut b = Store::new(Some(d.clone()), &client);
+        a.visit(&at("https://a.pl/"), "");
+        a.titled(&at("https://a.pl/"), "A\ta\nż");
+        b.visit(&at("https://b.pl/"), "B");
+        b.mark("https://b.pl/", Some("B"));
+        a.mark("https://a.pl/", Some("A"));
+        a.finish(&client);
+        b.finish(&client);
+        a.visit(&at("https://a.pl/"), "");
+        assert_eq!(a.past().len(), 2);
+        let first = a.past().iter().find(|s| s.url == "https://a.pl/").unwrap();
+        assert_eq!((first.count, &*first.title), (2, "A\ta\nż"));
+        a.refresh_marks();
+        assert_eq!(urls(a.marks()), ["https://a.pl/", "https://b.pl/"]);
+        a.forget("https://b.pl/");
+        a.mark("https://a.pl/", None);
+        a.finish(&client);
+        let mut c = Store::new(Some(d.clone()), &client);
+        assert_eq!(urls(c.past()), ["https://a.pl/"]);
+        assert_eq!(urls(c.marks()), ["https://b.pl/"]);
+        // Ucięty wiersz nie psuje następnych.
+        std::fs::write(d.join(HISTORY), "https://a.pl/\tA\t1\t1\nhttps://uc").unwrap();
+        c.visit(&at("https://c.pl/"), "C");
+        c.finish(&client);
+        c.rest();
+        assert_eq!(urls(c.past()), ["https://c.pl/", "https://a.pl/"]);
+        c.wipe_history();
+        c.visit(&at("https://d.pl/"), "D");
+        c.finish(&client);
+        c.rest();
+        assert_eq!(urls(c.past()), ["https://d.pl/"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&d), 0o700);
+            for f in std::fs::read_dir(&d).unwrap().flatten() {
+                assert_eq!(mode(&f.path()), 0o600, "{:?}", f.path());
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn nieudany_zapis_nie_gubi_zmian() {
+        let (d, client) = (dir("blad"), Client::default());
+        std::fs::create_dir_all(d.join(HISTORY)).unwrap();
+        let mut s = Store::new(Some(d.clone()), &client);
+        s.visit(&at("https://a.pl/"), "A");
+        s.finish(&client);
+        std::fs::remove_dir(d.join(HISTORY)).unwrap();
+        s.visit(&at("https://b.pl/"), "B");
+        s.finish(&client);
+        assert_eq!(std::fs::read_to_string(d.join(HISTORY)).unwrap().lines().count(), 2);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn duza_historia() {
+        let (d, client) = (dir("duza"), Client::default());
+        std::fs::create_dir_all(&d).unwrap();
+        let line = |i: usize| Site { url: format!("https://serwer{}.pl/strona/{i}", i % 500), title: format!("Tytuł strony numer {i}"), time: 1_000_000 + i as u64, count: 1 }.line();
+        std::fs::write(d.join(HISTORY), (0..12_000).map(line).collect::<String>()).unwrap();
+        let mut s = Store::new(Some(d.clone()), &client);
+        assert_eq!((s.past().len(), &*s.past()[0].url), (MOST, "https://serwer499.pl/strona/11999"));
+        s.finish(&client);
+        assert_eq!(read(&d.join(HISTORY)).unwrap().lines().count(), MOST);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn podpowiedzi() {
+        let now = 1_000_000_000;
+        let site = |url: &str, title: &str, days: u64, count: u32| Site { url: url.into(), title: title.into(), time: now - days * 86_400, count };
+        let past = [
+            site("https://www.wiki.pl/", "Wiki", 1, 3),
+            site("https://www.wiki.pl/Rust", "Rust, język", 0, 1),
+            site("https://rust-lang.org/", "Rust Programming Language", 40, 9),
+            site("https://inne.pl/artykul?o=crust", "O chlebie", 0, 1),
+        ];
+        let marks = [site("https://doc.rust-lang.org/std/", "std", 400, 0)];
+        let find = |t: &str| hints(t, &marks, &past, now).into_iter().map(|h| h.url).collect::<Vec<_>>();
+        assert_eq!(find("wi")[0], "https://www.wiki.pl/");
+        assert_eq!(find("https://www.wiki.pl/r"), ["https://www.wiki.pl/Rust"]);
+        assert_eq!(find("rust").len(), 4);
+        assert_eq!(find("rust")[0], "https://rust-lang.org/");
+        assert_eq!(find("rust").last().unwrap(), "https://inne.pl/artykul?o=crust", "środek słowa jest najsłabszy");
+        assert_eq!(find("język wiki"), ["https://www.wiki.pl/Rust"]);
+        assert!(find("nic takiego").is_empty() && find("  ").is_empty());
+        assert!(hints("std", &marks, &past, now)[0].marked);
+    }
+}

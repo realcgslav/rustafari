@@ -1,7 +1,7 @@
 //! Interfejs przeglądarki. To zwykłe strony HTML, które rysuje ten sam silnik.
 
 use rf_engine::{Page, escape, urlencode};
-use rf_net::Url;
+use rf_net::{Url, date};
 
 /// Wysokość paska z adresem i paska kart.
 pub const BAR: f32 = 48.0;
@@ -24,9 +24,12 @@ body { background: #f6f5f3 }
 .b:active { background: #dcd8d1 }
 .b.off { color: #bdb8b0; background: none }
 #tabs .b { height: 28px; width: 28px; margin-bottom: 2px }
-#field { flex: 1; min-width: 0; height: 34px; margin: 0 6px; border-radius: 10px; background: #fff; border: 1px solid #dcd9d4; padding: 0 12px; font: 14px system-ui; color: #24221f }
-div#field { line-height: 32px; overflow: hidden; white-space: pre; cursor: text }
+#address { flex: 1; min-width: 0; display: flex; position: relative; margin: 0 6px }
+#field { flex: 1; min-width: 0; height: 34px; border-radius: 10px; background: #fff; border: 1px solid #dcd9d4; padding: 0 12px; font: 14px system-ui; color: #24221f }
+div#field { line-height: 32px; padding-right: 38px; overflow: hidden; white-space: pre; cursor: text }
 input#field { border: 2px solid #1f7a4d; padding: 0 11px; outline: none; user-select: auto }
+#star { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center }
+#star:hover { background: #eceae6 }
 .dim { color: #8b867e }
 #zoom { flex: none; height: 26px; line-height: 26px; padding: 0 9px; border-radius: 8px; font-size: 12px; background: #e6e3de }
 #load { position: absolute; left: 0; bottom: 0; height: 2px; width: 35%; background: #1f7a4d }
@@ -40,9 +43,19 @@ pub struct Look<'a> {
     pub forward: bool,
     pub loading: bool,
     pub zoom: f32,
+    /// Czy strona jest w zakładkach. Pusta karta nie ma gwiazdki.
+    pub marked: Option<bool>,
     /// Numery i tytuły kart oraz pozycja bieżącej.
     pub tabs: Vec<(u64, &'a str)>,
     pub at: usize,
+}
+
+const MENU: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=currentColor stroke-width=1.6 stroke-linecap=round><path d='M3 5h12M3 9h12M3 13h12'/></svg>";
+
+/// Gwiazdka zakładki, pusta albo pełna.
+fn star(on: bool) -> String {
+    let (fill, stroke) = if on { ("#1f7a4d", "#1f7a4d") } else { ("none", "#8b867e") };
+    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill='{fill}' stroke='{stroke}' stroke-width=1.3 stroke-linejoin=round><path d='M8 1.6l1.95 4.1 4.45.6-3.25 3.1.8 4.45L8 11.7l-3.95 2.15.8-4.45L1.6 6.3l4.45-.6z'/></svg>")
 }
 
 pub fn bar(l: &Look) -> String {
@@ -68,14 +81,16 @@ pub fn bar(l: &Look) -> String {
             None if l.url.is_empty() => "<span class=dim>Wpisz adres lub szukaj</span>".into(),
             None => escape(l.url),
         };
-        format!("<div id=field>{text}</div>")
+        let star = l.marked.map(|on| format!("<div id=star>{}</div>", star(on))).unwrap_or_default();
+        format!("<div id=field>{text}</div>{star}")
     };
     format!(
-        "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar>{}{}{}{field}{}{}</div>{}",
+        "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar>{}{}{}<div id=address>{field}</div>{}{}{}</div>{}",
         button("back", "←", l.back),
         button("forward", "→", l.forward),
         button("reload", if l.loading { "×" } else { "↻" }, true),
         if l.zoom == 1.0 { String::new() } else { format!("<div id=zoom>{:.0}%</div>", l.zoom * 100.0) },
+        button("books", MENU, true),
         if l.tabs.len() > 1 { "" } else { &plus },
         if l.loading { "<div id=load></div>" } else { "" }
     )
@@ -119,6 +134,89 @@ pub fn list(items: &[rf_engine::Item]) -> String {
         </style><body>{}",
         items.iter().enumerate().map(row).collect::<String>()
     )
+}
+
+/// Wiersz podpowiedzi albo panelu.
+#[derive(Default)]
+pub struct Row<'a> {
+    /// Nagłówek nad wierszem.
+    pub head: &'a str,
+    pub title: &'a str,
+    pub under: &'a str,
+    pub side: &'a str,
+    pub star: bool,
+    /// Czy wiersz da się usunąć.
+    pub close: bool,
+}
+
+/// Wysokość podpowiedzi.
+pub const LINE: f32 = 34.0;
+
+const ROWS: &str = "
+.o { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border-radius: 8px }
+.o:hover { background: #f0eeea } .o.on { background: #dfeee6 }
+.main { flex: 1; min-width: 0 }
+.n, .u { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.u { font-size: 12px; color: #8b867e; line-height: 16px }
+.v { flex: none; font-size: 12px; color: #8b867e; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.x { flex: none; width: 24px; height: 24px; border-radius: 6px; text-align: center; line-height: 23px; color: #8b867e }
+.x:hover { background: #dcd8d1; color: #24221f }
+.h { padding: 12px 10px 4px; font-size: 12px; font-weight: 600; color: #5d5850 }
+";
+
+fn rows(list: &[Row]) -> String {
+    let row = |(i, r): (usize, &Row)| {
+        let head = if r.head.is_empty() { String::new() } else { format!("<div class=h>{}</div>", escape(r.head)) };
+        let under = if r.under.is_empty() { String::new() } else { format!("<div class=u>{}</div>", escape(r.under)) };
+        let side = if r.side.is_empty() { String::new() } else { format!("<div class=v>{}</div>", escape(r.side)) };
+        format!(
+            "{head}<div class=o id=o{i}><div class=main><div class=n>{}</div>{under}</div>{side}{}{}</div>",
+            escape(r.title),
+            if r.star { star(true) } else { String::new() },
+            if r.close { format!("<div class=x id=x{i}>×</div>") } else { String::new() }
+        )
+    };
+    list.iter().enumerate().map(row).collect()
+}
+
+/// Podpowiedzi pod paskiem adresu.
+pub fn hints(list: &[Row]) -> String {
+    format!("<!doctype html><style>{COLORS}{ROWS} html {{ border: 1px solid #c9c4bc }} body {{ padding: 3px }}</style><body>{}", rows(list))
+}
+
+/// Panel z częściami `names`. `foot` to przyciski na dole: identyfikator, napis i pytanie przed wykonaniem.
+pub fn panel(names: &[&str], at: usize, query: &str, list: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>) -> String {
+    let tab = |(i, n): (usize, &&str)| format!("<button class='s{}' id=s{i}>{n}</button>", if i == at { " on" } else { "" });
+    let button = |(id, name, ask): &(&str, &str, &str)| if armed == Some(id) { format!("<button class='f sure' id={id}>{ask}</button>") } else { format!("<button class=f id={id}>{name}</button>") };
+    let body = if list.is_empty() { format!("<div id=none>{empty}</div>") } else { rows(list) };
+    let foot: String = foot.iter().map(button).collect();
+    format!(
+        "<!doctype html><style>{COLORS}{ROWS} html {{ border: 1px solid #c9c4bc }}
+        body {{ height: calc(100vh - 2px); display: flex; flex-direction: column }}
+        button {{ font: 13px system-ui; border: 0; border-radius: 8px; background: none; color: #5d5850; height: 30px; padding: 0 12px }}
+        button:hover {{ background: #eceae6 }} button:focus-visible {{ outline: 2px solid #1f7a4d; outline-offset: -2px }}
+        #names {{ flex: none; display: flex; gap: 4px; padding: 8px 8px 0 }} .s.on {{ background: #e6e3de; color: #24221f; font-weight: 600 }}
+        #query {{ flex: none; margin: 8px; height: 32px; border: 1px solid #dcd9d4; border-radius: 8px; padding: 0 10px; font: 14px system-ui; outline: none; user-select: auto }}
+        #query:focus {{ border-color: #1f7a4d }}
+        #rows {{ flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px }} .o {{ min-height: 46px }}
+        #none {{ padding: 24px 10px; color: #8b867e; line-height: 20px }}
+        #foot {{ flex: none; display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid #dcd9d4 }} .sure {{ background: #f6e4e1; color: #b3361e }}
+        </style><body><div id=names>{}</div><input id=query placeholder=Szukaj value='{}'><div id=rows>{body}</div>{}",
+        names.iter().enumerate().map(tab).collect::<String>(),
+        escape(query),
+        if foot.is_empty() { String::new() } else { format!("<div id=foot>{foot}</div>") }
+    )
+}
+
+/// Nazwa dnia liczonego od początku 1970 roku.
+pub fn day(day: i64, today: i64) -> String {
+    const MONTHS: [&str; 12] = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
+    let (y, m, d) = date::civil(day);
+    match today - day {
+        0 => "Dzisiaj".into(),
+        1 => "Wczoraj".into(),
+        _ => format!("{d} {} {y}", MONTHS[m as usize - 1]),
+    }
 }
 
 /// Strona interfejsu z gotowego HTML.

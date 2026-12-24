@@ -3,7 +3,8 @@
 
 use crate::{
     browser::{Browser, Want},
-    system, ui,
+    system::{self, Dirs},
+    ui,
 };
 use rf_engine::{Key, Loader, Mods};
 use std::{
@@ -25,7 +26,7 @@ pub fn run(args: &[String]) {
     let (size, scale) = args.first().map_or(("1280x800", "1"), |a| a.split_once('@').unwrap_or((a, "1")));
     let num = |s: &str, d: f32| s.parse().unwrap_or(d);
     let (w, h) = size.split_once('x').unwrap_or(("1280", "800"));
-    let mut d = Driver::new((num(w, 1280.0), num(h, 800.0)), num(scale, 1.0));
+    let mut d = Driver::new((num(w, 1280.0), num(h, 800.0)), num(scale, 1.0), Dirs::given());
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         match d.run(&line) {
             Ok(s) if s.is_empty() => {}
@@ -36,6 +37,7 @@ pub fn run(args: &[String]) {
             }
         }
     }
+    d.browser.finish();
 }
 
 impl Driver {
@@ -45,8 +47,8 @@ impl Driver {
         self.px[y as usize * self.browser.pixels().0 + x as usize] & 0x00FF_FFFF
     }
 
-    pub fn new(size: (f32, f32), scale: f32) -> Driver {
-        let mut browser = Browser::new(Loader::new(|| {}));
+    pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
+        let mut browser = Browser::new(Loader::new(|| {}), dirs);
         browser.resize(size, scale);
         let mut d = Driver { browser, px: vec![], clipboard: String::new() };
         d.draw();

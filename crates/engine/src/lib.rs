@@ -12,7 +12,7 @@ mod text;
 
 pub use form::urlencode;
 pub use input::{Act, Item, Key, Mods};
-pub use loader::{Event, Loader};
+pub use loader::{Done, Event, Loader};
 pub use page::{Page, escape};
 pub use rf_css::style::Cursor;
 pub use rf_dom::NodeId;

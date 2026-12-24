@@ -1,6 +1,6 @@
 //! Testy całej przeglądarki bez okna: zdarzenia wejścia, stan i obraz. Serwer działa na 127.0.0.1.
 
-use crate::{browser::Focus, drive::Driver};
+use crate::{browser::Focus, drive::Driver, system::Dirs};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
@@ -133,7 +133,11 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
                         p => format!("<!doctype html><title>Wynik</title><p>{p}").into(),
                     };
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n", html.len());
+                    let extra = match path.as_str() {
+                        "/ciastka" => "Set-Cookie: trwale=1; Max-Age=1000\r\nSet-Cookie: sesja=1\r\n",
+                        _ => "",
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n{extra}Content-Length: {}\r\n\r\n", html.len());
                     if r.get_mut().write_all(&[head.as_bytes(), &html].concat()).is_err() {
                         return;
                     }
@@ -155,9 +159,34 @@ fn picture(name: &str) -> Vec<u8> {
 
 fn open(path: &str) -> (Driver, String, Arc<Mutex<Vec<String>>>) {
     let (base, log) = server();
-    let mut d = Driver::new((900.0, 700.0), 1.0);
+    let mut d = Driver::new((900.0, 700.0), 1.0, Dirs::default());
     run(&mut d, &format!("open {base}{path}"));
     (d, base, log)
+}
+
+/// Osobny katalog danych i pobrań. Znika razem z testem.
+struct Place(std::path::PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Place {
+        let p = Place(std::env::temp_dir().join(format!("rustafari-test-{name}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&p.0);
+        for d in ["pobrane", "dom"] {
+            std::fs::create_dir_all(p.0.join(d)).unwrap();
+        }
+        p
+    }
+
+    fn driver(&self) -> Driver {
+        let dirs = Dirs { data: Some(self.0.join("dane")), downloads: Some(self.0.join("pobrane")), home: self.0.join("dom") };
+        Driver::new((900.0, 700.0), 1.0, dirs)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn run(d: &mut Driver, lines: &str) -> String {
@@ -517,4 +546,43 @@ fn ruch_w_ramce_i_na_plotnie() {
     run(&mut d, "js x.fillStyle = '#00f'; x.fillRect(0, 0, 100, 100); f.contentDocument.body.style.background = '#ff0'; 1");
     run(&mut d, "watch 0.2");
     assert_eq!([d.pixel((50.0, top + 50.0)), d.pixel((25.0, top + 125.0))], [0x0000FF, 0xFFFF00]);
+}
+
+#[test]
+fn dane_zostaja_po_zamknieciu() {
+    let ((base, _), place) = (server(), Place::new("dane"));
+    let cookie = |d: &Driver| d.browser.loader.client().cookies(&rf_net::Url::parse(&base).unwrap());
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/ciastka\nopen {base}/dalej\nkey Ctrl+d\nopen {base}/brak"));
+    assert_eq!(cookie(&d), "trwale=1; sesja=1");
+    d.browser.finish();
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/dalej"));
+    assert_eq!(cookie(&d), "trwale=1", "ciasteczko sesji znika z programem");
+    assert!(d.browser.locate("star").is_some());
+    // Podpowiedź z historii: strzałka w dół i Enter otwierają ją, a sam Enter otwiera wpisany tekst.
+    run(&mut d, "key Ctrl+l\ntype ciastka\nkey Down\nkey Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/ciastka"));
+    run(&mut d, "key Ctrl+l\ntype następna\nkey Escape");
+    assert_eq!(d.browser.focus, Focus::Page, "jeden Escape zamyka podpowiedzi i pole");
+    // Zakładka z panelu, wskazana klawiaturą po wyszukaniu.
+    run(&mut d, "key Ctrl+Shift+o\ntype dal\nkey Down\nkey Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "key Ctrl+d\nkey Ctrl+Shift+o");
+    assert!(d.browser.locate("o0").is_none(), "druga gwiazdka usuwa zakładkę");
+    // Usunięcie jednej strony z historii, a potem całej razem z ciasteczkami.
+    run(&mut d, "click #s1\ntype ciastka\nclick #x0");
+    assert!(d.browser.locate("o0").is_none());
+    run(&mut d, "key Ctrl+a\nkey Backspace");
+    assert!(d.browser.locate("o0").is_some());
+    run(&mut d, "click #wipe");
+    assert!(d.browser.locate("o0").is_some(), "pierwsze kliknięcie tylko pyta");
+    run(&mut d, "click #wipe\nclick #cookies\nclick #cookies");
+    assert!(d.browser.locate("o0").is_none());
+    run(&mut d, "key Escape");
+    assert_eq!(cookie(&d), "");
+    d.browser.finish();
+    for f in ["ciasteczka", "historia", "zakladki"] {
+        assert_eq!(std::fs::read_to_string(place.0.join("dane").join(f)).unwrap(), "", "{f}");
+    }
 }

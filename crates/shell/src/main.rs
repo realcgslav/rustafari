@@ -4,7 +4,9 @@ mod app;
 mod browser;
 mod clipboard;
 mod drive;
+mod popup;
 mod shot;
+mod store;
 mod system;
 #[cfg(test)]
 mod tests;

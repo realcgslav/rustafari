@@ -255,7 +255,7 @@ impl Loader {
     }
 
     /// Klient HTTP z ciasteczkami wspólnymi dla wszystkich kart.
-    pub(crate) fn client(&self) -> &Client {
+    pub fn client(&self) -> &Client {
         &self.shared.client
     }
 

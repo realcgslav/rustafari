@@ -3,6 +3,7 @@
 use crate::{
     browser::{Browser, Want},
     clipboard::Clipboard,
+    system::Dirs,
     ui,
 };
 use rf_engine::{Cursor, Key, Loader, Mods};
@@ -36,7 +37,7 @@ pub fn run(start: Option<&str>) {
     let proxy = events.create_proxy();
     let mut browser = Browser::new(Loader::new(move || {
         let _ = proxy.send_event(());
-    }));
+    }), Dirs::own());
     if let Some(u) = start.and_then(ui::address) {
         browser.open(u.into());
     }
@@ -44,6 +45,7 @@ pub fn run(start: Option<&str>) {
     if let Err(e) = events.run_app(&mut app) {
         eprintln!("okno zakończyło się błędem: {e}");
     }
+    app.browser.finish();
 }
 
 impl App {
