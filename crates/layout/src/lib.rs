@@ -16,6 +16,7 @@ mod inline;
 mod letters;
 mod partial;
 mod quotes;
+mod reuse;
 mod size;
 mod table;
 mod tree;
@@ -28,7 +29,7 @@ pub use fragment::Piece;
 pub use block::symbol_size;
 pub use contour::{OutlineOf, Outlined};
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
-pub use partial::{Change, Update, relayout, restyle, swap};
+pub use partial::{Change, Update, restyle, swap};
 pub use tree::{ACCENT, Box, Edges, Id, Kind, Mark, Marker, Natural, NaturalOf, Rule, Tree, Widget, collapses};
 pub use turn::{Turn, grows_back, scrolls_back};
 
@@ -43,12 +44,78 @@ pub fn containers(tree: &Tree) -> Containers {
     boxes.filter_map(|b| Some((b.node?, Container { size: size(b), style: b.style.clone() }))).collect()
 }
 
+/// The first difference between two layouts of the same document. Tests use it to compare a layout that took over
+/// parts of an older one with a layout done from nothing.
+pub fn difference(a: &Tree, b: &Tree) -> Option<String> {
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 0.03 + a.abs() * 1e-6
+    }
+    // A box placed next to an anchor has its edges in the style.
+    fn similar(a: &rf_css::Style, b: &rf_css::Style) -> bool {
+        let sides = |s: &rf_css::Style| [&s.top, &s.right, &s.bottom, &s.left].map(|z| if let rf_css::style::Size::Len(l) = z { l.resolve(0.0) } else { 0.0 });
+        let same = rf_css::Style { top: b.top.clone(), right: b.right.clone(), bottom: b.bottom.clone(), left: b.left.clone(), ..a.clone() };
+        same == *b && sides(a).iter().zip(sides(b)).all(|(a, b)| near(*a, b))
+    }
+    fn walk(a: &Tree, b: &Tree, i: Id, j: Id, path: &mut Vec<String>) -> Option<String> {
+        let (x, y) = (&a.boxes[i], &b.boxes[j]);
+        path.push(format!("{:?} {:?}", x.node, x.kind));
+        let all = |l: &[f32], r: &[f32]| l.len() == r.len() && l.iter().zip(r).all(|(l, r)| near(*l, *r));
+        let area = |b: &Box| [b.x, b.y, b.w, b.h, b.border.h(), b.border.v(), b.padding.h(), b.padding.v()];
+        // Boxes of texts and of elements inside a line have no place of their own.
+        let placed = !matches!(x.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
+        // What stands in lines that were cut off has no place, and nobody sees it.
+        if placed && !y.placed {
+            path.pop();
+            return None;
+        }
+        let own = match () {
+            _ if (x.node, &x.kind, x.children.len(), x.widget, x.clamped, x.merged) != (y.node, &y.kind, y.children.len(), y.widget, y.clamped, y.merged) => Some(format!("{:?}\n{:?}", (x.children.len(), x.widget, x.clamped, x.merged), (y.children.len(), y.widget, y.clamped, y.merged))),
+            _ if x.style != y.style && !similar(&x.style, &y.style) => Some("style".into()),
+            _ if placed && !all(&area(x), &area(y)) => Some(format!("{:?}\n{:?}", area(x), area(y))),
+            _ if placed && x.marker.is_some() && x.kind != Kind::Replaced && (&x.marker != &y.marker || x.marker.as_ref().zip(y.marker.as_ref()).is_some_and(|(x, y)| !near(x.shift, y.shift))) => Some(format!("{:?}\n{:?}", x.marker, y.marker)),
+            _ if x.lines.len() != y.lines.len() => Some(format!("{:?}\n{:?}", x.lines, y.lines)),
+            _ => None,
+        };
+        let frag = |f: &Frag| match f {
+            Frag::Text { x, y, w, runs, .. } => vec![*x, *y, *w, runs.len() as f32],
+            Frag::Box { x, y, w, h, first, last, .. } => vec![*x, *y, *w, *h, f32::from(*first), f32::from(*last)],
+            Frag::Atomic(_) => vec![],
+        };
+        let own = own.or_else(|| {
+            x.lines.iter().zip(&y.lines).find_map(|(l, m)| {
+                let same = all(&[l.y, l.h, l.base], &[m.y, m.h, m.base]) && l.frags.len() == m.frags.len() && l.frags.iter().zip(&m.frags).all(|(f, g)| all(&frag(f), &frag(g)));
+                (!same).then(|| format!("{l:?} {:?}\n{m:?} {:?}", l.frags.iter().map(frag).collect::<Vec<_>>(), m.frags.iter().map(frag).collect::<Vec<_>>()))
+            })
+        });
+        let pieces = |t: &Tree, i: Id| t.pieces.get(&i).into_iter().flatten().flat_map(|p| [p.x, p.y, p.w, p.h, p.skip.0, p.skip.1, p.lines.0 as f32, p.lines.1 as f32]).collect::<Vec<f32>>();
+        let rules = |t: &Tree, i: Id| t.rules.get(&i).into_iter().flatten().flat_map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<f32>>();
+        let own = own.or_else(|| (!all(&pieces(a, i), &pieces(b, j))).then(|| format!("pieces {:?}\n{:?}", pieces(a, i), pieces(b, j))));
+        let own = own.or_else(|| (!all(&rules(a, i), &rules(b, j))).then(|| format!("rules {:?}\n{:?}", rules(a, i), rules(b, j))));
+        let noted = |t: &Tree, i: Id| [t.ports.contains_key(&i), t.grids.contains_key(&i), t.trimmed.contains_key(&i), t.unseen.contains(&i), t.followers.contains_key(&i)];
+        let own = own.or_else(|| (noted(a, i) != noted(b, j)).then(|| format!("port, grid, trimmed, unseen, follower {:?}\n{:?}", noted(a, i), noted(b, j))));
+        // The innermost difference explains the ones around it.
+        let inner = x.children.iter().zip(&y.children).find_map(|(&i, &j)| walk(a, b, i, j, path));
+        let out = inner.or_else(|| own.map(|o| format!("{}\n{o}", path.join(" > "))));
+        path.pop();
+        out
+    }
+    walk(a, b, a.root, b.root, &mut Vec::new())
+}
+
 /// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów, a `outline` kształty do omijania.
 /// `scrolled` mówi, o ile przewinięto element albo (`None`) całą stronę. Zależy od tego położenie względem kotwic.
-pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf) -> Option<Tree> {
+pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<Tree>) -> Option<Tree> {
     let viewport = cascade.viewport;
+    let check = old.is_some() && std::env::var_os("RUSTAFARI_CHECK").is_some();
+    let t0 = std::time::Instant::now();
     let tree = tree::build(doc, cascade, state, natural)?;
+    let t1 = std::time::Instant::now();
     let mut l = block::Layout::new(tree, doc, fonts, outline, viewport);
+    l.keep_line_heights();
+    if let Some(old) = old {
+        l.origins = reuse::take_over(old, &mut l.tree);
+    }
+    let ta = std::time::Instant::now();
     l.tree.viewport = viewport;
     l.scrolled = scrolled;
     let turn = l.turn_page();
@@ -70,7 +137,25 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let w = l.clamp_width(root, w, viewport.0);
     l.layout_forced(root, viewport.0, Some(viewport.1), w, None);
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);
+    let t2 = std::time::Instant::now();
     l.finish_all(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1));
     l.restore();
-    Some(l.tree)
+    for (id, place) in l.origins.left() {
+        let b = &mut l.tree.boxes[id];
+        if (b.x, b.y) != place {
+            // Only this pass was going to need the box, and in the end it didn't.
+            (b.key, b.placed) = (0, false);
+        }
+    }
+    if std::env::var_os("RUSTAFARI_TRACE").is_some() {
+        let t3 = std::time::Instant::now();
+        let n = |f: fn(&tree::Kind) -> bool| l.tree.boxes.iter().filter(|b| f(&b.kind)).count();
+        eprintln!("      TMP build {:?} take {:?} flow {:?} finish {:?} boxes {} text {} inline {} size {}", t1 - t0, ta - t1, t2 - ta, t3 - t2, l.tree.boxes.len(), n(|k| matches!(k, tree::Kind::Text(_))), n(|k| *k == tree::Kind::Inline), size_of::<tree::Box>());
+    }
+    let out = l.tree;
+    if check {
+        let fresh = layout(doc, cascade, state, fonts, natural, outline, scrolled, None).unwrap();
+        eprintln!("      CHECK {}", difference(&out, &fresh).map_or("ok".into(), |d| d.chars().take(6000).collect::<String>()));
+    }
+    Some(out)
 }

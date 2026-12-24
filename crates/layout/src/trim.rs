@@ -72,6 +72,7 @@ impl Layout<'_> {
 
     /// Przycina ostatni wiersz pudełka. Zwraca, o ile zmalała wysokość jego treści.
     pub(crate) fn trim_end(&mut self, id: Id) -> f32 {
+        self.tree.boxes[id].key = 0;
         let b = &self.tree.boxes[id];
         if let Some(l) = b.lines.last() {
             let less = l.h - l.base - self.line_edges(&b.style).1;

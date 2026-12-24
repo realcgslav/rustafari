@@ -14,7 +14,7 @@ use rf_css::{
     Len,
     style::{ContainerType, Display, Float, Size},
 };
-use std::{cell::Cell, collections::HashMap};
+use std::cell::Cell;
 
 /// Czy rozmiar zależy od kontenera.
 fn percent(z: &Size) -> bool {
@@ -40,8 +40,6 @@ pub(crate) struct Heights {
     /// Czy coś zapytało o procent wysokości i czy zostało bez odpowiedzi.
     pub asked: Cell<bool>,
     pub missed: Cell<bool>,
-    /// Podstawa, przy której zmierzono szerokości zależne od wysokości.
-    measured: HashMap<Id, Option<f32>>,
 }
 
 impl Layout<'_> {
@@ -114,8 +112,12 @@ impl Layout<'_> {
     /// Zamienia wartość `width` albo `height` (`tall`) na wymiar całego obramowania.
     pub(crate) fn border_size(&self, id: Id, size: &Size, base: Option<f32>, tall: bool) -> Option<f32> {
         // Rozmiar podany tabeli z podpisem dotyczy jej samej, a nie pudełka, które obejmuje też podpis.
-        let id = if self.tree.boxes[id].item { self.captioned(id).unwrap_or(id) } else { id };
-        let extra = if tall { self.extra(id).1 } else { self.extra(id).0 };
+        let table = self.captioned(id).filter(|_| self.tree.boxes[id].item);
+        let id = table.unwrap_or(id);
+        // The table may not have been laid out yet.
+        let edges = |t: Id| self.edges(t, base.filter(|_| !tall).unwrap_or(0.0));
+        let extra = table.map_or(self.extra(id), |t| (edges(t).0.h() + edges(t).1.h(), edges(t).0.v() + edges(t).1.v()));
+        let extra = if tall { extra.1 } else { extra.0 };
         let b = &self.tree.boxes[id];
         if tall && percent(size) {
             self.heights.asked.set(true);
@@ -360,18 +362,17 @@ impl Layout<'_> {
         if self.tree.boxes[id].kind == Kind::Replaced {
             // Obraz, który ma tylko proporcje, bierze miejsce, a sam go nie wymaga.
             let w = if self.tree.boxes[id].style.width == Size::Auto && self.unsized_image(id) { self.extra(id).0 } else { self.scaled(id, None, None, self.heights.base).0 };
-            // Nie do odczytu, tylko dla układu częściowego: widać, że ktoś o to pytał.
-            self.tree.boxes[id].intrinsic = Some((w, w));
             return (w, w);
         }
         let base = self.inner_base(id);
         if let Some(i) = self.tree.boxes[id].intrinsic
-            && self.heights.measured.get(&id).is_none_or(|b| *b == base)
+            && self.tree.boxes[id].packed == self.packed
+            && self.tree.notes.measured.get(&id).is_none_or(|b| *b == base)
         {
             return i;
         }
         // Measuring a grid lays its items out on trial.
-        self.memo.laid.remove(&id);
+        self.tree.boxes[id].key = 0;
         let asked = self.heights.asked.replace(false);
         let packed = self.packed;
         self.packed |= crate::block::packs(&self.tree.boxes[id].kind);
@@ -379,10 +380,10 @@ impl Layout<'_> {
         self.packed = packed;
         if self.heights.asked.get() {
             // Obraz odnosi się do kontenera, a nie do siebie.
-            self.heights.measured.insert(id, base);
+            self.tree.notes.measured.insert(id, base);
         }
         self.heights.asked.set(asked || self.heights.asked.get());
-        self.tree.boxes[id].intrinsic = Some(r);
+        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some(r), packed);
         r
     }
 

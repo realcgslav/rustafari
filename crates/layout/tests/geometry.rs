@@ -20,7 +20,7 @@ fn whole(html: &str) -> (rf_dom::Document, Tree) {
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
     let natural = |n: NodeId, url: Option<&str>| (url.is_some() || doc.is_html(n, "img")).then_some(Natural::fixed(200.0, 100.0));
-    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural, &|_, _, _| None, &|_| (0.0, 0.0))).unwrap();
+    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural, &|_, _, _| None, &|_| (0.0, 0.0), None)).unwrap();
     (doc, tree)
 }
 

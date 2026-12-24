@@ -8,7 +8,7 @@ use rf_css::{
     style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Gradient, Image, ListStyle, Position, Sink, Size, TextAlign, TextTransform, WhiteSpace},
 };
 use crate::fragment::Piece;
-use rf_dom::{Control, Document, NodeData, NodeId, Ns};
+use rf_dom::{Control, Document, FastMap, NodeData, NodeId, Ns};
 use std::{collections::{HashMap, HashSet}, rc::Rc};
 
 pub type Id = usize;
@@ -154,6 +154,8 @@ pub struct Box {
     pub natural: Option<Natural>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
+    /// Whether they were counted inside a box that hugs its content.
+    pub(crate) packed: bool,
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
     /// An inline element with a block inside. It is no containing block for its content, and its style is that of an
@@ -167,6 +169,22 @@ pub struct Box {
     pub clamped: bool,
     /// Wysokość nie wynika z treści, więc dolne marginesy dzieci zostają w środku.
     pub(crate) closed: bool,
+    /// What the content is laid out for: a hash of the room and of the floats around. Zero when that can't be told.
+    /// For a text it is a hash of the source before its white space collapsed.
+    pub(crate) key: u64,
+    /// How far above the box its layout looked for floats.
+    pub(crate) reach: f32,
+    /// Whether the layout asked for a percentage height, and whether it got no answer.
+    pub(crate) asked: bool,
+    pub(crate) missed: bool,
+    /// Whether floats from the inside stay on for what stands below.
+    pub(crate) leaks: bool,
+    /// Whether something inside is out of flow, so its place may depend on boxes further up.
+    pub(crate) free: bool,
+    /// Pushed by `clear` below a float, so its margins don't join those above.
+    pub(crate) cleared: bool,
+    /// The last pass gave the content its place on the page. It leaves out what `line-clamp` cuts off.
+    pub(crate) placed: bool,
 }
 
 impl Box {
@@ -194,12 +212,21 @@ impl Box {
             widget: Widget::None,
             natural: None,
             intrinsic: None,
+            packed: false,
             item: false,
             opened: false,
             merged: false,
             captioned: false,
             clamped: false,
             closed: false,
+            key: 0,
+            reach: 0.0,
+            asked: false,
+            missed: false,
+            leaks: false,
+            free: false,
+            cleared: false,
+            placed: false,
         }
     }
 }
@@ -214,6 +241,27 @@ pub struct Rule {
     pub horizontal: bool,
     pub style: BorderStyle,
     pub color: Color,
+}
+
+/// What the layout learned about boxes and what only a few of them need.
+#[derive(Default)]
+pub(crate) struct Notes {
+    pub anchors: HashMap<Id, crate::block::Anchor>,
+    /// Boxes out of flow without edges which don't simply begin where they would in the flow.
+    pub leans: HashMap<Id, crate::block::Lean>,
+    /// First and last baselines of flex containers, grids and columns.
+    pub bases: HashMap<Id, (Option<f32>, Option<f32>)>,
+    /// Grid areas of further descendants with `position: absolute`: the grid and the area from the inner corner of its border.
+    pub areas: HashMap<Id, (Id, (crate::block::Side, crate::block::Side))>,
+    /// Where a box out of flow would stand in the flow, relative to its parent.
+    pub still: HashMap<Id, (f32, f32)>,
+    /// The container height with which widths that depend on it were measured.
+    pub measured: HashMap<Id, Option<f32>>,
+    /// Height and baseline of boxes for the rooms that their parents tried.
+    pub sizes: FastMap<(Id, crate::block::Room), crate::block::Known>,
+    /// Last baselines for such rooms. They can only be read from finished content, so without this every level of nested
+    /// grids aligned to them would lay out the next one twice.
+    pub lasts: HashMap<(Id, crate::block::Room), Option<f32>>,
 }
 
 pub type Leads = HashMap<Id, Vec<(Id, Rc<Style>)>>;
@@ -242,8 +290,10 @@ pub struct Tree {
     pub grids: HashMap<Id, crate::grid::Laid>,
     /// Style pierwszego wiersza z `::first-line`: dla pudełka z wierszami ono samo i to, co w nim śródliniowe.
     pub leads: Leads,
-    /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
-    pub(crate) wasted: usize,
+    /// How many times the last layout had to lay out a box.
+    pub laid: usize,
+    /// What the next layout of the page may use again.
+    pub(crate) notes: Notes,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
     pub(crate) vertical: bool,
     /// Czy na stronie jest ruby albo `text-emphasis`. Bez nich nikt nie liczy wolnego miejsca między wierszami.
@@ -252,6 +302,22 @@ pub struct Tree {
     pub flow: Turn,
     /// Czy treść strony rośnie w lewo i w górę.
     pub back: (bool, bool),
+}
+
+impl Box {
+    /// Clears what the parent decides. Before that a new box has nothing there, and measuring looks at it.
+    pub(crate) fn detach(&mut self) {
+        (self.x, self.y) = (0.0, 0.0);
+        (self.padding, self.margin) = Default::default();
+        // Shared borders come from the whole table.
+        if !self.merged {
+            self.border = Default::default();
+        }
+    }
+
+    pub(crate) fn is_columns(&self) -> bool {
+        self.style.multicol() && matches!(self.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
+    }
 }
 
 impl Tree {
@@ -264,17 +330,6 @@ impl Tree {
     /// Styl tekstu z tego wiersza. Wielokropek, czyli tekst samego pudełka z wierszami, nie należy do `::first-line`.
     pub fn text_style(&self, row: (Id, usize), owner: Id) -> &Rc<Style> {
         if owner == row.0 { &self.boxes[owner].style } else { self.line_style(row, owner) }
-    }
-
-    /// Usuwa to, co układ zapisał o pudełku poza nim samym. Jego numer może dostać inne.
-    pub(crate) fn forget(&mut self, id: Id) {
-        self.rules.remove(&id);
-        self.grids.remove(&id);
-        self.pieces.remove(&id);
-        self.ports.remove(&id);
-        self.noted.remove(&id);
-        self.trimmed.remove(&id);
-        self.unseen.remove(&id);
     }
 
     pub(crate) fn add(&mut self, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
@@ -473,7 +528,9 @@ impl Builder<'_> {
     }
 
     fn text(&mut self, node: Option<NodeId>, parent: &Rc<Style>, s: &str) -> Id {
-        self.push(node, parent.clone(), Kind::Text(s.into()), Vec::new())
+        let id = self.push(node, parent.clone(), Kind::Text(s.into()), Vec::new());
+        self.boxes[id].key = crate::reuse::hash(s);
+        id
     }
 
     fn children_of(&mut self, n: NodeId, style: &Rc<Style>) -> Vec<Id> {
@@ -578,7 +635,11 @@ impl Builder<'_> {
         Some((text, hint))
     }
 
-    fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>) -> Id {
+    fn image(&mut self, node: Option<NodeId>, mut style: Rc<Style>, natural: Option<Natural>) -> Id {
+        // An image can't be a part of a table.
+        if matches!(style.display, Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Row | Display::Cell | Display::Column | Display::ColumnGroup | Display::Caption) {
+            style = Rc::new(Style { display: Display::Inline, ..(*style).clone() });
+        }
         let id = self.push(node, style, Kind::Replaced, vec![]);
         let natural = natural.unwrap_or(Natural::fixed(0.0, 0.0));
         let natural = natural.by(self.boxes[id].style.rare.zoomed);
@@ -1061,7 +1122,7 @@ impl Builder<'_> {
             return;
         }
         let last = path.pop().unwrap();
-        let owner = path.iter().fold(None, |at: Option<Id>, &i| Some(at.map_or(children[i], |a| self.boxes[a].children[i])));
+        let owner = path.iter().fold(None, |at: Option<Id>, &i| Some(at.map_or_else(|| children[i], |a| self.boxes[a].children[i])));
         let list = owner.map_or_else(|| children.clone(), |o| self.boxes[o].children.clone());
         let id = list[last];
         let Kind::Text(text) = self.boxes[id].kind.clone() else { return };
@@ -1237,7 +1298,7 @@ impl Builder<'_> {
             }
             let kids = self.boxes[c].children.clone();
             let line = |b: &Self, id: Option<&Id>| id.filter(|&&l| b.boxes[l].kind == Kind::Lines && b.boxes[l].node.is_none()).map_or_else(Vec::new, |&l| b.boxes[l].children.clone());
-            let (before, after) = (line(self, kids.first()), line(self, kids.last()));
+            let (before, after) = (line(self, kids.first()), line(self, kids.last().filter(|_| kids.len() > 1)));
             self.boxes[c].children = kids[!before.is_empty() as usize..kids.len() - !after.is_empty() as usize].to_vec();
             flat.extend(before);
             flat.push(c);

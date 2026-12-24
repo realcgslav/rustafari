@@ -213,6 +213,8 @@ pub(crate) struct Flows {
     pub pending: Vec<Pending>,
     /// Te, które go w kolumnach znalazły i są już ułożone, z położeniem w pasku.
     pub settled: HashMap<Id, (f32, f32)>,
+    /// Whether columns are being laid out, on any level. They look for such elements in all their content.
+    pub cut: bool,
     pub jobs: Vec<Job>,
 }
 
@@ -756,8 +758,9 @@ impl Layout<'_> {
         if let Some(cut) = (start.port..done.at.port).rev().find(|&i| self.flow().ports[i].cut.is_some()) {
             // Element na całą szerokość zamknął rząd, więc dalszy ciąg jest już pod nim.
             let row = self.flow().ports[cut].row;
-            let next = self.flow().ports.iter().position(|p| p.row > row).unwrap();
-            end = later(end, At { port: next, y: 0.0 });
+            if let Some(next) = self.flow().ports.iter().position(|p| p.row > row) {
+                end = later(end, At { port: next, y: 0.0 });
+            }
         }
         let floats = std::mem::take(&mut self.flows.cx.floats);
         // Dobre miejsca podziału w środku liczą się też dla tego, co stoi dalej, o ile są w tej samej kolumnie.
@@ -1499,10 +1502,12 @@ impl Layout<'_> {
         let tables: Vec<(Id, Vec<(Id, Rect)>)> = plan.iter().filter(cut).map(|e| (e.id, self.table_rows(e.id))).collect();
         for e in plan {
             self.tree.ports.insert(e.id, number(e.port.0, e.port.1));
+            // A positioned box whose containing block lies outside the columns is not laid out yet.
+            let waits = self.tree.is_out_of_flow(e.id) && !self.flows.settled.contains_key(&e.id);
             let b = &mut self.tree.boxes[e.id];
             (b.x, b.y) = e.rel;
-            let Some(split) = e.split else { continue };
-            b.h = split.h;
+            let Some(split) = e.split.filter(|_| !waits) else { continue };
+            (b.h, b.key) = (split.h, 0);
             if b.kind == Kind::Lines {
                 self.move_lines(e.id, &split.lines);
             }

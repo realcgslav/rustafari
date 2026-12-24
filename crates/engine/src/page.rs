@@ -726,9 +726,9 @@ impl Page {
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();
-        let old = self.view.take().filter(|_| !self.dirty && !self.reflow);
-        let whole = old.is_none();
         let measures = self.font_version != own.version();
+        let whole = self.view.is_none() || self.dirty || self.reflow;
+        let old = self.view.take().filter(|_| !measures);
         self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut known = std::mem::take(&mut self.known);
@@ -824,28 +824,22 @@ impl Page {
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
         let restyled: Vec<NodeId> = self.restyle.iter().copied().filter(|&n| !drawn(n)).collect();
         // The finished list stays as long as only colours change.
-        let (old, mut kept) = old.map_or((None, None), |(tree, list)| (Some(tree), Some(list).filter(|_| !self.repaint && self.stale.is_empty())));
-        let partial = old.and_then(|mut tree| {
+        let (mut old, mut kept) = old.map_or((None, None), |(tree, list)| (Some(tree), Some(list).filter(|_| !whole && !self.repaint && self.stale.is_empty())));
+        // Without anything to lay out again the styles are changed in place.
+        let mut settled = !whole && self.stale.is_empty();
+        if let Some(tree) = old.as_mut().filter(|_| settled) {
             let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural, outline: &outline, painted: Vec::new() };
-            let mut stale = self.stale.clone();
-            if !restyled.is_empty() {
-                let changes = rf_layout::restyle(&mut tree, &mut u, &restyled);
-                stale.extend(changes.into_iter().filter_map(|c| if let Change::Layout(n) = c { Some(n) } else { None }));
-            }
+            settled = restyled.is_empty() || rf_layout::restyle(tree, &mut u, &restyled).iter().all(|c| !matches!(c, Change::Layout(_)));
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
-            if !stale.is_empty() || !u.painted.iter().all(drawn) || !kept.as_mut().is_some_and(|l| l.recolor(&tree, &u.painted)) {
+            if !settled || !u.painted.iter().all(drawn) || !kept.as_mut().is_some_and(|l| l.recolor(tree, &u.painted)) {
                 kept = None;
             }
-            stale.sort_by_key(|n| n.index());
-            stale.dedup();
-            // Kilka zmian w jednym fragmencie załatwia pierwsze przeliczenie. Nowe pudełka leżą na końcu tablicy.
-            let fresh = tree.boxes.len();
-            stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
-        });
-        let partial_failed = partial.is_none();
-        kept = kept.filter(|_| !partial_failed);
-        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled));
+        }
+        settled &= old.is_some();
+        trace(None, || format!("TMP settled {settled} dirty {} reflow {} restyle {} stale {}", self.dirty, self.reflow, self.restyle.len(), self.stale.len()));
+        let partial_failed = !settled;
+        let mut tree = if settled { old } else { rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old) };
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
         for _ in 0..4 {
             let found = tree.as_ref().map(rf_layout::containers).unwrap_or_default();
@@ -862,9 +856,8 @@ impl Page {
                 cascade.known.iter_mut().for_each(|k| drop(k.remove(&n)));
                 drawings.remove(&n);
             });
-            // Stary układ oddaje pamięć, zanim powstanie nowy.
-            drop(tree.take());
-            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled);
+            let old = tree.take();
+            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old);
         }
         // Wnętrza rysunków nie zapamiętujemy, bo zostają całe sceny.
         let known = cascade.known.take().unwrap_or_default();
@@ -899,7 +892,9 @@ impl Page {
                 let frame = || self.frame_key(n).map(Picture::Frame);
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| of_node(n))
             };
+            let tl = Instant::now();
             let mut list = rf_render::build(&tree, &own, &image, &replaced, &mut svg);
+            trace(Some(tl), || "TMP list".into());
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
