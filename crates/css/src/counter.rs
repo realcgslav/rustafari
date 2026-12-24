@@ -1,7 +1,7 @@
 //! Style numeracji: reguły `@counter-style`, funkcja `symbols()` i zapis liczb.
 
 use crate::{
-    sheet::{self, Sheet, UNITS},
+    sheet::{self, Kind, Sheet, UNITS},
     values::Cur,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -362,7 +362,7 @@ fn canonical(name: &str) -> Rc<str> {
 /// Styl, który przeglądarka zna sama. Rzadsze czytamy dopiero, gdy nazwy nie ma wśród podstawowych.
 fn ready(name: &str) -> Option<Counter> {
     fn read(css: &str) -> HashMap<Rc<str>, Counter> {
-        Sheet::parse(css.into()).counters((0.0, 0.0)).filter_map(|(name, body)| Some((name.into(), Counter::parse(body)?))).collect()
+        Sheet::parse(css.into()).defined(Kind::CounterStyle, (0.0, 0.0)).filter_map(|(_, name, body)| Some((name.into(), Counter::parse(body)?))).collect()
     }
     thread_local! {
         static BASIC: HashMap<Rc<str>, Counter> = read(include_str!("counters.css"));

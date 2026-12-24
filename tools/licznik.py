@@ -55,4 +55,4 @@ if args[:1] == ["-n"]:
 if not args:
     sys.exit(__doc__)
 found = [measure(args) for _ in range(times)]
-print("%.0f mln instrukcji, %.3f s procesora, %.1f MB" % tuple(map(min, zip(*found))))
+print("%.1f mln instrukcji, %.3f s procesora, %.1f MB" % tuple(map(min, zip(*found))))

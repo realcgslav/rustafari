@@ -4,11 +4,12 @@ use crate::{
     anchor::{Area, Axis, Edge, Extent, Order, Reach, Tactic, Target, Try, Want, Zone},
     color::{Color, Paint},
     counter::Numbering,
+    font::{self, FontPalette},
     space,
     style::*,
     values::{Calc, Len},
 };
-use std::fmt::Write;
+use std::{fmt::Write, rc::Rc};
 
 /// Liczba jak w CSS: najwyżej sześć cyfr znaczących i bez zbędnych zer.
 pub fn number(v: f32) -> String {
@@ -183,6 +184,12 @@ fn align(a: Align) -> String {
 impl Style {
     /// Wartość obliczona właściwości albo `None`, gdy jej nie znamy. Skróty składają się ze swoich części.
     pub fn css(&self, name: &str) -> Option<String> {
+        if self.rare.zoomed != 1.0 {
+            // Scripts see lengths as the page wrote them.
+            let mut s = self.magnified(1.0 / self.rare.zoomed);
+            Rc::make_mut(&mut s.rare).zoomed = 1.0;
+            return s.css(name);
+        }
         let s = self;
         let physical = physical_name(name, s);
         let name = physical.as_deref().unwrap_or(name);
@@ -203,6 +210,9 @@ impl Style {
         };
         let width = |w: f32, st: BorderStyle| if st == BorderStyle::None { "0px".into() } else { px(w) };
         let get = |n: &str| self.css(n).unwrap_or_default();
+        let variant = |l: &List<font::Feature>| l.as_ref().map_or("normal".into(), |l| font::words(name, l));
+        let marker = |m: &Option<Rc<str>>| m.as_ref().map_or("none".into(), |m| format!("url(\"#{m}\")"));
+        let counter = |l: &List<(Rc<str>, i32)>| l.as_ref().map_or("none".into(), |l| join(l, |c| format!("{} {}", c.0, c.1), " "));
         let radius = |r: &(Len, Len)| pair(len(&r.0), len(&r.1));
         Some(match name {
             "color" => s.color.css(),
@@ -210,8 +220,70 @@ impl Style {
             "font-size" => px(s.font_size),
             "font-weight" => s.font_weight.to_string(),
             "font-style" => kw(s.italic, "italic", "normal"),
+            "font-palette" => match &s.rare.palette {
+                FontPalette::Normal => "normal".into(),
+                FontPalette::Light => "light".into(),
+                FontPalette::Dark => "dark".into(),
+                FontPalette::Named(n) => n.to_string(),
+            },
+            "font-size-adjust" => s.rare.size_adjust.map_or("none".into(), |a| {
+                let size = a.1.map_or("from-font".into(), number);
+                if a.0 == 0 { size } else { format!("{} {size}", font::DIMENSIONS[a.0 as usize]) }
+            }),
             "font-stretch" => number(s.font_stretch) + "%",
-            "font-variant" | "font-kerning" | "font-variant-caps" | "font-variant-ligatures" | "font-feature-settings" => "normal".into(),
+            "font-variant" => {
+                let all: Vec<String> = font::VARIANTS.iter().map(|v| get(v.0)).filter(|v| v != "normal").collect();
+                if all.is_empty() { "normal".into() } else { all.join(" ") }
+            }
+            "font-kerning" => kw(s.rare.kerning, "auto", "none"),
+            "font-variant-ligatures" if s.rare.variant_ligatures.as_ref().is_some_and(|l| l.len() > 3 && l.iter().all(|f| f.1 == 0)) => "none".into(),
+            "font-variant-ligatures" => variant(&s.rare.variant_ligatures),
+            "font-variant-caps" => variant(&s.rare.variant_caps),
+            "font-variant-numeric" => variant(&s.rare.variant_numeric),
+            "font-variant-east-asian" => variant(&s.rare.variant_east_asian),
+            "font-variant-position" => variant(&s.rare.variant_position),
+            "font-feature-settings" => list(&s.rare.feature_settings, |f| if f.1 == 1 { quoted(&font::tag_name(f.0)) } else { format!("{} {}", quoted(&font::tag_name(f.0)), f.1) }, "normal"),
+            "font-variation-settings" => list(&s.rare.variation_settings, |f| format!("{} {}", quoted(&font::tag_name(f.0)), number(f.1)), "normal"),
+            "font-optical-sizing" => kw(s.rare.optical_sizing, "auto", "none"),
+            "font-synthesis" => {
+                let on: Vec<&str> = ["weight", "style", "small-caps"].into_iter().zip(s.rare.synthesis).filter(|w| w.1).map(|w| w.0).collect();
+                if on.is_empty() { "none".into() } else { on.join(" ") }
+            }
+            "font-synthesis-weight" => kw(s.rare.synthesis[0], "auto", "none"),
+            "font-synthesis-style" => kw(s.rare.synthesis[1], "auto", "none"),
+            "font-synthesis-small-caps" => kw(s.rare.synthesis[2], "auto", "none"),
+            "text-rendering" => kw(s.rare.optimize_speed, "optimizespeed", "auto"),
+            "text-wrap-style" => word(WrapStyle::TABLE, s.rare.wrap_style),
+            "text-align-last" => s.rare.align_last.map_or("auto".into(), |a| word(TextAlign::TABLE, a)),
+            "text-decoration-skip-ink" => kw(s.rare.skip_ink, "auto", "none"),
+            "text-combine-upright" => match s.rare.text_combine {
+                0 => "none".into(),
+                u8::MAX => "all".into(),
+                n => format!("digits {n}"),
+            },
+            "-webkit-text-fill-color" => color(s.rare.text_fill.unwrap_or(Paint::Current)),
+            "-webkit-text-stroke-width" => px(s.rare.text_stroke),
+            "-webkit-text-stroke-color" => color(s.rare.text_stroke_color),
+            "-webkit-text-stroke" => pair_by(get("-webkit-text-stroke-width"), get("-webkit-text-stroke-color"), " "),
+            "transform-box" => word(TransformBox::TABLE, s.rare.transform_box),
+            "container-name" => s.rare.container_name.as_ref().map_or("none".into(), |n| join(n, |n| n.to_string(), " ")),
+            "content-visibility" => if s.rare.content_visibility == Contain::NONE { "visible".into() } else { return None },
+            "column-wrap" => s.rare.column_wrap.map_or("auto".into(), |w| kw(w, "wrap", "nowrap")),
+            "fill-rule" => kw(s.rare.fill_even_odd, "evenodd", "nonzero"),
+            "stroke-linecap" => word(LineCap::TABLE, s.rare.line_cap),
+            "stroke-linejoin" => word(LineJoin::TABLE, s.rare.line_join),
+            "stroke-miterlimit" => number(s.rare.miter_limit),
+            "stroke-dasharray" => list(&s.rare.dashes, len, "none"),
+            "stroke-dashoffset" => len(&s.rare.dash_offset),
+            "paint-order" => kw(s.rare.stroke_first, "stroke", "normal"),
+            "shape-rendering" => kw(s.rare.crisp, "crispedges", "auto"),
+            "text-anchor" => word(TextAnchor::TABLE, s.rare.text_anchor),
+            "marker-start" => marker(&s.rare.marker_start),
+            "marker-mid" => marker(&s.rare.marker_mid),
+            "marker-end" => marker(&s.rare.marker_end),
+            "counter-reset" => counter(&s.counter_reset),
+            "counter-increment" => counter(&s.counter_increment),
+            "counter-set" => counter(&s.counter_set),
             "font" => format!("{}{}{} / {} {}", if s.italic { "italic " } else { "" }, if s.font_weight == 400 { String::new() } else { format!("{} ", s.font_weight) }, px(s.font_size), get("line-height"), get("font-family")),
             "line-height" => match s.line_height {
                 LineHeight::Normal => "normal".into(),
@@ -320,9 +392,11 @@ impl Style {
                 let sides = ["border-top", "border-right", "border-bottom", "border-left"].map(get);
                 if sides.iter().all(|x| *x == sides[0]) { sides[0].clone() } else { String::new() }
             }
-            _ if name.starts_with("border-image") => {
-                let initial = BorderImage::default();
-                let v = s.rare.border_image.as_deref().unwrap_or(&initial);
+            "mask-border-mode" => kw(s.rare.mask_border_luminance, "luminance", "alpha"),
+            _ if name.starts_with("border-image") || name.starts_with("mask-border") => {
+                let mask = name.starts_with("mask");
+                let (initial, own) = if mask { (BorderImage::mask(), &s.rare.mask_border) } else { (BorderImage::default(), &s.rare.border_image) };
+                let v = own.as_deref().unwrap_or(&initial);
                 let edge = |e: &EdgeWidth| match e {
                     EdgeWidth::Auto => "auto".into(),
                     EdgeWidth::Times(n) => number(*n),
@@ -330,12 +404,12 @@ impl Style {
                 };
                 // Liczby bez jednostki trzymamy jak piksele.
                 let cut = |l: &Len| len(l).trim_end_matches("px").to_string();
-                match name {
-                    "border-image-source" => image(&v.source),
-                    "border-image-slice" => four(v.slice.each_ref().map(cut)) + if v.fill { " fill" } else { "" },
-                    "border-image-width" => four(v.width.each_ref().map(edge)),
-                    "border-image-outset" => four(v.outset.each_ref().map(edge)),
-                    "border-image-repeat" => pair(word(Spread::TABLE, v.repeat.0), word(Spread::TABLE, v.repeat.1)),
+                match &name[if mask { "mask-border" } else { "border-image" }.len()..] {
+                    "-source" => image(&v.source),
+                    "-slice" => four(v.slice.each_ref().map(cut)) + if v.fill { " fill" } else { "" },
+                    "-width" => four(v.width.each_ref().map(edge)),
+                    "-outset" => four(v.outset.each_ref().map(edge)),
+                    "-repeat" => pair(word(Spread::TABLE, v.repeat.0), word(Spread::TABLE, v.repeat.1)),
                     _ => return None,
                 }
             }
@@ -602,6 +676,36 @@ impl Style {
                     Filter::Url(u) => format!("url(\"{u}\")"),
                 }, " "),
             },
+            "offset-path" => s.rare.offset_path.as_ref().map_or("none".into(), |p| p.css()),
+            "offset-distance" => len(&s.rare.offset_distance),
+            "offset-rotate" => s.rare.offset_rotate.css(),
+            "offset-anchor" => s.rare.offset_anchor.as_ref().map_or("auto".into(), at),
+            "offset-position" => match &s.rare.offset_position {
+                None => "normal".into(),
+                Some(None) => "auto".into(),
+                Some(Some(p)) => at(p),
+            },
+            "offset" => {
+                let r = &s.rare;
+                let mut out: Vec<String> = Vec::new();
+                if r.offset_position.is_some() || r.offset_path.is_none() {
+                    out.push(get("offset-position"));
+                }
+                if r.offset_path.is_some() {
+                    out.push(get("offset-path"));
+                    if r.offset_distance != Len::ZERO {
+                        out.push(get("offset-distance"));
+                    }
+                    if get("offset-rotate") != "auto" {
+                        out.push(get("offset-rotate"));
+                    }
+                }
+                if r.offset_anchor.is_some() {
+                    out.push(format!("/ {}", get("offset-anchor")));
+                }
+                out.join(" ")
+            }
+            "object-view-box" => s.rare.view_box.as_ref().map_or("none".into(), |v| format!("inset({})", four(v.each_ref().map(len)))),
             "clip-path" => match s.rare.clip_path.as_deref() {
                 None => "none".into(),
                 Some(ClipPath::Url(id)) => format!("url(\"#{id}\")"),
@@ -664,7 +768,7 @@ impl Style {
             "box-decoration-break" | "-webkit-box-decoration-break" => kw(s.rare.decoration_clone, "clone", "slice"),
             "column-height" => s.rare.column_height.map_or("auto".into(), px),
             "background-blend-mode" => list(&s.rare.bg_blend, |b| word(Blend::TABLE, *b), "normal"),
-            "zoom" => "1".into(),
+            "zoom" => number(s.rare.zoom),
             "writing-mode" => word(WritingMode::TABLE, s.writing_mode),
             "text-orientation" => word(TextOrientation::TABLE, s.rare.text_orientation),
             "unicode-bidi" => word(UnicodeBidi::TABLE, s.rare.unicode_bidi),
@@ -673,6 +777,8 @@ impl Style {
             "isolation" => kw(s.rare.isolate, "isolate", "auto"),
             "scroll-behavior" | "touch-action" | "overscroll-behavior" => "auto".into(),
             "color-scheme" => kw(s.dark, "dark", "normal"),
+            n if ALIASES.iter().any(|a| a.0 == n) => return self.css(ALIASES.iter().find(|a| a.0 == n)?.1),
+            n if n.starts_with("-webkit-") => return self.css(&n[8..]),
             _ => return self.var(name).map(|v| v.trim().to_owned()),
         })
     }
@@ -754,7 +860,7 @@ fn shape(f: &Option<Figure>, area: Option<String>, initial: &str) -> String {
     }
 }
 
-fn figure(f: &Figure) -> String {
+pub(crate) fn figure(f: &Figure) -> String {
     let rule = |even_odd: bool| if even_odd { "evenodd, " } else { "" };
     match f {
         Figure::Inset(sides, radii) => {

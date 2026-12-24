@@ -1,9 +1,12 @@
 //! Fonty: dobór kroju, shaping i rasteryzacja glifów.
 
+mod alternate;
+mod dirs;
 mod emoji;
 mod fallback;
 mod hyphen;
 mod limits;
+mod paint;
 mod upright;
 mod web;
 mod words;
@@ -32,12 +35,17 @@ use swash::{
     },
     zeno::{Format, PathData, Transform},
 };
+use alternate::Choice;
 use fallback::Orders;
 use web::{Candidate, Web};
 pub use swash::zeno::{Command, Vector};
 
 /// Zawartość pliku z fontem.
 pub type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// Colours of glyphs for one family, or for all without a name: the number of the palette in the font
+/// (-1 is the first one for light backgrounds and -2 for dark ones) and the entries replaced in it.
+pub type Palette = (Option<Rc<str>>, i32, Vec<(u16, [u8; 4])>);
 
 /// Krój z systemu (plik mapowany do pamięci, wspólny z innymi programami) albo ze strony.
 #[derive(Clone)]
@@ -61,6 +69,9 @@ pub struct Face {
     capitals: bool,
     /// Font pobrany z sieci.
     web: bool,
+    /// The font can have glyphs in colours, which come from this palette.
+    colored: bool,
+    palette: Option<Palette>,
     /// Kolorowe glify mają części w kolorze tekstu.
     pub tinted: bool,
     /// Zajmuje miejsce, ale się nie rysuje.
@@ -75,6 +86,8 @@ pub struct Face {
     spent: Rc<Cell<Duration>>,
     /// Wymiary w jednostkach fontu, odczytane przy pierwszym użyciu.
     units: OnceCell<Option<swash::Metrics>>,
+    /// Features that choose one of several shapes, read when first used.
+    alternates: OnceCell<Vec<(Tag, u16)>>,
     pub id: u32,
 }
 
@@ -116,7 +129,7 @@ impl Face {
             set(tag, v);
         }
         let (offset, key) = (font.offset, font.key);
-        let tinted = web && font.table(tag(b"COLR")).is_some_and(tinted);
+        let (colored, tinted) = paint::kind(&font);
         Some(Face {
             // Oś `opsz` ustawiamy jak Chrome tylko w fontach ze stron.
             optical: web && spec.optical && !axes.iter().any(|a| a.0 == tag(b"opsz")),
@@ -131,6 +144,8 @@ impl Face {
             tune: Tune::default(),
             capitals: false,
             web,
+            colored,
+            palette: None,
             tinted,
             hidden: false,
             upright: false,
@@ -138,6 +153,7 @@ impl Face {
             broken: Rc::default(),
             spent: Rc::default(),
             units: OnceCell::new(),
+            alternates: OnceCell::new(),
             id: 0,
         })
     }
@@ -160,6 +176,32 @@ impl Face {
         self.metrics(size / self.tune.size).map_or((size, size), |m| (m.ascent + m.descent, m.ascent))
     }
 
+    /// Width of a character, or its height when it stands in a column.
+    fn advance(&self, c: char, size: f32, stands: bool) -> Option<f32> {
+        self.guard(|| {
+            let font = self.font();
+            let coords: Vec<_> = font.variations().normalized_coords(self.variations(size)).collect();
+            let (glyph, size) = (font.charmap().map(c), size * self.tune.size);
+            let m = font.glyph_metrics(&coords).scale(size);
+            if stands { self.standing(&m, glyph, size).0 } else { m.advance_width(glyph) }
+        })
+    }
+
+    /// One dimension of the font relative to its size: x-height, cap height, width of `0`, width or height of `水`.
+    fn proportion(&self, dimension: u8) -> f32 {
+        // Large enough for rounded values not to matter.
+        const EM: f32 = 1000.0;
+        let of = |c: char, stands: bool| if self.has(c) { self.advance(c, EM, stands) } else { None };
+        let size = match dimension {
+            0 => self.metrics(EM).map(|m| m.x_height),
+            1 => self.metrics(EM).map(|m| m.cap_height),
+            2 => of('0', false),
+            3 => of('水', false).or(Some(EM)),
+            _ => of('水', true).or(Some(EM)),
+        };
+        size.filter(|s| *s > 0.0).unwrap_or(EM / 2.0) / (EM * self.tune.size.max(1e-3))
+    }
+
     /// Odległość od początku znaku w kolumnie do jego linii bazowej.
     pub fn standing_base(&self, glyph: u16, size: f32) -> f32 {
         let scaled = size * self.tune.size;
@@ -178,9 +220,8 @@ impl Face {
 
     /// O ile wymiary odmiany różnią się od kroju podstawowego. `swash` myli w tabeli MVAR kolejność indeksów.
     fn varied(&self) -> Option<Metrics> {
-        use skrifa::{FontRef, MetadataProvider, instance::{LocationRef, Size}};
-        let font = FontRef::from_index((*self.data).as_ref(), self.index as u32).ok()?;
-        let place = font.axes().location(self.axes.iter().map(|a| (skrifa::Tag::from_be_bytes(a.0.to_be_bytes()), a.1)));
+        use skrifa::{MetadataProvider, instance::{LocationRef, Size}};
+        let (font, place) = self.place()?;
         let (new, old) = (font.metrics(Size::unscaled(), &place), font.metrics(Size::unscaled(), LocationRef::default()));
         let diff = |f: fn(&skrifa::metrics::Metrics) -> f32| f(&new) - f(&old);
         Some(Metrics {
@@ -196,9 +237,8 @@ impl Face {
 
     /// Wysokość litery w jednostkach fontu, zmierzona na jej kształcie.
     fn tall(&self, letter: char) -> Option<f32> {
-        use skrifa::{FontRef, MetadataProvider, instance::Size};
-        let font = FontRef::from_index((*self.data).as_ref(), self.index as u32).ok()?;
-        let place = font.axes().location(self.axes.iter().map(|a| (skrifa::Tag::from_be_bytes(a.0.to_be_bytes()), a.1)));
+        use skrifa::{MetadataProvider, instance::Size};
+        let (font, place) = self.place()?;
         Some(font.glyph_metrics(Size::unscaled(), &place).bounds(font.charmap().map(letter)?)?.y_max)
     }
 
@@ -310,13 +350,6 @@ const fn tag(name: &[u8; 4]) -> Tag {
     swash::tag_from_bytes(name)
 }
 
-/// Czy któraś warstwa kolorowych glifów (tabela `COLR`) ma numer koloru oznaczający kolor tekstu.
-fn tinted(colr: &[u8]) -> bool {
-    let word = |at: usize| Some(u16::from_be_bytes(*colr.get(at..)?.first_chunk()?) as usize);
-    let layers = || Some((word(8)? << 16 | word(10)?, word(12)?));
-    layers().and_then(|(at, n)| colr.get(at..)?.chunks_exact(4).take(n).find(|l| l[2..] == [0xFF, 0xFF])).is_some()
-}
-
 /// Odwraca kolejność klastrów fragmentu, który kończy się w `end`. Litera i jej znaki trzymają się razem.
 fn backwards(glyphs: &[Glyph], mut end: f32) -> Vec<Glyph> {
     let width = |g: &[Glyph]| g.iter().map(|g| g.advance).sum::<f32>();
@@ -360,6 +393,11 @@ pub struct Spec<'a> {
     /// Cechy z `font-variant-caps`. Gdy font nie ma którejś, kapitaliki dorabiamy.
     pub caps: &'a [(Tag, u16)],
     pub optical: bool,
+    /// `font-size-adjust`: what to keep constant (see `Face::proportion`) and its size relative to the font size.
+    /// No size means the size it has in the primary font.
+    pub adjust: Option<(u8, Option<f32>)>,
+    /// What `font-palette` means for each family. The first match wins.
+    pub palettes: &'a [Palette],
     /// Czy wolno dorobić pogrubienie, pochylenie i kapitaliki, gdy font ich nie ma.
     pub synthesis: [bool; 3],
     /// Czy pismo biegnie od prawej. Glify wychodzą i tak od lewej do prawej, więc numery klastrów maleją.
@@ -380,6 +418,8 @@ impl Default for Spec<'_> {
             variations: &[],
             caps: &[],
             optical: true,
+            adjust: None,
+            palettes: &[],
             synthesis: [true; 3],
             rtl: false,
             stance: Stance::Along,
@@ -433,7 +473,7 @@ pub struct Bitmap {
     pub top: i32,
     pub width: u32,
     pub height: u32,
-    /// Jeden bajt pokrycia albo cztery bajty RGBA na piksel.
+    /// One byte of coverage or four bytes of RGBA per pixel, with colours not multiplied by alpha.
     pub color: bool,
     pub data: Vec<u8>,
 }
@@ -491,7 +531,11 @@ impl Default for Fonts {
 impl Fonts {
     pub fn system() -> Self {
         let mut db = fontdb::Database::new();
-        db.load_system_fonts();
+        let dirs = if cfg!(target_os = "linux") { dirs::listed() } else { vec![] };
+        dirs.iter().for_each(|d| db.load_fonts_dir(d));
+        if db.is_empty() {
+            db.load_system_fonts();
+        }
         let sys = System { db, last_id: 0, by_id: HashMap::new(), orders: Orders::default(), fallback: HashMap::new(), locals: HashMap::new(), shape: ShapeContext::new(), scale: ScaleContext::new() };
         Fonts { sys: Rc::new(RefCell::new(sys)), web: RefCell::default() }
     }
@@ -564,14 +608,7 @@ impl Fonts {
     /// Szerokość znaku w podstawowym kroju. `None`, gdy krój go nie ma.
     pub fn advance(&self, c: char, spec: &Spec) -> Option<f32> {
         let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).filter(|f| f.has(c))?;
-        face.guard(|| {
-            let font = face.font();
-            let coords: Vec<_> = font.variations().normalized_coords(face.variations(spec.size)).collect();
-            let (glyph, size) = (font.charmap().map(c), spec.size * face.tune.size);
-            let m = font.glyph_metrics(&coords).scale(size);
-            let stands = spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || true);
-            if stands { face.standing(&m, glyph, size).0 } else { m.advance_width(glyph) }
-        })
+        face.advance(c, spec.size, spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || true))
     }
 
     /// Średnia szerokość znaku i szerokość największego znaku. Z nich Chrome liczy rozmiar pól formularza,
@@ -667,8 +704,10 @@ impl Fonts {
             let aside = spec.stance != Stance::Along && !face.upright;
             let beside = if aside { face.metrics(spec.size).map_or(0.0, |m| (m.ascent - m.descent) / 2.0) } else { 0.0 };
             let column: &[(Tag, u16)] = if face.upright { &[(tag(b"vert"), 1), (tag(b"kern"), 0)] } else { &[] };
+            let own = face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied();
             let done = face.guard(|| {
-                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(ALWAYS.iter().chain(&face.features).chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
+                let choice = own.clone().next().and_then(|_| Choice::new(face, own.clone()));
+                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(ALWAYS.into_iter().chain(own.clone()).chain(choice.iter().flat_map(Choice::done))).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
@@ -683,7 +722,7 @@ impl Fonts {
                 let mut parser = Parser::new(script, chars);
                 let mut cluster = CharCluster::new();
                 while parser.next(&mut cluster) {
-                    cluster.map(|c| glyph(&map, c));
+                    cluster.map(|c| choice.as_ref().map_or_else(|| glyph(&map, c), |k| k.glyph(glyph(&map, c))));
                     shaper.add_cluster(&cluster);
                 }
                 shaper.shape_with(|cluster| {
@@ -772,6 +811,9 @@ impl Fonts {
         }
         let sys = &mut *self.sys.borrow_mut();
         let path = face.draw(|| {
+            if paint::has(face, glyph) {
+                return None;
+            }
             let mut scaler = face.scaler(&mut sys.scale, size);
             let mut outline = scaler.scale_outline(glyph)?;
             if face.fake_bold {
@@ -805,11 +847,20 @@ impl Fonts {
         if face.hidden || size <= 0.0 {
             return None;
         }
+        let slant = if face.fake_italic { slant() } else { Transform::IDENTITY };
+        let slant = slant.then(&Transform::scale(face.narrow, 1.0));
+        if face.colored {
+            let of = |v: f32| v * size / face.units_per_em();
+            let base = skrifa::color::Transform { xx: of(slant.xx), yx: of(slant.xy), xy: of(slant.yx), yy: of(slant.yy), dx: sub, dy: 0.0 };
+            if let Some(b) = face.draw(|| paint::render(face, glyph, base, ink)).flatten() {
+                return Some(b);
+            }
+        }
         let sys = &mut *self.sys.borrow_mut();
         let img = face.draw(|| {
             let mut scaler = face.scaler(&mut sys.scale, size);
-            let outline = scaler.scale_color_outline(glyph).or_else(|| scaler.scale_outline(glyph));
-            if let Some([x0, y0, x1, y1]) = outline.as_ref().filter(|o| !o.is_color() && !face.fake_italic && !face.fake_bold).and_then(|o| block(o, size)) {
+            let outline = scaler.scale_outline(glyph);
+            if let Some([x0, y0, x1, y1]) = outline.as_ref().filter(|_| !face.fake_italic && !face.fake_bold).and_then(|o| block(o, size)) {
                 return Some(Ok([x0 * face.narrow, y0, x1 * face.narrow, y1]));
             }
             if let Some(b) = outline.map(|o| o.bounds())
@@ -817,14 +868,13 @@ impl Fonts {
             {
                 return None;
             }
-            let mut render = Render::new(&[Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]);
-            render.format(Format::Alpha).offset(Vector::new(sub, 0.0)).default_color([ink[0], ink[1], ink[2], 255]);
+            let mut render = Render::new(&[Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]);
+            render.format(Format::Alpha).offset(Vector::new(sub, 0.0));
             if face.fake_bold {
                 render.embolden(size / 48.0);
             }
             if face.fake_italic || face.narrow != 1.0 {
-                let slant = if face.fake_italic { slant() } else { Transform::IDENTITY };
-                render.transform(Some(slant.then(&Transform::scale(face.narrow, 1.0))));
+                render.transform(Some(slant));
             }
             render.render(&mut scaler, glyph).map(Err)
         });
@@ -932,16 +982,16 @@ fn face_for(c: char, marks: &str, emoji: bool, faces: &[Candidate], used: &mut V
         }
     }
     let found = found
-        .or_else(|| if emoji { sys.family("emoji", &Spec::default()).filter(|f| f.has(c)) } else { None })
+        .or_else(|| if emoji { sys.family("emoji", &Spec::default()).filter(|f| f.has(c)).map(|f| web.adjusted(f, sys)) } else { None })
         .or_else(|| used.iter().find(|f| f.composes(c, marks)).cloned())
         .or_else(|| {
-            let f = [c].into_iter().chain(marks.chars()).find_map(|m| sys.fallback(m, spec).filter(|f| f.composes(c, marks)))?;
+            let f = [c].into_iter().chain(marks.chars()).find_map(|m| sys.fallback(m, spec).filter(|f| f.composes(c, marks))).map(|f| web.adjusted(f, sys))?;
             used.push(f.clone());
             Some(f)
         })
         // Żaden krój nie ma całości, więc ważniejsza jest litera niż znaki nad nią.
         .or_else(|| faces.iter().filter(|f| web.covers(f, c)).find_map(|f| f.face.clone().filter(|f| f.composes(c, ""))))
-        .or_else(|| sys.fallback(c, spec))
+        .or_else(|| sys.fallback(c, spec).map(|f| web.adjusted(f, sys)))
         .or_else(|| {
             // Nobody has the character, so an empty box stands for it. Some fonts leave that box blank.
             let first = faces.iter().find_map(|f| f.face.clone().filter(|f| !f.broken.get()));

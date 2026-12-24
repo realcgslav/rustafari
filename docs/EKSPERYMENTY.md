@@ -1256,7 +1256,53 @@ test262: the same 215 failures as before, none new, also when collecting memory 
 
 The release build grew from 25,777 to 26,007 KB. The WPT CSS set (24,466 tests) shows no test fixed and none broken against `main`.
 
-## 88. Text and layout: own line breaking, words without spaces, drop caps and alignment of blocks
+## 88. A cheaper start, painting features and colours written into the finished list
+
+**The start.** The lion on the start page had made it 8 million instructions more expensive. Two changes helped every page, with no special case for the logo:
+
+- **Masks work on eight pixels at a time.** Whole groups that are empty or solid skip the arithmetic, and the rest is a loop the compiler turns into vector instructions.
+- **Font directories are found without an XML parser.** `fontdb` read 40 fontconfig files into documents to find two kinds of elements. That was a sixth of the whole start. Two dependencies are gone (`fontconfig-parser`, `roxmltree`).
+
+| Release build, empty start, 1280×860 | before | after |
+|---|---:|---:|
+| Instructions, millions | 32.2 | 22.2 |
+| Peak memory, MB | 23.7–24.0 | 23.8–23.9 |
+| Program, KB | 26,007 | 26,443 |
+
+The start picture is identical pixel for pixel. The program grew by 1.7%: that is the price of the new features below.
+
+**New colours go into the finished display list.** A colour change used to build the whole list again. Now every item that takes its colour from a box remembers which one. The number fits in padding, so the item did not grow. When only colours change, one pass over the list replaces them. Outside groups the list is also divided into parts of up to 64 items, and only the parts that changed are prepared for painting again. A changed icon replaces its drawing the same way.
+
+| Instructions per frame, 1280×800, 300 paragraphs, `examples/ruch` | before | after |
+|---|---:|---:|
+| smooth change of background colour, millions | 7.7 | 0.40 |
+| smooth change of text colour, millions | 7.7 | 0.40 |
+| a script switches a class with other colours, millions | 18.8 | 14.8 |
+
+In the last row nearly all of the rest is painting the whole window: without a running animation we don't keep the previous frame to compare with.
+
+The list is still built again when a colour reaches further than its box: `currentColor` in gradients, shadows and outlines, tables with shared borders, `::first-line`, list markers, native controls, and a part that was transparent and appears. A test compares 100 class changes with a list built from scratch. The full WPT run found what that test had missed: a change inside `<clipPath>`, `<mask>` or `<filter>` leaves no trace in any box, so eight tests kept an old picture. A list that refers to such an element is now always built again.
+
+**New in CSS:** COLR version 1 fonts, `font-palette`, `font-size-adjust`, font alternates, `@font-face` ordered by layers, `transform-box`, `object-view-box`, `zoom`, `offset-path` (without `url()`), `mask-border` with its old name `-webkit-mask-box-image`, and about 50 more properties in `getComputedStyle`. WPT has almost no picture tests for motion paths and `mask-border`, so those were compared with Chrome on our own pages.
+
+| WPT, picture tests, % | before | after | Chrome | Firefox |
+|---|---:|---:|---:|---:|
+| `css-fonts` | 65.6 | 76.4 | 84.4 | 86.9 |
+| `css-images` | 81.7 | 88.3 | 79.5 | 86.1 |
+| `css-transforms` | 91.7 | 96.4 | 99.0 | 98.7 |
+| `css-masking` | 87.1 | 88.8 | 88.8 | 89.7 |
+| all of CSS (24,466 tests) | 88.1 | 88.6 | 86.9 | 81.2 |
+
+122 tests more pass. One is lost: `font-palette-mix.html` used to pass because neither the test nor its reference had its colours. `palette-mix()` is missing.
+
+**What did not work:**
+
+- **`initial-letter` without layout.** Parsing alone would make `@supports (initial-letter: 2)` true, and pages use that to switch off their own floated letter. A half-supported property is worse than none, so nothing was added. It needs `crates/layout`.
+- **`object-view-box` as clipping.** The first version cut the picture to the chosen part. The rest of the picture has to stay visible when the box has different proportions.
+
+**Missing:** `corner-shape` and `border-shape` (almost all of the failures in `css-borders`), `offset-path: url()`, `zoom` inside frames and in the lengths of SVG filters.
+
+## 89. Text and layout: own line breaking, words without spaces, drop caps and alignment of blocks
 
 Share of passed reference tests from WPT, the same list for all three browsers. The numbers of Chrome 159 and Firefox 162 come from wpt.fyi.
 
@@ -1300,6 +1346,4 @@ Share of passed reference tests from WPT, the same list for all three browsers. 
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
 
-- `@font-face` w warstwach (`@layer`): wygrywa ostatni zapis, a powinna kolejność warstw. Test `layer-cssom-order-reverse` przechodził dotąd przypadkiem, bo fonty się nie wczytywały.
-- Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
 - Skok na drugi koniec strony z wielkimi zdjęciami trwa ok. 120 ms, bo dekodują się w tej samej klatce. JPEG da się od razu dekodować w mniejszym rozmiarze, ale używany dekoder tego nie umie.

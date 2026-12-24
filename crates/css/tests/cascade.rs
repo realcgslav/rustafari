@@ -694,3 +694,24 @@ fn style_zostaja_miedzy_przeliczeniami() {
     }
     assert!(c.shared_styles() < 200, "{}", c.shared_styles());
 }
+
+#[test]
+fn zoom_enlarges_lengths_once() {
+    let s = style("<div><p id=t>", "div{zoom:2;font-size:10px;letter-spacing:1px} p{zoom:150%;width:10px;height:50%;margin-left:1em;margin-top:1rem;border-left:solid}");
+    assert_eq!((s.font_size, s.letter_gap()), (30.0, 3.0));
+    assert_eq!((px(&s.width), px(&s.margin_left), px(&s.margin_top)), (30.0, 30.0, 48.0));
+    assert_eq!(s.border_left_width, 9.0);
+    let css = |n: &str| s.css(n).unwrap();
+    assert_eq!([css("width"), css("font-size"), css("height"), css("border-left-width"), css("zoom")], ["10px", "10px", "50%", "3px", "1.5"]);
+    // An explicit `inherit` takes the length of the parent as this element sees it.
+    let s = style("<div><p id=t>", "div{padding-left:10px} p{zoom:2;padding-left:inherit}");
+    assert_eq!(s.padding_left.resolve(0.0), 20.0);
+}
+
+#[test]
+fn motion_path() {
+    let css = |rule: &str| style("<p id=t>", &format!("p{{{rule}}}")).css("offset").unwrap();
+    assert_eq!(css(""), "normal");
+    assert_eq!(css("offset: 10px 20px ray(45deg sides contain at 5px 10%) content-box 30% reverse 10deg / 5px 6px"), "10px 20px ray(45deg sides contain at 5px 10%) content-box 30% auto 190deg / 5px 6px");
+    assert_eq!(css("offset: circle(5px) 10px"), "circle(5px) 10px");
+}

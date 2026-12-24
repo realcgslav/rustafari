@@ -256,9 +256,8 @@ fn kolorowe_glify() {
     };
     let (tinted, black) = pixel(0, [200, 100, 50]);
     assert!(!tinted && black[..3] == [0; 3], "kolor z palety");
-    // Składowe są przemnożone przez krycie, a zaokrąglenie może je zmienić o jeden.
     let (tinted, ink) = pixel(255, [200, 100, 50]);
-    let near = |have: u8, want: u32| (have as i32 - (want * ink[3] as u32 / 255) as i32).abs() <= 1;
+    let near = |have: u8, want: u32| (have as i32 - want as i32).abs() <= 1;
     assert!(tinted && ink[3] > 200 && near(ink[0], 200) && near(ink[1], 100) && near(ink[2], 50), "kolor tekstu: {ink:?}");
 
     // Wersja 1: glif z konturem da się pokazać bez kolorów, a pusty (spacja) byłby niewidoczny.

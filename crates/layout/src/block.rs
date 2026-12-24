@@ -590,7 +590,7 @@ impl Layout<'_> {
                 let pattern = b.node.and_then(|n| self.doc.date_pattern(n)).unwrap_or_default();
                 let width = |s: &str| self.fonts.width(s, &spec);
                 let digits: String = pattern.chars().map(|c| if c.is_alphabetic() { '0' } else { c }).collect();
-                (width(pattern).max(width(&digits)) + b.style.font_size + 25.0, 0.0)
+                (width(pattern).max(width(&digits)) + b.style.font_size + 25.0 * b.style.rare.zoomed, 0.0)
             }
             Widget::Field { size } => {
                 let (average, widest) = self.fonts.typical_width(&spec);
@@ -601,9 +601,12 @@ impl Layout<'_> {
             Widget::File => ((34.0 * self.fonts.advance('0', &spec).unwrap_or(b.style.font_size / 2.0)).ceil(), 0.0),
             // Odpowiada `min-height` i dolnemu dopełnieniu pozycji z arkusza przeglądarki.
             Widget::List { rows } => (0.0, rows * (line().max(1.2 * b.style.font_size) + 1.0)),
-            Widget::Range { .. } => (129.0, 16.0),
+            Widget::Range { .. } => (129.0 * b.style.rare.zoomed, 16.0 * b.style.rare.zoomed),
             // 13 px razem z ramką, tak jak w arkuszu przeglądarki.
-            Widget::Check { .. } => ((13.0 - b.border.h() - b.padding.h()).max(0.0), (13.0 - b.border.v() - b.padding.v()).max(0.0)),
+            Widget::Check { .. } => {
+                let side = 13.0 * b.style.rare.zoomed;
+                ((side - b.border.h() - b.padding.h()).max(0.0), (side - b.border.v() - b.padding.v()).max(0.0))
+            }
             _ => return None,
         })
     }

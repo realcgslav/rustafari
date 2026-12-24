@@ -3,7 +3,7 @@
 //! O potrzebie pobrania decyduje sam shaping: font zamawia pierwszy znak, który miałby nim być napisany.
 //! Dzięki temu osobne przeszukiwanie stylów i tekstu jest zbędne.
 
-use crate::{Data, Face, Look, Range, Run, Spec, System};
+use crate::{Data, Face, Look, Palette, Range, Run, Spec, System};
 use swash::Tag;
 use std::{
     collections::HashMap,
@@ -99,19 +99,22 @@ struct Match {
     features: Box<[(Tag, u16)]>,
     caps: Box<[(Tag, u16)]>,
     variations: Box<[(Tag, f32)]>,
+    palettes: Box<[Palette]>,
     /// Pozostałe pola opisu, bez list, rozmiaru i języka.
     rest: Spec<'static>,
     faces: Rc<[Candidate]>,
+    /// `font-size-adjust` with the size already known.
+    adjust: Option<(u8, f32)>,
 }
 
 impl Match {
     fn rest(spec: &Spec) -> Spec<'static> {
-        let Spec { weight, italic, stretch, optical, synthesis, stance, .. } = *spec;
-        Spec { weight, italic, stretch, optical, synthesis, stance, ..Spec::default() }
+        let Spec { weight, italic, stretch, optical, adjust, synthesis, stance, .. } = *spec;
+        Spec { weight, italic, stretch, optical, adjust, synthesis, stance, ..Spec::default() }
     }
 
     fn fits(&self, spec: &Spec) -> bool {
-        self.rest == Match::rest(spec) && *self.features == *spec.features && *self.caps == *spec.caps && *self.variations == *spec.variations && *self.families == *spec.families
+        self.rest == Match::rest(spec) && *self.features == *spec.features && *self.caps == *spec.caps && *self.variations == *spec.variations && *self.palettes == *spec.palettes && *self.families == *spec.families
     }
 }
 
@@ -135,6 +138,8 @@ pub(crate) struct Web {
     /// Odmiany krojów: niewidoczne, złożone z pomniejszonych wersalików i stojące w kolumnie.
     hidden: HashMap<u32, Rc<Face>>,
     small: HashMap<u32, Rc<Face>>,
+    sized: HashMap<(u32, u8, u32), Rc<Face>>,
+    painted: Vec<(u32, Rc<Face>)>,
     upright: HashMap<(u32, u32), Rc<Face>>,
     matches: Vec<Match>,
     /// Ostatnio użyty wpis z `matches`. Kolejne pytania zwykle dotyczą tego samego.
@@ -257,6 +262,32 @@ impl Web {
             .clone()
     }
 
+    /// The face scaled the way `font-size-adjust` of the current description asks.
+    pub fn adjusted(&mut self, face: Rc<Face>, sys: &mut System) -> Rc<Face> {
+        let Some(adjust) = self.matches.get(self.recent).and_then(|m| m.adjust) else { return face };
+        self.resized(face, adjust, sys)
+    }
+
+    fn painted(&mut self, face: Rc<Face>, palette: &Palette, sys: &mut System) -> Rc<Face> {
+        if !face.colored {
+            return face;
+        }
+        if let Some(f) = self.painted.iter().find(|p| p.0 == face.id && p.1.palette.as_ref() == Some(palette)) {
+            return f.1.clone();
+        }
+        let new = Rc::new(Face { palette: Some(palette.clone()), id: sys.next_id(), ..(*face).clone() });
+        self.painted.push((face.id, new.clone()));
+        new
+    }
+
+    fn resized(&mut self, face: Rc<Face>, (dimension, size): (u8, f32), sys: &mut System) -> Rc<Face> {
+        let make = || {
+            let tune = Tune { size: size / face.proportion(dimension), ..face.tune };
+            Rc::new(Face { tune, id: sys.next_id(), ..(*face).clone() })
+        };
+        self.sized.entry((face.id, dimension, size.to_bits())).or_insert_with(make).clone()
+    }
+
     fn build(&mut self, rule: usize, spec: &Spec, sys: &mut System) -> Option<Rc<Face>> {
         let w = &self.faces[rule];
         let mut face = match self.find(rule, sys) {
@@ -293,7 +324,11 @@ impl Web {
     /// Podstawowy krój, czyli pierwszy, który obsługuje spację. Zamawia te przed nim, których jeszcze brakuje.
     pub fn primary(&mut self, spec: &Spec, sys: &mut System) -> Option<Rc<Face>> {
         let faces = self.matching(spec, sys);
-        for f in faces.iter() {
+        self.first(&faces, sys)
+    }
+
+    fn first(&mut self, faces: &[Candidate], sys: &mut System) -> Option<Rc<Face>> {
+        for f in faces {
             match (&f.face, f.rule) {
                 _ if !self.covers(f, ' ') => {}
                 (Some(face), _) => return Some(face.clone()),
@@ -319,6 +354,7 @@ impl Web {
     fn select(&mut self, spec: &Spec, sys: &mut System) -> Match {
         let mut out = Vec::new();
         for family in spec.families.iter().map(|f| &**f).chain(["serif"]) {
+            let start = out.len();
             let rules = choose(&self.faces, family, spec);
             // Rodzina ze strony całkowicie zasłania systemową o tej samej nazwie.
             if rules.is_empty() {
@@ -327,11 +363,18 @@ impl Web {
             for rule in rules {
                 out.push(Candidate { face: self.build(rule, spec, sys), rule: Some(rule) });
             }
+            if let Some(p) = spec.palettes.iter().find(|p| p.0.as_ref().is_none_or(|f| f.eq_ignore_ascii_case(family))) {
+                out[start..].iter_mut().for_each(|c| c.face = c.face.take().map(|f| self.painted(f, p, sys)));
+            }
         }
         if out.iter().all(|c| c.face.is_none()) {
             out.extend(sys.any(spec).map(|f| Candidate { face: Some(f), rule: None }));
         }
-        Match { families: spec.families.into(), features: spec.features.into(), caps: spec.caps.into(), variations: spec.variations.into(), rest: Match::rest(spec), faces: out.into() }
+        let adjust = spec.adjust.and_then(|(dimension, size)| Some((dimension, size.or_else(|| Some(self.first(&out, sys)?.proportion(dimension)))?)));
+        if let Some(adjust) = adjust {
+            out.iter_mut().for_each(|c| c.face = c.face.take().map(|f| self.resized(f, adjust, sys)));
+        }
+        Match { adjust, families: spec.families.into(), features: spec.features.into(), caps: spec.caps.into(), variations: spec.variations.into(), palettes: spec.palettes.into(), rest: Match::rest(spec), faces: out.into() }
     }
 
     pub fn covers(&self, c: &Candidate, ch: char) -> bool {

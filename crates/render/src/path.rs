@@ -290,10 +290,7 @@ impl Path {
     }
 
     pub fn length(&self) -> f32 {
-        let one = |l: &Line| -> f32 {
-            let ends = l.closed.then(|| (l.points[l.points.len() - 1], l.points[0]));
-            l.points.windows(2).map(|w| (w[0], w[1])).chain(ends).map(|(a, b)| (a.0.0 - b.0.0).hypot(a.0.1 - b.0.1)).sum()
-        };
+        let one = |l: &Line| -> f32 { l.sides().map(|(a, b)| (a.0.0 - b.0.0).hypot(a.0.1 - b.0.1)).sum() };
         self.flatten(&crate::list::IDENTITY, TOLERANCE, false).iter().map(one).sum()
     }
 
@@ -333,6 +330,16 @@ pub struct Line {
 impl Line {
     fn new(p: Point) -> Line {
         Line { points: vec![(p, true)], closed: false }
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Consecutive pairs of points, with the closing one.
+    pub(crate) fn sides(&self) -> impl Iterator<Item = ((Point, bool), (Point, bool))> {
+        let ends = self.closed.then(|| (self.points[self.points.len() - 1], self.points[0]));
+        self.points.windows(2).map(|w| (w[0], w[1])).chain(ends)
     }
 
     pub fn points(&self) -> impl Iterator<Item = Point> {

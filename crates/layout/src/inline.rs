@@ -265,6 +265,8 @@ pub fn spec(s: &Style) -> Spec<'_> {
         variations: s.rare.variation_settings.as_deref().unwrap_or_default(),
         caps: s.rare.variant_caps.as_deref().unwrap_or_default(),
         optical: s.rare.optical_sizing,
+        palettes: s.font_palettes.as_deref().unwrap_or_default(),
+        adjust: s.rare.size_adjust.map(|a| (a.0, a.1)),
         synthesis: s.rare.synthesis,
         // Kierunek każdego odcinka ustala dopiero algorytm bidi.
         rtl: false,
