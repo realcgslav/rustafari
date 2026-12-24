@@ -24,6 +24,9 @@ fn picture(t: &Tree) -> Vec<String> {
                 Frag::Atomic(a) => assert!(b.children.contains(a) || !b.children.is_empty(), "część wskazuje na odcięte pudełko"),
             }
         }
+        for p in t.pieces.get(&id).into_iter().flatten() {
+            out.push(format!("kawałek {} {} {} {} {:?}", r(p.x), r(p.y), r(p.h), r(p.skip), p.lines));
+        }
         for r in t.rules.get(&id).into_iter().flatten() {
             out.push(format!("linia {} {} {} {} {:?}", r.x, r.y, r.w, r.h, r.color));
         }
@@ -101,4 +104,17 @@ fn uklad_fragmentu() {
     let html = "<div><table><tr><td id=x>a<td>b</table></div>";
     assert!(hover(&format!("{table} td:hover{{border-color:red}}"), html).1);
     assert!(hover(&format!("{table} td:hover{{font-size:20px}}"), html).1);
+}
+
+#[test]
+fn uklad_fragmentu_w_kolumnach() {
+    let css = "main{columns:3;width:320px;height:100px;column-fill:auto} b{display:block;height:30px} s{display:block;height:80px}";
+    // Zmiana koloru nie wymaga dzielenia od nowa.
+    assert_eq!(hover(&format!("{css} b:hover{{color:red}}"), "<main><s></s><b id=x>a</b><p>c</main>"), (vec![Change::Paint], true));
+    // Niepodzielne pudełko o stałym rozmiarze układa się samo także w dalszej kolumnie.
+    assert!(hover(&format!("{css} b{{overflow:hidden}} b:hover i{{font-size:20px}}"), "<main><s></s><s></s><b id=x>a <i>b</i></b><p>c</main>").1);
+    // Rosnące pudełko przesuwa resztę treści kolumn.
+    hover(&format!("{css} b:hover{{height:90px}}"), "<main><s></s><b id=x>a</b><p>c</main>");
+    // Cały kontener kolumn o stałym rozmiarze da się podmienić.
+    hover(&format!("{css} main{{overflow:hidden}} b:hover{{height:90px}}"), "<main><s></s><b id=x>a</b><p>c</main><p>d");
 }

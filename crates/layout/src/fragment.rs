@@ -119,11 +119,14 @@ pub(crate) struct Entry {
     port: (usize, usize),
     rel: (f32, f32),
     split: Option<Split>,
+    /// Pudełko tu nie sięga, ale sięga jego potomek. Przekształcenie pudełka liczy się wtedy od pustej części,
+    /// a `rel` to jej położenie względem rogu.
+    empty: bool,
 }
 
 impl Entry {
     pub(crate) fn whole(id: Id, flow: usize, at: At, rel: (f32, f32)) -> Entry {
-        Entry { id, port: (flow, at.port), rel, split: None }
+        Entry { id, port: (flow, at.port), rel, split: None, empty: false }
     }
 }
 
@@ -609,12 +612,12 @@ impl Layout<'_> {
             if f.trial.measures() {
                 self.tallest_line(id);
             }
-            self.flows.plan.push(Entry { id, port: (flow, at.port), rel, split: None });
+            self.flows.plan.push(Entry::whole(id, flow, at, rel));
             self.used(At { y: at.y + p.reach, ..at });
             return Ok(At { y: at.y + h, ..at });
         }
         let slot = self.flows.plan.len();
-        self.flows.plan.push(Entry { id, port: (flow, at.port), rel, split: None });
+        self.flows.plan.push(Entry::whole(id, flow, at, rel));
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
         let (before, after) = (border.top + padding.top, border.bottom + padding.bottom);
@@ -924,7 +927,7 @@ impl Layout<'_> {
         let flow = self.flows.cx.flow;
         let p = self.point(flow, at);
         self.flows.pending.push(Pending { id, flow, parent: self.flows.cx.owner, corner, at, x });
-        self.flows.plan.push(Entry { id, port: (flow, at.port), rel: (p.0 + x - corner.0, p.1 - corner.1), split: None });
+        self.flows.plan.push(Entry::whole(id, flow, at, (p.0 + x - corner.0, p.1 - corner.1)));
     }
 
     /// Zapamiętuje elementy z wnętrza niepodzielnego pudełka, których obszar odniesienia leży poza nim.
@@ -943,7 +946,7 @@ impl Layout<'_> {
                     let (flow, rel) = (self.flows.cx.flow, (k.x, k.y));
                     let down = |y: f32| At { y: at.y + y, ..at };
                     self.flows.pending.push(Pending { id: c, flow, parent: (down(dy), x + dx), corner: (corner.0 + dx, corner.1 + dy), at: down(cy), x: x + cx });
-                    self.flows.plan.push(Entry { id: c, port: (flow, at.port), rel, split: None });
+                    self.flows.plan.push(Entry::whole(c, flow, at, rel));
                 }
             }
         }
@@ -1066,7 +1069,14 @@ impl Layout<'_> {
             self.short(at.port, q.want - self.room(at));
             at = self.next_port(at)?;
         }
-        self.place(p.id, at, x + left, (p.corner.0 + shift.0, p.corner.1 + shift.1), 0.0)?;
+        let end = self.place(p.id, at, x + left, (p.corner.0 + shift.0, p.corner.1 + shift.1), 0.0)?;
+        if self.tree.boxes[job.id].style.transformed() {
+            let from = self.point(job.flow, At { y: start.y - self.tree.boxes[job.id].border.top, ..start });
+            for port in at.port..=end.port {
+                let to = self.point(job.flow, At { port, y: 0.0 });
+                self.flows.plan.push(Entry { empty: true, ..Entry::whole(job.id, job.flow, At { port, y: 0.0 }, (to.0 - from.0, to.1 - from.1)) });
+            }
+        }
         Ok(())
     }
 
@@ -1391,7 +1401,8 @@ impl Layout<'_> {
         for f in &self.flows.list[root..] {
             self.tree.columns.extend((0..f.ports.len()).map(|p| f.outside(p).map_or(u32::MAX, |(up, at)| number(up, at.port))));
         }
-        for e in std::mem::take(&mut self.flows.plan) {
+        let (plan, empty): (Vec<_>, Vec<_>) = std::mem::take(&mut self.flows.plan).into_iter().partition(|e| !e.empty);
+        for e in plan {
             self.tree.ports.insert(e.id, number(e.port.0, e.port.1));
             let b = &mut self.tree.boxes[e.id];
             (b.x, b.y) = e.rel;
@@ -1407,6 +1418,14 @@ impl Layout<'_> {
             }
             if pieces.len() > 1 {
                 self.tree.pieces.insert(e.id, pieces);
+            }
+        }
+        for e in empty {
+            let (b, port, first) = (&self.tree.boxes[e.id], number(e.port.0, e.port.1), self.tree.ports[&e.id]);
+            let n = b.lines.len() as u32;
+            let whole = || vec![Piece { x: 0.0, y: 0.0, h: b.h, skip: 0.0, lines: (0, n), port: first }];
+            if port > first && self.tree.pieces.get(&e.id).is_none_or(|p| p.iter().all(|p| p.port != port)) {
+                self.tree.pieces.entry(e.id).or_insert_with(whole).push(Piece { x: e.rel.0, y: e.rel.1, h: 0.0, skip: b.h, lines: (n, n), port });
             }
         }
     }

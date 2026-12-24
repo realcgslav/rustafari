@@ -119,6 +119,10 @@ pub(crate) struct Builder<'a> {
     /// Czy któryś z przodków jest obszarem odniesienia dla `position: fixed`, i elementy, których to dotyczy.
     held: bool,
     anchored: Vec<Id>,
+    /// Kolumna każdego pudełka. Puste na stronie bez kolumn.
+    ports: Vec<u32>,
+    /// Kolumna, do której ogranicza się malowanie. Każda część przekształconego pudełka ma własną macierz, więc i warstwę.
+    only: u32,
 }
 
 pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
@@ -140,6 +144,8 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         sliced: HashMap::new(),
         held: false,
         anchored: Vec::new(),
+        ports: if tree.ports.is_empty() { Vec::new() } else { vec![NONE; n] },
+        only: NONE,
     };
     for &table in tree.rules.keys().filter(|&&t| tree.boxes[t].kind == Kind::Table) {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
@@ -197,6 +203,9 @@ impl<'a> Builder<'a> {
         let pieces = tree_pieces(self.tree, id);
         let own = if self.tree.ports.is_empty() { None } else { self.tree.ports.get(&id).copied() };
         let port = own.unwrap_or(port);
+        if let Some(p) = self.ports.get_mut(id) {
+            *p = port;
+        }
         // Poddrzewo bez własnej kolumny leży w całości w kolumnie przodka, więc przycinanie jest już znane.
         let flow = if plain || own.is_some() { flow } else { self.slice(flow, port) };
         let clip = match s.position {
@@ -332,6 +341,16 @@ impl<'a> Builder<'a> {
         self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: Rect::new(b.x, b.y, b.w, b.h), area, inset, port })))
     }
 
+    /// Kolumna i te, w których leży jej kontener.
+    fn columns(&self, port: u32) -> impl Iterator<Item = u32> {
+        std::iter::successors(Some(port), |&p| self.tree.columns.get(p as usize).copied()).take_while(|&p| p != NONE)
+    }
+
+    /// Czy treść z kolumny `port` należy do malowanej właśnie części.
+    fn shown(&self, port: u32) -> bool {
+        self.only == NONE || self.columns(port).any(|p| p == self.only)
+    }
+
     /// Przycinanie obowiązujące w kolumnie `port`.
     fn slice(&self, clip: u32, port: u32) -> u32 {
         if port == NONE {
@@ -339,8 +358,7 @@ impl<'a> Builder<'a> {
             return clip;
         }
         let Some(s) = (if self.sliced.is_empty() { None } else { self.sliced.get(&clip) }) else { return clip };
-        let columns = std::iter::successors(Some(port), |&p| self.tree.columns.get(p as usize).copied()).take_while(|&p| p != NONE);
-        let own = columns.filter_map(|p| s.parts.iter().find(|q| q.0 == p)).next();
+        let own = self.columns(port).filter_map(|p| s.parts.iter().find(|q| q.0 == p)).next();
         match own {
             Some(q) => q.1,
             None if s.rest != NONE => s.rest,
@@ -350,7 +368,8 @@ impl<'a> Builder<'a> {
 
     /// Kolumna wiersza.
     fn port_of(&self, id: Id, line: usize) -> u32 {
-        tree_pieces(self.tree, id).iter().find(|p| line < p.lines.1 as usize).map_or(NONE, |p| p.port)
+        let own = || self.ports.get(id).copied().unwrap_or(NONE);
+        tree_pieces(self.tree, id).iter().find(|p| line < p.lines.1 as usize).map_or_else(own, |p| p.port)
     }
 
     fn shape(&self, id: Id, area: BgBox) -> Shape {
@@ -431,6 +450,22 @@ impl<'a> Builder<'a> {
     }
 
     fn context(&mut self, id: Id) {
+        let pieces = tree_pieces(self.tree, id);
+        if pieces.is_empty() || !self.tree.boxes[id].style.transformed() {
+            return self.context_in(id);
+        }
+        let outer = self.only;
+        for p in pieces {
+            self.only = outer;
+            if self.shown(p.port) {
+                self.only = p.port;
+                self.context_in(id);
+            }
+        }
+        self.only = outer;
+    }
+
+    fn context_in(&mut self, id: Id) {
         let mut above = Vec::new();
         self.collect(id, &mut above);
         above.sort_by_key(|c| c.0);
@@ -439,7 +474,7 @@ impl<'a> Builder<'a> {
         let layer = layered(&s) && id != self.tree.root;
         if layer {
             let draw = Draw::Layer { end: 0, opacity: s.opacity, matrix: self.matrix(id), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), mask: None };
-            self.push(self.clip_of[id], draw);
+            self.push(self.slice(self.clip_of[id], self.only), draw);
             self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         }
         let clip = if layer { 0 } else { self.clip_of[id] };
@@ -576,7 +611,10 @@ impl<'a> Builder<'a> {
         if !b.lines.is_empty() {
             let clip = b.children.first().map_or(self.clip_of[id], |&c| self.clip_of[c]);
             match self.sliced.get(&clip) {
-                Some(s) => self.list.targets.extend(s.parts.iter().map(|p| Target::Lines { id: id as u32, clip: p.1 })),
+                Some(s) => {
+                    let parts: Vec<_> = s.parts.iter().filter(|p| self.shown(p.0)).map(|p| Target::Lines { id: id as u32, clip: p.1 }).collect();
+                    self.list.targets.extend(parts);
+                }
                 None => self.list.targets.push(Target::Lines { id: id as u32, clip }),
             }
             if matches!(b.widget, Widget::Field { .. } | Widget::Area { .. }) {
@@ -584,6 +622,9 @@ impl<'a> Builder<'a> {
             }
         }
         for (li, l) in b.lines.iter().enumerate() {
+            if !self.shown(self.port_of(id, li)) {
+                continue;
+            }
             for (fi, f) in l.frags.iter().enumerate() {
                 match f {
                     Frag::Atomic(c) if self.level[*c].is_none() => self.atomic(*c),
@@ -678,6 +719,7 @@ impl<'a> Builder<'a> {
     fn paint_marker(&mut self, id: Id) {
         let b = &self.tree.boxes[id];
         let (Some(m), true) = (&b.marker, b.style.visible) else { return };
+        let mut own = self.ports.get(id).copied().unwrap_or(NONE);
         let sp = spec(&b.style);
         let runs = self.fonts.shape(m, &sp);
         let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
@@ -689,8 +731,11 @@ impl<'a> Builder<'a> {
             && let Some((port, y)) = self.first_line(id, pieces[0].port)
         {
             // Punktor idzie za pierwszym wierszem do jego kolumny.
-            (base, clip) = (y, self.slice(clip, port));
+            (base, clip, own) = (y, self.slice(clip, port), port);
             dx = pieces.iter().find(|p| p.port == port).map_or(0.0, |p| p.x);
+        }
+        if !self.shown(own) {
+            return;
         }
         self.push(clip, Draw::Glyphs { x: dx + b.x + b.border.left + b.padding.left - w, y: base, size: b.style.font_size, color: b.style.color, runs });
     }
@@ -700,14 +745,21 @@ impl<'a> Builder<'a> {
         if matches!(b.kind, Kind::Inline | Kind::Text(_) | Kind::Break) || !b.style.visible {
             return;
         }
+        let pieces = tree_pieces(self.tree, id);
+        if pieces.is_empty() && self.only != NONE && !self.shown(self.ports[id]) {
+            return;
+        }
         if b.node.is_some() {
             self.list.targets.push(Target::Box { id: id as u32, clip });
         }
-        let pieces = tree_pieces(self.tree, id);
         if pieces.is_empty() {
             return self.paint_part(id, clip, Rect::new(b.x, b.y, b.w, b.h));
         }
+        let last = pieces.iter().rposition(|p| p.h > 0.0);
         for (i, p) in pieces.iter().enumerate().filter(|(_, p)| p.h > 0.0) {
+            if !self.shown(p.port) {
+                continue;
+            }
             let part = part_of(b, p);
             let clip = self.slice(clip, p.port);
             if b.style.rare.decoration_clone {
@@ -715,7 +767,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             // Każda część pokazuje swój pas pudełka, które malujemy tak, jakby nikt go nie przeciął.
-            let band = Rect { y0: if i == 0 { Rect::ALL.y0 } else { part.y0 }, y1: if i + 1 == pieces.len() { Rect::ALL.y1 } else { part.y1 }, ..Rect::ALL };
+            let band = Rect { y0: if i == 0 { Rect::ALL.y0 } else { part.y0 }, y1: if Some(i) == last { Rect::ALL.y1 } else { part.y1 }, ..Rect::ALL };
             let clip = self.list.clip(band.into(), clip, Motion::None);
             self.paint_part(id, clip, Rect::new(part.x0, part.y0 - p.skip, b.w, b.h));
         }
@@ -879,7 +931,8 @@ impl<'a> Builder<'a> {
 
     fn matrix(&self, id: Id) -> Matrix {
         let b = &self.tree.boxes[id];
-        css_transform(&b.style, &Rect::new(b.x, b.y, b.w, b.h)).unwrap_or(IDENTITY)
+        let part = tree_pieces(self.tree, id).iter().find(|p| p.port == self.only);
+        css_transform(&b.style, &part.map_or(Rect::new(b.x, b.y, b.w, b.h), |p| part_of(b, p))).unwrap_or(IDENTITY)
     }
 }
 
