@@ -174,6 +174,13 @@ impl Layout<'_> {
                         it.cross = h;
                     }
                 }
+                if !row && stretch && s.flex_wrap != FlexWrap::Nowrap && self.tree.boxes[it.id].style.width == Size::Auto {
+                    let w = self.clamp_width(it.id, line_cross[li] - it.margin_cross, width);
+                    if (w - it.cross).abs() > 0.01 {
+                        self.layout_forced(it.id, width, Some(main_size), w, Some(it.main));
+                        it.cross = w;
+                    }
+                }
                 let b = &self.tree.boxes[it.id];
                 let (m_main, m_cross) = if row { (b.margin.left, b.margin.top) } else { (b.margin.top, b.margin.left) };
                 let free_cross = line_cross[li] - it.cross - it.margin_cross;

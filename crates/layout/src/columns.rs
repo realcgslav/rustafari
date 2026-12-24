@@ -515,7 +515,7 @@ impl Layout<'_> {
         let w = r.column_rule_width;
         let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row).map(|p| {
             let left = p[0].x.min(p[1].x) + flow.strip.width + (flow.strip.gap - w) / 2.0;
-            Rule { x: left - flow.corner.0, y: p[0].y - flow.corner.1, w, h: p[0].h, horizontal: false, style: r.column_rule_style, color }
+            Rule { x: left - flow.corner.0, y: p[0].y - flow.corner.1, w, h: flow.rows[p[0].row].h, horizontal: false, style: r.column_rule_style, color }
         });
         let rules: Vec<Rule> = rules.collect();
         if !rules.is_empty() {

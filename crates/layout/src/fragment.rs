@@ -42,7 +42,7 @@ pub(crate) struct At {
 }
 
 /// Jakość miejsca podziału, od najgorszej.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Appeal {
     /// Miejsce niedozwolone, brane tylko wtedy, gdy innego nie ma.
     Last,
@@ -84,6 +84,8 @@ pub(crate) struct Band {
     pub y: f32,
     pub h: f32,
     pub items: Vec<Id>,
+    /// Górny margines jedynego elementu, gdy elementy stoją jeden pod drugim. Wtedy `y` i `h` go nie obejmują.
+    pub margin: Option<f32>,
 }
 
 /// Co trzeba wiedzieć o pudełku, zanim się w nie wejdzie. Zależy tylko od paska, więc liczy się raz.
@@ -98,6 +100,8 @@ pub(crate) struct Probe {
     want: f32,
     /// W środku jest wymuszony podział, element na wszystkie kolumny albo osobny układ kolumn.
     special: bool,
+    /// Ostatnie dobre miejsce podziału w środku, na wypadek gdyby pudełko trafiło do kolumny w całości.
+    spot: Option<(Appeal, Spot)>,
     /// Nie da się przeciąć.
     solid: bool,
     before: Break,
@@ -227,6 +231,12 @@ fn join(a: Break, b: Break) -> Break {
     if forces(b) || !forces(a) && avoids(b) { b } else { a }
 }
 
+/// Dokłada miejsce przed pudełkiem `next` do najlepszego dotąd.
+fn later_spot(best: Option<(Appeal, Spot)>, between: Break, next: Id) -> Option<(Appeal, Spot)> {
+    let appeal = if avoids(between) { Appeal::Avoid } else { Appeal::Perfect };
+    if best.is_none_or(|b| appeal >= b.0) { Some((appeal, (next, WHOLE))) } else { best }
+}
+
 fn later(a: At, b: At) -> At {
     if b > a { b } else { a }
 }
@@ -269,7 +279,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let flow = || b.children.iter().copied().filter(|&c| !self.tree.is_out_of_flow(c));
         match b.kind {
-            Kind::Row => Some(vec![vec![Band { y: 0.0, h: b.h, items: flow().collect() }]]),
+            Kind::Row => Some(vec![vec![Band { y: 0.0, h: b.h, items: flow().collect(), margin: None }]]),
             Kind::Flex => Some(self.flows.bands.get(&id).cloned().unwrap_or_default()),
             Kind::Grid => {
                 // Rząd to elementy, które zachodzą na siebie w pionie.
@@ -282,7 +292,7 @@ impl Layout<'_> {
                             l.h = l.h.max(b - l.y);
                             l.items.push(c);
                         }
-                        _ => out.push(Band { y: a, h: b - a, items: vec![c] }),
+                        _ => out.push(Band { y: a, h: b - a, items: vec![c], margin: None }),
                     }
                 }
                 Some(vec![out])
@@ -298,7 +308,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (h, style, kind) = (b.h, b.style.clone(), b.kind.clone());
         let r = &style.rare;
-        let mut p = Probe { reach: h, head: 0.0, least: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), solid: self.solid(id), before: r.break_before, after: r.break_after };
+        let mut p = Probe { reach: h, head: 0.0, least: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), spot: None, solid: self.solid(id), before: r.break_before, after: r.break_after };
         if p.solid {
             (p.head, p.least) = (h, h);
         } else if kind == Kind::Lines {
@@ -308,6 +318,7 @@ impl Layout<'_> {
                 p.least = first.1;
                 p.head = if lines.len() < o + w { last.1 } else { lines[o - 1].1 };
                 p.reach = p.reach.max(last.1);
+                p.spot = (lines.len() >= o + w).then(|| (Appeal::Perfect, (id, lines.len() - w)));
             }
             let mut floats = self.loose_children(id);
             floats.retain(|&c| self.tree.is_float(c));
@@ -320,6 +331,7 @@ impl Layout<'_> {
         } else if let Some(lanes) = self.bands(id) {
             p.special |= self.absolutes(id);
             for lane in &lanes {
+                p.spot = None;
                 let mut last = Break::Auto;
                 for (i, band) in lane.iter().enumerate() {
                     let mut before = Break::Auto;
@@ -337,6 +349,8 @@ impl Layout<'_> {
                     }
                     if i == 0 {
                         p.before = join(p.before, before);
+                    } else {
+                        p.spot = later_spot(p.spot, join(last, before), band.items[0]);
                     }
                     p.special |= i > 0 && forces(join(last, before));
                     last = after;
@@ -362,14 +376,21 @@ impl Layout<'_> {
                         p.before = join(p.before, q.before);
                         (p.head, p.least) = (y + q.head, y + q.least);
                     }
-                    Some(l) => p.special |= forces(join(l, q.before)),
+                    Some(l) => {
+                        p.special |= forces(join(l, q.before));
+                        p.spot = later_spot(p.spot, join(l, q.before), c);
+                    }
                 }
+                p.spot = q.spot.filter(|s| p.spot.is_none_or(|t| s.0 >= t.0)).or(p.spot);
                 last = Some(q.after);
             }
             p.after = join(p.after, last.unwrap_or(Break::Auto));
         }
         if !p.solid && whole(&style) {
-            p.head = p.reach;
+            (p.head, p.spot) = (p.reach, None);
+        } else if matches!(&style.height, Size::Len(l) if !l.has_percent()) && !p.solid && !matches!(kind, Kind::Cell { .. } | Kind::Row) {
+            // Treść wystająca z pudełka o stałej wysokości nie przenosi go do następnej kolumny.
+            (p.head, p.least) = (p.head.min(h), p.least.min(h));
         }
         p.want = if p.head > 0.0 { p.head } else { h };
         // Pudełko, które ma wysokość, nie zaczyna się na samym dole kolumny.
@@ -505,7 +526,16 @@ impl Layout<'_> {
         let corner = (corner.0 + x, corner.1);
         let rel = (corner.0 - base.0, corner.1 - base.1);
         let (h, style) = (self.tree.boxes[id].h, self.tree.boxes[id].style.clone());
-        if p.solid || !p.special && p.reach <= self.room(at) + EPS {
+        let known = p.spot.is_none() || self.flows.spots.is_empty();
+        if p.solid || !p.special && known && p.reach <= self.room(at) + EPS {
+            if let Some((appeal, spot)) = p.spot {
+                self.offer(if self.flows.cx.avoid { appeal.min(Appeal::Avoid) } else { appeal }, spot);
+            }
+            if p.solid && p.reach > self.room(at) + EPS {
+                // Niepodzielna treść wystaje poza kolumnę, a pudełka wokół niej razem z nią.
+                let port = &mut self.flows.list[flow].ports[at.port];
+                port.h = port.h.max(at.y + p.reach + self.flows.cx.bottom);
+            }
             let f = &mut self.flows.list[flow];
             if p.solid || whole(&style) {
                 f.tallest = f.tallest.max(h);
@@ -583,6 +613,11 @@ impl Layout<'_> {
         }
         end = if clone { At { y: end.y + after, ..end } } else { self.advance(end, after)? };
         self.used(end);
+        if whole(&style) && end.port != at.port {
+            self.broken(at.port, Appeal::Avoid);
+            let f = &mut self.flows.list[flow];
+            f.tallest = f.tallest.max(h);
+        }
         if clips {
             for j in self.flows.jobs[jobs..].iter_mut().filter(|j| j.flow == flow) {
                 j.last = Some(j.last.map_or(end.port, |l| l.min(end.port)));
@@ -595,6 +630,17 @@ impl Layout<'_> {
         }
         self.flows.plan[slot].split = Some(split);
         Ok(end)
+    }
+
+    /// Wydłuża ustawione już pudełko do miejsca `to`.
+    fn extend(&mut self, slot: usize, from: At, to: At) {
+        let id = self.flows.plan[slot].id;
+        let count = self.tree.boxes[id].lines.len();
+        let (lines, ports) = match self.flows.plan[slot].split.take() {
+            Some(s) => (s.lines, s.pieces.iter().flat_map(|p| std::iter::repeat_n(p.port as usize, (p.lines.1 - p.lines.0) as usize)).collect()),
+            None => (Vec::new(), vec![from.port; count]),
+        };
+        self.flows.plan[slot].split = Some(self.split(from, to, lines, &ports));
     }
 
     /// Najwyższy wiersz też wyznacza najmniejszą wysokość kolumny.
@@ -708,7 +754,12 @@ impl Layout<'_> {
                 } else {
                     Appeal::Perfect
                 };
-                self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want), appeal)?
+                // Przeniesienie samego pierwszego dziecka zostawiłoby pustego rodzica, więc niepodzielne raczej wystaje.
+                if appeal == Appeal::Last && p.solid && !self.at_top(cur) {
+                    (At { y: cur.y + gap, ..cur }, false)
+                } else {
+                    self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want), appeal)?
+                }
             };
             if pushed && !broke {
                 at = self.below_floats(at, oy + cy);
@@ -1020,20 +1071,32 @@ impl Layout<'_> {
             self.flows.cx.best = outer;
             let (mut cur, mut orig, mut last, mut first) = (start, top, Break::Auto, true);
             for band in lane {
+                let mut gap = band.y - orig;
+                if gap > self.room(cur) + EPS {
+                    // Odstęp dłuższy niż reszta kolumny przechodzi do następnej.
+                    (cur, gap) = (self.advance(cur, gap)?, 0.0);
+                }
+                let room = self.room(cur) - gap;
                 let (mut before, mut after, mut head, mut least, mut want) = (Break::Auto, Break::Auto, 0.0f32, 0.0f32, f32::INFINITY);
                 let mut trailing = 0.0f32;
                 for &c in &band.items {
                     let (p, y) = (self.probe(c), self.tree.boxes[c].y - band.y);
                     (before, after) = (join(before, p.before), join(after, p.after));
+                    trailing = trailing.max(self.tree.boxes[c].margin.bottom);
+                    if y > EPS && y > room - EPS {
+                        // Ten element i tak zaczyna się dopiero w dalszej kolumnie.
+                        continue;
+                    }
                     (head, least) = (head.max(y + p.head), least.max(y + p.least));
                     want = want.min(y + p.want);
-                    trailing = trailing.max(self.tree.boxes[c].margin.bottom);
                 }
                 let Some(&lead) = band.items.first() else { continue };
                 let between = join(last, before);
-                let (at, _) = if forces(between) && !first {
+                let forced = forces(between) && !first;
+                let (at, broke) = if forced {
                     self.flows.cx.best = None;
-                    (self.next_port(cur)?, true)
+                    let at = self.next_port(cur)?;
+                    (self.advance(at, band.margin.unwrap_or(0.0))?, false)
                 } else {
                     let appeal = if first {
                         Appeal::Last
@@ -1042,21 +1105,45 @@ impl Layout<'_> {
                     } else {
                         Appeal::Perfect
                     };
-                    self.gate((lead, WHOLE), cur, band.y - orig, (if appeal == Appeal::Perfect { head } else { least }, want), appeal)?
+                    self.gate((lead, WHOLE), cur, gap, (if appeal == Appeal::Perfect { head } else { least }, want), appeal)?
                 };
                 let best = self.flows.cx.best;
                 let mut end = self.advance(at, band.h)?;
+                let mut stretched = Vec::new();
                 for &c in &band.items {
                     self.flows.cx.best = best;
+                    let q = self.probe(c);
                     let b = &self.tree.boxes[c];
-                    let (cx, cy, ch, margin) = (b.x, b.y, b.h, b.margin.bottom);
-                    let from = self.advance(at, cy - band.y)?;
-                    let whole = self.advance(from, ch)?;
+                    let (cx, cy, ch, margin) = (b.x, b.y, b.h, b.margin);
+                    let cell = matches!(b.kind, Kind::Cell { .. });
+                    let spans = matches!(b.kind, Kind::Cell { rowspan, .. } if rowspan > 1);
+                    let fills = b.style.height == Size::Auto || cell;
+                    // Margines na górze kolumny znika, tak jak między blokami.
+                    let skip = if broke && band.margin.is_none() && !cell { margin.top.clamp(0.0, (cy - band.y).max(0.0)) } else { 0.0 };
+                    let mut from = self.advance(at, cy - band.y - skip)?;
+                    if q.head > self.room(from) + EPS && !self.at_top(from) && band.items.len() > 1 {
+                        self.short(from.port, q.want - self.room(from));
+                        from = self.next_port(from)?;
+                    }
+                    let natural = self.advance(from, ch)?;
+                    let slot = self.flows.plan.len();
                     let mut to = self.place(c, from, x + cx, corner, oy + cy)?;
-                    let spans = matches!(self.tree.boxes[c].kind, Kind::Cell { rowspan, .. } if rowspan > 1);
-                    if to > whole && !spans {
-                        to.y += margin.min(self.room(to).max(0.0));
+                    if fills && !spans && (cell || band.margin.is_none() && (ch + margin.v() - band.h).abs() < 0.1) {
+                        stretched.push((slot, from, to, margin.bottom));
+                    }
+                    if to > natural && !spans {
+                        if band.margin.is_none() {
+                            to.y += margin.bottom.min(self.room(to).max(0.0));
+                        }
                         end = later(end, to);
+                    } else if from.port != at.port {
+                        end = later(end, natural);
+                    }
+                }
+                for (slot, from, to, margin) in stretched {
+                    let until = At { y: (end.y - margin).max(self.flows.cx.top), ..end };
+                    if until > to {
+                        self.extend(slot, from, until);
                     }
                 }
                 self.flows.cx.best = if end.port == at.port { best } else { None };
@@ -1071,17 +1158,14 @@ impl Layout<'_> {
 
     /// Zapamiętuje podział flexa na rzędy. `row` mówi, czy elementy rzędu stoją obok siebie.
     pub(crate) fn note_bands(&mut self, id: Id, lines: Vec<Vec<Id>>, row: bool) {
+        let boxes = &self.tree.boxes;
         let band = |items: Vec<Id>| {
-            let edges = |c: &Id| (&self.tree.boxes[*c].y, &self.tree.boxes[*c]);
-            let y = items.iter().map(edges).map(|(y, b)| y - b.margin.top).fold(f32::INFINITY, f32::min);
-            let end = items.iter().map(edges).map(|(y, b)| y + b.h + b.margin.bottom).fold(y, f32::max);
-            Band { y, h: end - y, items }
+            let y = items.iter().map(|&c| boxes[c].y - boxes[c].margin.top).fold(f32::INFINITY, f32::min);
+            let end = items.iter().map(|&c| boxes[c].y + boxes[c].h + boxes[c].margin.bottom).fold(y, f32::max);
+            Band { y, h: end - y, items, margin: None }
         };
-        let mut lanes: Vec<Vec<Band>> = if row {
-            vec![lines.into_iter().map(band).collect()]
-        } else {
-            lines.into_iter().map(|l| l.into_iter().map(|c| band(vec![c])).collect()).collect()
-        };
+        let single = |c: Id| Band { y: boxes[c].y, h: boxes[c].h, items: vec![c], margin: Some(boxes[c].margin.top) };
+        let mut lanes: Vec<Vec<Band>> = if row { vec![lines.into_iter().map(band).collect()] } else { lines.into_iter().map(|l| l.into_iter().map(single).collect()).collect() };
         lanes.iter_mut().for_each(|l| l.sort_by(|a, b| a.y.total_cmp(&b.y)));
         self.flows.bands.insert(id, lanes);
     }
