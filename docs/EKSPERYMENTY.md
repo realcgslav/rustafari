@@ -825,7 +825,7 @@ Doszły przy tym:
 
 **Wniosek o pomiarze:** ten sam program na tej samej dużej stronie dawał od 4933 do 5663 mln instrukcji. Przywiązany do jednego rdzenia (`taskset -c 2`) powtarza wynik co do miliona, więc małe różnice mierzymy tylko tak.
 
-**Nierozstrzygnięte:** artykuł „Rust” z angielskiej Wikipedii ma dziś 83,2% elementów bez własnego błędu, a wcześniej miał 99,0%. Starsze wersje silnika dają teraz to samo co przed zmianą (81,9%), więc przyczyna leży poza tą zmianą. Część różnic tłumaczy font: Chromium z Flatpaka bierze dla `monospace` DejaVu Sans Mono, a system Nimbus Mono PS. Reszty jeszcze nie sprawdziliśmy.
+**Fałszywy alarm:** w trakcie prac artykuł „Rust” z angielskiej Wikipedii spadł z 99,0% do 81,9% elementów bez własnego błędu. Starsze wersje silnika dawały to samo, więc winny był pomiar: dla `monospace` i `Times` Chromium z Flatpaka brało inne fonty niż my. `tools/geometria.py` podaje mu teraz te, które wybiera nasz silnik. Po poprawce: „Rust” 99,1% (wysokość strony 35 726 px wobec 35 725 px), „Polska” 99,5%, MDN 100%, Hacker News 99,3%.
 
 ## Do zbadania
 
