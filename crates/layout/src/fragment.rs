@@ -368,7 +368,10 @@ impl Layout<'_> {
                     let mut after = Break::Auto;
                     for &c in &band.items {
                         let (q, y) = (self.probe(c), self.tree.boxes[c].y);
-                        if i == 0 {
+                        if i == 0 && band.margin.is_some_and(|m| m > EPS) {
+                            // Margines pierwszego elementu może przejść do następnej kolumny.
+                            (p.head, p.least) = (edge, edge);
+                        } else if i == 0 {
                             p.head = p.head.max(y + q.head);
                             p.least = p.least.max(y + q.least);
                         }
@@ -555,6 +558,13 @@ impl Layout<'_> {
         if appeal > Appeal::Last && best.is_none_or(|b| appeal >= b.0) {
             *best = Some((appeal, spot));
         }
+    }
+
+    /// Miejsce potrzebne na początek pudełka, przed którym lepiej nie dzielić. Środka, którego też lepiej nie dzielić,
+    /// szkoda, gdy wcześniej było dobre miejsce.
+    fn need(&self, id: Id, p: &Probe) -> f32 {
+        let better = !self.flows.stubborn && self.flows.cx.best.is_some_and(|b| b.0 > Appeal::Avoid);
+        if better && whole(&self.tree.boxes[id].style) { p.head } else { p.least }
     }
 
     /// Decyduje, czy przed `spot` jest podział. `need` to miejsce potrzebne na początek tego, co dalej.
@@ -933,7 +943,7 @@ impl Layout<'_> {
                 if appeal == Appeal::Last && p.solid && !self.stuck(cur) {
                     (At { y: cur.y + gap, ..cur }, false)
                 } else {
-                    self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want, p.tall), appeal)?
+                    self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { self.need(c, &p) }, p.want, p.tall), appeal)?
                 }
             };
             cur = self.place(c, at, x + cx, corner, oy + cy)?;
@@ -1297,14 +1307,24 @@ impl Layout<'_> {
         }
         for lane in lanes {
             self.flows.cx.best = outer;
-            let (mut cur, mut orig, mut last, mut first) = (start, top, Break::Auto, true);
+            let (mut cur, mut orig, mut last, mut first, mut tail) = (start, top, Break::Auto, true, 0.0f32);
             for band in lane {
                 let mut gap = band.y - orig;
                 let next = band.items.iter().map(|&c| self.probe(c).before).fold(last, join);
                 let forced = forces(next) && !first;
-                if gap > self.room(cur) + EPS && band.margin.is_some() && !forced {
-                    // Odstęp dłuższy niż reszta kolumny przechodzi do następnej, a między rzędami przepada.
-                    (cur, gap) = (self.advance(cur, gap)?, 0.0);
+                if let Some(own) = band.margin
+                    && gap > self.room(cur) + EPS
+                    && !forced
+                {
+                    // Margines dłuższy niż reszta kolumny przechodzi do następnej, a odstęp między elementami przepada.
+                    let own = if first { gap } else { own };
+                    let above = (gap - own).min(tail);
+                    cur = self.advance(cur, above)?;
+                    cur.y += (gap - own - above).clamp(0.0, self.room(cur).max(0.0));
+                    gap = own;
+                    if gap > self.room(cur) + EPS {
+                        (cur, gap) = (self.advance(cur, gap)?, 0.0);
+                    }
                 }
                 let room = self.room(cur) - gap;
                 let (mut before, mut after, mut head, mut least, mut want) = (Break::Auto, Break::Auto, 0.0f32, 0.0f32, 0.0f32);
@@ -1317,7 +1337,7 @@ impl Layout<'_> {
                         // Ten element i tak zaczyna się dopiero w dalszej kolumnie.
                         continue;
                     }
-                    (head, least) = (head.max(y + p.head), least.max(y + p.least));
+                    (head, least) = (head.max(y + p.head), least.max(y + self.need(c, &p)));
                     want = want.max(y + p.want);
                 }
                 let Some(&lead) = band.items.first() else { continue };
@@ -1390,7 +1410,7 @@ impl Layout<'_> {
                 }
                 self.flows.cx.best = if end.port == at.port { best } else { None };
                 (cur, orig, last, first) = (end, band.y + band.h, after, false);
-                done.margin = trailing;
+                (done.margin, tail) = (trailing, trailing);
             }
             done.at = later(done.at, cur);
             done.orig = done.orig.max(orig);

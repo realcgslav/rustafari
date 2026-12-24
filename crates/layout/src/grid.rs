@@ -828,7 +828,7 @@ impl Layout<'_> {
             }
             let st = self.tree.boxes[c].style.clone();
             let align = (flip(COL, pick(st.justify_self, s.justify_items)), flip(ROW, pick(st.align_self, s.align_items)));
-            self.anchor(c, sides(&st), (off.0, off.1, size.0, size.1), align);
+            self.anchor(id, c, sides(&st), (off.0, off.1, size.0, size.1), align);
         }
         if s.position == Position::Static && s.transform.is_none() {
             return;

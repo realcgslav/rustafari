@@ -55,6 +55,7 @@ pub(crate) type Side = (Option<f32>, Option<f32>);
 /// Co kontener flex albo grid mówi elementowi wyjętemu z przepływu. Współrzędne od rogu kontenera.
 #[derive(Clone, Copy)]
 pub(crate) struct Anchor {
+    owner: Id,
     /// Obszar siatki: poziomo i pionowo.
     area: (Side, Side),
     /// Element bez podanych krawędzi: początek i rozmiar pola, w którym stoi, oraz część wolnego miejsca przed nim.
@@ -861,13 +862,13 @@ impl Layout<'_> {
 
     /// Zamienia położenia względne na bezwzględne. `cb` to obszar odniesienia dla `position: absolute`.
     /// Zapamiętuje położenie elementu wyjętego z przepływu w polu treści kontenera flex albo grid.
-    pub(crate) fn anchor(&mut self, id: Id, area: (Side, Side), content: (f32, f32, f32, f32), (ax, ay): (Align, Align)) {
+    pub(crate) fn anchor(&mut self, owner: Id, id: Id, area: (Side, Side), content: (f32, f32, f32, f32), (ax, ay): (Align, Align)) {
         let part = |a: Align| match a {
             Align::Center | Align::SafeCenter | Align::Around | Align::Evenly => 0.5,
             Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right | Align::LastBaseline | Align::SafeEnd | Align::FlowEnd => 1.0,
             _ => 0.0,
         };
-        self.anchors.insert(id, Anchor { area, content, align: (part(ax), part(ay)) });
+        self.anchors.insert(id, Anchor { owner, area, content, align: (part(ax), part(ay)) });
     }
 
     pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32), positioned: bool) {
@@ -940,12 +941,17 @@ impl Layout<'_> {
             let (x1, y1) = (r.map_or(area.0 + area.2, |v| at.0 + v), b.map_or(area.1 + area.3, |v| at.1 + v));
             (x0, y0, x1 - x0, y1 - y0)
         });
+        let pieces = self.anchors.get(&id).and_then(|a| self.tree.pieces.get(&a.owner)).filter(|_| !self.flows.inside).cloned().unwrap_or_default();
         self.layout_absolute(id, area, |a: Option<&Anchor>, own, size, margin| {
             let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
             let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
             let (x, w) = if in_cols { (area.0, area.2) } else { (x, w) };
             let (y, h) = if in_rows { (area.1, area.3) } else { (y, h) };
-            (x + a.align.0 * (w - size.0 - margin.0), y + a.align.1 * (h - size.1 - margin.1))
+            let at = (x + a.align.0 * (w - size.0 - margin.0), y + a.align.1 * (h - size.1 - margin.1));
+            // Kontener przecięty między kolumny: miejsce w nim wskazuje też kolumnę.
+            let deep = at.1 - parent.1;
+            let piece = pieces.iter().rev().find(|p| p.skip <= deep + 0.5 && !in_rows);
+            piece.map_or(at, |p| (at.0 + p.x, parent.1 + p.y + deep - p.skip))
         });
     }
 
