@@ -439,12 +439,9 @@ impl Code {
             m.key(ic.key);
             m.shape(ic.shape, h);
             m.shape(ic.next, h);
-            if ic.shape != NONE {
-                m.obj(ic.holder);
-            }
         }
         for t in &self.funcs {
-            t.trace(m, h);
+            t.trace(m);
         }
         for l in &self.lits {
             l.keys.iter().for_each(|&k| m.key(k));
@@ -553,10 +550,13 @@ impl Template {
             marked: Cell::new(0),
         }
     }
-    pub fn trace(&self, m: &mut Marker, h: &Heap) {
-        if self.marked.replace(m.gc_id) == m.gc_id {
-            return;
+    pub fn trace(self: &Rc<Self>, m: &mut Marker) {
+        // A script can have tens of thousands of functions, so each waits for its turn.
+        if self.marked.replace(m.gc_id) != m.gc_id {
+            m.templates.push(self.clone());
         }
+    }
+    pub fn look_inside(&self, m: &mut Marker, h: &Heap) {
         m.key(self.name);
         m.key(self.func.name);
         trace_scope(&self.scope, m);
@@ -564,7 +564,7 @@ impl Template {
         let mut code = self.code.borrow_mut();
         if let Some(c) = &*code {
             // The code of a running frame has one more reference, so it stays.
-            if !self.pinned && Rc::strong_count(c) == 1 && m.gc_id.wrapping_sub(c.used.get()) > FLUSH_AFTER {
+            if !self.pinned && Rc::strong_count(c) == 1 && m.gc_count.wrapping_sub(c.used.get()) >= FLUSH_AFTER {
                 *code = None;
             } else {
                 c.trace(m, h);

@@ -672,6 +672,7 @@ impl Vm {
         code.used.set(self.heap.gc_count);
         self.heap.charge(code.bytes());
         *t.code.borrow_mut() = Some(code.clone());
+        self.heap.keep_code(t);
         Ok(code)
     }
 
@@ -751,10 +752,7 @@ impl Vm {
     #[cold]
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
         self.heap.fuel = if self.gc_stress { self.stress_gap() } else { FUEL };
-        let h = &self.heap;
-        if h.debt > h.threshold || self.gc_stress {
-            self.collect_garbage();
-        }
+        self.collect_if_due();
         self.check_limits()
     }
     /// The rest of a safepoint: time, memory and interruption.
@@ -772,15 +770,33 @@ impl Vm {
         self.heap.fuel -= 1;
         if self.heap.fuel < 0 { self.safepoint() } else { Ok(()) }
     }
-    /// Collecting between jobs. A short job without loops and calls meets no safepoint, so a page made only of such
-    /// jobs would never give memory back.
+    /// The next step of the collector, if it is time for one. The host calls it between jobs: a short job without loops
+    /// and calls meets no safepoint, so a page made only of such jobs would never give memory back.
     pub fn collect_if_due(&mut self) {
-        if self.heap.debt > self.heap.threshold {
-            self.collect_garbage();
+        if self.heap.debt > self.heap.next_step || self.gc_stress {
+            self.collect_step();
         }
     }
-    /// Collection on demand, for example when a tab goes to the background.
+    /// A step of a collection, a new one if none is in progress.
+    pub fn collect_step(&mut self) {
+        let start = Instant::now();
+        let mut size = self.heap.step_size();
+        if self.gc_stress {
+            // Every size, from a single object to everything.
+            size = [1, 1, 200, 5_000, 100_000, usize::MAX][self.gc_gap as usize % 6];
+        }
+        if !self.heap.sweep_step(size) {
+            self.mark_step(size);
+        }
+        self.heap.longest_pause = self.heap.longest_pause.max(start.elapsed());
+    }
+    /// A whole collection on demand.
     pub fn collect_garbage(&mut self) {
+        self.heap.forget_marking();
+        self.mark_step(usize::MAX);
+        while self.heap.sweep_step(usize::MAX) {}
+    }
+    fn mark_step(&mut self, size: usize) {
         let Vm {
             heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, kept, ..
         } = self;
@@ -824,36 +840,30 @@ impl Vm {
                 m.str(y);
             }
         };
-        let mut done = vec![false; realms.len()];
-        let registries = heap.collect(roots, |m, h| {
-            let mut more = false;
+        let more = |m: &mut Marker, h: &Heap| {
             for (i, r) in realms.iter().enumerate().filter(|r| !r.1.is_dead()) {
-                if !m.realms.get(i).is_some_and(|&on| on) {
-                    continue;
-                }
-                if !std::mem::replace(&mut done[i], true) {
+                if m.has_realm(i) {
                     r.trace(m, h);
                     modules.iter().filter(|x| x.realm == i).for_each(|x| x.trace(m, h));
-                    more = true;
+                    r.host.iter().for_each(|x| x.trace(m));
                 }
-                more |= r.host.as_ref().is_some_and(|x| x.trace(m));
             }
-            more
-        });
+        };
+        let Some(done) = heap.mark_step(size, &roots, &more) else { return };
         for v in weak.borrow_mut().vals.iter_mut() {
             if !heap.is_marked(v.0) {
                 *v = (Value::UNDEFINED, v.1);
             }
         }
         for (i, r) in realms.iter_mut().enumerate().filter(|r| !r.1.is_dead()) {
-            if done[i] {
+            if done.realms.get(i) == Some(&true) {
                 r.host.iter().for_each(|h| h.swept(&|o| heap.is_marked(o.into())));
             } else {
                 modules.iter_mut().filter(|x| x.realm == i).for_each(|x| x.kill());
                 *r = Realm::dead();
             }
         }
-        for r in registries {
+        for r in done.registries {
             if let Kind::Registry(d) = &mut self.heap.objs[r.0].kind
                 && !d.queued
             {
@@ -1710,7 +1720,7 @@ impl Vm {
         if let Some((slot, _)) = self.heap.find(shape, c.key) {
             self.heap.note_cached(shape);
             c = Ic { shape, slot, epoch: self.heap.proto_epoch, ..Ic::new(c.key) };
-            ic.set(c);
+            self.heap.remember(ic, c);
             return self.get(g, c.key);
         }
         if self.has_property(g, c.key)? {
@@ -1748,7 +1758,7 @@ impl Vm {
         match self.heap.find(shape, c.key) {
             Some((slot, f)) if f & (W | crate::heap::ACC) == W => {
                 self.heap.note_cached(shape);
-                ic.set(Ic { shape, slot, ..Ic::new(c.key) });
+                self.heap.remember(ic, Ic { shape, slot, ..Ic::new(c.key) });
                 self.heap.objs[g.0].slots[slot as usize] = v;
                 return Ok(());
             }
@@ -1913,7 +1923,8 @@ impl Vm {
                     self.heap.note_cached(shape);
                     self.heap.note_cached(self.heap.objs[o.0].shape);
                     let holder = if own { ObjId::NONE } else { o };
-                    ic.set(Ic { shape, slot, holder, epoch: self.heap.proto_epoch, ..Ic::new(key) });
+                    let epoch = self.heap.proto_epoch;
+                    self.heap.remember(ic, Ic { shape, slot, holder, epoch, ..Ic::new(key) });
                 }
                 if let Some(a) = x.as_accessor() {
                     return self.call_getter(a, v);
@@ -1953,7 +1964,7 @@ impl Vm {
             && f & (W | crate::heap::ACC) == W
         {
             self.heap.note_cached(before);
-            ic.set(Ic { shape: before, slot, ..Ic::new(key) });
+            self.heap.remember(ic, Ic { shape: before, slot, ..Ic::new(key) });
             self.heap.objs[o.0].slots[slot as usize] = v;
             return Ok(());
         }
@@ -1972,7 +1983,8 @@ impl Vm {
             && epoch == self.heap.proto_epoch
             && self.heap.find(ob.shape, key).is_some_and(|p| p == (fields as u32, WEC))
         {
-            ic.set(Ic { shape: before, next: ob.shape, epoch, ..Ic::new(key) });
+            let next = ob.shape;
+            self.heap.remember(ic, Ic { shape: before, next, epoch, ..Ic::new(key) });
         }
         Ok(())
     }
@@ -1990,7 +2002,7 @@ impl Vm {
         self.heap.add_prop(o, key, v, WEC);
         let next = self.heap.objs[o.0].shape;
         if !self.heap.shapes[next].dict {
-            ic.set(Ic { shape: before, next, ..Ic::new(key) });
+            self.heap.remember(ic, Ic { shape: before, next, ..Ic::new(key) });
         }
         Ok(())
     }
@@ -2264,6 +2276,7 @@ impl Vm {
         self.freeze(raw, true)?;
         self.freeze(o, true)?;
         t.object.set(o.into());
+        self.heap.keep(o.into());
         Ok(o.into())
     }
 }

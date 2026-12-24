@@ -222,6 +222,17 @@ fn uchwyty_i_pamiec() {
     assert!(many.envs <= one.envs + 16, "{one:?} {many:?}");
 }
 
+/// Weak collections lose entries at the very end of a collection, which must not cost them their own mark.
+#[test]
+fn weak_collections_survive_their_dead_entries() {
+    check(&[(
+        "let m = new WeakMap(), s = new WeakSet(), r = new WeakRef({}), f = new FinalizationRegistry(() => 0), k = {};
+        for (let i = 0; i < 3000; i++) { const o = {}; m.set(o, [i]); s.add(o); f.register(o, i, o); m.set(k, { v: i }); }
+        [typeof m.set, m.get(k).v, s.has(k), typeof r.deref, typeof f.register].join()",
+        "function,2999,false,function,function",
+    )]);
+}
+
 #[test]
 fn bledy_ze_stosem() {
     let mut vm = Vm::new();

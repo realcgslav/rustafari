@@ -3,17 +3,25 @@
 //! There are indices instead of pointers. Thanks to that cycles of objects need no `unsafe`, and the collector (mark
 //! and sweep) simply walks over the tables.
 //!
+//! It works in steps between which scripts run. What scripts change in the meantime is noted by the tables themselves:
+//! the only way to change an entry is a `&mut` from [`Arena::index_mut`], so no place in the engine can forget about
+//! it. Marking ends when the roots and everything changed since can be looked through in one step.
+//!
 //! Rooting: every new value goes to the journal `temp`. A native function can therefore hold values in ordinary Rust
 //! variables; the journal is cut only by its return or by a safepoint of the interpreter (when everything lies in
 //! registers).
 
 use crate::atoms;
 use crate::bigint::BigInt;
+use crate::code::{Ic, Template};
 use crate::object::{Kind, Obj, Slots};
 use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Default, Clone, Copy)]
 pub struct Fx(u64);
@@ -49,16 +57,34 @@ pub trait Entry {
 pub struct Arena<T> {
     items: Vec<T>,
     used: Vec<u64>,
+    /// As long as the words of `used` while a collection lasts, otherwise empty.
     marks: Vec<u64>,
     /// New entries take the lowest free places: this is the word of `used` being filled and its free bits.
     /// Everything before it is taken, so no list of free places is needed.
     word: usize,
     avail: u64,
+    /// The next word to look for free places in.
+    next: usize,
+    /// Words that still have dead entries of the last collection.
+    unswept: Range<usize>,
+    /// While marking lasts: entries already marked and changed later. They lose the mark and get looked at again.
+    watch: bool,
+    touched: Vec<u32>,
 }
 
 impl<T: Entry> Arena<T> {
     fn new() -> Self {
-        Arena { items: Vec::new(), used: Vec::new(), marks: Vec::new(), word: 0, avail: 0 }
+        Arena {
+            items: Vec::new(),
+            used: Vec::new(),
+            marks: Vec::new(),
+            word: 0,
+            avail: 0,
+            next: 0,
+            unswept: 0..0,
+            watch: false,
+            touched: Vec::new(),
+        }
     }
     #[inline]
     pub fn alloc(&mut self, v: T) -> u32 {
@@ -78,52 +104,91 @@ impl<T: Entry> Arena<T> {
     }
     #[inline(never)]
     fn next_word(&mut self) {
-        // Before the first allocation there is no word yet.
-        let next = if self.used.is_empty() { 0 } else { self.word + 1 };
-        self.word = (next..self.used.len()).find(|&w| self.used[w] != !0).unwrap_or(self.used.len());
-        if self.word == self.used.len() {
+        self.word = self.next;
+        while self.word < self.used.len() {
+            if self.unswept.contains(&self.word) {
+                self.sweep(self.word + 1 - self.unswept.start);
+            }
+            if self.used.get(self.word).is_none_or(|&u| u != !0) {
+                break;
+            }
+            self.word += 1;
+        }
+        if self.word >= self.used.len() {
             self.used.push(0);
+            if self.watch {
+                self.marks.push(0);
+            }
         }
         self.avail = !self.used[self.word];
+        self.next = self.word + 1;
     }
     /// Marks the entry; `true` when that is the first time in this run.
     #[inline]
     fn mark(&mut self, i: u32) -> bool {
-        let Some(w) = self.marks.get_mut(i as usize / 64) else { return false };
-        let bit = 1 << (i % 64);
-        let new = *w & bit == 0;
-        *w |= bit;
-        new
+        set(&mut self.marks, i)
     }
     pub fn is_marked(&self, i: u32) -> bool {
-        self.marks.get(i as usize / 64).is_some_and(|w| w & 1 << (i % 64) != 0)
+        has(&self.marks, i)
     }
-    fn clear_marks(&mut self) {
+    fn start_marks(&mut self, watch: bool) {
+        self.sweep(usize::MAX);
+        self.touched.clear();
         self.marks.clear();
         self.marks.resize(self.used.len(), 0);
+        self.watch = watch;
     }
-    fn sweep(&mut self, mut on_dead: impl FnMut(u32, &mut T)) {
-        for w in 0..self.used.len() {
+    /// Marking is over: what has no mark is dead, and its places can be used as soon as they are swept.
+    fn start_sweep(&mut self) {
+        self.watch = false;
+        self.touched = Vec::new();
+        self.unswept = 0..self.used.len();
+        // The search for free places starts again from the beginning.
+        (self.word, self.avail, self.next) = (0, 0, 0);
+    }
+    /// Frees dead entries in the next `words` words.
+    fn sweep(&mut self, words: usize) {
+        if self.unswept.is_empty() {
+            return;
+        }
+        let end = self.unswept.end.min(self.unswept.start.saturating_add(words));
+        for w in self.unswept.start..end {
             let mut dead = self.used[w] & !self.marks[w];
             self.used[w] &= self.marks[w];
             while dead != 0 {
-                let i = w as u32 * 64 + dead.trailing_zeros();
+                self.items[w * 64 + dead.trailing_zeros() as usize] = T::dead();
                 dead &= dead - 1;
-                let slot = &mut self.items[i as usize];
-                on_dead(i, slot);
-                *slot = T::dead();
             }
         }
+        self.unswept.start = end;
+        if !self.unswept.is_empty() {
+            return;
+        }
+        self.marks = Vec::new();
         // The empty tail goes back, so that the arena can shrink.
-        while let Some(&0) = self.used.last() {
+        while self.used.len() > self.next.max(self.word + 1) && self.used.last() == Some(&0) {
             self.used.pop();
         }
         self.items.truncate(self.used.len() * 64);
-        // The search for free places starts again from the beginning.
-        self.word = 0;
-        self.avail = self.used.first().map_or(0, |u| !u);
         if self.items.capacity() > 2 * self.items.len() + 1024 {
             self.items.shrink_to(self.items.len() * 3 / 2);
+        }
+    }
+    /// Notes that a marked entry changes.
+    #[cold]
+    #[inline(never)]
+    fn touch(&mut self, i: u32) {
+        let (w, bit) = (i as usize / 64, 1 << (i % 64));
+        if self.marks[w] & bit != 0 {
+            self.marks[w] ^= bit;
+            self.touched.push(i);
+        }
+    }
+    /// An entry reached through a table that doesn't keep it alive stays, even if it was about to be swept. Only for
+    /// entries that point at nothing.
+    fn revive(&mut self, i: u32) {
+        if !self.unswept.is_empty() {
+            self.mark(i);
         }
     }
     pub fn live(&self) -> usize {
@@ -134,6 +199,16 @@ impl<T: Entry> Arena<T> {
     }
 }
 
+fn set(bits: &mut [u64], i: u32) -> bool {
+    let Some(w) = bits.get_mut(i as usize / 64) else { return false };
+    let new = *w & 1 << (i % 64) == 0;
+    *w |= 1 << (i % 64);
+    new
+}
+fn has(bits: &[u64], i: u32) -> bool {
+    bits.get(i as usize / 64).is_some_and(|w| w & 1 << (i % 64) != 0)
+}
+
 impl<T> std::ops::Index<u32> for Arena<T> {
     type Output = T;
     #[inline(always)]
@@ -141,9 +216,12 @@ impl<T> std::ops::Index<u32> for Arena<T> {
         &self.items[i as usize]
     }
 }
-impl<T> std::ops::IndexMut<u32> for Arena<T> {
+impl<T: Entry> std::ops::IndexMut<u32> for Arena<T> {
     #[inline(always)]
     fn index_mut(&mut self, i: u32) -> &mut T {
+        if self.watch {
+            self.touch(i);
+        }
         &mut self.items[i as usize]
     }
 }
@@ -272,19 +350,36 @@ pub struct Heap {
     chars: Vec<u32>,
     /// The journal of fresh values, see the description of the module.
     pub temp: Vec<Value>,
-    /// Bytes allocated since the last collection and the threshold of the next one.
+    /// Bytes allocated since the last collection, and the amount at which the next one should have finished.
     pub debt: usize,
-    pub threshold: usize,
+    threshold: usize,
+    /// The debt at which the collector wants to do its next step, and the debt at its last one.
+    pub next_step: usize,
+    last_step: usize,
+    /// The collection in progress.
+    marker: Option<Box<Marker>>,
+    /// The number of the last marking. A collection in progress has one that nobody has seen yet.
+    cycle: u32,
+    pub longest_pause: Duration,
+    /// Every marking in steps gets compared with one done at once.
+    pub verify: bool,
     pub live_bytes: usize,
     pub limit: usize,
-    /// The countdown to a check of time and memory. Crossing the threshold sets it to zero.
+    /// The countdown to a check of time and memory. When the collector has something to do, it becomes zero.
     pub fuel: i32,
     /// Changes when an object that is a prototype changes the layout of its fields.
     pub proto_epoch: u32,
     pub gc_count: u32,
 }
 
-pub const GC_MIN: usize = 4 << 20;
+/// The heap grows by at least that much between collections.
+const GC_MIN: usize = 4 << 20;
+/// A step of the collector comes after so many bytes allocated.
+const STEP: usize = 64 << 10;
+/// Bytes of live data to look through for every byte allocated.
+const PACE: usize = 8;
+/// The most that one step looks through, about 2 ms.
+const SLICE: usize = 2 << 20;
 
 impl Heap {
     pub fn new() -> Heap {
@@ -302,6 +397,12 @@ impl Heap {
             temp: Vec::new(),
             debt: 0,
             threshold: GC_MIN,
+            next_step: GC_MIN - GC_MIN / PACE,
+            last_step: 0,
+            marker: None,
+            cycle: 0,
+            longest_pause: Duration::ZERO,
+            verify: false,
             live_bytes: 0,
             limit: 1 << 30,
             fuel: 0,
@@ -329,7 +430,7 @@ impl Heap {
     #[inline(always)]
     pub fn charge(&mut self, bytes: usize) {
         self.debt += bytes;
-        if self.debt > self.threshold {
+        if self.debt > self.next_step {
             self.fuel = 0;
         }
     }
@@ -462,8 +563,10 @@ impl Heap {
             if id == NONE {
                 return Err(i);
             }
-            let e = &self.strs[id];
-            if e.hash == hash
+            // An atom that died leaves its number here. The place can be free now or belong to another string.
+            if let Some(e) = self.strs.items.get(id as usize)
+                && e.hash == hash
+                && e.atom == id
                 && let StrData::Flat(s) = &e.data
                 && s.view().eq(v)
             {
@@ -474,7 +577,10 @@ impl Heap {
     }
     pub fn intern_hashed(&mut self, v: View, hash: u32) -> StrId {
         let slot = match self.probe(v, hash) {
-            Ok(id) => return id,
+            Ok(id) => {
+                self.strs.revive(id.0);
+                return id;
+            }
             Err(slot) => slot,
         };
         let s = JsStr::from_view(v);
@@ -489,10 +595,13 @@ impl Heap {
         self.intern[slot] = id;
         self.interned += 1;
         if self.interned * 2 > self.intern.len() {
-            self.rebuild_intern(self.intern.len() * 2);
+            self.rebuild_intern();
         }
     }
-    fn rebuild_intern(&mut self, size: usize) {
+    /// Leaves out the atoms that died and makes the table as big as the others need.
+    fn rebuild_intern(&mut self) {
+        let live = self.strs.iter_used().filter(|(id, e)| e.atom == *id).count();
+        let size = (live * 4).next_power_of_two().max(4096);
         let mut t = vec![NONE; size];
         self.interned = 0;
         for (id, e) in self.strs.iter_used() {
@@ -517,6 +626,7 @@ impl Heap {
         let hash = js.view().hash();
         match self.probe(js.view(), hash) {
             Ok(id) => {
+                self.strs.revive(id.0);
                 self.strs[s.0].atom = id.0;
                 self.temp.push(Value::str(id));
                 id
@@ -705,7 +815,9 @@ impl Heap {
     /// Notes that the place of a field in this class went to a cache.
     #[inline]
     pub fn note_cached(&mut self, shape: u32) {
-        self.shapes[shape].cached = true;
+        if !self.shapes[shape].cached {
+            self.shapes[shape].cached = true;
+        }
     }
     #[inline]
     fn touch_proto(&mut self, o: ObjId) {
@@ -858,67 +970,161 @@ impl Heap {
 
     // ----- garbage collection -----
 
-    /// Marks everything reachable from `roots`, then removes the rest. `more` adds what follows from the things
-    /// already marked, and tells whether there was anything new.
-    pub fn collect(&mut self, roots: impl FnOnce(&mut Marker, &Heap), mut more_roots: impl FnMut(&mut Marker, &Heap) -> bool) -> Vec<ObjId> {
-        self.gc_count += 1;
-        self.objs.clear_marks();
-        self.strs.clear_marks();
-        self.bigs.clear_marks();
-        self.envs.clear_marks();
-        self.shapes.clear_marks();
-        self.tables.clear_marks();
-        let mut m = Marker {
-            gc_id: self.gc_count,
-            todo: Vec::new(),
-            weak_maps: Vec::new(),
-            weak_refs: Vec::new(),
-            objs: std::mem::take(&mut self.objs.marks),
-            strs: std::mem::take(&mut self.strs.marks),
-            bigs: std::mem::take(&mut self.bigs.marks),
-            envs: std::mem::take(&mut self.envs.marks),
-            shapes: std::mem::take(&mut self.shapes.marks),
-            realms: Vec::new(),
-            bytes: 0,
+    pub fn is_marking(&self) -> bool {
+        self.marker.is_some()
+    }
+    /// What a step has to do for the bytes allocated since the last one.
+    pub fn step_size(&mut self) -> usize {
+        let new = self.debt.saturating_sub(self.last_step);
+        self.last_step = self.debt;
+        // A script that allocates faster than we mark must not take all the memory.
+        if self.debt > self.threshold + (self.threshold / 2).max(4 * GC_MIN) { usize::MAX } else { (new.max(STEP) * PACE).min(SLICE) }
+    }
+    /// Frees a part of what the last collection found dead. `false`: there is nothing left.
+    pub fn sweep_step(&mut self, size: usize) -> bool {
+        let words = (size / 64 / size_of::<Obj>()).max(1);
+        if !self.objs.unswept.is_empty() {
+            self.objs.sweep(words);
+        } else if !self.strs.unswept.is_empty() {
+            self.strs.sweep(words);
+        } else if !self.envs.unswept.is_empty() {
+            self.envs.sweep(words);
+        } else if !self.bigs.unswept.is_empty() {
+            self.bigs.sweep(words);
+        } else {
+            return false;
+        }
+        self.plan();
+        true
+    }
+    fn plan(&mut self) {
+        let sweeping = !(self.objs.unswept.is_empty()
+            && self.strs.unswept.is_empty()
+            && self.envs.unswept.is_empty()
+            && self.bigs.unswept.is_empty());
+        self.next_step = if sweeping || self.is_marking() {
+            self.debt + STEP
+        } else {
+            self.threshold - self.threshold / PACE
         };
-        for i in 0..(atoms::NAMES.len() + atoms::SYMBOLS.len()) as u32 {
-            m.str(i);
-        }
-        for &v in &self.temp {
-            m.value(v);
-        }
-        for &c in self.chars.iter().filter(|&&c| c != NONE) {
-            m.str(c);
-        }
-        roots(&mut m, self);
-        m.drain(self);
-        // Weak maps: a value lives when the map and the key do. We repeat until nothing changes.
-        loop {
-            let mut more = false;
-            for i in 0..m.weak_maps.len() {
-                let map = m.weak_maps[i];
-                if let Kind::WeakMap(d) = &self.objs[map.0].kind {
-                    for e in d.entries() {
-                        if m.is_live(e.0) && !m.is_live(e.1) {
-                            m.value(e.1);
-                            more = true;
-                        }
-                    }
-                }
+    }
+    /// Abandons the marking in progress.
+    pub fn forget_marking(&mut self) {
+        self.marker = None;
+    }
+
+    /// Marks a part of everything reachable, `size` bytes of it, and begins a collection if there is none. `roots` adds
+    /// the roots, and `more` what follows from the things already marked. Returns what is left to do after a finished
+    /// collection. From then on places of dead entries can be used again.
+    pub fn mark_step(&mut self, size: usize, roots: &Roots, more: &Roots) -> Option<Collected> {
+        let mut m = match self.marker.take() {
+            Some(m) => m,
+            None => {
+                self.start_marks(size != usize::MAX);
+                Box::new(Marker::new(self.cycle, self.gc_count))
             }
-            more |= more_roots(&mut m, self);
-            if !more {
-                break;
+        };
+        let limit = m.work().saturating_add(size);
+        self.lend_marks(&mut m);
+        let done = m.drain(self, limit) && {
+            // Everything known so far is marked. If looking again at the roots and at what has changed fits in this
+            // step, then nothing can have changed in the meantime.
+            for (what, list) in [&mut self.strs.touched, &mut self.envs.touched, &mut self.shapes.touched, &mut self.objs.touched]
+                .map(std::mem::take)
+                .into_iter()
+                .enumerate()
+            {
+                list.into_iter().for_each(|i| m.look_again(what, i, self));
             }
-            m.drain(self);
+            m.run(self, limit, roots, more)
+        };
+        let all = (done && self.verify).then(|| self.mark_again(&m, roots, more));
+        self.lend_marks(&mut m);
+        if !done {
+            self.marker = Some(m);
+            self.plan();
+            return None;
         }
-        let Marker { objs, strs, bigs, envs, shapes, bytes, weak_maps, weak_refs, .. } = m;
-        self.objs.marks = objs;
-        self.strs.marks = strs;
-        self.bigs.marks = bigs;
-        self.envs.marks = envs;
-        self.shapes.marks = shapes;
+        Some(self.finish(*m, all))
+    }
+    fn start_marks(&mut self, watch: bool) {
+        self.cycle += 1;
+        self.objs.start_marks(watch);
+        self.strs.start_marks(watch);
+        self.bigs.start_marks(watch);
+        self.envs.start_marks(watch);
+        self.shapes.start_marks(watch);
+    }
+    /// Gives the bitmaps to the marker for the time of a step, so that the heap can be read while they are written,
+    /// and takes them back.
+    fn lend_marks(&mut self, m: &mut Marker) {
+        std::mem::swap(&mut self.objs.marks, &mut m.objs);
+        std::mem::swap(&mut self.strs.marks, &mut m.strs);
+        std::mem::swap(&mut self.bigs.marks, &mut m.bigs);
+        std::mem::swap(&mut self.envs.marks, &mut m.envs);
+        std::mem::swap(&mut self.shapes.marks, &mut m.shapes);
+    }
+    /// Marks everything from the beginning in one go, to compare it with what the steps marked.
+    fn mark_again(&mut self, m: &Marker, roots: &Roots, more: &Roots) -> Marker {
+        self.cycle += 1;
+        let mut all = Marker::new(self.cycle, self.gc_count);
+        all.objs = vec![0; m.objs.len()];
+        all.strs = vec![0; m.strs.len()];
+        all.bigs = vec![0; m.bigs.len()];
+        all.envs = vec![0; m.envs.len()];
+        all.shapes = vec![0; m.shapes.len()];
+        all.run(self, usize::MAX, roots, more);
+        all
+    }
+    fn check_marks(&self, all: &Marker) {
+        for (name, all, some) in [
+            ("object", &all.objs, &self.objs.marks),
+            ("string", &all.strs, &self.strs.marks),
+            ("bigint", &all.bigs, &self.bigs.marks),
+            ("environment", &all.envs, &self.envs.marks),
+            ("hidden class", &all.shapes, &self.shapes.marks),
+        ] {
+            let lost = all.iter().zip(some).position(|(a, b)| a & !b != 0);
+            assert_eq!(lost.map(|w| w * 64), None, "a living {name} was not marked");
+        }
+    }
+
+    /// Notes that compiled code remembers a place of a property. Code is looked through once in a collection. The object
+    /// holding the value needs no mark: as long as the entry is valid, it is among the prototypes of the class.
+    #[inline]
+    pub(crate) fn remember(&mut self, ic: &std::cell::Cell<Ic>, to: Ic) {
+        ic.set(to);
+        if let Some(m) = &mut self.marker {
+            m.late_shapes.extend([to.shape, to.next]);
+        }
+    }
+    /// The same for the hidden class of an object literal.
+    pub(crate) fn keep_shape(&mut self, s: u32) {
+        if let Some(m) = &mut self.marker {
+            m.late_shapes.push(s);
+        }
+    }
+    /// The same for a value.
+    pub(crate) fn keep(&mut self, v: Value) {
+        if let Some(m) = &mut self.marker {
+            m.late.push(v);
+        }
+    }
+    /// The same for a function that has just been compiled.
+    pub(crate) fn keep_code(&mut self, t: &Rc<Template>) {
+        if let Some(m) = &mut self.marker {
+            m.templates.push(t.clone());
+        }
+    }
+
+    /// What is left when everything alive has its mark.
+    /// `all`: a second marking to compare with, right before anything gets freed.
+    fn finish(&mut self, m: Marker, all: Option<Marker>) -> Collected {
+        let Marker { bytes, weak_maps, weak_refs, realms, .. } = m;
+        self.gc_count += 1;
         self.live_bytes = bytes;
+        // Marks have served; what the collector itself changes from here on is no news to it.
+        self.objs.watch = false;
         for map in weak_maps {
             let dead: Vec<Value> = match &self.objs[map.0].kind {
                 Kind::WeakMap(d) => d.entries().filter(|e| !self.is_marked(e.0)).map(|e| e.0).collect(),
@@ -968,10 +1174,19 @@ impl Heap {
                 _ => {}
             }
         }
-        self.sweep();
+        if let Some(all) = all {
+            self.check_marks(&all);
+        }
+        self.sweep_shapes();
+        self.objs.start_sweep();
+        self.strs.start_sweep();
+        self.bigs.start_sweep();
+        self.envs.start_sweep();
         self.debt = 0;
+        self.last_step = 0;
         self.threshold = GC_MIN.max(self.live_bytes);
-        registries
+        self.plan();
+        Collected { registries, realms }
     }
 
     pub fn is_marked(&self, v: Value) -> bool {
@@ -982,20 +1197,8 @@ impl Heap {
         }
     }
 
-    fn sweep(&mut self) {
-        self.objs.sweep(|_, _| {});
-        self.bigs.sweep(|_, _| {});
-        self.envs.sweep(|_, _| {});
-        let mut atoms_died = 0;
-        self.strs.sweep(|i, e| atoms_died += (e.atom == i) as usize);
-        if atoms_died > 0 {
-            let live = self.interned - atoms_died;
-            let mut size = self.intern.len();
-            while size > 4096 && live * 8 < size {
-                size /= 2;
-            }
-            self.rebuild_intern(size);
-        }
+    fn sweep_shapes(&mut self) {
+        self.tables.start_marks(false);
         // Classes: dead ones disappear from the transitions of their parents, and tables live as long as a live class
         // has them.
         let shapes = &mut self.shapes;
@@ -1014,8 +1217,10 @@ impl Heap {
             }
         }
         self.roots_by_proto.retain(|_, s| self.shapes.is_marked(*s));
-        self.shapes.sweep(|_, _| {});
-        self.tables.sweep(|_, _| {});
+        self.shapes.start_sweep();
+        self.tables.start_sweep();
+        self.shapes.sweep(usize::MAX);
+        self.tables.sweep(usize::MAX);
     }
 
     pub fn stats(&self) -> HeapStats {
@@ -1042,11 +1247,31 @@ pub struct HeapStats {
     pub collections: u32,
 }
 
-/// The state of marking. It holds the bitmaps for the time of a run, so that the heap can be read while marks are
+/// Reports roots to a marker.
+pub type Roots<'a> = dyn Fn(&mut Marker, &Heap) + 'a;
+
+/// What a finished collection leaves to the engine.
+pub struct Collected {
+    /// Registries with a dead target.
+    pub registries: Vec<ObjId>,
+    /// Which realms are alive.
+    pub realms: Vec<bool>,
+}
+
+/// The state of marking. It holds the bitmaps for the time of a step, so that the heap can be read while marks are
 /// written. The host gets it in `trace` and reports its values with it.
 pub struct Marker {
+    /// The number of this marking, for things outside of the tables, which hold the mark themselves.
     pub(crate) gc_id: u32,
+    /// The number of collections finished before.
+    pub(crate) gc_count: u32,
     todo: Vec<ObjId>,
+    pub(crate) templates: Vec<Rc<Template>>,
+    /// Objects that changed after they had been looked through. They go last, because they can change again.
+    again: Vec<ObjId>,
+    /// What compiled code remembered since the last look at the roots.
+    late: Vec<Value>,
+    late_shapes: Vec<u32>,
     weak_maps: Vec<ObjId>,
     weak_refs: Vec<ObjId>,
     objs: Vec<u64>,
@@ -1054,28 +1279,94 @@ pub struct Marker {
     bigs: Vec<u64>,
     envs: Vec<u64>,
     shapes: Vec<u64>,
+    /// How many names of each property table are marked. Classes of one chain share a table.
+    names: Vec<u32>,
     /// Realms of marked functions and host objects.
-    pub(crate) realms: Vec<bool>,
+    realms: Vec<bool>,
     pub(crate) bytes: usize,
-}
-
-fn set(bits: &mut [u64], i: u32) -> bool {
-    let Some(w) = bits.get_mut(i as usize / 64) else { return false };
-    let new = *w & 1 << (i % 64) == 0;
-    *w |= 1 << (i % 64);
-    new
+    /// Bytes looked through once more, which `bytes` doesn't count.
+    repeated: usize,
 }
 
 /// Numbers put off for looking through, shared by strings and environments.
 const STR_TAG: u32 = 1 << 31;
 
 impl Marker {
+    fn new(gc_id: u32, gc_count: u32) -> Marker {
+        Marker {
+            gc_id,
+            gc_count,
+            todo: Vec::new(),
+            templates: Vec::new(),
+            again: Vec::new(),
+            late: Vec::new(),
+            late_shapes: Vec::new(),
+            weak_maps: Vec::new(),
+            weak_refs: Vec::new(),
+            objs: Vec::new(),
+            strs: Vec::new(),
+            bigs: Vec::new(),
+            envs: Vec::new(),
+            shapes: Vec::new(),
+            names: Vec::new(),
+            realms: Vec::new(),
+            bytes: 0,
+            repeated: 0,
+        }
+    }
+    fn work(&self) -> usize {
+        self.bytes + self.repeated
+    }
+    /// Marks everything reachable at this moment. `false`: it is more than up to `limit`.
+    fn run(&mut self, h: &Heap, limit: usize, roots: &Roots, more: &Roots) -> bool {
+        (0..(atoms::NAMES.len() + atoms::SYMBOLS.len()) as u32).for_each(|i| self.str(i));
+        h.temp.iter().for_each(|&v| self.value(v));
+        h.chars.iter().filter(|&&c| c != NONE).for_each(|&c| self.str(c));
+        std::mem::take(&mut self.late).into_iter().for_each(|v| self.value(v));
+        std::mem::take(&mut self.late_shapes).into_iter().for_each(|s| self.shape(s, h));
+        roots(self, h);
+        loop {
+            if !self.drain(h, limit) {
+                return false;
+            }
+            // Weak maps: a value lives when the map and the key do. We repeat until nothing changes.
+            for i in 0..self.weak_maps.len() {
+                if let Kind::WeakMap(d) = &h.objs[self.weak_maps[i].0].kind {
+                    for e in d.entries() {
+                        if self.is_live(e.0) {
+                            self.value(e.1);
+                        }
+                    }
+                }
+            }
+            more(self, h);
+            if !self.has_new() {
+                return true;
+            }
+        }
+    }
+    /// An entry that changed after it had been marked. `what` is the number of its table in `mark_step`.
+    fn look_again(&mut self, what: usize, i: u32, h: &Heap) {
+        let before = self.bytes;
+        match what {
+            0 => self.str(i),
+            1 => self.env(i, h),
+            2 => self.shape(i, h),
+            _ if set(&mut self.objs, i) => self.again.push(ObjId(i)),
+            _ => {}
+        }
+        self.repeated += self.bytes - before;
+        self.bytes = before;
+    }
     #[inline]
     pub(crate) fn realm(&mut self, r: usize) {
         if r >= self.realms.len() {
             self.realms.resize(r + 1, false);
         }
         self.realms[r] = true;
+    }
+    pub(crate) fn has_realm(&self, r: usize) -> bool {
+        self.realms.get(r) == Some(&true)
     }
     pub fn value(&mut self, v: Value) {
         if let Some(o) = v.as_obj().or(v.as_accessor()) {
@@ -1084,8 +1375,9 @@ impl Marker {
             self.str(s.0);
         } else if let Some(s) = v.as_sym() {
             self.str(s);
-        } else if let Some(b) = v.as_big() {
-            set(&mut self.bigs, b);
+        } else if let Some(b) = v.as_big()
+            && set(&mut self.bigs, b)
+        {
             self.bytes += 32;
         }
     }
@@ -1117,11 +1409,21 @@ impl Marker {
             let sh = &h.shapes[s];
             self.obj(sh.proto);
             self.bytes += 48;
+            let props = &h.tables[sh.table].props;
+            let len = sh.len as usize;
             if sh.dict {
-                self.bytes += sh.len as usize * 24;
+                // Names of a dictionary can change places, so all are looked at.
+                self.bytes += len * 24;
+                return props[..len].iter().for_each(|p| self.key(p.0));
             }
-            for i in 0..sh.len as usize {
-                self.key(h.tables[sh.table].props[i].0);
+            let t = sh.table as usize;
+            if t >= self.names.len() {
+                self.names.resize(t + 1, 0);
+            }
+            let known = self.names[t] as usize;
+            if len > known {
+                self.names[t] = sh.len;
+                props[known..len].iter().for_each(|p| self.key(p.0));
             }
         }
     }
@@ -1134,12 +1436,11 @@ impl Marker {
             e = env.parent;
         }
     }
-    /// Whether there are new marked values since the last look.
-    pub fn has_new(&self) -> bool {
-        !self.todo.is_empty()
+    /// Whether there is something marked and not looked through yet.
+    fn has_new(&self) -> bool {
+        !self.todo.is_empty() || !self.templates.is_empty()
     }
     pub fn is_live(&self, v: Value) -> bool {
-        let has = |bits: &[u64], i: u32| bits.get(i as usize / 64).is_some_and(|w| w & 1 << (i % 64) != 0);
         match (v.as_obj(), v.as_sym(), v.as_str(), v.as_big()) {
             (Some(o), ..) => has(&self.objs, o.0),
             (_, Some(s), ..) => has(&self.strs, s),
@@ -1148,48 +1449,70 @@ impl Marker {
             _ => true,
         }
     }
-    fn drain(&mut self, h: &Heap) {
-        while let Some(o) = self.todo.pop() {
-            if o.0 & STR_TAG != 0 {
-                let e = &h.strs[o.0 & !STR_TAG];
-                match &e.data {
-                    StrData::Flat(s) => self.bytes += s.heap_bytes(),
-                    StrData::Rope { l, r, .. } => {
-                        self.str(l.0);
-                        self.str(r.0);
-                    }
-                    StrData::Symbol { desc, .. } => {
-                        if let Some(d) = desc {
-                            self.str(d.0);
-                        }
-                    }
+    /// Looks through what is marked and what follows from it. `false`: it reached `limit` before the end.
+    fn drain(&mut self, h: &Heap, limit: usize) -> bool {
+        while self.work() < limit {
+            if let Some(o) = self.todo.pop() {
+                if o.0 & STR_TAG != 0 {
+                    self.look_at_str(&h.strs[o.0 & !STR_TAG]);
+                } else {
+                    self.look_at(o, h, true);
                 }
-                if e.atom != NONE {
-                    self.str(e.atom);
-                }
-                continue;
+            } else if let Some(t) = self.templates.pop() {
+                t.look_inside(self, h);
+            } else if let Some(o) = self.again.pop() {
+                let before = self.bytes;
+                self.look_at(o, h, false);
+                self.repeated += self.bytes - before;
+                self.bytes = before;
+            } else {
+                return true;
             }
-            let obj = &h.objs[o.0];
-            self.bytes += 64 + obj.slots.heap_bytes();
-            self.shape(obj.shape, h);
-            obj.slots.iter().for_each(|&v| self.value(v));
-            match &obj.kind {
-                Kind::WeakMap(d) => {
-                    self.bytes += d.bytes();
+        }
+        false
+    }
+    fn look_at_str(&mut self, e: &StrEntry) {
+        match &e.data {
+            StrData::Flat(s) => self.bytes += s.heap_bytes(),
+            StrData::Rope { l, r, .. } => {
+                self.str(l.0);
+                self.str(r.0);
+            }
+            StrData::Symbol { desc, .. } => {
+                if let Some(d) = desc {
+                    self.str(d.0);
+                }
+            }
+        }
+        if e.atom != NONE {
+            self.str(e.atom);
+        }
+    }
+    fn look_at(&mut self, o: ObjId, h: &Heap, first: bool) {
+        let obj = &h.objs[o.0];
+        self.bytes += 64 + obj.slots.heap_bytes();
+        self.shape(obj.shape, h);
+        obj.slots.iter().for_each(|&v| self.value(v));
+        match &obj.kind {
+            Kind::WeakMap(d) => {
+                self.bytes += d.bytes();
+                if first {
                     self.weak_maps.push(o);
                 }
-                Kind::WeakRef(_) => self.weak_refs.push(o),
-                Kind::Registry(d) => {
+            }
+            Kind::WeakRef(_) if first => self.weak_refs.push(o),
+            Kind::Registry(d) => {
+                if first {
                     self.weak_refs.push(o);
-                    self.value(d.callback);
-                    for c in &d.cells {
-                        self.value(c.held);
-                    }
                 }
-                k => {
-                    self.bytes += k.heap_bytes();
-                    k.trace(self, h);
+                self.value(d.callback);
+                for c in &d.cells {
+                    self.value(c.held);
                 }
+            }
+            k => {
+                self.bytes += k.heap_bytes();
+                k.trace(self, h);
             }
         }
     }

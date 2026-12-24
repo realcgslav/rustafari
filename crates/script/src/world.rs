@@ -99,6 +99,8 @@ pub struct World {
     pub(crate) dead: Cell<bool>,
     /// Ile miejsc w dokumencie było po ostatnim sprzątaniu.
     pub(crate) swept: Cell<usize>,
+    /// How many collections had finished when we began to wait for the next one, to free nodes.
+    pub(crate) asked: Cell<Option<u32>>,
     /// Czy strona ma lub miała ramki, więc zmiany drzewa mogą ich dotyczyć.
     pub(crate) framed: Cell<bool>,
     /// Wiadomości do portów, które jeszcze nie odbierają.
@@ -201,6 +203,7 @@ impl World {
             serial: agent.serial.get(),
             dead: Cell::new(false),
             swept: Cell::new(0),
+            asked: Cell::new(None),
             framed: Cell::new(false),
             parked: RefCell::default(),
             channels: RefCell::default(),
@@ -357,58 +360,71 @@ impl World {
     }
 }
 
-/// Korzeń całego złożonego drzewa: przechodzi z cienia do gospodarza i z treści szablonu do szablonu.
+/// The parent in the whole composed tree: a shadow leads to its host, and the content of a template to the template.
+fn above(d: &Document, n: NodeId) -> Option<NodeId> {
+    d.parent(n).or_else(|| d.host(n)).or_else(|| d.template_of(n))
+}
+
+/// The root of the whole composed tree.
 pub(crate) fn top(d: &Document, n: NodeId) -> NodeId {
-    let mut root = d.root(n);
-    while let Some(h) = d.host(root).or_else(|| d.template_of(root)) {
-        root = d.root(h);
-    }
-    root
+    std::iter::successors(Some(n), |&n| above(d, n)).last().unwrap()
 }
 
 impl Embedder for World {
-    fn trace(&self, m: &mut Marker) -> bool {
-        let mut more = false;
-        let mut mark = |m: &mut Marker, v: Value| {
-            if !m.is_live(v) {
-                m.value(v);
-                more = true;
-            }
-        };
+    fn trace(&self, m: &mut Marker) {
         for (c, p) in self.ifaces.borrow().iter().flatten() {
-            mark(m, (*c).into());
-            mark(m, (*p).into());
+            m.obj(*c);
+            m.obj(*p);
         }
-        self.exports.borrow().values().for_each(|&v| mark(m, v));
-        self.timers.borrow().values().into_iter().for_each(|v| mark(m, v));
-        self.waiting.borrow().values().filter_map(|x| x.value()).for_each(|v| mark(m, v));
-        self.observers.borrow().values().into_iter().for_each(|v| mark(m, v));
-        self.reactions.borrow().values().into_iter().for_each(|v| mark(m, v));
-        mark(m, self.event.get());
-        self.channels.borrow().iter().for_each(|c| mark(m, c.1));
+        self.exports.borrow().values().for_each(|&v| m.value(v));
+        self.timers.borrow().values().into_iter().for_each(|v| m.value(v));
+        self.waiting.borrow().values().filter_map(|x| x.value()).for_each(|v| m.value(v));
+        self.observers.borrow().values().into_iter().for_each(|v| m.value(v));
+        self.reactions.borrow().values().into_iter().for_each(|v| m.value(v));
+        m.value(self.event.get());
+        self.channels.borrow().iter().for_each(|c| m.value(c.1));
         self.parked.borrow().iter().chain(self.timers.borrow().letters()).for_each(|l| l.trace(m));
         self.awaited.borrow().iter().chain(self.made.borrow().iter()).for_each(|&k| m.key(k));
 
-        // Obiekty węzłów jednego drzewa żyją razem: z każdego da się dojść do pozostałych.
+        // Objects of the nodes of one tree live together: from each of them a script can get to the others.
         let wrappers = self.wrappers.borrow();
         let Ok(host) = self.host.try_borrow() else {
-            wrappers.iter().filter(|o| !o.is_none()).for_each(|&o| mark(m, o.into()));
-            return more || m.has_new();
+            return wrappers.iter().for_each(|&o| m.obj(o));
         };
         let d = host.doc();
+        let nodes = || wrappers.iter().enumerate().filter(|w| !w.1.is_none()).filter_map(|(i, &o)| Some((NodeId::from_raw(i as u32 + 1)?, o)));
+        // The top of the tree of every node met on the way, so that a path is walked once and not for each of its nodes.
+        let mut tops: Vec<Option<NodeId>> = Vec::new();
+        let mut path = Vec::new();
+        let mut top = |n: NodeId| {
+            let mut at = n;
+            let found = loop {
+                let i = at.raw() as usize;
+                if i >= tops.len() {
+                    tops.resize(i + 1, None);
+                }
+                if let Some(t) = tops[i] {
+                    break t;
+                }
+                path.push(i);
+                match above(d, at) {
+                    Some(p) => at = p,
+                    None => break at,
+                }
+            };
+            path.drain(..).for_each(|i| tops[i] = Some(found));
+            found
+        };
         let mut live: HashSet<NodeId> = HashSet::from([NodeId::ROOT]);
         let mut rest = Vec::new();
-        for (i, &o) in wrappers.iter().enumerate().filter(|w| !w.1.is_none()) {
-            let Some(n) = NodeId::from_raw(i as u32 + 1) else { continue };
-            let root = top(d, n);
-            if m.is_live(o.into()) {
-                live.insert(root);
-            } else {
-                rest.push((root, o));
+        for (n, o) in nodes() {
+            match top(n) {
+                NodeId::ROOT => m.obj(o),
+                t if m.is_live(o.into()) => drop(live.insert(t)),
+                t => rest.push((t, o)),
             }
         }
-        rest.into_iter().filter(|(r, _)| live.contains(r)).for_each(|(_, o)| mark(m, o.into()));
-        more || m.has_new()
+        rest.into_iter().filter(|(t, _)| live.contains(t)).for_each(|(_, o)| m.obj(o));
     }
 
     fn missing(&self, vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Value> {
