@@ -431,6 +431,7 @@ impl Compiler<'_> {
             derived: f.func.kind == FnKind::DerivedCtor,
             is_async: f.func.is_async,
             is_gen: f.func.is_gen,
+            plain: !matches!(f.func.kind, FnKind::Ctor | FnKind::DerivedCtor) && f.args_reg.is_none() && f.rest_reg.is_none(),
             is_eval: self.eval_vars,
             args_reg: f.args_reg,
             rest_reg: f.rest_reg,
@@ -1384,21 +1385,13 @@ impl Compiler<'_> {
             }
             Node::For(x) => self.for_loop(x)?,
             Node::ForIn { kind, x } => self.for_in(kind, x)?,
-            Node::While { test, body } => {
-                self.reset_completion();
-                let (head, end) = (self.label(), self.label());
-                self.push_ctl(CtlKind::Target { brk: end, cont: Some(head), plain: true });
-                self.bind(head);
-                self.emit(Op::LoopHead);
-                self.cond_jump(test, end, false)?;
-                self.statement(body)?;
-                self.jump(head);
-                self.bind(end);
-                self.fs.ctl.pop();
-            }
-            Node::DoWhile { test, body } => {
+            // The condition sits at the end, so a turn takes one jump instead of two.
+            x @ (Node::While { test, body } | Node::DoWhile { test, body }) => {
                 self.reset_completion();
                 let (top, cont, end) = (self.label(), self.label(), self.label());
+                if matches!(x, Node::While { .. }) {
+                    self.jump(cont);
+                }
                 self.push_ctl(CtlKind::Target { brk: end, cont: Some(cont), plain: true });
                 self.bind(top);
                 self.emit(Op::LoopHead);
@@ -1589,14 +1582,15 @@ impl Compiler<'_> {
             if copies {
                 c.emit(Op::CopyEnv);
             }
-            let (head, cont, end) = (c.label(), c.label(), c.label());
+            let (top, cont, check, end) = (c.label(), c.label(), c.label(), c.label());
             c.fs.pending_labels = labels;
             c.push_ctl(CtlKind::Target { brk: end, cont: Some(cont), plain: true });
-            c.bind(head);
-            c.emit(Op::LoopHead);
+            // The condition sits at the end, so a turn takes one jump instead of two.
             if test != 0 {
-                c.cond_jump(test, end, false)?;
+                c.jump(check);
             }
+            c.bind(top);
+            c.emit(Op::LoopHead);
             c.statement(body)?;
             c.bind(cont);
             if copies {
@@ -1605,7 +1599,12 @@ impl Compiler<'_> {
             if update != 0 {
                 c.effect(update)?;
             }
-            c.jump(head);
+            c.bind(check);
+            if test != 0 {
+                c.cond_jump(test, top, true)?;
+            } else {
+                c.jump(top);
+            }
             c.bind(end);
             c.fs.ctl.pop();
             Ok(())

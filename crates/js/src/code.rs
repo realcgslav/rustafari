@@ -226,6 +226,20 @@ pub enum Cond {
     StrictNe,
 }
 
+impl Cond {
+    #[inline(always)]
+    pub fn holds<T: PartialOrd>(self, x: &T, y: &T) -> bool {
+        match self {
+            Cond::Lt => x < y,
+            Cond::Le => x <= y,
+            Cond::Gt => x > y,
+            Cond::Ge => x >= y,
+            Cond::Eq | Cond::StrictEq => x == y,
+            Cond::Ne | Cond::StrictNe => x != y,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ErrKind {
@@ -337,6 +351,8 @@ pub struct Code {
     pub derived: bool,
     pub is_async: bool,
     pub is_gen: bool,
+    /// A function whose call only needs a frame: not a class, no `arguments` object and no rest parameter.
+    pub plain: bool,
     /// Program z `eval`: jego zmienne globalne można usuwać.
     pub is_eval: bool,
     /// Rejestr obiektu `arguments` i tablicy reszty parametrów.

@@ -779,7 +779,7 @@ impl Vm {
             self.dispose_method(v, is_async)?
         };
         for x in [v, method, Value::int(kind)] {
-            self.array_push(list, x);
+            self.heap.array_push(list, x);
         }
         Ok(())
     }

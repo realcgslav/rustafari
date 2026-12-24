@@ -874,7 +874,7 @@ impl Vm {
                 }
             }
             Kind::Typed(_) => {
-                let n = self.typed_len(o).unwrap_or(0);
+                let n = self.heap.typed_len(o).unwrap_or(0);
                 out.extend((0..n as u32).map(PropKey::index));
             }
             _ => {}
@@ -1128,18 +1128,6 @@ impl Vm {
     pub(crate) fn new_array_in(&mut self, items: Vec<Value>, realm: usize) -> ObjId {
         let shape = self.realms[realm].array_shape;
         self.heap.new_obj_shaped(shape, Vec::new(), Kind::Array(items))
-    }
-    /// Dokłada element na koniec zwykłej tablicy, bez pytania prototypów.
-    #[inline]
-    pub(crate) fn array_push(&mut self, o: ObjId, v: Value) {
-        if let Kind::Array(a) = &mut self.heap.objs[o.0].kind {
-            let cap = a.capacity();
-            a.push(v);
-            let grown = a.capacity() - cap;
-            if grown > 0 {
-                self.heap.charge(grown * 8);
-            }
-        }
     }
     pub(crate) fn iter_result(&mut self, value: Value, done: bool) -> Value {
         let shape = self.realms[self.realm].result_shape;

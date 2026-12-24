@@ -76,6 +76,7 @@ mod ops;
 mod parser;
 mod props;
 mod regexp;
+mod sprint;
 mod string;
 mod tz;
 mod unicode;

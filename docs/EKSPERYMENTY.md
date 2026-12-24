@@ -1208,6 +1208,26 @@ The program file grew from 24.3 to 25.3 MB. So this is a real price: up to 7% mo
 
 **Still limited per element, not per page:** a hundred big filters still add up.
 
+## 86. A short loop for simple JavaScript operations
+
+One empty function call cost 607 processor instructions, and a simple operation such as an addition about 40. Stepping through one turn of a loop instruction by instruction (`gdb`, `stepi`, `addr2line`) showed why: the main loop handles over 150 operations, so the compiler keeps its state in memory and reloads it every time.
+
+**What we did.** Simple operations moved to a loop of their own (`sprint.rs`) that holds only what can't throw: numbers, comparisons, jumps, remembered properties, array elements, creating objects and closures, and plain calls and returns. The main loop keeps the rare variants and no longer repeats the simple ones. A short function called from Rust, such as a `sort` comparator, never enters the main loop at all. Loop conditions moved to the end of the loop.
+
+| Instructions, millions | before | after |
+|---|---:|---:|
+| 30 million turns of a loop | 12,722 | 9,092 |
+| `fib(32)` | 5,747 | 4,013 |
+| 3 million empty calls in a loop | 2,607 | 1,779 |
+| `sort` with a comparator | 5,000 | 4,053 |
+| closures and destructuring | 7,554 | 7,899 |
+
+Our microbenchmarks went from 821 to 754 ms. The first version, with no calls or loop starts in the short loop, was a loss: `fib` got 8% slower, because leaving and entering it cost more than it saved. Closures and destructuring are still 5% worse.
+
+**Speedometer 3.1 hardly noticed:** 0 to 4% fewer instructions in the six suites we counted. Real applications spend their time elsewhere, in the DOM, styles and layout, so that is where to look next. The run times suggested a suite 48% slower and others 18% faster. It was the computer heating up; instruction counts don't have this problem.
+
+test262: the same 215 failures as before, none new, also when collecting memory at every opportunity.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

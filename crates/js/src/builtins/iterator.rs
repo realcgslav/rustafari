@@ -259,7 +259,7 @@ impl Vm {
                 let (t, i, kind) = (*target, *pos, *kind);
                 let Some(t) = t.as_obj() else { return Ok(None) };
                 let n = if let Kind::Typed(_) = self.heap.objs[t.0].kind {
-                    match self.typed_len(t) {
+                    match self.heap.typed_len(t) {
                         Some(n) => n as f64,
                         None => return Err(self.type_error("Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer")),
                     }

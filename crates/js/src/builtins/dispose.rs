@@ -74,7 +74,7 @@ fn take(vm: &mut Vm, o: ObjId) {
 fn push(vm: &mut Vm, list: Value, method: Value, is_async: bool) {
     if let Some(l) = list.as_obj() {
         for x in [Value::UNDEFINED, method, Value::int(is_async as i32)] {
-            vm.array_push(l, x);
+            vm.heap.array_push(l, x);
         }
     }
 }

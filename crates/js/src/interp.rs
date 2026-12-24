@@ -14,6 +14,7 @@ use crate::modules::Module;
 use crate::object::*;
 use crate::parser::stack_addr;
 use crate::props::Desc;
+use crate::sprint::Pause;
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -61,7 +62,7 @@ impl Args {
 
 /// Wynik ramki wraca do Rusta, a nie do kodu JS.
 pub(crate) const F_ENTRY: u8 = 1;
-const F_CTOR: u8 = 2;
+pub(crate) const F_CTOR: u8 = 2;
 
 #[derive(Clone)]
 pub(crate) struct Frame {
@@ -207,38 +208,10 @@ pub struct Vm {
 }
 
 const FUEL: i32 = 5_000;
-const MAX_FRAMES: usize = 9_000;
+pub(crate) const MAX_FRAMES: usize = 9_000;
 const MAX_STACK: usize = 1 << 20;
 /// Znacznik w `Ic::shape`: zmienna leksykalna skryptu.
-const LEX: u32 = NONE - 1;
-
-macro_rules! arith {
-    ($vm:ident, $base:ident, $dst:expr, $a:expr, $b:expr, $int:ident, $f:tt, $op:expr) => {{
-        let (a, b) = ($vm.stack[$base + $a as usize], $vm.stack[$base + $b as usize]);
-        let v = if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
-            match x.$int(y) {
-                Some(r) => Value::int(r),
-                None => Value::num(x as f64 $f y as f64),
-            }
-        } else if let (Some(x), Some(y)) = (a.as_num(), b.as_num()) {
-            Value::num(x $f y)
-        } else {
-            $op($vm, a, b)?
-        };
-        $vm.stack[$base + $dst as usize] = v;
-    }};
-}
-macro_rules! bitop {
-    ($vm:ident, $base:ident, $dst:expr, $a:expr, $b:expr, $f:expr, $slow:expr) => {{
-        let (a, b) = ($vm.stack[$base + $a as usize], $vm.stack[$base + $b as usize]);
-        let v = if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
-            $f(x, y)
-        } else {
-            $vm.bit_op(a, b, $slow)?
-        };
-        $vm.stack[$base + $dst as usize] = v;
-    }};
-}
+pub(crate) const LEX: u32 = NONE - 1;
 
 impl Vm {
     pub(crate) fn empty_frame() -> Frame {
@@ -308,10 +281,39 @@ impl Vm {
         r
     }
 
+    /// Starts a call that needs nothing but a frame. `false`: this one needs more, and nothing has changed.
+    #[inline]
+    pub(crate) fn enter_plain(&mut self, at: usize, argc: usize, dst: R, flags: u8) -> bool {
+        let Some(func) = self.stack[at].as_obj() else { return false };
+        let Kind::Function(c) = &self.heap.objs[func.0].kind else { return false };
+        let (env, realm) = (c.env, c.realm);
+        let code = match &*c.tpl.code.borrow() {
+            Some(x) if x.plain => x.clone(),
+            _ => return false,
+        };
+        let base = at + 2;
+        if self.frames.len() >= MAX_FRAMES || base + argc.max(code.nregs as usize) >= self.stack.len() {
+            return false;
+        }
+        let this = self.stack[at + 1];
+        if !code.strict && !this.is_object() {
+            if !this.is_nullish() {
+                return false;
+            }
+            self.stack[at + 1] = Value::obj(self.realms[realm as usize].global);
+        }
+        code.used.set(self.heap.gc_count);
+        let new_target = Value::UNDEFINED;
+        self.open_frame(Frame { code, func, base, pc: 0, env, envs: 0, dst, flags, realm, gen_obj: ObjId::NONE, new_target }, argc);
+        true
+    }
     /// Rozpoczyna wywołanie. `None`: weszliśmy w nową ramkę JS. `Some`: funkcja
     /// natywna już się wykonała.
     fn enter(&mut self, at: usize, mut argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
         let ctor = !nt.is_undefined();
+        if !ctor && self.enter_plain(at, argc, dst, flags) {
+            return Ok(None);
+        }
         for _ in 0..1000 {
             let f = self.stack[at];
             let Some(fo) = f.as_obj() else { return Err(self.not_callable(f, ctor)) };
@@ -462,7 +464,7 @@ impl Vm {
         flags: u8,
         realm: u16,
     ) {
-        let (np, nregs) = (code.nparams as usize, code.nregs as usize);
+        let np = code.nparams as usize;
         // Obiekt `arguments` i reszta parametrów powstają, zanim zmienne lokalne
         // zajmą miejsce nadmiarowych argumentów.
         let mut extra = [None, None];
@@ -475,13 +477,17 @@ impl Vm {
                 extra[1] = Some((r, Value::obj(self.new_array_in(items, realm as usize))));
             }
         }
-        self.stack[base + argc.min(np)..base + nregs].fill(Value::UNDEFINED);
+        self.open_frame(Frame { code, func, base, pc: 0, env, envs: 0, dst, flags, realm, gen_obj: ObjId::NONE, new_target }, argc);
         for (r, v) in extra.into_iter().flatten() {
             self.stack[base + r as usize] = v;
         }
-        self.top = base + nregs;
-        self.realm = realm as usize;
-        let f = Frame { code, func, base, pc: 0, env, envs: 0, dst, flags, realm, gen_obj: ObjId::NONE, new_target };
+    }
+    /// Makes `f` the current frame and clears the registers that got no argument.
+    #[inline(always)]
+    pub(crate) fn open_frame(&mut self, f: Frame, argc: usize) {
+        self.top = f.base + f.code.nregs as usize;
+        self.stack[f.base + argc.min(f.code.nparams as usize)..self.top].fill(Value::UNDEFINED);
+        self.realm = f.realm as usize;
         self.frames.push(std::mem::replace(&mut self.cur, f));
     }
     fn make_arguments(&mut self, func: ObjId, base: usize, argc: usize, strict: bool, realm: u16) -> Value {
@@ -538,10 +544,16 @@ impl Vm {
         loop {
             let e = match pending.take() {
                 Some(e) => e,
-                None => match self.exec(mark) {
-                    Ok(v) => return Ok(v),
-                    Err(e) => e,
-                },
+                None => {
+                    // A short function often finishes without the main loop and its long preparations.
+                    if let Pause::Done(v) = self.sprint(mark) {
+                        return Ok(v);
+                    }
+                    match self.exec(mark) {
+                        Ok(v) => return Ok(v),
+                        Err(e) => e,
+                    }
+                }
             };
             // Szukamy obsługi wyjątku w kolejnych ramkach.
             loop {
@@ -711,20 +723,12 @@ impl Vm {
 
     fn exec(&mut self, mark: usize) -> JsResult {
         'frame: loop {
-            let code = self.cur.code.clone();
-            let ops = &code.ops[..];
-            let base = self.cur.base;
+            let mut code = self.cur.code.clone();
+            let mut base = self.cur.base;
             let mut pc = self.cur.pc as usize;
             macro_rules! r {
                 ($i:expr) => {
                     self.stack[base + $i as usize]
-                };
-            }
-            macro_rules! jump_if {
-                ($cond:expr, $to:expr) => {
-                    if $cond {
-                        pc = $to as usize;
-                    }
                 };
             }
             // Wejście do funkcji: nowa ramka albo gotowy wynik funkcji natywnej.
@@ -744,7 +748,7 @@ impl Vm {
             // Odczyt właściwości z pamięcią miejsca; getter dostaje zwykłą ramkę.
             macro_rules! get_prop {
                 ($dst:expr, $v:expr, $ic:expr) => {{
-                    let x = self.ic_hit($v, $ic);
+                    let x = self.heap.recall($v, $ic);
                     if x.is_empty() {
                         r!($dst) = self.get_prop_ic($v, $ic)?;
                     } else if let Some(a) = x.as_accessor() {
@@ -761,39 +765,23 @@ impl Vm {
                 }};
             }
             loop {
-                let op = ops[pc];
+                // Simple operations run in a loop of their own, which stops at the first one that needs this loop.
+                self.cur.pc = pc as u32;
+                match self.sprint(mark) {
+                    Pause::Stuck => {}
+                    Pause::Moved => {
+                        code = self.cur.code.clone();
+                        base = self.cur.base;
+                    }
+                    Pause::Done(v) => return Ok(v),
+                }
+                pc = self.cur.pc as usize;
+                let op = code.ops[pc];
                 pc += 1;
                 self.cur.pc = pc as u32;
                 match op {
-                    Op::LoadInt { dst, v } => r!(dst) = Value::int(v),
-                    Op::LoadConst { dst, k } => r!(dst) = code.consts[k as usize],
-                    Op::Load { dst, v } => r!(dst) = lit(v),
-                    Op::Move { dst, src } => r!(dst) = r!(src),
-                    Op::LoadThis { dst } => {
-                        let v = self.stack[base - 1];
-                        if v.is_empty() {
-                            return Err(self.this_error());
-                        }
-                        r!(dst) = v;
-                    }
-                    Op::LoadCallee { dst } => r!(dst) = Value::obj(self.cur.func),
-                    Op::LoadNewTarget { dst } => r!(dst) = self.cur.new_target,
-                    Op::CheckInit { src } => {
-                        if r!(src).is_empty() {
-                            return Err(self.tdz_error());
-                        }
-                    }
-                    Op::LoadEnv { dst, depth, slot } => {
-                        let v = self.heap.envs[self.env_at(depth)].vars[slot as usize];
-                        if v.is_empty() {
-                            return Err(self.tdz_error());
-                        }
-                        r!(dst) = v;
-                    }
-                    Op::StoreEnv { src, depth, slot } => {
-                        let e = self.env_at(depth);
-                        self.heap.envs[e].vars[slot as usize] = r!(src);
-                    }
+                    Op::LoadThis { .. } => return Err(self.this_error()),
+                    Op::CheckInit { .. } | Op::LoadEnv { .. } => return Err(self.tdz_error()),
                     Op::StoreEnvChecked { src, depth, slot } => {
                         let e = self.env_at(depth);
                         let v = &mut self.heap.envs[e].vars[slot as usize];
@@ -813,23 +801,6 @@ impl Vm {
                             return Err(self.tdz_error());
                         }
                         r!(dst) = v;
-                    }
-                    Op::PushEnv { n, undef } => {
-                        let mut vars = vec![Value::EMPTY; n as usize].into_boxed_slice();
-                        vars[..undef as usize].fill(Value::UNDEFINED);
-                        self.cur.env = self.heap.new_env(self.cur.env, vars);
-                        self.cur.envs += 1;
-                    }
-                    Op::PopEnv { n } => {
-                        for _ in 0..n {
-                            self.cur.env = self.heap.envs[self.cur.env].parent;
-                        }
-                        self.cur.envs -= n;
-                    }
-                    Op::CopyEnv => {
-                        let e = &self.heap.envs[self.cur.env];
-                        let (parent, vars) = (e.parent, e.vars.clone());
-                        self.cur.env = self.heap.new_env(parent, vars);
                     }
                     Op::PushWith { obj } => {
                         let o = self.to_object(r!(obj))?;
@@ -932,96 +903,13 @@ impl Vm {
                         return Err(self.error(kind, &msg));
                     }
 
-                    Op::GetProp { dst, obj, ic } => {
+                    Op::GetLength { dst, obj, ic } | Op::GetProp { dst, obj, ic } => {
                         let v = r!(obj);
                         get_prop!(dst, v, &code.ics[ic as usize]);
                     }
-                    Op::GetLength { dst, obj, ic } => {
-                        let v = r!(obj);
-                        if let Some(o) = v.as_obj() {
-                            if let Kind::Array(a) = &self.heap.objs[o.0].kind {
-                                r!(dst) = Value::int(a.len() as i32);
-                                continue;
-                            }
-                        } else if let Some(s) = v.as_str() {
-                            r!(dst) = Value::int(self.heap.str_len(s) as i32);
-                            continue;
-                        }
-                        get_prop!(dst, v, &code.ics[ic as usize]);
-                    }
-                    Op::SetProp { obj, val, ic } => {
-                        let (t, v) = (r!(obj), r!(val));
-                        let ic = &code.ics[ic as usize];
-                        if let Some(o) = t.as_obj() {
-                            let c = ic.get();
-                            let ob = &mut self.heap.objs[o.0];
-                            if ob.shape == c.shape {
-                                if c.next == NONE {
-                                    ob.slots[c.slot as usize] = v;
-                                    continue;
-                                }
-                                if c.epoch == self.heap.proto_epoch && ob.flags & (Obj::IS_PROTO | Obj::LAZY) == 0 {
-                                    ob.slots.push(v);
-                                    ob.shape = c.next;
-                                    self.heap.charge(8);
-                                    continue;
-                                }
-                            }
-                        }
-                        self.set_prop_ic(t, v, ic, code.strict)?;
-                    }
-                    Op::GetElem { dst, obj, key } => {
-                        let (o, k) = (r!(obj), r!(key));
-                        if let (Some(o), Some(i)) = (o.as_obj(), k.as_int()) {
-                            match &self.heap.objs[o.0].kind {
-                                Kind::Array(a) => {
-                                    if let Some(&v) = a.get(i as usize)
-                                        && !v.is_empty()
-                                    {
-                                        r!(dst) = v;
-                                        continue;
-                                    }
-                                }
-                                Kind::Typed(t) => {
-                                    if let Some(v) = self.typed_fast(t, i) {
-                                        r!(dst) = v;
-                                        continue;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        r!(dst) = self.get_elem(o, k)?;
-                    }
-                    Op::SetElem { obj, key, val } => {
-                        let (t, k, v) = (r!(obj), r!(key), r!(val));
-                        if let (Some(o), Some(i)) = (t.as_obj(), k.as_int())
-                            && i >= 0
-                        {
-                            let ob = &mut self.heap.objs[o.0];
-                            let (shape, flags) = (ob.shape, ob.flags);
-                            if let Kind::Array(a) = &mut ob.kind {
-                                let n = a.len();
-                                if let Some(x) = a.get_mut(i as usize)
-                                    && !x.is_empty()
-                                {
-                                    *x = v;
-                                    continue;
-                                }
-                                if i as usize == n
-                                    && flags & (Obj::EXTENSIBLE | Obj::LEN_RO) == Obj::EXTENSIBLE
-                                    && shape == self.realms[self.realm].array_shape
-                                    && self.clean_protos == self.heap.proto_epoch
-                                {
-                                    self.array_push(o, v);
-                                    continue;
-                                }
-                            } else if self.typed_put(o, i as usize, v) {
-                                continue;
-                            }
-                        }
-                        self.set_elem(t, k, v, code.strict)?;
-                    }
+                    Op::SetProp { obj, val, ic } => self.set_prop_ic(r!(obj), r!(val), &code.ics[ic as usize], code.strict)?,
+                    Op::GetElem { dst, obj, key } => r!(dst) = self.get_elem(r!(obj), r!(key))?,
+                    Op::SetElem { obj, key, val } => self.set_elem(r!(obj), r!(key), r!(val), code.strict)?,
                     Op::GetSuper { dst, this, key } => {
                         let t = r!(this);
                         let home = self.home_proto()?;
@@ -1086,80 +974,25 @@ impl Vm {
                         }
                     }
 
-                    Op::Add { dst, a, b } => arith!(self, base, dst, a, b, checked_add, +, Vm::add_slow),
-                    Op::Sub { dst, a, b } => {
-                        arith!(self, base, dst, a, b, checked_sub, -, |vm: &mut Vm, a, b| vm.arith_slow(crate::ops::Bin::Sub, a, b))
-                    }
-                    Op::Mul { dst, a, b } => {
-                        let (x, y) = (r!(a), r!(b));
-                        r!(dst) = if let (Some(p), Some(q)) = (x.as_int(), y.as_int()) {
-                            match p.checked_mul(q) {
-                                // Zero ze znakiem i przepełnienie liczymy zmiennoprzecinkowo.
-                                Some(r) if r != 0 => Value::int(r),
-                                _ => Value::num(p as f64 * q as f64),
-                            }
-                        } else if let (Some(p), Some(q)) = (x.as_num(), y.as_num()) {
-                            Value::num(p * q)
-                        } else {
-                            self.arith_slow(crate::ops::Bin::Mul, x, y)?
-                        };
-                    }
-                    Op::AddI { dst, a, i } => {
-                        let x = r!(a);
-                        r!(dst) = match x.as_int().and_then(|x| x.checked_add(i as i32)) {
-                            Some(r) => Value::int(r),
-                            None => match x.as_num() {
-                                Some(f) => Value::num(f + i as f64),
-                                None => self.add_slow(x, Value::int(i as i32))?,
-                            },
-                        };
-                    }
-                    Op::SubI { dst, a, i } => {
-                        let x = r!(a);
-                        r!(dst) = match x.as_int().and_then(|x| x.checked_sub(i as i32)) {
-                            Some(r) => Value::int(r),
-                            None => match x.as_num() {
-                                Some(f) => Value::num(f - i as f64),
-                                None => self.arith_slow(crate::ops::Bin::Sub, x, Value::int(i as i32))?,
-                            },
-                        };
-                    }
-                    Op::Div { dst, a, b } => {
-                        let (x, y) = (r!(a), r!(b));
-                        r!(dst) = match (x.as_num(), y.as_num()) {
-                            (Some(p), Some(q)) => Value::num(p / q),
-                            _ => self.arith_slow(crate::ops::Bin::Div, x, y)?,
-                        };
-                    }
-                    Op::Mod { dst, a, b } => {
-                        let (x, y) = (r!(a), r!(b));
-                        r!(dst) = match (x.as_int(), y.as_int()) {
-                            (Some(p), Some(q)) if p >= 0 && q > 0 => Value::int(p % q),
-                            _ => self.arith_slow(crate::ops::Bin::Mod, x, y)?,
-                        };
-                    }
+                    Op::Add { dst, a, b } => r!(dst) = self.add_slow(r!(a), r!(b))?,
+                    Op::Sub { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Sub, r!(a), r!(b))?,
+                    Op::Mul { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Mul, r!(a), r!(b))?,
+                    Op::AddI { dst, a, i } => r!(dst) = self.add_slow(r!(a), Value::int(i as i32))?,
+                    Op::SubI { dst, a, i } => r!(dst) = self.arith_slow(crate::ops::Bin::Sub, r!(a), Value::int(i as i32))?,
+                    Op::Div { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Div, r!(a), r!(b))?,
+                    Op::Mod { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Mod, r!(a), r!(b))?,
                     Op::Exp { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Exp, r!(a), r!(b))?,
-                    Op::BitAnd { dst, a, b } => bitop!(self, base, dst, a, b, |x, y| Value::int(x & y), crate::ops::Bit::And),
-                    Op::BitOr { dst, a, b } => bitop!(self, base, dst, a, b, |x, y| Value::int(x | y), crate::ops::Bit::Or),
-                    Op::BitXor { dst, a, b } => bitop!(self, base, dst, a, b, |x, y| Value::int(x ^ y), crate::ops::Bit::Xor),
-                    Op::Shl { dst, a, b } => {
-                        bitop!(self, base, dst, a, b, |x: i32, y: i32| Value::int(x.wrapping_shl(y as u32)), crate::ops::Bit::Shl)
-                    }
-                    Op::Sar { dst, a, b } => {
-                        bitop!(self, base, dst, a, b, |x: i32, y: i32| Value::int(x.wrapping_shr(y as u32)), crate::ops::Bit::Sar)
-                    }
-                    Op::Shr { dst, a, b } => {
-                        bitop!(
-                            self, base, dst, a, b,
-                            |x: i32, y: i32| Value::num((x as u32).wrapping_shr(y as u32) as f64),
-                            crate::ops::Bit::Shr
-                        )
-                    }
+                    Op::BitAnd { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::And)?,
+                    Op::BitOr { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Or)?,
+                    Op::BitXor { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Xor)?,
+                    Op::Shl { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Shl)?,
+                    Op::Sar { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Sar)?,
+                    Op::Shr { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Shr)?,
                     Op::Cmp { op, dst, a, b } => r!(dst) = Value::bool(self.compare(op, r!(a), r!(b))?),
                     Op::CmpJump { op, when, a, b } => {
                         // Następna instrukcja to skok, który wykonujemy od razu.
                         if self.compare(op, r!(a), r!(b))? == when {
-                            if let Op::Jump { to } = ops[pc] {
+                            if let Op::Jump { to } = code.ops[pc] {
                                 pc = to as usize;
                             }
                         } else {
@@ -1175,43 +1008,12 @@ impl Vm {
                         let key = self.to_key(r!(a))?;
                         r!(dst) = Value::bool(self.has_property(o, key)?);
                     }
-                    Op::Neg { dst, src } => {
-                        let v = r!(src);
-                        r!(dst) = match v.as_num() {
-                            Some(f) => Value::num(-f),
-                            None => self.negate(v)?,
-                        };
-                    }
-                    Op::ToNumber { dst, src } => {
-                        let v = r!(src);
-                        r!(dst) = if v.is_number() { v } else { Value::num(self.to_number(v)?) };
-                    }
-                    Op::ToNumeric { dst, src } => {
-                        let v = r!(src);
-                        r!(dst) = if v.is_number() { v } else { self.to_numeric(v)? };
-                    }
-                    Op::Inc { dst, src } => {
-                        let v = r!(src);
-                        r!(dst) = match v.as_int().and_then(|i| i.checked_add(1)) {
-                            Some(i) => Value::int(i),
-                            None => self.step(v, 1)?,
-                        };
-                    }
-                    Op::Dec { dst, src } => {
-                        let v = r!(src);
-                        r!(dst) = match v.as_int().and_then(|i| i.checked_sub(1)) {
-                            Some(i) => Value::int(i),
-                            None => self.step(v, -1)?,
-                        };
-                    }
-                    Op::Not { dst, src } => r!(dst) = Value::bool(!self.truthy(r!(src))),
-                    Op::BitNot { dst, src } => {
-                        let v = r!(src);
-                        r!(dst) = match v.as_int() {
-                            Some(i) => Value::int(!i),
-                            None => self.bit_not(v)?,
-                        };
-                    }
+                    Op::Neg { dst, src } => r!(dst) = self.negate(r!(src))?,
+                    Op::ToNumber { dst, src } => r!(dst) = Value::num(self.to_number(r!(src))?),
+                    Op::ToNumeric { dst, src } => r!(dst) = self.to_numeric(r!(src))?,
+                    Op::Inc { dst, src } => r!(dst) = self.step(r!(src), 1)?,
+                    Op::Dec { dst, src } => r!(dst) = self.step(r!(src), -1)?,
+                    Op::BitNot { dst, src } => r!(dst) = self.bit_not(r!(src))?,
                     Op::Typeof { dst, src } => r!(dst) = self.type_of(r!(src)).str().into(),
                     Op::Concat { dst, first, n } => {
                         let mut acc = atoms::empty.str();
@@ -1226,19 +1028,6 @@ impl Vm {
                         r!(dst) = Value::str(acc);
                     }
 
-                    Op::Jump { to } => pc = to as usize,
-                    Op::JumpIf { c, to } => {
-                        let v = r!(c);
-                        jump_if!(v == Value::TRUE || self.truthy(v), to)
-                    }
-                    Op::JumpIfNot { c, to } => {
-                        let v = r!(c);
-                        jump_if!(v == Value::FALSE || !self.truthy(v), to)
-                    }
-                    Op::JumpNullish { c, to } => jump_if!(r!(c).is_nullish(), to),
-                    Op::JumpNotNullish { c, to } => jump_if!(!r!(c).is_nullish(), to),
-                    Op::JumpUndef { c, to } => jump_if!(r!(c).is_undefined(), to),
-                    Op::JumpNotUndef { c, to } => jump_if!(!r!(c).is_undefined(), to),
                     Op::LoopHead => {
                         self.heap.temp.truncate(mark);
                         self.heap.fuel -= 1;
@@ -1322,13 +1111,36 @@ impl Vm {
                         let argc = if argc == u16::MAX { self.unpack_args(at + 2)? } else { argc as usize };
                         if self.stack[at].as_obj() == Some(self.intr(I::Eval)) {
                             let src = if argc > 0 { self.stack[at + 2] } else { Value::UNDEFINED };
-                            let Op::Ext(site) = ops[pc - 1] else { continue };
+                            let Op::Ext(site) = code.ops[pc - 1] else { continue };
                             r!(dst) = self.direct_eval(src, &code.evals[site as usize], code.strict)?;
                         } else {
                             call!(at, argc, Value::UNDEFINED, dst);
                         }
                     }
                     Op::Ext(_) => {}
+                    // The fast loop always finishes these.
+                    Op::LoadInt { .. }
+                    | Op::LoadConst { .. }
+                    | Op::Load { .. }
+                    | Op::Move { .. }
+                    | Op::LoadCallee { .. }
+                    | Op::LoadNewTarget { .. }
+                    | Op::StoreEnv { .. }
+                    | Op::PushEnv { .. }
+                    | Op::PopEnv { .. }
+                    | Op::CopyEnv
+                    | Op::NewObject { .. }
+                    | Op::ObjLit { .. }
+                    | Op::NewArray { .. }
+                    | Op::Closure { .. }
+                    | Op::Not { .. }
+                    | Op::Jump { .. }
+                    | Op::JumpIf { .. }
+                    | Op::JumpIfNot { .. }
+                    | Op::JumpNullish { .. }
+                    | Op::JumpNotNullish { .. }
+                    | Op::JumpUndef { .. }
+                    | Op::JumpNotUndef { .. } => unreachable!("handled by `sprint`"),
                     Op::Return { src } => {
                         let mut v = r!(src);
                         if self.cur.flags & F_CTOR != 0 && !v.is_object() {
@@ -1349,43 +1161,21 @@ impl Vm {
                     }
                     Op::Throw { src } => return Err(Throw(r!(src))),
 
-                    Op::NewObject { dst } => {
-                        let shape = self.realms[self.realm].object_shape;
-                        r!(dst) = Value::obj(self.heap.new_obj_shaped(shape, Vec::new(), Kind::Ordinary));
-                    }
-                    Op::ObjLit { dst, first, lit } => {
-                        let l = &code.lits[lit as usize];
-                        if l.shape.get() == NONE {
-                            let mut s = self.realms[self.realm].object_shape;
-                            for &k in &l.keys {
-                                s = self.heap.shape_add(s, k, WEC);
-                            }
-                            l.shape.set(s);
-                        }
-                        let from = base + first as usize;
-                        let slots = self.stack[from..from + l.keys.len()].to_vec();
-                        r!(dst) = Value::obj(self.heap.new_obj_shaped(l.shape.get(), slots, Kind::Ordinary));
-                    }
-                    Op::NewArray { dst, first, n } => {
-                        let from = base + first as usize;
-                        let items = self.stack[from..from + n as usize].to_vec();
-                        r!(dst) = Value::obj(self.new_array(items));
-                    }
                     Op::ArrayPush { arr, val } => {
                         if let Some(o) = r!(arr).as_obj() {
-                            self.array_push(o, r!(val));
+                            self.heap.array_push(o, r!(val));
                         }
                     }
                     Op::ArrayHole { arr } => {
                         if let Some(o) = r!(arr).as_obj() {
-                            self.array_push(o, Value::EMPTY);
+                            self.heap.array_push(o, Value::EMPTY);
                         }
                     }
                     Op::ArraySpread { arr, src } => {
                         let Some(o) = r!(arr).as_obj() else { continue };
                         let mut it = self.iter_open(r!(src))?;
                         while let Some(v) = self.iter_next(&mut it)? {
-                            self.array_push(o, v);
+                            self.heap.array_push(o, v);
                             self.tick()?;
                         }
                     }
@@ -1438,7 +1228,7 @@ impl Vm {
                         }
                     }
                     Op::RestObj { dst, src, first } => {
-                        let Op::Ext(n) = ops[pc] else { continue };
+                        let Op::Ext(n) = code.ops[pc] else { continue };
                         pc += 1;
                         let mut skip = Vec::with_capacity(n as usize);
                         for i in 0..n {
@@ -1447,9 +1237,6 @@ impl Vm {
                         let o = self.new_object();
                         self.copy_props(o, r!(src), &skip)?;
                         r!(dst) = Value::obj(o);
-                    }
-                    Op::Closure { dst, f } => {
-                        r!(dst) = Value::obj(self.new_closure(&code.funcs[f as usize]));
                     }
                     Op::SetHome { func, home } => {
                         if let (Some(f), Some(h)) = (r!(func).as_obj(), r!(home).as_obj()) {
@@ -1463,7 +1250,7 @@ impl Vm {
                         }
                     }
                     Op::ClassCreate { derived, dst, heritage } => {
-                        let Op::Ext(f) = ops[pc] else { continue };
+                        let Op::Ext(f) = code.ops[pc] else { continue };
                         pc += 1;
                         let h = if derived { Some(r!(heritage)) } else { None };
                         let (c, p) = self.create_class(&code.funcs[f as usize], h)?;
@@ -1581,7 +1368,7 @@ impl Vm {
                         self.stack[at] = Value::UNDEFINED;
                         let arr = self.new_array(Vec::new());
                         while let Some(v) = self.iter_next(&mut i)? {
-                            self.array_push(arr, v);
+                            self.heap.array_push(arr, v);
                             self.tick()?;
                         }
                         r!(dst) = Value::obj(arr);
@@ -1674,11 +1461,7 @@ impl Vm {
 
     #[inline(always)]
     fn env_at(&self, depth: u16) -> u32 {
-        let mut e = self.cur.env;
-        for _ in 0..depth {
-            e = self.heap.envs[e].parent;
-        }
-        e
+        self.heap.env_above(self.cur.env, depth)
     }
     fn const_key(&mut self, code: &Code, k: u32) -> PropKey {
         match code.consts[k as usize].as_str() {
@@ -1731,17 +1514,18 @@ impl Vm {
             c.home = home;
         }
     }
-    pub(crate) fn new_closure(&mut self, t: &Rc<Template>) -> ObjId {
+    pub(crate) fn new_closure(&mut self, tpl: Rc<Template>) -> ObjId {
         // Strzałka i `eval` widzą `super` funkcji, w której powstały.
         let mut home = ObjId::NONE;
-        if t.func.kind == FnKind::Arrow
+        let func = tpl.func;
+        if func.kind == FnKind::Arrow
             && let Some(Kind::Function(c)) = self.cur.func.some().map(|f| &self.heap.objs[f.0].kind)
         {
             home = c.home;
         }
         let realm = self.realm as u16;
-        let c = Closure { tpl: t.clone(), env: self.cur.env, home, fields: ObjId::NONE, realm };
-        let shape = match (t.func.is_async, t.func.is_gen) {
+        let c = Closure { tpl, env: self.cur.env, home, fields: ObjId::NONE, realm };
+        let shape = match (func.is_async, func.is_gen) {
             (false, false) => self.realms[self.realm].function_shape,
             (a, g) => {
                 let p = match (a, g) {
@@ -1782,7 +1566,7 @@ impl Vm {
             }
         }
         let proto = self.heap.new_obj(proto_parent, Kind::Ordinary);
-        let ctor = self.new_closure(t);
+        let ctor = self.new_closure(t.clone());
         self.heap.set_proto(ctor, ctor_parent);
         self.set_home(ctor, proto);
         self.materialize(ctor);
@@ -1796,18 +1580,14 @@ impl Vm {
     fn load_global(&mut self, ic: &Cell<Ic>, typeof_: bool) -> JsResult {
         let mut c = ic.get();
         let realm = &self.realms[self.realm];
-        if c.shape == LEX {
-            let v = realm.lex_vals[c.slot as usize].value;
-            return if v.is_empty() { Err(self.tdz_error()) } else { Ok(v) };
+        let v = realm.recall(&self.heap, c);
+        if !v.is_empty() {
+            return Ok(v);
+        } else if c.shape == LEX {
+            return Err(self.tdz_error());
         }
         let g = realm.global;
         let shape = self.heap.objs[g.0].shape;
-        if c.shape == shape && c.epoch == self.heap.proto_epoch {
-            let v = self.heap.objs[g.0].slots[c.slot as usize];
-            if !v.is_accessor() {
-                return Ok(v);
-            }
-        }
         if let Some(&i) = realm.lex.get(&c.key) {
             c.shape = LEX;
             c.slot = i;
@@ -1963,20 +1743,6 @@ impl Vm {
     // ----- dostęp do właściwości z pamięcią podręczną -----
 
     /// Wartość z zapamiętanego miejsca (może być akcesorem) albo EMPTY.
-    #[inline(always)]
-    fn ic_hit(&self, v: Value, ic: &Cell<Ic>) -> Value {
-        let Some(o) = v.as_obj() else { return Value::EMPTY };
-        let (c, ob) = (ic.get(), &self.heap.objs[o.0]);
-        if ob.shape != c.shape {
-            Value::EMPTY
-        } else if c.holder.is_none() {
-            ob.slots[c.slot as usize]
-        } else if c.epoch == self.heap.proto_epoch {
-            self.heap.objs[c.holder.0].slots[c.slot as usize]
-        } else {
-            Value::EMPTY
-        }
-    }
     fn get_prop_ic(&mut self, v: Value, ic: &Cell<Ic>) -> JsResult {
         let key = ic.get().key;
         let start = match v.as_obj() {
@@ -2321,7 +2087,7 @@ pub(crate) fn is_ctor_kind(t: &Template) -> bool {
         _ => false,
     }
 }
-fn lit(l: Lit) -> Value {
+pub(crate) fn lit(l: Lit) -> Value {
     match l {
         Lit::Undefined => Value::UNDEFINED,
         Lit::Null => Value::NULL,

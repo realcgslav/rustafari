@@ -46,24 +46,8 @@ pub(crate) fn pow(a: f64, b: f64) -> f64 {
 impl Vm {
     // ----- konwersje -----
 
-    #[inline]
     pub fn truthy(&self, v: Value) -> bool {
-        if let Some(i) = v.as_int() {
-            return i != 0;
-        }
-        if v.is_object() {
-            return true;
-        }
-        if let Some(s) = v.as_str() {
-            return self.heap.str_len(s) != 0;
-        }
-        if let Some(f) = v.as_num() {
-            return f != 0.0 && !f.is_nan();
-        }
-        if let Some(b) = v.as_big() {
-            return !self.heap.bigs[b].is_zero();
-        }
-        v == Value::TRUE || v.is_symbol()
+        self.heap.truthy(v)
     }
     pub(crate) fn to_primitive(&mut self, v: Value, hint: Hint) -> JsResult {
         let Some(o) = v.as_obj() else { return Ok(v) };
@@ -417,21 +401,7 @@ impl Vm {
         }
         Ok(Value::num(self.to_number(v)? + by as f64))
     }
-    #[inline(always)]
     pub(crate) fn compare(&mut self, op: Cond, a: Value, b: Value) -> JsResult<bool> {
-        if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
-            return Ok(match op {
-                Cond::Lt => x < y,
-                Cond::Le => x <= y,
-                Cond::Gt => x > y,
-                Cond::Ge => x >= y,
-                Cond::Eq | Cond::StrictEq => x == y,
-                Cond::Ne | Cond::StrictNe => x != y,
-            });
-        }
-        self.compare_slow(op, a, b)
-    }
-    fn compare_slow(&mut self, op: Cond, a: Value, b: Value) -> JsResult<bool> {
         match op {
             Cond::StrictEq => return Ok(self.strict_eq(a, b)),
             Cond::StrictNe => return Ok(!self.strict_eq(a, b)),
@@ -439,25 +409,14 @@ impl Vm {
             Cond::Ne => return Ok(!self.loose_eq(a, b)?),
             _ => {}
         }
-        let (x, y) = match (a.as_num(), b.as_num()) {
-            (Some(x), Some(y)) => (x, y),
-            _ => {
-                let a = self.to_primitive(a, Hint::Number)?;
-                let b = self.to_primitive(b, Hint::Number)?;
-                let ord = self.order(a, b)?;
-                return Ok(match op {
-                    Cond::Lt => ord == Some(Ordering::Less),
-                    Cond::Le => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
-                    Cond::Gt => ord == Some(Ordering::Greater),
-                    _ => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
-                });
-            }
-        };
+        let a = self.to_primitive(a, Hint::Number)?;
+        let b = self.to_primitive(b, Hint::Number)?;
+        let ord = self.order(a, b)?;
         Ok(match op {
-            Cond::Lt => x < y,
-            Cond::Le => x <= y,
-            Cond::Gt => x > y,
-            _ => x >= y,
+            Cond::Lt => ord == Some(Ordering::Less),
+            Cond::Le => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
+            Cond::Gt => ord == Some(Ordering::Greater),
+            _ => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
         })
     }
     fn order(&mut self, a: Value, b: Value) -> JsResult<Option<Ordering>> {

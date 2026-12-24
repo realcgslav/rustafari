@@ -3,7 +3,7 @@
 use super::*;
 use crate::bigint::BigInt;
 use crate::code::ErrKind;
-use crate::heap::WEC;
+use crate::heap::{Heap, WEC};
 use crate::string::StrBuf;
 
 pub(super) const KINDS: [(Elem, I, I, &str); 12] = [
@@ -95,39 +95,26 @@ fn decode(e: Elem, b: &[u8]) -> Result<f64, u64> {
         Elem::I64 | Elem::U64 => return Err(x),
     })
 }
-impl Vm {
-    fn load(&mut self, e: Elem, b: [u8; 8]) -> Value {
-        match decode(e, &b[..e.size()]) {
-            Ok(f) => Value::num(f),
-            Err(x) if e == Elem::I64 => self.heap.new_big(BigInt::from_i64(x as i64)),
-            Err(x) => self.heap.new_big(BigInt::from_u64(x)),
-        }
-    }
-    fn to_raw(&mut self, e: Elem, v: Value) -> JsResult<[u8; 8]> {
-        if e.is_big() {
-            return Ok(self.to_big(v)?.to_u64_wrap().to_le_bytes());
-        }
-        Ok(encode(e, self.to_number(v)?))
-    }
+impl Heap {
     fn buf(&self, o: ObjId) -> Option<&BufferData> {
-        match &self.heap.objs[o.0].kind {
+        match &self.objs[o.0].kind {
             Kind::Buffer(b) => Some(b),
             _ => None,
         }
     }
     fn buf_mut(&mut self, o: ObjId) -> Option<&mut BufferData> {
-        match &mut self.heap.objs[o.0].kind {
+        match &mut self.objs[o.0].kind {
             Kind::Buffer(b) => Some(b),
             _ => None,
         }
     }
     fn view(&self, o: ObjId) -> Option<&TypedData> {
-        match &self.heap.objs[o.0].kind {
+        match &self.objs[o.0].kind {
             Kind::Typed(t) | Kind::DataView(t) => Some(t),
             _ => None,
         }
     }
-    /// Długość widoku w elementach; `None`, gdy bufor odłączono lub skrócono.
+    /// The length of a view in elements. `None` when its buffer was detached or shrunk.
     #[inline]
     fn view_len(&self, t: &TypedData) -> Option<usize> {
         let b = self.buf(t.buf)?;
@@ -143,31 +130,14 @@ impl Vm {
     pub(crate) fn typed_len(&self, o: ObjId) -> Option<usize> {
         self.view_len(self.view(o)?)
     }
-    /// Element bez tworzenia obiektów (BigInt trzeba czytać wolniej).
-    #[inline]
-    pub(crate) fn typed_fast(&self, t: &TypedData, i: i32) -> Option<Value> {
-        let i = usize::try_from(i).ok()?;
+    /// An element of a typed array, when reading it creates nothing (a BigInt does).
+    pub(crate) fn typed_fast(&self, t: &TypedData, i: usize) -> Option<Value> {
         if t.elem.is_big() || i >= self.view_len(t)? {
             return None;
         }
         let n = t.elem.size();
         let at = t.offset + i * n;
         decode(t.elem, &self.buf(t.buf)?.data[at..at + n]).ok().map(Value::num)
-    }
-    fn raw_at(&self, o: ObjId, i: usize) -> Option<(Elem, [u8; 8])> {
-        let t = self.view(o)?;
-        if i >= self.view_len(t)? {
-            return None;
-        }
-        let n = t.elem.size();
-        let at = t.offset + i * n;
-        let mut raw = [0; 8];
-        raw[..n].copy_from_slice(&self.buf(t.buf)?.data[at..at + n]);
-        Some((t.elem, raw))
-    }
-    pub(crate) fn typed_get(&mut self, o: ObjId, i: usize) -> Option<Value> {
-        let (e, raw) = self.raw_at(o, i)?;
-        Some(self.load(e, raw))
     }
     fn put_raw(&mut self, o: ObjId, i: usize, raw: [u8; 8]) {
         let Some(t) = self.view(o) else { return };
@@ -180,8 +150,7 @@ impl Vm {
             b.data[at..at + n].copy_from_slice(&raw[..n]);
         }
     }
-    /// Szybki zapis liczby; fałsz, gdy to nie tablica liczb albo nie liczba.
-    #[inline]
+    /// Stores a number. `false` when the object isn't an array of numbers or the value isn't one.
     pub(crate) fn typed_put(&mut self, o: ObjId, i: usize, v: Value) -> bool {
         match (self.view(o).map(|t| t.elem), v.as_num()) {
             (Some(e), Some(f)) if !e.is_big() => {
@@ -191,12 +160,42 @@ impl Vm {
             _ => false,
         }
     }
+}
+impl Vm {
+    fn load(&mut self, e: Elem, b: [u8; 8]) -> Value {
+        match decode(e, &b[..e.size()]) {
+            Ok(f) => Value::num(f),
+            Err(x) if e == Elem::I64 => self.heap.new_big(BigInt::from_i64(x as i64)),
+            Err(x) => self.heap.new_big(BigInt::from_u64(x)),
+        }
+    }
+    fn to_raw(&mut self, e: Elem, v: Value) -> JsResult<[u8; 8]> {
+        if e.is_big() {
+            return Ok(self.to_big(v)?.to_u64_wrap().to_le_bytes());
+        }
+        Ok(encode(e, self.to_number(v)?))
+    }
+    fn raw_at(&self, o: ObjId, i: usize) -> Option<(Elem, [u8; 8])> {
+        let t = self.heap.view(o)?;
+        if i >= self.heap.view_len(t)? {
+            return None;
+        }
+        let n = t.elem.size();
+        let at = t.offset + i * n;
+        let mut raw = [0; 8];
+        raw[..n].copy_from_slice(&self.heap.buf(t.buf)?.data[at..at + n]);
+        Some((t.elem, raw))
+    }
+    pub(crate) fn typed_get(&mut self, o: ObjId, i: usize) -> Option<Value> {
+        let (e, raw) = self.raw_at(o, i)?;
+        Some(self.load(e, raw))
+    }
     /// Zapis elementu; konwersja wartości następuje zawsze, nawet poza zakresem.
     pub(crate) fn typed_set(&mut self, o: ObjId, i: Option<usize>, v: Value) -> JsResult<()> {
-        let Some(e) = self.view(o).map(|t| t.elem) else { return Ok(()) };
+        let Some(e) = self.heap.view(o).map(|t| t.elem) else { return Ok(()) };
         let raw = self.to_raw(e, v)?;
         if let Some(i) = i {
-            self.put_raw(o, i, raw);
+            self.heap.put_raw(o, i, raw);
         }
         Ok(())
     }
@@ -207,12 +206,12 @@ impl Vm {
     }
     /// Dane bufora lub tablicy typowanej.
     pub fn bytes(&self, o: ObjId) -> Option<&[u8]> {
-        if let Some(b) = self.buf(o) {
+        if let Some(b) = self.heap.buf(o) {
             return Some(&b.data);
         }
-        let t = self.view(o)?;
-        let n = self.view_len(t)? * t.elem.size();
-        self.buf(t.buf)?.data.get(t.offset..t.offset + n)
+        let t = self.heap.view(o)?;
+        let n = self.heap.view_len(t)? * t.elem.size();
+        self.heap.buf(t.buf)?.data.get(t.offset..t.offset + n)
     }
     /// Nowa tablica `Uint8Array`.
     pub fn uint8_array(&mut self, data: Vec<u8>) -> ObjId {
@@ -241,22 +240,22 @@ fn buffers(vm: &mut Vm) {
     let c = vm.ctor("ArrayBuffer", 1, |vm, a| new_buffer(vm, a, false), p);
     vm.set_intr(I::ArrayBuffer, c);
     vm.species_getter(c);
-    vm.method(c, &("isView", 1, |vm, a| Ok(a.at(vm, 0).as_obj().is_some_and(|o| vm.view(o).is_some()).into())));
+    vm.method(c, &("isView", 1, |vm, a| Ok(a.at(vm, 0).as_obj().is_some_and(|o| vm.heap.view(o).is_some()).into())));
     vm.getters(
         p,
         &[
             ("byteLength", |vm, a| {
                 let o = this_buf(vm, a, false)?;
-                Ok(Value::num(vm.buf(o).map_or(0, |b| b.data.len()) as f64))
+                Ok(Value::num(vm.heap.buf(o).map_or(0, |b| b.data.len()) as f64))
             }),
             ("detached", |vm, a| {
                 let o = this_buf(vm, a, false)?;
-                Ok(vm.buf(o).is_some_and(|b| b.detached).into())
+                Ok(vm.heap.buf(o).is_some_and(|b| b.detached).into())
             }),
             ("maxByteLength", |vm, a| max_len(vm, a, false)),
             ("resizable", |vm, a| {
                 let o = this_buf(vm, a, false)?;
-                Ok(vm.buf(o).is_some_and(|b| b.max.is_some()).into())
+                Ok(vm.heap.buf(o).is_some_and(|b| b.max.is_some()).into())
             }),
         ],
     );
@@ -265,7 +264,7 @@ fn buffers(vm: &mut Vm) {
         &[
             ("resize", 1, |vm, a| {
                 let o = this_buf(vm, a, false)?;
-                let Some(max) = vm.buf(o).and_then(|b| b.max) else {
+                let Some(max) = vm.heap.buf(o).and_then(|b| b.max) else {
                     return Err(vm.incompatible("ArrayBuffer.prototype.resize", a.this));
                 };
                 let n = vm.to_index(a.at(vm, 0))?;
@@ -274,7 +273,7 @@ fn buffers(vm: &mut Vm) {
                     return Err(vm.range_error("ArrayBuffer.prototype.resize: Invalid length parameter"));
                 }
                 vm.heap.charge(n);
-                if let Some(b) = vm.buf_mut(o) {
+                if let Some(b) = vm.heap.buf_mut(o) {
                     b.data.resize(n, 0);
                 }
                 Ok(Value::UNDEFINED)
@@ -295,11 +294,11 @@ fn buffers(vm: &mut Vm) {
         &[
             ("byteLength", |vm, a| {
                 let o = this_buf(vm, a, true)?;
-                Ok(Value::num(vm.buf(o).map_or(0, |b| b.data.len()) as f64))
+                Ok(Value::num(vm.heap.buf(o).map_or(0, |b| b.data.len()) as f64))
             }),
             ("growable", |vm, a| {
                 let o = this_buf(vm, a, true)?;
-                Ok(vm.buf(o).is_some_and(|b| b.max.is_some()).into())
+                Ok(vm.heap.buf(o).is_some_and(|b| b.max.is_some()).into())
             }),
             ("maxByteLength", |vm, a| max_len(vm, a, true)),
         ],
@@ -309,15 +308,15 @@ fn buffers(vm: &mut Vm) {
         &[
             ("grow", 1, |vm, a| {
                 let o = this_buf(vm, a, true)?;
-                let Some(max) = vm.buf(o).and_then(|b| b.max) else {
+                let Some(max) = vm.heap.buf(o).and_then(|b| b.max) else {
                     return Err(vm.incompatible("SharedArrayBuffer.prototype.grow", a.this));
                 };
                 let n = vm.to_index(a.at(vm, 0))?;
-                if n > max || n < vm.buf(o).map_or(0, |b| b.data.len()) {
+                if n > max || n < vm.heap.buf(o).map_or(0, |b| b.data.len()) {
                     return Err(vm.range_error("SharedArrayBuffer.prototype.grow: Invalid length parameter"));
                 }
                 vm.heap.charge(n);
-                if let Some(b) = vm.buf_mut(o) {
+                if let Some(b) = vm.heap.buf_mut(o) {
                     b.data.resize(n, 0);
                 }
                 Ok(Value::UNDEFINED)
@@ -329,19 +328,19 @@ fn buffers(vm: &mut Vm) {
 }
 fn this_buf(vm: &mut Vm, a: Args, shared: bool) -> JsResult<ObjId> {
     match a.this.as_obj() {
-        Some(o) if vm.buf(o).is_some_and(|b| b.shared == shared) => Ok(o),
+        Some(o) if vm.heap.buf(o).is_some_and(|b| b.shared == shared) => Ok(o),
         _ => Err(vm.incompatible(if shared { "SharedArrayBuffer method" } else { "ArrayBuffer method" }, a.this)),
     }
 }
 fn not_detached(vm: &mut Vm, o: ObjId) -> JsResult<()> {
-    if vm.buf(o).is_none_or(|b| b.detached) {
+    if vm.heap.buf(o).is_none_or(|b| b.detached) {
         return Err(vm.type_error("Cannot perform the operation on a detached ArrayBuffer"));
     }
     Ok(())
 }
 fn max_len(vm: &mut Vm, a: Args, shared: bool) -> JsResult {
     let o = this_buf(vm, a, shared)?;
-    let n = vm.buf(o).map_or(0, |b| if b.detached { 0 } else { b.max.unwrap_or(b.data.len()) });
+    let n = vm.heap.buf(o).map_or(0, |b| if b.detached { 0 } else { b.max.unwrap_or(b.data.len()) });
     Ok(Value::num(n as f64))
 }
 fn new_buffer(vm: &mut Vm, a: Args, shared: bool) -> JsResult {
@@ -369,27 +368,27 @@ fn new_buffer(vm: &mut Vm, a: Args, shared: bool) -> JsResult {
 fn slice_buf(vm: &mut Vm, a: Args, shared: bool) -> JsResult {
     let o = this_buf(vm, a, shared)?;
     not_detached(vm, o)?;
-    let n = vm.buf(o).map_or(0, |b| b.data.len()) as f64;
+    let n = vm.heap.buf(o).map_or(0, |b| b.data.len()) as f64;
     let from = vm.relative(a.at(vm, 0), n, 0.0)?;
     let to = vm.relative(a.at(vm, 1), n, n)?;
     let count = (to - from).max(0.0) as usize;
     let c = vm.species(o, if shared { I::SharedArrayBuffer } else { I::ArrayBuffer })?;
     let r = vm.construct(c, &[Value::num(count as f64)], c)?;
-    if vm.buf(r).is_none_or(|b| b.shared != shared) {
+    if vm.heap.buf(r).is_none_or(|b| b.shared != shared) {
         return Err(vm.incompatible("slice", r.into()));
     }
     not_detached(vm, r)?;
     if r == o {
         return Err(vm.type_error("ArrayBuffer subclass returned this from species constructor"));
     }
-    if vm.buf(r).is_some_and(|b| b.data.len() < count) {
+    if vm.heap.buf(r).is_some_and(|b| b.data.len() < count) {
         return Err(vm.type_error("Species constructor returned a too small ArrayBuffer"));
     }
     not_detached(vm, o)?;
     // Konstruktor strony mógł w międzyczasie skrócić źródło.
     let from = from as usize;
-    let part = vm.buf(o).map(|b| b.data[from.min(b.data.len())..(from + count).min(b.data.len())].to_vec());
-    if let (Some(part), Some(b)) = (part, vm.buf_mut(r)) {
+    let part = vm.heap.buf(o).map(|b| b.data[from.min(b.data.len())..(from + count).min(b.data.len())].to_vec());
+    if let (Some(part), Some(b)) = (part, vm.heap.buf_mut(r)) {
         b.data[..part.len()].copy_from_slice(&part);
     }
     Ok(r.into())
@@ -397,9 +396,9 @@ fn slice_buf(vm: &mut Vm, a: Args, shared: bool) -> JsResult {
 fn transfer(vm: &mut Vm, a: Args, keep: bool) -> JsResult {
     let o = this_buf(vm, a, false)?;
     let v = a.at(vm, 0);
-    let n = if v.is_undefined() { vm.buf(o).map_or(0, |b| b.data.len()) } else { vm.to_index(v)? };
+    let n = if v.is_undefined() { vm.heap.buf(o).map_or(0, |b| b.data.len()) } else { vm.to_index(v)? };
     not_detached(vm, o)?;
-    let max = vm.buf(o).and_then(|b| b.max).filter(|_| keep);
+    let max = vm.heap.buf(o).and_then(|b| b.max).filter(|_| keep);
     if max.is_some_and(|m| n > m) || n > vm.heap.limit {
         return Err(vm.range_error("Array buffer allocation failed"));
     }
@@ -412,7 +411,7 @@ fn transfer(vm: &mut Vm, a: Args, keep: bool) -> JsResult {
 impl Vm {
     /// Odłącza `ArrayBuffer` i oddaje jego dane (np. dla `postMessage`).
     pub fn detach(&mut self, o: ObjId) -> Vec<u8> {
-        match self.buf_mut(o) {
+        match self.heap.buf_mut(o) {
             Some(b) if !b.shared => {
                 b.detached = true;
                 std::mem::take(&mut b.data)
@@ -429,7 +428,7 @@ fn valid(vm: &mut Vm, v: Value, name: &str) -> JsResult<(ObjId, usize)> {
     let Some(o) = v.as_obj().filter(|o| matches!(vm.heap.objs[o.0].kind, Kind::Typed(_))) else {
         return Err(vm.type_error("this is not a typed array."));
     };
-    match vm.typed_len(o) {
+    match vm.heap.typed_len(o) {
         Some(n) => Ok((o, n)),
         None => Err(vm.type_error(&format!("Cannot perform {name} on a detached ArrayBuffer"))),
     }
@@ -438,7 +437,7 @@ fn this(vm: &mut Vm, a: Args, name: &str) -> JsResult<(ObjId, usize)> {
     valid(vm, a.this, &format!("%TypedArray%.prototype.{name}"))
 }
 fn elem(vm: &Vm, o: ObjId) -> Elem {
-    vm.view(o).map_or(Elem::U8, |t| t.elem)
+    vm.heap.view(o).map_or(Elem::U8, |t| t.elem)
 }
 fn get(vm: &mut Vm, o: ObjId, i: usize) -> Value {
     vm.typed_get(o, i).unwrap_or(Value::UNDEFINED)
@@ -506,7 +505,7 @@ fn construct(vm: &mut Vm, a: Args, e: Elem) -> JsResult {
             let l = a.at(vm, 2);
             let mut len = if l.is_undefined() { None } else { Some(vm.to_index(l)?) };
             not_detached(vm, src)?;
-            let (n, moving) = vm.buf(src).map_or((0, false), |b| (b.data.len(), b.max.is_some()));
+            let (n, moving) = vm.heap.buf(src).map_or((0, false), |b| (b.data.len(), b.max.is_some()));
             match len {
                 Some(l) => {
                     if l.checked_mul(size).and_then(|b| b.checked_add(off)).is_none_or(|b| b > n) {
@@ -568,11 +567,11 @@ fn array_like(vm: &mut Vm, o: ObjId) -> JsResult<Vec<Value>> {
 }
 /// Kopiuje `n` elementów, także między nakładającymi się częściami bufora.
 fn copy(vm: &mut Vm, from: ObjId, i: usize, to: ObjId, j: usize, n: usize) {
-    let (Some(s), Some(d)) = (vm.view(from), vm.view(to)) else { return };
+    let (Some(s), Some(d)) = (vm.heap.view(from), vm.heap.view(to)) else { return };
     let (es, ed) = (s.elem, d.elem);
     let n = n
-        .min(vm.view_len(s).unwrap_or(0).saturating_sub(i))
-        .min(vm.view_len(d).unwrap_or(0).saturating_sub(j));
+        .min(vm.heap.view_len(s).unwrap_or(0).saturating_sub(i))
+        .min(vm.heap.view_len(d).unwrap_or(0).saturating_sub(j));
     if n == 0 {
         return;
     }
@@ -581,13 +580,13 @@ fn copy(vm: &mut Vm, from: ObjId, i: usize, to: ObjId, j: usize, n: usize) {
     let (sb, db) = (s.buf, d.buf);
     let same = es == ed || es.size() == 1 && ed.size() == 1 && ed != Elem::U8C || es.is_big() && ed.is_big();
     if sb == db && same {
-        if let Some(x) = vm.buf_mut(sb) {
+        if let Some(x) = vm.heap.buf_mut(sb) {
             x.data.copy_within(a..a + n * es.size(), b);
         }
         return;
     }
-    let Some(src) = vm.buf(sb).map(|x| x.data[a..a + n * es.size()].to_vec()) else { return };
-    let Some(dst) = vm.buf_mut(db) else { return };
+    let Some(src) = vm.heap.buf(sb).map(|x| x.data[a..a + n * es.size()].to_vec()) else { return };
+    let Some(dst) = vm.heap.buf_mut(db) else { return };
     let dst = &mut dst.data[b..b + n * ed.size()];
     if same {
         dst.copy_from_slice(&src);
@@ -747,7 +746,7 @@ fn typed_getter(vm: &mut Vm, a: Args, f: fn(&Vm, ObjId, &TypedData) -> Value) ->
     }
 }
 fn offset_value(vm: &Vm, t: &TypedData) -> Value {
-    Value::num(if vm.view_len(t).is_some() { t.offset as f64 } else { 0.0 })
+    Value::num(if vm.heap.view_len(t).is_some() { t.offset as f64 } else { 0.0 })
 }
 
 fn arrays(vm: &mut Vm) {
@@ -804,10 +803,10 @@ fn arrays(vm: &mut Vm) {
         &[
             ("buffer", |vm, a| typed_getter(vm, a, |_, _, t| t.buf.into())),
             ("byteLength", |vm, a| {
-                typed_getter(vm, a, |vm, _, t| Value::num((vm.view_len(t).unwrap_or(0) * t.elem.size()) as f64))
+                typed_getter(vm, a, |vm, _, t| Value::num((vm.heap.view_len(t).unwrap_or(0) * t.elem.size()) as f64))
             }),
             ("byteOffset", |vm, a| typed_getter(vm, a, |vm, _, t| offset_value(vm, t))),
-            ("length", |vm, a| typed_getter(vm, a, |vm, _, t| Value::num(vm.view_len(t).unwrap_or(0) as f64))),
+            ("length", |vm, a| typed_getter(vm, a, |vm, _, t| Value::num(vm.heap.view_len(t).unwrap_or(0) as f64))),
             ("@@toStringTag", |vm, a| {
                 let e = match a.this.as_obj().map(|o| &vm.heap.objs[o.0].kind) {
                     Some(Kind::Typed(t)) => t.elem,
@@ -850,7 +849,7 @@ fn arrays(vm: &mut Vm) {
                 let to = vm.relative(a.at(vm, 2), n as f64, n as f64)? as usize;
                 let (_, n) = this(vm, a, "fill")?;
                 for i in from..to.min(n) {
-                    vm.put_raw(o, i, raw);
+                    vm.heap.put_raw(o, i, raw);
                 }
                 Ok(a.this)
             }),
@@ -911,8 +910,8 @@ fn arrays(vm: &mut Vm) {
                 let (o, n) = this(vm, a, "reverse")?;
                 for i in 0..n / 2 {
                     if let (Some(x), Some(y)) = (vm.raw_at(o, i), vm.raw_at(o, n - 1 - i)) {
-                        vm.put_raw(o, i, y.1);
-                        vm.put_raw(o, n - 1 - i, x.1);
+                        vm.heap.put_raw(o, i, y.1);
+                        vm.heap.put_raw(o, n - 1 - i, x.1);
                     }
                 }
                 Ok(a.this)
@@ -928,13 +927,13 @@ fn arrays(vm: &mut Vm) {
                     let (_, now) = this(vm, a, "slice")?;
                     let from = from as usize;
                     let count = count.min(now.saturating_sub(from));
-                    if elem(vm, o) != elem(vm, r) || vm.view(o).map(|t| t.buf) != vm.view(r).map(|t| t.buf) {
+                    if elem(vm, o) != elem(vm, r) || vm.heap.view(o).map(|t| t.buf) != vm.heap.view(r).map(|t| t.buf) {
                         copy(vm, o, from, r, 0, count);
                     } else {
                         // Ten sam bufor: kopia bajt po bajcie od początku.
                         for i in 0..count {
                             if let Some(x) = vm.raw_at(o, from + i) {
-                                vm.put_raw(r, i, x.1);
+                                vm.heap.put_raw(r, i, x.1);
                             }
                         }
                     }
@@ -948,7 +947,7 @@ fn arrays(vm: &mut Vm) {
                 let cmp = array::comparator(vm, a)?;
                 let (o, n) = this(vm, a, "sort")?;
                 for (i, r) in sorted(vm, o, n, cmp)?.into_iter().enumerate() {
-                    vm.put_raw(o, i, r);
+                    vm.heap.put_raw(o, i, r);
                 }
                 Ok(a.this)
             }),
@@ -956,11 +955,11 @@ fn arrays(vm: &mut Vm) {
                 let Some(o) = a.this.as_obj().filter(|o| matches!(vm.heap.objs[o.0].kind, Kind::Typed(_))) else {
                     return Err(vm.type_error("this is not a typed array."));
                 };
-                let n = vm.typed_len(o).unwrap_or(0) as f64;
+                let n = vm.heap.typed_len(o).unwrap_or(0) as f64;
                 let from = vm.relative(a.at(vm, 0), n, 0.0)?;
                 let end = a.at(vm, 1);
                 let to = vm.relative(end, n, n)?;
-                let Some(t) = vm.view(o) else { return Ok(Value::UNDEFINED) };
+                let Some(t) = vm.heap.view(o) else { return Ok(Value::UNDEFINED) };
                 let (buf, off, tracking) = (t.buf, t.offset as f64 + from * t.elem.size() as f64, t.len.is_none());
                 let mut args = vec![buf.into(), Value::num(off)];
                 if !(tracking && end.is_undefined()) {
@@ -978,7 +977,7 @@ fn arrays(vm: &mut Vm) {
                 let r = same_kind(vm, o, n)?;
                 for i in 0..n {
                     if let Some(x) = vm.raw_at(o, n - 1 - i) {
-                        vm.put_raw(r, i, x.1);
+                        vm.heap.put_raw(r, i, x.1);
                     }
                 }
                 Ok(r.into())
@@ -988,7 +987,7 @@ fn arrays(vm: &mut Vm) {
                 let (o, n) = this(vm, a, "toSorted")?;
                 let r = same_kind(vm, o, n)?;
                 for (i, x) in sorted(vm, o, n, cmp)?.into_iter().enumerate() {
-                    vm.put_raw(r, i, x);
+                    vm.heap.put_raw(r, i, x);
                 }
                 Ok(r.into())
             }),
@@ -998,19 +997,19 @@ fn arrays(vm: &mut Vm) {
                 let i = if i < 0.0 { n as f64 + i } else { i };
                 let e = elem(vm, o);
                 let raw = vm.to_raw(e, a.at(vm, 1))?;
-                if i < 0.0 || i >= vm.typed_len(o).unwrap_or(0) as f64 {
+                if i < 0.0 || i >= vm.heap.typed_len(o).unwrap_or(0) as f64 {
                     return Err(vm.range_error("Invalid typed array index"));
                 }
                 let r = same_kind(vm, o, n)?;
                 copy(vm, o, 0, r, 0, n);
                 // Konwersje mogły skrócić bufor, a brakujące elementy to undefined.
-                for j in vm.typed_len(o).unwrap_or(0)..n {
+                for j in vm.heap.typed_len(o).unwrap_or(0)..n {
                     if j != i as usize {
                         let none = vm.to_raw(e, Value::UNDEFINED)?;
-                        vm.put_raw(r, j, none);
+                        vm.heap.put_raw(r, j, none);
                     }
                 }
-                vm.put_raw(r, i as usize, raw);
+                vm.heap.put_raw(r, i as usize, raw);
                 Ok(r.into())
             }),
         ],
@@ -1301,7 +1300,7 @@ fn from_base64(s: &[u16], url: bool, last: u8, max: usize) -> Decoded {
 }
 fn write_back(vm: &mut Vm, o: ObjId, (data, read, err): Decoded) -> JsResult {
     for (i, b) in data.iter().enumerate() {
-        vm.put_raw(o, i, [*b, 0, 0, 0, 0, 0, 0, 0]);
+        vm.heap.put_raw(o, i, [*b, 0, 0, 0, 0, 0, 0, 0]);
     }
     if let Some(e) = err {
         return Err(vm.error(ErrKind::Syntax, e));
@@ -1329,12 +1328,12 @@ fn data_view(vm: &mut Vm) {
         1,
         |vm, a| {
             vm.need_new(&a, "DataView")?;
-            let Some(buf) = a.at(vm, 0).as_obj().filter(|&o| vm.buf(o).is_some()) else {
+            let Some(buf) = a.at(vm, 0).as_obj().filter(|&o| vm.heap.buf(o).is_some()) else {
                 return Err(vm.type_error("First argument to DataView constructor must be an ArrayBuffer"));
             };
             let off = vm.to_index(a.at(vm, 1))?;
             not_detached(vm, buf)?;
-            let size = |vm: &Vm| vm.buf(buf).map_or((0, false), |b| (b.data.len(), b.max.is_some()));
+            let size = |vm: &Vm| vm.heap.buf(buf).map_or((0, false), |b| (b.data.len(), b.max.is_some()));
             let out = format!("Start offset {off} is outside the bounds of the buffer");
             if off > size(vm).0 {
                 return Err(vm.range_error(&out));
@@ -1365,16 +1364,16 @@ fn data_view(vm: &mut Vm) {
         &[
             ("buffer", |vm, a| {
                 let o = this_view(vm, a)?;
-                Ok(vm.view(o).map_or(Value::UNDEFINED, |t| t.buf.into()))
+                Ok(vm.heap.view(o).map_or(Value::UNDEFINED, |t| t.buf.into()))
             }),
             ("byteLength", |vm, a| {
                 let o = this_view(vm, a)?;
-                Ok(Value::num(vm.typed_len(o).unwrap_or(0) as f64))
+                Ok(Value::num(vm.heap.typed_len(o).unwrap_or(0) as f64))
             }),
             ("byteOffset", |vm, a| {
                 let o = this_view(vm, a)?;
-                let gone = vm.typed_len(o).is_none();
-                Ok(vm.view(o).filter(|_| !gone).map_or(Value::ZERO, |t| Value::num(t.offset as f64)))
+                let gone = vm.heap.typed_len(o).is_none();
+                Ok(vm.heap.view(o).filter(|_| !gone).map_or(Value::ZERO, |t| Value::num(t.offset as f64)))
             }),
         ],
     );
@@ -1397,7 +1396,7 @@ fn this_view(vm: &mut Vm, a: Args) -> JsResult<ObjId> {
     }
 }
 fn view_bytes(vm: &mut Vm, o: ObjId) -> JsResult<usize> {
-    match vm.typed_len(o) {
+    match vm.heap.typed_len(o) {
         Some(n) => Ok(n),
         None => Err(vm.type_error("Cannot perform DataView method on a detached or out-of-bounds ArrayBuffer")),
     }
@@ -1408,7 +1407,7 @@ fn view_at(vm: &mut Vm, o: ObjId, i: usize, e: Elem) -> JsResult<(ObjId, usize)>
     if i.checked_add(e.size()).is_none_or(|x| x > n) {
         return Err(vm.range_error("Offset is outside the bounds of the DataView"));
     }
-    Ok(vm.view(o).map_or((o, 0), |t| (t.buf, t.offset + i)))
+    Ok(vm.heap.view(o).map_or((o, 0), |t| (t.buf, t.offset + i)))
 }
 fn view_get(vm: &mut Vm, a: Args, e: Elem) -> JsResult {
     let o = this_view(vm, a)?;
@@ -1417,7 +1416,7 @@ fn view_get(vm: &mut Vm, a: Args, e: Elem) -> JsResult {
     let (buf, at) = view_at(vm, o, i, e)?;
     let n = e.size();
     let mut raw = [0; 8];
-    if let Some(b) = vm.buf(buf) {
+    if let Some(b) = vm.heap.buf(buf) {
         raw[..n].copy_from_slice(&b.data[at..at + n]);
     }
     if !little {
@@ -1435,7 +1434,7 @@ fn view_set(vm: &mut Vm, a: Args, e: Elem) -> JsResult {
     if !little {
         raw[..n].reverse();
     }
-    if let Some(b) = vm.buf_mut(buf) {
+    if let Some(b) = vm.heap.buf_mut(buf) {
         b.data[at..at + n].copy_from_slice(&raw[..n]);
     }
     Ok(Value::UNDEFINED)
@@ -1459,7 +1458,7 @@ fn atomics(vm: &mut Vm) {
                 let new = integer_raw(vm, e, a.at(vm, 3))?;
                 let old = atomic_raw(vm, o, i)?;
                 if old[..e.size()] == want[..e.size()] {
-                    vm.put_raw(o, i, new);
+                    vm.heap.put_raw(o, i, new);
                 }
                 Ok(vm.load(e, old))
             }),
@@ -1505,8 +1504,8 @@ fn atomics(vm: &mut Vm) {
             }),
             ("sub", 3, |vm, a| modify(vm, a, |x, y| x.wrapping_sub(y))),
             ("wait", 4, |vm, a| {
-                let view = a.at(vm, 0).as_obj().and_then(|o| vm.view(o));
-                if !view.and_then(|t| vm.buf(t.buf)).is_some_and(|b| b.shared) {
+                let view = a.at(vm, 0).as_obj().and_then(|o| vm.heap.view(o));
+                if !view.and_then(|t| vm.heap.buf(t.buf)).is_some_and(|b| b.shared) {
                     return Err(vm.type_error("Atomics.wait requires a shared typed array"));
                 }
                 let (o, i) = atomic_at(vm, a, true)?;
@@ -1562,7 +1561,7 @@ fn integer_raw(vm: &mut Vm, e: Elem, v: Value) -> JsResult<[u8; 8]> {
 fn atomic_raw(vm: &mut Vm, o: ObjId, i: usize) -> JsResult<[u8; 8]> {
     match vm.raw_at(o, i) {
         Some((_, raw)) => Ok(raw),
-        None if vm.typed_len(o).is_some() => Err(vm.range_error("Invalid atomic access index")),
+        None if vm.heap.typed_len(o).is_some() => Err(vm.range_error("Invalid atomic access index")),
         None => Err(vm.type_error("Cannot perform Atomics operation on a detached ArrayBuffer")),
     }
 }
@@ -1571,6 +1570,6 @@ fn modify(vm: &mut Vm, a: Args, f: fn(u64, u64) -> u64) -> JsResult {
     let e = elem(vm, o);
     let v = integer_raw(vm, e, a.at(vm, 2))?;
     let old = atomic_raw(vm, o, i)?;
-    vm.put_raw(o, i, f(u64::from_le_bytes(old), u64::from_le_bytes(v)).to_le_bytes());
+    vm.heap.put_raw(o, i, f(u64::from_le_bytes(old), u64::from_le_bytes(v)).to_le_bytes());
     Ok(vm.load(e, old))
 }

@@ -324,7 +324,7 @@ fn from(vm: &mut Vm, a: Args) -> JsResult {
                 };
             }
             if plain {
-                vm.array_push(o, v);
+                vm.heap.array_push(o, v);
             } else if let Err(e) = vm.create_data_or_throw(o, PropKey::index(i), v) {
                 return Err(vm.close_with(&it, e));
             }
@@ -733,7 +733,7 @@ fn push(vm: &mut Vm, a: Args) -> JsResult {
     let o = vm.to_object(a.this)?;
     if dense(vm, o) && vm.array_len(o).is_some_and(|n| n as usize + a.len() <= DENSE_MAX) {
         for i in 0..a.len() {
-            vm.array_push(o, a.at(vm, i));
+            vm.heap.array_push(o, a.at(vm, i));
         }
         return Ok(Value::num(vm.length_of(o)?));
     }

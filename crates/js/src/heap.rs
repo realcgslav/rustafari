@@ -784,6 +784,19 @@ impl Heap {
         o
     }
 
+    /// Adds an element at the end of an ordinary array, without asking its prototypes.
+    #[inline]
+    pub fn array_push(&mut self, o: ObjId, v: Value) {
+        if let Kind::Array(a) = &mut self.objs[o.0].kind {
+            let cap = a.capacity();
+            a.push(v);
+            let grown = a.capacity() - cap;
+            if grown > 0 {
+                self.charge(grown * 8);
+            }
+        }
+    }
+
     // ----- odśmiecanie -----
 
     /// Zaznacza wszystko osiągalne z `roots`, potem usuwa resztę.

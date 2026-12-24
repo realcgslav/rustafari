@@ -447,7 +447,7 @@ impl Vm {
     pub(crate) fn freeze(&mut self, o: ObjId, freeze: bool) -> JsResult<()> {
         if freeze
             && let Kind::Typed(_) = self.heap.objs[o.0].kind
-            && self.typed_len(o).unwrap_or(0) > 0
+            && self.heap.typed_len(o).unwrap_or(0) > 0
         {
             return Err(self.type_error("Cannot freeze array buffer views with elements"));
         }

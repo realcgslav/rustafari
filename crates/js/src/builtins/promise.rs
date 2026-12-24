@@ -180,7 +180,7 @@ fn combine_inner(vm: &mut Vm, c: ObjId, src: Value, cap: &Cap, what: Comb) -> Js
         let p = vm.call(resolve, c.into(), &[v])?;
         let mut args = [cap.resolve, cap.reject];
         if what != Comb::Race {
-            vm.array_push(values, Value::UNDEFINED);
+            vm.heap.array_push(values, Value::UNDEFINED);
             count(vm, left.into(), 1);
             let used = vm.heap.new_obj(ObjId::NONE, Kind::Primitive(Value::FALSE));
             let mut make = |mode: i32| -> Value {
