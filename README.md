@@ -122,9 +122,9 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
 - **Typografia:** cechy OpenType i osie fontów z CSS, kapitaliki, jednostki `ch`, `ex`, `cap` i `ic` z wymiarów fontu. Brakujące znaki rysuje ten sam font systemowy co w Chromium, dobrany według języka.
-- **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
+- **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Po odejściu ze strony jej pobrania się przerywają, a jeden powolny serwer nie zatrzymuje obrazów z innych. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
 - **Formularze:** wszystkie kontrolki HTML z wymiarami i wyglądem jak w Chromium, wysyłanie metodą GET i POST.
-- **Obrazy:** PNG, JPEG, GIF, WebP, BMP, ICO i SVG, z wyborem pliku przez `<picture>`, `srcset` i `sizes`.
+- **Obrazy:** PNG, JPEG, GIF, WebP, BMP, ICO i SVG, z wyborem pliku przez `<picture>`, `srcset` i `sizes`. Piksele powstają dopiero blisko okna i tylko w potrzebnym rozmiarze.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
 - **Silnik JavaScript:** współczesny język z modułami, klasami, `async` i generatorami, własne wyrażenia regularne, bez zależności i bez `unsafe`. Przechodzi 99,5% uruchomionych testów test262. Uruchamia m.in. lodash, prettier i kompilator TypeScriptu. **Nie jest jeszcze podpięty do stron.**
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
@@ -147,12 +147,12 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 
 | Zrzut strony 1280×800 | Rustafari | Chromium 159 |
 |---|---|---|
-| Pusta strona | **0,02 s** | 0,44 s |
-| Hacker News | **1,00 s, 11 MB** | 1,59 s, 361 MB |
-| MDN, `display` | **0,49 s, 20 MB** | 1,11 s, 403 MB |
-| Wikipedia, „Polska” | **1,65 s, 121 MB** | 3,11 s, 478 MB |
+| Pusta strona | **0,03 s** | 0,76 s |
+| Hacker News | **1,14 s, 11 MB** | 2,58 s, 366 MB |
+| MDN, `display` | **0,76 s, 20 MB** | 1,80 s, 399 MB |
+| Wikipedia, „Polska” | **2,28 s, 81 MB** | 4,08 s, 476 MB |
 
-*Mediany z 5 prób na przemian, [`tools/porownanie.py`](tools/porownanie.py): bez okna, nowy profil, JavaScript w Chromium wyłączony. Czas sandboxa Flatpaka odjęty, pamięć to szczyt PSS wszystkich procesów. Część przewagi bierze się stąd, że nie mamy jeszcze JavaScriptu na stronach ani osobnych procesów, które w Chromium izolują strony od siebie.*
+*Mediany z 5 prób na przemian, [`tools/porownanie.py`](tools/porownanie.py): bez okna, nowy profil, JavaScript w Chromium wyłączony. Czas sandboxa Flatpaka odjęty, pamięć to szczyt PSS wszystkich procesów. Komputer był w tym czasie obciążony, więc czasy obu są dłuższe niż na wolnym. Część przewagi bierze się stąd, że nie mamy jeszcze JavaScriptu na stronach ani osobnych procesów, które w Chromium izolują strony od siebie.*
 
 | Publiczny test | Stan |
 |---|---|
@@ -169,11 +169,14 @@ Jeden komputer, okno 1280×800:
 |---|---|
 | Kolejna klatka (Hacker News, MDN, Wikipedia, onet) | 0,5–3 ms |
 | Artykuł „Polska” z Wikipedii, z siecią i obrazkami | ok. 2 s |
-| Pamięć (PSS) z tym artykułem | 132 MB w oknie, 108 MB bez okna |
+| Pamięć (PSS) z tym artykułem, bez okna | 69 MB, a było 125 MB |
+| Strona główna Guardiana, bez okna | 35 MB, a było 72 MB |
+| Strona z 40 zdjęciami po 12 Mpx | 81 MB, a było 1985 MB |
+| Skok na koniec tej strony ze zdjęciami | ok. 120 ms, a było ok. 40 ms |
 | Ta sama karta po 30 s w tle | 39 MB razem z przeglądarką |
 | Zmiana wyglądu odnośnika pod myszą na tej stronie | 15–17 ms |
 
-Pomiary pamięci pochodzą sprzed dobierania krojów zapasowych. Ten artykuł zajmuje z nimi ok. 6 MB więcej, bo ma nazwy 71 języków.
+Prawdziwe okno zajmuje więcej, ale od tych zmian nie było mierzone. Wynik karty w tle jest starszy.
 
 ## Uruchomienie
 

@@ -4,7 +4,9 @@
 //! od razu wiadomo, że serwer je zamknął. Wysyła ten, kto akurat ma co wysłać.
 
 use crate::{
+    budget::Share,
     cache::{Headers, Raw},
+    cancel::Cancel,
     hpack::{Decoder, Encoder},
     http::{MAX_BODY, MAX_HEADERS, Request, TIMEOUT, find},
 };
@@ -19,8 +21,6 @@ use std::{
 /// Ile danych serwer może wysłać bez czekania na potwierdzenie: w jednej odpowiedzi i razem.
 const STREAM_WINDOW: usize = 4 << 20;
 const WINDOW: usize = 16 << 20;
-/// Niedokończone odpowiedzi jednego połączenia mogą razem zająć tyle pamięci.
-const MAX_BUFFERED: usize = 2 * MAX_BODY as usize;
 /// Największa ramka, jaką przyjmujemy i wysyłamy. Każdy serwer musi ją obsłużyć.
 const MAX_FRAME: usize = 16 << 10;
 /// Tyle ramek może mieć jeden blok nagłówków i tyle potwierdzeń może czekać na wysłanie. Chroni przed zalewaniem pustymi ramkami.
@@ -95,6 +95,10 @@ impl Fail {
         Fail::new(Again::Never, ErrorKind::InvalidData, text)
     }
 
+    fn cancelled() -> Self {
+        Fail::new(Again::Never, ErrorKind::Other, "przerwane")
+    }
+
     fn lost(text: &'static str) -> Self {
         Fail::new(Again::IfReading, ErrorKind::ConnectionAborted, text)
     }
@@ -110,6 +114,8 @@ impl From<Fail> for io::Error {
 type Broken = (u32, &'static str);
 
 struct Stream {
+    /// Udział we wspólnym limicie. Na czas żądania należy do strumienia.
+    share: Share,
     /// Budzi wątek czekający na tę odpowiedź.
     ready: Arc<Condvar>,
     head: Option<(u16, Headers)>,
@@ -169,8 +175,6 @@ struct State {
     stream_window: i64,
     send: i64,
     unread: usize,
-    /// Rozmiar treści trzymanych w `streams`.
-    buffered: usize,
     /// Pilne żądania czekające na wolne miejsce.
     urgent: usize,
     block: Option<Block>,
@@ -243,7 +247,6 @@ impl State {
             stream_window: 65_535,
             send: 65_535,
             unread: 0,
-            buffered: 0,
             urgent: 0,
             block: None,
             greeted: false,
@@ -401,8 +404,10 @@ impl State {
             Some((code::PROTOCOL, "treść przed nagłówkami"))
         } else if s.unread > STREAM_WINDOW {
             Some((code::FLOW, "serwer przekroczył okno strumienia"))
-        } else if s.body.len() + body.len() > MAX_BODY as usize || self.buffered + body.len() > MAX_BUFFERED {
+        } else if s.body.len() + body.len() > MAX_BODY as usize {
             Some((code::CANCEL, "odpowiedź jest za duża"))
+        } else if !s.share.grow(body.len(), s.head.as_ref().and_then(|h| find(&h.1, "content-length")?.trim().parse().ok())) {
+            Some((code::CANCEL, "za dużo danych naraz"))
         } else {
             None
         };
@@ -413,7 +418,6 @@ impl State {
         if !body.is_empty() {
             s.body.extend_from_slice(body);
             s.progress = Instant::now();
-            self.buffered += body.len();
         }
         if last {
             if let Err(text) = s.complete() {
@@ -639,9 +643,18 @@ impl Connection {
         self.kill(&mut self.lock(), Fail::lost("serwer zerwał połączenie"));
     }
 
-    /// Wysyła jedno żądanie i czeka na całą odpowiedź.
-    pub fn send(&self, req: &Request, headers: &Headers) -> Result<Raw, Fail> {
-        let mut s = self.slot(req.late)?;
+    /// Wysyła jedno żądanie i czeka na całą odpowiedź. Przerwane kończy tylko swój strumień.
+    pub fn send(self: &Arc<Self>, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share) -> Result<Raw, Fail> {
+        let ready = Arc::new(Condvar::new());
+        let (c, wake) = (self.clone(), ready.clone());
+        // Blokada stanu gwarantuje, że wątek już czeka albo dopiero sprawdzi, czy go przerwano.
+        // Strażnik ginie po niej, bo powstał wcześniej.
+        let _watch = cancel.watch(move || {
+            let _state = c.lock();
+            wake.notify_all();
+            c.slots.notify_all();
+        }).map_err(|_| Fail::cancelled())?;
+        let mut s = self.slot(req.late, cancel)?;
         let id = s.next;
         s.next += 2;
         let length = req.body.len().to_string();
@@ -669,8 +682,7 @@ impl Connection {
             kind = kind::CONTINUATION;
         }
         let now = Instant::now();
-        let ready = Arc::new(Condvar::new());
-        let stream = Stream { ready: ready.clone(), head: None, body: Vec::new(), end: None, send: s.stream_window, unread: 0, head_only: req.method == "HEAD", progress: now };
+        let stream = Stream { share: share.take(), ready: ready.clone(), head: None, body: Vec::new(), end: None, send: s.stream_window, unread: 0, head_only: req.method == "HEAD", progress: now };
         s.streams.insert(id, stream);
         let doubt = s.heard.elapsed() >= DOUBT;
         if doubt {
@@ -682,6 +694,10 @@ impl Connection {
             let (window, heard) = (s.send, s.heard);
             let Some(st) = s.streams.get_mut(&id) else { return Err(Fail::bad("zgubiona odpowiedź")) };
             if st.end.is_some() {
+                break;
+            }
+            if cancel.cancelled() {
+                s.reset(id, code::CANCEL, Fail::cancelled());
                 break;
             }
             let part = left.len().min(MAX_FRAME).min(st.send.min(window).max(0) as usize);
@@ -711,7 +727,7 @@ impl Connection {
             s = ready.wait_timeout(s, wait).unwrap().0;
         }
         let Some(st) = s.streams.remove(&id) else { return Err(Fail::bad("zgubiona odpowiedź")) };
-        s.buffered -= st.body.len();
+        *share = st.share;
         s.used = Instant::now();
         if !left.is_empty() && matches!(st.end, Some(Ok(()))) {
             // Serwer odpowiedział, nie czekając na resztę treści.
@@ -740,12 +756,15 @@ impl Connection {
     }
 
     /// Czeka na miejsce wśród równoczesnych żądań. Obrazy przepuszczają przodem style i fonty.
-    fn slot(&self, late: bool) -> Result<MutexGuard<'_, State>, Fail> {
+    fn slot(&self, late: bool, cancel: &Cancel) -> Result<MutexGuard<'_, State>, Fail> {
         let start = Instant::now();
         let mut s = self.lock();
         s.used = start;
         let mut waits = false;
         let result = loop {
+            if cancel.cancelled() {
+                break Err(Fail::cancelled());
+            }
             if s.dead.is_some() || s.leaving || s.next >= 1 << 31 {
                 break Err(Fail::new(Again::Safe, ErrorKind::ConnectionAborted, "połączenie zamknięte"));
             }

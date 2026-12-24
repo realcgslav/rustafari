@@ -236,6 +236,8 @@ pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, st
     let mut out = Vec::new();
     b.element(n, style, &mut out);
     tree.boxes = b.boxes;
+    // Lista rośnie dwukrotnie, a pudełka są duże.
+    tree.boxes.shrink_to_fit();
     // Numeracji, która zależy od wcześniejszych części strony, nie da się policzyć z samego fragmentu.
     if b.outside && parent.is_some() {
         return None;

@@ -3,6 +3,7 @@
 mod hit;
 mod list;
 mod path;
+mod photo;
 mod raster;
 mod scene;
 mod scroll;
@@ -12,7 +13,8 @@ mod widget;
 pub use hit::Hit;
 pub use list::{IDENTITY, Item, List, Matrix, build, css_transform, mul};
 pub use path::{Path, Point, Stroke, apply};
-pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Spread, View, invert, render};
+pub use photo::{Decode, Photo, shrink};
+pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Seen, Spread, View, invert, render};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};
 pub use scroll::{Clip, Motion, Scroll, thumb};
 pub use shape::{Rect, Shape};

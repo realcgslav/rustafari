@@ -143,6 +143,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
     b.prepare(root, (0, 0, 0), None, false, Rect::default());
     b.context(root);
+    b.list.items.shrink_to_fit();
     b.list
 }
 
