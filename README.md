@@ -80,29 +80,37 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 *The set: CSS 2, flexbox, tables and part of grid. Since 24 December every pixel has to match; before that 40 pixels could differ. Tests that need JavaScript (509) and blank images (15–17) don't count. The same engine draws the reference, so this is not a comparison with Chrome.*
 
-Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. So far we have done it in three large areas: `css-grid`, `css-counter-styles` and `css-text-decor`. In `css-break` and `css-multicol` we beat Firefox but not yet Chrome, and in `css-writing-modes` it is the other way round. In `css-counter-styles` our whole lead comes from rare numbering styles in a W3C document, which Chrome and Firefox don't build in.
+Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 87.2%, against 86.9% for Chrome and 81.2% for Firefox.** That lead over Chrome is thin and depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old rule we score 86.8%, a hair behind Chrome. The browsers' own results have no such rule at all.
+
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `filter-effects`, `css-pseudo`, `css-inline`, `css-position` and `css-text`. 3347 tests that we pass fail in Chrome or Firefox, and 1130 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **All of CSS** | 24,466 | **76.4%** | 86.9% | 81.2% |
-| `CSS2` | 6308 | 93.1% | 97.9% | 97.7% |
-| `css-grid` | 1856 | **83.7%** | 52.7% | 51.1% |
-| `css-text` | 1585 | 66.2% | 80.4% | 75.6% |
-| `css-break` | 1236 | 83.9% | 85.4% | 50.2% |
-| `css-writing-modes` | 1173 | 97.2% | 96.6% | 97.8% |
-| `css-flexbox` | 1030 | 76.4% | 98.9% | 92.0% |
-| `css-ui` | 965 | 91.3% | 98.2% | 95.9% |
-| `css-transforms` | 798 | 86.6% | 99.0% | 98.7% |
-| `css-overflow` | 773 | 27.7% | 56.3% | 41.1% |
-| `css-sizing` | 618 | 49.2% | 89.6% | 79.0% |
-| `css-backgrounds` | 584 | 82.2% | 82.4% | 94.3% |
-| `css-images` | 497 | 75.1% | 79.5% | 86.1% |
+| **All of CSS** | 24,466 | **87.2%** | 86.9% | 81.2% |
+| `CSS2` | 6,308 | 97.5% | 97.9% | 97.7% |
+| `css-grid` | 1,856 | **89.2%** | 52.7% | 51.1% |
+| `css-text` | 1,585 | 68.5% | 80.4% | 75.6% |
+| `css-break` | 1,236 | 85.0% | 85.4% | 50.2% |
+| `css-writing-modes` | 1,173 | 97.8% | 96.6% | 97.8% |
+| `css-flexbox` | 1,030 | 92.4% | 98.9% | 92.0% |
+| `css-ui` | 965 | 91.9% | 98.2% | 95.9% |
+| `css-transforms` | 798 | 89.1% | 99.0% | 98.7% |
+| `css-overflow` | 773 | **76.8%** | 56.3% | 41.1% |
+| `css-sizing` | 618 | 82.4% | 89.6% | 79.0% |
+| `css-backgrounds` | 584 | 93.8% | 82.4% | 94.3% |
+| `css-gaps` | 583 | **91.1%** | 61.6% | 8.1% |
+| `css-images` | 497 | 81.7% | 79.5% | 86.1% |
+| `css-multicol` | 474 | 96.8% | 97.9% | 81.9% |
 | `css-counter-styles` | 423 | **90.8%** | 64.3% | 61.9% |
-| `css-color` | 321 | 88.5% | 92.5% | 91.9% |
-| `css-multicol` | 474 | 96.2% | 97.9% | 81.9% |
-| `css-gaps` | 583 | 8.2% | 61.6% | 8.1% |
+| `filter-effects` | 409 | 57.2% | 91.0% | 82.4% |
+| `css-text-decor` | 339 | **92.0%** | 76.1% | 85.8% |
+| `css-color` | 321 | **94.4%** | 92.5% | 91.9% |
+| `css-pseudo` | 281 | 57.7% | 90.0% | 70.1% |
+| `css-position` | 268 | 84.7% | 98.9% | 78.0% |
+| `css-shapes` | 245 | **98.0%** | 97.6% | 90.6% |
+| `css-inline` | 196 | 50.0% | 85.2% | 58.2% |
 
-*As of 24 December 2026: the largest areas, plus `css-images` and `css-color`. Computed by [`tools/wptfyi.py`](tools/wptfyi.py). Chrome and Firefox are tested by the official WPT infrastructure, we use our own tool with the same rule: every pixel has to match unless the test itself declares a tolerance. Since scripts were connected we also run 3.5 thousand tests that need them. They used to count as failures, so 7 of that day's 15.7 points of growth come mostly from them, and the rest from columns and form controls. **Correction:** we used to report 45.3% here, but our tool allowed 40 differing pixels. Under the official rule that version scored 44.7%.*
+*As of 24 December 2026: the largest areas and the ones where we are weakest. Computed by [`tools/wptfyi.py`](tools/wptfyi.py). Chrome and Firefox are tested by the official WPT infrastructure, we use our own tool with the same rule: every pixel has to match unless the test itself declares a tolerance. Since scripts were connected we also run 3.5 thousand tests that need them. They used to count as failures, so 7 of that day's 15.7 points of growth come mostly from them, and the rest from columns and form controls. **Correction:** we used to report 45.3% here, but our tool allowed 40 differing pixels. Under the official rule that version scored 44.7%.*
 
 The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) gives the same HTML, without scripts, to us and to Chromium, then compares the position of every element to within 1 px.
 
@@ -114,7 +122,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 
 *On a long page a single error near the top shifts everything below it, hence the low number in the third column. "No error of their own" means the right size and the right position relative to the neighbours. MDN went up from 4.3% and 48.4% thanks to Shadow DOM, a `:has()` fix and widths computed from `aspect-ratio`, and partly because in the old measurement neither browser received that page's fonts. The goal is to do better than Chrome, not just the same, but first we have to catch up.*
 
-**In progress:** gaps in CSS layout (`shape-outside`, `anchor`, `css-sizing`, `css-gaps`), SVG filters and CSS masks, and speed on pages with a lot of script.
+**In progress:** SVG filters and CSS masks, and speed on pages with a lot of script.
 
 ## What works
 
@@ -125,7 +133,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Motion:** CSS transitions and animations, Web Animations and their events. A loading spinner takes 1.4% of one core (measured without a window), and a page at rest draws no frames at all. The system's reduced motion setting is respected.
 - **Text:** right-to-left and mixed text, `text-wrap: balance` and `pretty`, underlines that skip letters, text stroke, soft hyphens and custom list markers.
 - **Shadow DOM** declared in HTML: slots, `:host`, `::slotted()`, `::part()` and styles scoped to a component.
-- **Layout:** blocks, text, floats, flexbox, grid (with subgrids and `grid-lanes`), tables, columns with fragmentation (`columns`, `break-*`), positioning, vertical writing (`writing-mode`, `text-orientation`, `text-combine-upright`).
+- **Layout:** blocks, text, floats, flexbox, grid (with subgrids and `grid-lanes`), tables, columns with fragmentation (`columns`, `break-*`), positioning (with `anchor()` and `position: sticky`), text flowing around shapes (`shape-outside`), `line-clamp`, `text-box-trim`, decorated gaps (`css-gaps`), vertical writing (`writing-mode`, `text-orientation`, `text-combine-upright`).
 - **Painting on the CPU:** gradients, shadows, rounded corners, transforms.
 - **SVG and CSS masks:** inline, in `<img>` and in backgrounds, with gradients, patterns, clipping and text. Drawn by our own rasterizer, sharp at any scale.
 - **Web fonts:** TTF, OTF, WOFF and WOFF2, including variable ones. Only the fonts the text uses are downloaded, and they go away with the page.
@@ -149,7 +157,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
 - in scripts: WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
-- `::first-line`, `zoom`, `offset-path`, `object-view-box` and ordering `@font-face` by layers
+- `zoom`, `initial-letter`, `offset-path`, `object-view-box` and ordering `@font-face` by layers
 - scroll-driven animations; a smooth colour change is expensive, because it rebuilds the whole display list
 - filters, animations and `foreignObject` in SVG
 - HTTP/3
@@ -175,7 +183,7 @@ The goal is to beat Chrome and Firefox in public browser tests. Defeats are list
 
 | Public test | Status |
 |---|---|
-| [WPT](https://wpt.fyi), layout and CSS | losing: 87% of our own set, 76.4% of all of CSS |
+| [WPT](https://wpt.fyi), layout and CSS | level with Chrome: 87.2% of all of CSS, or 86.8% by our older, stricter count, against 86.9% |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
 | [test262](https://test262.fyi), the JavaScript language | 44,296 of 54,111 (81.9%), or 99.5% without the skipped ones. Most of those are `Temporal`, which we don't have |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window. Not yet compared with Chrome and Firefox |
