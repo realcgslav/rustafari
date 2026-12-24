@@ -201,7 +201,48 @@ pub(crate) fn embed(vm: &mut Vm, n: NodeId, attr: Option<&str>) -> R<()> {
     let w = world(vm);
     w.framed.set(true);
     let ready = w.host.borrow_mut().embed(n, attr);
+    if let Some(url) = w.doc(|d| own_source(d, n))
+        && (ready || matches!(attr, Some("src" | "srcdoc")))
+    {
+        let f = vm.native_fn("", 3, |vm, a| {
+            let (Some(n), url, first) = (as_node(vm, a.at(vm, 0)), a.at(vm, 1), a.at(vm, 2)) else { return Ok(Value::UNDEFINED) };
+            let url = vm.to_text(url)?;
+            if !fill(vm, n, &url)? && first == Value::TRUE {
+                crate::scripts::resource(vm, n, true)?;
+            }
+            Ok(Value::UNDEFINED)
+        });
+        let args = vec![wrap(vm, n), vm.string(url), ready.into()];
+        w.timers.borrow_mut().queue(f.into(), args);
+        return Ok(());
+    }
     if ready { crate::scripts::resource(vm, n, true) } else { Ok(()) }
+}
+
+/// Adres ramki, którego treść zna tylko skrypt: `javascript:` albo `blob:`.
+pub fn own_source(d: &Document, n: NodeId) -> Option<String> {
+    let src = d.attr(n, "src").filter(|_| (d.is_html(n, "iframe") || d.is_html(n, "frame")) && d.attr(n, "srcdoc").is_none())?.trim();
+    ["javascript:", "blob:"].iter().any(|p| src.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p))).then(|| src.to_owned())
+}
+
+/// Wstawia do ramki treść z adresu `javascript:` albo `blob:`. Zwraca, czy ramka dostała nową stronę.
+fn fill(vm: &mut Vm, n: NodeId, src: &str) -> R<bool> {
+    let w = world(vm);
+    let Some(f) = w.host.borrow().child(n) else { return Ok(false) };
+    if src.as_bytes()[0].eq_ignore_ascii_case(&b'j') {
+        let page = f.page();
+        let scripting = page.borrow().scripting();
+        if !scripting || !near(vm, &f) {
+            return Ok(false);
+        }
+        let r = inside(vm, &page).realm;
+        return vm.in_realm(r, |vm| crate::scripts::run_url(vm, &src[11..]));
+    }
+    let arg = vm.string(src);
+    let b = call_export(vm, "blobPage", &[arg])?;
+    let Some(html) = b.as_obj().and_then(|b| vm.bytes(b)).map(|b| String::from_utf8_lossy(b).into_owned()) else { return Ok(false) };
+    f.write(html, Url::parse(src), &w.host);
+    Ok(true)
 }
 
 // --- Węzły z innych stron ---

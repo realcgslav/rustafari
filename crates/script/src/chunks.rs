@@ -37,7 +37,7 @@ requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChann
 Notification Image Audio Option",
         "newPort mediaTick lastModified timeline animate"
     ),
-    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobOf base64"),
+    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobOf base64"),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
     chunk!("range.js", "Range StaticRange Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection createTreeWalker createNodeIterator"),
     chunk!(

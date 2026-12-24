@@ -93,7 +93,8 @@ pub(super) struct Frames {
 #[derive(Clone)]
 enum Source {
     Blank,
-    Text(Rc<str>),
+    /// Gotowa treść i adres strony z niej.
+    Text(Rc<str>, Box<Url>),
     Net(Box<Request>),
 }
 
@@ -104,6 +105,13 @@ struct Heir {
     site: Url,
     base: Url,
     from: Url,
+}
+
+impl Heir {
+    fn of(page: &Shared) -> Heir {
+        let p = page.borrow();
+        Heir { origin: p.origin(), site: p.site(), base: p.base().clone(), from: p.url().clone() }
+    }
 }
 
 /// Rozpoczęte przejście.
@@ -140,6 +148,8 @@ pub(super) struct Nook {
     /// Czy element dostał już `load` za bieżącą stronę.
     told: Cell<bool>,
     lazy: Cell<bool>,
+    /// Czy `load` strony nadrzędnej nie czeka na tę ramkę.
+    aside: Cell<bool>,
     /// Czy ramka pokazuje jeszcze pustą stronę, z którą powstała.
     first: Cell<bool>,
     /// Numer strony, która jest w ramce, i tej, na którą czekamy.
@@ -248,11 +258,16 @@ impl Frame for Nook {
         *self.name.borrow_mut() = name.to_owned();
     }
     fn go(&self, url: Url, replace: bool, from: &Shared) {
-        let (heir, by) = {
-            let p = from.borrow();
-            (Heir { origin: p.origin(), site: p.site(), base: p.base().clone(), from: p.url().clone() }, p.frame().map(|f| f.id()))
-        };
-        self.travel(url.into(), heir, by, replace);
+        let by = from.borrow().frame().map(|f| f.id());
+        self.travel(url.into(), Heir::of(from), by, replace);
+    }
+    fn write(&self, html: String, url: Option<Url>, from: &Shared) {
+        let heir = Heir::of(from);
+        if self.up.is_some() && !self.closed.get() {
+            let url = url.unwrap_or_else(|| self.page().borrow().url().clone());
+            self.lazy.set(false);
+            self.navigate(Source::Text(html.into(), url.into()), heir, true);
+        }
     }
     fn closed(&self) -> bool {
         self.closed.get()
@@ -284,6 +299,7 @@ impl Nook {
             closed: Cell::new(false),
             told: Cell::new(false),
             lazy: Cell::new(false),
+            aside: Cell::new(false),
             first: Cell::new(true),
             shows: Cell::new(shows),
             turn: Cell::new(0),
@@ -404,6 +420,7 @@ impl Nook {
             "file" if heir.site.scheme == "file" => Source::Net(request.into()),
             _ => return,
         };
+        self.lazy.set(false);
         self.navigate(source, heir, replace);
     }
 
@@ -562,7 +579,7 @@ impl Nook {
         if local && !self.lazy.get() {
             let wait = self.wait.take().unwrap();
             let read = match &wait.source {
-                Source::Text(s) => Read { url: about("srcdoc"), html: s.to_string(), trusted: true, modified: None },
+                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, modified: None },
                 _ => Read { url: about("blank"), html: String::new(), trusted: true, modified: None },
             };
             self.install(read, wait);
@@ -843,7 +860,7 @@ impl Page {
             _ => None,
         };
         match self.doc.tag(n)? {
-            "iframe" if attr("srcdoc").is_some() => Some(Source::Text(attr("srcdoc")?.into())),
+            "iframe" if attr("srcdoc").is_some() => Some(Source::Text(attr("srcdoc")?.into(), about("srcdoc").into())),
             "iframe" | "frame" => Some(attr("src").filter(|s| !s.trim().is_empty()).and_then(net).unwrap_or(Source::Blank)),
             tag => {
                 let href = attr(if tag == "object" { "data" } else { "src" }).filter(|s| !s.trim().is_empty())?;
@@ -859,6 +876,15 @@ impl Page {
         }
     }
 
+    /// Czy treść ramki daje skrypt: `javascript:` albo `blob:`.
+    fn scripted_source(&self, n: NodeId) -> bool {
+        rf_script::own_source(&self.doc, n).is_some()
+    }
+
+    fn lazy(&self, n: NodeId) -> bool {
+        self.rules().scripts && self.doc.is_html(n, "iframe") && self.doc.attr(n, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"))
+    }
+
     /// Element trafił do dokumentu albo zmienił się jego atrybut. Zwraca, czy pusta strona jest gotowa od razu.
     pub(super) fn embed(&mut self, n: NodeId, attr: Option<&str>) -> bool {
         let (Some(nook), Some(nest)) = (self.nook(), self.nest()) else { return false };
@@ -869,7 +895,18 @@ impl Page {
             k.rules.set(self.rules().within(get("sandbox").as_deref()));
             return false;
         }
+        if attr == Some("loading") {
+            if let Some(k) = known.filter(|k| k.lazy.get() && !self.lazy(n)) {
+                k.aside.set(false);
+                k.begin(&nest);
+            }
+            return false;
+        }
         if attr == Some("src") && self.doc.is_html(n, "iframe") && get("srcdoc").is_some() || attr.is_none() && known.is_some() {
+            return false;
+        }
+        // Treść takiego adresu wstawi skrypt, a do tego czasu zostaje poprzednia strona.
+        if known.is_some() && self.scripted_source(n) {
             return false;
         }
         let Some(source) = self.content_of(n) else {
@@ -898,6 +935,8 @@ impl Page {
         let heir = self.heir();
         let blank = matches!(source, Source::Blank);
         if let Some(k) = known {
+            k.aside.set(!blank && self.lazy(n));
+            k.lazy.set(k.aside.get() && k.zone.get() == Zone::Far);
             // Zmiana adresu, zanim strona się wczyta, nie jest krokiem użytkownika.
             k.navigate(source, heir, self.loading());
             return false;
@@ -915,7 +954,8 @@ impl Page {
         k.replace_page(page);
         k.rename(get("name").unwrap_or_default());
         k.told.set(blank);
-        k.lazy.set(!blank && self.doc.is_html(n, "iframe") && get("loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy")));
+        k.aside.set(!blank && self.lazy(n));
+        k.lazy.set(k.aside.get());
         nook.kids.borrow_mut().push((n, k.clone()));
         nest.nooks.borrow_mut().push(Rc::downgrade(&k));
         if !blank {
@@ -945,7 +985,7 @@ impl Page {
 
     /// Czy ramki, na które czeka `load` strony, są gotowe.
     pub(super) fn kids_done(&self) -> bool {
-        self.nook().is_none_or(|n| n.kids.borrow().iter().all(|(_, k)| k.told.get() || k.lazy.get()))
+        self.nook().is_none_or(|n| n.kids.borrow().iter().all(|(_, k)| k.told.get() || k.aside.get()))
     }
 
     // --- Praca ---

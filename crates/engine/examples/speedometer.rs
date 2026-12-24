@@ -1,13 +1,13 @@
-//! Zestawy Speedometera 3.1 z lokalnej kopii: `speedometer KATALOG_SPEEDOMETERA [POWTÓRZENIA] [CZĘŚĆ_NAZWY]`.
+//! Speedometer 3.1 z lokalnej kopii, bez zmian w jego kodzie:
+//! `speedometer KATALOG_SPEEDOMETERA [POWTÓRZENIA] [ZESTAW,ZESTAW | osobno]`.
 //!
-//! Oryginał wczytuje zestawy do ramki `iframe`, której jeszcze nie mamy. Tu każdy zestaw jest osobną stroną, a kroki,
-//! sposób mierzenia i wzór na wynik pochodzą z niezmienionego `benchmark-runner.mjs`. To nie jest oficjalny wynik
-//! Speedometera, tylko liczba do porównań między naszymi wersjami.
+//! Otwiera `index.html` tak jak okno przeglądarki: rysuje każdą klatkę 1280 na 800 na CPU. Wynik podaje sam Speedometer.
+//! Jeden błąd przerywa mu cały przebieg, więc `osobno` uruchamia każdy zestaw na nowej stronie i pokazuje, które nie działają.
 
 #[path = "wpt/server.rs"]
 mod server;
 
-use rf_engine::{Loader, Page};
+use rf_engine::{Frame, Glyphs, Loader, Page};
 use rf_net::Url;
 use rf_text::Fonts;
 use std::{
@@ -15,85 +15,87 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SIZE: (f32, f32) = (1280.0, 800.0);
+/// Najdłuższy czas jednego zestawu.
 const LIMIT: Duration = Duration::from_secs(120);
+const FRAME: Duration = Duration::from_millis(16);
 
-const RUN: &str = r#"
-(async () => {
-  const [{ BenchmarkRunner }, { Suites }] = await Promise.all([import('/resources/benchmark-runner.mjs'), import('/resources/tests.mjs')]);
-  class Runner extends BenchmarkRunner {
-    _appendFrame() {
-      this._frame = { contentWindow: window, contentDocument: document, set src(_) { setTimeout(() => this.onload()); } };
-    }
-    _removeFrame() {}
-  }
-  const suite = Suites.find((s) => s.name === 'NAZWA');
-  suite.disabled = false;
-  await new Runner([suite], {
-    didRunSuites: (v) => { window.__wynik = Object.entries(v.tests['NAZWA'].tests).map(([k, t]) => `${k} ${t.tests.Sync.toFixed(1)}+${t.tests.Async.toFixed(1)}`).join(', ') + '|' + v.tests['NAZWA'].total; },
-    handleError: (e) => { window.__wynik = `błąd: ${e?.stack ?? e}`; }
-  }).runMultipleIterations(1);
-})().catch((e) => { window.__wynik = `błąd: ${e?.stack ?? e}`; });
-"#;
+/// Wynik i czasy zestawów, gdy test się skończył.
+const DONE: &str = "benchmarkClient._hasResults ? [document.getElementById('result-number').textContent + ' ' + document.getElementById('confidence-number').textContent,
+  ...Object.values(benchmarkClient.metrics).filter((m) => !m.parent && m.children.length).map((m) => `${m.name.padEnd(44)} ${m.mean.toFixed(1).padStart(9)} ms`)].join('\\n') : ''";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = Path::new(&args[0]).canonicalize().expect("katalog Speedometera");
-    let repeats: usize = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(3);
-    let only = args.get(2).map(String::as_str).unwrap_or_default();
+    let repeats: usize = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(10);
     let list = std::fs::read_to_string(root.join("resources/tests.mjs")).expect("resources/tests.mjs");
-    // Pary nazwa i adres w kolejności z pliku.
-    let field = |l: &str, k: &str| l.trim().strip_prefix(k).and_then(|r| r.trim().strip_prefix('"')).and_then(|r| r.split('"').next()).map(str::to_owned);
-    let names = list.lines().filter_map(|l| field(l, "name:"));
-    let suites: Vec<(String, String)> = names.zip(list.lines().filter_map(|l| field(l, "url:"))).filter(|s| s.0.contains(only)).collect();
+    let names: Vec<&str> = list.lines().filter_map(|l| l.trim().strip_prefix("name: \"")?.split('"').next()).collect();
     let port = server::serve(root, "");
     let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-    let mut logs = Vec::new();
-    for (i, (name, url)) in suites.iter().enumerate() {
-        let mut times = Vec::new();
-        let mut detail = String::new();
-        for turn in 0..repeats {
-            match run(port, name, url, &fonts, &loader, (i * repeats + turn + 1) as u64) {
-                Ok((steps, total)) => {
-                    times.push(total);
-                    detail = steps;
+    let run = |turn: u64, suites: &str, n: usize| {
+        let query = if suites.is_empty() { String::new() } else { format!("&suites={suites}") };
+        let url = Url::parse(&format!("http://{}:{port}/index.html?startAutomatically&iterationCount={repeats}{query}", server::HOST)).unwrap();
+        let out = test(turn, &url, LIMIT * (n * repeats) as u32, &fonts, &loader);
+        loader.cancel(turn);
+        out
+    };
+    if args.get(2).is_some_and(|a| a == "osobno") {
+        let mut good = 0;
+        for (i, name) in names.iter().enumerate() {
+            match run(i as u64 + 1, name, 1) {
+                Ok(s) => {
+                    good += 1;
+                    println!("{}", s.lines().nth(1).unwrap_or_default());
                 }
-                Err(e) => {
-                    detail = e;
-                    break;
-                }
+                Err(e) => println!("{name:44} NIE DZIAŁA  {e}"),
             }
         }
-        if times.is_empty() {
-            println!("{name:44} NIE DZIAŁA  {detail}");
-            continue;
-        }
-        let mean = times.iter().sum::<f64>() / times.len() as f64;
-        println!("{name:44} {mean:9.1} ms  {detail}");
-        logs.push(mean.ln());
+        return println!("działa {good} z {}", names.len());
     }
-    let geomean = (logs.iter().sum::<f64>() / logs.len().max(1) as f64).exp();
-    println!("działa {} z {}, średnia geometryczna {geomean:.1} ms, odpowiednik wyniku {:.2}", logs.len(), suites.len(), 1000.0 / geomean);
+    match run(1, args.get(2).map_or("", String::as_str), names.len()) {
+        Ok(s) => println!("wynik {s}"),
+        Err(e) => println!("NIE DZIAŁA  {e}"),
+    }
 }
 
-fn run(port: u16, name: &str, url: &str, fonts: &Fonts, loader: &Loader, turn: u64) -> Result<(String, f64), String> {
+fn test(turn: u64, url: &Url, limit: Duration, fonts: &Fonts, loader: &Loader) -> Result<String, String> {
     let start = Instant::now();
-    let url = Url::parse(&format!("http://{}:{port}/resources/{url}", server::HOST)).unwrap();
-    let size = (800.0, 600.0);
-    let mut page = Page::load(turn, &url, size, fonts, loader).ok_or("strona się nie wczytała")?;
-    page.eval(&RUN.replace("NAZWA", name)).map_err(|e| format!("{e:?}"))?;
+    let mut page = Page::load(turn, url, SIZE, fonts, loader).ok_or("strona się nie wczytała")?;
+    let (mut glyphs, mut frame) = (Glyphs::default(), Frame { w: SIZE.0 as usize, h: SIZE.1 as usize, px: vec![] });
+    let (mut drawn, mut asked) = (start, start);
     let out = loop {
-        page.run(size, fonts, loader);
-        match page.eval("window.__wynik ?? ''") {
-            Ok(s) if !s.is_empty() => break s,
-            Err(e) => break format!("{e:?}"),
-            _ if start.elapsed() > LIMIT => break "przekroczony czas".into(),
-            _ => {}
+        while let Ok(e) = loader.events.try_recv() {
+            page.accept(e, loader);
+        }
+        let mut wait = page.work(SIZE, fonts).unwrap_or(FRAME).min(FRAME);
+        if drawn.elapsed() >= FRAME && page.ready() {
+            drawn = Instant::now();
+            if page.wants_frame() {
+                page.frame();
+            }
+            if page.outdated() {
+                page.update(SIZE, fonts, Some(loader));
+                page.paint(1.0, fonts, &mut glyphs, &mut frame, Some(loader));
+            }
+            wait = Duration::ZERO;
+        }
+        if asked.elapsed() > Duration::from_millis(500) {
+            asked = Instant::now();
+            match page.eval(DONE) {
+                Ok(s) if !s.is_empty() => break s,
+                Err(e) => break format!("błąd: {e}"),
+                _ if start.elapsed() > limit => break "przekroczony czas".into(),
+                _ => {}
+            }
+        }
+        let wait = wait.min(FRAME.saturating_sub(drawn.elapsed()));
+        if !wait.is_zero() && let Ok(e) = loader.events.recv_timeout(wait) {
+            page.accept(e, loader);
         }
     };
-    loader.cancel(turn);
-    let parsed = out.rsplit_once('|').and_then(|(s, t)| Some((s.to_owned(), t.parse().ok()?)));
-    parsed.ok_or_else(|| {
-        let console: String = page.console().iter().take(4).map(|l| format!("\n    {}", l.chars().take(300).collect::<String>())).collect();
-        format!("{}{console}", out.lines().take(3).collect::<Vec<_>>().join(" / "))
-    })
+    if out.starts_with(|c: char| c.is_ascii_digit()) {
+        return Ok(out);
+    }
+    let console: String = page.console().iter().take(6).map(|l| format!("\n    {}", l.chars().take(400).collect::<String>())).collect();
+    Err(format!("{}{console}", out.lines().next().unwrap_or_default()))
 }

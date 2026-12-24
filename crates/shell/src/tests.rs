@@ -488,3 +488,13 @@ fn plotno_rysuje_i_pilnuje_pochodzenia() {
     assert_eq!(run(&mut d, "js c.width = 100; [c.getBoundingClientRect().height, x.fillStyle, x.getImageData(0, 0, 1, 1).data[3], e.offsetWidth].join()"), "400,#000000,0,300");
     assert_eq!(run(&mut d, "js e.toDataURL().slice(0, 22) + new OffscreenCanvas(3, 4).getContext('2d').canvas.width"), "data:image/png;base64,3");
 }
+
+#[test]
+fn tresc_ramki_ze_skryptu() {
+    let (mut d, _, _) = open("/skrypty");
+    let code = "window.r = []; const f = (n, src) => { const i = document.createElement('iframe'); i.onload = () => r.push(n + ':' + i.contentDocument.body.textContent + ':' + i.contentDocument.URL.slice(0, 5) + ':' + i.contentWindow.origin.slice(0, 5)); i.src = src; document.body.append(i); return i; }; \
+        f('a', 'javascript:\"<b>x\" + parent.r.length'); f('b', 'javascript:void(parent.r.push(name + 1))'); f('c', URL.createObjectURL(new Blob(['<p>y'], { type: 'text/html' }))); \
+        const s = document.createElement('iframe'); s.sandbox = ''; s.src = 'javascript:parent.r.push(9)'; document.body.append(s); 1";
+    run(&mut d, &format!("js {code}\nwait"));
+    assert_eq!(run(&mut d, "js r.sort().join(' ')"), "1 a:x0:about:http: b::about:http: c:y:blob::http:");
+}

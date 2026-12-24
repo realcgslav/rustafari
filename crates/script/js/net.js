@@ -384,6 +384,9 @@
   /** Zawartość adresu `blob:`, którą mamy u siebie. */
   const local = (url) => { const b = url.startsWith('blob:') && $.blobs?.get(url.split('#')[0]); return b instanceof Blob ? b : null; };
 
+  /** Bajty strony spod adresu `blob:` albo `null`. */
+  const blobPage = (url) => { const b = local(url); return b && /^text\/|html|xml/.test(b.type) ? blobBytes(b) : null; };
+
   const fetch = (input, init) => new Promise((resolve, reject) => {
     const r = new Request(input, init), { signal, url } = r;
     if (signal.aborted) return reject(signal.reason);
@@ -525,5 +528,5 @@
   }
   $.brand(TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
   const files = new FileList();
-  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles: (el) => el.type === 'file' ? files : null, formData: (f, s) => new FormData(f, s), blobBytes, blobOf, base64 };
+  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles: (el) => el.type === 'file' ? files : null, formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobOf, base64 };
 })

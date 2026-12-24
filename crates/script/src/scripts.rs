@@ -511,11 +511,21 @@ fn run(vm: &mut Vm, i: Item) -> R<()> {
     Ok(())
 }
 
-/// `javascript:` w odnośniku. Wynik tekstowy zastępuje stronę tylko w starych ramkach, więc go pomijamy.
-pub(crate) fn run_url(vm: &mut Vm, code: &str) -> R<()> {
+/// Uruchamia kod z adresu `javascript:`. Wynik tekstowy zastępuje stronę w ramce. Zwraca, czy tak się stało.
+pub(crate) fn run_url(vm: &mut Vm, code: &str) -> R<bool> {
     let src = rf_net::percent_decode(code);
     let name = world(vm).host.borrow().url().to_string();
-    enter(vm, |vm| vm.eval(&String::from_utf8_lossy(&src), &name).map(drop))
+    let mut replaced = false;
+    enter(vm, |vm| {
+        let v = vm.eval(&String::from_utf8_lossy(&src), &name)?;
+        let w = world(vm);
+        let page = w.host.borrow().frame();
+        let Some(f) = page.filter(|f| v.is_string() && f.parent().is_some()) else { return Ok(()) };
+        f.write(vm.to_text(v)?, None, &w.host);
+        replaced = true;
+        Ok(())
+    })?;
+    Ok(replaced)
 }
 
 /// Atrybut `src` obrazu się zmienił. Obraz może się wczytywać, nawet gdy nie ma go w dokumencie.

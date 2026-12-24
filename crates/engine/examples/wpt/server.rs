@@ -46,7 +46,10 @@ fn talk(s: TcpStream, root: &Path, report: &str, ports: [u16; 2]) {
             }
         }
         let _ = r.read_exact(&mut vec![0; length]);
-        let file = root.join(&path);
+        let mut file = root.join(&path);
+        if file.is_dir() {
+            file.push("index.html");
+        }
         // Odnośnik symboliczny lub `..` nie może wyprowadzić poza katalog testów.
         let read = |f: &Path| f.canonicalize().ok().filter(|f| f.starts_with(root)).and_then(|f| std::fs::read(f).ok());
         let body = if path == "resources/testharnessreport.js" && !report.is_empty() { Some(report.into()) } else { read(&file).or_else(|| wrapper(&file)) };

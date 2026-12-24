@@ -28,7 +28,7 @@ mod window;
 mod world;
 
 pub use canvas::size as canvas_size;
-pub use frames::is_host;
+pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Shared, Travel, find_frame};
 pub use rf_dom::NodeId;
 pub use scripts::preload;

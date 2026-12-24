@@ -91,6 +91,8 @@ pub trait Frame {
     fn rename(&self, name: &str);
     /// Przejście, o które prosi strona `from`.
     fn go(&self, url: Url, replace: bool, from: &Shared);
+    /// Zastępuje stronę treścią od skryptu strony `from`. Bez adresu zostaje dotychczasowy.
+    fn write(&self, html: String, url: Option<Url>, from: &Shared);
     /// Czy ramkę usunięto ze strony.
     fn closed(&self) -> bool;
     fn focus(&self);
