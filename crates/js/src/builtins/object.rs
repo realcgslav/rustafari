@@ -36,7 +36,8 @@ pub(crate) fn init(vm: &mut Vm) {
         p,
         &[("hasOwnProperty", |h, this, a| {
             let (ob, k) = (&h.objs[this.as_obj()?.0], h.known_key(a.first()?.as_str()?)?);
-            matches!(ob.kind, Kind::Ordinary).then(|| h.find(ob.shape, k).is_some().into())
+            // An object may still make the names it lacks, the global one of a page does.
+            (matches!(ob.kind, Kind::Ordinary) && h.find(ob.shape, k).is_some()).then_some(Value::TRUE)
         })],
     );
     let ts = vm.method(p, &("toString", 0, |vm, a| to_string(vm, a.this)));

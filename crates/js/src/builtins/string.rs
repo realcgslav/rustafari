@@ -238,6 +238,8 @@ pub(crate) fn init(vm: &mut Vm) {
             ("slice", quick_part),
             ("startsWith", |h, this, a| sought(h, this, a).map(|(s, t)| affixed(s, t, "startsWith", None).into())),
             ("substring", quick_part),
+            ("toString", |_, this, _| this.is_string().then_some(this)),
+            ("valueOf", |_, this, _| this.is_string().then_some(this)),
         ],
     );
     // Old names point to the same function.
