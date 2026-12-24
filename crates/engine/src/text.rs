@@ -18,7 +18,7 @@ pub struct Pos {
     pub at: usize,
 }
 
-const SELECTED: Color = Color { r: 46, g: 150, b: 100, a: 110 };
+const SELECTED: Color = Color { r: 255, g: 59, b: 47, a: 90 };
 
 /// Wiersz pola: zakres bajtów i numer wiersza w układzie.
 struct Row {

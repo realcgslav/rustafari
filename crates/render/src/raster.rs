@@ -1671,6 +1671,16 @@ impl<'a> Canvas<'a> {
         if !mode.clears() && let Some(mask) = mask.take() {
             data.iter_mut().zip(mask).for_each(|(px, a)| *px = scale_px(*px, a));
         }
+        // An upright group with nothing special about it goes on in whole rows.
+        if inverse.is_none() && op.rounded.is_empty() && matches!(mode, Mix::Blend(Blend::Normal)) {
+            let k = (opacity * 255.0 + 0.5) as u32;
+            return self.rows(op, &area, |cy, x0, row| {
+                let from = (cy - y) as usize * w + (x0 - x) as usize;
+                for (px, &c) in row.iter_mut().zip(&data[from..]).filter(|p| *p.1 != 0) {
+                    over(px, if k >= 255 { c } else { scale_px(c, k) });
+                }
+            });
+        }
         self.each(op, &area, |cx, cy, clip, px| {
             let c = match inverse {
                 None => data[(cy as i32 - y) as usize * w + (cx as i32 - x) as usize],
@@ -1807,7 +1817,7 @@ impl Mask {
             for px in &mut data {
                 let c = *px;
                 // Kolor jest już przemnożony przez alfę, więc jasność także.
-                *px = if *luminance { ((c >> 16 & 255) * 13927 + (c >> 8 & 255) * 46885 + (c & 255) * 4725 + 0x8000) >> 16 } else { c >> 24 };
+                *px = if matches!(c, 0 | 0xFFFF_FFFF) { c & 255 } else if *luminance { ((c >> 16 & 255) * 13927 + (c >> 8 & 255) * 46885 + (c & 255) * 4725 + 0x8000) >> 16 } else { c >> 24 };
             }
             if let Some(below) = &total {
                 let part = |a: u32, b: u32| (a * b + 127) / 255;

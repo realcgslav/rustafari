@@ -1,0 +1,173 @@
+//! Menus: the browser's own and the ones under the right button. Most items only press a keyboard shortcut,
+//! so the menu always shows the shortcut that really works, and there is one place where each thing is done.
+
+use crate::{
+    browser::{Browser, Want},
+    popup::Kind,
+    ui,
+};
+use rf_engine::{Key, Mods, Rect, Request};
+use rf_net::Url;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Do {
+    /// A line between parts of the menu.
+    Line,
+    /// Presses the shortcut shown next to the label.
+    Keys(&'static str),
+    /// Opens in a new tab, in front or in the background.
+    Open(Url, bool),
+    Copy(String),
+    /// Closes every tab but this one.
+    CloseOthers(u64),
+    Reload(u64),
+}
+
+pub type Item = (String, Do);
+
+/// Reads a shortcut such as `Ctrl+Shift+T`.
+pub fn keys(s: &str) -> Option<(Mods, Key)> {
+    let (mut mods, mut name) = (Mods::default(), s.trim());
+    while let Some((m, rest)) = name.split_once('+').filter(|p| !p.1.is_empty()) {
+        match m {
+            "Ctrl" => mods.ctrl = true,
+            "Shift" => mods.shift = true,
+            "Alt" => mods.alt = true,
+            _ => return None,
+        }
+        name = rest;
+    }
+    let key = match name {
+        "Enter" => Key::Enter,
+        "Tab" => Key::Tab,
+        "Escape" => Key::Escape,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
+        "Left" => Key::Left,
+        "Right" => Key::Right,
+        "Up" => Key::Up,
+        "Down" => Key::Down,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "Space" => Key::Text(" ".into()),
+        // A function key keeps its capital letter, so it is never mistaken for typed text.
+        f if f.len() > 1 && f.starts_with('F') => Key::Text(f.into()),
+        c => Key::Text(c.to_lowercase()),
+    };
+    Some((mods, key))
+}
+
+fn press(label: &str, keys: &'static str) -> Item {
+    (label.into(), Do::Keys(keys))
+}
+
+fn line() -> Item {
+    (String::new(), Do::Line)
+}
+
+/// Text for a menu, cut to a length that fits.
+fn brief(s: &str) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() > 24 { s.chars().take(23).chain(['…']).collect() } else { s }
+}
+
+impl Browser {
+    /// Shows a menu with a corner at `at`, moved back into the window where it would stick out.
+    fn open_menu(&mut self, items: Vec<Item>, at: (f32, f32)) {
+        self.close_list();
+        let (top, size) = (self.top(), self.size);
+        let rows: Vec<(&str, &str)> = items.iter().map(|(label, act)| (label.as_str(), if let Do::Keys(k) = act { *k } else { "" })).collect();
+        let html = ui::menu(&rows);
+        let h = items.iter().map(|i| if i.1 == Do::Line { ui::RULE } else { ui::ITEM }).sum::<f32>() + 12.0;
+        let (w, h) = (272.0f32.min(size.0), h.min(size.1 - top));
+        let rect = Rect::new(at.0.min(size.0 - w - 8.0).max(0.0), at.1.min(size.1 - h - 8.0).max(0.0), w, h);
+        let count = items.len();
+        self.show_popup(Kind::Menu(items), count, html, rect);
+    }
+
+    pub fn main_menu(&mut self) {
+        let mut items = vec![press("New tab", "Ctrl+T"), press("New window", "Ctrl+N")];
+        if self.can_reopen() {
+            items.push(press("Reopen closed tab", "Ctrl+Shift+T"));
+        }
+        items.extend([line(), press("Bookmarks", "Ctrl+Shift+O"), press("History", "Ctrl+H"), press("Downloads", "Ctrl+J")]);
+        if self.page().is_some() {
+            items.extend([line(), press("Find on this page", "Ctrl+F"), press("Zoom in", "Ctrl++"), press("Zoom out", "Ctrl+-"), press("Actual size", "Ctrl+0")]);
+        }
+        items.extend([line(), press("Full screen", "F11"), press("Close window", "Ctrl+Q")]);
+        self.open_menu(items, (self.size.0, self.top() + 4.0));
+    }
+
+    pub fn tab_menu(&mut self, id: u64) {
+        let mut items = vec![press("New tab", "Ctrl+T")];
+        if self.can_reopen() {
+            items.push(press("Reopen closed tab", "Ctrl+Shift+T"));
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
+        let url = tab.page.as_ref().map(|p| p.url.clone());
+        if let Some(url) = url {
+            items.extend([line(), ("Reload".into(), Do::Reload(id)), ("Duplicate".into(), Do::Open(url, true))]);
+        }
+        items.extend([line(), ("Close other tabs".into(), Do::CloseOthers(id))]);
+        self.open_menu(items, self.mouse);
+    }
+
+    /// The menu of a field in the interface or on the page.
+    pub fn field_menu(&mut self) {
+        let chosen = self.focused_page().is_some_and(|p| !p.selected_text().is_empty());
+        let mut items = if chosen { vec![press("Cut", "Ctrl+X"), press("Copy", "Ctrl+C")] } else { vec![] };
+        items.extend([press("Paste", "Ctrl+V"), press("Select all", "Ctrl+A")]);
+        self.open_menu(items, self.mouse);
+    }
+
+    pub fn page_menu(&mut self) {
+        let Some(p) = self.page() else { return };
+        let (link, text, url) = (p.hovered_link(), p.selected_text(), p.url.clone());
+        let mut items = vec![];
+        if let Some(to) = link.filter(Url::is_http) {
+            items.extend([("Open link in new tab".into(), Do::Open(to.clone(), false)), ("Copy link address".into(), Do::Copy(to.to_string())), line()]);
+        }
+        if !text.trim().is_empty() {
+            items.push(press("Copy", "Ctrl+C"));
+            items.extend(ui::search(&text).map(|u| (format!("Search for “{}”", brief(&text)), Do::Open(u, true))));
+            items.push(line());
+        }
+        if self.can_go(-1) {
+            items.push(press("Back", "Alt+Left"));
+        }
+        if self.can_go(1) {
+            items.push(press("Forward", "Alt+Right"));
+        }
+        items.extend([press("Reload", "Ctrl+R"), line(), press("Select all", "Ctrl+A"), press("Bookmark this page", "Ctrl+D"), ("Copy page address".into(), Do::Copy(url.to_string()))]);
+        self.open_menu(items, self.mouse);
+    }
+
+    pub fn choose_item(&mut self, act: Do) {
+        self.close_list();
+        match act {
+            Do::Line => {}
+            Do::Keys(k) => {
+                let Some((mods, key)) = keys(k) else { return };
+                let before = std::mem::replace(&mut self.mods, mods);
+                self.key(key);
+                self.mods = before;
+            }
+            Do::Open(url, show) => {
+                let from = self.page().map(|p| p.url.clone());
+                self.new_tab(Some(Request { from, ..url.into() }), show);
+            }
+            Do::Copy(text) => {
+                self.wants.push(Want::Copy(text));
+                self.say("Copied".into());
+            }
+            Do::CloseOthers(id) => self.close_others(id),
+            Do::Reload(id) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.reload_in(i);
+                }
+            }
+        }
+    }
+}

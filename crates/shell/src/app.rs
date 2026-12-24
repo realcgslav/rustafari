@@ -1,9 +1,9 @@
-//! Okno systemowe. Tłumaczy zdarzenia winit na wejście przeglądarki i pokazuje jej obraz.
+//! The system window. Turns winit events into the browser's input and shows its picture.
 
 use crate::{
     browser::{Browser, Want},
     clipboard::Clipboard,
-    system::Dirs,
+    system::{self, Dirs},
     ui,
 };
 use rf_engine::{Cursor, Key, Loader, Mods};
@@ -19,14 +19,14 @@ use winit::{
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle},
     keyboard::{Key as WinitKey, NamedKey},
-    window::{CursorIcon, ResizeDirection, Window, WindowId},
+    window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId},
 };
 
 type Surface = softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>;
 
 struct App {
     browser: Browser,
-    // Kolejność pól jest ważna: schowek korzysta z połączenia okna, więc znika pierwszy.
+    // The order of fields matters: the clipboard uses the window's connection, so it goes first.
     clipboard: Option<Clipboard>,
     window: Option<(Surface, Rc<Window>)>,
     title: String,
@@ -43,17 +43,18 @@ const CORNER: f32 = 16.0;
 const LINE: u32 = 0x00b9_b4ab;
 
 pub fn run(start: Option<&str>) {
-    let events = EventLoop::new().expect("brak systemu okien");
+    let events = EventLoop::new().expect("no window system");
     let proxy = events.create_proxy();
     let mut browser = Browser::new(Loader::new(move || {
         let _ = proxy.send_event(());
     }), Dirs::own());
+    browser.recolor(system::dark());
     if let Some(u) = start.and_then(ui::address) {
         browser.open(u.into());
     }
     let mut app = App { browser, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None };
     if let Err(e) = events.run_app(&mut app) {
-        eprintln!("okno zakończyło się błędem: {e}");
+        eprintln!("the window failed: {e}");
     }
     app.browser.finish();
 }
@@ -77,13 +78,13 @@ impl App {
             }
         }
         window.pre_present_notify();
-        // Tylko te miejsca system okien musi przenieść na ekran.
+        // Only these places have to reach the screen.
         let side = |v: usize| NonZeroU32::new(v as u32);
         let fresh: Vec<_> = fresh.iter().filter_map(|&[x, y, w, h]| Some(softbuffer::Rect { x: x as u32, y: y as u32, width: side(w)?, height: side(h)? })).collect();
         if let Err(e) = buffer.present_with_damage(&fresh) {
-            eprintln!("nie udało się pokazać klatki: {e}");
+            eprintln!("couldn't show a frame: {e}");
         }
-        // Schowek Waylanda musi widzieć zdarzenia okna, zanim ktoś skopiuje tekst, ale może poczekać na pierwszą klatkę.
+        // The Wayland clipboard has to see the window's events before anyone copies text, but it can wait for the first frame.
         self.clipboard.get_or_insert_with(|| Clipboard::new(window));
     }
 
@@ -97,11 +98,12 @@ impl App {
     fn resized(&mut self) {
         if let Some((_, w)) = &self.window {
             let (s, k) = (w.inner_size(), w.scale_factor() as f32);
+            self.browser.fill(w.fullscreen().is_some());
             self.browser.resize((s.width as f32 / k, s.height as f32 / k), k);
         }
     }
 
-    /// Po każdym zdarzeniu: schowek, tytuł, kursor i ewentualna nowa klatka.
+    /// After every event: the clipboard, the title, the cursor and perhaps a new frame.
     fn follow(&mut self, events: &ActiveEventLoop) {
         for want in std::mem::take(&mut self.browser.wants) {
             let Some((_, window)) = &self.window else { continue };
@@ -114,6 +116,13 @@ impl App {
                 // A system that can't do one of these leaves the window as it is.
                 Want::MoveWindow => _ = window.drag_window(),
                 Want::Maximize => window.set_maximized(!window.is_maximized()),
+                Want::Fullscreen => window.set_fullscreen(window.fullscreen().is_none().then_some(Fullscreen::Borderless(None))),
+                Want::NewWindow => {
+                    let made = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+                    if let Err(e) = made {
+                        self.browser.say(format!("Couldn't open a window: {e}"));
+                    }
+                }
                 Want::WindowMenu => window.show_window_menu(LogicalPosition::new(self.browser.mouse.0, self.browser.mouse.1)),
             }
         }
@@ -204,9 +213,13 @@ fn key(e: KeyEvent, mods: Mods) -> Option<Key> {
             NamedKey::PageUp => Key::PageUp,
             NamedKey::PageDown => Key::PageDown,
             NamedKey::Space => Key::Text(" ".into()),
+            NamedKey::F3 => Key::Text("F3".into()),
+            NamedKey::F5 => Key::Text("F5".into()),
+            NamedKey::F6 => Key::Text("F6".into()),
+            NamedKey::F11 => Key::Text("F11".into()),
             _ => return None,
         },
-        // Ze skrótem liczy się litera klawisza, a nie znak sterujący, który z niego powstaje.
+        // With a shortcut the letter on the key counts, not the control character it makes.
         WinitKey::Character(c) if mods.ctrl || mods.alt => Key::Text(c.to_lowercase()),
         _ => Key::Text(e.text?.to_string()),
     })
@@ -223,10 +236,16 @@ impl ApplicationHandler for App {
             .with_min_inner_size(LogicalSize::new(360.0, 240.0))
             // The tabs and the address bar are the title bar.
             .with_decorations(false);
-        let window = Rc::new(events.create_window(attrs).expect("nie udało się utworzyć okna"));
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            // The desktop finds the icon through this name: it matches `assets/rustafari.desktop`.
+            use winit::platform::{wayland::WindowAttributesExtWayland as Wayland, x11::WindowAttributesExtX11 as X11};
+            X11::with_name(Wayland::with_name(attrs, "rustafari", ""), "rustafari", "rustafari")
+        };
+        let window = Rc::new(events.create_window(attrs).expect("couldn't create a window"));
         window.set_ime_allowed(true);
-        let context = softbuffer::Context::new(events.owned_display_handle()).expect("brak dostępu do ekranu");
-        let surface = Surface::new(&context, window.clone()).expect("brak bufora okna");
+        let context = softbuffer::Context::new(events.owned_display_handle()).expect("no access to the screen");
+        let surface = Surface::new(&context, window.clone()).expect("no window buffer");
         window.request_redraw();
         self.window = Some((surface, window));
         self.resized();
@@ -238,7 +257,7 @@ impl ApplicationHandler for App {
             a.browser.tick(now);
             a.follow(events);
         });
-        // Podczas przewijania klatki wyznacza ekran. Budzik jest zapasem, gdyby system pominął którąś.
+        // While scrolling, the screen sets the pace. The alarm is a spare, in case the system skips a frame.
         let frame = self.browser.needs_draw().then(|| now + Duration::from_millis(16));
         let next = frame.into_iter().chain(self.browser.wake_at()).min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -263,15 +282,15 @@ impl App {
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Occluded(on) => b.covered = on,
+            // The system's settings can only change while the user is somewhere else.
+            WindowEvent::Focused(true) => b.recolor(system::dark()),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
                 b.mods = Mods { ctrl: m.control_key(), shift: m.shift_key(), alt: m.alt_key() };
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if event.logical_key == WinitKey::Named(NamedKey::F5) {
-                    b.reload();
-                } else if let Some(k) = key(event, b.mods) {
+                if let Some(k) = key(event, b.mods) {
                     b.key(k);
                 }
             }

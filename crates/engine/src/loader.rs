@@ -35,6 +35,8 @@ pub enum Done {
     Decoded(Arc<Photo>),
     /// Font rozpakowany przez `decode_font`.
     Font { url: String, data: Option<Vec<u8>> },
+    /// The page's icon, small and ready to use as an address.
+    Icon(Option<String>),
     /// Odpowiedź na żądanie skryptu.
     Fetch { id: u64, reply: Result<Response, String> },
     /// Zamiast strony zaczęło się pobieranie pliku.
@@ -83,6 +85,8 @@ pub enum Job {
     Sheet { slot: u32, url: Url },
     /// Obraz i to, czy strona prosi o niego w trybie CORS.
     Image(Url, bool),
+    /// The page's icon, for the browser's tab.
+    Icon(Url),
     /// Adres i jego zapis z arkusza.
     Font(Url, String),
     /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
@@ -268,6 +272,11 @@ impl Loader {
     pub fn open(&self, page: u64, request: Request) {
         rf_net::trace(None, || format!("open {}", request.url));
         self.push(page, &request.url.clone(), &Arc::default(), Job::Document(request, true));
+    }
+
+    /// Fetches the icon of page `page`. It comes as `Done::Icon`.
+    pub fn icon(&self, page: u64, from: &Url, url: Url) {
+        self.push(page, from, &Arc::default(), Job::Icon(url));
     }
 
     /// Wybiera katalog, do którego trafiają pobrane pliki.
@@ -468,6 +477,7 @@ impl Shared {
                 }
                 return None;
             }
+            Job::Icon(url) => Done::Icon(send(Request { rank: Rank::Late, ..part(url) }).filter(|r| r.status < 400).and_then(|r| safely(|| icon(&r)))),
             Job::Decode(photo, level) => {
                 photo.get(level);
                 Done::Decoded(photo)
@@ -518,6 +528,18 @@ fn decoder(data: &[u8]) -> Option<(impl ImageDecoder, Orientation)> {
     let mut d = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?.into_decoder().ok()?;
     let turn = d.orientation().unwrap_or(Orientation::NoTransforms);
     Some((d, turn))
+}
+
+/// An icon as a `data:` address. Pictures are cut down to twice the size of a tab's icon, so a careless site costs no memory.
+fn icon(r: &Response) -> Option<String> {
+    let percent = |b: &[u8]| b.iter().map(|b| format!("%{b:02X}")).collect::<String>();
+    if rf_svg::detect(&r.body) {
+        return (r.body.len() < 32 << 10).then(|| format!("data:image/svg+xml,{}", percent(&r.body)));
+    }
+    let img = image::DynamicImage::from_decoder(decoder(&r.body)?.0).ok()?;
+    let img = if img.width().max(img.height()) > 32 { img.resize(32, 32, image::imageops::FilterType::Triangle) } else { img };
+    let (_, png) = encode("image/png", None, (img.width(), img.height()), img.into_rgba8().into_raw())?;
+    Some(format!("data:image/png,{}", percent(&png)))
 }
 
 /// Piksele pliku zmniejszone `level` razy o połowę.

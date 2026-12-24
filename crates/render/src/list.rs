@@ -408,6 +408,10 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         }
         b.canvas = Some(id);
     }
+    // A page that asks for dark colours but paints no background gets the one Chrome gives it.
+    if tree.boxes[root].style.dark && source.is_none_or(|id| color(id).a == 0) {
+        b.list.background = Color::rgb(0x12, 0x12, 0x12);
+    }
     b.list.backed = source.is_some_and(|id| color(id).a > 0) && !grouped(&tree.boxes[root].style);
     b.list.bare = b.blends && !b.list.backed;
     b.page = tree.page();

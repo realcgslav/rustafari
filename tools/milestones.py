@@ -17,7 +17,7 @@ NAMES = ["first", "parsed", "loaded"]
 def rustafari(program, url):
     with tempfile.TemporaryDirectory() as data:
         env = dict(os.environ, RUSTAFARI_TRACE="1", RUSTAFARI_DATA=data, RUSTAFARI_DOWNLOADS=data)
-        p = subprocess.run([program, "--steruj", "1280x800"], input=f"open {url}\nwait\n", text=True, capture_output=True, env=env, timeout=60)
+        p = subprocess.run([program, "--drive", "1280x800"], input=f"open {url}\nwait\n", text=True, capture_output=True, env=env, timeout=60)
     at = {}
     for line in p.stderr.splitlines():
         m = re.match(r"\s*([\d.]+)\s+(?:[\d.]+ )?\s*(open|first content|document interactive|document complete)", line)

@@ -240,6 +240,24 @@ impl Page {
             });
     }
 
+    /// Address of the icon the page asks for, or the one every server may have.
+    pub fn icon(&self) -> Option<Url> {
+        let doc = &self.doc;
+        let is = |n: NodeId, name: &str, word: &str| doc.attr(n, name).is_some_and(|v| v.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case(word)));
+        let links = || doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "link") && is(n, "rel", "icon"));
+        let best = links().find(|&n| is(n, "sizes", "32x32") || is(n, "sizes", "any")).or_else(|| links().next());
+        match best.and_then(|n| doc.attr(n, "href")) {
+            Some(href) => self.resolve(href).filter(|u| u.is_http() || u.scheme == "data" || u.scheme == self.url.scheme),
+            None => self.url.is_http().then(|| self.url.join("/favicon.ico")).flatten(),
+        }
+    }
+
+    /// The system's colours changed, so every rule that depends on them has to be checked again.
+    pub fn recolor(&mut self) {
+        (self.cascade, self.dirty) = (None, true);
+        self.each_kid(Page::recolor);
+    }
+
     /// Zbiera arkusze z dokumentu. Te, które już są, zostają na swoich miejscach w kaskadzie, a nowe się wczytują.
     fn collect(&mut self, loader: Option<&Loader>) {
         let doc = &self.doc;
@@ -493,7 +511,7 @@ impl Page {
                     self.note(rf_script::Note::Fonts);
                 }
             }
-            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Fetch { .. } => return false,
+            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Icon(_) | Done::Fetch { .. } => return false,
         }
         true
     }
@@ -695,6 +713,8 @@ impl Page {
             let key = u.to_string();
             match self.images.get(&key) {
                 Some(p) => p.clone(),
+                // A page of the interface has only the small pictures it carries.
+                None if loader.is_none() => nested(&key, fonts),
                 None => {
                     wanted.borrow_mut().push((key, u));
                     None

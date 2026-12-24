@@ -400,6 +400,8 @@ pub struct Hint {
     pub url: String,
     pub title: String,
     pub marked: bool,
+    /// The tab where the page is already open.
+    pub tab: Option<u64>,
 }
 
 /// The address without the parts nobody types.
@@ -447,7 +449,7 @@ fn hints(text: &str, marks: &[Site], past: &[Site], now: u64) -> Vec<Hint> {
     }
     let mut list: Vec<_> = best.into_values().collect();
     list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.url.cmp(&b.1.url)));
-    list.into_iter().take(7).map(|(_, s, marked)| Hint { url: s.url.clone(), title: s.title.clone(), marked }).collect()
+    list.into_iter().take(7).map(|(_, s, marked)| Hint { url: s.url.clone(), title: s.title.clone(), marked, tab: None }).collect()
 }
 
 #[cfg(test)]

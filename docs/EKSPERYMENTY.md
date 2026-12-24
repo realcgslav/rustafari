@@ -908,7 +908,7 @@ Instrukcje na klatkę po zmianach (1280×800, profil `pomiar`, `examples/ruch`):
 | kółko poza ekranem | 0,07 mln |
 | zmiana koloru tła i 300 akapitów | 45 mln |
 
-**Procesor** całej przeglądarki (`--steruj`, polecenie `watch 6`, wydanie `--release`, 60 klatek/s, procent jednego rdzenia). To tryb bez okna, więc bez kosztu przekazania klatki systemowi:
+**Procesor** całej przeglądarki (`--drive`, polecenie `watch 6`, wydanie `--release`, 60 klatek/s, procent jednego rdzenia). To tryb bez okna, więc bez kosztu przekazania klatki systemowi:
 
 | Strona | Procesor |
 |---|---|
@@ -1227,6 +1227,34 @@ Our microbenchmarks went from 821 to 754 ms. The first version, with no calls or
 **Speedometer 3.1 hardly noticed:** 0 to 4% fewer instructions in the six suites we counted. Real applications spend their time elsewhere, in the DOM, styles and layout, so that is where to look next. The run times suggested a suite 48% slower and others 18% faster. It was the computer heating up; instruction counts don't have this problem.
 
 test262: the same 215 failures as before, none new, also when collecting memory at every opportunity.
+
+## 87. The interface: one address field, tabs like the lion's locks
+
+**One field in two places.** On an empty tab the address field itself moves under the lion on the start page. Chrome and Firefox draw a second, fake field there and pass the typing on; we have one field with one logic, so there is nothing to keep in step.
+
+**One rule of looks.** Whatever is current is a solid dark pill: the active tab, the chosen suggestion, the open section. Red marks only what is alive, such as the caret or loading. Errors use a darker red, a warning sign and words, so they never depend on colour alone. Small text has a contrast of at least 4.5, apart from disabled buttons.
+
+**Dark mode** follows the system, for the interface and for pages that ask (`prefers-color-scheme`). GitHub and MDN turn dark by themselves. We read the setting at start and when the window gets focus. A change made while the window keeps focus waits for the next focus: listening to the system bus would need a dependency or a thread.
+
+**Menus press shortcuts.** A menu item presses its keyboard shortcut instead of having code of its own, so the shortcut it shows is always the one that works.
+
+| `--profile pomiar`, 1280×860 | before | after |
+|---|---:|---:|
+| Start, instructions, millions | 26 | 34 |
+| Start and two small pages, instructions, millions | 124 | 137 |
+| Memory after start (PSS), MB | 20.4 | 20.3 |
+| Peak memory at start, MB | 23.5 | 23.4 |
+| Program, KB | 26,258 | 26,493 |
+
+**The start got 8 million instructions more expensive.** That is the price of the lion. It was 13 million at first: every lock went through a mask pixel by pixel, and a fast path for whole rows won back 5 million with an identical picture.
+
+**What did not work:**
+
+- Site icons in the bar stayed blank, because interface pages load nothing. Wrapping them in SVG did not help. A page without a loader now decodes the pictures it carries in its own HTML.
+- Smooth zooming lays the page out again at every step, so it moves in steps of 5% instead of following the fingers exactly. Scaling the finished picture during the gesture would be smoother and is not done.
+- The window has square corners. Round ones need transparency, which `softbuffer` does not give us.
+
+The release build grew from 25,777 to 26,007 KB. The WPT CSS set (24,466 tests) shows no test fixed and none broken against `main`.
 
 ## Do zbadania
 

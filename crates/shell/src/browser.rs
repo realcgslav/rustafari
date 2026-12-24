@@ -7,8 +7,8 @@ use crate::{
     touchpad::Touchpad,
     ui::{self, Look},
 };
-use rf_engine::{Act, Cursor, Done, Download, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request, State};
-use rf_net::Url;
+use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request, State};
+use rf_net::{Response, Url};
 use rf_text::{Fonts, Spec};
 use std::{
     path::PathBuf,
@@ -37,7 +37,7 @@ struct Entry {
 }
 
 pub struct Tab {
-    id: u64,
+    pub id: u64,
     pub page: Option<Page>,
     /// Numer nawigacji i adres, na który czekamy.
     turn: u64,
@@ -61,6 +61,8 @@ pub struct Tab {
     loaded: Option<Instant>,
     /// Ile plików pobrała strona od ostatniego działania użytkownika.
     files: u32,
+    /// Address of the page's icon and the icon itself, once it is here.
+    icon: Option<(String, Option<String>)>,
 }
 
 impl Tab {
@@ -77,9 +79,14 @@ impl Tab {
     pub fn title(&self) -> String {
         match (&self.page, &self.pending) {
             (Some(p), _) if !p.title.is_empty() => p.title.clone(),
-            (None, None) => "Nowa karta".into(),
+            (None, None) => "New tab".into(),
             _ => self.url(),
         }
+    }
+
+    /// Nothing is open here and nothing is on its way.
+    fn blank(&self) -> bool {
+        self.page.is_none() && self.pending.is_none()
     }
 
     fn loading(&self) -> bool {
@@ -129,6 +136,8 @@ pub enum Want {
     Maximize,
     /// Show the system's window menu.
     WindowMenu,
+    Fullscreen,
+    NewWindow,
 }
 
 pub struct Browser {
@@ -145,6 +154,12 @@ pub struct Browser {
     pub size: (f32, f32),
     scale: f32,
     pub bar: Option<Overlay>,
+    /// Width that tabs keep after one is closed with the mouse, so that the next cross comes under the pointer.
+    held: Option<f32>,
+    /// The tab being dragged to another place.
+    dragged: Option<u64>,
+    /// What an empty tab shows: the logo and the address field, which moves here from the bar.
+    start: Option<Overlay>,
     find: Option<Overlay>,
     found: (usize, usize),
     query: String,
@@ -172,6 +187,9 @@ pub struct Browser {
     /// Czy obraz strony i paska jest nieaktualny.
     pub stale: [bool; 2],
     pub mouse: (f32, f32),
+    /// Whether the window fills the screen, and whether the mouse has called the bar.
+    full: bool,
+    peek: bool,
     pub mods: Mods,
     /// Ostatnie wciśnięcie: kiedy, gdzie i które z kolei.
     pub last: Option<(Instant, (f32, f32), u8)>,
@@ -186,6 +204,11 @@ pub struct Browser {
     touchpad: Touchpad,
     /// Whether the last touchpad movement moved the page, so that it may roll on.
     slid: bool,
+    /// Zooming with the touchpad that hasn't added up to a step yet.
+    stretch: f32,
+    swipe: Swipe,
+    /// The arrow shown during a swipe.
+    arrow: Option<Overlay>,
     typed: Instant,
     frame: Instant,
     pub wants: Vec<Want>,
@@ -202,6 +225,19 @@ struct Note {
     field: bool,
 }
 
+/// What a movement of two fingers turned out to be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Swipe {
+    /// Too short to tell. How far it went.
+    Unknown(f32, f32),
+    Scroll,
+    /// Going back or forward: how far the fingers went. To the left it is negative.
+    Go(f32),
+}
+
+/// How far the fingers have to go before a swipe counts, and when its arrow appears.
+const SWIPE: f32 = 110.0;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Layer {
     Bar,
@@ -210,9 +246,46 @@ enum Layer {
     Page,
 }
 
+/// Lays a finished popup over the window with round corners and a soft shadow.
+fn float(out: &mut [u32], w: usize, f: &Frame, (x0, y0): (usize, usize), k: f32, round: f32) {
+    let (reach, r) = ((20.0 * k) as i32, (round * k).min(f.h as f32 / 2.0));
+    let (half, middle) = ((f.w as f32 / 2.0, f.h as f32 / 2.0), (x0 as f32 + f.w as f32 / 2.0, y0 as f32 + f.h as f32 / 2.0));
+    // Distance from the outline of the popup, or of its shadow moved down by `drop`. It is negative inside.
+    let far = |x: i32, y: i32, drop: f32| {
+        let (dx, dy) = ((x as f32 + 0.5 - middle.0).abs() - half.0 + r, (y as f32 + 0.5 - middle.1 - drop).abs() - half.1 + r);
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
+    };
+    let mix = |a: u32, b: u32, t: f32| {
+        let t = (t * 256.0) as u32;
+        let part = |s: u32| ((a >> s & 255) * (256 - t) + (b >> s & 255) * t) >> 8 << s;
+        0xFF00_0000 | part(16) | part(8) | part(0)
+    };
+    let (dark, corner) = (if rf_css::sheet::dark() { 0.5 } else { 0.2 }, r.ceil() as i32);
+    let (left, top, right, bottom) = (x0 as i32, y0 as i32, (x0 + f.w) as i32, (y0 + f.h) as i32);
+    for y in (top - reach).max(0)..(bottom + reach).min((out.len() / w) as i32) {
+        let row = &mut out[y as usize * w..][..w];
+        let own = (top..bottom).contains(&y).then(|| &f.px[(y - top) as usize * f.w..][..f.w]);
+        // The part of the row without corners is copied whole.
+        let inset = if (top + corner..bottom - corner).contains(&y) { 0 } else { corner };
+        let solid = if own.is_some() && left + inset < right - inset { left + inset..right - inset } else { right + reach..right + reach };
+        if let Some(own) = own.filter(|_| solid.start < right) {
+            row[solid.start as usize..solid.end as usize].copy_from_slice(&own[inset as usize..f.w - inset as usize]);
+        }
+        for x in ((left - reach).max(0)..solid.start).chain(solid.end..right + reach).take_while(|&x| x < w as i32) {
+            let px = &mut row[x as usize];
+            let shade = (1.0 - far(x, y, 4.0 * k).max(0.0) / reach as f32).max(0.0);
+            *px = mix(*px, 0, dark * shade * shade);
+            let cover = (0.5 - far(x, y, 0.0)).clamp(0.0, 1.0);
+            if let Some(own) = own.filter(|_| cover > 0.0) {
+                *px = mix(*px, own[(x - left).clamp(0, f.w as i32 - 1) as usize], cover);
+            }
+        }
+    }
+}
+
 /// Whether nothing on the bar claims the point, so it belongs to the window.
 fn empty(id: Option<&str>) -> bool {
-    matches!(id, None | Some("tabs" | "bar"))
+    matches!(id, None | Some("tabs" | "bar" | "address"))
 }
 
 impl Browser {
@@ -230,6 +303,9 @@ impl Browser {
             size: (1280.0, 800.0),
             scale: 1.0,
             bar: None,
+            held: None,
+            dragged: None,
+            start: None,
             find: None,
             found: (0, 0),
             query: String::new(),
@@ -248,6 +324,8 @@ impl Browser {
             above: false,
             stale: [true; 2],
             mouse: (-1.0, -1.0),
+            full: false,
+            peek: false,
             mods: Mods::default(),
             last: None,
             grabbed: None,
@@ -256,6 +334,9 @@ impl Browser {
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
+            stretch: 1.0,
+            swipe: Swipe::Unknown(0.0, 0.0),
+            arrow: None,
             typed: Instant::now(),
             frame: Instant::now(),
             wants: vec![],
@@ -278,6 +359,20 @@ impl Browser {
         &mut self.tabs[self.at]
     }
 
+    /// The interface page that holds the address field.
+    pub fn field(&self) -> Option<&Overlay> {
+        if self.tab().blank() { self.start.as_ref() } else { self.bar.as_ref() }
+    }
+
+    fn field_mut(&mut self) -> Option<&mut Overlay> {
+        if self.tab().blank() { self.start.as_mut() } else { self.bar.as_mut() }
+    }
+
+    fn mark_field(&mut self) {
+        let bar = !self.tab().blank();
+        self.stale[usize::from(bar)] = true;
+    }
+
     pub fn page(&self) -> Option<&Page> {
         self.tab().page.as_ref()
     }
@@ -288,8 +383,11 @@ impl Browser {
         self.tabs[at].page.as_mut()
     }
 
-    /// Wysokość interfejsu nad stroną.
+    /// Height of the interface above the page.
     pub fn top(&self) -> f32 {
+        if self.full && !self.peek && self.focus != Focus::Field {
+            return 0.0;
+        }
         ui::BAR + if self.tabs.len() > 1 { ui::TABS } else { 0.0 }
     }
 
@@ -299,11 +397,29 @@ impl Browser {
         self.close_list();
     }
 
-    // --- Karty ---
+    /// Follows the system's light or dark colours, here and on every page.
+    pub fn recolor(&mut self, dark: bool) {
+        if rf_css::sheet::DARK.swap(dark, std::sync::atomic::Ordering::Relaxed) == dark {
+            return;
+        }
+        let own = [&mut self.bar, &mut self.start, &mut self.find, &mut self.status, &mut self.list, &mut self.arrow];
+        own.into_iter().flatten().map(|o| &mut o.page).chain(self.tabs.iter_mut().filter_map(|t| t.page.as_mut())).for_each(Page::recolor);
+        self.stale = [true; 2];
+    }
+
+    /// On a full screen the page gets everything, and the bar comes when the mouse touches the top or an address is typed.
+    pub fn fill(&mut self, full: bool) {
+        if self.full != full {
+            (self.full, self.peek) = (full, false);
+            self.stale = [true; 2];
+        }
+    }
+
+    // --- Tabs ---
 
     pub fn new_tab(&mut self, request: Option<Request>, show: bool) {
-        self.turn += 1;
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0 };
+        (self.turn, self.held) = (self.turn + 1, None);
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None };
         // Karta z odnośnika staje zaraz za tą, z której powstała.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
@@ -324,7 +440,7 @@ impl Browser {
         self.at = to;
         let tab = &mut self.tabs[to];
         (tab.hidden, tab.due) = (None, None);
-        self.set_focus(if self.tab().page.is_none() && self.tab().pending.is_none() { Focus::Field } else { Focus::Page });
+        self.set_focus(if self.tab().blank() { Focus::Field } else { Focus::Page });
     }
 
     /// Zamyka wszystko, co należało do widoku opuszczanej strony.
@@ -332,6 +448,7 @@ impl Browser {
         self.close_list();
         self.close_find();
         self.note = None;
+        self.start = None;
         self.stale = [true; 2];
     }
 
@@ -353,6 +470,19 @@ impl Browser {
         self.at = to;
         if same { self.stale = [true; 2] } else { self.switch(to) }
         system::trim_memory();
+    }
+
+    pub fn close_others(&mut self, id: u64) {
+        let others: Vec<u64> = self.tabs.iter().map(|t| t.id).filter(|&t| t != id).collect();
+        for other in others {
+            if let Some(i) = self.tabs.iter().position(|t| t.id == other) {
+                self.close(i);
+            }
+        }
+    }
+
+    pub fn can_reopen(&self) -> bool {
+        !self.closed.is_empty()
     }
 
     /// Usypia karty, które długo są w tle.
@@ -421,6 +551,11 @@ impl Browser {
         self.stale[1] = true;
     }
 
+    pub fn can_go(&self, step: isize) -> bool {
+        let t = self.tab();
+        t.at.checked_add_signed(step).is_some_and(|to| to < t.history.len())
+    }
+
     pub fn go(&mut self, step: isize) {
         self.go_in(self.at, step);
         self.set_focus(Focus::Page);
@@ -448,7 +583,7 @@ impl Browser {
         self.reload_in(self.at);
     }
 
-    fn reload_in(&mut self, i: usize) {
+    pub fn reload_in(&mut self, i: usize) {
         if !self.tabs[i].history.is_empty() {
             self.remember(i);
             let t = &mut self.tabs[i];
@@ -573,7 +708,7 @@ impl Browser {
             // Cleaning up a broken page may fail too.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(old)));
         }
-        (self.popup, self.list, self.find, self.bar, self.status) = (None, None, None, None, None);
+        (self.popup, self.list, self.find, self.bar, self.start, self.status) = (None, None, None, None, None, None);
         (self.grabbed, self.carried, self.focus) = (None, None, Focus::Page);
         self.stale = [true; 2];
         self.crashes.len() < 4
@@ -597,11 +732,26 @@ impl Browser {
                 }
                 continue;
             }
+            if let Done::Icon(data) = e.done {
+                if let Some((_, icon)) = self.tabs.iter_mut().find(|t| t.page.as_ref().is_some_and(|p| p.id() == e.page)).and_then(|t| t.icon.as_mut()) {
+                    (*icon, self.stale[1]) = (data, true);
+                }
+                continue;
+            }
             // Strona dostaje też wyniki dla swoich ramek.
             let Some(i) = self.tabs.iter().position(|t| t.turn == e.page || t.pending.is_none() && t.page.as_ref().is_some_and(|p| p.holds(e.page))) else { continue };
             self.working = Some(i);
             let t = &mut self.tabs[i];
             if let Some(url) = t.pending.take() {
+                // A page that couldn't be opened is replaced by an explanation with a way out.
+                let e = match e {
+                    Event { page, done: Done::Document(Err(why)) } => {
+                        let body = ui::failed(&url, &why).into_bytes().into();
+                        let headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
+                        Event { page, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
+                    }
+                    e => e,
+                };
                 let good = matches!(&e.done, Done::Document(Ok(r)) if r.status < 400);
                 let mut page = Page::from_event(e, &url, &self.loader);
                 match page.as_mut().and_then(|p| p.refresh.take()) {
@@ -801,6 +951,8 @@ impl Browser {
     // --- Fokus i pasek ---
 
     pub fn set_focus(&mut self, f: Focus) {
+        // An empty tab has nothing else to type in.
+        let f = if f == Focus::Page && self.tab().blank() { Focus::Field } else { f };
         self.focus = f;
         if f != Focus::Field && self.popup.as_ref().is_some_and(Popup::is_hints) {
             self.close_list();
@@ -819,36 +971,97 @@ impl Browser {
         self.close_list();
         self.set_focus(Focus::Field);
         self.refresh_bar();
-        if let Some(b) = &mut self.bar {
+        if let Some(b) = self.field_mut() {
             b.page.focus_on("field");
         }
     }
 
     fn refresh_bar(&mut self) {
         let t = self.tab();
-        let titles: Vec<(u64, String)> = self.tabs.iter().map(|t| (t.id, t.title())).collect();
+        let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
         let url = t.url();
         let own = t.page.is_some() && Url::parse(&url).is_some_and(|u| u.is_http() || u.scheme == "file");
         let marked = own.then(|| self.store.marked(&url));
         let t = self.tab();
+        let blank = t.blank();
         let look = Look {
+            blank,
             url: &url,
             typing: self.focus == Focus::Field,
             back: t.at > 0,
             forward: t.at + 1 < t.history.len(),
-            loading: t.loading(),
+            // Steps rather than a moving bar: an idle wait must not cost a frame.
+            loading: t.loading().then(|| if t.pending.is_some() { 0.15 } else if t.page.as_ref().is_some_and(Page::ready) { 0.7 } else { 0.4 }),
             zoom: t.zoom,
             marked,
             files: (!self.files.is_empty()).then(|| self.portion()),
-            tabs: titles.iter().map(|(id, s)| (*id, s.as_str())).collect(),
+            tabs: self.tabs.iter().zip(&titles).map(|(t, title)| ui::Tab {
+                id: t.id,
+                title,
+                icon: t.icon.as_ref().and_then(|i| i.1.as_deref()),
+                host: t.page.as_ref().map(|p| p.url.host.trim_start_matches("www.").to_owned()).unwrap_or_default(),
+                loading: t.loading(),
+                blank: t.blank(),
+            }).collect(),
             at: self.at,
+            width: self.tab_width(),
         };
         let html = ui::bar(&look);
         let rect = Rect::new(0.0, 0.0, self.size.0, self.top());
         Overlay::show(&mut self.bar, html, rect);
         let typing = self.focus == Focus::Field;
-        if let Some(b) = self.bar.as_mut().filter(|b| typing && b.page.focus().is_none()) {
+        if blank {
+            self.stale[0] |= self.start.is_none();
+            let rect = Rect::new(0.0, self.top(), self.size.0, self.size.1 - self.top());
+            Overlay::show(&mut self.start, ui::start(), rect);
+        } else {
+            self.start = None;
+        }
+        if let Some(b) = self.field_mut().filter(|b| typing && b.page.focus().is_none()) {
             b.page.focus_on("field");
+        }
+    }
+
+    fn tab_width(&self) -> f32 {
+        self.held.unwrap_or_else(|| ui::tab_width(self.tabs.len(), self.size.0))
+    }
+
+    /// Orders the icons of loaded pages. A single tab doesn't show its icon, so it doesn't pay for it.
+    fn order_icons(&mut self) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        for t in self.tabs.iter_mut().filter(|t| !t.loading()) {
+            let Some(p) = &t.page else { continue };
+            let Some(url) = p.icon() else {
+                t.icon = None;
+                continue;
+            };
+            let name = url.to_string();
+            if t.icon.as_ref().is_none_or(|i| i.0 != name) {
+                self.loader.icon(p.id(), &p.url, url);
+                // The old icon stays until the new one comes.
+                t.icon = Some((name, t.icon.take().and_then(|i| i.1)));
+            }
+        }
+    }
+
+    /// Closes a tab with the mouse.
+    fn close_here(&mut self, i: usize) {
+        let width = self.tab_width();
+        self.close(i);
+        self.held = Some(width);
+    }
+
+    /// Moves the dragged tab to the place under the mouse.
+    fn drag_tab(&mut self) {
+        let Some(from) = self.dragged.and_then(|id| self.tabs.iter().position(|t| t.id == id)) else { return };
+        let to = ((self.mouse.0 - 8.0) / (self.tab_width() + 4.0)).max(0.0) as usize;
+        let to = to.min(self.tabs.len() - 1);
+        if to != from {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            (self.at, self.stale[1]) = (to, true);
         }
     }
 
@@ -872,12 +1085,13 @@ impl Browser {
             "close" => self.close_find(),
             "star" => self.star(),
             "files" => self.toggle_panel(Section::Files),
-            "books" => self.toggle_panel(Section::Marks),
+            // The press has already closed an open menu, so the button toggles it.
+            "books" => self.main_menu(),
             _ => {
                 if let Some(i) = id.strip_prefix('x').and_then(|s| tab(s, self)) {
-                    self.close(i);
+                    self.close_here(i);
                 } else if let Some(i) = id.strip_prefix('t').and_then(|s| tab(s, self)) {
-                    if middle { self.close(i) } else if i != self.at { self.switch(i) }
+                    if middle { self.close_here(i) } else if i != self.at { self.switch(i) }
                 }
             }
         }
@@ -912,6 +1126,9 @@ impl Browser {
     // --- Powiększenie i szukanie ---
 
     fn zoom(&mut self, step: i32) {
+        if self.tab().blank() {
+            return;
+        }
         self.close_list();
         let z = self.tab().zoom;
         let to = match step {
@@ -922,6 +1139,22 @@ impl Browser {
         if let Some(to) = to {
             let t = self.tab_mut();
             t.zoom = to;
+            self.stale = [true; 2];
+        }
+    }
+
+    /// Follows fingers that zoom the page. The page is laid out again for every step, so the steps are small but not endless.
+    fn stretch(&mut self, dy: f32) {
+        if self.tab().blank() {
+            return;
+        }
+        self.stretch *= (-dy / 250.0).exp();
+        let exact = (self.tab().zoom * self.stretch).clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]);
+        let to = (exact * 20.0).round() / 20.0;
+        if (to - self.tab().zoom).abs() > 0.01 {
+            self.close_list();
+            self.stretch = exact / to;
+            self.tab_mut().zoom = to;
             self.stale = [true; 2];
         }
     }
@@ -950,8 +1183,8 @@ impl Browser {
     }
 
     fn refresh_find(&mut self) {
-        let w = 380.0_f32.min(self.size.0);
-        let rect = Rect::new((self.size.0 - w - 24.0).max(0.0), self.top(), w, 46.0);
+        let w = 400.0_f32.min(self.size.0);
+        let rect = Rect::new((self.size.0 - w - 16.0).max(0.0), self.top() + 8.0, w, 46.0);
         Overlay::show(&mut self.find, ui::find(&self.query, self.found), rect);
         self.stale[0] = true;
     }
@@ -965,7 +1198,7 @@ impl Browser {
         }
     }
 
-    // --- Mysz ---
+    // --- Mouse ---
 
     fn layer(&self) -> Layer {
         let over = |o: &Option<Overlay>| o.as_ref().is_some_and(|o| o.rect.holds(self.mouse));
@@ -985,6 +1218,7 @@ impl Browser {
         let (x, y) = self.mouse;
         let (top, zoom) = (self.top(), self.tab().zoom);
         let o = match l {
+            Layer::Page if self.tab().blank() => return self.start.as_mut().map(|o| (&mut o.page, (x, y - top))),
             Layer::Page => return self.tabs[self.at].page.as_mut().map(|p| (p, (x / zoom, (y - top) / zoom))),
             Layer::Bar => &mut self.bar,
             Layer::Find => &mut self.find,
@@ -1008,6 +1242,16 @@ impl Browser {
             return self.moved((-1.0, -1.0));
         }
         self.mouse = to;
+        self.drag_tab();
+        if self.full && self.popup.is_none() {
+            let near = (0.0..if self.peek { self.top() + 8.0 } else { 3.0 }).contains(&to.1);
+            if std::mem::replace(&mut self.peek, near) != near {
+                self.stale = [true; 2];
+            }
+        }
+        if self.held.is_some() && !(0.0..ui::TABS).contains(&to.1) {
+            (self.held, self.stale[1]) = (None, true);
+        }
         let now = self.grabbed.unwrap_or_else(|| self.layer());
         for l in [Layer::Bar, Layer::Find, Layer::List, Layer::Page] {
             if let Some((p, at)) = self.target(l)
@@ -1031,14 +1275,14 @@ impl Browser {
         let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link);
         if let Some(text) = text {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
-            let w = (self.fonts.width(&text, &spec) + 22.0).min(size.0 * 0.6).ceil();
+            let w = (self.fonts.width(&text, &spec) + 25.0).min(size.0 * 0.6).ceil();
             let field = page.filter(|_| self.note.as_ref().is_some_and(|n| n.field)).and_then(Page::focus_rect);
             let (x, y) = match field {
-                Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - 26.0)),
+                Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - 28.0)),
                 // Napis ustępuje myszy na drugą stronę okna.
-                None => (if self.mouse.0 < w + 20.0 && self.mouse.1 > size.1 - 50.0 { size.0 - w } else { 0.0 }, size.1 - 26.0),
+                None => (if self.mouse.0 < w + 30.0 && self.mouse.1 > size.1 - 60.0 { size.0 - w - 8.0 } else { 8.0 }, size.1 - 36.0),
             };
-            Overlay::show(&mut self.status, ui::bubble(&text), Rect::new(x, y, w, 26.0));
+            Overlay::show(&mut self.status, ui::bubble(&text), Rect::new(x, y, w, 28.0));
         } else {
             self.status = None;
         }
@@ -1083,8 +1327,15 @@ impl Browser {
         if l == Layer::Bar {
             let id = p.node_at(at).and_then(|n| p.id_of(n));
             let (on_field, empty) = (id == Some("field"), empty(id));
+            let tab = id.and_then(|id| id.strip_prefix('t')).and_then(|id| id.parse::<u64>().ok());
             // While an address is being typed, dragging over it selects text.
             self.carried = (!(on_field && was_typing)).then_some(self.mouse);
+            if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == tab) {
+                (self.dragged, self.carried) = (tab, None);
+                if i != self.at {
+                    self.switch(i);
+                }
+            }
             if empty && clicks == 2 {
                 self.wants.push(Want::Maximize);
             }
@@ -1093,8 +1344,11 @@ impl Browser {
                 self.refresh_bar();
             }
         }
+        let start = l == Layer::Page && self.tab().blank();
         let Some((p, at)) = self.target(l) else { return };
-        let act = p.press(at, clicks, mods);
+        // Around the field of an empty tab there is nothing to press, so typing goes on.
+        let around = start && p.node_at(at).and_then(|n| p.id_of(n)) != Some("field");
+        let act = if around { None } else { p.press(at, clicks, mods) };
         self.touchpad.stop();
         self.mark(l);
         if l == Layer::Page {
@@ -1105,18 +1359,45 @@ impl Browser {
         self.typed = now;
     }
 
-    /// The right button opens the window menu on an empty part of the bar.
+    /// The right button opens a menu for what is under it. An empty part of the bar has the window's own menu.
     pub fn press_right(&mut self) {
-        if self.layer() == Layer::Bar
-            && let Some((p, at)) = self.target(Layer::Bar)
-            && empty(p.node_at(at).and_then(|n| p.id_of(n)))
-        {
-            self.wants.push(Want::WindowMenu);
+        self.close_list();
+        self.note = None;
+        let (l, typing) = (self.layer(), self.focus == Focus::Field);
+        let Some((p, at)) = self.target(l) else { return };
+        let node = p.node_at(at);
+        let id = node.and_then(|n| p.id_of(n)).unwrap_or_default().to_owned();
+        let editable = node.is_some_and(|n| p.document().is_editable(n));
+        if editable {
+            // A click puts the caret there, but keeps the text that is already selected.
+            if !p.has_selection() {
+                self.press(false);
+                self.release(false);
+                self.last = None;
+            }
+            return self.field_menu();
+        }
+        match l {
+            Layer::Bar if empty(Some(&*id).filter(|s| !s.is_empty())) => self.wants.push(Want::WindowMenu),
+            Layer::Bar if id == "field" && !typing => {
+                self.enter_field();
+                self.field_menu();
+            }
+            Layer::Bar => {
+                if let Some(tab) = id.strip_prefix(['t', 'x']).and_then(|s| s.parse().ok()) {
+                    self.tab_menu(tab);
+                }
+            }
+            Layer::Page if !self.tab().blank() => {
+                self.set_focus(Focus::Page);
+                self.page_menu();
+            }
+            _ => {}
         }
     }
 
     pub fn release(&mut self, middle: bool) {
-        self.carried = None;
+        (self.carried, self.dragged) = (None, None);
         let Some(l) = self.grabbed.take() else { return };
         let mods = self.mods;
         let Some((p, at)) = self.target(l) else { return };
@@ -1148,7 +1429,7 @@ impl Browser {
     /// Kółko albo gładzik. `smooth` oznacza ruch, który sam jest już płynny.
     pub fn wheel(&mut self, dx: f32, dy: f32, smooth: bool) {
         if self.mods.ctrl {
-            return if dy != 0.0 { self.zoom(if dy < 0.0 { 1 } else { -1 }) };
+            return if smooth { self.stretch(dy) } else if dy != 0.0 { self.zoom(if dy < 0.0 { 1 } else { -1 }) };
         }
         let l = self.layer();
         if l == Layer::Page {
@@ -1171,12 +1452,56 @@ impl Browser {
 
     /// Fingers moved on the touchpad.
     pub fn slide(&mut self, d: (f32, f32), now: Instant) {
+        if !self.mods.ctrl && self.swiped(d) {
+            return;
+        }
         let d = if self.mods.ctrl { d } else { self.touchpad.slide(d, now) };
         self.wheel(d.0, d.1, true);
     }
 
+    /// Whether the fingers are going back or forward in history instead of scrolling. That takes a clearly sideways
+    /// movement over something that can't scroll sideways itself, so a map or a wide table never turns into leaving the page.
+    fn swiped(&mut self, d: (f32, f32)) -> bool {
+        if let Swipe::Unknown(x, y) = self.swipe {
+            let (x, y) = (x + d.0, y + d.1);
+            self.swipe = if x.hypot(y) < 6.0 {
+                Swipe::Unknown(x, y)
+            } else if x.abs() > 2.0 * y.abs()
+                && self.layer() == Layer::Page
+                && self.can_go(if x < 0.0 { -1 } else { 1 })
+                && self.target(Layer::Page).is_some_and(|(p, at)| !p.scroll_now(at, x, 0.0))
+            {
+                Swipe::Go(x)
+            } else {
+                Swipe::Scroll
+            };
+        } else if let Swipe::Go(x) = self.swipe {
+            self.swipe = Swipe::Go(x + d.0);
+        }
+        let Swipe::Go(x) = self.swipe else { return false };
+        let (back, part) = (x < 0.0, (x.abs() / SWIPE).min(1.0));
+        if self.can_go(if back { -1 } else { 1 }) {
+            let slide = 20.0 * part;
+            let rect = Rect::new(if back { slide } else { self.size.0 - 48.0 - slide }, (self.top() + self.size.1) / 2.0 - 24.0, 48.0, 48.0);
+            Overlay::show(&mut self.arrow, ui::swipe(back, part >= 1.0), rect);
+        } else {
+            self.arrow = None;
+        }
+        self.stale[0] = true;
+        true
+    }
+
     /// Fingers left the touchpad: the page rolls on if they were moving.
     pub fn lift(&mut self, now: Instant) {
+        self.stretch = 1.0;
+        if let Swipe::Go(x) = std::mem::replace(&mut self.swipe, Swipe::Unknown(0.0, 0.0)) {
+            self.arrow = None;
+            self.stale[0] = true;
+            if x.abs() >= SWIPE {
+                self.go(if x < 0.0 { -1 } else { 1 });
+            }
+            return;
+        }
         let roll = self.touchpad.lift(now);
         let (l, shift) = (self.layer(), self.mods.shift);
         if let Some(v) = roll.filter(|_| std::mem::take(&mut self.slid) && !self.mods.ctrl)
@@ -1248,7 +1573,9 @@ impl Browser {
                     }
                 }
                 ("w", _) => self.close(self.at),
-                ("l", _) => self.enter_field(),
+                ("q", _) => self.quit = self.may_quit(),
+                ("n", _) => self.wants.push(Want::NewWindow),
+                ("l" | "k", _) => self.enter_field(),
                 ("r", _) => self.reload(),
                 ("f", _) => self.open_find(),
                 ("g", _) if self.find.is_some() => self.find_step(if shift { -1 } else { 1 }),
@@ -1281,6 +1608,12 @@ impl Browser {
                 _ => return false,
             },
             Key::Text(t) if alt && t == "d" => self.enter_field(),
+            Key::Text(t) if t == "F5" => self.reload(),
+            Key::Text(t) if t == "F6" => self.enter_field(),
+            Key::Text(t) if t == "F3" => if self.find.is_some() { self.find_step(if shift { -1 } else { 1 }) } else { self.open_find() },
+            Key::Text(t) if t == "F11" => self.wants.push(Want::Fullscreen),
+            // Other function keys mean nothing, and they are not text.
+            Key::Text(t) if t.len() > 1 && t.starts_with('F') => {}
             Key::Tab if ctrl && n > 1 => self.switch((self.at + if shift { n - 1 } else { 1 }) % n),
             Key::PageDown if ctrl && n > 1 => self.switch((self.at + 1) % n),
             Key::PageUp if ctrl && n > 1 => self.switch((self.at + n - 1) % n),
@@ -1292,12 +1625,12 @@ impl Browser {
     }
 
     /// Strona, w której się pisze: pasek, szukanie albo strona z sieci.
-    fn focused_page(&mut self) -> Option<&mut Page> {
+    pub fn focused_page(&mut self) -> Option<&mut Page> {
         if self.popup.as_ref().is_some_and(Popup::types) {
             return self.list.as_mut().map(|o| &mut o.page);
         }
         match self.focus {
-            Focus::Field => self.bar.as_mut().map(|o| &mut o.page),
+            Focus::Field => self.field_mut().map(|o| &mut o.page),
             Focus::Find => self.find.as_mut().map(|o| &mut o.page),
             Focus::Page => self.page_mut(),
         }
@@ -1308,8 +1641,10 @@ impl Browser {
         if self.popup.as_ref().is_some_and(Popup::types) {
             return self.typed_popup();
         }
-        self.stale[usize::from(self.focus == Focus::Field)] = true;
-        if self.focus == Focus::Field {
+        if self.focus != Focus::Field {
+            self.stale[0] = true;
+        } else {
+            self.mark_field();
             self.refresh_hints();
         }
         if self.focus == Focus::Find
@@ -1335,24 +1670,25 @@ impl Browser {
         let mods = self.mods;
         match key {
             Key::Enter => {
-                let text = self.bar.as_ref().map(|b| b.page.text_in("field")).unwrap_or_default();
+                let text = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();
                 if let Some(u) = ui::address(&text) {
                     if mods.alt { self.new_tab(Some(u.into()), true) } else { self.open(u.into()) }
                 }
             }
+            Key::Escape if self.tab().blank() => self.leave(),
             Key::Escape => self.set_focus(Focus::Page),
             Key::Tab => {
                 self.set_focus(Focus::Page);
                 self.page_key(key);
             }
             _ => {
-                let text = |b: &Browser| b.bar.as_ref().map(|b| b.page.text_in("field"));
+                let text = |b: &Browser| b.field().map(|b| b.page.text_in("field"));
                 let old = text(self);
-                if let Some(b) = &mut self.bar {
+                if let Some(b) = self.field_mut() {
                     b.page.key(key, mods);
                 }
                 // Sam ruch kursora nie otwiera podpowiedzi.
-                if text(self) != old { self.typed_in() } else { self.stale[1] = true }
+                if text(self) != old { self.typed_in() } else { self.mark_field() }
             }
         }
     }
@@ -1423,7 +1759,7 @@ impl Browser {
     fn next_blink(&self, now: Instant) -> Option<Instant> {
         let page = match self.focus {
             _ if self.popup.as_ref().is_some_and(Popup::types) => self.list.as_ref().map(|o| &o.page),
-            Focus::Field => self.bar.as_ref().map(|o| &o.page),
+            Focus::Field => self.field().map(|o| &o.page),
             Focus::Find => self.find.as_ref().map(|o| &o.page),
             Focus::Page => self.page(),
         };
@@ -1465,10 +1801,11 @@ impl Browser {
         let n = (now - self.typed).as_millis() / BLINK.as_millis();
         let on = n >= 20 || n % 2 == 0;
         let popup = self.popup.as_ref().is_some_and(Popup::types);
-        let bar = self.focus == Focus::Field && !popup;
+        let blank = self.tab().blank();
+        let bar = self.focus == Focus::Field && !popup && !blank;
         if let Some(p) = match self.focus {
             _ if popup => self.list.as_mut().map(|o| &mut o.page),
-            Focus::Field => self.bar.as_mut().map(|o| &mut o.page),
+            Focus::Field => if blank { &mut self.start } else { &mut self.bar }.as_mut().map(|o| &mut o.page),
             Focus::Find => self.find.as_mut().map(|o| &mut o.page),
             Focus::Page => self.tabs[self.at].page.as_mut(),
         } && p.blink != on
@@ -1527,6 +1864,7 @@ impl Browser {
             self.stale[0] |= p.frame();
         }
         if self.stale[1] {
+            self.order_icons();
             self.refresh_bar();
         }
         let zoom = self.tab().zoom;
@@ -1560,7 +1898,14 @@ impl Browser {
                     rf_net::trace(Some(start), || "first content".into());
                 }
                 t.drawn = (Instant::now(), start.elapsed());
-            } else if body.px.len() != body.w * body.h || t.page.is_none() && t.pending.is_none() {
+            } else if let Some(p) = self.start.as_mut().map(|o| &mut o.page).filter(|_| t.blank()) {
+                (p.focused, p.ratio) = (self.focus == Focus::Field, k);
+                p.update(view, &self.fonts, None);
+                if p.moved_again() {
+                    p.update(view, &self.fonts, None);
+                }
+                p.paint(k, &self.fonts, &mut self.glyphs, body, None);
+            } else if body.px.len() != body.w * body.h {
                 body.blank();
             }
             let below = |list: &Vec<Patch>| list.iter().map(|&[x, y, w, h]| [x, y + top, w, h]).collect();
@@ -1570,6 +1915,7 @@ impl Browser {
             }
         }
         if std::mem::take(&mut self.stale[1])
+            && top > 0
             && let Some(o) = &mut self.bar
         {
             (bar.w, bar.h) = (w, top);
@@ -1581,7 +1927,7 @@ impl Browser {
             o.page.paint(k, &self.fonts, &mut self.glyphs, bar, None);
             fresh.iter_mut().for_each(|f| f.push([0, 0, w, top]));
         }
-        let above = [&self.status, &self.find, &self.list].iter().any(|o| o.is_some());
+        let above = [&self.arrow, &self.status, &self.find, &self.list].iter().any(|o| o.is_some());
         // Bufor okna pamięta starszą klatkę, więc trzeba w nim nadrobić także poprzednie zmiany.
         let fresh = fresh.filter(|_| !(above | std::mem::replace(&mut self.above, above)));
         let before = std::mem::replace(&mut self.before, fresh.clone());
@@ -1596,7 +1942,7 @@ impl Browser {
                 out[y * w + x..][..pw].copy_from_slice(&frame.px[own * w + x..][..pw]);
             }
         }
-        for (o, active) in [(&mut self.status, false), (&mut self.find, self.focus == Focus::Find), (&mut self.list, true)] {
+        for (o, active, round) in [(&mut self.arrow, false, 24.0), (&mut self.status, false, ui::ROUND), (&mut self.find, self.focus == Focus::Find, ui::ROUND), (&mut self.list, true, ui::ROUND)] {
             let Some(o) = o else { continue };
             o.page.focused = active;
             o.page.update((o.rect.w(), o.rect.h()), &self.fonts, None);
@@ -1607,9 +1953,7 @@ impl Browser {
                 continue;
             }
             o.page.paint(k, &self.fonts, &mut self.glyphs, &mut f, None);
-            for (y, row) in (y0..y1).zip(f.px.chunks_exact(f.w)) {
-                out[y * w + x0..y * w + x1].copy_from_slice(row);
-            }
+            float(out, w, &f, (x0, y0), k, round);
         }
         fresh
     }
@@ -1648,7 +1992,7 @@ impl Browser {
 
     /// Uruchamia kod na bieżącej stronie.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
-        self.page_mut().ok_or("nie ma strony")?.eval(code)
+        self.page_mut().ok_or("no page")?.eval(code)
     }
 
     /// Usypia wszystkie karty w tle od razu.
@@ -1660,7 +2004,7 @@ impl Browser {
     pub fn locate(&self, id: &str) -> Option<(f32, f32)> {
         let zoom = self.tab().zoom;
         let mid = |r: Rect| ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
-        for o in [&self.list, &self.find, &self.bar].into_iter().flatten() {
+        for o in [&self.list, &self.find, &self.bar, &self.start].into_iter().flatten() {
             if let Some(r) = o.page.by_id(id).and_then(|n| o.page.window_rect(n)) {
                 let (x, y) = mid(r);
                 return Some((x + o.rect.x0, y + o.rect.y0));
@@ -1677,7 +2021,7 @@ impl Browser {
         let p = self.page();
         let focus = p.and_then(|p| p.focus().map(|(n, text)| format!("{}{}", p.id_of(n).unwrap_or("?"), text.map(|t| format!("={t:?}")).unwrap_or_default())));
         format!(
-            "karta {}/{} | {} | {:?} | fokus {:?} {} | przewinięcie {:.0} | powiększenie {} | znalezione {:?} | zaznaczone {:?}",
+            "tab {}/{} | {} | {:?} | focus {:?} {} | scroll {:.0} | zoom {} | found {:?} | selected {:?}",
             self.at + 1,
             self.tabs.len(),
             t.url(),

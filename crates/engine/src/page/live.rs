@@ -284,7 +284,7 @@ impl Page {
 
     /// Uruchamia kod na stronie. Dla testów i narzędzi.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
-        self.script(|r| r.eval(code)).unwrap_or(Err("strona nie ma skryptów".into()))
+        self.script(|r| r.eval(code)).unwrap_or(Err("the page has no scripts".into()))
     }
 
     /// Komunikaty konsoli od ostatniego pytania.
