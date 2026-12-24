@@ -218,3 +218,15 @@ fn potomkowie_kontekstu_w_wierszu() {
     // Przezroczystość całego elementu obejmuje takiego potomka.
     assert_eq!(one("opacity: 0", "x"), 0xFFFFFF);
 }
+
+#[test]
+fn a_blurred_shadow_is_the_same_wherever_the_text_stands() {
+    let css = |top: i32| format!("div {{ position: absolute; left: 20px; top: {top}px; font: 20px/30px Arial; color: transparent; text-shadow: 0 1px 4px #000 }}");
+    let shadow = |top: i32| pixels("<div>&#x2014;&#x2014;", &css(top), 0.0, &(0..60).map(|y| (40, y + top as usize - 10)).collect::<Vec<_>>());
+    let whole = shadow(20);
+    assert!(whole.iter().any(|p| *p != 0xFFFFFF) && whole[0] == 0xFFFFFF);
+    assert_eq!(whole, shadow(45));
+    // Cut by the edge of the window it keeps the same pixels in the part that is left.
+    let cut = pixels("<div>&#x2014;&#x2014;", &css(-15), 0.0, &(0..30).map(|y| (40, y)).collect::<Vec<_>>());
+    assert_eq!(cut, whole[25..55]);
+}

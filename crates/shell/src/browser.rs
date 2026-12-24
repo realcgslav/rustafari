@@ -1407,9 +1407,9 @@ impl Browser {
         self.held(self.at) && (l == Layer::Page || l == Layer::List && self.popup.as_ref().is_some_and(Popup::is_of_page))
     }
 
-    /// Whether the keyboard belongs to a page whose script is running, or will after a click that is waiting for its end.
+    /// Whether the keyboard belongs to a page whose script is running.
     fn keys_wait(&self) -> bool {
-        self.held(self.at) && (self.aimed || self.focus == Focus::Page && self.popup.as_ref().is_none_or(Popup::is_of_page))
+        self.held(self.at) && self.focus == Focus::Page && self.popup.as_ref().is_none_or(Popup::is_of_page)
     }
 
     /// Repeats an action after the script, with the mouse where it was.
@@ -1495,9 +1495,18 @@ impl Browser {
 
     /// A press of the left or the middle button.
     pub fn press(&mut self, middle: bool) {
+        self.press_now(middle, false);
+    }
+
+    /// `late` is a press that had to wait for a script. The keyboard has followed it already, and may be elsewhere by now.
+    fn press_now(&mut self, middle: bool, late: bool) {
         let l = self.layer();
         if self.waits(l) && !(l == Layer::Page && self.target(l).is_some_and(|(p, at)| p.on_bar(at))) {
-            self.redo(move |b| b.press(middle));
+            // The keyboard follows the click at once. The keys after it wait as well, and shortcuts don't have to.
+            if l == Layer::Page {
+                self.set_focus(Focus::Page);
+            }
+            self.redo(move |b| b.press_now(middle, true));
             self.aimed = true;
             return;
         }
@@ -1525,7 +1534,7 @@ impl Browser {
         self.touch();
         let was_typing = self.focus == Focus::Field;
         match l {
-            Layer::Page => self.set_focus(Focus::Page),
+            Layer::Page if !late => self.set_focus(Focus::Page),
             Layer::Find => self.set_focus(Focus::Find),
             _ => {}
         }
@@ -1755,7 +1764,7 @@ impl Browser {
     // --- Klawiatura ---
 
     pub fn key(&mut self, key: Key) {
-        if self.keys_wait() && (self.aimed || !self.is_shortcut(&key)) {
+        if self.keys_wait() && !self.is_shortcut(&key) {
             return self.redo(move |b| b.key(key));
         }
         self.unpinch();
@@ -2108,7 +2117,12 @@ impl Browser {
 
     /// Gives the page's scripts their turn before a frame. Drawing itself runs none, because whoever draws holds the window.
     pub fn animate(&mut self) {
-        if !self.in_script() && self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
+        if self.in_script() {
+            return;
+        }
+        // What a click has just asked for, such as a followed link, doesn't wait for the next tick either.
+        self.run_scripts(Instant::now());
+        if self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
             self.stale[0] |= self.busy(self.at, |p, _| p.frame()).unwrap_or(false);
         }
     }

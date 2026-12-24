@@ -44,7 +44,6 @@ pub fn run(args: &[String]) {
     let (size, scale) = args.first().map_or(("1280x800", "1"), |a| a.split_once('@').unwrap_or((a, "1")));
     let num = |s: &str, d: f32| s.parse().unwrap_or(d);
     let (w, h) = size.split_once('x').unwrap_or(("1280", "800"));
-    rf_engine::on_pause(meanwhile::pause);
     let mut d = Driver::new((num(w, 1280.0), num(h, 800.0)), num(scale, 1.0), Dirs::given());
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         match d.run(&line) {
@@ -67,6 +66,7 @@ impl Driver {
     }
 
     pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
+        rf_engine::on_pause(meanwhile::pause);
         let mut browser = Browser::new(Loader::new(|| {}), dirs);
         browser.resize(size, scale);
         let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![] };
