@@ -807,6 +807,14 @@ properties! { Rare, RARE
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
         scrollbar: Scrollbar = Scrollbar::Auto, "scrollbar-width";
+        // Położenie i promienie kształtów SVG. `None` zostawia wartość atrybutowi.
+        svg_x: Option<Len> = None, "x";
+        svg_y: Option<Len> = None, "y";
+        svg_cx: Option<Len> = None, "cx";
+        svg_cy: Option<Len> = None, "cy";
+        svg_r: Option<Len> = None, "r";
+        svg_rx: Option<Len> = None, "rx";
+        svg_ry: Option<Len> = None, "ry";
         flood_color: Paint = Paint::Color(Color::BLACK), "flood-color";
         flood_opacity: f32 = 1.0, "flood-opacity";
         lighting_color: Paint = Paint::Color(Color::WHITE), "lighting-color";
@@ -1986,6 +1994,13 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "stop-color" => set!(stop_color = color::parse(c)),
         "stop-opacity" => set!(stop_opacity = alpha(c)),
         "scrollbar-width" => set!(scrollbar = kw!(Scrollbar, c)),
+        "x" => set!(svg_x = c.len().map(Some)),
+        "y" => set!(svg_y = c.len().map(Some)),
+        "cx" => set!(svg_cx = c.len().map(Some)),
+        "cy" => set!(svg_cy = c.len().map(Some)),
+        "r" => set!(svg_r = positive(c).map(Some)),
+        "rx" => set!(svg_rx = if c.keyword("auto") { Some(None) } else { positive(c).map(Some) }),
+        "ry" => set!(svg_ry = if c.keyword("auto") { Some(None) } else { positive(c).map(Some) }),
         "flood-color" => set!(flood_color = color::parse(c)),
         "flood-opacity" => set!(flood_opacity = alpha(c)),
         "lighting-color" => set!(lighting_color = color::parse(c)),

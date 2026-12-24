@@ -317,6 +317,8 @@ impl<'a> Builder<'a> {
                     self.guarded(m, |this| this.mask_content(m, &area, cx, &mut content));
                     (content, mode.unwrap_or(!self.own_style(m).rare.mask_alpha))
                 }
+                // Jedyna warstwa, której obrazu nie ma, nic nie zmienia.
+                style::Image::Url(u) if r.mask_image.as_ref().is_some_and(|l| l.len() == 1) && (self.images)(u).is_none() => continue,
                 _ => {
                     let origin = self.ref_box(nth(&r.mask_origin, i).unwrap_or(RefBox::Border), own, style, nodes, cx);
                     let whole = self.ref_box(RefBox::Border, own, style, nodes, cx);

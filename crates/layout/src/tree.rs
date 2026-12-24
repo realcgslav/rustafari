@@ -928,11 +928,16 @@ impl Builder<'_> {
             ..Style::anonymous(s, Display::Block)
         };
         let mut part = Style { position: Position::Static, z_index: None, opacity: 1.0, decoration_line: 0, ..s.clone() };
-        if s.rare.filter.is_some() || s.rare.blend != Blend::Normal || s.rare.isolate {
+        let r = &s.rare;
+        if r.filter.is_some() || r.backdrop.is_some() || r.mask_image.is_some() || r.clip_path.is_some() || r.blend != Blend::Normal || r.isolate {
             let to = Rc::make_mut(&mut whole.rare);
-            (to.filter, to.blend, to.isolate) = (s.rare.filter.clone(), s.rare.blend, s.rare.isolate);
+            (to.filter, to.blend, to.isolate) = (r.filter.clone(), r.blend, r.isolate);
+            (to.backdrop, to.clip_path, to.mask_image) = (r.backdrop.clone(), r.clip_path.clone(), r.mask_image.clone());
+            (to.mask_mode, to.mask_repeat, to.mask_position, to.mask_size) = (r.mask_mode.clone(), r.mask_repeat.clone(), r.mask_position.clone(), r.mask_size.clone());
+            (to.mask_origin, to.mask_clip, to.mask_composite) = (r.mask_origin.clone(), r.mask_clip.clone(), r.mask_composite.clone());
             let from = Rc::make_mut(&mut part.rare);
             (from.filter, from.blend, from.isolate) = (None, Blend::Normal, false);
+            (from.backdrop, from.clip_path, from.mask_image) = (None, None, None);
         }
         let block: Vec<bool> = self.view(|t| children.iter().map(|&c| t.in_flow_block(c)).collect());
         let (first, last) = (block.iter().position(|b| *b).unwrap_or(0), block.iter().rposition(|b| *b).unwrap_or(0));

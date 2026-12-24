@@ -355,7 +355,7 @@ impl<'a> Builder<'a> {
                 }
             }
             "svg" | "use" => {
-                let get = |name, axis| self.length(n, name, style, cx, axis);
+                let get = |name, axis| self.geometry(n, name, style, cx, axis);
                 let at = (get("x", 0).unwrap_or(0.0), get("y", 1).unwrap_or(0.0));
                 let (w, h) = (get("width", 0), get("height", 1));
                 if tag == "svg" {
@@ -416,7 +416,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let Some(picture) = self.href(n).and_then(self.images) else { return };
-        let get = |name, axis| self.length(n, name, style, cx, axis);
+        let get = |name, axis| self.geometry(n, name, style, cx, axis);
         let natural = picture.natural();
         let size = Natural { w: get("width", 0), h: get("height", 1), ratio: natural.ratio };
         let (w, h) = if size.w.is_none() && size.h.is_none() { natural.within((300.0, 150.0)) } else { size.within(cx.size) };
@@ -436,17 +436,27 @@ impl<'a> Builder<'a> {
         clip_to(vec![Node::Image { picture, size: own, matrix }], (w, h), place, fit.slice, out);
     }
 
+    /// Miara kształtu. Wartość z arkusza ma pierwszeństwo przed atrybutem.
+    fn geometry(&self, n: NodeId, name: &str, s: &Style, cx: &Cx, axis: usize) -> Option<f32> {
+        let r = &s.rare;
+        let own = match name {
+            "width" => if let Size::Len(l) = &s.width { Some(l) } else { None },
+            "height" => if let Size::Len(l) = &s.height { Some(l) } else { None },
+            "x" => r.svg_x.as_ref(),
+            "y" => r.svg_y.as_ref(),
+            "cx" => r.svg_cx.as_ref(),
+            "cy" => r.svg_cy.as_ref(),
+            "r" => r.svg_r.as_ref(),
+            "rx" => r.svg_rx.as_ref(),
+            "ry" => r.svg_ry.as_ref(),
+            _ => None,
+        };
+        own.map(|l| l.resolve(percent_base(cx.size, axis))).or_else(|| self.length(n, name, s, cx, axis))
+    }
+
     /// Kształt podstawowy jako ścieżka.
     fn shape(&mut self, n: NodeId, tag: &str, s: &Style, cx: &Cx) -> Option<Path> {
-        let get = |name, axis| {
-            // Rozmiar z arkusza ma pierwszeństwo przed atrybutem.
-            let own = match name {
-                "width" => &s.width,
-                "height" => &s.height,
-                _ => &Size::Auto,
-            };
-            if let Size::Len(l) = own { Some(l.resolve(percent_base(cx.size, axis))) } else { self.length(n, name, s, cx, axis) }
-        };
+        let get = |name, axis| self.geometry(n, name, s, cx, axis);
         let or0 = |name, axis| get(name, axis).unwrap_or(0.0);
         let path = match tag {
             "path" => number::path(self.attr(n, "d")?),
