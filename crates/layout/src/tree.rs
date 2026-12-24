@@ -345,6 +345,11 @@ impl Natural {
         Natural { w: self.h, h: self.w, ratio: self.ratio.map(|r| 1.0 / r) }
     }
 
+    /// The size under a `zoom`.
+    pub fn by(self, k: f32) -> Natural {
+        Natural { w: self.w.map(|w| w * k), h: self.h.map(|h| h * k), ratio: self.ratio }
+    }
+
     pub fn fixed(w: f32, h: f32) -> Natural {
         Natural { w: Some(w), h: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) }
     }
@@ -554,6 +559,7 @@ impl Builder<'_> {
     fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>) -> Id {
         let id = self.push(node, style, Kind::Replaced, vec![]);
         let natural = natural.unwrap_or(Natural::fixed(0.0, 0.0));
+        let natural = natural.by(self.boxes[id].style.rare.zoomed);
         let view = natural.w.zip(natural.h).and_then(|size| self.boxes[id].style.view_box(size));
         self.boxes[id].natural = Some(view.map_or(natural, |v| Natural::fixed(v[2], v[3])));
         id
@@ -900,7 +906,7 @@ impl Builder<'_> {
 
     fn marker(&mut self, n: NodeId, own: &Rc<Style>, which: Pseudo) -> Option<Marker> {
         let style = self.cascade.pseudo(self.doc, n, which, own, self.state).unwrap_or(own.clone());
-        let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((own.font_size, own.font_size))));
+        let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.by(own.rare.zoomed).within((own.font_size, own.font_size))));
         let kind = own.list_style_type;
         let mark = if let Some(content) = style.content.clone().filter(|_| !Rc::ptr_eq(&style, own)) {
             if *content == [Content::None] {

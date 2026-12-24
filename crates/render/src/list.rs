@@ -170,6 +170,8 @@ pub struct Tiles<'a> {
     pub attach: &'a style::List<Attach>,
     /// See [`Tiling::near`].
     pub near: bool,
+    /// `zoom` enlarges the natural size of a picture.
+    pub zoom: f32,
 }
 
 fn absolute(s: &Style) -> bool {
@@ -1382,8 +1384,9 @@ impl<'a> Builder<'a> {
     }
 
     fn enter(&mut self, id: Id) {
-        if let Some(n) = self.tree.boxes[id].node {
-            self.defs.enter(n);
+        let b = &self.tree.boxes[id];
+        if let Some(n) = b.node {
+            self.defs.enter(n, b.style.rare.zoomed);
         }
     }
 
@@ -1780,7 +1783,7 @@ impl<'a> Builder<'a> {
         {
             let area = self.shape_in(id, BgBox::Content, rect);
             let (w, h) = (area.rect.w(), area.rect.h());
-            let natural = picture.natural();
+            let natural = picture.natural().by(style.rare.zoomed);
             let (pw, ph) = natural.within((w, h));
             let view = natural.w.zip(natural.h).and_then(|size| style.view_box(size));
             let [vx, vy, iw, ih] = view.unwrap_or([0.0, 0.0, pw, ph]);
@@ -1864,7 +1867,7 @@ impl<'a> Builder<'a> {
             let (clip, shape) = local(last, which).map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
             self.inked(clip, which, owner, edge, |b, clip| b.push(clip, Draw::Fill(shape, color)));
         }
-        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach, near: Tiling::of(s).near };
+        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach, near: Tiling::of(s).near, zoom: r.zoomed };
         let (loose, unfixed) = (Tiles { attach: &None, ..tiles }, self.unfixed.contains(&owner.0));
         for (i, image) in images.iter().enumerate().rev() {
             let which = nth(&r.bg_clip, i).unwrap_or(BgBox::Border);
@@ -2041,7 +2044,7 @@ impl<'a> Builder<'a> {
         if cut.is_none() && !masked(s) {
             return None;
         }
-        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None, near: Tiling::of(s).near };
+        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None, near: Tiling::of(s).near, zoom: r.zoomed };
         let (start, mut layers) = (self.list.items.len(), Vec::new());
         // Rysunek z dokumentu zaczyna się w rogu pudełka, a jego miary są w pikselach CSS.
         let drawing = |b: &mut Self, picture| b.push(0, Draw::Image { shape: (*whole).into(), tile: *whole, tiling: Tiling::default(), picture });
@@ -2084,7 +2087,7 @@ impl<'a> Builder<'a> {
         };
         let fixed = nth(tiles.attach, i) == Some(Attach::Fixed);
         let area = if fixed { Rect::new(0.0, 0.0, self.tree.viewport.0, self.tree.viewport.1) } else { area };
-        let natural = picture.as_ref().map(Picture::natural).unwrap_or_default();
+        let natural = picture.as_ref().map(Picture::natural).unwrap_or_default().by(tiles.zoom);
         let Some((tile, tiling)) = tiles.place(i, &natural, &area) else { return };
         let tiling = Tiling { fixed, ..tiling };
         let draw = match (picture, image) {

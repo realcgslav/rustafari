@@ -939,7 +939,7 @@ impl Host for Stage {
             None => p.inside(id),
         };
         let stuck = if b.style.position == rf_css::style::Position::Sticky { list.glue(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(id))) } else { (0.0, 0.0) };
-        Some(Metrics { rect, stuck, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline })
+        Some(Metrics { rect, stuck, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline, zoom: b.style.rare.zoomed })
     }
 
     fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]> {
@@ -980,7 +980,7 @@ impl Host for Stage {
         } else if let Some(v) = ["grid-template-columns", "grid-template-rows"].iter().position(|g| *g == name).filter(|_| !now).and_then(|axis| p.grid_tracks(n, axis)) {
             return Some(v);
         } else if let Some(v) = p.used(n, name, &style).filter(|_| !now) {
-            return Some(rf_css::px(v));
+            return Some(rf_css::px(v / style.rare.zoomed));
         } else if name == "display" && (now || p.box_id(n).is_none()) && style.display != Display::None {
             // Ukryty przodek nie zmienia `display` elementu poza dziećmi elastycznych pudełek.
             let parent = p.doc.flat_parent(n).filter(|&q| p.doc.element_name(q).is_some()).and_then(|q| if now { p.style_now(q) } else { p.style_of(q) });

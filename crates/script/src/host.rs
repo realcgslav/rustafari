@@ -36,6 +36,26 @@ pub struct Metrics {
     pub scroll: (f32, f32),
     pub content: (f32, f32),
     pub inline: bool,
+    /// The `zoom` in effect. The lengths above include it, and scripts see them without it.
+    pub zoom: f32,
+}
+
+impl Metrics {
+    /// How many screen lengths make one length the element sees.
+    pub fn scale(&self) -> f32 {
+        if self.zoom > 0.0 { self.zoom } else { 1.0 }
+    }
+
+    /// Lengths as the element sees them. Its place stays in the units of the page.
+    pub fn own(mut self) -> Metrics {
+        let k = self.scale();
+        if k != 1.0 {
+            self.rect[2..].iter_mut().chain(&mut self.border).chain(&mut self.padding).for_each(|v| *v /= k);
+            self.scroll = (self.scroll.0 / k, self.scroll.1 / k);
+            self.content = (self.content.0 / k, self.content.1 / k);
+        }
+        self
+    }
 }
 
 /// Żądanie do sieci. Zasady pochodzenia sprawdza strona skryptowa jeszcze przed wysłaniem.

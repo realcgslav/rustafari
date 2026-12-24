@@ -596,6 +596,11 @@ macro_rules! properties {
                 Some(())
             }
 
+            /// The same style with every length `k` times larger, except for plain `f32` fields.
+            fn grown(&self, k: f32) -> $style {
+                $style { $($if: self.$if.grown(k),)* $($rf: self.$rf.grown(k),)* $($ef: self.$ef.clone(),)* }
+            }
+
             fn same(&self, name: &str, o: &$style) -> bool {
                 match name {
                     $($in => self.$if == o.$if,)*
@@ -850,6 +855,8 @@ properties! { Rare, RARE
         /// Pod tekstem zamiast nad nim, a w kolumnie z lewej zamiast z prawej. `None` to `auto`, zależne od języka.
         emphasis_position: Option<(bool, bool)> = Some((false, false)), "text-emphasis-position";
         ruby_under: bool = false, "ruby-position";
+        /// The product of `zoom` on the element and all its ancestors. Lengths in the style already include it.
+        zoomed: f32 = 1.0, "zoomed";
         /// Ile cyfr z rzędu składa się w jeden znak kolumny. Największa wartość to cały tekst elementu.
         text_combine: u8 = 0, "text-combine-upright";
     }
@@ -869,6 +876,7 @@ properties! { Rare, RARE
         blend: Blend = Blend::Normal, "mix-blend-mode";
         isolate: bool = false, "isolation";
         clip_path: Option<Rc<ClipPath>> = None, "clip-path";
+        zoom: f32 = 1.0, "zoom";
         /// Insets of the part of a picture that stands in for the whole.
         view_box: Option<Rc<[Len; 4]>> = None, "object-view-box";
         shape_outside: Option<Rc<Outside>> = None, "shape-outside";
@@ -1096,6 +1104,47 @@ impl Style {
         s == *o
     }
 
+    /// The style under a `zoom` that is `k` times larger.
+    pub fn magnified(&self, k: f32) -> Style {
+        let mut s = self.grown(k);
+        for v in [
+            &mut s.font_size, &mut s.letter_spacing, &mut s.word_spacing, &mut s.border_spacing.0, &mut s.border_spacing.1, &mut s.outline_width, &mut s.outline_offset,
+            &mut s.border_top_width, &mut s.border_right_width, &mut s.border_bottom_width, &mut s.border_left_width,
+        ] {
+            *v *= k;
+        }
+        s.clip.iter_mut().flatten().flatten().for_each(|v| *v *= k);
+        let mut r = s.rare.grown(k);
+        (r.text_stroke, r.zoomed, r.clip_margin.1) = (r.text_stroke * k, r.zoomed * k, r.clip_margin.1 * k);
+        if r.tab_size.1 {
+            r.tab_size.0 *= k;
+        }
+        for v in [&mut r.underline_offset, &mut r.column_width, &mut r.column_height, &mut r.perspective] {
+            *v = v.map(|v| v * k);
+        }
+        for rule in [&mut r.column_rule_width, &mut r.row_rule_width] {
+            *rule = rule.as_ref().map(|l| l.iter().map(|run| Run { times: run.times, values: run.values.iter().map(|v| v * k).collect() }).collect());
+        }
+        s.rare = Rc::new(r);
+        s
+    }
+
+    /// The only initial lengths other than zero that do not inherit.
+    pub(crate) fn initial_lines(&mut self) {
+        let medium = whole_line(3.0 * self.rare.zoomed);
+        (self.border_top_width, self.border_right_width, self.border_bottom_width, self.border_left_width, self.outline_width) = (medium, medium, medium, medium, medium);
+    }
+
+    /// Initial values under a `zoom`.
+    pub(crate) fn initial(zoom: f32) -> Style {
+        let mut s = Style::default();
+        if zoom != 1.0 {
+            s = s.magnified(zoom);
+            s.initial_lines();
+        }
+        s
+    }
+
     /// Czy dzieci dostają od obu stylów te same wartości dziedziczone.
     pub fn passes_same(&self, o: &Style) -> bool {
         self.same_inherited(o) && (Rc::ptr_eq(&self.rare, &o.rare) || self.rare.same_inherited(&o.rare)) && (Rc::ptr_eq(&self.vars, &o.vars) || self.vars == o.vars)
@@ -1186,7 +1235,7 @@ impl Style {
             let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), (r.position_anchor.clone(), r.item), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
             let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached, r.view_box.clone());
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
-            (r.variation_settings.clone(), r.variant_caps.clone(), (r.optical_sizing, r.size_adjust), r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
+            (r.variation_settings.clone(), r.variant_caps.clone(), (r.optical_sizing, r.size_adjust, r.zoomed), r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
         };
         s == *o && rare(self) == rare(o)
     }
@@ -1380,7 +1429,7 @@ pub struct Context<'a> {
 /// Kolejność stosowania właściwości. Od wcześniejszych zależy znaczenie wartości w późniejszych.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Step {
-    /// Kierunek pisma, od którego zależą nazwy logiczne, i ciemny wariant kolorów.
+    /// Kierunek pisma, od którego zależą nazwy logiczne, ciemny wariant kolorów i `zoom`.
     Mode,
     /// Font i kolor tekstu, czyli `em`, `ch` i `currentColor`.
     Font,
@@ -1394,7 +1443,7 @@ impl Step {
 
     pub fn of(name: &str) -> Step {
         match name {
-            "direction" | "writing-mode" | "-webkit-writing-mode" | "text-orientation" | "color-scheme" => Step::Mode,
+            "direction" | "writing-mode" | "-webkit-writing-mode" | "text-orientation" | "color-scheme" | "zoom" => Step::Mode,
             "color" => Step::Font,
             "line-height" => Step::Line,
             n if n.starts_with("font") => Step::Font,
@@ -1476,7 +1525,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     let word = value.trim();
     let wide = ["inherit", "initial", "unset", "revert", "revert-layer"].iter().find(|w| w.eq_ignore_ascii_case(word));
     if let Some(&wide) = wide {
-        let initial = Style::default();
+        let initial = Style::initial(cx.units.zoom);
         let mut set = |n: &'static str| {
             let inherited = longhand(n).is_some_and(|l| l.1);
             let from = if wide == "inherit" || wide != "initial" && inherited { cx.parent } else { &initial };
@@ -2216,6 +2265,12 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mix-blend-mode" => set!(blend = kw!(Blend, c)),
         "isolation" => set!(isolate = c.one_of(&[("auto", false), ("isolate", true)])),
         "clip-path" => set!(clip_path = clip_path(c)),
+        "zoom" => set!(zoom = if c.keyword("normal") || c.keyword("reset") {
+            Some(1.0)
+        } else {
+            // Old pages write zero for no change.
+            c.number().or_else(|| c.percent()).filter(|v| *v >= 0.0).map(|v| if v == 0.0 { 1.0 } else { v })
+        }),
         "object-view-box" => set!(view_box = if c.keyword("none") {
             Some(None)
         } else if let Figure::Inset(sides, _) = figure(c)? {
@@ -2549,9 +2604,13 @@ fn spacing(c: &mut Cur) -> Option<f32> {
 }
 
 pub(crate) fn line_width(c: &mut Cur) -> Option<f32> {
-    let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).or_else(|| positive_px(c))?;
-    // Cienkie linie nie znikają: Chrome zaokrągla w dół, ale nie poniżej piksela.
-    Some(if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() })
+    let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).map(|w| w * c.units.zoom).or_else(|| positive_px(c))?;
+    Some(whole_line(w))
+}
+
+/// Thin lines do not disappear: Chrome rounds down, but not below a pixel.
+fn whole_line(w: f32) -> f32 {
+    if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() }
 }
 
 /// Grubość, styl i kolor w dowolnej kolejności.
@@ -2572,7 +2631,7 @@ pub(crate) fn line(c: &mut Cur) -> Option<(f32, BorderStyle, Paint)> {
             return None;
         }
     }
-    Some((w.unwrap_or(3.0), st.unwrap_or(BorderStyle::None), col.unwrap_or(Paint::Current)))
+    Some((w.unwrap_or_else(|| whole_line(3.0 * c.units.zoom)), st.unwrap_or(BorderStyle::None), col.unwrap_or(Paint::Current)))
 }
 
 fn families(c: &mut Cur) -> Option<Vec<Box<str>>> {
@@ -2608,7 +2667,7 @@ fn font_size(c: &mut Cur, parent: &Style) -> Option<(f32, bool)> {
         ("xx-small", 9.0), ("x-small", 10.0), ("small", 13.0), ("medium", 16.0), ("large", 18.0), ("x-large", 24.0),
         ("xx-large", 32.0), ("xxx-large", 48.0),
     ]) {
-        return Some((v, false));
+        return Some((v * c.units.zoom, false));
     }
     if let Some(v) = c.one_of(&[("smaller", size / 1.2), ("larger", size * 1.2)]) {
         return Some((v, parent.absolute_size));
@@ -3045,7 +3104,7 @@ fn figure(c: &mut Cur) -> Option<Figure> {
             let points = a.split_commas().into_iter().map(|mut p| Some((p.len()?, p.len()?)).filter(|_| p.done())).collect::<Option<Vec<_>>>()?;
             return Some(Figure::Polygon { even_odd, points: points.into() });
         }
-        "path" => Figure::Path { css: false, even_odd: rule(a), steps: figure::path(&a.string()?)? },
+        "path" => Figure::Path { css: false, even_odd: rule(a), steps: figure::path(&a.string()?)?.grown(a.units.zoom) },
         "shape" => {
             let even_odd = a.one_of(&[("nonzero", false), ("evenodd", true)]).unwrap_or(false);
             return Some(Figure::Path { css: true, even_odd, steps: figure::shape(a)? });

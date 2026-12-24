@@ -184,6 +184,12 @@ fn align(a: Align) -> String {
 impl Style {
     /// Wartość obliczona właściwości albo `None`, gdy jej nie znamy. Skróty składają się ze swoich części.
     pub fn css(&self, name: &str) -> Option<String> {
+        if self.rare.zoomed != 1.0 {
+            // Scripts see lengths as the page wrote them.
+            let mut s = self.magnified(1.0 / self.rare.zoomed);
+            Rc::make_mut(&mut s.rare).zoomed = 1.0;
+            return s.css(name);
+        }
         let s = self;
         let physical = physical_name(name, s);
         let name = physical.as_deref().unwrap_or(name);
@@ -716,7 +722,7 @@ impl Style {
             "box-decoration-break" | "-webkit-box-decoration-break" => kw(s.rare.decoration_clone, "clone", "slice"),
             "column-height" => s.rare.column_height.map_or("auto".into(), px),
             "background-blend-mode" => list(&s.rare.bg_blend, |b| word(Blend::TABLE, *b), "normal"),
-            "zoom" => "1".into(),
+            "zoom" => number(s.rare.zoom),
             "writing-mode" => word(WritingMode::TABLE, s.writing_mode),
             "text-orientation" => word(TextOrientation::TABLE, s.rare.text_orientation),
             "unicode-bidi" => word(UnicodeBidi::TABLE, s.rare.unicode_bidi),

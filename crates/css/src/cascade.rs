@@ -15,7 +15,7 @@ use crate::{
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     borrow::Cow,
     collections::HashSet,
     hash::{Hash, Hasher},
@@ -895,10 +895,14 @@ impl Cascade {
         let mut shorthand = 0;
         let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(&unescape(d.name)))).collect();
         let wide = decls.iter().any(|d| d.name.eq_ignore_ascii_case("all"));
+        let (origin, zoomed) = (parent, OnceCell::new());
+        let mut parent = parent;
         for step in Step::ALL {
             let em = if step <= Step::Font { parent.font_size } else { s.font_size };
             let current = if step <= Step::Font { parent.color } else { s.color };
-            let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, ..Units::new(em) };
+            let mut units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, zoom: s.rare.zoomed, ..Units::new(em) };
+            let bigger = s.rare.zoomed / self.top.rare.zoomed;
+            units.rem *= bigger;
             let mut cx = Context { units, parent, step: Some(step) };
             // Skrót `font` podaje też wysokość wiersza, a ta liczy się od ostatecznej wielkości pisma.
             let again = Some(shorthand).filter(|&i| step == Step::Line && decls.get(i).is_some_and(|d| d.name.eq_ignore_ascii_case("font") && d.value.contains('/')));
@@ -932,7 +936,7 @@ impl Cascade {
                 {
                     self.measured.set(true);
                     cx.units.font = Some(measure(if step <= Step::Font { parent } else { &s }));
-                    cx.units.root_font = Some(measure(&self.top));
+                    cx.units.root_font = Some(measure(&self.top).by(bigger));
                 }
                 let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
                 let end = match value.as_deref().unwrap_or_default().trim() {
@@ -942,7 +946,7 @@ impl Cascade {
                 };
                 if let Some(end) = end {
                     let at = bases.iter().position(|b| b.0 == end).unwrap_or_else(|| {
-                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, here)));
+                        bases.push((end, self.apply_all(&decls[..end], own.min(end), origin, container, here)));
                         bases.len() - 1
                     });
                     style::apply(&mut s, name, "inherit", &Context { units, parent: &bases[at].1, step: Some(step) });
@@ -962,7 +966,20 @@ impl Cascade {
                 }
             }
             match step {
-                Step::Mode if s.dark && top => s.color = Color::WHITE,
+                Step::Mode => {
+                    if s.dark && top {
+                        s.color = Color::WHITE;
+                    }
+                    if s.rare.zoom != 1.0 {
+                        // Whatever comes from the parent grows, both by itself and through `inherit`.
+                        let k = s.rare.zoom;
+                        s = s.magnified(k);
+                        parent = zoomed.get_or_init(|| parent.magnified(k));
+                    }
+                    if s.rare.zoomed != 1.0 {
+                        s.initial_lines();
+                    }
+                }
                 Step::Font => monospace_size(&mut s, parent),
                 _ => {}
             }

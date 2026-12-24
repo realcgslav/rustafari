@@ -25,6 +25,8 @@ pub struct Units {
     pub current: Color,
     /// Czy element używa ciemnego wariantu kolorów (`color-scheme: dark`).
     pub dark: bool,
+    /// How many times larger `zoom` makes every length that does not depend on another size.
+    pub zoom: f32,
     /// Co mierzą liczby z jednostką.
     pub(crate) dim: Dim,
 }
@@ -43,7 +45,7 @@ pub(crate) enum Dim {
 
 impl Units {
     pub const fn new(em: f32) -> Units {
-        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false, dim: Dim::Length }
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false, zoom: 1.0, dim: Dim::Length }
     }
 }
 
@@ -58,6 +60,10 @@ pub struct FontUnits {
 }
 
 impl FontUnits {
+    pub fn by(self, k: f32) -> FontUnits {
+        FontUnits { ex: self.ex * k, ch: self.ch * k, cap: self.cap * k, ic: self.ic * k, lh: self.lh * k }
+    }
+
     /// Typowe proporcje, gdy kroju nie znamy.
     fn typical(em: f32) -> FontUnits {
         FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em, lh: em * 1.2 }
@@ -326,12 +332,12 @@ impl<'a> Cur<'a> {
                 });
             }
         }
-        let (vw, vh) = (u.viewport.0 / 100.0, u.viewport.1 / 100.0);
+        let (vw, vh) = (u.viewport.0 * u.zoom / 100.0, u.viewport.1 * u.zoom / 100.0);
         let (cw, ch) = (u.container.0 / 100.0, u.container.1 / 100.0);
         let own = || u.font.unwrap_or_else(|| FontUnits::typical(u.em));
         let root = || u.root_font.unwrap_or_else(|| FontUnits::typical(u.rem));
         Some(n * match unit.to_ascii_lowercase().as_str() {
-            "px" => 1.0,
+            "px" => u.zoom,
             "em" => u.em,
             "rem" => u.rem,
             "ex" => own().ex,
@@ -356,12 +362,12 @@ impl<'a> Cur<'a> {
             "cqmax" => cw.max(ch),
             "vmin" => vw.min(vh),
             "vmax" => vw.max(vh),
-            "pt" => 96.0 / 72.0,
-            "pc" => 16.0,
-            "in" => 96.0,
-            "cm" => 96.0 / 2.54,
-            "mm" => 96.0 / 25.4,
-            "q" => 96.0 / 101.6,
+            "pt" => 96.0 / 72.0 * u.zoom,
+            "pc" => 16.0 * u.zoom,
+            "in" => 96.0 * u.zoom,
+            "cm" => 96.0 / 2.54 * u.zoom,
+            "mm" => 96.0 / 25.4 * u.zoom,
+            "q" => 96.0 / 101.6 * u.zoom,
             _ => return None,
         })
     }

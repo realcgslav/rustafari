@@ -9,7 +9,7 @@ use crate::{
     space,
     style::*,
     timing::Easing,
-    values::Len,
+    values::{Calc, Len},
 };
 use std::rc::Rc;
 
@@ -57,6 +57,11 @@ pub(crate) trait Mix: Sized + Clone + PartialEq {
     /// Wartość tego samego rodzaju, która znaczy to samo co brak wartości, np. pusta lista cieni.
     fn neutral(&self) -> Option<Self> {
         None
+    }
+
+    /// The value with every length `k` times larger. Percentages and plain numbers stay.
+    fn grown(&self, _k: f32) -> Self {
+        self.clone()
     }
 
     /// Element, którym liczy się lista bez wartości.
@@ -108,6 +113,9 @@ impl Mix for Ratio {
 }
 
 impl Mix for Hint {
+    fn grown(&self, k: f32) -> Hint {
+        Hint { size: self.size.map(|v| v * k), ..*self }
+    }
     fn mix(&self, to: &Hint, t: f32, k: &Mixer) -> Option<Hint> {
         (self.auto == to.auto).then_some(())?;
         Some(Hint { size: Some(self.size?.mix(&to.size?, t, k)?), ..*self })
@@ -183,11 +191,23 @@ impl Mix for Len {
     fn initial() -> Option<Len> {
         Some(Len::ZERO)
     }
+    fn grown(&self, k: f32) -> Len {
+        match self {
+            Len::Linear { px, pct } => Len::Linear { px: px * k, pct: *pct },
+            Len::Calc(c) => Len::Calc(Rc::new(match &**c {
+                Calc::Min(v) => Calc::Min(v.iter().map(|l| l.grown(k)).collect()),
+                Calc::Max(v) => Calc::Max(v.iter().map(|l| l.grown(k)).collect()),
+                Calc::Sum(a, b) => Calc::Sum(a.grown(k), b.grown(k)),
+                Calc::Mul(a, n) => Calc::Mul(a.grown(k), *n),
+                c => c.clone(),
+            })),
+        }
+    }
 }
 
 /// Wyliczenia, w których mieszają się tylko warianty z liczbą.
 macro_rules! variants {
-    ($($t:ident { $($v:ident($($a:ident $b:ident),*))* })*) => { $(
+    ($($t:ident $([$g:ident])? { $($v:ident($($a:ident $b:ident),*))* })*) => { $(
         impl Mix for $t {
             fn mix(&self, to: &$t, t: f32, k: &Mixer) -> Option<$t> {
                 match (self, to) {
@@ -201,17 +221,25 @@ macro_rules! variants {
                     _ => None,
                 }
             }
+            #[allow(unreachable_patterns)]
+            fn grown(&self, k: f32) -> $t {
+                match self {
+                    $($t::$g(v) => $t::$g(v * k),)?
+                    $($t::$v($($a),*) => $t::$v($($a.grown(k)),*),)*
+                    a => a.clone(),
+                }
+            }
         }
     )* };
 }
 
 variants! {
-    LineHeight { Number(a b) Px(a b) }
+    LineHeight [Px] { Number(a b) Px(a b) }
     BgSize { Size(a b, c d) }
     EdgeWidth { Times(a b) Len(a b) }
     Track { Size(a b) Fr(a b) FitContent(a b) }
     Part { Track(a b) }
-    Thickness { Px(a b) }
+    Thickness [Px] { Px(a b) }
 }
 
 impl Mix for VAlign {
@@ -227,6 +255,9 @@ impl Mix for VAlign {
     fn pile(&self, under: &VAlign, k: &Mixer) -> Option<VAlign> {
         if let (VAlign::Len(a), VAlign::Len(b)) = (self, under) { a.pile(b, k).map(VAlign::Len) } else { None }
     }
+    fn grown(&self, k: f32) -> VAlign {
+        if let VAlign::Len(l) = self { VAlign::Len(l.grown(k)) } else { self.clone() }
+    }
 }
 
 impl Mix for Size {
@@ -239,6 +270,9 @@ impl Mix for Size {
     }
     fn pile(&self, under: &Size, k: &Mixer) -> Option<Size> {
         if let (Size::Len(a), Size::Len(b)) = (self, under) { a.pile(b, k).map(Size::Len) } else { None }
+    }
+    fn grown(&self, k: f32) -> Size {
+        if let Size::Len(l) = self { Size::Len(l.grown(k)) } else { self.clone() }
     }
 }
 
@@ -293,6 +327,9 @@ impl<A: Mix, B: Mix> Mix for (A, B) {
     fn initial() -> Option<(A, B)> {
         Some((A::initial()?, B::initial()?))
     }
+    fn grown(&self, k: f32) -> (A, B) {
+        (self.0.grown(k), self.1.grown(k))
+    }
 }
 
 impl<T: Mix, const N: usize> Mix for [T; N] {
@@ -301,6 +338,9 @@ impl<T: Mix, const N: usize> Mix for [T; N] {
     }
     fn pile(&self, under: &[T; N], k: &Mixer) -> Option<[T; N]> {
         self.iter().zip(under).map(|(a, b)| a.pile(b, k)).collect::<Option<Vec<T>>>()?.try_into().ok()
+    }
+    fn grown(&self, k: f32) -> [T; N] {
+        self.each_ref().map(|v| v.grown(k))
     }
 }
 
@@ -322,6 +362,9 @@ impl<T: Mix> Mix for Option<T> {
             (a, b) => a.as_ref()?.pile(b.as_ref()?, k).map(Some),
         }
     }
+    fn grown(&self, k: f32) -> Option<T> {
+        self.as_ref().map(|v| v.grown(k))
+    }
 }
 
 impl<T: Mix, const N: usize> Mix for Rc<[T; N]> {
@@ -331,6 +374,10 @@ impl<T: Mix, const N: usize> Mix for Rc<[T; N]> {
 
     fn pile(&self, under: &Self, k: &Mixer) -> Option<Self> {
         (**self).pile(under, k).map(Rc::new)
+    }
+
+    fn grown(&self, k: f32) -> Self {
+        Rc::new((**self).grown(k))
     }
 }
 
@@ -343,6 +390,9 @@ impl<T: Mix> Mix for Rc<[T]> {
     }
     fn neutral(&self) -> Option<Rc<[T]>> {
         Some(Rc::new([]))
+    }
+    fn grown(&self, k: f32) -> Rc<[T]> {
+        self.iter().map(|v| v.grown(k)).collect()
     }
 }
 
@@ -371,6 +421,9 @@ impl Mix for Shadow {
         let sum = |a: f32, b: f32| a + b;
         (self.inset == under.inset).then_some(())?;
         Some(Shadow { x: sum(self.x, under.x), y: sum(self.y, under.y), blur: sum(self.blur, under.blur), spread: sum(self.spread, under.spread), color: self.color.pile(&under.color, k)?, inset: self.inset })
+    }
+    fn grown(&self, k: f32) -> Shadow {
+        Shadow { x: self.x * k, y: self.y * k, blur: self.blur * k, spread: self.spread * k, ..self.clone() }
     }
     fn join(under: &[Shadow], top: &[Shadow], k: &Mixer) -> Option<Vec<Shadow>> {
         chain(under, top, k)
@@ -420,6 +473,13 @@ impl Mix for Filter {
             _ => return None,
         })
     }
+    fn grown(&self, k: f32) -> Filter {
+        match self {
+            Filter::Blur(r) => Filter::Blur(r * k),
+            Filter::Shadow(s) => Filter::Shadow(s.grown(k)),
+            f => f.clone(),
+        }
+    }
     fn join(under: &[Filter], top: &[Filter], k: &Mixer) -> Option<Vec<Filter>> {
         chain(under, top, k)
     }
@@ -434,6 +494,14 @@ impl Mix for Transform {
     }
     fn lists(a: &[Transform], b: &[Transform], t: f32, _: &Mixer) -> Option<Vec<Transform>> {
         Some(space::lists(a, b, t))
+    }
+    fn grown(&self, k: f32) -> Transform {
+        match self {
+            Transform::Translate(x, y, z) => Transform::Translate(x.grown(k), y.grown(k), z * k),
+            Transform::Perspective(d) => Transform::Perspective(d.map(|d| d * k)),
+            Transform::Matrix([a, b, c, d, x, y]) => Transform::Matrix([*a, *b, *c, *d, x * k, y * k]),
+            t => t.clone(),
+        }
     }
     fn join(under: &[Transform], top: &[Transform], k: &Mixer) -> Option<Vec<Transform>> {
         chain(under, top, k)
@@ -457,6 +525,9 @@ impl Mix for (Len, Len, f32) {
     }
     fn neutral(&self) -> Option<Self> {
         Some((Len::pct(0.5), Len::pct(0.5), 0.0))
+    }
+    fn grown(&self, k: f32) -> Self {
+        (self.0.grown(k), self.1.grown(k), self.2 * k)
     }
     fn pile(&self, under: &Self, _: &Mixer) -> Option<Self> {
         Some((under.0.clone().add(self.0.clone()), under.1.clone().add(self.1.clone()), self.2 + under.2))
@@ -497,6 +568,20 @@ impl Mix for Figure {
     fn pile(&self, under: &Figure, _: &Mixer) -> Option<Figure> {
         joined(under, self, |a, b| a.clone().add(b.clone()))
     }
+    fn grown(&self, k: f32) -> Figure {
+        if let Figure::Path { css, even_odd, steps } = self {
+            return Figure::Path { css: *css, even_odd: *even_odd, steps: steps.iter().map(|s| s.grown(k)).collect() };
+        }
+        match self {
+            Figure::Ellipse { circle, rx, ry, at } => {
+                let radius = |r: &Radius| if let Radius::Len(l) = r { Radius::Len(l.grown(k)) } else { r.clone() };
+                Figure::Ellipse { circle: *circle, rx: radius(rx), ry: radius(ry), at: at.grown(k) }
+            }
+            Figure::Inset(sides, round) => Figure::Inset(sides.grown(k), round.grown(k)),
+            Figure::Polygon { even_odd, points } => Figure::Polygon { even_odd: *even_odd, points: points.grown(k) },
+            f => f.clone(),
+        }
+    }
 }
 
 impl Mix for Rc<Outside> {
@@ -511,6 +596,9 @@ impl Mix for Rc<Outside> {
             (Outside::Shape(Some(a), p), Outside::Shape(Some(b), q)) if p == q => Some(Rc::new(Outside::Shape(Some(a.pile(b, k)?), *p))),
             _ => None,
         }
+    }
+    fn grown(&self, k: f32) -> Self {
+        if let Outside::Shape(f, p) = &**self { Rc::new(Outside::Shape(f.grown(k), *p)) } else { self.clone() }
     }
 }
 
@@ -527,6 +615,9 @@ impl Mix for Rc<ClipPath> {
             _ => None,
         }
     }
+    fn grown(&self, k: f32) -> Self {
+        if let ClipPath::Shape(f, p) = &**self { Rc::new(ClipPath::Shape(f.grown(k), *p)) } else { self.clone() }
+    }
 }
 
 impl Mix for Rc<BorderImage> {
@@ -535,11 +626,18 @@ impl Mix for Rc<BorderImage> {
         let same = a.source == b.source && a.fill == b.fill && a.repeat == b.repeat;
         same.then(|| Some(Rc::new(BorderImage { slice: a.slice.mix(&b.slice, t, k)?, width: a.width.mix(&b.width, t, k)?, outset: a.outset.mix(&b.outset, t, k)?, ..a.clone() })))?
     }
+    fn grown(&self, k: f32) -> Self {
+        // The slices are in pixels of the picture.
+        Rc::new(BorderImage { width: self.width.grown(k), outset: self.outset.grown(k), ..(**self).clone() })
+    }
 }
 
 impl Mix for Rc<Tracks> {
     fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
         let same = self.subgrid == to.subgrid && !self.parts.is_empty();
         same.then(|| Part::lists(&self.parts, &to.parts, t, k).map(|parts| Rc::new(Tracks { parts, ..(**self).clone() })))?
+    }
+    fn grown(&self, k: f32) -> Self {
+        if self.parts.is_empty() { self.clone() } else { Rc::new(Tracks { parts: self.parts.iter().map(|p| p.grown(k)).collect(), subgrid: self.subgrid }) }
     }
 }

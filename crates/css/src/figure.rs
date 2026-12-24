@@ -1,6 +1,7 @@
 //! Ścieżki z `clip-path`: `path()` z danymi SVG i `shape()` z długościami CSS. Obie mają tę samą postać, więc mieszają się ze sobą.
 
 use crate::{
+    mix::Mix,
     computed::{len, number},
     style::position,
     values::{Cur, Len},
@@ -44,6 +45,15 @@ impl Step {
         let flag = |i: usize| self.kind == b'A' && (i == 3 || i == 4);
         let one = |(i, (a, b)): (usize, (&Len, &Len))| if flag(i) && a != b && t > 0.0 && t < 1.0 { Len::px(1.0) } else { a.toward(b, t) };
         Some(Step { values: self.values.iter().zip(&to.values).enumerate().map(one).collect(), ..self.clone() })
+    }
+}
+
+impl Mix for Step {
+    fn grown(&self, k: f32) -> Step {
+        // An arc has an angle and two flags between its radii and its end.
+        let plain = |i: usize| self.kind == b'A' && (2..5).contains(&i);
+        let values = self.values.iter().enumerate().map(|(i, v)| if plain(i) { v.clone() } else { v.grown(k) }).collect();
+        Step { values, ..self.clone() }
     }
 }
 
