@@ -242,12 +242,11 @@ fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Option<
             let _ = p.eval("document.documentElement.dispatchEvent(new Event('TestRendered', { bubbles: true }))");
         }
         while waits(&mut p) {
-            if start.elapsed() > LIMIT {
+            let quiet = p.run(size, fonts, loader);
+            if waits(&mut p) && (quiet || start.elapsed() > LIMIT) {
                 loader.cancel(*turn);
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(3));
-            p.run(size, fonts, loader);
         }
         p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame, None);
         loader.cancel(*turn);

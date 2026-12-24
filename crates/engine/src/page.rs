@@ -314,7 +314,8 @@ impl Page {
     }
 
     /// Prowadzi stronę bez okna, aż się wczyta i ucichnie. Na każdą odpowiedź czeka najwyżej 5 s.
-    pub fn run(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) {
+    /// Zwraca, czy bez zdarzeń z zewnątrz nic się już na niej nie zmieni.
+    pub fn run(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) -> bool {
         let mut heard = Instant::now();
         let mut loaded: Option<Instant> = None;
         loop {
@@ -338,7 +339,7 @@ impl Page {
             let quiet = !self.fetching() && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.outdated() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
-                return;
+                return quiet && wait.is_none();
             }
             if wait == Some(Duration::ZERO) {
                 continue;

@@ -745,6 +745,7 @@ Narzędzie `reftest` pomijało testy z `<script>` i liczyło je jako porażki. T
 - Całość CSS: 58,2% → **65,3%**, 1767 testów naprawionych, 5 zepsutych. Trzy z zepsutych przechodziły wcześniej przypadkiem, bo ich wzorzec też rysuje skrypt. Czwarty był prawdziwy (blok kończył dowolny nawias zamykający, a nie ten do pary) i jest naprawiony. Piąty jest niestabilny także bez tych zmian.
 - Skrypty odsłoniły starą usterkę układu częściowego: po nieudanej próbie zostawały zapamiętane dane o pudełkach, których numery dostawały nowe. Strona gubiła elementy, a DuckDuckGo przerywało program. Każda próba zaczyna teraz z czystym stanem.
 - Najwięcej spóźnionych testów czeka na `getAnimations()`, którego nie mamy.
+- Strona, która ucichła i nie ma ustawionego zegara, już nigdy nie zgłosi gotowości. Kończymy ją od razu zamiast po 10 s, więc pełny przebieg 24 466 testów trwa **33 s** zamiast 7 minut, z tym samym wynikiem.
 
 ## 65. Kolumny jako cięcie gotowego paska
 
