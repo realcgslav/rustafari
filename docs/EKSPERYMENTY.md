@@ -1344,6 +1344,60 @@ The tables come from before the merge with section 88. Together they pass 89.8% 
 
 **What is left:** `::selection` and `::highlight` (about 70 tests in `css-pseudo`), drop caps in vertical text and next to ruby, `text-box-trim` in columns, `baseline-shift` and `alignment-baseline`.
 
+## 90. Pages with scripts: files ordered early, known styles kept while the page grows
+
+Live sites, `tools/milestones.py`, 5 runs of each browser in turns, an empty cache every time, medians in milliseconds. "Before" is `main` without this section. Both are built with `--profile pomiar`. The computer was shared (load average 4 to 8), so differences under about 15% mean nothing.
+
+| | first picture: before | after | Chromium | `load`: before | after | Chromium |
+|---|---:|---:|---:|---:|---:|---:|
+| GitHub | 1264 | 783 | 760 | 1844 | 1788 | 1349 |
+| Wikipedia, "Polska" | 745 | 684 | 604 | 3332 | 3146 | 1223 |
+| MDN | 404 | 243 | 460 | 1655 | 1306 | 536 |
+| Hacker News | 649 (no styles yet) | 833 | 1004 | 1034 | 1016 | 1129 |
+| BBC | 306 | 285 | 280 | 1204 | 1059 | 800 |
+
+The first picture comes clearly sooner on GitHub and MDN. `load` is better only on MDN, and there the runs differ by a factor of three. **Chromium still reaches `load` sooner everywhere except on Hacker News, on Wikipedia 2.6 times sooner.**
+
+**What changed:**
+
+- **Files are ordered while the HTML is still arriving**, by a scanner on the downloading thread. Sheets go before scripts. Images with `loading=lazy` start when the window is 1250 pixels away.
+- **The first picture comes before further scripts**, but only once the sheets are there.
+- **The parser says what it added**, and known styles stay between layouts. A new sheet, a class on `<body>` or a moved element restyles only what a selector can reach.
+- **`RUSTAFARI_TRACE=1`** prints a timeline of loading.
+
+**An oracle found the bugs.** A test makes random changes and compares remembered styles and positions with ones computed from scratch. The full layout after parsing used to hide mistakes in partial updates: transforms and containing blocks, columns, renamed slots, `dir=auto`, `:nth-child(of :has())`, boxes split by blocks inside inline elements. They are fixed.
+
+**Three mistakes of our own that looked like something else:**
+
+- GitHub's first picture at 322 ms was a page without styles. The list of sheets was out of date when the window asked about it. `main` had the same fault on Hacker News, which is why its number there looks better.
+- The fix for that could put the page to sleep just before `load`, until something else woke it. The results of WPT did not change, only about 55 tests took 5 seconds each. Look at the times, not only at the results.
+- It also made the window draw frames with nothing new while the sheets were on their way. Hacker News took twice the processor time. Only measuring processor time showed it.
+
+| Costs | before | after |
+|---|---:|---:|
+| Program, release, KB | 27,817 | 28,129 |
+| Peak memory, MB: GitHub | 131 | 128 |
+| Wikipedia | 132 | 124 |
+| MDN | 81 | 82 |
+| BBC (one series of 4) | 126 | 136 |
+| Processor time until quiet, s: GitHub | 3.6 | 2.9 |
+| Hacker News | 0.11 | 0.10 |
+| BBC, with 7 more seconds | 9.2 | 8.9 |
+
+**What got worse:** the program is 1.1% larger, and BBC peaks about 10 MB higher. Lazy images far down the page appear a moment after a quick scroll instead of being there already.
+
+**What did not work:**
+
+- Letting the parser finish before the first picture changed nothing.
+- Failed partial layouts looked like the cost of Wikipedia. They take about 10 ms each; the full layouts after them are the cost.
+
+**What is left**, in order of cost:
+
+1. **Wikipedia lays out all 90,000 pixels seven or eight times before `load`**: about 2.0 of 2.7 seconds. Each time the flow takes about 100 ms and the display list 29 ms, because a partial layout gives up when a size changes. Reusing unchanged subtrees is the largest gain available.
+2. Restyling `<body>` can build a whole tree and throw it away: 160 ms once on Wikipedia.
+3. A script that asks about positions gets a new display list too, which it does not need: about 35 ms on Wikipedia.
+4. BBC spends seconds in single tasks of scripts, from 0.6 to 1.3 s each.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
