@@ -19,6 +19,26 @@ pub enum Pseudo {
     Other,
 }
 
+impl Pseudo {
+    const NAMES: [(&'static str, Pseudo); 6] = [
+        ("::before", Pseudo::Before),
+        ("::after", Pseudo::After),
+        ("::marker", Pseudo::Marker),
+        ("::placeholder", Pseudo::Placeholder),
+        ("::file-selector-button", Pseudo::FileButton),
+        ("::first-letter", Pseudo::FirstLetter),
+    ];
+
+    pub fn css(self) -> &'static str {
+        Self::NAMES.iter().find(|n| n.1 == self).map_or("", |n| n.0)
+    }
+
+    /// Pseudoelement o nazwie w rodzaju `::before`.
+    pub fn named(name: &str) -> Option<Pseudo> {
+        Self::NAMES.iter().find(|n| n.0.eq_ignore_ascii_case(name)).map(|n| n.1)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Comb {
     Descendant,
@@ -773,6 +793,8 @@ impl Selector {
                     Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Anchor, f)),
                     Simple::Nth { .. } | Simple::Empty => f(Mention::Place, reach),
                     Simple::Link => f(Mention::Attr("href"), reach),
+                    Simple::Lang(_) => ["lang", "xml:lang"].iter().for_each(|a| f(Mention::Attr(a), reach)),
+                    Simple::Dir(_) => f(Mention::Attr("dir"), reach),
                     Simple::Checked => ["checked", "selected", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
                     Simple::Disabled | Simple::Enabled => f(Mention::Attr("disabled"), reach),
                     Simple::Valid(_) => ["required", "value", "type", "checked", "selected", "min", "max", "disabled", "readonly"].iter().for_each(|a| f(Mention::Attr(a), reach)),

@@ -7,7 +7,7 @@ use crate::{
 use std::fmt::Write;
 
 /// Nazwa ze znakami specjalnymi poprzedzonymi ukośnikiem, jak `CSS.escape`.
-fn ident(out: &mut String, s: &str) {
+fn escape(out: &mut String, s: &str) {
     for (i, c) in s.chars().enumerate() {
         let lead = i == 0 || i == 1 && s.starts_with('-');
         match c {
@@ -19,6 +19,12 @@ fn ident(out: &mut String, s: &str) {
             c => out.extend(['\\', c]),
         }
     }
+}
+
+pub(crate) fn ident(s: &str) -> String {
+    let mut out = String::new();
+    escape(&mut out, s);
+    out
 }
 
 /// Tekst w cudzysłowie.
@@ -49,7 +55,7 @@ fn attribute(out: &mut String, src: &str) {
                     out.push_str(&flag.to_ascii_lowercase());
                 }
             }
-            Token::Ident(s) => ident(out, &s),
+            Token::Ident(s) => escape(out, &s),
             Token::Delim(c) => {
                 out.push(c);
                 value |= c == '=';
@@ -111,13 +117,13 @@ pub fn selector(src: &str) -> String {
                 out.push(c);
                 if let ('.', Some(Token::Ident(s))) = (c, l.clone().next()) {
                     l.next();
-                    ident(&mut out, &s);
+                    escape(&mut out, &s);
                 }
             }
-            Token::Ident(s) => ident(&mut out, &s),
+            Token::Ident(s) => escape(&mut out, &s),
             Token::Hash(s) => {
                 out.push('#');
-                ident(&mut out, &s);
+                escape(&mut out, &s);
             }
             Token::Open(b'[') => attribute(&mut out, l.skip_block()),
             Token::Colon => {
@@ -130,7 +136,7 @@ pub fn selector(src: &str) -> String {
                         if !out.ends_with("::") && matches!(&*s, "before" | "after" | "first-line" | "first-letter") {
                             out.push(':');
                         }
-                        ident(&mut out, &s);
+                        escape(&mut out, &s);
                     }
                     Some(Token::Function(s)) => {
                         l.next();

@@ -1,5 +1,6 @@
 //! Malowanie: układ strony → lista poleceń w pikselach CSS → piksele ekranu.
 
+mod damage;
 mod data;
 mod effect;
 mod figure;
@@ -15,6 +16,7 @@ mod shape;
 mod space;
 mod widget;
 
+pub use damage::Patch;
 pub use data::{Numbers, path_data, points};
 pub use figure::outline;
 pub use hit::Hit;

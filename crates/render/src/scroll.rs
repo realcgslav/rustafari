@@ -151,6 +151,7 @@ impl List {
     /// Wylicza przesunięcia wszystkich obszarów dla widocznego fragmentu strony.
     /// Zwraca, czy któryś element z miejscami zapasowymi odsunął się od miejsca, w którym go ułożono.
     pub fn settle(&mut self, view: &Rect) -> bool {
+        self.renew();
         // Kotwica bywa dalej na liście niż element, który się jej trzyma, a łańcuch kotwic wymaga kilku przejść.
         let chain = self.clips.iter().filter(|c| matches!(c.motion, Motion::Follow(_))).count().min(4);
         for _ in 0..=chain {

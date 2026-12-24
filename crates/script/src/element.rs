@@ -735,12 +735,13 @@ pub(crate) fn rect(vm: &mut Vm, r: [f32; 4]) -> R {
     Ok(vm.construct(c, &args, c)?.into())
 }
 
-fn rects_of(vm: &Vm, n: NodeId) -> Vec<[f32; 4]> {
+fn rects_of(vm: &mut Vm, n: NodeId) -> R<Vec<[f32; 4]>> {
+    crate::save_sheets(vm)?;
     let w = world(vm);
     if !w.doc(|d| d.is_connected(n)) {
-        return vec![];
+        return Ok(vec![]);
     }
-    w.host.borrow_mut().rects(n)
+    Ok(w.host.borrow_mut().rects(n))
 }
 
 pub(crate) fn bounds(list: &[[f32; 4]]) -> [f32; 4] {
@@ -757,14 +758,14 @@ pub(crate) fn bounds(list: &[[f32; 4]]) -> [f32; 4] {
 
 fn bounding_rect(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
-    let r = bounds(&rects_of(vm, n));
+    let r = bounds(&rects_of(vm, n)?);
     rect(vm, r)
 }
 
 fn client_rects(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     let mut out = Vec::new();
-    for r in rects_of(vm, n) {
+    for r in rects_of(vm, n)? {
         out.push(rect(vm, r)?);
     }
     let list = vm.array(out);
@@ -780,6 +781,7 @@ fn is_viewport(d: &Document, n: NodeId) -> bool {
 
 fn metrics(vm: &mut Vm, a: &Args) -> R<(crate::host::Metrics, bool)> {
     let n = this_element(vm, a)?;
+    crate::save_sheets(vm)?;
     let w = world(vm);
     let (on, view) = w.doc(|d| (d.is_connected(n), is_viewport(d, n)));
     let m = if on { w.host.borrow_mut().metrics(n) } else { None };
@@ -940,17 +942,17 @@ pub(crate) const BOX_METHODS: &[Method] = &[
 
 fn bbox(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
-    let mut r = bounds(&rects_of(vm, n));
+    let mut r = bounds(&rects_of(vm, n)?);
     (r[0], r[1]) = (0.0, 0.0);
     rect(vm, r)
 }
 fn text_length(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
-    Ok(Value::num(bounds(&rects_of(vm, n))[2] as f64))
+    Ok(Value::num(bounds(&rects_of(vm, n)?)[2] as f64))
 }
 fn matrix(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
-    let r = bounds(&rects_of(vm, n));
+    let r = bounds(&rects_of(vm, n)?);
     let make = chunks::export(vm, "svgMatrix")?;
     vm.call(make, Value::UNDEFINED, &[Value::num(r[0] as f64), Value::num(r[1] as f64)])
 }
@@ -967,14 +969,6 @@ fn refused(vm: &mut Vm, _: Args) -> R {
     vm.reject_promise(p, e.value());
     Ok(p.into())
 }
-fn animate(vm: &mut Vm, a: Args) -> R {
-    let f = chunks::export(vm, "animate")?;
-    let args = [a.this, a.at(vm, 0), a.at(vm, 1)];
-    vm.call(f, Value::UNDEFINED, &args)
-}
-fn animations(vm: &mut Vm, _: Args) -> R {
-    Ok(vm.array(vec![]).into())
-}
 fn get_html(vm: &mut Vm, a: Args) -> R {
     inner_html(vm, a)
 }
@@ -990,5 +984,5 @@ pub(crate) const METHODS: &[Method] = &[
     ("setAttributeNodeNS", 1, set_attribute_node), ("removeAttributeNode", 1, remove_attribute_node), ("attachShadow", 1, attach_shadow), ("closest", 1, closest), ("matches", 1, matches),
     ("webkitMatchesSelector", 1, matches), ("getElementsByTagName", 1, by_tag), ("getElementsByTagNameNS", 2, by_tag_ns), ("getElementsByClassName", 1, by_class), ("insertAdjacentElement", 2, adjacent_element),
     ("insertAdjacentText", 2, adjacent_text), ("insertAdjacentHTML", 2, adjacent_html), ("setHTMLUnsafe", 1, set_html), ("getHTML", 0, get_html), ("setPointerCapture", 1, nothing),
-    ("releasePointerCapture", 1, nothing), ("hasPointerCapture", 1, no), ("requestPointerLock", 0, nothing), ("requestFullscreen", 0, refused), ("animate", 1, animate), ("getAnimations", 0, animations),
+    ("releasePointerCapture", 1, nothing), ("hasPointerCapture", 1, no), ("requestPointerLock", 0, nothing), ("requestFullscreen", 0, refused), ("animate", 1, crate::motion::animate), ("getAnimations", 0, crate::motion::get_all),
 ];

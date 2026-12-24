@@ -16,11 +16,12 @@ struct Page {
     travels: Vec<Travel>,
     changes: Vec<String>,
     cookies: Vec<String>,
+    motion: rf_css::motion::Handle,
 }
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![] }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default() }
     }
 }
 
@@ -82,6 +83,10 @@ impl Host for Stub {
     fn has_box(&mut self, _: NodeId) -> bool {
         true
     }
+    fn motion(&self) -> rf_css::motion::Handle {
+        self.0.motion.clone()
+    }
+    fn flush(&mut self) {}
     fn image(&self, _: NodeId) -> Option<(f32, f32)> {
         None
     }
@@ -167,11 +172,14 @@ fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
     for _ in 0..2000 {
         let wait = run.work(&mut page, Duration::from_millis(50));
         if run.wants_frame() {
-            run.frame(&mut page);
+            let now = run.clock();
+            run.frame(&mut page, now);
         }
         let steps: Vec<i32> = page.travels.iter().filter_map(|t| if let Travel::Step(n) = t { Some(*n) } else { None }).collect();
         page.travels.retain(|t| !matches!(t, Travel::Step(_)));
-        steps.iter().for_each(|&n| drop(run.step(&mut page, n)));
+        steps.iter().for_each(|&n| {
+            run.step(&mut page, n);
+        });
         let all = std::mem::take(&mut page.fetches);
         let quiet = all.is_empty() && steps.is_empty();
         // Odpowiedzi przychodzą w odwrotnej kolejności, żeby wykryć błędy szeregowania.

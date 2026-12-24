@@ -55,9 +55,13 @@ impl App {
             return;
         }
         let Ok(mut buffer) = surface.buffer_mut() else { return };
-        self.browser.draw(&mut buffer);
+        let age = buffer.age();
+        let fresh = self.browser.draw(&mut buffer, age).unwrap_or_else(|| vec![[0, 0, w, h]]);
         window.pre_present_notify();
-        if let Err(e) = buffer.present() {
+        // Tylko te miejsca system okien musi przenieść na ekran.
+        let side = |v: usize| NonZeroU32::new(v as u32);
+        let fresh: Vec<_> = fresh.iter().filter_map(|&[x, y, w, h]| Some(softbuffer::Rect { x: x as u32, y: y as u32, width: side(w)?, height: side(h)? })).collect();
+        if let Err(e) = buffer.present_with_damage(&fresh) {
             eprintln!("nie udało się pokazać klatki: {e}");
         }
         // Schowek Waylanda musi widzieć zdarzenia okna, zanim ktoś skopiuje tekst, ale może poczekać na pierwszą klatkę.
@@ -184,6 +188,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::Occluded(on) => b.covered = on,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();

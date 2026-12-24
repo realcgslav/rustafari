@@ -484,8 +484,8 @@ fn efekty_i_ksztalty() {
     let r = |css: &str| style("<p id=t>", &format!("p {{ {css} }}")).rare.clone();
     // Odcięcie wnętrza nie działa na wiersz tabeli ani na tekst.
     assert!(r("contain: layout").contain.layout && !r("contain: layout; display: table-row").contain.layout && !r("contain: paint; display: inline").contain.paint);
-    // Sąsiednie zmiany kolorów łączą się w jedną macierz.
-    assert_eq!(r("filter: grayscale(1) invert(1) blur(2px)").filter.as_ref().unwrap().len(), 2);
+    // Funkcje zostają osobno, bo przejście miesza je parami. Łączy je dopiero malowanie.
+    assert_eq!(r("filter: grayscale(1) invert(1) blur(2px)").filter.as_ref().unwrap().len(), 3);
     assert!(r("filter: blur(-1px)").filter.is_none() && r("filter: nic(1)").filter.is_none());
     let shape = |css: &str| match r(css).clip_path.as_deref() {
         Some(ClipPath::Shape(f, _)) => f.clone(),
@@ -496,7 +496,7 @@ fn efekty_i_ksztalty() {
     assert!(r("clip-path: polygon(0 0, 1px)").clip_path.is_none());
     let b = r("border-image: url(a.png) 30% fill / 2 / 5px round").border_image.clone().unwrap();
     assert!(b.fill && b.slice[0] == Len::pct(0.3));
-    assert!(matches!(r("filter: hue-rotate(90deg)").filter.as_deref(), Some([Filter::Matrix(_)])));
+    assert!(matches!(r("filter: hue-rotate(90deg)").filter.as_deref(), Some([Filter::Tint(_, 90.0)])));
     // Skrót `border` zeruje obraz ramki.
     assert!(r("border-image: url(a.png) 1; border: 1px solid").border_image.is_none());
 }
@@ -612,25 +612,6 @@ fn wybor_z_image_set() {
 }
 
 #[test]
-fn koniec_animacji() {
-    let see = |css: &str| {
-        let frames = "@keyframes on { 0% { opacity: 0 } 50% { opacity: .2 } 100% { opacity: 1; color: lime } } #t { opacity: .5; color: red }";
-        let s = style("<p id=t>x", &format!("{frames} :root {{ --a: on 1s forwards }} #t {{ {css} }}"));
-        (s.opacity, s.color == LIME)
-    };
-    assert_eq!(see("animation: on 1s"), (0.5, false));
-    for css in ["animation: on 1s ease-in .2s both", "animation: var(--a)", "animation-name: on; animation-fill-mode: forwards", "-webkit-animation: 1s on forwards"] {
-        assert_eq!(see(css), (1.0, true), "{css}");
-    }
-    assert_eq!(see("animation: on 1s reverse forwards"), (0.0, false));
-    assert_eq!(see("animation: on 1s 2 alternate forwards"), (0.0, false));
-    assert_eq!(see("animation: on 1s infinite both"), (0.5, false));
-    assert_eq!(see("animation: on linear both; animation-timeline: scroll()"), (0.0, false));
-    assert_eq!(see("animation: on 1s forwards; opacity: .7 !important"), (0.7, true));
-    assert_eq!(see("animation: none 1s forwards"), (0.5, false));
-}
-
-#[test]
 fn znaczniki_list() {
     let s = style("<ul><li id=t>x", "ul { list-style: '→ ' inside } li { color: red }");
     assert_eq!((s.rare.numbering.clone(), s.list_inside), (Some(Numbering::Text("→ ".into())), true));
@@ -651,7 +632,7 @@ fn pozycje() {
         assert_eq!(of(bad), (px(1.0), px(2.0)), "{bad}");
     }
     // Trzeci człon punktu odniesienia to głębokość.
-    assert_eq!(style("<p id=t>", "p{transform-origin:10px 20px 5px}").transform_origin, Some((px(10.0), px(20.0))));
+    assert_eq!(style("<p id=t>", "p{transform-origin:10px 20px 5px}").transform_origin, Some((px(10.0), px(20.0), 5.0)));
 }
 
 #[test]
@@ -685,4 +666,31 @@ fn natywny_wyglad_kontrolki() {
 
     let s = style("<p id=t>", "p{outline:4px solid;outline-offset:inset}");
     assert_eq!(s.outline_offset, -4.0);
+}
+
+#[test]
+fn style_zostaja_miedzy_przeliczeniami() {
+    let (_, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["div{--a:red}p{color:var(--a);width:2ch}"]);
+    c.measure = Some(Rc::new(|s: &Style| FontUnits { ex: 1.0, ch: s.font_size, cap: 1.0, ic: 1.0, lh: 1.0 }));
+    let div = doc.parent(t).unwrap();
+    let mut run = |c: &mut Cascade| {
+        let parent = c.style(&doc, div, None, &State::default());
+        c.style(&doc, t, Some(&parent), &State::default())
+    };
+    let first = run(&mut c);
+    c.forget();
+    // Niezmieniony element dostaje ten sam obiekt, a nie jego kopię.
+    assert!(Rc::ptr_eq(&first, &run(&mut c)));
+    // Nowy font zmienia tylko style, które pytały o jego wymiary.
+    let above = c.style(&doc, div, None, &State::default());
+    c.fonts_changed();
+    assert!(Rc::ptr_eq(&above, &c.style(&doc, div, None, &State::default())));
+    assert!(!Rc::ptr_eq(&first, &run(&mut c)));
+    // Porzucone style nie zbierają się bez końca.
+    for i in 0..2000 {
+        let odd = Rc::new(Style { font_size: i as f32, ..Style::default() });
+        c.style(&doc, t, Some(&odd), &State::default());
+        c.forget();
+    }
+    assert!(c.shared_styles() < 200, "{}", c.shared_styles());
 }

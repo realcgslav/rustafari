@@ -43,7 +43,7 @@ pub fn run(a: &[String]) {
     }
     let Some(mut page) = page else { return eprintln!("strona nie odpowiada") };
     page.update((w, h), &fonts, None);
-    let mut frame = Frame { w: (w * scale) as usize, h: (h * scale) as usize, px: Vec::new() };
+    let mut frame = Frame::new((w * scale) as usize, (h * scale) as usize);
     page.scroll_to((0.0, scroll));
     page.paint(scale, &fonts, &mut Glyphs::default(), &mut frame, None);
     let rgb: Vec<u8> = frame.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();

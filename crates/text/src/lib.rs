@@ -481,6 +481,11 @@ impl Fonts {
     }
 
     /// Ustawia reguły `@font-face` strony. Pobrane już fonty zostają.
+    /// Zmienia się razem z fontami strony.
+    pub fn version(&self) -> u32 {
+        self.web.borrow().version
+    }
+
     pub fn set_faces(&self, faces: Vec<WebFace>) {
         self.web.borrow_mut().set_faces(faces);
     }

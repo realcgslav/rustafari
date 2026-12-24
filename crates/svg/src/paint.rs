@@ -258,11 +258,11 @@ impl<'a> Builder<'a> {
         out.extend(nodes);
     }
 
-    fn clip_shapes(&mut self, c: NodeId, area: &Rect, cx: &Cx, out: &mut Vec<Node>) {
+    pub(crate) fn clip_shapes(&mut self, c: NodeId, area: &Rect, cx: &Cx, out: &mut Vec<Node>) {
         let style = self.own_style(c);
         let relative = self.attr(c, "clipPathUnits") == Some("objectBoundingBox");
         let base = if relative { mul(&cx.matrix, &unit(area)) } else { cx.matrix };
-        let matrix = self.attr(c, "transform").map_or(base, |t| mul(&base, &number::transform(t)));
+        let matrix = self.own_transform(c, "g", &style, cx).map_or(base, |t| mul(&base, &t));
         let inner = Cx { matrix, size: if relative { (1.0, 1.0) } else { cx.size }, clip: true };
         let mut shapes = Vec::new();
         self.children(c, &style, &inner, &mut shapes);

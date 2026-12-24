@@ -18,4 +18,4 @@ pub use rf_css::style::Cursor;
 pub use rf_dom::NodeId;
 pub use rf_net::Request;
 pub use rf_script::forget_tab;
-pub use rf_render::{Frame, Glyphs, Rect};
+pub use rf_render::{Frame, Glyphs, Patch, Rect};

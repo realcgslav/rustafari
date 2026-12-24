@@ -132,6 +132,10 @@ pub struct World {
     /// Czy jest co obserwować i czy od ostatniego razu układ się zmienił.
     pub(crate) watching: Cell<bool>,
     pub(crate) look: Cell<bool>,
+    /// Zdarzenia Web Animations czekają na klatkę.
+    pub(crate) moving: Cell<bool>,
+    /// Arkusze zmienione przez CSSOM czekają na złożenie.
+    pub(crate) unsaved: Cell<bool>,
     pub(crate) resized: Cell<bool>,
     /// Właściwości okna, które już powstały.
     pub(crate) made: RefCell<HashSet<PropKey>>,
@@ -187,6 +191,8 @@ impl World {
             clicking: RefCell::default(),
             watching: Cell::new(false),
             look: Cell::new(false),
+            moving: Cell::new(false),
+            unsaved: Cell::new(false),
             resized: Cell::new(false),
             made: RefCell::default(),
             gesture: Cell::new(false),
@@ -266,8 +272,7 @@ impl World {
 
     /// Zapomina o zwolnionych węzłach, zanim ich numery dostaną nowe.
     pub(crate) fn forget(&self) {
-        let free = self.doc(|d| d.vacant());
-        let live = |n: &NodeId| !free.contains(n) && n.index() < free.len() + self.doc(|d| d.slots_used());
+        let live = &self.doc(Document::alive);
         self.closed.borrow_mut().retain(live);
         self.owners.borrow_mut().retain(|n, o| live(n) && live(o));
         self.xml.borrow_mut().retain(live);

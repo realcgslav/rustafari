@@ -585,6 +585,7 @@ pub(crate) const KINDS: &[Iface] = &[
     Iface { name: "BeforeUnloadEvent", ..EVENT },
     Iface { name: "StorageEvent", fields: "key=null oldValue=null newValue=null url='' storageArea=null", ..EVENT },
     Iface { name: "AnimationEvent", fields: "animationName='' elapsedTime=0 pseudoElement=''", ..EVENT },
+    Iface { name: "AnimationPlaybackEvent", fields: "currentTime=null timelineTime=null", ..EVENT },
     Iface { name: "TransitionEvent", fields: "propertyName='' elapsedTime=0 pseudoElement=''", ..EVENT },
     Iface { name: "ToggleEvent", fields: "oldState='' newState=''", ..EVENT },
     Iface { name: "CloseEvent", fields: "wasClean=false code=0 reason=''", ..EVENT },
@@ -1017,10 +1018,19 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                     let target = wrap(vm, n);
                     fire_simple(vm, target, "change", true)?;
                 }
+                Note::Motion(e) => moved(vm, &e)?,
             }
         }
     }
     Ok(())
+}
+
+/// Zdarzenie przejścia albo animacji.
+fn moved(vm: &mut Vm, e: &rf_css::motion::Event) -> R<()> {
+    let (iface, name) = if e.kind.starts_with("animation") { ("AnimationEvent", "animationName") } else { ("TransitionEvent", "propertyName") };
+    let target = wrap(vm, e.place.0);
+    let list = [(name, vm.string(&*e.name)), ("elapsedTime", Value::num(e.elapsed)), ("pseudoElement", vm.string(e.place.1.map_or("", |p| p.css())))];
+    fire(vm, target, iface, e.kind, (true, e.kind == "transitionend", false), &list).map(drop)
 }
 
 fn focus_moved(vm: &mut Vm, from: Option<NodeId>, to: Option<NodeId>) -> R<()> {

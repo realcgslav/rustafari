@@ -10,7 +10,8 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{BgBox, ClipPath, Figure, Outside, Radius, Segment, SegmentBase},
+    figure::data,
+    style::{BgBox, ClipPath, Figure, Outside, Radius},
 };
 use rf_layout::{Edges, Outlined};
 
@@ -72,57 +73,12 @@ fn path(figure: &Figure, r: Rect) -> (Path, bool) {
             path.close();
             (path, *even_odd)
         }
-        Figure::Path { even_odd, data } => {
+        Figure::Path { even_odd, steps, .. } => {
             let mut path = Path::default();
-            path.extend(&path_data(data), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
-            (path, *even_odd)
-        }
-        Figure::Shape { even_odd, from, steps } => {
-            let mut path = Path::default();
-            path.extend(&path_data(&shape_data(from, steps, (w, h))), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
+            path.extend(&path_data(&data(steps, (w, h))), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
             (path, *even_odd)
         }
     }
-}
-
-/// Polecenia `shape()` w pudełku o rozmiarze `w` na `h` jako tekst ścieżki SVG, która umie to samo.
-fn shape_data(from: &(Len, Len), steps: &[Segment], (w, h): (f32, f32)) -> String {
-    let point = |p: &(Len, Len)| (p.0.resolve(w), p.1.resolve(h));
-    let mut at = point(from);
-    let mut start = at;
-    let mut out = format!("M{} {}", at.0, at.1);
-    for s in steps {
-        let to = point(&s.end);
-        let base = if s.by { at } else { (0.0, 0.0) };
-        let end = (if s.kind == b'V' { at.0 } else { base.0 + to.0 }, if s.kind == b'H' { at.1 } else { base.1 + to.1 });
-        out.push(match s.kind {
-            b'H' | b'V' => 'L',
-            k => k as char,
-        });
-        for (p, base) in &s.controls {
-            let (p, base) = (point(p), match base {
-                SegmentBase::Origin => (0.0, 0.0),
-                SegmentBase::Start => at,
-                SegmentBase::End => end,
-            });
-            out += &format!("{} {} ", p.0 + base.0, p.1 + base.1);
-        }
-        if let Some(a) = &s.arc {
-            // Procent promienia liczy się od przekątnej, tak jak w kole.
-            let one = |l: &Len| l.resolve(w.hypot(h) / std::f32::consts::SQRT_2);
-            out += &format!("{} {} {} {} {} ", one(&a.radii.0), one(&a.radii.1), a.turn, a.large as u8, a.clockwise as u8);
-        }
-        if s.kind == b'Z' {
-            at = start;
-            continue;
-        }
-        out += &format!("{} {}", end.0, end.1);
-        at = end;
-        if s.kind == b'M' {
-            start = at;
-        }
-    }
-    out
 }
 
 /// Kontur `shape-outside` jako odcinki, liczone od lewego górnego rogu pudełka z marginesami.
