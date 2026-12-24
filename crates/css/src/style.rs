@@ -39,7 +39,7 @@ keywords! {
     Clear { None = "none", Left = "left", Right = "right", Both = "both" }
     Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" }
     TextAlign { Start = "start", End = "end", Left = "left", Right = "right", Center = "center", Justify = "justify", WebkitCenter = "-webkit-center" }
-    TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" }
+    TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
     WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
     OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" }
@@ -62,6 +62,10 @@ keywords! {
         SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
         Evenly = "space-evenly",
     }
+    WritingMode {
+        Horizontal = "horizontal-tb", VerticalRl = "vertical-rl", VerticalLr = "vertical-lr", SidewaysRl = "sideways-rl", SidewaysLr = "sideways-lr",
+    }
+    TextOrientation { Mixed = "mixed", Upright = "upright", Sideways = "sideways" }
     LineCap { Butt = "butt", Round = "round", Square = "square" }
     LineJoin { Miter = "miter", Round = "round", Bevel = "bevel" }
     TextAnchor { Start = "start", Middle = "middle", End = "end" }
@@ -356,6 +360,7 @@ properties! { Style, LONGHANDS
         border_spacing: (f32, f32) = (0.0, 0.0), "border-spacing";
         caption_bottom: bool = false, "caption-side";
         rtl: bool = false, "direction";
+        writing_mode: WritingMode = WritingMode::Horizontal, "writing-mode";
         /// Pary cudzysłowów. `None` to `auto`, a pusta lista to brak znaków.
         quotes: Option<Rc<[(Rc<str>, Rc<str>)]>> = None, "quotes";
     }
@@ -514,8 +519,13 @@ properties! { Rare, RARE
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
         synthesis: [bool; 3] = [true; 3], "font-synthesis";
+        text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
+        /// Ile cyfr z rzędu składa się w jeden znak kolumny. Największa wartość to cały tekst elementu.
+        text_combine: u8 = 0, "text-combine-upright";
     }
     reset {
+        /// Czy element jest odizolowany w jakikolwiek sposób i czy dotyczy to jego układu.
+        contain: (bool, bool) = (false, false), "contain";
         clip_path: Option<Rc<str>> = None, "clip-path";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
@@ -588,7 +598,7 @@ impl Style {
             transform translate rotate scale transform_origin object_fit object_position
         );
         // Cechy OpenType porównuje już lista `font_features`.
-        let font = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis);
+        let font = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis, s.rare.text_orientation, s.rare.text_combine, s.rare.contain);
         s == *o && font(self) == font(o)
     }
 }
@@ -641,24 +651,63 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("grid-lanes", &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-lanes-direction"]),
 ];
 
-/// Nazwy zastępcze: logiczne (dla pisma poziomego od lewej) i historyczne.
+/// Nazwy zastępcze, głównie historyczne.
 const ALIASES: &[(&str, &str)] = &[
     ("font-width", "font-stretch"),
-    ("inline-size", "width"),
-    ("block-size", "height"),
-    ("min-inline-size", "min-width"),
-    ("min-block-size", "min-height"),
-    ("max-inline-size", "max-width"),
-    ("max-block-size", "max-height"),
     ("word-wrap", "overflow-wrap"),
     ("grid-gap", "gap"),
     ("grid-row-gap", "row-gap"),
     ("grid-column-gap", "column-gap"),
-    ("border-start-start-radius", "border-top-left-radius"),
-    ("border-start-end-radius", "border-top-right-radius"),
-    ("border-end-end-radius", "border-bottom-right-radius"),
-    ("border-end-start-radius", "border-bottom-left-radius"),
 ];
+
+/// Wymiary i rogi o nazwach logicznych: odpowiednik w piśmie poziomym i w pionowym albo krawędzie, które się w rogu schodzą.
+const SIZES: &[(&str, &str, &str)] = &[
+    ("inline-size", "width", "height"),
+    ("block-size", "height", "width"),
+    ("min-inline-size", "min-width", "min-height"),
+    ("min-block-size", "min-height", "min-width"),
+    ("max-inline-size", "max-width", "max-height"),
+    ("max-block-size", "max-height", "max-width"),
+];
+
+impl WritingMode {
+    /// Czy wiersze stoją pionowo.
+    pub fn vertical(self) -> bool {
+        self != WritingMode::Horizontal
+    }
+
+    /// Fizyczne krawędzie: początek i koniec w poprzek wierszy, a potem wzdłuż nich, w piśmie od lewej.
+    fn sides(self) -> [[&'static str; 2]; 2] {
+        match self {
+            WritingMode::Horizontal => [["top", "bottom"], ["left", "right"]],
+            WritingMode::VerticalRl | WritingMode::SidewaysRl => [["right", "left"], ["top", "bottom"]],
+            WritingMode::VerticalLr => [["left", "right"], ["top", "bottom"]],
+            WritingMode::SidewaysLr => [["left", "right"], ["bottom", "top"]],
+        }
+    }
+}
+
+/// Fizyczna nazwa wymiaru albo rogu, która zależy od kierunku pisma elementu.
+fn physical(name: &str, s: &Style) -> Option<&'static str> {
+    // Wołane dla każdej deklaracji, więc prawie wszystkie nazwy odpadają po ostatniej literze.
+    if !matches!(name.as_bytes().last(), Some(b'e' | b's')) {
+        return None;
+    }
+    if name.ends_with("-size") {
+        return SIZES.iter().find(|z| z.0 == name).map(|z| if s.writing_mode.vertical() { z.2 } else { z.1 });
+    }
+    let (block, inline) = name.strip_suffix("-radius")?.strip_prefix("border-")?.split_once('-')?;
+    let end = |s: &str| [("start", false), ("end", true)].iter().find(|e| e.0 == s).map(|e| e.1 as usize);
+    let sides = s.writing_mode.sides();
+    let pair = [sides[0][end(block)?], sides[1][end(inline)? ^ s.rtl as usize]];
+    let has = |side: &str| pair.contains(&side);
+    Some(match (has("top"), has("left")) {
+        (true, true) => "border-top-left-radius",
+        (true, false) => "border-top-right-radius",
+        (false, false) => "border-bottom-right-radius",
+        (false, true) => "border-bottom-left-radius",
+    })
+}
 
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
@@ -678,18 +727,22 @@ pub struct Context<'a> {
     pub parent: &'a Style,
 }
 
-/// Czy właściwość trzeba zastosować przed innymi, bo zależy od niej jednostka `em`.
+/// Czy właściwość trzeba zastosować przed innymi, bo zależy od niej jednostka `em` albo znaczenie nazw logicznych.
 pub fn is_font(name: &str) -> bool {
-    name.starts_with("font")
+    name.starts_with("font") || matches!(name, "direction" | "writing-mode" | "-webkit-writing-mode" | "text-orientation")
 }
 
 /// Stosuje deklarację. `None` oznacza niepoprawną wartość: styl zostaje bez zmian.
 pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()> {
     let name = name.strip_prefix("-webkit-").or_else(|| name.strip_prefix("-moz-")).unwrap_or(name);
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
+    let name = physical(name, s).unwrap_or(name);
     // `margin-inline-start` to `margin-left` i tak dalej.
     if let Some((base, axis)) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|s| ((s.0, s.1), *a == "-inline"))) {
-        let (start, end) = if axis { ("left", "right") } else { ("top", "bottom") };
+        let [start, end] = match (s.writing_mode.sides()[axis as usize], axis && s.rtl) {
+            ([a, b], true) => [b, a],
+            (sides, false) => sides,
+        };
         let prefix = if base.0 == "inset" { String::new() } else { format!("{}-", base.0) };
         let (side, tail) = match base.1.strip_prefix("-start") {
             Some(t) => (Some(start), t),
@@ -837,6 +890,13 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "border-spacing" => set!(border_spacing = pair(c, |c| c.px())),
         "caption-side" => set!(caption_bottom = c.one_of(&[("top", false), ("bottom", true)])),
         "direction" => set!(rtl = c.one_of(&[("ltr", false), ("rtl", true)])),
+        "writing-mode" => set!(writing_mode = kw!(WritingMode, c).or_else(|| {
+            // Starsze nazwy z SVG i Internet Explorera.
+            c.one_of(&[
+                ("lr", WritingMode::Horizontal), ("lr-tb", WritingMode::Horizontal), ("rl", WritingMode::Horizontal), ("rl-tb", WritingMode::Horizontal),
+                ("tb", WritingMode::VerticalRl), ("tb-rl", WritingMode::VerticalRl), ("tb-lr", WritingMode::VerticalLr),
+            ])
+        })),
         "display" => {
             set!(display = c.attempt(two_word_display).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
         }
@@ -1130,6 +1190,24 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "font-kerning" => set!(kerning = c.one_of(&[("auto", true), ("normal", true), ("none", false)])),
         "text-rendering" => {
             set!(optimize_speed = c.one_of(&[("auto", false), ("optimizespeed", true), ("optimizelegibility", false), ("geometricprecision", false)]))
+        }
+        "contain" => {
+            let mut v = (false, false);
+            while !c.done() {
+                let (any, layout) = c.one_of(&[
+                    ("none", (false, false)), ("strict", (true, true)), ("content", (true, true)), ("layout", (true, true)),
+                    ("paint", (true, false)), ("size", (true, false)), ("inline-size", (true, false)), ("style", (true, false)),
+                ])?;
+                v = (v.0 || any, v.1 || layout);
+            }
+            set!(contain = Some(v))
+        }
+        "text-orientation" => set!(text_orientation = kw!(TextOrientation, c).or_else(|| c.one_of(&[("sideways-right", TextOrientation::Sideways), ("vertical-right", TextOrientation::Mixed)]))),
+        "text-combine-upright" | "text-combine" => {
+            set!(text_combine = c.one_of(&[("none", 0), ("all", u8::MAX), ("horizontal", u8::MAX)]).or_else(|| {
+                c.keyword("digits").then_some(())?;
+                Some(c.integer().unwrap_or(2)).filter(|n| (2..=4).contains(n)).map(|n| n as u8)
+            }))
         }
         "font-optical-sizing" => set!(optical_sizing = c.one_of(&[("auto", true), ("none", false)])),
         "font-synthesis" => set!(synthesis = synthesis(c)),

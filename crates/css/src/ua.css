@@ -33,8 +33,8 @@ abbr[title] { text-decoration: underline dotted }
 :link:active { color: #ff0000 }
 :focus-visible { outline: 2px solid #1f6feb }
 hr { color: gray; border: 1px inset; margin: .5em auto; overflow: hidden }
-dd { margin-left: 40px }
-ol, ul, menu, dir { padding-left: 40px }
+dd { margin-inline-start: 40px }
+ol, ul, menu, dir { padding-inline-start: 40px }
 :is(ol, ul, menu, dir, dl) :is(ol, ul, menu, dir, dl) { margin-block: 0 }
 ol { list-style-type: decimal }
 :is(ol, ul, menu, dir) ul { list-style-type: circle }
@@ -88,9 +88,9 @@ input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px
 input[type=radio] { border-radius: 50%; margin: 3px 3px 3px 5px }
 input[type=image] { border: 0; padding: 0; background: none }
 input[type=range] { margin: 2px; padding: 0; border: 0; background: none; cursor: default }
-input[type=color] { width: 50px; height: 27px; box-sizing: border-box; border: 1px solid #767676; padding: 1px 2px; background: #efefef; cursor: default }
-progress, meter { appearance: auto; display: inline-block; width: 10em; height: 1em; box-sizing: border-box; vertical-align: -.2em }
-meter { width: 5em }
+input[type=color] { inline-size: 50px; block-size: 27px; box-sizing: border-box; border: 1px solid #767676; padding: 1px 2px; background: #efefef; cursor: default }
+progress, meter { appearance: auto; display: inline-block; inline-size: 10em; block-size: 1em; box-sizing: border-box; vertical-align: -.2em }
+meter { inline-size: 5em }
 :disabled { color: #6d6d6d; cursor: default }
 :is(input, select, textarea):disabled { border-color: #d0d0d0 }
 :is(button, input:is([type=submit], [type=reset], [type=button])):disabled { color: #b2b2b2; -rf-native-background: #eee; border-color: #d0d0d0 }

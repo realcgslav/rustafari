@@ -2,14 +2,14 @@
 
 use crate::{
     block::{FloatRow, Floats, Layout},
-    tree::{Edges, Id, Kind, collapses},
+    tree::{Edges, Id, Kind, Widget, collapses},
 };
 use rf_css::{
     FontUnits, Style,
-    style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, VAlign, WhiteSpace, WordBreak},
+    style::{Display, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, VAlign, WhiteSpace, WordBreak, WritingMode},
 };
 use rf_dom::Quirks;
-use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec};
+use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec, Stance};
 use std::rc::Rc;
 use swash::text::{analyze, cluster::Boundary};
 
@@ -116,6 +116,11 @@ pub fn spec(s: &Style) -> Spec<'_> {
         caps: s.rare.variant_caps.as_deref().unwrap_or_default(),
         optical: s.rare.optical_sizing,
         synthesis: s.rare.synthesis,
+        stance: match (s.writing_mode, s.rare.text_orientation) {
+            (WritingMode::VerticalRl | WritingMode::VerticalLr, TextOrientation::Mixed) => Stance::Mixed,
+            (WritingMode::VerticalRl | WritingMode::VerticalLr, TextOrientation::Upright) => Stance::Upright,
+            _ => Stance::Along,
+        },
     }
 }
 
@@ -264,9 +269,21 @@ impl Layout<'_> {
         out
     }
 
+    /// Czy tekst staje poziomo w jednym miejscu kolumny. Zwraca też największą liczbę cyfr.
+    fn combined(style: &Style) -> Option<u8> {
+        let column = matches!(style.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr);
+        Some(style.rare.text_combine).filter(|n| *n > 0 && column)
+    }
+
     fn collect_text(&self, src: &str, style: &Style, out: &mut String, after_space: &mut bool) {
         let ws = style.white_space;
         let mut word_start = true;
+        let whole = Self::combined(style) == Some(u8::MAX);
+        let from = out.len();
+        if whole {
+            // Odstępy na skraju złożonego tekstu znikają, jak na skraju wiersza.
+            *after_space = true;
+        }
         for c in src.chars() {
             let c = match c {
                 '\r' => continue,
@@ -293,10 +310,21 @@ impl Layout<'_> {
             match style.text_transform {
                 TextTransform::Uppercase => out.extend(c.to_uppercase()),
                 TextTransform::Lowercase => out.extend(c.to_lowercase()),
+                TextTransform::FullWidth => out.push(match c {
+                    ' ' => '\u{3000}',
+                    '!'..='~' => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
+                    _ => c,
+                }),
                 TextTransform::Capitalize if word_start && c.is_alphabetic() => out.extend(c.to_uppercase()),
                 _ => out.push(c),
             }
             word_start = !c.is_alphanumeric() && c != '\'' && c != '’';
+        }
+        if whole {
+            while collapses(ws) && out.len() > from && out.ends_with(' ') {
+                out.pop();
+            }
+            *after_space = false;
         }
     }
 
@@ -305,9 +333,20 @@ impl Layout<'_> {
         let can_wrap = wraps(style.white_space);
         let anywhere = style.word_break == WordBreak::BreakAll;
         let src = &text[range.clone()];
+        let solid = Self::combined(style).map_or(Vec::new(), |n| solid(src, n));
+        let first_solid = solid.first().map_or(usize::MAX, |s| s.start);
         let mut start = 0;
         let mut cuts: Vec<(usize, bool)> = Vec::new(); // Koniec kawałka i czy kończy go nowa linia.
         for (i, c) in src.char_indices() {
+            if i >= first_solid {
+                if i > start && solid.iter().any(|s| s.start == i || s.end == i) {
+                    cuts.push((i, false));
+                    start = i;
+                }
+                if solid.iter().any(|s| s.contains(&i)) {
+                    continue;
+                }
+            }
             if i > start && can_wrap && (allowed[range.start + i] || anywhere && !c.is_whitespace()) {
                 cuts.push((i, false));
                 start = i;
@@ -342,12 +381,21 @@ impl Layout<'_> {
         let mut from = 0;
         let mut first = true;
         for (end, newline) in cuts {
-            if end > from {
+            if let Some(s) = solid.iter().find(|s| s.start == from && s.end == end) {
+                let mut runs = self.fonts.combine(&src[from..end], &spec(style));
+                runs.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.cluster += s.start as u32);
+                let count = runs.iter().map(|r| r.glyphs.len() as u32).sum();
+                out.breaks.push(if first { wrap } else { can_wrap } && allowed[range.start + from]);
+                out.list.push(Piece::Text { owner, text: Slice { runs: Rc::new(runs), first: 0, count }, w: style.font_size, space: 0.0 });
+                first = false;
+            } else if end > from {
                 let piece = slice(from, end);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
                 let space = if trailing > 0 && hangs { slice(end - trailing, end).width() } else { 0.0 };
-                out.breaks.push(if first { wrap && allowed[range.start] } else { true });
+                // Kawałek za złożonymi cyframi może się zaczynać tam, gdzie wiersza łamać nie wolno.
+                let after = solid.iter().any(|s| s.end == from);
+                out.breaks.push(if first { wrap && allowed[range.start] } else { !after || can_wrap && allowed[range.start + from] });
                 out.list.push(Piece::Text { owner, w: piece.width(), text: piece, space });
                 first = false;
             }
@@ -476,6 +524,8 @@ impl Layout<'_> {
             let mut last_break: Option<usize> = None;
             let mut content = false;
             let mut forced = false;
+            // Spacja, która zniknie, jeśli wiersz się na niej skończy.
+            let mut tail = 0.0;
             // Do tego kawałka wiadomo już, że tekst się nie mieści.
             let mut stuck = 0;
             while i < pending.len() {
@@ -494,6 +544,7 @@ impl Layout<'_> {
                         // Element pływający trafia obok bieżącego wiersza, jeśli się zmieści, a inaczej pod niego.
                         // Liczy się też dalszy tekst, którego nie da się od wiersza oderwać.
                         let end = x + self.unbroken(&pending, &breaks, i + 1, width).0;
+                        let end = if end <= x { x - tail } else { end };
                         if end > right - left + 0.01
                             && let Some(b) = last_break.filter(|&b| b < i)
                         {
@@ -502,7 +553,7 @@ impl Layout<'_> {
                         }
                         self.layout_atomic(*b, width, height);
                         let fw = self.tree.boxes[*b].w + self.tree.boxes[*b].margin.h();
-                        let fits = !content || end.max(x) + fw <= right - left;
+                        let fits = !content || end + fw <= right - left;
                         let top = origin.1 + if fits { y } else { y + min_line };
                         self.place_float(*b, floats, origin, width, top);
                         if fits {
@@ -562,6 +613,7 @@ impl Layout<'_> {
                     }
                 }
                 x += w;
+                tail = space;
                 content |= matches!(pending[i], Piece::Text { .. } | Piece::Atomic(_));
                 i += 1;
             }
@@ -621,11 +673,15 @@ impl Layout<'_> {
             let above = ((lh - m.ascent - m.descent) / 2.0).floor();
             (m.ascent + above, lh - m.ascent - above)
         };
+        // W `vertical-lr` pierwszy wiersz jest z lewej, a litery stoją górą w prawo. Liczymy jak zwykle, a na końcu odbijamy wiersz.
+        let flipped = container.writing_mode == WritingMode::VerticalLr;
+        let over = |e: &Edges| if flipped { e.bottom } else { e.top };
         // Na starych stronach (quirks) kontener i element śródliniowy bez własnego tekstu nie narzucają wysokości wiersza.
         // Dlatego wiersz z samym obrazkiem ma tam wysokość obrazka. Wyjątkiem jest wiersz z punktorem listy.
         let quirks = self.doc.quirks != Quirks::No && (lb.y > 0.0 || self.tree.boxes[id].marker.is_none());
-        const NONE: (f32, f32) = (f32::MIN, f32::MIN);
-        let mut extent = if quirks { NONE } else { leading(container.line_height_px(root.line_height()), &root) };
+        // Bez tekstu w środku pudełko w kolumnie stoi na jej osi, a w zwykłym wierszu na linii bazowej.
+        let centered = spec(&container).stance != Stance::Along;
+        let mut extents = Extents { line: if quirks { NONE } else { leading(container.line_height_px(root.line_height()), &root) }, edges: Vec::new() };
         let has_content = pieces.iter().any(|p| match p {
             // Znak zerowej szerokości też jest treścią. Pusty jest tylko wiersz z samych złączonych odstępów.
             Piece::Text { w, space, .. } => *w > 0.0 || *space == 0.0,
@@ -641,12 +697,12 @@ impl Layout<'_> {
             x: f32,
             first: bool,
             shift: f32,
+            part: usize,
             slot: usize,
         }
         let mut x = lb.indent;
         let mut frags: Vec<Frag> = Vec::new();
-        let mut shifts: Vec<f32> = Vec::new(); // Przesunięcie linii bazowej dla każdej części.
-        let mut edge_aligned: Vec<(usize, bool, f32)> = Vec::new();
+        let mut shifts: Vec<(f32, usize)> = Vec::new(); // Przesunięcie linii bazowej i numer zasięgu dla każdej części.
         let mut stack: Vec<Open> = Vec::new();
         let trailing = pieces
             .iter()
@@ -659,46 +715,44 @@ impl Layout<'_> {
             .unwrap_or(0.0);
         let last_text = pieces.iter().rposition(|p| matches!(p, Piece::Text { .. }));
 
-        let open_box = |this: &Self, extent: &mut (f32, f32), stack: &mut Vec<Open>, frags: &mut Vec<Frag>, shifts: &mut Vec<f32>, b: Id, x: f32, first: bool| {
+        let open_box = |this: &Self, extents: &mut Extents, stack: &mut Vec<Open>, frags: &mut Vec<Frag>, shifts: &mut Vec<(f32, usize)>, b: Id, x: f32, first: bool| {
             let s = &this.tree.boxes[b].style;
             let m = this.fonts.metrics(&spec(s));
-            let parent_shift = stack.last().map_or(0.0, |o| o.shift);
+            let (parent_shift, parent_part) = stack.last().map_or((0.0, 0), |o| (o.shift, o.part));
             let parent_style = stack.last().map_or(&container, |o| &this.tree.boxes[o.id].style);
             let pm = this.fonts.metrics(&spec(parent_style));
             let lh = s.line_height_px(m.line_height());
-            let shift = parent_shift + vertical_shift(&s.vertical_align, parent_style, &pm, (m.ascent, m.descent), lh);
+            let part = extents.part(&s.vertical_align, parent_part);
+            let shift = if part == parent_part { parent_shift + vertical_shift(&s.vertical_align, parent_style, &pm, leading(lh, &m), lh) } else { 0.0 };
             let e = this.edges(b, width);
             if !quirks || e.0.h() + e.1.h() + e.2.h() != 0.0 {
-                let (a, d) = leading(lh, &m);
-                *extent = (extent.0.max(a - shift), extent.1.max(d + shift));
+                extents.grow(part, leading(lh, &m), shift);
             }
             frags.push(Frag::Box { owner: b, x, y: 0.0, w: 0.0, h: 0.0, first, last: false });
-            shifts.push(shift);
-            stack.push(Open { id: b, x, first, shift, slot: frags.len() - 1 });
+            shifts.push((shift, part));
+            stack.push(Open { id: b, x, first, shift, part, slot: frags.len() - 1 });
         };
         // Elementy otwarte w poprzednim wierszu ciągną się dalej.
         for &b in open.iter() {
-            open_box(self, &mut extent, &mut stack, &mut frags, &mut shifts, b, x, false);
+            open_box(self, &mut extents, &mut stack, &mut frags, &mut shifts, b, x, false);
         }
-        let mut max_edge = 0.0f32;
         let close = |this: &Self, o: Open, frags: &mut Vec<Frag>, end: f32, last: bool| {
             let s = &this.tree.boxes[o.id].style;
             let m = this.fonts.metrics(&spec(s));
             let (border, padding, margin) = this.edges(o.id, width);
             let x0 = o.x + if o.first { margin.left } else { 0.0 };
             let x1 = end - if last { margin.right } else { 0.0 };
-            let top = o.shift - m.ascent - padding.top - border.top;
+            let top = o.shift - m.ascent - over(&padding) - over(&border);
             let h = m.ascent + m.descent + padding.v() + border.v();
             frags[o.slot] = Frag::Box { owner: o.id, x: x0, y: top, w: (x1 - x0).max(0.0), h, first: o.first, last };
         };
         for (i, p) in pieces.iter().enumerate() {
-            let shift = stack.last().map_or(0.0, |o| o.shift);
+            let (shift, part) = stack.last().map_or((0.0, 0), |o| (o.shift, o.part));
             // Spacja też jest tekstem, ale nie ta, która kończy wiersz i znika.
             if quirks && matches!(p, Piece::Text { w, space, .. } if *w > *space || trailing == 0.0 || last_text != Some(i)) {
                 let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                 let m = self.fonts.metrics(&spec(s));
-                let (a, d) = leading(s.line_height_px(m.line_height()), &m);
-                extent = (extent.0.max(a - shift), extent.1.max(d + shift));
+                extents.grow(part, leading(s.line_height_px(m.line_height()), &m), shift);
             }
             match p {
                 Piece::Text { owner, text, w, space } => {
@@ -716,20 +770,20 @@ impl Layout<'_> {
                     if s.line_height == LineHeight::Normal {
                         // Zwykła wysokość wiersza mieści każdy użyty krój, także zapasowy, na przykład emoji.
                         for m in text.parts().filter_map(|p| p.0.metrics(s.font_size)) {
-                            let (a, d) = leading(m.line_height(), &m);
-                            extent = (extent.0.max(a - shift), extent.1.max(d + shift));
+                            let m = m.standing_in(spec(s).stance);
+                            extents.grow(part, leading(m.line_height(), &m), shift);
                         }
                     }
                     if !joined {
                         let mut runs = Vec::with_capacity(1);
                         append(&mut runs, text, 0.0);
                         frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs });
-                        shifts.push(shift);
+                        shifts.push((shift, part));
                     }
                     x += shown;
                 }
                 Piece::Open(b) => {
-                    open_box(self, &mut extent, &mut stack, &mut frags, &mut shifts, *b, x, true);
+                    open_box(self, &mut extents, &mut stack, &mut frags, &mut shifts, *b, x, true);
                     open.push(*b);
                     let e = self.edges(*b, width);
                     x += e.0.left + e.1.left + e.2.left;
@@ -746,25 +800,26 @@ impl Layout<'_> {
                     let bx = &self.tree.boxes[*b];
                     let outer = bx.h + bx.margin.v();
                     // Bez wierszy w środku linią bazową jest dolny margines.
-                    let base = bx.baseline.filter(|_| bx.style.display != Display::InlineBlock || !bx.style.overflow_hidden()).map_or(outer, |v| v + bx.margin.top);
+                    let block = bx.style.display == Display::InlineBlock;
+                    let own = if block && matches!(bx.widget, Widget::None | Widget::Button) { self.last_line(*b).or(bx.baseline.filter(|_| bx.widget == Widget::Button)) } else { bx.baseline };
+                    let base = own.filter(|_| !block || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| {
+                        // Te kontrolki stoją na linii bazowej dolną krawędzią, a w kolumnie znaków stojących prosto środkiem.
+                        let edge = matches!(bx.widget, Widget::Check { .. } | Widget::Range { .. } | Widget::Color(_));
+                        over(&bx.margin) + if edge && centered { bx.h / 2.0 } else if edge || !flipped { v } else { bx.h - v }
+                    });
                     let parent_style = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                     let pm = self.fonts.metrics(&spec(parent_style));
                     let va = bx.style.vertical_align.clone();
                     let margin_left = bx.margin.left;
                     let w = bx.w + bx.margin.h();
-                    if matches!(va, VAlign::Top | VAlign::Bottom) {
-                        edge_aligned.push((frags.len(), va == VAlign::Top, outer));
-                        max_edge = max_edge.max(outer);
-                    }
-                    let s = shift + vertical_shift(&va, parent_style, &pm, (base, outer - base), outer);
-                    if !matches!(va, VAlign::Top | VAlign::Bottom) {
-                        extent = (extent.0.max(base - s), extent.1.max(outer - base + s));
-                    }
-                    let margin_top = self.tree.boxes[*b].margin.top;
+                    let own = extents.part(&va, part);
+                    let s = if own == part { shift + vertical_shift(&va, parent_style, &pm, (base, outer - base), outer) } else { 0.0 };
+                    extents.grow(own, (base, outer - base), s);
+                    let margin_top = over(&self.tree.boxes[*b].margin);
                     let bx = &mut self.tree.boxes[*b];
                     (bx.x, bx.y) = (x + margin_left, -base + margin_top);
                     frags.push(Frag::Atomic(*b));
-                    shifts.push(s);
+                    shifts.push((s, own));
                     x += w;
                 }
                 Piece::Float(_) | Piece::Absolute(_) | Piece::Break => {}
@@ -787,10 +842,10 @@ impl Layout<'_> {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
             return Line { y: lb.y, h: 0.0, frags: Vec::new() };
         }
-        if extent == NONE {
-            extent = (0.0, 0.0);
-        }
-        let (up, down) = (extent.0, extent.1.max(max_edge - extent.0));
+        let real = |e: (f32, f32)| if e == NONE { (0.0, 0.0) } else { e };
+        let tallest = extents.edges.iter().map(|e| real(e.1)).map(|e| e.0 + e.1).fold(0.0, f32::max);
+        let (up, down) = real(extents.line);
+        let down = down.max(tallest - up);
         let mut cut = None;
         if container.overflow_hidden() && (container.ellipsis && content_end > lb.avail + 0.5 || lb.clamped) {
             cut = Some(lb.avail);
@@ -812,23 +867,38 @@ impl Layout<'_> {
         }
         let baseline = lb.y + up;
         for (i, f) in frags.iter_mut().enumerate() {
-            let base = match edge_aligned.iter().find(|e| e.0 == i) {
-                Some((_, true, _)) => lb.y,
-                Some((_, false, outer)) => lb.y + up + down - outer,
-                None => baseline + shifts[i],
+            let (shift, part) = shifts[i];
+            let base = match part {
+                0 => baseline,
+                p => match extents.edges[p - 1] {
+                    (true, e) => lb.y + real(e).0,
+                    (false, e) => lb.y + up + down - real(e).1,
+                },
             };
             match f {
-                Frag::Text { x, y, .. } => (*x, *y) = (*x + dx, base),
-                Frag::Box { x, y, .. } => (*x, *y) = (*x + dx, *y + baseline),
+                Frag::Text { x, y, .. } => (*x, *y) = (*x + dx, base + shift),
+                Frag::Box { x, y, .. } => (*x, *y) = (*x + dx, *y + base),
                 Frag::Atomic(b) => {
                     let b = &mut self.tree.boxes[*b];
-                    b.x += dx;
-                    b.y = if edge_aligned.iter().any(|e| e.0 == i) { base + b.margin.top } else { b.y + base };
+                    (b.x, b.y) = (b.x + dx, b.y + base + shift);
                 }
             }
         }
         if let Some(limit) = cut {
             self.ellipsize(&mut frags, lb.left + limit, id, baseline);
+        }
+        if flipped {
+            let sum = 2.0 * lb.y + up + down;
+            for f in &mut frags {
+                match f {
+                    Frag::Text { y, .. } => *y = sum - *y,
+                    Frag::Box { y, h, .. } => *y = sum - *y - *h,
+                    Frag::Atomic(b) => {
+                        let b = &mut self.tree.boxes[*b];
+                        b.y = sum - b.y - b.h;
+                    }
+                }
+            }
         }
         // Wiersze żyją tak długo jak strona, więc oddajemy miejsce wzięte na zapas.
         for f in &mut frags {
@@ -915,6 +985,41 @@ impl Layout<'_> {
         frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
         frags.push(Frag::Text { owner, x: end, y: baseline, w, runs });
     }
+}
+
+const NONE: (f32, f32) = (f32::MIN, f32::MIN);
+
+/// Ile wiersz zajmuje nad linią bazową i pod nią.
+struct Extents {
+    line: (f32, f32),
+    /// Części z `vertical-align: top` (prawda) i `bottom`, każda względem własnej linii bazowej. Mają numery od 1.
+    edges: Vec<(bool, (f32, f32))>,
+}
+
+impl Extents {
+    /// Część wyrównana do krawędzi wiersza ma własny zasięg, a pozostałe należą do zasięgu rodzica.
+    fn part(&mut self, va: &VAlign, parent: usize) -> usize {
+        if !matches!(va, VAlign::Top | VAlign::Bottom) {
+            return parent;
+        }
+        self.edges.push((*va == VAlign::Top, NONE));
+        self.edges.len()
+    }
+
+    fn grow(&mut self, part: usize, (above, below): (f32, f32), shift: f32) {
+        let e = if part == 0 { &mut self.line } else { &mut self.edges[part - 1].1 };
+        *e = (e.0.max(above - shift), e.1.max(below + shift));
+    }
+}
+
+/// Części tekstu, które stają poziomo w jednym miejscu kolumny: całość albo ciągi najwyżej `n` cyfr.
+fn solid(text: &str, n: u8) -> Vec<std::ops::Range<usize>> {
+    if n == u8::MAX {
+        return vec![0..text.len()];
+    }
+    let digit = |i: usize| text.as_bytes().get(i).is_some_and(u8::is_ascii_digit);
+    let starts = (0..text.len()).filter(|&i| digit(i) && (i == 0 || !digit(i - 1)));
+    starts.map(|i| i..(i..).find(|&j| !digit(j)).unwrap()).filter(|r| r.len() <= n as usize).collect()
 }
 
 /// Miejsce na wiersz w kontenerze.

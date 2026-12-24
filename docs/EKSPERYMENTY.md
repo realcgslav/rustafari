@@ -553,6 +553,19 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Niespodzianka:** najwięcej kosztuje limit mocy. Przy pełnym obciążeniu komputer zwalnia zegar rdzeni kilkukrotnie.
 - **Bezpiecznik:** `reftest` kończy pracę przy 4 GB. Wcześniej zapętlony układ zajął 10,4 GB i jądro musiało go zabić.
 
+## 55. Pismo pionowe jako obrót gotowego układu
+
+- **Pomysł:** układ nadal liczy tylko wiersze poziome. Kawałek strony o innym kierunku pisma dostaje style z zamienionymi osiami, układa się jak zwykle, a współrzędne wracają na ekran w jednym miejscu na końcu. Bloki, wiersze, flex, siatka i tabele nie mają więc osobnych wersji pionowych.
+- **Element pisany w poprzek otoczenia** to dwa pudełka: zewnętrzne ma ramki, marginesy i rozmiar w osiach otoczenia, a wewnętrzne układa treść w swoich.
+- **Wynik:** `css/css-writing-modes` 18,6% → 70,2% (Chrome 159: 96,6%, Firefox 162: 97,8%), `css/css-grid` 71,0% → 74,6% (52,7% i 51,1%), cały CSS 47,8% → 51,2%.
+- **Dlaczego nie więcej:** 277 z 350 brakujących testów działu wymaga `direction: rtl`, w teście albo w stronie wzorcowej. Tekstu od prawej jeszcze tu nie ma.
+- **Koszt dla stron poziomych:** pamięć bez zmian (różnice do 0,3 MB, w obie strony). Instrukcji procesora jest o 0,7–1,1% więcej, a w tekście złożonym z samych krótkich elementów śródliniowych o 1,9%. Część początkowego narzutu w tekście (1,0% → 0,7%) brała się ze sprawdzania przy każdym znaku, czy należy do złożonych cyfr.
+- **Obalone założenie:** `inline-block` miał brać linię bazową z tabeli w środku. W Chrome tabela się nie liczy i pudełko stoi dolną krawędzią. Nasza wersja psuła 18 testów tabel z `position: relative`.
+- **Pomiar czasu:** procesor ma dwa rodzaje rdzeni, więc ten sam program raz trwa 290 ms, a raz 580 ms. Przy różnicach rzędu procenta rozstrzyga dopiero liczba instrukcji (`perf_event_open`), powtarzalna co do 0,1%.
+- **Pułapka:** układ częściowy porównywał style po zamianie osi, więc każda zmiana w pudełku pionowym po cichu układała całą stronę od nowa. Obraz był poprawny. Wykrył to dopiero test, który pyta, czy obyło się bez pełnego układu.
+- **Linie bazowe siatki** wyrównują się teraz w obu osiach. Element, którego bloki biegną przeciwnie, trafia do grupy przeciwnej krawędzi.
+- **Czego brakuje:** kierunku od prawej do lewej, `text-emphasis`, `text-underline-position` i ponownego liczenia kolumn siatki, gdy wysokość wierszy zmieni szerokość elementu w poprzek.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

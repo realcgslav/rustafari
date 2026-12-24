@@ -356,7 +356,15 @@ impl Cascade {
         if let Some(s) = self.shared.get(&key) {
             return Some(s.clone());
         }
-        let style = Rc::new(self.resolve(&matched, &hints, inline, &parent, doc.quirks));
+        let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, doc.quirks));
+        if pseudo == Some(Pseudo::Placeholder) {
+            // Podpowiedź pisze w tym samym kierunku co pole.
+            let style = Rc::make_mut(&mut style);
+            (style.writing_mode, style.rtl) = (parent.writing_mode, parent.rtl);
+            if style.rare.text_orientation != parent.rare.text_orientation {
+                Rc::make_mut(&mut style.rare).text_orientation = parent.rare.text_orientation;
+            }
+        }
         self.shared.insert(key, style.clone());
         Some(style)
     }
@@ -410,7 +418,7 @@ impl Cascade {
         let mut shorthand = 0;
         for font in [true, false] {
             let em = if font { parent.font_size } else { s.font_size };
-            let units = Units { rem: self.top.font_size, viewport: self.viewport, ..Units::new(em) };
+            let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), ..Units::new(em) };
             let mut cx = Context { units, parent };
             for (i, d) in decls.iter().enumerate().filter(|(_, d)| !d.name.starts_with("--")) {
                 let lower;
@@ -471,6 +479,10 @@ impl Cascade {
             s.flat_rim();
         }
         s.collect_features(&self.named);
+        // Wiersz nie może skręcić w połowie, więc element z innym kierunkiem pisma staje się osobnym pudełkiem.
+        if s.display == Display::Inline && s.writing_mode != parent.writing_mode {
+            s.display = Display::InlineBlock;
+        }
         finish(&mut s);
         s
     }
