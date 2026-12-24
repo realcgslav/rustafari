@@ -498,3 +498,18 @@ fn kerning_przez_granice_elementu() {
     // Znak sterujący na granicy rozdziela tekst, więc tam litery się nie przysuwają.
     assert_eq!(width("<a>Odry</a><bdi>,</bdi>"), alone);
 }
+
+#[test]
+fn element_plywajacy_pod_wysokim_wierszem() {
+    // Nie mieści się obok, więc staje pod całym wierszem, a nie pod jego domyślną wysokością.
+    check(
+        "<div style='width:100px;line-height:0'><i style='display:inline-block;width:80px;height:50px'></i><p id=f style='float:left;margin:0;width:50px;height:10px'></p></div>",
+        &[("f", [0., 50., 50., 10.])],
+    );
+}
+
+#[test]
+fn overflow_strony_nie_zamyka_marginesow() {
+    check("<style>body{overflow:hidden;margin:8px}</style><p id=p style='margin:20px 0;height:10px'></p>", &[("p", [8., 20., 784., 10.])]);
+    check("<style>html{overflow:auto}body{overflow:hidden;margin:8px}</style><p id=p style='margin:20px 0;height:10px'></p>", &[("p", [8., 28., 784., 10.])]);
+}

@@ -454,6 +454,44 @@ fn figure(f: &Figure) -> String {
         }
         Figure::Polygon { even_odd, points } => format!("polygon({}{})", rule(*even_odd), join(points, |p| format!("{} {}", len(&p.0), len(&p.1)), ", ")),
         Figure::Path { even_odd, data } => format!("path({}{})", rule(*even_odd), quoted(data)),
+        Figure::Shape { even_odd, from, steps } => {
+            let point = |p: &(Len, Len)| format!("{} {}", len(&p.0), len(&p.1));
+            let one = |s: &Segment| {
+                let name = match s.kind {
+                    b'M' => "move",
+                    b'L' => "line",
+                    b'H' => "hline",
+                    b'V' => "vline",
+                    b'C' | b'Q' => "curve",
+                    b'S' | b'T' => "smooth",
+                    b'A' => "arc",
+                    _ => return "close".into(),
+                };
+                let end = match s.kind {
+                    b'H' => len(&s.end.0),
+                    b'V' => len(&s.end.1),
+                    _ => point(&s.end),
+                };
+                let mut out = format!("{name} {} {end}", if s.by { "by" } else { "to" });
+                for (i, (p, base)) in s.controls.iter().enumerate() {
+                    out += if i == 0 { " with " } else { " / " };
+                    out += &point(p);
+                    if *base != if s.by { SegmentBase::Start } else { SegmentBase::Origin } {
+                        out += &format!(" from {}", word(SegmentBase::TABLE, *base));
+                    }
+                }
+                if let Some(a) = &s.arc {
+                    out += &format!(" of {}", pair(len(&a.radii.0), len(&a.radii.1)));
+                    out += if a.clockwise { " cw" } else { "" };
+                    out += if a.large { " large" } else { "" };
+                    if a.turn != 0.0 {
+                        out += &format!(" rotate {}deg", number(a.turn));
+                    }
+                }
+                out
+            };
+            format!("shape({}from {}, {})", if *even_odd { "evenodd " } else { "" }, point(from), join(steps, one, ", "))
+        }
     }
 }
 

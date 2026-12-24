@@ -94,7 +94,8 @@ keywords! {
         Difference = "difference", Exclusion = "exclusion", Hue = "hue", Saturation = "saturation", Color = "color",
         Luminosity = "luminosity", PlusLighter = "plus-lighter",
     }
-    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text" }
+    // `Half` leży w połowie ramki i mają go tylko figury.
+    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text", Half = "half-border-box" }
     Cursor {
         Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Wait = "wait", Help = "help", Move = "move",
         NotAllowed = "not-allowed", Grab = "grab", Grabbing = "grabbing", Crosshair = "crosshair", ColResize = "col-resize",
@@ -210,6 +211,33 @@ pub enum Figure {
     Ellipse { circle: bool, rx: Radius, ry: Radius, at: (Len, Len) },
     Polygon { even_odd: bool, points: Rc<[(Len, Len)]> },
     Path { even_odd: bool, data: Rc<str> },
+    /// `shape()`: punkt początkowy i polecenia.
+    Shape { even_odd: bool, from: (Len, Len), steps: Rc<[Segment]> },
+}
+
+/// Polecenie z `shape()`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Segment {
+    /// Litera takiego samego polecenia w ścieżkach SVG.
+    pub kind: u8,
+    /// Czy punkt końcowy liczy się od bieżącego (`by`), a nie od rogu pudełka (`to`).
+    pub by: bool,
+    pub end: (Len, Len),
+    /// Punkty kontrolne i to, od czego się liczą.
+    pub controls: Vec<((Len, Len), SegmentBase)>,
+    pub arc: Option<Arc>,
+}
+
+keywords! {
+    SegmentBase { Origin = "origin", Start = "start", End = "end" }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Arc {
+    pub radii: (Len, Len),
+    pub turn: f32,
+    pub large: bool,
+    pub clockwise: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1507,7 +1535,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
     let alpha = |c: &mut Cur| c.channel(1.0).map(|o| o.clamp(0.0, 1.0));
     // Długości w SVG mogą nie mieć jednostki.
     let length = |c: &mut Cur| c.number().map(Len::px).or_else(|| c.len());
-    let boxes = |c: &mut Cur| kw!(BgBox, c).or_else(|| c.ident().map(|_| BgBox::Border));
+    let boxes = |c: &mut Cur| layer_box(c).or_else(|| c.ident().map(|_| BgBox::Border));
     if let Some(i) = font::VARIANTS.iter().position(|v| v.0 == name) {
         let v = list(font::variant(c, i)?);
         let r = Rc::make_mut(&mut s.rare);
@@ -1660,8 +1688,8 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         }
         "background-size" => set!(bg_size = commas(c, bg_size)),
         "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
-        "background-clip" => set!(bg_clip = commas(c, |c| kw!(BgBox, c))),
-        "background-origin" => set!(bg_origin = commas(c, |c| kw!(BgBox, c).filter(|b| *b != BgBox::Text))),
+        "background-clip" => set!(bg_clip = commas(c, layer_box)),
+        "background-origin" => set!(bg_origin = commas(c, |c| layer_box(c).filter(|b| *b != BgBox::Text))),
         "background-attachment" => set!(bg_fixed = commas(c, attachment)),
         "background-blend-mode" => set!(bg_blend = commas(c, |c| kw!(Blend, c))),
         "border-image" | "border-image-source" | "border-image-slice" | "border-image-width" | "border-image-outset" | "border-image-repeat" => {
@@ -1842,7 +1870,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
                 rep = v;
             } else if let Some(v) = composite(c) {
                 com = v;
-            } else if let Some(v) = kw!(BgBox, c).or_else(|| c.keyword("no-clip").then_some(BgBox::Border)) {
+            } else if let Some(v) = layer_box(c).or_else(|| c.keyword("no-clip").then_some(BgBox::Border)) {
                 boxes.push(v);
             } else if let Some(v) = c.one_of(&[("alpha", Some(false)), ("luminance", Some(true)), ("match-source", None)]) {
                 m.luminance = v;
@@ -2165,7 +2193,7 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
                 img = v;
             } else if let Some(v) = bg_repeat(c) {
                 rep = v;
-            } else if let Some(v) = kw!(BgBox, c) {
+            } else if let Some(v) = layer_box(c) {
                 boxes.push(v);
             } else if let Some(v) = attachment(c) {
                 still = v;
@@ -2356,7 +2384,7 @@ fn clip_path(c: &mut Cur) -> Option<Option<Rc<ClipPath>>> {
         return Some(r.map(|id| Rc::new(ClipPath::Url(id))));
     }
     let area = |c: &mut Cur| {
-        kw!(BgBox, c).filter(|b| *b != BgBox::Text).or_else(|| c.one_of(&[("margin-box", BgBox::Border), ("fill-box", BgBox::Content), ("stroke-box", BgBox::Border), ("view-box", BgBox::Border)]))
+        figure_box(c).or_else(|| c.one_of(&[("margin-box", BgBox::Border), ("fill-box", BgBox::Content), ("stroke-box", BgBox::Border), ("view-box", BgBox::Border)]))
     };
     let before = area(c);
     let figure = c.attempt(figure);
@@ -2371,7 +2399,7 @@ fn shape_outside(c: &mut Cur) -> Option<Option<Rc<Outside>>> {
     if let Some(i) = image(c) {
         return Some(Some(Rc::new(Outside::Image(i))));
     }
-    let area = |c: &mut Cur| kw!(BgBox, c).filter(|b| *b != BgBox::Text).map(Some).or_else(|| c.keyword("margin-box").then_some(None));
+    let area = |c: &mut Cur| figure_box(c).map(Some).or_else(|| c.keyword("margin-box").then_some(None));
     let before = area(c);
     let figure = c.attempt(figure);
     let area = before.or_else(|| area(c));
@@ -2433,9 +2461,84 @@ fn figure(c: &mut Cur) -> Option<Figure> {
             return Some(Figure::Polygon { even_odd, points: points.into() });
         }
         "path" => Figure::Path { even_odd: rule(a), data: a.string()?.into() },
+        "shape" => {
+            let even_odd = rule(a);
+            let mut parts = a.split_commas().into_iter();
+            let mut first = parts.next().filter(|_| parts.len() > 0)?;
+            let from = first.keyword("from").then(|| position(&mut first))?.filter(|_| first.done())?;
+            let steps = parts.map(|mut p| segment(&mut p).filter(|_| p.done())).collect::<Option<Vec<_>>>()?;
+            return Some(Figure::Shape { even_odd, from, steps: steps.into() });
+        }
         _ => return None,
     };
     a.done().then_some(figure)
+}
+
+/// Pudełko warstwy tła albo maski.
+fn layer_box(c: &mut Cur) -> Option<BgBox> {
+    c.attempt(|c| kw!(BgBox, c).filter(|b| *b != BgBox::Half))
+}
+
+/// Pudełko, od którego liczy się figura.
+fn figure_box(c: &mut Cur) -> Option<BgBox> {
+    kw!(BgBox, c).filter(|b| *b != BgBox::Text)
+}
+
+/// Jedno polecenie z `shape()`.
+fn segment(c: &mut Cur) -> Option<Segment> {
+    let mut kind = c.one_of(&[("move", b'M'), ("line", b'L'), ("hline", b'H'), ("vline", b'V'), ("curve", b'C'), ("smooth", b'T'), ("arc", b'A'), ("close", b'Z')])?;
+    let zero = (Len::ZERO, Len::ZERO);
+    if kind == b'Z' {
+        return Some(Segment { kind, by: false, end: zero, controls: Vec::new(), arc: None });
+    }
+    let by = c.one_of(&[("by", true), ("to", false)])?;
+    let pair = |c: &mut Cur| Some((c.len()?, c.len()?));
+    let end = match kind {
+        b'H' | b'V' => {
+            let words: &[(&str, f32)] = if kind == b'H' { &[("left", 0.0), ("center", 0.5), ("right", 1.0), ("x-start", 0.0), ("x-end", 1.0)] } else { &[("top", 0.0), ("center", 0.5), ("bottom", 1.0), ("y-start", 0.0), ("y-end", 1.0)] };
+            let at = c.one_of(words).filter(|_| !by).map(Len::pct).or_else(|| c.len())?;
+            if kind == b'H' { (at, Len::ZERO) } else { (Len::ZERO, at) }
+        }
+        _ if by => pair(c)?,
+        _ => position(c)?,
+    };
+    let mut controls = Vec::new();
+    if matches!(kind, b'C' | b'T') && c.keyword("with") {
+        while controls.is_empty() || kind == b'C' && controls.len() < 2 && c.delim('/') {
+            let point = c.attempt(|c| {
+                let p = pair(c)?;
+                Some((p, c.keyword("from").then(|| kw!(SegmentBase, c))?))
+            });
+            let point = match point {
+                Some((p, base)) => (p, base?),
+                None if by => (pair(c)?, SegmentBase::Start),
+                None => (position(c)?, SegmentBase::Origin),
+            };
+            controls.push(point);
+        }
+    }
+    kind = match (kind, controls.len()) {
+        (b'C', 0) => return None,
+        (b'C', 1) => b'Q',
+        (b'T', 1) => b'S',
+        _ => kind,
+    };
+    let mut arc = None;
+    if kind == b'A' {
+        let x = c.keyword("of").then(|| c.len())??;
+        let mut a = Arc { radii: (x.clone(), c.len().unwrap_or(x)), turn: 0.0, large: false, clockwise: false };
+        while !c.done() {
+            if let Some(v) = c.one_of(&[("cw", true), ("ccw", false)]) {
+                a.clockwise = v;
+            } else if let Some(v) = c.one_of(&[("large", true), ("small", false)]) {
+                a.large = v;
+            } else {
+                a.turn = c.keyword("rotate").then(|| c.angle())??;
+            }
+        }
+        arc = Some(a);
+    }
+    Some(Segment { kind, by, end, controls, arc })
 }
 
 /// Promienie rogów w składni `border-radius`.

@@ -897,6 +897,7 @@ impl<'a> Builder<'a> {
             // O ile pudełko z `clip-path` jest mniejsze od obszaru z ramką.
             let less = |which| match which {
                 BgBox::Border => [0.0; 4],
+                BgBox::Half => border.map(|v| -v / 2.0),
                 BgBox::Padding => border.map(|v| -v),
                 BgBox::Content | BgBox::Text => std::array::from_fn(|i| -border[i] - padding[i]),
             };

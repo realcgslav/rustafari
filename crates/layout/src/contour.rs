@@ -78,3 +78,24 @@ impl Layout<'_> {
         Some(Contour { edges: edges.collect(), margin: b.style.rare.shape_margin.resolve(width) })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kontur_z_marginesem() {
+        // Trójkąt o wierzchołkach (0, 0), (100, 50), (0, 100).
+        let edges = vec![[0.0, 0.0, 100.0, 50.0], [100.0, 50.0, 0.0, 100.0], [0.0, 100.0, 0.0, 0.0]];
+        let at = |margin: f32, y: f32, h: f32, side| Contour { edges: edges.clone(), margin }.reach(y, h, side);
+        assert_eq!(at(0.0, 0.0, 10.0, Float::Left), Some(20.0));
+        assert_eq!(at(0.0, 40.0, 20.0, Float::Left), Some(100.0));
+        assert_eq!(at(0.0, 40.0, 20.0, Float::Right), Some(0.0));
+        assert_eq!(at(0.0, 100.0, 10.0, Float::Left), None, "sam styk to jeszcze nie przeszkoda");
+        assert_eq!(at(10.0, 40.0, 20.0, Float::Left), Some(110.0));
+        assert_eq!(at(10.0, 45.0, 20.0, Float::Right), Some(-10.0));
+        // Tuż pod kształtem jest już tylko łuk koła o promieniu marginesu.
+        assert!((at(10.0, 109.0, 10.0, Float::Left).unwrap() - 19f32.sqrt()).abs() < 1e-3);
+        assert_eq!(at(10.0, 110.0, 10.0, Float::Left), None);
+    }
+}
