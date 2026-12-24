@@ -201,6 +201,8 @@ struct Names {
     within: FastMap<(u8, Box<str>), ()>,
     /// Czy jakieś `:has()` zależy od samego układu drzewa.
     has_place: bool,
+    /// Jak daleko od elementu sięga to, że przestał albo zaczął być pusty.
+    empty: Option<Reach>,
     anchors: Anchors,
     /// Czy arkusze czytają atrybuty przez `attr()`.
     attr_values: bool,
@@ -432,8 +434,11 @@ impl Cascade {
                             Mention::Class(n) => (1, n.into()),
                             Mention::Attr(n) => (2, n.to_ascii_lowercase().into()),
                             Mention::Tag(n) => (3, n.to_ascii_lowercase().into()),
-                            Mention::Place => {
+                            Mention::Place | Mention::Empty => {
                                 out.has_place |= reach == Reach::Anchor;
+                                if m == Mention::Empty && reach != Reach::Anchor {
+                                    out.empty = out.empty.max(Some(reach));
+                                }
                                 return;
                             }
                         };
@@ -469,6 +474,11 @@ impl Cascade {
             _ => {}
         }
         out
+    }
+
+    /// Jak daleko od elementu sięga zmiana jego dzieci albo tekstu przez `:empty`.
+    pub fn empty_reach(&mut self) -> Option<Reach> {
+        self.names().empty
     }
 
     /// Czy dodanie albo usunięcie poddrzewa `n` może zmienić elementy poza jego rodzicem: na pewno i przez `:has()`.

@@ -743,6 +743,19 @@ impl Host for Stage {
             };
             owner.and_then(|n| l.texts.remove(&n));
         }
+        // Sam element i jego wnętrze układają się od nowa i bez tego.
+        let filled = match change {
+            Change::Child { parent, .. } => Some(parent),
+            Change::Text(n) => p.doc.parent(n),
+            _ => None,
+        };
+        if let Some(n) = filled.filter(|_| !p.dirty) {
+            match p.cascade.as_mut().and_then(|c| c.empty_reach()) {
+                Some(Reach::Siblings) => p.restyle.push(p.doc.parent(n).filter(|&q| q != NodeId::ROOT).unwrap_or(n)),
+                Some(Reach::Document) => p.dirty = true,
+                _ => {}
+            }
+        }
         match change {
             Change::Attr { node, name, old } => p.attr_changed(node, name, old),
             Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,

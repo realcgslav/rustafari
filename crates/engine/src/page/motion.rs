@@ -195,8 +195,8 @@ mod tests {
         let mut p = Page::new(Url::parse("https://a.pl/").unwrap(), Default::default(), 0);
         p.start(
             "<!doctype html><style>*, ::before, ::after { box-sizing: border-box } .w { container-type: inline-size } @container (width > 300px) { i { height: 9px } }
-                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } h1::before { content: attr(id) } p { transition: color 1s }</style>
-                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><script></script>",
+                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s }</style>
+                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div id=e></div><p id=f>z</p><div><u id=u>1</u><u id=v>2</u></div><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><script></script>",
             None,
             &loader,
         );
@@ -208,6 +208,9 @@ mod tests {
             ("s.className = 'a'", "getComputedStyle(p).borderTopWidth", "2px"),
             ("b.className = 'b'", "q.offsetWidth", "50"),
             ("w.style.width = '400px'", "i.offsetHeight", "9"),
+            ("e.append('x')", "getComputedStyle(f).paddingLeft", "0px"),
+            ("e.textContent = ''", "getComputedStyle(f).paddingLeft", "4px"),
+            ("v.className = 'c'", "v.offsetWidth", "33"),
             ("s.className = ''", "getComputedStyle(p).borderTopWidth", "0px"),
             ("w.style.width = '100px'", "i.offsetHeight", "0"),
         ];
