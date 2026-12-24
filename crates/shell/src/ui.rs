@@ -3,8 +3,9 @@
 //! The page is what matters, so the interface takes one line: the tabs, and the active one is the address. What is current is
 //! told by a lighter surface and darker letters, never by a loud colour. Red has one meaning: something is on its way.
 
-use rf_engine::{Page, escape, urlencode};
+use rf_engine::{Frame, Glyphs, Page, escape, urlencode};
 use rf_net::{Url, date};
+use rf_text::Fonts;
 
 /// Height of the bar.
 pub const BAR: f32 = 44.0;
@@ -12,10 +13,11 @@ pub const BAR: f32 = 44.0;
 pub const FIRST: f32 = 108.0;
 /// The space between tabs.
 pub const GAP: f32 = 4.0;
-/// Tabs are this wide, or narrower when they don't fit. Below `SLIM` there is only room for the icon.
+/// Tabs are this wide, or narrower when they don't fit. Below `WHOLE` the active one can't tell its site any more, so the address
+/// gets a place of its own before the tabs. Below `SLIM` a tab has room only for its icon.
 const TAB: f32 = 240.0;
+const WHOLE: f32 = 160.0;
 const SLIM: f32 = 72.0;
-/// The active tab stays wide enough to tell the site.
 const SITE: f32 = 212.0;
 const LEAST: f32 = 24.0;
 /// Width of the address while it is being typed.
@@ -30,7 +32,7 @@ const BASE: &str = "<!doctype html><style>
 * { box-sizing: border-box; user-select: none } body { margin: 0; font: 13px system-ui; color: var(--ink); background: var(--card) }
 svg { display: block; flex: none } input { user-select: auto; outline: none; color: var(--ink); caret-color: var(--ink) } input::placeholder { color: var(--dim) } input::selection { background: var(--mark); color: var(--ink) }
 .b { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
-.b:hover { background: var(--fill); color: var(--ink) } .b:active { background: var(--press) } .b.off { color: var(--off); background: none }
+.at { outline: 2px solid var(--ring); outline-offset: -2px; color: var(--ink) } .b:hover { background: var(--fill); color: var(--ink) } .b:active { background: var(--press) } .b.off { color: var(--off); background: none }
 .dim { color: var(--dim) }
 ";
 
@@ -40,20 +42,20 @@ body { background: var(--bar) }
 #nav { flex: none; width: 102px; display: flex } .blank #nav { visibility: hidden }
 #tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden }
 .t { position: relative; flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; color: var(--dim) }
-.t:hover { background: var(--fill); color: var(--ink) } .t.on { background: var(--tab); color: var(--ink); padding: 0 6px 0 0; gap: 0 }
+.t:hover { background: var(--fill); color: var(--ink) } .t.on, .t.cur { background: var(--tab); color: var(--ink) } .t.on { padding: 0 6px 0 0; gap: 0 }
 .field { flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; gap: 8px; padding-left: 8px }
 .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis } .name .dim { margin-left: 8px }
 .i { flex: none; width: 16px; height: 16px; border-radius: 4px; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; text-transform: uppercase; background: var(--press); color: var(--ink) }
-.i.pic { background: none; color: inherit } .i img { width: 16px; height: 16px }
+.i.pic { background: none; color: inherit } .i img { width: 16px; height: 16px } .flip { filter: invert(1) hue-rotate(180deg) }
 .slim { justify-content: center; padding: 0 }
 .x { flex: none; width: 24px; height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
 .x:hover { background: var(--press); color: var(--ink) } .t:not(.on) .x { display: none; margin: 0 -4px } .t:not(.on):hover .x { display: flex }
-#star { display: none } .t:hover #star, #star.yes { display: flex } #star.yes { color: var(--ink) }
+#star { display: none } .t:hover #star, #star.yes, #star.at { display: flex } #star.yes { color: var(--ink) }
 #load { position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px } .part { height: 2px; border-radius: 1px; background: var(--red) }
 #quit { flex: none; align-self: stretch; display: flex; align-items: center; margin-right: -6px; padding-right: 6px } #quit:hover .b { background: var(--fill); color: var(--ink) }
 #files { position: relative } #all { position: absolute; left: 7px; right: 7px; bottom: 3px; height: 2px; border-radius: 1px; background: var(--line) }
 #zoom { flex: none; height: 32px; line-height: 32px; padding: 0 8px; border-radius: 8px; font-size: 12px; color: var(--dim) } #zoom:hover { background: var(--fill); color: var(--ink) }
-#address { position: absolute; top: 6px; height: 32px }
+#address { position: absolute; z-index: 2; top: 6px; height: 32px }
 #address svg { position: absolute; left: 8px; top: 8px; color: var(--dim) }
 #address input { width: 100%; height: 32px; border: 1px solid var(--ring); border-radius: 8px; background: var(--card); padding: 0 12px 0 31px; font: 13px system-ui }
 ";
@@ -97,6 +99,10 @@ pub struct Tab<'a> {
     pub host: String,
     pub loading: bool,
     pub blank: bool,
+    /// Whether the icon is lost on the bar, and has to be shown with its light and dark swapped.
+    pub lost: bool,
+    /// How far the tab is from its place, while it is dragged or makes room.
+    pub slide: f32,
 }
 
 pub struct Look<'a> {
@@ -116,25 +122,47 @@ pub struct Look<'a> {
     pub files: Option<Option<f32>>,
     pub tabs: Vec<Tab<'a>>,
     pub at: usize,
-    /// Width of a tab and of the active one.
-    pub widths: (f32, f32),
+    /// The first visible tab.
+    pub from: usize,
+    pub strip: Strip,
+    /// The button that has the keyboard.
+    pub ring: &'a str,
     pub window: f32,
     /// Whether the user's windows have buttons for minimizing and maximizing.
     pub buttons: bool,
 }
 
-/// Width of one of `n` tabs and of the active one in a window this wide, where `extra` is taken by buttons that come and go.
-pub fn tab_widths(n: usize, window: f32, extra: f32) -> (f32, f32) {
-    // The new tab button, the menu, the closing of the window, margins, and a place to grab the window by.
-    let grab = if window > 700.0 { 48.0 } else { 0.0 };
-    let room = window - FIRST - 32.0 - 2.0 * GAP - 32.0 - 38.0 - extra - grab;
-    let same = (room / n as f32 - GAP).min(TAB).floor();
-    if same >= SITE || n == 1 {
-        return (same, same);
+/// Where the tabs lie. All are equally wide, so switching never moves them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Strip {
+    /// Where the first visible tab begins.
+    pub start: f32,
+    pub width: f32,
+    /// Width of the address that stands before crowded tabs. Without it the active tab is the address.
+    pub apart: Option<f32>,
+    /// How many tabs are visible.
+    pub fit: usize,
+}
+
+impl Strip {
+    /// The layout of `n` tabs in a window this wide, where `extra` is taken by buttons that come and go.
+    pub fn new(n: usize, window: f32, extra: f32) -> Strip {
+        // The new tab button, the menu, the closing of the window, margins, and a place to grab the window by.
+        let grab = if window > 700.0 { 48.0 } else { 0.0 };
+        let room = window - FIRST - 32.0 - 2.0 * GAP - 32.0 - 38.0 - extra - grab;
+        let width = (room / n as f32 - GAP).min(TAB).floor();
+        if width >= WHOLE || n == 1 {
+            return Strip { start: FIRST, width, apart: None, fit: n };
+        }
+        let apart = (room * 0.45).clamp(64.0, SITE).floor();
+        let rest = room - apart - GAP;
+        let width = (rest / n as f32 - GAP).floor().max(LEAST);
+        Strip { start: FIRST + apart + GAP, width, apart: Some(apart), fit: ((rest / (width + GAP)) as usize).clamp(1, n) }
     }
-    let others = n as f32 - 1.0;
-    let on = SITE.min(room - others * (LEAST + GAP)).max(88.0);
-    (((room - on) / others - GAP).max(LEAST).floor(), on.floor())
+
+    pub fn step(&self) -> f32 {
+        self.width + GAP
+    }
 }
 
 /// The site an address belongs to, as people say it: without `www.` and without the rest of the address.
@@ -152,25 +180,62 @@ fn open(url: &str) -> bool {
     Url::parse(url).is_some_and(|u| u.scheme == "http" && !local(&u.host))
 }
 
-fn tab(t: &Tab, on: bool, l: &Look) -> String {
-    let width = if on { l.widths.1 } else { l.widths.0 };
-    let sign = match t.icon {
+fn sign(t: &Tab) -> String {
+    match t.icon {
         _ if t.loading => format!("<div class='i pic'>{NOSE}</div>"),
         _ if t.blank => format!("<div class='i pic'>{}</div>", icon(SEARCH)),
-        Some(src) => format!("<div class='i pic'><img src='{}'></div>", escape(src)),
+        Some(src) => format!("<div class='i pic'><img{} src='{}'></div>", if t.lost { " class=flip" } else { "" }, escape(src)),
         None => format!("<div class=i>{}</div>", escape(&t.host.chars().chain(t.title.chars()).next().unwrap_or('·').to_string())),
-    };
-    let cross = format!("<div class=x id=x{}>{}</div>", t.id, icon(CROSS).replace("=16 ", "=14 "));
-    let head = |class: &str| format!("<div class='t{class}' id=t{} style='width: {width}px'>", t.id);
-    if !on {
-        // A narrow tab has no room for a cross that could be hit by accident; the middle button and Ctrl+W still close it.
-        return if width < SLIM { format!("{}{sign}</div>", head(" slim")) } else { format!("{}{sign}<div class=name>{}</div>{cross}</div>", head(""), escape(t.title)) };
     }
+}
+
+/// Paints an icon alone on the bar and tells whether it can't be seen there, like a black drawing on a dark bar.
+pub fn lost(src: &str, fonts: &Fonts) -> bool {
+    let mut page = page(&format!("{BASE} body {{ background: var(--bar) }}</style><body><svg id=s width=16 height=16></svg><img width=16 height=16 src='{}' style='position: absolute; left: 0; top: 0'>", escape(src)));
+    let mut f = Frame::new(17, 16);
+    page.update((17.0, 16.0), fonts, None);
+    page.paint(1.0, fonts, &mut Glyphs::default(), &mut f, None);
+    let light = |p: u32| [(16, 0.2126), (8, 0.7152), (0, 0.0722)].iter().map(|&(s, k)| k * ((p >> s & 255) as f32 / 255.0).powf(2.2)).sum::<f32>() + 0.05;
+    // The last column has only the bar.
+    let bar = light(f.px[16]);
+    let seen = f.px.iter().filter(|&&p| light(p).max(bar) / light(p).min(bar) > 1.8).count();
+    seen < 20
+}
+
+/// A tab that isn't the address: the icon, and the title if there is room.
+fn tab(t: &Tab, current: bool, l: &Look) -> String {
+    let slim = l.strip.width < SLIM;
+    let head = format!("<div class='t{}{}' id=t{} style='width: {}px{}'>{}", if slim { " slim" } else { "" }, if current { " cur" } else { "" }, t.id, l.strip.width, slide(t), sign(t));
+    // A narrow tab has no room for a cross that could be hit by accident; the middle button and Ctrl+W still close it.
+    if slim { head + "</div>" } else { format!("{head}<div class=name>{}</div>{}</div>", escape(t.title), cross(t, l)) }
+}
+
+/// A moving tab lies over the ones that make room for it.
+fn slide(t: &Tab) -> String {
+    if t.slide == 0.0 { String::new() } else { format!("; left: {:.1}px", t.slide) }
+}
+
+fn cross(t: &Tab, l: &Look) -> String {
+    let id = format!("x{}", t.id);
+    format!("<div class='x{}' id={id}>{}</div>", if l.ring == id { " at" } else { "" }, icon(CROSS).replace("=16 ", "=14 "))
+}
+
+/// The active tab as the address, or the address alone before crowded tabs.
+fn current(t: &Tab, l: &Look) -> String {
+    let apart = l.strip.apart;
+    let width = apart.unwrap_or(l.strip.width);
+    let head = match apart {
+        Some(w) => format!("<div class='t on' id=apart style='width: {w}px'>"),
+        None => format!("<div class='t on' id=t{} style='width: {width}px{}; z-index: 1'>", t.id, slide(t)),
+    };
+    // Tabs without room for a cross are closed here.
+    let cross = if apart.is_none() || l.strip.width < SLIM { cross(t, l) } else { String::new() };
+    let sign = if apart.is_none() { sign(t) } else { String::new() };
     if t.blank {
-        return format!("{}<div class=field>{sign}<div class=name>{}</div></div>{cross}</div>", head(" on"), escape(t.title));
+        return format!("{head}<div class=field>{sign}<div class=name>{}</div></div>{cross}</div>", escape(t.title));
     }
     // The site first, and after it what the page is about, or that the way to it is open to others. A scrap of a title tells nothing.
-    let room = |s: &str| width - 72.0 - 7.0 * s.chars().count() as f32 > 56.0;
+    let room = |s: &str| apart.is_none() && width - 72.0 - 7.0 * s.chars().count() as f32 > 56.0;
     let name = match site(l.url) {
         Some(s) if open(l.url) => format!("{}<span class=dim>Not secure</span>", escape(&s)),
         Some(s) if t.title != l.url && room(&s) => format!("{}<span class=dim>{}</span>", escape(&s), escape(t.title)),
@@ -178,29 +243,37 @@ fn tab(t: &Tab, on: bool, l: &Look) -> String {
         None => escape(t.title),
     };
     let sign = if open(l.url) && !t.loading { icon(WARNING) } else { sign };
-    let star = l.marked.filter(|_| width >= SITE).map(|on| format!("<div class='x{}' id=star>{}</div>", if on { " yes" } else { "" }, star(on).replace("=16 ", "=14 "))).unwrap_or_default();
+    let class = |on: bool| if l.ring == "star" { " at" } else if on { " yes" } else { "" };
+    let star = l.marked.filter(|_| width >= WHOLE).map(|on| format!("<div class='x{}' id=star>{}</div>", class(on), star(on).replace("=16 ", "=14 "))).unwrap_or_default();
     let load = l.loading.map(|p| format!("<div id=load><div class=part style='width: {:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
     // While the address is being typed, the field with this name is another one.
     let field = if l.typing { "field" } else { "field id=field" };
-    format!("{}<div class={field}>{sign}<div class=name>{name}</div></div>{star}{cross}{load}</div>", head(" on"))
+    format!("{head}<div class={field}>{sign}<div class=name>{name}</div></div>{star}{cross}{load}</div>")
 }
 
 pub fn bar(l: &Look) -> String {
-    let button = |id: &str, sign: &str, on: bool| format!("<div class='b{}' id={id}>{}</div>", if on { "" } else { " off" }, icon(sign));
+    let button = |id: &str, sign: &str, on: bool| format!("<div class='b{}{}' id={id}>{}</div>", if on { "" } else { " off" }, if l.ring == id { " at" } else { "" }, icon(sign));
     let blank = l.tabs[l.at].blank;
+    let apart = l.strip.apart.is_some();
     // A new window has only its start page, and nothing to say about it.
-    let tabs = if blank && l.tabs.len() == 1 { String::new() } else { l.tabs.iter().enumerate().map(|(i, t)| tab(t, i == l.at, l)).collect::<String>() + &button("new", PLUS, true) };
+    let tabs = if blank && l.tabs.len() == 1 {
+        String::new()
+    } else {
+        let all = l.tabs.iter().enumerate().skip(l.from).take(l.strip.fit).map(|(i, t)| if i == l.at && !apart { current(t, l) } else { tab(t, i == l.at, l) });
+        let address = if apart { current(&l.tabs[l.at], l) } else { String::new() };
+        address + &all.collect::<String>() + &button("new", PLUS, true)
+    };
     let field = if l.typing && !blank {
         // The address opens where it stood, over the other tabs, so nothing moves.
         let wide = FIELD.min(l.window - 12.0);
-        let x = (FIRST + l.at as f32 * (l.widths.0 + GAP)).min(l.window - wide - 6.0);
+        let x = if apart { FIRST } else { FIRST + l.at as f32 * l.strip.step() }.min(l.window - wide - 6.0);
         format!("<div id=address style='left: {x}px; width: {wide}px'><input id=field value='{}'>{}</div>", escape(l.url), icon(SEARCH))
     } else {
         String::new()
     };
     let files = l.files.map(|part| {
         let done = part.map(|p| format!("<div id=all><div class=part style='width: {:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
-        format!("<div class=b id=files>{}{done}</div>", icon(DOWNLOAD))
+        format!("<div class='b{}' id=files>{}{done}</div>", if l.ring == "files" { " at" } else { "" }, icon(DOWNLOAD))
     }).unwrap_or_default();
     format!(
         "{BASE}{CSS}</style><body><div id=bar{}><div id=nav>{}{}{}</div><div id=tabs>{tabs}</div>{}{files}{}{}{}{field}</div>",
@@ -208,11 +281,11 @@ pub fn bar(l: &Look) -> String {
         button("back", BACK, l.back),
         button("forward", FORWARD, l.forward),
         button("reload", if l.loading.is_some() { CROSS } else { RELOAD }, true),
-        l.zoom.map(|z| format!("<div id=zoom>{:.0}%</div>", z * 100.0)).unwrap_or_default(),
+        l.zoom.map(|z| format!("<div id=zoom{}>{:.0}%</div>", if l.ring == "zoom" { " class=at" } else { "" }, z * 100.0)).unwrap_or_default(),
         button("books", MENU, true),
         if l.buttons { button("least", MINUS, true) + &button("most", MOST, true) } else { String::new() },
         // The last one reaches into the corner, so a maximized window closes without aiming.
-        format_args!("<div id=quit>{}</div>", button("", CROSS, true).replacen(" id=", "", 1)),
+        format_args!("<div id=quit>{}</div>", button("quit", CROSS, true).replacen(" id=quit", "", 1)),
     )
 }
 

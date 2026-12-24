@@ -51,21 +51,30 @@ impl Site {
 /// An open tab, as it comes back at the next start.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Open {
-    pub url: String,
     pub title: String,
-    pub scroll: f32,
     /// Whether this is the one on the screen.
     pub front: bool,
+    /// Addresses the tab went through with their places on the page, and which one is open.
+    pub history: Vec<(String, f32)>,
+    pub at: usize,
 }
 
 impl Open {
     fn line(&self) -> String {
-        record::line(&[&self.url, &self.title, &format!("{:.0}", self.scroll), if self.front { "1" } else { "0" }]) + "\n"
+        let mut all = vec![self.title.clone(), if self.front { "1" } else { "0" }.into(), self.at.to_string()];
+        all.extend(self.history.iter().flat_map(|(url, scroll)| [url.clone(), format!("{scroll:.0}")]));
+        record::line(&all.iter().map(String::as_str).collect::<Vec<_>>()) + "\n"
     }
 
     fn from_line(line: &str) -> Option<Open> {
-        let [url, title, scroll, front] = <[String; 4]>::try_from(record::fields(line)).ok()?;
-        Some(Open { url, title, scroll: scroll.parse().ok()?, front: front == "1" })
+        let all = record::fields(line);
+        // An older version kept only the open address: its fields were address, title, place and front.
+        if let [url, title, scroll, front] = &all[..] {
+            return Some(Open { title: title.clone(), front: front == "1", history: vec![(url.clone(), scroll.parse().ok()?)], at: 0 });
+        }
+        let [title, front, at, history @ ..] = &all[..] else { return None };
+        let history = history.chunks_exact(2).map(|e| Some((e[0].clone(), e[1].parse().ok()?))).collect::<Option<Vec<_>>>()?;
+        Some(Open { title: title.clone(), front: front == "1", at: at.parse().ok().filter(|&at| at < history.len())?, history })
     }
 }
 

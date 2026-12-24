@@ -1122,17 +1122,123 @@ fn tabs_follow_the_mouse() {
     assert_eq!(d.browser.tabs.len(), 2);
 }
 
-/// Whatever the number of tabs, the site of the active one can be read and nothing runs out of the window.
+/// Whatever the number of tabs, nothing runs out of the window and switching moves nothing.
 #[test]
 fn tabs_fit_in_the_window() {
     for window in [360.0, 800.0, 1280.0, 1920.0] {
-        for n in 1..=20 {
-            let (one, active) = ui::tab_widths(n, window, 0.0);
-            let end = ui::FIRST + (one + ui::GAP) * (n - 1) as f32 + active + ui::GAP + 32.0;
-            assert!(one >= 24.0 && active >= 88.0, "{n} in {window}: {one} {active}");
-            assert!(end <= window - 70.0 || one == 24.0, "{n} in {window} end at {end}");
+        for n in 1..=60 {
+            let s = ui::Strip::new(n, window, 0.0);
+            let end = s.start + s.step() * s.fit as f32 + 32.0;
+            assert!(s.width >= 24.0 && s.fit >= 1 && s.apart.is_none_or(|a| a >= 64.0), "{n} in {window}: {s:?}");
+            assert!(end <= window - 70.0, "{n} in {window} end at {end}");
         }
     }
+    let (mut d, base, _) = open("/dalej");
+    for _ in 0..39 {
+        d.browser.new_tab(None, true);
+    }
+    run(&mut d, "size 1000 600");
+    // Every tab can be brought into view, and the active one comes by itself.
+    let place = |d: &Driver, i: usize| d.browser.locate(&format!("t{}", d.browser.tabs[i].id));
+    assert!(place(&d, 39).is_some() && place(&d, 0).is_none());
+    for _ in 0..40 {
+        run(&mut d, "wheel -100 500 20");
+    }
+    let spot = place(&d, 3).unwrap();
+    // The same place is the same tab, however often it is clicked.
+    for _ in 0..2 {
+        run(&mut d, &format!("click {} {}", spot.0, spot.1));
+        assert_eq!((d.browser.at, place(&d, 3)), (3, Some(spot)));
+    }
+    let first = place(&d, 0).unwrap();
+    run(&mut d, &format!("click {} {}", first.0, first.1));
+    assert_eq!((url(&d), place(&d, 3)), (format!("{base}/dalej"), Some(spot)));
+}
+
+/// A tab comes back with everything it went through, also after a restart.
+#[test]
+fn a_tab_comes_back_as_it_was() {
+    let ((base, _), place) = (server(), Place::new("history"));
+    let mut d = place.driver();
+    d.browser.settings.restore = true;
+    run(&mut d, &format!("open {base}/dalej\nopen {base}/tall\nwheel 700 300 300\nopen {base}/zielona\nkey Alt+Left\nwait\nkey Ctrl+t\nopen {base}/typ2"));
+    let whole = |d: &mut Driver| {
+        assert_eq!((url(d), d.browser.page().unwrap().scroll_y()), (format!("{base}/tall"), 700.0));
+        run(d, "key Alt+Right\nwait");
+        assert_eq!(url(d), format!("{base}/zielona"));
+        run(d, "key Alt+Left\nwait\nkey Alt+Left\nwait");
+        assert_eq!(url(d), format!("{base}/dalej"));
+        run(d, "key Alt+Right\nwait");
+    };
+    run(&mut d, "key Ctrl+1\nkey Ctrl+w\nkey Ctrl+Shift+t\nwait");
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (2, 0));
+    whole(&mut d);
+    d.browser.finish();
+    drop(d);
+    let mut d = place.driver();
+    d.browser.settings.restore = true;
+    d.browser.restore();
+    run(&mut d, "wait");
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (2, 0));
+    whole(&mut d);
+}
+
+/// The keyboard reaches every button of the bar.
+#[test]
+fn the_bar_without_a_mouse() {
+    let (mut d, base, _) = open("/dalej");
+    run(&mut d, &format!("open {base}/statyczna\nkey Ctrl+l\nkey Escape\nkey Ctrl+l\nkey Shift+Tab"));
+    assert_eq!((d.browser.focus, d.browser.ring.as_str()), (Focus::Bar, "reload"));
+    run(&mut d, "key Left\nkey Enter\nwait");
+    assert_eq!((url(&d), d.browser.focus), (format!("{base}/dalej"), Focus::Page));
+    run(&mut d, "key Ctrl+l\nkey Tab");
+    assert_eq!((d.browser.focus, d.browser.ring.as_str()), (Focus::Bar, "star"));
+    run(&mut d, "key Enter");
+    assert!(d.browser.store.starred(&format!("{base}/dalej")));
+    run(&mut d, "key Right\nkey Right\nkey Right");
+    assert_eq!(d.browser.ring, "books");
+    run(&mut d, "key Enter");
+    assert!(d.browser.popup.is_some());
+    run(&mut d, "key Escape");
+    assert_eq!((d.browser.popup.is_none(), d.browser.focus), (true, Focus::Bar));
+    run(&mut d, "key Shift+Tab");
+    assert_eq!(d.browser.focus, Focus::Field);
+    run(&mut d, "key Tab\nkey Tab");
+    assert_eq!(d.browser.focus, Focus::Page);
+}
+
+/// Dragging is smooth: the tab stays under the hand, the passed ones glide, and then everything stands still.
+#[test]
+fn a_dragged_tab_follows_the_hand() {
+    let (mut d, base, _) = open("/dalej");
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/tall\nkey Ctrl+t\nopen {base}/typ2\nkey Ctrl+1"));
+    let x = |d: &Driver, i: usize| d.browser.locate(&format!("t{}", d.browser.tabs[i].id)).unwrap().0;
+    let (a, b) = (x(&d, 0), x(&d, 1));
+    d.browser.moved((a, 20.0));
+    d.browser.press(false);
+    d.browser.moved((a + 100.0, 20.0));
+    d.draw();
+    assert_eq!((x(&d, 0), x(&d, 1)), (a + 100.0, b));
+    d.browser.moved((a + 150.0, 20.0));
+    assert!(d.browser.tabs[0].slide == b - a && d.browser.needs_draw(), "the passed tab starts from where it was");
+    d.draw();
+    assert_eq!((x(&d, 1), d.browser.at), (a + 150.0, 1), "the places are swapped");
+    assert_eq!(x(&d, 0), a);
+    d.browser.release(false);
+    d.browser.settle();
+    d.draw();
+    assert_eq!((x(&d, 0), x(&d, 1), d.browser.needs_draw()), (a, b, false));
+}
+
+/// A black drawing is swapped on a dark bar only, and one with its own background never.
+#[test]
+fn icons_can_be_seen_on_the_bar() {
+    let svg = |body: &str| format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>{body}</svg>").replace('#', "%23");
+    let fonts = rf_text::Fonts::system();
+    let black = svg("<circle cx='8' cy='8' r='7'/>");
+    assert!(!ui::lost(&black, &fonts));
+    assert!(ui::lost(&svg("<circle cx='8' cy='8' r='7' fill='#fff'/>"), &fonts));
+    assert!(!ui::lost(&svg("<rect width='16' height='16' fill='#fff'/><circle cx='8' cy='8' r='5' fill='#f60'/>"), &fonts));
 }
 
 #[test]
@@ -1199,7 +1305,8 @@ fn menus_do_what_they_say() {
     let tab = d.browser.tabs[1].id;
     run(&mut d, &format!("right #t{tab}"));
     let click = item(&d, "Close other tabs");
-    run(&mut d, &click);
+    // It may still have been loading in the background.
+    run(&mut d, &format!("{click}\nwait"));
     assert_eq!((d.browser.tabs.len(), url(&d)), (1, format!("{base}/")));
     // A field gets text from the clipboard.
     run(&mut d, "right #imie");
