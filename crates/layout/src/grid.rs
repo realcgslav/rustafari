@@ -422,7 +422,9 @@ impl Layout<'_> {
         let (id, along) = self.within(c, a);
         let b = &self.tree.boxes[id];
         let own = if is_lanes(&b.style) { self.lanes_axis(id) } else { None };
-        b.kind == Kind::Grid && template(&b.style, along).subgrid && parent_lanes.is_none_or(|g| g == a) && own.is_none_or(|g| g == along)
+        // Odcięte wnętrze ma własny kontekst, więc nie dzieli ścieżek z rodzicem.
+        let apart = b.style.rare.contain.layout || b.style.rare.contain.paint;
+        b.kind == Kind::Grid && !apart && template(&b.style, along).subgrid && parent_lanes.is_none_or(|g| g == a) && own.is_none_or(|g| g == along)
     }
 
     /// Jawne linie osi.

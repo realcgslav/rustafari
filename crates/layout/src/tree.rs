@@ -1046,7 +1046,7 @@ impl Builder<'_> {
         let zero = Size::Len(Len::ZERO);
         let t = (*style).clone();
         let display = if t.display == Display::InlineTable { Display::InlineBlock } else { Display::FlowRoot };
-        let outer = Style {
+        let mut outer = Style {
             position: t.position, float: t.float, clear: t.clear, z_index: t.z_index,
             align_self: t.align_self, justify_self: t.justify_self, order: t.order, flex_grow: t.flex_grow, flex_shrink: t.flex_shrink, flex_basis: t.flex_basis.clone(),
             top: t.top.clone(), right: t.right.clone(), bottom: t.bottom.clone(), left: t.left.clone(),
@@ -1057,12 +1057,16 @@ impl Builder<'_> {
             border_box: true,
             ..Style::anonymous(&style, display)
         };
-        let inner = Style {
+        let mut inner = Style {
             display: Display::Table, position: Position::Static, float: Float::None,
             margin_top: zero.clone(), margin_right: zero.clone(), margin_bottom: zero.clone(), margin_left: zero,
             width: if auto { Size::Auto } else { Size::Stretch },
             ..t
         };
+        if inner.rare.contain.any {
+            // Odcięcie obejmuje też podpisy.
+            Rc::make_mut(&mut outer.rare).contain = std::mem::replace(&mut Rc::make_mut(&mut inner.rare).contain, Contain::NONE);
+        }
         let table = self.push(node, Rc::new(inner), Kind::Table, rows);
         for &c in &captions {
             self.boxes[c].style = with_display(&self.boxes[c].style, Display::FlowRoot);

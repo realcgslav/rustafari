@@ -441,7 +441,7 @@ impl Layout<'_> {
         if columns || self.flows.spanning.is_none() {
             self.flows.spanning = above;
         }
-        let (min, max) = if columns && !hidden {
+        let (min, max) = if columns && !(hidden && self.tree.boxes[id].style.rare.contain_width.size.is_some()) {
             let (min, max) = self.columns_intrinsic(id, (min, max));
             (min.max(spanning.0), max.max(spanning.1))
         } else {

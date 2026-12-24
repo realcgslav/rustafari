@@ -912,6 +912,10 @@ fn scroll_into_view(vm: &mut Vm, a: Args) -> R {
     }
     // Najpierw przewijane pudełka po drodze, potem samo okno.
     let mut h = w.host.borrow_mut();
+    if h.rects(n).is_empty() {
+        // Ukryty element nie ma gdzie się pokazać.
+        return Ok(Value::UNDEFINED);
+    }
     h.reveal(n);
     let Some(r) = h.rects(n).first().copied() else { return Ok(Value::UNDEFINED) };
     let (view, at) = (h.viewport(), h.scroll());

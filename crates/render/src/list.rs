@@ -1426,6 +1426,11 @@ impl<'a> Builder<'a> {
         if !self.shown(own) {
             return;
         }
+        if b.style.overflow_hidden() || b.style.rare.contain.paint {
+            // Punktor stoi poza pudełkiem, które przycina swoją treść. Bez treści nie widać go wcale.
+            let Some(&c) = b.children.first().filter(|_| pieces.is_empty()) else { return };
+            clip = self.clip_of[c];
+        }
         // Krawędź treści i początek znacznika o długości `w`, który stoi w odległości `gap`.
         // Przy bloku na początku punktu Chrome liczy odległość od ramki, a nie od treści.
         let block = b.kind == Kind::Block && b.children.first().is_some_and(|&c| self.tree.boxes[c].node.is_some());
@@ -1569,6 +1574,7 @@ impl<'a> Builder<'a> {
             self.paint_widget(b.widget, shape, clip, &style);
         }
         if b.kind == Kind::Replaced
+            && !style.rare.contain.skip
             && let Some(picture) = (self.replaced)(id)
         {
             let area = self.shape_in(id, BgBox::Content, rect);

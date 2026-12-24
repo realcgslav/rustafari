@@ -421,7 +421,14 @@ impl Layout<'_> {
         }
         self.trim = false;
         self.flows.room = if border.bottom == 0.0 && matches!(kind, Kind::Lines | Kind::Block) { self.flows.room + padding.bottom } else { 0.0 };
-        let content = if self.tree.boxes[id].style.rare.contain.size { self.tree.boxes[id].style.rare.contain_height.size.unwrap_or(0.0) } else { content };
+        let content = if self.tree.boxes[id].style.rare.contain.size {
+            let s = &self.tree.boxes[id].style;
+            // Lista rozwijana ma wiersz także bez treści.
+            let bare = if self.tree.boxes[id].widget == Widget::Select { s.line_height_px(self.fonts.metrics(&spec(s)).line_height()) } else { 0.0 };
+            s.rare.contain_height.size.unwrap_or(bare)
+        } else {
+            content
+        };
         // Punktor zajmuje wiersz także obok pustej treści.
         let marked = |b: &crate::tree::Box| b.marker.is_some() && b.lines.is_empty() && b.children.iter().all(|&c| self.tree.is_out_of_flow(c));
         let content = if content == 0.0 && marked(&self.tree.boxes[id]) {
@@ -486,7 +493,7 @@ impl Layout<'_> {
         let (b, doc, fonts) = (&self.tree.boxes[id], self.doc, self.fonts);
         // Element, który pisze inaczej niż otoczenie, ma swój kierunek pisma dopiero w środku.
         let style = b.children.first().filter(|_| matches!(b.kind, Kind::Turn(_))).map_or(&b.style, |&c| &self.tree.boxes[c].style);
-        let widths = b.node.into_iter().flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(style)));
+        let widths = b.node.into_iter().filter(|_| !style.rare.contain.size).flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(style)));
         widths.fold(0.0, f32::max).ceil() + if b.style.native { 12.0 } else { 0.0 }
     }
 

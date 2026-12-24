@@ -440,6 +440,10 @@ impl Layout<'_> {
             }
             p.after = join(p.after, last.unwrap_or(Break::Auto));
         }
+        if r.contain.layout {
+            // Wymuszone złamanie z odciętego wnętrza nie wychodzi na zewnątrz.
+            (p.before, p.after) = (r.break_before, r.break_after);
+        }
         if !p.solid && whole(&style) {
             (p.head, p.spot) = (p.reach, None);
         } else if matches!(&style.height, Size::Len(l) if !l.has_percent()) && !p.solid && !matches!(kind, Kind::Cell { .. } | Kind::Row) {
