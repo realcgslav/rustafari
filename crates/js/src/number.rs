@@ -1,8 +1,8 @@
-//! Zamiana liczb na tekst i z powrotem według reguł ECMAScript.
+//! Turning numbers into text and back by the rules of ECMAScript.
 
 use crate::string::{JsStr, View, trim};
 
-/// Cyfry najkrótszego zapisu i wykładnik `n` (wartość = 0.cyfry * 10^n).
+/// The digits of the shortest form and the exponent `n` (value = 0.digits * 10^n).
 fn digits(f: f64) -> (Vec<u8>, i32) {
     split_exp(&format!("{:e}", f.abs()))
 }
@@ -11,10 +11,69 @@ fn split_exp(s: &str) -> (Vec<u8>, i32) {
     (m.bytes().filter(|&c| c != b'.').collect(), e.parse::<i32>().unwrap_or(0) + 1)
 }
 
-pub fn to_string(f: f64) -> String {
-    if f == f.trunc() && f.abs() < 1e15 {
-        return (f as i64).to_string();
+/// Powers of ten that floating point holds exactly.
+pub const POW10: [f64; 16] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15];
+
+/// The text of a number, written into `buf`.
+pub fn text(f: f64, buf: &mut [u8; 32]) -> &[u8] {
+    let a = f.abs();
+    if a < 1e15 && a as u64 as f64 == a {
+        return whole(a as u64, 0, f < 0.0, buf);
     }
+    if !(1e-6..1e21).contains(&a) {
+        let s = far_to_string(f);
+        buf[..s.len()].copy_from_slice(s.as_bytes());
+        return &buf[..s.len()];
+    }
+    // Only one decimal of up to 15 digits leads to a given number, so when a short one does, it is the shortest.
+    for places in 1..=6 {
+        let r = (a * POW10[places]).round();
+        if r >= 1e15 {
+            break;
+        }
+        if r / POW10[places] == a {
+            return whole(r as u64, places, f < 0.0, buf);
+        }
+    }
+    use std::io::Write;
+    let mut rest = &mut buf[..];
+    let _ = write!(rest, "{f}");
+    let n = 32 - rest.len();
+    &buf[..n]
+}
+/// `n` with a point before the last `places` digits.
+fn whole(mut n: u64, places: usize, neg: bool, buf: &mut [u8; 32]) -> &[u8] {
+    let (mut at, mut left) = (32, places);
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if left > 0 {
+            left -= 1;
+            if left == 0 {
+                at -= 1;
+                buf[at] = b'.';
+                if n == 0 {
+                    at -= 1;
+                    buf[at] = b'0';
+                }
+            }
+        }
+        if n == 0 && left == 0 {
+            break;
+        }
+    }
+    if neg {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    &buf[at..]
+}
+pub fn to_string(f: f64) -> String {
+    text(f, &mut [0; 32]).iter().map(|&c| c as char).collect()
+}
+/// Numbers outside of the range written without an exponent.
+fn far_to_string(f: f64) -> String {
     if f.is_nan() {
         return "NaN".into();
     }
@@ -23,26 +82,15 @@ pub fn to_string(f: f64) -> String {
     }
     let (d, n) = digits(f);
     let d = String::from_utf8(d).unwrap_or_default();
-    let k = d.len() as i32;
-    let sign = if f < 0.0 { "-" } else { "" };
-    if k <= n && n <= 21 {
-        format!("{sign}{d}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        format!("{sign}{}.{}", &d[..n as usize], &d[n as usize..])
-    } else if -6 < n && n <= 0 {
-        format!("{sign}0.{}{d}", "0".repeat(-n as usize))
-    } else {
-        format!("{sign}{}", with_exp(&d, n - 1))
-    }
+    format!("{}{}", if f < 0.0 { "-" } else { "" }, with_exp(&d, n - 1))
 }
 fn with_exp(d: &str, e: i32) -> String {
     let frac = if d.len() > 1 { format!(".{}", &d[1..]) } else { String::new() };
     format!("{}{frac}e{}{}", &d[..1], if e < 0 { '-' } else { '+' }, e.abs())
 }
 
-/// Czy zapis z `prec` cyframi po kropce jest dokładny i leży w połowie między
-/// dwiema sąsiednimi liczbami o jedną cyfrę krótszymi. Rust zaokrągla wtedy do
-/// parzystej, a ECMAScript w górę.
+/// Whether the form with `prec` digits after the point is exact and lies halfway between two neighbouring numbers one
+/// digit shorter. Rust then rounds to the even one, and ECMAScript up.
 fn round_half_up(s: String) -> String {
     let mut b: Vec<u8> = s.into_bytes();
     b.pop();
@@ -74,13 +122,13 @@ pub fn to_fixed(f: f64, prec: usize) -> String {
     }
     let a = f.abs();
     let longer = format!("{a:.*}", prec + 1);
-    // Ułamek dwójkowy o k bitach ma dokładnie k cyfr po kropce.
+    // A binary fraction of k bits has exactly k digits after the point.
     let exact = (a * 2f64.powi(prec as i32 + 1)).fract() == 0.0;
     let r = if exact && longer.ends_with('5') { round_half_up(longer) } else { format!("{a:.prec$}") };
-    // Znak zostaje także przy wyniku zerowym: (-0.1).toFixed(0) to "-0".
+    // The sign stays also when the result is zero: (-0.1).toFixed(0) is "-0".
     if f < 0.0 { format!("-{r}") } else { r }
 }
-/// `prec` cyfr znaczących jako ciąg cyfr i wykładnik.
+/// `prec` significant digits as a sequence of digits and an exponent.
 fn significant(a: f64, prec: usize) -> (Vec<u8>, i32) {
     if a == 0.0 {
         return (vec![b'0'; prec], 1);
@@ -88,7 +136,7 @@ fn significant(a: f64, prec: usize) -> (Vec<u8>, i32) {
     let long = format!("{a:.*e}", prec);
     let (m, e) = long.split_once('e').unwrap_or((&long, "0"));
     let exact = m.ends_with('5') && long.parse() == Ok(a) && {
-        // Sprawdzamy dokładność na pełnym rozwinięciu.
+        // We check the exactness on the full expansion.
         let full = format!("{a:.800e}");
         full.split_once('e').is_some_and(|(x, _)| x[m.len()..].bytes().all(|c| c == b'0'))
     };
@@ -136,7 +184,7 @@ pub fn to_radix(f: f64, radix: u32) -> String {
     let mut int = a.trunc();
     let mut frac = a - int;
     let mut ip = Vec::new();
-    // Powyżej 2^53 niższe cyfry i tak są zerami rozkładu dwójkowego.
+    // Above 2^53 the lower digits are zeros of the binary expansion anyway.
     while int >= 1.0 {
         let r = int % radix as f64;
         ip.push(digit(r as u32));
@@ -146,7 +194,7 @@ pub fn to_radix(f: f64, radix: u32) -> String {
         ip.push('0');
     }
     if frac > 0.0 {
-        // Najmniej cyfr, które wciąż jednoznacznie wskazują tę liczbę.
+        // The least number of digits that still point at this number alone.
         let mut delta = 0.5 * (f64::from_bits(a.to_bits() + 1) - a);
         delta = delta.max(f64::MIN_POSITIVE * f64::EPSILON);
         let mut fr = Vec::new();
@@ -158,7 +206,7 @@ pub fn to_radix(f: f64, radix: u32) -> String {
             frac -= d as f64;
             if (frac > 0.5 || (frac == 0.5 && d & 1 == 1))
                 && frac + delta > 1.0 {
-                    // Zaokrąglenie w górę z przeniesieniem.
+                    // Rounding up with a carry.
                     loop {
                         match fr.pop() {
                             Some(d) if d + 1 < radix => {
@@ -200,7 +248,7 @@ pub fn to_radix(f: f64, radix: u32) -> String {
     format!("{}{int}{out}", if f < 0.0 { "-" } else { "" })
 }
 
-/// Cyfry w podstawie potęgi dwójki dają dokładnie zaokrąglony wynik.
+/// Digits in a base that is a power of two give a correctly rounded result.
 pub fn parse_radix(d: &[u8], radix: u32) -> f64 {
     if radix == 10 {
         return parse_decimal(d);
@@ -220,7 +268,7 @@ pub fn parse_decimal(d: &[u8]) -> f64 {
     std::str::from_utf8(d).ok().and_then(|s| s.parse().ok()).unwrap_or(f64::NAN)
 }
 
-/// Długość najdłuższego początku, który jest literałem dziesiętnym.
+/// The length of the longest beginning that is a decimal literal.
 fn decimal_prefix(b: &[u8]) -> usize {
     let digits = |i: usize| b[i.min(b.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
     let mut i = matches!(b.first(), Some(b'+' | b'-')) as usize;
@@ -293,6 +341,13 @@ pub fn parse_float(s: View) -> f64 {
     }
 }
 pub fn parse_int(s: View, radix: i32) -> f64 {
+    // Most often: a few digits, perhaps with a unit behind them.
+    if let (View::L(t), 0 | 10) = (s, radix) {
+        let n = t.iter().take_while(|c| c.is_ascii_digit()).count();
+        if (1..=15).contains(&n) && !(n == 1 && radix == 0 && matches!(t.get(1), Some(b'x' | b'X'))) {
+            return t[..n].iter().fold(0, |v, c| v * 10 + (c - b'0') as u64) as f64;
+        }
+    }
     let (a, b) = trim(s, true, false);
     let t = ascii(s.slice(a, b));
     let mut t = &t[..];
@@ -320,10 +375,10 @@ pub fn parse_int(s: View, radix: i32) -> f64 {
 }
 
 pub fn to_js(f: f64) -> JsStr {
-    to_string(f).into()
+    JsStr::latin1(text(f, &mut [0; 32]))
 }
 
-/// `ToInt32` dla dowolnej liczby.
+/// `ToInt32` for any number.
 #[inline]
 pub fn to_int32(f: f64) -> i32 {
     let i = f as i32;

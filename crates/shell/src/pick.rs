@@ -5,6 +5,7 @@
 use crate::{
     browser::Browser,
     popup::{Kind, Popup},
+    settings::Settings,
     system,
     ui::{self, Row},
 };
@@ -244,6 +245,8 @@ pub struct Chooser {
     many: bool,
     /// Whether to show files the page does not want as well.
     any: bool,
+    /// Whether a folder is being chosen, not a file.
+    folder: bool,
     picked: Vec<PathBuf>,
 }
 
@@ -272,7 +275,7 @@ impl Chooser {
         let query = if is_path(&query) { "" } else { &query };
         let fits = |e: &Entry| {
             let name = e.name.to_lowercase();
-            (query.starts_with('.') || !name.starts_with('.')) && name.contains(query) && (e.dir || self.any || accepts(&self.accept, &e.name))
+            (query.starts_with('.') || !name.starts_with('.')) && name.contains(query) && (e.dir || !self.folder && (self.any || accepts(&self.accept, &e.name)))
         };
         let up = self.dir.parent().filter(|_| query.is_empty()).map(|_| None);
         self.shown = up.into_iter().chain((0..self.all.len()).filter(|&i| fits(&self.all[i])).take(ROWS).map(Some)).collect();
@@ -308,7 +311,7 @@ impl Browser {
                 }
             }
             Ask::Files { accept, many } => {
-                let mut c = Chooser { dir: PathBuf::new(), all: vec![], shown: vec![], error: None, accept, many, any: false, picked: vec![] };
+                let mut c = Chooser { dir: PathBuf::new(), all: vec![], shown: vec![], error: None, accept, many, any: false, folder: false, picked: vec![] };
                 c.enter(self.files_from.clone());
                 self.show_chooser(field, c, None);
                 if let Some(l) = &mut self.list {
@@ -465,6 +468,17 @@ impl Browser {
 
     // --- Files ---
 
+    /// Asks where downloaded files should go.
+    pub fn choose_folder(&mut self) {
+        self.close_list();
+        let mut c = Chooser { dir: PathBuf::new(), all: vec![], shown: vec![], error: None, accept: String::new(), many: false, any: false, folder: true, picked: vec![] };
+        c.enter(self.dirs.downloads.clone().unwrap_or_else(|| self.dirs.home.clone()));
+        self.show_chooser(NodeId::ROOT, c, None);
+        if let Some(l) = &mut self.list {
+            l.page.focus_on("query");
+        }
+    }
+
     fn show_chooser(&mut self, field: NodeId, mut c: Chooser, at: Option<usize>) {
         let query = self.list.as_ref().map(|l| l.page.text_in("query")).unwrap_or_default();
         c.filter(&query);
@@ -489,6 +503,9 @@ impl Browser {
             .collect();
         let ready = format!("Choose ({})", c.picked.len());
         let mut foot = vec![];
+        if c.folder {
+            foot.push(("ok", "Save downloads here", ""));
+        }
         if c.many {
             foot.push(("ok", &*ready, ""));
         }
@@ -607,6 +624,12 @@ impl Browser {
                 let all = std::mem::take(&mut c.picked);
                 self.attach(all);
             }
+            "ok" if c.folder => {
+                let s = Settings { downloads: Some(std::mem::take(&mut c.dir)), ..self.settings.clone() };
+                self.set(s);
+                self.toggle_settings();
+            }
+            "cancel" if c.folder => self.toggle_settings(),
             "cancel" => self.close_list(),
             "any" => {
                 c.any = !c.any;

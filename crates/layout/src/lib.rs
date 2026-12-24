@@ -102,47 +102,43 @@ pub fn difference(a: &Tree, b: &Tree) -> Option<String> {
     walk(a, b, a.root, b.root, &mut Vec::new())
 }
 
-/// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów, a `outline` kształty do omijania.
-/// `scrolled` mówi, o ile przewinięto element albo (`None`) całą stronę. Zależy od tego położenie względem kotwic.
+/// Lays the document out in a window of the size `cascade.viewport`. `natural` gives the sizes of pictures and `outline` the shapes
+/// to flow around. `scrolled` tells how far an element, or the whole page (`None`), is scrolled, which moves what stands next to anchors.
+///
+/// Whatever is equal in the `old` tree keeps its boxes and finished layout, so the result is the same as without it, only sooner.
+/// With the changes since then even the boxes of the rest are not built. When just the look of some boxes changed, `Tree::painted` lists them.
 pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<(Tree, Option<&Changes>)>) -> Option<Tree> {
     let viewport = cascade.viewport;
-    let check = old.is_some() && std::env::var_os("RUSTAFARI_CHECK").is_some();
-    let t0 = std::time::Instant::now();
     // In text written downwards the layout rebuilds the tree, and first lines have styles of their own.
     let joins = |t: &Tree| !t.vertical && t.leads.is_empty();
     let (mut tree, changes) = old.filter(|o| joins(&o.0)).unwrap_or_default();
-    let (was, mut start, before) = (tree.root, tree.boxes.len(), tree.viewport);
+    let (was, start, before) = (tree.root, tree.boxes.len(), tree.viewport);
     let anchored = !tree.given.is_empty();
     for (id, style) in tree.given.drain() {
         tree.boxes[id].style = style;
     }
     tree::build(&mut tree, doc, cascade, state, natural, changes)?;
-    let mut origins = Default::default();
-    if start > 0 && joins(&tree) {
-        let mut l = block::Layout::new(tree, doc, fonts, outline, viewport);
-        l.keep_line_heights(start);
-        let painted;
-        (origins, painted) = reuse::join(&mut l.tree, was, start, changes);
-        tree = l.tree;
-        (tree.laid, tree.painted) = (0, painted.filter(|_| changes.is_some() && before == viewport && !anchored));
-        if tree.painted.is_some() {
-            return Some(tree);
-        }
-        tree.followers.clear();
-        tree.unseen.clear();
+    let anew = |cascade: &mut Cascade| layout(doc, cascade, state, fonts, natural, outline, scrolled, None);
+    if start > 0 && !joins(&tree) {
+        return anew(cascade);
     }
-    if start > 0 && (!joins(&tree) || tree.annotated) {
-        // Notes above lines reach too far for parts of the page to stay.
-        (tree, origins, start) = Default::default();
-        tree::build(&mut tree, doc, cascade, state, natural, None)?;
-    }
-    let t1 = std::time::Instant::now();
     let mut l = block::Layout::new(tree, doc, fonts, outline, viewport);
-    if start == 0 {
-        l.keep_line_heights(0);
+    l.keep_line_heights(start);
+    if start > 0 {
+        let (origins, painted) = reuse::join(&mut l.tree, was, start, changes);
+        l.origins = origins;
+        l.tree.laid = 0;
+        l.tree.painted = painted.filter(|_| changes.is_some() && before == viewport && !anchored);
+        if l.tree.painted.is_some() {
+            return Some(l.tree);
+        }
+        if l.tree.annotated {
+            // Notes above lines reach too far for parts of the page to stay.
+            return anew(cascade);
+        }
+        l.tree.followers.clear();
+        l.tree.unseen.clear();
     }
-    l.origins = origins;
-    let ta = std::time::Instant::now();
     l.tree.viewport = viewport;
     l.scrolled = scrolled;
     let turn = l.turn_page();
@@ -164,7 +160,6 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let w = l.clamp_width(root, w, viewport.0);
     l.layout_forced(root, viewport.0, Some(viewport.1), w, None);
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);
-    let t2 = std::time::Instant::now();
     l.finish_all(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1));
     l.restore();
     for (id, place) in l.origins.left() {
@@ -174,15 +169,5 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
             (b.key, b.placed) = (0, false);
         }
     }
-    if std::env::var_os("RUSTAFARI_TRACE").is_some() {
-        let t3 = std::time::Instant::now();
-        let n = |f: fn(&tree::Kind) -> bool| l.tree.boxes.iter().filter(|b| f(&b.kind)).count();
-        eprintln!("      TMP build {:?} take {:?} flow {:?} finish {:?} boxes {} laid {} text {} inline {} size {}", t1 - t0, ta - t1, t2 - ta, t3 - t2, l.tree.boxes.len(), l.tree.laid, n(|k| matches!(k, tree::Kind::Text(_))), n(|k| *k == tree::Kind::Inline), size_of::<tree::Box>());
-    }
-    let out = l.tree;
-    if check {
-        let fresh = layout(doc, cascade, state, fonts, natural, outline, scrolled, None).unwrap();
-        eprintln!("      CHECK {}", difference(&out, &fresh).map_or("ok".into(), |d| d.chars().take(6000).collect::<String>()));
-    }
-    Some(out)
+    Some(l.tree)
 }

@@ -9,7 +9,7 @@ use crate::{
 use rf_css::sheet;
 use rf_dom::NodeId;
 use rf_js::{Args, HostClass, Marker, ObjId, PropKey, Value, Vm};
-use std::{any::Any, collections::HashSet, sync::OnceLock};
+use std::{any::Any, borrow::Cow, collections::HashSet, sync::OnceLock};
 
 /// Właściwości, które przeglądarki znają, także te, których silnik jeszcze nie rysuje.
 /// Skrypty sprawdzają ich obecność i liczą na to, że zapisana wartość wróci.
@@ -85,6 +85,14 @@ const SIDES: &[(&str, &[&str])] = &[
 ];
 /// Skróty z grubością, stylem i kolorem.
 const LINES: &[&str] = &["border-top", "border-right", "border-bottom", "border-left", "outline"];
+/// What the omitted parts of such a shorthand mean. Written as values, because a keyword such as `initial` can't stand
+/// inside a shorthand, and pages copy rules by putting `cssText` into another sheet.
+const PLAIN: [&str; 3] = ["medium", "none", "currentcolor"];
+
+/// Keywords which may only be the whole value of a declaration.
+fn wide(value: &str) -> bool {
+    matches!(value, "inherit" | "initial" | "unset" | "revert" | "revert-layer")
+}
 
 fn tokens(s: &str) -> Vec<&str> {
     let (mut out, mut depth, mut from) = (Vec::new(), 0, None);
@@ -108,10 +116,10 @@ fn tokens(s: &str) -> Vec<&str> {
     out
 }
 
-/// Grubość, styl i kolor w stałej kolejności. Pominięte mają wartość początkową.
+/// Width, style and colour in a fixed order.
 fn line(value: &str) -> [String; 3] {
     const STYLES: &[&str] = &["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto"];
-    let mut out = ["initial", "initial", "initial"].map(str::to_owned);
+    let mut out = PLAIN.map(str::to_owned);
     for t in tokens(value) {
         let i = if STYLES.contains(&t) {
             1
@@ -129,7 +137,6 @@ fn split(name: &str, value: &str) -> Option<Vec<(String, String)>> {
     if value.contains("var(") {
         return None;
     }
-    let wide = matches!(value, "inherit" | "initial" | "unset" | "revert" | "revert-layer");
     if let Some((_, parts)) = SIDES.iter().find(|s| s.0 == name) {
         let t = tokens(value);
         if t.is_empty() || t.len() > parts.len() || t.contains(&"/") {
@@ -142,7 +149,7 @@ fn split(name: &str, value: &str) -> Option<Vec<(String, String)>> {
     if sides.is_empty() {
         return None;
     }
-    let l = if wide { [value, value, value].map(str::to_owned) } else { line(value) };
+    let l = if wide(value) { [value, value, value].map(str::to_owned) } else { line(value) };
     Some(sides.iter().flat_map(|s| ["width", "style", "color"].iter().zip(&l).map(move |(p, v)| (format!("{s}-{p}"), v.clone()))).collect())
 }
 
@@ -150,12 +157,13 @@ fn find<'a>(list: &'a [Decl], name: &str) -> Option<&'a Decl> {
     list.iter().rfind(|d| d.name == name)
 }
 
-/// Składa skrót z części, gdy wszystkie są na liście i mają tę samą wagę.
+/// Puts a shorthand together from its parts, when all of them are on the list, equally important and fit into one value.
 fn join(list: &[Decl], name: &str) -> Option<(String, bool)> {
     let get = |names: &[String]| -> Option<(Vec<String>, bool)> {
         let found: Vec<&Decl> = names.iter().map(|n| find(list, n)).collect::<Option<_>>()?;
         let important = found[0].important;
-        found.iter().all(|d| d.important == important).then(|| (found.iter().map(|d| d.value.clone()).collect(), important))
+        let fits = !found.iter().any(|d| wide(&d.value)) || found.iter().all(|d| d.value == found[0].value);
+        (fits && found.iter().all(|d| d.important == important)).then(|| (found.iter().map(|d| d.value.clone()).collect(), important))
     };
     if let Some((_, parts)) = SIDES.iter().find(|s| s.0 == name) {
         let (v, i) = get(&parts.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
@@ -174,8 +182,11 @@ fn join(list: &[Decl], name: &str) -> Option<(String, bool)> {
     }
     let of = |side: &str| get(&["width", "style", "color"].map(|p| format!("{side}-{p}")));
     let show = |v: Vec<String>| {
-        let kept: Vec<&str> = v.iter().map(|s| &**s).filter(|s| *s != "initial").collect();
-        if kept.is_empty() { v[0].clone() } else { kept.join(" ") }
+        if wide(&v[0]) {
+            return v[0].clone();
+        }
+        let kept: Vec<&str> = v.iter().zip(PLAIN).filter(|(v, plain)| v != plain).map(|(v, _)| &**v).collect();
+        if kept.is_empty() { "none".into() } else { kept.join(" ") }
     };
     if name == "border" {
         let all: Vec<_> = LINES[..4].iter().map(|s| of(s)).collect::<Option<_>>()?;
@@ -187,9 +198,30 @@ fn join(list: &[Decl], name: &str) -> Option<(String, bool)> {
     None
 }
 
-/// Zapis kolorów i liczb taki jak w Chrome.
+/// Closes the brackets and quotes which the value left open. CSS allows that at its end, and pages do write
+/// `width = "calc(100% - 8px"`, but among other declarations such a value would swallow those behind it.
+fn closed(value: &str) -> Cow<'_, str> {
+    let (mut open, mut quote, mut skip) = (Vec::new(), None, false);
+    for c in value.chars() {
+        match c {
+            _ if skip => skip = false,
+            '\\' => skip = true,
+            c if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            '"' | '\'' => quote = Some(c),
+            '(' => open.push(')'),
+            '[' => open.push(']'),
+            '{' => open.push('}'),
+            c if open.last() == Some(&c) => _ = open.pop(),
+            _ => {}
+        }
+    }
+    if quote.is_none() && open.is_empty() { value.into() } else { value.chars().chain(quote).chain(open.into_iter().rev()).collect::<String>().into() }
+}
+
+/// Colours and numbers written like in Chrome.
 fn tidy(name: &str, value: &str) -> String {
-    let v = value.trim();
+    let v = &*closed(value.trim());
     if name.starts_with("--") {
         return v.to_owned();
     }
@@ -646,13 +678,18 @@ mod tests {
             ("margin: 1px; margin-top: 2px", "margin: 2px 1px 1px;"),
             ("color: RED; width: bzdura; height: 0", "color: red; height: 0px;"),
             ("border: 1px solid #f00", "border: 1px solid rgb(255, 0, 0);"),
-            ("border: 1px solid; border-left-width: 2px", "border-width: 1px 1px 1px 2px; border-style: solid; border-color: initial;"),
+            ("border: 1px solid; border-left-width: 2px", "border-width: 1px 1px 1px 2px; border-style: solid; border-color: currentcolor;"),
+            ("border: 1px solid; border-top: transparent", "border-width: medium 1px 1px; border-style: none solid solid; border-color: transparent currentcolor currentcolor;"),
+            ("--b: url(a", "--b: url(a);"),
+            ("border: none; padding: inherit", "border: none; padding: inherit;"),
+            ("margin: 1px; margin-top: initial", "margin-top: initial; margin-right: 1px; margin-bottom: 1px; margin-left: 1px;"),
             ("--a: B c ; transition: all .2s", "--a: B c; transition: all .2s;"),
             ("opacity: .5 !important", "opacity: 0.5 !important;"),
         ] {
             assert_eq!(show(&parse(src)), want, "{src}");
         }
         let l = parse("background: red; padding: 1px 2px");
+        assert_eq!(check("width", "calc(100% - (1px + 2px").as_deref(), Some("calc(100% - (1px + 2px))"));
         assert_eq!(value_of(&l, "background-color").0, "rgb(255, 0, 0)");
         assert_eq!((value_of(&l, "padding-left").0, value_of(&l, "padding").0), ("2px".into(), "1px 2px".into()));
         assert_eq!((css_name("webkitTransform"), css_name("backgroundColor"), css_name("nieznane")), (Some("-webkit-transform".into()), Some("background-color".into()), None));

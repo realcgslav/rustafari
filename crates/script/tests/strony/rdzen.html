@@ -95,3 +95,10 @@ check('xml', [xml.documentElement.nodeName, xml.documentElement.textContent, new
 var performance = 5;
 </script>
 <script>check('var przykrywa nazwę okna', performance, 5);</script>
+<script>
+{
+  const all = document.all;
+  check('document.all pretends to be undefined', [typeof all, !all, all == null, all == undefined, all === undefined, all === document.all, all == 1], ['undefined', true, true, true, false, true, false]);
+  check('document.all is a list', [all.length === document.querySelectorAll('*').length, all[0] === document.documentElement, all.item(1) === document.head, [...all].length === all.length], [true, true, true, true]);
+}
+</script>

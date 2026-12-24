@@ -98,7 +98,10 @@ fn change(doc: &mut Document, r: &mut Random, rare: bool, seen: &mut Changes) {
     let (n, m) = (all[r.next(all.len())], all[r.next(all.len())]);
     let body = doc.is_html(n, "body");
     let texts: Vec<NodeId> = doc.descendants(NodeId::ROOT).filter(|&t| doc.text(t).is_some()).collect();
-    let mut note = |n: NodeId, deep: bool| drop(if deep { seen.deep.insert(n) } else { seen.nodes.insert(n) });
+    let mut note = |n: NodeId, deep: bool| {
+        let set = if deep { &mut seen.deep } else { &mut seen.nodes };
+        set.insert(n);
+    };
     match r.next(12) {
         0..=2 => {
             doc.set_attr(n, "style", &style(r, rare));

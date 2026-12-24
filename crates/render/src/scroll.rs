@@ -1,7 +1,7 @@
 //! Przewijanie wewnątrz strony. Zmienia tylko przesunięcia, więc nie rusza ani układu, ani listy poleceń.
 
 use crate::{
-    list::{Draw, List},
+    list::{Draw, List, set},
     shape::{Rect, Shape},
 };
 use rf_layout::{Follow, Id};
@@ -184,14 +184,17 @@ impl List {
         std::mem::replace(&mut s.offset, to) != to
     }
 
-    /// Wylicza przesunięcia wszystkich obszarów dla widocznego fragmentu strony.
-    /// Zwraca, czy któryś element z miejscami zapasowymi odsunął się od miejsca, w którym go ułożono.
+    /// Computes where all areas are for the visible part of the page. Only when something moved is the list a new one for `damage`.
+    /// Returns whether an element with fallback places moved away from the place it was laid out in.
     pub fn settle(&mut self, view: &Rect) -> bool {
-        self.renew();
-        // Kotwica bywa dalej na liście niż element, który się jej trzyma, a łańcuch kotwic wymaga kilku przejść.
+        // An anchor may come later in the list than the element that follows it, and a chain of anchors takes a few passes.
         let chain = self.clips.iter().filter(|c| matches!(c.motion, Motion::Follow(_))).count().min(4);
+        let mut moved = false;
         for _ in 0..=chain {
-            self.settle_once(view);
+            moved |= self.settle_once(view);
+        }
+        if moved {
+            self.renew();
         }
         self.clips.iter().any(|c| {
             let base = self.clips[c.parent as usize].total;
@@ -220,14 +223,16 @@ impl List {
         ((if f.follow.x { by.0 } else { 0.0 }, if f.follow.y { by.1 } else { 0.0 }), seen)
     }
 
-    fn settle_once(&mut self, view: &Rect) {
+    /// Returns whether anything moved.
+    fn settle_once(&mut self, view: &Rect) -> bool {
+        let mut moved = false;
         for i in 1..self.clips.len() {
             // Obszar nadrzędny ma zawsze niższy numer, więc jest już policzony.
             let base = self.clips[self.clips[i].parent as usize].total;
             if let Motion::Follow(f) = &self.clips[i].motion {
                 let (by, seen) = self.follow(f, view);
-                self.clips[i].total = (base.0 + by.0, base.1 + by.1);
-                self.clips[i].shape = if seen { Rect::ALL } else { Rect::NONE }.into();
+                moved |= set(&mut self.clips[i].total, (base.0 + by.0, base.1 + by.1));
+                moved |= set(&mut self.clips[i].shape, if seen { Rect::ALL } else { Rect::NONE }.into());
                 continue;
             }
             let c = &self.clips[i];
@@ -249,7 +254,7 @@ impl List {
                     s.shift(&port.grow([dy, -dx, -dy, dx]), content, (ax, ay))
                 }
             };
-            self.clips[i].total = (base.0 + own.0, base.1 + own.1);
+            moved |= set(&mut self.clips[i].total, (base.0 + own.0, base.1 + own.1));
             let room = self.room(i);
             let c = &self.clips[i];
             let Motion::Scroll(s) = &c.motion else { continue };
@@ -260,10 +265,11 @@ impl List {
             ];
             for (at, rect) in bars.into_iter().flatten() {
                 if let Draw::Fill(shape, _) = &mut self.items[at].draw {
-                    *shape = Shape { rect, radii: [(2.5, 2.5); 4] };
+                    moved |= set(shape, Shape { rect, radii: [(2.5, 2.5); 4] });
                 }
             }
         }
+        moved
     }
 }
 

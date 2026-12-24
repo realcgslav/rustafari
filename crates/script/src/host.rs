@@ -14,14 +14,43 @@ pub enum Change<'a> {
     Attr { node: NodeId, name: &'a str, old: Option<&'a str> },
     /// Do `parent` doszło poddrzewo albo z niego zniknęło (wtedy `node` nie ma już rodzica).
     Child { parent: NodeId, node: NodeId },
-    /// The parser added content in some places, but what had been there before is as it was.
-    Grown,
+    /// The parser added content inside these nodes, but what had been there before is as it was.
+    Grown(&'a [NodeId]),
     /// Treść węzła tekstowego.
     Text(NodeId),
     /// Stan pola: wartość albo zaznaczenie.
     Field(NodeId),
     /// Arkusze: element `<style>` lub `<link>` pojawił się, zniknął albo zmienił treść.
     Sheets,
+}
+
+/// The place an element takes in an area scrolled for it, along one axis.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fit {
+    /// The smallest move after which it is visible, with some room around.
+    Near(f32),
+    Start,
+    Center,
+    End,
+    /// In the middle, unless it is visible already.
+    Needed,
+}
+
+impl Fit {
+    /// The offset of an area seen between `lo` and `hi`, after which the part from `a` to `b` takes its place.
+    pub fn place(self, offset: f32, (a, b): (f32, f32), (lo, hi): (f32, f32)) -> f32 {
+        match self {
+            Fit::Near(gap) => {
+                let (start, end) = (a - gap - lo, b + gap - hi);
+                // What is too long shows its beginning.
+                if offset > start { start } else { offset.max(end).min(start.max(offset)) }
+            }
+            Fit::Needed if offset <= a - lo && offset >= b - hi => offset,
+            Fit::Start => a - lo,
+            Fit::Center | Fit::Needed => (a + b - lo - hi) / 2.0,
+            Fit::End => b - hi,
+        }
+    }
 }
 
 /// Wymiary pudełka elementu do `offset*`, `client*` i `scroll*`.
@@ -100,6 +129,8 @@ pub enum Note {
     Resource { node: NodeId, ok: bool },
     /// Przyszedł font albo minął czas czekania na niego.
     Fonts,
+    /// The page was drawn for the first time.
+    Painted,
     /// Użytkownik skończył zmieniać pole.
     Changed(NodeId),
     /// Zaczęło się albo skończyło przejście lub animacja.
@@ -197,7 +228,7 @@ pub trait Host {
     fn media(&self, query: &str) -> bool;
     fn scroll(&self) -> (f32, f32);
     fn scroll_to(&mut self, target: Option<NodeId>, to: (f32, f32));
-    fn reveal(&mut self, n: NodeId);
+    fn reveal(&mut self, n: NodeId, fit: [Fit; 2]);
     /// Rozmiar całego dokumentu.
     fn extent(&mut self) -> (f32, f32);
     fn metrics(&mut self, n: NodeId) -> Option<Metrics>;
@@ -252,6 +283,13 @@ pub trait Host {
     /// Zaznaczenie w polu tekstowym, w bajtach.
     fn selection(&self, n: NodeId) -> (usize, usize);
     fn set_selection(&mut self, n: NodeId, from: usize, to: usize);
+    /// What the user selected on the page since the last question, from the place where they began to the other end.
+    /// `Some(None)` when nothing is selected any more.
+    fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>>;
+    /// Selects a range of the document, given in its order, and tells whether it runs backwards.
+    fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>);
+    /// The ranges from `CSS.highlights` with their names, from the lowest one.
+    fn highlight(&mut self, ranges: Vec<(u64, [(NodeId, usize); 2])>);
     /// Zdarzenia powstałe od ostatniego pytania.
     fn notes(&mut self) -> Vec<Note>;
 

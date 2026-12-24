@@ -32,10 +32,10 @@ static CHUNKS: &[Chunk] = &[
     chunk!("console.js", "", "inspect"),
     chunk!(
         "window.js",
-        "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure crypto Crypto SubtleCrypto matchMedia MediaQueryList \
+        "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformancePaintTiming PerformanceResourceTiming PerformanceNavigationTiming crypto Crypto SubtleCrypto matchMedia MediaQueryList \
 requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
 Notification Image Audio Option",
-        "newPort mediaTick lastModified"
+        "newPort mediaTick paintTick lastModified"
     ),
     chunk!(
         "animations.js",
@@ -44,7 +44,7 @@ Notification Image Audio Option",
     ),
     chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobData blobType blobOf base64"),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
-    chunk!("range.js", "Range StaticRange Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection createTreeWalker createNodeIterator"),
+    chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection highlights createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",
         "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \

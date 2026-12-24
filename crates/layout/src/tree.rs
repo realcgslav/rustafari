@@ -1082,7 +1082,11 @@ impl Builder<'_> {
             *touched = (*touched).min(found.as_ref().map_or(0, |c| c.by));
             match found {
                 Some(c) => c.value = f(c.value),
-                None => reset(b, name, f(0)),
+                None => {
+                    reset(b, name, f(0));
+                    // It came to be only because nobody before had such a counter.
+                    b.counters.last_mut().into_iter().for_each(|c| c.by = 0);
+                }
             }
         };
         // Numeracja list to zwykły licznik `list-item`, który ustawia przeglądarka.

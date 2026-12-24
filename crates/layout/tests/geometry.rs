@@ -772,3 +772,11 @@ fn wiersz_pola_tekstowego_nie_nizszy_niz_normal() {
     check(&field("1"), &[("a", [0., 0., 100., 18.])]);
     check(&field("3"), &[("a", [0., 0., 100., 48.])]);
 }
+
+#[test]
+fn a_least_width_of_fit_content_does_not_push_a_flexible_column() {
+    // Pictures that follow the column can shrink, so only `max-content` holds the column at their natural 200 px.
+    let grid = |least: &str| format!("<div style='display:grid;grid-template-columns:1fr 1fr 1fr;width:300px'><div id=a style='min-width:{least}'><img style='width:100%;display:block'></div><div id=b></div></div>");
+    check(&grid("fit-content"), &[("a", [0., 0., 100., 50.]), ("b", [100., 0., 100., 50.])]);
+    check(&grid("max-content"), &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])]);
+}

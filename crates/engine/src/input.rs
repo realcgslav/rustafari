@@ -6,7 +6,7 @@ use crate::{
     page::Page,
     text::Pos,
 };
-use rf_css::style::{Cursor, WritingMode};
+use rf_css::{selector::stir, style::{Cursor, WritingMode}};
 use rf_dom::{Control, NodeId};
 use rf_layout::Kind;
 use rf_net::{Request, Url};
@@ -163,14 +163,14 @@ impl Page {
     fn set_hover(&mut self, n: Option<NodeId>) {
         if self.state.hover != n {
             let touched = self.touched(self.state.hover, n);
-            self.change(&touched, |p| p.state.hover = n);
+            self.change(stir::HOVER, &touched, |p| p.state.hover = n);
         }
     }
 
     fn set_active(&mut self, n: Option<NodeId>) {
         if self.state.active != n {
             let touched = self.touched(self.state.active, n);
-            self.change(&touched, |p| p.state.active = n);
+            self.change(stir::ACTIVE, &touched, |p| p.state.active = n);
         }
     }
 
@@ -243,6 +243,7 @@ impl Page {
             }
         }
         self.remark();
+        self.tell_selection();
         true
     }
 
@@ -316,6 +317,7 @@ impl Page {
             self.dragged(drag, at);
         }
         self.remark();
+        self.tell_selection();
         let list = target.filter(|&n| self.doc.control(n) == Some(Control::Select) && !self.doc.is_listbox(n));
         Some(list.map_or(Act::Done, Act::Pick))
     }
@@ -447,7 +449,7 @@ impl Page {
             return;
         }
         let touched = self.touched(old, n);
-        self.change(&touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
+        self.change(stir::FOCUS, &touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
         if old != n {
             self.focus_moved(old, n);
             self.reset_edit();
@@ -498,7 +500,7 @@ impl Page {
     // --- Pola ---
 
     fn check(&mut self, group: &[NodeId], n: NodeId, on: bool) {
-        self.change(group, |p| {
+        self.change(stir::VALUE, group, |p| {
             for &r in group {
                 p.doc.set_checked(r, on && r == n);
             }
@@ -514,7 +516,7 @@ impl Page {
         let many = self.doc.attr(select, "multiple").is_some();
         let options: Vec<NodeId> = self.doc.options(select).collect();
         let on = !many || !self.doc.is_checked(option);
-        self.change(&options, |p| {
+        self.change(stir::VALUE, &options, |p| {
             for &o in options.iter().filter(|&&o| !many || o == option) {
                 p.doc.set_checked(o, on && o == option);
             }
@@ -560,7 +562,7 @@ impl Page {
         if *self.doc.value(n) == *text {
             return;
         }
-        self.change(&[n], |p| p.doc.set_value(n, text));
+        self.change(stir::VALUE, &[n], |p| p.doc.set_value(n, text));
         self.stale.push(n);
         if self.state.focus == Some(n) {
             self.reset_edit();
@@ -578,7 +580,7 @@ impl Page {
         }
         let many = if self.doc.attr(n, "multiple").is_some() { usize::MAX } else { 1 };
         let files = paths.iter().take(many).filter_map(|p| form::picked(p)).collect();
-        self.change(&[n], |p| p.doc.set_files(n, files));
+        self.change(stir::VALUE, &[n], |p| p.doc.set_files(n, files));
         self.stale.push(n);
         self.tell_input(n, "", "");
         self.note(rf_script::Note::Changed(n));
@@ -617,7 +619,7 @@ impl Page {
     pub(crate) fn reset(&mut self, form: NodeId) {
         let fields: Vec<NodeId> = self.doc.controls(Some(form)).collect();
         let all: Vec<NodeId> = fields.iter().copied().chain(fields.iter().flat_map(|&f| self.doc.options(f))).collect();
-        self.change(&all, |p| all.iter().for_each(|&n| p.doc.reset_control(n)));
+        self.change(stir::VALUE, &all, |p| all.iter().for_each(|&n| p.doc.reset_control(n)));
         self.restyle.extend(&fields);
         self.stale.extend(fields.iter().filter(|&&n| self.doc.is_editable(n) || self.doc.control(n) == Some(Control::Select)));
     }
@@ -657,7 +659,7 @@ impl Page {
         let (Some(n), Some(e)) = (self.state.focus, &self.edit) else { return };
         if changed {
             let text = e.text().to_owned();
-            self.change(&[n], |p| p.doc.set_value(n, text));
+            self.change(stir::VALUE, &[n], |p| p.doc.set_value(n, text));
             self.stale.push(n);
         }
         self.blink = true;
@@ -720,6 +722,7 @@ impl Page {
             Key::Text(t) if mods.ctrl && t == "a" => {
                 self.select_page();
                 self.remark();
+                self.tell_selection();
             }
             Key::Left | Key::Right if mods.shift && self.selection.is_some() => {
                 let step = match (own.as_ref().unwrap_or(key), word) {
@@ -730,10 +733,12 @@ impl Page {
                 };
                 self.extend_selection(step, 0);
                 self.remark();
+                self.tell_selection();
             }
             Key::Up | Key::Down if mods.shift && self.selection.is_some() => {
                 self.extend_selection(Step::Left, if own.as_ref() == Some(&Key::Up) { -1 } else { 1 });
                 self.remark();
+                self.tell_selection();
             }
             _ if mods.alt => return None,
             _ if self.scroll_key(key, mods, page) => {
@@ -927,7 +932,7 @@ impl Page {
 
     pub(crate) fn room(&self, target: Option<NodeId>) -> [(f32, f32); 2] {
         match target {
-            None => self.window_room(),
+            None => self.reader_room(),
             Some(n) => self.scroller_of(n).map_or([(0.0, 0.0); 2], |i| self.view.as_ref().unwrap().1.room(i)),
         }
     }
@@ -1002,7 +1007,7 @@ impl Page {
             return true;
         }
         let target = self.scroller_at(at, dx, dy);
-        let (dx, dy) = if target.is_none() && !wide(self.window_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
+        let (dx, dy) = if target.is_none() && !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
         self.glide.is_some()
     }
@@ -1042,8 +1047,9 @@ impl Page {
             return true;
         }
         let target = self.scroller_at(at, v.0, v.1);
-        let v = if target.is_none() && !wide(self.window_room()[1]) { self.along(v.0, v.1) } else { v };
-        let from = self.offset(target);
+        let v = if target.is_none() && !wide(self.reader_room()[1]) { self.along(v.0, v.1) } else { v };
+        let (from, room) = (self.offset(target), self.reader_room());
+        let v = if target.is_none() { (if wide(room[0]) { v.0 } else { 0.0 }, if wide(room[1]) { v.1 } else { 0.0 }) } else { v };
         // The end of the page doesn't shorten the distance, or the page would brake long before reaching it.
         self.glide = Some(Glide { target, to: (from.0 + v.0 * FLING, from.1 + v.1 * FLING), pace: FLING });
         true
@@ -1074,10 +1080,7 @@ impl Page {
             return true;
         }
         self.wheel(at, dx, dy);
-        self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to)) && {
-            self.moved(self.mouse);
-            true
-        }
+        self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to))
     }
 
     pub fn gliding(&self) -> bool {

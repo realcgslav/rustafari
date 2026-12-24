@@ -1,8 +1,9 @@
-//! Przeglądarka bez okna: karty, nawigacja, wejście i obraz. Okno i sterowanie z testów używają jej tak samo.
+//! The browser without a window: tabs, navigation, input and the picture. The window and the tests drive it the same way.
 
 use crate::{
     popup::{Popup, Section},
-    store::Store,
+    settings::Settings,
+    store::{Open, Store},
     system::{self, Dirs},
     touchpad::Touchpad,
     ui::{self, Look},
@@ -16,62 +17,68 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Po takim czasie karta w tle oddaje układ i obrazy.
+/// After this long a background tab gives back its layout and pictures.
 const SLEEP: Duration = Duration::from_secs(30);
-/// Karta w tle uruchamia zegary skryptów najwyżej tak często, a uśpiona wcale.
+/// A background tab runs the timers of its scripts at most this often, and a sleeping one never.
 const REST: Duration = Duration::from_secs(1);
 /// How long results from the network may be handled before the window gets its turn.
 const SLICE: Duration = Duration::from_millis(12);
+/// How long after the last movement of the page the mouse counts as resting on it.
+const STILL: Duration = Duration::from_millis(80);
+/// How long the fingers may rest before a zoomed page is laid out.
+const PAUSE: Duration = Duration::from_millis(250);
 const BLINK: Duration = Duration::from_millis(530);
-/// Tak często odświeża się postęp pobierania.
+/// How often the progress of downloads is refreshed.
 const STEP: Duration = Duration::from_millis(250);
-/// Tyle plików strona może pobrać, zanim użytkownik znów czegoś dotknie.
+/// How many files a page may download before the user touches something again.
 const FILES: u32 = 10;
-const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
 
 struct Entry {
     request: Request,
     scroll: f32,
-    /// Numer nawigacji, która wczytała dokument. Wpisy różniące się fragmentem mają wspólny.
+    /// Number of the navigation that loaded the document. Entries that differ only in the fragment share it.
     doc: u64,
 }
 
 pub struct Tab {
     pub id: u64,
     pub page: Option<Page>,
-    /// Numer nawigacji i adres, na który czekamy.
+    /// Number of the navigation, and the address we are waiting for.
     turn: u64,
     pending: Option<Url>,
-    /// Czy przejście zaczęła strona, a nie użytkownik.
+    /// Whether the page started this navigation and not the user.
     by_page: bool,
-    /// Zaplanowane przejście z `<meta http-equiv="refresh">`.
+    /// A navigation planned by `<meta http-equiv="refresh">`.
     refresh: Option<(Instant, Url)>,
     history: Vec<Entry>,
     at: usize,
     pub zoom: f32,
-    /// Strona dopiero się wczytuje i zostawia po sobie dużo wolnej pamięci.
+    /// The page is only loading, and leaves a lot of free memory behind.
     fresh: bool,
-    /// Od kiedy karta jest w tle. Uśpiona nie ma tu wartości.
+    /// Since when the tab has been in the background. A sleeping one has no value here.
     hidden: Option<Instant>,
-    /// Kiedy skrypty strony chcą znów dostać czas.
+    /// When the page's scripts want time again.
     due: Option<Instant>,
-    /// Koniec ostatniego przeliczenia obrazu i to, ile trwało.
+    /// The end of the last computation of the picture, and how long it took.
     drawn: (Instant, Duration),
-    /// Od kiedy strona jest wczytana.
+    /// Since when the page has been loaded.
     loaded: Option<Instant>,
-    /// Ile plików pobrała strona od ostatniego działania użytkownika.
+    /// How many files the page has downloaded since the user last did something.
     files: u32,
     /// Address of the page's icon and the icon itself, once it is here.
     icon: Option<(String, Option<String>)>,
+    /// Title of a tab from the last time that nobody has looked at yet. Its page is fetched when it is shown.
+    later: Option<String>,
 }
 
 impl Tab {
     fn url(&self) -> String {
         match (&self.pending, &self.page) {
-            // Dopóki widać starą stronę, nie może ona podpisać się adresem, do którego sama odsyła.
+            // As long as the old page is on the screen, it must not sign itself with the address it leads to.
             (Some(_), Some(p)) if self.by_page => p.url.to_string(),
             (Some(u), _) => u.to_string(),
             (None, Some(p)) => p.url.to_string(),
+            _ if self.later.is_some() => self.history[self.at].request.url.to_string(),
             _ => String::new(),
         }
     }
@@ -79,14 +86,15 @@ impl Tab {
     pub fn title(&self) -> String {
         match (&self.page, &self.pending) {
             (Some(p), _) if !p.title.is_empty() => p.title.clone(),
-            (None, None) => "New tab".into(),
+            (None, None) if self.later.as_ref().is_some_and(|t| !t.is_empty()) => self.later.clone().unwrap_or_default(),
+            (None, None) if self.later.is_none() => "New tab".into(),
             _ => self.url(),
         }
     }
 
     /// Nothing is open here and nothing is on its way.
     fn blank(&self) -> bool {
-        self.page.is_none() && self.pending.is_none()
+        self.page.is_none() && self.pending.is_none() && self.later.is_none()
     }
 
     fn loading(&self) -> bool {
@@ -94,7 +102,7 @@ impl Tab {
     }
 }
 
-/// Co dostaje klawiaturę.
+/// What gets the keyboard.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Focus {
     Page,
@@ -102,7 +110,7 @@ pub enum Focus {
     Find,
 }
 
-/// Mała strona interfejsu narysowana nad stroną z sieci.
+/// A small page of the interface, drawn over the page from the web.
 pub struct Overlay {
     html: String,
     pub page: Page,
@@ -110,7 +118,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// Podmienia treść i zostawia pisanie oraz mysz, o ile coś się zmieniło.
+    /// Replaces the content if anything changed, and keeps the typing and the mouse.
     pub fn show(slot: &mut Option<Overlay>, html: String, rect: Rect) {
         match slot {
             Some(o) if o.html == html => o.rect = rect,
@@ -142,6 +150,7 @@ pub enum Want {
 
 pub struct Browser {
     pub loader: Loader,
+    pub settings: Settings,
     pub store: Store,
     pub fonts: Fonts,
     glyphs: Glyphs,
@@ -150,7 +159,7 @@ pub struct Browser {
     turn: u64,
     closed: Vec<Url>,
     pub focus: Focus,
-    /// Rozmiar okna w pikselach CSS i liczba pikseli ekranu na jeden z nich.
+    /// Size of the window in CSS pixels, and the number of screen pixels in one of them.
     pub size: (f32, f32),
     scale: f32,
     pub bar: Option<Overlay>,
@@ -164,36 +173,36 @@ pub struct Browser {
     found: (usize, usize),
     query: String,
     status: Option<Overlay>,
-    /// Otwarte okienko i jego strona.
+    /// The open popup and its page.
     pub list: Option<Overlay>,
     pub popup: Option<Popup>,
     note: Option<Note>,
-    /// Pliki pobrane od startu programu, od najnowszego.
+    /// Files downloaded since the program started, newest first.
     pub files: Vec<Arc<Download>>,
-    /// Kiedy odświeżyć postęp i ile pobrań wtedy trwało.
+    /// When to refresh the progress, and how many downloads were running then.
     saving: Option<(Instant, usize)>,
     pub dirs: Dirs,
-    /// Katalog, od którego zaczyna się wybór plików.
+    /// The folder where choosing a file starts.
     pub files_from: PathBuf,
-    /// Użytkownik już raz chciał zamknąć program w trakcie pobierania.
+    /// The user has already tried to close the program during a download.
     warned: bool,
-    /// Czy nowa karta z odnośnika ma zostać w tle.
+    /// Whether a new tab from a link should stay in the background.
     aside: bool,
     frames: [Frame; 2],
-    /// Co zmieniła poprzednia klatka. `None` oznacza cały obraz.
+    /// What the previous frame changed. `None` means the whole picture.
     before: Option<Vec<Patch>>,
-    /// Czy na poprzedniej klatce leżały okienka, np. wyszukiwarka.
-    above: bool,
-    /// Czy obraz strony i paska jest nieaktualny.
+    /// Where popups lay in the previous frame, with their shadows.
+    above: Vec<Patch>,
+    /// Whether the picture of the page and of the bar is out of date.
     pub stale: [bool; 2],
     pub mouse: (f32, f32),
     /// Whether the window fills the screen, and whether the mouse has called the bar.
     full: bool,
     peek: bool,
     pub mods: Mods,
-    /// Ostatnie wciśnięcie: kiedy, gdzie i które z kolei.
+    /// The last press: when, where and which in a row.
     pub last: Option<(Instant, (f32, f32), u8)>,
-    /// Kto dostał wciśnięcie przycisku myszy, ten dostanie też puszczenie.
+    /// Whoever got the press of a mouse button also gets its release.
     grabbed: Option<Layer>,
     /// The tab whose page is running now, if it may be another one than the visible one.
     working: Option<usize>,
@@ -204,8 +213,10 @@ pub struct Browser {
     touchpad: Touchpad,
     /// Whether the last touchpad movement moved the page, so that it may roll on.
     slid: bool,
-    /// Zooming with the touchpad that hasn't added up to a step yet.
-    stretch: f32,
+    /// When what lies under the still mouse is looked up again. While the page moves under it, nothing lights up.
+    rest: Option<Instant>,
+    /// When a page zoomed with the touchpad gets its new layout, if the fingers don't move before.
+    pinched: Option<Instant>,
     swipe: Swipe,
     /// The arrow shown during a swipe.
     arrow: Option<Overlay>,
@@ -215,11 +226,11 @@ pub struct Browser {
     pub quit: bool,
     /// More results from the network are waiting.
     flooded: bool,
-    /// Okna nie widać, bo jest zminimalizowane albo w całości zasłonięte.
+    /// The window can't be seen: it is minimized or completely covered.
     pub covered: bool,
 }
 
-/// Komunikat na dole okna albo przy polu strony, którego dotyczy.
+/// A message at the bottom of the window, or next to the page's field it is about.
 struct Note {
     text: String,
     field: bool,
@@ -246,9 +257,12 @@ enum Layer {
     Page,
 }
 
+/// How far the shadow of a popup reaches.
+const SHADOW: f32 = 20.0;
+
 /// Lays a finished popup over the window with round corners and a soft shadow.
 fn float(out: &mut [u32], w: usize, f: &Frame, (x0, y0): (usize, usize), k: f32, round: f32) {
-    let (reach, r) = ((20.0 * k) as i32, (round * k).min(f.h as f32 / 2.0));
+    let (reach, r) = ((SHADOW * k) as i32, (round * k).min(f.h as f32 / 2.0));
     let (half, middle) = ((f.w as f32 / 2.0, f.h as f32 / 2.0), (x0 as f32 + f.w as f32 / 2.0, y0 as f32 + f.h as f32 / 2.0));
     // Distance from the outline of the popup, or of its shadow moved down by `drop`. It is negative inside.
     let far = |x: i32, y: i32, drop: f32| {
@@ -290,8 +304,10 @@ fn empty(id: Option<&str>) -> bool {
 
 impl Browser {
     pub fn new(loader: Loader, dirs: Dirs) -> Browser {
+        let mut store = Store::new(dirs.data.clone(), loader.client());
         let mut b = Browser {
-            store: Store::new(dirs.data.clone(), loader.client()),
+            settings: store.settings(),
+            store,
             loader,
             fonts: Fonts::system(),
             glyphs: Glyphs::default(),
@@ -321,7 +337,7 @@ impl Browser {
             aside: false,
             frames: Default::default(),
             before: None,
-            above: false,
+            above: vec![],
             stale: [true; 2],
             mouse: (-1.0, -1.0),
             full: false,
@@ -334,7 +350,8 @@ impl Browser {
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
-            stretch: 1.0,
+            rest: None,
+            pinched: None,
             swipe: Swipe::Unknown(0.0, 0.0),
             arrow: None,
             typed: Instant::now(),
@@ -344,11 +361,77 @@ impl Browser {
             flooded: false,
             covered: false,
         };
+        if let Some(d) = &b.settings.downloads {
+            b.dirs.downloads = Some(d.clone());
+        }
         if let Some(d) = &b.dirs.downloads {
             b.loader.save_in(d.clone());
         }
         b.new_tab(None, true);
         b
+    }
+
+    /// Address of the chosen search engine, up to the query.
+    pub fn engine(&self) -> &'static str {
+        ui::ENGINES[self.settings.engine].1
+    }
+
+    /// Puts the changed settings to work without a restart.
+    pub fn apply(&mut self, old: &Settings) {
+        let new = self.settings.clone();
+        if new.dark != old.dark {
+            self.recolor(system::dark());
+        }
+        if new.downloads != old.downloads
+            && let Some(d) = new.downloads
+        {
+            self.loader.save_in(d.clone());
+            self.dirs.downloads = Some(d);
+        }
+        // Pages that someone zoomed on their own stay as they are.
+        self.tabs.iter_mut().filter(|t| t.zoom == old.zoom).for_each(|t| t.zoom = new.zoom);
+        if old.restore && !new.restore {
+            self.store.keep_tabs(&[]);
+        }
+        self.keep_tabs();
+        self.stale = [true; 2];
+    }
+
+    /// Brings back the tabs from the last time, if the user wants them. Only the one in front is fetched.
+    pub fn restore(&mut self) {
+        // A second window starts empty, otherwise every tab would be open twice.
+        if !self.settings.restore || !self.store.claim_tabs() {
+            return;
+        }
+        let tabs: Vec<(Open, Url)> = self.store.tabs().into_iter().filter_map(|o| Some((Url::parse(&o.url)?, o))).map(|(u, o)| (o, u)).collect();
+        if tabs.is_empty() {
+            return;
+        }
+        let front = tabs.iter().position(|t| t.0.front).unwrap_or(0);
+        for (open, url) in tabs {
+            self.new_tab(None, false);
+            if let Some(t) = self.tabs.last_mut() {
+                (t.history, t.later) = (vec![Entry { request: url.into(), scroll: open.scroll, doc: 0 }], Some(open.title));
+            }
+        }
+        // The empty tab every window begins with.
+        self.tabs.remove(0);
+        self.at = front;
+        self.switch(front);
+    }
+
+    /// Notes down the open tabs, so that they are not lost even if the computer loses power.
+    fn keep_tabs(&mut self) {
+        if !self.settings.restore || !self.store.claim_tabs() {
+            return;
+        }
+        let open = |(i, t): (usize, &Tab)| {
+            let e = t.history.get(t.at).filter(|_| !t.blank())?;
+            let scroll = t.page.as_ref().filter(|_| t.pending.is_none()).map_or(e.scroll, Page::scroll_y);
+            Some(Open { url: t.url(), title: t.title(), scroll, front: i == self.at })
+        };
+        let tabs: Vec<Open> = self.tabs.iter().enumerate().filter_map(open).collect();
+        self.store.keep_tabs(&tabs);
     }
 
     pub fn tab(&self) -> &Tab {
@@ -397,8 +480,9 @@ impl Browser {
         self.close_list();
     }
 
-    /// Follows the system's light or dark colours, here and on every page.
-    pub fn recolor(&mut self, dark: bool) {
+    /// Follows the system's light or dark colours, here and on every page, unless the user has chosen others.
+    pub fn recolor(&mut self, system: bool) {
+        let dark = self.settings.dark.unwrap_or(system);
         if rf_css::sheet::DARK.swap(dark, std::sync::atomic::Ordering::Relaxed) == dark {
             return;
         }
@@ -419,8 +503,8 @@ impl Browser {
 
     pub fn new_tab(&mut self, request: Option<Request>, show: bool) {
         (self.turn, self.held) = (self.turn + 1, None);
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None };
-        // Karta z odnośnika staje zaraz za tą, z której powstała.
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, later: None };
+        // A tab from a link goes right after the one it came from.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
         if let Some(r) = request {
@@ -440,11 +524,15 @@ impl Browser {
         self.at = to;
         let tab = &mut self.tabs[to];
         (tab.hidden, tab.due) = (None, None);
+        if self.tab().later.is_some() {
+            self.load(to);
+        }
         self.set_focus(if self.tab().blank() { Focus::Field } else { Focus::Page });
     }
 
-    /// Zamyka wszystko, co należało do widoku opuszczanej strony.
+    /// Closes everything that belonged to the view of the page being left.
     fn leave(&mut self) {
+        self.unpinch();
         self.close_list();
         self.close_find();
         self.note = None;
@@ -460,7 +548,8 @@ impl Browser {
         self.loader.cancel(tab.turn);
         tab.page.iter().for_each(|p| self.loader.cancel(p.id()));
         rf_engine::forget_tab(tab.id);
-        self.closed.extend(tab.page.map(|p| p.url));
+        let kept = tab.later.as_ref().and_then(|_| tab.history.first()).map(|e| e.request.url.clone());
+        self.closed.extend(tab.page.map(|p| p.url).or(kept));
         if self.tabs.is_empty() {
             self.quit = true;
             return self.new_tab(None, true);
@@ -469,6 +558,7 @@ impl Browser {
         let same = i != self.at;
         self.at = to;
         if same { self.stale = [true; 2] } else { self.switch(to) }
+        self.keep_tabs();
         system::trim_memory();
     }
 
@@ -485,7 +575,7 @@ impl Browser {
         !self.closed.is_empty()
     }
 
-    /// Usypia karty, które długo są w tle.
+    /// Puts tabs to sleep that have been in the background for long.
     fn sleep(&mut self, now: Instant) {
         let mut freed = false;
         for t in &mut self.tabs {
@@ -512,7 +602,7 @@ impl Browser {
         self.tabs[i].by_page = by_page;
     }
 
-    /// Dopisuje wpis historii za bieżącym. Dalsze przepadają.
+    /// Adds an entry to the history after the current one. Later ones are lost.
     fn record(&mut self, i: usize, e: Entry) {
         self.remember(i);
         let t = &mut self.tabs[i];
@@ -523,7 +613,7 @@ impl Browser {
 
     fn remember(&mut self, i: usize) {
         let t = &mut self.tabs[i];
-        // Zanim nowa strona się pojawi, na ekranie jest jeszcze poprzednia i to nie jej miejsce zapamiętujemy.
+        // Until the new page appears, the previous one is still on the screen, and its place is not the one to remember.
         if let (Some(e), Some(p), None) = (t.history.get_mut(t.at), &t.page, &t.pending) {
             e.scroll = p.scroll_y();
         }
@@ -533,14 +623,15 @@ impl Browser {
         self.turn += 1;
         let t = &mut self.tabs[i];
         self.loader.cancel(t.turn);
-        // Dotychczasowa strona jest widoczna aż do nadejścia nowej.
+        // The old page stays visible until the new one comes.
         t.page.iter_mut().for_each(Page::detach);
         (t.turn, t.refresh, t.by_page, t.fresh) = (self.turn, None, false, true);
+        t.later = None;
         let e = &mut t.history[t.at];
         e.doc = self.turn;
         t.pending = Some(e.request.url.clone());
         self.loader.open(self.turn, e.request.clone());
-        // Danych formularza nie wysyłamy drugi raz przy odświeżeniu ani powrocie.
+        // Form data is not sent again on a reload or on going back.
         if e.request.method != "GET" {
             e.request = e.request.url.clone().into();
         }
@@ -568,7 +659,7 @@ impl Browser {
         t.at = to;
         let e = &t.history[to];
         if let Some(p) = t.page.as_mut().filter(|_| e.doc == t.turn && t.pending.is_none()) {
-            // Ten sam dokument, inny fragment albo wpis dodany przez skrypt.
+            // The same document: another fragment, or an entry added by a script.
             if !p.step(step as i32) {
                 p.url = e.request.url.clone();
             }
@@ -596,7 +687,7 @@ impl Browser {
         let t = &mut self.tabs[self.at];
         self.loader.cancel(t.turn);
         if t.pending.take().is_some() {
-            // Karta wraca do strony, którą widać, więc odpowiedź na porzuconą nawigację ma już nieaktualny numer.
+            // The tab returns to the page on the screen, so an answer to the abandoned navigation has an outdated number.
             self.turn += 1;
             t.turn = t.page.as_ref().map_or(self.turn, Page::id);
         }
@@ -606,9 +697,9 @@ impl Browser {
         self.stale[1] = true;
     }
 
-    // --- Pobieranie plików ---
+    // --- Downloads ---
 
-    /// Strona w karcie `i` zaczęła pobierać plik.
+    /// The page in tab `i` has started to download a file.
     fn saved(&mut self, i: Option<usize>, d: Arc<Download>) {
         if let Some(t) = i.map(|i| &mut self.tabs[i]) {
             t.files += 1;
@@ -628,7 +719,7 @@ impl Browser {
         self.files.iter().filter(|d| d.is_running()).count()
     }
 
-    /// Pokazuje postęp i koniec pobierania.
+    /// Shows the progress and the end of downloads.
     fn follow_files(&mut self, now: Instant) {
         let Some((due, before)) = self.saving else { return };
         let running = self.running();
@@ -636,7 +727,7 @@ impl Browser {
             return;
         }
         if running < before {
-            // Najświeższy z tych, które się skończyły, bo o nim użytkownik jeszcze nie wie.
+            // The newest of those that have finished, because the user doesn't know about it yet.
             let text = self.files.iter().find_map(|d| match d.state() {
                 State::Done => Some(format!("Downloaded {}", d.name())),
                 State::Failed(e) => Some(format!("Couldn't download {}: {e}", d.name())),
@@ -649,7 +740,7 @@ impl Browser {
         self.stale[1] = true;
     }
 
-    /// Odpowiedź okazała się plikiem, więc karta zostaje przy tym, co pokazywała.
+    /// The answer turned out to be a file, so the tab stays with what it was showing.
     fn go_nowhere(&mut self, i: usize) {
         self.turn += 1;
         let (turn, alone) = (self.turn, self.tabs.len() == 1);
@@ -657,7 +748,7 @@ impl Browser {
         t.pending = None;
         match &mut t.page {
             Some(p) => {
-                // Zaczęte przejście przerwało wczytywanie reszty strony.
+                // The navigation that began has interrupted loading the rest of the page.
                 p.stop();
                 t.turn = p.id();
                 if t.at > 0 && t.history[t.at - 1].doc == t.turn {
@@ -668,7 +759,7 @@ impl Browser {
                 }
             }
             None if !alone => {
-                // Karta otwarta tylko dla pliku znika, a wraca ta, z której powstała.
+                // A tab opened only for the file goes away, and the one it came from returns.
                 if i == self.at && i > 0 {
                     self.switch(i - 1);
                 }
@@ -682,7 +773,7 @@ impl Browser {
         self.stale = [true; 2];
     }
 
-    /// Czy można zamknąć program. Za pierwszym razem ostrzega, że przerwie to pobieranie.
+    /// Whether the program may close. The first time, it warns that this will interrupt a download.
     pub fn may_quit(&mut self) -> bool {
         if self.running() == 0 || std::mem::replace(&mut self.warned, true) {
             return true;
@@ -714,7 +805,7 @@ impl Browser {
         self.crashes.len() < 4
     }
 
-    /// Przyjmuje wyniki pracy w tle.
+    /// Takes the results of work done in the background.
     fn receive(&mut self) {
         let start = Instant::now();
         loop {
@@ -738,7 +829,7 @@ impl Browser {
                 }
                 continue;
             }
-            // Strona dostaje też wyniki dla swoich ramek.
+            // A page also gets the results for its frames.
             let Some(i) = self.tabs.iter().position(|t| t.turn == e.page || t.pending.is_none() && t.page.as_ref().is_some_and(|p| p.holds(e.page))) else { continue };
             self.working = Some(i);
             let t = &mut self.tabs[i];
@@ -746,7 +837,7 @@ impl Browser {
                 // A page that couldn't be opened is replaced by an explanation with a way out.
                 let e = match e {
                     Event { page, done: Done::Document(Err(why)) } => {
-                        let body = ui::failed(&url, &why).into_bytes().into();
+                        let body = ui::failed(&url, &why, ui::ENGINES[self.settings.engine].1).into_bytes().into();
                         let headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
                         Event { page, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
                     }
@@ -755,7 +846,7 @@ impl Browser {
                 let good = matches!(&e.done, Done::Document(Ok(r)) if r.status < 400);
                 let mut page = Page::from_event(e, &url, &self.loader);
                 match page.as_mut().and_then(|p| p.refresh.take()) {
-                    // Strona pośrednia nie pojawia się na ekranie ani w historii.
+                    // A page in between never appears on the screen or in the history.
                     Some((0.0, to)) => {
                         t.history[t.at] = Entry { request: Request { from: page.map(|p| p.url), ..to.into() }, scroll: 0.0, doc: 0 };
                         let by_page = t.by_page;
@@ -771,7 +862,7 @@ impl Browser {
                     e.request.url = p.url.clone();
                     p.join_tab(t.id, past, e.request.from.as_ref());
                     p.scroll_to((0.0, e.scroll));
-                    // Odświeżona strona to nie nowe odwiedziny.
+                    // A reloaded page is not a new visit.
                     let new = t.page.as_ref().is_none_or(|old| old.url != p.url);
                     if good && new {
                         self.store.visit(&p.url, &p.title);
@@ -782,8 +873,9 @@ impl Browser {
                     self.loader.cancel(old.id());
                     system::trim_memory();
                 }
+                self.keep_tabs();
             } else if let Some(p) = &mut t.page {
-                // Obraz rozkodowany na zapas nie wymaga nowej klatki.
+                // A picture decoded ahead of time needs no new frame.
                 let changed = p.accept(e, &self.loader);
                 (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, true);
                 t.due = Some(Instant::now());
@@ -796,13 +888,13 @@ impl Browser {
         self.drop_orphan();
     }
 
-    /// Rozmiar okna strony w jej pikselach.
+    /// Size of the page's window in its own pixels.
     fn view(&self, i: usize) -> (f32, f32) {
         let zoom = self.tabs[i].zoom;
         (self.size.0 / zoom, ((self.size.1 - self.top()) / zoom).max(1.0))
     }
 
-    /// Daje czas skryptom kart i wykonuje to, o co poprosiły.
+    /// Gives time to the scripts of the tabs and does what they asked for.
     fn run_scripts(&mut self, now: Instant) {
         self.run_all(now);
         self.working = None;
@@ -859,7 +951,7 @@ impl Browser {
         self.aside = false;
     }
 
-    /// Wykonuje to, o co poprosiła strona w karcie `i`.
+    /// Does what the page in tab `i` asked for.
     fn act(&mut self, i: usize, act: Option<Act>, background: bool) {
         if i == self.at {
             self.note = None;
@@ -867,10 +959,10 @@ impl Browser {
         match act {
             Some(Act::Go { mut request, tab, replace }) => {
                 let Some(page) = self.tabs.get(i).and_then(|t| t.page.as_ref()) else { return };
-                // Przejście mogła zacząć ramka, a wtedy liczy się jej adres.
+                // A frame may have started the navigation, and then its address is the one that counts.
                 let from = request.from.get_or_insert_with(|| page.url.clone()).clone();
                 let to = &request.url;
-                // Strona z sieci nie może otwierać plików z dysku ani adresów, które udają inne strony.
+                // A page from the web can't open files from the disk, nor addresses that pretend to be other pages.
                 if !(to.is_http() || to.scheme == "file" && from.scheme == "file") {
                     return;
                 }
@@ -909,12 +1001,12 @@ impl Browser {
             Some(Act::Step(n)) => self.go_in(i, n as isize),
             Some(Act::State { url, replace }) => {
                 let t = &mut self.tabs[i];
-                // Stara strona nie zmienia już historii, gdy czekamy na następną.
+                // The old page no longer changes the history while we wait for the next one.
                 if t.pending.is_none() {
                     if replace {
                         t.history[t.at].request = url.into();
                     } else {
-                        // Dalszy ciąg tej samej strony, np. następny film. Zmiana samego fragmentu to jeszcze nie to.
+                        // The same page going on, such as the next video. A change of the fragment alone is not that yet.
                         let title = t.page.as_ref().map(|p| p.title.clone()).unwrap_or_default();
                         let bare = |u: &Url| Url { fragment: None, ..u.clone() };
                         if bare(&url) != bare(&t.history[t.at].request.url) {
@@ -932,15 +1024,13 @@ impl Browser {
         }
     }
 
-    /// Przejście do fragmentu tej samej strony.
+    /// Goes to a fragment of the same page.
     fn jump(&mut self, i: usize, request: Request) {
         self.remember(i);
         let t = &mut self.tabs[i];
         let Some(p) = &mut t.page else { return };
-        if let Some(y) = request.url.fragment.as_deref().and_then(|f| p.anchor(f)) {
-            p.scroll_to((0.0, y));
-        }
         p.url = request.url.clone();
+        p.head_for_fragment();
         p.jumped();
         let e = Entry { request, scroll: p.scroll_y(), doc: t.turn };
         t.history.truncate(t.at + 1);
@@ -963,7 +1053,7 @@ impl Browser {
         if f != Focus::Field
             && let Some(b) = &mut self.bar
         {
-            // Zapomniany tekst nie może wrócić przy następnym wejściu do paska.
+            // A forgotten text must not come back the next time someone enters the bar.
             b.page.blur();
         }
     }
@@ -993,14 +1083,14 @@ impl Browser {
             forward: t.at + 1 < t.history.len(),
             // Steps rather than a moving bar: an idle wait must not cost a frame.
             loading: t.loading().then(|| if t.pending.is_some() { 0.15 } else if t.page.as_ref().is_some_and(Page::ready) { 0.7 } else { 0.4 }),
-            zoom: t.zoom,
+            zoom: Some(self.zoomed()).filter(|z| *z != self.settings.zoom),
             marked,
             files: (!self.files.is_empty()).then(|| self.portion()),
             tabs: self.tabs.iter().zip(&titles).map(|(t, title)| ui::Tab {
                 id: t.id,
                 title,
                 icon: t.icon.as_ref().and_then(|i| i.1.as_deref()),
-                host: t.page.as_ref().map(|p| p.url.host.trim_start_matches("www.").to_owned()).unwrap_or_default(),
+                host: t.page.as_ref().map(|p| &p.url).or_else(|| Some(&t.history.first().filter(|_| t.later.is_some())?.request.url)).map(|u| u.host.trim_start_matches("www.").to_owned()).unwrap_or_default(),
                 loading: t.loading(),
                 blank: t.blank(),
             }).collect(),
@@ -1098,22 +1188,22 @@ impl Browser {
         }
     }
 
-    /// Jaka część trwających pobrań już jest. `None`, gdy nic nie trwa.
+    /// How much of the running downloads is already here. `None` when nothing is running.
     fn portion(&self) -> Option<f32> {
         let all: Vec<_> = self.files.iter().filter(|d| d.is_running()).map(|d| d.progress()).collect();
         let (got, total) = all.iter().fold((0, 0), |a, p| (a.0 + p.0, a.1 + p.1.unwrap_or(0)));
-        // Bez zapowiedzianej długości pasek stoi w miejscu, ale widać, że coś trwa.
+        // Without an announced length the bar stands still, but shows that something is going on.
         let known = all.iter().all(|p| p.1.is_some()) && total > 0;
         (!all.is_empty()).then(|| if known { (got as f32 / total as f32).min(1.0) } else { 0.35 })
     }
 
-    /// Komunikat na dole okna.
+    /// A message at the bottom of the window.
     pub fn say(&mut self, text: String) {
         self.note = Some(Note { text, field: false });
         self.refresh_status();
     }
 
-    /// Dodaje bieżącą stronę do zakładek albo ją z nich usuwa.
+    /// Adds the current page to the bookmarks or removes it from them.
     fn star(&mut self) {
         let Some(p) = self.page().filter(|p| p.url.is_http() || p.url.scheme == "file") else { return };
         let (url, title) = (p.url.to_string(), p.title.clone());
@@ -1124,7 +1214,7 @@ impl Browser {
         self.say(if on { "Bookmark added" } else { "Bookmark removed" }.into());
     }
 
-    // --- Powiększenie i szukanie ---
+    // --- Zoom and find ---
 
     fn zoom(&mut self, step: i32) {
         if self.tab().blank() {
@@ -1133,9 +1223,9 @@ impl Browser {
         self.close_list();
         let z = self.tab().zoom;
         let to = match step {
-            0 => Some(1.0),
-            1 => ZOOMS.into_iter().find(|&v| v > z + 0.001),
-            _ => ZOOMS.into_iter().rev().find(|&v| v < z - 0.001),
+            0 => Some(self.settings.zoom),
+            1 => ui::ZOOMS.into_iter().find(|&v| v > z + 0.001),
+            _ => ui::ZOOMS.into_iter().rev().find(|&v| v < z - 0.001),
         };
         if let Some(to) = to {
             let t = self.tab_mut();
@@ -1144,20 +1234,58 @@ impl Browser {
         }
     }
 
-    /// Follows fingers that zoom the page. The page is laid out again for every step, so the steps are small but not endless.
+    /// A step of the zoom that leaves what is under the mouse where it was.
+    fn zoom_at_mouse(&mut self, step: i32) {
+        let (from, y) = (self.tab().zoom, self.mouse.1 - self.top());
+        let x = self.mouse.0;
+        self.zoom(step);
+        let to = self.tab().zoom;
+        if from != to && let Some(p) = self.page_mut() {
+            p.hold((x / from, y / from), y / to);
+        }
+    }
+
+    /// Follows fingers that zoom the page. Until they pause, the finished layout is painted bigger or smaller, always from
+    /// the letters themselves, so it stays sharp. Laying a long page out again for every step would take half a second each.
     fn stretch(&mut self, dy: f32) {
-        if self.tab().blank() {
+        if self.tab().blank() || self.layer() != Layer::Page || !self.page().is_some_and(Page::ready) {
             return;
         }
-        self.stretch *= (-dy / 250.0).exp();
-        let exact = (self.tab().zoom * self.stretch).clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]);
-        let to = (exact * 20.0).round() / 20.0;
-        if (to - self.tab().zoom).abs() > 0.01 {
-            self.close_list();
-            self.stretch = exact / to;
-            self.tab_mut().zoom = to;
-            self.stale = [true; 2];
+        self.close_list();
+        let (zoom, at) = (self.tab().zoom, (self.mouse.0, self.mouse.1 - self.top()));
+        let Some(p) = self.page_mut() else { return };
+        let (k, at) = p.loupe.unwrap_or((1.0, (at.0 / zoom, at.1 / zoom)));
+        p.loupe = Some(((k * (-dy / 250.0).exp()).clamp(ui::ZOOMS[0] / zoom, ui::ZOOMS[ui::ZOOMS.len() - 1] / zoom), at));
+        self.pinched = Some(Instant::now() + PAUSE);
+        self.stale = [true; 2];
+    }
+
+    /// The zoom to show: also in the middle of a gesture.
+    fn zoomed(&self) -> f32 {
+        let Some((k, _)) = self.page().and_then(|p| p.loupe) else { return self.tab().zoom };
+        let exact = self.tab().zoom * k;
+        // The natural size is easy to come back to.
+        if (exact - 1.0).abs() < 0.03 { 1.0 } else { (exact * 100.0).round() / 100.0 }
+    }
+
+    /// The fingers have stopped zooming: the page is laid out for its new size.
+    fn unpinch(&mut self) {
+        if self.pinched.take().is_none() {
+            return;
         }
+        let to = self.zoomed();
+        let from = self.tab().zoom;
+        let Some(p) = self.page_mut() else { return };
+        let Some((_, over)) = p.magnified() else { return };
+        if let Some((_, at)) = p.loupe.take()
+            && to != from
+        {
+            p.hold(over, at.1 * from / to);
+        }
+        self.tab_mut().zoom = to;
+        // Letters of all the sizes on the way.
+        self.glyphs = Glyphs::default();
+        self.stale = [true; 2];
     }
 
     fn open_find(&mut self) {
@@ -1214,7 +1342,7 @@ impl Browser {
         }
     }
 
-    /// Strona warstwy i położenie myszy w jej współrzędnych.
+    /// The page of a layer, and the mouse in its coordinates.
     fn target(&mut self, l: Layer) -> Option<(&mut Page, (f32, f32))> {
         let (x, y) = self.mouse;
         let (top, zoom) = (self.top(), self.tab().zoom);
@@ -1267,7 +1395,7 @@ impl Browser {
         self.refresh_status();
     }
 
-    /// Adres odnośnika pod myszą albo komunikat przy polu.
+    /// The address of the link under the mouse, or the message next to a field.
     fn refresh_status(&mut self) {
         let (size, top, zoom) = (self.size, self.top(), self.tab().zoom);
         let page = self.tabs[self.at].page.as_ref();
@@ -1280,7 +1408,7 @@ impl Browser {
             let field = page.filter(|_| self.note.as_ref().is_some_and(|n| n.field)).and_then(Page::focus_rect);
             let (x, y) = match field {
                 Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - 28.0)),
-                // Napis ustępuje myszy na drugą stronę okna.
+                // The label makes way for the mouse by going to the other side of the window.
                 None => (if self.mouse.0 < w + 30.0 && self.mouse.1 > size.1 - 60.0 { size.0 - w - 8.0 } else { 8.0 }, size.1 - 36.0),
             };
             Overlay::show(&mut self.status, ui::bubble(&text), Rect::new(x, y, w, 28.0));
@@ -1292,8 +1420,10 @@ impl Browser {
         }
     }
 
-    /// Wciśnięcie lewego lub środkowego przycisku.
+    /// A press of the left or the middle button.
     pub fn press(&mut self, middle: bool) {
+        self.unpinch();
+        self.rested();
         let now = Instant::now();
         let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 5.0 && (a.1 - b.1).abs() < 5.0;
         let clicks = match self.last {
@@ -1304,7 +1434,7 @@ impl Browser {
         self.note = None;
         let l = self.layer();
         if l != Layer::List && let Some(p) = &self.popup {
-            // Kliknięcie obok okienka tylko je zamyka. Podpowiedzi nie mogą go zabrać, bo same otwierają się przy pisaniu.
+            // A click beside a popup only closes it. Suggestions must not take the click, because they open by themselves during typing.
             let own = p.is_hints();
             self.close_list();
             if !own {
@@ -1414,7 +1544,7 @@ impl Browser {
                 if let Some(id) = id {
                     self.popup_click(&id, middle);
                 }
-                // Kliknięcie obok pól okienka nie odbiera im klawiatury.
+                // A click beside the fields of a popup doesn't take the keyboard from them.
                 if let (Some(l), true) = (&mut self.list, self.popup.as_ref().is_some_and(Popup::types))
                     && l.page.focus().is_none()
                 {
@@ -1427,11 +1557,12 @@ impl Browser {
         self.refresh_status();
     }
 
-    /// Kółko albo gładzik. `smooth` oznacza ruch, który sam jest już płynny.
+    /// The wheel or the touchpad. `smooth` means a movement that is already smooth by itself.
     pub fn wheel(&mut self, dx: f32, dy: f32, smooth: bool) {
         if self.mods.ctrl {
-            return if smooth { self.stretch(dy) } else if dy != 0.0 { self.zoom(if dy < 0.0 { 1 } else { -1 }) };
+            return if smooth { self.stretch(dy) } else if dy != 0.0 { self.zoom_at_mouse(if dy < 0.0 { 1 } else { -1 }) };
         }
+        self.unpinch();
         let l = self.layer();
         if l == Layer::Page {
             self.close_list();
@@ -1441,6 +1572,7 @@ impl Browser {
         let Some((p, at)) = self.target(l) else { return };
         if smooth {
             self.slid = p.scroll_now(at, dx, dy);
+            self.rest = Some(Instant::now() + STILL);
         } else {
             p.wheel(at, dx, dy);
         }
@@ -1494,7 +1626,7 @@ impl Browser {
 
     /// Fingers left the touchpad: the page rolls on if they were moving.
     pub fn lift(&mut self, now: Instant) {
-        self.stretch = 1.0;
+        self.unpinch();
         if let Swipe::Go(x) = std::mem::replace(&mut self.swipe, Swipe::Unknown(0.0, 0.0)) {
             self.arrow = None;
             self.stale[0] = true;
@@ -1524,7 +1656,7 @@ impl Browser {
         }
     }
 
-    /// Działanie użytkownika odnawia limit pobrań strony i kasuje ostrzeżenie przed zamknięciem.
+    /// An action of the user renews the page's limit of downloads and clears the warning about closing.
     fn touch(&mut self) {
         self.tab_mut().files = 0;
         self.warned = false;
@@ -1533,12 +1665,13 @@ impl Browser {
     // --- Klawiatura ---
 
     pub fn key(&mut self, key: Key) {
+        self.unpinch();
         self.typed = Instant::now();
         self.note = None;
         if !(self.mods.ctrl && key == Key::Text("w".into())) {
             self.touch();
         }
-        // Rozwinięta lista jest częścią strony i przejmuje całą klawiaturę, a inne okienka ustępują skrótom.
+        // An open list is part of the page and takes the whole keyboard, while other popups give way to shortcuts.
         if self.popup.as_ref().is_some_and(Popup::is_select) {
             self.popup_key(&key);
         } else if !self.shortcut(&key) && !self.popup_key(&key) {
@@ -1551,7 +1684,7 @@ impl Browser {
         self.refresh_status();
     }
 
-    /// Puszczenie klawisza. Interesuje tylko skrypty strony.
+    /// The release of a key. Only the page's scripts care.
     pub fn key_up(&mut self, key: &Key) {
         let mods = self.mods;
         if self.focus == Focus::Page
@@ -1561,7 +1694,7 @@ impl Browser {
         }
     }
 
-    /// Skróty przeglądarki. Mają pierwszeństwo, więc strona nie może ich przejąć.
+    /// The browser's shortcuts. They come first, so that a page can't take them over.
     fn shortcut(&mut self, key: &Key) -> bool {
         let Mods { ctrl, shift, alt } = self.mods;
         let n = self.tabs.len();
@@ -1587,6 +1720,7 @@ impl Browser {
                 ("o", true) => self.toggle_panel(Section::Marks),
                 ("j", _) => self.toggle_panel(Section::Files),
                 ("h", _) => self.toggle_panel(Section::History),
+                (",", _) => self.toggle_settings(),
                 ("c" | "x", _) => {
                     let Some(p) = self.focused_page() else { return true };
                     let text = p.selected_text();
@@ -1625,7 +1759,7 @@ impl Browser {
         true
     }
 
-    /// Strona, w której się pisze: pasek, szukanie albo strona z sieci.
+    /// The page being typed in: the bar, find, or the page from the web.
     pub fn focused_page(&mut self) -> Option<&mut Page> {
         if self.popup.as_ref().is_some_and(Popup::types) {
             return self.list.as_mut().map(|o| &mut o.page);
@@ -1637,7 +1771,7 @@ impl Browser {
         }
     }
 
-    /// Po każdej zmianie tekstu w polu z fokusem.
+    /// After every change of the text in the focused field.
     fn typed_in(&mut self) {
         if self.popup.as_ref().is_some_and(Popup::types) {
             return self.typed_popup();
@@ -1672,7 +1806,7 @@ impl Browser {
         match key {
             Key::Enter => {
                 let text = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();
-                if let Some(u) = ui::address(&text) {
+                if let Some(u) = ui::address(&text, self.engine()) {
                     if mods.alt { self.new_tab(Some(u.into()), true) } else { self.open(u.into()) }
                 }
             }
@@ -1688,7 +1822,7 @@ impl Browser {
                 if let Some(b) = self.field_mut() {
                     b.page.key(key, mods);
                 }
-                // Sam ruch kursora nie otwiera podpowiedzi.
+                // Moving the caret alone doesn't open the suggestions.
                 if text(self) != old { self.typed_in() } else { self.mark_field() }
             }
         }
@@ -1727,13 +1861,13 @@ impl Browser {
         }
     }
 
-    // --- Czas ---
+    // --- Time ---
 
     fn gliding(&self) -> bool {
         self.page().is_some_and(Page::gliding) || self.list.as_ref().is_some_and(|l| l.page.gliding())
     }
 
-    /// Jak daleko poza krawędź strony wyszła mysz, która zaznacza tekst. Strona przewija się wtedy w jej stronę.
+    /// How far beyond the page's edge the mouse went while selecting text. The page then scrolls that way.
     fn pull(&self) -> f32 {
         if !self.page().is_some_and(Page::selecting) {
             return 0.0;
@@ -1741,20 +1875,20 @@ impl Browser {
         (self.mouse.1 - self.size.1 + 8.0).max(0.0) + (self.mouse.1 - self.top()).min(0.0)
     }
 
-    /// Czy trzeba pokazać nową klatkę.
+    /// Whether a new frame has to be shown.
     pub fn needs_draw(&self) -> bool {
         self.stale != [false; 2] || self.gliding() || self.pull() != 0.0 || !self.covered && self.page().is_some_and(|p| p.wants_frame() && p.ready())
     }
 
-    /// Kiedy obudzić przeglądarkę, jeśli nic innego się nie wydarzy.
+    /// When to wake the browser if nothing else happens.
     pub fn wake_at(&self) -> Option<Instant> {
         let sleep = self.tabs.iter().filter(|t| !t.loading()).filter_map(|t| t.hidden).min().map(|h| h + SLEEP);
         let refresh = self.tabs.iter().filter_map(|t| t.refresh.as_ref()).map(|r| r.0).min();
         let scripts = self.tabs.iter().enumerate().filter(|(i, t)| *i == self.at || t.hidden.is_some()).filter_map(|(_, t)| t.due).min();
         let now = Instant::now();
-        // Karta w tle nie rusza obrazem, więc budzi nas tylko ta, którą widać.
+        // A background tab doesn't move the picture, so only the visible one wakes us.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0)].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.pinched].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -1766,7 +1900,7 @@ impl Browser {
         };
         let typing = page.is_some_and(Page::typing);
         let n = (now - self.typed).as_millis() / BLINK.as_millis() + 1;
-        // Po dziesięciu sekundach kursor świeci stale, żeby bezczynne okno nie budziło procesora.
+        // After ten seconds the caret stays lit, so that an idle window doesn't wake the processor.
         (typing && n <= 20).then(|| self.typed + BLINK * n as u32)
     }
 
@@ -1776,7 +1910,7 @@ impl Browser {
         self.sleep(now);
         self.store.tick(now, self.loader.client());
         self.follow_files(now);
-        // Gotowa strona jest już na ekranie, więc oddajemy to, co zajmowało samo wczytywanie.
+        // The finished page is already on the screen, so we give back what loading alone was using.
         let t = &mut self.tabs[self.at];
         let ready = t.fresh && !t.loading() && !self.stale[0];
         if ready {
@@ -1787,9 +1921,15 @@ impl Browser {
             system::trim_memory();
         }
         self.run_scripts(now);
+        if self.pinched.is_some_and(|p| p <= now) {
+            self.unpinch();
+        }
+        if self.rest.is_some_and(|r| r <= now) {
+            self.rested();
+        }
         if let Some(i) = self.tabs.iter().position(|t| t.refresh.as_ref().is_some_and(|r| r.0 <= now)) {
             let (_, url) = self.tabs[i].refresh.take().unwrap();
-            // Odświeżenie tej samej strony zachowuje miejsce, w którym czytamy.
+            // Reloading the same page keeps the place where one was reading.
             let t = &self.tabs[i];
             if t.history[t.at].request.url == url {
                 self.remember(i);
@@ -1816,7 +1956,7 @@ impl Browser {
         }
     }
 
-    /// Posuwa płynne przewijanie o `dt` sekund.
+    /// Moves smooth scrolling on by `dt` seconds.
     fn advance(&mut self, dt: f32) {
         if let Some(l) = self.list.as_mut().filter(|l| l.page.gliding()) {
             l.page.tick(dt);
@@ -1838,10 +1978,18 @@ impl Browser {
         }
     }
 
-    /// Kończy płynne ruchy od razu, dla powtarzalnych zrzutów.
+    /// Ends smooth movements at once, for repeatable screenshots.
     pub fn settle(&mut self) {
         while self.gliding() {
             self.advance(1.0 / 60.0);
+        }
+        self.rested();
+    }
+
+    /// The page has stopped under the mouse.
+    fn rested(&mut self) {
+        if self.rest.take().is_some() {
+            self.moved(self.mouse);
         }
     }
 
@@ -1851,7 +1999,7 @@ impl Browser {
         ((self.size.0 * self.scale).round() as usize, (self.size.1 * self.scale).round() as usize)
     }
 
-    /// Rysuje okno do bufora o rozmiarze `pixels()`. Przelicza tylko to, co się zmieniło.
+    /// Draws the window into a buffer of `pixels()` size. Computes only what has changed.
     pub fn draw(&mut self, out: &mut [u32], age: u8) -> Option<Vec<Patch>> {
         let now = Instant::now();
         let dt = (now - self.frame).as_secs_f32().clamp(0.001, 0.05);
@@ -1878,19 +2026,15 @@ impl Browser {
         if std::mem::take(&mut self.stale[0]) {
             (body.w, body.h) = (w, h - top);
             let t = &mut self.tabs[self.at];
-            // Dopóki nowa strona nie ma stylów, zostaje poprzedni obraz.
+            // Until the new page has its styles, the previous picture stays.
             if let Some(p) = t.page.as_mut().filter(|p| p.ready()) {
                 let start = Instant::now();
                 let own = !self.popup.as_ref().is_some_and(Popup::types);
                 (p.focused, p.ratio) = (self.focus == Focus::Page && own, k * zoom);
-                let first = p.height() == 0.0;
                 let moved = p.outdated();
                 p.update(view, &self.fonts, Some(&self.loader));
-                if first && let Some(y) = p.url.fragment.as_deref().and_then(|f| p.anchor(f)) && t.history[t.at].scroll == 0.0 {
-                    p.scroll_to((0.0, y));
-                }
-                // Po zmianie układu pod nieruchomą myszą może leżeć inny element.
-                if moved && p.moved_again() {
+                // After a change of the layout, another element may lie under the still mouse.
+                if moved && self.rest.is_none() && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
@@ -1926,11 +2070,19 @@ impl Browser {
                 o.page.update((self.size.0, o.rect.h()), &self.fonts, None);
             }
             o.page.paint(k, &self.fonts, &mut self.glyphs, bar, None);
-            fresh.iter_mut().for_each(|f| f.push([0, 0, w, top]));
+            let own = bar.fresh.clone().unwrap_or_else(|| vec![[0, 0, w, top]]);
+            fresh.iter_mut().for_each(|f| f.extend(&own));
         }
-        let above = [&self.arrow, &self.status, &self.find, &self.list].iter().any(|o| o.is_some());
-        // Bufor okna pamięta starszą klatkę, więc trzeba w nim nadrobić także poprzednie zmiany.
-        let fresh = fresh.filter(|_| !(above | std::mem::replace(&mut self.above, above)));
+        // Popups are laid over the picture anew in every frame, so their places, also the previous ones, start from a clean copy.
+        let above: Vec<Patch> = [&self.arrow, &self.status, &self.find, &self.list].into_iter().flatten().map(|o| {
+            let far = (SHADOW * k).ceil() + 1.0;
+            let px = |v: f32, max: usize| (v.round().max(0.0) as usize).min(max);
+            let (x, y) = (px(o.rect.x0 * k - far, w), px(o.rect.y0 * k - far, h));
+            [x, y, px(o.rect.x1 * k + far, w) - x, px(o.rect.y1 * k + far, h) - y]
+        }).collect();
+        fresh.iter_mut().for_each(|f| f.extend(self.above.iter().chain(&above)));
+        self.above = above;
+        // The window's buffer holds an older frame, so the previous changes have to be made up for too.
         let before = std::mem::replace(&mut self.before, fresh.clone());
         let lost = match (age, &fresh, before) {
             (1, Some(f), _) => Some(f.clone()),
@@ -1964,44 +2116,45 @@ impl Browser {
         self.closed.clear();
     }
 
-    /// Zapisuje dane użytkownika przed końcem programu.
+    /// Saves the user's data before the program ends.
     pub fn finish(&mut self) {
-        // O najświeższych pobraniach okno mogło się jeszcze nie dowiedzieć.
+        // The window may not have heard of the newest downloads yet.
         while let Ok(e) = self.loader.events.try_recv() {
             if let Done::Download(d) = e.done {
                 self.files.push(d);
             }
         }
         self.files.iter().for_each(|d| d.cancel());
-        // Przerwane pobrania muszą jeszcze po sobie posprzątać.
+        // Interrupted downloads still have to clean up after themselves.
         let start = Instant::now();
         while self.running() > 0 && start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(5));
         }
+        self.keep_tabs();
         self.store.finish(self.loader.client());
     }
 
-    // --- Dla testów i pomiarów ---
+    // --- For tests and measurements ---
 
-    /// Czy bieżąca karta skończyła wczytywanie.
+    /// Whether the current tab has finished loading.
     pub fn idle(&self) -> bool {
         let t = self.tab();
         let busy = t.page.as_ref().is_some_and(Page::fetching) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
-        // Zegary i zapytania strony mogą nie mieć końca, więc czekamy na nie tylko chwilę.
+        // A page's timers and requests may never end, so we wait for them only a moment.
         self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
     }
 
-    /// Uruchamia kod na bieżącej stronie.
+    /// Runs code on the current page.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
         self.page_mut().ok_or("no page")?.eval(code)
     }
 
-    /// Usypia wszystkie karty w tle od razu.
+    /// Puts all background tabs to sleep at once.
     pub fn sleep_now(&mut self) {
         self.sleep(Instant::now() + SLEEP);
     }
 
-    /// Środek elementu strony albo interfejsu w oknie.
+    /// The middle of an element of the page or of the interface, in the window.
     pub fn locate(&self, id: &str) -> Option<(f32, f32)> {
         let zoom = self.tab().zoom;
         let mid = |r: Rect| ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);

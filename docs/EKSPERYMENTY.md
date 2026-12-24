@@ -1398,6 +1398,191 @@ The first picture comes clearly sooner on GitHub and MDN. `load` is better only 
 3. A script that asks about positions gets a new display list too, which it does not need: about 35 ms on Wikipedia.
 4. BBC spends seconds in single tasks of scripts, from 0.6 to 1.3 s each.
 
+## 91. JavaScript: objects without an allocation, faster built-ins, JetStream 3, and what a JIT would bring
+
+Measured with other programs running, so instructions count more than times. Node is version 24.12; "no JIT" means `--jitless`, which is V8's interpreter alone. Before = `9b17a90`.
+
+| Microbenchmarks, `--profile pomiar` | before | after | V8, no JIT | V8 with JIT |
+|---|---:|---:|---:|---:|
+| Sum, millions of instructions | 34,168 | 25,185 | 22,119 | |
+| Sum, ms (best of 5) | 1,022 | 721 | 589 | 138 |
+| loop and integers, ms | 120.9 | 64.5 | 87.8 | 3.5 |
+| new objects | 83.8 | 39.9 | 39.8 | 6.8 |
+| arrays | 70.7 | 50.0 | 28.9 | 13.7 |
+| sorting | 112.6 | 72.0 | 62.7 | 33.7 |
+| Map and Set | 67.4 | 50.8 | 29.2 | 16.9 |
+| JSON | 53.0 | 28.4 | 20.5 | 20.4 |
+| closures and destructuring | 196.1 | 117.8 | 126.7 | 2.7 |
+| `Float64Array` | 111.8 | 90.2 | 52.4 | 1.1 |
+| fields and methods of a class | 63.5 | 66.5 | 44.0 | 2.6 |
+| joining strings | 46.4 | 51.1 | 23.4 | 15.4 |
+
+**What helped:**
+
+- One or two fields, and one or two captured variables, lie in the entry of the object or environment itself (`Slots`). Only from the third is there a vector.
+- Free places on the heap are found from the bitmap of the last collection, so there is no list of them.
+- The fast loop calls native functions and constructors itself, and has instructions with a small constant in place of a register.
+- Callbacks of `map`, `sort` and the like cost less to enter. `JSON`, iteration, `for-in`, spread and turning numbers into text have paths of their own for unchanged built-ins.
+- A regular expression first searches for a text that every match must contain, and looks at the next character before it stores a place to return to. One pattern from Octane fell from 723 to 63 ms.
+
+| Peak memory of 500,000 pieces, MB | before | after | V8, no JIT | V8 with JIT |
+|---|---:|---:|---:|---:|
+| objects with 2 fields | 55.7 | 39.9 | 87.0 | 97.0 |
+| objects with 3 fields | 55.6 | 55.8 | 93.1 | 100.8 |
+| closures | 67.7 | 56.3 | 129.3 | 139.4 |
+| short strings | 33.5 | 26.9 | 74.6 | 84.6 |
+| promises | 63.1 | 62.4 | 90.9 | 100.4 |
+| empty script | 6.8 | 6.8 | 38.2 | 42.7 |
+
+**Live pages**, `--shot`, release builds of `main` and of this work in turns, median of 3. The content of the last three changes between loads, so only a trend can be read from them:
+
+| | instructions, millions | memory, MB |
+|---|---:|---:|
+| wikipedia.org (no scripts) | 766 → 764 | 48.3 → 48.5 |
+| github.com/rust-lang/rust | 7,631 → 7,371 | 100.7 → 100.7 |
+| react.dev | 3,216 → 2,898 | 65.7 → 68.9 |
+| onet.pl | 21,395 → 16,187 | 220.8 → 195.8 |
+| youtube.com | 53,846 → 48,529 | 172.5 → 157.9 |
+| bbc.com | 19,299 → 16,101 | 118.9 → 119.2 |
+
+**Speedometer 3.1 almost didn't move:** 0.6% fewer instructions, and the same score within noise. Most of its time goes to style, layout and built-in functions; the interpreter itself takes about 21%.
+
+**test262:** 44,304 → 44,496 passed, 215 → 49 failed, 9,566 skipped. 46 of the 49 are in `intl402`: words and formats of languages we have no data for, and calendars other than Gregorian. Rules of language tags, digits and regions come from CLDR in a 19 KB table.
+
+**JetStream 3, for the first time.** The shell version runs all 62 tests written in JavaScript; the tests with WebAssembly can't run. It revealed a slow `^`, copying of long strings by `slice`, missing old properties of `RegExp`, and an error in `super()` next to `eval`. Our score here is a geometric mean for 5 iterations of each test, the three engines in turns, so it is not comparable with published scores:
+
+| 62 tests | ours | V8, no JIT | V8 with JIT |
+|---|---:|---:|---:|
+| score, higher is better | 21.2 | 31.7 | 117.3 |
+| peak memory, geometric mean, MB | 30.7 | 92.6 | 109.1 |
+
+We use less memory than V8 in all 62. We are faster than its interpreter in the numeric tests (`crypto` 2.4 times, `stanford-crypto-aes` 1.7, `navier-stokes` 1.5), and slowest against it in `doxbee-promise` (4.5 times), `WSL` (3.4), `cdjs` (3.3), `bigint-noble` (2.9) and `OfflineAssembler` (2.4).
+
+**Pauses of the collector are not solved.** With 1.2 million live objects the longest pause is about 50 ms, before and after (V8 without JIT: 43–77 ms in the same test). It grows with the live heap, because we mark everything at once. Three frames are lost there. Marking in steps is the next thing to try.
+
+### What a JIT would bring and cost
+
+Not built. V8 with and without its JIT shows how much there is to win; whether ours would win as much is not known.
+
+| | gain from the JIT in V8 |
+|---|---:|
+| microbenchmarks | 4.3 times |
+| JetStream 3, JavaScript tests | 3.7 times |
+| of these: `raytrace`, `richards`, `mandreel` | 11, 19 and 30 times |
+| of these: code that runs once (`octane-code-load`, `first-inspector-code-load`, `babylonjs-startup`) | 1.0, 0.6 and 0.9 |
+| Speedometer 3.1 on our engine | at most 1.27 times, if the interpreter took no time at all |
+
+| Priority | cost |
+|---|---|
+| Rendering quality | none directly. A page with heavy computation, such as a game, would run more smoothly |
+| Memory | V8 takes 10–17 MB more with the JIT in the same tests (median 74.5 → 84.5 MB). That is about half of our whole peak in a typical JetStream test (18.9 MB) |
+| Startup | an empty script: no difference in V8 (73 million instructions both ways). Code that runs once gets slower, up to 1.7 times |
+| No `unsafe` | impossible to keep. Machine code needs memory that can be executed and a jump into it, and neither exists in safe Rust. A mistake in the generated code is a hole in security |
+| Windows port | a second way of getting memory (`VirtualAlloc`, `VirtualProtect`), registration of frames for exceptions (`RtlAddFunctionTable`) and another calling convention. Not measured, known from the documentation of the system |
+| Program size | not measured |
+
+**Conclusion:** not now. On pages like those in Speedometer a JIT can give 1.27 times at the very most, and the interpreter still has 1.5 times to catch up with V8's interpreter in JetStream without any of these costs. A JIT is worth coming back to when pages with long computation matter more, and then as WebAssembly first: there the types are known in advance and the compiler can be simple. That last sentence is a guess, not a measurement.
+
+**What got worse:**
+
+- Joining strings needs 11% more instructions (1,556 → 1,720 million), and class methods are no faster in time. A read of a property costs about 10 instructions more, because fields can lie in two kinds of places.
+- A new realm takes 5% more bytes (121 → 128 KB).
+- The release program grew by 198 KB, from 27,817 to 28,015 KB.
+- react.dev takes about 3 MB more; the runs differ by up to 5 MB.
+
+**What did not work:**
+
+- A stack of registers with a large constant size, to leave out range checks: clearing it made the start of a realm slower. It grows on demand now.
+- Comparing JetStream scores from separate runs: with other programs working, ours fell from 21.3 to 15.7 with the same number of instructions. Only running the engines in turns for each test gives a stable ratio.
+
+**What is left:** marking in steps, promises (6,700 instructions a cycle against about 2,000), arrays, `Map` and calls of getters, `Temporal`, WebAssembly.
+
+## 92. Live pages next to Chromium: what readers would notice, marked text, and animations that cost a whole core
+
+29 public pages (news, shops, forums, documentation, video, maps, an encyclopedia, government) were chosen and compared by eye with headless Chromium at 1280x800, also further down. Five of them refuse automated browsers and were skipped, two opened in neither browser. Differences were sorted by cause. No site has a rule of its own in the engine, nobody logged in and no consent dialog was accepted.
+
+| Seen on | Cause in the engine | State |
+|---|---|---|
+| YouTube: only a skeleton | `document.all` missing; the page never learned when it was drawn; `cssText` lost rules | the home page looks like Chromium's; on a video's page the video doesn't play |
+| Wykop, Spider's Web: no dialog | `super()` in a function whose arrow captured `this` | fixed |
+| Onet: broken header | sheets with `media="print"` switched on by a script | fixed |
+| Onet, WP, Gazeta: stuck under a dialog | a page with `overflow: hidden` couldn't be scrolled by scripts | fixed |
+| Spider's Web: missing letters | a font has the letter only in parts | fixed, put together from the parts |
+| Python docs: opened at the top | the fragment was looked for once, before scripts had finished | fixed, it is tried until the page has loaded or somebody scrolls |
+| Wikipedia: a core busy all the time | one flag for the whole page | fixed, below |
+
+| WPT, passed reference tests | before | after | Chrome | Firefox |
+|---|---:|---:|---:|---:|
+| All of CSS, 24,466 tests | 89.8% | 90.0% | 86.9% | 81.2% |
+| `css-pseudo` | 62.6% | 72.6% | 90.0% | 70.1% |
+| `css-counter-styles` | 89.6% | 93.1% | 64.3% | 61.9% |
+
+**Marked text has one path.** The user's selection, `::selection`, `::highlight()` and `::target-text` are marks over the finished display list, so selecting costs no layout. `getSelection()` and the user's selection are now the same thing.
+
+**One flag cost a whole core.** A changed transform or opacity is written into the finished list, but not when the page had columns or a third dimension *anywhere*. Wikipedia has columns in its references and one pulsating dot of 36 pixels, so 60 times a second the list of a page with tens of thousands of boxes was built from nothing. The flag now belongs to the group. Two maps of all boxes, made in every frame, went too.
+
+| Wikipedia, "Polska", nobody touches it | before | after |
+|---|---:|---:|
+| Frames per second | 15 to 24 | 60 |
+| Of one core | 97% | 8 to 10% |
+
+**Counters in Chinese, Japanese and Korean** were right. The numbers were wrong: CSS integers went through `f32` and lost digits, which also made `z-index: 2147483646` and `2147483647` equal.
+
+| `--profile pomiar`, instructions in millions | before | after |
+|---|---:|---:|
+| Hacker News | 118.2 | 119.2 |
+| MDN | 280 | 286 |
+| Wikipedia, "Polska" | 1,916 | 1,955 |
+| Onet | 5,813 | 6,066 |
+
+**What got worse:** 1 to 2% more instructions, 4% on Onet. Peak memory is the same except for Onet, 95 → 99 MB, and MDN, 32.6 → 33.4 MB. The program is 0.5% larger (28.70 → 28.85 MB, `--profile pomiar`). The causes of these costs were not looked for. 18 tests are newly broken. They passed only because highlights used to be invisible, in the test or in its reference: 11 need `caret-shape`, three `:visited`, which we deliberately never match, and four are single cases, such as a selection in uppercase text whose letters change in number.
+
+**What did not work:** `wait` in `--drive` waits for quiet and ignores a number. A search field looked as if it had no suggestions, only because it had not been given its 400 ms. `watch SECONDS` lets time pass.
+
+**What is left:** on the long Wikipedia article any change of layout builds the whole display list again, about 38 ms, and a child added to `<body>` costs 210 to 360 ms. Then typing in its search field drops to a few frames per second for some seconds. Web Workers (the map of OpenStreetMap), streams (the results of MDN's examples), `scroll-snap`, `caret-shape`, and shadows and underlines in `::highlight()` are missing.
+
+## 93. Smoothness: painting only what changed, scrolling that moves the finished picture, zooming that stays sharp, and settings
+
+Saved copies of Wikipedia ("Polska"), GitHub (rust-lang/rust) and BBC News, 1280×860, `--profile pomiar`, one computer shared with other work. Times moved by up to half between runs, so where a table has instructions, trust those. "Before" is commit c2340eb.
+
+**Hover.** The page keeps the last picture and the list of what was painted, and compares it with the new one. Rules are found by the kind of state they look at (`:hover`, `:active`, `:focus`, form values, `:target`), so moving the mouse never touches a rule with `:focus`. An underline that appears is written into the finished display list.
+
+| Two moves of the mouse, instructions in millions | before | after |
+|---|---:|---:|
+| Wikipedia, a link | 560 | 81 |
+| GitHub, a button | 329 | 122 to 211 |
+| GitHub, a row | 398 | 194 to 241 |
+| BBC, a card | 484 | 0.3 to 24 |
+
+The kept list costs 36 to 228 KB a page, the picture itself was kept already. PSS with the page open: Wikipedia 84.7 → 81.5 MB, GitHub 48.2 → 47.4, BBC 44.3 → 44.6.
+
+**Scrolling.** The old picture is moved, and only the exposed strip and what doesn't move with the page (a sticky column, a header) are painted. A picture that arrives goes into the place the finished list keeps for it, instead of building the list again. The hover is worked out 80 ms after the page stops. Lazy images are ordered further ahead the faster the page moves.
+
+| 200 frames, 120 px each: median / 95% / worst, ms | before | after | frames over 8 ms |
+|---|---:|---:|---:|
+| Wikipedia | 12.7 / 78 / 88 | 6.1 / 8.7 / 60 | 197 → 23 |
+| GitHub | 2.3 / 13 / 18 | 1.0 / 8.1 / 9.3 | 20 → 11 |
+| BBC | 10.6 / 46 / 80 | 2.7 / 15.9 / 47 | 101 → 51 |
+
+No frame had a missing picture. At 400 px a frame BBC used to miss some in about 30 frames, and Wikipedia still has 96 of 200 frames over 8 ms (all 200 before).
+
+**Zooming.** Others scale a bitmap during the gesture, which is blurred until the new layout comes, and then the text jumps, because it wraps elsewhere. Here the *finished layout* is painted at the new size from the letters themselves, so every frame is sharp. The new layout comes when the fingers pause for 250 ms or lift, and the word under the pointer stays at its height. It can still move sideways: the text wraps anew. A frame takes 11 to 18 ms on the three pages and 27 ms on The Guardian, so not every frame of a 60 Hz screen is met there. In a real window on a hidden desktop 40 movements of the fingers gave 41 frames (18 before), and none at rest. The layout after the gesture takes 70 to 390 ms.
+
+**Settings** are one sheet over the page (Ctrl+,), drawn by the engine: colours, search engine, start page or the last tabs, zoom, downloads folder, deleting data. Every choice works at once. Deleting says what goes and what stays, and the way out comes first. Only choices that differ from the defaults are written to the file. Of the tabs that come back, only the one in front is fetched, the rest wait until somebody looks at them. The tabs belong to the first window, which holds a file lock: a second window would open every tab twice.
+
+**Rounded window corners were not made.** `softbuffer` 0.4.8 gives Wayland buffers the format `Xrgb8888`, fixed in its code, so no pixel can be transparent. Mutter doesn't round windows without its own frame. Small transparent subsurfaces could add a shadow outside the window, but can't cut a corner out of an opaque one. What is left is our own presentation code for Wayland (shared memory, buffers, damage, scale), and a margin for the shadow in every buffer. That is a lot of code and some memory in every window for a decoration. The window keeps its one-pixel line. Worth another look when `softbuffer` offers transparency.
+
+**What did not work:**
+
+- Joining the changed places into as few rectangles as possible turned a sticky column and a strip into nearly the whole window. They are now cut into pieces that don't overlap. The first version of that alternately joined and cut the same two, for ever.
+- The first version of the kept frame made GitHub's grey placeholders 20% more expensive (6,664 → 8,023 million instructions for 60 frames), because a `backdrop-filter` was worked out even outside the place being painted. Fixed: 5,395.
+- The zoom button snapped to 100% within 3% also after the gesture, so a page at 103% looked unzoomed on the bar.
+- The first setting ever changed could lose the tabs: the folder for the lock didn't exist yet, and a second window took the lock. A test failed once in four runs, and only under load.
+
+**What got worse:** in a release build, against `main` with section 92, an empty start costs 24.3 → 24.6 million instructions, its peak memory is 24.6 → 24.7 to 24.8 MB, and the program grew 28.44 → 28.66 MB. That is the price of the code for all this.
+
+**What is left:** the slow frames are those where the display list is built again, because a lazy picture has other proportions than its attributes said (about 38 ms on Wikipedia). BBC below 1280 px, so also when zoomed in, is laid out 4,675 px wide: the `fr` columns of a grid grow to the natural size of its pictures. It was so before this work. Nothing here was measured against Chrome or Firefox.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

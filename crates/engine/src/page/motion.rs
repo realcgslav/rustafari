@@ -90,13 +90,13 @@ impl Page {
         let (which, ids): (Vec<usize>, Vec<_>) = done.into_iter().unzip();
         if !self.repaint && which.iter().all(|&i| light(&changes[i])) && list.retouch(tree, &ids) {
             self.touched = true;
-            self.updated();
+            self.restyled();
             return;
         }
         let colors: Vec<_> = which.iter().zip(&ids).map(|(&i, &id)| (id, changes[i].old.clone())).collect();
-        if !self.repaint && list.recolor(tree, &colors) {
+        if !self.repaint && self.fonts.as_ref().is_some_and(|f| list.recolor(tree, f, &colors)) {
             self.touched = true;
-            self.updated();
+            self.restyled();
         } else {
             self.repaint = true;
         }
@@ -186,14 +186,25 @@ mod tests {
         few("<div style='overflow: hidden; border-radius: 9px; width: 60px'><i style='animation-name: turn; width: 90px'>a</i></div>");
         few("<i style='animation-name: turn'>a</i><div style='backdrop-filter: blur(3px); position: fixed; left: 0; top: 60px; width: 90px; height: 30px'></div>");
         few("<div style='perspective: 200px'><i style='animation-name: turn; rotate: x 40deg'>a</i></div>");
+        // Columns and depth elsewhere on the page don't matter, inside them the list has to be built again.
+        let columns = "<div style='columns: 2; height: 30px'>some text <i style='WHAT'>a</i> and more text</div>";
+        let space = "<div style='perspective: 200px'><div style='transform-style: preserve-3d; rotate: y 30deg'><i style='WHAT'>a</i><b><i style='WHAT'>b</i></b></div></div>";
+        for far in [columns, space] {
+            let name = format!("{far}<i style='animation-name: turn'>a</i>").replace("WHAT", "animation: none");
+            assert!(few(&name) > 10, "{name}");
+            for motion in ["turn", "fade", "away"] {
+                few(&far.replace("WHAT", &format!("animation-name: {motion}")));
+                few(&far.replace("WHAT", &format!("animation-name: {motion}; backface-visibility: hidden")));
+            }
+        }
     }
 
     #[test]
     fn sam_obrot_nie_buduje_listy_od_nowa() {
         let fonts = Fonts::system();
         for (name, light) in [("transform: rotate(1turn)", true), ("opacity: 0", true), ("filter: blur(9px)", true), ("color: red", true), ("background: red", false), ("box-shadow: 0 0 9px red", false), ("width: 9px", false)] {
-            let mut p = page(&format!("<style>@keyframes a {{ to {{ {name} }} }} div {{ animation: a 1s infinite }}</style><div>a</div>"));
-            // Czas animacji płynie od pierwszej klatki po jej ułożeniu.
+            let mut p = page(&format!("<style>@keyframes a {{ to {{ {name} }} }} div {{ animation: a 1s infinite }}</style><div>a</div><p style='columns: 2'>b c</p><p style='rotate: x 9deg'>d</p>"));
+            // The time of an animation runs from the first frame after its layout.
             p.update(SIZE, &fonts, None);
             p.frame();
             p.update(SIZE, &fonts, None);
@@ -203,34 +214,71 @@ mod tests {
         }
     }
 
-    /// New colours written into the finished list look like a list built from scratch.
+    /// New colours and lines written into the finished list look like a list built from scratch, also in a picture put together from patches.
     #[test]
     fn recolored_list() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-        let mut p = scripted(
-            "<!doctype html><style>div, td { border: 1px solid; background: #eee } .r { color: red } .g { background: #0a0 } .b { border-color: blue } .n { background: none } .s { box-shadow: 0 0 5px } .w { width: 90px }
-                #f::first-line { color: green } .r #i { color: blue } .r path { fill: red }</style>
-                <div id=a>some <a href=x>link</a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
-                <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>",
-            &loader,
-        );
-        p.run(SIZE, &fonts, &loader);
-        let mut kept = 0;
-        for id in ["a", "i", "l", "t", "r", "f", "o", "v", "z", "document.body"] {
-            for class in ["r", "g", "b", "r g b", "n", "n r", "s", "s r", "w", ""] {
-                p.eval(&format!("{id}.className = '{class}'")).unwrap();
-                let before = p.view.as_ref().unwrap().1.items.as_ptr();
-                p.update(SIZE, &fonts, None);
-                kept += (p.view.as_ref().unwrap().1.items.as_ptr() == before) as usize;
-                let quick = whole(&mut p, &fonts, false);
-                assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
+        // The style of a first line is only known to a fresh tree, so a page which has one never keeps its list.
+        for (lead, least, patched) in [("", 90, 250), ("#f::first-line { color: green }", 0, 60)] {
+            let mut p = scripted(
+                &format!("<!doctype html><style>div, td {{ border: 1px solid; background: #eee }} .r {{ color: red }} .g {{ background: #0a0 }} .b {{ border-color: blue }} .n {{ background: none }} .s {{ box-shadow: 0 0 5px }} .w {{ width: 90px }}
+                    a {{ text-decoration: none }} .l {{ text-decoration: underline }} .d {{ text-decoration: overline double red; text-underline-offset: 4px }} .t {{ text-decoration: line-through }} .v {{ text-decoration: underline wavy }}
+                    #q {{ overflow: auto; height: 40px; width: 200px }}
+                    {lead} .r #i {{ color: blue }} .r path {{ fill: red }}</style>
+                    <div id=a>some <a href=x id=k>link <b>bold <i>italic</i></b></a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
+                    <div id=q>before <span style='opacity: .5'>half <a id=m href=x>a link in a group</a></span><p>and more text<p>below</div>
+                    <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>"),
+                &loader,
+            );
+            p.run(SIZE, &fonts, &loader);
+            let (mut frame, mut glyphs) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default());
+            let (mut kept, mut parts) = (0, 0);
+            for id in ["a", "k", "m", "i", "l", "t", "r", "f", "o", "v", "z", "document.body", "k", "m"] {
+                for class in ["r", "g", "b", "r g b", "n", "l", "l r", "d", "", "v", "l", "t", "", "g", "", "g", "n r", "s", "s r", "w", ""] {
+                    p.eval(&format!("{id}.className = '{class}'")).unwrap();
+                    p.update(SIZE, &fonts, None);
+                    kept += (p.view.as_ref().unwrap().1.stamp > 0) as usize;
+                    p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+                    parts += frame.fresh.is_some() as usize;
+                    let quick = whole(&mut p, &fonts, false);
+                    assert_eq!(differing(&quick, &frame), 0, "patches, {id}: {class}");
+                    assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
+                }
             }
+            p.eval("c.checked = true").unwrap();
+            p.update(SIZE, &fonts, None);
+            let quick = whole(&mut p, &fonts, false);
+            assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
+            assert!(kept >= least && parts >= patched, "{kept} lists kept, {parts} frames from patches");
         }
-        p.eval("c.checked = true").unwrap();
+    }
+
+    /// A scrolled picture is the last one moved, with only the rest painted. It has to look like one painted from scratch.
+    #[test]
+    fn scrolled_picture() {
+        let fonts = Fonts::system();
+        let rows: String = (0..60)
+            .map(|i| format!("<p style='margin-left: {}px'>Row {i} of <a href=x>text</a> <b>bold</b><svg width=9 height=9><path d='M0 0h9L4 {}z' fill=red /></svg></p>", i % 7 * 9, i % 9))
+            .collect();
+        let mut p = page(&format!(
+            "<style>body {{ margin: 0; background: linear-gradient(#fff, #cde); height: 1700px }} header {{ position: fixed; top: 0; left: 0; right: 0; height: 30px; background: #fffc; backdrop-filter: blur(3px) }}
+            .s {{ position: sticky; top: 40px; float: right; width: 50px; height: 90px; border-radius: 9px; background: tomato; box-shadow: 0 0 8px }} .g {{ opacity: .5 }} .m {{ filter: blur(2px); height: 40px; background: #0a0 }}
+            .t {{ transform: rotate(8deg); width: 80px; height: 50px; background: repeating-linear-gradient(45deg, red 0 5px, gold 0 9px) }} .f {{ background: conic-gradient(red, blue, red) fixed; height: 60px }}
+            .o {{ overflow: auto; height: 70px; border: 3px dashed; border-radius: 12px }}</style>
+            <div class=s></div>{rows}<header>Header</header><div class=g>{rows}</div><div class=m></div><div class=t></div><div class=f></div><div class=o>{rows}</div>{rows}"
+        ));
         p.update(SIZE, &fonts, None);
-        let quick = whole(&mut p, &fonts, false);
-        assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
-        assert!(kept > 20, "{kept}");
+        let (mut frame, mut glyphs) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default());
+        let mut y: f32 = 0.0;
+        for i in 0..160 {
+            y += [7.0, 31.0, 0.4, 63.0, -20.0, 111.0, -90.5, 500.0][i % 8];
+            p.scroll_to((0.0, y));
+            p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+            let fresh = whole(&mut p, &fonts, false);
+            // A curve at a fractional height may come out one shade different.
+            let off = frame.px.iter().zip(&fresh.px).filter(|(a, b)| a.to_le_bytes().iter().zip(b.to_le_bytes()).any(|(a, b)| a.abs_diff(b) > 1)).count();
+            assert_eq!(off, 0, "step {i}, scrolled to {y}");
+        }
     }
 
     #[test]
@@ -325,13 +373,19 @@ mod tests {
         }
     }
 
-    /// After any series of changes, the remembered styles must equal those computed from scratch.
-    #[test]
-    fn remembered_styles_under_random_changes() {
-        const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
+    /// Rules with every reach that a change can have.
+    const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
             p:last-child > * { border-top: 3px solid } .d:not(.a .d) { padding-right: 4px } :not(.b) > .a { margin-left: 5px } .a:not(:empty) .c { margin-top: 6px } [data-x] .b, .c[data-x='1'] { padding-bottom: 7px }
             .d:has(.a) { width: 60px } p:has(+ .b) .c { height: 8px } :is(.a, .b) :is(.c, .d) { letter-spacing: 1px } .b::before { content: attr(data-x); width: 9px } .a .d::before { content: 'x'; width: 10px } .e .a { --v: 13px } .d { min-width: var(--v, 0px) }
             #i .a .b { max-width: 77px } .c:empty { min-height: 14px } u + p, .e > u { height: 15px } @layer m { .d { opacity: .5 } } .c > .e { opacity: inherit; width: inherit } .a.b { display: flex; font-size: 20px } .b .d { max-width: 3em } .d:dir(rtl) + .c { word-spacing: 2px }";
+
+    /// What a script sees of every element.
+    const LOOK: &str = r"const look = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script').map((n, i) => { const s = getComputedStyle(n), b = getComputedStyle(n, '::before'), r = n.getBoundingClientRect();
+        return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }).join('\n');";
+
+    /// After any series of changes, the remembered styles must equal those computed from scratch.
+    #[test]
+    fn remembered_styles_under_random_changes() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         let mut p = scripted(
             &format!(
@@ -349,8 +403,7 @@ mod tests {
                      () => n.style.transform = any(['', 'translateX(4px)']), () => n.style.position = any(['', 'absolute', 'fixed', 'relative']), () => n.style.left = any(['', '9px']), () => n.dir = any(['', 'auto', 'rtl']),
                      () => n.append('\u{5d0}')][next(19)]();
                 }}
-                const look = () => all().map((n, i) => {{ const s = getComputedStyle(n), b = getComputedStyle(n, '::before'), r = n.getBoundingClientRect();
-                    return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }}).join('\\n');
+                {LOOK}
                 </script>"
             ),
             &loader,
@@ -360,12 +413,47 @@ mod tests {
         for round in 0..500 {
             let got = p.eval("for (let i = next(4); i >= 0; i--) change(); document.body.offsetHeight; look()").unwrap();
             kept += p.known.len();
-            (p.dirty, p.cascade) = (true, None);
+            (p.dirty, p.cascade, p.view) = (true, None, None);
             let want = p.eval("document.body.offsetHeight; look()").unwrap();
             let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
             assert!(got == want, "round {round}: {bad:?}");
         }
         assert!(kept > 500 * 20, "{kept}");
+    }
+
+    /// A page laid out many times while it was arriving must equal one laid out at once.
+    #[test]
+    fn a_page_that_grows_in_pieces() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        for seed in 1..60 {
+            let mut state = seed * 7919_u32;
+            let mut next = |n: usize| {
+                state = state.wrapping_mul(1103515245).wrapping_add(12345) % (1 << 31);
+                (state >> 8) as usize % n
+            };
+            let (mut body, mut open) = (String::new(), vec![]);
+            for _ in 0..90 {
+                match next(9) {
+                    0..=2 => {
+                        let (tag, dir) = (["div", "p", "u", "div", "table"][next(5)], ["", "", "", " dir=auto", " data-x=1"][next(5)]);
+                        let class = |i: usize| ["a", "b", "c", "d", "e"][i];
+                        body += &format!("<{tag}{dir} class='{} {}'>", class(next(5)), class(next(5)));
+                        open.push(tag);
+                    }
+                    3 | 4 => open.pop().into_iter().for_each(|t| body += &format!("</{t}>")),
+                    5 => body += ["text ", " ", "\u{5d0}", "<!-- -->"][next(4)],
+                    6 => body += &format!("<style>.{} .b {{ text-indent: {}px }}</style>", ["a", "c", "d"][next(3)], next(30)),
+                    _ => body += "<script>document.body.offsetHeight</script>",
+                }
+            }
+            let mut p = scripted(&format!("<!doctype html><style>{CSS}</style><script>{LOOK}</script><body>{body}"), &loader);
+            p.run(SIZE, &fonts, &loader);
+            let got = p.eval("document.body.offsetHeight; look()").unwrap();
+            (p.dirty, p.cascade, p.view) = (true, None, None);
+            let want = p.eval("document.body.offsetHeight; look()").unwrap();
+            let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
+            assert!(got.lines().count() > 5 && got == want, "seed {seed}: {bad:?}\n{body}");
+        }
     }
 
     #[test]

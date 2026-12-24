@@ -361,7 +361,6 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         if b.key != 0 && b.key == key(&outer, b.reach) {
             let (asked, missed, reach) = (b.asked, b.missed, b.reach);
-            if std::env::var_os("AT").is_some() { let b = &self.tree.boxes[id]; eprintln!("DBG hit {id} {:?} {:?} {:?} reach {} floats {:?}", b.node, b.kind, self.origins.get(id), b.reach, outer.as_ref().map(|(f, at)| (at, f.list.iter().map(|f| (f.left, f.right, f.top, f.bottom, f.shape.is_some())).collect::<Vec<_>>()))); }
             self.heights.vague = None;
             self.heights.asked.set(self.heights.asked.get() || asked);
             self.heights.missed.set(self.heights.missed.get() || missed);
@@ -374,7 +373,6 @@ impl Layout<'_> {
             }
             return;
         }
-        if std::env::var_os("AT").is_some() { let b = &self.tree.boxes[id]; eprintln!("DBG miss {id} {:?} {:?} key {} room {room:?}", b.node, b.kind, b.key); }
         let above = (self.heights.asked.replace(false), self.heights.missed.replace(false));
         let (parts, mark) = (self.parts, outer.as_ref().map_or(0, |o| o.0.len()));
         let top = outer.as_ref().and_then(|o| o.0.top.take());
@@ -720,7 +718,6 @@ impl Layout<'_> {
             let last = self.last_line(id, true);
             self.tree.notes.bases.insert(id, (baseline, last));
         }
-        if std::env::var_os("AT").is_some() { let b = &self.tree.boxes[id]; eprintln!("DBG done {id} {:?} {:?} h {} base {baseline:?} lines {:?}", b.node, b.kind, b.h, b.lines); }
         let b = &mut self.tree.boxes[id];
         // Scrolled away content doesn't take the baseline out of the box.
         b.baseline = if b.style.scrolls() { baseline.map(|v| v.clamp(0.0, b.h.max(0.0))) } else { baseline };
@@ -1445,7 +1442,6 @@ impl Layout<'_> {
     /// Reszta przebiegu dla pudełka, którego róg ma już ostateczne współrzędne strony.
     pub(crate) fn finish_placed(&mut self, id: Id, cb: (f32, f32, f32, f32)) {
         let s = self.tree.boxes[id].style.clone();
-        if std::env::var_os("AT").is_some() { let b = &self.tree.boxes[id]; eprintln!("DBG finish {id} {:?} {:?} at {} {} kept {:?} free {} settled {} cb {cb:?}", b.node, b.kind, b.x, b.y, self.origins.get(id), b.free, self.flows.settled.contains_key(&id)); }
         // Content that stayed as it was moves along with the box. Its places already include every shift inside.
         let kept = self.origins.get(id);
         self.origins.forget(id);
@@ -1542,7 +1538,6 @@ impl Layout<'_> {
     /// Układa element z `position: absolute` albo `fixed` względem obszaru `area`. Położenie wpisuje w tym samym
     /// układzie współrzędnych, w którym podano obszar i róg rodzica.
     pub(crate) fn layout_out_of_flow(&mut self, id: Id, parent: (f32, f32), area: (f32, f32, f32, f32), positioned: bool) {
-        if std::env::var_os("AT").is_some() { let b = &self.tree.boxes[id]; eprintln!("DBG out {id} {:?} {parent:?} {area:?} w {} h {} key {} inside {}", b.node, b.w, b.h, b.key, self.flows.inside); }
         // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
         let own = self.tree.notes.anchors.get(&id).filter(|a| {
             let (s, holder) = (&self.tree.boxes[id].style, &self.tree.boxes[a.owner]);

@@ -10,13 +10,13 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
+use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::Display};
 use rf_dom::{Control, Document, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
 use rf_render::{Picture, Surface, css_transform};
-use rf_script::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Runtime, Travel};
+use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Note, Reply, Runtime, Travel};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -29,8 +29,6 @@ use std::{
 pub(super) const SLICE: Duration = Duration::from_millis(12);
 /// Tak długo po kliknięciu strona może otworzyć nową kartę.
 const GESTURE: Duration = Duration::from_secs(5);
-/// Przy większej liczbie zmienionych miejsc taniej ułożyć całą stronę.
-const SCATTERED: usize = 24;
 
 /// Stan, którego strona bez skryptów nie potrzebuje.
 pub(super) struct Live {
@@ -72,12 +70,14 @@ pub(super) struct Live {
     before: Option<(NodeId, String)>,
     referrer: String,
     modified: Option<String>,
+    /// Whether the page has been drawn at least once.
+    drawn: bool,
 }
 
 /// Właściwości, dla których `getComputedStyle` podaje wynik układu.
 const USED: &[&str] = &[
     "width", "inline-size", "height", "block-size", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding",
-    "grid-template-columns", "grid-template-rows",
+    "grid-template-columns", "grid-template-rows", "transform-origin", "perspective-origin",
 ];
 
 impl Live {
@@ -127,6 +127,7 @@ impl Live {
             before: None,
             referrer,
             modified,
+            drawn: false,
         }
     }
 }
@@ -313,6 +314,14 @@ impl Page {
             l.fetches.remove(&id);
         }
         self.script(|r| r.deliver(id, reply));
+    }
+
+    pub(super) fn note_drawn(&mut self) {
+        if let Some(l) = &mut self.live
+            && !std::mem::replace(&mut l.drawn, true)
+        {
+            l.notes.push(Note::Painted);
+        }
     }
 
     pub(crate) fn note(&mut self, n: Note) {
@@ -502,14 +511,8 @@ impl Page {
         // Element bez pudełka jest ukryty albo `display: contents`. Rozstrzygną to jego style.
         let (stale, hidden): (HashSet<NodeId>, HashSet<NodeId>) = stale.into_iter().partition(|n| boxes.contains_key(n));
         restyle.extend(hidden);
-        let boxed: HashSet<NodeId> = restyle.iter().copied().filter(|n| boxes.contains_key(n)).collect();
-        let within = |n: NodeId, set: &HashSet<NodeId>| self.doc.flat_ancestors(n).any(|p| set.contains(&p));
-        self.stale = stale.iter().copied().filter(|&n| !within(n, &stale)).collect();
-        self.restyle = restyle.iter().copied().filter(|&n| !stale.contains(&n) && !within(n, &stale) && !within(n, &restyle)).collect();
-        // Most elements without a box are hidden, and it takes just their style to tell.
-        if self.stale.len() + self.restyle.iter().filter(|n| boxed.contains(n)).count() > SCATTERED {
-            self.reflow = true;
-        }
+        restyle.retain(|n| !stale.contains(n));
+        (self.stale, self.restyle) = (stale.into_iter().collect(), restyle.into_iter().collect());
     }
 
     /// Pages load sheets through `rel=preload` with an `onload` that turns it into a sheet, so we report them at once.
@@ -548,8 +551,15 @@ impl Page {
 
     /// Układ jest świeży: obserwatory mają co sprawdzić, a usunięte węzły można zwolnić.
     pub(super) fn updated(&mut self) {
+        if let Some(l) = &mut self.live {
+            l.boxes = None;
+        }
+        self.restyled();
+    }
+
+    /// Styles changed inside the layout, whose boxes stay where they were.
+    pub(super) fn restyled(&mut self) {
         let Some(l) = &mut self.live else { return };
-        l.boxes = None;
         l.asked.1.clear();
         self.look();
         if self.script(|r| r.tidy()) == Some(true) {
@@ -567,9 +577,11 @@ impl Page {
         self.known.retain(|n, _| alive(n));
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
         (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
+        self.state.target = keep(self.state.target);
         self.reveal = keep(self.reveal);
-        self.top = self.top.filter(|t| alive(&t.0));
+        self.top = self.top.take().filter(|t| alive(&t.node) && t.text.is_none_or(|p| alive(&p.node)));
         self.selection = self.selection.filter(|(a, b)| alive(&a.node) && alive(&b.node));
+        self.marked.keep(alive);
         self.glide = self.glide.filter(|g| g.target.as_ref().is_none_or(alive));
         if self.state.focus.is_none() {
             self.edit = None;
@@ -580,7 +592,7 @@ impl Page {
         l.near.retain(alive);
         // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
         l.notes.retain(|n| match n {
-            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts => true,
+            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts | Note::Painted => true,
             Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } => alive(n),
             Note::Motion(e) => alive(&e.place.0),
         });
@@ -613,7 +625,7 @@ impl Page {
     }
 
     /// Styl obliczony, także elementu ukrytego.
-    fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
+    pub(crate) fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
         let own = |p: &mut Self, n: NodeId| p.box_id(n).map(|id| &p.view.as_ref().unwrap().0.boxes[id]).filter(|b| !b.opened).map(|b| b.style.clone());
         if let Some(s) = own(self, n) {
             return Some(s);
@@ -849,7 +861,7 @@ impl Page {
     }
 
     fn set_field(&mut self, n: NodeId, f: impl FnOnce(&mut Document)) {
-        self.change(&[n], |p| f(&mut p.doc));
+        self.change(stir::VALUE, &[n], |p| f(&mut p.doc));
         if self.doc.is_connected(n) {
             self.stale.push(self.doc.ancestors(n).find(|&p| self.doc.is_html(p, "select")).unwrap_or(n));
         }
@@ -923,11 +935,15 @@ impl Host for Stage {
         }
         // Sam element i jego wnętrze układają się od nowa i bez tego.
         let filled = match change {
-            Change::Child { parent, .. } => Some(parent),
-            Change::Text(n) => p.doc.parent(n),
-            _ => None,
+            Change::Child { parent, .. } => vec![parent],
+            Change::Text(n) => p.doc.parent(n).into_iter().collect(),
+            Change::Grown(places) => places.to_vec(),
+            _ => vec![],
         };
-        if let Some(n) = filled.filter(|_| !p.dirty) {
+        for n in filled {
+            if p.dirty || n == NodeId::ROOT {
+                break;
+            }
             p.lean(n);
             match p.cascade.as_mut().and_then(|c| c.empty_reach()) {
                 Some(Reach::Siblings) => p.restyle.push(p.doc.parent(n).filter(|&q| q != NodeId::ROOT).unwrap_or(n)),
@@ -944,17 +960,18 @@ impl Host for Stage {
             }
             Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
             Change::Child { node, .. } if p.doc.is_comment(node) => {}
-            Change::Grown => {
-                p.reflow = true;
+            Change::Grown(places) => {
+                p.dirty |= places.contains(&NodeId::ROOT);
                 if let Some(c) = &mut p.cascade {
-                    c.moved(NodeId::ROOT);
+                    places.iter().for_each(|&n| c.moved(n));
                     if !c.watching() {
                         // Without the earlier results of `:has()` any element could have a new one.
                         p.dirty |= c.has_anchors();
                     } else if let Some(l) = &mut p.live {
-                        l.near.extend(p.doc.all_descendants(NodeId::ROOT));
+                        l.near.extend(places.iter().flat_map(|&n| std::iter::once(n).chain(p.doc.ancestors(n))));
                     }
                 }
+                places.iter().filter(|&&n| n != NodeId::ROOT).for_each(|&n| p.refill(n));
             }
             Change::Child { parent, node } if !p.dirty || p.cascade.as_ref().is_some_and(|c| c.watching()) => {
                 let (far, has) = p.cascade.as_mut().map_or((true, false), |c| c.tree_reach(&p.doc, node));
@@ -1024,12 +1041,11 @@ impl Host for Stage {
             }
         }
     }
-    fn reveal(&mut self, n: NodeId) {
+    fn reveal(&mut self, n: NodeId, fit: [Fit; 2]) {
         self.0.fresh();
-        if let Some(fonts) = self.0.fonts.clone() {
-            self.0.show(n, &fonts);
-            self.0.settle();
-        }
+        self.0.glide = None;
+        self.0.bring_node(n, fit);
+        self.0.settle();
     }
     fn extent(&mut self) -> (f32, f32) {
         self.0.fresh();
@@ -1084,6 +1100,7 @@ impl Host for Stage {
             "backdrop" => Some(Pseudo::Backdrop),
             "first-letter" => Some(Pseudo::FirstLetter),
             "first-line" => Some(Pseudo::FirstLine),
+            "selection" => Some(Pseudo::Selection),
             _ => Some(Pseudo::Other),
         };
         if let Some(which) = which {
@@ -1110,6 +1127,26 @@ impl Host for Stage {
             cascade.plain = true;
             style = cascade.style(&p.doc, n, parent.as_ref(), &p.state);
             cascade.plain = false;
+        }
+        if which.is_none() {
+            // Scripts read these with `parseFloat` and expect lengths.
+            let size = p.box_id(n).and_then(|id| Some(&p.view.as_ref()?.0.boxes[id])).map(|b| if matches!(b.kind, Kind::Inline | Kind::Break) { (0.0, 0.0) } else { (b.w, b.h) });
+            let origin = match name {
+                "transform-origin" => Some(style.transform_origin.clone().unwrap_or((Len::pct(0.5), Len::pct(0.5), 0.0))),
+                "perspective-origin" => Some((style.rare.perspective_origin.0.clone(), style.rare.perspective_origin.1.clone(), 0.0)),
+                _ => None,
+            };
+            if let (Some((x, y, z)), Some((w, h))) = (origin, size) {
+                let all = [x.resolve(w), y.resolve(h), z].map(|v| rf_css::px(v / style.rare.zoomed));
+                return Some(all[..if z == 0.0 { 2 } else { 3 }].join(" "));
+            }
+            // `auto` has a meaning only for the items of flex and grid containers.
+            if matches!(name, "min-width" | "min-height" | "min-inline-size" | "min-block-size") && style.css(name).is_some_and(|v| v == "auto") {
+                let up = p.doc.flat_parent(n).filter(|&q| p.doc.element_name(q).is_some()).and_then(|q| if now { p.style_now(q) } else { p.style_of(q) });
+                if !up.is_some_and(|s| matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)) {
+                    return Some("0px".into());
+                }
+            }
         }
         style.css(name)
     }
@@ -1192,10 +1229,7 @@ impl Host for Stage {
         if p.doc.is_html(owner, "style") {
             return Some(p.doc.text_content(owner));
         }
-        let s = p.slots.iter().rfind(|s| s.owner.0 == owner)?;
-        let text = s.sheet.as_ref()?.source();
-        let closing = "}".repeat(s.wrap.matches('{').count());
-        Some(text.strip_prefix(&*s.wrap).and_then(|t| t.strip_suffix(&*closing)).unwrap_or(text).to_owned())
+        p.slots.iter().rfind(|s| s.owner.0 == owner)?.text().map(str::to_owned)
     }
     fn adopt(&mut self, scope: NodeId, css: String) {
         let l = self.live_mut();
@@ -1258,6 +1292,26 @@ impl Host for Stage {
             e.go(to, true);
             p.repaint = true;
         }
+    }
+    fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
+        self.0.unshared()
+    }
+    fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>) {
+        let p = &mut self.0;
+        match range {
+            Some(_) => p.marked.chosen = range,
+            None => {
+                (p.selection, p.marked.chosen, p.marked.shared, p.marked.heard) = Default::default();
+                p.remark();
+            }
+        }
+        p.repaint = true;
+    }
+    fn highlight(&mut self, ranges: Vec<(u64, [(NodeId, usize); 2])>) {
+        self.0.marked.named = ranges;
+        // The ranges find their text after the next layout, or right away when nothing else has changed.
+        self.0.marked.fresh = true;
+        self.0.repaint = true;
     }
     fn notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.live_mut().notes)
@@ -1350,9 +1404,9 @@ impl Host for Stage {
                 self.0.url = url.clone();
                 if scroll {
                     self.0.fresh();
-                    let at = self.0.url.fragment.as_deref().map_or(Some(0.0), |f| self.0.anchor(&String::from_utf8_lossy(&rf_net::percent_decode(f))));
-                    if let Some(y) = at {
-                        self.0.scroll_to((self.0.scroll.0, y));
+                    match self.0.url.fragment {
+                        Some(_) => self.0.to_fragment(),
+                        None => _ = self.0.scroll_to((self.0.scroll.0, 0.0)),
                     }
                 }
                 Act::State { url, replace }

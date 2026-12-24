@@ -1,4 +1,4 @@
-//! Testy całej przeglądarki bez okna: zdarzenia wejścia, stan i obraz. Serwer działa na 127.0.0.1.
+//! Tests of the whole browser without a window: input events, state and picture. The server runs on 127.0.0.1.
 
 use crate::{
     browser::{Focus, Want},
@@ -16,7 +16,7 @@ use std::{
 const PAGE: &str = include_str!("../testy/formularz.html");
 const SCRIPTS: &str = include_str!("../testy/skrypty.html");
 
-/// Wysokość każdego elementu zależy od `:has()`. Skrypt zmienia drzewo losowo, ale zawsze tak samo.
+/// The height of every element depends on `:has()`. The script changes the tree at random, but always the same way.
 const HAS: &str = "<!doctype html><style>
 body { margin: 0 } div { height: 60px; width: 90%; box-sizing: border-box; overflow: hidden }
 div:has(> .x) { padding-top: 2px } .k:has(.x .y) { padding-top: 5px } div:has(+ .y) { margin-top: 3px }
@@ -39,16 +39,35 @@ function step() {
 }
 function test() {
   let a;
-  // Po każdej zmianie układ liczy się częściowo, a na końcu porównuje się go z policzonym od zera.
+  // After every change the layout is computed in part, and at the end it is compared with one computed from scratch.
   for (let i = 0; i < 25; i++) { for (let k = rnd(3); k >= 0; k--) step(); a = shape(); }
   document.head.append(document.createElement('style'));
   const b = shape();
   if (a !== b) return r.outerHTML + '\\n' + a + '\\n' + b;
-  return 'zgodne';
+  return 'same';
 }
 </script>";
 
-/// Strona z ramkami: ta sama witryna, obca (`localhost` zamiast 127.0.0.1), pusta, `srcdoc` i piaskownica.
+/// A page held by a dialog, whose other sheets were loaded as if for print and then switched on.
+const LOCKED: &str = "<!doctype html><html style='overflow:hidden'>
+<link rel=stylesheet href='data:text/css,@media all{p{width:50px}}' media=print onload='this.media=`all`'>
+<link rel=stylesheet href='data:text/css,p{height:50px}' media=print>
+<body style='margin:0;height:30000px'><p id=p style='margin:0'>
+<script>const shape = () => [p.offsetWidth, p.offsetHeight === 50, document.styleSheets.length].join()</script>";
+
+/// Text to select, with the page's own colours for it.
+const PICK: &str = "<!doctype html><style>body { margin: 0; font: 20px monospace } p { margin: 0; padding: 10px } .own::selection { background: lime; color: blue }</style>
+<p id=a class=own>  one   <b id=b>two</b>
+   three</p><p id=c>four</p><script>let told = 0; document.addEventListener('selectionchange', () => told++);
+const ends = () => { const s = getSelection(); return [s.anchorNode?.data.trim(), s.anchorOffset, s.focusNode?.data.trim(), s.focusOffset, `${s}`.replace(/\\s+/g, ' ')].join('|') }</script>";
+
+/// A sticky header, a list with its own scrolling and places to go to.
+const PLACES: &str = "<!doctype html><style>html { scroll-padding-top: 60px } body { margin: 0; height: 9000px }
+#list { height: 200px; width: 300px; overflow: auto; margin-top: 1000px } #in { height: 40px; margin: 900px 0; width: 900px } #far { position: absolute; top: 5000px; scroll-margin-top: 15px }</style>
+<a id=go href='%23far'>far</a> <a id=go2 href='#far'>far</a> <a id=go3 href='#in'>in</a><div id=list><div id=in></div></div><p id=far style='margin:0'>far</p>
+<script>const at = () => [scrollY, list.scrollTop].map(Math.round).join()</script>";
+
+/// A page with frames: the same site, another one (`localhost` instead of 127.0.0.1), an empty one, `srcdoc` and a sandbox.
 const FRAMES: &str = "<!doctype html><title>Ramki</title><body style='margin:0'>
 <iframe id=a name=ra src=/w-ramce style='border:0;position:absolute;left:0;top:0;width:300px;height:200px'></iframe>
 <iframe id=b style='position:absolute;left:300px;top:0;width:300px;height:200px'></iframe>
@@ -68,7 +87,7 @@ const INNER: &str = "<!doctype html><title>Wewnątrz</title><body style='margin:
 parent.postMessage([top === parent, self !== top, frameElement && frameElement.id, document.referrer.length > 0, document.cookie], '*');
 onmessage = (e) => e.source.postMessage('echo ' + e.data.a, '*');</script>";
 
-/// Płótno z obrazami z tej samej i z obcej witryny.
+/// A canvas with pictures from the same and from another site.
 const CANVAS: &str = "<!doctype html><title>Płótno</title><body style='margin:0'>
 <canvas id=c width=200 height=100 style='position:absolute;left:0;top:0;width:400px'></canvas><canvas id=e></canvas>
 <script>
@@ -86,7 +105,7 @@ load(location.origin.replace('127.0.0.1', 'localhost') + '/obraz/5', 'obcy z cor
 c.onclick = (e) => { x.fillStyle = '#0000ff'; x.fillRect(e.offsetX / 2 - 10, e.offsetY / 2 - 10, 20, 20); };
 </script>";
 
-/// Wszystkie drogi do pobrania pliku.
+/// All the ways to download a file.
 const FILES: &str = "<!doctype html><title>Pliki</title><body style='margin:0'>
 <a id=serwer href=/raport>raport</a> <a id=typ href=/typ>typ</a> <a id=wlasny href=/dalej download='za\u{17c}\u{f3}\u{142}\u{107}.exe\u{202e}txt'>w\u{142}asny</a>
 <a id=karta href=/raport target=_blank>karta</a> <a id=blob>blob</a> <a id=powolny href=/powolny>powolny</a> <a id=brak href=/brak download=brak.txt>brak</a>
@@ -94,7 +113,7 @@ const FILES: &str = "<!doctype html><title>Pliki</title><body style='margin:0'>
 <script>blob.onclick = () => { blob.href = URL.createObjectURL(new Blob(['a,b\\n'], { type: 'text/csv' })); blob.download = 'dane'; setTimeout(() => URL.revokeObjectURL(blob.href)); };
 const wiele = (n) => { for (let i = 0; i < n; i++) { const a = document.createElement('a'); a.href = '/typ'; a.download = 'x'; a.click(); } };</script>";
 
-/// Pola wypełniane w okienkach. Drugi formularz jest na stronie, która sama je pokazuje i zapisuje zdarzenia.
+/// Fields filled in through popups. The second form is on a page that shows them itself and notes the events.
 const PICKERS: &str = "<body style='margin:20px'><form action=/wynik method=post enctype=multipart/form-data><input type=file id=plik name=plik> <input type=file id=wiele name=wiele multiple accept='.txt'>
 <input type=date id=dzien name=dzien min=2024-02-05><input type=week id=tydzien><input type=month id=miesiac><input type=datetime-local id=chwila value=2024-05-06T07:08><br>
 <input type=range id=suwak name=suwak max=10 step=2 value=4 style='width:216px'><input type=color id=kolor name=kolor value=#ff0000><button id=wyslij>w</button></form>";
@@ -102,7 +121,7 @@ const PICKERS_LOG: &str = "<div id=ukryty style='display:none'><input type=file 
 const log = []; for (const t of ['input', 'change']) addEventListener(t, (e) => log.push(t[0] + ':' + e.target.id + '=' + e.target.value));
 przycisk.onclick = () => tajny.click();</script>";
 
-/// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
+/// The test server: its address and the list of requests it got, with their bodies.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -154,6 +173,10 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
+                        "/locked" => LOCKED.into(),
+                        "/places" => PLACES.into(),
+                        "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
+                        "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
@@ -170,7 +193,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         p => format!("<!doctype html><title>Wynik</title><p>{p}").into(),
                     };
                     if path == "/powolny" {
-                        // Zapowiada dużo, wysyła trochę i czeka, aż ktoś przerwie.
+                        // Promises a lot, sends a little and waits until someone interrupts.
                         let w = r.get_mut();
                         let _ = w.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 9000000\r\n\r\n");
                         while w.write_all(&[7; 1000]).is_ok() {
@@ -195,7 +218,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     (base, log)
 }
 
-/// Obraz PNG 600 na 600, którego kolor wynika z numeru. Inna nazwa daje plik ucięty w połowie.
+/// A PNG picture of 600 by 600 whose colour comes from its number. Any other name gives a file cut in half.
 fn picture(name: &str) -> Vec<u8> {
     let i: u8 = name.parse().unwrap_or(0);
     let mut out = Vec::new();
@@ -211,7 +234,7 @@ fn open(path: &str) -> (Driver, String, Arc<Mutex<Vec<String>>>) {
     (d, base, log)
 }
 
-/// Osobny katalog danych i pobrań. Znika razem z testem.
+/// A separate folder for data and downloads. It goes away with the test.
 struct Place(std::path::PathBuf);
 
 impl Place {
@@ -245,7 +268,7 @@ fn url(d: &Driver) -> String {
 }
 
 #[test]
-fn formularz_get_i_wstecz() {
+fn a_get_form_and_back() {
     let (mut d, base, _) = open("/");
     run(&mut d, "click #imie\ntype Łukasz ż\nkey Tab\ntype a&b\nclick #lz\nclick #r2\nclick #lista\nkey Down\nkey Enter\nclick #opis\ntype x\nkey Enter\ntype y\nclick #wyslij\nwait");
     assert_eq!(url(&d), format!("{base}/wynik?imie=%C5%81ukasz+%C5%BC&haslo=a%26b&zgoda=on&kolor=zielony&miasto=waw&opis=x%0D%0Ay&przycisk=ok"));
@@ -256,7 +279,7 @@ fn formularz_get_i_wstecz() {
 }
 
 #[test]
-fn enter_wysyla_a_reset_czysci() {
+fn enter_sends_and_reset_clears() {
     let (mut d, base, _) = open("/");
     run(&mut d, "click #imie\ntype A\nclick #lz\nclick #czysc");
     assert_eq!(d.browser.page().unwrap().text_in("imie"), "");
@@ -265,7 +288,7 @@ fn enter_wysyla_a_reset_czysci() {
 }
 
 #[test]
-fn wymagane_pole_i_zakazane_cele() {
+fn a_required_field_and_forbidden_targets() {
     let (mut d, base, log) = open("/");
     run(&mut d, "click #pwyslij");
     assert!(run(&mut d, "state").contains("tresc=\"\""), "fokus przechodzi do pustego pola");
@@ -275,7 +298,7 @@ fn wymagane_pole_i_zakazane_cele() {
 }
 
 #[test]
-fn formularz_post_wysyla_sie_raz() {
+fn a_post_form_is_sent_once() {
     let (mut d, _, log) = open("/");
     run(&mut d, "click #tresc\ntype a b\nclick #pwyslij\nwait\nkey F5\nwait\nkey Alt+Left\nwait\nkey Alt+Right\nwait");
     let log = log.lock().unwrap();
@@ -284,22 +307,22 @@ fn formularz_post_wysyla_sie_raz() {
 }
 
 #[test]
-fn stan_widac_na_obrazie() {
+fn state_shows_in_the_picture() {
     let (mut d, _, _) = open("/");
     let at = d.browser.locate("zgoda").unwrap();
     let radio = d.browser.locate("r2").unwrap();
     let button = d.browser.locate("guzik").map(|(x, y)| (x - 40.0, y)).unwrap();
     let before = (d.pixel(at), d.pixel(radio), d.pixel(button));
     run(&mut d, "click #zgoda\nclick #r2\nmove #guzik");
-    assert_ne!(d.pixel(at), before.0, "zaznaczone pole wyboru");
+    assert_ne!(d.pixel(at), before.0, "the ticked checkbox");
     assert_ne!(d.pixel(radio), before.1, "zaznaczona opcja");
     assert_eq!((before.2, d.pixel(button)), (0xDDDDEE, 0x333355), ":hover");
-    // Rysunek SVG bierze kolor z odnośnika, w którym leży.
+    // An SVG drawing takes its colour from the link it is in.
     let icon = d.browser.locate("rys").unwrap();
     assert_eq!(d.pixel(icon), 0x0000FF);
     run(&mut d, "move #rys");
     assert_eq!(d.pixel(icon), 0x00AA00);
-    // `:hover` może też zmienić układ: menu rozwija się pod myszą i zwija po jej odejściu.
+    // `:hover` can change the layout too: a menu opens under the mouse and closes when it leaves.
     let box_y = d.browser.locate("pudlo").unwrap().1;
     run(&mut d, "move #menu");
     assert!(d.browser.locate("pudlo").unwrap().1 > box_y + 20.0);
@@ -308,7 +331,7 @@ fn stan_widac_na_obrazie() {
 }
 
 #[test]
-fn zaznaczanie_i_schowek() {
+fn selection_and_the_clipboard() {
     let (mut d, _, _) = open("/");
     run(&mut d, "dblclick #gruby\nkey Ctrl+c");
     assert_eq!(d.clipboard, "gęślą");
@@ -317,20 +340,20 @@ fn zaznaczanie_i_schowek() {
     run(&mut d, "click #imie\nkey Ctrl+v\nkey Shift+Home\nkey Ctrl+x");
     assert_eq!(d.browser.page().unwrap().text_in("imie"), "");
     assert!(d.clipboard.starts_with("Zażółć"));
-    // Hasła nie da się skopiować.
+    // A password can't be copied.
     run(&mut d, "click #haslo\ntype sekret\nkey Ctrl+a\nkey Ctrl+c");
     assert!(d.clipboard.starts_with("Zażółć"));
 }
 
 #[test]
-fn karty() {
+fn tabs() {
     let (mut d, base, _) = open("/");
     run(&mut d, "middle #dalej\nwait");
-    assert_eq!((d.browser.tabs.len(), d.browser.at), (2, 0), "karta otwiera się w tle");
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (2, 0), "the tab opens in the background");
     run(&mut d, "sleep\nkey Ctrl+Tab\nwait");
     assert_eq!(url(&d), format!("{base}/dalej"));
     run(&mut d, "click #nowa\nwait");
-    assert_eq!((d.browser.tabs.len(), d.browser.at), (3, 2), "target=_blank otwiera się na wierzchu");
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (3, 2), "target=_blank opens in front");
     run(&mut d, "key Ctrl+w\nkey Ctrl+w");
     assert_eq!((d.browser.tabs.len(), url(&d)), (1, format!("{base}/")));
     run(&mut d, "key Ctrl+t");
@@ -340,60 +363,60 @@ fn karty() {
 }
 
 #[test]
-fn uspiona_karta_wraca_taka_sama() {
+fn a_sleeping_tab_returns_the_same() {
     let (mut d, _, _) = open("/");
     run(&mut d, "click #imie\ntype abc\nclick #zgoda\nmove 5 300\nwheel 100 5 300");
     let before = d.px.clone();
     run(&mut d, "key Ctrl+t\nsleep\nkey Ctrl+w\nmove 5 300");
-    assert!(before == d.px, "obraz po obudzeniu jest inny");
+    assert!(before == d.px, "the picture is different after waking");
 }
 
 #[test]
-fn adres_nie_wyprzedza_strony() {
+fn the_address_does_not_run_ahead_of_the_page() {
     let (mut d, base, _) = open("/dalej");
     d.run("click #w").unwrap();
-    assert!(d.run("state").unwrap().contains("/dalej |"), "stara strona nie może pokazać się pod nowym adresem");
+    assert!(d.run("state").unwrap().contains("/dalej |"), "the old page must not show under the new address");
     run(&mut d, "wait");
     assert_eq!(url(&d), format!("{base}/wolna"));
 }
 
 #[test]
-fn przewijanie_i_przyklejanie() {
+fn scrolling_and_sticking() {
     let (mut d, _, _) = open("/");
     let y = d.browser.locate("gora").unwrap().1;
     run(&mut d, "wheel 200 450 300");
     assert_eq!(d.browser.page().unwrap().scroll_y(), 200.0);
-    assert!(d.browser.locate("gora").unwrap().1 < y, "pasek dojeżdża do krawędzi");
+    assert!(d.browser.locate("gora").unwrap().1 < y, "the bar reaches the edge");
     let stuck = d.browser.locate("gora");
     run(&mut d, "wheel 100");
-    assert_eq!(d.browser.locate("gora"), stuck, "i tam zostaje");
+    assert_eq!(d.browser.locate("gora"), stuck, "and stays there");
     run(&mut d, "key Home");
     let (x, y) = d.browser.locate("pudlo").unwrap();
     assert!(d.browser.locate("ostatni").unwrap().1 > y + 50.0);
     run(&mut d, &format!("wheel 1000 {x} {y}"));
-    assert_eq!(d.browser.page().unwrap().scroll_y(), 0.0, "najpierw przewija się pudełko");
+    assert_eq!(d.browser.page().unwrap().scroll_y(), 0.0, "the box scrolls first");
     assert!(d.browser.locate("ostatni").unwrap().1 < y + 45.0);
-    // Suwak okna przeciągnięty na sam dół.
+    // The window's scrollbar dragged to the very bottom.
     run(&mut d, "drag 894 60 894 699");
     assert!(d.browser.locate("dol").is_some());
 }
 
 #[test]
-fn szukanie_i_powiekszenie() {
+fn find_and_zoom() {
     let (mut d, _, _) = open("/");
     run(&mut d, "key Ctrl+f\ntype GĘŚLĄ jaźń");
     assert!(run(&mut d, "state").contains("found (1, 1)"), "dopasowanie przechodzi przez <b>");
     run(&mut d, "key Ctrl+a\ntype gęślą\nkey Enter");
     assert!(run(&mut d, "state").contains("found (2, 2)"));
-    assert!(d.browser.locate("dol").is_some(), "strona przewinęła się do wyniku");
+    assert!(d.browser.locate("dol").is_some(), "the page scrolled to the result");
     run(&mut d, "key Escape\nkey Home\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++");
     assert!(run(&mut d, "state").contains("zoom 1.5"));
     run(&mut d, "click #zgoda");
-    assert!(run(&mut d, "state").contains("focus Page zgoda"), "mysz trafia także po powiększeniu");
+    assert!(run(&mut d, "state").contains("focus Page zgoda"), "the mouse hits after zooming too");
 }
 
 #[test]
-fn pasek_adresu() {
+fn the_address_bar() {
     let (mut d, base, _) = open("/");
     run(&mut d, &format!("click #field\ntype {base}/dalej\nkey Enter\nwait"));
     assert_eq!(url(&d), format!("{base}/dalej"));
@@ -402,36 +425,36 @@ fn pasek_adresu() {
 }
 
 #[test]
-fn obrazy_maja_piksele_tylko_blisko_okna() {
-    /// Obraz 300 na 300 pikseli.
+fn pictures_have_pixels_only_near_the_window() {
+    /// A picture of 300 by 300 pixels.
     const ONE: usize = 300 * 300 * 4;
     let (mut d, _, _) = open("/galeria");
     let color = |i: u32| i * 5 << 16 | 100 << 8 | 200;
     let near = |d: &Driver| d.browser.page().unwrap().decoded();
     assert_eq!(d.pixel((150.0, 200.0)), color(0));
-    // Okno i jedno okno niżej, a po drodze najwyżej drugie: razem najwyżej pięć obrazów, zmniejszonych do rozmiaru z ekranu.
+    // The window and one window further down, and at most one more on the way: five pictures at most, shrunk to their size on the screen.
     assert!((ONE..=5 * ONE).contains(&near(&d)), "{}", near(&d));
-    // Po skoku w dowolne miejsce już pierwsza klatka jest pełna.
+    // After a jump to any place already the first frame is complete.
     let top = d.browser.top();
     for i in [39, 20, 0, 31] {
         d.browser.page_mut().unwrap().scroll_to((0.0, i as f32 * 500.0));
         run(&mut d, "move 600 300");
-        assert_eq!(d.pixel((150.0, top + 150.0)), color(i), "obraz {i}");
+        assert_eq!(d.pixel((150.0, top + 150.0)), color(i), "picture {i}");
         assert!(near(&d) <= 7 * ONE, "{}", near(&d));
     }
-    // Powiększona strona dostaje więcej szczegółów z pliku.
+    // A zoomed page gets more detail from the file.
     let before = near(&d);
     run(&mut d, "key Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++");
     assert!(near(&d) >= 4 * ONE && near(&d) > before / 2, "{}", near(&d));
 }
 
-/// Wynik kodu na stronie. Lista `log` jest po odczytaniu pusta.
+/// The result of code run on the page. The `log` list is empty after it is read.
 fn js(d: &mut Driver, code: &str) -> String {
     run(d, &format!("js {code}"))
 }
 
 #[test]
-fn skrypty_kolejnosc_i_uklad() {
+fn scripts_order_and_layout() {
     let (mut d, _, _) = open("/skrypty");
     assert_eq!(js(&mut d, "order.join()"), "głowa:loading:true,ciało:114:true,dcl,load");
     assert_eq!(js(&mut d, "el('nowe').textContent"), format!("{} znaków", "<!doctype html><title>Wynik</title><p>/dane".len()));
@@ -442,22 +465,22 @@ fn skrypty_kolejnosc_i_uklad() {
     assert_eq!(d.pixel(at), 0x008000);
     assert_eq!(js(&mut d, "log.splice(0).join()"), "rozmiar 100,klik true 1,rozmiar 200");
     assert_eq!(js(&mut d, "el('nowe').innerHTML = 'a <i style=\"visibility: hidden\">b</i> <span style=\"text-transform: uppercase\">c</span>'; el('nowe').innerText"), "a C");
-    // Układ policzony w środku skryptu widzi zmianę od razu.
+    // A layout computed in the middle of a script sees the change at once.
     assert_eq!(js(&mut d, "el('kolor').style.width = '30px'; el('kolor').getBoundingClientRect().width + getComputedStyle(el('kolor')).width + el('potem').offsetTop"), "44" .to_owned() + "30px64");
     assert_eq!(js(&mut d, "el('potem').className = 'ukryty'; [el('potem').offsetWidth, el('potem').offsetParent, getComputedStyle(el('potem')).display, el('f').offsetTop].join()"), "0,,none,64");
 }
 
-/// Układ po zmianach drzewa jest taki sam jak policzony od zera, także gdy style zależą od `:has()`.
+/// The layout after changes of the tree is the same as one computed from scratch, also when styles depend on `:has()`.
 #[test]
-fn skrypty_has() {
+fn scripts_has() {
     let (mut d, _, _) = open("/has");
     for i in 0..12 {
-        assert_eq!(js(&mut d, "test()"), "zgodne", "przebieg {i}");
+        assert_eq!(js(&mut d, "test()"), "same", "round {i}");
     }
 }
 
 #[test]
-fn skrypty_wejscie() {
+fn scripts_input() {
     let (mut d, base, seen) = open("/skrypty");
     js(&mut d, "log.length = 0");
     run(&mut d, "click #pole\ntype ab\nkey Backspace\nclick #ptak");
@@ -467,14 +490,14 @@ fn skrypty_wejscie() {
     assert_eq!(url(&d), format!("{base}/skrypty"));
     run(&mut d, "wheel 50 #lista");
     assert_eq!(js(&mut d, "log.splice(0).join('|') + el('lista').scrollTop"), "scroll 5050");
-    // Bez zatrzymania formularz wysyła się jak zwykle.
+    // When nobody stops it, the form is sent as usual.
     run(&mut d, "click #ptak\nclick #pole\nkey Enter\nwait");
     assert_eq!(url(&d), format!("{base}/wynik?q=a"));
     assert!(seen.lock().unwrap().iter().all(|l| !l.contains("/dalej")));
 }
 
 #[test]
-fn skrypty_historia() {
+fn scripts_history() {
     let (mut d, base, _) = open("/skrypty");
     js(&mut d, "log.length = 0");
     run(&mut d, "click #dalej");
@@ -489,7 +512,7 @@ fn skrypty_historia() {
     assert_eq!(js(&mut d, "log.splice(0).join('|')"), "popstate null /skrypty|popstate null /skrypty|hash #cel");
     assert!(d.browser.page().unwrap().scroll_y() > 1000.0);
     assert_eq!(url(&d), format!("{base}/skrypty#cel"));
-    // Przejście w trakcie wczytywania zastępuje wpis, więc Wstecz nie wpada w pętlę.
+    // A navigation during loading replaces the entry, so Back doesn't fall into a loop.
     run(&mut d, &format!("open {base}/odeslij\nwait"));
     assert_eq!(url(&d), format!("{base}/dalej"));
     run(&mut d, "key Alt+Left\nwait");
@@ -497,15 +520,15 @@ fn skrypty_historia() {
 }
 
 #[test]
-fn ramki_i_skrypty() {
+fn frames_and_scripts() {
     let (mut d, _, _) = open("/ramki");
     let mut js = |code: &str| d.run(&format!("js {code}")).unwrap();
     assert_eq!(js("pusta"), "completeabout:blanktrue");
-    assert_eq!(js("[...loads].sort().join('')"), "abdef", "pusta ramka zgłasza `load`, zanim strona zdąży go słuchać");
+    assert_eq!(js("[...loads].sort().join('')"), "abdef", "an empty frame fires `load` before the page can listen");
     assert_eq!(js("document.readyState + frames.length + (frames.ra === a.contentWindow) + (window[0] === ra)"), "complete6truetrue");
     assert_eq!(js("a.contentWindow.stan + a.contentDocument.title + a.contentWindow.innerWidth"), "7Wewnątrz300");
     assert_eq!(js("a.contentWindow.frameElement === a && a.contentWindow.parent === window && a.contentDocument.defaultView === a.contentWindow"), "true");
-    // Obca witryna: tylko to, na co pozwala specyfikacja.
+    // Another site: only what the specification allows.
     assert_eq!(js("b.contentDocument"), "null");
     assert_eq!(js("try { b.contentWindow.stan } catch (e) { e.name + (e instanceof DOMException) }"), "SecurityErrortrue");
     assert_eq!(js("try { b.contentWindow.location.href } catch (e) { e.name }"), "SecurityError");
@@ -517,24 +540,24 @@ fn ramki_i_skrypty() {
     let doc = mail(&mut d, 3);
     assert!(doc.contains("about:srcdoc\",\"http://127.0.0.1:") && doc.contains("/ramki\",\"http://127.0.0.1:") && doc.ends_with("\"Ramki\"]]"), "{doc}");
     assert_eq!(mail(&mut d, 4), "[\"null\",[\"null\",\"SecurityError\"]]");
-    assert_eq!(mail(&mut d, 5), "undefined", "sandbox bez allow-scripts nie uruchamia skryptów");
+    assert_eq!(mail(&mut d, 5), "undefined", "a sandbox without allow-scripts runs no scripts");
     run(&mut d, "js log.length = 0; b.contentWindow.postMessage({ a: 1 }, '*'); a.contentWindow.postMessage({ a: 2 }, 'http://zly.pl')\nwait\nwait");
     assert_eq!(run(&mut d, "js log.map((l) => l[2]).join()"), "echo 1");
-    // Usunięta ramka znika razem z oknem.
+    // A removed frame goes away with its window.
     assert_eq!(run(&mut d, "js const el = a, w = a.contentWindow; el.remove(); [frames.length, w.closed, w.parent, el.contentWindow].join()"), "5,true,,");
 }
 
 #[test]
-fn ramka_dostaje_mysz_i_klawisze() {
+fn a_frame_gets_the_mouse_and_keys() {
     let (mut d, base, _) = open("/ramki");
     let top = d.browser.top();
     run(&mut d, &format!("click 60 {}\ntype abc", top + 20.0));
     assert_eq!(run(&mut d, "js a.contentDocument.getElementById('pole').value + a.contentWindow.klik + document.activeElement.id"), "abc60,20a");
     assert_eq!(d.pixel((200.0, top + 150.0)), 0x0000FF);
-    // Kółko przewija ramkę, a nie stronę.
+    // The wheel scrolls the frame, not the page.
     run(&mut d, &format!("wheel 200 200 {}", top + 100.0));
     assert_eq!(run(&mut d, "js a.contentWindow.scrollY + ',' + scrollY"), "200,0");
-    // Odnośnik zmienia tylko ramkę, a wstecz cofa tylko ją.
+    // A link changes only the frame, and Back takes back only that.
     let (mut d, _, _) = { let mut d = d; run(&mut d, &format!("open {base}/statyczna")); (d, (), ()) };
     assert_eq!(d.pixel((100.0, top + 100.0)), 0xFF0000);
     run(&mut d, &format!("wheel 300 100 {}", top + 100.0));
@@ -550,17 +573,17 @@ fn ramka_dostaje_mysz_i_klawisze() {
 }
 
 #[test]
-fn plotno_rysuje_i_pilnuje_pochodzenia() {
+fn a_canvas_draws_and_guards_the_origin() {
     let (mut d, _, _) = open("/plotno");
     let top = d.browser.top();
-    assert_eq!(d.pixel((390.0, top + 190.0)), 0xFF0000, "rozmiar z CSS powiększa piksele");
+    assert_eq!(d.pixel((390.0, top + 190.0)), 0xFF0000, "a size from CSS makes the pixels bigger");
     assert_ne!(d.pixel((390.0, top + 210.0)), 0xFF0000);
-    // Rysowanie po kliknięciu widać bez zmiany układu.
+    // Drawing after a click shows without a change of the layout.
     run(&mut d, &format!("click 100 {}", top + 100.0));
     assert_eq!(d.pixel((100.0, top + 100.0)), 0x0000FF);
     assert_eq!(d.pixel((150.0, top + 100.0)), 0xFF0000);
     assert_eq!(run(&mut d, "wait\njs wynik.sort().join(' ')"), "obcy z cors:błąd obcy:SecurityError+SecurityError swój:15,100,200,255");
-    // Nowy rozmiar czyści płótno i zmienia miejsce na stronie.
+    // A new size clears the canvas and changes its place on the page.
     assert_eq!(run(&mut d, "js c.width = 100; [c.getBoundingClientRect().height, x.fillStyle, x.getImageData(0, 0, 1, 1).data[3], e.offsetWidth].join()"), "400,#000000,0,300");
     assert_eq!(run(&mut d, "js e.toDataURL().slice(0, 22) + new OffscreenCanvas(3, 4).getContext('2d').canvas.width"), "data:image/png;base64,3");
     run(&mut d, "js e.toBlob(async (b) => { const m = await createImageBitmap(b); x.drawImage(m, 0, 0, 1, 1); t = b.type + [m.width, m.height] }); 1\nwait");
@@ -568,7 +591,7 @@ fn plotno_rysuje_i_pilnuje_pochodzenia() {
 }
 
 #[test]
-fn tresc_ramki_ze_skryptu() {
+fn frame_content_from_a_script() {
     let (mut d, _, _) = open("/skrypty");
     let code = "window.r = []; const f = (n, src) => { const i = document.createElement('iframe'); i.onload = () => r.push(n + ':' + i.contentDocument.body.textContent + ':' + i.contentDocument.URL.slice(0, 5) + ':' + i.contentWindow.origin.slice(0, 5)); i.src = src; document.body.append(i); return i; }; \
         f('a', 'javascript:\"<b>x\" + parent.r.length'); f('b', 'javascript:void(parent.r.push(name + 1))'); f('c', URL.createObjectURL(new Blob(['<p>y'], { type: 'text/html' }))); \
@@ -577,9 +600,9 @@ fn tresc_ramki_ze_skryptu() {
     assert_eq!(run(&mut d, "js r.sort().join(' ')"), "1 a:x0:about:http: b::about:http: c:y:blob::http:");
 }
 
-/// Ruch w ramce budzi okno, a klatki składane z kawałków nie gubią zmian na płótnie ani w ramce.
+/// Movement in a frame wakes the window, and frames put together from pieces lose no change on a canvas or in a frame.
 #[test]
-fn ruch_w_ramce_i_na_plotnie() {
+fn movement_in_a_frame_and_on_a_canvas() {
     let (mut d, _, _) = open("/skrypty");
     let top = d.browser.top();
     let code = "document.body.innerHTML = `<style>@keyframes z { to { opacity: .5 } } * { margin: 0; border: 0 } p { position: fixed; left: 500px; top: 0; width: 20px; height: 20px; background: #000; animation: z 1s infinite }</style>\
@@ -589,7 +612,7 @@ fn ruch_w_ramce_i_na_plotnie() {
     run(&mut d, "wait");
     run(&mut d, "watch 0.6");
     assert_eq!(d.pixel((50.0, top + 50.0)), 0x00FF00);
-    assert_eq!([d.pixel((325.0, top + 125.0)), d.pixel((25.0, top + 125.0))], [0xFF0000, 0xFFFFFF], "ramka doszła na miejsce");
+    assert_eq!([d.pixel((325.0, top + 125.0)), d.pixel((25.0, top + 125.0))], [0xFF0000, 0xFFFFFF], "the frame has reached its place");
     run(&mut d, "js x.fillStyle = '#00f'; x.fillRect(0, 0, 100, 100); f.contentDocument.body.style.background = '#ff0'; 1");
     run(&mut d, "watch 0.2");
     assert_eq!([d.pixel((50.0, top + 50.0)), d.pixel((25.0, top + 125.0))], [0x0000FF, 0xFFFF00]);
@@ -605,25 +628,25 @@ fn data_survives_closing() {
     d.browser.finish();
     let mut d = place.driver();
     run(&mut d, &format!("open {base}/dalej"));
-    assert_eq!(cookie(&d), "trwale=1", "ciasteczko sesji znika z programem");
+    assert_eq!(cookie(&d), "trwale=1", "a session cookie goes away with the program");
     assert!(d.browser.locate("star").is_some());
-    // Podpowiedź z historii: strzałka w dół i Enter otwierają ją, a sam Enter otwiera wpisany tekst.
+    // A suggestion from the history: Down and Enter open it, while Enter alone opens the typed text.
     run(&mut d, "key Ctrl+l\ntype ciastka\nkey Down\nkey Enter\nwait");
     assert_eq!(url(&d), format!("{base}/ciastka"));
     run(&mut d, "key Ctrl+l\ntype następna\nkey Escape");
-    assert_eq!(d.browser.focus, Focus::Page, "jeden Escape zamyka podpowiedzi i pole");
-    // Zakładka z panelu, wskazana klawiaturą po wyszukaniu.
+    assert_eq!(d.browser.focus, Focus::Page, "one Escape closes the suggestions and the field");
+    // A bookmark from the panel, picked with the keyboard after a search.
     run(&mut d, "key Ctrl+Shift+o\ntype dal\nkey Down\nkey Enter\nwait");
     assert_eq!(url(&d), format!("{base}/dalej"));
     run(&mut d, "key Ctrl+d\nkey Ctrl+Shift+o");
-    assert!(d.browser.locate("o0").is_none(), "druga gwiazdka usuwa zakładkę");
-    // Usunięcie jednej strony z historii, a potem całej razem z ciasteczkami.
+    assert!(d.browser.locate("o0").is_none(), "a second star removes the bookmark");
+    // One page removed from the history, and then all of it with the cookies.
     run(&mut d, "click #s1\ntype ciastka\nclick #x0");
     assert!(d.browser.locate("o0").is_none());
     run(&mut d, "key Ctrl+a\nkey Backspace");
     assert!(d.browser.locate("o0").is_some());
     run(&mut d, "click #wipe");
-    assert!(d.browser.locate("o0").is_some(), "pierwsze kliknięcie tylko pyta");
+    assert!(d.browser.locate("o0").is_some(), "the first click only asks");
     run(&mut d, "click #wipe\nclick #cookies\nclick #cookies");
     assert!(d.browser.locate("o0").is_none());
     run(&mut d, "key Escape");
@@ -654,6 +677,49 @@ fn data_survives_closing() {
 }
 
 #[test]
+fn settings_work_at_once_and_next_time() {
+    let place = Place::new("settings");
+    let (base, _) = server();
+    let mut d = place.driver();
+    d.browser.restore();
+    run(&mut d, &format!("open {base}/\nwait\nkey Ctrl+,\nclick #start1\nclick #engine1\nclick #more\nclick #look1"));
+    assert_eq!(d.browser.tab().zoom, 1.1, "an open page follows the usual zoom");
+    // The system's colours no longer matter.
+    d.browser.recolor(true);
+    assert!(!rf_css::sheet::dark());
+    // A folder chosen from the list.
+    std::fs::create_dir_all(place.0.join("dom/files")).unwrap();
+    run(&mut d, &format!("click #folder\npaste {}\nkey Enter\nclick #ok", place.0.join("dom/files").display()));
+    assert_eq!(d.browser.settings.downloads, Some(place.0.join("dom/files")));
+    // Deleting asks first, and backing out deletes nothing.
+    run(&mut d, "click #wipe\nclick #keep");
+    assert!(!d.browser.store.past().is_empty());
+    run(&mut d, "click #wipe\nclick #wipe\nkey Escape");
+    assert!(d.browser.store.past().is_empty());
+
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/wynik?a=1\nwait\nkey Ctrl+1"));
+    let mut second = place.driver();
+    second.browser.restore();
+    assert_eq!((second.browser.tabs.len(), second.browser.page().is_none()), (1, true), "the tabs belong to the first window");
+    second.browser.finish();
+    d.browser.finish();
+    drop(d);
+
+    let mut d = place.driver();
+    d.browser.restore();
+    run(&mut d, "wait");
+    assert_eq!(d.browser.settings.engine, 1);
+    assert_eq!((d.browser.tabs.len(), url(&d), d.browser.tab().zoom), (2, format!("{base}/"), 1.1));
+    assert!(d.browser.tabs[1].page.is_none(), "a tab nobody has looked at is not fetched");
+    run(&mut d, "key Ctrl+2\nwait");
+    assert_eq!(url(&d), format!("{base}/wynik?a=1"));
+    // Whoever turns it off leaves no trace of the tabs.
+    run(&mut d, "key Ctrl+,\nclick #start0");
+    d.browser.finish();
+    assert_eq!(std::fs::read_to_string(place.0.join("dane/tabs")).unwrap(), "");
+}
+
+#[test]
 fn downloading_files() {
     let ((base, _), place) = (server(), Place::new("pliki"));
     let files = || {
@@ -663,7 +729,7 @@ fn downloading_files() {
     };
     let mut d = place.driver();
     run(&mut d, &format!("open {base}/dalej\nopen {base}/pliki\nclick #serwer\nwait"));
-    // Nazwa nie wyprowadza poza katalog, a karta zostaje na swojej stronie i w swojej historii.
+    // The name can't lead out of the folder, and the tab stays on its page and in its history.
     assert_eq!((files(), url(&d)), (vec!["raport roczny.csv".to_owned()], format!("{base}/pliki")));
     assert_eq!(std::fs::metadata(place.0.join("pobrane/raport roczny.csv")).unwrap().len(), 300_000);
     assert_eq!(js(&mut d, "history.length"), "2");
@@ -672,17 +738,17 @@ fn downloading_files() {
     assert_eq!((d.browser.tabs.len(), std::fs::read_to_string(place.0.join("pobrane/dane.csv")).unwrap()), (1, "a,b\n".into()));
     #[cfg(unix)]
     for f in std::fs::read_dir(place.0.join("pobrane")).unwrap().flatten() {
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions()) & 0o111, 0, "plik nie może dać się uruchomić");
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions()) & 0o111, 0, "the file must not be executable");
     }
     run(&mut d, "key Alt+Left\nwait");
     assert_eq!(url(&d), format!("{base}/dalej"));
     run(&mut d, "key Alt+Right\nwait");
-    // Ramka pobiera tylko to, co serwer każe zapisać, a w piaskownicy nic.
+    // A frame downloads only what the server tells to save, and nothing in a sandbox.
     run(&mut d, "js ramka.src = '/raport'; 1\nwait");
     assert_eq!(files().len(), 6);
     run(&mut d, "js ramka.src = '/typ'; 1\nwait\njs ramka.sandbox = ''; ramka.src = '/raport?2'; 1\nwait");
     assert_eq!(files().len(), 6);
-    // Pusta karta po pobraniu zostaje pusta.
+    // An empty tab stays empty after a download.
     run(&mut d, &format!("key Ctrl+t\nkey Ctrl+t\nkey Ctrl+l\ntype {base}/raport\nkey Enter\nwait"));
     assert_eq!((files().len(), d.browser.tabs.len()), (7, 2));
 }
@@ -704,7 +770,7 @@ fn cancelled_downloads_and_abuse() {
     run(&mut d, &format!("open {base}/pliki\nclick #powolny"));
     until(&mut d, &|d| d.browser.files.first().is_some_and(|f| f.progress().0 > 5000));
     assert_eq!((count(), d.browser.files[0].progress().1), (1, Some(9_000_000)));
-    // Strona działa dalej, a zamknięcie programu najpierw ostrzega.
+    // The page keeps working, and closing the program warns first.
     assert_eq!(js(&mut d, "document.title"), "Pliki");
     run(&mut d, "key Ctrl+w");
     assert!(!d.browser.quit);
@@ -715,17 +781,18 @@ fn cancelled_downloads_and_abuse() {
     assert_eq!((count(), d.browser.files[0].state()), (0, rf_engine::State::Cancelled));
     run(&mut d, "click #x0");
     assert!(d.browser.files.is_empty());
-    // Odpowiedź z błędem nie udaje pliku, a strona nie zasypie dysku.
+    // An error doesn't pretend to be a file, and a page can't flood the disk.
     run(&mut d, "key Escape\njs wiele(50)\nwait");
-    assert_eq!(count(), 10);
+    // Threads that were already writing the surplus need a moment to clean up.
+    until(&mut d, &|_| count() == 10);
     run(&mut d, "click #powolny");
-    // Okno jeszcze nie wie o tym pobraniu, gdy program się kończy.
+    // The window doesn't know of this download yet when the program ends.
     while count() == 10 {
         std::thread::sleep(Duration::from_millis(2));
     }
     d.browser.finish();
-    assert_eq!(count(), 10, "koniec programu sprząta po przerwanym pobieraniu");
-    // Bez katalogu pobrań nic nie trafia na dysk.
+    assert_eq!(count(), 10, "the end of the program cleans up after an interrupted download");
+    // Without a downloads folder nothing reaches the disk.
     let mut d = Driver::new((900.0, 700.0), 1.0, Dirs::default());
     run(&mut d, &format!("open {base}/pliki\nclick #wlasny\nwait"));
     assert!(d.browser.files.is_empty());
@@ -754,17 +821,17 @@ fn sending_files() {
     for path in ["pola", "pola-js"] {
         let from = log.lock().unwrap().len();
         run(&mut d, &format!("open {base}/{path}\nclick #plik"));
-        // Katalog wyżej i jeden katalog. Ukrytego pliku nie widać, dopóki ktoś nie wpisze kropki.
+        // The parent folder and one folder. A hidden file can't be seen until someone types a dot.
         let shown = |d: &Driver| (0..9).filter(|i| d.browser.locate(&format!("o{i}")).is_some()).count();
         assert_eq!(shown(&d), if path == "pola" { 2 } else { 4 });
         if path == "pola" {
             run(&mut d, "click #o1");
         }
-        // Katalog wyżej, dwa teksty i obraz. Klawiatura wybiera plik.
+        // The parent folder, two texts and a picture. The keyboard picks a file.
         assert_eq!(shown(&d), 4);
         run(&mut d, "type b.t\nkey Down\nkey Enter");
         assert!(d.browser.popup.is_none());
-        // Drugie pole przyjmuje tylko teksty, ale kilka naraz.
+        // The second field takes only texts, but several at once.
         run(&mut d, "click #wiele");
         assert_eq!(shown(&d), 3);
         run(&mut d, "click #o1\nclick #o2\nclick #ok\nclick #wyslij\nwait");
@@ -773,23 +840,23 @@ fn sending_files() {
         for p in [part("plik", "b.txt", "dwa"), part("wiele", "b.txt", "dwa"), part("wiele", "ż %221%22.txt", "raz")] {
             assert!(body.contains(&p), "{body}");
         }
-        assert!(!body.contains("teksty") && !body.contains("dom"), "strona nie poznaje ścieżki: {body}");
+        assert!(!body.contains("teksty") && !body.contains("dom"), "the page doesn't learn the path: {body}");
     }
-    // Skrypt zna nazwę i treść, a pole z ukrytego elementu otwiera tylko po kliknięciu użytkownika.
+    // The script knows the name and the content, and a field in a hidden element opens only after the user's click.
     run(&mut d, &format!("open {base}/pola-js\njs tajny.click(); 1\nwait"));
-    assert!(d.browser.popup.is_none(), "bez działania użytkownika okienko się nie otwiera");
+    assert!(d.browser.popup.is_none(), "without the user's action the popup doesn't open");
     run(&mut d, "click #przycisk\nwait\nclick #o1");
     assert_eq!(js(&mut d, "tajny.value + '|' + tajny.files.length + '|' + tajny.files[0].name + '|' + tajny.files[0].size + '|' + tajny.files[0].type + '|' + (tajny.files === tajny.files)"), "C:\\fakepath\\b.txt|1|b.txt|3|text/plain|true");
     assert_eq!(js(&mut d, "log.join()"), "i:tajny=C:\\fakepath\\b.txt,c:tajny=C:\\fakepath\\b.txt");
     run(&mut d, "js tajny.files[0].slice(1).text().then((t) => window.czesc = t); 1\nwait");
     assert_eq!(js(&mut d, "czesc"), "wa");
-    // Plik zmieniony po wyborze nie wycieka z nową treścią.
+    // A file changed after it was chosen doesn't leak its new content.
     std::fs::write(home.join("teksty/b.txt"), "zmieniony").unwrap();
     run(&mut d, "js tajny.files[0].text().catch((e) => window.blad = e.name); 1\nwait");
     assert_eq!(js(&mut d, "blad"), "NotReadableError");
     run(&mut d, "js tajny.value = ''; 1");
     assert_eq!(js(&mut d, "tajny.files.length"), "0");
-    // Wpisana ścieżka i rezygnacja.
+    // A typed path, and giving up.
     run(&mut d, &format!("click #plik\ntype {}\nkey Enter", home.join("teksty/c.png").display()));
     assert_eq!(js(&mut d, "plik.files.length"), "0", "a typed path only points at the file");
     run(&mut d, "key Enter\nclick #plik\nkey Escape");
@@ -801,34 +868,34 @@ fn calendar_slider_and_colour() {
     let ((base, _), place) = (server(), Place::new("pola"));
     let mut d = place.driver();
     run(&mut d, &format!("open {base}/pola-js"));
-    // Strona bez skryptów też go otwiera.
+    // A page without scripts opens it too.
     run(&mut d, &format!("open {base}/pola\nclick #dzien"));
     assert!(d.browser.popup.is_some());
     run(&mut d, &format!("key Escape\nopen {base}/pola-js"));
-    // Kalendarz otwiera się na dozwolonym dniu, a strzałki go przesuwają.
+    // The calendar opens on an allowed day, and the arrows move it.
     let day = |s: &str| format!("d{}", rf_net::date::parse(&format!("{s} 00:00:00 GMT")).unwrap() / 86_400);
     run(&mut d, "js dzien.value = '2024-02-28'; 1\nclick #dzien\nkey Right\nkey Right\nkey Enter");
     assert_eq!(js(&mut d, "dzien.value"), "2024-03-01");
     run(&mut d, &format!("click #dzien\nclick #prev\nclick #{}", day("Thu, 01 Feb 2024")));
-    assert!(d.browser.popup.is_some(), "dzień przed `min` nie daje się wybrać");
+    assert!(d.browser.popup.is_some(), "a day before `min` can't be picked");
     run(&mut d, &format!("click #{}", day("Tue, 06 Feb 2024")));
     assert_eq!((js(&mut d, "dzien.value"), d.browser.popup.is_none()), ("2024-02-06".into(), true));
     assert_eq!(js(&mut d, "log.join(' ')"), "i:dzien=2024-03-01 c:dzien=2024-03-01 i:dzien=2024-02-06 c:dzien=2024-02-06");
-    // Pisanie zamyka kalendarz i trafia do pola.
+    // Typing closes the calendar and goes to the field.
     run(&mut d, "click #dzien\nkey Ctrl+a\ntype 2024-07-01");
     assert_eq!((js(&mut d, "dzien.value"), d.browser.popup.is_none()), ("2024-07-01".into(), true));
     run(&mut d, "js tydzien.value = '2024-W10'; miesiac.value = '2024-11'; 1\nclick #tydzien\nkey Down\nkey Enter\nclick #miesiac\nkey Down\nkey Enter\nclick #chwila\nkey Left\nkey Enter");
     assert_eq!(js(&mut d, "[tydzien.value, miesiac.value, chwila.value].join()"), "2024-W11,2025-02,2024-05-05T07:08");
     run(&mut d, "click #dzien\nclick #clear");
     assert_eq!(js(&mut d, "dzien.value"), "");
-    // Suwak: tor ma 200 pikseli między środkami uchwytu, czyli 40 na krok.
+    // The slider: its track is 200 pixels between the middles of the handle, so 40 a step.
     run(&mut d, "js log.length = 0; 1");
     let (x, y) = d.browser.locate("suwak").unwrap();
     run(&mut d, &format!("drag {} {y} {} {y}", x - 20.0, x + 65.0));
     assert_eq!((js(&mut d, "suwak.value"), js(&mut d, "log.at(-1)")), ("8".into(), "c:suwak=8".into()));
     run(&mut d, "key Right\nkey Right\nkey Home\nkey PageUp");
     assert_eq!(js(&mut d, "suwak.value"), "2");
-    // Kolor zmienia się na stronie od razu, a `change` przychodzi raz, po zamknięciu.
+    // The colour changes on the page at once, and `change` comes once, after closing.
     run(&mut d, "js log.length = 0; 1\nclick #kolor\nkey Tab\nkey PageDown\nkey PageDown\nkey Enter");
     assert_eq!(js(&mut d, "log.join(' ')"), "i:kolor=#ff1a1a i:kolor=#ff3333 c:kolor=#ff3333");
     run(&mut d, "click #kolor\nclick #w7\nkey Escape");
@@ -853,6 +920,103 @@ fn the_bar_carries_the_window() {
     assert_eq!(std::mem::take(&mut d.window), [Want::Maximize]);
     run(&mut d, "click #quit");
     assert!(d.browser.quit);
+}
+
+/// Sites leave out parts of a page for a browser which doesn't say how fast it was.
+#[test]
+fn the_page_knows_when_it_was_drawn() {
+    let (mut d, _, _) = open("/locked");
+    run(&mut d, "watch 0.1");
+    let code = "const [n] = performance.getEntriesByType('navigation'), p = performance.getEntriesByName('first-contentful-paint'); \
+        [n instanceof PerformanceNavigationTiming, n.domInteractive > 0 && n.domInteractive <= n.loadEventEnd, n.duration === n.toJSON().loadEventEnd, p.length, p[0]?.startTime > 0, performance.timing.loadEventEnd >= performance.timing.navigationStart].join()";
+    assert_eq!(js(&mut d, code), "true,true,true,1,true,true");
+}
+
+/// What the user selects is what scripts read, and the other way round.
+#[test]
+fn scripts_and_the_user_share_the_selection() {
+    let (mut d, _, _) = open("/pick");
+    assert_eq!(js(&mut d, "ends()"), "|0||0|");
+    run(&mut d, "fill");
+    let at = js(&mut d, "const r = b.getBoundingClientRect(); [r.left + 15, r.top + 10].join(' ')");
+    run(&mut d, &format!("click {at}"));
+    assert_eq!(js(&mut d, "getSelection().type"), "Caret");
+    run(&mut d, "key Ctrl+a");
+    assert_eq!(js(&mut d, "ends()"), "one|0|four|4| one two threefour");
+    assert!(js(&mut d, "told").parse::<u32>().unwrap() >= 2);
+    js(&mut d, "getSelection().setBaseAndExtent(b.firstChild, 3, a.firstChild, 3)");
+    run(&mut d, "wait 100");
+    let marks = |d: &mut Driver| d.browser.page().unwrap().selected_text();
+    assert_eq!(marks(&mut d), "ne two");
+    js(&mut d, "getSelection().selectAllChildren(document.body)");
+    run(&mut d, "wait 100");
+    assert_eq!(marks(&mut d), "one two three\n\nfour");
+    js(&mut d, "getSelection().removeAllRanges()");
+    run(&mut d, "wait 100");
+    assert_eq!(marks(&mut d), "");
+}
+
+/// `:target` shows a hidden part of the page, and the page goes there, whether a script takes part or not.
+#[test]
+fn the_target_of_a_link_is_styled() {
+    let (mut d, _, _) = open("/target");
+    let state = |d: &mut Driver| {
+        run(d, "wait 100");
+        let p = d.browser.page().unwrap();
+        (p.scroll_y(), p.height())
+    };
+    let (_, before) = state(&mut d);
+    run(&mut d, "click #go");
+    assert_eq!(state(&mut d), (3000.0, before + 5000.0));
+    let (mut d, _, _) = open("/target#part");
+    assert_eq!(state(&mut d).0, 3000.0);
+}
+
+/// Links from search results name the words to show. The page doesn't see that part of the address.
+#[test]
+fn an_address_can_point_to_words() {
+    let (mut d, base, _) = open("/places#:~:text=nothing%20like%20it");
+    assert_eq!(js(&mut d, "at() + location.hash"), "0,0");
+    run(&mut d, &format!("open {base}/places#:~:text=in-,FAR"));
+    let y: f32 = js(&mut d, "scrollY").parse().unwrap();
+    assert!((4500.0..5000.0).contains(&y), "{y}");
+    js(&mut d, "scrollTo(0, 0); location.hash = '#:~:text=far'");
+    assert_eq!(js(&mut d, "at() + location.hash"), "0,0");
+}
+
+/// Links and scripts bring an element to its place in every area around it, below what covers their edges.
+#[test]
+fn elements_are_brought_to_their_place() {
+    let (mut d, _, _) = open("/places");
+    run(&mut d, "click #go2");
+    assert_eq!(js(&mut d, "at()"), "4925,0");
+    js(&mut d, "scrollTo(0, 0)");
+    let top: f32 = js(&mut d, "list.getBoundingClientRect().top").parse().unwrap();
+    run(&mut d, "click #go3");
+    assert_eq!(js(&mut d, "at()"), format!("{},900", (top - 60.0).round()));
+    assert_eq!(js(&mut d, "scrollTo(0, 0); list.scrollTop = 0; document.getElementById('in').scrollIntoView({ block: 'center' }); list.scrollTop"), "820");
+    assert_eq!(js(&mut d, "document.getElementById('in').scrollIntoView({ block: 'nearest', inline: 'end' }); [list.scrollTop, list.scrollLeft].join()"), "820,600");
+    assert_eq!(js(&mut d, "list.scrollTop = 830; document.getElementById('in').scrollIntoViewIfNeeded(); list.scrollTop"), "830");
+    assert_eq!(js(&mut d, "try { far.scrollIntoView({ block: 'middle' }) } catch (e) { e.name }"), "TypeError");
+}
+
+/// `overflow: hidden` on the page stops the reader but not the scripts.
+#[test]
+fn a_locked_page_scrolls_only_by_script() {
+    let (mut d, _, _) = open("/locked");
+    assert_eq!(js(&mut d, "document.documentElement.scrollHeight"), "30000");
+    assert_eq!(js(&mut d, "scrollTo(0, 500); scrollY"), "500");
+    run(&mut d, "wheel 90 400 300\nflick 60 400 300\nkey End");
+    assert_eq!(js(&mut d, "scrollY"), "500");
+}
+
+#[test]
+fn a_sheet_for_print_can_be_switched_on() {
+    let (mut d, _, _) = open("/locked");
+    assert_eq!(js(&mut d, "shape()"), "50,false,2");
+    // Old polyfills give every list the iterator of an array.
+    assert_eq!(js(&mut d, "StyleSheetList.prototype[Symbol.iterator] = function () { return [].values.call(this) }; [...document.styleSheets].map(s => s.cssRules.length).join()"), "1,1");
+    assert_eq!(js(&mut d, "document.querySelectorAll('link')[1].media = ''; shape()"), "50,true,2");
 }
 
 #[test]
@@ -978,6 +1142,29 @@ fn fingers_go_back_and_zoom() {
 }
 
 #[test]
+fn zooming_holds_what_is_under_the_fingers() {
+    let (mut d, _, _) = open("/dalej");
+    let rows: String = (0..60).map(|i| format!("<p id=r{i}>Row {i} {}", "with words that wrap in a narrow window ".repeat(5))).collect();
+    run(&mut d, &format!("open data:text/html,<!doctype html><body>{rows}\nwheel 700 400 300\nwait"));
+    let row = (0..60).map(|i| format!("r{i}")).find(|r| d.browser.locate(r).is_some_and(|at| (at.1 - 300.0).abs() < 30.0)).unwrap();
+    let at = d.browser.locate(&row).unwrap();
+    let height = d.browser.page().unwrap().height();
+    run(&mut d, &format!("move {} {}\npinch -60 6", at.0, at.1));
+    assert_eq!((d.browser.tab().zoom, d.browser.page().unwrap().height()), (1.0, height), "the layout waits for the fingers");
+    assert!(d.browser.wake_at().is_some());
+    for dy in ["0", "150", "-70"] {
+        run(&mut d, &format!("pinch {dy}"));
+        let now = d.browser.locate(&row).unwrap();
+        // The middle of a paragraph with another number of lines is not exactly the middle of the line that is held.
+        assert!((now.1 - at.1).abs() < 25.0, "pinch {dy}: {at:?} is now at {now:?}, zoom {}", d.browser.tab().zoom);
+    }
+    run(&mut d, "pinch 500");
+    assert_eq!(d.browser.tab().zoom, 0.3);
+    run(&mut d, "key Ctrl+0\npinch -8");
+    assert!(d.browser.tab().zoom == 1.03 && d.browser.locate("zoom").is_some(), "the bar tells about every size but the usual one");
+}
+
+#[test]
 fn a_page_that_fails_offers_a_way_out() {
     let (mut d, base, _) = open("/dalej");
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
@@ -993,7 +1180,7 @@ fn waiting_for_a_sheet_draws_nothing() {
     let (mut d, _, _) = open("/dalej");
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let page = format!("data:text/html,<!doctype html><link rel=stylesheet href=http://{}/a.css><p>text<script>1</script>", silent.local_addr().unwrap());
-    d.browser.open(ui::address(&page).unwrap().into());
+    d.browser.open(ui::address(&page, ui::ENGINES[0].1).unwrap().into());
     let mut drawn = 0;
     for _ in 0..200 {
         d.browser.tick(Instant::now());

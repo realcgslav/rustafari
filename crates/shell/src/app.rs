@@ -49,8 +49,10 @@ pub fn run(start: Option<&str>) {
         let _ = proxy.send_event(());
     }), Dirs::own());
     browser.recolor(system::dark());
-    if let Some(u) = start.and_then(ui::address) {
+    if let Some(u) = start.and_then(|s| ui::address(s, browser.engine())) {
         browser.open(u.into());
+    } else {
+        browser.restore();
     }
     let mut app = App { browser, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None };
     if let Err(e) = events.run_app(&mut app) {

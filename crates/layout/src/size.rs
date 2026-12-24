@@ -487,13 +487,15 @@ impl Layout<'_> {
         if self.squeezes(id) && (percent(&s.width) || percent(&s.max_width)) {
             min = 0.0;
         }
+        // `fit-content` takes the room there is, so as a limit it changes neither the smallest nor the largest size.
         let limit = |this: &mut Self, z: &Size| match z {
-            Size::MinContent => Some(this.intrinsic(id).0),
-            Size::MaxContent | Size::FitContent => Some(this.intrinsic(id).1),
-            z => fixed(this, z),
+            Size::MinContent => Some((this.intrinsic(id).0, this.intrinsic(id).0)),
+            Size::MaxContent => Some((this.intrinsic(id).1, this.intrinsic(id).1)),
+            Size::FitContent => Some(this.intrinsic(id)),
+            z => fixed(this, z).map(|v| (v, v)),
         };
         if let Some(m) = limit(self, &s.max_width) {
-            (min, max) = (min.min(m), max.min(m));
+            (min, max) = (min.min(m.0), max.min(m.1));
         }
         // Procent w najmniejszej szerokości liczy się tu od zera, a nie znosi jej całej.
         let floor = match &s.min_width {
@@ -501,7 +503,7 @@ impl Layout<'_> {
             z => z.clone(),
         };
         if let Some(m) = limit(self, &floor) {
-            (min, max) = (min.max(m), max.max(m));
+            (min, max) = (min.max(m.0), max.max(m.1));
         }
         if self.tree.boxes[id].kind == Kind::Table && s.table_fixed && percent(&s.width) {
             // Stałe kolumny zajmą tyle miejsca, ile dostaną.

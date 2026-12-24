@@ -96,7 +96,7 @@ impl Browser {
         if self.page().is_some() {
             items.extend([line(), press("Find on this page", "Ctrl+F"), press("Zoom in", "Ctrl++"), press("Zoom out", "Ctrl+-"), press("Actual size", "Ctrl+0")]);
         }
-        items.extend([line(), press("Full screen", "F11"), press("Close window", "Ctrl+Q")]);
+        items.extend([line(), press("Settings", "Ctrl+,"), press("Full screen", "F11"), press("Close window", "Ctrl+Q")]);
         self.open_menu(items, (self.size.0, self.top() + 4.0));
     }
 
@@ -131,7 +131,7 @@ impl Browser {
         }
         if !text.trim().is_empty() {
             items.push(press("Copy", "Ctrl+C"));
-            items.extend(ui::search(&text).map(|u| (format!("Search for “{}”", brief(&text)), Do::Open(u, true))));
+            items.extend(ui::search(&text, self.engine()).map(|u| (format!("Search for “{}”", brief(&text)), Do::Open(u, true))));
             items.push(line());
         }
         if self.can_go(-1) {

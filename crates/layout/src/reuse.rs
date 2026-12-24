@@ -157,7 +157,7 @@ pub(crate) fn join(tree: &mut Tree, was: Id, start: Id, changes: Option<&Changes
     if tree.odd.elusive {
         let parents = tree.parents();
         for i in 0..start {
-            if tree.boxes[i].key != 0 && elusive(&tree.boxes[i].style) {
+            if elusive(&tree.boxes[i].style) {
                 let up = |&i: &Id| Some(parents[i]).filter(|&p| p != i);
                 std::iter::successors(Some(i), up).for_each(|i| tree.boxes[i].key = 0);
             }
@@ -251,8 +251,9 @@ impl Join<'_> {
             new.shift = old.shift;
         }
         (a.style, a.widget, a.marker, a.alone) = (style, widget, marker, alone);
-        if let Some(c) = self.tree.counts.remove(&to) {
-            self.tree.counts.insert(from, c);
+        match self.tree.counts.remove(&to) {
+            Some(c) => drop(self.tree.counts.insert(from, c)),
+            None => drop(self.tree.counts.remove(&from)),
         }
         for i in 0..self.tree.boxes[from].children.len() {
             self.adopt(self.tree.boxes[from].children[i], self.tree.boxes[to].children[i]);

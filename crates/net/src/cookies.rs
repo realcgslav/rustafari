@@ -194,6 +194,10 @@ impl Jar {
         Some(Changes { wiped, keys, lines })
     }
 
+    pub fn sites(&mut self) -> usize {
+        self.open().list.iter().map(Cookie::site).collect::<HashSet<_>>().len()
+    }
+
     pub fn is_changed(&self) -> bool {
         self.wiped || !self.dirty.is_empty()
     }

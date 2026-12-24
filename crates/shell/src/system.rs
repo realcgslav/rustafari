@@ -1,4 +1,4 @@
-//! Rzeczy zależne od systemu operacyjnego.
+//! Things that depend on the operating system.
 
 use std::{
     fs::OpenOptions,
@@ -6,8 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Ogranicza alokator do dwóch obszarów pamięci. Domyślnie każdy wątek dostaje własny,
-/// a dziury w nich zostają po zamknięciu strony. Trzeba wywołać przed startem wątków.
+/// Limits the allocator to two arenas. By default every thread gets its own,
+/// and their holes stay after a page is closed. It has to be called before any thread starts.
 pub fn limit_arenas() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -15,19 +15,19 @@ pub fn limit_arenas() {
             fn mallopt(param: i32, value: i32) -> i32;
         }
         const M_ARENA_MAX: i32 = -8;
-        // SAFETY: funkcja z glibc, wywołana zanim powstaną inne wątki.
+        // SAFETY: a glibc function, called before there are any other threads.
         unsafe { mallopt(M_ARENA_MAX, 2) };
     }
 }
 
-/// Oddaje systemowi wolną pamięć, którą alokator trzyma na zapas.
+/// Returns to the system the free memory that the allocator keeps in reserve.
 pub fn trim_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         unsafe extern "C" {
             fn malloc_trim(pad: usize) -> i32;
         }
-        // SAFETY: funkcja z glibc bez wymagań wstępnych, bezpieczna przy wielu wątkach.
+        // SAFETY: a glibc function without preconditions, safe with many threads.
         unsafe { malloc_trim(0) };
     }
 }
@@ -54,13 +54,13 @@ pub fn calm() -> bool {
     false
 }
 
-/// Pamięć procesu (PSS) w kilobajtach.
+/// Memory of the process (PSS) in kilobytes.
 pub fn memory() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
     s.lines().find_map(|l| l.strip_prefix("Pss:"))?.trim().trim_end_matches(" kB").parse().ok()
 }
 
-/// Czas procesora zużyty przez cały program, w sekundach.
+/// Processor time used by the whole program, in seconds.
 pub fn cpu() -> Option<f32> {
     let tasks = std::fs::read_dir("/proc/self/task").ok()?;
     let spent = |t: std::fs::DirEntry| std::fs::read_to_string(t.path().join("schedstat")).ok()?.split(' ').next()?.parse::<u64>().ok();

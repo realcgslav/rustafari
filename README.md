@@ -85,34 +85,34 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 *The set: CSS 2, flexbox, tables and part of grid. Since 24 December every pixel has to match; before that 40 pixels could differ. Tests that need JavaScript (509) and blank images (15–17) don't count. The same engine draws the reference, so this is not a comparison with Chrome.*
 
-Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 89.8%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting and text work), still ahead. The browsers' own results have no such rule at all.
+Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 90.0%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting and text work), still ahead. The browsers' own results have no such rule at all.
 
-An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `css-pseudo` and `css-inline`. 3568 tests that we pass fail in Chrome or Firefox, and 693 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind Chrome in `css-pseudo` and `css-inline`, though ahead of Firefox in both. 3577 tests that we pass fail in Chrome or Firefox, and 666 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **All of CSS** | 24,466 | **89.8%** | 86.9% | 81.2% |
+| **All of CSS** | 24,466 | **90.0%** | 86.9% | 81.2% |
 | `CSS2` | 6,308 | 97.5% | 97.9% | 97.7% |
 | `css-grid` | 1,856 | **89.4%** | 52.7% | 51.1% |
-| `css-text` | 1,585 | **80.8%** | 80.4% | 75.6% |
-| `css-break` | 1,236 | 85.0% | 85.4% | 50.2% |
+| `css-text` | 1,585 | **80.7%** | 80.4% | 75.6% |
+| `css-break` | 1,236 | 85.1% | 85.4% | 50.2% |
 | `css-writing-modes` | 1,173 | 97.8% | 96.6% | 97.8% |
 | `css-flexbox` | 1,030 | 92.4% | 98.9% | 92.0% |
-| `css-ui` | 965 | 91.9% | 98.2% | 95.9% |
-| `css-transforms` | 798 | 96.4% | 99.0% | 98.7% |
-| `css-overflow` | 773 | **77.1%** | 56.3% | 41.1% |
+| `css-ui` | 965 | 90.8% | 98.2% | 95.9% |
+| `css-transforms` | 798 | 96.6% | 99.0% | 98.7% |
+| `css-overflow` | 773 | **77.2%** | 56.3% | 41.1% |
 | `css-sizing` | 618 | 84.5% | 89.6% | 79.0% |
 | `css-backgrounds` | 584 | 94.2% | 82.4% | 94.3% |
 | `css-gaps` | 583 | **91.1%** | 61.6% | 8.1% |
 | `css-images` | 497 | **88.3%** | 79.5% | 86.1% |
 | `css-multicol` | 474 | 96.8% | 97.9% | 81.9% |
-| `css-counter-styles` | 423 | **89.6%** | 64.3% | 61.9% |
+| `css-counter-styles` | 423 | **93.1%** | 64.3% | 61.9% |
 | `css-masking` | 419 | 88.8% | 88.8% | 89.7% |
 | `css-fonts` | 390 | 76.2% | 84.4% | 86.9% |
 | `filter-effects` | 409 | 90.2% | 91.0% | 82.4% |
 | `css-text-decor` | 339 | **92.3%** | 76.1% | 85.8% |
 | `css-color` | 321 | **94.4%** | 92.5% | 91.9% |
-| `css-pseudo` | 281 | 62.6% | 90.0% | 70.1% |
+| `css-pseudo` | 281 | 72.6% | 90.0% | 70.1% |
 | `css-position` | 268 | 92.5% | 98.9% | 78.0% |
 | `css-shapes` | 245 | **98.0%** | 97.6% | 90.6% |
 | `css-inline` | 196 | 66.8% | 85.2% | 58.2% |
@@ -148,8 +148,8 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Networking:** our own HTTP/2 and HTTP/1.1 client with TLS, redirects, gzip and brotli, and an in-memory cache. Leaving a page cancels its downloads, and one slow server doesn't hold up images from others. Persistent cookies are kept on disk, readable only by their owner; session cookies go away when the program closes, and third-party ones are blocked. We introduce ourselves to sites as `Rustafari` and don't pretend to be Chrome. The one exception is Google Fonts, which otherwise sends much larger files.
 - **Forms:** every HTML control, with the sizes and looks of Chromium, submitted with GET and POST, including files. Dates have a calendar, colours have a picker and sliders can be dragged.
 - **Images:** PNG, JPEG, GIF, WebP, BMP, ICO and SVG, with file selection through `<picture>`, `srcset` and `sizes`. Pixels are decoded only near the window and only at the size needed.
-- **Interaction:** `:hover`, `:focus` and `:active`, text selection, the clipboard, scrollable areas, `position: sticky`. On a touchpad the page speeds up with the fingers and keeps rolling after they lift.
-- **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.5% of the test262 tests we run. It runs lodash, prettier and the TypeScript compiler, among others.
+- **Interaction:** `:hover`, `:focus` and `:active`, text selection in the page's own colours (`::selection`), highlights from scripts (`CSS.highlights`), links to words on a page (`#:~:text=`), the clipboard, scrollable areas, `position: sticky`. On a touchpad the page speeds up with the fingers and keeps rolling after they lift.
+- **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.9% of the test262 tests we run. It runs lodash, prettier and the TypeScript compiler, among others.
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
@@ -163,11 +163,12 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 
 - a settings page and rounded window corners
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
-- YouTube: it shows only the skeleton of the page
+- video playback. YouTube now shows its home page and the page of a video, but the video doesn't play, and that page keeps one core busy for more than 12 seconds
+- typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
-- in scripts: WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
+- in scripts: Web Workers (so there is no map on OpenStreetMap), streams made by scripts (`new ReadableStream`), WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
-- styling `::selection` and `::highlight`
+- shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
 - scroll-driven animations
 - filters, animations and `foreignObject` in SVG
@@ -211,12 +212,13 @@ What a person waits for is a different question from a finished screenshot, so t
 
 | Public test | Status |
 |---|---|
-| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 89.8% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
+| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 90.0% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
-| [test262](https://test262.fyi), the JavaScript language | 44,304 of 54,111 (81.9%), or 99.5% without the skipped ones. Most of those are `Temporal`, which we don't have |
-| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window. Not yet compared with Chrome and Firefox |
-| [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | not run yet |
-| JavaScript microbenchmarks, interpreter only | losing: 754 ms against 462 ms for V8 without its JIT. With the JIT the gap will be larger |
+| [test262](https://test262.fyi), the JavaScript language | 44,496 of 54,111 (82.2%), or 99.9% without the skipped ones. Most of those are `Temporal`, which we don't have |
+| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window, before the latest work on the engine. Not yet compared with Chrome and Firefox |
+| [JetStream 3](https://browserbench.org/JetStream/), JavaScript tests only | losing: 21.2, against 31.7 for V8 without its JIT and 117.3 with it. All 62 tests run, in a third of the memory V8 takes. The tests with WebAssembly don't run. Our own shell comparison with 5 iterations, not an official score |
+| [MotionMark](https://browserbench.org/MotionMark/) | not run yet |
+| JavaScript microbenchmarks, interpreter only | losing: 721 ms against 589 ms for V8 without its JIT and 138 ms with it, on the same computer |
 
 ## Early measurements
 
@@ -224,7 +226,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 28.1 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 28.4 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |

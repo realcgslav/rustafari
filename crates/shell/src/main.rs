@@ -7,6 +7,7 @@ mod drive;
 mod menu;
 mod pick;
 mod popup;
+mod settings;
 mod shot;
 mod store;
 mod system;

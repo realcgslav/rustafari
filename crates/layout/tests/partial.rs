@@ -1,6 +1,6 @@
 //! Po przeliczeniu fragmentu strona musi wyglądać tak samo jak po ułożeniu jej od nowa.
 
-use rf_css::{Cascade, Sheet, State};
+use rf_css::{Cascade, Sheet, State, selector::stir::HOVER};
 use rf_dom::{Document, NodeId};
 use rf_layout::{Changes, difference, layout};
 use rf_text::Fonts;
@@ -31,8 +31,8 @@ fn hover(css: &str, body: &str) -> Option<usize> {
         // Tam i z powrotem, bo druga zmiana trafia już na podmienione pudełka.
         for (from, to) in [(off, on), (on, off), (off, on)] {
             let touched: Vec<NodeId> = [x].into_iter().chain(doc.ancestors(x)).collect();
-            let (a, b) = (c.dynamic_hits(&doc, &touched, &from), c.dynamic_hits(&doc, &touched, &to));
-            let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.1).collect();
+            let (a, b) = (c.dynamic_hits(HOVER, &doc, &touched, &from), c.dynamic_hits(HOVER, &doc, &touched, &to));
+            let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.2).collect();
             let mut look = |c: &mut Cascade, old| layout(&doc, c, &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0), old).unwrap();
             let changes = Changes { nodes: nodes.into_iter().collect(), ..Changes::default() };
             tree = look(&mut c, Some((tree, Some(&changes))));

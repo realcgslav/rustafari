@@ -1,8 +1,7 @@
-//! Strefy czasowe: odczyt plików TZif i reguł POSIX z ich końcówki.
+//! Time zones: reading TZif files and the POSIX rules at their end.
 //!
-//! Na Linuksie dane pochodzą z `/usr/share/zoneinfo`. Tam, gdzie ich nie ma
-//! (Windows), gospodarz może je podać przez [`crate::Vm::set_time_zone`];
-//! bez nich czas lokalny to UTC.
+//! On Linux the data come from `/usr/share/zoneinfo`. Where there are none (Windows) the host can give them with
+//! [`crate::Vm::set_time_zone`]; without them local time is UTC.
 
 #[derive(Clone, Debug, PartialEq)]
 struct Kind {
@@ -12,9 +11,9 @@ struct Kind {
 }
 #[derive(Clone, Copy, Debug)]
 enum Day {
-    /// Miesiąc, tydzień (5 to ostatni), dzień tygodnia.
+    /// Month, week (5 is the last one), day of the week.
     Month(i64, i64, i64),
-    /// Numer dnia 1..365 bez 29 lutego.
+    /// Number of the day, 1..365, without February 29.
     Julian(i64),
     Zero(i64),
 }
@@ -26,7 +25,7 @@ struct Rule {
 #[derive(Debug)]
 pub struct Zone {
     pub name: String,
-    /// Chwila zmiany (sekundy UTC) i rodzaj czasu, który wtedy zaczyna obowiązywać.
+    /// The moment of a change (seconds of UTC) and the kind of time that begins then.
     trans: Vec<(i64, usize)>,
     kinds: Vec<Kind>,
     rule: Option<Rule>,
@@ -41,7 +40,7 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
-/// Rok, miesiąc 1..12 i dzień.
+/// Year, month 1..12 and day.
 pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;
     let era = z.div_euclid(146097);
@@ -57,7 +56,7 @@ fn leap(y: i64) -> bool {
 }
 
 impl Day {
-    /// Dzień od 1970-01-01 w roku `y`.
+    /// The day since 1970-01-01 in the year `y`.
     fn at(self, y: i64) -> i64 {
         let jan = days_from_civil(y, 1, 1);
         match self {
@@ -158,6 +157,26 @@ impl Rule {
     }
 }
 
+/// Names of the zones that the system knows, sorted; `old` adds the other names of the same zones.
+pub fn names(old: bool) -> Vec<String> {
+    let data = std::fs::read_to_string("/usr/share/zoneinfo/tzdata.zi").unwrap_or_default();
+    // `Z name rules…` and `L target name`.
+    let mut out: Vec<String> = data
+        .lines()
+        // The names of UTC, which goes in on its own.
+        .filter(|l| old || !["Z Etc/UTC ", "Z Etc/GMT "].iter().any(|z| l.starts_with(z)))
+        .filter_map(|l| match l.split_once(' ')? {
+            ("Z", l) => l.split(' ').next(),
+            ("L", l) if old => l.split(' ').nth(1),
+            _ => None,
+        })
+        .map(String::from)
+        .collect();
+    out.push("UTC".into());
+    out.sort();
+    out.dedup();
+    out
+}
 impl Zone {
     pub fn utc() -> Zone {
         Zone {
@@ -167,7 +186,7 @@ impl Zone {
             rule: None,
         }
     }
-    /// Stałe przesunięcie w minutach, np. dla `+02:00`.
+    /// A constant offset in minutes, for example for `+02:00`.
     pub fn fixed(name: String, minutes: i32) -> Zone {
         let kinds = vec![Kind { offset: minutes * 60, dst: false, abbr: name.clone() }];
         Zone { name, trans: Vec::new(), kinds, rule: None }
@@ -223,7 +242,7 @@ impl Zone {
         let rule = if w == 8 { Posix(&foot[..n]).rule() } else { None };
         Some(Zone { name: name.into(), trans, kinds, rule })
     }
-    /// Strefa o nazwie IANA z danych systemu.
+    /// The zone with an IANA name, from the data of the system.
     pub fn load(name: &str) -> Option<Zone> {
         let ok = |c: char| c.is_ascii_alphanumeric() || "_+-/".contains(c);
         if name.is_empty() || name.len() > 64 || !name.chars().all(ok) || name.starts_with('/') {
@@ -232,7 +251,7 @@ impl Zone {
         let data = std::fs::read(std::path::Path::new("/usr/share/zoneinfo").join(name)).ok()?;
         Zone::parse(name, &data)
     }
-    /// Strefa ustawiona w systemie.
+    /// The zone set in the system.
     pub fn local() -> Zone {
         if let Ok(tz) = std::env::var("TZ")
             && let Some(z) = Zone::load(tz.trim_start_matches(':'))
@@ -258,17 +277,17 @@ impl Zone {
             i => &self.kinds[self.trans[i - 1].1],
         }
     }
-    /// Przesunięcie względem UTC w milisekundach dla chwili `t` (ms).
+    /// Offset from UTC in milliseconds at the moment `t` (ms).
     pub fn offset(&self, t: f64) -> f64 {
         self.kind((t / 1000.0).floor() as i64).offset as f64 * 1000.0
     }
-    /// Skrót nazwy i czy to czas letni.
+    /// The short name and whether it is summer time.
     pub fn label(&self, t: f64) -> (&str, bool) {
         let k = self.kind((t / 1000.0).floor() as i64);
         (&k.abbr, k.dst)
     }
-    /// Czas lokalny (ms) na UTC. Godzina podwójna to wcześniejsza z dwóch, a
-    /// nieistniejąca liczy się według czasu sprzed zmiany.
+    /// Local time (ms) to UTC. Of an hour that comes twice the earlier one counts, and one that doesn't exist counts
+    /// by the time before the change.
     pub fn to_utc(&self, local: f64) -> f64 {
         const DAY: f64 = 86_400_000.0;
         let before = self.offset(local - DAY);

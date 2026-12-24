@@ -5,7 +5,7 @@ use crate::{
     host::Change,
     mutate,
     net,
-    world::{R, World, world, wrap},
+    world::{R, Stage, World, world, wrap},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns};
 use rf_html::Parser;
@@ -131,9 +131,13 @@ fn grown(vm: &mut Vm) -> R<()> {
     let from = w.scripts.borrow().fresh;
     let to = w.doc(|d| d.slots_used());
     w.scripts.borrow_mut().fresh = to;
-    let growth = parse(&w, |p| std::mem::take(&mut p.growth)).unwrap_or_default();
+    let mut growth = parse(&w, |p| std::mem::take(&mut p.growth)).unwrap_or_default();
     if growth.disturbed || growth.content {
-        w.changed(if growth.disturbed { Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT } } else { Change::Grown });
+        // What is new itself has no layout yet.
+        growth.places.retain(|n| n.index() < from);
+        growth.places.sort_unstable_by_key(|n| n.index());
+        growth.places.dedup();
+        w.changed(if growth.disturbed { Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT } } else { Change::Grown(&growth.places) });
     } else {
         for node in growth.hidden {
             if let Some(parent) = w.doc(|d| d.parent(node)) {
@@ -215,7 +219,9 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
         }
         w.scripts.borrow_mut().content_loaded = true;
         let doc = wrap(vm, NodeId::ROOT);
+        w.reach(Stage::ContentStart);
         events::fire_simple(vm, doc, "DOMContentLoaded", true)?;
+        w.reach(Stage::ContentEnd);
         return Ok(true);
     }
     if w.ready.get() == "interactive" {
@@ -228,7 +234,9 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
         }
         ready(vm, "complete")?;
         let g = vm.global().into();
+        w.reach(Stage::LoadStart);
         events::fire_simple(vm, g, "load", false)?;
+        w.reach(Stage::LoadEnd);
         events::fire(vm, g, "PageTransitionEvent", "pageshow", (false, false, false), &[])?;
         return Ok(true);
     }
@@ -239,6 +247,7 @@ fn ready(vm: &mut Vm, state: &'static str) -> R<()> {
     let w = world(vm);
     trace(None, || format!("{} {state}", if w.host.borrow().frame().is_some_and(|f| f.parent().is_some()) { "frame" } else { "document" }));
     w.ready.set(state);
+    w.reach(if state == "complete" { Stage::Complete } else { Stage::Interactive });
     let doc = wrap(vm, NodeId::ROOT);
     events::fire_simple(vm, doc, "readystatechange", false).map(drop)
 }

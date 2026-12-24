@@ -8,7 +8,7 @@ use crate::{
     has::Anchors,
     lexer::{Lexer, Token},
     motion, picture,
-    selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via},
+    selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via, stir},
     sheet::{self, Kind, Sheet, Test},
     style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Continue, Display, FlexDirection, FlexWrap, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
@@ -22,8 +22,8 @@ use std::{
     rc::Rc,
 };
 
-#[derive(Clone, Copy, PartialEq)]
-struct Entry {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Entry {
     /// Miejsce arkusza w jego zasięgu.
     sheet: u32,
     rule: u32,
@@ -41,8 +41,8 @@ struct Index {
 }
 
 impl Index {
-    fn add(&mut self, sel: &Selector, entry: Entry) {
-        for key in sel.keys() {
+    fn add(&mut self, keys: Vec<Key>, entry: Entry) {
+        for key in keys {
             let (map, name) = match key {
                 Key::Id(n) => (&mut self.id, n),
                 Key::Class(n) => (&mut self.class, n),
@@ -78,9 +78,12 @@ struct Scope {
     layer_rank: Vec<Vec<u32>>,
     /// Osobno dla elementów i dla każdego pseudoelementu, bo tych reguł jest niewiele.
     index: FastMap<(Via, Option<Pseudo>), Index>,
-    /// Selektory zależne od stanu, np. z `:hover`. Zwykle jest ich niewiele.
-    dynamic: Vec<(Via, Entry)>,
+    /// Selectors that depend on each kind of state in [`stir::ALL`], by the elements whose state they see. GitHub has thousands.
+    dynamic: [Index; stir::ALL.len()],
 }
+
+/// A selector that depends on state, with the scope it lies in, and an element it matches.
+pub type StateHit = (usize, Entry, NodeId);
 
 /// Zasięg arkuszy przeglądarki, który obejmuje każde drzewo.
 const BROWSER: usize = 0;
@@ -436,7 +439,7 @@ impl Cascade {
 
     fn scope(&mut self, sheets: Vec<Rc<Sheet>>) -> usize {
         self.names = None;
-        let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Vec::new() };
+        let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Default::default() };
         self.named.extend(defined(&sheets, Kind::Features, self.viewport).into_iter().flat_map(|(families, body)| font::feature_values(families, body)));
         self.palettes.extend(defined(&sheets, Kind::Palette, self.viewport).into_iter().filter_map(|(name, body)| font::palette_values(name, body)));
         for (si, sheet) in sheets.iter().enumerate() {
@@ -449,9 +452,9 @@ impl Cascade {
                 }
                 for (i, sel) in rule.selectors.iter().enumerate() {
                     let entry = Entry { sheet: si as u32, rule: ri as u32, selector: i as u32 };
-                    scope.index.entry((sel.via(), sel.pseudo)).or_default().add(sel, entry);
-                    if sel.is_dynamic() {
-                        scope.dynamic.push((sel.via(), entry));
+                    scope.index.entry((sel.via(), sel.pseudo)).or_default().add(sel.keys(), entry);
+                    for (index, on) in scope.dynamic.iter_mut().zip(stir::ALL).filter(|(_, on)| sel.stirs() & on != 0) {
+                        index.add(sel.dynamic_keys(on), entry);
                     }
                 }
             }
@@ -478,32 +481,37 @@ impl Cascade {
         }
     }
 
-    /// Trafienia selektorów zależnych od stanu w zasięgu elementów `touched`. Różnica trafień sprzed zmiany
-    /// i po niej mówi dokładnie, które elementy zmieniły reguły, więc resztą strony nie trzeba się zajmować.
-    pub fn dynamic_hits(&self, doc: &Document, touched: &[NodeId], state: &State) -> Vec<(u32, NodeId)> {
+    /// Matches of the selectors that depend on state of the kind `on`, within reach of the elements `touched`. The difference between
+    /// the matches before a change and after it says exactly which elements got other rules, so the rest of the page needs no attention.
+    pub fn dynamic_hits(&self, on: u8, doc: &Document, touched: &[NodeId], state: &State) -> Vec<StateHit> {
         let mut out = Vec::new();
-        let all = self.scopes.iter().enumerate().flat_map(|(s, scope)| scope.dynamic.iter().map(move |(via, e)| (s, *via, scope.sheets[e.sheet as usize], e)));
-        for (i, (scope, via, sheet, e)) in all.enumerate() {
-            let sel = &self.sheets[sheet as usize].rules[e.rule as usize].selectors[e.selector as usize];
-            let mut test = |n: NodeId| {
-                if doc.element_name(n).is_some() && (scope == BROWSER || self.scope_of(doc, n, via) == Some(scope)) && sel.matches(doc, n, state) {
-                    out.push((i as u32, n));
-                }
-            };
-            for &n in touched {
-                match sel.reach(doc, n, state) {
-                    None => {}
-                    Some(Reach::Own) => test(n),
-                    Some(Reach::Descendants) => doc.all_descendants(n).for_each(&mut test),
-                    Some(Reach::Siblings) => doc.all_descendants(doc.parent(n).unwrap_or(n)).for_each(&mut test),
-                    Some(Reach::Document | Reach::Anchor) => {
-                        doc.all_descendants(NodeId::ROOT).for_each(&mut test);
-                        break;
+        for (at, scope) in self.scopes.iter().enumerate() {
+            // Where each selector has been looked for with everything inside. Ancestors come one after another, so their insides repeat.
+            let mut searched: Vec<(Entry, NodeId)> = Vec::new();
+            let index = &scope.dynamic[on.trailing_zeros() as usize];
+            for (&n, e) in touched.iter().flat_map(|n| index.candidates(doc, *n).map(move |e| (n, e))) {
+                let sel = &self.sheets[scope.sheets[e.sheet as usize] as usize].rules[e.rule as usize].selectors[e.selector as usize];
+                let Some(reach) = sel.reach(on, doc, n, state) else { continue };
+                let root = match reach {
+                    Reach::Own | Reach::Descendants => n,
+                    Reach::Siblings => doc.parent(n).unwrap_or(n),
+                    Reach::Document | Reach::Anchor => NodeId::ROOT,
+                };
+                let via = sel.via();
+                let test = |n: NodeId| {
+                    if doc.element_name(n).is_some() && (at == BROWSER || self.scope_of(doc, n, via) == Some(at)) && sel.matches(doc, n, state) {
+                        out.push((at, *e, n));
                     }
+                };
+                if reach == Reach::Own {
+                    [n].into_iter().for_each(test);
+                } else if !std::iter::successors(Some(root), |&r| doc.parent(r).or_else(|| doc.host(r))).any(|r| searched.contains(&(*e, r))) {
+                    searched.push((*e, root));
+                    doc.all_descendants(root).for_each(test);
                 }
             }
         }
-        out.sort_unstable_by_key(|h| (h.0, h.1.index()));
+        out.sort_unstable_by_key(|h| (h.0, h.1, h.2.index()));
         out.dedup();
         out
     }
@@ -579,7 +587,7 @@ impl Cascade {
             let (roots, keys): (HashSet<NodeId>, HashSet<&Word>) = changed.iter().filter(|c| (c.1.0 == PLACE) == only_children).map(|c| (c.0, &c.1)).unzip();
             let mut index = Index::default();
             for e in keys.into_iter().filter_map(|k| names.beyond.get(k)).flatten() {
-                index.add(sel(e), *e);
+                index.add(sel(e).keys(), *e);
             }
             let fits = |n: &NodeId| doc.element_name(*n).is_some() && index.candidates(doc, *n).any(|e| sel(e).may_end_at(doc, *n));
             if only_children {
@@ -851,21 +859,21 @@ impl Cascade {
         style
     }
 
-    /// Styl `::before` i podobnych. `None`, gdy żadna reguła ich nie dotyczy.
-    pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
-        // Większość stron nie zna większości pseudoelementów.
-        if self.knows(pseudo) { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
-    }
-
-    /// Whether the page has any rule for such pseudo-elements.
+    /// Whether any rule is about this pseudo-element. Most pages don't use most of them.
     pub fn knows(&self, pseudo: Pseudo) -> bool {
         self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))))
+    }
+
+    /// The style of `::before` and the like. `None` when no rule is about them.
+    pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
+        if self.knows(pseudo) { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
     }
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
         let parent = parent.unwrap_or(&self.root).clone();
         let still = |c: &Cascade, s: &Rc<Style>| c.motion.as_ref().is_none_or(|m| m.borrow_mut().rests(&(n, None), s));
-        let bit = pseudo.map_or(0, |p| 1 << p as u8);
+        // An element without one highlight may have another.
+        let bit = pseudo.filter(|p| *p != Pseudo::Highlight).map_or(0, |p| 1 << p as u8);
         // A parent with a new style often passes on the same values, and a flexible box always has a style of its own.
         if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| pseudo.is_none() && !Rc::ptr_eq(&k.parent, &parent) && !k.needs.parent && k.parent.passes_same(&parent)) {
             k.parent = parent.clone();
@@ -885,6 +893,10 @@ impl Cascade {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             Some(Pseudo::Marker | Pseudo::BeforeMarker | Pseudo::AfterMarker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
+            Some(p @ (Pseudo::Selection | Pseudo::TargetText)) => {
+                let Color { r, g, b, a } = p.back();
+                (format!("background-color:#{r:02x}{g:02x}{b:02x}{a:02x}").into(), "")
+            }
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };

@@ -1,11 +1,11 @@
 //! Skąd dokąd sięga linia z `text-decoration` w każdym wierszu.
 
 use crate::list::Builder;
-use rf_css::{Len, style::{LineStyle, SkipSpaces}};
-use rf_layout::{Frag, Id, Kind};
+use rf_css::{Len, Style, style::{LineStyle, SkipSpaces}};
+use rf_layout::{Frag, Id, Kind, Tree};
 use std::collections::HashMap;
 
-type Span = (f32, f32);
+pub(crate) type Span = (f32, f32);
 /// Wiersz: pudełko z tekstem i numer.
 type Row = (Id, usize);
 
@@ -29,6 +29,21 @@ const NONE: Span = (f32::INFINITY, f32::NEG_INFINITY);
 
 fn join(a: Span, b: Span) -> Span {
     (a.0.min(b.0), a.1.max(b.1))
+}
+
+/// Whether a piece of text starts or ends with a space.
+fn spaced(tree: &Tree, f: &Frag) -> bool {
+    let Frag::Text { owner, runs, .. } = f else { return false };
+    let Kind::Text(src) = &tree.boxes[*owner].kind else { return false };
+    let space = |g: Option<&rf_text::Glyph>| g.and_then(|g| src.get(g.cluster as usize..)?.chars().next()).is_some_and(char::is_whitespace);
+    space(runs.first().and_then(|r| r.glyphs.first())) || space(runs.last().and_then(|r| r.glyphs.last()))
+}
+
+/// A plain underline lies exactly under its text, whatever else is in the row.
+pub(crate) fn plain(tree: &Tree, s: &Style, f: &Frag) -> Option<Span> {
+    let Frag::Text { x, w, .. } = f else { return None };
+    let straight = matches!(s.decoration_style, LineStyle::Solid | LineStyle::Double) && s.rare.decoration_inset == Some((Len::ZERO, Len::ZERO));
+    (straight && s.rare.skip_spaces != SkipSpaces::All && !spaced(tree, f)).then_some((*x, x + w))
 }
 
 impl Builder<'_> {
@@ -60,14 +75,6 @@ impl Builder<'_> {
         out
     }
 
-    /// Czy kawałek tekstu zaczyna się albo kończy odstępem.
-    fn spaced(&self, f: &Frag) -> bool {
-        let Frag::Text { owner, runs, .. } = f else { return false };
-        let Kind::Text(src) = &self.tree.boxes[*owner].kind else { return false };
-        let space = |g: Option<&rf_text::Glyph>| g.and_then(|g| src.get(g.cluster as usize..)?.chars().next()).is_some_and(char::is_whitespace);
-        space(runs.first().and_then(|r| r.glyphs.first())) || space(runs.last().and_then(|r| r.glyphs.last()))
-    }
-
     /// Tekst elementu `id` w wierszu i zakres po pominięciu odstępów na krańcach wiersza.
     fn text_span(&self, id: Id, (holder, line): Row) -> (Span, Span) {
         let frags = &self.tree.boxes[holder].lines[line].frags;
@@ -80,7 +87,7 @@ impl Builder<'_> {
             // Odstępy między słowami omija dopiero malowanie.
             SkipSpaces::All => (true, true),
         };
-        if !(left || right) || !frags.iter().filter(mine).any(|f| self.spaced(f)) {
+        if !(left || right) || !frags.iter().filter(mine).any(|f| spaced(self.tree, f)) {
             return (text, text);
         }
         let ink = frags.iter().fold(NONE, |a, f| match f {
@@ -149,10 +156,8 @@ impl Builder<'_> {
         let f = &tree.boxes[holder].lines[line].frags[frag];
         let Frag::Text { x, w, .. } = f else { return Default::default() };
         let s = &tree.boxes[id].style;
-        // Zwykłe podkreślenie leży dokładnie pod swoim tekstem i nie zależy od reszty wiersza.
-        let plain = matches!(s.decoration_style, LineStyle::Solid | LineStyle::Double) && s.rare.decoration_inset == Some((Len::ZERO, Len::ZERO));
-        if plain && s.rare.skip_spaces != SkipSpaces::All && !self.spaced(f) {
-            return (vec![(*x, x + w)], (*x, x + w));
+        if let Some(own) = plain(tree, s, f) {
+            return (vec![own], own);
         }
         let r = self.reach(id, (holder, line));
         let from = if *x <= r.text.0 { f32::NEG_INFINITY } else { *x };

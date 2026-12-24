@@ -1,15 +1,15 @@
-//! Sterta: tablice miejsc numerowanych 32-bitowo, ukryte klasy i odśmiecanie.
+//! The heap: tables of places with 32-bit numbers, hidden classes and garbage collection.
 //!
-//! Zamiast wskaźników są indeksy, dzięki czemu cykle obiektów nie wymagają
-//! `unsafe`, a odśmiecacz (znacz i zamiataj) po prostu przechodzi po tablicach.
+//! There are indices instead of pointers. Thanks to that cycles of objects need no `unsafe`, and the collector (mark
+//! and sweep) simply walks over the tables.
 //!
-//! Zakorzenianie: każda nowa wartość trafia na dziennik `temp`. Funkcja natywna
-//! może więc trzymać wartości w zwykłych zmiennych Rusta; dziennik obcina dopiero
-//! jej powrót albo punkt bezpieczny interpretera (gdy wszystko leży w rejestrach).
+//! Rooting: every new value goes to the journal `temp`. A native function can therefore hold values in ordinary Rust
+//! variables; the journal is cut only by its return or by a safepoint of the interpreter (when everything lies in
+//! registers).
 
 use crate::atoms;
 use crate::bigint::BigInt;
-use crate::object::{Kind, Obj};
+use crate::object::{Kind, Obj, Slots};
 use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
 pub const NONE: u32 = u32::MAX;
 
-/// Wpis areny, który potrafi stać się pustym miejscem.
+/// An entry of an arena that can become an empty place.
 pub trait Entry {
     fn dead() -> Self;
 }
@@ -50,32 +50,43 @@ pub struct Arena<T> {
     items: Vec<T>,
     used: Vec<u64>,
     marks: Vec<u64>,
-    free: Vec<u32>,
+    /// New entries take the lowest free places: this is the word of `used` being filled and its free bits.
+    /// Everything before it is taken, so no list of free places is needed.
+    word: usize,
+    avail: u64,
 }
 
 impl<T: Entry> Arena<T> {
     fn new() -> Self {
-        Arena { items: Vec::new(), used: Vec::new(), marks: Vec::new(), free: Vec::new() }
+        Arena { items: Vec::new(), used: Vec::new(), marks: Vec::new(), word: 0, avail: 0 }
     }
     #[inline]
     pub fn alloc(&mut self, v: T) -> u32 {
-        let i = match self.free.pop() {
-            Some(i) => {
-                self.items[i as usize] = v;
-                i
-            }
-            None => {
-                self.items.push(v);
-                if self.items.len() > self.used.len() * 64 {
-                    self.used.push(0);
-                }
-                (self.items.len() - 1) as u32
-            }
-        };
-        self.used[i as usize / 64] |= 1 << (i % 64);
-        i
+        while self.avail == 0 {
+            self.next_word();
+        }
+        let bit = self.avail & self.avail.wrapping_neg();
+        let i = self.word * 64 + self.avail.trailing_zeros() as usize;
+        self.avail ^= bit;
+        self.used[self.word] |= bit;
+        match self.items.get_mut(i) {
+            Some(x) => *x = v,
+            // Places are taken in order, so this one is right behind the last.
+            None => self.items.push(v),
+        }
+        i as u32
     }
-    /// Zaznacza wpis; `true`, gdy zrobił to pierwszy raz w tym przebiegu.
+    #[inline(never)]
+    fn next_word(&mut self) {
+        // Before the first allocation there is no word yet.
+        let next = if self.used.is_empty() { 0 } else { self.word + 1 };
+        self.word = (next..self.used.len()).find(|&w| self.used[w] != !0).unwrap_or(self.used.len());
+        if self.word == self.used.len() {
+            self.used.push(0);
+        }
+        self.avail = !self.used[self.word];
+    }
+    /// Marks the entry; `true` when that is the first time in this run.
     #[inline]
     fn mark(&mut self, i: u32) -> bool {
         let Some(w) = self.marks.get_mut(i as usize / 64) else { return false };
@@ -101,24 +112,22 @@ impl<T: Entry> Arena<T> {
                 let slot = &mut self.items[i as usize];
                 on_dead(i, slot);
                 *slot = T::dead();
-                self.free.push(i);
             }
         }
-        // Pusty ogon oddajemy, żeby arena mogła się skurczyć.
+        // The empty tail goes back, so that the arena can shrink.
         while let Some(&0) = self.used.last() {
             self.used.pop();
-            self.items.truncate(self.used.len() * 64);
         }
-        let n = self.items.len() as u32;
-        self.free.retain(|&i| i < n);
-        // Najniższe numery pierwsze: żywe dane zbierają się na początku.
-        self.free.sort_unstable_by(|a, b| b.cmp(a));
+        self.items.truncate(self.used.len() * 64);
+        // The search for free places starts again from the beginning.
+        self.word = 0;
+        self.avail = self.used.first().map_or(0, |u| !u);
         if self.items.capacity() > 2 * self.items.len() + 1024 {
             self.items.shrink_to(self.items.len() * 3 / 2);
         }
     }
     pub fn live(&self) -> usize {
-        self.items.len() - self.free.len()
+        self.used.iter().map(|w| w.count_ones() as usize).sum()
     }
     fn iter_used(&self) -> impl Iterator<Item = (u32, &T)> {
         self.items.iter().enumerate().filter(|(i, _)| self.used[i / 64] & 1 << (i % 64) != 0).map(|(i, t)| (i as u32, t))
@@ -141,7 +150,7 @@ impl<T> std::ops::IndexMut<u32> for Arena<T> {
 
 pub enum StrData {
     Flat(JsStr),
-    /// Odłożone sklejenie: pętla `s += x` kosztuje liniowo.
+    /// Joining put off: a loop with `s += x` costs linearly.
     Rope { l: StrId, r: StrId, len: u32 },
     Symbol { desc: Option<StrId>, private: bool, registered: bool },
 }
@@ -149,7 +158,7 @@ pub enum StrData {
 pub struct StrEntry {
     pub data: StrData,
     hash: u32,
-    /// Numer unikatu o tej treści; własny numer oznacza, że to on nim jest.
+    /// The interned string with this text; its own number means that this is the one.
     atom: u32,
 }
 
@@ -164,27 +173,26 @@ impl Entry for BigInt {
     }
 }
 
-/// Zmienne przechwycone przez domknięcia.
+/// Variables captured by closures.
 pub struct Env {
     pub parent: u32,
-    pub vars: Box<[Value]>,
+    pub vars: Slots,
 }
 impl Entry for Env {
     fn dead() -> Self {
-        Env { parent: NONE, vars: Box::new([]) }
+        Env { parent: NONE, vars: Slots::None }
     }
 }
 
 pub const W: u8 = 1;
 pub const E: u8 = 2;
 pub const C: u8 = 4;
-/// Pole zawiera parę getter/setter.
+/// The field holds a pair of a getter and a setter.
 pub const ACC: u8 = 8;
 pub const WEC: u8 = W | E | C;
 pub const WC: u8 = W | C;
 
-/// Lista właściwości wspólna dla całego łańcucha ukrytych klas: klasa widzi
-/// pierwsze `len` wpisów.
+/// A list of properties shared by a whole chain of hidden classes: a class sees the first `len` entries.
 pub struct PropTable {
     pub props: Vec<(PropKey, u8)>,
     index: Option<Box<FxMap<PropKey, u32>>>,
@@ -230,14 +238,14 @@ enum Trans {
     Many(Box<FxMap<(PropKey, u8), u32>>),
 }
 
-/// Ukryta klasa: prototyp i układ pól.
+/// A hidden class: the prototype and the layout of fields.
 pub struct Shape {
     pub proto: ObjId,
     table: u32,
     len: u32,
-    /// Klasa jednego obiektu, zmieniana w miejscu (obiekt używany jak słownik).
+    /// A class of one object, changed in place (an object used as a dictionary).
     pub dict: bool,
-    /// Czy klasa słownikowa jest zapamiętana w jakiejś pamięci podręcznej.
+    /// Whether the dictionary class is remembered in some cache.
     cached: bool,
     holes: u32,
     trans: Trans,
@@ -248,7 +256,7 @@ impl Entry for Shape {
     }
 }
 
-/// Powyżej tylu pól obiekt przechodzi na własną klasę słownikową.
+/// Above that many fields an object gets a dictionary class of its own.
 const DICT_AT: u32 = 128;
 
 pub struct Heap {
@@ -262,16 +270,16 @@ pub struct Heap {
     intern: Vec<u32>,
     interned: usize,
     chars: Vec<u32>,
-    /// Dziennik świeżych wartości, patrz opis modułu.
+    /// The journal of fresh values, see the description of the module.
     pub temp: Vec<Value>,
-    /// Bajty przydzielone od ostatniego odśmiecania i próg następnego.
+    /// Bytes allocated since the last collection and the threshold of the next one.
     pub debt: usize,
     pub threshold: usize,
     pub live_bytes: usize,
     pub limit: usize,
-    /// Odliczanie do kontroli czasu i pamięci. Przekroczenie progu je zeruje.
+    /// The countdown to a check of time and memory. Crossing the threshold sets it to zero.
     pub fuel: i32,
-    /// Zmienia się, gdy obiekt będący prototypem zmienia układ pól.
+    /// Changes when an object that is a prototype changes the layout of its fields.
     pub proto_epoch: u32,
     pub gc_count: u32,
 }
@@ -306,8 +314,8 @@ impl Heap {
         }
         for (i, name) in atoms::SYMBOLS.iter().enumerate() {
             let desc = h.intern(View::L(name.as_bytes()));
-            // Opisy mogą dołożyć nowe unikaty, więc symbole mają numery zaraz po
-            // nazwach tylko dlatego, że ich opisy są na końcu listy nazw.
+            // Descriptions could add new unique strings; symbols have the numbers right after the names only because
+            // their descriptions stand at the end of the list of names.
             let id = h.strs.alloc(StrEntry {
                 data: StrData::Symbol { desc: Some(desc), private: false, registered: false },
                 hash: 0,
@@ -353,6 +361,16 @@ impl Heap {
         }
         StrId(self.chars[c as usize])
     }
+    /// Whether two strings are equal, if that is known without reading them: interned strings differ when their
+    /// numbers do.
+    #[inline(always)]
+    pub fn same_str_quick(&self, a: StrId, b: StrId) -> Option<bool> {
+        if a == b {
+            return Some(true);
+        }
+        let (x, y) = (self.strs[a.0].atom, self.strs[b.0].atom);
+        if x != NONE && y != NONE { Some(x == y) } else { None }
+    }
     pub fn str_len(&self, s: StrId) -> usize {
         match &self.strs[s.0].data {
             StrData::Flat(s) => s.len(),
@@ -360,7 +378,7 @@ impl Heap {
             StrData::Symbol { .. } => 0,
         }
     }
-    /// Treść napisu; sklejenia zostają przy okazji spłaszczone.
+    /// The content of a string; joined ones get flattened on the way.
     #[inline]
     pub fn str(&mut self, s: StrId) -> JsStr {
         if let StrData::Flat(s) = &self.strs[s.0].data {
@@ -368,7 +386,7 @@ impl Heap {
         }
         self.flatten(s)
     }
-    /// Treść już spłaszczonego napisu bez kopiowania.
+    /// The content of an already flat string without copying.
     #[inline]
     pub fn flat(&mut self, s: StrId) -> View<'_> {
         if matches!(self.strs[s.0].data, StrData::Rope { .. }) {
@@ -379,7 +397,7 @@ impl Heap {
             _ => View::L(&[]),
         }
     }
-    /// Jak [`Heap::flat`], gdy wiadomo, że napis nie jest sklejeniem (np. unikat).
+    /// Like [`Heap::flat`], when it is known that the string is not a joined one (such as a unique one).
     pub fn peek(&self, s: StrId) -> View<'_> {
         match &self.strs[s.0].data {
             StrData::Flat(s) => s.view(),
@@ -407,7 +425,7 @@ impl Heap {
         self.strs[s.0].data = StrData::Flat(flat.clone());
         flat
     }
-    /// Skleja napisy. Wołający sprawdza limit długości.
+    /// Joins strings. The caller checks the limit of length.
     pub fn concat(&mut self, a: StrId, b: StrId) -> StrId {
         let (la, lb) = (self.str_len(a), self.str_len(b));
         if la == 0 {
@@ -489,7 +507,7 @@ impl Heap {
         }
         self.intern = t;
     }
-    /// Unikat o treści napisu `s`.
+    /// The unique string with the content of `s`.
     pub fn atom_of(&mut self, s: StrId) -> StrId {
         let e = &self.strs[s.0];
         if e.atom != NONE {
@@ -510,7 +528,13 @@ impl Heap {
             }
         }
     }
-    /// Klucz właściwości z napisu: indeks, gdy to kanoniczny zapis liczby.
+    /// The key of a string that has already served as one, so it is interned and not a number.
+    pub fn known_key(&self, s: StrId) -> Option<PropKey> {
+        let (a, text) = (self.strs[s.0].atom, self.peek(s));
+        // Numbers are keys of their own, and an interned string may still look like one.
+        if a == NONE || text.len() > 0 && (48..58).contains(&text.at(0)) { None } else { Some(PropKey(a)) }
+    }
+    /// A property key from a string: an index when it is the canonical form of a number.
     pub fn key_of(&mut self, s: StrId) -> PropKey {
         let n = self.str_len(s);
         if (1..=10).contains(&n)
@@ -530,7 +554,7 @@ impl Heap {
         }
         PropKey(self.intern(js.view()).0)
     }
-    /// Klucz jako wartość widziana przez kod: napis albo symbol.
+    /// A key as the value that code sees: a string or a symbol.
     pub fn key_value(&mut self, k: PropKey) -> Value {
         match k.as_index() {
             Some(i) => Value::str(self.str_from(i.to_string())),
@@ -551,7 +575,7 @@ impl Heap {
         Value::sym(id)
     }
 
-    // ----- BigInt i środowiska -----
+    // ----- BigInt and environments -----
 
     pub fn new_big(&mut self, b: BigInt) -> Value {
         self.charge(32 + b.bytes());
@@ -559,15 +583,15 @@ impl Heap {
         self.temp.push(v);
         v
     }
-    pub fn new_env(&mut self, parent: u32, vars: Box<[Value]>) -> u32 {
-        self.charge(48 + vars.len() * 8);
-        // Środowisko trafia od razu do ramki, więc nie wymaga wpisu w dzienniku.
+    pub fn new_env(&mut self, parent: u32, vars: Slots) -> u32 {
+        self.charge(size_of::<Env>() + vars.heap_bytes());
+        // An environment goes straight to a frame, so it needs no entry in the journal.
         self.envs.alloc(Env { parent, vars })
     }
 
     // ----- ukryte klasy -----
 
-    /// Pusta klasa obiektów o danym prototypie.
+    /// The empty class of objects with the given prototype.
     pub fn root_shape(&mut self, proto: ObjId) -> u32 {
         if let Some(&s) = self.roots_by_proto.get(&proto) {
             return s;
@@ -587,7 +611,7 @@ impl Heap {
         let i = t.find(key, s.len)?;
         Some((i, t.props[i as usize].1))
     }
-    /// Klasa po dodaniu właściwości (tylko dla klas niesłownikowych).
+    /// The class after adding a property (only for classes that are not dictionaries).
     pub fn shape_add(&mut self, shape: u32, key: PropKey, flags: u8) -> u32 {
         let s = &self.shapes[shape];
         match &s.trans {
@@ -602,7 +626,7 @@ impl Heap {
         let (proto, mut table, len) = (s.proto, s.table, s.len);
         let t = &self.tables[table];
         if t.props.len() as u32 != len {
-            // Łańcuch się rozgałęzia: nowa gałąź dostaje kopię początku listy.
+            // The chain branches: the new branch gets a copy of the beginning of the list.
             let mut nt = PropTable { props: t.props[..len as usize].to_vec(), index: None };
             nt.reindex();
             self.charge(64 + len as usize * 8);
@@ -632,7 +656,23 @@ impl Heap {
         }
         to
     }
-    /// Własna klasa słownikowa obiektu, gotowa do zmian w miejscu.
+    /// The only field ever added to objects of this class, with the class it leads to.
+    #[inline]
+    pub fn next_field(&self, shape: u32) -> Option<(PropKey, u32)> {
+        match self.shapes[shape].trans {
+            Trans::One(k, WEC, to) if k.as_index().is_none() => Some((k, to)),
+            _ => None,
+        }
+    }
+    /// The class after adding an ordinary field, if the class can have it and does not have it yet.
+    pub fn new_field(&mut self, shape: u32, key: PropKey) -> Option<u32> {
+        let s = &self.shapes[shape];
+        if key.as_index().is_some() || s.dict || s.len >= DICT_AT || self.find(shape, key).is_some() {
+            return None;
+        }
+        Some(self.shape_add(shape, key, WEC))
+    }
+    /// The object's own dictionary class, ready for changes in place.
     pub fn make_dict(&mut self, o: ObjId) -> u32 {
         let shape = self.objs[o.0].shape;
         let s = &self.shapes[shape];
@@ -648,7 +688,7 @@ impl Heap {
         self.objs[o.0].shape = d;
         d
     }
-    /// Zmiana, która unieważnia zapamiętane pozycje pól: klasa dostaje nowy numer.
+    /// A change that makes the remembered places of fields invalid: the class gets a new number.
     fn dict_changed(&mut self, o: ObjId) -> u32 {
         let shape = self.make_dict(o);
         if !self.shapes[shape].cached {
@@ -662,7 +702,7 @@ impl Heap {
         self.objs[o.0].shape = d;
         d
     }
-    /// Zaznacza, że pozycja pola w tej klasie trafiła do pamięci podręcznej.
+    /// Notes that the place of a field in this class went to a cache.
     #[inline]
     pub fn note_cached(&mut self, shape: u32) {
         self.shapes[shape].cached = true;
@@ -676,7 +716,8 @@ impl Heap {
     pub fn proto_of(&self, o: ObjId) -> ObjId {
         self.shapes[self.objs[o.0].shape].proto
     }
-    /// Zamienia zawartość dwóch obiektów. To, że któryś jest prototypem, wynika z numeru, a nie z zawartości.
+    /// Swaps the content of two objects. That one of them is a prototype follows from its number, not from the
+    /// content.
     pub fn swap_objects(&mut self, a: ObjId, b: ObjId) {
         self.touch_proto(a);
         self.touch_proto(b);
@@ -704,9 +745,9 @@ impl Heap {
         self.objs[o.0].shape = s;
     }
 
-    // ----- właściwości trzymane w polach obiektu -----
+    // ----- properties held in fields of the object -----
 
-    /// Dodaje właściwość, której obiekt jeszcze nie ma.
+    /// Adds a property that the object does not have yet.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, v: Value, flags: u8) {
         self.touch_proto(o);
         let shape = self.objs[o.0].shape;
@@ -748,18 +789,18 @@ impl Heap {
         let s = &mut self.shapes[d];
         s.holes += 1;
         if s.holes > 8 && s.holes * 2 > s.len {
-            // Zagęszczamy: usunięte wpisy znikają razem ze swoimi polami.
+            // We make it dense: removed entries disappear together with their fields.
             let t = &mut self.tables[table];
             let slots = &mut self.objs[o.0].slots;
-            let mut keep = t.props.iter().map(|p| p.0 != PropKey::NONE).collect::<Vec<_>>().into_iter();
-            slots.retain(|_| keep.next().unwrap_or(true));
+            let kept = t.props.iter().zip(slots.iter()).filter(|(p, _)| p.0 != PropKey::NONE);
+            *slots = Slots::Many(kept.map(|(_, &v)| v).collect());
             t.props.retain(|p| p.0 != PropKey::NONE);
             t.reindex();
             s.len = t.props.len() as u32;
             s.holes = 0;
         }
     }
-    /// Właściwości w kolejności dodania, z numerem pola.
+    /// Properties in the order of adding, with the number of the field.
     pub fn props(&self, o: ObjId) -> impl Iterator<Item = (u32, PropKey, u8)> + '_ {
         let s = &self.shapes[self.objs[o.0].shape];
         self.tables[s.table].props[..s.len as usize]
@@ -769,16 +810,34 @@ impl Heap {
             .map(|(i, p)| (i as u32, p.0, p.1))
     }
 
+    /// The fields of an ordinary object whose own names are all enumerable strings that don't look like numbers, so
+    /// they are already in the order in which scripts see them.
+    pub fn plain_fields(&self, o: ObjId) -> Option<&[(PropKey, u8)]> {
+        let ob = &self.objs[o.0];
+        let s = &self.shapes[ob.shape];
+        if !matches!(ob.kind, Kind::Ordinary) || s.holes > 0 {
+            return None;
+        }
+        let props = &self.tables[s.table].props[..s.len as usize];
+        let plain = |&(k, flags): &(PropKey, u8)| {
+            k.as_atom().is_some_and(|a| match &self.strs[a].data {
+                StrData::Flat(s) => flags & E != 0 && (s.is_empty() || !(48..58).contains(&s.at(0))),
+                _ => false,
+            })
+        };
+        props.iter().all(plain).then_some(props)
+    }
+
     // ----- obiekty -----
 
     #[inline]
     pub fn new_obj(&mut self, proto: ObjId, kind: Kind) -> ObjId {
         let shape = self.root_shape(proto);
-        self.new_obj_shaped(shape, Vec::new(), kind)
+        self.new_obj_shaped(shape, Slots::None, kind)
     }
     #[inline]
-    pub fn new_obj_shaped(&mut self, shape: u32, slots: Vec<Value>, kind: Kind) -> ObjId {
-        self.charge(64 + slots.capacity() * 8 + kind.heap_bytes());
+    pub fn new_obj_shaped(&mut self, shape: u32, slots: Slots, kind: Kind) -> ObjId {
+        self.charge(64 + slots.heap_bytes() + kind.heap_bytes());
         let o = ObjId(self.objs.alloc(Obj { shape, flags: Obj::EXTENSIBLE, slots, kind }));
         self.temp.push(Value::obj(o));
         o
@@ -797,10 +856,10 @@ impl Heap {
         }
     }
 
-    // ----- odśmiecanie -----
+    // ----- garbage collection -----
 
-    /// Zaznacza wszystko osiągalne z `roots`, potem usuwa resztę.
-    /// `more` dokłada to, co wynika z już zaznaczonych rzeczy, i mówi, czy coś przybyło.
+    /// Marks everything reachable from `roots`, then removes the rest. `more` adds what follows from the things
+    /// already marked, and tells whether there was anything new.
     pub fn collect(&mut self, roots: impl FnOnce(&mut Marker, &Heap), mut more_roots: impl FnMut(&mut Marker, &Heap) -> bool) -> Vec<ObjId> {
         self.gc_count += 1;
         self.objs.clear_marks();
@@ -833,7 +892,7 @@ impl Heap {
         }
         roots(&mut m, self);
         m.drain(self);
-        // Mapy słabe: wartość żyje, gdy żyją mapa i klucz. Powtarzamy do skutku.
+        // Weak maps: a value lives when the map and the key do. We repeat until nothing changes.
         loop {
             let mut more = false;
             for i in 0..m.weak_maps.len() {
@@ -870,7 +929,7 @@ impl Heap {
             }
             if let Kind::WeakMap(mut d) = std::mem::replace(&mut self.objs[map.0].kind, Kind::Ordinary) {
                 for k in dead {
-                    d.remove(self, k);
+                    d.remove(&self.bigs, k);
                 }
                 self.objs[map.0].kind = Kind::WeakMap(d);
             }
@@ -937,7 +996,8 @@ impl Heap {
             }
             self.rebuild_intern(size);
         }
-        // Klasy: martwe znikają z przejść rodziców, a tabele żyją, póki ma je żywa klasa.
+        // Classes: dead ones disappear from the transitions of their parents, and tables live as long as a live class
+        // has them.
         let shapes = &mut self.shapes;
         for i in 0..shapes.items.len() {
             if !shapes.is_marked(i as u32) {
@@ -970,21 +1030,20 @@ impl Heap {
     }
 }
 
-/// Stan sterty do pomiarów.
+/// The state of the heap for measurements.
 #[derive(Debug, Clone, Copy)]
 pub struct HeapStats {
     pub objects: usize,
     pub strings: usize,
     pub shapes: usize,
     pub envs: usize,
-    /// Szacowana pamięć żywych danych i świeżych przydziałów.
+    /// Estimated memory of live data and fresh allocations.
     pub bytes: usize,
     pub collections: u32,
 }
 
-/// Zbiera zaznaczenia. Trzyma mapy bitowe na czas przebiegu, żeby czytać stertę
-/// i jednocześnie zapisywać znaki.
-/// Stan zaznaczania. Gospodarz dostaje go w `trace` i zgłasza nim swoje wartości.
+/// The state of marking. It holds the bitmaps for the time of a run, so that the heap can be read while marks are
+/// written. The host gets it in `trace` and reports its values with it.
 pub struct Marker {
     pub(crate) gc_id: u32,
     todo: Vec<ObjId>,
@@ -995,7 +1054,7 @@ pub struct Marker {
     bigs: Vec<u64>,
     envs: Vec<u64>,
     shapes: Vec<u64>,
-    /// Realmy zaznaczonych funkcji i obiektów gospodarza.
+    /// Realms of marked functions and host objects.
     pub(crate) realms: Vec<bool>,
     pub(crate) bytes: usize,
 }
@@ -1007,7 +1066,7 @@ fn set(bits: &mut [u64], i: u32) -> bool {
     new
 }
 
-/// Numery odłożone do przejrzenia, wspólne dla napisów i środowisk.
+/// Numbers put off for looking through, shared by strings and environments.
 const STR_TAG: u32 = 1 << 31;
 
 impl Marker {
@@ -1042,7 +1101,7 @@ impl Marker {
     pub fn str(&mut self, s: u32) {
         if set(&mut self.strs, s) {
             self.bytes += 32;
-            // Sklejenia, opisy symboli i odsyłacze do unikatów przejrzy `drain`.
+            // Joined strings, descriptions of symbols and links to unique strings are looked through by `drain`.
             self.todo.push(ObjId(s | STR_TAG));
         }
     }
@@ -1070,11 +1129,12 @@ impl Marker {
         while e != NONE && set(&mut self.envs, e) {
             let env = &h.envs[e];
             self.bytes += 48;
-            self.values(&env.vars);
+            self.bytes += env.vars.heap_bytes();
+            env.vars.iter().for_each(|&v| self.value(v));
             e = env.parent;
         }
     }
-    /// Czy od ostatniego przejrzenia przybyły zaznaczone wartości.
+    /// Whether there are new marked values since the last look.
     pub fn has_new(&self) -> bool {
         !self.todo.is_empty()
     }
@@ -1110,9 +1170,9 @@ impl Marker {
                 continue;
             }
             let obj = &h.objs[o.0];
-            self.bytes += 64;
+            self.bytes += 64 + obj.slots.heap_bytes();
             self.shape(obj.shape, h);
-            self.values(&obj.slots);
+            obj.slots.iter().for_each(|&v| self.value(v));
             match &obj.kind {
                 Kind::WeakMap(d) => {
                     self.bytes += d.bytes();
@@ -1135,7 +1195,7 @@ impl Marker {
     }
 }
 
-/// Kanoniczny zapis indeksu 0..=2^32-2 (bez zer wiodących).
+/// The canonical form of an index 0..=2^32-2 (without leading zeros).
 pub fn parse_index(v: View) -> Option<u32> {
     let n = v.len();
     if n == 0 || n > 10 || (n > 1 && v.at(0) == b'0' as u16) {

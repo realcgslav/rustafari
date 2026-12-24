@@ -1,4 +1,4 @@
-//! `RegExp`: obiekt, metody symboli i szybkie ścieżki dla niezmienionych wzorców.
+//! `RegExp`: the object, methods of symbols and fast paths for unchanged patterns.
 
 use super::*;
 use crate::code::{ErrKind, RegexLit};
@@ -17,6 +17,46 @@ pub(crate) fn init(vm: &mut Vm) {
     let c = vm.ctor("RegExp", 2, construct, p);
     vm.set_intr(I::RegExp, c);
     vm.species_getter(c);
+    // The numbers of groups are 1-9, and 0 is the whole match.
+    vm.getters(
+        c,
+        &[
+            ("$1", |vm, a| legacy(vm, a, 1)),
+            ("$2", |vm, a| legacy(vm, a, 2)),
+            ("$3", |vm, a| legacy(vm, a, 3)),
+            ("$4", |vm, a| legacy(vm, a, 4)),
+            ("$5", |vm, a| legacy(vm, a, 5)),
+            ("$6", |vm, a| legacy(vm, a, 6)),
+            ("$7", |vm, a| legacy(vm, a, 7)),
+            ("$8", |vm, a| legacy(vm, a, 8)),
+            ("$9", |vm, a| legacy(vm, a, 9)),
+            ("lastMatch", |vm, a| legacy(vm, a, 0)),
+            ("$&", |vm, a| legacy(vm, a, 0)),
+            ("lastParen", |vm, a| legacy(vm, a, LAST_PAREN)),
+            ("$+", |vm, a| legacy(vm, a, LAST_PAREN)),
+            ("leftContext", |vm, a| legacy(vm, a, LEFT)),
+            ("$`", |vm, a| legacy(vm, a, LEFT)),
+            ("rightContext", |vm, a| legacy(vm, a, RIGHT)),
+            ("$'", |vm, a| legacy(vm, a, RIGHT)),
+        ],
+    );
+    for name in ["input", "$_"] {
+        vm.getter(
+            c,
+            name,
+            |vm, a| {
+                legacy_receiver(vm, a)?;
+                let s = vm.realms[vm.realm].last_match.input.clone();
+                Ok(vm.string(s))
+            },
+            Some(|vm, a| {
+                legacy_receiver(vm, a)?;
+                let s = vm.to_js(a.at(vm, 0))?;
+                vm.realms[vm.realm].last_match.input = s;
+                Ok(Value::UNDEFINED)
+            }),
+        );
+    }
     vm.method(c, &("escape", 1, escape));
     let exec = vm.method(p, &("exec", 1, |vm, a| {
         let r = this_regexp(vm, a, "exec")?;
@@ -110,7 +150,7 @@ pub(crate) fn init(vm: &mut Vm) {
     );
     let root = vm.heap.root_shape(p);
     let shape = vm.heap.shape_add(root, atoms::last_index, W);
-    let slots = vm.heap.objs[p.0].slots.clone();
+    let slots = vm.heap.objs[p.0].slots.to_vec();
     let r = vm.realm;
     vm.realms[r].regexp_shape = shape;
     vm.realms[r].regexp_slots = slots;
@@ -155,7 +195,7 @@ fn flags_getter(vm: &mut Vm, a: Args) -> JsResult {
     }
     Ok(vm.string(out))
 }
-/// Źródło, które da się wkleić między ukośniki.
+/// The source in a form that can be put between slashes.
 fn source_text(s: View) -> JsStr {
     if s.is_empty() {
         return "(?:)".into();
@@ -271,6 +311,32 @@ fn escape(vm: &mut Vm, a: Args) -> JsResult {
     vm.string_buf(b)
 }
 
+const LAST_PAREN: usize = 10;
+const LEFT: usize = 11;
+const RIGHT: usize = 12;
+fn legacy_receiver(vm: &mut Vm, a: Args) -> JsResult<()> {
+    if a.this == vm.intr(I::RegExp).into() { Ok(()) } else { Err(vm.incompatible("RegExp getter", a.this)) }
+}
+/// A part of the last match for the old properties of `RegExp`: the number of a group or one of the constants above.
+fn legacy(vm: &mut Vm, a: Args, what: usize) -> JsResult {
+    legacy_receiver(vm, a)?;
+    let m = &vm.realms[vm.realm].last_match;
+    let s = &m.text;
+    let part = if m.caps.is_empty() {
+        None
+    } else {
+        match what {
+            LEFT => Some(m.text.slice(0, m.caps[0] as usize)),
+            RIGHT => Some(m.text.slice(m.caps[1] as usize, m.text.len())),
+            LAST_PAREN if m.caps.len() == 2 => None,
+            LAST_PAREN => cap(s, &m.caps, m.caps.len() / 2 - 1),
+            i if i * 2 < m.caps.len() => cap(s, &m.caps, i),
+            _ => None,
+        }
+    };
+    Ok(vm.string(part.unwrap_or_default()))
+}
+
 impl Vm {
     pub(crate) fn is_regexp(&mut self, v: Value) -> JsResult<bool> {
         let Some(o) = v.as_obj() else { return Ok(false) };
@@ -288,7 +354,7 @@ impl Vm {
             Err(e) => Err(self.error(ErrKind::Syntax, &e)),
         }
     }
-    /// Wyrażenie o tym samym źródle, zerowym `lastIndex` i prototypie bieżącego realmu.
+    /// An expression with the same source, a zero `lastIndex` and the prototype of the current realm.
     pub(crate) fn regexp_copy(&mut self, source: StrId, flags: u16) -> JsResult<ObjId> {
         let prog = self.compile_regexp(source, flags)?;
         let proto = self.intr(I::RegExpProto);
@@ -299,13 +365,13 @@ impl Vm {
         let d = Kind::RegExp(Box::new(RegExpData { source, flags, prog, plain, realm }));
         if proto == self.intr(I::RegExpProto) {
             let shape = self.realms[self.realm].regexp_shape;
-            return self.heap.new_obj_shaped(shape, vec![Value::ZERO], d);
+            return self.heap.new_obj_shaped(shape, Slots::One([Value::ZERO]), d);
         }
         let o = self.heap.new_obj(proto, d);
         self.heap.add_prop(o, atoms::last_index, Value::ZERO, W);
         o
     }
-    /// Obiekt dla literału `/wzorzec/flagi`.
+    /// The object for a literal `/pattern/flags`.
     pub(crate) fn regexp_literal(&mut self, l: &RegexLit) -> JsResult {
         let flags = rx::parse_flags(l.flags.view()).unwrap_or(0);
         let prog = match l.prog.get() {
@@ -320,7 +386,7 @@ impl Vm {
         let proto = self.intr(I::RegExpProto);
         Ok(self.new_regexp(proto, src, flags, prog, true).into())
     }
-    /// `RegExpCreate`: wzorzec z dowolnej wartości.
+    /// `RegExpCreate`: a pattern from any value.
     pub(crate) fn regexp_create(&mut self, v: Value, flags: &str) -> JsResult<ObjId> {
         let f = self.string(flags);
         let (src, flags) = pattern_and_flags(self, v, f)?;
@@ -328,27 +394,35 @@ impl Vm {
         let proto = self.intr(I::RegExpProto);
         Ok(self.new_regexp(proto, src, flags, prog, true))
     }
-    /// Czy obiekt i jego prototyp są takie, jak je stworzył silnik.
+    /// Whether the object and its prototype are as the engine made them.
     fn pristine(&self, o: ObjId) -> bool {
         let r = &self.realms[self.realm];
         let ob = &self.heap.objs[o.0];
         ob.shape == r.regexp_shape
             && ob.slots[0].is_int()
-            && self.heap.objs[r.intr[I::RegExpProto as usize].0].slots == r.regexp_slots
+            && self.heap.objs[r.intr[I::RegExpProto as usize].0].slots[..] == r.regexp_slots
     }
-    fn run_program(&mut self, p: &Program, s: View, at: usize) -> JsResult<Option<Caps>> {
+    fn run_program(&mut self, p: &Program, s: &JsStr, at: usize) -> JsResult<Option<Caps>> {
         let (deadline, interrupt) = (self.deadline, self.interrupt.clone());
         let mut poll = || {
             interrupt.load(std::sync::atomic::Ordering::Relaxed)
                 || deadline.is_some_and(|d| std::time::Instant::now() >= d)
         };
-        match p.exec(s, at, &mut poll) {
-            Ok(r) => Ok(r),
+        match p.exec(s.view(), at, &mut self.regex_room, &mut poll) {
+            Ok(r) => {
+                if let Some(c) = &r {
+                    let last = &mut self.realms[self.realm].last_match;
+                    last.caps.clone_from(c);
+                    last.text = s.clone();
+                    last.input = s.clone();
+                }
+                Ok(r)
+            }
             Err(Stop::Interrupted) => Err(Throw(Value::EMPTY)),
             Err(Stop::TooComplex) => Err(self.range_error("Regular expression is too complex to execute")),
         }
     }
-    /// `RegExpBuiltinExec` bez budowania wyniku.
+    /// `RegExpBuiltinExec` without building the result.
     fn builtin_exec(&mut self, r: ObjId, s: StrId) -> JsResult<Option<Caps>> {
         let v = self.get(r, atoms::last_index)?;
         let last = self.to_length(v)?;
@@ -356,13 +430,13 @@ impl Vm {
         let (prog, moving) = (d.prog.clone(), d.flags & (rx::G | rx::Y) != 0);
         let at = if moving { last } else { 0.0 };
         let text = self.heap.str(s);
-        let m = if at > text.len() as f64 { None } else { self.run_program(&prog, text.view(), at as usize)? };
+        let m = if at > text.len() as f64 { None } else { self.run_program(&prog, &text, at as usize)? };
         if moving {
             set_last(self, r, m.as_ref().map_or(0, |c| c[1]))?;
         }
         Ok(m)
     }
-    /// `RegExpExec`: używa metody `exec`, jeśli strona ją podmieniła.
+    /// `RegExpExec`: uses the method `exec` if the page replaced it.
     pub(crate) fn regexp_exec(&mut self, r: ObjId, s: StrId) -> JsResult<Option<ObjId>> {
         let exec = self.get(r, atoms::exec)?;
         let own = exec == Value::obj(self.intr(I::RegExpExec));
@@ -383,7 +457,7 @@ impl Vm {
             None => Ok(None),
         }
     }
-    /// Przesuwa `lastIndex` po pustym dopasowaniu.
+    /// Moves `lastIndex` after an empty match.
     pub(crate) fn regexp_advance(&mut self, r: ObjId, s: StrId, unicode: bool) -> JsResult<()> {
         let v = self.get(r, atoms::last_index)?;
         let i = self.to_length(v)?;
@@ -404,18 +478,18 @@ fn set_last(vm: &mut Vm, r: ObjId, n: u32) -> JsResult<()> {
     }
     vm.set(r, atoms::last_index, v)
 }
-/// Tekst grupy `i` albo `None`, gdy nie brała udziału.
-fn cap(s: View, c: &Caps, i: usize) -> Option<JsStr> {
+/// The text of the group `i`, or `None` when it took no part.
+fn cap(s: &JsStr, c: &Caps, i: usize) -> Option<JsStr> {
     let (a, b) = (c[i * 2], c[i * 2 + 1]);
-    (a != u32::MAX && b != u32::MAX).then(|| JsStr::from_view(s.slice(a as usize, b as usize)))
+    (a != u32::MAX && b != u32::MAX).then(|| s.slice(a as usize, b as usize))
 }
-fn cap_value(vm: &mut Vm, s: View, c: &Caps, i: usize) -> Value {
+fn cap_value(vm: &mut Vm, s: &JsStr, c: &Caps, i: usize) -> Value {
     match cap(s, c, i) {
         Some(t) => vm.string(t),
         None => Value::UNDEFINED,
     }
 }
-/// Obiekt `groups`; `pick` daje wartość dla numeru grupy.
+/// The object `groups`; `pick` gives the value for a number of a group.
 fn groups_object(vm: &mut Vm, p: &Program, pick: &mut dyn FnMut(&mut Vm, usize) -> Value) -> Value {
     if p.names.is_empty() {
         return Value::UNDEFINED;
@@ -433,8 +507,7 @@ fn match_array(vm: &mut Vm, r: ObjId, s: StrId, c: &Caps) -> JsResult<ObjId> {
     let Kind::RegExp(d) = &vm.heap.objs[r.0].kind else { return Ok(vm.new_array(Vec::new())) };
     let (prog, flags) = (d.prog.clone(), d.flags);
     let text = vm.heap.str(s);
-    let v = text.view();
-    let items: Vec<Value> = (0..prog.ncaps).map(|i| cap_value(vm, v, c, i)).collect();
+    let items: Vec<Value> = (0..prog.ncaps).map(|i| cap_value(vm, &text, c, i)).collect();
     let groups = groups_object(vm, &prog, &mut |_, g| items[g]);
     let o = vm.new_array(items);
     vm.heap.add_prop(o, atoms::index, Value::int(c[0] as i32), WEC);
@@ -458,7 +531,7 @@ fn flags_text(vm: &mut Vm, r: ObjId) -> JsResult<String> {
     let f = vm.get(r, atoms::flags)?;
     vm.to_text(f)
 }
-/// Kolejne dopasowania niezmienionego wyrażenia bez wywołań metod.
+/// Successive matches of an unchanged expression without calling methods.
 fn each_match(
     vm: &mut Vm,
     prog: &Program,
@@ -468,7 +541,7 @@ fn each_match(
     f: &mut dyn FnMut(&mut Vm, &Caps) -> JsResult<bool>,
 ) -> JsResult<()> {
     while at <= s.len() {
-        let Some(c) = vm.run_program(prog, s.view(), at)? else { return Ok(()) };
+        let Some(c) = vm.run_program(prog, s, at)? else { return Ok(()) };
         if !f(vm, &c)? {
             return Ok(());
         }
@@ -480,7 +553,7 @@ fn each_match(
     }
     Ok(())
 }
-/// Program i flagi, gdy wolno użyć szybkiej ścieżki.
+/// The program and flags, when the fast path is allowed.
 fn fast(vm: &Vm, r: ObjId) -> Option<(Rc<Program>, u16)> {
     match &vm.heap.objs[r.0].kind {
         Kind::RegExp(d) if vm.pristine(r) => Some((d.prog.clone(), d.flags)),
@@ -491,14 +564,18 @@ fn fast(vm: &Vm, r: ObjId) -> Option<(Rc<Program>, u16)> {
 fn sym_match(vm: &mut Vm, a: Args) -> JsResult {
     let r = this_object(vm, a, "[Symbol.match]")?;
     let s = vm.to_str(a.at(vm, 0))?;
-    if let Some((prog, f)) = fast(vm, r)
-        && f & rx::G != 0
-    {
+    if let Some((prog, f)) = fast(vm, r) {
+        if f & rx::G == 0 {
+            return Ok(match vm.builtin_exec(r, s)? {
+                Some(c) => match_array(vm, r, s, &c)?.into(),
+                None => Value::NULL,
+            });
+        }
         let text = vm.heap.str(s);
         let mut out = Vec::new();
         set_last(vm, r, 0)?;
         each_match(vm, &prog, &text, 0, f & (rx::U | rx::V) != 0, &mut |vm, c| {
-            out.push(cap_value(vm, text.view(), c, 0));
+            out.push(cap_value(vm, &text, c, 0));
             Ok(true)
         })?;
         return Ok(if out.is_empty() { Value::NULL } else { vm.new_array(out).into() });
@@ -572,13 +649,13 @@ fn sym_split(vm: &mut Vm, a: Args) -> JsResult {
         let unicode = f & (rx::U | rx::V) != 0;
         let (mut p, mut q) = (0, 0);
         if v.is_empty() {
-            if vm.run_program(&prog, v, 0)?.is_none() {
+            if vm.run_program(&prog, &text, 0)?.is_none() {
                 out.push(s.into());
             }
             return Ok(vm.new_array(out).into());
         }
         while q < v.len() {
-            let Some(c) = vm.run_program(&prog, v, q)? else { break };
+            let Some(c) = vm.run_program(&prog, &text, q)? else { break };
             let (from, e) = (c[0] as usize, c[1] as usize);
             if from >= v.len() {
                 break;
@@ -593,7 +670,7 @@ fn sym_split(vm: &mut Vm, a: Args) -> JsResult {
             }
             p = e;
             for i in 1..prog.ncaps {
-                out.push(cap_value(vm, v, &c, i));
+                out.push(cap_value(vm, &text, &c, i));
                 if out.len() == lim {
                     return Ok(vm.new_array(out).into());
                 }
@@ -679,21 +756,21 @@ fn sym_replace(vm: &mut Vm, a: Args) -> JsResult {
         each_match(vm, &prog, &text, start, f & (rx::U | rx::V) != 0, &mut |vm, c| {
             let (x, y) = (c[0] as usize, c[1] as usize);
             last = c[1];
-            // Funkcja strony może zmienić samo wyrażenie, ale nie rozpoczętą pracę.
+            // A function of the page can change the expression itself, but not the work already begun.
             out.push_view(v.slice(end, x));
             end = y;
             if let (true, Some(t)) = (simple, &rep_text) {
                 out.push_view(t.view());
             } else if let Some(t) = &rep_text {
-                let caps: Vec<Option<JsStr>> = (1..prog.ncaps).map(|i| cap(v, c, i)).collect();
-                let g = groups_object(vm, &prog, &mut |vm, g| cap_value(vm, v, c, g));
+                let caps: Vec<Option<JsStr>> = (1..prog.ncaps).map(|i| cap(&text, c, i)).collect();
+                let g = groups_object(vm, &prog, &mut |vm, g| cap_value(vm, &text, c, g));
                 string::substitute(vm, &mut out, t.view(), v, x, y, &caps, g.as_obj())?;
             } else {
                 let mark = vm.heap.temp.len();
-                let mut args: Vec<Value> = (0..prog.ncaps).map(|i| cap_value(vm, v, c, i)).collect();
+                let mut args: Vec<Value> = (0..prog.ncaps).map(|i| cap_value(vm, &text, c, i)).collect();
                 args.push(Value::int(c[0] as i32));
                 args.push(s.into());
-                let g = groups_object(vm, &prog, &mut |vm, g| cap_value(vm, v, c, g));
+                let g = groups_object(vm, &prog, &mut |vm, g| cap_value(vm, &text, c, g));
                 if !g.is_undefined() {
                     args.push(g);
                 }
@@ -763,7 +840,7 @@ fn sym_replace(vm: &mut Vm, a: Args) -> JsResult {
             }
             let caps: Vec<Option<JsStr>> = caps.iter().map(|c| c.as_str().map(|c| vm.heap.str(c))).collect();
             if let Some(rt) = &rep_text {
-                // `$&` to tekst z wyniku, a nie wycinek napisu.
+                // `$&` is the text from the result, not a part of the string.
                 let matched = vm.heap.str(t);
                 substitute_matched(vm, &mut piece, rt.view(), v, pos, matched.view(), &caps, groups.as_obj())?;
             }
@@ -783,7 +860,7 @@ fn sym_replace(vm: &mut Vm, a: Args) -> JsResult {
     }
     vm.string_buf(out)
 }
-/// `substitute`, gdy `exec` strony zwrócił tekst inny niż wycinek źródła.
+/// `substitute` for when `exec` of the page gave a text other than a part of the source.
 #[allow(clippy::too_many_arguments)]
 fn substitute_matched(
     vm: &mut Vm,
