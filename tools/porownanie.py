@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Czas i pamięć: Rustafari i inne przeglądarki na tych samych stronach, na przemian, na tym samym komputerze.
+"""Time and memory: Rustafari and other browsers on the same pages, in turns, on the same computer.
 
-Użycie: porownanie.py KATALOG_ROBOCZY [powtórzenia] ADRES...
-Każda przeglądarka działa bez okna, z nowym profilem i bez JavaScriptu, bo nasz jeszcze nie działa na stronach,
-i zapisuje zrzut 1280x800. Pamięć to największa suma PSS całego drzewa procesów, próbkowana co 10 ms.
-Czas samego sandboxa Flatpaka mierzymy osobno i odejmujemy. Przebieg krótszy niż 20 próbek nie ma wyniku pamięci,
-bo szczyt mógł wypaść między próbkami.
+Usage: porownanie.py WORK_DIRECTORY [repeats] URL...
+Every browser runs without a window, with a new profile and with JavaScript, and saves a 1280x800 screenshot.
+Memory is the peak PSS of the whole process tree, sampled every 10 ms.
+The time Flatpak's sandbox itself takes is measured separately and subtracted. A run shorter than 20 samples has
+no memory result, because the peak could fall between samples.
 """
-import json, os, shutil, statistics, subprocess, sys, time
+import os, shutil, statistics, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,7 +17,7 @@ REPEATS = int(args.pop(0)) if args[0].isdigit() else 5
 
 
 def tree(pid):
-    """Proces i wszyscy jego potomkowie."""
+    """A process and everything it started."""
     children = {}
     for p in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -59,8 +59,7 @@ def rustafari(url, shot, _):
 
 
 def chromium(url, shot, profile):
-    (profile / "Default").mkdir(parents=True)
-    (profile / "Default/Preferences").write_text(json.dumps({"profile": {"default_content_setting_values": {"javascript": 2}}}))
+    profile.mkdir(parents=True)
     return ["flatpak", "run", f"--filesystem={WORK}", "org.chromium.Chromium", "--headless=new", f"--user-data-dir={profile}",
             "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--disable-extensions", "--disable-sync",
             "--window-size=1280,887", f"--screenshot={shot}", url]
@@ -68,7 +67,7 @@ def chromium(url, shot, profile):
 
 def firefox(url, shot, profile):
     profile.mkdir(parents=True)
-    (profile / "user.js").write_text('user_pref("javascript.enabled", false);\nuser_pref("app.update.enabled", false);\n')
+    (profile / "user.js").write_text('user_pref("app.update.enabled", false);\n')
     return ["firefox", "--no-remote", "--profile", profile, "--headless", "--window-size=1280,800", "--screenshot", shot, url]
 
 
@@ -80,13 +79,13 @@ if shutil.which("firefox"):
 sandbox = 0
 if "Chromium" in browsers:
     sandbox = statistics.median(run(["flatpak", "run", "--command=true", "org.chromium.Chromium"])[0] for _ in range(5))
-    print(f"sam sandbox Flatpaka: {sandbox:.2f} s, odjęty od czasu Chromium")
+    print(f"Flatpak's sandbox alone: {sandbox:.2f} s, subtracted from Chromium's time")
 
 for url in args:
     results = {name: [] for name in browsers}
     for i in range(REPEATS):
         for name, command in browsers.items():
-            profile, shot = WORK / f"profil-{name}", WORK / f"{name}.png"
+            profile, shot = WORK / f"profile-{name}", WORK / f"{name}.png"
             shutil.rmtree(profile, ignore_errors=True)
             shot.unlink(missing_ok=True)
             seconds, memory, code = run(command(url, shot, profile))
@@ -97,6 +96,6 @@ for url in args:
     for name, r in results.items():
         if r:
             t, m = (statistics.median(x) for x in zip(*r))
-            print(f"  {name:10} {t:6.2f} s  {"   brak" if m != m else f"{m:4.0f} MB"}  ({len(r)} z {REPEATS} prób)")
+            print(f"  {name:10} {t:6.2f} s  {"   none" if m != m else f"{m:4.0f} MB"}  ({len(r)} of {REPEATS} runs)")
         else:
-            print(f"  {name:10} brak wyniku")
+            print(f"  {name:10} no result")

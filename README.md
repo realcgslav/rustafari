@@ -80,13 +80,13 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 *The set: CSS 2, flexbox, tables and part of grid. Since 24 December every pixel has to match; before that 40 pixels could differ. Tests that need JavaScript (509) and blank images (15–17) don't count. The same engine draws the reference, so this is not a comparison with Chrome.*
 
-Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 87.2%, against 86.9% for Chrome and 81.2% for Firefox.** That lead over Chrome is thin and depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old rule we score 86.8%, a hair behind Chrome. The browsers' own results have no such rule at all.
+Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 88.1%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we score 87.7%, still ahead. The browsers' own results have no such rule at all.
 
-An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `filter-effects`, `css-pseudo`, `css-inline`, `css-position` and `css-text`. 3347 tests that we pass fail in Chrome or Firefox, and 1130 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `css-pseudo`, `css-inline`, `css-position` and `css-text`. 3385 tests that we pass fail in Chrome or Firefox, and 937 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **All of CSS** | 24,466 | **87.2%** | 86.9% | 81.2% |
+| **All of CSS** | 24,466 | **88.1%** | 86.9% | 81.2% |
 | `CSS2` | 6,308 | 97.5% | 97.9% | 97.7% |
 | `css-grid` | 1,856 | **89.2%** | 52.7% | 51.1% |
 | `css-text` | 1,585 | 68.5% | 80.4% | 75.6% |
@@ -102,7 +102,8 @@ An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-ov
 | `css-images` | 497 | 81.7% | 79.5% | 86.1% |
 | `css-multicol` | 474 | 96.8% | 97.9% | 81.9% |
 | `css-counter-styles` | 423 | **90.8%** | 64.3% | 61.9% |
-| `filter-effects` | 409 | 57.2% | 91.0% | 82.4% |
+| `css-masking` | 419 | 87.1% | 88.8% | 89.7% |
+| `filter-effects` | 409 | 90.2% | 91.0% | 82.4% |
 | `css-text-decor` | 339 | **92.0%** | 76.1% | 85.8% |
 | `css-color` | 321 | **94.4%** | 92.5% | 91.9% |
 | `css-pseudo` | 281 | 57.7% | 90.0% | 70.1% |
@@ -122,14 +123,14 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 
 *On a long page a single error near the top shifts everything below it, hence the low number in the third column. "No error of their own" means the right size and the right position relative to the neighbours. MDN went up from 4.3% and 48.4% thanks to Shadow DOM, a `:has()` fix and widths computed from `aspect-ratio`, and partly because in the old measurement neither browser received that page's fonts. The goal is to do better than Chrome, not just the same, but first we have to catch up.*
 
-**In progress:** SVG filters and CSS masks, and speed on pages with a lot of script.
+**In progress:** speed on pages with a lot of script.
 
 ## What works
 
 - **HTML:** a parser that follows the WHATWG algorithm. It passes all 3898 tree construction tests we run from [web-platform-tests](https://github.com/web-platform-tests/wpt). The `scripted_*` files are skipped.
 - **CSS:** the cascade, layers, `@scope`, variables with `@property`, nesting, media queries, `@supports` and `@container`.
 - **Colours:** `oklch`, `lab`, `color()`, `color-mix()`, relative colours and `light-dark()`, in gradients too.
-- **Effects:** `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path`, `border-image`, fixed backgrounds and 3D transforms.
+- **Effects:** `filter` (also with SVG filters through `url(#id)`), `backdrop-filter`, `mix-blend-mode`, `clip-path` and masks (also from SVG), `border-image`, fixed backgrounds and 3D transforms. One filter has a bounded cost: `blur(5000px)` takes 46 MB instead of the 7.4 GB it took before.
 - **Motion:** CSS transitions and animations, Web Animations and their events. A loading spinner takes 1.4% of one core (measured without a window), and a page at rest draws no frames at all. The system's reduced motion setting is respected.
 - **Text:** right-to-left and mixed text, `text-wrap: balance` and `pretty`, underlines that skip letters, text stroke, soft hyphens and custom list markers.
 - **Shadow DOM** declared in HTML: slots, `:host`, `::slotted()`, `::part()` and styles scoped to a component.
@@ -174,21 +175,24 @@ The goal is to beat Chrome and Firefox in public browser tests. Defeats are list
 
 | Screenshot of a page, 1280×800 | Rustafari | Chromium 159 |
 |---|---|---|
-| Blank page | **0.03 s** | 0.76 s |
-| Hacker News | **1.14 s, 11 MB** | 2.58 s, 366 MB |
-| MDN, `display` | **0.76 s, 20 MB** | 1.80 s, 399 MB |
-| Polish Wikipedia, "Polska" | **2.28 s, 81 MB** | 4.08 s, 476 MB |
+| Blank page | **0.02 s** | 0.38 s, 375 MB |
+| Hacker News | **1.45 s, 19 MB** | 1.61 s, 391 MB |
+| MDN, `display` | 1.27 s, **70 MB** | **0.92 s**, 452 MB |
+| Polish Wikipedia, "Polska" | 4.76 s, **118 MB** | **2.95 s**, 538 MB |
+| GitHub's home page | 4.43 s, **120 MB** | **1.69 s**, 551 MB |
 
-*Medians of 5 alternating runs, [`tools/porownanie.py`](tools/porownanie.py): no window, a fresh profile, JavaScript in Chromium turned off. Flatpak's sandbox time is subtracted, and memory is the peak PSS of all processes. The computer was busy at the time, so both are slower than they would be on an idle one. The measurement predates scripts, so it covers pages without JavaScript in both browsers. Part of our lead comes from not having the separate processes that isolate pages from each other in Chromium.*
+**We use 4 to 20 times less memory, but with scripts on Chromium loads bigger pages up to 2.6 times faster.** Before we ran scripts, and with them turned off in Chromium, we were ahead on time too.
+
+*As of 24 December 2026, medians of 3 alternating runs (5 for the blank page), [`tools/porownanie.py`](tools/porownanie.py): no window, a fresh profile, scripts on in both. Flatpak's sandbox time is subtracted, and memory is the peak PSS of all processes. The two may not agree on when a page is finished. Part of our lead in memory comes from not having the separate processes that isolate pages from each other in Chromium.*
 
 | Public test | Status |
 |---|---|
-| [WPT](https://wpt.fyi), layout and CSS | level with Chrome: 87.2% of all of CSS, or 86.8% by our older, stricter count, against 86.9% |
+| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 88.1% of all of CSS, or 87.7% by our older, stricter count, against 86.9% |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
-| [test262](https://test262.fyi), the JavaScript language | 44,296 of 54,111 (81.9%), or 99.5% without the skipped ones. Most of those are `Temporal`, which we don't have |
+| [test262](https://test262.fyi), the JavaScript language | 44,304 of 54,111 (81.9%), or 99.5% without the skipped ones. Most of those are `Temporal`, which we don't have |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window. Not yet compared with Chrome and Firefox |
 | [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | not run yet |
-| JavaScript microbenchmarks, interpreter only | losing: 834 ms against 462 ms for V8 without its JIT. With the JIT the gap will be larger |
+| JavaScript microbenchmarks, interpreter only | losing: 754 ms against 462 ms for V8 without its JIT. With the JIT the gap will be larger |
 
 ## Early measurements
 
