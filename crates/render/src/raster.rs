@@ -1477,6 +1477,21 @@ struct Canvas<'a> {
     coverage: Coverage,
 }
 
+/// Whether the chosen bits of all pixels have this value.
+#[inline(always)]
+fn all(px: &[u32], bits: u32, value: u32) -> bool {
+    px.iter().fold(0, |d, p| d | (p & bits ^ value)) == 0
+}
+
+/// Goes over two rows eight pixels at a time. Whole groups that are empty or solid can then skip the arithmetic,
+/// and the rest is a loop of a known length, which the compiler turns into vector instructions.
+#[inline(always)]
+fn eights(a: &mut [u32], b: &[u32], f: impl Fn(&mut [u32], &[u32])) {
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks_mut::<8>(), b.as_chunks::<8>());
+    a.iter_mut().zip(b).for_each(|(a, b)| f(a, b));
+    f(a_rest, b_rest);
+}
+
 fn erf(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.47047 * x.abs());
     let v = 1.0 - (0.3480242 * t - 0.0958798 * t * t + 0.7478556 * t * t * t) * (-x * x).exp();
@@ -1669,16 +1684,25 @@ impl<'a> Canvas<'a> {
         let mut data = part.data;
         let mut mask = mask.as_ref().map(|m| m.alpha(x, y, w, h, glyphs));
         if !mode.clears() && let Some(mask) = mask.take() {
-            data.iter_mut().zip(mask).for_each(|(px, a)| *px = scale_px(*px, a));
+            eights(&mut data, &mask, |px, a| {
+                if !(all(a, !0, 255) || all(px, !0, 0)) {
+                    px.iter_mut().zip(a).filter(|p| *p.0 != 0).for_each(|(px, &a)| *px = scale_px(*px, a));
+                }
+            });
         }
         // An upright group with nothing special about it goes on in whole rows.
         if inverse.is_none() && op.rounded.is_empty() && matches!(mode, Mix::Blend(Blend::Normal)) {
             let k = (opacity * 255.0 + 0.5) as u32;
             return self.rows(op, &area, |cy, x0, row| {
                 let from = (cy - y) as usize * w + (x0 - x) as usize;
-                for (px, &c) in row.iter_mut().zip(&data[from..]).filter(|p| *p.1 != 0) {
-                    over(px, if k >= 255 { c } else { scale_px(c, k) });
-                }
+                eights(row, &data[from..from + row.len()], |px, c| {
+                    if all(c, !0, 0) {
+                    } else if k >= 255 && all(c, 0xFF00_0000, 0xFF00_0000) {
+                        px.copy_from_slice(c);
+                    } else {
+                        px.iter_mut().zip(c).filter(|p| *p.1 != 0).for_each(|(px, &c)| over(px, if k >= 255 { c } else { scale_px(c, k) }));
+                    }
+                });
             });
         }
         self.each(op, &area, |cx, cy, clip, px| {
@@ -1814,10 +1838,11 @@ impl Mask {
         for (ops, how, luminance) in self.layers.iter().rev() {
             let mut data = vec![0u32; w * h];
             Canvas::new(x, y, w, &mut data).run(ops, glyphs);
-            for px in &mut data {
-                let c = *px;
-                // Kolor jest już przemnożony przez alfę, więc jasność także.
-                *px = if matches!(c, 0 | 0xFFFF_FFFF) { c & 255 } else if *luminance { ((c >> 16 & 255) * 13927 + (c >> 8 & 255) * 46885 + (c & 255) * 4725 + 0x8000) >> 16 } else { c >> 24 };
+            // The colour is already multiplied by alpha, so the luminance is too. The weights add up to one, so white gives 255.
+            if *luminance {
+                data.iter_mut().for_each(|c| *c = ((*c >> 16 & 255) * 13927 + (*c >> 8 & 255) * 46885 + (*c & 255) * 4725 + 0x8000) >> 16);
+            } else {
+                data.iter_mut().for_each(|c| *c >>= 24);
             }
             if let Some(below) = &total {
                 let part = |a: u32, b: u32| (a * b + 127) / 255;
@@ -1935,9 +1960,10 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
         }
         frame.fresh = Some(fresh);
     } else {
-        frame.px.resize(frame.w * frame.h, 0);
-        // Strona bez tła miesza się z przezroczystością, a biel pod nią dokładamy na końcu.
-        paint(ops, &glyphs.list, if list.bare { 0 } else { background }, (0, 0), frame.w, &mut frame.px);
+        // A page without a background blends with transparency, and the white under it is added at the end.
+        frame.px.clear();
+        frame.px.resize(frame.w * frame.h, if list.bare { 0 } else { background });
+        lay(ops, &glyphs.list, (0, 0), frame.w, &mut frame.px);
         if list.bare {
             frame.px.iter_mut().for_each(|px| {
                 let top = std::mem::replace(px, background);
