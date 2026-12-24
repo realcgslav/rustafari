@@ -26,6 +26,23 @@ pub fn trim_memory() {
     }
 }
 
+/// Czy użytkownik wyłączył w systemie animacje. Zmienna `RUSTAFARI_BEZ_RUCHU` ma pierwszeństwo.
+pub fn calm() -> bool {
+    if let Ok(v) = std::env::var("RUSTAFARI_BEZ_RUCHU") {
+        return v != "0";
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var("HOME").map(|h| format!("{h}/.config"));
+        let dir = std::env::var("XDG_CONFIG_HOME").or(home).unwrap_or_default();
+        let has = |file: &str, off: &[&str]| std::fs::read_to_string(format!("{dir}/{file}")).is_ok_and(|s| s.lines().any(|l| off.contains(&&*l.replace(' ', ""))));
+        let gtk = ["gtk-enable-animations=0", "gtk-enable-animations=false"];
+        return has("kdeglobals", &["AnimationDurationFactor=0"]) || ["gtk-4.0", "gtk-3.0"].iter().any(|v| has(&format!("{v}/settings.ini"), &gtk));
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// Pamięć procesu (PSS) w kilobajtach.
 pub fn memory() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;

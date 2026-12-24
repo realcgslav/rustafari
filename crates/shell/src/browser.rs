@@ -152,6 +152,8 @@ pub struct Browser {
     frame: Instant,
     pub wants: Vec<Want>,
     pub quit: bool,
+    /// Okna nie widać, bo jest zminimalizowane albo w całości zasłonięte.
+    pub covered: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -194,6 +196,7 @@ impl Browser {
             frame: Instant::now(),
             wants: vec![],
             quit: false,
+            covered: false,
         };
         b.new_tab(None, true);
         b
@@ -1118,7 +1121,7 @@ impl Browser {
 
     /// Czy trzeba pokazać nową klatkę.
     pub fn needs_draw(&self) -> bool {
-        self.stale != [false; 2] || self.gliding() || self.pull() != 0.0 || self.page().is_some_and(|p| p.wants_frame() && p.ready())
+        self.stale != [false; 2] || self.gliding() || self.pull() != 0.0 || !self.covered && self.page().is_some_and(|p| p.wants_frame() && p.ready())
     }
 
     /// Kiedy obudzić przeglądarkę, jeśli nic innego się nie wydarzy.
@@ -1126,7 +1129,10 @@ impl Browser {
         let sleep = self.tabs.iter().filter(|t| !t.loading()).filter_map(|t| t.hidden).min().map(|h| h + SLEEP);
         let refresh = self.tabs.iter().filter_map(|t| t.refresh.as_ref()).map(|r| r.0).min();
         let scripts = self.tabs.iter().enumerate().filter(|(i, t)| *i == self.at || t.hidden.is_some()).filter_map(|(_, t)| t.due).min();
-        [sleep, refresh, scripts, self.next_blink(Instant::now())].into_iter().flatten().min()
+        let now = Instant::now();
+        // Karta w tle nie rusza obrazem, więc budzi nas tylko ta, którą widać.
+        let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
+        [sleep, refresh, scripts, moves, self.next_blink(now)].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {

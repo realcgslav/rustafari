@@ -7,7 +7,7 @@ use crate::{
     style::{self, Context, Style},
     values::{Cur, Units},
 };
-use std::{cell::OnceCell, ops::Range, rc::Rc};
+use std::{cell::OnceCell, ops::Range, rc::Rc, sync::OnceLock};
 
 pub struct Decl {
     pub name: Span,
@@ -412,6 +412,14 @@ impl Sheet {
     }
 }
 
+/// Skąd wiadomo, że użytkownik nie chce animacji. Ustawia to okno przeglądarki, a pytamy dopiero, gdy strona ma taką regułę.
+pub static CALM: OnceLock<fn() -> bool> = OnceLock::new();
+
+fn calm() -> bool {
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    *KNOWN.get_or_init(|| CALM.get().is_some_and(|f| f()))
+}
+
 pub(crate) const UNITS: Units = Units::new(16.0);
 
 /// Wyrażenie logiczne `not`, `and`, `or` z nawiasami. `leaf` ocenia pojedynczy człon.
@@ -517,7 +525,8 @@ fn media_feature(s: &str, parens: bool, (w, h): (f32, f32)) -> bool {
     size_feature(&s, units, &feature).unwrap_or_else(|| match s.split_once(':').map(|(n, v)| (n.trim(), v.trim())) {
         Some(("orientation", v)) => (v == "landscape") == (w > h),
         Some(("prefers-color-scheme", v)) => v == "light",
-        Some(("prefers-reduced-motion" | "prefers-contrast" | "prefers-reduced-transparency" | "prefers-reduced-data", v)) => v == "no-preference",
+        Some(("prefers-reduced-motion", v)) => v == if calm() { "reduce" } else { "no-preference" },
+        Some(("prefers-contrast" | "prefers-reduced-transparency" | "prefers-reduced-data", v)) => v == "no-preference",
         Some(("hover" | "any-hover", v)) => v == "hover",
         Some(("pointer" | "any-pointer", v)) => v == "fine",
         Some(("forced-colors" | "inverted-colors", v)) => v == "none",
@@ -527,7 +536,7 @@ fn media_feature(s: &str, parens: bool, (w, h): (f32, f32)) -> bool {
         Some(("color-gamut", v)) => v == "srgb",
         Some(("dynamic-range", v)) => v == "standard",
         Some(_) => false,
-        None => matches!(s.as_str(), "hover" | "pointer" | "any-hover" | "any-pointer"),
+        None => matches!(s.as_str(), "hover" | "pointer" | "any-hover" | "any-pointer") || s == "prefers-reduced-motion" && calm(),
     })
 }
 

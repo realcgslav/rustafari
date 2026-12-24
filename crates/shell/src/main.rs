@@ -12,6 +12,7 @@ mod ui;
 
 fn main() {
     system::limit_arenas();
+    let _ = rf_css::sheet::CALM.set(system::calm);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--shot") => shot::run(&args[1..]),

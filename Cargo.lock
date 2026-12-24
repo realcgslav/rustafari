@@ -1438,6 +1438,7 @@ name = "rustafari"
 version = "0.1.0"
 dependencies = [
  "image",
+ "rf-css",
  "rf-engine",
  "rf-net",
  "rf-text",

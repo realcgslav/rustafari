@@ -184,6 +184,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::Occluded(on) => b.covered = on,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
