@@ -29,8 +29,8 @@ pub use fragment::Piece;
 pub use block::symbol_size;
 pub use contour::{OutlineOf, Outlined};
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
-pub use partial::{Change, Update, restyle, swap};
-pub use tree::{ACCENT, Box, Edges, Id, Kind, Mark, Marker, Natural, NaturalOf, Rule, Tree, Widget, collapses};
+pub use partial::swap;
+pub use tree::{ACCENT, Box, Changes, Edges, Id, Kind, Mark, Marker, Natural, NaturalOf, Rule, Tree, Widget, collapses};
 pub use turn::{Turn, grows_back, scrolls_back};
 
 use rf_css::{Cascade, Container, Containers, State, style::ContainerType};
@@ -104,17 +104,44 @@ pub fn difference(a: &Tree, b: &Tree) -> Option<String> {
 
 /// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów, a `outline` kształty do omijania.
 /// `scrolled` mówi, o ile przewinięto element albo (`None`) całą stronę. Zależy od tego położenie względem kotwic.
-pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<Tree>) -> Option<Tree> {
+pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<(Tree, Option<&Changes>)>) -> Option<Tree> {
     let viewport = cascade.viewport;
     let check = old.is_some() && std::env::var_os("RUSTAFARI_CHECK").is_some();
     let t0 = std::time::Instant::now();
-    let tree = tree::build(doc, cascade, state, natural)?;
+    // In text written downwards the layout rebuilds the tree, and first lines have styles of their own.
+    let joins = |t: &Tree| !t.vertical && t.leads.is_empty();
+    let (mut tree, changes) = old.filter(|o| joins(&o.0)).unwrap_or_default();
+    let (was, mut start, before) = (tree.root, tree.boxes.len(), tree.viewport);
+    let anchored = !tree.given.is_empty();
+    for (id, style) in tree.given.drain() {
+        tree.boxes[id].style = style;
+    }
+    tree::build(&mut tree, doc, cascade, state, natural, changes)?;
+    let mut origins = Default::default();
+    if start > 0 && joins(&tree) {
+        let mut l = block::Layout::new(tree, doc, fonts, outline, viewport);
+        l.keep_line_heights(start);
+        let painted;
+        (origins, painted) = reuse::join(&mut l.tree, was, start, changes);
+        tree = l.tree;
+        (tree.laid, tree.painted) = (0, painted.filter(|_| changes.is_some() && before == viewport && !anchored));
+        if tree.painted.is_some() {
+            return Some(tree);
+        }
+        tree.followers.clear();
+        tree.unseen.clear();
+    }
+    if start > 0 && (!joins(&tree) || tree.annotated) {
+        // Notes above lines reach too far for parts of the page to stay.
+        (tree, origins, start) = Default::default();
+        tree::build(&mut tree, doc, cascade, state, natural, None)?;
+    }
     let t1 = std::time::Instant::now();
     let mut l = block::Layout::new(tree, doc, fonts, outline, viewport);
-    l.keep_line_heights();
-    if let Some(old) = old {
-        l.origins = reuse::take_over(old, &mut l.tree);
+    if start == 0 {
+        l.keep_line_heights(0);
     }
+    l.origins = origins;
     let ta = std::time::Instant::now();
     l.tree.viewport = viewport;
     l.scrolled = scrolled;
@@ -150,7 +177,7 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     if std::env::var_os("RUSTAFARI_TRACE").is_some() {
         let t3 = std::time::Instant::now();
         let n = |f: fn(&tree::Kind) -> bool| l.tree.boxes.iter().filter(|b| f(&b.kind)).count();
-        eprintln!("      TMP build {:?} take {:?} flow {:?} finish {:?} boxes {} text {} inline {} size {}", t1 - t0, ta - t1, t2 - ta, t3 - t2, l.tree.boxes.len(), n(|k| matches!(k, tree::Kind::Text(_))), n(|k| *k == tree::Kind::Inline), size_of::<tree::Box>());
+        eprintln!("      TMP build {:?} take {:?} flow {:?} finish {:?} boxes {} laid {} text {} inline {} size {}", t1 - t0, ta - t1, t2 - ta, t3 - t2, l.tree.boxes.len(), l.tree.laid, n(|k| matches!(k, tree::Kind::Text(_))), n(|k| *k == tree::Kind::Inline), size_of::<tree::Box>());
     }
     let out = l.tree;
     if check {

@@ -1,20 +1,20 @@
-//! Layout of a changed page: a new tree takes over from the old one what comes out the same.
+//! Layout of a changed page: the new tree keeps the old boxes that come out the same.
 //!
-//! The boxes are always built anew, so nothing has to say which ones are out of date. A subtree equal to an old one
-//! gets its finished layout. The layout then asks every box whether it is to be laid out for the same room as before
-//! (`Box::key`), and if so, leaves its content alone. The last pass moves such content to its new place.
+//! The boxes of changed elements and of everything around them are built anew behind the old ones, so nothing has to say
+//! what became of the others. A new subtree equal to an old one gives way to it, with its finished layout. The layout
+//! then asks every box whether it is to be laid out for the same room as before (`Box::key`), and if so, leaves its
+//! content alone. The last pass moves such content to its new place.
 
 use crate::{
-    grid::Laid,
     inline::Frag,
-    tree::{Box, Id, Kind, Notes, Rule, Tree, Widget},
+    tree::{Box, Changes, Id, Kind, Notes, Tree, Widget},
 };
 use rf_css::{
     Style,
     style::{Position, Size},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
 };
@@ -48,8 +48,8 @@ pub(crate) fn hash(v: impl Hash) -> u64 {
     h.finish().max(1)
 }
 
-/// Whether the layout of a box depends on something that its key doesn't tell.
-fn elusive(s: &Style) -> bool {
+/// Whether the layout of a box depends on something that no key tells.
+pub(crate) fn elusive(s: &Style) -> bool {
     let percent = |z: &Size| matches!(z, Size::Len(l) if l.has_percent());
     // Whether such a percentage means anything depends on boxes far above. A shape comes from an image.
     s.position == Position::Relative && (percent(&s.top) || percent(&s.bottom)) || s.rare.shape_outside.is_some()
@@ -63,8 +63,6 @@ fn alike(a: &Box, b: &Box) -> bool {
         (x, y) => x == y,
     };
     let widget = match (&a.widget, &b.widget) {
-        // The width of a list comes from all its options.
-        (Widget::Select, _) => false,
         (Widget::Check { .. }, Widget::Check { .. }) | (Widget::Range { .. }, Widget::Range { .. }) | (Widget::Color(_), Widget::Color(_)) | (Widget::Bar { .. }, Widget::Bar { .. }) => true,
         (x, y) => x == y,
     };
@@ -83,156 +81,269 @@ fn alike(a: &Box, b: &Box) -> bool {
         && (a.item, a.opened, a.captioned) == (b.item, b.opened, b.captioned)
         && a.natural == b.natural
         && a.marker == b.marker
-        && !elusive(t)
         && (Rc::ptr_eq(s, t) || s.same_layout(t) && holds(s) == holds(t) && shared())
 }
 
-/// What a box is taken over with.
+/// What a box that stays is inside of.
 #[derive(Clone, Copy, Default)]
 struct Within {
-    /// The columns that divide it.
+    /// Columns that divide it.
     columns: bool,
     /// A finished layout, which decided what `line-clamp` and the like hide.
     known: bool,
-    /// It was hidden by something that was not taken over.
+    /// It was hidden by something that is laid out again.
     shown: bool,
 }
 
-struct Takeover<'a> {
-    old: Tree,
-    new: &'a mut Tree,
-    /// New number of every old box that was taken over.
-    to: Vec<Option<Id>>,
-    origins: Vec<Option<(f32, f32)>>,
+struct Join<'a> {
+    tree: &'a mut Tree,
+    /// Elements whose content may have changed in a way that their boxes don't show. `None`: any of them.
+    changes: Option<&'a Changes>,
+    /// Boxes that got a new look, with their previous styles.
+    painted: Vec<(Id, Rc<Style>)>,
 }
 
-/// Gives the boxes of `new` the finished layout of equal boxes from `old`.
-pub(crate) fn take_over(old: Tree, new: &mut Tree) -> Origins {
-    let plain = |t: &Tree| !t.vertical && !t.annotated && t.leads.is_empty();
-    if !plain(&old) || !plain(new) {
-        return Origins::default();
+/// Joins the new boxes, which begin at `start`, with the old tree. The new tree gets the old boxes wherever
+/// they are equal, together with their finished layout. The rest of the old ones is thrown away.
+/// Returns the boxes that only got a new look, if the whole tree is like that.
+pub(crate) fn join(tree: &mut Tree, was: Id, start: Id, changes: Option<&Changes>) -> (Origins, Option<Vec<(Id, Rc<Style>)>>) {
+    let mut origins: Vec<_> = tree.boxes[..start].iter().map(|b| b.placed.then_some((b.x, b.y))).collect();
+    let new = tree.root;
+    let mut j = Join { tree, changes, painted: Vec::new() };
+    let same = j.pair(was, new);
+    if same {
+        j.adopt(was, new);
+        j.tree.root = was;
     }
-    let (to, origins) = (vec![None; old.boxes.len()], vec![None; new.boxes.len()]);
-    let (from, root) = (old.root, new.root);
-    let mut t = Takeover { old, new, to, origins };
-    if t.pair(from, root) {
-        t.take(from, root, Within::default());
-    }
-    let Takeover { old, new, to, origins } = t;
-    new.notes = old.notes.moved(&to);
-    let at = |id: Id| to[id];
-    new.rules = old.rules.into_iter().filter_map(|(k, v)| Some((at(k)?, v))).collect::<HashMap<Id, Vec<Rule>>>();
-    new.grids = old.grids.into_iter().filter_map(|(k, v)| Some((at(k)?, v))).collect::<HashMap<Id, Laid>>();
-    new.trimmed = old.trimmed.into_iter().filter_map(|(k, v)| Some((at(k)?, at(v)?))).collect();
-    if !new.ports.is_empty() {
-        new.columns = old.columns;
-    }
-    Origins(origins)
-}
-
-impl Takeover<'_> {
-    /// Compares two boxes with everything inside. When they differ, equal children are taken over at once.
-    fn pair(&mut self, from: Id, to: Id) -> bool {
-        let (a, b) = (std::mem::take(&mut self.old.boxes[from].children), std::mem::take(&mut self.new.boxes[to].children));
-        let pairs = self.match_up(&a, &b);
-        let equal: Vec<(Id, Id)> = pairs.iter().copied().filter(|&(x, y)| self.pair(x, y)).collect();
-        let whole = equal.iter().map(|e| e.0).eq(a.iter().copied()) && equal.iter().map(|e| e.1).eq(b.iter().copied());
-        let same = whole && alike(&self.old.boxes[from], &self.new.boxes[to]);
-        if !same {
-            equal.into_iter().for_each(|(x, y)| self.take_child(x, y));
+    let painted = j.painted;
+    // Old boxes right under new ones, and the new ones in use.
+    let mut kept = Vec::new();
+    let mut fresh = vec![false; tree.boxes.len() - start];
+    let mut stack = vec![tree.root];
+    while let Some(i) = stack.pop() {
+        if i < start {
+            kept.push(i);
+        } else {
+            fresh[i - start] = true;
+            stack.extend(&tree.boxes[i].children);
         }
-        self.old.boxes[from].children = a;
-        self.new.boxes[to].children = b;
+    }
+    let mut dead: Vec<Id> = (0..fresh.len()).filter(|&i| !fresh[i]).map(|i| start + i).collect();
+    dead.iter().for_each(|&i| tree.boxes[i].children.clear());
+    let stays: HashSet<Id> = kept.iter().copied().collect();
+    stack.push(was);
+    while let Some(i) = stack.pop() {
+        if !stays.contains(&i) {
+            dead.push(i);
+            stack.append(&mut tree.boxes[i].children);
+        }
+    }
+    tree.bury(&dead, start);
+    if same {
+        return (Origins(origins), Some(painted));
+    }
+    let special = !tree.ports.is_empty() || tree.boxes[..start].iter().any(|b| b.clamped) || tree.odd.spans;
+    for &i in &kept {
+        if special {
+            tree.loosen(i, Within::default());
+        }
+        let b = &mut tree.boxes[i];
+        if matches!(b.kind, Kind::Cell { .. }) {
+            // Only the table knows what its shared borders look like.
+            (b.merged, b.intrinsic) = (false, None);
+        }
+        b.detach();
+    }
+    if tree.odd.elusive {
+        let parents = tree.parents();
+        for i in 0..start {
+            if tree.boxes[i].key != 0 && elusive(&tree.boxes[i].style) {
+                let up = |&i: &Id| Some(parents[i]).filter(|&p| p != i);
+                std::iter::successors(Some(i), up).for_each(|i| tree.boxes[i].key = 0);
+            }
+        }
+    }
+    if tree.wasted > 1000 + tree.boxes.len() / 4 {
+        let order = tree.compact();
+        origins = order.iter().map(|&i| origins.get(i).copied().flatten()).collect();
+    }
+    (Origins(origins), None)
+}
+
+impl Join<'_> {
+    /// Compares two boxes with everything inside. When they differ, the new one gets the children that are equal.
+    fn pair(&mut self, from: Id, to: Id) -> bool {
+        if from == to {
+            return true;
+        }
+        let (a, mut b) = (std::mem::take(&mut self.tree.boxes[from].children), std::mem::take(&mut self.tree.boxes[to].children));
+        let pairs = self.match_up(&a, &b);
+        let equal: Vec<(usize, usize)> = pairs.into_iter().filter(|&(x, y)| self.pair(a[x], b[y])).collect();
+        let whole = equal.iter().map(|e| e.0).eq(0..a.len()) && equal.iter().map(|e| e.1).eq(0..b.len());
+        let (x, y) = (&self.tree.boxes[from], &self.tree.boxes[to]);
+        // The width of a list comes from all its options.
+        let list = x.widget == Widget::Select && x.node.is_some_and(|n| self.changes.is_none_or(|c| c.nodes.contains(&n) || c.deep.contains(&n)));
+        let same = whole && !list && alike(x, y);
+        if !same {
+            equal.into_iter().for_each(|(x, y)| b[y] = self.keep(a[x], b[y]));
+        }
+        self.tree.boxes[from].children = a;
+        self.tree.boxes[to].children = b;
         same
     }
 
-    /// Pairs children that may be the same: from both ends, and what is left between them by element.
-    fn match_up(&self, a: &[Id], b: &[Id]) -> Vec<(Id, Id)> {
+    /// Pairs the places of children that may be the same: from both ends, and what is left between them by element.
+    fn match_up(&self, a: &[Id], b: &[Id]) -> Vec<(usize, usize)> {
         // A box without an element is known by the first thing in it.
-        fn name(t: &Tree, mut id: Id) -> (Option<rf_dom::NodeId>, bool, bool) {
-            let anonymous = t.boxes[id].node.is_none();
-            while let (None, Some(&c)) = (t.boxes[id].node, t.boxes[id].children.first()) {
+        let name = |mut id: Id| {
+            let anonymous = self.tree.boxes[id].node.is_none();
+            while let (None, Some(&c)) = (self.tree.boxes[id].node, self.tree.boxes[id].children.first()) {
                 id = c;
             }
-            (t.boxes[id].node, anonymous, matches!(t.boxes[id].kind, Kind::Text(_)))
-        }
-        let same = |(x, y): &(&Id, &Id)| name(&self.old, **x) == name(self.new, **y);
+            (self.tree.boxes[id].node, anonymous, matches!(self.tree.boxes[id].kind, Kind::Text(_)))
+        };
+        let same = |(x, y): &(&Id, &Id)| x == y || name(**x) == name(**y);
         let head = a.iter().zip(b).take_while(same).count();
         let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(same).count();
-        let mut out: Vec<(Id, Id)> = a[..head].iter().copied().zip(b[..head].iter().copied()).collect();
-        let (x, y) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+        let (x, y) = (head..a.len() - tail, head..b.len() - tail);
+        let mut out: Vec<(usize, usize)> = (0..head).map(|i| (i, i)).collect();
         if !x.is_empty() && !y.is_empty() {
-            let mut known: HashMap<_, Id> = x.iter().map(|&i| (name(&self.old, i), i)).collect();
-            out.extend(y.iter().filter_map(|&i| Some((known.remove(&name(self.new, i))?, i))));
+            let mut known: HashMap<_, usize> = x.clone().map(|i| (name(a[i]), i)).collect();
+            out.extend(y.clone().filter_map(|i| Some((known.remove(&name(b[i]))?, i))));
         }
-        out.extend(a[a.len() - tail..].iter().copied().zip(b[b.len() - tail..].iter().copied()));
+        out.extend((x.end..a.len()).zip(y.end..b.len()));
         out
     }
 
-    /// Takes over what lies in a box that is not the same.
-    fn take_child(&mut self, from: Id, to: Id) {
-        match self.new.boxes[to].kind {
+    /// Picks the box to use of two equal ones inside of something that is not equal.
+    fn keep(&mut self, from: Id, to: Id) -> Id {
+        match self.tree.boxes[to].kind {
+            _ if from == to => to,
             // How much white space of a text stays depends on what else is in its lines.
-            Kind::Text(_) | Kind::Break => {}
+            Kind::Text(_) | Kind::Break => to,
             // Only the table knows what its rows look like.
             Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Column { .. } => {
-                for i in 0..self.new.boxes[to].children.len() {
-                    self.take_child(self.old.boxes[from].children[i], self.new.boxes[to].children[i]);
+                for i in 0..self.tree.boxes[to].children.len() {
+                    self.tree.boxes[to].children[i] = self.keep(self.tree.boxes[from].children[i], self.tree.boxes[to].children[i]);
                 }
+                to
             }
             _ => {
-                self.take(from, to, Within::default());
-                let b = &mut self.new.boxes[to];
-                if matches!(b.kind, Kind::Cell { .. }) {
-                    // So do shared borders.
-                    (b.merged, b.intrinsic) = (false, None);
-                }
-                b.detach();
+                self.adopt(from, to);
+                from
             }
         }
     }
 
-    /// Moves the layout of an equal subtree. Tells whether something in it may span columns.
-    fn take(&mut self, from: Id, to: Id, within: Within) -> bool {
-        self.to[from] = Some(to);
-        let own = std::mem::take(&mut self.old.boxes[from].children);
-        let b = &self.old.boxes[from];
+    /// Gives an old box the look of an equal new one.
+    fn adopt(&mut self, from: Id, to: Id) {
+        if from == to {
+            return;
+        }
+        let b = &mut self.tree.boxes[to];
+        let (style, widget, mut marker, alone) = (b.style.clone(), b.widget, b.marker.take(), b.alone);
+        let a = &mut self.tree.boxes[from];
+        let changed = a.widget != widget || !Rc::ptr_eq(&a.style, &style) && a.style != style;
+        if changed || a.kind == Kind::Replaced || a.marker.is_some() {
+            self.painted.push((from, a.style.clone()));
+        }
+        if let (Some(old), Some(new)) = (&a.marker, &mut marker) {
+            new.shift = old.shift;
+        }
+        (a.style, a.widget, a.marker, a.alone) = (style, widget, marker, alone);
+        if let Some(c) = self.tree.counts.remove(&to) {
+            self.tree.counts.insert(from, c);
+        }
+        for i in 0..self.tree.boxes[from].children.len() {
+            self.adopt(self.tree.boxes[from].children[i], self.tree.boxes[to].children[i]);
+        }
+    }
+}
+
+impl Tree {
+    /// Takes away from a box what the boxes around it gave it. Tells whether something in it may span columns.
+    fn loosen(&mut self, id: Id, within: Within) -> bool {
+        let b = &self.boxes[id];
         let shown = within.shown || b.clamped && !within.known;
         let inside = Within { columns: within.columns || b.is_columns(), known: within.known || b.key != 0, shown };
         let mut spans = b.style.rare.column_span_all;
-        for (i, c) in own.into_iter().enumerate() {
-            spans |= self.take(c, self.new.boxes[to].children[i], inside);
+        for i in 0..self.boxes[id].children.len() {
+            spans |= self.loosen(self.boxes[id].children[i], inside);
         }
-        if within.columns {
-            self.old.ports.remove(&from).map(|p| self.new.ports.insert(to, p));
-            self.old.pieces.remove(&from).map(|p| self.new.pieces.insert(to, p));
+        if !within.columns {
+            self.ports.remove(&id);
+            self.pieces.remove(&id);
         }
-        let (a, b) = (&mut self.old.boxes[from], &mut self.new.boxes[to]);
-        let mut lines = std::mem::take(&mut a.lines);
-        for f in lines.iter_mut().flat_map(|l| &mut l.frags) {
-            let (Frag::Text { owner, .. } | Frag::Box { owner, .. } | Frag::Atomic(owner)) = f;
-            *owner = self.to[*owner].expect("a line holds only what is in its box");
-        }
-        self.origins[to] = a.placed.then_some((a.x, a.y));
-        if let (Some(a), Some(b)) = (&a.marker, &mut b.marker) {
-            b.shift = a.shift;
-        }
-        // The old box ends up with the new look and the new one with the old layout.
-        let done = std::mem::replace(a, Box::new(None, b.style.clone(), Kind::Break, Vec::new()));
-        *b = Box {
-            node: b.node,
-            style: b.style.clone(),
-            children: std::mem::take(&mut b.children),
-            marker: b.marker.take(),
-            widget: b.widget,
-            lines,
+        let b = &mut self.boxes[id];
+        if spans {
             // The width of a box that spans columns goes to the container of the columns.
-            intrinsic: done.intrinsic.filter(|_| !spans),
-            clamped: done.clamped && !shown,
-            key: if shown { 0 } else { done.key },
-            ..done
-        };
+            b.intrinsic = None;
+        }
+        if shown {
+            (b.clamped, b.key) = (false, 0);
+        }
         spans
+    }
+
+    /// Throws boxes away. Their numbers stay taken, apart from those from `start` on, which no layout has seen.
+    fn bury(&mut self, dead: &[Id], start: Id) {
+        if dead.is_empty() {
+            return;
+        }
+        let blank = Rc::new(Style::default());
+        for &i in dead {
+            self.boxes[i] = Box::new(None, blank.clone(), Kind::Break, Vec::new());
+        }
+        let gone: HashSet<Id> = dead.iter().copied().collect();
+        macro_rules! drop_from {
+            ($($map:expr),*) => { $(if !$map.is_empty() { $map.retain(|k, _| !gone.contains(k)); })* };
+        }
+        drop_from!(self.rules, self.grids, self.pieces, self.ports, self.counts);
+        self.trimmed.retain(|k, by| !gone.contains(k) && !gone.contains(by));
+        self.notes.areas.retain(|_, (grid, _)| !gone.contains(grid));
+        self.notes.anchors.retain(|_, a| !gone.contains(&a.owner));
+        self.wasted += dead.len();
+        while self.boxes.len() > start && gone.contains(&(self.boxes.len() - 1)) {
+            self.boxes.pop();
+            self.wasted -= 1;
+        }
+    }
+
+    /// Numbers the boxes anew, in the order of the page, without the ones thrown away. Returns their old numbers.
+    fn compact(&mut self) -> Vec<Id> {
+        let mut order = Vec::with_capacity(self.boxes.len() - self.wasted);
+        let mut to = vec![None; self.boxes.len()];
+        let mut stack = vec![self.root];
+        while let Some(i) = stack.pop() {
+            to[i] = Some(order.len());
+            order.push(i);
+            stack.extend(self.boxes[i].children.iter().rev());
+        }
+        let blank = Rc::new(Style::default());
+        let at = |i: Id| to[i].expect("a box in use");
+        let mut boxes = Vec::with_capacity(order.len());
+        for &i in &order {
+            let mut b = std::mem::replace(&mut self.boxes[i], Box::new(None, blank.clone(), Kind::Break, Vec::new()));
+            b.children.iter_mut().for_each(|c| *c = at(*c));
+            for f in b.lines.iter_mut().flat_map(|l| &mut l.frags) {
+                let (Frag::Text { owner, .. } | Frag::Box { owner, .. } | Frag::Atomic(owner)) = f;
+                // Lines of a box that is to be laid out again may hold boxes that are gone.
+                *owner = to[*owner].unwrap_or(0);
+            }
+            boxes.push(b);
+        }
+        fn keys<V>(map: &mut HashMap<Id, V>, to: &[Option<Id>]) {
+            *map = std::mem::take(map).into_iter().filter_map(|(k, v)| Some((to[k]?, v))).collect();
+        }
+        (self.boxes, self.root, self.wasted) = (boxes, 0, 0);
+        keys(&mut self.rules, &to);
+        keys(&mut self.grids, &to);
+        keys(&mut self.pieces, &to);
+        keys(&mut self.ports, &to);
+        keys(&mut self.counts, &to);
+        self.trimmed = self.trimmed.drain().filter_map(|(k, v)| Some((to[k]?, to[v]?))).collect();
+        self.notes = std::mem::take(&mut self.notes).moved(&to);
+        order
     }
 }
 

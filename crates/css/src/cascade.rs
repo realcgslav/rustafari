@@ -854,8 +854,12 @@ impl Cascade {
     /// Styl `::before` i podobnych. `None`, gdy żadna reguła ich nie dotyczy.
     pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
         // Większość stron nie zna większości pseudoelementów.
-        let known = self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))));
-        if known { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
+        if self.knows(pseudo) { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
+    }
+
+    /// Whether the page has any rule for such pseudo-elements.
+    pub fn knows(&self, pseudo: Pseudo) -> bool {
+        self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))))
     }
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {

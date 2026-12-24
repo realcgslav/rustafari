@@ -2,7 +2,7 @@
 
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId};
-use rf_layout::{Change, Update, difference, layout, restyle};
+use rf_layout::{Changes, difference, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -10,9 +10,9 @@ fn by_id(doc: &Document, id: &str) -> NodeId {
     doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id)).unwrap()
 }
 
-/// Najeżdża na `#x`. Zwraca rodzaj zmiany.
+/// Moves the pointer over `#x`. Returns how many boxes got a new look when that was enough.
 #[track_caller]
-fn hover(css: &str, body: &str) -> Vec<Change> {
+fn hover(css: &str, body: &str) -> Option<usize> {
     thread_local!(static FONTS: Fonts = Fonts::system());
     let doc = rf_html::parse(&format!("<!doctype html><body>{body}"));
     let css = format!("body{{margin:0;font:10px/20px Arial}} {css}");
@@ -27,22 +27,19 @@ fn hover(css: &str, body: &str) -> Vec<Change> {
     FONTS.with(|fonts| {
         let mut c = cascade();
         let mut tree = layout(&doc, &mut c, &off, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0), None).unwrap();
-        let mut last = vec![];
+        let mut last = None;
         // Tam i z powrotem, bo druga zmiana trafia już na podmienione pudełka.
         for (from, to) in [(off, on), (on, off), (off, on)] {
             let touched: Vec<NodeId> = [x].into_iter().chain(doc.ancestors(x)).collect();
             let (a, b) = (c.dynamic_hits(&doc, &touched, &from), c.dynamic_hits(&doc, &touched, &to));
             let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.1).collect();
-            let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural, outline: &|_, _, _| None, painted: Vec::new() };
-            let changes = restyle(&mut tree, &mut u, &nodes);
             let mut look = |c: &mut Cascade, old| layout(&doc, c, &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0), old).unwrap();
-            if changes.iter().any(|c| matches!(c, Change::Layout(_))) {
-                tree = look(&mut c, Some(tree));
-            }
+            let changes = Changes { nodes: nodes.into_iter().collect(), ..Changes::default() };
+            tree = look(&mut c, Some((tree, Some(&changes))));
             if let Some(d) = difference(&tree, &look(&mut cascade(), None)) {
-                panic!("{changes:?} {nodes:?}\n{css}\n{body}\n{d}");
+                panic!("{:?}\n{css}\n{body}\n{d}", changes.nodes);
             }
-            last = changes;
+            last = tree.painted.as_ref().map(Vec::len);
         }
         last
     })
@@ -50,10 +47,10 @@ fn hover(css: &str, body: &str) -> Vec<Change> {
 
 #[test]
 fn malowanie_bez_ukladu() {
-    assert_eq!(hover("a:hover{color:red;text-decoration:none}", "<p>a <a id=x href=y>b <b>c</b></a> d"), [Change::Paint]);
-    assert_eq!(hover(".r:hover b{background:red}", "<div class=r><i id=x>x</i> <b>y</b></div>"), [Change::Paint]);
-    assert_eq!(hover("a:hover{color:red} a{color:red}", "<a id=x>b</a>"), [Change::None]);
-    assert_eq!(hover("a:hover::before{color:red} a::before{content:'- '}", "<div style='display:flex'><a id=x>b</a>luzem</div>"), [Change::Paint]);
+    assert_eq!(hover("a:hover{color:red;text-decoration:none}", "<p>a <a id=x href=y>b <b>c</b></a> d"), Some(4));
+    assert_eq!(hover(".r:hover b{background:red}", "<div class=r><i id=x>x</i> <b>y</b></div>"), Some(2));
+    assert_eq!(hover("a:hover{color:red} a{color:red}", "<a id=x>b</a>"), Some(0));
+    assert_eq!(hover("a:hover::before{color:red} a::before{content:'- '}", "<div style='display:flex'><a id=x>b</a>luzem</div>"), Some(2));
 }
 
 #[test]
@@ -62,7 +59,7 @@ fn uklad_fragmentu() {
     let menu = ".m{display:flex;height:40px} li{position:relative;list-style:none} ul ul{display:none;position:absolute;top:30px;left:5px} li:hover>ul{display:block}";
     let html = "<ul class=m><li id=x>Menu<ul><li>Jeden<li>Dwa</ul><li>Obok</ul><p>dalej";
     let changes = hover(menu, html);
-    assert!(matches!(changes[..], [Change::Layout(_)]), "{changes:?}");
+    assert_eq!(changes, None);
     // Zmiana w pudełku o stałym rozmiarze, które leży w wierszu i ma przesunięcie.
     let boxed = ".b{display:inline-block;width:90px;height:50px;overflow:hidden;position:relative;top:7px;left:3%} .b:hover i{font-size:20px}";
     hover(boxed, "<p>tekst <span class=b id=x>a <i>b c d</i></span> dalej</p>");
@@ -141,7 +138,7 @@ fn nieudana_proba_nie_zostawia_sladu() {
 fn uklad_fragmentu_w_kolumnach() {
     let css = "main{columns:3;width:320px;height:100px;column-fill:auto} b{display:block;height:30px} s{display:block;height:80px}";
     // Zmiana koloru nie wymaga dzielenia od nowa.
-    assert_eq!(hover(&format!("{css} b:hover{{color:red}}"), "<main><s></s><b id=x>a</b><p>c</main>"), [Change::Paint]);
+    assert_eq!(hover(&format!("{css} b:hover{{color:red}}"), "<main><s></s><b id=x>a</b><p>c</main>"), Some(2));
     // Niepodzielne pudełko o stałym rozmiarze układa się samo także w dalszej kolumnie.
     hover(&format!("{css} b{{overflow:hidden}} b:hover i{{font-size:20px}}"), "<main><s></s><s></s><b id=x>a <i>b</i></b><p>c</main>");
     // Rosnące pudełko przesuwa resztę treści kolumn.
@@ -157,8 +154,7 @@ fn pismo_pionowe() {
     hover(css, "<p>a</p><div id=x><p>jeden <b>dwa</b></p><i>trzy</i></div><p>b");
     let css = "#x{width:90px;height:70px;overflow:hidden} b{display:block;writing-mode:vertical-lr;height:40px} #x:hover b{font-size:15px;color:red}";
     hover(css, "<div id=x>a<b>dwa trzy</b></div>");
-    // Zmiana koloru nie wymaga układu także wewnątrz pisma pionowego.
-    assert_eq!(hover("div{writing-mode:sideways-lr} b:hover{color:red}", "<div>a <b id=x>b</b></div>"), [Change::Paint]);
+    hover("div{writing-mode:sideways-lr} b:hover{color:red}", "<div>a <b id=x>b</b></div>");
     // Wewnątrz obszaru pionowego fragment układa się razem z całą stroną.
     hover("div{writing-mode:vertical-rl} p{width:50px;height:60px;overflow:hidden} p:hover{padding:3px}", "<div>a<p id=x>b c d</p></div>");
 }

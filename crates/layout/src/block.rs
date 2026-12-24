@@ -120,7 +120,7 @@ pub(crate) type Side = (Option<f32>, Option<f32>);
 /// Co kontener flex albo grid mówi elementowi wyjętemu z przepływu. Współrzędne od rogu kontenera.
 #[derive(Clone, Copy)]
 pub(crate) struct Anchor {
-    owner: Id,
+    pub owner: Id,
     /// Obszar siatki: poziomo i pionowo.
     area: (Side, Side),
     /// Element bez podanych krawędzi: początek i rozmiar pola, w którym stoi, oraz część wolnego miejsca przed nim (osobno, gdy miejsca brakuje).
@@ -736,8 +736,8 @@ impl Layout<'_> {
     }
 
     /// Wiersz pola tekstowego nie jest niższy niż `normal`, a systemowa lista rozwijana zawsze ma taki.
-    pub(crate) fn keep_line_heights(&mut self) {
-        (0..self.tree.boxes.len()).filter(|&i| matches!(self.tree.boxes[i].widget, Widget::Field { .. } | Widget::Select)).collect::<Vec<_>>().into_iter().for_each(|i| self.keep_line_height(i));
+    pub(crate) fn keep_line_heights(&mut self, from: Id) {
+        (from..self.tree.boxes.len()).filter(|&i| matches!(self.tree.boxes[i].widget, Widget::Field { .. } | Widget::Select)).collect::<Vec<_>>().into_iter().for_each(|i| self.keep_line_height(i));
     }
 
     fn keep_line_height(&mut self, id: Id) {

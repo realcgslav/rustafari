@@ -295,6 +295,7 @@ impl Layout<'_> {
     /// `bounds` to ten sam obszar bez uwzględnienia linii siatki.
     pub(crate) fn attach(&mut self, id: Id, area: Area, bounds: Area, flow: &dyn Fn(Option<&Anchor>, (f32, f32), (f32, f32), (f32, f32)) -> (f32, f32)) {
         let base = self.upright(id).clone();
+        self.tree.given.entry(id).or_insert_with(|| base.clone());
         let space = self.space.unwrap_or_default();
         let screen = [area, bounds].map(|a| space.rect(a));
         let holder = self.holder(id);

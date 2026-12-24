@@ -2,7 +2,7 @@
 
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId};
-use rf_layout::{Natural, Tree, containers, difference, layout};
+use rf_layout::{Changes, Natural, Tree, containers, difference, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -92,40 +92,62 @@ fn elements(doc: &Document) -> Vec<NodeId> {
     doc.descendants(NodeId::ROOT).filter(|&n| doc.element_name(n).is_some() && !["html", "head"].iter().any(|t| doc.is_html(n, t))).collect()
 }
 
-/// One random change of the document.
-fn change(doc: &mut Document, r: &mut Random, rare: bool) {
+/// One random change of the document. Notes the elements to look at again.
+fn change(doc: &mut Document, r: &mut Random, rare: bool, seen: &mut Changes) {
     let all = elements(doc);
     let (n, m) = (all[r.next(all.len())], all[r.next(all.len())]);
     let body = doc.is_html(n, "body");
     let texts: Vec<NodeId> = doc.descendants(NodeId::ROOT).filter(|&t| doc.text(t).is_some()).collect();
+    let mut note = |n: NodeId, deep: bool| drop(if deep { seen.deep.insert(n) } else { seen.nodes.insert(n) });
     match r.next(12) {
-        0..=2 => doc.set_attr(n, "style", &style(r, rare)),
+        0..=2 => {
+            doc.set_attr(n, "style", &style(r, rare));
+            note(n, r.next(2) == 0);
+        }
         3 | 4 => {
             let e = element(doc, r, rare);
             let t = doc.create_text(r.of(WORDS));
             doc.append(e, t);
             doc.append(n, e);
+            note(n, false);
         }
         5 if !body => {
             let e = element(doc, r, rare);
             let parent = doc.parent(n).unwrap();
             doc.insert_before(parent, e, Some(n));
+            note(parent, false);
         }
-        6 | 7 if !body && all.len() > 25 => doc.detach(n),
+        6 | 7 if !body && all.len() > 25 => {
+            note(doc.parent(n).unwrap(), false);
+            doc.detach(n);
+        }
         8 if !body && !doc.contains(n, m) => {
+            note(doc.parent(n).unwrap(), false);
+            note(m, false);
             doc.detach(n);
             doc.append(m, n);
         }
         9 => {
             let t = doc.create_text(r.of(WORDS));
             doc.append(n, t);
+            note(n, false);
         }
         10 if !texts.is_empty() => {
             let t = texts[r.next(texts.len())];
             doc.set_text(t, r.of(WORDS));
+            note(doc.parent(t).unwrap(), false);
         }
-        _ => doc.set_attr(n, "class", r.of(&["", "one", "two", "three", "l", "f"])),
+        _ => {
+            doc.set_attr(n, "class", r.of(&["", "one", "two", "three", "l", "f"]));
+            note(n, r.next(2) == 0);
+        }
     }
+}
+
+/// Elements whose size as a container is not the one that the styles counted on.
+fn turned(old: &rf_css::Containers, new: &rf_css::Containers) -> Vec<NodeId> {
+    let same = |n: &NodeId| old.get(n).zip(new.get(n)).is_some_and(|(a, b)| a.size == b.size);
+    old.keys().chain(new.keys()).filter(|n| !same(n)).copied().collect()
 }
 
 thread_local!(static FONTS: Fonts = Fonts::system());
@@ -135,7 +157,7 @@ struct Look {
 }
 
 impl Look {
-    fn layout(&self, doc: &Document, old: Option<Tree>, containers: &mut rf_css::Containers) -> Option<Tree> {
+    fn layout(&self, doc: &Document, old: Option<(Tree, Option<&Changes>)>, containers: &mut rf_css::Containers) -> Option<Tree> {
         const CSS: &str = "body { margin: 8px; font: 10px/15px Arial } .one::before { content: 'before '; display: block } .two::after { content: counter(n) ' ' open-quote; float: right } .three { counter-reset: n 4 }
             .l::first-letter { initial-letter: 2 } .f::first-letter { font-size: 25px; float: left } @container (width > 150px) { b, p { padding: 4px; font-size: 13px } } @container (height > 60px) { i { display: block } }";
         let mut c = Cascade::new(vec![Rc::new(Sheet::parse(CSS.to_owned()))], self.size, doc.quirks);
@@ -156,6 +178,8 @@ struct Case {
     look: Look,
     rare: bool,
     contained: bool,
+    /// What the last round changed. `None` when it could be anything.
+    changes: Option<Changes>,
 }
 
 impl Case {
@@ -163,17 +187,30 @@ impl Case {
         let mut r = Random(seed * 7919 + 12345);
         let quirks = if r.next(5) == 0 { "" } else { "<!doctype html>" };
         let mut doc = rf_html::parse(&format!("{quirks}<body><div>text</div>"));
-        (0..30).for_each(|_| change(&mut doc, &mut r, rare));
-        Case { doc, r, look: Look { size: (400.0, 300.0) }, rare, contained: false }
+        (0..30).for_each(|_| change(&mut doc, &mut r, rare, &mut Changes::default()));
+        Case { doc, r, look: Look { size: (400.0, 300.0) }, rare, contained: false, changes: None }
     }
 
     fn step(&mut self) {
         let r = &mut self.r;
-        (0..1 + r.next(2)).for_each(|_| change(&mut self.doc, r, self.rare));
-        if r.next(15) == 0 {
+        let mut changes = Changes::default();
+        (0..1 + r.next(2)).for_each(|_| change(&mut self.doc, r, self.rare, &mut changes));
+        let resized = r.next(15) == 0;
+        if resized {
             self.look.size.0 = [400.0, 330.0, 517.0][r.next(3)];
         }
         self.contained = r.next(3) == 0;
+        self.changes = Some(changes).filter(|_| r.next(6) != 0 && !resized);
+    }
+
+    /// Lays the page out again after a step.
+    fn follow(&mut self, old: Option<Tree>, around: &mut rf_css::Containers) -> Option<Tree> {
+        if self.contained {
+            let new = old.as_ref().map(containers).unwrap_or_default();
+            self.changes.iter_mut().for_each(|c| c.deep.extend(turned(around, &new)));
+            *around = new;
+        }
+        self.look.layout(&self.doc, old.map(|t| (t, self.changes.as_ref())), around)
     }
 }
 
@@ -205,16 +242,14 @@ fn shrink(seed: u64, round: usize, rare: bool) -> Option<String> {
         case
     };
     let fails = |cuts: &[Cut]| {
-        let (a, b) = (make(round, cuts), make(round + 1, cuts));
+        let (a, mut b) = (make(round, cuts), make(round + 1, cuts));
         let mut around = Default::default();
         let old = a.look.layout(&a.doc, None, &mut around);
-        if b.contained {
-            around = old.as_ref().map(containers).unwrap_or_default();
-        }
-        let new = b.look.layout(&b.doc, old, &mut around);
+        let new = b.follow(old, &mut around);
         let fresh = b.look.layout(&b.doc, None, &mut around);
         let d = difference(&new?, &fresh?)?;
-        Some(format!("{d}\nbefore ({}): {}\nafter ({}): {}", a.look.size.0, dump(&a.doc, NodeId::ROOT), b.look.size.0, dump(&b.doc, NodeId::ROOT)))
+        let changes = b.changes.map(|c| (c.nodes, c.deep));
+        Some(format!("{d}\nbefore ({}): {}\nafter ({}, {changes:?}): {}", a.look.size.0, dump(&a.doc, NodeId::ROOT), b.look.size.0, dump(&b.doc, NodeId::ROOT)))
     };
     let mut cuts = Vec::new();
     let mut best = fails(&cuts)?;
@@ -251,10 +286,7 @@ fn run(seeds: std::ops::Range<u64>, rounds: usize, rare: bool) {
         let mut tree = case.look.layout(&case.doc, None, &mut around);
         for round in 0..rounds {
             case.step();
-            if case.contained {
-                around = tree.as_ref().map(containers).unwrap_or_default();
-            }
-            tree = case.look.layout(&case.doc, tree.take(), &mut around);
+            tree = case.follow(tree.take(), &mut around);
             let fresh = case.look.layout(&case.doc, None, &mut around);
             let (Some(a), Some(b)) = (&tree, &fresh) else {
                 assert!(tree.is_none() && fresh.is_none());
@@ -278,25 +310,4 @@ fn random_changes() {
 #[test]
 fn vertical_text_and_ruby() {
     run(1000..1015, 30, true);
-}
-
-#[test]
-fn pair() {
-    let Ok(html) = std::env::var("A") else { return };
-    let set = std::env::var("SET").unwrap();
-    let mut doc = rf_html::parse(&html);
-    let look = Look { size: (517.0, 300.0) };
-    let mut around = Default::default();
-    let old = look.layout(&doc, None, &mut around);
-    let find = |doc: &Document, id: &str| doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id)).unwrap();
-    for one in set.split('|') {
-        let (id, v) = one.split_once('=').unwrap();
-        let n = find(&doc, id);
-        if v == "DEL" { doc.detach(n) } else { doc.set_attr(n, "style", v) }
-    }
-    eprintln!("AT new");
-    let new = look.layout(&doc, old, &mut around);
-    eprintln!("--- fresh");
-    let fresh = look.layout(&doc, None, &mut around);
-    println!("{}", difference(&new.unwrap(), &fresh.unwrap()).unwrap_or("same".into()));
 }
