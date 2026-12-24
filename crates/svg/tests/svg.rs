@@ -154,3 +154,15 @@ fn ucieta_tresc_nie_psuje_programu() {
     let m = s.matrix(48.0, 24.0);
     assert_eq!((apply(&m, (0.0, 0.0)), s.view), ((12.0, 0.0), Some(Rect::new(0.0, 0.0, 24.0, 24.0))));
 }
+
+#[test]
+fn punkt_odniesienia_przeksztalcen() {
+    let one = |attrs: &str| boxes(&format!("<rect x='20' y='20' width='40' height='20' {attrs}/>"))[0];
+    // Domyślnie początek układu, a nie środek elementu.
+    assert_eq!(one("style='transform:scale(.5)'"), [10, 10, 20, 10]);
+    assert_eq!(one("style='transform:scale(.5);transform-origin:center'"), [35, 35, 20, 10]);
+    assert_eq!(one("style='transform:scale(.5);transform-origin:center;transform-box:fill-box'"), [30, 25, 20, 10]);
+    assert_eq!(one("transform='scale(.5)' transform-origin='20 20'"), [20, 20, 20, 10]);
+    // Błędna liczba argumentów unieważnia cały atrybut.
+    assert_eq!(one("transform='scale(.5) rotate(10,5)'"), [20, 20, 40, 20]);
+}

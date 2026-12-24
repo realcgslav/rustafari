@@ -16,7 +16,7 @@ fn faded(c: Color, opacity: f32) -> Color {
 }
 
 /// Prostokąt otaczający węzły w układzie, do którego prowadzi `back`. Obrysu nie wlicza, jak każe specyfikacja.
-fn bounds(nodes: &[Node], back: &Matrix) -> Option<Rect> {
+pub fn bounds(nodes: &[Node], back: &Matrix) -> Option<Rect> {
     let one = |n: &Node| match n {
         Node::Path { path, matrix, .. } => path.bounds(&mul(back, matrix)),
         Node::Image { size, matrix, .. } => Path::rect(0.0, 0.0, size.0, size.1, 0.0, 0.0).bounds(&mul(back, matrix)),

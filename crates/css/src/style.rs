@@ -53,6 +53,7 @@ keywords! {
         LowerGreek = "lower-greek", Armenian = "armenian", Georgian = "georgian",
         Open = "disclosure-open", Closed = "disclosure-closed",
     }
+    TransformBox { View = "view-box", Fill = "fill-box", Stroke = "stroke-box", Content = "content-box", Border = "border-box" }
     ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" }
     FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" }
     FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" }
@@ -480,7 +481,8 @@ properties! { Style, LONGHANDS
         translate: Option<(Len, Len)> = None, "translate";
         rotate: f32 = 0.0, "rotate";
         scale: (f32, f32) = (1.0, 1.0), "scale";
-        transform_origin: (Len, Len) = CENTER, "transform-origin";
+        /// `None` to środek elementu, a w rysunku SVG początek układu.
+        transform_origin: Option<(Len, Len)> = None, "transform-origin";
         object_fit: ObjectFit = ObjectFit::Fill, "object-fit";
         object_position: (Len, Len) = CENTER, "object-position";
         content: List<Content> = None, "content";
@@ -588,6 +590,7 @@ properties! { Rare, RARE
         unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, "unicode-bidi";
         container_type: ContainerType = ContainerType::Normal, "container-type";
         container_name: List<Box<str>> = None, "container-name";
+        transform_box: TransformBox = TransformBox::View, "transform-box";
         perspective: Option<f32> = None, "perspective";
         perspective_origin: (Len, Len) = CENTER, "perspective-origin";
         /// Czy dzieci leżą we wspólnej przestrzeni z elementem (`transform-style: preserve-3d`).
@@ -1250,7 +1253,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             let v = position(c)?;
             let z = c.px().unwrap_or(0.0);
             c.done().then_some(())?;
-            s.transform_origin = v;
+            s.transform_origin = Some(v);
             if s.rare.origin_z != z {
                 Rc::make_mut(&mut s.rare).origin_z = z;
             }
@@ -1294,6 +1297,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "list-style-image" => set!(list_image = image(c)),
         "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { c.px().filter(|d| *d >= 0.0).map(Some) }),
         "perspective-origin" => set!(perspective_origin = position(c)),
+        "transform-box" => set!(transform_box = kw!(TransformBox, c)),
         "transform-style" => set!(preserve = c.one_of(&[("flat", false), ("preserve-3d", true)])),
         "backface-visibility" => set!(hide_back = c.one_of(&[("visible", false), ("hidden", true)])),
         "will-change" => {

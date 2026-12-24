@@ -32,6 +32,10 @@ impl Rect {
         Rect { x0: self.x0.max(o.x0), y0: self.y0.max(o.y0), x1: self.x1.min(o.x1), y1: self.y1.min(o.y1) }
     }
     /// Odsuwa krawędzie na zewnątrz: góra, prawo, dół, lewo.
+    pub fn center(&self) -> (f32, f32) {
+        ((self.x0 + self.x1) / 2.0, (self.y0 + self.y1) / 2.0)
+    }
+
     pub fn grow(&self, [t, r, b, l]: [f32; 4]) -> Rect {
         Rect { x0: self.x0 - l, y0: self.y0 - t, x1: self.x1 + r, y1: self.y1 + b }
     }

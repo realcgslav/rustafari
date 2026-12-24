@@ -14,18 +14,18 @@ pub fn transform(s: &str) -> Matrix {
         let v: Vec<f32> = Numbers::new(args).collect();
         let or = |i: usize, d: f32| v.get(i).copied().unwrap_or(d);
         let step = match (name.trim_matches(|c: char| c == ',' || c.is_whitespace()), v.len()) {
-            (_, 0) => continue,
-            ("translate", _) => [1.0, 0.0, 0.0, 1.0, v[0], or(1, 0.0)],
-            ("scale", _) => [v[0], 0.0, 0.0, or(1, v[0]), 0.0, 0.0],
-            ("rotate", _) => {
+            ("translate", 1 | 2) => [1.0, 0.0, 0.0, 1.0, v[0], or(1, 0.0)],
+            ("scale", 1 | 2) => [v[0], 0.0, 0.0, or(1, v[0]), 0.0, 0.0],
+            ("rotate", 1 | 3) => {
                 let (sin, cos) = v[0].to_radians().sin_cos();
                 let (x, y) = (or(1, 0.0), or(2, 0.0));
                 [cos, sin, -sin, cos, x - cos * x + sin * y, y - sin * x - cos * y]
             }
-            ("skewX", _) => [1.0, 0.0, v[0].to_radians().tan(), 1.0, 0.0, 0.0],
-            ("skewY", _) => [1.0, v[0].to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
+            ("skewX", 1) => [1.0, 0.0, v[0].to_radians().tan(), 1.0, 0.0, 0.0],
+            ("skewY", 1) => [1.0, v[0].to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
             ("matrix", 6) => [v[0], v[1], v[2], v[3], v[4], v[5]],
-            _ => continue,
+            // Jeden błąd unieważnia cały atrybut.
+            _ => return IDENTITY,
         };
         m = mul(&m, &step);
     }

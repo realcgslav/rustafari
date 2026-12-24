@@ -113,7 +113,8 @@ pub fn deep(s: &Style) -> bool {
 /// Przekształcenie elementu o pudełku `b`, liczone z trzecim wymiarem.
 pub fn space(s: &Style, b: &Rect) -> Space {
     let (w, h) = (b.w(), b.h());
-    let o = (b.x0 + s.transform_origin.0.resolve(w), b.y0 + s.transform_origin.1.resolve(h), s.rare.origin_z);
+    let (x, y) = origin(s, b).unwrap_or(b.center());
+    let o = (x, y, s.rare.origin_z);
     let mut m = shift(o.0, o.1, o.2);
     let mut step = |s: &Space| m = product(&m, s);
     if let Some((x, y)) = &s.translate {
@@ -176,12 +177,23 @@ fn flat_step(t: &Transform, w: f32, h: f32) -> Matrix {
 
 /// Przekształcenie z CSS na płaszczyźnie dla elementu o podanym pudełku.
 pub fn css_transform(s: &Style, b: &Rect) -> Option<Matrix> {
-    if !s.transformed() {
-        return None;
-    }
+    s.transformed().then(|| about(origin(s, b).unwrap_or(b.center()), &flat(s, b)))
+}
+
+/// Przekształcenie `m` wokół punktu.
+pub fn about((x, y): (f32, f32), m: &Matrix) -> Matrix {
+    mul(&mul(&[1.0, 0.0, 0.0, 1.0, x, y], m), &[1.0, 0.0, 0.0, 1.0, -x, -y])
+}
+
+/// Punkt podany w `transform-origin`.
+pub fn origin(s: &Style, b: &Rect) -> Option<(f32, f32)> {
+    s.transform_origin.as_ref().map(|(x, y)| (b.x0 + x.resolve(b.w()), b.y0 + y.resolve(b.h())))
+}
+
+/// Kroki przekształcenia na płaszczyźnie, liczone od początku układu.
+pub fn flat(s: &Style, b: &Rect) -> Matrix {
     let (w, h) = (b.w(), b.h());
-    let (ox, oy) = (b.x0 + s.transform_origin.0.resolve(w), b.y0 + s.transform_origin.1.resolve(h));
-    let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
+    let mut m = IDENTITY;
     if let Some((x, y)) = &s.translate {
         m = mul(&m, &[1.0, 0.0, 0.0, 1.0, x.resolve(w), y.resolve(h)]);
     }
@@ -189,7 +201,7 @@ pub fn css_transform(s: &Style, b: &Rect) -> Option<Matrix> {
     for t in s.transform.iter().flat_map(|l| l.iter()) {
         m = mul(&m, &flat_step(t, w, h));
     }
-    Some(mul(&m, &[1.0, 0.0, 0.0, 1.0, -ox, -oy]))
+    m
 }
 
 #[cfg(test)]

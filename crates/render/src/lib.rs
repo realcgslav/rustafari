@@ -15,7 +15,7 @@ mod widget;
 pub use data::{Numbers, path_data, points};
 pub use hit::Hit;
 pub use list::{Effects, IDENTITY, Item, List, Matrix, build, mul};
-pub use space::css_transform;
+pub use space::{about, flat, origin};
 pub use path::{Path, Point, Stroke, apply};
 pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Spread, View, invert, render};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};

@@ -880,8 +880,12 @@ fn svg_hints(doc: &Document, n: NodeId) -> String {
         let (name, v) = (doc.names.str(name), v.trim());
         let sized = LENGTHS.contains(&name) || outer && matches!(name, "width" | "height");
         if (sized || NAMES.contains(&name)) && !v.contains([';', '{', '}', '!']) {
-            let unit = if sized && v.parse::<f32>().is_ok() { "px" } else { "" };
-            out += &format!("{name}:{v}{unit};");
+            // W atrybutach SVG długość nie potrzebuje jednostki.
+            let plain = sized || name == "transform-origin";
+            let unit = |t: &str| if plain && t.parse::<f32>().is_ok() { "px" } else { "" };
+            out += &format!("{name}:");
+            v.split_whitespace().for_each(|t| out += &format!("{t}{} ", unit(t)));
+            out += ";";
         }
     }
     out
