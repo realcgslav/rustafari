@@ -908,7 +908,7 @@ Instrukcje na klatkę po zmianach (1280×800, profil `pomiar`, `examples/ruch`):
 | kółko poza ekranem | 0,07 mln |
 | zmiana koloru tła i 300 akapitów | 45 mln |
 
-**Procesor w oknie** (`--steruj`, polecenie `watch 6`, wydanie `--release`, 60 klatek/s, procent jednego rdzenia):
+**Procesor** całej przeglądarki (`--steruj`, polecenie `watch 6`, wydanie `--release`, 60 klatek/s, procent jednego rdzenia). To tryb bez okna, więc bez kosztu przekazania klatki systemowi:
 
 | Strona | Procesor |
 |---|---|
