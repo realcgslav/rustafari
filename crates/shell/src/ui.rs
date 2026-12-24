@@ -26,7 +26,7 @@ body { background: #f6f5f3 }
 #tabs .b { height: 28px; width: 28px; margin-bottom: 2px }
 #address { flex: 1; min-width: 0; display: flex; position: relative; margin: 0 6px }
 #field { flex: 1; min-width: 0; height: 34px; border-radius: 10px; background: #fff; border: 1px solid #dcd9d4; padding: 0 12px; font: 14px system-ui; color: #24221f }
-div#field { line-height: 32px; padding-right: 38px; overflow: hidden; white-space: pre; cursor: text }
+div#field { line-height: 32px; cursor: text } .url { margin-right: 24px; overflow: hidden; white-space: pre }
 input#field { border: 2px solid #1f7a4d; padding: 0 11px; outline: none; user-select: auto }
 #star { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center }
 #star:hover { background: #eceae6 }
@@ -89,7 +89,7 @@ pub fn bar(l: &Look) -> String {
             None => escape(l.url),
         };
         let star = l.marked.map(|on| format!("<div id=star>{}</div>", star(on))).unwrap_or_default();
-        format!("<div id=field>{text}</div>{star}")
+        format!("<div id=field><div class=url>{text}</div></div>{star}")
     };
     let files = l.files.map(|part| {
         let done = part.map(|p| format!("<div id=all><div id=part style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
@@ -269,7 +269,7 @@ pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], e
         #query:focus {{ border-color: #1f7a4d }}
         #rows {{ flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px }} .o {{ min-height: 46px }}
         #none {{ padding: 24px 10px; color: #8b867e; line-height: 20px }}
-        #foot {{ flex: none; display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid #dcd9d4 }} .sure {{ background: #f6e4e1; color: #b3361e }}
+        #foot {{ flex: none; display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid #dcd9d4 }} .sure {{ background: #f6e4e1; color: #b3361e }} #ok {{ background: #1f7a4d; color: #fff }} #ok:hover {{ background: #18633e }}
         </style><body><div id=names>{}</div><input id=query placeholder='{hint}' value='{}'><div id=rows>{body}</div>{}",
         names.iter().enumerate().map(tab).collect::<String>(),
         escape(query),

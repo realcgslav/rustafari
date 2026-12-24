@@ -774,6 +774,10 @@ fn kalendarz_suwak_i_kolor() {
     let ((base, _), place) = (server(), Place::new("pola"));
     let mut d = place.driver();
     run(&mut d, &format!("open {base}/pola-js"));
+    // Strona bez skryptów też go otwiera.
+    run(&mut d, &format!("open {base}/pola\nclick #dzien"));
+    assert!(d.browser.popup.is_some());
+    run(&mut d, &format!("key Escape\nopen {base}/pola-js"));
     // Kalendarz otwiera się na dozwolonym dniu, a strzałki go przesuwają.
     let day = |s: &str| format!("d{}", rf_net::date::parse(&format!("{s} 00:00:00 GMT")).unwrap() / 86_400);
     run(&mut d, "js dzien.value = '2024-02-28'; 1\nclick #dzien\nkey Right\nkey Right\nkey Enter");

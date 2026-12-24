@@ -330,7 +330,7 @@ impl Page {
             self.note(rf_script::Note::Changed(n));
         }
         let selected = drag == Some(Drag::Page) && self.selection.is_some_and(|s| s.0 != s.1);
-        if matches!(drag, Some(Drag::Bar { .. })) || !self.scripted() && (selected || matches!(drag, Some(Drag::Field(_)))) {
+        if matches!(drag, Some(Drag::Bar { .. })) || !self.scripted() && (selected || matches!(drag, Some(Drag::Field(n)) if !self.doc.has_picker(n))) {
             return (None, None);
         }
         let chain = |n: Option<NodeId>| n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.flat_ancestors(n)));
