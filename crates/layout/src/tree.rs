@@ -578,6 +578,10 @@ impl Builder<'_> {
         self.odd.elusive |= crate::reuse::elusive(&style);
         self.odd.spans |= style.rare.column_span_all;
         self.annotated |= kind == Kind::Ruby || style.display == Display::Ruby || style.rare.emphasis != Emphasis::None;
+        if self.boxes.len() == self.boxes.capacity() {
+            // The old tree is in front, so doubling would take the place of three more.
+            self.boxes.reserve_exact(self.boxes.len() / 8 + 64);
+        }
         self.boxes.push(Box::new(node, style, kind, children));
         self.boxes.len() - 1
     }

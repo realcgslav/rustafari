@@ -1012,7 +1012,8 @@ impl Page {
         }
         // Elements that nobody asked about stayed as they were, or went away with something that changed.
         let above = |n: NodeId| std::iter::once(n).chain(doc.flat_ancestors(n)).any(|p| changes.nodes.contains(&p) || changes.deep.contains(&p));
-        self.motion.borrow_mut().finish(|n| whole || !doc.is_connected(n) || above(n) && tree.as_ref().is_none_or(|t| t.box_of(n).is_none()));
+        let boxed = std::cell::OnceCell::<HashSet<NodeId>>::new();
+        self.motion.borrow_mut().finish(|n| whole || !doc.is_connected(n) || above(n) && !boxed.get_or_init(|| tree.iter().flat_map(|t| &t.boxes).filter_map(|b| b.node).collect()).contains(&n));
         let settled = kept.is_some();
         let view = tree.map(|tree| {
             if let Some(list) = kept {

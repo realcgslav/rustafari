@@ -308,6 +308,9 @@ impl Tree {
             self.boxes.pop();
             self.wasted -= 1;
         }
+        if self.boxes.capacity() > self.boxes.len() + self.boxes.len() / 4 + 64 {
+            self.boxes.shrink_to(self.boxes.len() + self.boxes.len() / 8);
+        }
     }
 
     /// Numbers the boxes anew, in the order of the page, without the ones thrown away. Returns their old numbers.
