@@ -9,7 +9,7 @@ use crate::{
 use rf_css::sheet;
 use rf_dom::NodeId;
 use rf_js::{Args, HostClass, Marker, ObjId, PropKey, Value, Vm};
-use std::{any::Any, collections::HashSet, sync::OnceLock};
+use std::{any::Any, borrow::Cow, collections::HashSet, sync::OnceLock};
 
 /// Właściwości, które przeglądarki znają, także te, których silnik jeszcze nie rysuje.
 /// Skrypty sprawdzają ich obecność i liczą na to, że zapisana wartość wróci.
@@ -198,9 +198,30 @@ fn join(list: &[Decl], name: &str) -> Option<(String, bool)> {
     None
 }
 
-/// Zapis kolorów i liczb taki jak w Chrome.
+/// Closes the brackets and quotes which the value left open. CSS allows that at its end, and pages do write
+/// `width = "calc(100% - 8px"`, but among other declarations such a value would swallow those behind it.
+fn closed(value: &str) -> Cow<'_, str> {
+    let (mut open, mut quote, mut skip) = (Vec::new(), None, false);
+    for c in value.chars() {
+        match c {
+            _ if skip => skip = false,
+            '\\' => skip = true,
+            c if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            '"' | '\'' => quote = Some(c),
+            '(' => open.push(')'),
+            '[' => open.push(']'),
+            '{' => open.push('}'),
+            c if open.last() == Some(&c) => _ = open.pop(),
+            _ => {}
+        }
+    }
+    if quote.is_none() && open.is_empty() { value.into() } else { value.chars().chain(quote).chain(open.into_iter().rev()).collect::<String>().into() }
+}
+
+/// Colours and numbers written like in Chrome.
 fn tidy(name: &str, value: &str) -> String {
-    let v = value.trim();
+    let v = &*closed(value.trim());
     if name.starts_with("--") {
         return v.to_owned();
     }
@@ -659,6 +680,7 @@ mod tests {
             ("border: 1px solid #f00", "border: 1px solid rgb(255, 0, 0);"),
             ("border: 1px solid; border-left-width: 2px", "border-width: 1px 1px 1px 2px; border-style: solid; border-color: currentcolor;"),
             ("border: 1px solid; border-top: transparent", "border-width: medium 1px 1px; border-style: none solid solid; border-color: transparent currentcolor currentcolor;"),
+            ("--b: url(a", "--b: url(a);"),
             ("border: none; padding: inherit", "border: none; padding: inherit;"),
             ("margin: 1px; margin-top: initial", "margin-top: initial; margin-right: 1px; margin-bottom: 1px; margin-left: 1px;"),
             ("--a: B c ; transition: all .2s", "--a: B c; transition: all .2s;"),
@@ -667,6 +689,7 @@ mod tests {
             assert_eq!(show(&parse(src)), want, "{src}");
         }
         let l = parse("background: red; padding: 1px 2px");
+        assert_eq!(check("width", "calc(100% - (1px + 2px").as_deref(), Some("calc(100% - (1px + 2px))"));
         assert_eq!(value_of(&l, "background-color").0, "rgb(255, 0, 0)");
         assert_eq!((value_of(&l, "padding-left").0, value_of(&l, "padding").0), ("2px".into(), "1px 2px".into()));
         assert_eq!((css_name("webkitTransform"), css_name("backgroundColor"), css_name("nieznane")), (Some("-webkit-transform".into()), Some("background-color".into()), None));
