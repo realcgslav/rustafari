@@ -304,6 +304,11 @@ impl Layout<'_> {
                 }
             }
         }
+        for (id, from, to) in &g.columns {
+            if let Some(least) = self.border_size(*id, &self.tree.boxes[*id].style.min_width, None, false) {
+                cols[*from..*to].iter_mut().for_each(|c| (c.min, c.max) = (c.min.max(least), c.max.max(least)));
+            }
+        }
         g.cells.iter().for_each(|c| cols[c.col].own = true);
         let mut order: Vec<&Cell> = g.cells.iter().collect();
         order.sort_by_key(|c| c.cols);
@@ -510,7 +515,9 @@ impl Layout<'_> {
             .collect();
         let gaps = 2.0 * g.edge.1 + g.gap.1 * (g.rows.len() - 1) as f32;
         let total: f32 = heights.iter().sum::<f32>() + gaps;
-        if let Some(extra) = height.map(|h| h - total).filter(|e| *e > 0.0) {
+        let least = self.clamp_height(id, 0.0, None) - self.extra(id).1;
+        let extra = height.unwrap_or(0.0).max(least) - total;
+        if extra > 0.0 {
             // Wysokość wiersza: podana w pikselach, w procentach albo wynikająca z treści.
             let mut given = vec![(false, 0.0f32); heights.len()];
             let single = g.cells.iter().filter(|c| c.rows == 1).map(|c| (c.row, c.id));

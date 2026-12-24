@@ -378,7 +378,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         }
         (b.margin, b.intrinsic) = (old.margin, old.intrinsic);
         let chain: Vec<Id> = up(id).collect();
-        let base = chain.windows(2).rev().fold((l.viewport.0, Some(l.viewport.1)), |base, w| l.relative_base(w[1], w[0], base));
+        let base = chain.windows(2).rev().fold((l.viewport.0, Some(l.viewport.1), false), |base, w| l.relative_base(w[1], w[0], base));
         l.around = chain.first().map_or(base, |&p| l.relative_base(p, new, base));
         let shift = l.relative_shift(new, l.around);
         let b = &mut l.tree.boxes[new];

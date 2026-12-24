@@ -1011,9 +1011,14 @@ impl Builder<'_> {
             _ => style,
         };
         for &c in children.iter().filter(|c| self.split.contains(c)) {
-            // O położeniu bloków w środku decyduje kierunek pisma kontenera, a nie elementu śródliniowego.
-            if self.boxes[c].style.rtl != style.rtl {
-                Rc::make_mut(&mut self.boxes[c].style).rtl = style.rtl;
+            // O położeniu bloków i wierszy w środku decyduje kontener, a nie element śródliniowy.
+            let lines = self.boxes[c].children.iter().copied().filter(|&l| self.boxes[l].kind == Kind::Lines && self.boxes[l].node.is_none());
+            for b in lines.chain([c]).collect::<Vec<_>>() {
+                let own = &self.boxes[b].style;
+                if (own.rtl, own.text_align) != (style.rtl, style.text_align) {
+                    let own = Rc::make_mut(&mut self.boxes[b].style);
+                    (own.rtl, own.text_align) = (style.rtl, style.text_align);
+                }
             }
         }
         if kind == Kind::Inline && self.view(|t| children.iter().any(|&c| t.in_flow_block(c))) {
@@ -1060,9 +1065,7 @@ impl Builder<'_> {
         };
         let table = self.push(node, Rc::new(inner), Kind::Table, rows);
         for &c in &captions {
-            // Podpis zawija się do szerokości tabeli, zamiast ją rozpychać.
-            self.boxes[c].intrinsic = Some((0.0, 0.0));
-            self.boxes[c].style = with_display(&self.boxes[c].style, Display::Block);
+            self.boxes[c].style = with_display(&self.boxes[c].style, Display::FlowRoot);
         }
         let (below, mut children): (Vec<Id>, Vec<Id>) = captions.into_iter().partition(|&c| self.boxes[c].style.caption_bottom);
         children.push(table);

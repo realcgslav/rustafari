@@ -642,7 +642,7 @@ impl Layout<'_> {
         let (outer, fixed, around) = (self.space, self.fixed, self.around);
         self.space = Some(outer.map_or(local, |o| local.then(o)));
         let own = &self.tree.boxes[inner];
-        self.around = (own.w, Some(own.h));
+        self.around = (own.w, Some(own.h), own.style.rtl);
         self.fixed = fixed.map(|f| local.inverse().rect(f));
         self.turned.inner = positioned.then_some(inner);
         self.finish(inner, (0.0, 0.0), local.inverse().rect(cb), false);

@@ -55,7 +55,7 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let root = l.tree.root;
     // W piśmie pionowym strona układa się w oknie z zamienionymi osiami.
     let viewport = if turn.swap { (viewport.1, viewport.0) } else { viewport };
-    l.around = (viewport.0, Some(viewport.1));
+    l.around = (viewport.0, Some(viewport.1), false);
     l.set_edges(root, viewport.0);
     let margin = l.tree.boxes[root].margin;
     let room = viewport.0 - margin.h();

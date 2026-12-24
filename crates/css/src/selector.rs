@@ -416,6 +416,10 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         (vec![Simple::Is(parse_inner(args, parent)?.into())], Comb::Slot)
                     });
                 } else if double || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
+                    // Po pseudoelemencie może stać tylko znacznik.
+                    if pseudo.is_some() && name != "marker" {
+                        return None;
+                    }
                     pseudo = Some(match name.as_str() {
                         "before" => Pseudo::Before,
                         "after" => Pseudo::After,

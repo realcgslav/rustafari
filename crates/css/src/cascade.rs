@@ -1325,6 +1325,7 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
             "align" if tag == "table" && v.eq_ignore_ascii_case("center") => add("margin-inline", "auto"),
             "align" if tag != "img" => add("text-align", if v.eq_ignore_ascii_case("center") { "-webkit-center" } else { v }),
             "valign" => add("vertical-align", v),
+            "clear" if tag == "br" => add("clear", if v.eq_ignore_ascii_case("all") { "both" } else { v }),
             "nowrap" if matches!(tag, "td" | "th") => add("white-space", "nowrap"),
             "border" if tag == "table" => {
                 let d = dim(v).unwrap_or("1px".into());

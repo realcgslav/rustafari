@@ -417,6 +417,8 @@ impl Layout<'_> {
                         continue;
                     }
                     let (a, b) = self.outer_intrinsic(c);
+                    // Podpis zawija się do szerokości tabeli, a rozpycha ją dopiero najdłuższym słowem.
+                    let b = if self.tree.boxes[id].captioned && self.tree.boxes[c].kind != Kind::Table { a } else { b };
                     if self.tree.boxes[c].style.rare.column_span_all
                         && let Some(s) = &mut self.flows.spanning
                     {

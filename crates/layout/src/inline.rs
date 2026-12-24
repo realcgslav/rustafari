@@ -303,7 +303,9 @@ impl Layout<'_> {
         let mut rights = vec![rtl];
         // Znaki stojące prosto idą zawsze po kolei.
         let upright = spec(&self.tree.boxes[id].style).stance == Stance::Upright;
-        if !upright && (rtl || lead > 0 || bidi::needed(&text)) {
+        // Krawędzie elementu, który biegnie od prawej, zamieniają się stronami także w tekście bez liter od prawej.
+        let opposed = |e: &Ev| matches!(e, Ev::Piece(Piece::Open(b), ..) if self.tree.boxes[*b].style.rtl);
+        if !upright && (rtl || lead > 0 || bidi::needed(&text) || events.iter().any(opposed)) {
             // Kierunek z CSS obowiązuje także za wymuszonym złamaniem wiersza, więc otwieramy go tam na nowo.
             // Znaki sterujące z treści strony kończą się razem z akapitem.
             let (mut full, mut kept) = (text[..lead].to_string(), vec![true; text[..lead].chars().count()]);

@@ -34,7 +34,7 @@ pub(crate) struct Later {
     area: Area,
     cb: Area,
     positioned: bool,
-    around: (f32, Option<f32>),
+    around: crate::block::Around,
     fixed: Option<Area>,
     space: Option<Space>,
 }

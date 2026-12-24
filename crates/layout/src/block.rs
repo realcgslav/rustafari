@@ -34,6 +34,9 @@ impl FloatRow {
     }
 }
 
+/// Obszar odniesienia dla `position: relative`: szerokość, wysokość, jeśli ją ustalono, i czy pismo biegnie od prawej.
+pub(crate) type Around = (f32, Option<f32>, bool);
+
 pub struct Layout<'a> {
     pub tree: Tree,
     pub fonts: &'a Fonts,
@@ -55,7 +58,7 @@ pub struct Layout<'a> {
     /// Obszar odniesienia dla `position: fixed`, jeśli jest nim któryś z przodków, a nie okno.
     pub(crate) fixed: Option<(f32, f32, f32, f32)>,
     /// Od czego liczą się procenty w `position: relative`.
-    pub(crate) around: (f32, Option<f32>),
+    pub(crate) around: Around,
     pub(crate) turned: Recast,
     /// Obszar pisma, w którym jest właśnie kończone pudełko. `None` to zwykłe pismo poziome.
     pub(crate) space: Option<Space>,
@@ -108,7 +111,7 @@ pub(crate) fn packs(kind: &Kind) -> bool {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
     }
 }
 
@@ -663,6 +666,10 @@ impl Layout<'_> {
             return (strut, false);
         }
         let spanner = |c: Id| self.spanner(c) && !b.style.anchors_fixed();
+        // Procentowe marginesy dzieci liczą się od szerokości tego pudełka.
+        let given = |z: &Size| self.border_size(id, z, Some(base), false).map(|w| w - self.extra(id).0);
+        let room = given(&b.style.width).unwrap_or(base - margin.h() - border.h() - padding.h());
+        let base = given(&b.style.max_width).map_or(room, |max| room.min(max));
         for &c in b.children.iter().filter(|_| b.kind == Kind::Block) {
             if self.tree.is_out_of_flow(c) || self.tree.is_float(c) {
                 continue;
@@ -711,7 +718,9 @@ impl Layout<'_> {
     /// Czy ułożone pudełko jest puste, więc jego marginesy łączą się ze sobą i z sąsiadami.
     fn flat(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
-        b.h == 0.0 && !self.isolates(id) && b.lines.is_empty()
+        // Niskie pudełko może mieć w środku wiersz albo osobny kontekst, które tylko z niego wystają.
+        let inner = |&&c: &&Id| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped;
+        b.h == 0.0 && !self.isolates(id) && b.lines.is_empty() && (b.kind != Kind::Block || b.children.iter().filter(inner).all(|&c| self.flat(c)))
     }
 
     /// Pierwsze pudełko `id` ma mieć margines osobny od marginesu rodzica.
@@ -799,7 +808,7 @@ impl Layout<'_> {
             }
             if self.tree.is_out_of_flow(c) {
                 let b = &mut self.tree.boxes[c];
-                (b.x, b.y) = (off_x + if rtl { width } else { 0.0 }, off_y + y + pending.value());
+                (b.x, b.y) = (off_x + if rtl { width } else { 0.0 }, off_y + y + if first && top_collapses { 0.0 } else { pending.value() });
                 if !b.style.was_block {
                     // Element śródliniowy stoi tam, gdzie zaczynałby się jego wiersz.
                     let (l, r) = floats.band(origin.1 + y + pending.value(), 1.0, origin.0, origin.0 + width);
@@ -929,7 +938,7 @@ impl Layout<'_> {
                 if beside && b.h > tall {
                     // Niżej może być ciaśniej: pudełko musi się zmieścić na całej swojej wysokości.
                     let (l, r) = floats.room(origin.1 + top, b.h, sides.0, sides.1);
-                    if r - l < avail - 0.01 && (fixed.is_none() || need > r - l) {
+                    if r - l < avail - 0.01 && (fixed.is_none() || need > r - l || l > origin.0 + left + 0.01) {
                         (from, tall) = (top, b.h);
                         continue;
                     }
@@ -1081,9 +1090,12 @@ impl Layout<'_> {
             let mut kids = self.loose_children(id);
             kids.extend(self.tree.boxes[id].lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some(*a) } else { None }));
             for c in kids {
-                // Element śródliniowy z `position: relative` też bywa punktem odniesienia.
-                let area = holders.get(&c).and_then(|&h| self.inline_area(id, h)).map_or(cb, |[(_, x0, y0), (_, x1, y1)]| (x0, y0, x1 - x0, y1 - y0));
                 let (dx, dy) = moved.get(&c).copied().unwrap_or_default();
+                // Element śródliniowy z `position: relative` też bywa punktem odniesienia. Pusty leży tam, gdzie jego dziecko.
+                let area = holders.get(&c).map_or(cb, |&h| match self.inline_area(id, h) {
+                    Some([(_, x0, y0), (_, x1, y1)]) => (x0, y0, x1 - x0, y1 - y0),
+                    None => (x + dx + self.tree.boxes[c].x, y + dy + self.tree.boxes[c].y, 0.0, 0.0),
+                });
                 self.finish(c, (x + dx, y + dy), area, false);
             }
         } else if let Kind::Turn(t) = b.kind {
@@ -1166,8 +1178,8 @@ impl Layout<'_> {
     }
 
     /// Od czego liczą się procenty przesunięcia dziecka `c` pudełka `id`: szerokość i wysokość, jeśli ją ustalono.
-    /// `outer` to ta sama para dla samego pudełka.
-    pub(crate) fn relative_base(&self, id: Id, c: Id, outer: (f32, Option<f32>)) -> (f32, Option<f32>) {
+    /// `outer` to to samo dla samego pudełka.
+    pub(crate) fn relative_base(&self, id: Id, c: Id, outer: Around) -> Around {
         let b = &self.tree.boxes[id];
         match b.kind {
             // Pudełka bez własnego elementu i części tabeli nie są obszarem odniesienia.
@@ -1176,7 +1188,7 @@ impl Layout<'_> {
             // Element siatki odnosi się do swojego obszaru, który zwykle wypełnia.
             Kind::Grid => {
                 let c = &self.tree.boxes[c];
-                (c.w + c.margin.h(), Some(c.h + c.margin.v()))
+                (c.w + c.margin.h(), Some(c.h + c.margin.v()), b.style.rtl)
             }
             _ => {
                 let s = &b.style;
@@ -1187,21 +1199,21 @@ impl Layout<'_> {
                 };
                 // Tabela rośnie ponad podaną wysokość, ale procenty liczą się od podanej.
                 let tall = self.specified_height(id, outer.1).filter(|_| b.kind == Kind::Table).unwrap_or(b.h);
-                (b.w - b.border.h() - b.padding.h(), known.then(|| tall - b.border.v() - b.padding.v()))
+                (b.w - b.border.h() - b.padding.h(), known.then(|| tall - b.border.v() - b.padding.v()), b.style.rtl)
             }
         }
     }
 
     /// Przesunięcie elementu z `position: relative`. Procent od nieustalonej wysokości nic nie znaczy.
-    pub(crate) fn relative_shift(&self, id: Id, (w, h): (f32, Option<f32>)) -> (f32, f32) {
+    pub(crate) fn relative_shift(&self, id: Id, (w, h, rtl): Around) -> (f32, f32) {
         let s = &self.tree.boxes[id].style;
         if s.position != Position::Relative {
             return (0.0, 0.0);
         }
         let get = |z: &Size, base: Option<f32>| if let Size::Len(l) = z { l.resolve_opt(base) } else { None };
         let axis = |start, end, base| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
-        // Gdy podano obie krawędzie, wygrywa ta, od której zaczyna się pismo.
-        let x = if s.rtl { -axis(&s.right, &s.left, Some(w)) } else { axis(&s.left, &s.right, Some(w)) };
+        // Gdy podano obie krawędzie, wygrywa ta, od której zaczyna się pismo w obszarze odniesienia.
+        let x = if rtl { -axis(&s.right, &s.left, Some(w)) } else { axis(&s.left, &s.right, Some(w)) };
         (x, axis(&s.top, &s.bottom, h))
     }
 
