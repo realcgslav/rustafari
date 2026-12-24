@@ -848,6 +848,29 @@ Pierwszy model, w którym dopisek po prostu powiększa wiersz, był zły. Pomiar
 
 Przy okazji porównanie z Chromium znalazło trzy błędy na Wikipedii: nadmiar szerokości komórki przez kilka kolumn trafiał do złej kolumny, `word-spacing` pomijał twardą spację, a linia bazowa wiersza z obrazkiem wyrównanym do środka była zgadywana. Artykuł „Rust”: 99,1% → 99,5%.
 
+## 71. Linie pod tekstem: jeden zasięg na wiersz
+
+Każdy kawałek tekstu rysował dotąd linię tylko pod sobą. Dlatego kropki i fale zaczynały się od nowa na granicy każdego `<b>`, a skrócenie całej linii nie było możliwe. Teraz linia elementu ma w wierszu jeden zasięg „od–do”, a kawałki dzielą go między siebie. Z tego jednego pojęcia wynikają:
+
+- `text-decoration-inset`, także z procentami i osobno dla każdego wiersza,
+- `text-decoration-skip-spaces`, którego testów nie przechodzi dziś ani Chrome, ani Firefox,
+- wzór kropek, kresek i fali ciągły przez cały wiersz.
+
+Doszły też cień z `text-shadow` pod podkreśleniem, `text-underline-position` i rozmiar linii brany z wiersza, a nie z dekorowanego przodka.
+
+**Wynik:** `css-text-decor` 73,7% → **91,7%** (Chrome 76,1%, Firefox 85,8%), cały CSS 74,8% → **75,1%** (Chrome 86,9%, Firefox 81,2%). 67 testów naprawionych.
+
+**Koszt:** pierwsza wersja wykonywała 5,8% więcej instrukcji na stronie z 3600 odnośnikami, przy identycznym obrazie. Zwykłe podkreślenie nie zależy od reszty wiersza, więc dostało krótką ścieżkę i zostało +0,6%.
+
+**Błędy znalezione po drodze:**
+
+- `unicode-bidi` przestawało działać za `<br>`. Znaki sterujące z CSS otwieramy teraz na nowo w każdym akapicie. Tych wpisanych w treść strony celowo nie, bo jeden cudzy znak odwróciłby cały dalszy tekst.
+- `swash` 0.2.11 czyta indeksy w tabeli MVAR w odwrotnej kolejności, więc część fontów zmiennych miała złe wymiary. Różnicę odmiany bierzemy z `skrifa`, którą `swash` i tak wciąga.
+
+**Zepsute:** `text-decoration-inset-orthogonal-block-001` (blok o innym kierunku pisma w środku `<u>`), wcześniej zaliczany przypadkiem.
+
+**Świadoma różnica:** ułamkową grubość zaokrąglamy jak Chrome, a test `length-rounding-002` i Firefox obcinają ją w dół.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

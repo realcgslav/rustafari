@@ -296,9 +296,33 @@ impl Layout<'_> {
         // Znaki stojące prosto idą zawsze po kolei.
         let upright = spec(&self.tree.boxes[id].style).stance == Stance::Upright;
         if !upright && (rtl || lead > 0 || bidi::needed(&text)) {
-            let found = bidi::levels(&text, (!plain).then_some(rtl as u8));
+            // Kierunek z CSS obowiązuje także za wymuszonym złamaniem wiersza, więc otwieramy go tam na nowo.
+            // Znaki sterujące z treści strony kończą się razem z akapitem.
+            let (mut full, mut kept) = (text[..lead].to_string(), vec![true; text[..lead].chars().count()]);
+            let mut open = vec![&text[..lead]];
+            for ev in &events {
+                let part = match ev {
+                    Ev::Item(i) => &text[i.range.clone()],
+                    Ev::Piece(_, _, s) => s,
+                };
+                for c in part.chars() {
+                    full.push(c);
+                    kept.push(true);
+                    if c == '\n' {
+                        open.iter().for_each(|o| full.push_str(o));
+                        kept.resize(kept.len() + open.iter().map(|o| o.chars().count()).sum::<usize>(), false);
+                    }
+                }
+                match ev {
+                    Ev::Piece(Piece::Open(_), _, s) => open.push(s),
+                    Ev::Piece(Piece::Close(_), ..) => drop(open.pop()),
+                    _ => {}
+                }
+            }
+            let found = bidi::levels(&full, (!plain).then_some(rtl as u8));
+            let found = found.iter().zip(&kept).filter(|l| *l.1).map(|l| l.0);
             levels = vec![0; text.len() + 1];
-            for ((i, c), level) in text.char_indices().zip(&found) {
+            for ((i, c), level) in text.char_indices().zip(found) {
                 levels[i] = *level;
                 // Zgoda na złamanie przed znakiem sterującym przechodzi na znak za nim.
                 if matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') && allowed[i] {

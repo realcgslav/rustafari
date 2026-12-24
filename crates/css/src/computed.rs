@@ -316,6 +316,34 @@ impl Style {
                 Thickness::Font => "from-font".into(),
                 Thickness::Px(v) => px(v),
             },
+            "text-decoration-inset" => match &s.rare.decoration_inset {
+                None => "auto".into(),
+                Some((a, b)) if a == b => len(a),
+                Some((a, b)) => format!("{} {}", len(a), len(b)),
+            },
+            "text-underline-offset" => s.rare.underline_offset.map_or("auto".into(), px),
+            "text-underline-position" => {
+                let (at, right) = s.rare.underline_position;
+                let at = match at {
+                    UnderlineAt::Auto => "",
+                    UnderlineAt::Font => "from-font",
+                    UnderlineAt::Under => "under",
+                };
+                let side = right.map_or("", |r| if r { "right" } else { "left" });
+                match (at, side) {
+                    ("", "") => "auto".into(),
+                    ("", one) | (one, "") => one.into(),
+                    _ => format!("{at} {side}"),
+                }
+            }
+            "text-decoration-skip-spaces" => match s.rare.skip_spaces {
+                SkipSpaces::All => "all",
+                SkipSpaces::Edges(true, true) => "start end",
+                SkipSpaces::Edges(true, false) => "start",
+                SkipSpaces::Edges(false, true) => "end",
+                SkipSpaces::Edges(false, false) => "none",
+            }
+            .into(),
             "text-decoration" => {
                 let mut out = get("text-decoration-line");
                 if s.decoration_style != LineStyle::Solid {

@@ -260,6 +260,22 @@ pub enum BgSize {
     Size(Size, Size),
 }
 
+/// Skąd liczy się położenie podkreślenia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderlineAt {
+    Auto,
+    Font,
+    Under,
+}
+
+/// Które odstępy omija linia z `text-decoration`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipSpaces {
+    /// Na początku i na końcu wiersza.
+    Edges(bool, bool),
+    All,
+}
+
 /// Izolacja z `contain`: czy jest jakakolwiek i czego dotyczy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contain {
@@ -681,8 +697,10 @@ properties! { Rare, RARE
         /// Czy miękki łącznik jest miejscem łamania.
         soft_hyphens: bool = true, "hyphens";
         underline_offset: Option<f32> = None, "text-underline-offset";
-        underline_under: bool = false, "text-underline-position";
+        /// Położenie i to, czy w kolumnie podkreślenie stoi z prawej. Bez strony decyduje język.
+        underline_position: (UnderlineAt, Option<bool>) = (UnderlineAt::Auto, None), "text-underline-position";
         skip_ink: bool = true, "text-decoration-skip-ink";
+        skip_spaces: SkipSpaces = SkipSpaces::Edges(true, true), "text-decoration-skip-spaces";
         list_image: Image = Image::None, "list-style-image";
         /// Znacznik inny niż rodzaje z `ListStyle`: nazwa stylu numeracji, `symbols()` albo gotowy tekst.
         numbering: Option<Numbering> = None, "list-style-text";
@@ -737,6 +755,8 @@ properties! { Rare, RARE
         break_after: Break = Break::Auto, "break-after";
         break_inside: Break = Break::Auto, "break-inside";
         decoration_clone: bool = false, "box-decoration-break";
+        /// O ile skrócić linię na początku i na końcu tekstu. `None` to `auto`.
+        decoration_inset: Option<(Len, Len)> = Some((Len::ZERO, Len::ZERO)), "text-decoration-inset";
         unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, "unicode-bidi";
         container_type: ContainerType = ContainerType::Normal, "container-type";
         container_name: List<Box<str>> = None, "container-name";
@@ -1685,7 +1705,38 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let em = c.units.em;
             set!(underline_offset = if c.keyword("auto") { Some(None) } else { c.len().map(|l| Some(l.resolve(em))) })
         }
-        "text-underline-position" => set!(underline_under = c.one_of(&[("auto", false), ("from-font", false), ("under", true), ("left", false), ("right", false)])),
+        "text-underline-position" if c.keyword("auto") => set!(underline_position = Some((UnderlineAt::Auto, None))),
+        "text-underline-position" => {
+            let (mut at, mut right) = (None, None);
+            while !c.done() {
+                if let (None, Some(v)) = (at, c.one_of(&[("under", UnderlineAt::Under), ("from-font", UnderlineAt::Font)])) {
+                    at = Some(v);
+                } else if let (None, Some(v)) = (right, c.one_of(&[("left", false), ("right", true)])) {
+                    right = Some(v);
+                } else {
+                    return None;
+                }
+            }
+            set!(underline_position = Some((at.unwrap_or(UnderlineAt::Auto), right)))
+        }
+        "text-decoration-inset" if c.keyword("auto") => set!(decoration_inset = Some(None)),
+        "text-decoration-inset" => {
+            let start = c.len()?;
+            let end = if c.done() { start.clone() } else { c.len()? };
+            set!(decoration_inset = Some(Some((start, end))))
+        }
+        "text-decoration-skip-spaces" if c.keyword("none") => set!(skip_spaces = Some(SkipSpaces::Edges(false, false))),
+        "text-decoration-skip-spaces" if c.keyword("all") => set!(skip_spaces = Some(SkipSpaces::All)),
+        "text-decoration-skip-spaces" => {
+            let (mut start, mut end) = (false, false);
+            while !c.done() {
+                let edge = if c.keyword("start") { &mut start } else if c.keyword("end") { &mut end } else { return None };
+                if std::mem::replace(edge, true) {
+                    return None;
+                }
+            }
+            set!(skip_spaces = Some(SkipSpaces::Edges(start, end)))
+        }
         "text-decoration-skip-ink" => set!(skip_ink = c.one_of(&[("auto", true), ("all", true), ("none", false)])),
         "text-stroke-width" => set!(text_stroke = line_width(c)),
         "text-stroke-color" => set!(text_stroke_color = color::parse(c)),

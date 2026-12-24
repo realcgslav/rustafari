@@ -29,6 +29,8 @@ winit = "0.30"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 swash = "0.2"
+# Ta sama wersja, której używa `swash`: poprawnie czyta wymiary odmian fontów zmiennych.
+skrifa = { version = "0.50", default-features = false }
 fontdb = "0.24"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 flate2 = "1"

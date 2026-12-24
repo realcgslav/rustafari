@@ -39,6 +39,8 @@ pub type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
 #[derive(Clone)]
 pub struct Face {
     data: Data,
+    /// Numer kroju w pliku z kilkoma.
+    index: usize,
     offset: u32,
     key: CacheKey,
     /// Pogrubienie i pochylenie dorabiane, gdy rodzina nie ma takiego kroju.
@@ -112,6 +114,7 @@ impl Face {
             // Oś `opsz` ustawiamy jak Chrome tylko w fontach ze stron.
             optical: web && spec.optical && !axes.iter().any(|a| a.0 == tag(b"opsz")),
             data,
+            index,
             offset,
             key,
             fake_bold: spec.weight >= 600 && applied < 600 && spec.synthesis[0],
@@ -166,8 +169,40 @@ impl Face {
         self.guard(|| Some(self.font().localized_strings().find_by_id(swash::StringId::PostScript, None)?.to_string())).flatten()
     }
 
+    /// O ile wymiary odmiany różnią się od kroju podstawowego. `swash` myli w tabeli MVAR kolejność indeksów.
+    fn varied(&self) -> Option<Metrics> {
+        use skrifa::{FontRef, MetadataProvider, instance::{LocationRef, Size}};
+        let font = FontRef::from_index((*self.data).as_ref(), self.index as u32).ok()?;
+        let place = font.axes().location(self.axes.iter().map(|a| (skrifa::Tag::from_be_bytes(a.0.to_be_bytes()), a.1)));
+        let (new, old) = (font.metrics(Size::unscaled(), &place), font.metrics(Size::unscaled(), LocationRef::default()));
+        let diff = |f: fn(&skrifa::metrics::Metrics) -> f32| f(&new) - f(&old);
+        Some(Metrics {
+            ascent: diff(|m| m.ascent),
+            descent: -diff(|m| m.descent),
+            line_gap: diff(|m| m.leading),
+            x_height: diff(|m| m.x_height.unwrap_or(0.0)),
+            cap_height: diff(|m| m.cap_height.unwrap_or(0.0)),
+            underline_offset: diff(|m| m.underline.map_or(0.0, |u| u.offset)),
+            underline_size: diff(|m| m.underline.map_or(0.0, |u| u.thickness)),
+        })
+    }
+
     pub fn metrics(&self, size: f32) -> Option<Metrics> {
-        let units = (*self.units.get_or_init(|| self.guard(|| self.font().metrics(&[]))))?;
+        let units = (*self.units.get_or_init(|| {
+            self.guard(|| {
+                let mut m = self.font().metrics(&[]);
+                if let Some(d) = (!self.axes.is_empty()).then(|| self.varied()).flatten() {
+                    m.ascent += d.ascent;
+                    m.descent += d.descent;
+                    m.leading += d.line_gap;
+                    m.x_height += d.x_height;
+                    m.cap_height += d.cap_height;
+                    m.underline_offset += d.underline_offset;
+                    m.stroke_size += d.underline_size;
+                }
+                m
+            })
+        }))?;
         let (tune, size) = (self.tune, size * self.tune.size);
         let m = units.scale(size);
         let pick = |own: Option<f32>, m: f32| own.map_or(m, |v| v * size);
