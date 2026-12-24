@@ -303,13 +303,16 @@ impl Face {
         self.draw(|| self.scaler(&mut sys.scale, 16.0).scale_outline(0)).flatten().is_some_and(|o| o.bounds().width() > 0.0)
     }
 
-    /// Czy krój złoży znak razem ze znakami, które się z nim łączą. Shaping sam zamienia `ṩ` na literę ze znakami
-    /// i odwrotnie, więc wystarczy jedna z tych postaci.
+    /// The letter and the marks which stand in for a character the font lacks, such as `s` and an accent for `ś`.
+    fn parts(&self, c: char) -> Option<impl Iterator<Item = char> + Clone + use<>> {
+        let parts = Some(c).filter(|&c| c >= '\u{C0}')?.decompose();
+        (parts.chars().len() > 1 && parts.chars().iter().all(|&c| self.has(c))).then_some(parts)
+    }
+
+    /// Whether the font can draw the character together with the marks that join it. A letter with marks and its
+    /// composed form are the same to shaping, so either is enough.
     fn composes(&self, c: char, marks: &str) -> bool {
-        let base = self.has(c) || c >= '\u{C0}' && {
-            let mut parts = c.decompose();
-            parts.chars().len() > 1 && parts.all(|c| self.has(c))
-        };
+        let base = self.has(c) || self.parts(c).is_some();
         base && marks.chars().all(|m| ignorable(m) || self.has(m) || char::compose(c, m).is_some_and(|c| self.has(c)))
     }
 
@@ -716,8 +719,9 @@ impl Fonts {
                 let chars = chars.map(|(i, c)| (i, if spec.rtl { c.mirror().unwrap_or(c) } else { c }));
                 let chars = chars.flat_map(|(i, c)| {
                     let upper = face.capitals.then(|| c.to_uppercase());
-                    let same = upper.is_none().then_some(c);
-                    upper.into_iter().flatten().chain(same).map(move |ch| Token { ch, offset: i as u32, len: c.len_utf8() as u8, info: ch.properties().into(), data: 0 })
+                    let parts = if upper.is_none() && glyph(&map, c) == 0 { face.parts(c) } else { None };
+                    let same = (upper.is_none() && parts.is_none()).then_some(c);
+                    upper.into_iter().flatten().chain(parts.into_iter().flatten()).chain(same).map(move |ch| Token { ch, offset: i as u32, len: c.len_utf8() as u8, info: ch.properties().into(), data: 0 })
                 });
                 let mut parser = Parser::new(script, chars);
                 let mut cluster = CharCluster::new();
