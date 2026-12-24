@@ -185,6 +185,8 @@ pub struct Cascade {
     shared: FastMap<ShareKey, (Rc<Style>, bool)>,
     /// Czy liczony właśnie styl pytał o wymiary kroju.
     measured: Cell<bool>,
+    /// Czy ostatni styl zależał od samego elementu, a nie tylko od reguł.
+    private: Cell<bool>,
     /// Ile stylów może tu leżeć, zanim wyrzucimy te, których nikt już nie używa.
     keep: usize,
     root: Rc<Style>,
@@ -239,7 +241,7 @@ struct One<'a> {
 
 impl One<'_> {
     fn resolve(&self, extra: &str) -> Style {
-        let mut style = self.cascade.resolve(&self.matched, &self.hints, self.inline, extra, &self.parent, self.size, self.doc.quirks, self.pseudo == Some(Pseudo::FirstLine));
+        let mut style = self.cascade.resolve(&self.matched, &self.hints, self.inline, extra, &self.parent, self.size, Here { doc: self.doc, n: self.n }, self.pseudo == Some(Pseudo::FirstLine));
         if self.pseudo == Some(Pseudo::Placeholder) {
             // Podpowiedź pisze w tym samym kierunku co pole.
             (style.writing_mode, style.rtl) = (self.parent.writing_mode, self.parent.rtl);
@@ -336,6 +338,7 @@ impl Cascade {
             keep: 0,
             shared: FastMap::default(),
             measured: Cell::new(false),
+            private: Cell::new(false),
             known: None,
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
             names: None,
@@ -731,8 +734,9 @@ impl Cascade {
         let mut one = One { cascade: self, doc, n, pseudo, parent, state, matched, hints, inline, size };
         let style = known.unwrap_or_else(|| {
             one.cascade.measured.set(false);
+            one.cascade.private.set(false);
             let style = Rc::new(one.resolve(""));
-            if !one.cascade.plain {
+            if !one.cascade.plain && !one.cascade.private.get() {
                 let measured = one.cascade.measured.get();
                 one.cascade.shared.insert(key, (style.clone(), measured));
             }
@@ -761,7 +765,7 @@ impl Cascade {
 
     /// `extra` to deklaracje ruchu. Wygrywają ze zwykłymi regułami, ale nie z `!important`.
     #[allow(clippy::too_many_arguments)]
-    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, extra: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks, line: bool) -> Style {
+    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, extra: &'a str, parent: &Style, container: (f32, f32), here: Here, line: bool) -> Style {
         let hint_decls = sheet::declarations(hints, 0);
         let inline_decls = sheet::declarations(inline, 0);
         let extra_decls = sheet::declarations(extra, 0);
@@ -802,9 +806,9 @@ impl Cascade {
         for (src, ds, layer) in browser.iter().map(rule) {
             push(src, ds, true, layer);
         }
-        let mut s = self.apply_all(&decls, own, parent, container, quirks);
+        let mut s = self.apply_all(&decls, own, parent, container, here);
         if s.rare.try_fallbacks.is_some() && matches!(s.position, Position::Absolute | Position::Fixed) {
-            let options = self.options(&s, &decls, normal, |d| self.apply_all(d, own, parent, container, quirks));
+            let options = self.options(&s, &decls, normal, |d| self.apply_all(d, own, parent, container, here));
             Rc::make_mut(&mut s.rare).options = Some(options);
         }
         s
@@ -834,7 +838,7 @@ impl Cascade {
     }
 
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
-    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
+    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here) -> Style {
         let mut s = Style::inherit(parent);
         let mut custom: FastMap<Cow<str>, &str> = FastMap::default();
         for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
@@ -854,7 +858,7 @@ impl Cascade {
         }
         if !custom.is_empty() {
             let (mut shared, mut own) = (Vec::new(), Vec::new());
-            let mut search = Search { own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
+            let mut search = Search { here: Reader { cascade: self, here }, own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
             for name in custom.keys() {
                 let value = search.resolve(name);
                 let name = &**name;
@@ -915,7 +919,7 @@ impl Cascade {
                 let substituted = sheet::has_var(d.value);
                 let value = if substituted {
                     vars = (s.vars.clone(), s.own_vars.clone());
-                    substitute(d.value, &mut |n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
+                    substitute(d.value, &Reader { cascade: self, here }, &mut |n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
                 } else {
                     Some(Cow::Borrowed(d.value))
                 };
@@ -934,7 +938,7 @@ impl Cascade {
                 };
                 if let Some(end) = end {
                     let at = bases.iter().position(|b| b.0 == end).unwrap_or_else(|| {
-                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, quirks)));
+                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, here)));
                         bases.len() - 1
                     });
                     style::apply(&mut s, name, "inherit", &Context { units, parent: &bases[at].1, step: Some(step) });
@@ -943,7 +947,7 @@ impl Cascade {
                     if value.and_then(|v| style::apply(&mut s, name, &v, &cx)).is_none() {
                         style::apply(&mut s, name, "unset", &cx);
                     }
-                } else if style::apply(&mut s, name, d.value, &cx).is_none() && quirks == Quirks::Full && unitless(name, d.value) {
+                } else if style::apply(&mut s, name, d.value, &cx).is_none() && here.doc.quirks == Quirks::Full && unitless(name, d.value) {
                     style::apply(&mut s, name, &format!("{}px", d.value), &cx);
                 }
                 // Niezmieniona wartość oznacza, że skrót był niepoprawny.
@@ -1131,6 +1135,7 @@ fn unescape(name: &str) -> Cow<'_, str> {
 
 /// Obliczanie zmiennych elementu.
 struct Search<'a> {
+    here: Reader<'a>,
     own: &'a FastMap<Cow<'a, str>, &'a str>,
     inherited: &'a Vars,
     /// Zmienne, których wartości właśnie szukamy.
@@ -1152,7 +1157,7 @@ impl Search<'_> {
             return None;
         } else {
             self.path.push(name.to_owned());
-            let value = substitute(raw, &mut |n| self.resolve(n), 0);
+            let value = { let here = self.here; substitute(raw, &here, &mut |n| self.resolve(n), 0) };
             self.path.pop();
             if self.cyclic.iter().any(|c| c == name) {
                 return None;
@@ -1167,8 +1172,55 @@ impl Search<'_> {
     }
 }
 
-/// Podstawia `var()` i `env()` w tekście wartości.
-fn substitute(src: &str, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
+/// Element, którego styl powstaje.
+#[derive(Clone, Copy)]
+struct Here<'a> {
+    doc: &'a Document,
+    n: NodeId,
+}
+
+/// Czyta z dokumentu to, co zależy od samego elementu. Taki styl nie nadaje się dla innych elementów o tych samych regułach.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    cascade: &'a Cascade,
+    here: Here<'a>,
+}
+
+impl Reader<'_> {
+    /// Miejsce elementu wśród rodzeństwa albo jego liczebność.
+    fn place(&self, count: bool) -> usize {
+        self.cascade.private.set(true);
+        let Here { doc, n } = self.here;
+        let mut all = doc.parent(n).into_iter().flat_map(|p| doc.children(p)).filter(|&c| doc.element_name(c).is_some());
+        if count { all.count().max(1) } else { all.position(|c| c == n).unwrap_or(0) + 1 }
+    }
+
+    /// Wartość z `attr(nazwa rodzaj)` bez wartości zapasowej.
+    fn attr(&self, ask: &str) -> Option<String> {
+        self.cascade.private.set(true);
+        let Here { doc, n } = self.here;
+        let mut l = Lexer::new(ask);
+        let name = l.name().to_owned();
+        let name = if selector::is_html(doc, n) { unescape(&name).to_ascii_lowercase() } else { unescape(&name).into_owned() };
+        let rest = ask[l.pos..].trim();
+        let value = doc.attr(n, &name);
+        if let Some(syntax) = rest.strip_prefix("type(") {
+            let value = value?.trim();
+            return motion::suits(syntax.strip_suffix(')')?, value).then(|| value.to_owned());
+        }
+        match rest.to_ascii_lowercase().as_str() {
+            "" | "raw-string" | "string" => value.map(crate::canon::string),
+            unit => {
+                let v: f32 = value?.trim().parse().ok()?;
+                let unit = if unit == "number" { "" } else { unit };
+                (unit.is_empty() || unit == "%" || Lexer::is_ident(unit)).then(|| format!("{v}{unit}"))
+            }
+        }
+    }
+}
+
+/// Podstawia `var()`, `env()`, `attr()` i miejsce wśród rodzeństwa w tekście wartości.
+fn substitute(src: &str, here: &Reader, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
     let mut out = String::with_capacity(src.len());
     let mut l = Lexer::new(src);
     let mut copied = 0;
@@ -1179,19 +1231,27 @@ fn substitute(src: &str, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u3
             return (out.len() < 1 << 20).then_some(out);
         };
         let Token::Function(f) = t else { continue };
-        let (var, env) = (f.eq_ignore_ascii_case("var"), f.eq_ignore_ascii_case("env"));
-        if !var && !env {
+        let is = |n: &str| f.eq_ignore_ascii_case(n);
+        let (var, env, attr, index, count) = (is("var"), is("env"), is("attr"), is("sibling-index"), is("sibling-count"));
+        if !var && !env && !attr && !index && !count {
             continue; // Wnętrze innych funkcji przejrzymy w tej samej pętli.
         }
         let args = l.skip_block();
         let (name, fallback) = args.split_once(',').map_or((args, None), |(n, f)| (n, Some(f)));
         out.push_str(&src[copied..at]);
         copied = l.pos;
-        let value = if var { get(&unescape(Lexer::new(name).name())) } else { None };
+        let value: Option<Rc<str>> = match () {
+            _ if var => get(&unescape(Lexer::new(name).name())),
+            _ if attr => here.attr(name.trim()).map(Into::into),
+            _ if index || count => Some(here.place(count).to_string().into()),
+            _ => None,
+        };
         match (value, fallback) {
             (Some(v), _) => out.push_str(&v),
-            (None, Some(f)) if depth < 32 => out.push_str(&substitute(f, get, depth + 1)?),
+            (None, Some(f)) if depth < 32 => out.push_str(&substitute(f, here, get, depth + 1)?),
             (None, None) if env => out.push_str("0px"),
+            // Zwykły tekst z atrybutu, którego nie ma, jest pusty.
+            (None, None) if attr && !name.trim().contains(' ') => out.push_str("\"\""),
             _ => return None,
         }
         // Komentarz nie pozwala skleić się sąsiednim tokenom, np. `var(--a)var(--b)`.

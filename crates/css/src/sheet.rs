@@ -150,10 +150,15 @@ pub fn declarations(src: &str, base: usize) -> Vec<Decl> {
     out
 }
 
-/// Czy wartość odwołuje się do zmiennych lub środowiska.
+/// Czy w wartości jest coś, co podstawia się przed jej odczytaniem: zmienna, środowisko, atrybut albo miejsce wśród rodzeństwa.
+/// Samo `attr(nazwa)` to tekst, który `content` czyta bez podstawiania, więc elementy mogą dalej dzielić styl.
 pub(crate) fn has_var(value: &str) -> bool {
-    let ends = |s: &str| s.len() >= 3 && s.is_char_boundary(s.len() - 3) && matches!(&s[s.len() - 3..], v if v.eq_ignore_ascii_case("var") || v.eq_ignore_ascii_case("env"));
-    value.match_indices('(').any(|(i, _)| ends(&value[..i]))
+    value.match_indices('(').any(|(i, _)| {
+        let head = &value.as_bytes()[..i];
+        let ends = |f: &str| head.len() >= f.len() && head[head.len() - f.len()..].eq_ignore_ascii_case(f.as_bytes());
+        let inside = || value[i + 1..].split(')').next().unwrap().trim();
+        ends("var") || ends("env") || ends("sibling-index") || ends("sibling-count") || ends("attr") && inside().contains([',', ' ', '\n', '\t', '('])
+    })
 }
 
 /// Czy każde `var()` ma poprawną nazwę i zapasową wartość bez `!` i `;`. Błąd unieważnia całą deklarację.
