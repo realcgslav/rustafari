@@ -178,4 +178,12 @@ mod tests {
         // Okno kończy się nad elementem, więc element podjeżdża, ale nie wyżej niż początek rodzica.
         assert_eq!((s.shift(&Rect::new(0.0, 0.0, 800.0, 110.0)).1, s.shift(&Rect::new(0.0, 0.0, 800.0, 50.0)).1), (-10.0, -20.0));
     }
+
+    #[test]
+    fn suwak_wstecz() {
+        // Treść w `vertical-rl` rośnie w lewo, więc na początku suwak stoi przy prawym końcu toru.
+        let (start, end) = (thumb(0.0, 100.0, (-300.0, 0.0)), thumb(-300.0, 100.0, (-300.0, 0.0)));
+        assert_eq!((start.0 + start.1, end.0), (98.0, 2.0));
+        assert_eq!(thumb(0.0, 100.0, (0.0, 300.0)).0, 2.0);
+    }
 }

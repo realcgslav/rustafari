@@ -241,7 +241,7 @@ impl Layout<'_> {
     }
 
     /// Szerokość, którą `aspect-ratio` daje pudełku o wysokości `h`.
-    fn ratio_width(&self, id: Id, h: f32) -> Option<f32> {
+    pub(crate) fn ratio_width(&self, id: Id, h: f32) -> Option<f32> {
         let b = &self.tree.boxes[id];
         let r = b.style.aspect_ratio?;
         let (border, padding, _) = self.edges(id, 0.0);

@@ -474,7 +474,14 @@ impl Layout<'_> {
     fn width_parts(&mut self, id: Id, tracks: &[Track], base: Option<f32>, gap: f32, row: Option<f32>) -> (f32, f32, f32) {
         let s = self.tree.boxes[id].style.clone();
         // Procent wysokości w wierszu o stałej wysokości daje przez proporcje szerokość.
-        let ratio = if s.width == Size::Auto && row.is_some() { self.width_from_ratio(id, row) } else { None };
+        let ratio = match row {
+            Some(_) if s.width == Size::Auto => self.width_from_ratio(id, row),
+            // Szerokość w procentach kolumny nic jeszcze nie mówi, a wysokość `auto` wypełnia wiersz.
+            Some(h) if s.height == Size::Auto && matches!(&s.width, Size::Len(l) if l.has_percent()) && self.tree.boxes[id].kind != Kind::Replaced => {
+                self.ratio_width(id, h - self.edges(id, 0.0).2.v())
+            }
+            _ => None,
+        };
         let image = row.filter(|_| self.tree.boxes[id].kind == Kind::Replaced && matches!(&s.height, Size::Len(l) if l.has_percent()));
         if let Some(w) = ratio.or_else(|| image.map(|h| self.replaced_size(id, None, Some(h)).0)) {
             let margin = self.edges(id, 0.0).2.h();

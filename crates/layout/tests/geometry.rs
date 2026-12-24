@@ -338,6 +338,13 @@ fn pismo_pionowe() {
         "<div style='display:flex;writing-mode:vertical-rl;width:100px;height:90px'><div id=a style='flex:1'></div><div id=b style='flex:2;width:10px'></div></div>",
         &[("a", [0., 0., 100., 30.]), ("b", [90., 30., 10., 60.])],
     );
+    // Podsiatka w poprzek bierze wiersze rodzica za swoje kolumny, a w `vertical-rl` jej bloki idą od prawej.
+    for (mode, x) in [("vertical-lr", [0., 30., 50.]), ("vertical-rl", [30., 0., 30.])] {
+        check(
+            &format!("<div style='display:grid;grid:40px 60px / 30px 50px'><div style='grid-area:1/1/3/3;display:grid;writing-mode:{mode};grid:subgrid/subgrid'><div id=a></div><div id=b style='grid-area:2/2'></div></div></div>"),
+            &[("a", [x[0], 0., 80. - x[2], 40.]), ("b", [x[1], 40., x[2], 60.])],
+        );
+    }
     check(
         "<div style='position:relative;width:200px;height:100px;writing-mode:vertical-rl'><p id=a style='position:absolute;inset-block-start:10px;inset-inline-end:20px;width:30px;height:40px;margin:0'></p></div>",
         &[("a", [160., 40., 30., 40.])],

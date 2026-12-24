@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn podsiatka_dziedziczy_nazwy() {
-        let l = Lines::sub(&Tracks::default(), vec![], 2, Some((&lines("a|b|c|d"), 1)));
+        let l = Lines::sub(&Tracks::default(), vec![], 2, Some((&lines("a|b|c|d"), 1)), false);
         assert_eq!((l.named("b"), l.named("d"), l.named("mid-end")), (vec![0], vec![2], vec![1]));
         assert_eq!(l.place(&GridLine::Line(2), &GridLine::Span(3, None), 1), (Some(1), 1));
         assert_eq!(l.place(&GridLine::Line(7), &GridLine::Auto, 1), (Some(1), 1));
