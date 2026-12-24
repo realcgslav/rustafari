@@ -60,7 +60,7 @@ impl Driver {
     }
 
     /// Does what the event loop does in a window.
-    fn draw(&mut self) {
+    pub fn draw(&mut self) {
         for want in std::mem::take(&mut self.browser.wants) {
             match want {
                 Want::MoveWindow | Want::Maximize | Want::WindowMenu | Want::Fullscreen | Want::NewWindow => self.window.push(want),

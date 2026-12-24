@@ -4,12 +4,13 @@ use crate::{
     browser::{Focus, Want},
     drive::Driver,
     system::Dirs,
+    ui,
 };
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const PAGE: &str = include_str!("../testy/formularz.html");
@@ -985,6 +986,25 @@ fn a_page_that_fails_offers_a_way_out() {
     assert!(d.browser.locate("again").is_some());
     run(&mut d, "key Alt+Left\nwait");
     assert_eq!(url(&d), format!("{base}/dalej"));
+}
+
+#[test]
+fn waiting_for_a_sheet_draws_nothing() {
+    let (mut d, _, _) = open("/dalej");
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let page = format!("data:text/html,<!doctype html><link rel=stylesheet href=http://{}/a.css><p>text<script>1</script>", silent.local_addr().unwrap());
+    d.browser.open(ui::address(&page).unwrap().into());
+    let mut drawn = 0;
+    for _ in 0..200 {
+        d.browser.tick(Instant::now());
+        if d.browser.needs_draw() {
+            d.draw();
+            drawn += 1;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!d.browser.page().unwrap().ready(), "the sheet never comes");
+    assert!(drawn < 40, "{drawn} frames with nothing new");
 }
 
 #[test]

@@ -834,8 +834,9 @@ impl Browser {
             } else {
                 t.loaded.get_or_insert(now);
             }
-            if front && p.outdated() {
-                // Strona w trakcie wczytywania zmienia się bez przerwy. Rysowanie nie może zabrać czasu skryptom.
+            // Before the sheets come there is nothing to draw, however often we ask.
+            if front && p.ready() && p.outdated() {
+                // A page that is loading changes all the time. Drawing must not take the time of its scripts.
                 let next = t.drawn.0 + t.drawn.1 * 4;
                 if !p.scripts_loading() || now >= next {
                     self.stale[0] = true;
