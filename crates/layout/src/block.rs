@@ -55,6 +55,21 @@ pub struct Layout<'a> {
     /// Obszar pisma, w którym jest właśnie kończone pudełko. `None` to zwykłe pismo poziome.
     pub(crate) space: Option<Space>,
     pub(crate) grids: crate::grid::Grids,
+    pub(crate) memo: Memo,
+}
+
+/// Wymiary, dla których układa się element flex, siatki albo tabeli: szerokość i wysokość odniesienia, własna szerokość i narzucona wysokość.
+type Room = [u32; 4];
+
+/// Rodzic układa dziecko kilka razy: najpierw na próbę, potem ostatecznie. Bez pamięci koszt podwaja się z każdym zagnieżdżeniem.
+#[derive(Default)]
+pub(crate) struct Memo {
+    /// Dla jakich wymiarów jest teraz ułożone wnętrze pudełka.
+    laid: FastMap<Id, Room>,
+    /// Wysokość i linia bazowa dla wymiarów, które już były.
+    sizes: FastMap<(Id, Room), (f32, Option<f32>)>,
+    /// Pudełka z podsiatką w środku.
+    bound: Option<HashSet<Id>>,
 }
 
 /// Początek i koniec w jednej osi. Brak wartości to krawędź kontenera.
@@ -73,7 +88,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), memo: Memo::default() }
     }
 }
 
@@ -284,6 +299,8 @@ impl Layout<'_> {
             self.set_edges(id, 0.0);
             return self.measure_turned(id, None);
         }
+        // Liczenie szerokości siatki układa jej elementy na próbę.
+        self.memo.laid.remove(&id);
         let (border, padding, _) = self.edges(id, 0.0);
         let extra = border.h() + padding.h();
         let control = self.control_size(id).map(|c| c.0).filter(|w| *w > 0.0);
@@ -470,6 +487,7 @@ impl Layout<'_> {
 
     /// Układa pudełko o znanej szerokości. `floats` i `origin` dotyczą zawartości zwykłego przepływu.
     pub(crate) fn layout(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
+        self.memo.laid.remove(&id);
         self.set_edges(id, base_w);
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
@@ -975,7 +993,57 @@ impl Layout<'_> {
 
     /// Układa pudełko w narzuconym miejscu. Używają tego flex, grid i tabele.
     pub(crate) fn layout_forced(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>) {
+        self.recall(id, base_w, base_h, w, h, true);
+    }
+
+    /// Ustala samą wysokość i linię bazową. Wnętrze może zostać ułożone dla innych wymiarów, więc na koniec trzeba wywołać `layout_forced`.
+    /// `true` oznacza, że wnętrze jest już ułożone właśnie dla tych.
+    pub(crate) fn measure_forced(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>) -> bool {
+        self.recall(id, base_w, base_h, w, h, false)
+    }
+
+    /// Czy układ pudełka zależy od czegoś więcej niż wymiary: od podziału na kolumny albo od ścieżek siatki wyżej.
+    /// Wnętrze komórki tabela przesuwa jeszcze po ułożeniu.
+    fn varies(&mut self, id: Id) -> bool {
+        if self.tree.vertical || self.flows.inside || self.flows.span.is_some() || matches!(self.tree.boxes[id].kind, Kind::Cell { .. }) {
+            return true;
+        }
+        let tree = &self.tree;
+        let bound = self.memo.bound.get_or_insert_with(|| {
+            let subgrids: Vec<Id> = (0..tree.boxes.len()).filter(|&i| tree.boxes[i].style.grid_columns.subgrid || tree.boxes[i].style.grid_rows.subgrid).collect();
+            let parents = if subgrids.is_empty() { Vec::new() } else { tree.parents() };
+            let mut bound = HashSet::new();
+            for mut i in subgrids {
+                while bound.insert(i) {
+                    i = parents[i];
+                }
+            }
+            bound
+        });
+        bound.contains(&id)
+    }
+
+    fn recall(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>, inside: bool) -> bool {
+        if self.varies(id) {
+            self.layout(id, base_w, base_h, w, h, None);
+            return true;
+        }
+        let bits = |v: Option<f32>| v.map_or(u32::MAX, f32::to_bits);
+        let room = [base_w.to_bits(), bits(base_h), w.to_bits(), bits(h)];
+        if let Some(&(h, baseline)) = self.memo.sizes.get(&(id, room))
+            && let laid = self.memo.laid.get(&id) == Some(&room)
+            && (laid || !inside)
+        {
+            self.set_edges(id, base_w);
+            let b = &mut self.tree.boxes[id];
+            (b.w, b.h, b.baseline) = (w, h, baseline);
+            return laid;
+        }
         self.layout(id, base_w, base_h, w, h, None);
+        let b = &self.tree.boxes[id];
+        self.memo.sizes.insert((id, room), (b.h, b.baseline));
+        self.memo.laid.insert(id, room);
+        true
     }
 
     // --- Ostatni przebieg: współrzędne strony i elementy pozycjonowane ---

@@ -28,6 +28,8 @@ struct Item {
     auto: [bool; 4],
     align: Align,
     frozen: bool,
+    /// Czy wnętrze jest ułożone, a nie tylko zmierzone.
+    laid: bool,
 }
 
 /// Przesunięcie pierwszego elementu i dodatkowy odstęp dla wolnego miejsca `free`.
@@ -132,7 +134,7 @@ impl Layout<'_> {
             let (mut cross, mut above, mut below) = (0.0f32, f32::MIN, f32::MIN);
             for it in line.iter_mut() {
                 if row {
-                    self.layout_forced(it.id, width, height, it.main, None);
+                    it.laid = self.measure_forced(it.id, width, height, it.main, None);
                     it.cross = self.tree.boxes[it.id].h;
                 } else {
                     self.layout_forced(it.id, width, Some(main_size), it.cross, Some(it.main));
@@ -184,12 +186,13 @@ impl Layout<'_> {
             let (mut at, step) = if autos > 0 { (0.0, 0.0) } else { distribute(justify, free, line.len()) };
             for it in line.iter_mut() {
                 let stretch = it.align == Align::Stretch && !it.auto[2] && !it.auto[3];
-                if row && stretch && self.tree.boxes[it.id].style.height == Size::Auto {
-                    let h = self.clamp_height(it.id, line_cross[li] - it.margin_cross, height);
-                    if (h - it.cross).abs() > 0.01 {
-                        self.layout_forced(it.id, width, height, it.main, Some(h));
-                        it.cross = h;
+                if row {
+                    let tall = (stretch && self.tree.boxes[it.id].style.height == Size::Auto).then(|| self.clamp_height(it.id, line_cross[li] - it.margin_cross, height));
+                    let tall = tall.filter(|h| (h - it.cross).abs() > 0.01);
+                    if tall.is_some() || !it.laid {
+                        self.layout_forced(it.id, width, height, it.main, tall);
                     }
+                    it.cross = tall.unwrap_or(it.cross);
                 }
                 if !row && stretch && s.flex_wrap != FlexWrap::Nowrap && self.tree.boxes[it.id].style.width == Size::Auto {
                     let w = self.clamp_width(it.id, line_cross[li] - it.margin_cross, width);
@@ -260,7 +263,7 @@ impl Layout<'_> {
         let auto = if row { [left, right, top, bottom] } else { [top, bottom, left, right] };
         let align = resolve_align(st.align_self, s.align_items);
         let hidden = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
-        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: st.flex_grow, shrink: st.flex_shrink, auto, align, frozen: false };
+        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: st.flex_grow, shrink: st.flex_shrink, auto, align, frozen: false, laid: false };
         let basis = |base: Option<f32>, extra: f32| match &st.flex_basis {
             Size::Len(l) => l.resolve_opt(base).map(|v| if st.border_box { v.max(extra) } else { v + extra }),
             _ => None,
@@ -296,9 +299,11 @@ impl Layout<'_> {
             if !matches!(own.flex_basis, Size::Auto | Size::Len(_)) && specified.is_some() {
                 // `flex-basis: content` pyta o wysokość treści, a nie o `height`.
                 self.tree.boxes[c].style = Rc::new(Style { height: Size::Auto, ..(*own).clone() });
+                self.layout(c, width, height, item.cross, None, None);
+                self.tree.boxes[c].style = own;
+            } else {
+                self.measure_forced(c, width, height, item.cross, None);
             }
-            self.layout_forced(c, width, height, item.cross, None);
-            self.tree.boxes[c].style = own;
             let content = self.tree.boxes[c].h;
             item.base = basis(height, extra_v).or(specified.filter(|_| st.flex_basis == Size::Auto)).unwrap_or(content);
             item.min = if st.min_height == Size::Auto && !hidden(st.overflow_y) { content.min(specified.unwrap_or(f32::MAX)) } else { self.clamp_height(c, 0.0, height) };

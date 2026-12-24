@@ -1062,6 +1062,26 @@ Testy CSS: 9 naprawionych, 0 zepsutych (76,3 → 76,4%). Pełny zestaw był potr
 
 Różnice na Wikipedii (do 0,6 px, do wczytania reszty strony) są zamierzone: obraz o proporcjach bliższych niż 2% od zapowiedzianych nie przesuwa treści.
 
+## 81. Zagnieżdżone flexy kosztowały wykładniczo
+
+Profil Speedometera pokazał, że pełny układ strony z 1,5 tys. pudełek trwa do 100 ms. Licznik wyjaśnił dlaczego: na `NewsSite-Nuxt` 198 779 ułożeń, z czego **95% to dokładne powtórki**. Jeden obrazek układaliśmy 900 razy.
+
+Flex i siatka układają dziecko najpierw na próbę, a potem ostatecznie, więc koszt podwaja się z każdym poziomem. To znana pułapka, w którą wpadły też inne przeglądarki. Powtórzyliśmy cudzy błąd, stąd nowa zasada w `AGENTS.md`.
+
+**Rozwiązanie:** próba pyta tylko o wysokość i linię bazową, a te dla tych samych wymiarów pamiętamy. Ostateczny układ odpada, gdy wnętrze jest już ułożone dla tych wymiarów. Pamięć żyje tylko przez jeden układ strony. Nie działa tam, gdzie wynik zależy od czegoś więcej: w kolumnach, piśmie pionowym, komórkach tabel i nad podsiatkami.
+
+| Instrukcje | przed | po |
+|---|---:|---:|
+| `NewsSite-Nuxt` | 12 342 mln | 7 020 mln (−43%) |
+| `NewsSite-Next` | 11 980 mln | 7 239 mln (−40%) |
+| zapisany GitHub | 12 735 mln | 9 932 mln (−22%) |
+
+Szczyt pamięci bez istotnej zmiany (GitHub 76,7 → 77,1 MB).
+
+**Pierwsza wersja była o 44% wolniejsza** na GitHubie. Wyłączała się na każdej stronie z siatką, a wtedy układała elementy po próbie jeszcze raz.
+
+**Sprawdzian:** każdy pełny układ policzony z pamięcią i bez niej, 26 375 porównań na testach CSS, żywych stronach i Speedometerze, bez ani jednej różnicy. Test `glebokie_zagniezdzenie` układa 40 poziomów i bez pamięci by się nie skończył.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

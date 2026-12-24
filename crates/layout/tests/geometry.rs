@@ -103,6 +103,18 @@ fn slowo_w_szczelinie() {
     assert_eq!(rows("overflow-wrap:break-word", 20.0), rows("word-break:break-word", 20.0));
 }
 
+/// Każdy poziom układa dziecko na próbę i ostatecznie. Bez pamięci 40 poziomów to 2^40 układów, więc test by się nie skończył.
+#[test]
+fn glebokie_zagniezdzenie() {
+    for style in ["display:flex", "display:flex;flex-direction:column", "display:grid"] {
+        let depth = 40;
+        let html = format!("{}<p id=x style='margin:0'>a</p>{}", format!("<div style='{style}'><i style='height:30px'></i>").repeat(depth), "</div>".repeat(depth));
+        let (doc, tree) = page(&html);
+        let x = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("x"));
+        assert!(tree.boxes.iter().any(|b| b.node == x && b.h >= 20.0), "{style}");
+    }
+}
+
 #[test]
 fn wiersze() {
     // „aaaa” w Arial 10 px ma 22,24 px, a spacja 2,78 px.
