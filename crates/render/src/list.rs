@@ -1644,7 +1644,7 @@ impl<'a> Builder<'a> {
             Mark::Image(u, (w, h)) => {
                 let Some(picture) = (self.images)(u) else { return };
                 let (along, across) = if turn.swap { (*h, *w) } else { (*w, *h) };
-                let shape = Shape::from(Rect::from(turn.rect((at(along, 7.0), base - across, along, across))));
+                let shape = Shape::from(Rect::from(turn.rect((at(along, m.gap()), base - across, along, across))));
                 self.push(clip, Draw::Image { shape, tile: shape.rect, tiling: Tiling::of(&m.style), picture });
             }
         }

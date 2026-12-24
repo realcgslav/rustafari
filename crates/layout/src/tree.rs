@@ -80,6 +80,15 @@ pub struct Marker {
     pub mark: Mark,
     /// O ile elementy pływające odsuwają pierwszy wiersz.
     pub shift: f32,
+    /// Whether an image touches the text.
+    tight: bool,
+}
+
+impl Marker {
+    /// Distance between an image and the text.
+    pub fn gap(&self) -> f32 {
+        if self.tight { 0.0 } else { 7.0 }
+    }
 }
 
 impl PartialEq for Marker {
@@ -384,6 +393,8 @@ pub struct Builder<'a> {
     outside: bool,
     /// Elementy śródliniowe zamienione na bloki, bo mają bloki w środku.
     split: Vec<Id>,
+    /// Markers standing in the text.
+    markers: Vec<Id>,
     /// Czy budowany element jest dzieckiem kontenera flex lub grid, a więc blokiem.
     item: bool,
 }
@@ -410,7 +421,7 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, outside: false, split: Vec::new(), markers: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
@@ -713,6 +724,7 @@ impl Builder<'_> {
             // Punkt w środku wiersza nie ma miejsca obok siebie.
             Some(m) if style.list_inside || style.display == Display::Inline => {
                 let t = self.marker_box(m, style);
+                self.markers.push(t);
                 match self.boxes[id].kind {
                     Kind::Lines | Kind::Inline => self.boxes[id].children.insert(0, t),
                     _ => {
@@ -914,7 +926,11 @@ impl Builder<'_> {
             }
             let parts = self.generated(n, &style, &content);
             match &parts[..] {
-                [Mark::Image(u, _)] => image(self, u)?,
+                [Mark::Image(u, _)] => {
+                    let mark = image(self, u)?;
+                    // Only an image from `list-style-image` keeps a distance from the text.
+                    return Some(Marker { style, mark, shift: 0.0, tight: true });
+                }
                 parts => Mark::Text(parts.iter().filter_map(|p| if let Mark::Text(t) = p { Some(&**t) } else { None }).collect::<String>().into()),
             }
         } else if let Some(m) = if let Image::Url(u) = &own.rare.list_image { image(self, &(&**u).into()) } else { None } {
@@ -932,7 +948,7 @@ impl Builder<'_> {
             Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
         };
         if style.text_transform == TextTransform::NONE {
-            return Some(Marker { style, mark, shift: 0.0 });
+            return Some(Marker { style, mark, shift: 0.0, tight: false });
         }
         // Znacznik bez własnych reguł nie zmienia wielkości liter razem z treścią.
         let mark = match mark {
@@ -944,7 +960,7 @@ impl Builder<'_> {
             m => m,
         };
         let style = Rc::new(Style { text_transform: TextTransform::NONE, ..(*style).clone() });
-        Some(Marker { style, mark, shift: 0.0 })
+        Some(Marker { style, mark, shift: 0.0, tight: false })
     }
 
     /// Znacznik stojący w treści, przed pierwszym słowem.
@@ -954,7 +970,7 @@ impl Builder<'_> {
             if s.rtl { s.margin_left = gap } else { s.margin_right = gap }
             s
         };
-        let em = m.style.font_size;
+        let (em, near) = (m.style.font_size, m.gap());
         match m.mark {
             Mark::Text(t) => {
                 let text = self.text(None, &m.style, &t);
@@ -967,7 +983,7 @@ impl Builder<'_> {
                 self.push(None, Rc::new(style), Kind::Inline, vec![text])
             }
             Mark::Image(u, (w, h)) => {
-                let style = Style { content: Some([Content::Url(u)].into()), ..gap(7.0) };
+                let style = Style { content: Some([Content::Url(u)].into()), ..gap(near) };
                 let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
                 self.boxes[id].natural = Some(Natural::fixed(w, h));
                 id
@@ -994,16 +1010,18 @@ impl Builder<'_> {
             return;
         }
         // Ścieżka do tekstu: przez elementy śródliniowe i bloki, z pominięciem wyjętych z przepływu.
-        fn find(t: &Tree, list: &[Id], path: &mut Vec<usize>) -> Option<bool> {
+        fn find(t: &Tree, markers: &[Id], list: &[Id], path: &mut Vec<usize>) -> Option<bool> {
             for (i, &c) in list.iter().enumerate() {
-                if t.is_out_of_flow(c) || t.is_float(c) || t.is_blank_text(c) {
+                if markers.contains(&c) || t.is_out_of_flow(c) || t.is_float(c) || t.is_blank_text(c) {
                     continue;
                 }
                 path.push(i);
                 match &t.boxes[c].kind {
                     Kind::Text(_) => return Some(true),
-                    Kind::Inline | Kind::Block | Kind::Lines if !matches!(t.boxes[c].style.display, Display::InlineBlock) => match find(t, &t.boxes[c].children, path) {
+                    Kind::Inline | Kind::Block | Kind::Lines if !matches!(t.boxes[c].style.display, Display::InlineBlock) => match find(t, markers, &t.boxes[c].children, path) {
                         Some(r) => return Some(r),
+                        // What stands behind an empty block isn't in the first line.
+                        None if t.boxes[c].kind != Kind::Inline && t.boxes[c].node.is_some() => return Some(false),
                         None => path.pop(),
                     },
                     _ => return Some(false),
@@ -1012,7 +1030,10 @@ impl Builder<'_> {
             None
         }
         let mut path = Vec::new();
-        if self.view(|t| find(t, children, &mut path)) != Some(true) {
+        let markers = std::mem::take(&mut self.markers);
+        let found = self.view(|t| find(t, &markers, children, &mut path));
+        self.markers = markers;
+        if found != Some(true) {
             return;
         }
         let last = path.pop().unwrap();
@@ -1020,8 +1041,11 @@ impl Builder<'_> {
         let list = owner.map_or_else(|| children.clone(), |o| self.boxes[o].children.clone());
         let id = list[last];
         let Kind::Text(text) = self.boxes[id].kind.clone() else { return };
-        let end = letter_end(&text);
         let (parent, node) = (self.boxes[id].style.clone(), self.boxes[id].node);
+        let dutch = parent.locale.as_deref().is_some_and(|l| l.split('-').next().is_some_and(|l| l.eq_ignore_ascii_case("nl")));
+        // A line break which isn't collapsed leaves the first line empty.
+        let empty = !matches!(parent.white_space, WhiteSpace::Normal | WhiteSpace::Nowrap) && text[..text.len() - text.trim_start().len()].contains('\n');
+        let end = if empty { 0 } else { letter_end(&text, dutch) };
         let Some(style) = self.cascade.pseudo(self.doc, n, Pseudo::FirstLetter, &parent, self.state).filter(|_| end > 0) else { return };
         let letter = self.text(node, &style, text[..end].trim_start());
         let mut new = list[..last].to_vec();
@@ -1417,27 +1441,36 @@ impl Builder<'_> {
     }
 }
 
-/// Gdzie kończy się pierwsza litera: odstępy, interpunkcja, znak i interpunkcja po nim.
-fn letter_end(s: &str) -> usize {
+/// Where the first letter ends: with the spaces and punctuation before it and the punctuation behind it.
+fn letter_end(s: &str, dutch: bool) -> usize {
     use swash::text::{Category, Codepoint};
-    let punctuation = |c: char| {
-        matches!(
-            c.properties().category(),
-            Category::OpenPunctuation | Category::ClosePunctuation | Category::InitialPunctuation | Category::FinalPunctuation | Category::OtherPunctuation
-        )
-    };
-    let mark = |c: char| matches!(c.properties().category(), Category::NonspacingMark | Category::SpacingMark | Category::EnclosingMark);
+    let kind = |c: char| c.properties().category();
+    let opens = |c: char| matches!(kind(c), Category::OpenPunctuation | Category::DashPunctuation);
+    let punctuation = |c: char| opens(c) || matches!(kind(c), Category::ConnectorPunctuation | Category::ClosePunctuation | Category::InitialPunctuation | Category::FinalPunctuation | Category::OtherPunctuation);
+    let mark = |c: char| matches!(kind(c), Category::NonspacingMark | Category::SpacingMark | Category::EnclosingMark);
+    // Signs that join two consonants into one shape.
+    let joins = |c: char| matches!(c, '\u{94D}' | '\u{9CD}' | '\u{ACD}' | '\u{B4D}' | '\u{C4D}' | '\u{D4D}');
     let mut chars = s.char_indices().peekable();
     while chars.next_if(|c| c.1.is_whitespace()).is_some() {}
-    while chars.next_if(|c| punctuation(c.1)).is_some() {}
-    if let Some((_, first)) = chars.next_if(|c| !c.1.is_whitespace()) {
-        // Flaga to para znaków, a złożone emoji łączy znak U+200D.
-        let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
-        chars.next_if(|c| flag(first) && flag(c.1));
-        while let Some((_, c)) = chars.next_if(|c| mark(c.1) || matches!(c.1, '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}')) {
-            chars.next_if(|_| c == '\u{200D}');
-        }
-        while chars.next_if(|c| punctuation(c.1)).is_some() {}
+    if chars.next_if(|c| punctuation(c.1)).is_some() {
+        while chars.next_if(|c| punctuation(c.1) || mark(c.1) || c.1.is_whitespace()).is_some() {}
     }
-    chars.peek().map_or(s.len(), |c| c.0)
+    let Some((_, first)) = chars.next_if(|c| !c.1.is_whitespace()) else { return chars.peek().map_or(s.len(), |c| c.0) };
+    // A flag is a pair of characters, U+200D joins a compound emoji, and in Dutch "ij" is one letter.
+    let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    chars.next_if(|c| flag(first) && flag(c.1) || dutch && matches!((first, c.1), ('I', 'J') | ('i', 'j')));
+    while let Some((_, c)) = chars.next_if(|c| mark(c.1) || matches!(c.1, '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}')) {
+        chars.next_if(|n| c == '\u{200D}' || joins(c) && n.1.is_alphabetic());
+    }
+    let mut end = chars.peek().map_or(s.len(), |c| c.0);
+    // Spaces other than those between words may stand before the punctuation.
+    let thin = |c: char| kind(c) == Category::SpaceSeparator && !matches!(c, ' ' | '\u{A0}' | '\u{1680}' | '\u{3000}');
+    for (i, c) in s[end..].char_indices().map(|c| (end + c.0, c.1)).collect::<Vec<_>>() {
+        if punctuation(c) && !opens(c) || mark(c) && end == i {
+            end = i + c.len_utf8();
+        } else if !thin(c) {
+            break;
+        }
+    }
+    end
 }
