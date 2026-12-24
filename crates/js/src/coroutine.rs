@@ -392,11 +392,10 @@ impl Vm {
     }
     /// Funkcje `resolve` i `reject`; działa tylko pierwsza wywołana.
     pub(crate) fn resolving_functions(&mut self, p: ObjId) -> (Value, Value) {
-        let used = self.heap.new_obj(ObjId::NONE, Kind::Primitive(Value::FALSE));
-        let mut make = |f: NativeFn| {
-            Value::obj(self.native_with(f, atoms::empty, 1, vec![Value::obj(p), Value::obj(used)]))
-        };
-        (make(resolve_fn), make(reject_fn))
+        // Whether either was called already is kept in the first one.
+        let resolve = self.native_with(resolve_fn, atoms::empty, 1, [Value::obj(p), Value::FALSE]).into();
+        let reject = self.native_with(reject_fn, atoms::empty, 1, [Value::obj(p), resolve]).into();
+        (resolve, reject)
     }
     /// `Promise.resolve(v)` dla wbudowanego konstruktora.
     pub(crate) fn promise_resolve(&mut self, v: Value) -> JsResult<ObjId> {
@@ -417,6 +416,10 @@ impl Vm {
         let was_handled = std::mem::replace(&mut d.handled, true);
         let (state, value) = (d.state, d.value);
         if state == PState::Pending {
+            // Almost every promise has one, and a growing vector would begin with places for four.
+            if d.reactions.is_empty() {
+                d.reactions.reserve_exact(1);
+            }
             d.reactions.push(reaction);
             return;
         }
@@ -833,10 +836,10 @@ impl Vm {
     // ----- funkcje natywne z danymi -----
 
     /// Funkcja natywna, która przechwytuje wartości; odczytuje je [`Vm::captured`].
-    pub fn native_with(&mut self, f: NativeFn, name: PropKey, len: u8, data: Vec<Value>) -> ObjId {
+    pub fn native_with(&mut self, f: NativeFn, name: PropKey, len: u8, data: impl Into<Slots>) -> ObjId {
         let n = Native { f, name, len, ctor: false, prefix: 0, realm: self.realm as u16, host: false };
         let proto = self.intr(I::FunctionProto);
-        let o = self.heap.new_obj(proto, Kind::NativeWith(Box::new(NativeWith { n, data })));
+        let o = self.heap.new_obj(proto, Kind::NativeWith(Box::new(NativeWith { n, data: data.into() })));
         self.heap.objs[o.0].flags |= Obj::LAZY;
         o
     }
@@ -860,10 +863,17 @@ impl Vm {
     }
 }
 
+impl Vm {
+    /// Marks the pair of a promise's functions as used; `false` when it already was.
+    fn first_answer(&mut self, resolve: ObjId) -> bool {
+        let first = self.captured(resolve, 1) == Value::FALSE;
+        self.set_captured(resolve, 1, Value::TRUE);
+        first
+    }
+}
 fn resolve_fn(vm: &mut Vm, a: Args) -> JsResult {
-    let (p, used) = (vm.captured(a.callee, 0), vm.captured(a.callee, 1));
-    if vm.use_once(used)
-        && let Some(p) = p.as_obj()
+    if vm.first_answer(a.callee)
+        && let Some(p) = vm.captured(a.callee, 0).as_obj()
     {
         let v = a.at(vm, 0);
         vm.resolve_promise(p, v)?;
@@ -871,9 +881,9 @@ fn resolve_fn(vm: &mut Vm, a: Args) -> JsResult {
     Ok(Value::UNDEFINED)
 }
 fn reject_fn(vm: &mut Vm, a: Args) -> JsResult {
-    let (p, used) = (vm.captured(a.callee, 0), vm.captured(a.callee, 1));
-    if vm.use_once(used)
-        && let Some(p) = p.as_obj()
+    if let Some(resolve) = vm.captured(a.callee, 1).as_obj()
+        && vm.first_answer(resolve)
+        && let Some(p) = vm.captured(a.callee, 0).as_obj()
     {
         let v = a.at(vm, 0);
         vm.reject_promise(p, v);

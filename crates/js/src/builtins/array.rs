@@ -467,7 +467,7 @@ fn from_async(vm: &mut Vm, a: Args) -> JsResult {
         f = vm.call(make, Value::UNDEFINED, &args)?;
         // Gotowa funkcja zostaje przy metodzie na następne wywołania.
         if let Kind::Native(n) = vm.heap.objs[a.callee.0].kind {
-            vm.heap.objs[a.callee.0].kind = Kind::NativeWith(Box::new(NativeWith { n, data: vec![f] }));
+            vm.heap.objs[a.callee.0].kind = Kind::NativeWith(Box::new(NativeWith { n, data: vec![f].into() }));
         }
     }
     let args = [a.this, a.at(vm, 0), a.at(vm, 1), a.at(vm, 2)];

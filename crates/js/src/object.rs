@@ -26,6 +26,21 @@ pub enum Slots {
 }
 const _: () = assert!(size_of::<Slots>() == size_of::<Vec<Value>>() && size_of::<Obj>() == 64);
 
+impl From<Vec<Value>> for Slots {
+    fn from(v: Vec<Value>) -> Slots {
+        match v[..] {
+            [] => Slots::None,
+            [a] => Slots::One([a]),
+            [a, b] => Slots::Two([a, b]),
+            _ => Slots::Many(v),
+        }
+    }
+}
+impl From<[Value; 2]> for Slots {
+    fn from(v: [Value; 2]) -> Slots {
+        Slots::Two(v)
+    }
+}
 impl Slots {
     pub fn heap_bytes(&self) -> usize {
         if let Slots::Many(v) = self { v.capacity() * 8 } else { 0 }
@@ -187,7 +202,7 @@ pub struct Native {
 
 pub struct NativeWith {
     pub n: Native,
-    pub data: Vec<Value>,
+    pub data: Slots,
 }
 
 pub type HostCall = dyn Fn(&mut Vm, Args) -> JsResult;
@@ -687,7 +702,7 @@ impl Kind {
             Kind::Iter(_) => size_of::<IterState>(),
             Kind::Error(t) => t.capacity() * size_of::<TraceFrame>(),
             Kind::ForIn(f) => f.keys.capacity() * 4 + size_of::<ForInState>(),
-            Kind::NativeWith(n) => n.data.capacity() * 8 + size_of::<NativeWith>(),
+            Kind::NativeWith(n) => n.data.heap_bytes() + size_of::<NativeWith>(),
             Kind::Typed(_) | Kind::DataView(_) => size_of::<TypedData>(),
             Kind::RegExp(_) => size_of::<RegExpData>(),
             Kind::Bound(b) => b.args.capacity() * 8 + size_of::<Bound>(),
