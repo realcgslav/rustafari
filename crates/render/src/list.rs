@@ -431,6 +431,14 @@ fn masked(s: &Style) -> bool {
     })
 }
 
+/// Whether the mask lets everything through: one opaque layer that is neither tiled nor clipped, like `image(black)` with `no-clip`.
+fn unmasking(s: &Style) -> bool {
+    let r = &s.rare;
+    let opaque = |g: &style::Gradient| g.stops.iter().all(|(p, _)| p.is_none_or(|p| p.resolve(s.color).a == 255));
+    let whole = r.mask_size.is_none() && r.mask_repeat.is_none() && r.mask_luminance != Some(true) && r.mask_clip.as_deref() == Some(&[BgBox::All][..]);
+    whole && matches!(r.mask_image.as_deref(), Some([Image::Gradient(g)]) if opaque(g))
+}
+
 /// Miejsce pozycjonowanych elementów śródliniowych w wierszach.
 fn spans(tree: &Tree) -> HashMap<Id, Span> {
     let moved = |id: Id| tree.boxes[id].kind == Kind::Inline && matches!(tree.boxes[id].style.position, Position::Relative | Position::Sticky);
@@ -1646,7 +1654,7 @@ impl<'a> Builder<'a> {
     #[allow(clippy::too_many_arguments)]
     fn decorate(&mut self, s: &Style, outer: Shape, [border, padding]: [Edges; 2], clip: u32, canvas: bool, whole: Option<Rect>, owner: (Id, Option<Id>)) {
         // Fragmenty śródliniowe nie mają maski, więc lepiej pominąć ikonę niż pokazać pełny prostokąt.
-        if !s.visible || s.display == style::Display::Inline && masked(s) {
+        if !s.visible || s.display == style::Display::Inline && masked(s) && !unmasking(s) {
             return;
         }
         let less = |s: &Shape, e: &Edges| s.grow([-e.top, -e.right, -e.bottom, -e.left]);
