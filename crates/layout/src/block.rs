@@ -107,6 +107,10 @@ struct Known {
 /// Rodzic układa dziecko kilka razy: najpierw na próbę, potem ostatecznie. Bez pamięci koszt podwaja się z każdym zagnieżdżeniem.
 #[derive(Default)]
 pub(crate) struct Memo {
+    /// Last baselines of boxes laid out on trial, and the one from the latest trial. It can only be read from finished
+    /// content, so without this every level of nested grids aligned to it would lay out the next one twice.
+    lasts: HashMap<(Id, Room), Option<f32>>,
+    pub last: (Id, Option<f32>),
     /// Dla jakich wymiarów jest teraz ułożone wnętrze pudełka.
     pub laid: FastMap<Id, Room>,
     /// Wysokość i linia bazowa dla wymiarów, które już były.
@@ -1145,6 +1149,16 @@ impl Layout<'_> {
         let free = self.tree.boxes[id].style.height == Size::Auto;
         let around = [self.heights.vague == Some(id), self.heights.cell, self.packed, free];
         [base_w.to_bits(), bits(base_h), w.to_bits(), bits(h), around.iter().fold(0, |n, &b| n << 1 | u32::from(b))]
+    }
+
+    /// `recall` for a parent who also reads the last baseline.
+    pub(crate) fn recall_last(&mut self, id: Id, base_w: f32, w: f32) {
+        let key = (id, self.trial(id, base_w, None, w, None));
+        let known = self.memo.lasts.get(&key).copied().filter(|_| !self.varies(id));
+        self.recall(id, base_w, None, w, None, known.is_none());
+        let last = known.unwrap_or_else(|| self.last_line(id, false));
+        self.memo.lasts.insert(key, last);
+        self.memo.last = (id, last);
     }
 
     /// Lays the box out or recalls the result. With `inside` the content is guaranteed to be laid out for this room.
