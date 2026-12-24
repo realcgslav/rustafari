@@ -13,7 +13,7 @@ use crate::{
 use rf_css::{
     Color, Len, Style,
     style::{
-        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, Composite, Display, EdgeWidth, Emphasis, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position,
+        self, Attach, BgBox, BgSize, Blend, BorderImage, BorderStyle, Composite, Display, EdgeWidth, Emphasis, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position,
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
     },
 };
@@ -155,7 +155,7 @@ struct Tiles<'a> {
     size: &'a style::List<BgSize>,
     repeat: &'a style::List<(Repeat, Repeat)>,
     /// Warstwy, które układają się względem okna.
-    fixed: &'a style::List<bool>,
+    attach: &'a style::List<Attach>,
 }
 
 /// Wartość dla warstwy `i`. Za krótka lista zaczyna się od nowa.
@@ -592,7 +592,8 @@ impl<'a> Builder<'a> {
                 self.sliced.insert(inner, Slices { outer: parent, parts: list, rest });
             }
         }
-        if b.kind != Kind::Table && inner != clip && (self.tree.rules.contains_key(&id) || !b.lines.is_empty()) {
+        let attached = s.rare.bg_attach.iter().flat_map(|l| l.iter()).any(|a| *a == Attach::Local);
+        if b.kind != Kind::Table && inner != clip && (attached || self.tree.rules.contains_key(&id) || !b.lines.is_empty()) {
             self.within.insert(id, inner);
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
@@ -1633,19 +1634,39 @@ impl<'a> Builder<'a> {
         }
         // Tło strony wypełnia całe okno, ale układa się na pudełku korzenia.
         let area = |b: BgBox| if canvas { Rect::ALL.into() } else { area(b) };
+        // Tło z `local` leży na całej przewijanej treści i przewija się razem z nią.
+        let port = self.within.get(&owner.0).copied().filter(|_| owner.1.is_none() && !canvas && !mixed);
+        let port = port.and_then(|c| if let Motion::Scroll(m) = &self.list.clips[c as usize].motion { Some((c, m.back, m.content)) } else { None });
+        let local = |i: usize, which: BgBox| {
+            let (clip, back, end) = port.filter(|_| nth(&r.bg_attach, i) == Some(Attach::Local) && which != BgBox::Text)?;
+            let p = inner.rect;
+            let mut whole = Rect { x0: if back.0 { end.0.min(p.x0) } else { p.x0 }, y0: if back.1 { end.1.min(p.y0) } else { p.y0 }, x1: if back.0 { p.x1 } else { end.0.max(p.x1) }, y1: if back.1 { p.y1 } else { end.1.max(p.y1) } };
+            let sides = |e: &Edges, k: f32| [e.top * k, e.right * k, e.bottom * k, e.left * k];
+            match which {
+                BgBox::Border => whole = whole.grow(sides(&border, 1.0)),
+                BgBox::Content => whole = whole.grow(sides(&padding, -1.0)),
+                _ => {}
+            }
+            Some((clip, whole))
+        };
         let color = s.bg_color.resolve(s.color);
         if color.a > 0 && !canvas {
             // Kolor leży pod ostatnią warstwą i ma jej przycięcie.
-            let which = nth(&r.bg_clip, images.len().max(1) - 1).unwrap_or(BgBox::Border);
-            self.inked(clip, which == BgBox::Text, owner, |b, clip| b.push(clip, Draw::Fill(area(which), color)));
+            let last = images.len().max(1) - 1;
+            let which = nth(&r.bg_clip, last).unwrap_or(BgBox::Border);
+            let (clip, shape) = local(last, which).map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
+            self.inked(clip, which == BgBox::Text, owner, |b, clip| b.push(clip, Draw::Fill(shape, color)));
         }
-        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, fixed: &r.bg_fixed };
+        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach };
         for (i, image) in images.iter().enumerate().rev() {
             let which = nth(&r.bg_clip, i).unwrap_or(BgBox::Border);
             let place = match nth(&r.bg_origin, i).unwrap_or(BgBox::Padding) {
                 _ if canvas => self.shape(self.tree.root, BgBox::Padding).rect,
                 b => whole.unwrap_or(area(b).rect),
             };
+            let moved = local(i, which);
+            let place = local(i, nth(&r.bg_origin, i).unwrap_or(BgBox::Padding)).map_or(place, |l| l.1);
+            let (clip, shape) = moved.map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
             let blend = nth(&r.bg_blend, i).unwrap_or(Blend::Normal);
             self.inked(clip, which == BgBox::Text, owner, |b, mut clip| {
                 let start = b.list.items.len();
@@ -1653,7 +1674,7 @@ impl<'a> Builder<'a> {
                     b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { blend, ..Effects::default() }.into() });
                     clip = 0;
                 }
-                b.paint_tiles(&tiles, i, image, area(which), place, s.color, clip);
+                b.paint_tiles(&tiles, i, image, shape, place, s.color, clip);
                 if blend != Blend::Normal {
                     b.close(start, None);
                 }
@@ -1796,7 +1817,7 @@ impl<'a> Builder<'a> {
     /// Dokłada na koniec listy warstwy maski elementu.
     fn paint_mask(&mut self, id: Id, s: &Style, cut: Option<Picture>) -> LayerMask {
         let r = &s.rare;
-        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, fixed: &None };
+        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None };
         let start = self.list.items.len();
         // Kształt przycinania to jeszcze jedna warstwa maski, wspólna część z resztą.
         let cut = cut.map(|picture| {
@@ -1824,7 +1845,7 @@ impl<'a> Builder<'a> {
             },
             Image::Gradient(_) => None,
         };
-        let fixed = nth(tiles.fixed, i).unwrap_or(false);
+        let fixed = nth(tiles.attach, i) == Some(Attach::Fixed);
         let area = if fixed { Rect::new(0.0, 0.0, self.tree.viewport.0, self.tree.viewport.1) } else { area };
         let (aw, ah) = (area.w(), area.h());
         let natural = picture.as_ref().map(Picture::natural).unwrap_or_default();

@@ -103,6 +103,7 @@ keywords! {
         Column = "column", Page = "page", Left = "left", Right = "right", Recto = "recto", Verso = "verso",
     }
     ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" }
+    Attach { Scroll = "scroll", Fixed = "fixed", Local = "local" }
     Repeat { Repeat = "repeat", No = "no-repeat", Space = "space", Round = "round" }
     Spread { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" }
     Blend {
@@ -843,7 +844,7 @@ properties! { Rare, RARE
         bg_clip: List<BgBox> = None, "background-clip";
         bg_origin: List<BgBox> = None, "background-origin";
         /// Czy warstwa tła stoi w miejscu przy przewijaniu strony.
-        bg_fixed: List<bool> = None, "background-attachment";
+        bg_attach: List<Attach> = None, "background-attachment";
         bg_blend: List<Blend> = None, "background-blend-mode";
         border_image: Option<Rc<BorderImage>> = None, "border-image";
         filter: List<Filter> = None, "filter";
@@ -2137,7 +2138,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
         "background-clip" => set!(bg_clip = commas(c, layer_box)),
         "background-origin" => set!(bg_origin = commas(c, |c| layer_box(c).filter(|b| *b != BgBox::Text))),
-        "background-attachment" => set!(bg_fixed = commas(c, attachment)),
+        "background-attachment" => set!(bg_attach = commas(c, |c| kw!(Attach, c))),
         "background-blend-mode" => set!(bg_blend = commas(c, |c| kw!(Blend, c))),
         "border-image" | "border-image-source" | "border-image-slice" | "border-image-width" | "border-image-outset" | "border-image-repeat" => {
             let v = border_image(s.rare.border_image.as_deref(), name, c)?;
@@ -2664,19 +2665,15 @@ fn bg_repeat(c: &mut Cur) -> Option<(Repeat, Repeat)> {
     pair(c, |c| kw!(Repeat, c))
 }
 
-fn attachment(c: &mut Cur) -> Option<bool> {
-    c.one_of(&[("scroll", false), ("local", false), ("fixed", true)])
-}
-
 fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
     let (mut images, mut positions, mut sizes, mut repeats) = (vec![], vec![], vec![], vec![]);
-    let (mut color, mut origins, mut clips, mut fixed) = (Paint::Color(Color::TRANSPARENT), vec![], vec![], vec![]);
+    let (mut color, mut origins, mut clips, mut attached) = (Paint::Color(Color::TRANSPARENT), vec![], vec![], vec![]);
     let layers = c.split_commas();
     let last = layers.len() - 1;
     for (i, mut c) in layers.into_iter().enumerate() {
         let c = &mut c;
         let (mut img, mut pos, mut size, mut rep) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat));
-        let (mut boxes, mut still) = (vec![], false);
+        let (mut boxes, mut still) = (vec![], Attach::Scroll);
         if c.done() {
             return None;
         }
@@ -2687,7 +2684,7 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
                 rep = v;
             } else if let Some(v) = layer_box(c) {
                 boxes.push(v);
-            } else if let Some(v) = attachment(c) {
+            } else if let Some(v) = kw!(Attach, c) {
                 still = v;
             } else if pos.is_none()
                 && let Some(v) = position(c)
@@ -2706,7 +2703,7 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
         positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
         sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
         repeats.push(rep);
-        fixed.push(still);
+        attached.push(still);
         origins.push(boxes.first().copied().unwrap_or(BgBox::Padding));
         clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
     }
@@ -2714,8 +2711,10 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
     // Zwykłe `background: kolor` zostawia wspólny obiekt bez kopii.
     let any = images.iter().any(|i| *i != Image::None);
     let clips = if clips.iter().all(|c| *c == BgBox::Border) { None } else { list(clips) };
+    // Kolor bez obrazu też może przewijać się z treścią.
+    let attached = if attached.iter().any(|a| *a == Attach::Local || any && *a != Attach::Scroll) { list(attached) } else { None };
     let r = &s.rare;
-    if any || clips != r.bg_clip || [r.bg_image.is_some(), r.bg_position.is_some(), r.bg_size.is_some(), r.bg_repeat.is_some(), r.bg_origin.is_some(), r.bg_fixed.is_some()].contains(&true) {
+    if any || attached != r.bg_attach || clips != r.bg_clip || [r.bg_image.is_some(), r.bg_position.is_some(), r.bg_size.is_some(), r.bg_repeat.is_some(), r.bg_origin.is_some()].contains(&true) {
         let r = Rc::make_mut(&mut s.rare);
         r.bg_clip = clips;
         r.bg_image = if any { list(images) } else { None };
@@ -2723,7 +2722,7 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
         r.bg_size = if any { list(sizes) } else { None };
         r.bg_repeat = if any { list(repeats) } else { None };
         r.bg_origin = if any { list(origins) } else { None };
-        r.bg_fixed = if fixed.contains(&true) { list(fixed) } else { None };
+        r.bg_attach = attached;
     }
     Some(())
 }

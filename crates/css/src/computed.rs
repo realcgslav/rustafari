@@ -339,7 +339,7 @@ impl Style {
             "background-repeat" => list(&s.rare.bg_repeat, repeat, "repeat"),
             "background-clip" => list(&s.rare.bg_clip, |b| word(BgBox::TABLE, *b), "border-box"),
             "background-origin" => list(&s.rare.bg_origin, |b| word(BgBox::TABLE, *b), "padding-box"),
-            "background-attachment" => list(&s.rare.bg_fixed, |f| kw(*f, "fixed", "scroll"), "scroll"),
+            "background-attachment" => list(&s.rare.bg_attach, |a| word(Attach::TABLE, *a), "scroll"),
             "background" => format!("{} {} {} {} {} / {} {} {}", get("background-color"), get("background-image"), get("background-repeat"), get("background-attachment"), get("background-position"), get("background-size"), get("background-origin"), get("background-clip")),
             "box-shadow" => list(&s.box_shadow, shadow, "none"),
             "opacity" => number(s.opacity),
