@@ -312,6 +312,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     let first = *own.iter().min().unwrap();
     own.iter().for_each(|i| {
         l.tree.rules.remove(i);
+        l.tree.grids.remove(i);
         l.tree.pieces.remove(i);
         l.tree.ports.remove(i);
     });

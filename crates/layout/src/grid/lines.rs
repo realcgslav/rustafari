@@ -16,7 +16,7 @@ pub struct Lines {
     pub tracks: Vec<Track>,
     /// Ścieżki z automatycznego powtórzenia. Prawda oznacza `auto-fit`.
     pub repeated: (Range<usize>, bool),
-    names: Vec<(Name, usize)>,
+    pub names: Vec<(Name, usize)>,
     areas: Vec<(Name, usize, usize)>,
     /// Podsiatka nie ma ścieżek poza jawnymi.
     pub closed: bool,

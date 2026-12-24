@@ -11,7 +11,7 @@ mod contour;
 mod flex;
 mod fragment;
 mod gaps;
-mod grid;
+pub mod grid;
 mod inline;
 mod partial;
 mod quotes;

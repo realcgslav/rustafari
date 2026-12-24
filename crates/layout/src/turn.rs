@@ -482,25 +482,31 @@ impl Layout<'_> {
 
     /// Długość wiersza w elemencie, który pisze w poprzek otoczenia i nie ma podanej wysokości: tyle, ile zajmuje treść,
     /// ale nie więcej niż `room`, czyli miejsce w kontenerze.
-    fn turned_line(&mut self, id: Id, room: f32) -> f32 {
+    fn turned_line(&mut self, id: Id, room: f32, base_h: Option<f32>) -> f32 {
         let b = &self.tree.boxes[id];
         let (inner, extra, margin) = (b.children[0], b.border.v() + b.padding.v(), b.margin.v());
         let get = |z: &Size| if let Size::Len(l) = z { l.resolve(room) } else { 0.0 };
         let inset = if self.tree.is_out_of_flow(id) { get(&b.style.top) + get(&b.style.bottom) } else { 0.0 };
         let line = if b.widget == Widget::Select { self.select_width(id) } else { self.fit_content(inner, (room - inset - margin - extra).max(0.0)) };
-        self.clamp_height(id, line + extra, Some(room)) - extra
+        self.clamp_height(id, line + extra, base_h) - extra
     }
 
     /// Najmniejsza i największa długość wierszy w pudełku wewnętrznym. Ograniczenia zapisane są w zewnętrznym.
     pub(crate) fn turned_limits(&self, inner: Id, along: bool) -> Option<(f32, f32)> {
         let &(id, turn) = self.turned.outer.get(&inner)?;
         let b = &self.tree.boxes[id];
-        let room = Some(self.turned_room(id, None));
-        let limit = |v: f32| self.clamp_height(id, v, room) - b.border.v() - b.padding.v();
+        let limit = |v: f32| self.clamp_height(id, v, self.turned_base(id, None)) - b.border.v() - b.padding.v();
         (turn.swap && along).then(|| (limit(0.0), limit(f32::INFINITY)))
     }
 
-    /// Podstawa procentów wysokości i miejsce na wiersze. Gdy kontener nie ma ustalonej wysokości, zastępuje ją okno.
+    /// Podstawa procentów wysokości. Pudełko w poprzek otoczenia liczy je od miejsca na wiersze, ale wysokość wiersza siatki
+    /// wynika dopiero z jej elementów, więc im trzeba ją podać.
+    pub(crate) fn turned_base(&self, id: Id, base_h: Option<f32>) -> Option<f32> {
+        let b = &self.tree.boxes[id];
+        if matches!(b.kind, Kind::Turn(Turn { swap: true, .. })) && !b.item { Some(self.turned_room(id, base_h)) } else { base_h }
+    }
+
+    /// Miejsce na wiersze. Gdy kontener nie ma ustalonej wysokości, zastępuje ją okno.
     pub(crate) fn turned_room(&self, id: Id, base_h: Option<f32>) -> f32 {
         base_h.or_else(|| self.turned.room.get(&id).copied()).unwrap_or(self.viewport.1)
     }
@@ -538,7 +544,7 @@ impl Layout<'_> {
             return self.tree.boxes[inner].h;
         }
         let room = self.turned_room(id, base_h);
-        let mut line = height.unwrap_or_else(|| self.turned_line(id, room));
+        let mut line = height.unwrap_or_else(|| self.turned_line(id, room, base_h));
         if self.turned_table(id) {
             line = line.max(self.min_content(inner));
         }
@@ -561,14 +567,15 @@ impl Layout<'_> {
     pub(crate) fn measure_turned(&mut self, id: Id, base_h: Option<f32>) -> (f32, f32) {
         let Kind::Turn(Turn { swap: true, .. }) = self.tree.boxes[id].kind else { return (0.0, 0.0) };
         let room = self.turned_room(id, base_h);
+        let base_h = self.turned_base(id, base_h);
         let b = &self.tree.boxes[id];
         let (inner, extra) = (b.children[0], b.border.v() + b.padding.v());
         let between = match (&b.style.top, &b.style.bottom, room) {
             (Size::Len(t), Size::Len(e), h) if self.tree.is_out_of_flow(id) => Some(h - t.resolve(h) - e.resolve(h) - b.margin.v()),
             _ => None,
         };
-        let height = self.specified_height(id, Some(room)).or(between).map(|h| self.clamp_height(id, h, Some(room)) - extra);
-        let mut line = height.unwrap_or_else(|| self.turned_line(id, room));
+        let height = self.specified_height(id, base_h).or(between).map(|h| self.clamp_height(id, h, base_h) - extra);
+        let mut line = height.unwrap_or_else(|| self.turned_line(id, room, base_h));
         if self.turned_table(id) {
             line = line.max(self.min_content(inner));
         }
@@ -680,6 +687,9 @@ impl Layout<'_> {
         }
         if flipped {
             b.baseline = b.baseline.map(|v| logical.1 - v);
+        }
+        if let Some(r) = self.tree.grids.get_mut(&id).and_then(|g| g.reach.as_mut()) {
+            *r = Space::filling(turn, (0.0, 0.0, b.w, b.h)).rect(*r);
         }
         if let Some(rules) = self.tree.rules.get_mut(&id) {
             let corner = Space::filling(turn, (0.0, 0.0, b.w, b.h));

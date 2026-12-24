@@ -223,6 +223,8 @@ pub struct Tree {
     pub unseen: HashSet<Id>,
     /// Elementy pływające w pudełkach z `line-clamp`, których dół je przycina.
     pub trimmed: HashMap<Id, Id>,
+    /// Policzone ścieżki siatek.
+    pub grids: HashMap<Id, crate::grid::Laid>,
     /// Style pierwszego wiersza z `::first-line`: dla pudełka z wierszami ono samo i to, co w nim śródliniowe.
     pub leads: Leads,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.

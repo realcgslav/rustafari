@@ -617,6 +617,11 @@ impl<'a> Builder<'a> {
             self.extend(inner, if turn.swap { Rect { x0: r.x0, x1: r.x1, ..none } } else { Rect { y0: r.y0, y1: r.y1, ..none } });
         }
         if scrolls {
+            let holder = if let Kind::Turn(_) = b.kind { b.children[0] } else { id };
+            if let Some((x, y, w, h)) = self.tree.grids.get(&holder).and_then(|g| g.reach) {
+                let g = &self.tree.boxes[holder];
+                self.extend(inner, Rect::new(g.x + x, g.y + y, w, h).grow(out(b.padding)));
+            }
             // Treść pisana w innym kierunku leży w osobnym pudełku wewnętrznym.
             let b = if let Kind::Turn(_) = b.kind { &self.tree.boxes[b.children[0]] } else { b };
             let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };

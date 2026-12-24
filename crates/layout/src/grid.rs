@@ -23,6 +23,7 @@ use rf_css::{
 use std::{
     array::from_fn,
     collections::{HashMap, hash_map::Entry},
+    rc::Rc,
 };
 use tracks::{Contribution, Room, Spanned, fixed, size_tracks, total};
 
@@ -32,6 +33,40 @@ const AUTO: Track = Track::Size(Size::Auto);
 
 /// Początek i rozmiar każdej ścieżki.
 type Tracked = Vec<(f32, f32)>;
+
+/// Gotowe ścieżki siatki, o które pytają skrypty i przewijanie.
+#[derive(Debug, Default)]
+pub struct Laid {
+    /// Miejsce wszystkich ścieżek względem rogu pudełka, gdy wystają poza nie. Też należą do treści, którą można przewinąć.
+    pub reach: Option<(f32, f32, f32, f32)>,
+    /// Kolumny i wiersze.
+    pub axes: [LaidAxis; 2],
+}
+
+#[derive(Debug, Default)]
+pub struct LaidAxis {
+    names: Vec<(Rc<str>, usize)>,
+    /// Liczba ścieżek przed jawną siatką.
+    lead: usize,
+    sub: bool,
+    sizes: Vec<f32>,
+}
+
+impl LaidAxis {
+    /// Wartość `grid-template-columns` albo `-rows` dla `getComputedStyle`.
+    pub fn css(&self) -> String {
+        let named = |line: usize| {
+            let names: Vec<&str> = self.names.iter().filter(|n| line.checked_sub(self.lead) == Some(n.1)).map(|n| &*n.0).collect();
+            (self.sub || !names.is_empty()).then(|| format!("[{}]", names.join(" ")))
+        };
+        if self.sizes.is_empty() {
+            return "none".into();
+        }
+        let sizes = |i: usize| self.sizes.get(i).filter(|_| !self.sub).map(|s| rf_css::px(*s));
+        let parts = (0..=self.sizes.len()).flat_map(|i| [named(i), sizes(i)]).flatten();
+        self.sub.then(|| "subgrid".to_owned()).into_iter().chain(parts).collect::<Vec<_>>().join(" ")
+    }
+}
 
 /// Oś, którą podsiatka dzieli z rodzicem.
 #[derive(Clone, Default)]
@@ -594,7 +629,8 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let cyclic = matches!(&b.style.height, Size::Len(l) if l.has_percent());
         let scrolls = !matches!(b.style.overflow_y, Overflow::Visible | Overflow::Clip);
-        let least = if scrolls && (b.style.height == Size::Auto || cyclic) { self.clamp_height(id, 0.0, None) + b.margin.v() } else { h };
+        // Jawna najmniejsza wysokość zastępuje tę wynikającą z treści.
+        let least = if (scrolls || b.style.min_height != Size::Auto) && (b.style.height == Size::Auto || cyclic) { self.clamp_height(id, 0.0, None) + b.margin.v() } else { h };
         Raw { part: Contribution { span: 0..tracks.len(), least: least.min(h), min: h, max: h }, id: Some((id, a, false)), base, loose: false }
     }
 
@@ -911,6 +947,21 @@ impl Layout<'_> {
         self.mirror(id, &plan, off.0, width);
         self.anchor_absolute(id, &plan, [&cols, &rows], off, (width, content_h));
         self.grid_baseline(id, &plan);
+        let s = &self.tree.boxes[id].style;
+        let ends = |t: &[(f32, f32)]| (t.first().map_or(0.0, |t| t.0), t.last().map_or(0.0, |t| t.0 + t.1));
+        let ((x0, x1), (y0, y1)) = (ends(&cols), ends(&rows));
+        let past = x0 < 0.0 || x1 > width || y0 < 0.0 || y1 > content_h;
+        let reach = past.then(|| (off.0 + if s.rtl { width - x1 } else { x0 }, off.1 + y0, x1 - x0, y1 - y0));
+        let axis = |a: usize, spec: &rf_css::style::Tracks, t: &Tracked| {
+            let axis = &plan.axes[a];
+            let mut known = t.iter().map(|t| t.1);
+            let sizes: Vec<f32> = axis.collapsed.iter().map(|gone| if *gone { 0.0 } else { known.next().unwrap_or(0.0) }).collect();
+            let sub = self.shared(id, a).is_some();
+            let names = if sub { Lines::sub(spec, vec![], axis.lines.count, None, false).names } else { axis.lines.names.clone() };
+            LaidAxis { names, lead: axis.lead, sub, sizes }
+        };
+        let laid = Laid { reach, axes: [axis(COL, &s.grid_columns, &cols), axis(ROW, &s.grid_rows, &rows)] };
+        self.tree.grids.insert(id, laid);
         if self.tree.boxes[id].style.rare.ruled() {
             let list = plan.gaps([&cols, &rows]);
             self.draw_gaps(id, Gaps { list, normal: [(Cut::Normal, Beside::All); 2], corner: off, mirrored: plan.rtl.then_some(width) });

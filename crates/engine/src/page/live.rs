@@ -73,6 +73,7 @@ pub(super) struct Live {
 /// Właściwości, dla których `getComputedStyle` podaje wynik układu.
 const USED: &[&str] = &[
     "width", "inline-size", "height", "block-size", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding",
+    "grid-template-columns", "grid-template-rows",
 ];
 
 impl Live {
@@ -579,6 +580,14 @@ impl Page {
         })
     }
 
+    /// Ścieżki siatki po ułożeniu.
+    fn grid_tracks(&mut self, n: NodeId, axis: usize) -> Option<String> {
+        let id = self.box_id(n)?;
+        let tree = &self.view.as_ref()?.0;
+        let inner = if let Kind::Turn(_) = tree.boxes[id].kind { tree.boxes[id].children[0] } else { id };
+        Some(tree.grids.get(&inner)?.axes[axis].css())
+    }
+
     /// Prostokąty elementu w oknie, po przekształceniach i przewinięciach.
     fn parts(&mut self, n: NodeId) -> Vec<[f32; 4]> {
         let Some(id) = self.box_id(n) else { return vec![] };
@@ -863,6 +872,8 @@ impl Host for Stage {
             let own = c.pseudo(&p.doc, n, which, &style, &p.state);
             c.motion = motion;
             style = own.unwrap_or_else(|| Rc::new(Style::anonymous(&style, Display::Inline)));
+        } else if let Some(v) = ["grid-template-columns", "grid-template-rows"].iter().position(|g| *g == name).filter(|_| !now).and_then(|axis| p.grid_tracks(n, axis)) {
+            return Some(v);
         } else if let Some(v) = p.used(n, name, &style).filter(|_| !now) {
             return Some(rf_css::px(v));
         } else if name == "display" && (now || p.box_id(n).is_none()) && style.display != Display::None {

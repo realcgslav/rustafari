@@ -279,7 +279,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
         let extra_v = border.v() + padding.v();
-        let base_h = if let Kind::Turn(Turn { swap: true, .. }) = kind { Some(self.turned_room(id, base_h)) } else { base_h };
+        let base_h = self.turned_base(id, base_h);
         let inner_w = (w - border.h() - padding.h()).max(0.0);
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela, a tutaj służy procentom.
         // Treść pisana w innym kierunku dostałaby ją jako miejsce na wiersze.

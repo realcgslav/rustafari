@@ -601,3 +601,44 @@ fn linie_w_odstepach() {
     let flex = "<div style='display:flex;flex-wrap:wrap;width:110px;gap:10px;row-rule:2px solid'><p style='width:50px;height:20px;margin:0'></p><p style='width:50px;margin:0'></p><p style='width:60px;height:20px;margin:0'></p></div>";
     assert_eq!(rules(flex), [[0, 24, 110, 2]]);
 }
+
+#[test]
+fn kotwice() {
+    let html = |css: &str| format!("<div style='position:absolute;left:100px;top:50px;width:40px;height:20px;anchor-name:--a'></div><div id=a style='position:absolute;position-anchor:--a;width:10px;height:10px;{css}'></div>");
+    check(&html("left:anchor(right);top:anchor(bottom)"), &[("a", [140., 70., 10., 10.])]);
+    check(&html("position-area:bottom center"), &[("a", [115., 70., 10., 10.])]);
+    check(&html("left:0;top:0;width:anchor-size(width)"), &[("a", [0., 0., 40., 10.])]);
+    // Nad kotwicą się nie mieści, więc przechodzi pod nią.
+    check(&html("position-area:top center;height:60px;position-try:flip-block"), &[("a", [115., 70., 10., 60.])]);
+}
+
+#[test]
+fn uciete_wiersze_i_text_box() {
+    check("<div id=a style='line-clamp:2'>a<br>b<br>c</div><div id=b>x</div>", &[("a", [0., 0., 800., 40.]), ("b", [0., 40., 800., 20.])]);
+    // Arial ma wersaliki na 0,716 em: przy 10 px zostaje ich wysokość.
+    check("<div id=a style='text-box:trim-both cap alphabetic'>x</div>", &[("a", [0., 0., 800., 7.])]);
+    check("<style>#a::first-line{line-height:50px}</style><div id=a>a<br>b</div>", &[("a", [0., 0., 800., 70.])]);
+}
+
+#[test]
+fn wysokosc_wierszy_tabeli() {
+    let table = |a: &str, b: &str| format!("<table style='height:200px;border-spacing:0'><tr id=a style='{a}'><td style='padding:0'>x<tr id=b style='{b}'><td style='padding:0'>x</table>");
+    let rows = |a: &str, b: &str, h: f32| check(&table(a, b), &[("a", [0., 0., 5., h]), ("b", [0., h, 5., 200. - h])]);
+    rows("", "", 100.);
+    // Wolne miejsce biorą najpierw wiersze bez podanej wysokości.
+    rows("height:30px", "", 30.);
+}
+
+#[test]
+fn siatka_statycznie_i_procenty() {
+    // Element pozycjonowany bez współrzędnych stoi w swoim obszarze siatki.
+    check(
+        "<div style='display:grid;position:relative;width:200px;height:100px;justify-items:end;align-items:end'><div id=a style='position:absolute;width:10px;height:10px'></div></div>",
+        &[("a", [190., 90., 10., 10.])],
+    );
+    // Procent wysokości w wierszu z treści nie zależy od kontenera.
+    check(
+        "<div style='display:grid;height:10px;width:100px;align-content:start'><div id=a style='writing-mode:vertical-lr;max-height:100%'><p style='margin:0;width:20px;height:30px'></p></div></div>",
+        &[("a", [0., 0., 100., 30.])],
+    );
+}
