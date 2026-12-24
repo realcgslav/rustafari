@@ -606,6 +606,9 @@ impl Builder<'_> {
             return;
         }
         let style = if self.item && style.display == Display::Inline { with_display(&style, Display::Block) } else { style };
+        // Kontrolka jest zawsze osobnym pudełkiem, choćby autor chciał ją wpleść w wiersz.
+        let block = |t| matches!(t, "button" | "fieldset" | "textarea" | "input" | "select" | "meter" | "progress");
+        let style = if style.display == Display::Inline && d.ns(n) == Some(Ns::Html) && d.tag(n).is_some_and(block) { with_display(&style, Display::InlineBlock) } else { style };
         if style.display != Display::Contents {
             self.count(Some(n), &style);
         }

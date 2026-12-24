@@ -619,7 +619,7 @@ impl Lower<'_> {
                             s.rect.x0 = s.rect.x0.min(clip.x1 - thick);
                             s.rect.x1 = s.rect.x0 + thick;
                         }
-                        add(s.rect, OpKind::Fill(s, pack(self.tree.boxes[*id].style.color)));
+                        add(s.rect, OpKind::Fill(s, { let st = &self.tree.boxes[*id].style; pack(st.rare.caret_color.resolve(st.color)) }));
                     }
                 }
                 Draw::Path { path, color, width } => {

@@ -1270,17 +1270,18 @@ impl Layout<'_> {
         let margin = self.tree.boxes[id].margin;
         let auto = auto_margins(&s);
         let replaced = self.tree.boxes[id].kind == Kind::Replaced;
+        // Tabela zawsze kurczy się do treści.
+        let table = self.tree.boxes[id].kind == Kind::Table;
         // Krawędzie rozciągają najpierw oś wierszy elementu, a drugą wyznaczają jego proporcje.
         let across = self.across(id);
         let tall = match (top, bottom) {
-            (Some(t), Some(b)) if !replaced && spots[1].is_none() && s.height == Size::Auto => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
+            (Some(t), Some(b)) if !replaced && !table && spots[1].is_none() && s.height == Size::Auto => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
             _ if s.height == Size::Stretch => Some(self.clamp_height(id, ch - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - margin.v(), Some(ch))),
             _ => None,
         };
         let tall = tall.filter(|_| s.aspect_ratio.is_none() || s.width == Size::Auto && (across || left.is_none() || right.is_none()));
         let room = cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.h();
-        // Tabela zawsze kurczy się do treści.
-        let fills = left.is_some() && right.is_some() && self.tree.boxes[id].kind != Kind::Table && spots[0].is_none();
+        let fills = left.is_some() && right.is_some() && !table && spots[0].is_none();
         let w = self.within_height(Some(ch), |l| {
             l.with_height(id, tall, |l| {
                 let w = match &s.width {

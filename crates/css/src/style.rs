@@ -830,6 +830,7 @@ properties! { Rare, RARE
         text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
         emphasis: Emphasis = Emphasis::None, "text-emphasis-style";
         emphasis_color: Paint = Paint::Current, "text-emphasis-color";
+        caret_color: Paint = Paint::Current, "caret-color";
         /// Pod tekstem zamiast nad nim, a w kolumnie z lewej zamiast z prawej. `None` to `auto`, zależne od języka.
         emphasis_position: Option<(bool, bool)> = Some((false, false)), "text-emphasis-position";
         ruby_under: bool = false, "ruby-position";
@@ -1983,6 +1984,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             set!(contain = Some(v))
         }
         "text-emphasis-style" => set!(emphasis = emphasis(c)),
+        "caret-color" => set!(caret_color = color::parse(c).or_else(|| c.keyword("auto").then_some(Paint::Current))),
         "text-emphasis-color" => set!(emphasis_color = color::parse(c)),
         "text-emphasis" => {
             let (mut style, mut paint) = (None, None);

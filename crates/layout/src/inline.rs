@@ -1428,7 +1428,8 @@ impl Layout<'_> {
                         }
                         _ => false,
                     };
-                    let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
+                    // Tekst z `display: contents` ma własny styl, a nie ma pudełka.
+                    let s = &self.tree.boxes[*owner].style;
                     if s.line_height == LineHeight::Normal {
                         // Zwykła wysokość wiersza mieści każdy użyty krój, także zapasowy, na przykład emoji.
                         for m in text.parts().filter_map(|p| p.0.metrics(s.font_size)) {

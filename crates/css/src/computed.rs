@@ -233,6 +233,7 @@ impl Style {
             "cursor" => word(Cursor::TABLE, s.cursor),
             "pointer-events" => kw(s.pointer_events, "auto", "none"),
             "user-select" | "-webkit-user-select" => kw(s.selectable, "auto", "none"),
+            "caret-color" => color(s.rare.caret_color),
             "accent-color" => s.accent.map_or("auto".into(), Color::css),
             "appearance" | "-webkit-appearance" => kw(s.native, "auto", "none"),
             "list-style-type" => match &s.rare.numbering {
