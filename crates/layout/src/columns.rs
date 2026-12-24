@@ -661,11 +661,12 @@ impl Flow {
     fn tail(&self) -> f32 {
         let Some(last) = self.rows.last() else { return 0.0 };
         let mut ends = self.ports.iter().filter(|p| p.row + 1 == self.rows.len()).map(|p| p.end);
+        let count = ends.clone().count();
         if self.strip.wrap && self.strip.unit().is_some() {
             return if ends.all(|e| e <= 0.0) { 0.0 } else { last.limit };
         }
-        // Bez ustalonej wysokości ostatni rząd kończy się razem z treścią.
-        if self.strip.fill && self.strip.height.is_none() { ends.fold(0.0, f32::max).min(last.h) } else { last.h }
+        // Bez ustalonej wysokości ostatni rząd kończy się razem z treścią, chyba że zapełniła całą kolumnę.
+        if self.strip.fill && self.strip.height.is_none() && count < 2 { ends.fold(0.0, f32::max).min(last.h) } else { last.h }
     }
 
     /// Miejsce w ciągu wyżej, od którego zaczyna się rząd danej kolumny.

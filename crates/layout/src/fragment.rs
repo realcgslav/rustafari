@@ -96,6 +96,8 @@ pub(crate) struct Probe {
     /// Ile miejsca potrzeba do pierwszego dobrego podziału i do jakiegokolwiek.
     head: f32,
     least: f32,
+    /// Dla takiej wysokości warto pominąć kolumny skrócone przez koniec kolumny kontenera wyżej.
+    tall: f32,
     /// O ile rośnie treść kolumny, gdy zmieści się w niej początek pudełka.
     want: f32,
     /// W środku jest wymuszony podział, element na wszystkie kolumny albo osobny układ kolumn.
@@ -323,7 +325,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (h, style, kind) = (b.h, b.style.clone(), b.kind.clone());
         let r = &style.rare;
-        let mut p = Probe { reach: h, head: 0.0, least: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), spans: false, spot: None, solid: self.solid(id), before: r.break_before, after: r.break_after };
+        let mut p = Probe { reach: h, head: 0.0, least: 0.0, tall: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), spans: false, spot: None, solid: self.solid(id), before: r.break_before, after: r.break_after };
         if p.solid {
             (p.head, p.least) = (h, h);
         } else if kind == Kind::Lines {
@@ -423,6 +425,7 @@ impl Layout<'_> {
         // Pudełko, które ma wysokość, nie zaczyna się na samym dole kolumny.
         let least = if p.spans { 0.0 } else { h.min(0.1) };
         (p.head, p.least) = (p.head.max(least), p.least.max(least));
+        p.tall = if whole(&style) || kind == Kind::Lines { p.head } else { p.least };
         self.flows.probes.insert(id, p);
         p
     }
@@ -481,6 +484,22 @@ impl Layout<'_> {
         Ok(At { port: next, y: self.top_of(next) })
     }
 
+    /// Następna kolumna, w której zmieści się `need` pikseli. Pomija te, które skrócił koniec kolumny kontenera wyżej.
+    fn next_fit(&mut self, at: At, need: f32) -> Res<At> {
+        let p = &self.flow().ports[at.port];
+        if p.col == 0 && p.end <= 0.0 && self.at_top(at) && at.port + 1 == self.flow().ports.len() && need > self.room(at) + EPS && self.squeezed(self.flows.cx.flow, at.port) {
+            // Cały rząd jest za niski, więc nie zostaje po nim nic, nawet tło pudełek.
+            let flow = self.flows.cx.flow;
+            self.flows.list[flow].ports[at.port].cut = Some(0.0);
+            return self.skip_row(at);
+        }
+        let mut at = self.next_port(at)?;
+        while need > self.room(at) + EPS && !self.stuck(at) && self.flows.cx.last != Some(at.port) {
+            at = self.next_port(at)?;
+        }
+        Ok(at)
+    }
+
     /// Miejsce o `d` pikseli dalej, z pominięciem przerw między kolumnami.
     pub(crate) fn advance(&mut self, mut at: At, mut d: f32) -> Res<At> {
         while d > self.room(at) + EPS {
@@ -522,13 +541,13 @@ impl Layout<'_> {
 
     /// Decyduje, czy przed `spot` jest podział. `need` to miejsce potrzebne na początek tego, co dalej.
     /// Zwraca miejsce, od którego treść się zaczyna, i czy doszło do podziału.
-    fn gate(&mut self, spot: Spot, cur: At, gap: f32, (need, want): (f32, f32), appeal: Appeal) -> Res<(At, bool)> {
+    fn gate(&mut self, spot: Spot, cur: At, gap: f32, (need, want, tall): (f32, f32, f32), appeal: Appeal) -> Res<(At, bool)> {
         let appeal = if self.flows.cx.avoid && appeal > Appeal::Avoid { Appeal::Avoid } else { appeal };
         let pos = At { y: cur.y + gap, ..cur };
         let stuck = gap <= EPS && self.stuck(cur);
         if !stuck && self.flows.spots.contains(&spot) {
             self.flows.cx.best = None;
-            return Ok((self.next_port(cur)?, true));
+            return Ok((self.next_fit(cur, tall)?, true));
         }
         let room = self.room(pos);
         // To, co ma wysokość, nie zaczyna się na samym dole kolumny.
@@ -547,7 +566,8 @@ impl Layout<'_> {
         }
         self.flows.cx.best = None;
         self.broken(cur.port, appeal);
-        Ok((self.next_port(cur)?, true))
+        let tall = if self.tree.boxes[spot.0].kind == Kind::Lines && self.flow().violated { 0.0 } else { tall };
+        Ok((self.next_fit(cur, tall)?, true))
     }
 
     /// Notuje podział w gorszym miejscu. Wyższa kolumna może go uniknąć.
@@ -659,6 +679,7 @@ impl Layout<'_> {
             }
             end
         };
+        let own = end;
         if let Some(cut) = (start.port..done.at.port).rev().find(|&i| self.flow().ports[i].cut.is_some()) {
             // Element na całą szerokość zamknął rząd, więc dalszy ciąg jest już pod nim.
             let row = self.flow().ports[cut].row;
@@ -693,7 +714,19 @@ impl Layout<'_> {
             }
         }
         let last = if clips { Some(outer_last.map_or(end.port, |l| l.min(end.port))) } else { outer_last };
-        let split = self.split(at, end, done.lines, &done.ports);
+        let mut split = self.split(at, end, done.lines, &done.ports);
+        if fixed && own.port < end.port {
+            // Ustalona wysokość skończyła się przed ostatnim elementem na wszystkie kolumny. Dalej pudełko już tylko trzyma treść.
+            split.h = 0.0;
+            for p in &mut split.pieces {
+                p.skip = split.h;
+                if p.port as usize >= own.port {
+                    let left = own.y + after - if own.port == at.port { at.y } else { self.top_of(own.port) };
+                    p.h = if p.port as usize == own.port { p.h.min(left) } else { 0.0 };
+                }
+                split.h += p.h;
+            }
+        }
         if style.position != Position::Static || style.holds_fixed() {
             let at = At { y: at.y + border.top, ..at };
             self.flows.jobs.push(Job { id, flow, at, x: x + border.left, w: self.tree.boxes[id].w - border.h(), h: split.h - border.v(), last });
@@ -866,7 +899,7 @@ impl Layout<'_> {
                 if appeal == Appeal::Last && p.solid && !self.stuck(cur) {
                     (At { y: cur.y + gap, ..cur }, false)
                 } else {
-                    self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want), appeal)?
+                    self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want, p.tall), appeal)?
                 }
             };
             cur = self.place(c, at, x + cx, corner, oy + cy)?;
@@ -1138,7 +1171,10 @@ impl Layout<'_> {
                 }
                 spots.truncate(to);
                 self.flows.cx.best = None;
-                cur = self.next_port(cur)?;
+                // Dla całego początku akapitu warto przejść niżej, ale nie wtedy, gdy podział i tak już jest zły.
+                let least = if to == 0 && !self.flow().violated { orphans.max(1) } else { 1 };
+                let until = if least > 1 && least + widows > n { n } else { to + least };
+                cur = self.next_fit(cur, lines[until - 1].0 + lines[until - 1].1 - lines[to].0)?;
                 (i, from, pieces, orig) = (to, to, pieces + 1, lines[to].0);
                 pos = cur;
             }
@@ -1257,7 +1293,7 @@ impl Layout<'_> {
                     } else {
                         Appeal::Perfect
                     };
-                    self.gate((lead, WHOLE), cur, gap, (if appeal == Appeal::Perfect { head } else { least }, want), appeal)?
+                    self.gate((lead, WHOLE), cur, gap, (if appeal == Appeal::Perfect { head } else { least }, want, least), appeal)?
                 };
                 let best = self.flows.cx.best;
                 let mut end = at;
@@ -1338,7 +1374,7 @@ impl Layout<'_> {
     /// Miejsce dla elementu, który stoi bezpośrednio w ciągu, np. na szerokość wszystkich kolumn niżej.
     pub(crate) fn settle_single(&mut self, id: Id, cur: At, gap: f32) -> Res<At> {
         let p = self.probe(id);
-        self.gate((id, WHOLE), cur, gap, (p.head, p.want), Appeal::Perfect).map(|r| r.0)
+        self.gate((id, WHOLE), cur, gap, (p.head, p.want, p.tall), Appeal::Perfect).map(|r| r.0)
     }
 
     // --- Zapis ---
