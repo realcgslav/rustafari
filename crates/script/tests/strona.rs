@@ -21,6 +21,7 @@ struct Page {
     travels: Vec<Travel>,
     changes: Vec<String>,
     cookies: Vec<String>,
+    motion: rf_css::motion::Handle,
     window: Weak<Window>,
     run: Option<Runtime>,
 }
@@ -60,7 +61,7 @@ impl Frame for Window {
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], window: Weak::new(), run: None }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None }
     }
 }
 
@@ -126,6 +127,10 @@ impl Host for Page {
     fn has_box(&mut self, _: NodeId) -> bool {
         true
     }
+    fn motion(&self) -> rf_css::motion::Handle {
+        self.motion.clone()
+    }
+    fn flush(&mut self) {}
     fn image(&self, _: NodeId) -> Option<(f32, f32)> {
         None
     }
@@ -223,7 +228,7 @@ fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
     for _ in 0..2000 {
         let wait = run.work(Duration::from_millis(50));
         if run.wants_frame() {
-            run.frame();
+            run.frame(run.clock());
         }
         let steps: Vec<i32> = page.borrow().travels.iter().filter_map(|t| if let Travel::Step(n) = t { Some(*n) } else { None }).collect();
         page.borrow_mut().travels.retain(|t| !matches!(t, Travel::Step(_)));

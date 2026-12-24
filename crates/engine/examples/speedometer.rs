@@ -61,7 +61,7 @@ fn main() {
 fn test(turn: u64, url: &Url, limit: Duration, fonts: &Fonts, loader: &Loader) -> Result<String, String> {
     let start = Instant::now();
     let mut page = Page::load(turn, url, SIZE, fonts, loader).ok_or("strona się nie wczytała")?;
-    let (mut glyphs, mut frame) = (Glyphs::default(), Frame { w: SIZE.0 as usize, h: SIZE.1 as usize, px: vec![] });
+    let (mut glyphs, mut frame) = (Glyphs::default(), Frame::new(SIZE.0 as usize, SIZE.1 as usize));
     let (mut drawn, mut asked) = (start, start);
     let out = loop {
         while let Ok(e) = loader.events.try_recv() {
@@ -70,10 +70,8 @@ fn test(turn: u64, url: &Url, limit: Duration, fonts: &Fonts, loader: &Loader) -
         let mut wait = page.work(SIZE, fonts).unwrap_or(FRAME).min(FRAME);
         if drawn.elapsed() >= FRAME && page.ready() {
             drawn = Instant::now();
-            if page.wants_frame() {
-                page.frame();
-            }
-            if page.outdated() {
+            let moved = page.wants_frame() && page.frame();
+            if moved || page.outdated() {
                 page.update(SIZE, fonts, Some(loader));
                 page.paint(1.0, fonts, &mut glyphs, &mut frame, Some(loader));
             }

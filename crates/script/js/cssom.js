@@ -152,8 +152,10 @@
   class StyleSheet {
     get type() { return 'text/css'; }
   }
+  const unsaved = new Set();
+  const saveSheets = () => { const all = [...unsaved]; unsaved.clear(); all.forEach(save); };
   class CSSStyleSheet extends StyleSheet {
-    #owner = null; #text = ''; #rules = null; #media; #disabled = false; #list = null; #scopes = new Set(); #queued = false;
+    #owner = null; #text = ''; #rules = null; #media; #disabled = false; #list = null; #scopes = new Set();
     constructor(o = {}) {
       super();
       this.#media = new MediaList($, typeof o.media === 'string' ? o.media : o.media?.mediaText ?? '');
@@ -164,14 +166,13 @@
     static scopes(s) { return s.#scopes; }
     // Biblioteki CSS-in-JS dodają reguły setkami, więc nowy tekst składamy raz na zadanie.
     static store(s) {
-      if (s.#queued) return;
-      s.#queued = true;
-      queueMicrotask(() => {
-        s.#queued = false;
-        const t = text(s);
-        if (s.#owner && own.get(s.#owner)?.sheet === s) { s.#text = t; $.sheetText(s.#owner, s.#media.mediaText ? `@media ${s.#media.mediaText} {${t}}` : t); }
-        for (const x of s.#scopes) adopt(x);
-      });
+      if (!unsaved.size) { $.unsaved(); queueMicrotask(saveSheets); }
+      unsaved.add(s);
+    }
+    static save(s) {
+      const t = text(s);
+      if (s.#owner && own.get(s.#owner)?.sheet === s) { s.#text = t; $.sheetText(s.#owner, s.#media.mediaText ? `@media ${s.#media.mediaText} {${t}}` : t); }
+      for (const x of s.#scopes) adopt(x);
     }
     #all() { return this.#rules ??= split(this.#text).filter(([h]) => h[0] === '@' || $.selector(h) !== null).map(([h, b]) => make(this, h, b)); }
     get ownerNode() { return this.#owner; }
@@ -195,7 +196,7 @@
     }
     async replace(css) { this.replaceSync(css); return this; }
   }
-  const { of, text, scopes, store } = CSSStyleSheet;
+  const { of, text, scopes, store, save } = CSSStyleSheet;
   for (const k of ['of', 'text', 'scopes', 'store']) delete CSSStyleSheet[k];
 
   // --- Arkusze elementów ---
@@ -339,6 +340,6 @@
   $.brand(MediaList, CSSRuleList, CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSGroupingRule, CSSMediaRule, CSSSupportsRule, CSSLayerBlockRule, CSSKeyframesRule, CSSImportRule, StyleSheet, CSSStyleSheet, StyleSheetList, FontFace, FontFaceSet);
   return {
     CSS, StyleSheet, CSSStyleSheet, StyleSheetList, CSSRule, CSSRuleList, CSSStyleRule, CSSMediaRule, CSSSupportsRule, CSSImportRule, CSSFontFaceRule, CSSKeyframesRule, CSSKeyframeRule, CSSGroupingRule, CSSLayerBlockRule, MediaList, FontFace,
-    FontFaceSet, styleSheets, sheetOf, adoptedSheets, setAdoptedSheets, sheetModule: (css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s; }, fonts: fontSet, fontsTick
+    FontFaceSet, styleSheets, sheetOf, adoptedSheets, setAdoptedSheets, sheetModule: (css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s; }, saveSheets, fonts: fontSet, fontsTick
   };
 })

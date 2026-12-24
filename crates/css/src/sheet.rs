@@ -7,7 +7,7 @@ use crate::{
     style::{self, Context, Style},
     values::{Cur, Units},
 };
-use std::{cell::OnceCell, ops::Range, rc::Rc};
+use std::{cell::OnceCell, ops::Range, rc::Rc, sync::OnceLock};
 
 pub struct Decl {
     pub name: Span,
@@ -49,6 +49,8 @@ pub enum Test {
     Container(Span),
     /// Element musi leżeć w poddrzewie pierwszego selektora, ale nie w poddrzewie drugiego.
     Scope(Rc<[Selector]>, Option<Rc<[Selector]>>),
+    /// Reguły z `@starting-style`: styl, od którego zaczyna element, który dopiero się pojawia.
+    Starting,
 }
 
 struct Condition {
@@ -60,6 +62,7 @@ struct Condition {
 pub struct Property {
     pub name: Box<str>,
     pub inherits: bool,
+    pub syntax: Rc<str>,
     pub initial: Option<Rc<str>>,
 }
 
@@ -305,6 +308,7 @@ impl Sheet {
         match (name, body) {
             ("media", Some(body)) => under(self, Test::Media(Span::new(prelude)), body, scope.clone()),
             ("container", Some(body)) => under(self, Test::Container(Span::new(prelude)), body, scope.clone()),
+            ("starting-style", Some(body)) => under(self, Test::Starting, body, scope.clone()),
             ("scope", Some(body)) => {
                 let list = |s: &str| -> Option<Rc<[Selector]>> { Some(selector::parse_list(s.trim().strip_prefix('(')?.strip_suffix(')')?, scope.parent.as_ref())?.into()) };
                 let (root, limit) = match head.split_once(" to ") {
@@ -319,7 +323,7 @@ impl Sheet {
                 let text = &src[body];
                 let decls = declarations(text, 0);
                 let get = |n: &str| decls.iter().find(|d| d.name.of(text).eq_ignore_ascii_case(n)).map(|d| d.value.of(text));
-                self.properties.push(Property { name: head.into(), inherits: get("inherits") == Some("true"), initial: get("initial-value").map(Into::into) });
+                self.properties.push(Property { name: head.into(), inherits: get("inherits") == Some("true"), syntax: get("syntax").unwrap_or_default().into(), initial: get("initial-value").map(Into::into) });
             }
             ("supports", Some(body)) if supports(head) => self.block(src, body, scope),
             ("layer", Some(body)) => {
@@ -356,6 +360,8 @@ impl Sheet {
                 self.imports.push((url.into_owned(), wrap));
             }
             ("font-feature-values", Some(body)) => self.feature_values.push((Span::new(prelude), Span::new(body))),
+            // `none` i słowa wspólne dla wszystkich właściwości mogą być nazwą tylko w cudzysłowie.
+            ("keyframes" | "-webkit-keyframes", Some(_)) if ["none", "initial", "inherit", "unset", "revert", "revert-layer", "default"].iter().any(|w| head.eq_ignore_ascii_case(w)) => {}
             ("keyframes" | "-webkit-keyframes", Some(body)) => self.keyframes.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("counter-style", Some(body)) => self.counters.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
@@ -397,10 +403,23 @@ impl Sheet {
         self.feature_values.iter().flat_map(|(families, body)| font::feature_values(families.of(&self.src), body.of(&self.src)))
     }
 
+    /// Czy arkusz ma reguły `@starting-style`.
+    pub(crate) fn has_starting(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c.test, Test::Starting))
+    }
+
     /// Punkty, w których zmiana rozmiaru okna może zmienić zestaw reguł, są w zapytaniach.
     pub fn has_media(&self) -> bool {
         !self.conditions.is_empty()
     }
+}
+
+/// Skąd wiadomo, że użytkownik nie chce animacji. Ustawia to okno przeglądarki, a pytamy dopiero, gdy strona ma taką regułę.
+pub static CALM: OnceLock<fn() -> bool> = OnceLock::new();
+
+fn calm() -> bool {
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    *KNOWN.get_or_init(|| CALM.get().is_some_and(|f| f()))
 }
 
 pub(crate) const UNITS: Units = Units::new(16.0);
@@ -508,7 +527,8 @@ fn media_feature(s: &str, parens: bool, (w, h): (f32, f32)) -> bool {
     size_feature(&s, units, &feature).unwrap_or_else(|| match s.split_once(':').map(|(n, v)| (n.trim(), v.trim())) {
         Some(("orientation", v)) => (v == "landscape") == (w > h),
         Some(("prefers-color-scheme", v)) => v == "light",
-        Some(("prefers-reduced-motion" | "prefers-contrast" | "prefers-reduced-transparency" | "prefers-reduced-data", v)) => v == "no-preference",
+        Some(("prefers-reduced-motion", v)) => v == if calm() { "reduce" } else { "no-preference" },
+        Some(("prefers-contrast" | "prefers-reduced-transparency" | "prefers-reduced-data", v)) => v == "no-preference",
         Some(("hover" | "any-hover", v)) => v == "hover",
         Some(("pointer" | "any-pointer", v)) => v == "fine",
         Some(("forced-colors" | "inverted-colors", v)) => v == "none",
@@ -518,7 +538,7 @@ fn media_feature(s: &str, parens: bool, (w, h): (f32, f32)) -> bool {
         Some(("color-gamut", v)) => v == "srgb",
         Some(("dynamic-range", v)) => v == "standard",
         Some(_) => false,
-        None => matches!(s.as_str(), "hover" | "pointer" | "any-hover" | "any-pointer"),
+        None => matches!(s.as_str(), "hover" | "pointer" | "any-hover" | "any-pointer") || s == "prefers-reduced-motion" && calm(),
     })
 }
 

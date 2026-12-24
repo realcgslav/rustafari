@@ -498,3 +498,21 @@ fn tresc_ramki_ze_skryptu() {
     run(&mut d, &format!("js {code}\nwait"));
     assert_eq!(run(&mut d, "js r.sort().join(' ')"), "1 a:x0:about:http: b::about:http: c:y:blob::http:");
 }
+
+/// Ruch w ramce budzi okno, a klatki składane z kawałków nie gubią zmian na płótnie ani w ramce.
+#[test]
+fn ruch_w_ramce_i_na_plotnie() {
+    let (mut d, _, _) = open("/skrypty");
+    let top = d.browser.top();
+    let code = "document.body.innerHTML = `<style>@keyframes z { to { opacity: .5 } } * { margin: 0; border: 0 } p { position: fixed; left: 500px; top: 0; width: 20px; height: 20px; background: #000; animation: z 1s infinite }</style>\
+        <p></p><canvas id=c width=100 height=100 style='display: block'></canvas><iframe id=f width=400 height=100 srcdoc='<style>* { margin: 0 } @keyframes a { to { transform: translateX(300px) } } div { width: 50px; height: 50px; background: red; animation: a .3s forwards }</style><div></div>'></iframe>`; \
+        x = c.getContext('2d'); x.fillStyle = '#0f0'; x.fillRect(0, 0, 100, 100); scrollTo(0, 0); 1";
+    run(&mut d, &format!("js {code}"));
+    run(&mut d, "wait");
+    run(&mut d, "watch 0.6");
+    assert_eq!(d.pixel((50.0, top + 50.0)), 0x00FF00);
+    assert_eq!([d.pixel((325.0, top + 125.0)), d.pixel((25.0, top + 125.0))], [0xFF0000, 0xFFFFFF], "ramka doszła na miejsce");
+    run(&mut d, "js x.fillStyle = '#00f'; x.fillRect(0, 0, 100, 100); f.contentDocument.body.style.background = '#ff0'; 1");
+    run(&mut d, "watch 0.2");
+    assert_eq!([d.pixel((50.0, top + 50.0)), d.pixel((25.0, top + 125.0))], [0x0000FF, 0xFFFF00]);
+}

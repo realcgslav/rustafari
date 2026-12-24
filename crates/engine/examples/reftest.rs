@@ -234,7 +234,7 @@ fn save(to: &Path, test: &[u32], wanted: &[u32]) {
 fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Option<Vec<u32>> {
     *turn += 1;
     let size = (SIZE.0 as f32, SIZE.1 as f32);
-    let mut frame = Frame { w: SIZE.0, h: SIZE.1, px: vec![] };
+    let mut frame = Frame::new(SIZE.0, SIZE.1);
     if let Some(mut p) = Page::load(*turn, url, size, fonts, loader) {
         let start = Instant::now();
         let waits = |p: &mut Page| p.eval("document.documentElement.classList.contains('reftest-wait')").is_ok_and(|v| v == "true");

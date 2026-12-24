@@ -446,6 +446,7 @@ fn is_node(vm: &mut Vm, a: Args) -> R {
 fn rect(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let Some(n) = as_node(vm, a.at(vm, 0)).filter(|&n| w.doc(|d| d.is_connected(n))) else { return Ok(Value::NULL) };
+    crate::save_sheets(vm)?;
     let r = w.host.borrow_mut().rects(n);
     if r.is_empty() {
         return Ok(Value::NULL);
@@ -453,10 +454,16 @@ fn rect(vm: &mut Vm, a: Args) -> R {
     let v = element::bounds(&r).map(|v| Value::num(v as f64)).to_vec();
     Ok(vm.array(v).into())
 }
+/// `$.unsaved()`: arkusze czekają na `saveSheets`.
+fn unsaved(vm: &mut Vm, _: Args) -> R {
+    world(vm).unsaved.set(true);
+    Ok(Value::UNDEFINED)
+}
 /// Rozmiar pudełka: treść, obramowanie i położenie treści. Dla SVG obrys.
 fn sizes(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let Some(n) = as_node(vm, a.at(vm, 0)).filter(|&n| w.doc(|d| d.is_connected(n))) else { return Ok(Value::NULL) };
+    crate::save_sheets(vm)?;
     let Some(m) = w.host.borrow_mut().metrics(n) else { return Ok(Value::NULL) };
     let (p, b) = (m.padding, m.border);
     let all = if m.inline { [0.0; 6] } else { [m.rect[2] - b[1] - b[3] - p[1] - p[3], m.rect[3] - b[0] - b[2] - p[0] - p[2], m.rect[2], m.rect[3], p[3], p[0]] };
@@ -531,6 +538,6 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),
-    ("clone", 0, frames::structured_clone), ("live", 0, live), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
+    ("clone", 0, frames::structured_clone), ("live", 0, live), ("unsaved", 0, unsaved), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
     ("contextTake", 0, canvas::context_take), ("canvasBytes", 0, canvas::encode), ("openImage", 0, canvas::open), ("fontsReady", 0, canvas::fonts_ready), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
 ];

@@ -14,6 +14,7 @@ mod host;
 mod html;
 mod iface;
 mod lists;
+mod motion;
 mod mutate;
 mod net;
 mod node;
@@ -249,7 +250,12 @@ impl Runtime {
 
     /// Czy trzeba zawołać [`Runtime::frame`] przed najbliższym malowaniem.
     pub fn wants_frame(&self) -> bool {
-        self.world().is_some_and(|w| !w.dead.get() && (w.timers.borrow().wants_frame() || w.look.get() || w.resized.get()))
+        self.world().is_some_and(|w| !w.dead.get() && (w.timers.borrow().wants_frame() || w.look.get() || w.resized.get() || w.moving.get()))
+    }
+
+    /// Czy skrypt używa Web Animations, więc po każdej klatce ruchu trzeba uzgodnić jego obiekty.
+    pub fn follows(&self) -> bool {
+        self.world().is_some_and(|w| w.exports.borrow().contains_key("motionTick"))
     }
 
     /// Układ albo przewinięcie się zmieniły, więc obserwatory mają co sprawdzić.
@@ -266,8 +272,13 @@ impl Runtime {
         self.moved();
     }
 
-    /// Klatka: zmiana rozmiaru okna, `requestAnimationFrame` i obserwatory.
-    pub fn frame(&self) {
+    /// Czas strony w milisekundach, ten sam co `performance.now()`.
+    pub fn clock(&self) -> f64 {
+        self.world().map_or(0.0, |w| w.now())
+    }
+
+    /// Klatka z chwili `now`: zmiana rozmiaru okna, zdarzenia ruchu, `requestAnimationFrame` i obserwatory.
+    pub fn frame(&self, now: f64) {
         self.task(|vm| {
             let w = world(vm);
             if w.resized.take() {
@@ -277,7 +288,15 @@ impl Runtime {
                     call_export(vm, "mediaTick", &[])?;
                 }
             }
-            timers::run_frames(vm)?;
+            let moves = w.exports.borrow().contains_key("motionTick");
+            if moves {
+                enter(vm, |vm| call_export(vm, "motionTick", &[]).map(drop))?;
+            }
+            if moves && w.moving.take() {
+                call_export(vm, "motionEvents", &[])?;
+            }
+            events::notes(vm)?;
+            timers::run_frames(vm, now)?;
             if w.watching.get() && w.exports.borrow().contains_key("layoutTick") {
                 w.look.set(false);
                 call_export(vm, "layoutTick", &[])?;
@@ -428,6 +447,14 @@ impl Runtime {
 pub(crate) fn call_export(vm: &mut Vm, name: &str, args: &[Value]) -> R {
     let f = chunks::export(vm, name)?;
     vm.call(f, Value::UNDEFINED, args)
+}
+
+/// Zanim skrypt zapyta o style albo układ, strona dostaje reguły dopisane do arkuszy w tym zadaniu.
+pub(crate) fn save_sheets(vm: &mut Vm) -> R<()> {
+    if world(vm).unsaved.take() {
+        call_export(vm, "saveSheets", &[])?;
+    }
+    Ok(())
 }
 
 /// Funkcja natywna, która nic nie robi.

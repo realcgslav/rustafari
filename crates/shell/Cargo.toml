@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rf-css.workspace = true
 rf-engine.workspace = true
 rf-text.workspace = true
 rf-net.workspace = true

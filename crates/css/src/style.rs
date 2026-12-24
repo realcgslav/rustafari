@@ -3,7 +3,10 @@
 use crate::{
     counter::Numbering,
     color::{self, Color, Method, Paint, Raw, Space},
+    figure,
     font::{self, Feature, Tag},
+    mix::{Mix, Mixer},
+    timing::{self, Easing},
     values::{Cur, Len, Units},
 };
 use rf_dom::FastMap;
@@ -37,6 +40,10 @@ keywords! {
         Column = "table-column", ColumnGroup = "table-column-group", Caption = "table-caption", ListItem = "list-item",
         Ruby = "ruby", RubyText = "ruby-text",
     }
+    Direction { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" }
+    FillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" }
+    // Jak wartość animacji łączy się z tą, która jest pod nią.
+    Stacking { Replace = "replace", Add = "add", Accumulate = "accumulate" }
     Position { Static = "static", Relative = "relative", Absolute = "absolute", Fixed = "fixed", Sticky = "sticky" }
     Float { None = "none", Left = "left", Right = "right" }
     Clear { None = "none", Left = "left", Right = "right", Both = "both" }
@@ -180,11 +187,24 @@ pub enum Image {
     Gradient(Rc<Gradient>),
 }
 
+keywords! {
+    Tint {
+        Brightness = "brightness",
+        Contrast = "contrast",
+        Grayscale = "grayscale",
+        HueRotate = "hue-rotate",
+        Invert = "invert",
+        Opacity = "opacity",
+        Saturate = "saturate",
+        Sepia = "sepia",
+    }
+}
+
 /// Krok z `filter` i `backdrop-filter`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Filter {
-    /// Cztery wiersze macierzy kolorów: współczynniki czerwieni, zieleni, błękitu, alfy i wyraz wolny.
-    Matrix([[f32; 5]; 4]),
+    /// Zmiana kolorów o podanej sile, a dla `hue-rotate` o podany kąt.
+    Tint(Tint, f32),
     /// Odchylenie standardowe rozmycia w pikselach.
     Blur(f32),
     Shadow(Shadow),
@@ -205,7 +225,7 @@ pub enum Figure {
     /// Promienie i środek. Koło ma `true` i liczy się z pierwszego promienia.
     Ellipse { circle: bool, rx: Radius, ry: Radius, at: (Len, Len) },
     Polygon { even_odd: bool, points: Rc<[(Len, Len)]> },
-    Path { even_odd: bool, data: Rc<str> },
+    Path { even_odd: bool, steps: Rc<[figure::Step]> },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -306,13 +326,18 @@ impl Contain {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Transform {
-    Translate(Len, Len),
-    Scale(f32, f32),
-    Rotate(f32),
-    Skew(f32, f32),
+    Translate(Len, Len, f32),
+    Scale([f32; 3]),
+    /// Oś i kąt w stopniach.
+    Rotate([f32; 3], f32),
+    /// Kąty w poziomie i w pionie. `skewX()` nie podaje drugiego, a `skewY()` pierwszego.
+    Skew([Option<f32>; 2]),
+    Perspective(Option<f32>),
     Matrix([f32; 6]),
-    /// Krok wychodzący z płaszczyzny: macierz 4×4 kolumnami.
+    /// Macierz 4×4 kolumnami.
     Space(Rc<[f32; 16]>),
+    /// Stan między dwiema listami różnych kroków. Macierze da się wymieszać dopiero wtedy, gdy znamy rozmiar pudełka.
+    Mix(Rc<(Vec<Transform>, Vec<Transform>, f32)>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -471,7 +496,10 @@ macro_rules! properties {
 
         const $table: &[(&str, bool)] = &[$(($in, true),)* $(($rn, false),)*];
 
+        // Ustawienia samego ruchu nie mają stanów pośrednich, więc nie używają wszystkich funkcji.
+        #[allow(dead_code)]
         impl $style {
+            #[allow(unused_variables)]
             /// Styl startowy dziecka: wartości dziedziczone od rodzica, reszta początkowa.
             pub fn inherit(parent: &$style) -> $style {
                 $style { $($if: parent.$if.clone(),)* $($ef: $pass(&parent.$ef),)* ..$style::default() }
@@ -483,6 +511,40 @@ macro_rules! properties {
                     $($rn => self.$rf = from.$rf.clone(),)*
                     _ => {}
                 }
+            }
+
+            /// Ustawia stan pośredni między `a` i `b`. `None`, gdy wartości tej właściwości da się tylko przełączyć.
+            fn mix(&mut self, name: &str, a: &$style, b: &$style, t: f32, k: &Mixer) -> Option<()> {
+                match name {
+                    $($in => self.$if = a.$if.mix(&b.$if, t, k)?,)*
+                    $($rn => self.$rf = a.$rf.mix(&b.$rf, t, k)?,)*
+                    _ => return None,
+                }
+                Some(())
+            }
+
+            /// Ustawia wartość `top` nałożoną na `under`. `None`, gdy takich wartości się nie dodaje.
+            fn pile(&mut self, name: &str, under: &$style, top: &$style, k: &Mixer) -> Option<()> {
+                match name {
+                    $($in => self.$if = top.$if.pile(&under.$if, k)?,)*
+                    $($rn => self.$rf = top.$rf.pile(&under.$rf, k)?,)*
+                    _ => return None,
+                }
+                Some(())
+            }
+
+            fn same(&self, name: &str, o: &$style) -> bool {
+                match name {
+                    $($in => self.$if == o.$if,)*
+                    $($rn => self.$rf == o.$rf,)*
+                    _ => true,
+                }
+            }
+
+            /// Czy dzieci dziedziczą po obu to samo.
+            #[allow(unused_variables)]
+            fn same_inherited(&self, o: &$style) -> bool {
+                true $(&& self.$if == o.$if)*
             }
         }
     };
@@ -621,11 +683,12 @@ properties! { Style, LONGHANDS
         grid_column_end: GridLine = GridLine::Auto, "grid-column-end";
         table_fixed: bool = false, "table-layout";
         transform: List<Transform> = None, "transform";
-        translate: Option<(Len, Len)> = None, "translate";
-        rotate: f32 = 0.0, "rotate";
-        scale: (f32, f32) = (1.0, 1.0), "scale";
+        /// Krok, który działa przed `transform`: zawsze `Transform::Translate`, a w następnych polach obrót i skala.
+        translate: Option<Transform> = None, "translate";
+        rotate: Option<Transform> = None, "rotate";
+        scale: Option<Transform> = None, "scale";
         /// `None` to środek elementu, a w rysunku SVG początek układu.
-        transform_origin: Option<(Len, Len)> = None, "transform-origin";
+        transform_origin: Option<(Len, Len, f32)> = None, "transform-origin";
         object_fit: ObjectFit = ObjectFit::Fill, "object-fit";
         object_position: (Len, Len) = CENTER, "object-position";
         content: List<Content> = None, "content";
@@ -768,15 +831,56 @@ properties! { Rare, RARE
         hide_back: bool = false, "backface-visibility";
         /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
         will: (bool, bool) = (false, false), "will-change";
+        /// To samo, ale na czas animacji właściwości, od których to zależy.
+        lifted: (bool, bool) = (false, false), "lifted";
         contain: Contain = Contain::NONE, "contain";
         /// Składniki `contain`, które wynikają z `content-visibility`.
         content_visibility: Contain = Contain::NONE, "content-visibility";
-        // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
-        origin_z: f32 = 0.0, "transform-origin-z";
-        lift: f32 = 0.0, "translate-z";
-        turn: Option<Rc<[f32; 16]>> = None, "rotate-axis";
+    }
+    extra {
+        // Przejścia i animacje. Element bez nich płaci za nie jednym wskaźnikiem.
+        moves: Option<Rc<Moves>> = |_: &_| None;
+    }
+}
+
+// Czasy są w sekundach, a brak listy oznacza wartość początkową.
+properties! { Moves, MOVES
+    inherited {}
+    reset {
+        transition_property: List<Rc<str>> = None, "transition-property";
+        transition_duration: List<f32> = None, "transition-duration";
+        transition_delay: List<f32> = None, "transition-delay";
+        transition_easing: List<Easing> = None, "transition-timing-function";
+        transition_discrete: List<bool> = None, "transition-behavior";
+        /// `None` na liście to `none`.
+        animation_name: List<Option<Rc<str>>> = None, "animation-name";
+        animation_duration: List<f32> = None, "animation-duration";
+        animation_delay: List<f32> = None, "animation-delay";
+        animation_easing: List<Easing> = None, "animation-timing-function";
+        animation_iterations: List<f32> = None, "animation-iteration-count";
+        animation_direction: List<Direction> = None, "animation-direction";
+        animation_fill: List<FillMode> = None, "animation-fill-mode";
+        animation_paused: List<bool> = None, "animation-play-state";
+        animation_stacking: List<Stacking> = None, "animation-composition";
+        /// Zapis osi czasu innej niż `auto`.
+        animation_timeline: List<Rc<str>> = None, "animation-timeline";
     }
     extra {}
+}
+
+/// Kopiuje właściwości ruchu o nazwach zaczynających się od `prefix`.
+pub(crate) fn copy_moves(to: &mut Moves, from: &Moves, prefix: &str) {
+    MOVES.iter().filter(|m| m.0.starts_with(prefix)).for_each(|m| to.copy(m.0, from));
+}
+
+/// Pola pomocnicze, które nie są właściwościami widocznymi dla strony.
+const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted"];
+
+/// Właściwości, których według specyfikacji nie da się animować.
+const STILL: &[&str] = &["contain", "container-type", "container-name", "will-change", "direction", "writing-mode"];
+
+fn longhands() -> impl Iterator<Item = &'static (&'static str, bool)> {
+    LONGHANDS.iter().chain(RARE).chain(MOVES)
 }
 
 impl Rare {
@@ -797,6 +901,62 @@ impl Rare {
 }
 
 impl Style {
+    fn moves(&mut self) -> &mut Moves {
+        Rc::make_mut(Rc::make_mut(&mut self.rare).moves.get_or_insert_default())
+    }
+
+    /// Właściwości, które różnią się w obu stylach. Pola pomocnicze się nie liczą.
+    pub(crate) fn differ<'a>(&'a self, o: &'a Style) -> impl Iterator<Item = &'static str> + 'a {
+        let own = LONGHANDS.iter().filter(|l| !self.same(l.0, o));
+        let rare = RARE.iter().filter(|l| !Rc::ptr_eq(&self.rare, &o.rare) && !self.rare.same(l.0, &o.rare));
+        own.chain(rare).map(|l| l.0).filter(|n| !HELPERS.contains(n))
+    }
+
+    pub(crate) fn same_value(&self, name: &str, o: &Style) -> bool {
+        self.same(name, o) && self.rare.same(name, &o.rare)
+    }
+
+    /// Kopiuje jedną właściwość razem z polami pomocniczymi.
+    pub(crate) fn take(&mut self, name: &str, from: &Style) {
+        if RARE.iter().any(|l| l.0 == name) {
+            Rc::make_mut(&mut self.rare).copy(name, &from.rare);
+        } else {
+            self.copy(name, from);
+        }
+        if name == "list-style-type" {
+            Rc::make_mut(&mut self.rare).numbering = from.rare.numbering.clone();
+        }
+    }
+
+    /// Ustawia właściwość na stan pośredni albo `None`, gdy między wartościami nie ma nic pośredniego.
+    pub(crate) fn between(&mut self, name: &str, a: &Style, b: &Style, t: f32) -> Option<()> {
+        let k = Mixer { from: a.color, to: b.color, name, gather: false };
+        if RARE.iter().any(|l| l.0 == name) { Rc::make_mut(&mut self.rare).mix(name, &a.rare, &b.rare, t, &k) } else { self.mix(name, a, b, t, &k) }
+    }
+
+    /// Nakłada wartość `top` na tę, którą styl już ma. `gather` sumuje listy element po elemencie, zamiast je łączyć.
+    pub(crate) fn add(&mut self, name: &str, top: &Style, gather: bool) -> Option<()> {
+        let k = Mixer { from: top.color, to: self.color, name, gather };
+        let under = self.clone();
+        if RARE.iter().any(|l| l.0 == name) { Rc::make_mut(&mut self.rare).pile(name, &under.rare, &top.rare, &k) } else { self.pile(name, &under, top, &k) }
+    }
+
+    /// Czy style różnią się tylko tym, co działa na element jako całość: przekształceniem, przezroczystością i filtrem.
+    pub fn same_inside(&self, o: &Style) -> bool {
+        let mut s = self.clone();
+        s.opacity = o.opacity;
+        (s.transform, s.translate, s.rotate, s.scale) = (o.transform.clone(), o.translate.clone(), o.rotate.clone(), o.scale.clone());
+        if self.rare.filter != o.rare.filter {
+            Rc::make_mut(&mut s.rare).filter = o.rare.filter.clone();
+        }
+        s == *o
+    }
+
+    /// Czy dzieci dostają od obu stylów te same wartości dziedziczone.
+    pub fn passes_same(&self, o: &Style) -> bool {
+        self.same_inherited(o) && (Rc::ptr_eq(&self.rare, &o.rare) || self.rare.same_inherited(&o.rare)) && (Rc::ptr_eq(&self.vars, &o.vars) || self.vars == o.vars)
+    }
+
     /// Zbiera ustawienia fontu w jedną listę cech.
     pub fn collect_features(&mut self, known: &[font::Named]) {
         let named = self.rare.alternates.0.as_ref().map(|a| font::named(a, self.font_family.as_deref().unwrap_or_default(), known));
@@ -804,13 +964,18 @@ impl Style {
     }
 
     pub fn transformed(&self) -> bool {
-        self.transform.is_some() || self.translate.is_some() || self.rotate != 0.0 || self.scale != (1.0, 1.0) || self.rare.turn.is_some()
+        self.transform.is_some() || self.translate.is_some() || self.rotate.is_some() || self.scale.is_some()
+    }
+
+    /// Wszystkie kroki przekształcenia w kolejności, w jakiej się je składa.
+    pub fn steps(&self) -> impl Iterator<Item = &Transform> {
+        [&self.translate, &self.rotate, &self.scale].into_iter().flatten().chain(self.transform.iter().flat_map(|l| l.iter()))
     }
 
     /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
     pub fn anchors_fixed(&self) -> bool {
         let r = &self.rare;
-        self.transformed() || !self.top_element && (r.filter.is_some() || r.backdrop.is_some()) || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.layout || r.contain.paint
+        self.transformed() || !self.top_element && (r.filter.is_some() || r.backdrop.is_some()) || r.perspective.is_some() || r.preserve || r.will.1 || r.lifted.1 || r.contain.layout || r.contain.paint
     }
 
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
@@ -861,7 +1026,7 @@ impl Style {
         let rare = |s: &Style| {
             let r = &s.rare;
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
-            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
+            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text)
         };
         s == *o && rare(self) == rare(o)
     }
@@ -902,9 +1067,6 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("container", &["container-name", "container-type"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("list-style-type", &["list-style-type", "list-style-text"]),
-    ("translate", &["translate", "translate-z"]),
-    ("rotate", &["rotate", "rotate-axis"]),
-    ("transform-origin", &["transform-origin", "transform-origin-z"]),
     ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
@@ -922,6 +1084,11 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("grid-area", &["grid-row", "grid-column"]),
     ("grid-template", &["grid-template-rows", "grid-template-columns", "grid-template-areas"]),
     ("grid", &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow"]),
+    ("transition", &["transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"]),
+    (
+        "animation",
+        &["animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "animation-name", "animation-timeline"],
+    ),
     ("grid-lanes", &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-lanes-direction"]),
 ];
 
@@ -989,32 +1156,9 @@ fn physical(name: &str, s: &Style) -> Option<&'static str> {
     })
 }
 
-enum Sides {
-    One(&'static str),
-    Both([&'static str; 2]),
-}
-
-/// `margin-inline-start` to `margin-left` i tak dalej: początek nazwy, krawędzie i jej koniec.
-fn logical<'a>(name: &'a str, s: &Style) -> Option<(String, Sides, &'a str)> {
-    let (base, rest, axis) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|n| (n.0, n.1, *a == "-inline")))?;
-    let [start, end] = match (s.writing_mode.sides()[axis as usize], axis && s.rtl) {
-        ([a, b], true) => [b, a],
-        (sides, false) => sides,
-    };
-    let prefix = if base == "inset" { String::new() } else { format!("{base}-") };
-    Some(match (rest.strip_prefix("-start"), rest.strip_prefix("-end")) {
-        (Some(t), _) => (prefix, Sides::One(start), t),
-        (_, Some(t)) => (prefix, Sides::One(end), t),
-        _ => (prefix, Sides::Both([start, end]), rest),
-    })
-}
-
 /// Fizyczna nazwa właściwości, której nazwa zależy od kierunku pisma, np. `border-block-end-color`.
 pub(crate) fn physical_name(name: &str, s: &Style) -> Option<String> {
-    physical(name, s).map(String::from).or_else(|| match logical(name, s)? {
-        (prefix, Sides::One(side), tail) => Some(format!("{prefix}{side}{tail}")),
-        _ => None,
-    })
+    physical(name, s).map(String::from).or_else(|| flowing(name, s).filter(|sides| sides.len() == 1)?.pop())
 }
 
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
@@ -1034,7 +1178,7 @@ pub fn parts(name: &str) -> Vec<&'static str> {
 }
 
 fn longhand(name: &str) -> Option<&'static (&'static str, bool)> {
-    LONGHANDS.iter().chain(RARE).find(|l| l.0 == name)
+    longhands().find(|l| l.0 == name)
 }
 
 /// Otoczenie, w którym liczymy wartości elementu.
@@ -1071,6 +1215,44 @@ impl Step {
     }
 }
 
+/// Fizyczne odpowiedniki nazwy, która zależy od kierunku pisma: `margin-inline-start` to `margin-left`, a `margin-inline` to obie strony.
+fn flowing(name: &str, s: &Style) -> Option<Vec<String>> {
+    let (base, rest, inline) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|(b, r)| (b, r, *a == "-inline")))?;
+    let [start, end] = match (s.writing_mode.sides()[inline as usize], inline && s.rtl) {
+        ([a, b], true) => [b, a],
+        (sides, false) => sides,
+    };
+    let prefix = if base == "inset" { String::new() } else { format!("{base}-") };
+    Some(match (rest.strip_prefix("-start"), rest.strip_prefix("-end")) {
+        (Some(tail), _) => vec![format!("{prefix}{start}{tail}")],
+        (_, Some(tail)) => vec![format!("{prefix}{end}{tail}")],
+        _ => vec![format!("{prefix}{start}{rest}"), format!("{prefix}{end}{rest}")],
+    })
+}
+
+/// Czy element, który zapowiada zmianę właściwości, tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
+pub(crate) fn promise(name: &str) -> (bool, bool) {
+    let fixed = matches!(name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain");
+    (fixed || matches!(name, "opacity" | "position" | "z-index" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode" | "isolation"), fixed)
+}
+
+/// Właściwości, które ustawia deklaracja o podanej nazwie w stylu `s`, bez pól pomocniczych.
+pub(crate) fn targets(name: &str, s: &Style) -> Vec<&'static str> {
+    let name = name.strip_prefix("-webkit-").unwrap_or(name);
+    let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
+    let name = physical(name, s).unwrap_or(name);
+    let mut out = match flowing(name, s) {
+        Some(sides) => sides.iter().flat_map(|n| parts(n)).collect(),
+        None => parts(name),
+    };
+    out.retain(|n| !HELPERS.contains(n) && !STILL.contains(n));
+    out
+}
+
+pub(crate) fn inherits(name: &str) -> bool {
+    longhand(name).map_or(name.starts_with("--"), |l| l.1)
+}
+
 /// Stosuje deklarację. `None` oznacza niepoprawną wartość: styl zostaje bez zmian.
 pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()> {
     // Brak tej nazwy odróżnia nas od starego Safari w `@supports`, którym Tailwind włącza zapasowe style.
@@ -1086,18 +1268,19 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     };
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     let name = physical(name, s).unwrap_or(name);
-    if let Some((prefix, sides, tail)) = logical(name, s) {
-        let [start, end] = match sides {
-            Sides::One(side) => return apply(s, &format!("{prefix}{side}{tail}"), value, cx),
-            Sides::Both(sides) => sides,
+    if let Some(sides) = flowing(name, s) {
+        let (one, two) = match &sides[..] {
+            [side] => return apply(s, side, value, cx),
+            [one, two] => (one, two),
+            _ => return None,
         };
         let mut c = Cur::new(value, cx.units);
         let first = token_text(&mut c)?;
-        let whole = prefix == "border-" && tail.is_empty();
+        let whole = matches!(name, "border-inline" | "border-block");
         let second = if whole || c.done() { first } else { token_text(&mut c)? };
         let (first, second) = if whole { (value, value) } else { (first, second) };
-        apply(s, &format!("{prefix}{start}{tail}"), first, cx)?;
-        return apply(s, &format!("{prefix}{end}{tail}"), second, cx);
+        apply(s, one, first, cx)?;
+        return apply(s, two, second, cx);
     }
     let word = value.trim();
     let wide = ["inherit", "initial", "unset", "revert", "revert-layer"].iter().find(|w| w.eq_ignore_ascii_case(word));
@@ -1106,7 +1289,13 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         let mut set = |n: &'static str| {
             let inherited = longhand(n).is_some_and(|l| l.1);
             let from = if wide == "inherit" || wide != "initial" && inherited { cx.parent } else { &initial };
-            if RARE.iter().any(|l| l.0 == n) {
+            if MOVES.iter().any(|l| l.0 == n) {
+                let none = Moves::default();
+                let from = from.rare.moves.as_deref().unwrap_or(&none);
+                if s.rare.moves.is_some() || *from != none {
+                    s.moves().copy(n, from);
+                }
+            } else if RARE.iter().any(|l| l.0 == n) {
                 Rc::make_mut(&mut s.rare).copy(n, &from.rare);
             } else {
                 s.copy(n, from);
@@ -1114,7 +1303,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         };
         if name == "all" {
             let own = |n: &str| !matches!(n, "direction" | "unicode-bidi") && cx.step.is_none_or(|s| Step::of(n) == s);
-            LONGHANDS.iter().chain(RARE).filter(|l| own(l.0)).for_each(|l| set(l.0));
+            longhands().filter(|l| own(l.0)).for_each(|l| set(l.0));
         } else {
             expand(name, &mut set);
         }
@@ -1488,46 +1677,29 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "table-layout" => set!(table_fixed = c.one_of(&[("auto", false), ("fixed", true)])),
         "transform" => set!(transform = transforms(c)),
         "translate" => {
-            let v = if c.keyword("none") { None } else { Some((c.len()?, c.len().unwrap_or(Len::ZERO))) };
-            let z = c.px().unwrap_or(0.0);
-            c.done().then_some(())?;
-            s.translate = v;
-            if s.rare.lift != z {
-                Rc::make_mut(&mut s.rare).lift = z;
-            }
+            set!(translate = if c.keyword("none") { Some(None) } else { Some(Some(Transform::Translate(c.len()?, c.len().unwrap_or(Len::ZERO), c.px().unwrap_or(0.0)))) });
         }
         "rotate" => {
-            let (mut angle, mut axis) = (if c.keyword("none") { Some(0.0) } else { c.angle() }, None);
-            if !c.done() {
-                axis = Some(match c.one_of(&[("x", [1.0, 0.0, 0.0]), ("y", [0.0, 1.0, 0.0]), ("z", [0.0, 0.0, 1.0])]) {
-                    Some(a) => a,
-                    None => [c.number()?, c.number()?, c.number()?],
-                });
-                angle = angle.or_else(|| c.angle());
+            if c.keyword("none") {
+                set!(rotate = Some(None));
+                return Some(());
             }
-            let (angle, plane) = (angle?, axis.is_none_or(|a| a[0] == 0.0 && a[1] == 0.0));
-            c.done().then_some(())?;
-            s.rotate = if plane { angle * axis.map_or(1.0, |a| a[2].signum()) } else { 0.0 };
-            let turn = axis.filter(|_| !plane).map(|a| Rc::new(around(a, angle)));
-            if s.rare.turn != turn {
-                Rc::make_mut(&mut s.rare).turn = turn;
-            }
+            // Oś najpierw, bo jej zero wygląda jak kąt.
+            let axis = |c: &mut Cur| c.one_of(&[("x", [1.0, 0.0, 0.0]), ("y", [0.0, 1.0, 0.0]), ("z", [0.0, 0.0, 1.0])]).or_else(|| c.attempt(|c| Some([c.number()?, c.number()?, c.number()?])));
+            let (before, angle) = (axis(c), c.angle()?);
+            set!(rotate = Some(Some(Transform::Rotate(before.or_else(|| axis(c)).unwrap_or([0.0, 0.0, 1.0]), angle))));
         }
         "scale" => {
-            let v = if c.keyword("none") { (1.0, 1.0) } else { pair(c, |c| c.channel(1.0))? };
-            // Skala w głąb nie zmienia płaskiego elementu.
-            c.channel(1.0);
-            c.done().then_some(())?;
-            s.scale = v;
+            if c.keyword("none") {
+                set!(scale = Some(None));
+                return Some(());
+            }
+            let (x, y) = pair(c, |c| c.channel(1.0))?;
+            set!(scale = Some(Some(Transform::Scale([x, y, c.channel(1.0).unwrap_or(1.0)]))));
         }
         "transform-origin" => {
-            let v = place(c, 2)?;
-            let z = c.px().unwrap_or(0.0);
-            c.done().then_some(())?;
-            s.transform_origin = Some(v);
-            if s.rare.origin_z != z {
-                Rc::make_mut(&mut s.rare).origin_z = z;
-            }
+            let (x, y) = place(c, 2)?;
+            set!(transform_origin = Some(Some((x, y, c.px().unwrap_or(0.0)))));
         }
         "object-fit" => set!(object_fit = kw!(ObjectFit, c)),
         "object-position" => set!(object_position = position(c)),
@@ -1565,8 +1737,16 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         return c.done().then_some(());
     }
     match name {
+        n if n.starts_with("transition") || n.starts_with("animation") => {
+            let mut m = s.rare.moves.as_deref().cloned().unwrap_or_default();
+            timing::apply(&mut m, name, c)?;
+            c.done().then_some(())?;
+            if s.rare.moves.is_some() || m != Moves::default() {
+                *s.moves() = m;
+            }
+        }
         "list-style-image" => set!(list_image = image(c)),
-        "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { c.px().filter(|d| *d >= 0.0).map(Some) }),
+        "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { positive_px(c).map(Some) }),
         "perspective-origin" => set!(perspective_origin = position(c)),
         "transform-box" => set!(transform_box = kw!(TransformBox, c)),
         "transform-style" => set!(preserve = c.one_of(&[("flat", false), ("preserve-3d", true)])),
@@ -1574,10 +1754,8 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "will-change" => {
             let mut v = (false, false);
             for mut part in c.split_commas() {
-                let name = part.ident()?.to_ascii_lowercase();
-                let fixed = matches!(&*name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain");
-                let context = matches!(&*name, "opacity" | "position" | "z-index" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode" | "isolation");
-                v = (v.0 || fixed || context, v.1 || fixed);
+                let (context, fixed) = promise(&part.ident()?.to_ascii_lowercase());
+                v = (v.0 || context, v.1 || fixed);
             }
             set!(will = Some(v))
         }
@@ -1818,8 +1996,8 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "orphans" => set!(orphans = whole(c)),
         "widows" => set!(widows = whole(c)),
         "column-count" => set!(column_count = column_count(c)),
-        "column-width" => set!(column_width = auto_or(c, |c| c.px().filter(|w| *w >= 0.0))),
-        "column-height" => set!(column_height = auto_or(c, |c| c.px().filter(|w| *w >= 0.0))),
+        "column-width" => set!(column_width = auto_or(c, positive_px)),
+        "column-height" => set!(column_height = auto_or(c, positive_px)),
         "column-wrap" => set!(column_wrap = c.one_of(&[("auto", None), ("nowrap", Some(false)), ("wrap", Some(true))])),
         "columns" => {
             let (mut width, mut count, mut height) = (None, None, None);
@@ -1999,8 +2177,17 @@ fn commas<'a, T>(c: &mut Cur<'a>, f: impl Fn(&mut Cur<'a>) -> Option<T>) -> Opti
     c.split_commas().into_iter().map(|mut p| f(&mut p).filter(|_| p.done())).collect::<Option<Vec<_>>>().map(list)
 }
 
+/// Długość nieujemna. Liczba poniżej zera jest błędem, a ujemny wynik `calc()` staje się zerem.
 fn positive(c: &mut Cur) -> Option<Len> {
-    c.attempt(|c| c.len().filter(|l| !matches!(l, Len::Linear { px, pct } if *px < 0.0 && *pct <= 0.0 || *px <= 0.0 && *pct < 0.0)))
+    let plain = c.rest().trim_start().starts_with('-');
+    c.attempt(|c| match c.len()? {
+        Len::Linear { px, pct } if px < 0.0 && pct <= 0.0 || px <= 0.0 && pct < 0.0 => (!plain).then_some(Len::ZERO),
+        l => Some(l),
+    })
+}
+
+fn positive_px(c: &mut Cur) -> Option<f32> {
+    c.attempt(|c| if let Len::Linear { px, pct: 0.0 } = positive(c)? { Some(px) } else { None })
 }
 
 fn size(c: &mut Cur) -> Option<Size> {
@@ -2038,7 +2225,7 @@ fn spacing(c: &mut Cur) -> Option<f32> {
 }
 
 fn line_width(c: &mut Cur) -> Option<f32> {
-    let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).or_else(|| c.px().filter(|w| *w >= 0.0))?;
+    let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).or_else(|| positive_px(c))?;
     // Cienkie linie nie znikają: Chrome zaokrągla w dół, ale nie poniżej piksela.
     Some(if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() })
 }
@@ -2182,7 +2369,7 @@ fn shadows(c: &mut Cur) -> Option<List<Shadow>> {
 }
 
 /// Pozycja tła: `center`, `left 10px top 20px`, `50% 0` i tak dalej.
-fn position(c: &mut Cur) -> Option<(Len, Len)> {
+pub(crate) fn position(c: &mut Cur) -> Option<(Len, Len)> {
     place(c, 4)
 }
 
@@ -2383,25 +2570,17 @@ fn filters(c: &mut Cur) -> Option<List<Filter>> {
                 [s] if !s.inset && s.spread == 0.0 => Filter::Shadow(s.clone()),
                 _ => return None,
             },
-            "hue-rotate" => Filter::Matrix(hue_rotate(if a.done() { 0.0 } else { a.angle_or_number()? })),
-            _ => Filter::Matrix(color_matrix(&name, if a.done() { 1.0 } else { a.channel(1.0).filter(|v| *v >= 0.0)? })?),
+            "hue-rotate" => Filter::Tint(Tint::HueRotate, if a.done() { 0.0 } else { a.angle_or_number()? }),
+            _ => {
+                let tint = Tint::TABLE.iter().find(|t| t.0 == name)?.1;
+                let v = if a.done() { 1.0 } else { a.channel(1.0).filter(|v| *v >= 0.0)? };
+                Filter::Tint(tint, if matches!(tint, Tint::Brightness | Tint::Contrast | Tint::Saturate) { v } else { v.min(1.0) })
+            }
         };
         a.done().then_some(())?;
-        match (out.last_mut(), step) {
-            (_, Filter::Blur(0.0)) => {}
-            (Some(Filter::Matrix(m)), Filter::Matrix(n)) => {
-                // Najpierw działa `m`, potem `n`.
-                let old = *m;
-                for (i, row) in m.iter_mut().enumerate() {
-                    for (j, v) in row.iter_mut().enumerate() {
-                        *v = (0..4).map(|k| n[i][k] * old[k][j]).sum::<f32>() + if j == 4 { n[i][4] } else { 0.0 };
-                    }
-                }
-            }
-            (_, step) => out.push(step),
-        }
+        out.push(step);
     }
-    // `blur(0)` niczego nie zmienia, ale nadal tworzy osobną grupę.
+    // Pominięty filtr SVG nadal tworzy osobną grupę.
     if out.is_empty() {
         out.push(Filter::Blur(0.0));
     }
@@ -2423,33 +2602,35 @@ fn saturate(s: f32) -> [[f32; 5]; 4] {
     m
 }
 
-fn color_matrix(name: &str, v: f32) -> Option<[[f32; 5]; 4]> {
-    // Ten sam przepis na każdy kanał: `a * kanał + b`.
-    let same = |a: f32, b: f32| [[a, 0.0, 0.0, 0.0, b], [0.0, a, 0.0, 0.0, b], [0.0, 0.0, a, 0.0, b], [0.0, 0.0, 0.0, 1.0, 0.0]];
-    Some(match name {
-        "brightness" => same(v, 0.0),
-        "contrast" => same(v, 0.5 - 0.5 * v),
-        "invert" => same(1.0 - 2.0 * v.min(1.0), v.min(1.0)),
-        "opacity" => {
-            let mut m = same(1.0, 0.0);
-            m[3][3] = v.min(1.0);
-            m
-        }
-        "saturate" => saturate(v),
-        "grayscale" => saturate(1.0 - v.min(1.0)),
-        "sepia" => {
-            let k = 1.0 - v.min(1.0);
-            const SEPIA: [[f32; 3]; 3] = [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]];
-            let mut m = same(1.0, 0.0);
-            for i in 0..3 {
-                for j in 0..3 {
-                    m[i][j] = SEPIA[i][j] * (1.0 - k) + if i == j { k } else { 0.0 };
-                }
+impl Tint {
+    /// Cztery wiersze macierzy kolorów: współczynniki czerwieni, zieleni, błękitu, alfy i wyraz wolny.
+    pub fn matrix(self, v: f32) -> [[f32; 5]; 4] {
+        // Ten sam przepis na każdy kanał: `a * kanał + b`.
+        let same = |a: f32, b: f32| [[a, 0.0, 0.0, 0.0, b], [0.0, a, 0.0, 0.0, b], [0.0, 0.0, a, 0.0, b], [0.0, 0.0, 0.0, 1.0, 0.0]];
+        match self {
+            Tint::Brightness => same(v, 0.0),
+            Tint::Contrast => same(v, 0.5 - 0.5 * v),
+            Tint::Invert => same(1.0 - 2.0 * v, v),
+            Tint::Opacity => {
+                let mut m = same(1.0, 0.0);
+                m[3][3] = v;
+                m
             }
-            m
+            Tint::Saturate => saturate(v),
+            Tint::Grayscale => saturate(1.0 - v),
+            Tint::HueRotate => hue_rotate(v),
+            Tint::Sepia => {
+                const SEPIA: [[f32; 3]; 3] = [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]];
+                let mut m = same(1.0, 0.0);
+                for i in 0..3 {
+                    for j in 0..3 {
+                        m[i][j] = SEPIA[i][j] * v + if i == j { 1.0 - v } else { 0.0 };
+                    }
+                }
+                m
+            }
         }
-        _ => return None,
-    })
+    }
 }
 
 fn hue_rotate(deg: f32) -> [[f32; 5]; 4] {
@@ -2533,7 +2714,11 @@ fn figure(c: &mut Cur) -> Option<Figure> {
             let points = a.split_commas().into_iter().map(|mut p| Some((p.len()?, p.len()?)).filter(|_| p.done())).collect::<Option<Vec<_>>>()?;
             return Some(Figure::Polygon { even_odd, points: points.into() });
         }
-        "path" => Figure::Path { even_odd: rule(a), data: a.string()?.into() },
+        "path" => Figure::Path { even_odd: rule(a), steps: figure::path(&a.string()?)? },
+        "shape" => {
+            let even_odd = a.one_of(&[("nonzero", false), ("evenodd", true)]).unwrap_or(false);
+            return Some(Figure::Path { even_odd, steps: figure::shape(a)? });
+        }
         _ => return None,
     };
     a.done().then_some(figure)
@@ -3062,87 +3247,47 @@ fn pair_of(l: &[GridLine]) -> (GridLine, GridLine) {
     (l[0].clone(), l.get(1).cloned().unwrap_or_else(|| named_or_auto(&l[0])))
 }
 
-/// Obrót wokół osi `axis`, macierz 4×4 kolumnami.
-fn around(axis: [f32; 3], deg: f32) -> [f32; 16] {
-    let len = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
-    let [x, y, z] = if len > 0.0 { axis.map(|v| v / len) } else { [0.0; 3] };
-    let (sin, cos) = if len > 0.0 { deg.to_radians().sin_cos() } else { (0.0, 1.0) };
-    let k = 1.0 - cos;
-    [
-        x * x * k + cos, x * y * k + z * sin, x * z * k - y * sin, 0.0,
-        x * y * k - z * sin, y * y * k + cos, y * z * k + x * sin, 0.0,
-        x * z * k + y * sin, y * z * k - x * sin, z * z * k + cos, 0.0,
-        0.0, 0.0, 0.0, 1.0,
-    ]
-}
-
-/// Macierz jednostkowa z jedną zmienioną komórką.
-fn cell(at: usize, v: f32) -> Transform {
-    let mut m = [0.0; 16];
-    [m[0], m[5], m[10], m[15]] = [1.0; 4];
-    m[at] = v;
-    Transform::Space(Rc::new(m))
-}
-
-fn transforms(c: &mut Cur) -> Option<List<Transform>> {
+pub(crate) fn transforms(c: &mut Cur) -> Option<List<Transform>> {
     if c.keyword("none") {
         return Some(None);
     }
     let mut out = Vec::new();
     while !c.done() {
         let (name, mut a) = c.function()?;
-        let mut more = None;
         let mut p = a.split_commas();
         let one = |c: Option<&mut Cur>| c.and_then(|c| c.channel(1.0));
+        let zero = || Some(Len::ZERO);
         out.push(match name.to_ascii_lowercase().as_str() {
-            "translate" => Transform::Translate(p[0].len()?, p.get_mut(1).map_or(Some(Len::ZERO), |c| c.len())?),
-            "translate3d" => {
-                let z = p.get_mut(2)?.px()?;
-                let flat = Transform::Translate(p[0].len()?, p[1].len()?);
-                if z == 0.0 {
-                    flat
-                } else {
-                    more = Some(cell(14, z));
-                    flat
-                }
+            "translate" => Transform::Translate(p[0].len()?, p.get_mut(1).map_or_else(zero, |c| c.len())?, 0.0),
+            "translate3d" => Transform::Translate(p[0].len()?, p.get_mut(1)?.len()?, p.get_mut(2)?.px()?),
+            "translatex" => Transform::Translate(p[0].len()?, Len::ZERO, 0.0),
+            "translatey" => Transform::Translate(Len::ZERO, p[0].len()?, 0.0),
+            "translatez" => Transform::Translate(Len::ZERO, Len::ZERO, p[0].px()?),
+            "scale" => {
+                let x = one(p.first_mut())?;
+                Transform::Scale([x, one(p.get_mut(1)).unwrap_or(x), 1.0])
             }
-            "translatez" => cell(14, p[0].px()?),
-            "scalez" => cell(10, one(p.first_mut())?),
-            "rotatex" => Transform::Space(Rc::new(around([1.0, 0.0, 0.0], p[0].angle()?))),
-            "rotatey" => Transform::Space(Rc::new(around([0.0, 1.0, 0.0], p[0].angle()?))),
+            "scale3d" => Transform::Scale([one(p.first_mut())?, one(p.get_mut(1))?, one(p.get_mut(2))?]),
+            "scalex" => Transform::Scale([one(p.first_mut())?, 1.0, 1.0]),
+            "scaley" => Transform::Scale([1.0, one(p.first_mut())?, 1.0]),
+            "scalez" => Transform::Scale([1.0, 1.0, one(p.first_mut())?]),
+            "rotate" | "rotatez" => Transform::Rotate([0.0, 0.0, 1.0], p[0].angle()?),
+            "rotatex" => Transform::Rotate([1.0, 0.0, 0.0], p[0].angle()?),
+            "rotatey" => Transform::Rotate([0.0, 1.0, 0.0], p[0].angle()?),
             "rotate3d" => {
                 let axis = [p[0].number()?, p.get_mut(1)?.number()?, p.get_mut(2)?.number()?];
-                Transform::Space(Rc::new(around(axis, p.get_mut(3)?.angle()?)))
+                Transform::Rotate(axis, p.get_mut(3)?.angle()?)
             }
-            "perspective" => {
-                if p[0].keyword("none") {
-                    continue;
-                }
-                cell(11, -1.0 / p[0].px().filter(|d| *d >= 0.0)?.max(1.0))
-            }
-            "matrix3d" => {
-                let v: [f32; 16] = p.iter_mut().map(|c| c.number()).collect::<Option<Vec<_>>>()?.try_into().ok()?;
-                Transform::Space(Rc::new(v))
-            }
-            "translatex" => Transform::Translate(p[0].len()?, Len::ZERO),
-            "translatey" => Transform::Translate(Len::ZERO, p[0].len()?),
-            "scale" | "scale3d" => {
-                let x = one(p.first_mut())?;
-                Transform::Scale(x, one(p.get_mut(1)).unwrap_or(x))
-            }
-            "scalex" => Transform::Scale(one(p.first_mut())?, 1.0),
-            "scaley" => Transform::Scale(1.0, one(p.first_mut())?),
-            "rotate" | "rotatez" => Transform::Rotate(p[0].angle()?),
-            "skew" => Transform::Skew(p[0].angle()?, p.get_mut(1).map_or(Some(0.0), |c| c.angle())?),
-            "skewx" => Transform::Skew(p[0].angle()?, 0.0),
-            "skewy" => Transform::Skew(0.0, p[0].angle()?),
-            "matrix" => {
+            "skew" => Transform::Skew([Some(p[0].angle()?), Some(p.get_mut(1).map_or(Some(0.0), |c| c.angle())?)]),
+            "skewx" => Transform::Skew([Some(p[0].angle()?), None]),
+            "skewy" => Transform::Skew([None, Some(p[0].angle()?)]),
+            "perspective" => Transform::Perspective(if p[0].keyword("none") { None } else { Some(p[0].px().filter(|d| *d >= 0.0)?) }),
+            "matrix" | "matrix3d" => {
                 let v = p.iter_mut().map(|c| c.number()).collect::<Option<Vec<_>>>()?;
-                Transform::Matrix(v.try_into().ok()?)
+                if name.len() == 6 { Transform::Matrix(v.try_into().ok()?) } else { Transform::Space(Rc::new(v.try_into().ok()?)) }
             }
             _ => return None,
         });
-        out.extend(more);
     }
     Some(list(out))
 }

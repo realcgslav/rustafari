@@ -357,19 +357,6 @@
     if (defaultSelected) el.defaultSelected = true;
     el.selected = !!selected;
   });
-  // Animacje ze skryptu jeszcze nie ruszają obrazem, ale od razu kończą się stanem końcowym, żeby strona szła dalej.
-  const animate = (el, frames, options) => {
-    const o = typeof options === 'object' && options ? options : { duration: options };
-    const a = Object.assign(new EventTarget(), { playState: 'finished', currentTime: o.duration ?? 0, effect: { target: el }, onfinish: null, oncancel: null, id: o.id ?? '' });
-    if (o.fill === 'forwards' || o.fill === 'both') {
-      const last = Array.isArray(frames) ? frames.at(-1) : Object.fromEntries(Object.entries(frames || {}).map(([k, v]) => [k, Array.isArray(v) ? v.at(-1) : v]));
-      for (const [k, v] of Object.entries(last || {})) if (k !== 'offset' && k !== 'easing' && k !== 'composite') el.style[k] = v;
-    }
-    for (const k of ['cancel', 'finish', 'play', 'pause', 'reverse', 'updatePlaybackRate', 'commitStyles', 'persist']) a[k] = () => {};
-    a.finished = a.ready = Promise.resolve(a);
-    $.task(() => { const e = new Event('finish'); a.onfinish?.(e); a.dispatchEvent(e); });
-    return a;
-  };
   const lastModified = () => {
     const d = new Date($.modified() ?? Date.now()), p = (n) => `${n}`.padStart(2, '0');
     return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
@@ -382,6 +369,6 @@
     navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, crypto: new Crypto($), Crypto,
     SubtleCrypto, matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
     reportError: (e) => $.report(e), external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar, Notification, Image, Audio, Option,
-    newPort, mediaTick, lastModified, timeline: { get currentTime() { return $.now(); } }, animate
+    newPort, mediaTick, lastModified
   };
 })

@@ -24,11 +24,23 @@ pub struct Units {
     pub current: Color,
     /// Czy element używa ciemnego wariantu kolorów (`color-scheme: dark`).
     pub dark: bool,
+    /// Co mierzą liczby z jednostką.
+    pub(crate) dim: Dim,
+}
+
+/// Wymiar czytanej wartości. Rachunki w `calc()` są dla każdego takie same.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Dim {
+    Length,
+    /// Sekundy.
+    Time,
+    /// Stopnie.
+    Angle,
 }
 
 impl Units {
     pub const fn new(em: f32) -> Units {
-        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false }
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false, dim: Dim::Length }
     }
 }
 
@@ -125,7 +137,18 @@ impl Len {
         }
     }
 
-    fn mul(self, k: f32) -> Len {
+    /// Stan pośredni: `t = 0` daje `self`, a `t = 1` wartość `to`.
+    pub(crate) fn toward(&self, to: &Len, t: f32) -> Len {
+        if self == to {
+            return to.clone();
+        }
+        match (self, to) {
+            (Len::Linear { px: a, pct: b }, Len::Linear { px: c, pct: d }) => Len::Linear { px: a + (c - a) * t, pct: b + (d - b) * t },
+            _ => self.clone().mul(1.0 - t).add(to.clone().mul(t)),
+        }
+    }
+
+    pub(crate) fn mul(self, k: f32) -> Len {
         match self {
             Len::Linear { px, pct } => Len::Linear { px: px * k, pct: pct * k },
             l => Len::Calc(Rc::new(Calc::Mul(l, k))),
@@ -267,6 +290,25 @@ impl<'a> Cur<'a> {
 
     fn unit(&self, n: f32, unit: &str) -> Option<f32> {
         let u = &self.units;
+        match u.dim {
+            Dim::Length => {}
+            Dim::Time => {
+                return match () {
+                    _ if unit.eq_ignore_ascii_case("s") => Some(n),
+                    _ if unit.eq_ignore_ascii_case("ms") => Some(n / 1000.0),
+                    _ => None,
+                };
+            }
+            Dim::Angle => {
+                return Some(n * match unit.to_ascii_lowercase().as_str() {
+                    "deg" => 1.0,
+                    "grad" => 0.9,
+                    "rad" => 180.0 / std::f32::consts::PI,
+                    "turn" => 360.0,
+                    _ => return None,
+                });
+            }
+        }
         let (vw, vh) = (u.viewport.0 / 100.0, u.viewport.1 / 100.0);
         let (cw, ch) = (u.container.0 / 100.0, u.container.1 / 100.0);
         let own = || u.font.unwrap_or_else(|| FontUnits::typical(u.em));
@@ -346,17 +388,19 @@ impl<'a> Cur<'a> {
 
     /// Kąt w stopniach.
     pub fn angle(&mut self) -> Option<f32> {
-        self.accept(|t| match t {
-            Token::Dim(n, u) => Some(n * match u.to_ascii_lowercase().as_str() {
-                "deg" => 1.0,
-                "grad" => 0.9,
-                "rad" => 180.0 / std::f32::consts::PI,
-                "turn" => 360.0,
-                _ => return None,
-            }),
-            Token::Number(0.0) | Token::Real(0.0) => Some(0.0),
-            _ => None,
-        })
+        self.accept(|t| matches!(t, Token::Number(0.0) | Token::Real(0.0)).then_some(0.0)).or_else(|| self.measured(Dim::Angle))
+    }
+
+    /// Czas w sekundach. Zero też musi mieć jednostkę.
+    pub(crate) fn seconds(&mut self) -> Option<f32> {
+        self.measured(Dim::Time)
+    }
+
+    fn measured(&mut self, dim: Dim) -> Option<f32> {
+        let old = std::mem::replace(&mut self.units.dim, dim);
+        let v = self.attempt(|c| if let Math::Len(Len::Linear { px, pct: 0.0 }) = c.math()? { Some(px) } else { None });
+        self.units.dim = old;
+        v
     }
 
     pub fn angle_or_number(&mut self) -> Option<f32> {

@@ -1616,7 +1616,8 @@ fn parse_font(vm: &mut Vm, node: Option<NodeId>, s: &str) -> Option<(Style, Stri
         if let Some(own) = on.and_then(|n| host.style(n)) {
             parent = (*own).clone();
         }
-        units = Units { viewport: host.viewport(), ..Units::new(parent.font_size) };
+        units = Units::new(parent.font_size);
+        units.viewport = host.viewport();
         units.rem = root.and_then(|n| host.style(n)).map_or(16.0, |s| s.font_size);
         units.font = host.fonts().map(|f| rf_layout::font_units(&f, &parent));
     }

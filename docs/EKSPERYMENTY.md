@@ -871,6 +871,59 @@ Doszły też cień z `text-shadow` pod podkreśleniem, `text-underline-position`
 
 **Świadoma różnica:** ułamkową grubość zaokrąglamy jak Chrome, a test `length-rounding-002` i Firefox obcinają ją w dół.
 
+## 72. Ruch: przejścia, animacje i Web Animations
+
+Do tej pory strona z animacją stała w miejscu. Teraz działają `transition`, `@keyframes`, `@starting-style`, `element.animate()` i zdarzenia ruchu, a wszystko idzie przez jeden stan (`crates/css/src/motion.rs`). Styl obliczony ma dwie postaci: bez ruchu i z ruchem. Kaskada liczy pierwszą, a ruch nakłada na nią drugą, więc zwykła klatka animacji nie dotyka kaskady.
+
+- **Interpolacja** jest wyprowadzona z tabeli właściwości (`properties!`). Nowa właściwość dostaje ją sama, a jeśli jej typ nie umie się mieszać, program się nie skompiluje.
+- **Strona bez ruchu** nie trzyma żadnego wpisu i nie prosi o klatki.
+- **Zrzut bez okna** dogrywa do końca krótkie, skończone animacje, a w nieskończonych pokazuje bieżącą chwilę.
+
+**Wynik (testharness, 357 plików z `css-transitions`, `css-animations` i `web-animations`):** 12,5% → **81,7%** podtestów (`css-transitions` 91,1%, `web-animations` 78,2%, `css-animations` 65,9%). Na `main` testy zdążyły zgłosić 5846 podtestów, teraz 8169.
+
+**Wynik obrazowy** wobec `main` z tego samego dnia: 170 naprawionych, 0 zepsutych, cały CSS **75,8%**. Najwięcej dały `css-masking` (43,7% → 65,2%), `filter-effects` (46,9% → 52,3%), `css-backgrounds` (75,9% → 79,3%) i `css-transforms` (84,2% → 86,3%).
+
+**Fałszywe zaliczenia:** po dodaniu `clip-path: url(#id)` zepsuło się siedem testów `shape()`. Wcześniej przechodziły, bo nie przycinało się ani badane pudełko, ani wzorzec. Doszły więc `shape()` i mieszanie ścieżek: `path()` i `shape()` mają teraz tę samą postać listy poleceń.
+
+**Błąd znaleziony na żywej stronie:** Reddit wywracał program mniej więcej raz na kilka prób. Zwalnianie pamięci po usuniętych węzłach skraca tablicę węzłów, a sprawdzanie „czy węzeł żyje” patrzyło tylko na listę wolnych miejsc. Numery z obciętego końca uchodziły więc za żywe. Błąd był w kodzie wcześniej, a ujawniły go zdarzenia o przerwaniu animacji usuniętych elementów. Po poprawce 15 prób z rzędu bez błędu, jest też test.
+
+**Czego brakuje:** animacji sterowanych przewijaniem, mieszania kolorów w `oklab` (kolor trzymamy w 8 bitach sRGB), `iteration-composite` i przejść właściwości, których jeszcze nie znamy.
+
+## 73. Klatka animacji za ułamek ceny strony
+
+Pierwsza działająca wersja przy każdej klatce kręcącego się kółka budowała od nowa listę malowania i malowała całe okno. Na stronie z 300 akapitami dawało to ok. 9 ms pracy na klatkę. Pomogły cztery rzeczy:
+
+1. **Poprawka na gotowej liście.** Zmiana samego przekształcenia, przezroczystości albo filtra wpisuje się w istniejącą grupę, bez układu i bez budowania listy.
+2. **Malowanie kawałków.** Porównujemy polecenia starej i nowej klatki i malujemy tylko prostokąty, w których się różnią (najwyżej 8). Do okna też kopiują się tylko one.
+3. **Treść ruszającej się grupy maluje się raz**, a potem jest tylko próbkowana.
+4. **Animacja poza ekranem** nic nie maluje.
+
+Instrukcje na klatkę po zmianach (1280×800, profil `pomiar`, `examples/ruch`):
+
+| Strona | Na klatkę |
+|---|---|
+| samo kółko | 1,2 mln |
+| kółko i 300 akapitów | 3,7 mln |
+| 10 pulsujących pudełek | 9,2 mln |
+| kółko poza ekranem | 0,07 mln |
+| zmiana koloru tła i 300 akapitów | 45 mln |
+
+**Procesor** całej przeglądarki (`--steruj`, polecenie `watch 6`, wydanie `--release`, 60 klatek/s, procent jednego rdzenia). To tryb bez okna, więc bez kosztu przekazania klatki systemowi:
+
+| Strona | Procesor |
+|---|---|
+| spokojna, bez ruchu | 0,01%, 0 klatek/s |
+| kółko | 1,4% |
+| kółko i 300 akapitów | 3,0% |
+| 10 pulsujących pudełek | 5,5% |
+| zmiana koloru tła i 300 akapitów | 25% |
+
+Obraz złożony z kawałków jest co do piksela taki sam jak malowany w całości: pilnuje tego test.
+
+**Nie udało się:** zmiana koloru nadal buduje listę od nowa, bo kolor trafia do wielu poleceń naraz. To ten sam brak co przy zmianie koloru pod myszą (niżej).
+
+**Koszt dla stron bez ruchu:** plik programu urósł o 0,9 MB (22,2 → 23,1 MB). Pusta strona: tyle samo instrukcji (29 mln), pamięć 19,0 → 19,7 MB. Artykuł „Rust” z Wikipedii: instrukcje o ok. 1% więcej, pamięć 70,6 → 71,5 MB.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

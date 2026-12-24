@@ -1,7 +1,7 @@
 //! Interfejsy napisane w JavaScripcie. Plik wczytuje się przy pierwszym użyciu czegokolwiek z niego.
 
 use crate::{
-    window,
+    motion, window,
     world::{R, world},
 };
 use rf_js::{Args, INTERNAL, Value, Vm};
@@ -35,7 +35,12 @@ static CHUNKS: &[Chunk] = &[
         "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure crypto Crypto SubtleCrypto matchMedia MediaQueryList \
 requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
 Notification Image Audio Option",
-        "newPort mediaTick lastModified timeline animate"
+        "newPort mediaTick lastModified"
+    ),
+    chunk!(
+        "animations.js",
+        "Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline CSSAnimation CSSTransition",
+        "timeline animate getAnimations motionTick motionEvents"
     ),
     chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobOf base64"),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
@@ -44,7 +49,7 @@ Notification Image Audio Option",
         "cssom.js",
         "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
 FontFace FontFaceSet",
-        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts fontsTick"
+        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts fontsTick saveSheets"
     ),
     chunk!(
         "forms.js",
@@ -99,7 +104,7 @@ pub(crate) fn forward(vm: &mut Vm, a: Args, name: &str) -> R {
 /// Obiekt `$`: to, czego pliki JS nie zrobią same.
 fn primitives(vm: &mut Vm) -> Value {
     let o = vm.object();
-    for &(name, len, f) in window::PRIMITIVES {
+    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES) {
         vm.add_method(o, name, len, f);
     }
     let f = vm.native_fn("use", 1, |vm, a| {

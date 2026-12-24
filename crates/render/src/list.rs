@@ -12,6 +12,7 @@ use crate::{
 };
 use rf_css::{
     Color, Len, Style,
+    figure::data,
     style::{
         self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Emphasis, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
@@ -19,7 +20,13 @@ use rf_css::{
 };
 use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Piece, Tree, Turn, Widget, grows_back, spec, symbol_size};
 use rf_text::{Fonts, Run, Spec, Stance};
-use std::{borrow::Cow, collections::HashMap, rc::Rc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Przekształcenie afiniczne w kolejności z CSS: a, b, c, d, e, f.
 pub type Matrix = [f32; 6];
@@ -69,7 +76,7 @@ pub enum Draw {
     Caret(Id),
     /// Grupa do elementu `end` (bez niego), malowana osobno.
     /// `origin` to róg elementu, którego dotyczy przekształcenie.
-    Layer { end: usize, matrix: Plane, origin: (f32, f32), fixed: bool, fx: Box<Effects> },
+    Layer { end: usize, matrix: Plane, origin: (f32, f32), fixed: bool, owner: Option<Id>, fx: Box<Effects> },
 }
 
 /// Jak powtarza się obraz.
@@ -124,8 +131,17 @@ pub struct List {
     pub background: Color,
     /// Czy strona używa `mix-blend-mode`, a sama nie ma koloru tła.
     pub(crate) bare: bool,
+    /// Czy są tu płótna albo ramki, których zawartość zmienia się bez zmiany listy.
+    pub(crate) fluid: bool,
     /// Czy kolor tła podała sama strona.
     pub(crate) backed: bool,
+    /// Czy macierze grup zależą od siebie nawzajem, bo strona używa trzeciego wymiaru albo kolumn.
+    bound: bool,
+    /// Inny dla każdej listy i po każdym przewinięciu.
+    pub(crate) issue: u64,
+    /// Grupy zmienione przez `retouch` i numer ostatniej zmiany każdej z nich.
+    touched: Vec<(usize, u64)>,
+    pub(crate) stamp: u64,
     /// Rozmiar przewijanej treści.
     pub width: f32,
     pub height: f32,
@@ -174,6 +190,7 @@ pub(crate) struct Builder<'a> {
     fonts: &'a Fonts,
     images: Images<'a>,
     replaced: Replaced<'a>,
+    clips: Replaced<'a>,
     pub(crate) list: List,
     clip_of: Vec<u32>,
     /// Pudełko, od którego tekst bierze podkreślenie.
@@ -215,14 +232,16 @@ pub(crate) struct Builder<'a> {
     outer: HashMap<Id, Option<Id>>,
 }
 
-pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
+/// `clips` podaje kształt z `clip-path: url(#id)`.
+pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, clips: Replaced) -> List {
     let (n, root) = (tree.boxes.len(), tree.root);
     let mut b = Builder {
         tree,
         fonts,
         images,
         replaced,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, backed: false, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
+        clips,
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
         outer_line: HashMap::new(),
@@ -249,6 +268,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     if b.deep {
         b.above = tree.parents();
     }
+    b.list.bound = b.deep || !tree.ports.is_empty();
     for &table in tree.rules.keys().filter(|&&t| tree.boxes[t].kind == Kind::Table) {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
         let groups = parts(&[table]);
@@ -274,7 +294,47 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     b.prepare(root, (0, 0, 0), None, false, Rect::default(), NONE);
     b.context(root);
     b.list.items.shrink_to_fit();
+    b.list.renew();
     b.list
+}
+
+impl List {
+    /// Wpisuje do gotowej listy nowe przekształcenie, przezroczystość i filtry pudełek `ids`.
+    /// `false` oznacza, że któreś nie ma własnej grupy i lista musi powstać od nowa.
+    pub fn retouch(&mut self, tree: &Tree, ids: &[Id]) -> bool {
+        if self.bound || ids.iter().any(|&i| space::deep(&tree.boxes[i].style)) {
+            return false;
+        }
+        let mut found = 0;
+        self.stamp += 1;
+        for (at, item) in self.items.iter_mut().enumerate() {
+            let Draw::Layer { owner: Some(id), matrix, fx, .. } = &mut item.draw else { continue };
+            if ids.contains(id) {
+                let b = &tree.boxes[*id];
+                *matrix = css_transform(&b.style, &Rect::new(b.x, b.y, b.w, b.h)).map_or(Plane::IDENTITY, Plane::from);
+                (fx.opacity, fx.filter) = (b.style.opacity, b.style.rare.filter.clone());
+                self.touched.retain(|t| t.0 != at);
+                self.touched.push((at, self.stamp));
+                found += 1;
+            }
+        }
+        found == ids.len()
+    }
+
+    /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.
+    pub(crate) fn touched_in(&self, items: &Range<usize>, stamp: u64) -> bool {
+        self.touched.iter().any(|t| t.1 > stamp && items.contains(&t.0))
+    }
+
+    /// Pierwsza grupa, która zaczyna się od elementu `from` albo dalej.
+    pub(crate) fn group_after(&self, from: usize) -> Option<(usize, usize)> {
+        self.items[from..].iter().enumerate().find_map(|(i, item)| if let Draw::Layer { end, .. } = item.draw { Some((from + i, end)) } else { None })
+    }
+
+    pub(crate) fn renew(&mut self) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.issue = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn tree_pieces(tree: &Tree, id: Id) -> &[Piece] {
@@ -294,7 +354,7 @@ fn band(b: &rf_layout::Box, p: &Piece, across: bool) -> Rect {
 
 fn layered(s: &Style) -> bool {
     let r = &s.rare;
-    s.transformed() || s.position == Position::Fixed || grouped(s) || r.backdrop.is_some() || r.isolate || r.perspective.is_some() || r.preserve || r.will.0 || r.contain.layout || r.contain.paint
+    s.transformed() || s.position == Position::Fixed || grouped(s) || r.backdrop.is_some() || r.isolate || r.perspective.is_some() || r.preserve || r.will.0 || r.lifted.0 || r.contain.layout || r.contain.paint
 }
 
 /// Czy dzieci elementu zostają we wspólnej przestrzeni. Efekty na całym elemencie ją spłaszczają.
@@ -305,7 +365,7 @@ fn preserves(s: &Style) -> bool {
 /// Efekty, które działają na element jako całość, także śródliniowy.
 fn grouped(s: &Style) -> bool {
     let r = &s.rare;
-    s.opacity < 1.0 || r.filter.is_some() || r.blend != Blend::Normal || masked(s) || matches!(r.clip_path.as_deref(), Some(ClipPath::Shape(..)))
+    s.opacity < 1.0 || r.filter.is_some() || r.blend != Blend::Normal || masked(s) || r.clip_path.is_some()
 }
 
 /// Maski z `<mask>` dokumentu (`url(#id)`) działają tylko w SVG.
@@ -560,6 +620,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
+        self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_), .. });
         self.list.items.push(Item { clip, draw });
     }
 
@@ -651,7 +712,7 @@ impl<'a> Builder<'a> {
             let area = self.area(id);
             let backdrop = s.rare.backdrop.is_some().then(|| (self.shape(id, BgBox::Border), s.rare.backdrop.clone()));
             let fx = Effects { backdrop, clip: self.clip_path(&s, |a| self.shape(id, a)), ..effects(&s) };
-            let draw = Draw::Layer { end: 0, matrix: plane, origin: (area.x0, area.y0), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), fx: fx.into() };
+            let draw = Draw::Layer { end: 0, matrix: plane, origin: (area.x0, area.y0), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), owner: Some(id), fx: fx.into() };
             self.push(self.slice(self.clip_of[id], self.only), draw);
             self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         }
@@ -672,7 +733,8 @@ impl<'a> Builder<'a> {
             }
         }
         if layer {
-            let new = masked(&s).then(|| self.paint_mask(id, &s));
+            let clip = s.rare.clip_path.as_ref().and_then(|_| (self.clips)(id));
+            let new = (masked(&s) || clip.is_some()).then(|| self.paint_mask(id, &s, clip));
             self.finish(start, first, new);
         }
         self.room = outer;
@@ -718,7 +780,7 @@ impl<'a> Builder<'a> {
         let Some(matrix) = plane else { return };
         let room = self.room.take();
         let (start, first) = (self.list.items.len(), self.list.targets.len());
-        self.push(0, Draw::Layer { end: 0, matrix, origin: (0.0, 0.0), fixed: false, fx: Box::default() });
+        self.push(0, Draw::Layer { end: 0, matrix, origin: (0.0, 0.0), fixed: false, owner: None, fx: Box::default() });
         self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         f(self);
         if self.list.items.len() == start + 1 && self.list.targets.len() == first + 1 {
@@ -913,7 +975,7 @@ impl<'a> Builder<'a> {
             for f in b.lines.iter().flat_map(|l| &l.frags) {
                 if let Frag::Box { owner, x, y, w, h, .. } = f && *owner == g {
                     let r = Rect::from(turn.rect((*x, *y, *w, *h)));
-                    area = Some(area.map_or(r, |a| Rect { x0: a.x0.min(r.x0), y0: a.y0.min(r.y0), x1: a.x1.max(r.x1), y1: a.y1.max(r.y1) }));
+                    area = Some(area.map_or(r, |a| a.or(&r)));
                 }
             }
             let border = [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width];
@@ -925,7 +987,7 @@ impl<'a> Builder<'a> {
                 BgBox::Content | BgBox::Text => std::array::from_fn(|i| -border[i] - padding[i]),
             };
             let clip = area.and_then(|a| self.clip_path(&s, |which| Shape::from(a).grow(less(which))));
-            self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, fx: Effects { clip, ..effects(&s) }.into() });
+            self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { clip, ..effects(&s) }.into() });
             self.lines(id, Some(g));
             self.close(start, None);
         }
@@ -978,9 +1040,9 @@ impl<'a> Builder<'a> {
                 path.close();
                 (path, *even_odd)
             }
-            Some(Figure::Path { even_odd, data }) => {
+            Some(Figure::Path { even_odd, steps }) => {
                 let mut path = Path::default();
-                path.extend(&path_data(data), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
+                path.extend(&path_data(&data(steps, (w, h))), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
                 (path, *even_odd)
             }
         })
@@ -1332,7 +1394,7 @@ impl<'a> Builder<'a> {
         let mut clip = clip;
         if mixed {
             // Warstwy tła mieszają się tylko ze sobą.
-            self.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, fx: Box::default() });
+            self.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Box::default() });
             clip = 0;
         }
         // Tło strony wypełnia całe okno, ale układa się na pudełku korzenia.
@@ -1354,7 +1416,7 @@ impl<'a> Builder<'a> {
             self.inked(clip, which == BgBox::Text, owner, |b, mut clip| {
                 let start = b.list.items.len();
                 if blend != Blend::Normal {
-                    b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, fx: Effects { blend, ..Effects::default() }.into() });
+                    b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { blend, ..Effects::default() }.into() });
                     clip = 0;
                 }
                 b.paint_tiles(&tiles, i, image, area(which), place, s.color, clip);
@@ -1380,7 +1442,7 @@ impl<'a> Builder<'a> {
             return f(self, clip);
         }
         let start = self.list.items.len();
-        self.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, fx: Box::default() });
+        self.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Box::default() });
         f(self, 0);
         let from = self.list.items.len();
         for (owner, line, frag) in self.texts(owner.0, owner.1) {
@@ -1498,18 +1560,24 @@ impl<'a> Builder<'a> {
     }
 
     /// Dokłada na koniec listy warstwy maski elementu.
-    fn paint_mask(&mut self, id: Id, s: &Style) -> LayerMask {
+    fn paint_mask(&mut self, id: Id, s: &Style, cut: Option<Picture>) -> LayerMask {
         let r = &s.rare;
         let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, fixed: &None };
         let start = self.list.items.len();
-        let layers = r.mask_image.iter().flat_map(|l| l.iter()).enumerate().map(|(i, image)| {
+        // Kształt przycinania to jeszcze jedna warstwa maski, wspólna część z resztą.
+        let cut = cut.map(|picture| {
+            let shape = self.shape(id, BgBox::Border);
+            self.push(0, Draw::Image { shape: shape.rect.into(), tile: shape.rect, tiling: Tiling::default(), picture });
+            (self.list.items.len(), Composite::Intersect)
+        });
+        let layers = r.mask_image.iter().filter(|_| masked(s)).flat_map(|l| l.iter()).enumerate().map(|(i, image)| {
             let area = |l| self.shape(id, nth(l, i).unwrap_or(BgBox::Border));
             let (shape, origin) = (area(&r.mask_clip), area(&r.mask_origin).rect);
             // Obraz, którego nie ma, zakrywa cały element, tak jak w specyfikacji.
             self.paint_tiles(&tiles, i, image, shape, origin, s.color, 0);
             (self.list.items.len(), nth(&r.mask_composite, i).unwrap_or(Composite::Add))
         });
-        LayerMask { start, layers: layers.collect(), luminance: r.mask_luminance.unwrap_or(false) }
+        LayerMask { start, layers: cut.into_iter().chain(layers).collect(), luminance: r.mask_luminance.unwrap_or(false) }
     }
 
     #[allow(clippy::too_many_arguments)]

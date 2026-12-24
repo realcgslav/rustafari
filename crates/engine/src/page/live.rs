@@ -36,7 +36,7 @@ pub(super) struct Live {
     loader: Loader,
     /// Rozmiar okna, o którym skrypty już wiedzą.
     size: (f32, f32),
-    notes: Vec<Note>,
+    pub(super) notes: Vec<Note>,
     pub(super) acts: Vec<Act>,
     /// Czy trzeba na nowo zebrać arkusze, tytuł i adres bazowy.
     pub sheets: bool,
@@ -59,8 +59,8 @@ pub(super) struct Live {
     boxes: Option<HashMap<NodeId, Id>>,
     /// Rodzice zmienionych węzłów, których zmianę może widzieć `:has()`, i przodkowie tych rodziców z chwili zmiany.
     near: HashSet<NodeId>,
-    /// Style policzone bez układu i wersja drzewa, dla której są ważne.
-    asked: (u64, HashMap<NodeId, Rc<Style>>),
+    /// Style policzone bez układu oraz wersje drzewa i ruchu, dla których są ważne.
+    asked: ((u64, u64), HashMap<NodeId, Rc<Style>>),
     /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
     gesture: Option<Instant>,
     pub(super) apart: bool,
@@ -74,6 +74,13 @@ pub(super) struct Live {
 const USED: &[&str] = &[
     "width", "inline-size", "height", "block-size", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding",
 ];
+
+impl Live {
+    /// Czas strony w milisekundach według skryptów.
+    pub fn clock(&self) -> Option<f64> {
+        self.run.as_ref().map(Runtime::clock)
+    }
+}
 
 /// Miejsce, w którym strona leży w trakcie zadania. Poza nim trzyma pustą atrapę.
 pub(super) struct Stage(pub Page);
@@ -122,6 +129,7 @@ impl Page {
     /// Zaczyna wczytywać stronę ze skryptami. Dokument powstaje kawałkami w [`Page::work`].
     pub(super) fn start(&mut self, html: &str, live: Live) {
         self.live = Some(Box::new(live));
+        self.motion.borrow_mut().listen = true;
         if let (Some(nest), Some(nook), Some(cell)) = (self.nest(), self.nook(), self.cell()) {
             let agent = nest.agent().clone();
             self.lend(|| {
@@ -145,6 +153,7 @@ impl Page {
     /// Wykonuje `f` na środowisku skryptów. `None`, gdy strona go nie ma, wyłączyła je albo właśnie trwa zadanie.
     pub(crate) fn script<T>(&mut self, f: impl FnOnce(&Runtime) -> T) -> Option<T> {
         let run = self.runtime().filter(|r| !r.is_dead() && !r.is_busy())?;
+        self.motion.borrow_mut().catch_up(run.clock());
         Some(self.lend(|| f(&run)))
     }
 
@@ -229,21 +238,31 @@ impl Page {
 
     /// Czy przed malowaniem trzeba zawołać [`Page::frame`].
     pub fn wants_frame(&self) -> bool {
+        self.asks_frame() || self.moves_in() == Some(Duration::ZERO)
+    }
+
+    /// Czy na klatkę czekają skrypty.
+    pub(super) fn asks_frame(&self) -> bool {
         let own = |p: &Page| p.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(Runtime::wants_frame);
         own(self) || self.any_kid(own)
     }
 
-    /// Klatka animacji: `requestAnimationFrame` i obserwatory.
-    pub fn frame(&mut self) {
+    /// Klatka animacji: ruch strony i jego zdarzenia, `requestAnimationFrame` i obserwatory. Zwraca, czy trzeba ją namalować.
+    pub fn frame(&mut self) -> bool {
         let own = |p: &mut Page| {
+            p.animate();
+            let told = p.live.as_ref().is_some_and(|l| !l.notes.is_empty());
+            let now = p.motion.borrow().now;
             p.script(|r| {
-                if r.wants_frame() {
-                    r.frame();
+                if told || r.wants_frame() || r.follows() {
+                    r.frame(now);
                 }
             });
+            std::mem::take(&mut p.touched)
         };
-        own(self);
-        self.each_kid(own);
+        let mut drawn = own(self);
+        self.each_kid(|p| drawn |= own(p));
+        drawn || self.outdated()
     }
 
     /// Przejścia i inne prośby skryptów do przeglądarki.
@@ -458,6 +477,16 @@ impl Page {
         }
     }
 
+    /// Zapamiętuje style z ekranu, zanim zniknie układ. Skrypt mógł dopisać przejście razem ze zmianą wartości.
+    pub(super) fn note_styles(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        let mut m = self.motion.borrow_mut();
+        l.asked.1.drain().for_each(|(n, s)| m.remember(n, &s, true));
+        for b in self.view.iter().filter(|_| self.dirty).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
+            b.node.into_iter().for_each(|n| m.remember(n, &b.style, false));
+        }
+    }
+
     /// Układ jest świeży: obserwatory mają co sprawdzić, a usunięte węzły można zwolnić.
     pub(super) fn updated(&mut self) {
         let Some(l) = &mut self.live else { return };
@@ -471,8 +500,8 @@ impl Page {
 
     /// Zapomina o węzłach, których już nie ma, bo ich numery dostaną następne.
     fn forget_nodes(&mut self) {
-        let gone = self.doc.vacant();
-        let alive = |n: &NodeId| !gone.contains(n);
+        let alive = &self.doc.alive();
+        self.motion.borrow_mut().retain(alive);
         let keep = |n: Option<NodeId>| n.filter(alive);
         self.offsets.retain(|n, _| alive(n));
         self.drawings.retain(|n, _| alive(n));
@@ -489,6 +518,17 @@ impl Page {
         let Some(l) = &mut self.live else { return };
         l.texts.retain(|n, _| alive(n));
         l.near.retain(alive);
+        // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
+        l.notes.retain(|n| match n {
+            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts => true,
+            Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } => alive(n),
+            Note::Motion(e) => alive(&e.place.0),
+        });
+        for n in &mut l.notes {
+            if let Note::Focus { from, to } = n {
+                (*from, *to) = (from.filter(alive), to.filter(alive));
+            }
+        }
         if let Some(c) = &mut self.cascade {
             c.retain(alive);
         }
@@ -538,19 +578,38 @@ impl Page {
     /// Style elementu przed przeliczeniem układu: wystarczy kaskada od korzenia w dół. Strony na przemian piszą style
     /// i czytają `getComputedStyle`, a pełny układ przy każdym odczycie kosztowałby setki razy więcej.
     fn style_now(&mut self, n: NodeId) -> Option<Rc<Style>> {
+        self.boxes();
         let l = self.live.as_mut()?;
         let cascade = self.cascade.as_mut().filter(|_| !l.sheets)?;
-        if l.asked.0 != self.doc.version {
-            l.asked = (self.doc.version, HashMap::new());
+        let version = (self.doc.version, self.motion.borrow().version);
+        if l.asked.0 != version {
+            // Style z poprzedniego pytania są tymi, od których zaczną się przejścia.
+            let old = std::mem::replace(&mut l.asked, (version, HashMap::new()));
+            let mut m = self.motion.borrow_mut();
+            old.1.iter().for_each(|(n, s)| m.remember(*n, s, true));
         }
         let path: Vec<NodeId> = [n].into_iter().chain(self.doc.flat_ancestors(n)).filter(|&n| self.doc.element_name(n).is_some()).collect();
+        // Bez układu strony element nie był jeszcze na ekranie.
+        for &n in &path {
+            if !l.asked.1.contains_key(&n)
+                && let (Some(b), Some((tree, _))) = (l.boxes.as_ref().and_then(|b| b.get(&n)), &self.view)
+            {
+                self.motion.borrow_mut().remember(n, &tree.boxes[*b].style, false);
+            }
+        }
         let mut style: Option<Rc<Style>> = None;
+        // W ukrytej części strony nic się nie rusza.
+        let motion = cascade.motion.clone();
         for n in path.into_iter().rev() {
+            if style.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) {
+                cascade.motion = None;
+            }
             let known = l.asked.1.get(&n).cloned();
             let s = known.unwrap_or_else(|| cascade.style(&self.doc, n, style.as_ref(), &self.state));
             l.asked.1.insert(n, s.clone());
             style = Some(s);
         }
+        cascade.motion = motion;
         style
     }
 
@@ -754,6 +813,16 @@ impl Host for Stage {
 
     fn changed(&mut self, change: Change) {
         let p = &mut self.0;
+        if let Change::Child { node, .. } = change
+            && !p.motion.borrow().is_empty()
+            && !p.doc.is_connected(node)
+        {
+            let mut m = p.motion.borrow_mut();
+            for n in std::iter::once(node).chain(p.doc.all_descendants(node)) {
+                m.leave(n);
+                p.live.iter_mut().for_each(|l| drop(l.asked.1.remove(&n)));
+            }
+        }
         // Nowa treść w dokumencie unieważnia reguły dopisane wcześniej do arkusza przez skrypt.
         if let Some(l) = p.live.as_mut().filter(|l| !l.texts.is_empty()) {
             let owner = match &change {
@@ -874,7 +943,11 @@ impl Host for Stage {
             _ => Some(Pseudo::Other),
         };
         if let Some(which) = which {
-            let own = p.cascade.as_mut()?.pseudo(&p.doc, n, which, &style, &p.state);
+            let c = p.cascade.as_mut()?;
+            let motion = c.motion.clone();
+            c.motion = motion.clone().filter(|_| style.display != Display::None);
+            let own = c.pseudo(&p.doc, n, which, &style, &p.state);
+            c.motion = motion;
             style = own.unwrap_or_else(|| Rc::new(Style::anonymous(&style, Display::Inline)));
         } else if let Some(v) = p.used(n, name, &style).filter(|_| !now) {
             return Some(rf_css::px(v));
@@ -893,6 +966,13 @@ impl Host for Stage {
             cascade.plain = false;
         }
         style.css(name)
+    }
+
+    fn motion(&self) -> rf_css::motion::Handle {
+        self.0.motion.clone()
+    }
+    fn flush(&mut self) {
+        self.0.fresh();
     }
 
     fn has_box(&mut self, n: NodeId) -> bool {

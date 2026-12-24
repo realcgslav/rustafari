@@ -1,0 +1,218 @@
+//! Ruch strony między klatkami: przesuwa czas, podmienia style w gotowym układzie i mówi, kiedy znów się obudzić.
+
+use super::Page;
+use rf_css::motion::Handle;
+use rf_script::Note;
+use std::time::{Duration, Instant};
+
+/// Zegar strony bez skryptów. Ze skryptami czas podaje ich środowisko, żeby zgadzał się z `performance.now()`.
+pub(super) struct Clock {
+    start: Instant,
+    /// O ile milisekund przesunął czas zrzut strony.
+    ahead: f64,
+}
+
+impl Default for Clock {
+    fn default() -> Clock {
+        Clock { start: Instant::now(), ahead: 0.0 }
+    }
+}
+
+impl Page {
+    fn clock(&self) -> f64 {
+        let scripted = self.live.as_ref().and_then(|l| l.clock());
+        scripted.unwrap_or_else(|| self.clock.start.elapsed().as_secs_f64() * 1e3 + self.clock.ahead)
+    }
+
+    /// Za ile obraz, także widocznej ramki, zmieni się od samego upływu czasu. `None`, gdy nic się nie rusza.
+    pub fn moves_in(&self) -> Option<Duration> {
+        let kids = self.seen().into_iter().filter_map(|k| k.peek(Page::own_move));
+        kids.chain(self.own_move()).min()
+    }
+
+    fn own_move(&self) -> Option<Duration> {
+        let m = self.motion.borrow();
+        let wait = if m.has_events() { 0.0 } else { m.next()? - self.clock() };
+        // Bardzo odległą chwilę i tak poprzedzi jakieś inne przebudzenie.
+        Some(Duration::from_secs_f64(wait.clamp(0.0, 1e7) / 1e3))
+    }
+
+    /// Czy trwa ruch, na którego koniec warto poczekać ze zrzutem.
+    pub(super) fn settling(&self, within: Duration) -> bool {
+        let own = |p: &Page| p.resting(within).is_some();
+        own(self) || self.any_kid(own)
+    }
+
+    /// Za ile milisekund skończy się taki ruch na samej stronie.
+    fn resting(&self, within: Duration) -> Option<f64> {
+        self.motion.borrow().rest(within.as_secs_f64() * 1e3)
+    }
+
+    /// Przesuwa stronę i ramki bez skryptów na koniec skończonych animacji.
+    pub(super) fn skip(&mut self, within: Duration) {
+        self.each_kid(|p| p.skip(within));
+        for _ in 0..4 {
+            if self.live.is_some() {
+                break;
+            }
+            let Some(rest) = self.resting(within) else { break };
+            self.clock.ahead += rest;
+            self.animate();
+        }
+    }
+
+    /// Przesuwa ruch do bieżącej chwili.
+    pub(super) fn animate(&mut self) {
+        let now = self.clock();
+        let motion: Handle = self.motion.clone();
+        let changes = motion.borrow_mut().tick(now);
+        self.shift(changes);
+        let events = motion.borrow_mut().take_events();
+        if let Some(l) = &mut self.live {
+            l.notes.extend(events.into_iter().map(Note::Motion));
+        }
+    }
+
+    /// Podmienia style w układzie. Zmiana, która rusza układ albo potomków, idzie zwykłą drogą.
+    /// Same przekształcenia, przezroczystość i filtry trafiają od razu do gotowej listy poleceń.
+    fn shift(&mut self, changes: Vec<rf_css::motion::Change>) {
+        if changes.is_empty() || self.dirty {
+            return;
+        }
+        let Some((tree, list)) = &mut self.view else { return };
+        let (left, done) = rf_layout::swap(tree, &changes);
+        self.restyle.extend(left);
+        if done.is_empty() {
+            return;
+        }
+        let light = |c: &rf_css::motion::Change| c.new.as_ref().is_some_and(|new| c.old.same_inside(new));
+        let (which, ids): (Vec<usize>, Vec<_>) = done.into_iter().unzip();
+        if !self.repaint && which.iter().all(|&i| light(&changes[i])) && list.retouch(tree, &ids) {
+            self.touched = true;
+            self.updated();
+        } else {
+            self.repaint = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::live::Live;
+    use crate::{Frame, Glyphs, Loader};
+    use rf_net::Url;
+    use rf_text::Fonts;
+
+    const SIZE: (f32, f32) = (500.0, 400.0);
+
+    fn page(html: &str) -> Page {
+        Page::from_html(Url::parse("https://a.pl/").unwrap(), html)
+    }
+
+    /// Prowadzi stronę klatka po klatce i porównuje obraz składany z kawałków z namalowanym od nowa.
+    /// Zwraca liczbę klatek, w których wystarczył kawałek.
+    fn same(html: &str) -> usize {
+        let (mut p, fonts, mut glyphs) = (page(html), Fonts::system(), Glyphs::default());
+        let mut frame = Frame::new(SIZE.0 as usize, SIZE.1 as usize);
+        let mut parts = 0;
+        for step in 0..14 {
+            p.clock.ahead += 71.0;
+            p.frame();
+            if step == 9 {
+                p.scroll_to((0.0, 60.0));
+            }
+            p.update(SIZE, &fonts, None);
+            p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+            parts += frame.fresh.is_some() as usize;
+            let mut whole = Frame::new(frame.w, frame.h);
+            p.paint(1.0, &fonts, &mut Glyphs::default(), &mut whole, None);
+            let wrong = frame.px.iter().zip(&whole.px).filter(|(a, b)| a != b).count();
+            assert_eq!(wrong, 0, "klatka {step}: {html}");
+        }
+        parts
+    }
+
+    #[test]
+    fn klatka_z_kawalkow_jest_taka_jak_cala() {
+        const STYLE: &str = "<!doctype html><style>
+            @keyframes turn { to { transform: rotate(360deg) } }
+            @keyframes fade { 50% { opacity: .2 } }
+            @keyframes glow { 50% { background: #f80; box-shadow: 0 0 9px red } }
+            @keyframes blur { 50% { filter: blur(4px) } }
+            @keyframes away { to { translate: 0 700px } }
+            @keyframes grow { to { width: 90px } }
+            i { display: block; width: 40px; height: 20px; margin: 5px; background: #48c; animation: 1s infinite }</style>
+            <p>Zażółć gęślą jaźń</p>";
+        let few = |body: &str| same(&format!("{STYLE}{body}<div style='height: 900px'>dalej</div>"));
+        assert!(few("<i style='animation-name: turn'>a</i><p>tekst</p><i style='animation-name: fade'>b</i>") > 10);
+        assert!(few("<i style='animation-name: glow'>a</i>") > 10);
+        assert!(few("<i style='animation-name: blur'>a</i><i style='animation-name: away'>b</i>") > 10);
+        assert!(few("<i style='animation-name: grow'>a</i>") > 10);
+        // Grupa w grupie, zaokrąglone przycinanie i rozmyte tło nad ruchem.
+        few("<div style='opacity: .7'><i style='animation-name: turn'>a</i>tekst</div>");
+        few("<div style='overflow: hidden; border-radius: 9px; width: 60px'><i style='animation-name: turn; width: 90px'>a</i></div>");
+        few("<i style='animation-name: turn'>a</i><div style='backdrop-filter: blur(3px); position: fixed; left: 0; top: 60px; width: 90px; height: 30px'></div>");
+        few("<div style='perspective: 200px'><i style='animation-name: turn; rotate: x 40deg'>a</i></div>");
+    }
+
+    #[test]
+    fn sam_obrot_nie_buduje_listy_od_nowa() {
+        let fonts = Fonts::system();
+        for (name, light) in [("transform: rotate(1turn)", true), ("opacity: 0", true), ("filter: blur(9px)", true), ("color: red", false), ("width: 9px", false)] {
+            let mut p = page(&format!("<style>@keyframes a {{ to {{ {name} }} }} div {{ animation: a 1s infinite }}</style><div>a</div>"));
+            // Czas animacji płynie od pierwszej klatki po jej ułożeniu.
+            p.update(SIZE, &fonts, None);
+            p.frame();
+            p.update(SIZE, &fonts, None);
+            p.clock.ahead += 300.0;
+            assert!(p.frame(), "{name}: obraz się zmienił");
+            assert_eq!(!p.outdated(), light, "{name}");
+        }
+    }
+
+    #[test]
+    fn zrzut_strony_z_ruchem_bez_konca() {
+        let (mut p, fonts, loader) = (page("<style>@keyframes a { to { opacity: 0 } } div { animation: a 1s infinite }</style><div>a</div>"), Fonts::system(), Loader::new(|| {}));
+        let start = Instant::now();
+        p.run(SIZE, &fonts, &loader);
+        assert!(start.elapsed() < Duration::from_secs(5) && p.height() > 0.0);
+        assert!(p.moves_in().is_some());
+    }
+
+    /// Usunięte węzły oddają pamięć w tej samej chwili, w której powstają zdarzenia o przerwaniu ich ruchu.
+    #[test]
+    fn zdarzenia_usunietych_elementow() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = Page::new(Url::parse("https://a.pl/").unwrap(), Default::default(), 0);
+        p.rooted(&loader);
+        p.start(
+            "<style>@keyframes a { to { opacity: 0 } } b { animation: a 9s infinite }</style><div id=d></div><script>
+                let kept, seen = 0;
+                addEventListener('animationcancel', () => seen++, true);
+                setTimeout(() => { d.innerHTML = '<b></b>'.repeat(4000); kept = d.firstChild; kept.onanimationcancel = () => seen += 10;
+                    kept.onanimationstart = () => setTimeout(() => { d.textContent = '' }, 50) }, 1)</script>",
+            Live::new(&loader, String::new(), None),
+        );
+        p.run(SIZE, &fonts, &loader);
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(20));
+            p.work(SIZE, &fonts);
+            p.frame();
+            p.update(SIZE, &fonts, Some(&loader));
+        }
+        assert_eq!(p.eval("d.childNodes.length + ' ' + seen").as_deref(), Ok("0 10"));
+    }
+
+    #[test]
+    fn strona_bez_ruchu_nie_budzi() {
+        let (mut p, fonts) = (page("<style>div { animation: a 1s; transition: all 1s }</style><div>a</div>"), Fonts::system());
+        p.update(SIZE, &fonts, None);
+        assert!(p.moves_in().is_none() && !p.wants_frame());
+        // Opóźniona animacja budzi dopiero na swój początek.
+        let mut p = page("<style>@keyframes a { to { opacity: 0 } } div { animation: a 1s 5s }</style><div>a</div>");
+        p.update(SIZE, &fonts, None);
+        p.frame();
+        assert!(p.moves_in().is_some_and(|d| d > Duration::from_secs(4)) && !p.wants_frame());
+    }
+}

@@ -4,10 +4,11 @@ use crate::{
     list::{IDENTITY, Matrix, mul},
     shape::Rect,
 };
-use rf_css::style::{Style, Transform};
-
-/// Macierz 4×4 kolumnami, tak jak w `matrix3d()`.
-pub type Space = [f32; 16];
+use rf_css::{
+    space::all,
+    style::{Style, Transform},
+};
+pub use rf_css::space::{Space, product};
 
 /// Odwzorowanie płaszczyzny: część afiniczna i mianownik `w = p.0 * x + p.1 * y + p.2`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,52 +88,21 @@ impl Plane {
     }
 }
 
-pub fn product(a: &Space, b: &Space) -> Space {
-    std::array::from_fn(|i| (0..4).map(|k| a[k * 4 + i % 4] * b[i / 4 * 4 + k]).sum())
-}
-
 fn shift(x: f32, y: f32, z: f32) -> Space {
     [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0]
-}
-
-fn raise(m: &Matrix) -> Space {
-    [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0]
-}
-
-fn turn(deg: f32) -> Matrix {
-    let (sin, cos) = deg.to_radians().sin_cos();
-    [cos, sin, -sin, cos, 0.0, 0.0]
 }
 
 /// Czy przekształcenie elementu wychodzi z płaszczyzny strony.
 pub fn deep(s: &Style) -> bool {
     let r = &s.rare;
-    r.turn.is_some() || r.perspective.is_some() || r.preserve || s.transform.iter().flat_map(|l| l.iter()).any(|t| matches!(t, Transform::Space(_)))
+    r.perspective.is_some() || r.preserve || s.steps().any(Transform::deep)
 }
 
 /// Przekształcenie elementu o pudełku `b`, liczone z trzecim wymiarem.
 pub fn space(s: &Style, b: &Rect) -> Space {
-    let (w, h) = (b.w(), b.h());
     let (x, y) = origin(s, b).unwrap_or(b.center());
-    let o = (x, y, s.rare.origin_z);
-    let mut m = shift(o.0, o.1, o.2);
-    let mut step = |s: &Space| m = product(&m, s);
-    if let Some((x, y)) = &s.translate {
-        step(&shift(x.resolve(w), y.resolve(h), s.rare.lift));
-    }
-    if let Some(t) = &s.rare.turn {
-        step(t);
-    }
-    step(&raise(&turn(s.rotate)));
-    step(&raise(&[s.scale.0, 0.0, 0.0, s.scale.1, 0.0, 0.0]));
-    for t in s.transform.iter().flat_map(|l| l.iter()) {
-        match t {
-            Transform::Space(m) => step(m),
-            t => step(&raise(&flat_step(t, w, h))),
-        }
-    }
-    step(&shift(-o.0, -o.1, -o.2));
-    m
+    let z = s.transform_origin.as_ref().map_or(0.0, |o| o.2);
+    product(&product(&shift(x, y, z), &all(s.steps(), b.w(), b.h())), &shift(-x, -y, -z))
 }
 
 /// Perspektywa, którą element nakłada na swoje dzieci.
@@ -163,18 +133,6 @@ fn volume(s: &Space) -> f32 {
         + pair(0, 1, 1, 2) * pair(2, 3, 0, 3) - pair(0, 1, 1, 3) * pair(2, 3, 0, 2) + pair(0, 1, 2, 3) * pair(2, 3, 0, 1)
 }
 
-/// Jeden krok przekształcenia na płaszczyźnie.
-fn flat_step(t: &Transform, w: f32, h: f32) -> Matrix {
-    match t {
-        Transform::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(w), y.resolve(h)],
-        Transform::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
-        Transform::Rotate(d) => turn(*d),
-        Transform::Skew(x, y) => [1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0],
-        Transform::Matrix(m) => *m,
-        Transform::Space(m) => Plane::of(m).m,
-    }
-}
-
 /// Przekształcenie z CSS na płaszczyźnie dla elementu o podanym pudełku.
 pub fn css_transform(s: &Style, b: &Rect) -> Option<Matrix> {
     s.transformed().then(|| about(origin(s, b).unwrap_or(b.center()), &flat(s, b)))
@@ -187,21 +145,12 @@ pub fn about((x, y): (f32, f32), m: &Matrix) -> Matrix {
 
 /// Punkt podany w `transform-origin`.
 pub fn origin(s: &Style, b: &Rect) -> Option<(f32, f32)> {
-    s.transform_origin.as_ref().map(|(x, y)| (b.x0 + x.resolve(b.w()), b.y0 + y.resolve(b.h())))
+    s.transform_origin.as_ref().map(|(x, y, _)| (b.x0 + x.resolve(b.w()), b.y0 + y.resolve(b.h())))
 }
 
 /// Kroki przekształcenia na płaszczyźnie, liczone od początku układu.
 pub fn flat(s: &Style, b: &Rect) -> Matrix {
-    let (w, h) = (b.w(), b.h());
-    let mut m = IDENTITY;
-    if let Some((x, y)) = &s.translate {
-        m = mul(&m, &[1.0, 0.0, 0.0, 1.0, x.resolve(w), y.resolve(h)]);
-    }
-    m = mul(&mul(&m, &turn(s.rotate)), &[s.scale.0, 0.0, 0.0, s.scale.1, 0.0, 0.0]);
-    for t in s.transform.iter().flat_map(|l| l.iter()) {
-        m = mul(&m, &flat_step(t, w, h));
-    }
-    m
+    Plane::of(&all(s.steps(), b.w(), b.h())).m
 }
 
 #[cfg(test)]
@@ -224,7 +173,7 @@ mod tests {
         assert!((p.after(&p.invert().unwrap()).apply((7.0, 9.0)).unwrap().0 - 7.0).abs() < 1e-3);
         // Obrót o 180° pokazuje tył, a odbicie w poziomie nie.
         assert!(!is_back(&s) && is_back(&y(0.0, -1.0)));
-        assert!(!is_back(&raise(&[-1.0, 0.0, 0.0, 1.0, 0.0, 0.0])));
+        assert!(!is_back(&Transform::Scale([-1.0, 1.0, 1.0]).matrix(0.0, 0.0)));
     }
 
     #[test]

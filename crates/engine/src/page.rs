@@ -2,6 +2,7 @@
 
 mod frames;
 mod live;
+mod motion;
 
 use crate::{
     edit::Edit,
@@ -11,7 +12,7 @@ use crate::{
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
 };
-use rf_css::{Cascade, Container, Containers, Sheet, State, style::Content};
+use rf_css::{Cascade, Container, Containers, Sheet, State, style::{ClipPath, Content}};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::{Response, Url};
@@ -92,6 +93,8 @@ pub struct Page {
     dirty: bool,
     /// Czy wystarczy odświeżyć listę malowania.
     repaint: bool,
+    /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
+    touched: bool,
     /// Elementy z obrazem o danym adresie i proporcje założone dla nich w układzie. Zero oznacza, że nie były znane.
     assumed: HashMap<String, HashMap<NodeId, f32>>,
     /// Elementy, którym zmieniły się reguły, i takie, którym zmieniła się treść.
@@ -125,6 +128,9 @@ pub struct Page {
     pub blink: bool,
     /// Piksele ekranu na piksel CSS.
     pub ratio: f32,
+    /// Przejścia i animacje.
+    motion: rf_css::motion::Handle,
+    clock: motion::Clock,
     /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
     live: Option<Box<live::Live>>,
     /// Miejsce strony w drzewie ramek. Nie ma go strona bez skryptów i bez ramek.
@@ -185,7 +191,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -351,8 +357,11 @@ impl Page {
             }
             let mut wait = self.work(viewport, fonts);
             if self.wants_frame() && !self.scripts_loading() {
+                // Sama animacja może trwać bez końca, więc nie każe czekać na następną klatkę.
+                if self.asks_frame() {
+                    wait = Some(wait.unwrap_or(FRAME).min(FRAME));
+                }
                 self.frame();
-                wait = Some(wait.unwrap_or(FRAME).min(FRAME));
             }
             if self.styled() && self.live.as_ref().is_none_or(|_| !self.scripts_loading()) {
                 self.update(viewport, fonts, Some(loader));
@@ -361,15 +370,20 @@ impl Page {
                 loaded = Some(Instant::now());
             }
             // Zegary i animacje mogą działać bez końca, więc po wczytaniu strona ma na nie tylko chwilę.
-            let quiet = !self.fetching() && wait.is_none_or(|w| w > 6 * FRAME);
+            if loaded.is_some() && self.settling(SETTLE) && !self.outdated() {
+                self.skip(SETTLE);
+                self.update(viewport, fonts, Some(loader));
+            }
+            let resting = self.settling(SETTLE);
+            let quiet = !self.fetching() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.behind() && !self.kids_behind() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
-                return quiet && wait.is_none();
+                return quiet && wait.is_none() && self.moves_in().is_none();
             }
             if wait == Some(Duration::ZERO) {
                 continue;
             }
-            let rest = PATIENCE.saturating_sub(heard.elapsed()).max(FRAME);
+            let rest = if resting { FRAME } else { PATIENCE.saturating_sub(heard.elapsed()).max(FRAME) };
             if let Ok(e) = loader.events.recv_timeout(wait.unwrap_or(rest).min(rest)) {
                 self.accept(e, loader);
                 heard = Instant::now();
@@ -535,7 +549,7 @@ impl Page {
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
     fn behind(&self) -> bool {
-        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets)
+        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
     }
 
     /// Przelicza stronę i ramki, które widać.
@@ -554,6 +568,7 @@ impl Page {
             }
             (self.size, self.cascade, self.dirty) = (viewport, None, true);
         }
+        self.restyle.extend(self.motion.borrow_mut().take_touched().into_iter().filter(|&n| n != NodeId::ROOT));
         self.prepare();
         let marks = self.reveal.is_some() || self.behind();
         if self.behind() {
@@ -586,7 +601,10 @@ impl Page {
             own.set_faces(fonts::faces(self.slots.iter().filter_map(|s| s.sheet.as_deref()), viewport));
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
+        self.note_styles();
         let old = self.view.take().filter(|_| !self.dirty);
+        let whole = old.is_none();
+        self.motion.borrow_mut().begin(whole);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
             let sheets = |scope: NodeId| self.slots.iter().filter(|s| s.scope == scope).filter_map(|s| s.sheet.clone()).collect();
@@ -594,6 +612,7 @@ impl Page {
             let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
             shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
             c.containers = std::mem::take(&mut self.containers);
+            c.motion = Some(self.motion.clone());
             let fonts = own.clone();
             c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
             c
@@ -671,7 +690,8 @@ impl Page {
             let fresh = tree.boxes.len();
             stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
         });
-        if partial.is_none() {
+        let partial_failed = partial.is_none();
+        if partial_failed {
             drawings.clear();
         }
         let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
@@ -689,10 +709,18 @@ impl Page {
             drop(tree.take());
             tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural);
         }
+        let mut clips: HashMap<Id, Picture> = HashMap::new();
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
             let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.flat_ancestors(n)).collect();
             let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
+            for (i, b) in tree.boxes.iter().enumerate().filter(|(_, b)| b.node.is_some()) {
+                if let Some(ClipPath::Url(id)) = b.style.rare.clip_path.as_deref()
+                    && let Some(shape) = svg.clip(id, (b.w, b.h))
+                {
+                    clips.insert(i, Picture::Scene(Rc::new(shape)));
+                }
+            }
             for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
                 let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) else { continue };
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
@@ -703,6 +731,8 @@ impl Page {
             }
         }
         cascade.forget();
+        let above: HashSet<NodeId> = if whole || partial_failed { HashSet::new() } else { self.restyle.iter().chain(&self.stale).copied().collect() };
+        self.motion.borrow_mut().finish(|n| whole || partial_failed || !doc.is_connected(n) || above.contains(&n) || doc.flat_ancestors(n).any(|p| above.contains(&p)));
         let view = tree.map(|tree| {
             let replaced = |id: Id| {
                 if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
@@ -712,7 +742,7 @@ impl Page {
                 let frame = || self.frame_key(n).map(Picture::Frame);
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| of_node(n))
             };
-            let mut list = rf_render::build(&tree, &own, &image, &replaced);
+            let mut list = rf_render::build(&tree, &own, &image, &replaced, &|id| clips.get(&id).cloned());
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -841,24 +871,15 @@ impl Page {
     /// Rysuje okno strony. Obrazy z okolicy okna dekoduje na zapas `loader`, a bez niego strona powstaje od razu cała.
     pub fn paint(&mut self, scale: f32, fonts: &Fonts, glyphs: &mut Glyphs, frame: &mut Frame, loader: Option<&Loader>) {
         if self.view.is_none() {
-            frame.px.clear();
-            return frame.px.resize(frame.w * frame.h, 0xFFFF_FFFF);
+            return frame.blank();
         }
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         // W trakcie wczytywania obrazy pojawiają się, gdy są gotowe. Potem klatka ma być zawsze pełna.
         let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
-        let seen = self.draw(View { scroll: self.scroll, scale, marks: &self.marks, caret, whole, inner: None }, fonts, glyphs, frame);
+        let moving = caret.is_some() || self.moves_in().is_some();
+        let seen = self.draw(View { scroll: self.scroll, scale, marks: &self.marks, caret, whole, bars: self.bars(), moving, inner: None }, fonts, glyphs, frame);
         self.decode(&seen, 0, loader);
         self.decode_kids(&seen, loader);
-        for r in self.bars().into_iter().flatten() {
-            let px = |v: f32, max: usize| ((v * scale).round().max(0.0) as usize).min(max);
-            for y in px(r.y0, frame.h)..px(r.y1, frame.h) {
-                for p in &mut frame.px[y * frame.w + px(r.x0, frame.w)..y * frame.w + px(r.x1, frame.w)] {
-                    // Półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
-                    *p = 0xFF00_0000 | ((*p & 0x00FE_FEFE) >> 1) + 0x0040_4040;
-                }
-            }
-        }
     }
 
     /// Zamawia piksele obrazów w oknie i tuż obok, a porzuca te daleko od niego.

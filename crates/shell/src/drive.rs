@@ -18,7 +18,7 @@ pub struct Driver {
 }
 
 const HELP: &str = "polecenia: open ADRES | wait | move CEL | click CEL | dblclick CEL | tripleclick CEL | middle CEL | drag X Y X Y | wheel DY [X Y]
-  | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | js KOD | clipboard | sleep | mem | time N POLECENIE [; POLECENIE]
+  | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | js KOD | clipboard | sleep | mem | watch SEKUNDY | time N POLECENIE [; POLECENIE]
 CEL to X Y w oknie albo #identyfikator elementu";
 
 pub fn run(args: &[String]) {
@@ -64,7 +64,7 @@ impl Driver {
         self.browser.settle();
         let (w, h) = self.browser.pixels();
         self.px.resize(w * h, 0);
-        self.browser.draw(&mut self.px);
+        self.browser.draw(&mut self.px, 1);
     }
 
     fn wait(&mut self) -> Result<(), String> {
@@ -82,6 +82,28 @@ impl Driver {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Zostawia stronę samą sobie, jak pętla zdarzeń okna przy 60 klatkach na sekundę, i liczy, ile to kosztuje.
+    fn watch(&mut self, secs: f32) -> String {
+        let (start, before) = (Instant::now(), system::cpu());
+        let (mut frames, mut wakes) = (0, 0);
+        while start.elapsed().as_secs_f32() < secs {
+            let now = Instant::now();
+            self.browser.receive();
+            self.browser.tick(now);
+            let next = if self.browser.needs_draw() {
+                self.draw();
+                frames += 1;
+                now + Duration::from_micros(16_667)
+            } else {
+                self.browser.wake_at().unwrap_or(now + Duration::from_secs(1))
+            };
+            wakes += 1;
+            std::thread::sleep(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_secs(1)));
+        }
+        let (time, spent) = (start.elapsed().as_secs_f32(), system::cpu().zip(before).map_or(0.0, |(a, b)| a - b));
+        format!("{:.0} klatek/s, {:.0} pobudek/s, procesor {:.2}% rdzenia", frames as f32 / time, wakes as f32 / time, spent / time * 100.0)
     }
 
     fn target(&self, words: &[&str]) -> Result<(f32, f32), String> {
@@ -159,6 +181,7 @@ impl Driver {
                 let images = self.browser.page().map_or(0, |p| p.decoded());
                 out = format!("PSS {} KB, w tym obrazy {} KB", system::memory().unwrap_or(0), images >> 10);
             }
+            "watch" => out = self.watch(rest.parse().map_err(|_| "watch SEKUNDY")?),
             "time" => {
                 let (n, line) = rest.split_once(' ').ok_or("time N POLECENIE")?;
                 let mut times: Vec<f32> = Vec::new();

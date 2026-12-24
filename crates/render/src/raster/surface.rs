@@ -84,13 +84,20 @@ pub struct Brush<'a> {
 }
 
 /// Wzór w pikselach powierzchni.
-pub(super) struct Stamp {
+pub(crate) struct Stamp {
     pixels: Arc<Pixels>,
     area: [i32; 4],
     repeat: Option<(bool, bool)>,
     smooth: bool,
     inverse: Matrix,
     opacity: u32,
+}
+
+/// Polecenia płótna nie zostają do następnej klatki, więc nie ma ich z czym porównywać.
+impl PartialEq for Stamp {
+    fn eq(&self, _: &Stamp) -> bool {
+        false
+    }
 }
 
 impl Stamp {

@@ -233,7 +233,7 @@ impl Nest {
         let Some(fonts) = p.fonts.as_deref() else { return };
         let caret = if p.focused && p.blink { p.caret(fonts) } else { None };
         let inner = |key: u64, f: &mut dyn FnMut(Inner)| self.paint(key, whole, scale, f);
-        f(Inner { list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, whole: whole && p.waiting == 0, inner: Some(&inner) }, bars: p.bars() });
+        f(Inner { list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, whole: whole && p.waiting == 0, bars: p.bars(), moving: false, inner: Some(&inner) } });
     }
 }
 
@@ -1058,7 +1058,7 @@ impl Page {
     }
 
     /// Ramki, które widać w oknie, od najstarszej.
-    fn seen(&self) -> Vec<Rc<Nook>> {
+    pub(super) fn seen(&self) -> Vec<Rc<Nook>> {
         let Some(nest) = self.nest().filter(|_| !self.nested()) else { return vec![] };
         nest.list().into_iter().filter(|k| k.zone.get() == Zone::Seen).collect()
     }
