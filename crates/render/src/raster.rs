@@ -513,7 +513,8 @@ impl Lower<'_> {
                 }
                 Draw::Text { owner, line, frag, color, dx, dy, blur } => {
                     let turn = self.tree.turn(*owner);
-                    let l = &self.tree.boxes[*owner].lines[*line as usize];
+                    let row = (*owner, *line as usize);
+                    let l = &self.tree.boxes[*owner].lines[row.1];
                     let Frag::Text { owner, x, y, w, runs } = &l.frags[*frag as usize] else { continue };
                     if (*dx, *dy) == (0.0, 0.0) {
                         for (rect, color) in self.marked(*owner, *w, runs) {
@@ -521,7 +522,7 @@ impl Lower<'_> {
                             add(s.rect, OpKind::Fill(s, pack(color)));
                         }
                     }
-                    let size = self.tree.boxes[*owner].style.font_size;
+                    let size = self.tree.text_style(row, *owner).font_size;
                     let sigma = blur * m[0] / 2.0;
                     let far = [(sigma * 3.0).ceil(); 4];
                     let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), turn, size, *color, m, &clip.grow(far)) else { continue };
@@ -558,7 +559,7 @@ impl Lower<'_> {
                     add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
                 }
                 Draw::Line { owner, line, frag, span, whole, y, thick, style, color, down, skip, exact, cast } => {
-                    let Frag::Text { x, y: base, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
+                    let Frag::Text { owner: text, x, y: base, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
                     // Linię liczymy w pikselach, ale przed obrotem wiersza, a na końcu przenosi ją na ekran `to`.
                     let sigma = cast.blur * m[0] / 2.0;
                     let far = [(sigma * 3.0).ceil(); 4];
@@ -579,7 +580,7 @@ impl Lower<'_> {
                     let next = if *down < 0.0 { -thick - 1.0 } else { thick + 1.0 };
                     let mut spans = vec![(x0, x1)];
                     if *skip {
-                        let size = self.tree.boxes[*owner].style.font_size;
+                        let size = self.tree.text_style((*owner, *line as usize), *text).font_size;
                         let (a, b) = if *style == LineStyle::Wavy {
                             // Fala wychyla się o niecałe trzecie swojej wysokości sterującej.
                             let middle = top + thick / 2.0 + next;

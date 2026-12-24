@@ -928,7 +928,7 @@ impl<'a> Builder<'a> {
                     Frag::Atomic(_) => {}
                     Frag::Box { owner, x, y, w, h, first, last } => {
                         let mut shape = self.shape(*owner, BgBox::Border);
-                        let s = &tree.boxes[*owner].style;
+                        let s = tree.line_style((id, li), *owner);
                         shape.rect = turn.rect((*x, *y, *w, *h)).into();
                         // Ramka boczna i zaokrąglenia są tylko na początku i na końcu elementu.
                         let mut on = [true; 4];
@@ -939,6 +939,7 @@ impl<'a> Builder<'a> {
                         let edges = Edges { top: width(s.border_top_width, 0), right: width(s.border_right_width, 1), bottom: width(s.border_bottom_width, 2), left: width(s.border_left_width, 3) };
                         // Tło układa się na całym elemencie, jakby jego kawałki z kolejnych wierszy leżały obok siebie.
                         let clip = if group == Some(*owner) { 0 } else { self.clip_of[*owner] };
+                        let clip = self.within.get(owner).copied().filter(|_| *owner == id).unwrap_or(clip);
                         let whole = (s.rare.bg_image.is_some() && !(*first && *last)).then(|| {
                             let parts = b.lines.iter().enumerate().flat_map(|(i, l)| l.frags.iter().map(move |f| (i, f)));
                             let parts = parts.filter_map(|(i, f)| if let Frag::Box { owner: o, w, .. } = f { (o == owner).then_some((i, *w)) } else { None });
@@ -1008,7 +1009,8 @@ impl<'a> Builder<'a> {
     // --- Malowanie ---
 
     fn paint_text(&mut self, line_box: Id, line: usize, frag: usize, owner: Id, y: f32) {
-        let s = &*self.tree.boxes[owner].style;
+        let row = (line_box, line);
+        let s = &**self.tree.text_style(row, owner);
         if !self.tree.boxes[owner].seen() {
             return;
         }
@@ -1017,7 +1019,15 @@ impl<'a> Builder<'a> {
         let clip = self.slice(own, self.port_of(line_box, line));
         let text = |color: Color, dx: f32, dy: f32, blur: f32| Draw::Text { owner: line_box, line: line as u32, frag: frag as u32, color, dx, dy, blur };
         let turn = self.tree.turn(line_box);
-        let mut lines: Vec<Id> = std::iter::successors(self.decorated[owner], |d| self.outer_line.get(d).copied()).collect();
+        let mut lines: Vec<(Id, &Style)> = std::iter::successors(self.decorated[owner], |d| self.outer_line.get(d).copied()).map(|d| {
+            // Linie samego bloku, a osobno linie z `::first-line`.
+            (d, &**if d == line_box { &self.tree.boxes[d].style } else { self.tree.line_style(row, d) })
+        }).collect();
+        let lead = self.tree.line_style(row, line_box);
+        if owner != line_box && !Rc::ptr_eq(lead, &self.tree.boxes[line_box].style) {
+            let at = lines.iter().position(|d| self.tree.boxes[d.0].kind != Kind::Inline).unwrap_or(lines.len());
+            lines.insert(at, (line_box, lead));
+        }
         for sh in s.text_shadow.iter().flat_map(|l| l.iter()).rev() {
             let color = sh.color.resolve(s.color);
             if color.a > 0 {
@@ -1098,14 +1108,13 @@ impl<'a> Builder<'a> {
 
     /// Linie elementu `id` przy części wiersza o linii bazowej `y`.
     /// `shade` to kolor i przesunięcie cienia z `text-shadow`.
-    fn paint_decoration(&mut self, id: Id, (owner, line, frag): (Id, usize, usize), clip: u32, y: f32, mask: u8, shade: Option<(Color, Cast)>) {
+    fn paint_decoration(&mut self, (id, s): (Id, &Style), (owner, line, frag): (Id, usize, usize), clip: u32, y: f32, mask: u8, shade: Option<(Color, Cast)>) {
         let tree = self.tree;
-        let s = &tree.boxes[id].style;
         if s.decoration_line & mask == 0 {
             return;
         }
         // Linia bloku należy do wiersza, więc ma rozmiar jego pisma, a nie pisma dekorowanego przodka.
-        let letters = if tree.boxes[id].kind == Kind::Inline { s } else { &tree.boxes[owner].style };
+        let letters = if tree.boxes[id].kind == Kind::Inline { s } else { tree.line_style((owner, line), owner) };
         let m = self.fonts.metrics(&spec(letters));
         let l = &tree.boxes[owner].lines[line];
         // Linia trzyma się linii bazowej dekorowanego elementu, a nie małych liter czy indeksów w środku.

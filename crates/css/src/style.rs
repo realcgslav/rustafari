@@ -43,6 +43,8 @@ keywords! {
     Position { Static = "static", Relative = "relative", Absolute = "absolute", Fixed = "fixed", Sticky = "sticky" }
     Float { None = "none", Left = "left", Right = "right" }
     Clear { None = "none", Left = "left", Right = "right", Both = "both" }
+    TextEdge { Text = "text", Ideographic = "ideographic", Ink = "ideographic-ink", Cap = "cap", Ex = "ex", Alphabetic = "alphabetic" }
+    TextTrim { None = "none", Start = "trim-start", End = "trim-end", Both = "trim-both" }
     Continue { Normal = "normal", Collapse = "collapse", Discard = "discard", Legacy = "-webkit-legacy" }
     Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" }
     TextAlign { Start = "start", End = "end", Left = "left", Right = "right", Center = "center", Justify = "justify", WebkitCenter = "-webkit-center" }
@@ -68,7 +70,7 @@ keywords! {
         Normal = "normal", Auto = "auto", Stretch = "stretch", Start = "start", End = "end", Center = "center",
         FlexStart = "flex-start", FlexEnd = "flex-end", SelfStart = "self-start", SelfEnd = "self-end",
         Left = "left", Right = "right", Baseline = "baseline", LastBaseline = "-rf-last-baseline",
-        SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", SafeFlexStart = "-rf-safe-flex-start", SafeFlexEnd = "-rf-safe-flex-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
+        SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", SafeFlexStart = "-rf-safe-flex-start", SafeFlexEnd = "-rf-safe-flex-end", UnsafeCenter = "-rf-unsafe-center", UnsafeEnd = "-rf-unsafe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
         Evenly = "space-evenly", AnchorCenter = "anchor-center",
     }
     // Linia pod, nad lub przez tekst.
@@ -543,6 +545,11 @@ macro_rules! properties {
                 $style { $($if: parent.$if.clone(),)* $($ef: $pass(&parent.$ef),)* ..$style::default() }
             }
 
+            /// Ten sam styl z wartościami, które się dziedziczą, wziętymi z `from`.
+            fn inheriting(&self, from: &$style) -> $style {
+                $style { $($if: from.$if.clone(),)* $($ef: $pass(&from.$ef),)* ..self.clone() }
+            }
+
             fn copy(&mut self, name: &str, from: &$style) {
                 match name {
                     $($in => self.$if = from.$if.clone(),)*
@@ -721,6 +728,8 @@ properties! { Rare, RARE
         fill: Fill = Fill::Paint(Paint::Color(Color::BLACK)), "fill";
         fill_opacity: f32 = 1.0, "fill-opacity";
         fill_even_odd: bool = false, "fill-rule";
+        /// Do jakiej linii pisma nad i pod wierszem przycina `text-box-trim`. `None` to `auto`.
+        text_edge: Option<(TextEdge, TextEdge)> = None, "text-box-edge";
         /// Tekst na końcu ostatniego widocznego wiersza.
         block_ellipsis: Option<Rc<str>> = None, "block-ellipsis";
         clip_even_odd: bool = false, "clip-rule";
@@ -873,6 +882,7 @@ properties! { Rare, RARE
         /// Ile wierszy zostawić (zero to bez ograniczenia) i czy uciąć treść, która nie mieści się w wysokości.
         max_lines: (u32, bool) = (0, true), "max-lines";
         carry: Continue = Continue::Normal, "continue";
+        text_trim: TextTrim = TextTrim::None, "text-box-trim";
         box_vertical: bool = false, "box-orient";
         contain_width: Hint = Hint::default(), "contain-intrinsic-width";
         contain_height: Hint = Hint::default(), "contain-intrinsic-height";
@@ -956,7 +966,7 @@ impl Style {
         let split = |s: &Style| {
             let r = &s.rare;
             let columns = (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto, r.column_span_all);
-            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain, r.max_lines, r.carry, r.block_ellipsis.clone())
+            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain, r.max_lines, r.carry, (r.block_ellipsis.clone(), r.text_trim, r.text_edge))
         };
         if !Rc::ptr_eq(&self.rare, &o.rare) && (split(self) != split(o) || !self.rare.same_rules(&o.rare)) || self.rare.ruled() && self.color != o.color {
             return false;
@@ -988,6 +998,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("inset", &["top", "right", "bottom", "left"]),
     ("overflow", &["overflow-x", "overflow-y"]),
     ("line-clamp", &["max-lines", "continue", "block-ellipsis"]),
+    ("text-box", &["text-box-trim", "text-box-edge"]),
     ("gap", &["row-gap", "column-gap"]),
     ("contain-intrinsic-size", &["contain-intrinsic-width", "contain-intrinsic-height"]),
     ("columns", &["column-width", "column-count", "column-height"]),
@@ -1529,6 +1540,21 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (l, col, st, th);
         }
         "text-overflow" => set!(ellipsis = if c.keyword("clip") { Some(None) } else if c.keyword("ellipsis") { Some(Some("…".into())) } else { one_line(c).map(|t| Some(t.into())) }),
+        "text-box" => {
+            let (mut trim, mut edge) = (None, None);
+            if c.keyword("normal") {
+                (trim, edge) = (Some(TextTrim::None), Some(None));
+            }
+            while !c.done() {
+                if let Some(t) = trim.is_none().then(|| kw!(TextTrim, c)).flatten() {
+                    trim = Some(t);
+                } else {
+                    edge = Some(edge.is_none().then(|| text_edge(c))??);
+                }
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            (r.text_trim, r.text_edge) = (trim.unwrap_or(TextTrim::Both), edge.unwrap_or(None));
+        }
         "line-clamp" => {
             let (mut lines, mut mark, mut carry) = (None, None, Continue::Collapse);
             if c.keyword("none") {
@@ -1588,7 +1614,15 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "justify-content" => set!(justify_content = align(c)),
         "justify-items" => set!(justify_items = align(c)),
         "justify-self" => set!(justify_self = align(c)),
-        "align-content" => set!(align_content = align(c)),
+        "align-content" => {
+            // Treść bloku, która się nie mieści, domyślnie zostaje przy początku, więc tylko tu `unsafe` coś zmienia.
+            let forced = c.clone().keyword("unsafe");
+            set!(align_content = align(c).map(|a| match a {
+                Align::Center if forced => Align::UnsafeCenter,
+                Align::End | Align::FlexEnd if forced => Align::UnsafeEnd,
+                a => a,
+            }))
+        }
         "align-items" => set!(align_items = align(c)),
         "align-self" => set!(align_self = align(c)),
         "place-content" => set!(align_content, justify_content = pair(c, align)),
@@ -2030,6 +2064,8 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let r = Rc::make_mut(&mut s.rare);
             (r.contain_width, r.contain_height) = v;
         }
+        "text-box-trim" => set!(text_trim = kw!(TextTrim, c)),
+        "text-box-edge" => set!(text_edge = text_edge(c)),
         "max-lines" => set!(max_lines = max_lines(c)),
         "continue" => set!(carry = kw!(Continue, c)),
         "block-ellipsis" => set!(block_ellipsis = block_ellipsis(c)),
@@ -2999,12 +3035,35 @@ fn thickness(c: &mut Cur) -> Option<Thickness> {
     c.len().map(|l| Thickness::Px(l.resolve(em)))
 }
 
+impl Style {
+    /// Styl pierwszego wiersza bloku. Z `lead`, czyli stylu `::first-line`, bierze to, co się dziedziczy.
+    pub fn led(&self, lead: &Style) -> Style {
+        Style { rare: Rc::new(self.rare.inheriting(&lead.rare)), ..self.inheriting(lead) }
+    }
+
+    /// Dokłada tło, linie i położenie, które `::first-line` maluje jak element śródliniowy.
+    pub fn dress(&mut self, lead: &Style) {
+        if lead.bg_color != Style::default().bg_color || lead.rare.bg_image.is_some() {
+            self.bg_color = lead.bg_color;
+            let (to, from) = (Rc::make_mut(&mut self.rare), &lead.rare);
+            to.bg_image = from.bg_image.clone();
+            (to.bg_position, to.bg_size, to.bg_repeat, to.bg_clip, to.bg_origin) = (from.bg_position.clone(), from.bg_size.clone(), from.bg_repeat.clone(), from.bg_clip.clone(), from.bg_origin.clone());
+        }
+        if lead.decoration_line != 0 {
+            (self.decoration_line, self.decoration_color, self.decoration_style, self.decoration_thickness) = (lead.decoration_line, lead.decoration_color, lead.decoration_style, lead.decoration_thickness);
+        }
+        self.vertical_align = lead.vertical_align.clone();
+    }
+}
+
 impl Align {
     /// Wyrównanie bez słowa `safe` i to, czy ono było.
     pub fn unguarded(self) -> (Align, bool) {
         match self {
             Align::SafeCenter => (Align::Center, true),
             Align::SafeEnd => (Align::End, true),
+            Align::UnsafeCenter => (Align::Center, false),
+            Align::UnsafeEnd => (Align::End, false),
             Align::SafeFlexStart => (Align::FlexStart, true),
             Align::SafeFlexEnd => (Align::FlexEnd, true),
             a => (a, false),
@@ -3264,6 +3323,22 @@ fn grid_lanes(s: &mut Style, c: &mut Cur) -> Option<()> {
     (s.grid_rows, s.grid_columns) = if rows { (tracks, Rc::default()) } else { (Rc::default(), tracks) };
     (s.grid_auto_rows, s.grid_auto_columns, s.grid_lanes) = (None, None, dir);
     Some(())
+}
+
+/// Linie nad i pod tekstem. Jedno słowo obowiązuje z obu stron, a gdzie nie ma sensu, zastępuje je `text`.
+fn text_edge(c: &mut Cur) -> Option<Option<(TextEdge, TextEdge)>> {
+    if c.keyword("auto") {
+        return Some(None);
+    }
+    let first = kw!(TextEdge, c)?;
+    let second = c.attempt(|c| kw!(TextEdge, c));
+    Some(Some(match (first, second) {
+        (TextEdge::Alphabetic, None) => (TextEdge::Text, first),
+        (TextEdge::Cap | TextEdge::Ex, None) => (first, TextEdge::Text),
+        (_, None) => (first, first),
+        (TextEdge::Alphabetic, _) | (_, Some(TextEdge::Cap | TextEdge::Ex)) => return None,
+        (_, Some(s)) => (first, s),
+    }))
 }
 
 fn max_lines(c: &mut Cur) -> Option<(u32, bool)> {

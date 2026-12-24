@@ -198,6 +198,8 @@ pub struct Rule {
     pub color: Color,
 }
 
+pub type Leads = HashMap<Id, Vec<(Id, Rc<Style>)>>;
+
 #[derive(Default)]
 pub struct Tree {
     pub boxes: Vec<Box>,
@@ -218,6 +220,8 @@ pub struct Tree {
     pub unseen: HashSet<Id>,
     /// Elementy pływające w pudełkach z `line-clamp`, których dół je przycina.
     pub trimmed: HashMap<Id, Id>,
+    /// Style pierwszego wiersza z `::first-line`: dla pudełka z wierszami ono samo i to, co w nim śródliniowe.
+    pub leads: Leads,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
@@ -231,6 +235,17 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Styl części wiersza `line` pudełka `holder`: w pierwszym może obowiązywać `::first-line`.
+    pub fn line_style(&self, (holder, line): (Id, usize), owner: Id) -> &Rc<Style> {
+        let lead = self.leads.get(&holder).filter(|_| line == 0).and_then(|l| l.iter().find(|s| s.0 == owner));
+        lead.map_or(&self.boxes[owner].style, |s| &s.1)
+    }
+
+    /// Styl tekstu z tego wiersza. Wielokropek, czyli tekst samego pudełka z wierszami, nie należy do `::first-line`.
+    pub fn text_style(&self, row: (Id, usize), owner: Id) -> &Rc<Style> {
+        if owner == row.0 { &self.boxes[owner].style } else { self.line_style(row, owner) }
+    }
+
     pub(crate) fn add(&mut self, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
         self.boxes.push(Box::new(None, style, kind, children));
         self.boxes.len() - 1
@@ -321,6 +336,7 @@ pub struct Builder<'a> {
     pub state: &'a State,
     pub natural: NaturalOf<'a>,
     boxes: Vec<Box>,
+    leads: Leads,
     vertical: bool,
     annotated: bool,
     quotes: usize,
@@ -357,11 +373,11 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
-    (tree.boxes, tree.vertical, tree.annotated) = (b.boxes, b.vertical, b.annotated);
+    (tree.boxes, tree.leads, tree.vertical, tree.annotated) = (b.boxes, b.leads, b.vertical, b.annotated);
     // Lista rośnie dwukrotnie, a pudełka są duże.
     tree.boxes.shrink_to_fit();
     // Numeracji, która zależy od wcześniejszych części strony, nie da się policzyć z samego fragmentu.
@@ -623,6 +639,73 @@ impl Builder<'_> {
             m => self.boxes[id].marker = m.map(std::boxed::Box::new),
         }
         self.boxes[id].widget = self.widget(n, tag);
+        if self.cascade.pseudo(d, n, Pseudo::FirstLine, &style, self.state).is_some() {
+            self.lead(id, n);
+        }
+    }
+
+    /// Style pierwszego wiersza bloku `id` elementu `n`, który ma `::first-line`. Wiersz może leżeć w bloku głębiej,
+    /// a wtedy działają na niego też style przodków, od zewnętrznego.
+    fn lead(&mut self, mut id: Id, n: NodeId) {
+        let mut path = vec![n];
+        while self.boxes[id].kind == Kind::Block {
+            let first = |t: &Tree| t.boxes[id].children.iter().copied().find(|&c| t.in_flow_block(c));
+            let Some(c) = self.view(first) else { return };
+            path.extend(self.boxes[c].node.filter(|_| !self.boxes[c].opened));
+            id = c;
+        }
+        let field = path.last().is_some_and(|&n| self.doc.control(n).is_some() && self.boxes[id].widget != Widget::Button);
+        if self.boxes[id].kind != Kind::Lines || field {
+            return;
+        }
+        let own = self.boxes[id].style.clone();
+        let (mut lead, mut plain) = (own.clone(), Style { bg_color: Style::default().bg_color, decoration_line: 0, ..(*own).clone() });
+        Rc::make_mut(&mut plain.rare).bg_image = None;
+        for &n in &path {
+            if let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FirstLine, &lead, self.state) {
+                plain.dress(&s);
+                lead = s;
+            }
+        }
+        let mut list = vec![(id, Rc::new(plain.led(&lead)))];
+        self.lead_inside(id, (*path.last().unwrap(), &own), &Rc::new(own.led(&lead)), &mut list);
+        self.leads.insert(id, list);
+    }
+
+    /// Style tego, co leży w pudełku `id` w pierwszym wierszu. `from` to najbliższy element i jego zwykły styl.
+    fn lead_inside(&mut self, id: Id, from: (NodeId, &Rc<Style>), lead: &Rc<Style>, list: &mut Vec<(Id, Rc<Style>)>) {
+        for c in self.boxes[id].children.clone() {
+            let b = &self.boxes[c];
+            let (own, node) = (b.style.clone(), b.node);
+            let (style, from) = match (&b.kind, node) {
+                (Kind::Text(_), _) => (lead.clone(), from),
+                (Kind::Inline | Kind::Break, Some(n)) => {
+                    let new = self.cascade.style(self.doc, n, Some(lead), self.state);
+                    let whole = self.cascade.style(self.doc, n, Some(from.1), self.state);
+                    // Część elementu rozciętego blokiem ma własne krawędzie.
+                    let part = |s: &Style| Style {
+                        display: own.display, position: own.position, margin_left: own.margin_left.clone(), margin_right: own.margin_right.clone(),
+                        padding_left: own.padding_left.clone(), padding_right: own.padding_right.clone(), border_left_width: own.border_left_width, border_right_width: own.border_right_width,
+                        ..s.clone()
+                    };
+                    (if Rc::ptr_eq(&own, &whole) { new } else { Rc::new(part(&new)) }, (n, &own))
+                }
+                (Kind::Inline, None) => {
+                    // Pudełko nie pamięta, z którego pseudoelementu powstało, ale poznamy je po stylu.
+                    let mut found = own.clone();
+                    for which in [Pseudo::Before, Pseudo::After, Pseudo::FirstLetter] {
+                        if self.cascade.pseudo(self.doc, from.0, which, from.1, self.state).is_some_and(|s| s == own) {
+                            found = self.cascade.pseudo(self.doc, from.0, which, lead, self.state).unwrap();
+                            break;
+                        }
+                    }
+                    (found, from)
+                }
+                _ => continue,
+            };
+            list.push((c, style.clone()));
+            self.lead_inside(c, from, &style, list);
+        }
     }
 
     fn widget(&self, n: NodeId, tag: &str) -> Widget {

@@ -782,6 +782,7 @@ impl Host for Stage {
             "placeholder" => Some(Pseudo::Placeholder),
             "backdrop" => Some(Pseudo::Backdrop),
             "first-letter" => Some(Pseudo::FirstLetter),
+            "first-line" => Some(Pseudo::FirstLine),
             _ => Some(Pseudo::Other),
         };
         if let Some(which) = which {

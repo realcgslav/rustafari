@@ -17,6 +17,7 @@ mod partial;
 mod size;
 mod table;
 mod tree;
+mod trim;
 mod turn;
 
 pub use attach::{Follow, ScrolledOf};

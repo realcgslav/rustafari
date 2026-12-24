@@ -14,6 +14,7 @@ pub enum Pseudo {
     FileButton,
     Backdrop,
     FirstLetter,
+    FirstLine,
     /// Rozpoznany, ale jeszcze nieobsługiwany pseudoelement.
     Other,
 }
@@ -318,7 +319,7 @@ fn combinator(t: &Token) -> Option<Comb> {
 
 /// Pseudoelementy, które rozumiemy tylko jako poprawny selektor.
 const PSEUDO_ELEMENTS: &[&str] = &[
-    "first-line", "selection", "target-text", "spelling-error", "grammar-error", "search-text", "highlight", "cue", "cue-region", "details-content", "checkmark", "picker", "picker-icon", "column",
+    "selection", "target-text", "spelling-error", "grammar-error", "search-text", "highlight", "cue", "cue-region", "details-content", "checkmark", "picker", "picker-icon", "column",
     "scroll-marker", "scroll-marker-group", "scroll-button", "interest-hint", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new",
 ];
 
@@ -400,6 +401,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         "placeholder" => Pseudo::Placeholder,
                         "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
                         "first-letter" => Pseudo::FirstLetter,
+                        "first-line" => Pseudo::FirstLine,
                         "backdrop" => Pseudo::Backdrop,
                         // Nieznana nazwa unieważnia selektor, chyba że zaczyna się od `-webkit-`, jak w Chrome.
                         n if n.starts_with("-webkit-") || PSEUDO_ELEMENTS.contains(&n) => Pseudo::Other,

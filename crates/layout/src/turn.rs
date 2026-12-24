@@ -8,7 +8,7 @@
 use crate::{
     block::Layout,
     inline::{Frag, spec},
-    tree::{Box, Edges, Id, Kind, Natural, Tree, Widget},
+    tree::{Leads, Box, Edges, Id, Kind, Natural, Tree, Widget},
 };
 use rf_css::{
     Len, Style,
@@ -181,6 +181,10 @@ impl Tree {
                     let children = std::mem::take(&mut self.boxes[id].children);
                     let marker = self.boxes[id].marker.take();
                     let inner = self.add(style, kind, children);
+                    if let Some(mut lead) = self.leads.remove(&id) {
+                        lead[0].0 = inner;
+                        self.leads.insert(inner, lead);
+                    }
                     // Kontrolkę maluje pudełko zewnętrzne, ale jej wymiary liczą się wzdłuż własnych wierszy.
                     (self.boxes[inner].marker, self.boxes[inner].widget) = (marker, if self.boxes[id].widget == Widget::Select { Widget::Button } else { self.boxes[id].widget });
                     self.boxes[id].children = vec![inner];
@@ -235,6 +239,9 @@ fn contents(s: &Style, kind: &Kind) -> Style {
     if s.rare.carry != rf_css::style::Continue::Normal {
         let r = Rc::make_mut(&mut base.rare);
         (r.max_lines, r.carry) = (s.rare.max_lines, s.rare.carry);
+    }
+    if s.rare.text_trim != base.rare.text_trim {
+        Rc::make_mut(&mut base.rare).text_trim = s.rare.text_trim;
     }
     if s.rare.ruled() {
         Rc::make_mut(&mut base.rare).copy_rules(&s.rare);
@@ -320,6 +327,7 @@ pub(crate) fn recast(s: &Style, mode: WritingMode) -> Style {
 #[derive(Default)]
 pub(crate) struct Recast {
     pub original: HashMap<Id, Rc<Style>>,
+    pub leads: Leads,
     /// Zamienione style, wspólne dla pudełek, które dzieliły też oryginał.
     done: HashMap<(*const Style, WritingMode), Rc<Style>>,
     /// Miejsce wzdłuż wiersza dla elementu, który pisze w poprzek otoczenia, gdy otoczenie nie ma ustalonej wysokości.
@@ -342,6 +350,10 @@ impl Layout<'_> {
         b.style = new;
         if mode.vertical() {
             b.natural = b.natural.map(Natural::turned);
+        }
+        if let Some(lead) = self.tree.leads.get_mut(&id) {
+            self.turned.leads.insert(id, lead.clone());
+            lead.iter_mut().for_each(|s| s.1 = Rc::new(recast(&s.1, mode)));
         }
         let (mut port, mut next) = (port, room);
         if b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
@@ -400,6 +412,7 @@ impl Layout<'_> {
 
     /// Oddaje pudełkom style w osiach ekranu.
     pub(crate) fn restore(&mut self) {
+        self.tree.leads.extend(self.turned.leads.drain());
         for (id, style) in std::mem::take(&mut self.turned.original) {
             let b = &mut self.tree.boxes[id];
             let mode = std::mem::replace(&mut b.style, style).writing_mode;

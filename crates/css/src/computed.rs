@@ -420,6 +420,20 @@ impl Style {
                 Some("…") => "ellipsis".into(),
                 Some(t) => format!("{t:?}"),
             },
+            "text-box-trim" => word(TextTrim::TABLE, s.rare.text_trim),
+            "text-box-edge" => match s.rare.text_edge {
+                None => "auto".into(),
+                Some((a @ (TextEdge::Cap | TextEdge::Ex), TextEdge::Text)) => word(TextEdge::TABLE, a),
+                Some((TextEdge::Text, TextEdge::Alphabetic)) => "alphabetic".into(),
+                Some((a, b)) if a == b => word(TextEdge::TABLE, a),
+                Some((a, b)) => format!("{} {}", word(TextEdge::TABLE, a), word(TextEdge::TABLE, b)),
+            },
+            "text-box" => match (s.rare.text_trim, s.rare.text_edge) {
+                (TextTrim::None, None) => "normal".into(),
+                (_, None) => get("text-box-trim"),
+                (TextTrim::Both, _) => get("text-box-edge"),
+                _ => format!("{} {}", get("text-box-trim"), get("text-box-edge")),
+            },
             "max-lines" => match s.rare.max_lines {
                 (0, _) => "auto".into(),
                 (n, true) => format!("{n} auto"),

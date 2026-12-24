@@ -160,6 +160,13 @@ pub struct Pieces {
     noted: bool,
 }
 
+impl Pieces {
+    fn part(&self, r: std::ops::Range<usize>) -> Pieces {
+        let levels = if self.levels.is_empty() { Vec::new() } else { self.levels[r.clone()].to_vec() };
+        Pieces { list: self.list[r.clone()].to_vec(), breaks: self.breaks[r].to_vec(), levels, rtl: self.rtl.clone(), ..*self }
+    }
+}
+
 pub fn spec(s: &Style) -> Spec<'_> {
     Spec {
         families: s.font_family.as_deref().unwrap_or_default(),
@@ -657,14 +664,44 @@ impl Layout<'_> {
         if let Some(p) = self.pieces.get(&id) {
             return p.clone();
         }
+        if self.tree.leads.contains_key(&id) {
+            // `text-transform` zmienia tekst w pudełkach, więc każdy wariant zaczyna od oryginału.
+            let texts: Vec<(Id, Kind)> = self.tree.leads[&id].iter().map(|s| (s.0, self.tree.boxes[s.0].kind.clone())).collect();
+            self.swap_lead(id);
+            let lead = Rc::new(self.pieces(id));
+            self.swap_lead(id);
+            self.lead_pieces.insert(id, lead);
+            texts.into_iter().for_each(|(b, k)| self.tree.boxes[b].kind = k);
+        }
         let p = Rc::new(self.pieces(id));
         self.pieces.insert(id, p.clone());
         p
     }
 
+    /// Nakłada style z `::first-line`, a wywołane drugi raz przywraca zwykłe.
+    fn swap_lead(&mut self, id: Id) {
+        for (b, s) in self.tree.leads.get_mut(&id).into_iter().flatten() {
+            std::mem::swap(&mut self.tree.boxes[*b].style, s);
+        }
+    }
+
     /// Najmniejsza i największa szerokość wierszy.
     pub(crate) fn lines_intrinsic(&mut self, id: Id) -> (f32, f32) {
         let pieces = self.cached_pieces(id);
+        let Some(lead) = self.lead_pieces.get(&id).cloned() else { return self.pieces_intrinsic(&pieces) };
+        // Do pierwszego wiersza trafia przynajmniej pierwsze słowo, a najwyżej wszystko przed pierwszym twardym końcem.
+        let rest = |list: &[Piece]| list.iter().position(|p| matches!(p, Piece::Break)).map_or(list.len(), |i| i + 1);
+        let word = lead.breaks.iter().enumerate().position(|(i, b)| *b && lead.list[..i].iter().any(|p| matches!(p, Piece::Text { .. } | Piece::Atomic(_))));
+        let word = word.unwrap_or(lead.list.len());
+        self.swap_lead(id);
+        let first = (self.pieces_intrinsic(&lead.part(0..word)).0, self.pieces_intrinsic(&lead.part(0..rest(&lead.list))).1);
+        self.swap_lead(id);
+        let min = self.pieces_intrinsic(&pieces).0;
+        let max = self.pieces_intrinsic(&pieces.part(rest(&pieces.list)..pieces.list.len())).1;
+        (min.max(first.0), max.max(first.1))
+    }
+
+    fn pieces_intrinsic(&mut self, pieces: &Pieces) -> (f32, f32) {
         let (mut min, mut max): (f32, f32) = (0.0, 0.0);
         let (mut word, mut line, mut space) = (0.0f32, 0.0f32, 0.0f32);
         let (mut floats, mut row) = (0.0f32, FloatRow::default());
@@ -734,9 +771,15 @@ impl Layout<'_> {
             self.tree.boxes[id].lines = Vec::new();
             return 0.0;
         }
-        let style = self.tree.boxes[id].style.clone();
-        let strut = self.fonts.metrics(&spec(&style));
-        let min_line = style.line_height_px(strut.line_height());
+        let plain = self.tree.boxes[id].style.clone();
+        // Pierwszy wiersz z `::first-line` układa się z własnymi kawałkami, a następne wracają do zwykłych.
+        let mut lead = self.lead_pieces.get(&id).cloned();
+        if lead.is_some() {
+            self.swap_lead(id);
+        }
+        let mut style = self.tree.boxes[id].style.clone();
+        let min_height = |l: &Self, s: &Style| s.line_height_px(l.fonts.metrics(&spec(s)).line_height());
+        let mut min_line = min_height(self, &style);
         let mut lines: Vec<Line> = Vec::new();
         // W samej podstawie ruby miejsce na dopiski robi dopiero wiersz, w którym stoi para.
         let noted = pieces.noted && !self.tree.noted.contains_key(&id);
@@ -744,16 +787,25 @@ impl Layout<'_> {
         let mut room = self.flows.room;
         let mut open: Vec<Id> = Vec::new();
         let (mut i, mut y) = (0, 0.0f32);
-        let mut pending: Vec<Piece> = pieces.list.clone();
-        let mut breaks = pieces.breaks.clone();
-        let mut levels = pieces.levels.clone();
+        let Pieces { list: mut pending, mut breaks, mut levels, .. } = Pieces::clone(lead.as_ref().unwrap_or(&pieces));
+        let trim = std::mem::take(&mut self.trim);
         // Wysokość do punktu ucięcia. Dalsze wiersze wyznaczają już tylko położenie tego, co wyjęte z przepływu.
         let mut kept = None;
         let (mut first, mut paragraph) = (true, 0);
         let mut higher = None;
         let (narrow, limit) = self.even(id, &pieces, floats, origin, width, height);
         while i < pending.len() {
-            let mark = self.block_ellipsis(id).map(|t| self.phrase(&t, &style, *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false)));
+            if lead.is_some() && !lines.is_empty() {
+                self.swap_lead(id);
+                lead = None;
+                style = plain.clone();
+                min_line = min_height(self, &style);
+                let done = std::mem::take(&mut pending);
+                Pieces { list: pending, breaks, levels, .. } = Pieces::clone(&pieces);
+                i = resume(&done[..i], &mut pending, &mut breaks, &mut levels);
+                continue;
+            }
+            let mark = self.block_ellipsis(id).map(|t| self.phrase(&t, &plain, *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false)));
             let reserve = mark.as_ref().map_or(0.0, Slice::width);
             // Założona wysokość wiersza. Gdy wyższy wiersz trafia na węższe miejsce, układamy go jeszcze raz.
             let (tall, again, locked) = higher.take().unwrap_or((min_line, false, false));
@@ -931,7 +983,7 @@ impl Layout<'_> {
                 // Przy łuku wiersz zaczyna się w pełnym pikselu, żeby litery nie rozmywały się w każdym inaczej.
                 (left, right) = (left.round(), right.round());
             }
-            let lb = LineBox { left: left - origin.0, avail: right - left, indent, y, last, mark, rtl, bare: Vec::new() };
+            let lb = LineBox { left: left - origin.0, avail: right - left, indent, y, last, mark, rtl, lead: lead.is_some(), bare: Vec::new() };
             let mut line = if levels.is_empty() {
                 self.finish_line(id, &shown, &mut open, lb, width)
             } else {
@@ -981,6 +1033,11 @@ impl Layout<'_> {
                     // Odstęp należy do wiersza, żeby kolumny cięły treść między wierszami.
                     (line.y, line.h, line.base) = (line.y - push, line.h + push, line.base + push);
                 }
+                if lines.is_empty() && trim {
+                    let push = self.room_over(&style, &line);
+                    line.shift(&mut self.tree.boxes, 0.0, -push);
+                    (line.y, line.h, line.base) = (line.y + push, line.h - push, line.base - push);
+                }
                 y += line.h;
                 if kept.is_none() {
                     lines.push(line);
@@ -991,6 +1048,9 @@ impl Layout<'_> {
                 self.place_float(b, floats, origin, width, origin.1 + y);
             }
             first = false;
+        }
+        if lead.is_some() {
+            self.swap_lead(id);
         }
         let mut y = kept.unwrap_or(y);
         // Dopiski pod ostatnim wierszem też zajmują miejsce.
@@ -1273,10 +1333,22 @@ impl Layout<'_> {
             .unwrap_or(0.0);
         let last_text = pieces.iter().rposition(|p| matches!(p, Piece::Text { .. }));
 
+        let led = lb.lead && self.tree.leads.contains_key(&id);
+        // Położenie treści, która nie leży w żadnym elemencie. Zmienia je tylko `vertical-align` w `::first-line`.
+        let base = if led {
+            let lh = container.line_height_px(root.line_height());
+            let part = extents.part(&container.vertical_align, 0);
+            let shift = if part == 0 { vertical_shift(&container.vertical_align, &container, &root, leading(lh, &root), lh) } else { 0.0 };
+            extents.grow(part, leading(lh, &root), shift);
+            (shift, part)
+        } else {
+            (0.0, 0)
+        };
+
         let open_box = |this: &Self, extents: &mut Extents, stack: &mut Vec<Open>, frags: &mut Vec<Frag>, shifts: &mut Vec<(f32, usize)>, b: Id, x: f32, first: bool| {
             let s = &this.tree.boxes[b].style;
             let m = this.fonts.metrics(&spec(s));
-            let (parent_shift, parent_part) = stack.last().map_or((0.0, 0), |o| (o.shift, o.part));
+            let (parent_shift, parent_part) = stack.last().map_or(base, |o| (o.shift, o.part));
             let parent_style = stack.last().map_or(&container, |o| &this.tree.boxes[o.id].style);
             let pm = this.fonts.metrics(&spec(parent_style));
             let lh = s.line_height_px(m.line_height());
@@ -1290,6 +1362,12 @@ impl Layout<'_> {
             shifts.push((shift, part));
             stack.push(Open { id: b, x, first, shift, part, slot: frags.len() - 1 });
         };
+        // Tło `::first-line` leży pod tekstem wiersza jak tło elementu śródliniowego.
+        let backed = led && (container.bg_color.resolve(container.color).a > 0 || container.rare.bg_image.is_some());
+        if backed {
+            frags.push(Frag::Box { owner: id, x, y: 0.0, w: 0.0, h: 0.0, first: true, last: true });
+            shifts.push(base);
+        }
         // Elementy otwarte w poprzednim wierszu ciągną się dalej.
         for &b in open.iter() {
             open_box(self, &mut extents, &mut stack, &mut frags, &mut shifts, b, x, false);
@@ -1300,12 +1378,13 @@ impl Layout<'_> {
             let (border, padding, margin) = this.edges(o.id, width);
             let x0 = o.x + if o.first { margin.left } else { 0.0 };
             let x1 = end - if last { margin.right } else { 0.0 };
-            let top = o.shift - m.ascent - over(&padding) - over(&border);
-            let h = m.ascent + m.descent + padding.v() + border.v();
+            let (up, down) = this.text_edges(s, &m, flipped);
+            let top = o.shift - up - over(&padding) - over(&border);
+            let h = up + down + padding.v() + border.v();
             frags[o.slot] = Frag::Box { owner: o.id, x: x0, y: top, w: (x1 - x0).max(0.0), h, first: o.first, last };
         };
         for (i, p) in pieces.iter().enumerate() {
-            let (shift, part) = stack.last().map_or((0.0, 0), |o| (o.shift, o.part));
+            let (shift, part) = stack.last().map_or(base, |o| (o.shift, o.part));
             // Spacja też jest tekstem, ale nie ta, która kończy wiersz i znika.
             if quirks && matches!(p, Piece::Text { w, space, .. } if *w > *space || trailing == 0.0 || last_text != Some(i)) {
                 let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
@@ -1442,10 +1521,15 @@ impl Layout<'_> {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
             return Line { y: lb.y, h: 0.0, base: 0.0, frags: Vec::new() };
         }
+        if backed && let Frag::Box { x, y, w, h, .. } = &mut frags[0] {
+            (*y, *w, *h) = (-root.ascent, content_end - *x, root.ascent + root.descent);
+        }
         let real = |e: (f32, f32)| if e == NONE { (0.0, 0.0) } else { e };
-        let tallest = extents.edges.iter().map(|e| real(e.1)).map(|e| e.0 + e.1).fold(0.0, f32::max);
+        // Za wysoki element z `top` wydłuża wiersz w dół, a z `bottom` w górę.
+        let tallest = |top: bool| extents.edges.iter().filter(|e| e.0 == top).map(|e| real(e.1)).map(|e| e.0 + e.1).fold(0.0, f32::max);
         let (up, down) = real(extents.line);
-        let down = down.max(tallest - up);
+        let down = down.max(tallest(true) - up);
+        let up = up.max(tallest(false) - down);
         let cut = container.ellipsis.as_deref().filter(|_| container.overflow_hidden() && content_end > lb.avail + 0.5);
         let free = lb.avail - content_end - if lb.rtl { lb.indent } else { 0.0 };
         // Za długi wiersz wystaje po stronie, w którą biegnie pismo.
@@ -1693,6 +1777,8 @@ struct LineBox {
     /// Tekst dostawiany na końcu przez `line-clamp`.
     mark: Option<Slice>,
     rtl: bool,
+    /// Czy to wiersz ze stylem `::first-line`.
+    lead: bool,
     /// Kawałki `Open` i `Close`, przy których element tylko przerywa się w wierszu, więc nie ma tam krawędzi.
     bare: Vec<bool>,
 }
@@ -1708,6 +1794,41 @@ fn vertical_shift(va: &VAlign, parent: &Style, pm: &Metrics, (ascent, descent): 
         VAlign::TextBottom => pm.descent - descent,
         VAlign::Len(l) => -l.resolve(line_height),
     }
+}
+
+/// Miejsce na zwykłej liście kawałków, do którego sięgają kawałki `done` z listy pierwszego wiersza.
+fn resume(done: &[Piece], pending: &mut Vec<Piece>, breaks: &mut Vec<bool>, levels: &mut Vec<u8>) -> usize {
+    let text = |p: &Piece| matches!(p, Piece::Text { .. });
+    let mut events = done.iter().filter(|p| !text(p)).count();
+    let mut i = 0;
+    while events > 0 && i < pending.len() {
+        events -= !text(&pending[i]) as usize;
+        i += 1;
+    }
+    let Some(Piece::Text { owner, text, .. }) = done.last() else { return i };
+    let (last, end) = (*owner, text.ends().map_or(0, |e| e.1));
+    let mut met = false;
+    while let Some(Piece::Text { owner, text, .. }) = pending.get(i) {
+        met |= *owner == last;
+        if *owner != last && met {
+            break;
+        }
+        let ends = text.ends().filter(|_| met);
+        if ends.is_some_and(|e| e.1 > end) {
+            if ends.is_some_and(|e| e.0 <= end) {
+                // Wiersz skończył się w środku wyrazu.
+                let w: f32 = text.glyphs().filter(|g| g.cluster <= end).map(|g| g.advance).sum();
+                let rtl = levels.get(i).is_some_and(|l| l % 2 == 1);
+                if let Some(parts) = text.split(w + 0.01, true, rtl) {
+                    cut_text(*owner, parts, i, pending, breaks, levels);
+                    i += 1;
+                }
+            }
+            break;
+        }
+        i += 1;
+    }
+    i
 }
 
 /// Najmniejszy i największy numer klastra w części wiersza.

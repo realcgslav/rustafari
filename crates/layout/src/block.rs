@@ -40,6 +40,8 @@ pub struct Layout<'a> {
     pub(crate) outline: OutlineOf<'a>,
     pub viewport: (f32, f32),
     pub(crate) pieces: HashMap<Id, Rc<Pieces>>,
+    /// Kawałki złożone stylem `::first-line`.
+    pub(crate) lead_pieces: HashMap<Id, Rc<Pieces>>,
     pub(crate) doc: &'a Document,
     pub(crate) anchors: HashMap<Id, Anchor>,
     /// Elementy wyjęte z przepływu, dla których zapamiętane miejsce to prawa krawędź, bo leżą w piśmie od prawej.
@@ -64,6 +66,8 @@ pub struct Layout<'a> {
     pub(crate) heights: crate::size::Heights,
     /// Pierwsza i ostatnia linia bazowa kontenerów flex i siatek.
     pub(crate) bases: HashMap<Id, (f32, f32)>,
+    /// Czy pierwszy wiersz następnego pudełka ma stracić odstęp nad tekstem (`text-box-trim`).
+    pub(crate) trim: bool,
     /// `line-clamp` kontekstu, którego treść właśnie powstaje.
     pub(crate) clamp: Option<crate::clamp::Clamp>,
 }
@@ -84,7 +88,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), clamp: None }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, clamp: None }
     }
 }
 
@@ -239,6 +243,7 @@ impl Layout<'_> {
 
     /// Układa pudełko o znanej szerokości. `floats` i `origin` dotyczą zawartości zwykłego przepływu.
     pub(crate) fn layout(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
+        let trim = std::mem::take(&mut self.trim);
         self.set_edges(id, base_w);
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
@@ -284,6 +289,8 @@ impl Layout<'_> {
         let clamp = if isolated { self.clamp.take() } else { None };
         self.heights.outer = base_h;
         // Ramka i nowy kontekst odcinają wolne miejsce, w które mogłyby wejść dopiski ruby.
+        let trims = self.trims(id);
+        self.trim = trims.0 || trim && border.top + padding.top == 0.0 && matches!(kind, Kind::Lines | Kind::Block);
         self.flows.room = padding.top + if outer.is_some() && border.top == 0.0 { self.flows.room } else { 0.0 };
         let content = match kind {
             Kind::Flex => self.layout_flex(id, inner_w, inner_h),
@@ -294,10 +301,13 @@ impl Layout<'_> {
             Kind::Lines | Kind::Block if self.clamps(id) => {
                 let limit = self.heights.roof.take().unwrap_or_else(|| h.unwrap_or_else(|| self.limit_height(id, f32::INFINITY, base_h, None)) - extra_v);
                 let lines = kind == Kind::Lines;
+                let trim = self.trim;
                 let content = self.layout_clamped(id, Some(limit).filter(|l| l.is_finite()), &mut |l| {
+                    l.trim = trim;
                     // Elementy pływające nie powiększają takiego pudełka.
                     let floats = &mut Floats::default();
-                    if lines { l.layout_lines(id, inner_w, inner_h, floats, (0.0, 0.0)) } else { l.layout_blocks(id, inner_w, inner_h, floats, (0.0, 0.0)) }
+                    let content = if lines { l.layout_lines(id, inner_w, inner_h, floats, (0.0, 0.0)) } else { l.layout_blocks(id, inner_w, inner_h, floats, (0.0, 0.0)) };
+                    if trims.1 { content - l.trim_end(id) } else { content }
                 });
                 if lines {
                     self.shift_lines(id, border.left + padding.left, border.top + padding.top);
@@ -320,6 +330,7 @@ impl Layout<'_> {
                 } else {
                     self.layout_blocks(id, inner_w, inner_h, floats, origin)
                 };
+                let content = if trims.1 { content - self.trim_end(id) } else { content };
                 let (rtl, marker) = (self.tree.boxes[id].style.rtl, &mut self.tree.boxes[id].marker);
                 if let Some(m) = marker {
                     m.shift = if rtl { origin.0 + inner_w - right } else { left - origin.0 };
@@ -333,6 +344,7 @@ impl Layout<'_> {
         if isolated {
             self.clamp = clamp;
         }
+        self.trim = false;
         self.flows.room = if border.bottom == 0.0 && matches!(kind, Kind::Lines | Kind::Block) { self.flows.room + padding.bottom } else { 0.0 };
         let content = if self.tree.boxes[id].style.rare.contain.size { self.tree.boxes[id].style.rare.contain_height.size.unwrap_or(0.0) } else { content };
         // Punktor zajmuje wiersz także obok pustej treści.
@@ -368,7 +380,7 @@ impl Layout<'_> {
         let align = self.tree.boxes[id].style.align_content;
         if align != Align::Normal && matches!(kind, Kind::Lines | Kind::Block) && !self.is_columns(id) {
             let free = h - extra_v - content;
-            let dy = align_block(align, if self.tree.boxes[id].style.scrolls() { free.max(0.0) } else { free });
+            let dy = align_block(align, if matches!(align, Align::UnsafeCenter | Align::UnsafeEnd) { free } else { free.max(0.0) });
             if self.flows.inside && dy != 0.0 {
                 self.flows.aligned.insert(id, dy);
             }
@@ -619,6 +631,7 @@ impl Layout<'_> {
             y = (tall - rim).max(0.0);
         }
         let children = self.tree.boxes[id].children.clone();
+        let mut trim = std::mem::take(&mut self.trim);
         // Punkty ucięcia leżą między kolejnymi pudełkami w przepływie, przed tym, co wyjęte z przepływu.
         let last = if self.clamp.is_some() { children.iter().rposition(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c)) } else { None };
         let mut follows = false;
@@ -717,6 +730,7 @@ impl Layout<'_> {
                 };
             self.flows.room = room + top - y;
             let lines = self.clamp.as_ref().map_or(0, |c| c.lines);
+            self.trim = trim;
             self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
             if let Some(l) = &mut self.clamp {
                 l.after &= !isolated && l.lines > lines;
@@ -734,6 +748,7 @@ impl Layout<'_> {
                 }
                 continue;
             }
+            trim = false;
             y = top + b.h;
             pending = bottom;
             room = self.flows.room;

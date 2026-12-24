@@ -182,6 +182,12 @@ struct Names {
     attr_values: bool,
 }
 
+/// Czy właściwość działa na `::first-line`.
+fn on_line(name: &str) -> bool {
+    let groups = ["--", "font", "color", "background", "line-height", "letter-spacing", "word-spacing", "text-decoration", "text-underline", "text-transform", "text-shadow", "text-emphasis", "text-box-edge", "vertical-align"];
+    groups.iter().any(|g| name.get(..g.len()).is_some_and(|n| n.eq_ignore_ascii_case(g)))
+}
+
 #[derive(Clone, Copy)]
 struct Matched<'a> {
     name: &'a str,
@@ -563,7 +569,9 @@ impl Cascade {
 
     /// Styl `::before` i podobnych. `None`, gdy żadna reguła ich nie dotyczy.
     pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
-        self.compute(doc, n, Some(pseudo), Some(own), state)
+        // Większość stron nie zna większości pseudoelementów.
+        let known = self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))));
+        if known { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
     }
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
@@ -585,7 +593,7 @@ impl Cascade {
         if let Some(s) = self.shared.get(&key).filter(|_| !self.plain) {
             return Some(s.clone());
         }
-        let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, size, doc.quirks));
+        let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, size, doc.quirks, pseudo == Some(Pseudo::FirstLine)));
         if pseudo == Some(Pseudo::Placeholder) {
             // Podpowiedź pisze w tym samym kierunku co pole.
             let style = Rc::make_mut(&mut style);
@@ -600,7 +608,7 @@ impl Cascade {
         Some(style)
     }
 
-    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
+    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks, line: bool) -> Style {
         let hint_decls = sheet::declarations(hints, 0);
         let inline_decls = sheet::declarations(inline, 0);
         // Deklaracje od najsłabszej do najsilniejszej: zwykłe, a potem `!important` w odwrotnej kolejności źródeł.
@@ -611,7 +619,7 @@ impl Cascade {
             if layer != Some((next, important)) {
                 (layer, from) = (Some((next, important)), decls.len());
             }
-            let new = ds.iter().filter(|d| d.important == important);
+            let new = ds.iter().filter(|d| d.important == important && (!line || on_line(d.name.of(src))));
             decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from }));
             decls.len()
         };

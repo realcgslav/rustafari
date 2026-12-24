@@ -48,6 +48,7 @@ white-space-collapse widows width will-change word-break word-spacing word-wrap 
 -webkit-mask -webkit-mask-image -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-tap-highlight-color -webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke \
 -webkit-text-stroke-color -webkit-text-stroke-width -webkit-transform -webkit-transform-origin -webkit-transition -webkit-animation -webkit-animation-name -webkit-user-select -webkit-user-drag \
 -webkit-overflow-scrolling -webkit-filter -webkit-backdrop-filter -webkit-perspective -webkit-transform-style -webkit-backface-visibility -webkit-flex -webkit-border-radius -webkit-box-sizing \
+text-box text-box-trim text-box-edge line-clamp max-lines continue block-ellipsis \
 anchor-name anchor-scope position-anchor position-area position-try position-try-order position-try-fallbacks position-visibility \
 column-rule-break column-rule-visibility-items column-rule-inset column-rule-inset-start column-rule-inset-end column-rule-inset-cap column-rule-inset-junction column-rule-inset-cap-start \
 column-rule-inset-cap-end column-rule-inset-junction-start column-rule-inset-junction-end row-rule row-rule-width row-rule-style row-rule-color row-rule-break row-rule-visibility-items \

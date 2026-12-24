@@ -155,6 +155,9 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
             }
             if !tree.alike(old, new) {
                 Change::Layout(n)
+            } else if !tree.leads.is_empty() {
+                // Style pierwszego wiersza zna tylko świeże drzewo.
+                Change::Layout(n)
             } else if tree.repaint(old, new) {
                 Change::Paint
             } else {
@@ -163,6 +166,7 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
         }
     };
     tree.boxes.truncate(end);
+    tree.leads.retain(|&id, _| id < end);
     change
 }
 
@@ -172,8 +176,8 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
 pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     let Some(mut id) = [n].into_iter().chain(u.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n)) else { return false };
     // Porzucone pudełka zostają w tablicy. Gdy jest ich dużo, taniej ułożyć wszystko od nowa.
-    // Położenie kotwic zależy od całej strony.
-    if tree.wasted > 1000 + tree.boxes.len() / 4 || tree.boxes.iter().any(|b| b.style.attached() || b.style.rare.anchor_name.is_some()) {
+    // Położenie kotwic zależy od całej strony, a pierwszy wiersz bierze styl od przodków.
+    if !tree.leads.is_empty() || tree.wasted > 1000 + tree.boxes.len() / 4 || tree.boxes.iter().any(|b| b.style.attached() || b.style.rare.anchor_name.is_some()) {
         return false;
     }
     let parents = tree.parents();
