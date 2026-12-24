@@ -12,6 +12,7 @@ use crate::heap::{Heap, NONE, StrData, W, WEC};
 use crate::interp::{F_CTOR, Frame, LEX, Realm, Vm, WINDOW, lit};
 use crate::number::to_int32;
 use crate::object::{Kind, Obj, Slots, Throw};
+use crate::string::{JsStr, View};
 use crate::value::{PropKey, Value};
 use std::cell::Cell;
 
@@ -64,9 +65,7 @@ impl Heap {
             if equality && let Some(same) = self.same_str_quick(x, y) {
                 return Some(op.equal(same));
             }
-            let (StrData::Flat(x), StrData::Flat(y)) = (&self.strs[x.0].data, &self.strs[y.0].data) else {
-                return None;
-            };
+            let (StrData::Flat(x), StrData::Flat(y)) = (&self.strs[x.0].data, &self.strs[y.0].data) else { return None };
             let (x, y) = (x.view(), y.view());
             if !equality {
                 return Some(op.ordered(Some(x.cmp(y))));
@@ -77,9 +76,7 @@ impl Heap {
             a == b
         } else if op.is_loose() && (a.is_nullish() || b.is_nullish()) {
             a.is_nullish() && b.is_nullish()
-        } else {
-            return None;
-        };
+        } else { return None };
         Some(op.equal(same))
     }
     #[inline(always)]
@@ -104,9 +101,7 @@ impl Heap {
     /// A property read from its remembered place, or an empty value.
     #[inline(always)]
     pub(crate) fn recall(&self, v: Value, ic: &Cell<Ic>) -> Value {
-        let Some(o) = v.as_obj() else {
-            return Value::EMPTY;
-        };
+        let Some(o) = v.as_obj() else { return Value::EMPTY };
         let (c, ob) = (ic.get(), &self.objs[o.0]);
         if ob.shape != c.shape {
             Value::EMPTY
@@ -228,19 +223,13 @@ impl Vm {
             }
             Op::GetElem { dst, obj, key } => {
                 let (o, k) = (r!(obj), r!(key));
-                let Some(v) = self.quick_elem(o, k) else {
-                    return false;
-                };
+                let Some(v) = self.quick_elem(o, k) else { return false };
                 (dst, v)
             }
             Op::GetPrivate { dst, obj, key } => {
-                let (Some(o), Some(k)) = (r!(obj).as_obj(), r!(key).as_sym()) else {
-                    return false;
-                };
+                let (Some(o), Some(k)) = (r!(obj).as_obj(), r!(key).as_sym()) else { return false };
                 let ob = &self.heap.objs[o.0];
-                let Some((slot, _)) = self.heap.find(ob.shape, PropKey(k)) else {
-                    return false;
-                };
+                let Some((slot, _)) = self.heap.find(ob.shape, PropKey(k)) else { return false };
                 let v = ob.slots[slot as usize];
                 if v.is_accessor() {
                     return false;
@@ -248,13 +237,9 @@ impl Vm {
                 (dst, v)
             }
             Op::SetPrivate { obj, key, val } => {
-                let (Some(o), Some(k)) = (r!(obj).as_obj(), r!(key).as_sym()) else {
-                    return false;
-                };
+                let (Some(o), Some(k)) = (r!(obj).as_obj(), r!(key).as_sym()) else { return false };
                 let ob = &self.heap.objs[o.0];
-                let Some((slot, flags)) = self.heap.find(ob.shape, PropKey(k)) else {
-                    return false;
-                };
+                let Some((slot, flags)) = self.heap.find(ob.shape, PropKey(k)) else { return false };
                 if flags & W == 0 || ob.slots[slot as usize].is_accessor() {
                     return false;
                 }
@@ -263,21 +248,36 @@ impl Vm {
             }
             Op::Typeof { dst, src } => (dst, Value::str(self.type_of(r!(src)).str())),
             Op::Add { dst, a, b } => {
-                let Some(v) = self.quick_concat(&[r!(a), r!(b)]) else {
+                let (a, b) = (r!(a), r!(b));
+                if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
+                    let Ok(s) = self.concat(x, y) else { return false };
+                    self.stack[from(dst)] = Value::str(s);
+                    self.heap.temp.truncate(mark);
+                    return true;
+                }
+                if !a.is_string() && !b.is_string() {
                     return false;
-                };
+                }
+                let Some(v) = self.quick_concat(&[a, b]) else { return false };
                 (dst, v)
             }
             Op::AddI { dst, a, i } => {
-                let Some(v) = self.quick_concat(&[r!(a), Value::int(i as i32)]) else {
+                let a = r!(a);
+                if !a.is_string() {
                     return false;
-                };
+                }
+                let Some(v) = self.quick_concat(&[a, Value::int(i as i32)]) else { return false };
+                (dst, v)
+            }
+            Op::Concat { dst, first, n } => {
+                let mut parts = [Value::UNDEFINED; 16];
+                let Some(parts) = parts.get_mut(..n as usize) else { return false };
+                parts.copy_from_slice(&self.stack[from(first)..][..n as usize]);
+                let Some(v) = self.quick_concat(parts) else { return false };
                 (dst, v)
             }
             Op::InstanceOf { dst, a, b } => {
-                let Some(v) = self.quick_instance_of(r!(a), r!(b)) else {
-                    return false;
-                };
+                let Some(v) = self.quick_instance_of(r!(a), r!(b)) else { return false };
                 (dst, Value::bool(v))
             }
             _ => unreachable!(),
@@ -290,9 +290,7 @@ impl Vm {
     /// Calls the getter that a property read found.
     #[inline(never)]
     fn call_getter_out(&mut self, getter: Value, this: Value, dst: R) -> Option<Pause> {
-        let Kind::Accessor(g, _) = self.heap.objs[getter.as_accessor()?.0].kind else {
-            return None;
-        };
+        let Kind::Accessor(g, _) = self.heap.objs[getter.as_accessor()?.0].kind else { return None };
         if g.is_undefined() {
             self.stack[self.cur.base + dst as usize] = g;
             return None;
@@ -328,15 +326,47 @@ impl Vm {
         let v = ob.slots[self.heap.find(ob.shape, key)?.0 as usize];
         if v.is_accessor() { None } else { Some(v) }
     }
-    /// Joins strings and small whole numbers, when at least one is a string.
-    fn quick_concat(&mut self, parts: &[Value; 2]) -> Option<Value> {
-        let text = |v: Value| v.is_string() || v.is_int();
-        if !(text(parts[0]) && text(parts[1])) || parts[0].is_int() && parts[1].is_int() {
+    /// Joins the texts of primitive values.
+    fn quick_concat(&mut self, parts: &[Value]) -> Option<Value> {
+        if parts.is_empty() || parts.iter().any(|v| v.is_object() || v.is_symbol()) {
             return None;
         }
-        let a = self.to_str(parts[0]).ok()?;
-        let b = self.to_str(parts[1]).ok()?;
-        self.concat(a, b).ok().map(Value::str)
+        // Something long: glue at once.
+        if parts[0].as_str().is_some_and(|s| self.heap.str_len(s) > 64) {
+            return self.glue(parts);
+        }
+        // Short results, which are the most common, are put together at once instead of being glued piece by piece.
+        let mut buf = [0u8; 64];
+        let mut n = 0;
+        let short = parts.iter().all(|&v| {
+            let mut number = [0; 32];
+            let text = if let Some(s) = v.as_str() {
+                match &self.heap.strs[s.0].data {
+                    StrData::Flat(s) => s.view(),
+                    _ => return false,
+                }
+            } else if let Some(f) = v.as_num() {
+                View::L(crate::number::text(f, &mut number))
+            } else { return false };
+            let View::L(text) = text else { return false };
+            let Some(to) = buf.get_mut(n..n + text.len()) else { return false };
+            to.copy_from_slice(text);
+            n += text.len();
+            true
+        });
+        if short {
+            return Some(Value::str(self.heap.str_from(JsStr::latin1(&buf[..n]))));
+        }
+        self.glue(parts)
+    }
+    fn glue(&mut self, parts: &[Value]) -> Option<Value> {
+        let (&first, rest) = parts.split_first()?;
+        let mut all = self.to_str(first).ok()?;
+        for &v in rest {
+            let s = self.to_str(v).ok()?;
+            all = self.concat(all, s).ok()?;
+        }
+        Some(Value::str(all))
     }
     /// `instanceof` for an ordinary function and a chain of prototypes without a proxy.
     fn quick_instance_of(&self, v: Value, c: Value) -> Option<bool> {
@@ -356,9 +386,7 @@ impl Vm {
             p = self.heap.proto_of(p).some()?;
         }
         let want = f.slots[self.heap.find(f.shape, atoms::prototype)?.0 as usize].as_obj()?;
-        let Some(mut o) = v.as_obj() else {
-            return Some(false);
-        };
+        let Some(mut o) = v.as_obj() else { return Some(false) };
         for _ in 0..100 {
             if matches!(self.heap.objs[o.0].kind, Kind::Proxy(_)) {
                 return None;
@@ -461,9 +489,7 @@ impl Vm {
                     p
                 } else if let Some((x, y)) = a.nums(b) {
                     (to_int32(x), to_int32(y))
-                } else {
-                    stop!();
-                };
+                } else { stop!() };
                 r!($dst) = $f(x, y);
             }};
         }
@@ -679,6 +705,13 @@ impl Vm {
                     }
                     r!(dst) = v;
                 }
+                Op::ToText { dst, src } => {
+                    let v = r!(src);
+                    if v.is_object() || v.is_symbol() {
+                        stop!();
+                    }
+                    r!(dst) = v;
+                }
                 Op::Cmp { op, dst, a, b } => {
                     let Some(v) = heap.compare(op, r!(a), r!(b)) else { stop!() };
                     r!(dst) = Value::bool(v);
@@ -703,6 +736,7 @@ impl Vm {
                 | Op::GetPrivate { .. }
                 | Op::SetPrivate { .. }
                 | Op::Typeof { .. }
+                | Op::Concat { .. }
                 | Op::InstanceOf { .. }) => quick!(op),
                 Op::Call { dst, base: b, argc } => {
                     burn!();
@@ -771,7 +805,6 @@ impl Vm {
                 | Op::ToKey { .. }
                 | Op::Exp { .. }
                 | Op::In { .. }
-                | Op::Concat { .. }
                 | Op::CallSpread { .. }
                 | Op::NewSpread { .. }
                 | Op::SuperCall { .. }

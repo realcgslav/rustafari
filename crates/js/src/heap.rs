@@ -657,6 +657,22 @@ impl Heap {
         }
         to
     }
+    /// The only field ever added to objects of this class, with the class it leads to.
+    #[inline]
+    pub fn next_field(&self, shape: u32) -> Option<(PropKey, u32)> {
+        match self.shapes[shape].trans {
+            Trans::One(k, WEC, to) if k.as_index().is_none() => Some((k, to)),
+            _ => None,
+        }
+    }
+    /// The class after adding an ordinary field, if the class can have it and does not have it yet.
+    pub fn new_field(&mut self, shape: u32, key: PropKey) -> Option<u32> {
+        let s = &self.shapes[shape];
+        if key.as_index().is_some() || s.dict || s.len >= DICT_AT || self.find(shape, key).is_some() {
+            return None;
+        }
+        Some(self.shape_add(shape, key, WEC))
+    }
     /// Własna klasa słownikowa obiektu, gotowa do zmian w miejscu.
     pub fn make_dict(&mut self, o: ObjId) -> u32 {
         let shape = self.objs[o.0].shape;
@@ -895,7 +911,7 @@ impl Heap {
             }
             if let Kind::WeakMap(mut d) = std::mem::replace(&mut self.objs[map.0].kind, Kind::Ordinary) {
                 for k in dead {
-                    d.remove(self, k);
+                    d.remove(&self.bigs, k);
                 }
                 self.objs[map.0].kind = Kind::WeakMap(d);
             }

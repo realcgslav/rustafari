@@ -30,7 +30,7 @@ pub(crate) fn init(vm: &mut Vm) {
         let mut t = Table::default();
         for (k, items) in groups {
             let v = vm.new_array(items);
-            t.set(&vm.heap, k, v.into());
+            t.set(&vm.heap.bigs, k, v.into());
         }
         let p = vm.intr(I::MapProto);
         Ok(vm.heap.new_obj(p, Kind::Map(Box::new(t))).into())
@@ -249,20 +249,16 @@ fn table<'a>(vm: &'a mut Vm, a: Args, what: T, name: &str) -> JsResult<(ObjId, &
     }
 }
 impl Vm {
-    /// Zmienia tablicę kolekcji. Na czas zmiany wyjmuje ją ze sterty, bo skrót
-    /// BigInt wymaga jej do odczytu.
-    fn edit_table<R>(&mut self, o: ObjId, f: impl FnOnce(&mut Table, &crate::heap::Heap) -> R) -> Option<R> {
-        let slot = match &mut self.heap.objs[o.0].kind {
+    /// Changes the table of a collection and accounts for its memory.
+    fn edit_table<R>(&mut self, o: ObjId, f: impl FnOnce(&mut Table, &crate::heap::Arena<crate::bigint::BigInt>) -> R) -> Option<R> {
+        let t = match &mut self.heap.objs[o.0].kind {
             Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t,
             _ => return None,
         };
-        let mut t = std::mem::take(&mut **slot);
         let before = t.bytes();
-        let r = f(&mut t, &self.heap);
-        self.heap.charge(t.bytes().saturating_sub(before));
-        if let Kind::Map(s) | Kind::Set(s) | Kind::WeakMap(s) = &mut self.heap.objs[o.0].kind {
-            **s = t;
-        }
+        let r = f(t, &self.heap.bigs);
+        let grown = t.bytes().saturating_sub(before);
+        self.heap.charge(grown);
         Some(r)
     }
     pub(super) fn table_set(&mut self, o: ObjId, k: Value, v: Value) {
@@ -317,7 +313,7 @@ fn get(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "get")?;
     let k = a.at(vm, 0);
     let k = Table::normalize(&mut vm.heap, k);
-    Ok(table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap, k)).unwrap_or(Value::UNDEFINED))
+    Ok(table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap.bigs, k)).unwrap_or(Value::UNDEFINED))
 }
 fn has(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "has")?;
@@ -327,7 +323,7 @@ fn has(vm: &mut Vm, a: Args, what: T) -> JsResult {
 fn contains(vm: &mut Vm, o: ObjId, k: Value) -> bool {
     let k = Table::normalize(&mut vm.heap, k);
     match &vm.heap.objs[o.0].kind {
-        Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t.get(&vm.heap, k).is_some(),
+        Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t.get(&vm.heap.bigs, k).is_some(),
         _ => false,
     }
 }
@@ -367,7 +363,7 @@ fn get_or_insert(vm: &mut Vm, a: Args, what: T, computed: bool) -> JsResult {
     }
     let k = Table::normalize(&mut vm.heap, k);
     vm.root(k);
-    if let Some(old) = table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap, k)) {
+    if let Some(old) = table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap.bigs, k)) {
         return Ok(old);
     }
     if computed {
@@ -380,12 +376,13 @@ fn for_each(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "forEach")?;
     let (f, this) = (a.at(vm, 0), a.at(vm, 1));
     vm.need_callable(f)?;
+    let mut f = crate::interp::Callback::new(f, this);
     let mut seq = 0;
     while let Some((k, v, n)) = table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.next(seq)) {
         seq = n;
         let v = if what == T::Set { k } else { v };
         let mark = vm.heap.temp.len();
-        vm.call(f, this, &[v, k, o.into()])?;
+        vm.call_back(&mut f, [v, k, o.into()])?;
         vm.heap.temp.truncate(mark);
         vm.tick()?;
     }
@@ -462,7 +459,7 @@ fn new_set(vm: &mut Vm, copy: Option<ObjId>) -> ObjId {
     let mut t = Table::default();
     if let Some(from) = copy.and_then(|o| table_of(&vm.heap.objs[o.0].kind, T::Set)) {
         for (k, _) in from.entries() {
-            t.set(&vm.heap, k, Value::UNDEFINED);
+            t.set(&vm.heap.bigs, k, Value::UNDEFINED);
         }
     }
     vm.heap.charge(t.bytes());

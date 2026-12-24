@@ -1,7 +1,7 @@
 //! Obiekty: wspólny nagłówek z polami i dane zależne od rodzaju.
 
 use crate::code::{Code, Script, Template};
-use crate::heap::{Entry, Heap, Marker, NONE};
+use crate::heap::{Arena, Entry, Heap, Marker, NONE};
 use crate::interp::{Args, Vm};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::any::Any;
@@ -509,9 +509,11 @@ struct TEntry {
     seq: u32,
 }
 
-fn hash_value(h: &Heap, k: Value) -> usize {
+/// The hash and equality of a BigInt key need its value.
+type Bigs = Arena<crate::bigint::BigInt>;
+fn hash_value(h: &Bigs, k: Value) -> usize {
     let bits = match k.as_big() {
-        Some(b) => h.bigs[b].to_u64_wrap(),
+        Some(b) => h[b].to_u64_wrap(),
         None => k.bits(),
     };
     let x = bits.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -531,11 +533,11 @@ impl Table {
             _ => k,
         }
     }
-    fn same(h: &Heap, a: Value, b: Value) -> bool {
+    fn same(h: &Bigs, a: Value, b: Value) -> bool {
         a == b
-            || matches!((a.as_big(), b.as_big()), (Some(x), Some(y)) if h.bigs[x].cmp(&h.bigs[y]).is_eq())
+            || matches!((a.as_big(), b.as_big()), (Some(x), Some(y)) if h[x].cmp(&h[y]).is_eq())
     }
-    fn find(&self, h: &Heap, k: Value) -> Option<usize> {
+    fn find(&self, h: &Bigs, k: Value) -> Option<usize> {
         if self.index.is_empty() {
             return self.list.iter().position(|e| Self::same(h, e.key, k));
         }
@@ -555,11 +557,11 @@ impl Table {
     pub fn len(&self) -> usize {
         self.live as usize
     }
-    pub fn get(&self, h: &Heap, k: Value) -> Option<Value> {
+    pub fn get(&self, h: &Bigs, k: Value) -> Option<Value> {
         self.find(h, k).map(|i| self.list[i].val)
     }
     /// Klucz musi być znormalizowany.
-    pub fn set(&mut self, h: &Heap, k: Value, v: Value) {
+    pub fn set(&mut self, h: &Bigs, k: Value, v: Value) {
         if let Some(i) = self.find(h, k) {
             self.list[i].val = v;
             return;
@@ -576,7 +578,7 @@ impl Table {
             self.link(h, self.list.len() - 1);
         }
     }
-    fn link(&mut self, h: &Heap, e: usize) {
+    fn link(&mut self, h: &Bigs, e: usize) {
         let mask = self.index.len() - 1;
         let mut i = hash_value(h, self.list[e].key) & mask;
         while self.index[i] != NONE {
@@ -584,7 +586,7 @@ impl Table {
         }
         self.index[i] = e as u32;
     }
-    fn reindex(&mut self, h: &Heap) {
+    fn reindex(&mut self, h: &Bigs) {
         self.index.clear();
         if self.list.len() <= 8 {
             return;
@@ -597,14 +599,14 @@ impl Table {
             }
         }
     }
-    fn compact(&mut self, h: &Heap) {
+    fn compact(&mut self, h: &Bigs) {
         self.list.retain(|e| !e.key.is_empty());
         if self.list.capacity() > self.list.len() * 4 {
             self.list.shrink_to(self.list.len() * 2);
         }
         self.reindex(h);
     }
-    pub fn remove(&mut self, h: &Heap, k: Value) -> bool {
+    pub fn remove(&mut self, h: &Bigs, k: Value) -> bool {
         let Some(i) = self.find(h, k) else { return false };
         if !self.index.is_empty() {
             // Usuwanie z przesunięciem następnych, bez nagrobków.

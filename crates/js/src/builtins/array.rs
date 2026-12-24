@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::heap::WEC;
+use crate::interp::Callback;
 use crate::props::DENSE_MAX;
 use crate::string::{MAX_LEN, StrBuf};
 use crate::value::StrId;
@@ -14,6 +15,13 @@ pub(crate) fn init(vm: &mut Vm) {
     let c = vm.ctor("Array", 1, construct, p);
     vm.set_intr(I::Array, c);
     vm.species_getter(c);
+    let species = vm.heap.find(vm.heap.objs[c.0].shape, atoms::sym_species).map(|(i, _)| vm.heap.objs[c.0].slots[i as usize]);
+    if let Some(a) = species.and_then(|v| v.as_accessor())
+        && let Kind::Accessor(g, _) = vm.heap.objs[a.0].kind
+        && let Some(g) = g.as_obj()
+    {
+        vm.set_intr(I::ArraySpecies, g);
+    }
     vm.methods(
         c,
         &[
@@ -227,6 +235,9 @@ fn species_create(vm: &mut Vm, o: ObjId, len: f64) -> JsResult<ObjId> {
     if !vm.is_array(o.into())? {
         return array_create(vm, len);
     }
+    if ordinary_species(vm, o) {
+        return array_create(vm, len);
+    }
     let mut c = vm.get(o, atoms::constructor)?;
     if let Some(co) = c.as_obj()
         && vm.is_constructor(c)
@@ -249,6 +260,20 @@ fn species_create(vm: &mut Vm, o: ObjId, len: f64) -> JsResult<ObjId> {
         Some(co) if vm.is_constructor(c) => vm.construct(co, &[Value::num(len)], co),
         _ => Err(vm.type_error("object.constructor[Symbol.species] is not a constructor")),
     }
+}
+/// Whether nobody has touched what decides about the class of a new array: `constructor` and `Symbol.species`.
+fn ordinary_species(vm: &Vm, o: ObjId) -> bool {
+    let r = &vm.realms[vm.realm];
+    let (p, c) = (r.intr[I::ArrayProto as usize], r.intr[I::Array as usize]);
+    if vm.heap.objs[o.0].shape != r.array_shape || !matches!(vm.heap.objs[o.0].kind, Kind::Array(_)) {
+        return false;
+    }
+    let (p, c) = (&vm.heap.objs[p.0], (c, &vm.heap.objs[c.0]));
+    vm.heap.find(p.shape, atoms::constructor).is_some_and(|(i, _)| p.slots[i as usize] == c.0.into())
+        && vm.heap.find(c.1.shape, atoms::sym_species).is_some_and(|(i, _)| {
+            let getter = c.1.slots[i as usize].as_accessor().map(|a| &vm.heap.objs[a.0].kind);
+            matches!(getter, Some(Kind::Accessor(g, _)) if g.as_obj() == Some(vm.intr(I::ArraySpecies)))
+        })
 }
 fn array_create(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
     if len > u32::MAX as f64 {
@@ -545,11 +570,12 @@ fn find(vm: &mut Vm, a: Args, last: bool, index: bool) -> JsResult {
     let (o, n) = this_len(vm, a)?;
     let (f, this) = (a.at(vm, 0), a.at(vm, 1));
     vm.need_callable(f)?;
+    let mut f = Callback::new(f, this);
     let mut i = 0.0;
     while i < n {
         let k = if last { n - 1.0 - i } else { i };
         let v = get(vm, o, k)?;
-        let r = vm.call(f, this, &[v, Value::num(k), o.into()])?;
+        let r = vm.call_back(&mut f, [v, Value::num(k), o.into()])?;
         if vm.truthy(r) {
             return Ok(if index { Value::num(k) } else { v });
         }
@@ -573,11 +599,12 @@ fn each(
 fn each_of(vm: &mut Vm, a: Args, o: ObjId, n: f64, then: Then) -> JsResult<Option<Value>> {
     let (f, this) = (a.at(vm, 0), a.at(vm, 1));
     vm.need_callable(f)?;
+    let mut f = Callback::new(f, this);
     let mut i = 0.0;
     while i < n {
         let mark = vm.heap.temp.len();
         if let Some(v) = get_if(vm, o, i)? {
-            let r = vm.call(f, this, &[v, Value::num(i), o.into()])?;
+            let r = vm.call_back(&mut f, [v, Value::num(i), o.into()])?;
             if let Some(out) = then(vm, i, v, r)? {
                 return Ok(Some(out));
             }
@@ -596,8 +623,12 @@ fn filter(vm: &mut Vm, a: Args) -> JsResult {
     let mut k = 0.0;
     each_of(vm, a, o, n, &mut |vm, _, v, r| {
         if vm.truthy(r) {
-            let key = vm.num_key(k);
-            vm.create_data_or_throw(out, key, v)?;
+            if dense(vm, out) && items(vm, out).is_some_and(|x| x.len() == k as usize) {
+                vm.heap.array_push(out, v);
+            } else {
+                let key = vm.num_key(k);
+                vm.create_data_or_throw(out, key, v)?;
+            }
             k += 1.0;
         }
         Ok(None)
@@ -988,13 +1019,14 @@ fn reduce(vm: &mut Vm, a: Args, right: bool) -> JsResult {
     let (o, n) = this_len(vm, a)?;
     let f = a.at(vm, 0);
     vm.need_callable(f)?;
+    let mut f = Callback::new(f, Value::UNDEFINED);
     let mut acc = (a.len() > 1).then(|| a.at(vm, 1));
     let mut i = 0.0;
     while i < n {
         let k = if right { n - 1.0 - i } else { i };
         if let Some(v) = get_if(vm, o, k)? {
             acc = Some(match acc {
-                Some(x) => vm.call(f, Value::UNDEFINED, &[x, v, Value::num(k), o.into()])?,
+                Some(x) => vm.call_back(&mut f, [x, v, Value::num(k), o.into()])?,
                 None => v,
             });
         }
@@ -1119,9 +1151,10 @@ fn sort_values(vm: &mut Vm, v: &mut Vec<Value>, cmp: Value) -> JsResult<()> {
 pub(crate) fn merge_sort(vm: &mut Vm, mut v: Vec<Value>, f: Value) -> JsResult<Vec<Value>> {
     const RUN: usize = 8;
     let mark = vm.heap.temp.len();
-    let greater = |vm: &mut Vm, x: Value, y: Value| -> JsResult<bool> {
-        let r = vm.call(f, Value::UNDEFINED, &[x, y])?;
-        let r = vm.to_number(r)?;
+    let mut f = Callback::new(f, Value::UNDEFINED);
+    let mut greater = |vm: &mut Vm, x: Value, y: Value| -> JsResult<bool> {
+        let r = vm.call_back(&mut f, [x, y])?;
+        let r = if let Some(x) = r.as_num() { x } else { vm.to_number(r)? };
         vm.heap.temp.truncate(mark);
         vm.tick()?;
         Ok(r.partial_cmp(&0.0) == Some(Ordering::Greater))

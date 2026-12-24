@@ -110,6 +110,8 @@ pub enum Op {
     Inc { dst: R, src: R },
     Dec { dst: R, src: R },
     /// Skleja `n` rejestrów zamienionych na napisy.
+    /// Part of a template: an object becomes a string before the next part is computed. Other values can wait.
+    ToText { dst: R, src: R },
     Concat { dst: R, first: R, n: u16 },
 
     /// A jump back is also the place where scripts can be interrupted and memory collected.

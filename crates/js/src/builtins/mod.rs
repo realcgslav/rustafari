@@ -45,7 +45,7 @@ intrinsics! {
     RegExpProto RegExp ArrayBufferProto SharedArrayBufferProto ArrayBuffer SharedArrayBuffer DataViewProto TypedArrayProto TypedArray
     I8Proto U8Proto U8CProto I16Proto U16Proto I32Proto U32Proto F16Proto F32Proto F64Proto I64Proto U64Proto
     I8 U8 U8C I16 U16 I32 U32 F16 F32 F64 I64 U64
-    Array ArrayValues ArrayIterNext MapIterNext SetIterNext StringIterNext HelperNext GeneratorNext
+    Array ArraySpecies ArrayValues ArrayIterNext MapIterNext SetIterNext StringIterNext HelperNext GeneratorNext
     CollatorProto NumberFormatProto DateTimeFormatProto PluralRulesProto RelativeTimeFormatProto ListFormatProto
     SegmenterProto LocaleProto
     FnCall FnHasInstance Eval ThrowTypeError RegistryCleanup RegExpExec ObjectToString

@@ -194,8 +194,7 @@ impl Vm {
             if (0..10).contains(&i) {
                 return Ok(self.heap.char_str(48 + i as u16));
             }
-            let mut buf = [0u8; 11];
-            return Ok(self.heap.str_from(JsStr::latin1(int_text(i, &mut buf))));
+            return Ok(self.heap.str_from(number::to_js(i as f64)));
         }
         if let Some(f) = v.as_num() {
             return Ok(self.heap.str_from(number::to_js(f)));
@@ -863,20 +862,3 @@ pub(crate) fn error_proto(kind: ErrKind) -> I {
     }
 }
 
-pub(crate) fn int_text(i: i32, buf: &mut [u8; 11]) -> &[u8] {
-    let mut n = i.unsigned_abs();
-    let mut at = 11;
-    loop {
-        at -= 1;
-        buf[at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    if i < 0 {
-        at -= 1;
-        buf[at] = b'-';
-    }
-    &buf[at..]
-}

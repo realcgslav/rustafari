@@ -2209,8 +2209,7 @@ impl Compiler<'_> {
                     if i < count {
                         let e = self.ast.lists[(start + count + 1 + i) as usize];
                         self.expr(e, first + k)?;
-                        // Zamiana na napis dzieje się przed policzeniem następnego wyrażenia.
-                        self.emit(Op::Concat { dst: first + k, first: first + k, n: 1 });
+                        self.emit(Op::ToText { dst: first + k, src: first + k });
                         k += 1;
                     }
                 }

@@ -227,10 +227,10 @@ pub(crate) fn group_by(vm: &mut Vm, a: Args, as_map: bool) -> JsResult<Vec<(Valu
         vm.root(k);
         i += 1.0;
         let nk = Table::normalize(&mut vm.heap, k);
-        match index.get(&vm.heap, nk).and_then(|g| g.as_int()) {
+        match index.get(&vm.heap.bigs, nk).and_then(|g| g.as_int()) {
             Some(g) => groups[g as usize].1.push(v),
             None => {
-                index.set(&vm.heap, nk, Value::int(groups.len() as i32));
+                index.set(&vm.heap.bigs, nk, Value::int(groups.len() as i32));
                 groups.push((nk, vec![v]));
             }
         }

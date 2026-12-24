@@ -80,6 +80,25 @@ pub(crate) struct Frame {
     pub new_target: Value,
 }
 
+/// A function for `Vm::call_back`, with its `this`.
+pub(crate) struct Callback {
+    f: Value,
+    this: Value,
+    state: Prepared,
+}
+enum Prepared {
+    /// Not called yet.
+    Unknown,
+    Ready { code: Rc<Code>, func: ObjId, env: u32, realm: u16, this: Value },
+    /// Every call has to go the ordinary way.
+    Never,
+}
+impl Callback {
+    pub fn new(f: Value, this: Value) -> Callback {
+        Callback { f, this, state: Prepared::Unknown }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GenOut {
     Yield,
@@ -252,6 +271,65 @@ impl Vm {
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult {
         let at = self.push_call(f, this, args)?;
         self.invoke(at, args.len(), Value::UNDEFINED)
+    }
+    /// Calls a function that native code runs many times, e.g. for every element of an array. A plain script function
+    /// is checked once, and then a call is only a new frame.
+    pub(crate) fn call_back<const N: usize>(&mut self, c: &mut Callback, args: [Value; N]) -> JsResult {
+        if matches!(c.state, Prepared::Unknown) {
+            c.state = self.prepare(c.f, c.this);
+        }
+        let at = self.top;
+        let base = at + 2;
+        let ready = match &c.state {
+            Prepared::Ready { code, .. } => {
+                self.frames.len() < MAX_FRAMES && base + N.max(code.nregs as usize) < self.stack_end
+            }
+            _ => false,
+        };
+        let Prepared::Ready { code, func, env, realm, this } = &c.state else {
+            return self.call(c.f, c.this, &args);
+        };
+        if !ready {
+            return self.call(c.f, c.this, &args);
+        }
+        self.guard()?;
+        self.stack[at] = c.f;
+        self.stack[at + 1] = *this;
+        self.stack[base..base + N].copy_from_slice(&args);
+        let old = self.realm;
+        let frame = Frame {
+            code: code.clone(),
+            func: *func,
+            base,
+            pc: 0,
+            env: *env,
+            envs: 0,
+            dst: 0,
+            flags: F_ENTRY,
+            realm: *realm,
+            gen_obj: ObjId::NONE,
+            new_target: Value::UNDEFINED,
+        };
+        self.open_frame(frame, N);
+        let r = self.interpret();
+        self.top = at;
+        self.realm = old;
+        let (Ok(v) | Err(Throw(v))) = r;
+        self.heap.temp.push(v);
+        r
+    }
+    fn prepare(&mut self, f: Value, this: Value) -> Prepared {
+        let Some(func) = f.as_obj() else { return Prepared::Never };
+        let Kind::Function(c) = &self.heap.objs[func.0].kind else { return Prepared::Never };
+        let (tpl, env, realm) = (c.tpl.clone(), c.env, c.realm);
+        match self.code_of(&tpl) {
+            Ok(code) if code.plain && (code.strict || this.is_object() || this.is_nullish()) => {
+                let own = code.strict || this.is_object();
+                let this = if own { this } else { self.realms[realm as usize].global.into() };
+                Prepared::Ready { code, func, env, realm, this }
+            }
+            _ => Prepared::Never,
+        }
     }
     /// Operator `new` z podanym `new.target`.
     pub fn construct(&mut self, f: ObjId, args: &[Value], new_target: ObjId) -> JsResult<ObjId> {
@@ -655,6 +733,11 @@ impl Vm {
         if h.debt > h.threshold || self.gc_stress {
             self.collect_garbage();
         }
+        self.check_limits()
+    }
+    /// The rest of a safepoint: time, memory and interruption.
+    pub(crate) fn check_limits(&mut self) -> JsResult<()> {
+        self.heap.fuel = self.heap.fuel.max(if self.gc_stress { 5 } else { FUEL });
         let late = self.deadline.is_some_and(|d| Instant::now() >= d);
         if late || self.interrupt.load(Ordering::Relaxed) || self.heap.live_bytes + self.heap.debt > self.heap.limit {
             return Err(Throw(Value::EMPTY));
@@ -1080,6 +1163,7 @@ impl Vm {
                     Op::Dec { dst, src } => r!(dst) = self.step(r!(src), -1)?,
                     Op::BitNot { dst, src } => r!(dst) = self.bit_not(r!(src))?,
                     Op::Typeof { dst, src } => r!(dst) = self.type_of(r!(src)).str().into(),
+                    Op::ToText { dst, src } => r!(dst) = Value::str(self.to_str(r!(src))?),
                     Op::Concat { dst, first, n } => {
                         let mut acc = atoms::empty.str();
                         for i in 0..n {
@@ -1908,10 +1992,12 @@ impl Vm {
         Ok(())
     }
     /// Sprawdza, czy prototypy tablic nie mają indeksów, i zapamiętuje wynik.
+    #[inline(always)]
     pub(crate) fn protos_clean(&mut self) -> bool {
-        if self.clean_protos == self.heap.proto_epoch {
-            return true;
-        }
+        self.clean_protos == self.heap.proto_epoch || self.look_at_protos()
+    }
+    #[cold]
+    fn look_at_protos(&mut self) -> bool {
         for (r, i) in (0..self.realms.len()).flat_map(|r| [(r, I::ArrayProto), (r, I::ObjectProto)]) {
             // Zwolniony realm nie ma już swoich obiektów.
             let Some(&o) = self.realms[r].intr.get(i as usize) else { continue };

@@ -11,10 +11,69 @@ fn split_exp(s: &str) -> (Vec<u8>, i32) {
     (m.bytes().filter(|&c| c != b'.').collect(), e.parse::<i32>().unwrap_or(0) + 1)
 }
 
-pub fn to_string(f: f64) -> String {
-    if f == f.trunc() && f.abs() < 1e15 {
-        return (f as i64).to_string();
+/// Powers of ten that floating point holds exactly.
+pub const POW10: [f64; 16] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15];
+
+/// The text of a number, written into `buf`.
+pub fn text(f: f64, buf: &mut [u8; 32]) -> &[u8] {
+    let a = f.abs();
+    if a < 1e15 && a as u64 as f64 == a {
+        return whole(a as u64, 0, f < 0.0, buf);
     }
+    if !(1e-6..1e21).contains(&a) {
+        let s = far_to_string(f);
+        buf[..s.len()].copy_from_slice(s.as_bytes());
+        return &buf[..s.len()];
+    }
+    // Only one decimal of up to 15 digits leads to a given number, so when a short one does, it is the shortest.
+    for places in 1..=6 {
+        let r = (a * POW10[places]).round();
+        if r >= 1e15 {
+            break;
+        }
+        if r / POW10[places] == a {
+            return whole(r as u64, places, f < 0.0, buf);
+        }
+    }
+    use std::io::Write;
+    let mut rest = &mut buf[..];
+    let _ = write!(rest, "{f}");
+    let n = 32 - rest.len();
+    &buf[..n]
+}
+/// `n` with a point before the last `places` digits.
+fn whole(mut n: u64, places: usize, neg: bool, buf: &mut [u8; 32]) -> &[u8] {
+    let (mut at, mut left) = (32, places);
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if left > 0 {
+            left -= 1;
+            if left == 0 {
+                at -= 1;
+                buf[at] = b'.';
+                if n == 0 {
+                    at -= 1;
+                    buf[at] = b'0';
+                }
+            }
+        }
+        if n == 0 && left == 0 {
+            break;
+        }
+    }
+    if neg {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    &buf[at..]
+}
+pub fn to_string(f: f64) -> String {
+    text(f, &mut [0; 32]).iter().map(|&c| c as char).collect()
+}
+/// Numbers outside of the range written without an exponent.
+fn far_to_string(f: f64) -> String {
     if f.is_nan() {
         return "NaN".into();
     }
@@ -23,17 +82,7 @@ pub fn to_string(f: f64) -> String {
     }
     let (d, n) = digits(f);
     let d = String::from_utf8(d).unwrap_or_default();
-    let k = d.len() as i32;
-    let sign = if f < 0.0 { "-" } else { "" };
-    if k <= n && n <= 21 {
-        format!("{sign}{d}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        format!("{sign}{}.{}", &d[..n as usize], &d[n as usize..])
-    } else if -6 < n && n <= 0 {
-        format!("{sign}0.{}{d}", "0".repeat(-n as usize))
-    } else {
-        format!("{sign}{}", with_exp(&d, n - 1))
-    }
+    format!("{}{}", if f < 0.0 { "-" } else { "" }, with_exp(&d, n - 1))
 }
 fn with_exp(d: &str, e: i32) -> String {
     let frac = if d.len() > 1 { format!(".{}", &d[1..]) } else { String::new() };
@@ -320,7 +369,7 @@ pub fn parse_int(s: View, radix: i32) -> f64 {
 }
 
 pub fn to_js(f: f64) -> JsStr {
-    to_string(f).into()
+    JsStr::latin1(text(f, &mut [0; 32]))
 }
 
 /// `ToInt32` dla dowolnej liczby.
