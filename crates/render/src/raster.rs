@@ -371,7 +371,8 @@ impl Ramp {
         Ramp { kind, spread, table: table(&all) }
     }
 
-    fn new(g: &Gradient, current: Color, w: f32, h: f32, scale: f32) -> Ramp {
+    /// Gradient CSS dla kafelka o podanym rozmiarze.
+    pub fn new(g: &Gradient, current: Color, w: f32, h: f32, scale: f32) -> Ramp {
         let at = |p: &(Len, Len)| (p.0.resolve(w / scale) * scale, p.1.resolve(h / scale) * scale);
         let (kind, length) = match &g.kind {
             GradientKind::Linear(_) | GradientKind::Corner(..) => {
@@ -1667,7 +1668,7 @@ impl Mask {
             for px in &mut data {
                 let c = *px;
                 // Kolor jest już przemnożony przez alfę, więc jasność także.
-                *px = if *luminance { ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19 + 128) >> 8 } else { c >> 24 };
+                *px = if *luminance { ((c >> 16 & 255) * 13927 + (c >> 8 & 255) * 46885 + (c & 255) * 4725 + 0x8000) >> 16 } else { c >> 24 };
             }
             if let Some(below) = &total {
                 let part = |a: u32, b: u32| (a * b + 127) / 255;

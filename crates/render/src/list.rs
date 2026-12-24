@@ -16,10 +16,10 @@ use rf_css::{
     figure::data,
     style::{
         self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Emphasis, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
-        LineStyle, RefBox, Repeat, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
+        LineStyle, RefBox, Repeat, Scrollbar, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
     },
 };
-use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Piece, Tree, Turn, Widget, grows_back, spec, symbol_size};
+use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Piece, Tree, Turn, Natural, Widget, grows_back, spec, symbol_size};
 use rf_text::{Fonts, Run, Spec, Stance};
 use std::{
     borrow::Cow,
@@ -147,22 +147,142 @@ pub struct List {
     pub height: f32,
     /// Czy strona pozwala się przewijać w poziomie i w pionie.
     pub free: [bool; 2],
+    /// Czy strona ukrywa swój suwak.
+    pub barless: bool,
     /// Lewy górny róg treści. Bywa ujemny w piśmie, które biegnie od prawej albo w górę.
     pub start: (f32, f32),
     pub(crate) targets: Vec<Target>,
 }
 
 /// Rozmieszczenie obrazów tła albo maski, po jednej wartości na warstwę.
-struct Tiles<'a> {
-    position: &'a style::List<(Len, Len)>,
-    size: &'a style::List<BgSize>,
-    repeat: &'a style::List<(Repeat, Repeat)>,
+pub struct Tiles<'a> {
+    pub position: &'a style::List<(Len, Len)>,
+    pub size: &'a style::List<BgSize>,
+    pub repeat: &'a style::List<(Repeat, Repeat)>,
     /// Warstwy, które układają się względem okna.
-    fixed: &'a style::List<bool>,
+    pub fixed: &'a style::List<bool>,
+}
+
+/// Kształt podstawowy w pudełku `base` i czy obowiązuje reguła parzystości. Bez figury jest nim samo pudełko.
+pub fn figure_path(figure: &Option<Figure>, base: Shape) -> (Path, bool) {
+    let r = base.rect;
+    let (w, h) = (r.w(), r.h());
+    match figure {
+        None => (base.path(), false),
+        Some(Figure::Inset([t, right, b, l], radii)) => {
+            let rect = Rect { x0: r.x0 + l.resolve(w), y0: r.y0 + t.resolve(h), x1: r.x1 - right.resolve(w), y1: r.y1 - b.resolve(h) };
+            let radii = radii.clone().map(|(x, y)| (x.resolve(w).max(0.0), y.resolve(h).max(0.0)));
+            (if rect.is_empty() { Path::default() } else { Shape { rect, radii }.normalize().path() }, false)
+        }
+        Some(Figure::Ellipse { circle, rx, ry, at }) => {
+            let (cx, cy) = (at.0.resolve(w), at.1.resolve(h));
+            let (x, y) = ((cx.abs(), (w - cx).abs()), (cy.abs(), (h - cy).abs()));
+            let one = |v: &Radius, side: (f32, f32), base: f32| match v {
+                Radius::Closest => side.0.min(side.1),
+                Radius::Farthest => side.0.max(side.1),
+                Radius::Len(l) => l.resolve(base),
+            };
+            let (rx, ry) = if *circle {
+                // Procent promienia koła liczy się od znormalizowanej przekątnej.
+                let r = one(rx, (x.0.min(y.0).min(x.1).min(y.1), x.0.max(y.0).max(x.1).max(y.1)), w.hypot(h) / std::f32::consts::SQRT_2);
+                (r, r)
+            } else {
+                (one(rx, x, w), one(ry, y, h))
+            };
+            (Path::ellipse(r.x0 + cx, r.y0 + cy, rx, ry), false)
+        }
+        Some(Figure::Polygon { even_odd, points }) => {
+            let mut path = Path::default();
+            for (i, (x, y)) in points.iter().enumerate() {
+                let p = (r.x0 + x.resolve(w), r.y0 + y.resolve(h));
+                if i == 0 { path.move_to(p) } else { path.line_to(p) }
+            }
+            path.close();
+            (path, *even_odd)
+        }
+        Some(Figure::Path { even_odd, steps }) => {
+            let mut path = Path::default();
+            path.extend(&path_data(&data(steps, (w, h))), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
+            (path, *even_odd)
+        }
+    }
+}
+
+fn absolute(s: &Style) -> bool {
+    matches!(s.position, Position::Absolute | Position::Fixed)
+}
+
+/// Obszar z właściwości `clip`. `auto` oznacza krawędź ramki.
+fn clip_rect(s: &Style, b: &Rect) -> Option<Rect> {
+    let [t, r, bottom, l] = s.clip?;
+    let at = |v: Option<f32>, start: f32, auto: f32| v.map_or(auto, |v| start + v);
+    Some(Rect { x0: at(l, b.x0, b.x0), y0: at(t, b.y0, b.y0), x1: at(r, b.x0, b.x1), y1: at(bottom, b.y0, b.y1) })
+}
+
+impl Tiles<'_> {
+    /// Pierwszy kafelek obrazu warstwy `i` w obszarze `area` i sposób powtarzania. `None`, gdy nie ma rozmiaru.
+    pub fn place(&self, i: usize, natural: &Natural, area: &Rect) -> Option<(Rect, Tiling)> {
+        let (aw, ah) = (area.w(), area.h());
+        let (nw, nh) = natural.within((aw, ah));
+        let scaled = |k: f32| (nw * k, nh * k);
+        let (mut w, mut h) = match nth(self.size, i) {
+            None => (nw, nh),
+            Some(BgSize::Cover) => scaled((aw / nw).max(ah / nh)),
+            Some(BgSize::Contain) => scaled((aw / nw).min(ah / nh)),
+            Some(BgSize::Size(w, h)) => {
+                let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+                match (get(&w, aw), get(&h, ah)) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, natural.ratio.map_or(nh, |r| w / r)),
+                    (None, Some(h)) => (natural.ratio.map_or(nw, |r| h * r), h),
+                    (None, None) => (nw, nh),
+                }
+            }
+        };
+        if !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let (rx, ry) = nth(self.repeat, i).unwrap_or((Repeat::Repeat, Repeat::Repeat));
+        // `round` dopasowuje rozmiar tak, by zmieściła się całkowita liczba powtórzeń.
+        let round = |size: f32, base: f32| base / (base / size).round().max(1.0);
+        let auto = |x: bool| match nth(self.size, i) {
+            None => true,
+            Some(BgSize::Size(w, h)) => if x { w == Size::Auto } else { h == Size::Auto },
+            _ => false,
+        };
+        if rx == Repeat::Round {
+            let new = round(w, aw);
+            if auto(false) && ry != Repeat::Round {
+                h *= new / w;
+            }
+            w = new;
+        }
+        if ry == Repeat::Round {
+            let new = round(h, ah);
+            if auto(true) && rx != Repeat::Round {
+                w *= new / h;
+            }
+            h = new;
+        }
+        let (px, py) = nth(self.position, i).unwrap_or((Len::ZERO, Len::ZERO));
+        // Początek, powtarzanie i odstęp na jednej osi. `space` rozkłada wolne miejsce między powtórzenia.
+        let axis = |how: Repeat, at: &Len, size: f32, base: f32| {
+            let n = (base / size).floor();
+            match how {
+                Repeat::Space if n >= 2.0 => (0.0, true, (base - n * size) / (n - 1.0)),
+                Repeat::Space | Repeat::No => (at.resolve(base - size), false, 0.0),
+                _ => (at.resolve(base - size), true, 0.0),
+            }
+        };
+        let ((x, repeat_x, gap_x), (y, repeat_y, gap_y)) = (axis(rx, &px, w, aw), axis(ry, &py, h, ah));
+        let tile = Rect::new(area.x0 + x, area.y0 + y, w, h);
+        let tiling = Tiling { repeat: (repeat_x, repeat_y), gap: (gap_x, gap_y), fixed: false, view: None };
+        Some((tile, tiling))
+    }
 }
 
 /// Wartość dla warstwy `i`. Za krótka lista zaczyna się od nowa.
-fn nth<T: Clone>(l: &style::List<T>, i: usize) -> Option<T> {
+pub fn nth<T: Clone>(l: &style::List<T>, i: usize) -> Option<T> {
     l.as_ref().map(|l| l[i % l.len()].clone())
 }
 
@@ -240,7 +360,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         images,
         replaced,
         defs,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], barless: false, start: (0.0, 0.0), targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
         outer_line: HashMap::new(),
@@ -291,6 +411,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
     // `overflow` strony pochodzi z `<html>`, a gdy ten go nie ustawia, z `<body>`.
     b.page = [root].into_iter().chain(body).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
+    b.list.barless = tree.boxes[root].style.rare.scrollbar == Scrollbar::None;
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
     b.prepare(root, (0, 0, 0), None, false, Rect::default(), NONE);
     b.context(root);
@@ -408,11 +529,9 @@ impl<'a> Builder<'a> {
             Position::Sticky => self.sticky(id, flow, area),
             _ => flow,
         };
-        let clip = match s.clip.filter(|_| !plain && matches!(s.position, Position::Absolute | Position::Fixed)) {
-            Some([t, r, bottom, l]) => {
-                let rect = Rect { x0: b.x + l.unwrap_or(-1e6), y0: b.y + t.unwrap_or(-1e6), x1: b.x + r.unwrap_or(1e6), y1: b.y + bottom.unwrap_or(1e6) };
-                self.list.clip(rect.into(), clip, Motion::None)
-            }
+        // Element z własną grupą przycina się razem z nią, bo grupa może być przekształcona.
+        let clip = match clip_rect(s, &Rect::new(b.x, b.y, b.w, b.h)).filter(|_| !plain && absolute(s) && !self.layer(id)) {
+            Some(rect) => self.list.clip(rect.into(), clip, Motion::None),
             None => clip,
         };
         self.clip_of[id] = if plain || !pieces.is_empty() { clip } else { self.slice(clip, port) };
@@ -646,6 +765,9 @@ impl<'a> Builder<'a> {
 
     /// Suwaki przewijanego pudełka, malowane po jego treści. Ich położenie ustala `List::settle`.
     fn thumbs(&mut self, id: Id) {
+        if self.tree.boxes[id].style.rare.scrollbar == Scrollbar::None {
+            return;
+        }
         let clip = if self.layer(id) && id != self.tree.root { 0 } else { self.clip_of[id] };
         let found = self.list.clips.iter().position(|c| matches!(&c.motion, Motion::Scroll(s) if s.id == id));
         let Some(i) = found else { return };
@@ -1069,51 +1191,13 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Kształt z `clip-path` we współrzędnych strony. `area` podaje pudełka elementu.
+    /// Kształt z `clip-path` albo `clip` we współrzędnych strony. `area` podaje pudełka elementu.
     fn clip_path(&self, s: &Style, area: impl Fn(RefBox) -> Shape) -> Option<(Path, bool)> {
-        let Some(ClipPath::Shape(figure, which)) = s.rare.clip_path.as_deref() else { return None };
-        let base = area(*which);
-        let r = base.rect;
-        let (w, h) = (r.w(), r.h());
-        Some(match figure {
-            None => (base.path(), false),
-            Some(Figure::Inset([t, right, b, l], radii)) => {
-                let rect = Rect { x0: r.x0 + l.resolve(w), y0: r.y0 + t.resolve(h), x1: r.x1 - right.resolve(w), y1: r.y1 - b.resolve(h) };
-                let radii = radii.clone().map(|(x, y)| (x.resolve(w).max(0.0), y.resolve(h).max(0.0)));
-                (if rect.is_empty() { Path::default() } else { Shape { rect, radii }.normalize().path() }, false)
-            }
-            Some(Figure::Ellipse { circle, rx, ry, at }) => {
-                let (cx, cy) = (at.0.resolve(w), at.1.resolve(h));
-                let (x, y) = ((cx.abs(), (w - cx).abs()), (cy.abs(), (h - cy).abs()));
-                let one = |v: &Radius, side: (f32, f32), base: f32| match v {
-                    Radius::Closest => side.0.min(side.1),
-                    Radius::Farthest => side.0.max(side.1),
-                    Radius::Len(l) => l.resolve(base),
-                };
-                let (rx, ry) = if *circle {
-                    // Procent promienia koła liczy się od znormalizowanej przekątnej.
-                    let r = one(rx, (x.0.min(y.0).min(x.1).min(y.1), x.0.max(y.0).max(x.1).max(y.1)), w.hypot(h) / std::f32::consts::SQRT_2);
-                    (r, r)
-                } else {
-                    (one(rx, x, w), one(ry, y, h))
-                };
-                (Path::ellipse(r.x0 + cx, r.y0 + cy, rx, ry), false)
-            }
-            Some(Figure::Polygon { even_odd, points }) => {
-                let mut path = Path::default();
-                for (i, (x, y)) in points.iter().enumerate() {
-                    let p = (r.x0 + x.resolve(w), r.y0 + y.resolve(h));
-                    if i == 0 { path.move_to(p) } else { path.line_to(p) }
-                }
-                path.close();
-                (path, *even_odd)
-            }
-            Some(Figure::Path { even_odd, steps }) => {
-                let mut path = Path::default();
-                path.extend(&path_data(&data(steps, (w, h))), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
-                (path, *even_odd)
-            }
-        })
+        match s.rare.clip_path.as_deref() {
+            Some(ClipPath::Shape(figure, which)) => Some(figure_path(figure, area(*which))),
+            None if absolute(s) => clip_rect(s, &area(RefBox::Border).rect).map(|r| (Shape::from(r).path(), false)),
+            _ => None,
+        }
     }
 
     /// Fragmenty tekstu elementu. Dla śródliniowego `lines` wskazuje pudełko z wierszami.
@@ -1681,62 +1765,9 @@ impl<'a> Builder<'a> {
         };
         let fixed = nth(tiles.fixed, i).unwrap_or(false);
         let area = if fixed { Rect::new(0.0, 0.0, self.tree.viewport.0, self.tree.viewport.1) } else { area };
-        let (aw, ah) = (area.w(), area.h());
         let natural = picture.as_ref().map(Picture::natural).unwrap_or_default();
-        let (nw, nh) = natural.within((aw, ah));
-        let scaled = |k: f32| (nw * k, nh * k);
-        let (mut w, mut h) = match nth(tiles.size, i) {
-            None => (nw, nh),
-            Some(BgSize::Cover) => scaled((aw / nw).max(ah / nh)),
-            Some(BgSize::Contain) => scaled((aw / nw).min(ah / nh)),
-            Some(BgSize::Size(w, h)) => {
-                let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
-                match (get(&w, aw), get(&h, ah)) {
-                    (Some(w), Some(h)) => (w, h),
-                    (Some(w), None) => (w, natural.ratio.map_or(nh, |r| w / r)),
-                    (None, Some(h)) => (natural.ratio.map_or(nw, |r| h * r), h),
-                    (None, None) => (nw, nh),
-                }
-            }
-        };
-        if !(w > 0.0 && h > 0.0) {
-            return;
-        }
-        let (rx, ry) = nth(tiles.repeat, i).unwrap_or((Repeat::Repeat, Repeat::Repeat));
-        // `round` dopasowuje rozmiar tak, by zmieściła się całkowita liczba powtórzeń.
-        let round = |size: f32, base: f32| base / (base / size).round().max(1.0);
-        let auto = |x: bool| match nth(tiles.size, i) {
-            None => true,
-            Some(BgSize::Size(w, h)) => if x { w == Size::Auto } else { h == Size::Auto },
-            _ => false,
-        };
-        if rx == Repeat::Round {
-            let new = round(w, aw);
-            if auto(false) && ry != Repeat::Round {
-                h *= new / w;
-            }
-            w = new;
-        }
-        if ry == Repeat::Round {
-            let new = round(h, ah);
-            if auto(true) && rx != Repeat::Round {
-                w *= new / h;
-            }
-            h = new;
-        }
-        let (px, py) = nth(tiles.position, i).unwrap_or((Len::ZERO, Len::ZERO));
-        // Początek, powtarzanie i odstęp na jednej osi. `space` rozkłada wolne miejsce między powtórzenia.
-        let axis = |how: Repeat, at: &Len, size: f32, base: f32| {
-            let n = (base / size).floor();
-            match how {
-                Repeat::Space if n >= 2.0 => (0.0, true, (base - n * size) / (n - 1.0)),
-                Repeat::Space | Repeat::No => (at.resolve(base - size), false, 0.0),
-                _ => (at.resolve(base - size), true, 0.0),
-            }
-        };
-        let ((x, repeat_x, gap_x), (y, repeat_y, gap_y)) = (axis(rx, &px, w, aw), axis(ry, &py, h, ah));
-        let tile = Rect::new(area.x0 + x, area.y0 + y, w, h);
-        let tiling = Tiling { repeat: (repeat_x, repeat_y), gap: (gap_x, gap_y), fixed, view: None };
+        let Some((tile, tiling)) = tiles.place(i, &natural, &area) else { return };
+        let tiling = Tiling { fixed, ..tiling };
         let draw = match (picture, image) {
             (Some(picture), _) => Draw::Image { shape, tile, tiling, picture },
             (None, Image::Gradient(g)) => Draw::Gradient { shape, tile, tiling, gradient: g.clone(), current },

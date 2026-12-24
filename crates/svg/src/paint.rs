@@ -1,9 +1,12 @@
 //! Wypełnienia, obrysy, gradienty, wzory, przycinanie i maski.
 
 use crate::{Builder, Cx, Mode, clip_to, fit, is, number, percent_base, view_box};
-use rf_css::{Color, Paint, Style, style, style::ClipPath};
+use rf_css::{
+    Color, Paint, Style, style,
+    style::{ClipPath, Composite, RefBox},
+};
 use rf_dom::NodeId;
-use rf_render::{Fill, IDENTITY, Matrix, Node, Path, Picture, Ramp, RampKind, Rect, Scene, Spread, Stroke, effects, invert, mul};
+use rf_render::{Fill, IDENTITY, Matrix, Node, Path, Picture, Ramp, RampKind, Rect, Scene, Spread, Stroke, Tiles, effects, figure_path, invert, mul, nth};
 use std::{rc::Rc, sync::Arc};
 
 /// Kształt maski: liczy się tylko jego pokrycie.
@@ -45,6 +48,10 @@ impl<'a> Builder<'a> {
     /// Maluje ścieżkę: wypełnienie i obrys w kolejności z `paint-order`. `total` to `pathLength`.
     pub(crate) fn paint(&mut self, path: Path, style: &Rc<Style>, cx: &Cx, total: Option<f32>, out: &mut Vec<Node>) {
         let r = &style.rare;
+        if cx.mode == Mode::Outline {
+            let area = path.bounds(&IDENTITY).unwrap_or_default().grow([half_stroke(style, cx); 4]);
+            return out.push(white(Path::rect(area.x0, area.y0, area.w(), area.h(), 0.0, 0.0), cx.matrix, false));
+        }
         if cx.mode == Mode::Measure || cx.mode == Mode::Clip && style.visible {
             return out.push(white(path, cx.matrix, r.clip_even_odd));
         }
@@ -232,14 +239,14 @@ impl<'a> Builder<'a> {
         let r = &style.rare;
         let opacity = if cx.mode == Mode::Paint { style.opacity } else { 1.0 };
         let filtered = own.filter(|_| cx.mode == Mode::Paint && r.filter.is_some());
-        if cx.mode == Mode::Measure {
+        if matches!(cx.mode, Mode::Measure | Mode::Outline) {
             return out.extend(nodes);
         }
         if opacity <= 0.0 || nodes.is_empty() && filtered.is_none() {
             return;
         }
         if let Some((n, tag)) = filtered {
-            let area = self.measure(n, tag, style, cx);
+            let area = self.measure(n, tag, style, cx, false);
             // Kształt bez rozmiaru się nie rysuje, za to pusta grupa ma filtr jak każdy inny element.
             if area.is_none() && !matches!(tag, "g" | "a" | "svg" | "switch" | "use") {
                 return;
@@ -249,27 +256,25 @@ impl<'a> Builder<'a> {
                 nodes = vec![Node::Filter { nodes, effects, matrix: cx.matrix }];
             }
         }
-        let mask = r.mask_image.iter().flat_map(|l| l.iter()).find_map(|i| if let style::Image::Url(u) = i { u.strip_prefix('#') } else { None });
-        // Odwołanie donikąd nic nie zmienia, za to pusty `<clipPath>` ukrywa wszystko.
-        let clip = r.clip_path.as_ref().and_then(|c| if let ClipPath::Url(id) = &**c { self.target(id, "clipPath") } else { None });
-        let mask = mask.filter(|_| cx.mode == Mode::Paint).and_then(|id| self.target(id, "mask"));
-        if clip.is_some() || mask.is_some() {
-            let area = match own {
-                Some((n, tag)) => self.measure(n, tag, style, cx),
-                None => invert(&cx.matrix).and_then(|m| bounds(&nodes, &m)),
-            }
-            .unwrap_or_default();
-            if let Some(c) = clip {
+        let shape = match r.clip_path.as_deref() {
+            None => None,
+            // Odwołanie donikąd nic nie zmienia, za to pusty `<clipPath>` ukrywa wszystko.
+            Some(ClipPath::Url(id)) => self.target(id, "clipPath").map(|c| {
+                let area = self.ref_box(RefBox::Fill, own, style, &nodes, cx);
                 let mut shapes = Vec::new();
                 self.guarded(c, |this| this.clip_shapes(c, &area, cx, &mut shapes));
-                nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some((shapes, false)) }];
+                shapes
+            }),
+            Some(ClipPath::Shape(figure, which)) => {
+                let (path, even_odd) = figure_path(figure, self.ref_box(*which, own, style, &nodes, cx).into());
+                Some(vec![white(path, cx.matrix, even_odd)])
             }
-            if let Some(m) = mask {
-                let alpha = self.own_style(m).rare.mask_alpha;
-                let mut content = Vec::new();
-                self.guarded(m, |this| this.mask_content(m, &area, cx, &mut content));
-                nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some((content, !alpha)) }];
-            }
+        };
+        if let Some(shapes) = shape {
+            nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some((shapes, false)) }];
+        }
+        if cx.mode == Mode::Paint && r.mask_image.is_some() && let Some(mask) = self.masks(own, style, &nodes, cx) {
+            nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some(mask) }];
         }
         if opacity < 1.0 {
             match nodes.as_mut_slice() {
@@ -281,6 +286,108 @@ impl<'a> Builder<'a> {
             }
         }
         out.extend(nodes);
+    }
+
+    /// Pudełko, od którego liczą się miary przycinania i maski. Bez elementu jest nim prostokąt wokół węzłów.
+    fn ref_box(&mut self, which: RefBox, own: Option<(NodeId, &str)>, style: &Rc<Style>, nodes: &[Node], cx: &Cx) -> Rect {
+        let outer = match which {
+            RefBox::View => return Rect::new(0.0, 0.0, cx.size.0, cx.size.1),
+            RefBox::Fill | RefBox::Content | RefBox::Padding => false,
+            RefBox::Stroke | RefBox::Border | RefBox::Margin => true,
+        };
+        match own {
+            Some((n, tag)) => self.measure(n, tag, style, cx, outer),
+            None => invert(&cx.matrix).and_then(|m| bounds(nodes, &m)),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Wszystkie warstwy maski złożone w jedną i czy liczy się jej jasność. `None`, gdy żadna nie działa.
+    fn masks(&mut self, own: Option<(NodeId, &str)>, style: &Rc<Style>, nodes: &[Node], cx: &Cx) -> Option<(Vec<Node>, bool)> {
+        let r = &style.rare;
+        let mut total: Option<(Vec<Node>, bool)> = None;
+        for (i, image) in r.mask_image.iter().flat_map(|l| l.iter()).enumerate().collect::<Vec<_>>().into_iter().rev() {
+            let mode = nth(&r.mask_mode, i).flatten();
+            let (layer, luminance) = match image {
+                style::Image::None => continue,
+                style::Image::Url(u) if u.starts_with('#') => {
+                    let Some(m) = self.target(u, "mask") else { continue };
+                    let area = self.ref_box(RefBox::Fill, own, style, nodes, cx);
+                    let mut content = Vec::new();
+                    self.guarded(m, |this| this.mask_content(m, &area, cx, &mut content));
+                    (content, mode.unwrap_or(!self.own_style(m).rare.mask_alpha))
+                }
+                _ => {
+                    let origin = self.ref_box(nth(&r.mask_origin, i).unwrap_or(RefBox::Border), own, style, nodes, cx);
+                    let whole = self.ref_box(RefBox::Border, own, style, nodes, cx);
+                    let clip = nth(&r.mask_clip, i).unwrap_or(Some(RefBox::Border)).map(|c| self.ref_box(c, own, style, nodes, cx));
+                    (self.mask_tiles(style, i, image, &origin, &clip.unwrap_or(whole), clip.is_some(), cx), mode.unwrap_or(false))
+                }
+            };
+            total = Some(match total {
+                None => (layer, luminance),
+                Some(below) => {
+                    // Warstwy łączą się alfą, więc jasność trzeba na nią najpierw zamienić.
+                    let alpha = |(nodes, luminance): (Vec<Node>, bool)| {
+                        if !luminance {
+                            return nodes;
+                        }
+                        let all = white(Path::rect(-1e5, -1e5, 2e5, 2e5, 0.0, 0.0), IDENTITY, false);
+                        vec![Node::Group { nodes: vec![all], opacity: 1.0, mask: Some((nodes, true)) }]
+                    };
+                    let (mut below, layer) = (alpha(below), alpha((layer, luminance)));
+                    if nth(&r.mask_composite, i) == Some(Composite::Intersect) {
+                        (vec![Node::Group { nodes: layer, opacity: 1.0, mask: Some((below, false)) }], false)
+                    } else {
+                        below.extend(layer);
+                        (below, false)
+                    }
+                }
+            });
+        }
+        total
+    }
+
+    /// Warstwa maski z obrazu albo gradientu ułożonego w `origin`, widoczna w obszarze `area`.
+    #[allow(clippy::too_many_arguments)]
+    fn mask_tiles(&mut self, style: &Style, i: usize, image: &style::Image, origin: &Rect, area: &Rect, cut: bool, cx: &Cx) -> Vec<Node> {
+        /// Drobniejszy wzór i tak zlewa się w jedną barwę.
+        const MANY: f32 = 2000.0;
+        let r = &style.rare;
+        let picture = if let style::Image::Url(u) = image { (self.images)(u) } else { None };
+        if picture.is_none() && matches!(image, style::Image::Url(_)) {
+            return vec![];
+        }
+        let natural = picture.as_ref().map(Picture::natural).unwrap_or_default();
+        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, fixed: &None };
+        let Some((tile, tiling)) = tiles.place(i, &natural, origin) else { return vec![] };
+        // Numery powtórzeń, które zachodzą na widoczny obszar.
+        let span = |on: bool, start: f32, step: f32, from: f32, to: f32| if on { (((from - start) / step).floor(), ((to - start) / step).ceil()) } else { (0.0, 1.0) };
+        let (step_x, step_y) = (tile.w() + tiling.gap.0, tile.h() + tiling.gap.1);
+        let (xs, ys) = (span(tiling.repeat.0, tile.x0, step_x, area.x0, area.x1), span(tiling.repeat.1, tile.y0, step_y, area.y0, area.y1));
+        if (xs.1 - xs.0) * (ys.1 - ys.0) > MANY {
+            return vec![];
+        }
+        let ramp = if let style::Image::Gradient(g) = image { Some(Arc::new(Ramp::new(g, style.color, tile.w(), tile.h(), 1.0))) } else { None };
+        let mut out = Vec::new();
+        for y in ys.0 as i32..ys.1 as i32 {
+            for x in xs.0 as i32..xs.1 as i32 {
+                let matrix = mul(&cx.matrix, &[1.0, 0.0, 0.0, 1.0, tile.x0 + x as f32 * step_x, tile.y0 + y as f32 * step_y]);
+                out.push(match (&picture, &ramp) {
+                    (Some(p), _) => Node::Image { picture: p.clone(), size: (tile.w(), tile.h()), matrix },
+                    (None, Some(ramp)) => {
+                        let path = Path::rect(0.0, 0.0, tile.w(), tile.h(), 0.0, 0.0);
+                        Node::Path { path, matrix, even_odd: false, crisp: false, stroke: None, fill: Fill::Ramp(ramp.clone(), 1.0, IDENTITY) }
+                    }
+                    _ => continue,
+                });
+            }
+        }
+        self.budget = self.budget.saturating_sub(out.len());
+        let place = mul(&cx.matrix, &[1.0, 0.0, 0.0, 1.0, area.x0, area.y0]);
+        let mut shown = Vec::new();
+        clip_to(out, (area.w(), area.h()), place, cut, &mut shown);
+        shown
     }
 
     pub(crate) fn clip_shapes(&mut self, c: NodeId, area: &Rect, cx: &Cx, out: &mut Vec<Node>) {

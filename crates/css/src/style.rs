@@ -106,6 +106,7 @@ keywords! {
         Luminosity = "luminosity", PlusLighter = "plus-lighter",
     }
     BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text" }
+    Scrollbar { Auto = "auto", Thin = "thin", None = "none" }
     // Pudełka z `clip-path` i masek. Trzy ostatnie różnią się od pozostałych tylko w SVG.
     RefBox {
         Border = "border-box", Padding = "padding-box", Content = "content-box", Margin = "margin-box",
@@ -805,6 +806,7 @@ properties! { Rare, RARE
         clip_path: Option<Rc<ClipPath>> = None, "clip-path";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
+        scrollbar: Scrollbar = Scrollbar::Auto, "scrollbar-width";
         flood_color: Paint = Paint::Color(Color::BLACK), "flood-color";
         flood_opacity: f32 = 1.0, "flood-opacity";
         lighting_color: Paint = Paint::Color(Color::WHITE), "lighting-color";
@@ -1983,6 +1985,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "clip-path" => set!(clip_path = clip_path(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
         "stop-opacity" => set!(stop_opacity = alpha(c)),
+        "scrollbar-width" => set!(scrollbar = kw!(Scrollbar, c)),
         "flood-color" => set!(flood_color = color::parse(c)),
         "flood-opacity" => set!(flood_opacity = alpha(c)),
         "lighting-color" => set!(lighting_color = color::parse(c)),
@@ -2772,6 +2775,12 @@ fn image(c: &mut Cur) -> Option<Image> {
         if name == "image-set" {
             return image_set(a);
         }
+        // `image(kolor)` to gradient z jednej barwy.
+        if name == "image" {
+            let color = color::parse(&mut a).filter(|_| a.done())?;
+            let stop = |at| (Some(color), Some(Len::pct(at)));
+            return Some(Image::Gradient(Rc::new(Gradient { kind: GradientKind::Linear(0.0), stops: vec![stop(0.0), stop(1.0)], repeating: false })));
+        }
         let (repeating, name) = name.strip_prefix("repeating-").map_or((false, name), |n| (true, n));
         gradient(name, repeating, &mut a).map(|g| Image::Gradient(Rc::new(g)))
     })
@@ -3334,9 +3343,15 @@ fn quotes(c: &mut Cur) -> Option<Option<Rc<[(Rc<str>, Rc<str>)]>>> {
 fn clip_rect(c: &mut Cur) -> Option<[Option<f32>; 4]> {
     let (name, mut a) = c.function()?;
     let mut out = [None; 4];
+    // Starsza składnia nie ma przecinków, ale nie można jej mieszać z nową.
+    let mut commas = false;
     for (i, side) in out.iter_mut().enumerate() {
         if i > 0 {
-            a.comma(); // Starsza składnia nie ma przecinków.
+            let comma = a.comma();
+            if i > 1 && comma != commas {
+                return None;
+            }
+            commas = comma;
         }
         *side = if a.keyword("auto") { None } else { Some(a.px()?) };
     }

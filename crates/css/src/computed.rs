@@ -467,6 +467,7 @@ impl Style {
             "stroke-opacity" => number(s.rare.stroke_opacity),
             "stop-color" => color(s.rare.stop_color),
             "stop-opacity" => number(s.rare.stop_opacity),
+            "scrollbar-width" => word(Scrollbar::TABLE, s.rare.scrollbar),
             "flood-color" => color(s.rare.flood_color),
             "flood-opacity" => number(s.rare.flood_opacity),
             "lighting-color" => color(s.rare.lighting_color),

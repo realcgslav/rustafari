@@ -8,7 +8,7 @@ use std::{cell::RefCell, rc::Rc};
 thread_local!(static FONTS: Rc<Fonts> = Rc::new(Fonts::system()));
 
 fn image(source: &str, images: rf_svg::Images) -> Option<Scene> {
-    rf_svg::image(source, &FONTS.with(Rc::clone), images)
+    rf_svg::image(source, None, &FONTS.with(Rc::clone), images)
 }
 
 fn draw(body: &str) -> Scene {

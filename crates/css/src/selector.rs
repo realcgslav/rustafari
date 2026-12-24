@@ -79,6 +79,8 @@ pub enum Simple {
     Hover,
     Active,
     Focus,
+    /// Element, na który wskazuje adres.
+    Target,
     FocusVisible,
     FocusWithin,
     Checked,
@@ -240,6 +242,8 @@ pub struct State {
     pub focus_visible: bool,
     /// Element, na którym wywołano `querySelector`.
     pub scope: Option<NodeId>,
+    /// Element, na który wskazuje część adresu po `#`.
+    pub target: Option<NodeId>,
 }
 
 /// Nazwa, od której zależy selektor.
@@ -529,6 +533,7 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "hover" => Some(Simple::Hover),
             "active" => Some(Simple::Active),
             "focus" => Some(Simple::Focus),
+            "target" => Some(Simple::Target),
             "focus-visible" | "-moz-focusring" => Some(Simple::FocusVisible),
             "focus-within" => Some(Simple::FocusWithin),
             "checked" => Some(Simple::Checked),
@@ -551,7 +556,7 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "popover-open" => like("[data-rf-popover-open]"),
             "heading" => like("h1,h2,h3,h4,h5,h6"),
             // Poprawne pseudoklasy stanów, w których strona nigdy u nas nie jest.
-            "visited" | "target" | "fullscreen" | "user-invalid" | "user-valid" | "in-range" | "out-of-range" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "paused" | "playing" => {
+            "visited" | "fullscreen" | "user-invalid" | "user-valid" | "in-range" | "out-of-range" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "paused" | "playing" => {
                 Some(Simple::Never)
             }
             _ => None,
@@ -910,6 +915,7 @@ impl Simple {
             Simple::Hover => contains(doc, n, state.hover),
             Simple::Active => contains(doc, n, state.active),
             Simple::Focus => state.focus == Some(n),
+            Simple::Target => state.target == Some(n),
             Simple::FocusVisible => state.focus_visible && state.focus == Some(n),
             Simple::FocusWithin => contains(doc, n, state.focus),
             Simple::Checked => is(&["input", "option"]) && doc.is_checked(n),

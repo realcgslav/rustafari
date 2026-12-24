@@ -61,6 +61,8 @@ enum Mode {
     Clip,
     /// Do zmierzenia elementu potrzebne są też kształty, których nie widać.
     Measure,
+    /// Jak `Measure`, ale razem z obrysem.
+    Outline,
 }
 
 /// `viewBox` elementu. Pusty lub ujemny jest niepoprawny.
@@ -138,7 +140,8 @@ fn entities(source: &str) -> Cow<'_, str> {
 }
 
 /// Obraz z pliku SVG. Nie wykonuje skryptów i niczego nie pobiera: `images` dostaje tylko adresy `data:`.
-pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
+/// `fragment` to część adresu po `#`: element w stanie `:target` albo `<view>`, który wyznacza widoczny wycinek.
+pub fn image(source: &str, fragment: Option<&str>, fonts: &Fonts, images: Images) -> Option<Scene> {
     let mut doc = rf_html::parse(&entities(source));
     doc.quirks = Quirks::No;
     let svg = doc.descendants(NodeId::ROOT).find(|&n| is(&doc, n, "svg"))?;
@@ -151,7 +154,8 @@ pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
     let size = natural.within((300.0, 150.0));
     let sheets = doc.descendants(svg).filter(|&n| is(&doc, n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(sheets, size, doc.quirks);
-    let state = State::default();
+    let target = fragment.and_then(|f| doc.descendants(svg).find(|&n| doc.attr_named(n, Name::ID) == Some(f)));
+    let state = State { target, ..State::default() };
     let local = |url: &str| if url.trim_start().starts_with("data:") { images(url) } else { None };
     let style = cascade.style(&doc, svg, None, &state);
     let mut builder = Builder::new(&doc, &mut cascade, &state, fonts, &local);
@@ -160,6 +164,9 @@ pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
     let effects = effects(&style.rare.filter, style.color, |u, tainted| builder.program_for(u, &area, size, tainted));
     if let Some(matrix) = invert(&scene.matrix(size.0, size.1)).filter(|_| !effects.is_empty()) {
         scene.nodes = vec![Node::Filter { nodes: std::mem::take(&mut scene.nodes), effects, matrix }];
+    }
+    if let Some(v) = target.filter(|&n| is(&doc, n, "view")) {
+        (scene.view, scene.fit) = (view_box(&doc, v).or(scene.view), fit(&doc, v));
     }
     if scene.view.is_none() {
         // Bez `viewBox` obraz rozciąga się jak zwykłe piksele, bez zachowania proporcji.
@@ -321,19 +328,18 @@ impl<'a> Builder<'a> {
         }
         let mut area = Rect::new(0.0, 0.0, cx.size.0, cx.size.1);
         if style.rare.transform_box != TransformBox::View {
-            area = self.measure(n, tag, style, cx).unwrap_or_default();
-            if matches!(style.rare.transform_box, TransformBox::Stroke | TransformBox::Border) {
-                area = area.grow([paint::half_stroke(style, cx); 4]);
-            }
+            let outer = matches!(style.rare.transform_box, TransformBox::Stroke | TransformBox::Border);
+            area = self.measure(n, tag, style, cx, outer).unwrap_or_default();
         }
         let m = if style.transformed() { flat(style, &area) } else { number::transform(attr?) };
         Some(about(origin(style, &area).unwrap_or((area.x0, area.y0)), &m))
     }
 
-    /// Prostokąt otaczający element w jego własnym układzie, bez obrysu. `None`, gdy nie ma w nim żadnego kształtu.
-    pub(crate) fn measure(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx) -> Option<Rect> {
+    /// Prostokąt otaczający element w jego własnym układzie, z obrysem albo bez niego. `None`, gdy nie ma w nim żadnego kształtu.
+    pub(crate) fn measure(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx, outer: bool) -> Option<Rect> {
         let mut nodes = Vec::new();
-        self.content(n, tag, style, &Cx { matrix: IDENTITY, mode: Mode::Measure, ..*cx }, &mut nodes);
+        let mode = if outer { Mode::Outline } else { Mode::Measure };
+        self.content(n, tag, style, &Cx { matrix: IDENTITY, mode, ..*cx }, &mut nodes);
         paint::bounds(&nodes, &IDENTITY)
     }
 

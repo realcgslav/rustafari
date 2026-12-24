@@ -603,7 +603,8 @@ impl Page {
 
     fn recompute(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         for (url, source) in std::mem::take(&mut self.sources) {
-            let picture = rf_svg::image(&source, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
+            let fragment = url.split_once('#').map(|(_, f)| f);
+            let picture = rf_svg::image(&source, fragment, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
             self.arrived(url, picture);
         }
         let own = self.own(fonts);
@@ -880,6 +881,9 @@ impl Page {
 
     /// Suwaki okna: położenie w oknie strony dla osi poziomej i pionowej.
     pub(crate) fn bars(&self) -> [Option<Rect>; 2] {
+        if self.view.as_ref().is_some_and(|v| v.1.barless) {
+            return [None; 2];
+        }
         let ([x, y], s) = (self.window_room(), self.size);
         let x = wide(x).then(|| thumb(self.scroll.0, s.0, x)).map(|(a, l)| Rect::new(a, s.1 - 8.0, l, 5.0));
         let y = wide(y).then(|| thumb(self.scroll.1, s.1, y)).map(|(a, l)| Rect::new(s.0 - 8.0, a, 5.0, l));
@@ -981,7 +985,7 @@ fn assumed_cors(doc: &Document, nodes: Option<&HashMap<NodeId, f32>>) -> bool {
 fn nested(url: &str, fonts: &Fonts) -> Option<Picture> {
     Some(match embedded(url)? {
         Raw::Photo(p) => Picture::Photo(p),
-        Raw::Svg(s) => Picture::Scene(Rc::new(rf_svg::image(&s, fonts, &|_| None)?)),
+        Raw::Svg(s) => Picture::Scene(Rc::new(rf_svg::image(&s, None, fonts, &|_| None)?)),
     })
 }
 
