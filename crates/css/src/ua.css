@@ -73,6 +73,8 @@ fieldset { margin-inline: 2px; border: 2px groove #efefef; min-width: min-conten
 legend { padding-inline: 2px }
 img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }
 iframe { border: 2px inset }
+img, video, canvas, iframe, embed, object { overflow: clip }
+img, video, canvas, iframe, svg, embed, object { overflow-clip-margin: content-box }
 svg { overflow: hidden }
 /* Kontrolki. Wymiary i kolory zmierzone w Chrome. `-rf-native-*` działa, dopóki strona nie zmieni tła ani ramki, a `-rf-styled-*` potem. */
 input, select, button, textarea, ::file-selector-button {

@@ -14,11 +14,13 @@ pub struct Clip {
     pub motion: Motion,
     /// Przesunięcie treści razem z przesunięciami wszystkich obszarów powyżej.
     pub total: (f32, f32),
+    /// Pudełko podzielone między kolumny: przycinają jego części, a `shape` pokazuje je w całości.
+    pub sliced: bool,
 }
 
 impl Default for Clip {
     fn default() -> Self {
-        Clip { shape: Rect::ALL.into(), parent: 0, motion: Motion::None, total: (0.0, 0.0) }
+        Clip { shape: Rect::ALL.into(), parent: 0, motion: Motion::None, total: (0.0, 0.0), sliced: false }
     }
 }
 
@@ -104,7 +106,7 @@ pub fn wide(room: (f32, f32)) -> bool {
 
 impl List {
     pub(crate) fn clip(&mut self, shape: Shape, parent: u32, motion: Motion) -> u32 {
-        self.clips.push(Clip { shape, parent, motion, total: (0.0, 0.0) });
+        self.clips.push(Clip { shape, parent, motion, total: (0.0, 0.0), sliced: false });
         self.clips.len() as u32 - 1
     }
 
@@ -117,18 +119,34 @@ impl List {
     }
 
     /// Powiększa przewijaną treść tak, by objęła prostokąt.
-    pub(crate) fn extend(&mut self, mut clip: u32, r: Rect) {
-        let far = |(x, y): (f32, f32), back: (bool, bool)| (if back.0 { x.min(r.x0) } else { x.max(r.x1) }, if back.1 { y.min(r.y0) } else { y.max(r.y1) });
+    /// Oddaje część, która sięga poza wszystkie obszary, aż do zera.
+    pub(crate) fn extend(&mut self, mut clip: u32, mut r: Rect) -> Option<Rect> {
+        let far = |r: &Rect, (x, y): (f32, f32), back: (bool, bool)| (if back.0 { x.min(r.x0) } else { x.max(r.x1) }, if back.1 { y.min(r.y0) } else { y.max(r.y1) });
         while clip != 0 {
             let c = &mut self.clips[clip as usize];
             match &mut c.motion {
                 Motion::Sticky(_) | Motion::Follow(_) => clip = c.parent,
-                Motion::Scroll(s) => return s.content = far(s.content, s.back),
-                Motion::None => return,
+                Motion::Scroll(s) => {
+                    s.content = far(&r, s.content, s.back);
+                    return None;
+                }
+                Motion::None => {
+                    // Za przycięciem nic już nie zajmuje miejsca, ale samo może sięgać poza pudełko (`overflow-clip-margin`).
+                    r = r.and(&c.shape.rect);
+                    if r.is_empty() || c.sliced {
+                        return None;
+                    }
+                    clip = c.parent;
+                }
             }
         }
+        Some(r)
+    }
+
+    /// Powiększa treść całej strony.
+    pub(crate) fn widen(&mut self, r: &Rect) {
         (self.width, self.height) = (self.width.max(r.x1), self.height.max(r.y1));
-        self.start = far(self.start, (true, true));
+        self.start = (self.start.0.min(r.x0), self.start.1.min(r.y0));
     }
 
     /// Najmniejsze i największe przesunięcie obszaru w poziomie i w pionie.

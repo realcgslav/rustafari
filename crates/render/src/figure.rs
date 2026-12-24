@@ -11,7 +11,7 @@ use crate::{
 use rf_css::{
     Len, Style,
     figure::data,
-    style::{BgBox, ClipPath, Figure, Outside, Radius},
+    style::{BgBox, ClipPath, Figure, Outside, Overflow, Radius},
 };
 use rf_layout::{Edges, Outlined};
 
@@ -111,13 +111,37 @@ pub fn outline(s: &Style, b: &Outlined, images: Images) -> Option<Vec<[f32; 4]>>
     Some(out)
 }
 
+/// Dokąd widać treść z `overflow: clip`. W osi, która nie przycina, bez granic.
+pub(crate) fn clip_shape(s: &Style, area: impl Fn(BgBox) -> Shape) -> Shape {
+    let (which, by) = s.rare.clip_margin;
+    let mut out = area(which);
+    if by != 0.0 {
+        // Rogi wewnątrz ramki wynikają z niej samej, a dopiero dalej rosną razem z marginesem.
+        let (outer, r) = (area(BgBox::Border), out.rect.grow([by; 4]));
+        let e = &outer.rect;
+        let off = [e.y0 - r.y0, r.x1 - e.x1, r.y1 - e.y1, e.x0 - r.x0];
+        out = if off.iter().all(|d| *d <= 0.0) { outer.grow(off) } else { margin_shape(out, &Edges { top: by, right: by, bottom: by, left: by }) };
+    }
+    let paint = s.rare.contain.paint;
+    if s.overflow_x == Overflow::Visible && !paint {
+        (out.rect.x0, out.rect.x1) = (Rect::ALL.x0, Rect::ALL.x1);
+    }
+    if s.overflow_y == Overflow::Visible && !paint {
+        (out.rect.y0, out.rect.y1) = (Rect::ALL.y0, Rect::ALL.y1);
+    }
+    // Zaokrąglić można tylko obszar zamknięty z obu stron.
+    if out.rect.x0 == Rect::ALL.x0 || out.rect.y0 == Rect::ALL.y0 { out.rect.into() } else { out }
+}
+
 /// Zaokrąglenie pudełka z marginesami. Mały promień rośnie wolniej niż margines, żeby prawie ostry róg taki pozostał.
 fn margin_shape(border: Shape, m: &Edges) -> Shape {
-    let grow = |r: f32, m: f32| if m <= 0.0 || r >= m { (r + m).max(0.0) } else { r + m * (1.0 + (r / m - 1.0).powi(3)) };
+    // Im większą część boku zajmuje róg, tym bliżej mu do zwykłego powiększenia: koło ma zostać kołem.
+    let grow = |r: f32, m: f32, part: f32| if m <= 0.0 || r >= m { (r + m).max(0.0) } else { r + m * (1.0 + (r / m - 1.0).powi(3) * (1.0 - part.powi(3))) };
     let sides = [(m.left, m.top), (m.right, m.top), (m.right, m.bottom), (m.left, m.bottom)];
     let radii = std::array::from_fn(|i| {
         let ((x, y), (mx, my)) = (border.radii[i], sides[i]);
-        if x > 0.0 && y > 0.0 { (grow(x, mx), grow(y, my)) } else { (0.0, 0.0) }
+        let part = 2.0 * (x / border.rect.w()).min(y / border.rect.h());
+        if x > 0.0 && y > 0.0 { (grow(x, mx, part), grow(y, my, part)) } else { (0.0, 0.0) }
     });
     Shape { rect: border.rect.grow([m.top, m.right, m.bottom, m.left]), radii }.normalize()
 }

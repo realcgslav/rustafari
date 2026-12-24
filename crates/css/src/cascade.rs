@@ -1036,7 +1036,8 @@ fn finish(s: &mut Style) {
     let hold = s.rare.contain.with(s.rare.content_visibility);
     if hold.any {
         let hold = match s.display {
-            Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup | Display::Contents => Contain::NONE,
+            Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup => Contain { style: hold.style, ..Contain::NONE },
+            Display::Contents => Contain::NONE,
             Display::Table | Display::InlineTable | Display::Cell => Contain { size: false, inline: false, skip: false, ..hold },
             _ => hold,
         };

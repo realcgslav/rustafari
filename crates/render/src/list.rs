@@ -3,7 +3,7 @@
 use crate::{
     reach::Reaches,
     Images, Picture, Replaced,
-    figure::{box_shape, clip_path},
+    figure::{box_shape, clip_path, clip_shape},
     hit::Target,
     path::Path,
     scroll::{Clip, Follower, Motion, Scroll, Sticky, wide},
@@ -211,6 +211,9 @@ pub(crate) struct Builder<'a> {
     sliced: HashMap<u32, Slices>,
     /// Czy któryś z przodków jest obszarem odniesienia dla `position: fixed`, i elementy, których to dotyczy.
     held: bool,
+    /// Grupy, w których leży element, od zewnętrznej: przycinanie wokół niej i jej przekształcenie.
+    /// `None` to grupa stojąca w oknie albo z `contain: layout`: jej treść nie powiększa niczego na zewnątrz.
+    nest: Vec<Option<(u32, Option<Plane>)>>,
     anchored: Vec<Id>,
     /// Kolumna każdego pudełka. Puste na stronie bez kolumn.
     ports: Vec<u32>,
@@ -253,6 +256,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, cli
         late: Vec::new(),
         sliced: HashMap::new(),
         held: false,
+        nest: Vec::new(),
         anchored: Vec::new(),
         ports: if tree.ports.is_empty() { Vec::new() } else { vec![NONE; n] },
         only: NONE,
@@ -308,7 +312,17 @@ impl List {
             let Draw::Layer { owner: Some(id), matrix, fx, .. } = &mut item.draw else { continue };
             if ids.contains(id) {
                 let b = &tree.boxes[*id];
-                *matrix = css_transform(&b.style, &Rect::new(b.x, b.y, b.w, b.h)).map_or(Plane::IDENTITY, Plane::from);
+                let rect = Rect::new(b.x, b.y, b.w, b.h);
+                let new = css_transform(&b.style, &rect).map_or(Plane::IDENTITY, Plane::from);
+                if !b.style.rare.lifted.0 && *matrix != new {
+                    // Element, który wyznacza albo zmieni rozmiar strony, wymaga policzenia go od nowa.
+                    let (old, now) = (matrix.bounds(&rect), new.bounds(&rect));
+                    let edge = |old: f32, now: f32, own: f32, page: f32| now > page || old > own && old >= page;
+                    if edge(old.x1, now.x1, rect.x1, self.width) || edge(old.y1, now.y1, rect.y1, self.height) {
+                        return false;
+                    }
+                }
+                *matrix = new;
                 (fx.opacity, fx.filter) = (b.style.opacity, b.style.rare.filter.clone());
                 self.touched.retain(|t| t.0 != at);
                 self.touched.push((at, self.stamp));
@@ -352,6 +366,11 @@ fn band(b: &rf_layout::Box, p: &Piece, across: bool) -> Rect {
 fn layered(s: &Style) -> bool {
     let r = &s.rare;
     s.transformed() || s.position == Position::Fixed || grouped(s) || r.backdrop.is_some() || r.isolate || r.perspective.is_some() || r.preserve || r.will.0 || r.lifted.0 || r.contain.layout || r.contain.paint
+}
+
+/// Przekształcenie, które przesuwa treść strony. Trwająca animacja się nie liczy, bo jej klatki nie układają strony od nowa.
+fn moved_by(s: &Style, b: &Rect) -> Option<Plane> {
+    css_transform(s, b).filter(|_| !s.rare.lifted.0).map(Plane::from)
 }
 
 /// Czy dzieci elementu zostają we wspólnej przestrzeni. Efekty na całym elemencie ją spłaszczają.
@@ -425,11 +444,14 @@ impl<'a> Builder<'a> {
         };
         self.clip_of[id] = if plain || !pieces.is_empty() { clip } else { self.slice(clip, port) };
         if s.position != Position::Fixed && !b.clamped && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
+            let rect = Rect::new(b.x, b.y, b.w, b.h);
+            let plane = moved_by(s, &rect);
+            let seen = |r: Rect| plane.as_ref().map_or(r, |p| p.bounds(&r));
             if pieces.is_empty() {
-                self.list.extend(clip, Rect::new(b.x, b.y, b.w, b.h));
+                self.extend(clip, seen(rect));
             }
             for p in pieces {
-                self.list.extend(clip, part_of(b, p));
+                self.extend(clip, seen(part_of(b, p)));
             }
         }
         let positioned = s.position != Position::Static;
@@ -442,8 +464,12 @@ impl<'a> Builder<'a> {
             self.outer.insert(id, outer);
         }
         let mut inner = if layer { 0 } else { clip };
+        if layer {
+            let loose = !plain && (s.position == Position::Fixed && !self.held || s.rare.contain.layout);
+            self.nest.push((!loose).then(|| (clip, moved_by(s, &Rect::new(b.x, b.y, b.w, b.h)))));
+        }
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
-        if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page {
+        if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
             let mut shape = self.shape(id, BgBox::Padding);
             let (end, back) = ((shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom), scrolls_back(s));
             if field {
@@ -462,16 +488,13 @@ impl<'a> Builder<'a> {
                 Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), back, offset: (0.0, 0.0), content, thumbs: [None; 2] })
             };
             let parent = inner;
-            // `clip` przycina tylko w swojej osi.
-            if s.overflow_x == Overflow::Visible && !s.rare.contain.paint {
-                (shape.rect.x0, shape.rect.x1) = (Rect::ALL.x0, Rect::ALL.x1);
-            }
-            if s.overflow_y == Overflow::Visible && !s.rare.contain.paint {
-                (shape.rect.y0, shape.rect.y1) = (Rect::ALL.y0, Rect::ALL.y1);
-            }
             let fixed = matches!(motion, Motion::None);
+            if fixed {
+                shape = clip_shape(s, |which| self.shape(id, which));
+            }
             inner = self.list.clip(shape, self.slice(parent, port), motion);
             if own.is_some() && fixed {
+                self.list.clips[inner as usize].sliced = true;
                 let across = self.tree.flow_of(id).swap;
                 let mut list = Vec::new();
                 if pieces.is_empty() {
@@ -500,7 +523,8 @@ impl<'a> Builder<'a> {
             self.within.insert(id, inner);
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
-        let pad = if inner != clip { b.padding } else { Edges::default() };
+        let scrolls = inner != clip && matches!(self.list.clips[inner as usize].motion, Motion::Scroll(_));
+        let pad = if scrolls { b.padding } else { Edges::default() };
         let out = |e: Edges| [e.top, e.right, e.bottom, e.left];
         let turn = self.tree.turn(id);
         let more = out(if field { Edges::default() } else { pad });
@@ -508,7 +532,7 @@ impl<'a> Builder<'a> {
             for f in &l.frags {
                 if let Frag::Text { x, w, .. } = f {
                     let r = Rect::from(turn.rect((*x, l.y, *w, l.h)));
-                    self.list.extend(inner, r.grow(more));
+                    self.extend(inner, r.grow(more));
                 }
             }
         }
@@ -517,9 +541,9 @@ impl<'a> Builder<'a> {
             // Długość wiersza tu nie obowiązuje, bo liczy się tylko jego tekst.
             let none = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
             let r = r.grow(more);
-            self.list.extend(inner, if turn.swap { Rect { x0: r.x0, x1: r.x1, ..none } } else { Rect { y0: r.y0, y1: r.y1, ..none } });
+            self.extend(inner, if turn.swap { Rect { x0: r.x0, x1: r.x1, ..none } } else { Rect { y0: r.y0, y1: r.y1, ..none } });
         }
-        if inner != clip {
+        if scrolls {
             // Treść pisana w innym kierunku leży w osobnym pudełku wewnętrznym.
             let b = if let Kind::Turn(_) = b.kind { &self.tree.boxes[b.children[0]] } else { b };
             let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
@@ -536,11 +560,16 @@ impl<'a> Builder<'a> {
                 let right = if matches!(b.kind, Kind::Flex | Kind::Grid) || c.style.width != Size::Auto { c.margin.right } else { 0.0 };
                 let left = if right != 0.0 { c.margin.left } else { 0.0 };
                 let r = Rect::new(c.x - dx, c.y - dy, c.w, c.h);
-                self.list.extend(inner, r.grow([c.margin.top + pad.top, right + pad.right, c.margin.bottom + pad.bottom, left + pad.left]));
+                self.extend(inner, r.grow([c.margin.top + pad.top, right + pad.right, c.margin.bottom + pad.bottom, left + pad.left]));
             }
         }
         let holds = !plain && s.anchors_fixed();
-        let abs = if positioned && !plain || layer || holds { inner } else { abs };
+        let abs = match () {
+            _ if positioned && !plain || holds => inner,
+            // Grupa nie jest blokiem zawierającym, więc jej własne przycinanie tu nie sięga.
+            _ if layer => 0,
+            _ => abs,
+        };
         let fixed = if holds { inner } else { fixed };
         if s.position == Position::Fixed && self.held {
             self.anchored.push(id);
@@ -569,6 +598,29 @@ impl<'a> Builder<'a> {
             own.1 |= below.1 || self.tree.is_float(c);
         }
         self.held = held;
+        if layer {
+            self.nest.pop();
+        }
+    }
+
+    /// Powiększa przewijaną treść o prostokąt `r`, który leży w `clip`, także przez granice grup.
+    fn extend(&mut self, mut clip: u32, mut r: Rect) {
+        for i in (0..=self.nest.len()).rev() {
+            let Some(left) = self.list.extend(clip, r) else { return };
+            r = left;
+            if i == 0 {
+                break;
+            }
+            let Some((outer, plane)) = &self.nest[i - 1] else { return };
+            if let Some(p) = plane {
+                if r.x0 > r.x1 || r.y0 > r.y1 {
+                    return;
+                }
+                r = p.bounds(&r);
+            }
+            clip = *outer;
+        }
+        self.list.widen(&r);
     }
 
     /// Wpisuje obszary, które przesuwają kotwice. Są znane dopiero po przejściu całego drzewa.
@@ -1417,7 +1469,11 @@ impl<'a> Builder<'a> {
             let (tw, th) = k.map_or((w, h), |k| (iw * k, ih * k));
             let (px, py) = &style.object_position;
             let tile = Rect::new(area.rect.x0 + px.resolve(w - tw), area.rect.y0 + py.resolve(h - th), tw, th);
-            self.push(clip, Draw::Image { shape: area, tile, tiling: Tiling::default(), picture });
+            let mut shape = clip_shape(&style, |which| self.shape_in(id, which, rect));
+            if matches!(picture, Picture::Photo(_)) && !shape.rounded() {
+                shape.rect = shape.rect.and(&tile);
+            }
+            self.push(clip, Draw::Image { shape, tile, tiling: Tiling::default(), picture });
         }
     }
 

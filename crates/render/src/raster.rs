@@ -569,8 +569,8 @@ impl Lower<'_> {
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture });
                             }
                         }
-                        Picture::Scene(s) if s.overflow || visible => {
-                            let mut ops = self.picture(s, size, &tile, tiling, if s.overflow { &clip } else { &area });
+                        Picture::Scene(s) if s.overflow && !area.is_empty() || visible => {
+                            let mut ops = self.picture(s, size, &tile, tiling, &area);
                             for op in &mut ops {
                                 op.rounded = rounded.clone();
                                 op.rounded.extend(Some(shape).filter(Shape::rounded));

@@ -1,6 +1,6 @@
 //! Drzewo pudełek: DOM i style zamienione na strukturę, którą da się układać.
 
-use crate::{bidi, turn::Turn};
+use crate::{bidi, quotes::pairs, turn::Turn};
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
@@ -358,6 +358,8 @@ pub struct Builder<'a> {
     annotated: bool,
     quotes: usize,
     counters: Vec<Counter>,
+    /// Liczniki sprzed tego miejsca można czytać, ale zmiana zakłada nowy (`contain: style`).
+    fence: usize,
     /// Głębokość bieżącego elementu, od której zależy zasięg liczników.
     level: usize,
     /// Czy wynik zależy od liczników, które mogły zacząć się przed budowanym elementem.
@@ -390,7 +392,7 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
@@ -446,7 +448,13 @@ impl Builder<'_> {
 
     fn children_of(&mut self, n: NodeId, style: &Rc<Style>) -> Vec<Id> {
         let mut out = Vec::new();
-        self.level += 1;
+        // Bez pudełka nie ma też osobnego zasięgu, więc liczniki widać u sąsiadów, także przez `<slot>`.
+        let level = (style.display != Display::Contents) as usize;
+        self.level += level;
+        let outer = (self.quotes, self.fence);
+        if style.rare.contain.style {
+            self.fence = self.counters.len();
+        }
         let item = self.item;
         // `display: contents` nie ma pudełka, więc jego dzieci należą do wyższego kontenera.
         if style.display != Display::Contents {
@@ -484,8 +492,13 @@ impl Builder<'_> {
         }
         self.pseudo(n, Pseudo::After, style, &mut out);
         // Licznik działa u rodzeństwa i potomków, więc kończy się razem z listą dzieci.
-        self.counters.retain(|c| c.level < self.level);
-        self.level -= 1;
+        if level > 0 {
+            self.counters.retain(|c| c.level < self.level);
+        }
+        self.level -= level;
+        if style.rare.contain.style {
+            (self.quotes, self.fence) = outer;
+        }
         self.item = item;
         out
     }
@@ -546,6 +559,8 @@ impl Builder<'_> {
         let mut text = String::new();
         let mut out = Vec::new();
         for c in content.iter() {
+            // Głębokość zagnieżdżenia zna tylko układ całej strony.
+            self.outside |= matches!(c, Content::OpenQuote | Content::CloseQuote | Content::SkipQuote { .. });
             match c {
                 Content::Text(t) => text += t,
                 Content::Attr(a) => text += self.doc.attr(n, a).unwrap_or_default(),
@@ -589,7 +604,9 @@ impl Builder<'_> {
             return;
         }
         let style = if self.item && style.display == Display::Inline { with_display(&style, Display::Block) } else { style };
-        self.count(Some(n), &style);
+        if style.display != Display::Contents {
+            self.count(Some(n), &style);
+        }
         if d.is_html(n, "br") {
             out.push(self.push(Some(n), style, Kind::Break, vec![]));
             return;
@@ -804,7 +821,7 @@ impl Builder<'_> {
                 None => b.counters.push(Counter { name: name.clone(), level, value }),
             }
         };
-        let change = |b: &mut Self, name: &Rc<str>, f: &dyn Fn(i32) -> i32| match b.counters.iter_mut().rfind(|c| c.name == *name) {
+        let change = |b: &mut Self, name: &Rc<str>, f: &dyn Fn(i32) -> i32| match b.counters.iter_mut().skip(b.fence).rfind(|c| c.name == *name) {
             Some(c) => c.value = f(c.value),
             None => reset(b, name, f(0)),
         };
@@ -841,15 +858,9 @@ impl Builder<'_> {
         if let Some(list) = &s.quotes {
             return list.get(self.quotes.min(list.len().saturating_sub(1))).map_or("".into(), |(a, b)| pick(a, b));
         }
-        let lang = std::iter::successors(Some(n), |&n| self.doc.flat_parent(n)).find_map(|n| self.doc.attr(n, "lang")).unwrap_or_default().to_ascii_lowercase();
-        let pairs = match lang.split('-').next().unwrap_or_default() {
-            "pl" => ["„", "”", "«", "»"],
-            "de" | "cs" | "sk" => ["„", "“", "‚", "‘"],
-            "fr" => ["«\u{202F}", "\u{202F}»", "«\u{202F}", "\u{202F}»"],
-            "es" | "it" | "uk" | "ru" => ["«", "»", "“", "”"],
-            _ => ["“", "”", "‘", "’"],
-        };
-        pairs[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].into()
+        // Liczy się język otoczenia cytatu, a nie jego samego.
+        let lang = self.doc.flat_ancestors(n).find_map(|n| self.doc.attr(n, "lang")).unwrap_or_default();
+        pairs(lang)[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].to_string().into()
     }
 
     fn marker(&mut self, n: NodeId, own: &Rc<Style>) -> Option<Marker> {

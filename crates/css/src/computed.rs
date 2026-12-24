@@ -598,6 +598,11 @@ impl Style {
                 let words: Vec<&str> = [(v.anchor_valid, "anchors-valid"), (v.anchor_visible, "anchors-visible"), (v.no_overflow, "no-overflow")].iter().filter(|w| w.0).map(|w| w.1).collect();
                 if words.is_empty() { "always".into() } else { words.join(" ") }
             }
+            "overflow-clip-margin" => match s.rare.clip_margin {
+                (BgBox::Padding, by) => px(by),
+                (b, 0.0) => word(BgBox::TABLE, b),
+                (b, by) => format!("{} {}", word(BgBox::TABLE, b), px(by)),
+            },
             "shape-margin" => len(&s.rare.shape_margin),
             "shape-image-threshold" => number(s.rare.shape_threshold),
             "contain" if !s.rare.contain.any => "none".into(),

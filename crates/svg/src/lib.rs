@@ -9,7 +9,7 @@ mod text;
 use number::{length, points};
 use rf_css::{
     Cascade, Sheet, State, Style,
-    style::{Display, Fill, Overflow, TransformBox},
+    style::{BgBox, Display, Fill, Overflow, TransformBox},
 };
 use rf_dom::{Document, Name, NodeId, Ns, Quirks};
 use rf_layout::Natural;
@@ -157,6 +157,11 @@ fn is(doc: &Document, n: NodeId, tag: &str) -> bool {
     doc.ns(n) == Some(Ns::Svg) && doc.tag(n) == Some(tag)
 }
 
+/// Czy rysunek może wyjść poza swoje pudełko. Dokąd, wyznacza dopiero przycięcie na stronie.
+fn spills(s: &Style) -> bool {
+    s.overflow_x == Overflow::Visible || s.overflow_y == Overflow::Visible || s.rare.clip_margin != (BgBox::Content, 0.0)
+}
+
 impl<'a> Builder<'a> {
     pub fn new(doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, fonts: &'a Fonts, images: Images<'a>) -> Self {
         Builder { doc, cascade, state, fonts, images, ids: None, styles: HashMap::new(), ramps: HashMap::new(), active: vec![], depth: 0, budget: BUDGET }
@@ -170,7 +175,7 @@ impl<'a> Builder<'a> {
             let cx = Cx { matrix: IDENTITY, size: view.map_or(size, |v| (v.w(), v.h())), clip: false };
             self.children(svg, style, &cx, &mut nodes);
         }
-        Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: !style.overflow_hidden(), back: None, weight: before - self.budget }
+        Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: spills(style), back: None, weight: before - self.budget }
     }
 
     /// Kształt `<clipPath>` dla elementu strony o podanym rozmiarze. Układ współrzędnych zaczyna się w rogu jego ramki.

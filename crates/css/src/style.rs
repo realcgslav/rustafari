@@ -346,12 +346,14 @@ pub struct Contain {
     pub paint: bool,
     pub size: bool,
     pub inline: bool,
+    /// Liczniki i cudzysłowy zmieniane w środku nie działają na zewnątrz.
+    pub style: bool,
     /// Treść pominięta przez `content-visibility: hidden`.
     pub skip: bool,
 }
 
 impl Contain {
-    pub const NONE: Contain = Contain { any: false, layout: false, paint: false, size: false, inline: false, skip: false };
+    pub const NONE: Contain = Contain { any: false, layout: false, paint: false, size: false, inline: false, style: false, skip: false };
 
     /// Obie izolacje naraz.
     pub fn with(self, o: Contain) -> Contain {
@@ -361,6 +363,7 @@ impl Contain {
             paint: self.paint || o.paint,
             size: self.size || o.size,
             inline: self.inline || o.inline,
+            style: self.style || o.style,
             skip: self.skip || o.skip,
         }
     }
@@ -921,6 +924,8 @@ properties! { Rare, RARE
         /// To samo, ale na czas animacji właściwości, od których to zależy.
         lifted: (bool, bool) = (false, false), "lifted";
         contain: Contain = Contain::NONE, "contain";
+        /// Od którego pudełka i o ile dalej przycina `overflow: clip`.
+        clip_margin: (BgBox, f32) = (BgBox::Padding, 0.0), "overflow-clip-margin";
         /// Składniki `contain`, które wynikają z `content-visibility`.
         content_visibility: Contain = Contain::NONE, "content-visibility";
         /// Ile wierszy zostawić (zero to bez ograniczenia) i czy uciąć treść, która nie mieści się w wysokości.
@@ -1963,13 +1968,13 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             while !c.done() {
                 match c.ident()?.to_ascii_lowercase().as_str() {
                     "none" => continue,
-                    "strict" => (v.layout, v.paint, v.size) = (true, true, true),
-                    "content" => (v.layout, v.paint) = (true, true),
+                    "strict" => (v.layout, v.paint, v.style, v.size) = (true, true, true, true),
+                    "content" => (v.layout, v.paint, v.style) = (true, true, true),
                     "layout" => v.layout = true,
                     "paint" => v.paint = true,
                     "size" => v.size = true,
                     "inline-size" => v.inline = true,
-                    "style" => {}
+                    "style" => v.style = true,
                     _ => return None,
                 }
                 v.any = true;
@@ -2158,6 +2163,17 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let r = Rc::make_mut(&mut s.rare);
             (r.try_order, r.try_fallbacks) = (order, list);
         }
+        "overflow-clip-margin" => {
+            let (mut which, mut by) = (None, None);
+            while !c.done() {
+                if which.is_none() && let Some(b) = figure_box(c).filter(|b| *b != BgBox::Half) {
+                    which = Some(b);
+                } else {
+                    by = Some(c.px().filter(|_| by.is_none())?);
+                }
+            }
+            set!(clip_margin = (which.is_some() || by.is_some()).then(|| (which.unwrap_or(BgBox::Padding), by.unwrap_or(0.0))))
+        }
         "shape-margin" => set!(shape_margin = positive(c)),
         "shape-image-threshold" => set!(shape_threshold = alpha(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
@@ -2243,7 +2259,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "box-flex" => set!(box_flex = c.number().filter(|n| *n >= 0.0)),
         "box-orient" => set!(box_vertical = c.one_of(&[("horizontal", false), ("inline-axis", false), ("vertical", true), ("block-axis", true)])),
         "content-visibility" => {
-            const HOLD: Contain = Contain { any: true, layout: true, paint: true, ..Contain::NONE };
+            const HOLD: Contain = Contain { any: true, layout: true, paint: true, style: true, ..Contain::NONE };
             set!(content_visibility = c.one_of(&[("visible", Contain::NONE), ("auto", HOLD), ("hidden", Contain { size: true, skip: true, ..HOLD })]))
         }
         _ => return gaps::set(&mut s.rare, name, c),

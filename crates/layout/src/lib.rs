@@ -14,6 +14,7 @@ mod gaps;
 mod grid;
 mod inline;
 mod partial;
+mod quotes;
 mod size;
 mod table;
 mod tree;
