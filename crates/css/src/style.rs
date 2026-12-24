@@ -39,7 +39,7 @@ keywords! {
     Clear { None = "none", Left = "left", Right = "right", Both = "both" }
     Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" }
     TextAlign { Start = "start", End = "end", Left = "left", Right = "right", Center = "center", Justify = "justify", WebkitCenter = "-webkit-center" }
-    TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" }
+    TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
     WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
     OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" }
@@ -73,6 +73,10 @@ keywords! {
     }
     // Jak dobierać miejsca łamania wierszy.
     WrapStyle { Auto = "auto", Balance = "balance", Pretty = "pretty", Stable = "stable" }
+    WritingMode {
+        Horizontal = "horizontal-tb", VerticalRl = "vertical-rl", VerticalLr = "vertical-lr", SidewaysRl = "sideways-rl", SidewaysLr = "sideways-lr",
+    }
+    TextOrientation { Mixed = "mixed", Upright = "upright", Sideways = "sideways" }
     LineCap { Butt = "butt", Round = "round", Square = "square" }
     LineJoin { Miter = "miter", Round = "round", Bevel = "bevel" }
     TextAnchor { Start = "start", Middle = "middle", End = "end" }
@@ -247,6 +251,18 @@ pub enum BgSize {
     Cover,
     Contain,
     Size(Size, Size),
+}
+
+/// Izolacja z `contain`: czy jest jakakolwiek i czy dotyczy układu albo malowania wnętrza.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contain {
+    pub any: bool,
+    pub layout: bool,
+    pub paint: bool,
+}
+
+impl Contain {
+    pub const NONE: Contain = Contain { any: false, layout: false, paint: false };
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -452,6 +468,7 @@ properties! { Style, LONGHANDS
         rtl: bool = false, "direction";
         /// Czy obowiązuje ciemny wariant kolorów. Gdy strona obsługuje oba, wybieramy jasny.
         dark: bool = false, "color-scheme";
+        writing_mode: WritingMode = WritingMode::Horizontal, "writing-mode";
         /// Pary cudzysłowów. `None` to `auto`, a pusta lista to brak znaków.
         quotes: Option<Rc<[(Rc<str>, Rc<str>)]>> = None, "quotes";
     }
@@ -625,6 +642,9 @@ properties! { Rare, RARE
         list_image: Image = Image::None, "list-style-image";
         /// Znacznik podany wprost: `list-style-type: "→ "`.
         list_text: Option<Rc<str>> = None, "list-style-text";
+        text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
+        /// Ile cyfr z rzędu składa się w jeden znak kolumny. Największa wartość to cały tekst elementu.
+        text_combine: u8 = 0, "text-combine-upright";
     }
     reset {
         bg_image: List<Image> = None, "background-image";
@@ -665,7 +685,7 @@ properties! { Rare, RARE
         hide_back: bool = false, "backface-visibility";
         /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
         will: (bool, bool) = (false, false), "will-change";
-        contain: bool = false, "contain";
+        contain: Contain = Contain::NONE, "contain";
         // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
         origin_z: f32 = 0.0, "transform-origin-z";
         lift: f32 = 0.0, "translate-z";
@@ -705,7 +725,7 @@ impl Style {
     /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
     pub fn anchors_fixed(&self) -> bool {
         let r = &self.rare;
-        self.transformed() || r.filter.is_some() || r.backdrop.is_some() || r.perspective.is_some() || r.preserve || r.will.1 || r.contain
+        self.transformed() || r.filter.is_some() || r.backdrop.is_some() || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.layout || r.contain.paint
     }
 
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
@@ -746,7 +766,7 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
         };
         s == *o && rare(self) == rare(o)
@@ -808,20 +828,63 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("grid-lanes", &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-lanes-direction"]),
 ];
 
-/// Nazwy zastępcze: logiczne (dla pisma poziomego od lewej) i historyczne.
+/// Nazwy zastępcze, głównie historyczne.
 const ALIASES: &[(&str, &str)] = &[
     ("font-width", "font-stretch"),
-    ("inline-size", "width"),
-    ("block-size", "height"),
-    ("min-inline-size", "min-width"),
-    ("min-block-size", "min-height"),
-    ("max-inline-size", "max-width"),
-    ("max-block-size", "max-height"),
     ("word-wrap", "overflow-wrap"),
     ("grid-gap", "gap"),
     ("grid-row-gap", "row-gap"),
     ("grid-column-gap", "column-gap"),
 ];
+
+/// Wymiary i rogi o nazwach logicznych: odpowiednik w piśmie poziomym i w pionowym albo krawędzie, które się w rogu schodzą.
+const SIZES: &[(&str, &str, &str)] = &[
+    ("inline-size", "width", "height"),
+    ("block-size", "height", "width"),
+    ("min-inline-size", "min-width", "min-height"),
+    ("min-block-size", "min-height", "min-width"),
+    ("max-inline-size", "max-width", "max-height"),
+    ("max-block-size", "max-height", "max-width"),
+];
+
+impl WritingMode {
+    /// Czy wiersze stoją pionowo.
+    pub fn vertical(self) -> bool {
+        self != WritingMode::Horizontal
+    }
+
+    /// Fizyczne krawędzie: początek i koniec w poprzek wierszy, a potem wzdłuż nich, w piśmie od lewej.
+    fn sides(self) -> [[&'static str; 2]; 2] {
+        match self {
+            WritingMode::Horizontal => [["top", "bottom"], ["left", "right"]],
+            WritingMode::VerticalRl | WritingMode::SidewaysRl => [["right", "left"], ["top", "bottom"]],
+            WritingMode::VerticalLr => [["left", "right"], ["top", "bottom"]],
+            WritingMode::SidewaysLr => [["left", "right"], ["bottom", "top"]],
+        }
+    }
+}
+
+/// Fizyczna nazwa wymiaru albo rogu, która zależy od kierunku pisma elementu.
+fn physical(name: &str, s: &Style) -> Option<&'static str> {
+    // Wołane dla każdej deklaracji, więc prawie wszystkie nazwy odpadają po ostatniej literze.
+    if !matches!(name.as_bytes().last(), Some(b'e' | b's')) {
+        return None;
+    }
+    if name.ends_with("-size") {
+        return SIZES.iter().find(|z| z.0 == name).map(|z| if s.writing_mode.vertical() { z.2 } else { z.1 });
+    }
+    let (block, inline) = name.strip_suffix("-radius")?.strip_prefix("border-")?.split_once('-')?;
+    let end = |s: &str| [("start", false), ("end", true)].iter().find(|e| e.0 == s).map(|e| e.1 as usize);
+    let sides = s.writing_mode.sides();
+    let pair = [sides[0][end(block)?], sides[1][end(inline)? ^ s.rtl as usize]];
+    let has = |side: &str| pair.contains(&side);
+    Some(match (has("top"), has("left")) {
+        (true, true) => "border-top-left-radius",
+        (true, false) => "border-top-right-radius",
+        (false, false) => "border-bottom-right-radius",
+        (false, true) => "border-bottom-left-radius",
+    })
+}
 
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
@@ -847,7 +910,7 @@ pub struct Context<'a> {
 /// Kolejność stosowania właściwości. Od wcześniejszych zależy znaczenie wartości w późniejszych.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Step {
-    /// Kierunek pisma i ciemny wariant kolorów.
+    /// Kierunek pisma, od którego zależą nazwy logiczne, i ciemny wariant kolorów.
     Mode,
     /// Font i kolor tekstu, czyli `em`, `ch` i `currentColor`.
     Font,
@@ -861,7 +924,7 @@ impl Step {
 
     pub fn of(name: &str) -> Step {
         match name {
-            "direction" | "color-scheme" => Step::Mode,
+            "direction" | "writing-mode" | "-webkit-writing-mode" | "text-orientation" | "color-scheme" => Step::Mode,
             "color" => Step::Font,
             "line-height" => Step::Line,
             n if n.starts_with("font") => Step::Font,
@@ -878,20 +941,12 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     }
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
-    // Rogi z nazwą logiczną zależą od kierunku pisma, który jest już znany.
-    let name = match (name, s.rtl) {
-        ("border-start-start-radius", false) | ("border-start-end-radius", true) => "border-top-left-radius",
-        ("border-start-end-radius", false) | ("border-start-start-radius", true) => "border-top-right-radius",
-        ("border-end-end-radius", false) | ("border-end-start-radius", true) => "border-bottom-right-radius",
-        ("border-end-start-radius", false) | ("border-end-end-radius", true) => "border-bottom-left-radius",
-        _ => name,
-    };
+    let name = physical(name, s).unwrap_or(name);
     // `margin-inline-start` to `margin-left` i tak dalej.
     if let Some((base, axis)) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|s| ((s.0, s.1), *a == "-inline"))) {
-        let (start, end) = match (axis, s.rtl) {
-            (false, _) => ("top", "bottom"),
-            (true, false) => ("left", "right"),
-            (true, true) => ("right", "left"),
+        let [start, end] = match (s.writing_mode.sides()[axis as usize], axis && s.rtl) {
+            ([a, b], true) => [b, a],
+            (sides, false) => sides,
         };
         let prefix = if base.0 == "inset" { String::new() } else { format!("{}-", base.0) };
         let (side, tail) = match base.1.strip_prefix("-start") {
@@ -1074,12 +1129,19 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "border-spacing" => set!(border_spacing = pair(c, |c| c.px())),
         "caption-side" => set!(caption_bottom = c.one_of(&[("top", false), ("bottom", true)])),
         "direction" => set!(rtl = c.one_of(&[("ltr", false), ("rtl", true)])),
+        "writing-mode" => set!(writing_mode = kw!(WritingMode, c).or_else(|| {
+            // Starsze nazwy z SVG i Internet Explorera.
+            c.one_of(&[
+                ("lr", WritingMode::Horizontal), ("lr-tb", WritingMode::Horizontal), ("rl", WritingMode::Horizontal), ("rl-tb", WritingMode::Horizontal),
+                ("tb", WritingMode::VerticalRl), ("tb-rl", WritingMode::VerticalRl), ("tb-lr", WritingMode::VerticalLr),
+            ])
+        })),
         "display" => {
             set!(display = c.attempt(two_word_display).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
         }
         "position" => set!(position = kw!(Position, c)),
         "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Float::Right } else { Float::Left }), ("inline-end", if s.rtl { Float::Left } else { Float::Right })]))),
-        "clear" => set!(clear = kw!(Clear, c)),
+        "clear" => set!(clear = kw!(Clear, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Clear::Right } else { Clear::Left }), ("inline-end", if s.rtl { Clear::Left } else { Clear::Right })]))),
         "z-index" => set!(z_index = if c.keyword("auto") { Some(None) } else { c.integer().map(Some) }),
         "overflow" => set!(overflow_x, overflow_y = pair(c, |c| kw!(Overflow, c))),
         "overflow-x" => set!(overflow_x = kw!(Overflow, c)),
@@ -1386,14 +1448,6 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             }
             set!(will = Some(v))
         }
-        "contain" => {
-            let mut v = false;
-            while !c.done() {
-                let strong = c.one_of(&[("strict", true), ("content", true), ("layout", true), ("paint", true), ("size", false), ("inline-size", false), ("style", false), ("none", false)])?;
-                v |= strong;
-            }
-            set!(contain = Some(v))
-        }
         "font-variant" => {
             let v = font::variants(c)?;
             let r = Rc::make_mut(&mut s.rare);
@@ -1409,6 +1463,28 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "font-kerning" => set!(kerning = c.one_of(&[("auto", true), ("normal", true), ("none", false)])),
         "text-rendering" => {
             set!(optimize_speed = c.one_of(&[("auto", false), ("optimizespeed", true), ("optimizelegibility", false), ("geometricprecision", false)]))
+        }
+        "contain" => {
+            let mut v = Contain::NONE;
+            while !c.done() {
+                match c.ident()?.to_ascii_lowercase().as_str() {
+                    "none" => continue,
+                    "strict" | "content" => (v.layout, v.paint) = (true, true),
+                    "layout" => v.layout = true,
+                    "paint" => v.paint = true,
+                    "size" | "inline-size" | "style" => {}
+                    _ => return None,
+                }
+                v.any = true;
+            }
+            set!(contain = Some(v))
+        }
+        "text-orientation" => set!(text_orientation = kw!(TextOrientation, c).or_else(|| c.one_of(&[("sideways-right", TextOrientation::Sideways), ("vertical-right", TextOrientation::Mixed)]))),
+        "text-combine-upright" | "text-combine" => {
+            set!(text_combine = c.one_of(&[("none", 0), ("all", u8::MAX), ("horizontal", u8::MAX)]).or_else(|| {
+                c.keyword("digits").then_some(())?;
+                Some(c.integer().unwrap_or(2)).filter(|n| (2..=4).contains(n)).map(|n| n as u8)
+            }))
         }
         "font-optical-sizing" => set!(optical_sizing = c.one_of(&[("auto", true), ("none", false)])),
         "font-synthesis" => set!(synthesis = synthesis(c)),

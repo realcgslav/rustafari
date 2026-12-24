@@ -8,7 +8,7 @@ use crate::{
     picture,
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
-    style::{self, BorderStyle, Clear, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
+    style::{self, BorderStyle, Clear, Contain, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -453,7 +453,15 @@ impl Cascade {
         if let Some(s) = self.shared.get(&key) {
             return Some(s.clone());
         }
-        let style = Rc::new(self.resolve(&matched, &hints, inline, &parent, size, doc.quirks));
+        let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, size, doc.quirks));
+        if pseudo == Some(Pseudo::Placeholder) {
+            // Podpowiedź pisze w tym samym kierunku co pole.
+            let style = Rc::make_mut(&mut style);
+            (style.writing_mode, style.rtl) = (parent.writing_mode, parent.rtl);
+            if style.rare.text_orientation != parent.rare.text_orientation {
+                Rc::make_mut(&mut style.rare).text_orientation = parent.rare.text_orientation;
+            }
+        }
         self.shared.insert(key, style.clone());
         Some(style)
     }
@@ -574,7 +582,7 @@ impl Cascade {
         for step in Step::ALL {
             let em = if step <= Step::Font { parent.font_size } else { s.font_size };
             let current = if step <= Step::Font { parent.color } else { s.color };
-            let units = Units { rem: self.top.font_size, viewport: self.viewport, container, current, dark: s.dark, ..Units::new(em) };
+            let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, ..Units::new(em) };
             let mut cx = Context { units, parent, step: Some(step) };
             let mine = |i: usize| steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
             for (i, d) in decls.iter().enumerate().filter(|(i, _)| mine(*i)) {
@@ -644,6 +652,10 @@ impl Cascade {
             s.flat_rim();
         }
         s.collect_features(&self.named);
+        // Wiersz nie może skręcić w połowie, więc element z innym kierunkiem pisma staje się osobnym pudełkiem.
+        if s.display == Display::Inline && s.writing_mode != parent.writing_mode {
+            s.display = Display::InlineBlock;
+        }
         finish(&mut s);
         s
     }
@@ -690,8 +702,8 @@ fn finish(s: &mut Style) {
         s.clear = Clear::None;
     }
     // Odcięcie wnętrza nie dotyczy tekstu w wierszu ani wnętrza tabeli poza komórkami.
-    if s.rare.contain && matches!(s.display, Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup) {
-        Rc::make_mut(&mut s.rare).contain = false;
+    if s.rare.contain.any && matches!(s.display, Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup) {
+        Rc::make_mut(&mut s.rare).contain = Contain::NONE;
     }
     // `visible` w jednej osi nie może sąsiadować z przewijaniem w drugiej.
     let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);

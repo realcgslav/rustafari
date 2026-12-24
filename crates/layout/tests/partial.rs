@@ -102,3 +102,16 @@ fn uklad_fragmentu() {
     assert!(hover(&format!("{table} td:hover{{border-color:red}}"), html).1);
     assert!(hover(&format!("{table} td:hover{{font-size:20px}}"), html).1);
 }
+
+#[test]
+fn pismo_pionowe() {
+    // Element pisany w poprzek otoczenia i zwykłe pudełko, w którym taki element się zmienia.
+    let css = "#x{writing-mode:vertical-rl;width:90px;height:70px;overflow:hidden} #x:hover b{font-size:15px}";
+    assert!(hover(css, "<p>a</p><div id=x><p>jeden <b>dwa</b></p><i>trzy</i></div><p>b").1);
+    let css = "#x{width:90px;height:70px;overflow:hidden} b{display:block;writing-mode:vertical-lr;height:40px} #x:hover b{font-size:15px;color:red}";
+    assert!(hover(css, "<div id=x>a<b>dwa trzy</b></div>").1);
+    // Zmiana koloru nie wymaga układu także wewnątrz pisma pionowego.
+    assert_eq!(hover("div{writing-mode:sideways-lr} b:hover{color:red}", "<div>a <b id=x>b</b></div>"), (vec![Change::Paint], true));
+    // Wewnątrz obszaru pionowego fragment układa się razem z całą stroną.
+    hover("div{writing-mode:vertical-rl} p{width:50px;height:60px;overflow:hidden} p:hover{padding:3px}", "<div>a<p id=x>b c d</p></div>");
+}

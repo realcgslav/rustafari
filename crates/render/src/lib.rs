@@ -21,7 +21,7 @@ pub use path::{Path, Point, Stroke, apply};
 pub use photo::{Decode, Photo, shrink};
 pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Seen, Spread, View, invert, render};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};
-pub use scroll::{Clip, Motion, Scroll, thumb};
+pub use scroll::{Clip, Motion, Scroll, thumb, wide};
 pub use shape::{Rect, Shape};
 
 /// Dostęp do pobranych obrazów po adresie z CSS.

@@ -482,7 +482,7 @@ fn efekty_i_ksztalty() {
     use rf_css::style::{ClipPath, Figure, Filter};
     let r = |css: &str| style("<p id=t>", &format!("p {{ {css} }}")).rare.clone();
     // Odcięcie wnętrza nie działa na wiersz tabeli ani na tekst.
-    assert!(r("contain: layout").contain && !r("contain: layout; display: table-row").contain && !r("contain: paint; display: inline").contain);
+    assert!(r("contain: layout").contain.layout && !r("contain: layout; display: table-row").contain.layout && !r("contain: paint; display: inline").contain.paint);
     // Sąsiednie zmiany kolorów łączą się w jedną macierz.
     assert_eq!(r("filter: grayscale(1) invert(1) blur(2px)").filter.as_ref().unwrap().len(), 2);
     assert!(r("filter: blur(-1px)").filter.is_none() && r("filter: nic(1)").filter.is_none());

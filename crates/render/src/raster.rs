@@ -2,7 +2,7 @@
 
 use crate::{
     effect::{self, Edge, Flat},
-    list::{Draw, IDENTITY, List, Matrix, Tiling, mul},
+    list::{Draw, IDENTITY, List, Matrix, Tiling, matrix, mul},
     path::{Coverage, Edges, Path, Stroke, apply},
     photo::Photo,
     scene::{Fill, Node, Picture, Pixels, Scene},
@@ -14,7 +14,7 @@ use rf_css::{
     Color, Len,
     style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, LineCap, LineJoin, LineStyle, RadialSize},
 };
-use rf_layout::{Frag, Id, Tree, backwards, clusters, x_at};
+use rf_layout::{Frag, Id, Tree, Turn, backwards, clusters, x_at};
 use rf_text::{Bitmap, Fonts, Run};
 use std::{
     collections::HashMap,
@@ -68,7 +68,7 @@ pub struct Frame {
 /// Obrazy glifów i złożonych rysunków wspólne dla kolejnych klatek.
 #[derive(Default)]
 pub struct Glyphs {
-    /// Klucz: krój, glif, wielkość, przesunięcie i kolor tekstu, jeśli obraz od niego zależy.
+    /// Klucz: krój, glif, wielkość, przesunięcie z obrotem i kolor tekstu, jeśli obraz od niego zależy.
     index: HashMap<(u32, u16, u32, u8, u32), Option<u32>>,
     list: Vec<Bitmap>,
     /// Fonty ze stron, których glify są w pamięci.
@@ -344,7 +344,11 @@ impl Ramp {
         }
         let n = stops.len();
         let first = stops[0].0;
-        let span = (stops[n - 1].0 - first).max(1e-6);
+        if g.repeating && stops[n - 1].0 - first < 1e-6 {
+            // Powtarzany odcinek bez długości ma jeden kolor, ten ostatni.
+            stops.drain(..n - 1);
+        }
+        let span = (stops[stops.len() - 1].0 - first).max(1e-6);
         let norm = |c: f32| c / span;
         let kind = match kind {
             RampKind::Linear(a, b, c) => RampKind::Linear(norm(a), norm(b), norm(c - first)),
@@ -502,18 +506,19 @@ impl Lower<'_> {
                     }
                 }
                 Draw::Text { owner, line, frag, color, dx, dy, blur } => {
+                    let turn = self.tree.turn(*owner);
                     let l = &self.tree.boxes[*owner].lines[*line as usize];
                     let Frag::Text { owner, x, y, w, runs } = &l.frags[*frag as usize] else { continue };
                     if (*dx, *dy) == (0.0, 0.0) {
                         for (rect, color) in self.marked(*owner, *w, runs) {
-                            let s = snap(&Rect::new(x + rect.0, l.y, rect.1, l.h).into(), m);
+                            let s = snap(&Rect::from(turn.rect((x + rect.0, l.y, rect.1, l.h))).into(), m);
                             add(s.rect, OpKind::Fill(s, pack(color)));
                         }
                     }
                     let size = self.tree.boxes[*owner].style.font_size;
                     let sigma = blur * m[0] / 2.0;
                     let far = [(sigma * 3.0).ceil(); 4];
-                    let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), size, *color, m, &clip.grow(far)) else { continue };
+                    let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), turn, size, *color, m, &clip.grow(far)) else { continue };
                     let ink = OpKind::Glyphs(g, pack(*color));
                     if *blur <= 0.0 {
                         add(bounds, ink);
@@ -529,10 +534,15 @@ impl Lower<'_> {
                 Draw::Caret(id) => {
                     if let Some((_, r)) = self.view.caret.filter(|c| c.0 == *id) {
                         let mut s = snap(&r.into(), m);
-                        s.rect.x1 = s.rect.x0 + m[0].round().max(1.0);
+                        let thick = m[0].round().max(1.0);
                         // Kursor na samym końcu pola nie może zniknąć za jego krawędzią.
-                        let out = (s.rect.x1 - clip.x1).max(0.0);
-                        (s.rect.x0, s.rect.x1) = (s.rect.x0 - out, s.rect.x1 - out);
+                        if self.tree.turn(*id).swap {
+                            s.rect.y0 = s.rect.y0.min(clip.y1 - thick);
+                            s.rect.y1 = s.rect.y0 + thick;
+                        } else {
+                            s.rect.x0 = s.rect.x0.min(clip.x1 - thick);
+                            s.rect.x1 = s.rect.x0 + thick;
+                        }
                         add(s.rect, OpKind::Fill(s, pack(self.tree.boxes[*id].style.color)));
                     }
                 }
@@ -543,6 +553,12 @@ impl Lower<'_> {
                 }
                 Draw::Line { owner, line, frag, y, thick, style, color, down, skip, exact } => {
                     let Frag::Text { x, y: base, w, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
+                    // Linię liczymy w pikselach, ale przed obrotem wiersza, a na końcu przenosi ją na ekran `to`.
+                    let (turn, screen) = (self.tree.turn(*owner), &clip);
+                    let (back, to) = (turn.inverse(), matrix(turn));
+                    let (tx, ty) = back.point((m[4], m[5]));
+                    let m = &[m[0], 0.0, 0.0, m[3], tx, ty];
+                    let clip = Rect::from(back.rect((screen.x0, screen.y0, screen.w(), screen.h())));
                     let (x0, x1) = ((x * m[0] + m[4]).round(), ((x + w) * m[0] + m[4]).round());
                     let thick = thick * m[0];
                     let (top, thick) = ((y * m[3] + m[5]).round(), if *exact || !matches!(style, LineStyle::Solid | LineStyle::Double) { thick.round() } else { thick.floor() }.max(1.0));
@@ -560,7 +576,7 @@ impl Lower<'_> {
                             let middle = top + thick / 2.0 + far;
                             (middle - thick * 1.5, middle + thick * 1.5)
                         } else if reach > 0.0 { (top.min(top + far), top.max(top + far) + thick) } else { (top, top + thick) };
-                        if let Some((_, glyphs)) = self.text(runs, (*x, *base), size, *color, m, &clip) {
+                        if let Some((_, glyphs)) = self.text(runs, (*x, *base), Turn::default(), size, *color, m, &clip) {
                             self.cut_ink(&glyphs, (a as i32, b as i32), thick, &mut spans);
                         }
                     }
@@ -595,7 +611,7 @@ impl Lower<'_> {
                             LineStyle::Wavy => {}
                         }
                     }
-                    let mut edges = Edges::new(clip);
+                    let mut edges = Edges::new(*screen);
                     if *style == LineStyle::Wavy {
                         // Rozmiar fali jak w Chromium.
                         let (step, high) = ((2.0 * thick + 0.5).round() + 0.5, (3.0 * thick + 0.5).round() + 0.5);
@@ -606,18 +622,19 @@ impl Lower<'_> {
                             path.cubic_to((x + step, middle + high), (x + step, middle - high), (x + 2.0 * step, middle));
                             x += 2.0 * step;
                         }
-                        edges.stroke(&path, &pen(thick), &IDENTITY);
+                        edges.stroke(&path, &pen(thick), &to);
                         for (x0, x1) in spans {
                             let kind = OpKind::Path { edges: edges.list.clone(), even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) };
-                            add(edges.bounds.and(&Rect { x0, x1, ..edges.bounds }), kind);
+                            let span = turn.rect((x0, middle - high - thick, x1 - x0, 2.0 * (high + thick)));
+                            add(edges.bounds.and(&span.into()), kind);
                         }
                         continue;
                     }
-                    edges.fill(&path, &IDENTITY);
+                    edges.fill(&path, &to);
                     add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
                 }
-                Draw::Glyphs { x, y, size, color, runs } => {
-                    if let Some((bounds, g)) = self.text(runs, (*x, *y), *size, *color, m, &clip) {
+                Draw::Glyphs { x, y, size, color, runs, turn } => {
+                    if let Some((bounds, g)) = self.text(runs, (*x, *y), *turn, *size, *color, m, &clip) {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
                     }
                 }
@@ -834,24 +851,43 @@ impl Lower<'_> {
         }
     }
 
-    fn text(&mut self, runs: &[Run], (x, y): (f32, f32), size: f32, color: Color, m: &Matrix, clip: &Rect) -> Option<(Rect, Vec<(u32, i32, i32)>)> {
-        let (px, py, size) = (x * m[0] + m[4], (y * m[3] + m[5]).round(), size * m[0]);
-        if py + size * 2.0 < clip.y0 || py - size * 2.0 > clip.y1 {
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, runs: &[Run], at: (f32, f32), turn: Turn, size: f32, color: Color, m: &Matrix, clip: &Rect) -> Option<(Rect, Vec<(u32, i32, i32)>)> {
+        // Obrócony wiersz liczymy przed obrotem, a na ekran przenosimy dopiero gotowe obrazy glifów.
+        let (x, y) = turn.point(at);
+        let (px, py) = turn.inverse().point((x * m[0] + m[4], y * m[3] + m[5]));
+        let (py, size) = (py.round(), size * m[0]);
+        if turn == Turn::default() && (py + size * 2.0 < clip.y0 || py - size * 2.0 > clip.y1) {
             return None;
         }
+        // Cztery położenia w obrębie piksela wystarczają, by odstępy wyglądały równo.
+        let quarter = |x: f32| {
+            let q = (x * 4.0).round() as i32;
+            (q.div_euclid(4), q.rem_euclid(4) as u8)
+        };
         let mut out = Vec::new();
         let mut b = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
         for r in runs {
             for g in r.glyphs.iter().filter(|g| g.id != u16::MAX) {
                 let gx = px + g.x * m[0];
-                // Cztery położenia w obrębie piksela wystarczają, by odstępy wyglądały równo.
-                let q = (gx * 4.0).round() as i32;
-                let (whole, sub) = (q.div_euclid(4), q.rem_euclid(4) as u8);
-                let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, sub, color) else { continue };
-                let bm = &self.glyphs.list[i as usize];
-                let (gx, gy) = (whole + bm.left, py as i32 - (g.y * m[0]).round() as i32 - bm.top);
-                b = Rect { x0: b.x0.min(gx as f32), y0: b.y0.min(gy as f32), x1: b.x1.max((gx + bm.width as i32) as f32), y1: b.y1.max((gy + bm.height as i32) as f32) };
-                out.push((i, gx, gy));
+                let (rect, i) = if r.face.upright {
+                    // Znak stoi prosto, więc obraca się tylko jego położenie.
+                    let (gx, gy) = turn.point((gx, py + g.y * m[0]));
+                    let (whole, sub) = quarter(gx);
+                    let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, sub, Turn::default(), color) else { continue };
+                    let bm = &self.glyphs.list[i as usize];
+                    (((whole + bm.left) as f32, gy.round() - bm.top as f32, bm.width as f32, bm.height as f32), i)
+                } else {
+                    let (whole, sub) = quarter(gx);
+                    let Some(i) = self.glyphs.get(self.fonts, r, g.id, size, sub, turn, color) else { continue };
+                    let bm = &self.glyphs.list[i as usize];
+                    let (w, h) = if turn.swap { (bm.height, bm.width) } else { (bm.width, bm.height) };
+                    let gy = py + (g.y * m[0]).round() - bm.top as f32;
+                    (turn.rect(((whole + bm.left) as f32, gy, w as f32, h as f32)), i)
+                };
+                let rect = Rect::from(rect);
+                b = Rect { x0: b.x0.min(rect.x0), y0: b.y0.min(rect.y0), x1: b.x1.max(rect.x1), y1: b.y1.max(rect.y1) };
+                out.push((i, rect.x0 as i32, rect.y0 as i32));
             }
         }
         (!out.is_empty()).then_some((b, out))
@@ -901,17 +937,34 @@ fn snap(s: &Shape, m: &Matrix) -> Shape {
     Shape { rect: Rect { x0, y0, x1, y1 }, radii: s.radii.map(|r| (r.0 * m[0], r.1 * m[3])) }
 }
 
+/// Obraz glifu położonego na boku. `left` i `top` zostają sprzed obrotu.
+fn rotated(b: Bitmap, turn: Turn) -> Bitmap {
+    let (w, h, n) = (b.width as usize, b.height as usize, if b.color { 4 } else { 1 });
+    let mut data = Vec::with_capacity(b.data.len());
+    for y in 0..w {
+        for x in 0..h {
+            let (fx, fy) = if turn.side(0) == 1 { (y, h - 1 - x) } else { (w - 1 - y, x) };
+            data.extend_from_slice(&b.data[(fy * w + fx) * n..][..n]);
+        }
+    }
+    Bitmap { width: b.height, height: b.width, data, ..b }
+}
+
 impl Glyphs {
-    fn get(&mut self, fonts: &Fonts, run: &Run, glyph: u16, size: f32, sub: u8, color: Color) -> Option<u32> {
+    fn get(&mut self, fonts: &Fonts, run: &Run, glyph: u16, size: f32, sub: u8, turn: Turn, color: Color) -> Option<u32> {
         let ink = if run.face.tinted { [color.r, color.g, color.b] } else { [0; 3] };
-        *self.index.entry((run.face.id, glyph, size.to_bits(), sub, u32::from_be_bytes([0, ink[0], ink[1], ink[2]]))).or_insert_with(|| {
-            let b = fonts.rasterize(&run.face, glyph, size, sub as f32 / 4.0, ink).filter(|b| b.width > 0)?;
+        *self.index.entry((run.face.id, glyph, size.to_bits(), sub | (turn.side(0) as u8) << 2, u32::from_be_bytes([0, ink[0], ink[1], ink[2]]))).or_insert_with(|| {
+            let mut b = fonts.rasterize(&run.face, glyph, size, sub as f32 / 4.0, ink).filter(|b| b.width > 0)?;
+            if run.face.upright {
+                // Położenie znaku w kolumnie to jej góra, a nie linia bazowa.
+                b.top -= run.face.standing_base(glyph, size).round() as i32;
+            }
             if let Some(d) = run.face.web_data().map(Arc::downgrade)
                 && !self.web.iter().any(|w| w.ptr_eq(&d))
             {
                 self.web.push(d);
             }
-            self.list.push(b);
+            self.list.push(if turn.swap { rotated(b, turn) } else { b });
             Some(self.list.len() as u32 - 1)
         })
     }

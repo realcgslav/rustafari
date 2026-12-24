@@ -66,6 +66,12 @@ fn dist(v: f32, (a, b): (f32, f32)) -> f32 {
     (a - v).max(v - b).max(0.0)
 }
 
+/// Numer wiersza, który leży najbliżej `y`.
+fn nearest(lines: &[rf_layout::Line], y: f32) -> usize {
+    let far = |l: &rf_layout::Line| dist(y, (l.y, l.y + l.h));
+    (0..lines.len()).min_by(|&a, &b| far(&lines[a]).total_cmp(&far(&lines[b]))).unwrap_or(0)
+}
+
 impl Page {
     fn rows(&self, n: NodeId) -> Option<Rows<'_>> {
         let (tree, _) = self.view.as_ref()?;
@@ -104,11 +110,12 @@ impl Page {
         // Miejsce należy do ostatniej części, która zaczyna się przed nim.
         let parts = line.frags.iter().filter_map(|f| if let Frag::Text { x, runs, .. } = f { Some((clusters(runs)?.0, x, runs)) } else { None });
         let part = parts.filter(|p| p.0 <= at).max_by_key(|p| p.0).map(|(_, x, runs)| x + x_at(runs, at));
-        let mut x = part.unwrap_or(b.x + b.border.left + b.padding.left);
+        let turn = tree.turn(rows.id);
+        let mut x = part.unwrap_or_else(|| turn.inverse().rect((b.x, b.y, b.w, b.h)).0 + turn.back(b.border).left + turn.back(b.padding).left);
         if at > row.end && at <= rows.text.len() {
             x += fonts.width(&rows.text[row.end..at].replace('\n', ""), &spec(&tree.boxes[rows.owner].style));
         }
-        Some((rows.id, Rect::new(x, line.y, 1.0, line.h)))
+        Some((rows.id, turn.rect((x, line.y, 1.0, line.h)).into()))
     }
 
     pub(crate) fn caret(&self, fonts: &Fonts) -> Option<(Id, Rect)> {
@@ -116,11 +123,12 @@ impl Page {
     }
 
     /// Miejsce w wartości pola pod punktem układu.
-    pub(crate) fn offset_at(&self, n: NodeId, (x, y): (f32, f32)) -> usize {
+    pub(crate) fn offset_at(&self, n: NodeId, at: (f32, f32)) -> usize {
         let value = self.doc.value(n);
         let (Some(rows), Some((tree, _))) = (self.rows(n), &self.view) else { return value.len() };
         let lines = &tree.boxes[rows.id].lines;
-        let i = lines.iter().rposition(|l| y >= l.y).unwrap_or(0);
+        let (x, y) = tree.turn(rows.id).inverse().point(at);
+        let i = nearest(lines, y);
         let parts = lines[i].frags.iter().filter_map(|f| if let Frag::Text { x: fx, w, runs, .. } = f { Some((dist(x, (*fx, fx + w)), fx, runs)) } else { None });
         let part = parts.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, fx, runs)| byte_at(runs, x - fx, rows.text));
         let at = part.unwrap_or(rows.list[i].start);
@@ -130,13 +138,16 @@ impl Page {
         at.min(value.len())
     }
 
-    /// Miejsce o `step` wierszy niżej, w kolumnie `x`. Poza pierwszym i ostatnim wierszem idzie na skraj tekstu.
-    pub(crate) fn row_step(&self, n: NodeId, from: Rect, x: f32, step: isize) -> Option<usize> {
+    /// Miejsce o `step` wierszy dalej i jego odległość od początku wiersza, którą można podać przy następnym kroku.
+    /// Poza pierwszym i ostatnim wierszem idzie na skraj tekstu.
+    pub(crate) fn row_step(&self, n: NodeId, from: Rect, column: Option<f32>, step: isize) -> Option<(usize, f32)> {
         let rows = self.rows(n)?;
-        let lines = &self.view.as_ref()?.0.boxes[rows.id].lines;
-        let i = lines.iter().rposition(|l| from.y0 + 0.5 >= l.y)?;
-        let to = i.checked_add_signed(step).and_then(|i| lines.get(i));
-        Some(to.map_or(if step < 0 { 0 } else { self.doc.value(n).len() }, |l| self.offset_at(n, (x, l.y + l.h / 2.0))))
+        let tree = &self.view.as_ref()?.0;
+        let (lines, turn) = (&tree.boxes[rows.id].lines, tree.turn(rows.id));
+        let (x, y, _, h) = turn.inverse().rect((from.x0, from.y0, from.w(), from.h()));
+        let x = column.unwrap_or(x);
+        let to = nearest(lines, y + h / 2.0).checked_add_signed(step).and_then(|i| lines.get(i));
+        Some((to.map_or(if step < 0 { 0 } else { self.doc.value(n).len() }, |l| self.offset_at(n, turn.point((x, l.y + l.h / 2.0)))), x))
     }
 
     // --- Zaznaczenie ---
@@ -171,6 +182,8 @@ impl Page {
                 continue;
             }
             stack.extend(&b.children);
+            // Odległość liczy się wzdłuż i w poprzek wierszy, także pionowych.
+            let (x, y) = tree.turn(id).inverse().point((x, y));
             for l in &b.lines {
                 let dy = dist(y, (l.y, l.y + l.h));
                 if best.is_some_and(|b| b.0.0 < dy) {
@@ -310,7 +323,7 @@ impl Page {
             for f in &l.frags {
                 let Frag::Text { owner: o, x, runs, .. } = f else { continue };
                 let Some((start, end)) = ends(runs).filter(|_| *o == owner) else { continue };
-                let here = Some((Rect::new(x + x_at(runs, at as usize), l.y, 1.0, l.h), i));
+                let here = Some((Rect::from(tree.turn(i).rect((x + x_at(runs, at as usize), l.y, 1.0, l.h))), i));
                 if at <= end {
                     // Miejsce między wierszami, np. po usuniętej spacji, należy do końca poprzedniego.
                     return if at < start && after.is_some() { after } else { here };
@@ -330,7 +343,10 @@ impl Page {
         let to = if rows != 0 {
             let (r, container) = self.spot(texts[i], end.at as u32)?;
             let t = list.clips[list.clip_of_lines(container) as usize].total;
-            self.pos_at((r.x0 + t.0 - self.scroll.0, (r.y0 + r.y1) / 2.0 + rows as f32 * r.h() + t.1 - self.scroll.1))?
+            let flow = tree.flow_of(container);
+            let step = |line: f32| flow.point((0.0, rows as f32 * line));
+            let (x, y) = if flow.swap { ((r.x0 + r.x1) / 2.0 + step(r.w()).0, r.y0) } else { (r.x0, (r.y0 + r.y1) / 2.0 + step(r.h()).1) };
+            self.pos_at((x + t.0 - self.scroll.0, y + t.1 - self.scroll.1))?
         } else {
             let mut e = Edit::new(text.to_owned(), true, None);
             e.go(end.at, false);
@@ -371,8 +387,8 @@ impl Page {
         }
         let parts = tree.boxes.iter().enumerate().flat_map(|(c, b)| b.lines.iter().map(move |l| (c, l))).flat_map(|(c, l)| l.frags.iter().map(move |f| (c, l, f)));
         let found = parts.filter_map(|(c, l, f)| match f {
-            Frag::Text { owner, x, w, .. } if inside.contains(owner) => Some((Rect::new(*x, l.y, *w, l.h), c)),
-            Frag::Box { owner, x, y, w, h, .. } if *owner == id => Some((Rect::new(*x, *y, *w, *h), c)),
+            Frag::Text { owner, x, w, .. } if inside.contains(owner) => Some((Rect::from(tree.turn(c).rect((*x, l.y, *w, l.h))), c)),
+            Frag::Box { owner, x, y, w, h, .. } if *owner == id => Some((tree.turn(c).rect((*x, *y, *w, *h)).into(), c)),
             _ => None,
         });
         let (r, c) = found.reduce(|(a, c), (b, _)| (Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }, c))?;

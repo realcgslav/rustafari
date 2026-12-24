@@ -3,6 +3,7 @@
 use crate::{
     block::{Layout, auto_margins},
     tree::Id,
+    turn::under_edge,
 };
 use rf_css::{
     Style,
@@ -136,7 +137,7 @@ impl Layout<'_> {
                 }
                 if row && it.align == Align::Baseline {
                     let b = &self.tree.boxes[it.id];
-                    let base = b.margin.top + b.baseline.unwrap_or(b.h);
+                    let base = b.margin.top + b.baseline.unwrap_or_else(|| under_edge(&s, true, b.h));
                     above = above.max(base);
                     below = below.max(it.cross + it.margin_cross - base);
                 } else {
@@ -202,7 +203,7 @@ impl Layout<'_> {
                         Align::End | Align::SelfEnd => free_cross,
                         Align::FlexEnd if !wrap_reverse => free_cross,
                         Align::FlexStart if wrap_reverse => free_cross,
-                        Align::Baseline if row => line_base[li] - m_cross - b.baseline.unwrap_or(b.h),
+                        Align::Baseline if row => line_base[li] - m_cross - b.baseline.unwrap_or_else(|| under_edge(&s, true, b.h)),
                         _ => 0.0,
                     },
                 };

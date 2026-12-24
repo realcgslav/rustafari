@@ -15,6 +15,8 @@ pub struct Units {
     pub viewport: (f32, f32),
     /// Rozmiar najbliższego kontenera, od którego liczą się `cqw` i `cqh`.
     pub container: (f32, f32),
+    /// Czy wiersze elementu są pionowe: wtedy `vi` mierzy wysokość okna, a `vb` szerokość.
+    pub vertical: bool,
     /// Wymiary kroju elementu i kroju korzenia. `None`, gdy wartość ich nie używa albo nie ma skąd ich wziąć.
     pub font: Option<FontUnits>,
     pub root_font: Option<FontUnits>,
@@ -26,7 +28,7 @@ pub struct Units {
 
 impl Units {
     pub const fn new(em: f32) -> Units {
-        Units { em, rem: 16.0, viewport: (0.0, 0.0), container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false }
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false }
     }
 }
 
@@ -289,10 +291,14 @@ impl<'a> Cur<'a> {
             "ric" => root().ic,
             "lh" => own().lh,
             "rlh" => root().lh,
-            "vw" | "svw" | "lvw" | "dvw" | "vi" => vw,
-            "vh" | "svh" | "lvh" | "dvh" | "vb" => vh,
-            "cqw" | "cqi" => cw,
-            "cqh" | "cqb" => ch,
+            "vw" | "svw" | "lvw" | "dvw" => vw,
+            "vh" | "svh" | "lvh" | "dvh" => vh,
+            "vi" | "svi" | "lvi" | "dvi" => if u.vertical { vh } else { vw },
+            "vb" | "svb" | "lvb" | "dvb" => if u.vertical { vw } else { vh },
+            "cqw" => cw,
+            "cqh" => ch,
+            "cqi" => if u.vertical { ch } else { cw },
+            "cqb" => if u.vertical { cw } else { ch },
             "cqmin" => cw.min(ch),
             "cqmax" => cw.max(ch),
             "vmin" => vw.min(vh),

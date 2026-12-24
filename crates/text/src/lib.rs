@@ -3,6 +3,7 @@
 mod emoji;
 mod fallback;
 mod limits;
+mod upright;
 mod web;
 mod woff;
 
@@ -25,7 +26,7 @@ use swash::{
         Codepoint, Script,
         cluster::{CharCluster, Parser, Token},
     },
-    zeno::{Format, PathData},
+    zeno::{Format, PathData, Transform},
 };
 use fallback::Orders;
 use web::{Candidate, Web};
@@ -58,6 +59,10 @@ pub struct Face {
     pub tinted: bool,
     /// Zajmuje miejsce, ale się nie rysuje.
     hidden: bool,
+    /// Znaki stoją prosto w kolumnie pisma pionowego, a wiersz biegnie w dół.
+    pub upright: bool,
+    /// Ile szerokości zostaje ze znaków ściśniętych w jedno miejsce kolumny.
+    narrow: f32,
     /// Uszkodzony font wywołał błąd w bibliotece. Odtąd udajemy, że nie ma żadnych znaków.
     broken: Rc<Cell<bool>>,
     /// Ile trwało rysowanie wolnych glifów.
@@ -118,6 +123,8 @@ impl Face {
             web,
             tinted,
             hidden: false,
+            upright: false,
+            narrow: 1.0,
             broken: Rc::default(),
             spent: Rc::default(),
             units: OnceCell::new(),
@@ -132,6 +139,21 @@ impl Face {
     /// Czy font ma cechę OpenType o tej nazwie.
     fn supports(&self, feature: Tag) -> bool {
         self.guard(|| self.font().features().any(|f| f.tag() == feature)) == Some(true)
+    }
+
+    /// Wysokość znaku, który stoi prosto w kolumnie, i odległość od jej góry do linii bazowej znaku.
+    /// Font bez wymiarów pionowych dostaje takie jak w Chromium.
+    fn standing(&self, font: &swash::GlyphMetrics, glyph: u16, size: f32) -> (f32, f32) {
+        if font.has_vertical_metrics() {
+            return (font.advance_height(glyph), font.vertical_origin(glyph));
+        }
+        self.metrics(size / self.tune.size).map_or((size, size), |m| (m.ascent + m.descent, m.ascent))
+    }
+
+    /// Odległość od początku znaku w kolumnie do jego linii bazowej.
+    pub fn standing_base(&self, glyph: u16, size: f32) -> f32 {
+        let scaled = size * self.tune.size;
+        self.guard(|| self.standing(&self.font().glyph_metrics(&[]).scale(scaled), glyph, scaled).1).unwrap_or(size)
     }
 
     /// Dane fontu pobranego przez stronę. Znikają razem z nią.
@@ -241,6 +263,18 @@ fn backwards(glyphs: &[Glyph], mut end: f32) -> Vec<Glyph> {
     out
 }
 
+/// Jak znaki stoją w wierszu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Stance {
+    /// Wzdłuż wiersza, jak w zwykłym piśmie poziomym. Tak samo wygląda wiersz położony w całości na boku.
+    #[default]
+    Along,
+    /// W kolumnie: pisma wschodnioazjatyckie prosto, a pozostałe na boku.
+    Mixed,
+    /// W kolumnie, wszystkie prosto.
+    Upright,
+}
+
 /// Opis fontu z CSS.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spec<'a> {
@@ -263,6 +297,7 @@ pub struct Spec<'a> {
     pub synthesis: [bool; 3],
     /// Czy pismo biegnie od prawej. Glify wychodzą i tak od lewej do prawej, więc numery klastrów maleją.
     pub rtl: bool,
+    pub stance: Stance,
 }
 
 impl Default for Spec<'_> {
@@ -280,6 +315,7 @@ impl Default for Spec<'_> {
             optical: true,
             synthesis: [true; 3],
             rtl: false,
+            stance: Stance::Along,
         }
     }
 }
@@ -296,6 +332,12 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    /// Linią bazową kolumny ze znakami stojącymi prosto jest jej środek.
+    pub fn standing_in(self, stance: Stance) -> Metrics {
+        let half = (self.ascent + self.descent) / 2.0;
+        if stance == Stance::Along { self } else { Metrics { ascent: half, descent: half, ..self } }
+    }
+
     /// Wysokość linii dla `line-height: normal`.
     pub fn line_height(&self) -> f32 {
         self.ascent + self.descent + self.line_gap
@@ -426,7 +468,8 @@ impl Fonts {
     pub fn metrics(&self, spec: &Spec) -> Metrics {
         let m = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).and_then(|f| f.metrics(spec.size));
         let s = spec.size;
-        m.unwrap_or(Metrics { ascent: s * 0.8, descent: s * 0.2, line_gap: 0.0, x_height: s * 0.5, cap_height: s * 0.7, underline_offset: -s * 0.1, underline_size: s * 0.05 })
+        let m = m.unwrap_or(Metrics { ascent: s * 0.8, descent: s * 0.2, line_gap: 0.0, x_height: s * 0.5, cap_height: s * 0.7, underline_offset: -s * 0.1, underline_size: s * 0.05 });
+        m.standing_in(spec.stance)
     }
 
     /// Szerokość znaku w podstawowym kroju. `None`, gdy krój go nie ma.
@@ -435,7 +478,10 @@ impl Fonts {
         face.guard(|| {
             let font = face.font();
             let coords: Vec<_> = font.variations().normalized_coords(face.variations(spec.size)).collect();
-            font.glyph_metrics(&coords).scale(spec.size * face.tune.size).advance_width(font.charmap().map(c))
+            let (glyph, size) = (font.charmap().map(c), spec.size * face.tune.size);
+            let m = font.glyph_metrics(&coords).scale(size);
+            let stands = spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || true);
+            if stands { face.standing(&m, glyph, size).0 } else { m.advance_width(glyph) }
         })
     }
 
@@ -504,6 +550,9 @@ impl Fonts {
             if if c.is_lowercase() { small.0 } else { small.1 } && !spec.caps.iter().all(|f| face.supports(f.0)) {
                 face = web.small(&face, sys);
             }
+            if spec.stance == Stance::Upright || spec.stance == Stance::Mixed && upright::stands(c, || face.supports(tag(b"vert"))) {
+                face = web.upright(&face, 1.0, sys);
+            }
             match spans.last_mut() {
                 Some(last) if Rc::ptr_eq(&last.1, &face) && (neutral || last.2 == script || last.2 == Script::Common) => {
                     if !neutral {
@@ -525,8 +574,12 @@ impl Fonts {
             let script = if *script == Script::Common { Script::Latin } else { *script };
             let size = advance_size(spec.size * face.tune.size);
             let mut glyphs = Vec::with_capacity(end - start);
+            // Znak na boku ma środek na środku kolumny, więc jego linia bazowa leży obok.
+            let aside = spec.stance != Stance::Along && !face.upright;
+            let beside = if aside { face.metrics(spec.size).map_or(0.0, |m| (m.ascent - m.descent) / 2.0) } else { 0.0 };
+            let column: &[(Tag, u16)] = if face.upright { &[(tag(b"vert"), 1), (tag(b"kern"), 0)] } else { &[] };
             let done = face.guard(|| {
-                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).copied()).build();
+                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
@@ -548,9 +601,25 @@ impl Fonts {
                     let at = start + cluster.source.start as usize;
                     // Odstęp złożony ze zwykłej spacji ma własną szerokość.
                     let blank = text[at..].chars().next().filter(|&c| c > ' ' && map.map(c) == 0).and_then(|c| blank(c, |c| face.font().glyph_metrics(&[]).scale(size).advance_width(map.map(c)), size));
+                    if face.upright {
+                        // Znaki łączące trzymają się litery, a dalej przesuwa się tylko cały klaster.
+                        let m = face.font().glyph_metrics(&[]).scale(size);
+                        let Some(base) = cluster.glyphs.first() else { return };
+                        let (height, drop) = face.standing(&m, base.id, size);
+                        let height = blank.unwrap_or(height);
+                        let half = m.advance_width(base.id) / 2.0;
+                        let mut across = 0.0;
+                        for (i, g) in cluster.glyphs.iter().enumerate() {
+                            let own = face.standing(&m, g.id, size).1;
+                            glyphs.push(Glyph { id: g.id, x: x + drop - own - g.y, y: half - across - g.x, advance: if i + 1 == cluster.glyphs.len() { height } else { 0.0 }, cluster: at as u32 });
+                            across += g.advance;
+                        }
+                        x += height;
+                        return;
+                    }
                     for g in cluster.glyphs {
                         let advance = blank.unwrap_or(g.advance);
-                        glyphs.push(Glyph { id: g.id, x: x + g.x, y: -g.y, advance, cluster: at as u32 });
+                        glyphs.push(Glyph { id: g.id, x: x + g.x, y: beside - g.y, advance, cluster: at as u32 });
                         x += advance;
                     }
                 });
@@ -566,6 +635,31 @@ impl Fonts {
         }
         web.remember(text, spec, &runs, fallback);
         Some(runs)
+    }
+
+    /// Składa krótki tekst poziomo w jednym miejscu kolumny (`text-combine-upright`). Za długi ściska.
+    pub fn combine(&self, text: &str, spec: &Spec) -> Vec<Run> {
+        let along = Spec { stance: Stance::Along, ..*spec };
+        let mut runs = self.shape(text, &along);
+        let (em, m) = (spec.size, self.metrics(&along));
+        let wide: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
+        // Jak w Chromium: tekst szerszy o najwyżej jedną dziesiątą zostaje taki, jaki jest.
+        let narrow = if wide > em * 1.1 { em / wide } else { 1.0 };
+        let centre = (m.ascent - m.descent) / 2.0;
+        let shift = if spec.stance == Stance::Along { -centre } else { 0.0 };
+        for r in &mut runs {
+            for g in &mut r.glyphs {
+                let (x, y) = (g.x * narrow, g.y);
+                (g.x, g.y) = (em / 2.0 + centre + y - r.face.standing_base(g.id, em), wide * narrow / 2.0 - x + shift);
+                g.advance = 0.0;
+            }
+            r.face = self.web.borrow_mut().upright(&r.face, narrow, &mut self.sys.borrow_mut());
+        }
+        // Pusty znak na początku wyznacza miejsce całości.
+        if let Some(r) = runs.first_mut() {
+            r.glyphs.insert(0, Glyph { id: u16::MAX, x: 0.0, y: 0.0, advance: em, cluster: 0 });
+        }
+        runs
     }
 
     pub fn width(&self, text: &str, spec: &Spec) -> f32 {
@@ -618,8 +712,9 @@ impl Fonts {
             if face.fake_bold {
                 render.embolden(size / 48.0);
             }
-            if face.fake_italic {
-                render.transform(Some(slant()));
+            if face.fake_italic || face.narrow != 1.0 {
+                let slant = if face.fake_italic { slant() } else { Transform::IDENTITY };
+                render.transform(Some(slant.then(&Transform::scale(face.narrow, 1.0))));
             }
             render.render(&mut scaler, glyph)
         });
@@ -634,8 +729,8 @@ impl Fonts {
 }
 
 /// Pochylenie dorabiane krojom bez kursywy.
-fn slant() -> swash::zeno::Transform {
-    swash::zeno::Transform::skew(swash::zeno::Angle::from_degrees(14.0), swash::zeno::Angle::ZERO)
+fn slant() -> Transform {
+    Transform::skew(swash::zeno::Angle::from_degrees(14.0), swash::zeno::Angle::ZERO)
 }
 
 /// Szerokość odstępu, którego nie ma w foncie. `width` podaje szerokość innego znaku.

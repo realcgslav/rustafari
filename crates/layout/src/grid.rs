@@ -11,6 +11,7 @@ use crate::{
     block::{Layout, Side, auto_margins},
     flex::distribute,
     tree::{Edges, Id, Kind},
+    turn::under_edge,
 };
 use lines::{Lines, Place, named_span};
 use rf_css::{
@@ -51,8 +52,8 @@ struct Role {
 #[derive(Default)]
 pub(crate) struct Grids {
     roles: HashMap<Id, Role>,
-    /// Przesunięcia, które ustawiają elementy na wspólnej linii bazowej.
-    shims: HashMap<Id, f32>,
+    /// Dla elementów wyrównanych do wspólnej linii bazowej w danej osi: czy liczy się ona od końca obszaru i ile się odsuwają.
+    shims: HashMap<(Id, usize), (bool, f32)>,
     pub baselines: HashMap<Id, f32>,
     /// Obszary siatki dalszych potomków z `position: absolute`, od wewnętrznego rogu obramowania.
     pub areas: HashMap<Id, (Side, Side)>,
@@ -114,6 +115,8 @@ struct Plan {
     lanes: Option<usize>,
     /// Miejsce w poziomie: elementy `grid-lanes` w wierszach same wybierają szerokość.
     room: Room,
+    /// Czy siatka biegnie od prawej. Do końca liczymy ją od lewej, a odbija ją dopiero `mirror`.
+    rtl: bool,
 }
 
 /// Dodatkowe marginesy, które elementom podsiatki narzucają jej ramki i odstępy.
@@ -137,8 +140,9 @@ impl Frame {
 #[derive(Clone)]
 struct Raw {
     part: Contribution,
-    id: Option<Id>,
-    /// Czy chodzi o ostatnią linię bazową i jak daleko leży ona od krawędzi.
+    /// Element, oś w jego własnej siatce i czy biegnie ona przeciwnie do tej, w której liczy się wkład.
+    id: Option<(Id, usize, bool)>,
+    /// Czy linia bazowa liczy się od końca obszaru i jak daleko leży od tej krawędzi.
     base: Option<(bool, f32)>,
     /// Element, który dopiero znajdzie sobie miejsce, więc liczy się na każdej możliwej pozycji.
     loose: bool,
@@ -171,8 +175,13 @@ pub(crate) fn in_grid(s: &Style) -> bool {
     [COL, ROW].iter().any(|&a| edges_of(s, a) != (&GridLine::Auto, &GridLine::Auto))
 }
 
-fn sides(e: &Edges, a: usize) -> (f32, f32) {
-    if a == COL { (e.left, e.right) } else { (e.top, e.bottom) }
+/// Krawędzie na początku i na końcu osi siatki o kierunku `rtl`.
+fn ends(e: &Edges, a: usize, rtl: bool) -> (f32, f32) {
+    match (a == COL, rtl) {
+        (true, false) => (e.left, e.right),
+        (true, true) => (e.right, e.left),
+        _ => (e.top, e.bottom),
+    }
 }
 
 fn is_lanes(s: &Style) -> bool {
@@ -290,6 +299,28 @@ impl Layout<'_> {
         self.grids.roles.get(&id)?.shared[a].as_ref()
     }
 
+    /// Siatka w elemencie `c` i jej oś leżąca wzdłuż osi `a` otoczenia.
+    /// Różni się od samego `c` tylko wtedy, gdy element ma inny kierunek pisma.
+    fn within(&self, c: Id, a: usize) -> (Id, usize) {
+        match self.tree.boxes[c].kind {
+            Kind::Turn(t) => (self.tree.boxes[c].children[0], if t.swap { 1 - a } else { a }),
+            _ => (c, a),
+        }
+    }
+
+    /// Czy ta oś biegnie w przeciwną stronę niż oś `a` siatki, w której leży `c`. `rtl` to kierunek tej siatki.
+    fn opposed(&self, c: Id, a: usize, rtl: bool) -> bool {
+        let (inner, along) = self.within(c, a);
+        let flips = if let Kind::Turn(t) = self.tree.boxes[c].kind { t.flips(a == COL) } else { false };
+        flips != ((a == COL && rtl) != (along == COL && self.tree.boxes[inner].style.rtl))
+    }
+
+    /// Ścieżki, które element dostaje w osi `a` od siatki, w której leży.
+    fn given(&self, c: Id, a: usize) -> Option<&Shared> {
+        let (g, own) = self.within(c, a);
+        self.shared(g, own)
+    }
+
     /// Odstęp między ścieżkami. `normal` podsiatki to odstęp rodzica.
     fn grid_gap(&self, id: Id, a: usize, base: Option<f32>) -> f32 {
         let s = &self.tree.boxes[id].style;
@@ -299,6 +330,9 @@ impl Layout<'_> {
 
     /// Najmniejszy i największy rozmiar wnętrza z `min-*` i `max-*`, o ile nie zależą od kontenera.
     fn limits(&self, id: Id, a: usize) -> (f32, f32) {
+        if let Some(limits) = self.turned_limits(id, a == COL) {
+            return limits;
+        }
         let b = &self.tree.boxes[id];
         let (border, padding, _) = self.edges(id, 0.0);
         let (min, max, extra) = if a == COL { (&b.style.min_width, &b.style.max_width, border.h() + padding.h()) } else { (&b.style.min_height, &b.style.max_height, border.v() + padding.v()) };
@@ -315,9 +349,10 @@ impl Layout<'_> {
 
     /// Czy element w osi `a` korzysta ze ścieżek siatki `parent`.
     fn wants_shared(&self, parent_lanes: Option<usize>, c: Id, a: usize) -> bool {
-        let b = &self.tree.boxes[c];
-        let own = if is_lanes(&b.style) { self.lanes_axis(c) } else { None };
-        b.kind == Kind::Grid && template(&b.style, a).subgrid && parent_lanes.is_none_or(|g| g == a) && own.is_none_or(|g| g == a)
+        let (id, along) = self.within(c, a);
+        let b = &self.tree.boxes[id];
+        let own = if is_lanes(&b.style) { self.lanes_axis(id) } else { None };
+        b.kind == Kind::Grid && template(&b.style, along).subgrid && parent_lanes.is_none_or(|g| g == a) && own.is_none_or(|g| g == along)
     }
 
     /// Jawne linie osi.
@@ -357,8 +392,10 @@ impl Layout<'_> {
         let items = self.ordered(id);
         for &c in &items {
             // Role zależą od tej siatki, więc liczymy je od nowa przy każdym rozmieszczeniu.
-            let stacked = lanes.map(|g| 1 - g).filter(|&k| self.tree.boxes[c].kind == Kind::Grid && template(&self.tree.boxes[c].style, k).subgrid);
-            self.grids.roles.insert(c, Role { shared: [None, None], stacked });
+            let (inner, along) = self.within(c, lanes.map_or(COL, |g| 1 - g));
+            let b = &self.tree.boxes[inner];
+            let stacked = lanes.map(|_| along).filter(|&k| b.kind == Kind::Grid && template(&b.style, k).subgrid);
+            self.grids.roles.insert(inner, Role { shared: [None, None], stacked });
         }
         let lines: [Lines; 2] = [self.explicit(id, COL, size, lanes, gaps[COL]), self.explicit(id, ROW, size, lanes, gaps[ROW])];
         let places: Vec<[Place; 2]> = items
@@ -370,7 +407,8 @@ impl Layout<'_> {
                         return (Some(0), 1);
                     }
                     let (from, to) = edges_of(st, a);
-                    lines[a].place(from, to, if self.wants_shared(lanes, c, a) { named_span(template(st, a)) } else { 1 })
+                    let (inner, along) = self.within(c, a);
+                    lines[a].place(from, to, if self.wants_shared(lanes, c, a) { named_span(template(&self.tree.boxes[inner].style, along)) } else { 1 })
                 })
             })
             .collect();
@@ -394,17 +432,18 @@ impl Layout<'_> {
             let auto = lanes.is_some_and(|g| want[g].0.is_none());
             for a in [COL, ROW] {
                 if self.wants_shared(lanes, c, a) {
-                    let st = self.tree.boxes[c].style.clone();
-                    let own = Lines::areas(st.grid_areas.as_deref().unwrap_or_default(), a == COL).0;
+                    let ((inner, along), back) = (self.within(c, a), self.opposed(c, a, s.rtl));
+                    let st = self.tree.boxes[inner].style.clone();
+                    let own = Lines::areas(st.grid_areas.as_deref().unwrap_or_default(), along == COL).0;
                     let parent = (!auto).then_some((&axes[a].lines, cell[a].0 as i32 - axes[a].lead as i32));
-                    let lines = Lines::sub(template(&st, a), own, cell[a].1 - cell[a].0, parent);
-                    self.grids.roles.get_mut(&c).unwrap().shared[a] = Some(Shared { lines, gap: axes[a].gap, tracks: Vec::new() });
+                    let lines = Lines::sub(template(&st, along), own, cell[a].1 - cell[a].0, parent, back);
+                    self.grids.roles.get_mut(&inner).unwrap().shared[along] = Some(Shared { lines, gap: axes[a].gap, tracks: Vec::new() });
                 }
             }
             let at = from_fn(|a| if auto && lanes == Some(a) { (0, (cell[a].1 - cell[a].0).min(axes[a].count())) } else { (axes[a].line(cell[a].0), axes[a].line(cell[a].1)) });
             out.push(Placed { id: c, at, auto });
         }
-        Plan { items: out, axes, lanes, room: size[COL].map_or(Room::Max, Room::Px) }
+        Plan { items: out, axes, lanes, rtl: s.rtl, room: size[COL].map_or(Room::Max, Room::Px) }
     }
 
     // --- Wkłady elementów ---
@@ -413,7 +452,7 @@ impl Layout<'_> {
     fn item_width(&mut self, id: Id, justify: Align, area: f32, row: Option<f32>) -> f32 {
         let st = self.tree.boxes[id].style.clone();
         let margin = self.tree.boxes[id].margin.h();
-        if self.shared(id, COL).is_some() {
+        if self.given(id, COL).is_some() {
             return area - margin;
         }
         let auto = auto_margins(&st);
@@ -423,7 +462,13 @@ impl Layout<'_> {
             // Znana wysokość elementu z proporcjami wyznacza mu szerokość.
             None if justify == Align::Normal && st.aspect_ratio.is_some() => self.width_from_ratio(id, row).unwrap_or(free),
             None if matches!(justify, Align::Normal | Align::Stretch) && !auto[1] && !auto[3] => free,
-            None => self.width_from_ratio(id, row).unwrap_or_else(|| self.fit_content(id, free)),
+            None => self.width_from_ratio(id, row).unwrap_or_else(|| {
+                if row.is_some() {
+                    // Wiersze elementu, który pisze w poprzek siatki, znają już swoje miejsce.
+                    self.measure_turned(id, row);
+                }
+                self.fit_content(id, free)
+            }),
         };
         self.clamp_width(id, w, area)
     }
@@ -453,7 +498,14 @@ impl Layout<'_> {
     fn width_parts(&mut self, id: Id, tracks: &[Track], base: Option<f32>, gap: f32, row: Option<f32>) -> (f32, f32, f32) {
         let s = self.tree.boxes[id].style.clone();
         // Procent wysokości w wierszu o stałej wysokości daje przez proporcje szerokość.
-        let ratio = if s.width == Size::Auto && row.is_some() { self.width_from_ratio(id, row) } else { None };
+        let ratio = match row {
+            Some(_) if s.width == Size::Auto => self.width_from_ratio(id, row),
+            // Szerokość w procentach kolumny nic jeszcze nie mówi, a wysokość `auto` wypełnia wiersz.
+            Some(h) if s.height == Size::Auto && matches!(&s.width, Size::Len(l) if l.has_percent()) && self.tree.boxes[id].kind != Kind::Replaced => {
+                self.ratio_width(id, h - self.edges(id, 0.0).2.v())
+            }
+            _ => None,
+        };
         let image = row.filter(|_| self.tree.boxes[id].kind == Kind::Replaced && matches!(&s.height, Size::Len(l) if l.has_percent()));
         if let Some(w) = ratio.or_else(|| image.map(|h| self.replaced_size(id, None, Some(h)).0)) {
             let margin = self.edges(id, 0.0).2.h();
@@ -498,23 +550,66 @@ impl Layout<'_> {
         let gap = plan.axes[a].gap;
         if a == COL {
             let (least, min, max) = self.width_parts(id, tracks, base, gap, row);
-            return Raw { part: Contribution { span: 0..tracks.len(), least, min, max }, id: Some(id), base: None, loose: false };
+            let base = self.item_baseline(id, grid, COL, min);
+            return Raw { part: Contribution { span: 0..tracks.len(), least, min, max }, id: Some((id, a, false)), base, loose: false };
         }
         let justify = pick(self.tree.boxes[id].style.justify_self, grid.justify_items);
         let h = self.measure(id, justify, width, plan);
+        let base = self.item_baseline(id, grid, ROW, h);
         let b = &self.tree.boxes[id];
-        let auto = auto_margins(&b.style);
-        // Element, którego wysokość zależy od wiersza, nie wyznacza wspólnej linii.
         let cyclic = matches!(&b.style.height, Size::Len(l) if l.has_percent());
-        let base = match pick(b.style.align_self, grid.align_items) {
-            _ if auto[0] || auto[2] || cyclic => None,
-            Align::Baseline => Some((false, b.margin.top + b.baseline.unwrap_or(b.h))),
-            Align::LastBaseline => Some((true, b.margin.bottom + b.h - self.last_baseline(id))),
-            _ => None,
-        };
         let scrolls = !matches!(b.style.overflow_y, Overflow::Visible | Overflow::Clip);
         let least = if scrolls && (b.style.height == Size::Auto || cyclic) { self.clamp_height(id, 0.0, None) + b.margin.v() } else { h };
-        Raw { part: Contribution { span: 0..tracks.len(), least: least.min(h), min: h, max: h }, id: Some(id), base, loose: false }
+        Raw { part: Contribution { span: 0..tracks.len(), least: least.min(h), min: h, max: h }, id: Some((id, a, false)), base, loose: false }
+    }
+
+    /// Linia bazowa elementu, który wyrównuje się do niej w osi `a`. `size` to jego rozmiar w tej osi z marginesami.
+    fn item_baseline(&self, id: Id, grid: &Style, a: usize, size: f32) -> Option<(bool, f32)> {
+        let b = &self.tree.boxes[id];
+        let own = if a == COL { pick(b.style.justify_self, grid.justify_items) } else { pick(b.style.align_self, grid.align_items) };
+        let last = match own {
+            Align::Baseline => false,
+            Align::LastBaseline => true,
+            _ => return None,
+        };
+        let auto = auto_margins(&b.style);
+        let length = if a == COL { &b.style.width } else { &b.style.height };
+        // Element, którego rozmiar zależy od obszaru, nie wyznacza wspólnej linii.
+        if auto[if a == COL { 3 } else { 0 }] || auto[if a == COL { 1 } else { 2 }] || matches!(length, Size::Len(l) if l.has_percent()) {
+            return None;
+        }
+        let ((inner, along), back) = (self.within(id, a), self.opposed(id, a, grid.rtl));
+        let line = if along == COL {
+            None
+        } else if last {
+            Some(self.last_baseline(inner))
+        } else {
+            self.tree.boxes[inner].baseline
+        };
+        // Przed policzeniem kolumn pudełko nie ma jeszcze ustawionych krawędzi.
+        let (border, padding, margin) = if a == COL { self.edges(id, 0.0) } else { (b.border, b.padding, b.margin) };
+        let edges = [margin, border, padding].map(|e| ends(&e, a, grid.rtl));
+        let size = size - edges[0].0 - edges[0].1;
+        // Linia elementu, którego bloki biegną przeciwnie, liczy się od drugiej krawędzi.
+        let far = last != (back && line.is_some());
+        let near = |e: (f32, f32)| if back { e.1 } else { e.0 };
+        let v = match line {
+            Some(v) if inner != id => near(edges[1]) + near(edges[2]) + v,
+            Some(v) => v,
+            None if a == COL && grid.rtl => size - under_edge(grid, false, size),
+            None => under_edge(grid, a == ROW, size),
+        };
+        let margin = if far { edges[0].1 } else { edges[0].0 };
+        Some((far, margin + if last { size - v } else { v }))
+    }
+
+    /// Wyrównanie do linii bazowej jako wyrównanie do krawędzi i odsunięcie od niej.
+    fn on_baseline(&self, id: Id, a: usize, align: Align) -> (Align, f32) {
+        match self.grids.shims.get(&(id, a)) {
+            Some(&(true, v)) if matches!(align, Align::Baseline | Align::LastBaseline) => (Align::LastBaseline, -v),
+            Some(&(false, v)) if matches!(align, Align::Baseline | Align::LastBaseline) => (Align::Baseline, v),
+            _ => (align, 0.0),
+        }
     }
 
     /// Wkłady elementów siatki `id` w jej ścieżki osi `a`, razem z wnętrzem podsiatek.
@@ -528,11 +623,19 @@ impl Layout<'_> {
             let len = to - from;
             let width = if a == ROW { area(cols, p.at[COL]).1 } else { 0.0 };
             let spanned = tracks.get(from..to).unwrap_or_default();
-            let own = if self.shared(p.id, a).is_none() {
-                let row = if a == COL && plan.lanes.is_none() { self.known_row(id, plan, p) } else { None };
+            let row = if a == COL && plan.lanes.is_none() { self.known_row(id, plan, p) } else { None };
+            if row.is_some() && self.within(p.id, a).1 != a && self.given(p.id, ROW).is_some() {
+                // Wiersze o stałej wysokości to dla podsiatki w poprzek gotowe kolumny.
+                let rows = match self.shared(id, ROW) {
+                    Some(shared) => shared.tracks.clone(),
+                    None => positions(&plan.axes[ROW].tracks.iter().map(|t| tracks::exact(t).unwrap_or(0.0)).collect::<Vec<_>>(), plan.axes[ROW].gap, Align::Start, 0.0),
+                };
+                self.share_one(p, plan, ROW, &rows, &[]);
+            }
+            let own = if self.given(p.id, a).is_none() {
                 vec![self.own_part(p.id, &s, plan, a, width, row, spanned, base)]
             } else {
-                self.nested(p.id, &s, plan, a, width, frame, spanned, base)
+                self.nested(p.id, &s, plan, a, (width, row), frame, spanned, base)
             };
             let places = if p.auto { 0..=count.saturating_sub(len) } else { from..=from };
             for at in places {
@@ -548,24 +651,42 @@ impl Layout<'_> {
     }
 
     /// Podsiatka sama jest pusta, a jej elementy leżą na ścieżkach rodzica.
-    fn nested(&mut self, id: Id, grid: &Style, plan: &Plan, a: usize, width: f32, frame: Frame, tracks: &[Track], base: Option<f32>) -> Vec<Raw> {
+    #[allow(clippy::too_many_arguments)]
+    fn nested(&mut self, id: Id, grid: &Style, plan: &Plan, a: usize, (width, row): (f32, Option<f32>), frame: Frame, tracks: &[Track], base: Option<f32>) -> Vec<Raw> {
         self.set_edges(id, width);
+        let ((own, along), back) = (self.within(id, a), self.opposed(id, a, grid.rtl));
         let b = &self.tree.boxes[id];
-        let rim = |a: usize| [&b.margin, &b.border, &b.padding].map(|e| sides(e, a)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
-        let ((start, end), inline) = (rim(a), rim(COL));
-        let (sub, cols) = if a == ROW {
+        let rim = |a: usize| [&b.margin, &b.border, &b.padding].map(|e| ends(e, a, grid.rtl)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
+        let ((start, end), inline, across) = (rim(a), rim(COL), rim(ROW));
+        let (sub, cols) = if along == ROW {
             let justify = pick(b.style.justify_self, grid.justify_items);
-            let w = self.item_width(id, justify, width, None);
-            let inner = (w + self.tree.boxes[id].margin.h() - inline.0 - inline.1).max(0.0);
-            let sub = self.plan(id, [Some(inner), None]);
-            let cols = self.columns(id, &sub, Room::Px(inner));
+            // Kolumny podsiatki w poprzek leżą wzdłuż wierszy rodzica, których wysokość może być jeszcze nieznana.
+            let inner = if a == ROW {
+                let w = self.item_width(id, justify, width, None);
+                Some((w + self.tree.boxes[id].margin.h() - inline.0 - inline.1).max(0.0))
+            } else {
+                row.map(|h| (h - across.0 - across.1).max(0.0))
+            };
+            let sub = self.plan(own, [inner, None]);
+            let cols = self.columns(own, &sub, inner.map_or(Room::Max, Room::Px));
             (sub, cols)
         } else {
-            (self.plan(id, [None, None]), Vec::new())
+            (self.plan(own, [None, None]), Vec::new())
         };
-        let half = frame.half + (sub.axes[a].gap - plan.axes[a].gap) / 2.0;
-        let mut out = self.gather(id, &sub, a, &cols, Frame { start, end, half, loose: frame.loose }, tracks, base);
+        let half = frame.half + (sub.axes[along].gap - plan.axes[a].gap) / 2.0;
         let len = tracks.len();
+        let mut out = if back {
+            let turned: Vec<Track> = tracks.iter().rev().cloned().collect();
+            let mut out = self.gather(own, &sub, along, &cols, Frame { start: end, end: start, half, loose: frame.loose }, &turned, base);
+            for r in &mut out {
+                r.part.span = len.saturating_sub(r.part.span.end)..len.saturating_sub(r.part.span.start);
+                r.base = r.base.map(|(last, v)| (!last, v));
+                r.id = r.id.map(|(id, a, back)| (id, a, !back));
+            }
+            out
+        } else {
+            self.gather(own, &sub, along, &cols, Frame { start, end, half, loose: frame.loose }, tracks, base)
+        };
         if out.is_empty() {
             let v = start + end;
             return vec![Raw { part: Contribution { span: 0..len, least: v, min: v, max: v }, id: None, base: None, loose: false }];
@@ -602,8 +723,10 @@ impl Layout<'_> {
         }
         for r in raws {
             let shim = key(r).map_or(0.0, |k| top[&k] - r.base.unwrap().1);
-            if let Some(id) = r.id {
-                self.grids.shims.insert(id, shim);
+            match (r.id, r.base) {
+                (Some((id, a, back)), Some((last, _))) => drop(self.grids.shims.insert((id, a), (last != back, shim))),
+                (Some((id, a, _)), None) if !self.grids.shims.is_empty() => drop(self.grids.shims.remove(&(id, a))),
+                _ => {}
             }
             (r.part.least, r.part.min, r.part.max) = (r.part.least + shim, r.part.min + shim, r.part.max + shim);
         }
@@ -616,9 +739,7 @@ impl Layout<'_> {
         let axis = &plan.axes[a];
         let base = if let Room::Px(v) = room { Some(v) } else { None };
         let mut raws = self.gather(id, plan, a, cols, Frame::default(), &axis.tracks, base);
-        if a == ROW {
-            self.share_baselines(&mut raws);
-        }
+        self.share_baselines(&mut raws);
         let s = &self.tree.boxes[id].style;
         let align = if a == COL { s.justify_content } else { s.align_content };
         let parts = merged(raws);
@@ -628,6 +749,8 @@ impl Layout<'_> {
     /// Kolumny gotowe do użycia: własne albo wzięte od rodzica. Przekazuje je dalej podsiatkom.
     fn columns(&mut self, id: Id, plan: &Plan, room: Room) -> Tracked {
         let tracks = match self.shared(id, COL) {
+            // Podsiatka w poprzek poznaje swoje kolumny dopiero po wierszach rodzica. Do tego czasu nic jej nie ogranicza.
+            Some(shared) if self.tree.vertical && shared.tracks.is_empty() => vec![(0.0, self.viewport.1); shared.lines.count],
             Some(shared) => shared.tracks.clone(),
             None if plan.lanes == Some(ROW) => vec![(0.0, if let Room::Px(v) = room { v } else { 0.0 })],
             None => {
@@ -649,16 +772,17 @@ impl Layout<'_> {
     }
 
     fn share_one(&mut self, p: &Placed, plan: &Plan, a: usize, tracks: &[(f32, f32)], cols: &[(f32, f32)]) {
-        if self.shared(p.id, a).is_none() {
+        let ((inner, along), back) = (self.within(p.id, a), self.opposed(p.id, a, plan.rtl));
+        if self.shared(inner, along).is_none() {
             return;
         }
         self.set_edges(p.id, area(cols, p.at[COL]).1);
-        let half = (self.grid_gap(p.id, a, None) - plan.axes[a].gap) / 2.0;
+        let half = (self.grid_gap(inner, along, None) - plan.axes[a].gap) / 2.0;
         let b = &self.tree.boxes[p.id];
-        let rim = [&b.margin, &b.border, &b.padding].map(|e| sides(e, a)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
+        let rim = [&b.margin, &b.border, &b.padding].map(|e| ends(e, a, plan.rtl)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
         let (from, to) = p.at[a];
         let origin = area(tracks, p.at[a]).0 + rim.0;
-        let own = (from..to.min(tracks.len()))
+        let mut own: Tracked = (from..to.min(tracks.len()))
             .map(|i| {
                 let (start, size) = tracks[i];
                 let start_at = if i == from { origin } else { start + half };
@@ -666,8 +790,14 @@ impl Layout<'_> {
                 (start_at - origin, (end_at - start_at).max(0.0))
             })
             .collect();
-        self.grids.roles.get_mut(&p.id).unwrap().shared[a].as_mut().unwrap().tracks = own;
-        if a == ROW {
+        if back {
+            let end = own.last().map_or(0.0, |t| t.0 + t.1);
+            own = own.iter().rev().map(|t| (end - t.0 - t.1, t.1)).collect();
+        }
+        self.grids.roles.get_mut(&inner).unwrap().shared[along].as_mut().unwrap().tracks = own;
+        if inner != p.id {
+            self.forget_turned(p.id);
+        } else if a == ROW {
             // Szerokość treści podsiatki może zależeć od wysokości jej wierszy.
             self.tree.boxes[p.id].intrinsic = None;
         }
@@ -676,9 +806,17 @@ impl Layout<'_> {
     pub(crate) fn grid_intrinsic(&mut self, id: Id) -> (f32, f32) {
         // Liczba powtórzonych wierszy bywa znana, zanim poznamy szerokość.
         let height = self.fixed_height(id);
+        if let Some(shared) = self.shared(id, COL).filter(|s| !s.tracks.is_empty()) {
+            let w = area(&shared.tracks, (0, shared.tracks.len())).1;
+            return (w, w);
+        }
         let mut width = |room: Room| {
             let mut plan = self.plan(id, [None, height]);
             plan.room = room;
+            if self.shared(id, COL).is_some() {
+                // Ścieżki rodzica nie są jeszcze znane, więc liczy się sama treść.
+                plan.axes[COL].tracks = vec![AUTO; plan.axes[COL].count()];
+            }
             if plan.lanes == Some(ROW) {
                 return self.lanes_width(id, &mut plan, height);
             }
@@ -799,7 +937,7 @@ impl Layout<'_> {
         } else {
             let own = self.item_width(id, justify, w, Some(h));
             let margin = self.tree.boxes[id].margin.v();
-            let forced = if self.shared(id, ROW).is_some() {
+            let forced = if self.given(id, ROW).is_some() {
                 Some(h - margin)
             } else {
                 let stretch = align == Align::Stretch || align == Align::Normal && st.aspect_ratio.is_none();
@@ -807,14 +945,10 @@ impl Layout<'_> {
             };
             self.layout_forced(id, w, Some(h), own, forced);
         }
-        let shim = match align {
-            Align::Baseline => self.grids.shims.get(&id).copied().unwrap_or(0.0),
-            Align::LastBaseline => -self.grids.shims.get(&id).copied().unwrap_or(0.0),
-            _ => 0.0,
-        };
+        let ((justify, dx), (align, dy)) = (self.on_baseline(id, COL, justify), self.on_baseline(id, ROW, align));
         let b = &mut self.tree.boxes[id];
-        b.x = off.0 + x + b.margin.left + offset(w - b.w - b.margin.h(), justify, sides);
-        b.y = off.1 + y + b.margin.top + offset(h - b.h - b.margin.v(), align, (auto[0], auto[2])) + shim;
+        b.x = off.0 + x + b.margin.left + offset(w - b.w - b.margin.h(), justify, sides) + dx;
+        b.y = off.1 + y + b.margin.top + offset(h - b.h - b.margin.v(), align, (auto[0], auto[2])) + dy;
     }
 
     /// Wyjęte z przepływu: linie siatki wyznaczają im obszar, a bez krawędzi decyduje wyrównanie.
@@ -887,7 +1021,7 @@ impl Layout<'_> {
         let pick = row().find(shared).or_else(|| row().filter(known).min_by_key(|p| p.at[COL].0)).or_else(|| row().min_by_key(|p| p.at[COL].0));
         let base = pick.map(|p| {
             let b = &self.tree.boxes[p.id];
-            b.y + b.baseline.unwrap_or(b.h)
+            b.y + b.baseline.unwrap_or_else(|| under_edge(s, true, b.h))
         });
         match base {
             Some(v) => self.grids.baselines.insert(id, v),

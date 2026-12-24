@@ -553,7 +553,20 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Niespodzianka:** najwięcej kosztuje limit mocy. Przy pełnym obciążeniu komputer zwalnia zegar rdzeni kilkukrotnie.
 - **Bezpiecznik:** `reftest` kończy pracę przy 4 GB. Wcześniej zapętlony układ zajął 10,4 GB i jądro musiało go zabić.
 
-## 55. CSS poza układem: kolory, tło, filtry, przekształcenia i tekst
+## 55. Pismo pionowe jako obrót gotowego układu
+
+- **Pomysł:** układ nadal liczy tylko wiersze poziome. Kawałek strony o innym kierunku pisma dostaje style z zamienionymi osiami, układa się jak zwykle, a współrzędne wracają na ekran w jednym miejscu na końcu. Bloki, wiersze, flex, siatka i tabele nie mają więc osobnych wersji pionowych.
+- **Element pisany w poprzek otoczenia** to dwa pudełka: zewnętrzne ma ramki, marginesy i rozmiar w osiach otoczenia, a wewnętrzne układa treść w swoich.
+- **Wynik:** `css/css-writing-modes` 18,6% → 70,2% (Chrome 159: 96,6%, Firefox 162: 97,8%), `css/css-grid` 71,0% → 74,6% (52,7% i 51,1%), cały CSS 47,8% → 51,2%.
+- **Dlaczego nie więcej:** 277 z 350 brakujących testów działu wymaga `direction: rtl`, w teście albo w stronie wzorcowej. Tekstu od prawej jeszcze tu nie ma.
+- **Koszt dla stron poziomych:** pamięć bez zmian (różnice do 0,3 MB, w obie strony). Instrukcji procesora jest o 0,7–1,1% więcej, a w tekście złożonym z samych krótkich elementów śródliniowych o 1,9%. Część początkowego narzutu w tekście (1,0% → 0,7%) brała się ze sprawdzania przy każdym znaku, czy należy do złożonych cyfr.
+- **Obalone założenie:** `inline-block` miał brać linię bazową z tabeli w środku. W Chrome tabela się nie liczy i pudełko stoi dolną krawędzią. Nasza wersja psuła 18 testów tabel z `position: relative`.
+- **Pomiar czasu:** procesor ma dwa rodzaje rdzeni, więc ten sam program raz trwa 290 ms, a raz 580 ms. Przy różnicach rzędu procenta rozstrzyga dopiero liczba instrukcji (`perf_event_open`), powtarzalna co do 0,1%.
+- **Pułapka:** układ częściowy porównywał style po zamianie osi, więc każda zmiana w pudełku pionowym po cichu układała całą stronę od nowa. Obraz był poprawny. Wykrył to dopiero test, który pyta, czy obyło się bez pełnego układu.
+- **Linie bazowe siatki** wyrównują się teraz w obu osiach. Element, którego bloki biegną przeciwnie, trafia do grupy przeciwnej krawędzi.
+- **Czego brakuje:** kierunku od prawej do lewej, `text-emphasis`, `text-underline-position` i ponownego liczenia kolumn siatki, gdy wysokość wierszy zmieni szerokość elementu w poprzek.
+
+## 56. CSS poza układem: kolory, tło, filtry, przekształcenia i tekst
 
 - **Pomiar przed i po:** te same testy WPT, ta sama reguła (zgodność co do piksela), main bez tej gałęzi i z nią. Bez testów, które wymagają skryptów.
 
@@ -594,7 +607,18 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Co pomiar wykrył:** pierwsza wersja miała na Wikipedii o 5 MB więcej, choć style zajmowały mniej niż przedtem. Powód: osiem ikon menu przyszło naraz i to samo menu przeliczało się osiem razy, za każdym razem zostawiając stare pudełka. Teraz robi to pierwsza z nich.
 - **Rzadkie właściwości** leżą we wspólnym obiekcie. Na Wikipedii ma on 81 egzemplarzy na 42 000 pudełek, a sam `Style` zmalał z 1328 do 1240 bajtów.
 
-**Czego brakuje najbardziej:** pisma pionowego (ok. 800 testów), `text-emphasis` (ok. 100), `::first-line`, filtrów SVG przez `url()`, `zoom`, `offset-path`, `@counter-style` i prawdziwego ruchu w animacjach.
+**Czego brakuje najbardziej:** `text-emphasis` (ok. 100), `::first-line`, filtrów SVG przez `url()`, `zoom`, `offset-path`, `@counter-style` i prawdziwego ruchu w animacjach.
+
+### Po scaleniu z pismem pionowym
+
+- **Wynik wobec main:** całość CSS 51,2% → 56,9%, `css-writing-modes` 70,2% → 91,4% (Chrome 96,6%, Firefox 97,8%). Naprawione testy: 1497, zepsute: 103.
+- **Kierunek od prawej nie potrzebuje osobnej ścieżki dla pionu.** Układ liczy wiersze poziome, więc wystarczy odbić je w osi wiersza, zanim `turn.rs` obróci całość. Poprawki wymagały tylko miejsca, w których stykają się dwa kierunki: podsiatki, linie bazowe siatki i `align-self` elementu pisanego w poprzek.
+- **Siatka od prawej** liczy się do końca od lewej, a odbija ją jeden krok na końcu. O tym, czy podsiatka biegnie przeciwnie niż rodzic, decyduje więc porównanie obu kierunków i obrotu (`opposed`).
+- **Zepsute testy** najczęściej przechodziły dlatego, że main nie rysował badanej właściwości ani w teście, ani we wzorcu. Teraz widać, czego jej brakuje. Najwięcej jest filtrów (32), w tym 20 testów animacji zatrzymanej w pół drogi: my rysujemy klatkę skrajną, a nie pośrednią. Dalej są `image-orientation: none`, `text-decoration-inset`, `clip-path` na elemencie śródliniowym oraz tło `fixed` w przekształconym pudełku.
+- **Usterki do poprawienia w następnej kolejności:** `text-justify: none`, `hyphenate-character`, miękki łącznik na końcu `<span>`, `calc()` w rozdzielczości `image-set()`, `var(1px)` w `@supports` i procentowe przesunięcie bloku w elemencie śródliniowym.
+- **Reszta działu:** 28 z ok. 60 brakujących testów osadza inną stronę w `<object>` albo `<iframe>`, czego nie obsługujemy.
+- **Różnica względem Chrome:** przy `text-orientation: upright` z `direction: rtl` wiersz zaczyna się u nas na górze, tak jak każe specyfikacja. Chrome zaczyna go na dole.
+- **Koszt względem main:** pamięć bez zmian (różnice do 0,6 MB, w obie strony). Czas procesora różni się mniej niż sam pomiar między próbami, więc przewagi żadnej wersji nie da się wykazać.
 
 ## Do zbadania
 

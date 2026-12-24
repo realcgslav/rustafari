@@ -50,6 +50,13 @@ pub struct Shape {
     pub radii: Radii,
 }
 
+/// Położenie i rozmiar.
+impl From<(f32, f32, f32, f32)> for Rect {
+    fn from((x, y, w, h): (f32, f32, f32, f32)) -> Rect {
+        Rect::new(x, y, w, h)
+    }
+}
+
 impl From<Rect> for Shape {
     fn from(rect: Rect) -> Self {
         Shape { rect, radii: Radii::default() }
