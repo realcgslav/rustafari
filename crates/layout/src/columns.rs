@@ -119,6 +119,8 @@ pub(crate) struct Flow {
     pub tallest: f32,
     /// Dolny margines elementu na całą szerokość, za którym nic jeszcze nie stoi.
     pub margin: f32,
+    /// Ile wysokości zajęły elementy na wszystkie kolumny.
+    spanned: f32,
     /// Skąd odliczamy rzędy o stałej wysokości.
     grid: At,
 }
@@ -359,7 +361,7 @@ impl Layout<'_> {
             self.flows.jobs.truncate(mark.2);
             let flow = &mut self.flows.list[f];
             flow.trial = trial;
-            (flow.ports, flow.rows, flow.margin) = (Vec::new(), Vec::new(), 0.0);
+            (flow.ports, flow.rows, flow.margin, flow.spanned) = (Vec::new(), Vec::new(), 0.0, 0.0);
             let (id, start, corner) = (flow.id, flow.start, flow.corner);
             let b = &self.tree.boxes[id];
             let x = -b.border.left - b.padding.left;
@@ -399,7 +401,7 @@ impl Layout<'_> {
             None => ((0.0, at.y), f32::INFINITY),
         };
         // Ile z ustalonej wysokości kontenera zużyły poprzednie rzędy.
-        let spent = if flow.outer.is_some() { flow.rows.iter().map(|r| r.h).sum() } else { at.y };
+        let spent = if flow.outer.is_some() { flow.rows.iter().map(|r| r.h).sum::<f32>() + flow.spanned } else { at.y };
         let own = (s.height.unwrap_or(f32::INFINITY).min(s.max) - spent).max(0.0);
         let mut limit = own.min(room);
         if s.wrap && cell.is_finite() {
@@ -577,7 +579,8 @@ impl Layout<'_> {
                 end?
             }
         };
-        self.flows.list[f].margin = m.bottom;
+        let flow = &mut self.flows.list[f];
+        (flow.margin, flow.spanned) = (m.bottom, flow.spanned + above + h + m.bottom);
         self.row(f, At { y: end.y + m.bottom, ..end })?;
         Ok(At { port: self.flows.list[f].ports.len() - 1, y: 0.0 })
     }
@@ -645,6 +648,7 @@ impl Flow {
             violated: false,
             tallest: 0.0,
             margin: 0.0,
+            spanned: 0.0,
             grid: At::default(),
         }
     }

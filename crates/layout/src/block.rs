@@ -507,7 +507,12 @@ impl Layout<'_> {
             }
             h = Some(tall);
         }
-        let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
+        let h = match h {
+            Some(h) if cell && forced_h.is_none() => h.max(auto),
+            Some(h) => h,
+            None if cell => auto,
+            None => self.clamp_height(id, auto, base_h),
+        };
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
         let align = self.tree.boxes[id].style.align_content;
