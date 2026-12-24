@@ -797,7 +797,7 @@ impl Page {
             self.request_fonts(&own, l);
         }
         if !self.loading() {
-            own.forget_words();
+            self.lighten();
         }
         self.scroll_to(self.scroll);
         if let Some(y) = self.top.take().and_then(|(n, part)| self.rect(n).map(|(r, _)| r.y0 + part * r.h())) {
@@ -832,6 +832,11 @@ impl Page {
         self.photos().for_each(|p| p.trim(None));
         self.marks = Vec::new();
         self.sleep_kids();
+    }
+
+    /// Zwalnia to, co przydawało się tylko w trakcie wczytywania, gdy strona układała się wiele razy.
+    pub fn lighten(&self) {
+        self.fonts.iter().for_each(|f| f.forget_words());
     }
 
     /// Ile bajtów zajmują rozkodowane obrazy.

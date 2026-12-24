@@ -984,17 +984,19 @@ Pamięć (PSS, `--release`, 1280×800, najmniejsza z trzech prób, ta sama stron
 
 | Strona | Pamięć |
 |---|---|
-| pusta, bez ramek | 19,3 MB (`main`: 18,9 MB) |
-| sama treść ramki, ze skryptem | 27,8 MB |
-| 1 ramka ze skryptem | 28,4 MB |
-| 10 ramek ze skryptem, wszystkie w oknie | 68,7 MB |
-| 1 / 10 ramek bez skryptów | 25,4 / 54,1 MB |
-| 10 ramek daleko od okna, bez `loading=lazy` | 65,3 MB, a było 79,1 MB |
-| 10 ramek daleko od okna, z `loading=lazy` | 20,1 MB |
+| pusta, bez ramek | 19,7 MB (`main`: 19,2 MB) |
+| sama treść ramki, ze skryptem | 27,9 MB (`main`: 27,5 MB) |
+| 1 ramka ze skryptem | 28,3 MB |
+| 10 ramek ze skryptem, wszystkie w oknie | 69,0 MB |
+| 1 / 10 ramek bez skryptów | 25,2 / 53,8 MB |
+| 10 ramek daleko od okna, bez `loading=lazy` | 51,3 MB, a było 79,1 MB |
+| 10 ramek daleko od okna, z `loading=lazy` | 20,5 MB |
 
-Ramka daleko od okna oddaje układ i listę malowania zaraz po wczytaniu, a z `loading=lazy` w ogóle się nie zaczyna. **Nadal za drogo:** daleka ramka bez `lazy` trzyma DOM i świat skryptów, czyli ok. 4,5 MB. Usunąć ich nie można, bo strona może do nich sięgnąć w każdej chwili.
+Ramka daleko od okna oddaje układ i listę malowania zaraz po wczytaniu, a z `loading=lazy` w ogóle się nie zaczyna. Pomiar pokazał też, że strona ze skryptami po wczytaniu trzymała pamięć złożonych słów (1,7 MB na ramkę), chociaż przydaje się ona tylko w trakcie. Teraz ją oddaje, także zwykła strona bez ramek.
 
-**Wynik (WPT, testharness, `main` sprzed zmian → teraz):** `the-iframe-element` 19 → **135** z 202, `browsers/windows` 4 z 104 → **37** ze 107, `webmessaging` 126 z 223 → **190** z 237. Liczba podtestów rośnie, bo więcej plików dochodzi do końca. Testy obrazowe liczymy razem z płótnem, w następnym punkcie.
+**Nadal za drogo:** daleka ramka bez `lazy` kosztuje ok. 3 MB. Sam dokument to 0,2 MB, więc reszta to głównie dziury: gdy dziesięć stron układa się na przemian, zwolniona pamięć leży w kawałkach mniejszych niż strona pamięci i system jej nie odzyskuje.
+
+**Wynik (WPT, testharness, `main` sprzed zmian → teraz):** `the-iframe-element` 19 → **134** z 202, `browsers/windows` 4 z 104 → **37** ze 107, `webmessaging` 126 z 223 → **190** z 237. Liczba podtestów rośnie, bo więcej plików dochodzi do końca. Testy obrazowe liczymy razem z płótnem, w następnym punkcie.
 
 **Błąd bezpieczeństwa znaleziony po drodze:** przypisanie `iframe.sandbox = "…"` ze skryptu było po cichu ignorowane, więc strona myślała, że ramkę ograniczyła. Teraz działa, a `sandbox.supports()` mówi prawdę o tym, co znamy.
 
@@ -1008,7 +1010,7 @@ Ramka daleko od okna oddaje układ i listę malowania zaraz po wczytaniu, a z `l
 
 **Wynik obrazowy** wobec `main` z tego samego dnia: 142 naprawione, 2 zepsute, cały CSS 75,8% → **76,3%** (Chrome 86,9%, Firefox 81,2%). Zepsute to `object-view-box-fit-contain-canvas` i `-none-canvas`: przechodziły, bo puste było i płótno, i wzorzec, a `object-view-box` nadal nie znamy.
 
-**Koszt:** plik programu urósł z 23,1 do 24,2 MB, razem z ramkami. Strona bez płótna nie wczytuje jego kodu JavaScript.
+**Koszt:** plik programu urósł z 23,2 do 24,3 MB, razem z ramkami. Strona bez płótna nie wczytuje jego kodu JavaScript.
 
 **Pomiar, który się przydał:** pełny przebieg testów po scaleniu pokazał, że `createImageBitmap` i `toBlob` oddają `null` zamiast wyniku. Błąd wszedł przy drobnej poprawce kolejności zadań i zepsuł 433 podtesty, a test w repozytorium go nie widział. Teraz widzi.
 
@@ -1016,9 +1018,9 @@ Ramka daleko od okna oddaje układ i listę malowania zaraz po wczytaniu, a z `l
 
 Dotąd uruchamialiśmy zestawy pojedynczo, własnym kodem w miejsce ramki. Teraz `examples/speedometer.rs` otwiera niezmienione `index.html` z lokalnej kopii repozytorium, a wynik czyta z jego strony.
 
-**Wynik: działają 32 z 32 zestawów.** Pełny przebieg domyślny (20 zestawów, 10 powtórzeń, `--release`) daje **2,85 ± 0,66** punktu. Rozrzut jest duży, bo komputer w tym czasie budował inne programy (obciążenie ok. 5). To nasz pierwszy oficjalny wynik, ale bez okna: rysujemy każdą klatkę 1280×800, a nie przekazujemy jej systemowi. Z Chrome go jeszcze nie porównaliśmy.
+**Wynik: działają 32 z 32 zestawów.** Pełny przebieg domyślny (20 zestawów, 10 powtórzeń, `--release`) daje **4,31 ± 0,56** punktu. Komputer w tym czasie budował inne programy, więc na spokojnym wynik może być inny. Przed zmianami z punktów 74 i 75 było 2,85 ± 0,66, ale przy innym obciążeniu, więc to porównanie jest orientacyjne. To nasz pierwszy oficjalny wynik, ale bez okna: rysujemy każdą klatkę 1280×800, a nie przekazujemy jej systemowi. Z Chrome go jeszcze nie porównaliśmy.
 
-Najwolniejsze: `TodoMVC-jQuery` 1052 ms, `TodoMVC-Angular-Complex-DOM` 858 ms, `TodoMVC-React-Complex-DOM` 823 ms, `NewsSite-Next` 803 ms. Najszybsze: `TodoMVC-WebComponents` 110 ms i `Editor-CodeMirror` 140 ms.
+Najwolniejsze: `TodoMVC-jQuery` 636 ms, `NewsSite-Next` 488 ms, `React-Stockcharts-SVG` 484 ms, `NewsSite-Nuxt` 468 ms. Najszybsze: `TodoMVC-WebComponents` 76 ms i `Editor-CodeMirror` 107 ms.
 
 **Błąd, którego nie widać w krótkim przebiegu:** pierwsza próba z 10 powtórzeniami stanęła po kilku minutach przy 1 GB pamięci. Każda strona zastąpiona w ramce zostawała na zawsze: okno zachowuje swój numer, a zawartość starego przenosi się pod nowy, i ten nowy numer nigdy nie schodził z dziennika świeżych wartości silnika. Po poprawce pamięć zatrzymuje się na ok. 180 MB. Pilnuje tego test w `crates/js`.
 

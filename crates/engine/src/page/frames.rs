@@ -186,6 +186,8 @@ pub(super) struct Nest {
     next: Cell<usize>,
     /// Numer karty i długość jej historii.
     pub tab: Cell<(u64, u32)>,
+    /// Czy któraś ramka właśnie oddała układ.
+    rested: Cell<bool>,
 }
 
 impl Drop for Nest {
@@ -627,6 +629,7 @@ impl Nook {
         });
         if !self.told.get() && !self.peek(Page::loading) && self.wait.borrow().is_none() {
             self.told.set(true);
+            self.peek(Page::lighten);
             if let Some((up, n)) = &self.up
                 && let Some(up) = up.upgrade()
             {
@@ -636,6 +639,7 @@ impl Nook {
         // Strona daleko od okna ma już za sobą `load`, więc jej układ do niczego się teraz nie przyda.
         if self.told.get() && !near && self.awake.get() && wait.flatten().is_none_or(|w| w > SLICE) {
             self.awake.set(false);
+            nest.rested.set(true);
             self.with(Page::sleep);
         }
         [wait.flatten(), due.map(|t| t.saturating_duration_since(Instant::now()))].into_iter().flatten().min()
@@ -765,7 +769,7 @@ impl Page {
         if self.frames.is_some() {
             return;
         }
-        let nest = Rc::new(Nest { loader: loader.clone(), agent: OnceCell::new(), nooks: RefCell::default(), acts: RefCell::default(), past: RefCell::default(), next: Cell::new(0), tab: Cell::new((0, 1)) });
+        let nest = Rc::new(Nest { loader: loader.clone(), agent: OnceCell::new(), nooks: RefCell::default(), acts: RefCell::default(), past: RefCell::default(), next: Cell::new(0), tab: Cell::new((0, 1)), rested: Cell::new(false) });
         let cell = Rc::new(RefCell::new(Stage(Page::empty())));
         let nook = Nook::new(&Rc::downgrade(&nest), None, self.id, cell.clone(), FREE, self.heir());
         nook.size.set(self.size);
@@ -1195,6 +1199,11 @@ impl Page {
     }
 
     /// Uwalnia układ i obrazy wszystkich ramek.
+    /// Czy od ostatniego pytania któraś ramka oddała układ, więc jest co zwrócić systemowi.
+    pub fn rested(&self) -> bool {
+        self.nest().is_some_and(|n| n.rested.take())
+    }
+
     pub(super) fn sleep_kids(&mut self) {
         if !self.nested() && let Some(nest) = self.nest() {
             nest.list().iter().for_each(|k| k.poke(Page::sleep));

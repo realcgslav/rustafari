@@ -1161,8 +1161,12 @@ impl Browser {
         self.sleep(now);
         // Gotowa strona jest już na ekranie, więc oddajemy to, co zajmowało samo wczytywanie.
         let t = &mut self.tabs[self.at];
-        if t.fresh && !t.loading() && !self.stale[0] {
+        let ready = t.fresh && !t.loading() && !self.stale[0];
+        if ready {
             t.fresh = false;
+            t.page.iter().for_each(Page::lighten);
+        }
+        if ready || t.page.as_ref().is_some_and(Page::rested) {
             system::trim_memory();
         }
         self.run_scripts(now);
