@@ -90,6 +90,8 @@ const NONE: u32 = u32::MAX;
 struct Slices {
     outer: u32,
     parts: Vec<(u32, u32)>,
+    /// Przycinanie w kolumnach, do których pudełko nie sięga.
+    rest: u32,
 }
 
 pub(crate) struct Builder<'a> {
@@ -195,7 +197,8 @@ impl<'a> Builder<'a> {
         let pieces = tree_pieces(self.tree, id);
         let own = if self.tree.ports.is_empty() { None } else { self.tree.ports.get(&id).copied() };
         let port = own.unwrap_or(port);
-        let (flow, abs) = if plain || !pieces.is_empty() { (flow, abs) } else { (self.slice(flow, port), self.slice(abs, port)) };
+        // Poddrzewo bez własnej kolumny leży w całości w kolumnie przodka, więc przycinanie jest już znane.
+        let flow = if plain || own.is_some() { flow } else { self.slice(flow, port) };
         let clip = match s.position {
             _ if plain => flow,
             Position::Fixed => fixed,
@@ -210,7 +213,7 @@ impl<'a> Builder<'a> {
             }
             None => clip,
         };
-        self.clip_of[id] = clip;
+        self.clip_of[id] = if plain || !pieces.is_empty() { clip } else { self.slice(clip, port) };
         if s.position != Position::Fixed && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
             self.list.extend(clip, b.x + b.w, b.y + if pieces.is_empty() { b.h } else { pieces[0].h });
             for p in pieces {
@@ -248,20 +251,24 @@ impl<'a> Builder<'a> {
             if s.overflow_y == Overflow::Visible && s.rare.contain & contain::PAINT == 0 {
                 (shape.rect.y0, shape.rect.y1) = (Rect::ALL.y0, Rect::ALL.y1);
             }
+            let fixed = matches!(motion, Motion::None);
             inner = self.list.clip(shape, self.slice(parent, port), motion);
-            if own.is_some() {
-                let mut list = if pieces.is_empty() { vec![(port, inner)] } else { Vec::new() };
-                for (i, p) in pieces.iter().enumerate() {
+            if own.is_some() && fixed {
+                let mut list = Vec::new();
+                if pieces.is_empty() {
+                    list.push((port, self.list.clip(shape, self.slice(parent, port), Motion::None)));
+                }
+                for p in pieces {
                     let rect = part_of(b, p);
                     // Przycina całe pudełko przesunięte do tej części, ograniczone do jej wysokości.
                     let own = Shape { rect: Rect { x0: shape.rect.x0 + p.x, x1: shape.rect.x1 + p.x, y0: shape.rect.y0 + p.y - p.skip, y1: shape.rect.y1 + p.y - p.skip }, ..shape };
                     let whole = if s.overflow_y == Overflow::Visible { Rect::ALL } else { Rect { y0: rect.y0, y1: rect.y1, ..Rect::ALL } };
                     let parent = self.slice(parent, p.port);
-                    let id = if i == 0 { inner } else { self.list.clip(own, parent, Motion::None) };
-                    self.list.clips[id as usize].shape = Shape { rect: own.rect.and(&whole), ..own };
-                    list.push((p.port, id));
+                    list.push((p.port, self.list.clip(Shape { rect: own.rect.and(&whole), ..own }, parent, Motion::None)));
                 }
-                self.sliced.insert(inner, Slices { outer: parent, parts: list });
+                // Za końcem pudełka nie widać już niczego. Przycinanie samych boków tam nie sięga.
+                let rest = if shape.rect.y0 > Rect::ALL.y0 { self.list.clip(Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }.into(), 0, Motion::None) } else { NONE };
+                self.sliced.insert(inner, Slices { outer: parent, parts: list, rest });
             }
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
@@ -334,8 +341,11 @@ impl<'a> Builder<'a> {
         let Some(s) = (if self.sliced.is_empty() { None } else { self.sliced.get(&clip) }) else { return clip };
         let columns = std::iter::successors(Some(port), |&p| self.tree.columns.get(p as usize).copied()).take_while(|&p| p != NONE);
         let own = columns.filter_map(|p| s.parts.iter().find(|q| q.0 == p)).next();
-        // W kolumnie, do której pudełko nie sięga, samo niczego nie przycina.
-        own.map_or_else(|| self.slice(s.outer, port), |q| q.1)
+        match own {
+            Some(q) => q.1,
+            None if s.rest != NONE => s.rest,
+            None => self.slice(s.outer, port),
+        }
     }
 
     /// Kolumna wiersza.

@@ -45,6 +45,8 @@ pub(crate) struct Port {
     pub cut: Option<f32>,
     /// Pusta kolumna za takim miejscem. Mogą do niej trafić tylko elementy pozycjonowane.
     pub spare: bool,
+    /// Czy trafiła tu tylko treść ucięta przez `overflow: clip`.
+    pub idle: bool,
 }
 
 /// Rząd kolumn: między elementami na całą szerokość albo w jednej kolumnie kontenera wyżej.
@@ -423,7 +425,7 @@ impl Layout<'_> {
         flow.rows.push(Row { at, h, limit, left: (cell - limit).max(0.0), wraps: s.wrap || short && h >= limit - EPS });
         let x = corner.0 + if s.rtl { s.whole - s.width } else { 0.0 };
         // W kolumnie bez wysokości treść nie posuwałaby się naprzód.
-        flow.ports.push(Port { x, y: corner.1, h: h.max(1.0), row: r, col: 0, end: 0.0, cut: None, spare: false });
+        flow.ports.push(Port { x, y: corner.1, h: h.max(1.0), row: r, col: 0, end: 0.0, cut: None, spare: false, idle: false });
         Ok(())
     }
 
@@ -460,7 +462,7 @@ impl Layout<'_> {
             }
         }
         let step = (s.width + s.gap) * if s.rtl { -1.0 } else { 1.0 };
-        self.flows.list[f].ports.push(Port { x: last.x + step, col: last.col + 1, end: 0.0, cut: None, ..last });
+        self.flows.list[f].ports.push(Port { x: last.x + step, col: last.col + 1, end: 0.0, cut: None, idle: false, ..last });
         Ok(())
     }
 
@@ -539,7 +541,7 @@ impl Layout<'_> {
             for col in flow.ports.last().unwrap().col + 1..flow.strip.cols {
                 let step = (flow.strip.width + flow.strip.gap) * if flow.strip.rtl { -1.0 } else { 1.0 };
                 let last = *flow.ports.last().unwrap();
-                flow.ports.push(Port { x: last.x + step, col, end: 0.0, cut: None, spare: true, ..last });
+                flow.ports.push(Port { x: last.x + step, col, end: 0.0, cut: None, spare: true, idle: false, ..last });
             }
         }
         let mut used = if empty { 0.0 } else { row.h };
@@ -610,7 +612,7 @@ impl Layout<'_> {
         }
         let color = r.column_rule_color.resolve(s.color);
         let w = r.column_rule_width;
-        let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row && (!p[1].spare || p[1].end > 0.0)).map(|p| {
+        let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row && !p[1].idle && (!p[1].spare || p[1].end > 0.0)).map(|p| {
             let left = p[0].x.min(p[1].x) + flow.strip.width + (flow.strip.gap - w) / 2.0;
             let row = &flow.rows[p[0].row];
             // Pod ostatnim rzędem kreski sięgają końca kontenera o ustalonej wysokości.

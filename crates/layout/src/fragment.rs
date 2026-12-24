@@ -465,6 +465,7 @@ impl Layout<'_> {
             self.grow(f)?;
         }
         let next = (at.port + 1..).find(|&p| self.flows.cx.spare || !self.flow().ports[p].spare).unwrap();
+        self.flows.list[f].ports[next].idle = false;
         Ok(At { port: next, y: self.flows.cx.top })
     }
 
@@ -596,7 +597,7 @@ impl Layout<'_> {
         self.flows.cx.top += edge.0;
         self.flows.cx.bottom += edge.1;
         let clips = style.overflow_y != Overflow::Visible || style.rare.contain & contain::PAINT != 0;
-        let (outer_last, jobs) = (self.flows.cx.last, self.flows.jobs.len());
+        let (outer_last, jobs, seen) = (self.flows.cx.last, self.flows.jobs.len(), self.flow().ports.len());
         if clips && matches!(style.height, Size::Len(_)) && !matches!(kind, Kind::Cell { .. } | Kind::Row) {
             self.flows.cx.last = Some(self.advance(start, h - before - after)?.port);
         }
@@ -670,14 +671,18 @@ impl Layout<'_> {
             f.tallest = f.tallest.max(h);
         }
         if clips {
+            for p in self.flows.list[flow].ports.iter_mut().skip(seen.max(end.port + 1)) {
+                (p.idle, p.end) = (true, 0.0);
+            }
             for j in self.flows.jobs[jobs..].iter_mut().filter(|j| j.flow == flow) {
                 j.last = Some(j.last.map_or(end.port, |l| l.min(end.port)));
             }
         }
+        let last = if clips { Some(outer_last.map_or(end.port, |l| l.min(end.port))) } else { outer_last };
         let split = self.split(at, end, done.lines, &done.ports);
         if style.position != Position::Static || style.holds_fixed() {
             let at = At { y: at.y + border.top, ..at };
-            self.flows.jobs.push(Job { id, flow, at, x: x + border.left, w: self.tree.boxes[id].w - border.h(), h: split.h - border.v(), last: outer_last });
+            self.flows.jobs.push(Job { id, flow, at, x: x + border.left, w: self.tree.boxes[id].w - border.h(), h: split.h - border.v(), last });
         }
         self.flows.plan[slot].split = Some(split);
         Ok(end)
