@@ -1318,7 +1318,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
 
 /// Dodatnia liczba całkowita.
 fn whole(c: &mut Cur) -> Option<u16> {
-    c.number().filter(|n| *n >= 1.0 && n.fract() == 0.0).map(|n| n.min(u16::MAX as f32) as u16)
+    c.integer().filter(|n| *n >= 1).map(|n| n.min(u16::MAX as i32) as u16)
 }
 
 fn auto_or<'a, T>(c: &mut Cur<'a>, f: impl FnOnce(&mut Cur<'a>) -> Option<T>) -> Option<Option<T>> {

@@ -287,13 +287,14 @@ impl<'a> Cur<'a> {
     }
 
     pub fn number(&mut self) -> Option<f32> {
-        self.accept(|t| if let Token::Number(n) = t { Some(n) } else { None }).or_else(|| {
+        self.accept(|t| if let Token::Number(n) | Token::Real(n) = t { Some(n) } else { None }).or_else(|| {
             self.attempt(|c| if let Math::Num(n) = c.math()? { Some(n) } else { None })
         })
     }
 
     pub fn integer(&mut self) -> Option<i32> {
-        self.number().map(|n| n.round() as i32)
+        // Zaokrągla się tylko wynik `calc()`, a zapis `2.0` jest błędem.
+        self.attempt(|c| if c.accept(|t| matches!(t, Token::Real(_)).then_some(())).is_some() { None } else { c.number() }).map(|n| n.round() as i32)
     }
 
     /// Procent jako ułamek.
@@ -319,7 +320,7 @@ impl<'a> Cur<'a> {
                 "turn" => 360.0,
                 _ => return None,
             }),
-            Token::Number(0.0) => Some(0.0),
+            Token::Number(0.0) | Token::Real(0.0) => Some(0.0),
             _ => None,
         })
     }
@@ -349,7 +350,7 @@ impl<'a> Cur<'a> {
     fn math(&mut self) -> Option<Math> {
         let units = self.clone();
         if let Some(v) = self.accept(|t| match t {
-            Token::Number(n) => Some(Math::Num(n)),
+            Token::Number(n) | Token::Real(n) => Some(Math::Num(n)),
             Token::Percent(p) => Some(Math::Len(Len::pct(p / 100.0))),
             Token::Dim(n, u) => units.unit(n, &u).map(|v| Math::Len(Len::px(v))),
             _ => None,
