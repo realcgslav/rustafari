@@ -1196,7 +1196,7 @@ impl<'a> Builder<'a> {
         let padding = [&s.padding_top, &s.padding_right, &s.padding_bottom, &s.padding_left].map(|l| l.resolve(0.0));
         // O ile pudełko z `clip-path` jest mniejsze od obszaru z ramką.
         let less = |which| match which {
-            BgBox::Border => [0.0; 4],
+            BgBox::Border | BgBox::Area | BgBox::AreaText => [0.0; 4],
             BgBox::Half => border.map(|v| -v / 2.0),
             BgBox::Padding => border.map(|v| -v),
             BgBox::Content | BgBox::Text => std::array::from_fn(|i| -border[i] - padding[i]),
@@ -1618,7 +1618,7 @@ impl<'a> Builder<'a> {
             self.push(clip, Draw::Shadow { shape, hole: outer, blur: sh.blur, color: sh.color.resolve(s.color), inset: false });
         }
         let area = |b: BgBox| match b {
-            BgBox::Border => outer,
+            BgBox::Border | BgBox::Area | BgBox::AreaText => outer,
             BgBox::Padding => inner,
             _ => content,
         };
@@ -1638,7 +1638,7 @@ impl<'a> Builder<'a> {
         let port = self.within.get(&owner.0).copied().filter(|_| owner.1.is_none() && !canvas && !mixed);
         let port = port.and_then(|c| if let Motion::Scroll(m) = &self.list.clips[c as usize].motion { Some((c, m.back, m.content)) } else { None });
         let local = |i: usize, which: BgBox| {
-            let (clip, back, end) = port.filter(|_| nth(&r.bg_attach, i) == Some(Attach::Local) && which != BgBox::Text)?;
+            let (clip, back, end) = port.filter(|_| nth(&r.bg_attach, i) == Some(Attach::Local) && matches!(which, BgBox::Border | BgBox::Padding | BgBox::Content))?;
             let p = inner.rect;
             let mut whole = Rect { x0: if back.0 { end.0.min(p.x0) } else { p.x0 }, y0: if back.1 { end.1.min(p.y0) } else { p.y0 }, x1: if back.0 { p.x1 } else { end.0.max(p.x1) }, y1: if back.1 { p.y1 } else { end.1.max(p.y1) } };
             let sides = |e: &Edges, k: f32| [e.top * k, e.right * k, e.bottom * k, e.left * k];
@@ -1649,13 +1649,14 @@ impl<'a> Builder<'a> {
             }
             Some((clip, whole))
         };
+        let edge = (s, outer, border);
         let color = s.bg_color.resolve(s.color);
         if color.a > 0 && !canvas {
             // Kolor leży pod ostatnią warstwą i ma jej przycięcie.
             let last = images.len().max(1) - 1;
             let which = nth(&r.bg_clip, last).unwrap_or(BgBox::Border);
             let (clip, shape) = local(last, which).map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
-            self.inked(clip, which == BgBox::Text, owner, |b, clip| b.push(clip, Draw::Fill(shape, color)));
+            self.inked(clip, which, owner, edge, |b, clip| b.push(clip, Draw::Fill(shape, color)));
         }
         let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach };
         for (i, image) in images.iter().enumerate().rev() {
@@ -1668,7 +1669,7 @@ impl<'a> Builder<'a> {
             let place = local(i, nth(&r.bg_origin, i).unwrap_or(BgBox::Padding)).map_or(place, |l| l.1);
             let (clip, shape) = moved.map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
             let blend = nth(&r.bg_blend, i).unwrap_or(Blend::Normal);
-            self.inked(clip, which == BgBox::Text, owner, |b, mut clip| {
+            self.inked(clip, which, owner, edge, |b, mut clip| {
                 let start = b.list.items.len();
                 if blend != Blend::Normal {
                     b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { blend, ..Effects::default() }.into() });
@@ -1691,16 +1692,22 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Maluje `f` wprost albo, dla `background-clip: text`, tylko w miejscu liter elementu `owner`.
-    fn inked(&mut self, clip: u32, text: bool, owner: (Id, Option<Id>), f: impl FnOnce(&mut Self, u32)) {
-        if !text {
+    /// Maluje `f` wprost albo, dla `background-clip: text` i `border-area`, tylko w miejscu liter elementu `owner` i jego ramki.
+    fn inked(&mut self, clip: u32, which: BgBox, owner: (Id, Option<Id>), (s, outer, border): (&Style, Shape, Edges), f: impl FnOnce(&mut Self, u32)) {
+        let (text, area) = (matches!(which, BgBox::Text | BgBox::AreaText), matches!(which, BgBox::Area | BgBox::AreaText));
+        if !text && !area {
             return f(self, clip);
         }
         let start = self.list.items.len();
         self.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Box::default() });
         f(self, 0);
         let from = self.list.items.len();
-        for (owner, line, frag) in self.texts(owner.0, owner.1) {
+        if area {
+            // Liczy się miejsce ramki, a nie jej kolor.
+            let styles = [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style];
+            self.push(0, Draw::Border { outer, widths: [border.top, border.right, border.bottom, border.left], colors: [Color::BLACK; 4], styles });
+        }
+        for (owner, line, frag) in text.then(|| self.texts(owner.0, owner.1)).into_iter().flatten() {
             self.push(0, Draw::Text { owner, line, frag, color: Color::BLACK, dx: 0.0, dy: 0.0, blur: 0.0 });
         }
         let last = self.list.items.len();

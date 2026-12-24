@@ -113,7 +113,7 @@ keywords! {
         Luminosity = "luminosity", PlusLighter = "plus-lighter",
     }
     // `Half` leży w połowie ramki i mają go tylko figury.
-    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text", Half = "half-border-box" }
+    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text", Half = "half-border-box", Area = "border-area", AreaText = "border-area text" }
     Cursor {
         Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Wait = "wait", Help = "help", Move = "move",
         NotAllowed = "not-allowed", Grab = "grab", Grabbing = "grabbing", Crosshair = "crosshair", ColResize = "col-resize",
@@ -2136,7 +2136,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         }
         "background-size" => set!(bg_size = commas(c, bg_size)),
         "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
-        "background-clip" => set!(bg_clip = commas(c, layer_box)),
+        "background-clip" => set!(bg_clip = commas(c, clip_box)),
         "background-origin" => set!(bg_origin = commas(c, |c| layer_box(c).filter(|b| *b != BgBox::Text))),
         "background-attachment" => set!(bg_attach = commas(c, |c| kw!(Attach, c))),
         "background-blend-mode" => set!(bg_blend = commas(c, |c| kw!(Blend, c))),
@@ -2682,7 +2682,7 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
                 img = v;
             } else if let Some(v) = bg_repeat(c) {
                 rep = v;
-            } else if let Some(v) = layer_box(c) {
+            } else if let Some(v) = clip_box(c) {
                 boxes.push(v);
             } else if let Some(v) = kw!(Attach, c) {
                 still = v;
@@ -2704,7 +2704,7 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
         sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
         repeats.push(rep);
         attached.push(still);
-        origins.push(boxes.first().copied().unwrap_or(BgBox::Padding));
+        origins.push(boxes.first().map_or(BgBox::Padding, |b| if matches!(b, BgBox::Area | BgBox::AreaText) { BgBox::Border } else { *b }));
         clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
     }
     s.bg_color = color;
@@ -2957,12 +2957,21 @@ fn figure(c: &mut Cur) -> Option<Figure> {
 
 /// Pudełko warstwy tła albo maski.
 fn layer_box(c: &mut Cur) -> Option<BgBox> {
-    c.attempt(|c| kw!(BgBox, c).filter(|b| *b != BgBox::Half))
+    c.attempt(|c| kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Half | BgBox::Area)))
+}
+
+/// `background-clip` zna też samą ramkę, osobno albo razem z tekstem.
+fn clip_box(c: &mut Cur) -> Option<BgBox> {
+    if c.keyword("border-area") {
+        return Some(if c.keyword("text") { BgBox::AreaText } else { BgBox::Area });
+    }
+    let own = layer_box(c)?;
+    Some(if own == BgBox::Text && c.keyword("border-area") { BgBox::AreaText } else { own })
 }
 
 /// Pudełko, od którego liczy się figura.
 fn figure_box(c: &mut Cur) -> Option<BgBox> {
-    kw!(BgBox, c).filter(|b| *b != BgBox::Text)
+    kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Text | BgBox::Area))
 }
 
 /// Promienie rogów w składni `border-radius`.

@@ -21,7 +21,7 @@ pub(crate) fn box_shape(s: &Style, rect: Rect, border: &Edges, padding: &Edges, 
     let outer = Shape { rect, radii: [r(&s.radius_tl), r(&s.radius_tr), r(&s.radius_br), r(&s.radius_bl)] }.normalize();
     let less = |s: Shape, e: &Edges| s.grow([-e.top, -e.right, -e.bottom, -e.left]);
     match area {
-        BgBox::Border => outer,
+        BgBox::Border | BgBox::Area | BgBox::AreaText => outer,
         BgBox::Half => {
             let half = |v: f32| v / 2.0;
             less(outer, &Edges { top: half(border.top), right: half(border.right), bottom: half(border.bottom), left: half(border.left) })
