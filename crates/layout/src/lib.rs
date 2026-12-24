@@ -3,6 +3,7 @@
 mod bidi;
 mod block;
 mod columns;
+mod contour;
 mod flex;
 mod fragment;
 mod grid;
@@ -14,6 +15,7 @@ mod turn;
 
 pub use fragment::Piece;
 pub use block::symbol_size;
+pub use contour::{OutlineOf, Outlined};
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
 pub use partial::{Change, Update, relayout, restyle};
 pub use tree::{ACCENT, Box, Edges, Id, Kind, Mark, Marker, Natural, NaturalOf, Rule, Tree, Widget};
@@ -30,11 +32,11 @@ pub fn containers(tree: &Tree) -> Containers {
     boxes.filter_map(|b| Some((b.node?, Container { size: size(b), style: b.style.clone() }))).collect()
 }
 
-/// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów.
-pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf) -> Option<Tree> {
+/// Układa dokument w oknie o rozmiarze z `cascade.viewport`. `natural` podaje rozmiary obrazów, a `outline` kształty do omijania.
+pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf) -> Option<Tree> {
     let viewport = cascade.viewport;
     let tree = tree::build(doc, cascade, state, natural)?;
-    let mut l = block::Layout::new(tree, doc, fonts, viewport);
+    let mut l = block::Layout::new(tree, doc, fonts, outline, viewport);
     l.tree.viewport = viewport;
     let turn = l.turn_page();
     l.merge_borders(0);

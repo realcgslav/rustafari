@@ -72,7 +72,11 @@ fn list<T>(v: &List<T>, f: impl Fn(&T) -> String, empty: &str) -> String {
 }
 
 fn pair(a: String, b: String) -> String {
-    if a == b { a } else { format!("{a} {b}") }
+    pair_by(a, b, " ")
+}
+
+fn pair_by(a: String, b: String, by: &str) -> String {
+    if a == b { a } else { a + by + &b }
 }
 
 /// Cztery boki w najkrótszym zapisie.
@@ -383,7 +387,18 @@ impl Style {
             // Filtry i figury pamiętamy w postaci gotowej do rysowania, z której nie da się odtworzyć zapisu.
             "filter" if s.rare.filter.is_none() => "none".into(),
             "backdrop-filter" if s.rare.backdrop.is_none() => "none".into(),
-            "clip-path" if s.rare.clip_path.is_none() => "none".into(),
+            "clip-path" => match s.rare.clip_path.as_deref() {
+                None => "none".into(),
+                Some(ClipPath::Url(id)) => format!("url(\"#{id}\")"),
+                Some(ClipPath::Shape(f, b)) => shape(f, (*b != BgBox::Border).then_some(word(BgBox::TABLE, *b)), "border-box"),
+            },
+            "shape-outside" => match s.rare.shape_outside.as_deref() {
+                None => "none".into(),
+                Some(Outside::Image(i)) => image(i),
+                Some(Outside::Shape(f, b)) => shape(f, b.map(|b| word(BgBox::TABLE, b)), "margin-box"),
+            },
+            "shape-margin" => len(&s.rare.shape_margin),
+            "shape-image-threshold" => number(s.rare.shape_threshold),
             "contain" if !s.rare.contain.any => "none".into(),
             "will-change" if s.rare.will == (false, false) => "auto".into(),
             "clip" => s.clip.map_or("auto".into(), |c| format!("rect({})", join(&c, |v| v.map_or("auto".into(), px), ", "))),
@@ -403,6 +418,42 @@ impl Style {
             "color-scheme" => kw(s.dark, "dark", "normal"),
             _ => return self.var(name).map(|v| v.trim().to_owned()),
         })
+    }
+}
+
+/// Figura i pudełko. Domyślnego pudełka obok figury się nie pisze.
+fn shape(f: &Option<Figure>, area: Option<String>, initial: &str) -> String {
+    match (f, area) {
+        (Some(f), Some(b)) => format!("{} {b}", figure(f)),
+        (Some(f), None) => figure(f),
+        (None, b) => b.unwrap_or(initial.into()),
+    }
+}
+
+fn figure(f: &Figure) -> String {
+    let rule = |even_odd: bool| if even_odd { "evenodd, " } else { "" };
+    match f {
+        Figure::Inset(sides, radii) => {
+            let sides = four(sides.each_ref().map(len));
+            let round = pair_by(four(radii.each_ref().map(|r| len(&r.0))), four(radii.each_ref().map(|r| len(&r.1))), " / ");
+            if round == "0px" { format!("inset({sides})") } else { format!("inset({sides} round {round})") }
+        }
+        Figure::Ellipse { circle, rx, ry, at } => {
+            let one = |r: &Radius| match r {
+                Radius::Closest => "closest-side".into(),
+                Radius::Farthest => "farthest-side".into(),
+                Radius::Len(l) => len(l),
+            };
+            let place = format!("at {} {}", len(&at.0), len(&at.1));
+            let sizes = match (circle, rx, ry) {
+                (true, Radius::Closest, _) | (false, Radius::Closest, Radius::Closest) => String::new(),
+                (true, r, _) => one(r) + " ",
+                (false, x, y) => format!("{} {} ", one(x), one(y)),
+            };
+            format!("{}({sizes}{place})", if *circle { "circle" } else { "ellipse" })
+        }
+        Figure::Polygon { even_odd, points } => format!("polygon({}{})", rule(*even_odd), join(points, |p| format!("{} {}", len(&p.0), len(&p.1)), ", ")),
+        Figure::Path { even_odd, data } => format!("path({}{})", rule(*even_odd), quoted(data)),
     }
 }
 

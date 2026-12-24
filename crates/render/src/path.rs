@@ -299,6 +299,10 @@ impl Line {
         Line { points: vec![(p, true)], closed: false }
     }
 
+    pub fn points(&self) -> impl Iterator<Item = Point> {
+        self.points.iter().map(|p| p.0)
+    }
+
     fn push(&mut self, p: Point, corner: bool) {
         self.points.push((p, corner));
     }

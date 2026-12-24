@@ -1,6 +1,7 @@
 //! Rysowanie na procesorze. Lista zamienia się w polecenia w pikselach ekranu, a pasy obrazu powstają równolegle.
 
 use crate::{
+    Images,
     effect::{self, Edge, Flat},
     list::{Draw, IDENTITY, List, Matrix, Tiling, matrix, mul},
     path::{Coverage, Edges, Path, Stroke, apply},
@@ -12,7 +13,7 @@ use crate::{
 };
 use rf_css::{
     Color, Len,
-    style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, LineCap, LineJoin, LineStyle, RadialSize},
+    style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, Image, LineCap, LineJoin, LineStyle, RadialSize},
 };
 use rf_layout::{Frag, Id, Tree, Turn, backwards, clusters, x_at};
 use rf_text::{Bitmap, Fonts, Run};
@@ -747,7 +748,7 @@ impl Lower<'_> {
         let place = |x: f32, y: f32| mul(&[w / size.0, 0.0, 0.0, h / size.1, x, y], &s.matrix(size.0, size.1));
         let mut out = Vec::new();
         if s.overflow {
-            self.nodes(&s.nodes, &place(tile.x0, tile.y0), area, &mut out);
+            nodes(&s.nodes, &place(tile.x0, tile.y0), area, &mut out);
             return out;
         }
         let count = |repeat: bool, from: f32, to: f32, start: f32, size: f32| {
@@ -764,7 +765,7 @@ impl Lower<'_> {
                 d.used = true;
                 d.pixels.clone()
             } else {
-                self.nodes(&s.nodes, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &mut out);
+                nodes(&s.nodes, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &mut out);
                 let mut data = vec![0; pw as usize * ph as usize];
                 paint(&out, &self.glyphs.list, 0, (0, 0), pw as usize, &mut data);
                 let pixels = Arc::new(Pixels { w: pw, h: ph, data });
@@ -776,83 +777,9 @@ impl Lower<'_> {
         }
         for (x, y) in ys.flat_map(|y| xs.clone().map(move |x| (x, y))) {
             let own = Rect::new(tile.x0 + x as f32 * step.0, tile.y0 + y as f32 * step.1, w, h);
-            self.nodes(&s.nodes, &place(own.x0, own.y0), &own.and(area), &mut out);
+            nodes(&s.nodes, &place(own.x0, own.y0), &own.and(area), &mut out);
         }
         out
-    }
-
-    fn nodes(&mut self, nodes: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
-        if clip.is_empty() {
-            return;
-        }
-        for n in nodes {
-            let mut add = |bounds: Rect, kind: OpKind| {
-                if !bounds.and(clip).is_empty() {
-                    out.push(Op { clip: *clip, rounded: vec![], bounds, kind });
-                }
-            };
-            match n {
-                Node::Path { path, matrix, even_odd, crisp, stroke, fill } => {
-                    let full = mul(m, matrix);
-                    let mut edges = Edges::new(*clip);
-                    match stroke {
-                        Some(s) => edges.stroke(path, s, &full),
-                        None => edges.fill(path, &full),
-                    }
-                    let ink = match fill {
-                        Fill::Color(c) => Ink::Flat(pack(*c)),
-                        Fill::Ramp(ramp, opacity, own) => {
-                            let Some(inverse) = invert(&mul(&full, own)) else { continue };
-                            Ink::Ramp(ramp.clone(), (opacity * 255.0 + 0.5) as u32, inverse)
-                        }
-                    };
-                    if !edges.list.is_empty() {
-                        add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: *even_odd, crisp: *crisp, ink });
-                    }
-                }
-                Node::Image { picture, size: (w, h), matrix } => {
-                    let full = mul(m, matrix);
-                    let place = map_bounds(&full, &Rect::new(0.0, 0.0, *w, *h));
-                    if place.and(clip).is_empty() {
-                        continue;
-                    }
-                    let photo = match picture {
-                        Picture::Photo(p) => p,
-                        Picture::Scene(s) => {
-                            self.nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), out);
-                            continue;
-                        }
-                    };
-                    let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
-                    let (sx, sy) = (full[0].hypot(full[1]), full[2].hypot(full[3]));
-                    let tile = if straight { snap(&place.into(), &IDENTITY).rect } else { Rect::new(0.0, 0.0, (w * sx).ceil().max(1.0), (h * sy).ceil().max(1.0)) };
-                    // Rysunek z obrazami jest rzadki, więc nie powstaje na raty.
-                    let texture = Texture::Photo(photo.clone(), photo.level(tile.w(), tile.h()));
-                    let image = OpKind::Image { shape: tile.into(), tile, tiling: Tiling::default(), texture };
-                    if straight {
-                        add(tile, image);
-                    } else if let Some(inverse) = invert(&mul(&full, &[w / tile.w(), 0.0, 0.0, h / tile.h(), 0.0, 0.0])) {
-                        let ops = vec![Op { clip: tile, rounded: vec![], bounds: tile, kind: image }];
-                        add(place, OpKind::Layer { content: Content::Ops(ops), opacity: 1.0, inverse: Some(inverse.into()), mask: None, blend: Blend::Normal });
-                    }
-                }
-                Node::Group { nodes, opacity, mask } => {
-                    let mut ops = Vec::new();
-                    self.nodes(nodes, m, clip, &mut ops);
-                    let Some(bounds) = union(&ops) else { continue };
-                    let mask = mask.as_ref().and_then(|(nodes, luminance)| {
-                        let mut ops = Vec::new();
-                        self.nodes(nodes, m, clip, &mut ops);
-                        (!covers(&ops, &bounds)).then(|| Mask { layers: vec![(ops, Composite::Add)], luminance: *luminance })
-                    });
-                    if *opacity >= 1.0 && mask.is_none() {
-                        out.extend(ops);
-                    } else {
-                        add(bounds, OpKind::Layer { content: Content::Ops(ops), opacity: *opacity, inverse: None, mask, blend: Blend::Normal });
-                    }
-                }
-            }
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -910,6 +837,106 @@ impl Lower<'_> {
             *spans = spans.iter().flat_map(|&(x0, x1)| [(x0, x1.min(a)), (x0.max(b), x1)]).filter(|s| s.1 > s.0).collect();
         }
     }
+}
+
+/// Zamienia części rysunku na polecenia.
+fn nodes(list: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
+    if clip.is_empty() {
+        return;
+    }
+    for n in list {
+        let mut add = |bounds: Rect, kind: OpKind| {
+            if !bounds.and(clip).is_empty() {
+                out.push(Op { clip: *clip, rounded: vec![], bounds, kind });
+            }
+        };
+        match n {
+            Node::Path { path, matrix, even_odd, crisp, stroke, fill } => {
+                let full = mul(m, matrix);
+                let mut edges = Edges::new(*clip);
+                match stroke {
+                    Some(s) => edges.stroke(path, s, &full),
+                    None => edges.fill(path, &full),
+                }
+                let ink = match fill {
+                    Fill::Color(c) => Ink::Flat(pack(*c)),
+                    Fill::Ramp(ramp, opacity, own) => {
+                        let Some(inverse) = invert(&mul(&full, own)) else { continue };
+                        Ink::Ramp(ramp.clone(), (opacity * 255.0 + 0.5) as u32, inverse)
+                    }
+                };
+                if !edges.list.is_empty() {
+                    add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: *even_odd, crisp: *crisp, ink });
+                }
+            }
+            Node::Image { picture, size: (w, h), matrix } => {
+                let full = mul(m, matrix);
+                let place = map_bounds(&full, &Rect::new(0.0, 0.0, *w, *h));
+                if place.and(clip).is_empty() {
+                    continue;
+                }
+                let photo = match picture {
+                    Picture::Photo(p) => p,
+                    Picture::Scene(s) => {
+                        nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), out);
+                        continue;
+                    }
+                };
+                let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
+                let (sx, sy) = (full[0].hypot(full[1]), full[2].hypot(full[3]));
+                let tile = if straight { snap(&place.into(), &IDENTITY).rect } else { Rect::new(0.0, 0.0, (w * sx).ceil().max(1.0), (h * sy).ceil().max(1.0)) };
+                // Rysunek z obrazami jest rzadki, więc nie powstaje na raty.
+                let texture = Texture::Photo(photo.clone(), photo.level(tile.w(), tile.h()));
+                let image = OpKind::Image { shape: tile.into(), tile, tiling: Tiling::default(), texture };
+                if straight {
+                    add(tile, image);
+                } else if let Some(inverse) = invert(&mul(&full, &[w / tile.w(), 0.0, 0.0, h / tile.h(), 0.0, 0.0])) {
+                    let ops = vec![Op { clip: tile, rounded: vec![], bounds: tile, kind: image }];
+                    add(place, OpKind::Layer { content: Content::Ops(ops), opacity: 1.0, inverse: Some(inverse.into()), mask: None, blend: Blend::Normal });
+                }
+            }
+            Node::Group { nodes: inner, opacity, mask } => {
+                let mut ops = Vec::new();
+                nodes(inner, m, clip, &mut ops);
+                let Some(bounds) = union(&ops) else { continue };
+                let mask = mask.as_ref().and_then(|(shape, luminance)| {
+                    let mut ops = Vec::new();
+                    nodes(shape, m, clip, &mut ops);
+                    (!covers(&ops, &bounds)).then(|| Mask { layers: vec![(ops, Composite::Add)], luminance: *luminance })
+                });
+                if *opacity >= 1.0 && mask.is_none() {
+                    out.extend(ops);
+                } else {
+                    add(bounds, OpKind::Layer { content: Content::Ops(ops), opacity: *opacity, inverse: None, mask, blend: Blend::Normal });
+                }
+            }
+        }
+    }
+}
+
+/// Obraz rozciągnięty na `w` na `h` pikseli: wiersze pikseli, z których liczy się tylko alfa.
+pub(crate) fn stretched(image: &Image, picture: Images, (w, h): (usize, usize)) -> Option<Vec<u32>> {
+    let mut out = vec![0; w * h];
+    match image {
+        Image::Gradient(g) => {
+            let ramp = Ramp::new(g, Color::BLACK, w as f32, h as f32, 1.0);
+            out.iter_mut().enumerate().for_each(|(i, px)| *px = ramp.at((i % w) as f32 + 0.5, (i / w) as f32 + 0.5));
+        }
+        Image::Url(u) => match picture(u)? {
+            Picture::Photo(p) => {
+                let p = p.get(0);
+                let (pw, ph) = (p.w as usize, p.h as usize);
+                out.iter_mut().enumerate().for_each(|(i, px)| *px = p.data[(i / w * 2 + 1) * ph / (h * 2) * pw + (i % w * 2 + 1) * pw / (w * 2)]);
+            }
+            Picture::Scene(s) => {
+                let mut ops = Vec::new();
+                nodes(&s.nodes, &s.matrix(w as f32, h as f32), &Rect::new(0.0, 0.0, w as f32, h as f32), &mut ops);
+                paint(&ops, &[], 0, (0, 0), w, &mut out);
+            }
+        },
+        _ => return None,
+    }
+    Some(out)
 }
 
 /// Zwykły obrys o ostrych złączach.

@@ -1,6 +1,7 @@
 //! Układ blokowy, elementy pływające, pozycjonowanie i wymiary wspólne dla wszystkich rodzajów układu.
 
 use crate::{
+    contour::{Contour, OutlineOf},
     flex::distribute,
     inline::{Frag, Line, Pieces, spec},
     tree::{Edges, Id, Kind, Tree, Widget, date_pattern},
@@ -35,6 +36,7 @@ impl FloatRow {
 pub struct Layout<'a> {
     pub tree: Tree,
     pub fonts: &'a Fonts,
+    pub(crate) outline: OutlineOf<'a>,
     pub viewport: (f32, f32),
     pub(crate) pieces: HashMap<Id, Rc<Pieces>>,
     pub(crate) doc: &'a Document,
@@ -72,18 +74,20 @@ pub(crate) struct Anchor {
 }
 
 impl<'a> Layout<'a> {
-    pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
+    pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct FloatRect {
     left: f32,
     right: f32,
     top: f32,
     bottom: f32,
     side: Float,
+    /// Kształt, który omija tekst. Inne pudełka i tak trzymają się prostokąta.
+    shape: Option<Contour>,
 }
 
 /// Elementy pływające jednego kontekstu blokowego, w jego własnym układzie współrzędnych.
@@ -102,6 +106,46 @@ impl Floats {
             }
         }
         (left, right.max(left))
+    }
+
+    /// Wolny pas dla wiersza, który może wejść na elementy pływające z `shape-outside`.
+    pub fn wrap(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
+        if !self.shaped() {
+            return self.band(y, h, left, right);
+        }
+        let (mut l, mut r) = (left, right);
+        for f in self.list.iter().filter(|f| f.top < y + h.max(0.01) && f.bottom > y) {
+            let edge = match &f.shape {
+                None => Some(if f.side == Float::Left { f.right } else { f.left }),
+                Some(s) => s.reach(y, h, f.side).map(|x| x.clamp(f.left, f.right.max(f.left))),
+            };
+            match (edge, f.side) {
+                (None, _) => {}
+                (Some(x), Float::Left) => l = l.max(x),
+                (Some(x), _) => r = r.min(x),
+            }
+        }
+        (l, r.max(l))
+    }
+
+    pub fn shaped(&self) -> bool {
+        self.list.iter().any(|f| f.shape.is_some())
+    }
+
+    /// Następna wysokość, na której wiersz może mieć więcej miejsca. Wzdłuż kształtu schodzi się po pikselu.
+    pub fn next_room(&self, y: f32) -> Option<f32> {
+        let next = self.next_edge(y)?;
+        let shaped = self.list.iter().any(|f| f.shape.is_some() && f.top <= y && f.bottom > y);
+        Some(if shaped { next.min(y + 1.0) } else { next })
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Zapomina elementy dodane po pierwszych `n`.
+    pub fn truncate(&mut self, n: usize) {
+        self.list.truncate(n);
     }
 
     /// Najbliższy dolny brzeg elementu pływającego poniżej `y`.
@@ -452,7 +496,7 @@ impl Layout<'_> {
         let s = &b.style;
         !matches!(b.kind, Kind::Block | Kind::Lines)
             || b.item
-            || s.overflow_hidden()
+            || s.overflow_hidden() && id != self.tree.page()
             || s.float != Float::None
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
@@ -963,7 +1007,8 @@ impl Layout<'_> {
             }
         };
         let x = if side == Float::Left { left } else { right - w };
-        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side });
+        let shape = self.contour(id, (x, y), width);
+        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side, shape });
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (x - origin.0 + b.margin.left, y - origin.1 + b.margin.top);
         if self.flows.inside && y > top {

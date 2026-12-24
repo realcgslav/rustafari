@@ -2,6 +2,7 @@
 
 mod data;
 mod effect;
+mod figure;
 mod hit;
 mod list;
 mod path;
@@ -14,6 +15,7 @@ mod space;
 mod widget;
 
 pub use data::{Numbers, path_data, points};
+pub use figure::outline;
 pub use hit::Hit;
 pub use list::{Effects, IDENTITY, Item, List, Matrix, build, mul};
 pub use space::{about, css_transform, flat, origin};

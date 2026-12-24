@@ -11,7 +11,7 @@ use rf_css::{
 };
 use rf_dom::Quirks;
 use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec, Stance};
-use std::{collections::HashMap, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
 use swash::text::{analyze, cluster::Boundary};
 
 /// Znak, na którym wolno podzielić wyraz.
@@ -650,9 +650,13 @@ impl Layout<'_> {
         let mut levels = pieces.levels.clone();
         let clamp = if style.line_clamp > 0 { style.line_clamp as usize } else { usize::MAX };
         let (mut first, mut paragraph) = (true, 0);
+        let mut higher = None;
         let (narrow, limit) = self.even(id, &pieces, floats, origin, width, height);
         while i < pending.len() && lines.len() < clamp {
-            let (mut left, mut right) = floats.band(origin.1 + y, min_line, origin.0, origin.0 + width);
+            // Założona wysokość wiersza. Gdy wyższy wiersz trafia na węższe miejsce, układamy go jeszcze raz.
+            let (tall, again, locked) = higher.take().unwrap_or((min_line, false, false));
+            let start = (floats.len(), open.clone());
+            let (mut left, mut right) = floats.wrap(origin.1 + y, tall, origin.0, origin.0 + width);
             let indent = if first { style.text_indent.resolve(width) } else { 0.0 };
             let mut x = indent;
             let line_start = i;
@@ -661,6 +665,8 @@ impl Layout<'_> {
             let mut forced = false;
             // Blokowe elementy pozycjonowane, które wypadły za treścią wiersza.
             let mut below: Vec<Id> = Vec::new();
+            // Elementy pływające, które nie zmieściły się obok treści, i ich miejsce w kolejności.
+            let mut late: Vec<(usize, Id)> = Vec::new();
             // Do tego kawałka wiadomo już, że tekst się nie mieści.
             let mut stuck = 0;
             // Odstęp na końcu ostatniego tekstu. Zniknie, jeśli wiersz skończy się na zamknięciach elementów.
@@ -692,10 +698,12 @@ impl Layout<'_> {
                         self.layout_atomic(*b, width, height);
                         let fw = self.tree.boxes[*b].w + self.tree.boxes[*b].margin.h();
                         let fits = !content || end + fw <= right - left;
-                        let top = origin.1 + if fits { y } else { y + min_line };
-                        self.place_float(*b, floats, origin, width, top);
-                        if fits {
-                            (left, right) = floats.band(origin.1 + y, min_line, origin.0, origin.0 + width);
+                        // Pod wierszem stanie dopiero wtedy, gdy znamy jego wysokość. Następne nie mogą go wyprzedzić.
+                        if !fits || !late.is_empty() {
+                            late.push((i, *b));
+                        } else {
+                            self.place_float(*b, floats, origin, width, origin.1 + y);
+                            (left, right) = floats.wrap(origin.1 + y, tall, origin.0, origin.0 + width);
                         }
                         i += 1;
                         continue;
@@ -742,9 +750,9 @@ impl Layout<'_> {
                     }
                     if !content && (left > origin.0 || right < origin.0 + width) {
                         // Obok elementów pływających jest za ciasno: schodzimy niżej.
-                        if let Some(next) = floats.next_edge(origin.1 + y) {
+                        if let Some(next) = floats.next_room(origin.1 + y) {
                             y = next - origin.1;
-                            (left, right) = floats.band(origin.1 + y, min_line, origin.0, origin.0 + width);
+                            (left, right) = floats.wrap(origin.1 + y, tall, origin.0, origin.0 + width);
                             continue;
                         }
                     }
@@ -773,10 +781,11 @@ impl Layout<'_> {
             }
             let end = i;
             let rtl = *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false);
-            paragraph += forced as usize;
+            let mut shown = Cow::Borrowed(&pending[line_start..end]);
             // Wyraz podzielony na miękkim łączniku dostaje widoczny łącznik.
             if !forced && end < pending.len()
-                && let Some(Piece::Text { owner, text, w, hyphen, .. }) = pending[line_start..end].last_mut().filter(|p| matches!(p, Piece::Text { hyphen, .. } if *hyphen > 0.0))
+                && matches!(shown.last(), Some(Piece::Text { hyphen, .. }) if *hyphen > 0.0)
+                && let Some(Piece::Text { owner, text, w, hyphen, .. }) = shown.to_mut().last_mut()
             {
                 let mut runs = Vec::new();
                 append(&mut runs, text, 0.0);
@@ -786,13 +795,30 @@ impl Layout<'_> {
             }
             let clamped = lines.len() + 1 == clamp && end < pending.len();
             let last = end >= pending.len() || forced;
+            if floats.shaped() {
+                // Przy łuku wiersz zaczyna się w pełnym pikselu, żeby litery nie rozmywały się w każdym inaczej.
+                (left, right) = (left.round(), right.round());
+            }
             let lb = LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped, rtl, bare: Vec::new() };
             let mut line = if levels.is_empty() {
-                self.finish_line(id, &pending[line_start..end], &mut open, lb, width)
+                self.finish_line(id, &shown, &mut open, lb, width)
             } else {
-                let (shown, bare) = self.visual(&pending[line_start..end], &levels[line_start..end], &mut open);
+                let (shown, bare) = self.visual(&shown, &levels[line_start..end], &mut open);
                 self.finish_line(id, &shown, &mut Vec::new(), LineBox { bare, ..lb }, width)
             };
+            // Po zwężeniu część treści mogła spaść niżej i wiersz znów jest niski, więc raz sprawdzamy też jego własną wysokość.
+            let lower = again && !locked && line.h < tall - 0.01;
+            if (line.h > tall + 0.01 || lower) && floats.len() > 0 {
+                let band = floats.wrap(origin.1 + y, line.h, origin.0, origin.0 + width);
+                if lower && band.1 - band.0 > right - left + 0.01 || !lower && (band.0 > left + 0.01 || band.1 < right - 0.01) {
+                    higher = Some((line.h, true, lower || locked));
+                    i = line_start;
+                    floats.truncate(start.0);
+                    open = start.1;
+                    continue;
+                }
+            }
+            paragraph += forced as usize;
             if line.h > 0.0 || !line.frags.is_empty() || forced {
                 if line.h == 0.0 && forced {
                     // Wysokość pustego wiersza daje element z `<br>`, a poza trybem zgodności co najmniej kontener.
@@ -809,6 +835,9 @@ impl Layout<'_> {
                 lines.push(line);
             }
             below.into_iter().for_each(|b| self.tree.boxes[b].y = y);
+            for (_, b) in late.into_iter().filter(|l| l.0 < end) {
+                self.place_float(b, floats, origin, width, origin.1 + y);
+            }
             first = false;
         }
         let b = &mut self.tree.boxes[id];

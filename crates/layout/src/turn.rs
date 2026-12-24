@@ -81,7 +81,7 @@ impl Turn {
         }
     }
 
-    fn edges(self, e: Edges) -> Edges {
+    pub(crate) fn edges(self, e: Edges) -> Edges {
         let from = [e.top, e.right, e.bottom, e.left];
         let mut to = [0.0; 4];
         (0..4).for_each(|i| to[self.side(i)] = from[i]);
@@ -106,13 +106,13 @@ impl Space {
         Space { turn: self.turn.then(next.turn), at: next.point(self.at) }
     }
 
-    fn inverse(self) -> Space {
+    pub fn inverse(self) -> Space {
         let turn = self.turn.inverse();
         let (x, y) = turn.point(self.at);
         Space { turn, at: (-x, -y) }
     }
 
-    fn point(self, p: (f32, f32)) -> (f32, f32) {
+    pub fn point(self, p: (f32, f32)) -> (f32, f32) {
         let (x, y) = self.turn.point(p);
         (x + self.at.0, y + self.at.1)
     }

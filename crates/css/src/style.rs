@@ -194,6 +194,14 @@ pub enum ClipPath {
     Shape(Option<Figure>, BgBox),
 }
 
+/// Kształt, który tekst omija wokół elementu pływającego.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Outside {
+    /// Figura i jej pudełko, gdzie `None` to pudełko z marginesami. Bez figury liczy się samo pudełko.
+    Shape(Option<Figure>, Option<BgBox>),
+    Image(Image),
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Figure {
     /// Odsunięcia od góry, prawej, dołu i lewej oraz promienie rogów od lewego górnego.
@@ -687,6 +695,9 @@ properties! { Rare, RARE
         blend: Blend = Blend::Normal, "mix-blend-mode";
         isolate: bool = false, "isolation";
         clip_path: Option<Rc<ClipPath>> = None, "clip-path";
+        shape_outside: Option<Rc<Outside>> = None, "shape-outside";
+        shape_margin: Len = Len::ZERO, "shape-margin";
+        shape_threshold: f32 = 0.0, "shape-image-threshold";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
         // Przesunięcie linii bazowej tekstu w górę, w ułamku wielkości pisma.
@@ -816,8 +827,9 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
+            let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold);
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
-            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
+            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text, shape)
         };
         s == *o && rare(self) == rare(o)
     }
@@ -1661,6 +1673,9 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mix-blend-mode" => set!(blend = kw!(Blend, c)),
         "isolation" => set!(isolate = c.one_of(&[("auto", false), ("isolate", true)])),
         "clip-path" => set!(clip_path = clip_path(c)),
+        "shape-outside" => set!(shape_outside = shape_outside(c)),
+        "shape-margin" => set!(shape_margin = positive(c)),
+        "shape-image-threshold" => set!(shape_threshold = alpha(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
         "stop-opacity" => set!(stop_opacity = alpha(c)),
         "dominant-baseline" | "alignment-baseline" => {
@@ -2347,6 +2362,20 @@ fn clip_path(c: &mut Cur) -> Option<Option<Rc<ClipPath>>> {
     let figure = c.attempt(figure);
     let area = before.or_else(|| area(c));
     (figure.is_some() || area.is_some()).then(|| Some(Rc::new(ClipPath::Shape(figure, area.unwrap_or(BgBox::Border)))))
+}
+
+fn shape_outside(c: &mut Cur) -> Option<Option<Rc<Outside>>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    if let Some(i) = image(c) {
+        return Some(Some(Rc::new(Outside::Image(i))));
+    }
+    let area = |c: &mut Cur| kw!(BgBox, c).filter(|b| *b != BgBox::Text).map(Some).or_else(|| c.keyword("margin-box").then_some(None));
+    let before = area(c);
+    let figure = c.attempt(figure);
+    let area = before.or_else(|| area(c));
+    (figure.is_some() || area.is_some()).then(|| Some(Rc::new(Outside::Shape(figure, area.flatten()))))
 }
 
 fn figure(c: &mut Cur) -> Option<Figure> {

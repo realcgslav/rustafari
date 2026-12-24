@@ -2,7 +2,7 @@
 
 use crate::{
     Images, Picture, Replaced,
-    data::path_data,
+    figure::{box_shape, clip_path},
     hit::Target,
     path::Path,
     scroll::{Clip, Motion, Scroll, Sticky, wide},
@@ -12,7 +12,7 @@ use crate::{
 use rf_css::{
     Color, Len, Style,
     style::{
-        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
+        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position,
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, decoration,
     },
 };
@@ -252,8 +252,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         b.canvas = Some(id);
     }
     b.list.bare = b.blends && source.is_none_or(|id| color(id).a == 0);
-    // `overflow` strony pochodzi z `<html>`, a gdy ten go nie ustawia, z `<body>`.
-    b.page = [root].into_iter().chain(body).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
+    b.page = tree.page();
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
     b.prepare(root, (0, 0, 0), None, false, Rect::default(), NONE);
@@ -533,15 +532,7 @@ impl<'a> Builder<'a> {
     /// Kształt pudełka, które zajmuje `rect`.
     fn shape_in(&self, id: Id, area: BgBox, rect: Rect) -> Shape {
         let b = &self.tree.boxes[id];
-        let s = &b.style;
-        let r = |(x, y): &(Len, Len)| (x.resolve(rect.w()).max(0.0), y.resolve(rect.h()).max(0.0));
-        let outer = Shape { rect, radii: [r(&s.radius_tl), r(&s.radius_tr), r(&s.radius_br), r(&s.radius_bl)] }.normalize();
-        let less = |s: Shape, e: &Edges| s.grow([-e.top, -e.right, -e.bottom, -e.left]);
-        match area {
-            BgBox::Border => outer,
-            BgBox::Padding => less(outer, &b.border),
-            BgBox::Content | BgBox::Text => less(less(outer, &b.border), &b.padding),
-        }
+        box_shape(&b.style, rect, &b.border, &b.padding, area)
     }
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
@@ -635,7 +626,7 @@ impl<'a> Builder<'a> {
         if layer {
             let area = self.area(id);
             let backdrop = s.rare.backdrop.is_some().then(|| (self.shape(id, BgBox::Border), s.rare.backdrop.clone()));
-            let fx = Effects { backdrop, clip: self.clip_path(&s, |a| self.shape(id, a)), ..effects(&s) };
+            let fx = Effects { backdrop, clip: clip_path(&s, |a| self.shape(id, a)), ..effects(&s) };
             let draw = Draw::Layer { end: 0, matrix: plane, origin: (area.x0, area.y0), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), fx: fx.into() };
             self.push(self.slice(self.clip_of[id], self.only), draw);
             self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
@@ -909,7 +900,7 @@ impl<'a> Builder<'a> {
                 BgBox::Padding => border.map(|v| -v),
                 BgBox::Content | BgBox::Text => std::array::from_fn(|i| -border[i] - padding[i]),
             };
-            let clip = area.and_then(|a| self.clip_path(&s, |which| Shape::from(a).grow(less(which))));
+            let clip = area.and_then(|a| clip_path(&s, |which| Shape::from(a).grow(less(which))));
             self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, fx: Effects { clip, ..effects(&s) }.into() });
             self.lines(id, Some(g));
             self.close(start, None);
@@ -922,53 +913,6 @@ impl<'a> Builder<'a> {
         if let Draw::Layer { end, fx, .. } = &mut self.list.items[start].draw {
             (*end, fx.mask) = (last, new);
         }
-    }
-
-    /// Kształt z `clip-path` we współrzędnych strony. `area` podaje pudełka elementu.
-    fn clip_path(&self, s: &Style, area: impl Fn(BgBox) -> Shape) -> Option<(Path, bool)> {
-        let Some(ClipPath::Shape(figure, which)) = s.rare.clip_path.as_deref() else { return None };
-        let base = area(*which);
-        let r = base.rect;
-        let (w, h) = (r.w(), r.h());
-        Some(match figure {
-            None => (base.path(), false),
-            Some(Figure::Inset([t, right, b, l], radii)) => {
-                let rect = Rect { x0: r.x0 + l.resolve(w), y0: r.y0 + t.resolve(h), x1: r.x1 - right.resolve(w), y1: r.y1 - b.resolve(h) };
-                let radii = radii.clone().map(|(x, y)| (x.resolve(w).max(0.0), y.resolve(h).max(0.0)));
-                (if rect.is_empty() { Path::default() } else { Shape { rect, radii }.normalize().path() }, false)
-            }
-            Some(Figure::Ellipse { circle, rx, ry, at }) => {
-                let (cx, cy) = (at.0.resolve(w), at.1.resolve(h));
-                let (x, y) = ((cx.abs(), (w - cx).abs()), (cy.abs(), (h - cy).abs()));
-                let one = |v: &Radius, side: (f32, f32), base: f32| match v {
-                    Radius::Closest => side.0.min(side.1),
-                    Radius::Farthest => side.0.max(side.1),
-                    Radius::Len(l) => l.resolve(base),
-                };
-                let (rx, ry) = if *circle {
-                    // Procent promienia koła liczy się od znormalizowanej przekątnej.
-                    let r = one(rx, (x.0.min(y.0).min(x.1).min(y.1), x.0.max(y.0).max(x.1).max(y.1)), w.hypot(h) / std::f32::consts::SQRT_2);
-                    (r, r)
-                } else {
-                    (one(rx, x, w), one(ry, y, h))
-                };
-                (Path::ellipse(r.x0 + cx, r.y0 + cy, rx, ry), false)
-            }
-            Some(Figure::Polygon { even_odd, points }) => {
-                let mut path = Path::default();
-                for (i, (x, y)) in points.iter().enumerate() {
-                    let p = (r.x0 + x.resolve(w), r.y0 + y.resolve(h));
-                    if i == 0 { path.move_to(p) } else { path.line_to(p) }
-                }
-                path.close();
-                (path, *even_odd)
-            }
-            Some(Figure::Path { even_odd, data }) => {
-                let mut path = Path::default();
-                path.extend(&path_data(data), &[1.0, 0.0, 0.0, 1.0, r.x0, r.y0]);
-                (path, *even_odd)
-            }
-        })
     }
 
     /// Fragmenty tekstu elementu. Dla śródliniowego `lines` wskazuje pudełko z wierszami.

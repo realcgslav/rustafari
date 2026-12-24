@@ -2,6 +2,7 @@
 
 use crate::{
     block::Layout,
+    contour::OutlineOf,
     inline::Frag,
     tree::{Box, Id, Kind, NaturalOf, Tree, Widget, collapses, subtree},
 };
@@ -21,6 +22,7 @@ pub struct Update<'a> {
     pub state: &'a State,
     pub fonts: &'a Fonts,
     pub natural: NaturalOf<'a>,
+    pub outline: OutlineOf<'a>,
 }
 
 /// Skutek nowych reguł dla elementu.
@@ -174,7 +176,7 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
         return false;
     }
     let parents = tree.parents();
-    let mut l = Layout::new(std::mem::take(tree), u.doc, u.fonts, u.cascade.viewport);
+    let mut l = Layout::new(std::mem::take(tree), u.doc, u.fonts, u.outline, u.cascade.viewport);
     let done = loop {
         if id == l.tree.root || parents[id] == id {
             break false;
@@ -188,7 +190,7 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
             l.tree.boxes.truncate(start);
             l.tree.boxes[parents[id]].children.retain(|&c| c != id);
             // Numery odrzuconych pudełek dostaną następne, więc nic, co o nich zapamiętano, nie może przetrwać.
-            l = Layout::new(l.tree, l.doc, l.fonts, l.viewport);
+            l = Layout::new(l.tree, l.doc, l.fonts, l.outline, l.viewport);
         }
         id = parents[id];
     };
@@ -199,8 +201,10 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
 /// Czy wnętrze pudełka nie wpływa na otoczenie inaczej niż przez swój rozmiar.
 fn boundary(l: &Layout, id: Id) -> bool {
     let b = &l.tree.boxes[id];
+    // Kształt omijany przez tekst obok zależy od obrazu, a nie tylko od rozmiaru.
+    let plain = b.style.rare.shape_outside.is_none();
     // Przeciętego pudełka nie da się podmienić bez ponownego dzielenia całej treści kolumn.
-    b.node.is_some() && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
+    b.node.is_some() && plain && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
 }
 
 /// `start` to miejsce, od którego leżą w tablicy pudełka nowego fragmentu.

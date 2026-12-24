@@ -10,7 +10,7 @@ use crate::{
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
 };
-use rf_css::{Cascade, Container, Containers, Sheet, State, style::Content};
+use rf_css::{Cascade, Container, Containers, Sheet, State, Style, style::{Content, Image, Outside}};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::Url;
@@ -604,11 +604,17 @@ impl Page {
                 None
             })
         };
+        let outline = |n: Option<NodeId>, s: &Style, b: &rf_layout::Outlined| {
+            if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
+                natural(n, Some(u));
+            }
+            rf_render::outline(s, b, &image)
+        };
         // Zmiana wewnątrz rysunku dotyczy tylko jego sceny, bo jego części nie mają pudełek.
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
         let restyled: Vec<NodeId> = self.restyle.iter().copied().filter(|&n| !drawn(n)).collect();
         let partial = old.map(|v| v.0).and_then(|mut tree| {
-            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural };
+            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural, outline: &outline };
             let mut stale = self.stale.clone();
             if !restyled.is_empty() {
                 let changes = rf_layout::restyle(&mut tree, &mut u, &restyled);
@@ -623,7 +629,7 @@ impl Page {
         if partial.is_none() {
             drawings.clear();
         }
-        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
+        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline));
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
         for _ in 0..4 {
             let found = tree.as_ref().map(rf_layout::containers).unwrap_or_default();
@@ -636,7 +642,7 @@ impl Page {
             cascade.forget();
             // Stary układ oddaje pamięć, zanim powstanie nowy.
             drop(tree.take());
-            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural);
+            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline);
         }
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();

@@ -15,7 +15,7 @@ fn page(html: &str) -> (rf_dom::Document, Tree) {
     let sheet = Rc::new(Sheet::parse("body{margin:0;font:10px/20px Arial} p{margin:0}".to_string()));
     let mut cascade = Cascade::new(vec![sheet], (800.0, 600.0), doc.quirks);
     let natural = |_: NodeId, _: Option<&str>| None::<Natural>;
-    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural)).unwrap();
+    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural, &|_, _, _| None)).unwrap();
     (doc, tree)
 }
 
