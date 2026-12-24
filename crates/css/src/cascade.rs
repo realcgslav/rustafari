@@ -364,10 +364,12 @@ impl Cascade {
     fn scope(&mut self, sheets: Vec<Rc<Sheet>>) -> usize {
         self.names = None;
         let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Vec::new() };
-        for (si, sheet) in sheets.into_iter().enumerate() {
+        for (si, sheet) in sheets.iter().enumerate() {
+            // The last copy of a sheet overrides every rule of the earlier ones. Those only set the order of layers.
+            let rules = if sheets[si + 1..].iter().any(|s| Rc::ptr_eq(s, sheet)) { &[] } else { &sheet.rules[..] };
             self.named.extend(sheet.feature_values());
             self.has_starting |= sheet.has_starting();
-            for (ri, rule) in sheet.rules.iter().enumerate() {
+            for (ri, rule) in rules.iter().enumerate() {
                 if !sheet.applies(rule, self.viewport) {
                     continue;
                 }
@@ -379,9 +381,9 @@ impl Cascade {
                     }
                 }
             }
-            scope.sheets.push(self.number(&sheet).unwrap_or(self.sheets.len() as u32));
+            scope.sheets.push(self.number(sheet).unwrap_or(self.sheets.len() as u32));
             if scope.sheets.last() == Some(&(self.sheets.len() as u32)) {
-                self.sheets.push(sheet);
+                self.sheets.push(sheet.clone());
             }
         }
         self.scopes.push(scope);
