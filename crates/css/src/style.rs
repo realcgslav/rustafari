@@ -869,6 +869,8 @@ properties! { Rare, RARE
         blend: Blend = Blend::Normal, "mix-blend-mode";
         isolate: bool = false, "isolation";
         clip_path: Option<Rc<ClipPath>> = None, "clip-path";
+        /// Insets of the part of a picture that stands in for the whole.
+        view_box: Option<Rc<[Len; 4]>> = None, "object-view-box";
         shape_outside: Option<Rc<Outside>> = None, "shape-outside";
         shape_margin: Len = Len::ZERO, "shape-margin";
         shape_threshold: f32 = 0.0, "shape-image-threshold";
@@ -1113,6 +1115,13 @@ impl Style {
         };
     }
 
+    /// The part of a picture of this size chosen by `object-view-box`: its corner and size. `None` is the whole.
+    pub fn view_box(&self, (w, h): (f32, f32)) -> Option<[f32; 4]> {
+        let [top, right, bottom, left] = &**self.rare.view_box.as_ref()?;
+        let (x, y) = (left.resolve(w), top.resolve(h));
+        Some([x, y, w - x - right.resolve(w), h - y - bottom.resolve(h)]).filter(|v| v[2] > 0.0 && v[3] > 0.0)
+    }
+
     pub fn transformed(&self) -> bool {
         self.transform.is_some() || self.translate.is_some() || self.rotate.is_some() || self.scale.is_some()
     }
@@ -1175,7 +1184,7 @@ impl Style {
         let rare = |s: &Style| {
             let r = &s.rare;
             let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), (r.position_anchor.clone(), r.item), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
-            let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
+            let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached, r.view_box.clone());
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
             (r.variation_settings.clone(), r.variant_caps.clone(), (r.optical_sizing, r.size_adjust), r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
         };
@@ -2207,6 +2216,13 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mix-blend-mode" => set!(blend = kw!(Blend, c)),
         "isolation" => set!(isolate = c.one_of(&[("auto", false), ("isolate", true)])),
         "clip-path" => set!(clip_path = clip_path(c)),
+        "object-view-box" => set!(view_box = if c.keyword("none") {
+            Some(None)
+        } else if let Figure::Inset(sides, _) = figure(c)? {
+            Some(Some(Rc::new(sides)))
+        } else {
+            None
+        }),
         "shape-outside" => set!(shape_outside = shape_outside(c)),
         "scrollbar-width" => set!(scrollbar_none = c.one_of(&[("auto", false), ("thin", false), ("none", true)])),
         "anchor-name" => set!(anchor_name = anchor::names(c)),

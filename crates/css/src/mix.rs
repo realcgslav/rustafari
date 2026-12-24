@@ -324,6 +324,16 @@ impl<T: Mix> Mix for Option<T> {
     }
 }
 
+impl<T: Mix, const N: usize> Mix for Rc<[T; N]> {
+    fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
+        (**self).mix(to, t, k).map(Rc::new)
+    }
+
+    fn pile(&self, under: &Self, k: &Mixer) -> Option<Self> {
+        (**self).pile(under, k).map(Rc::new)
+    }
+}
+
 impl<T: Mix> Mix for Rc<[T]> {
     fn mix(&self, to: &Rc<[T]>, t: f32, k: &Mixer) -> Option<Rc<[T]>> {
         T::lists(self, to, t, k).map(Into::into)

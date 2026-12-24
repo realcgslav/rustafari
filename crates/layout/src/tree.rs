@@ -553,7 +553,9 @@ impl Builder<'_> {
 
     fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>) -> Id {
         let id = self.push(node, style, Kind::Replaced, vec![]);
-        self.boxes[id].natural = Some(natural.unwrap_or(Natural::fixed(0.0, 0.0)));
+        let natural = natural.unwrap_or(Natural::fixed(0.0, 0.0));
+        let view = natural.w.zip(natural.h).and_then(|size| self.boxes[id].style.view_box(size));
+        self.boxes[id].natural = Some(view.map_or(natural, |v| Natural::fixed(v[2], v[3])));
         id
     }
 

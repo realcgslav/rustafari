@@ -1780,7 +1780,10 @@ impl<'a> Builder<'a> {
         {
             let area = self.shape_in(id, BgBox::Content, rect);
             let (w, h) = (area.rect.w(), area.rect.h());
-            let (iw, ih) = picture.natural().within((w, h));
+            let natural = picture.natural();
+            let (pw, ph) = natural.within((w, h));
+            let view = natural.w.zip(natural.h).and_then(|size| style.view_box(size));
+            let [vx, vy, iw, ih] = view.unwrap_or([0.0, 0.0, pw, ph]);
             let (sx, sy) = (w / iw, h / ih);
             let k = match style.object_fit {
                 ObjectFit::Fill => None,
@@ -1793,6 +1796,9 @@ impl<'a> Builder<'a> {
             let (px, py) = &style.object_position;
             let tile = Rect::new(area.rect.x0 + px.resolve(w - tw), area.rect.y0 + py.resolve(h - th), tw, th);
             let mut shape = clip_shape(&style, |which| self.shape_in(id, which, rect));
+            // The rest of the picture stays visible around the chosen part, wherever the box has room for it.
+            let (kx, ky) = (tw / iw, th / ih);
+            let tile = if (iw, ih) == (pw, ph) { tile } else { Rect::new(tile.x0 - vx * kx, tile.y0 - vy * ky, pw * kx, ph * ky) };
             if matches!(picture, Picture::Photo(_)) && !shape.rounded() {
                 shape.rect = shape.rect.and(&tile);
             }

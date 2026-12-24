@@ -653,6 +653,7 @@ impl Style {
                     Filter::Url(u) => format!("url(\"{u}\")"),
                 }, " "),
             },
+            "object-view-box" => s.rare.view_box.as_ref().map_or("none".into(), |v| format!("inset({})", four(v.each_ref().map(len)))),
             "clip-path" => match s.rare.clip_path.as_deref() {
                 None => "none".into(),
                 Some(ClipPath::Url(id)) => format!("url(\"#{id}\")"),
