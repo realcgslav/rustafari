@@ -130,8 +130,7 @@ pub(crate) struct Flow {
 impl Layout<'_> {
     /// Czy treść pudełka układa się w kolumnach.
     pub(crate) fn is_columns(&self, id: Id) -> bool {
-        let b = &self.tree.boxes[id];
-        b.style.multicol() && matches!(b.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
+        self.tree.boxes[id].is_columns()
     }
 
     fn column_gap(&self, id: Id, base: f32) -> f32 {
@@ -187,7 +186,11 @@ impl Layout<'_> {
     /// Układa treść w kolumnach. Zwraca jej wysokość.
     pub(crate) fn layout_columns(&mut self, id: Id, width: f32, height: Option<f32>) -> f32 {
         let strip = self.strip(id, width, height);
+        if !self.flows.inside {
+            self.purge(id);
+        }
         let nested = std::mem::replace(&mut self.flows.inside, true);
+        let cut = std::mem::replace(&mut self.flows.cut, true);
         let span = self.flows.span.replace(width);
         let mut own = Floats::default();
         if self.tree.boxes[id].kind == Kind::Lines {
@@ -222,6 +225,7 @@ impl Layout<'_> {
             let _ = self.settle_jobs(jobs);
         }
         self.flows.cx = saved;
+        self.flows.cut = cut;
         (self.flows.spots, self.flows.pending, self.flows.jobs) = (spots, pending, jobs);
         let f = &self.flows.list[root];
         let tall = f.rows.last().map_or(0.0, |r| r.at.y) + f.tail();
@@ -230,7 +234,6 @@ impl Layout<'_> {
             self.flows.list.truncate(root);
             self.flows.plan = plan;
         } else {
-            self.purge(id);
             self.commit(root);
             self.flows.plan = plan;
             self.move_lines(id, &lines);
@@ -245,14 +248,25 @@ impl Layout<'_> {
     /// Usuwa ślady poprzedniego układania tej samej treści.
     fn purge(&mut self, id: Id) {
         if !self.tree.ports.is_empty() {
-            for i in self.tree.descendants(id) {
-                self.tree.pieces.remove(&i);
-                self.tree.ports.remove(&i);
+            for i in 0..self.tree.boxes[id].children.len() {
+                self.uncut(self.tree.boxes[id].children[i]);
             }
         }
         if self.tree.ports.is_empty() {
             self.tree.columns.clear();
         }
+    }
+
+    /// A box that loses its place in columns has to be laid out again, with everything it is in.
+    fn uncut(&mut self, id: Id) -> bool {
+        let mut some = self.tree.pieces.remove(&id).is_some() | self.tree.ports.remove(&id).is_some();
+        for i in 0..self.tree.boxes[id].children.len() {
+            some |= self.uncut(self.tree.boxes[id].children[i]);
+        }
+        if some {
+            self.tree.boxes[id].key = 0;
+        }
+        some
     }
 
     /// Kontener kolumn wewnątrz innych kolumn. `start` to początek jego treści w ciągu wyżej.
@@ -300,7 +314,13 @@ impl Layout<'_> {
                 out = self.pass(f, mark, Trial::Try(h))?;
             } else if matches!(out, Err(Halt { why: Why::Span, .. })) || height.is_infinite() {
                 let measured = self.pass(f, mark, Trial::Measure)?;
-                let limit = self.flows.list[f].rows[r].limit;
+                let flow = &mut self.flows.list[f];
+                if let (true, Ok(_)) = (flow.rows.len() == r, &measured) {
+                    // The rows decided earlier hold everything after all.
+                    flow.done = true;
+                    return measured;
+                }
+                let limit = flow.rows[r].limit;
                 let mut h = self.flows.list[f].guess(r).min(limit);
                 // Wystające elementy pozycjonowane też nie powinny tworzyć kolumn ponad liczbę.
                 let mut more = h;
@@ -341,11 +361,12 @@ impl Layout<'_> {
                 out = if fits { again } else { self.pass(f, mark, Trial::Try(h))? };
             }
             let flow = &mut self.flows.list[f];
-            flow.decided.push(flow.rows[r].h);
+            flow.decided.extend(flow.rows.get(r).map(|r| r.h));
             if let Ok(done) = out {
                 flow.done = true;
                 return Ok(done);
             }
+            debug_assert!(flow.decided.len() > r, "a row that doesn't exist can't end early");
         }
     }
 

@@ -60,7 +60,7 @@ impl Spot {
         }
         let at = self.center.map_or(room.0 + self.part * free, |c| c - size / 2.0);
         let (a, b) = if free >= 0.0 { room } else { (room.0.min(bounds.0), room.1.max(bounds.1)) };
-        if size > b - a { a + self.start * (b - a - size) } else { at.clamp(a, b - size) }
+        if size > b - a { a + self.start * (b - a - size) } else { at.min(b - size).max(a) }
     }
 }
 
@@ -149,6 +149,7 @@ impl Layout<'_> {
         self.paths = Paths::of(&self.tree);
         let mut queue = self.in_order();
         while let Some(l) = queue.pop() {
+            self.waiting.remove(&l.id);
             (self.around, self.fixed, self.space) = (l.around, l.fixed, l.space);
             self.layout_out_of_flow(l.id, l.parent, l.area, l.positioned);
             self.finish_placed(l.id, l.cb);
@@ -161,6 +162,7 @@ impl Layout<'_> {
     fn in_order(&mut self) -> Vec<Later> {
         let mut out = std::mem::take(&mut self.later);
         out.sort_by_key(|l| std::cmp::Reverse(self.paths.order[l.id]));
+        self.waiting.extend(out.iter().map(|l| l.id));
         out
     }
 
@@ -266,6 +268,10 @@ impl Layout<'_> {
                 None => return false,
             }
         }
+        // Not laid out yet, so it has no place.
+        if self.paths.up(anchor).any(|p| self.waiting.contains(&p)) {
+            return false;
+        }
         // Element na wierzchu strony układa się po całej reszcie.
         let level = |i: Id| (self.tree.boxes[i].style.z_index == Some(i32::MAX), self.paths.order[i]);
         anchor != holder.unwrap_or(usize::MAX) && last != id && (!out(last) || level(last) < level(id))
@@ -289,6 +295,7 @@ impl Layout<'_> {
     /// `bounds` to ten sam obszar bez uwzględnienia linii siatki.
     pub(crate) fn attach(&mut self, id: Id, area: Area, bounds: Area, flow: &dyn Fn(Option<&Anchor>, (f32, f32), (f32, f32), (f32, f32)) -> (f32, f32)) {
         let base = self.upright(id).clone();
+        self.tree.given.entry(id).or_insert_with(|| base.clone());
         let space = self.space.unwrap_or_default();
         let screen = [area, bounds].map(|a| space.rect(a));
         let holder = self.holder(id);
@@ -320,6 +327,12 @@ impl Layout<'_> {
             l.tree.boxes[id].style = if l.tree.vertical { Rc::new(recast(&p.style, mode)) } else { p.style.clone() };
             let b = &mut l.tree.boxes[id];
             (b.intrinsic, b.x, b.y) = (None, start.0, start.1);
+            if plans.len() > 1 {
+                // What is known about the box belongs to another of its styles.
+                b.key = 0;
+                l.tree.notes.sizes.retain(|k, _| k.0 != id);
+                l.tree.notes.lasts.retain(|k, _| k.0 != id);
+            }
             let [x, y] = p.spots;
             let spots = inverse.spots([x, y]);
             l.layout_absolute(id, inverse.rect(p.area), inverse.rect(p.bounds), spots, flow)

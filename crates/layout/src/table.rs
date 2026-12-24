@@ -186,7 +186,7 @@ impl Layout<'_> {
     /// Rozstrzyga wspólne krawędzie tabel, których pudełka leżą w tablicy od `from`. Nie zależą one od rozmiarów.
     pub(crate) fn merge_borders(&mut self, from: Id) {
         for id in from..self.tree.boxes.len() {
-            if self.tree.boxes[id].kind == Kind::Table && self.tree.boxes[id].style.border_collapse {
+            if self.tree.boxes[id].kind == Kind::Table && self.tree.boxes[id].style.border_collapse && self.origins.get(id).is_none() {
                 self.merge_table(id);
             }
         }
@@ -245,7 +245,11 @@ impl Layout<'_> {
         let mut edges: Vec<(Id, Edges)> = g.cells.iter().map(|c| (c.id, half((c.row, c.row + c.rows), (c.col, c.col + c.cols)))).collect();
         edges.push((id, half((0, rows), (0, cols))));
         for (id, e) in edges {
-            self.tree.boxes[id].merged = true;
+            let b = &mut self.tree.boxes[id];
+            if b.merged && b.border != e {
+                (b.intrinsic, b.key, b.border) = (None, 0, Edges::default());
+            }
+            b.merged = true;
             self.merged.insert(id, e);
         }
         self.rules.insert(id, r);
@@ -548,6 +552,9 @@ impl Layout<'_> {
             y += heights[i] + if shut[i] { 0.0 } else { g.gap.1 };
         }
         if self.tree.boxes[id].merged {
+            if !self.rules.contains_key(&id) {
+                self.merge_table(id);
+            }
             let xs: Vec<f32> = col_at.iter().map(|x| off_x + x).chain([off_x + row_w]).collect();
             let ys: Vec<f32> = std::iter::once(off_y).chain(heights.iter().scan(off_y, |y, h| {
                 *y += h;
@@ -575,7 +582,8 @@ impl Layout<'_> {
             let open = shut[c.row..c.row + c.rows].iter().filter(|s| !**s).count();
             let h = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * open.saturating_sub(1) as f32;
             let unseen = open == 0 || gone[c.col..c.col + c.cols].iter().all(|g| *g);
-            self.tree.boxes[c.id].clamped = unseen;
+            // `line-clamp` may have hidden the whole table.
+            self.tree.boxes[c.id].clamped = unseen || self.tree.boxes[id].clamped;
             if unseen {
                 (self.tree.boxes[c.id].h, self.tree.boxes[c.id].w) = (0.0, 0.0);
                 continue;

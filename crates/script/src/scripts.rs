@@ -131,9 +131,13 @@ fn grown(vm: &mut Vm) -> R<()> {
     let from = w.scripts.borrow().fresh;
     let to = w.doc(|d| d.slots_used());
     w.scripts.borrow_mut().fresh = to;
-    let growth = parse(&w, |p| std::mem::take(&mut p.growth)).unwrap_or_default();
+    let mut growth = parse(&w, |p| std::mem::take(&mut p.growth)).unwrap_or_default();
     if growth.disturbed || growth.content {
-        w.changed(if growth.disturbed { Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT } } else { Change::Grown });
+        // What is new itself has no layout yet.
+        growth.places.retain(|n| n.index() < from);
+        growth.places.sort_unstable_by_key(|n| n.index());
+        growth.places.dedup();
+        w.changed(if growth.disturbed { Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT } } else { Change::Grown(&growth.places) });
     } else {
         for node in growth.hidden {
             if let Some(parent) = w.doc(|d| d.parent(node)) {

@@ -8,7 +8,7 @@ mod lines;
 mod tracks;
 
 use crate::{
-    block::{Layout, Side, auto_margins},
+    block::{Layout, auto_margins},
     flex::{distribute, stand},
     gaps::{Gap, Gaps, Segment},
     tree::{Edges, Id, Kind},
@@ -91,8 +91,13 @@ pub(crate) struct Grids {
     roles: HashMap<Id, Role>,
     /// Dla elementów wyrównanych do wspólnej linii bazowej w danej osi: czy liczy się ona od końca obszaru i ile się odsuwają.
     shims: HashMap<(Id, usize), (bool, f32)>,
-    /// Obszary siatki dalszych potomków z `position: absolute`, od wewnętrznego rogu obramowania.
-    pub areas: HashMap<Id, (Side, Side)>,
+}
+
+impl Grids {
+    /// Whether the grid shares lines with the one it lies in.
+    pub fn shares(&self, id: Id) -> bool {
+        self.roles.contains_key(&id)
+    }
 }
 
 /// Element i zajęte ścieżki, liczone już bez zwiniętych.
@@ -951,6 +956,7 @@ impl Layout<'_> {
     }
 
     pub(crate) fn layout_grid(&mut self, id: Id, width: f32, height: Option<f32>) -> f32 {
+        self.tree.grids.remove(&id);
         let mut plan = self.plan(id, [Some(width), height]);
         if plan.lanes.is_some() {
             return self.layout_lanes(id, &mut plan, width, height);
@@ -1108,7 +1114,7 @@ impl Layout<'_> {
                 if !b.style.anchors() && st.position == Position::Absolute && in_grid(st) {
                     let ((l, r), (t, b)) = sides(st);
                     let (x, y) = (|v: Option<f32>| v.map(|v| v - border.left), |v: Option<f32>| v.map(|v| v - border.top));
-                    self.grids.areas.insert(c, ((x(l), x(r)), (y(t), y(b))));
+                    self.tree.notes.areas.insert(c, (id, ((x(l), x(r)), (y(t), y(b)))));
                 }
             }
         }
@@ -1157,8 +1163,8 @@ impl Layout<'_> {
             row().find(shared).or_else(|| row().max_by_key(|p| p.at[COL].0)).map(line)
         };
         match base.zip(last) {
-            Some(v) => self.bases.insert(id, v),
-            None => self.bases.remove(&id),
+            Some((a, b)) => self.tree.notes.bases.insert(id, (Some(a), Some(b))),
+            None => self.tree.notes.bases.remove(&id),
         };
     }
 }
