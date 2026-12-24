@@ -10,6 +10,7 @@ use rf_engine::{Act, Cursor, Done, Download, Frame, Glyphs, Key, Loader, Mods, P
 use rf_net::Url;
 use rf_text::{Fonts, Spec};
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -147,6 +148,9 @@ pub struct Browser {
     pub files: Vec<Arc<Download>>,
     /// Kiedy odświeżyć postęp i ile pobrań wtedy trwało.
     saving: Option<(Instant, usize)>,
+    pub dirs: Dirs,
+    /// Katalog, od którego zaczyna się wybór plików.
+    pub files_from: PathBuf,
     /// Użytkownik już raz chciał zamknąć program w trakcie pobierania.
     warned: bool,
     /// Czy nowa karta z odnośnika ma zostać w tle.
@@ -189,7 +193,7 @@ enum Layer {
 impl Browser {
     pub fn new(loader: Loader, dirs: Dirs) -> Browser {
         let mut b = Browser {
-            store: Store::new(dirs.data, loader.client()),
+            store: Store::new(dirs.data.clone(), loader.client()),
             loader,
             fonts: Fonts::system(),
             glyphs: Glyphs::default(),
@@ -211,6 +215,8 @@ impl Browser {
             files: vec![],
             saving: None,
             warned: false,
+            files_from: dirs.home.clone(),
+            dirs,
             aside: false,
             frames: Default::default(),
             before: None,
@@ -226,8 +232,8 @@ impl Browser {
             quit: false,
             covered: false,
         };
-        if let Some(d) = dirs.downloads {
-            b.loader.save_in(d);
+        if let Some(d) = &b.dirs.downloads {
+            b.loader.save_in(d.clone());
         }
         b.new_tab(None, true);
         b
@@ -574,6 +580,7 @@ impl Browser {
             self.stale[1] = true;
             self.stale[0] |= i == self.at;
         }
+        self.drop_orphan();
     }
 
     /// Rozmiar okna strony w jej pikselach.
@@ -693,9 +700,9 @@ impl Browser {
                     self.stale[1] = true;
                 }
             }
-            Some(Act::List(n)) => self.open_list(n),
+            Some(Act::Pick(n)) if i == self.at => self.open_field(n),
             Some(Act::Note(s)) => self.note = Some(Note { text: s.to_owned(), field: true }),
-            Some(Act::Done) | None => {}
+            Some(Act::Done | Act::Pick(_)) | None => {}
         }
     }
 
@@ -919,6 +926,9 @@ impl Browser {
                 self.mark(l);
             }
         }
+        if now == Layer::List && self.grabbed.is_some() && self.popup.as_ref().is_some_and(Popup::is_colors) {
+            self.colors_changed();
+        }
         self.refresh_status();
     }
 
@@ -998,6 +1008,8 @@ impl Browser {
         self.mark(l);
         if l == Layer::Page {
             self.act(self.at, act, false);
+        } else if l == Layer::List && self.popup.as_ref().is_some_and(Popup::is_colors) {
+            self.colors_changed();
         }
         self.typed = now;
     }
@@ -1022,7 +1034,7 @@ impl Browser {
                 if let (Some(l), true) = (&mut self.list, self.popup.as_ref().is_some_and(Popup::types))
                     && l.page.focus().is_none()
                 {
-                    l.page.focus_on("query");
+                    l.page.focus_on(if self.popup.as_ref().is_some_and(Popup::is_colors) { "h" } else { "query" });
                 }
             }
             (Layer::Bar | Layer::Find, Some(id)) => self.command(&id, middle),

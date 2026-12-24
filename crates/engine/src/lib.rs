@@ -12,8 +12,8 @@ mod page;
 mod text;
 
 pub use download::{Download, State};
-pub use form::urlencode;
-pub use input::{Act, Item, Key, Mods};
+pub use form::{accepts, urlencode};
+pub use input::{Act, Ask, Item, Key, Mods};
 pub use loader::{Done, Event, Loader};
 pub use page::{Page, escape};
 pub use rf_css::style::Cursor;

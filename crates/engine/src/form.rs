@@ -1,7 +1,51 @@
 //! Wysyłanie formularzy: zbieranie pól i kodowanie treści według specyfikacji HTML.
 
-use rf_dom::{Control, Document, NodeId};
-use rf_net::{Request, Url};
+use crate::download::kind_of;
+use rf_dom::{Control, Document, NodeId, Picked};
+use rf_net::{Part, Request, Url};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    time::UNIX_EPOCH,
+};
+
+/// Opis pliku wybranego przez użytkownika. Katalogów i rzeczy, które nie są zwykłymi plikami, nie da się wysłać.
+pub fn picked(path: &Path) -> Option<Picked> {
+    static LAST: AtomicU64 = AtomicU64::new(1);
+    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |t| t.as_millis() as u64);
+    Some(Picked { id: LAST.fetch_add(1, Ordering::Relaxed), path: path.to_owned(), kind: kind_of(&name), name, size: m.len(), modified })
+}
+
+/// Czy plik o tej nazwie pasuje do atrybutu `accept`. Pusty przyjmuje wszystko.
+pub fn accepts(accept: &str, name: &str) -> bool {
+    let (name, kind) = (name.to_lowercase(), kind_of(name));
+    let mut list = accept.split(',').map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).peekable();
+    list.peek().is_none()
+        || list.any(|a| match a.strip_suffix("/*") {
+            _ if a.starts_with('.') => name.ends_with(&a),
+            Some("*") => true,
+            Some(group) => kind.split('/').next() == Some(group),
+            None => a == kind,
+        })
+}
+
+/// Wartość pola: tekst albo plik. Puste pole pliku wysyła plik bez nazwy.
+enum Value<'a> {
+    Text(String),
+    File(Option<&'a Picked>),
+}
+
+impl Value<'_> {
+    /// Poza `multipart/form-data` plik to tylko jego nazwa.
+    fn text(&self) -> &str {
+        match self {
+            Value::Text(s) => s,
+            Value::File(f) => f.map_or("", |f| &f.name),
+        }
+    }
+}
 
 /// Kodowanie `application/x-www-form-urlencoded`.
 pub fn urlencode(s: &str, out: &mut String) {
@@ -15,7 +59,7 @@ pub fn urlencode(s: &str, out: &mut String) {
 }
 
 /// Pary nazwa i wartość w kolejności pól. `button` to przycisk, którym wysłano formularz, a `at` miejsce kliknięcia w obraz.
-fn entries(doc: &Document, form: NodeId, button: Option<NodeId>, at: (f32, f32)) -> Vec<(String, String)> {
+fn entries(doc: &Document, form: NodeId, button: Option<NodeId>, at: (f32, f32)) -> Vec<(String, Value<'_>)> {
     let mut out = Vec::new();
     for n in doc.controls(Some(form)) {
         let kind = doc.control(n).unwrap();
@@ -31,21 +75,24 @@ fn entries(doc: &Document, form: NodeId, button: Option<NodeId>, at: (f32, f32))
         }
         if kind == Control::Image {
             let prefix = if name.is_empty() { String::new() } else { format!("{name}.") };
-            out.extend([("x", at.0), ("y", at.1)].map(|(k, v)| (format!("{prefix}{k}"), (v.max(0.0) as i32).to_string())));
+            out.extend([("x", at.0), ("y", at.1)].map(|(k, v)| (format!("{prefix}{k}"), Value::Text((v.max(0.0) as i32).to_string()))));
             continue;
         }
         if name.is_empty() {
             continue;
         }
-        let mut add = |v: &str| out.push((lines(name), lines(v)));
+        let mut add = |v: &str| out.push((lines(name), Value::Text(lines(v))));
         match kind {
             Control::Select if doc.attr(n, "multiple").is_some() => {
                 doc.options(n).filter(|&o| doc.is_checked(o) && !doc.is_disabled(o)).for_each(|o| add(&doc.value(o)));
             }
             Control::Select => doc.selected(n).filter(|&o| !doc.is_disabled(o)).into_iter().for_each(|o| add(&doc.value(o))),
             Control::Hidden if name.eq_ignore_ascii_case("_charset_") => add("UTF-8"),
-            // Wysyłanie plików jeszcze nie działa, a puste pole pliku wysyła pustą nazwę.
-            Control::File => add(""),
+            Control::File => match doc.files(n) {
+                [] => out.push((lines(name), Value::File(None))),
+                files => out.extend(files.iter().map(|f| (lines(name), Value::File(Some(f))))),
+            },
+            Control::Range => add(&doc.range(n).value.to_string()),
             _ => add(&doc.value(n)),
         }
     }
@@ -87,34 +134,49 @@ pub fn request(doc: &Document, form: NodeId, button: Option<NodeId>, at: (f32, f
         }
         urlencode(k, &mut coded);
         coded.push('=');
-        urlencode(v, &mut coded);
+        urlencode(v.text(), &mut coded);
     }
     if !method.eq_ignore_ascii_case("post") {
         let path = url.path.split('?').next().unwrap_or("/");
         return Some(Url { path: format!("{path}?{coded}"), ..url }.into());
     }
-    let (kind, data) = match setting("formenctype", "enctype").to_ascii_lowercase().as_str() {
-        "multipart/form-data" => multipart(doc, form, &list),
-        "text/plain" => ("text/plain; charset=UTF-8".into(), list.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect()),
-        _ => ("application/x-www-form-urlencoded".into(), coded),
+    let (kind, data): (String, Vec<Part>) = match setting("formenctype", "enctype").to_ascii_lowercase().as_str() {
+        "multipart/form-data" => multipart(&list),
+        "text/plain" => ("text/plain; charset=UTF-8".into(), vec![bytes(list.iter().map(|(k, v)| format!("{k}={}\r\n", v.text())).collect())]),
+        _ => ("application/x-www-form-urlencoded".into(), vec![bytes(coded)]),
     };
-    Some(Request::post(url, &kind, data.into_bytes()))
+    Some(Request::post(url, &kind, data))
 }
 
-fn multipart(doc: &Document, form: NodeId, list: &[(String, String)]) -> (String, String) {
-    // Granica nie może wystąpić w danych, więc wydłużamy ją, dopóki się w nich pojawia.
-    let mut mark = String::from("----FormBoundary");
-    while list.iter().any(|(k, v)| k.contains(&mark) || v.contains(&mark)) {
-        mark.push('x');
-    }
-    let quote = |s: &str| s.replace("\r\n", "%0D%0A").replace('"', "%22");
-    let file = |name: &str| doc.controls(Some(form)).any(|n| doc.control(n) == Some(Control::File) && doc.attr(n, "name") == Some(name));
-    let mut out = String::new();
+fn bytes(s: String) -> Part {
+    Part::Bytes(s.into_bytes().into())
+}
+
+/// Pliki idą prosto z dysku, w miarę wysyłania.
+fn multipart(list: &[(String, Value)]) -> (String, Vec<Part>) {
+    // Losowa granica nie wystąpi w danych, nawet w pliku, którego nie czytamy z góry.
+    let mut random = [0; 16];
+    rf_net::random(&mut random);
+    let mark = format!("----RustafariFormBoundary{:032x}", u128::from_le_bytes(random));
+    let quote = |s: &str| s.replace("\r\n", "\n").replace(['\r', '\n'], "%0D%0A").replace('"', "%22");
+    let (mut out, mut text) = (Vec::new(), String::new());
     for (k, v) in list {
-        let extra = if file(k) { "; filename=\"\"\r\nContent-Type: application/octet-stream" } else { "" };
-        out += &format!("--{mark}\r\nContent-Disposition: form-data; name=\"{}\"{extra}\r\n\r\n{v}\r\n", quote(k));
+        text += &format!("--{mark}\r\nContent-Disposition: form-data; name=\"{}\"", quote(k));
+        match v {
+            Value::Text(v) => text += &format!("\r\n\r\n{v}"),
+            Value::File(f) => {
+                let kind = f.map(|f| f.kind).filter(|k| !k.is_empty()).unwrap_or("application/octet-stream");
+                text += &format!("; filename=\"{}\"\r\nContent-Type: {kind}\r\n\r\n", quote(v.text()));
+                if let Some(f) = f {
+                    out.push(bytes(std::mem::take(&mut text)));
+                    out.push(Part::File(f.path.clone(), f.size));
+                }
+            }
+        }
+        text += "\r\n";
     }
-    (format!("multipart/form-data; boundary={mark}"), format!("{out}--{mark}--\r\n"))
+    out.push(bytes(format!("{text}--{mark}--\r\n")));
+    (format!("multipart/form-data; boundary={mark}"), out)
 }
 
 #[cfg(test)]
@@ -149,10 +211,15 @@ mod tests {
         let body = |html: &str| send(html, None).map(|r| (r.headers[0].1.clone(), std::io::read_to_string(r.body.read()).unwrap())).unwrap();
         let (kind, data) = body("<form method=POST><input name=a value='1 2'><input name=b value=ż>");
         assert_eq!((kind.as_str(), data.as_str()), ("application/x-www-form-urlencoded", "a=1+2&b=%C5%BC"));
-        let (kind, data) = body("<form method=post enctype=multipart/form-data><input name='a\"' value=----FormBoundary><input type=file name=p>");
-        assert_eq!(kind, "multipart/form-data; boundary=----FormBoundaryx");
-        assert!(data.starts_with("------FormBoundaryx\r\nContent-Disposition: form-data; name=\"a%22\"\r\n\r\n----FormBoundary\r\n"), "{data}");
-        assert!(data.contains("name=\"p\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n") && data.ends_with("--\r\n"), "{data}");
+        let (kind, data) = body("<form method=post enctype=multipart/form-data><input name='a\"' value=x><input type=file name=p>");
+        let mark = kind.strip_prefix("multipart/form-data; boundary=").unwrap();
+        assert_eq!(data, format!("--{mark}\r\nContent-Disposition: form-data; name=\"a%22\"\r\n\r\nx\r\n--{mark}\r\nContent-Disposition: form-data; name=\"p\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--{mark}--\r\n"));
+    }
+
+    #[test]
+    fn typy_plikow() {
+        assert!(accepts("", "x") && accepts("image/*", "a.PNG") && accepts(".PDF, text/plain", "a.b.pdf") && accepts("text/plain", "a.txt") && accepts("*/*", "x"));
+        assert!(!accepts("image/*", "a.pdf") && !accepts("image/*", "png") && !accepts(".pdf", "pdf"));
     }
 
     #[test]

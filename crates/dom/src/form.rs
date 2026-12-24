@@ -4,7 +4,7 @@
 //! żeby czytały go z jednego miejsca kaskada, układ i wysyłanie formularza.
 
 use crate::{Document, NodeId};
-use std::borrow::Cow;
+use std::{borrow::Cow, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Control {
@@ -26,11 +26,58 @@ pub enum Control {
     Color,
 }
 
+/// Plik wybrany przez użytkownika. Strona poznaje nazwę, typ, rozmiar i czas zmiany, a ścieżka zostaje po naszej stronie.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picked {
+    /// Numer, którym skrypt prosi o treść.
+    pub id: u64,
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: &'static str,
+    pub size: u64,
+    /// Milisekundy od początku 1970 roku.
+    pub modified: u64,
+}
+
+/// Zakres i położenie suwaka `<input type=range>`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub min: f64,
+    pub max: f64,
+    /// Bez kroku (`step=any`) wolno wybrać każdą liczbę.
+    pub step: Option<f64>,
+    pub value: f64,
+    base: f64,
+    /// Miejsca po przecinku, których wymaga krok.
+    places: usize,
+}
+
+impl Range {
+    /// Najbliższa dozwolona liczba.
+    pub fn fit(&self, v: f64) -> f64 {
+        let v = v.min(self.max).max(self.min);
+        let Some(step) = self.step else { return v };
+        let mut k = ((v - self.base) / step + 0.5).floor();
+        if self.base + k * step > self.max * (1.0 + f64::EPSILON) {
+            k -= 1.0;
+        }
+        let to = self.base + k * step;
+        if to < self.min { return v }
+        format!("{to:.*}", self.places).parse().unwrap_or(to)
+    }
+
+    /// Jaka część toru leży przed uchwytem.
+    pub fn part(&self) -> f64 {
+        if self.max > self.min { (self.value - self.min) / (self.max - self.min) } else { 0.0 }
+    }
+}
+
 /// Stan zmieniony przez użytkownika.
 #[derive(Default, Clone)]
 pub(crate) struct Live {
     value: Option<String>,
     checked: Option<bool>,
+    files: Vec<Picked>,
 }
 
 impl Document {
@@ -79,6 +126,46 @@ impl Document {
 
     pub fn set_value(&mut self, n: NodeId, value: String) {
         self.live.entry(n).or_default().value = Some(value);
+    }
+
+    /// Pliki wybrane w polu `<input type=file>`.
+    pub fn files(&self, n: NodeId) -> &[Picked] {
+        self.live.get(&n).map_or(&[], |l| &l.files)
+    }
+
+    pub fn set_files(&mut self, n: NodeId, files: Vec<Picked>) {
+        self.live.entry(n).or_default().files = files;
+    }
+
+    /// Suwak według atrybutów `min`, `max` i `step`, z wartością dopasowaną do kroku.
+    pub fn range(&self, n: NodeId) -> Range {
+        let number = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let of = |a: &str| self.attr(n, a).and_then(number);
+        let places = |a: &str| self.attr(n, a).and_then(|s| s.trim().split_once('.')).map_or(0, |p| p.1.len());
+        let min = of("min").unwrap_or(0.0);
+        let max = of("max").unwrap_or(100.0).max(min);
+        let any = self.attr(n, "step").is_some_and(|s| s.trim().eq_ignore_ascii_case("any"));
+        let step = if any { None } else { Some(of("step").filter(|s| *s > 0.0).unwrap_or(1.0)) };
+        let start = if of("min").is_some() { "min" } else { "value" };
+        let mut r = Range { min, max, step, value: 0.0, base: of(start).unwrap_or(0.0), places: places("step").max(places(start)).min(15) };
+        r.value = r.fit(number(&self.value(n)).unwrap_or(min + (max - min) / 2.0));
+        r
+    }
+
+    /// Zapis daty lub godziny, w jakim wpisuje się ją do pola: taki sam ma atrybut `value`.
+    pub fn date_pattern(&self, n: NodeId) -> Option<&'static str> {
+        const PATTERNS: [(&str, &str); 5] = [("date", "rrrr-mm-dd"), ("month", "rrrr-mm"), ("week", "rrrr-Wtt"), ("time", "gg:mm"), ("datetime-local", "rrrr-mm-ddTgg:mm")];
+        let kind = self.attr(n, "type").filter(|_| self.is_html(n, "input"))?.trim();
+        PATTERNS.iter().find(|p| p.0.eq_ignore_ascii_case(kind)).map(|p| p.1)
+    }
+
+    /// Czy kliknięcie pola otwiera okienko: wybór plików, koloru albo dnia.
+    pub fn has_picker(&self, n: NodeId) -> bool {
+        match self.control(n) {
+            Some(Control::File | Control::Color) => !self.is_disabled(n),
+            Some(Control::Text) => self.date_pattern(n).is_some_and(|p| p.starts_with('r')) && !self.is_disabled(n) && self.attr(n, "readonly").is_none(),
+            _ => false,
+        }
     }
 
     /// Zaznaczenie pola wyboru, przycisku opcji albo pozycji listy.
@@ -162,6 +249,7 @@ impl Document {
                 Some(Control::Radio) => !self.radio_group(n).iter().any(|&r| self.is_checked(r)),
                 Some(Control::Select) => self.selected(n).is_none_or(|o| self.value(o).is_empty()),
                 Some(Control::Text | Control::Password | Control::TextArea) => self.attr(n, "readonly").is_none() && self.value(n).is_empty(),
+                Some(Control::File) => self.files(n).is_empty(),
                 _ => false,
             }
     }
@@ -206,6 +294,24 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suwak_trzyma_sie_kroku() {
+        let of = |attrs: &[(&str, &str)]| {
+            let mut d = Document::new();
+            let n = d.create_element("input");
+            attrs.iter().for_each(|(k, v)| d.set_attr(n, k, v));
+            d.range(n)
+        };
+        assert_eq!(of(&[]).value, 50.0);
+        assert_eq!(of(&[("min", "10"), ("max", "5")]).value, 10.0);
+        assert_eq!(of(&[("value", "200")]).value, 100.0);
+        assert_eq!(of(&[("min", "0"), ("max", "1"), ("step", "0.1"), ("value", "0.31")]).value, 0.3);
+        assert_eq!(of(&[("min", "0"), ("max", "10"), ("step", "3"), ("value", "10")]).value, 9.0);
+        assert_eq!(of(&[("min", "-5"), ("step", "any"), ("value", "0.123")]).value, 0.123);
+        assert_eq!(of(&[("min", "0"), ("max", "1"), ("step", "0.1")]).fit(2.0), 1.0);
+        assert_eq!(of(&[("min", "0"), ("max", "200"), ("value", "50")]).part(), 0.25);
+    }
 
     #[test]
     fn stan_jest_osobno_od_atrybutow() {

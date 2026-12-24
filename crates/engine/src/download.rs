@@ -227,24 +227,28 @@ fn with_extension(name: String, kind: &str) -> String {
     if !split(&name).1.is_empty() {
         return name;
     }
-    let extension = match &*essence(kind) {
-        "application/pdf" => ".pdf",
-        "application/zip" => ".zip",
-        "application/json" => ".json",
-        "text/html" => ".html",
-        "text/plain" => ".txt",
-        "text/csv" => ".csv",
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/gif" => ".gif",
-        "image/webp" => ".webp",
-        "image/svg+xml" => ".svg",
-        "audio/mpeg" => ".mp3",
-        "video/mp4" => ".mp4",
-        "video/webm" => ".webm",
-        _ => "",
-    };
-    name + extension
+    let kind = essence(kind);
+    KINDS.iter().find(|k| k.1 == kind).map_or(name.clone(), |k| format!("{name}.{}", k.0))
+}
+
+/// Rozszerzenia i typy plików. Pierwsze rozszerzenie danego typu dostaje plik bez własnego.
+const KINDS: &[(&str, &str)] = &[
+    ("pdf", "application/pdf"), ("zip", "application/zip"), ("json", "application/json"), ("xml", "text/xml"), ("gz", "application/gzip"),
+    ("html", "text/html"), ("htm", "text/html"), ("txt", "text/plain"), ("csv", "text/csv"), ("css", "text/css"), ("js", "text/javascript"), ("md", "text/markdown"),
+    ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("avif", "image/avif"), ("svg", "image/svg+xml"),
+    ("bmp", "image/bmp"), ("ico", "image/x-icon"), ("tif", "image/tiff"), ("tiff", "image/tiff"), ("heic", "image/heic"),
+    ("mp3", "audio/mpeg"), ("ogg", "audio/ogg"), ("wav", "audio/wav"), ("flac", "audio/flac"), ("m4a", "audio/mp4"),
+    ("mp4", "video/mp4"), ("webm", "video/webm"), ("mkv", "video/x-matroska"), ("mov", "video/quicktime"), ("avi", "video/x-msvideo"),
+    ("doc", "application/msword"), ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ("xls", "application/vnd.ms-excel"), ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ("ppt", "application/vnd.ms-powerpoint"), ("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    ("odt", "application/vnd.oasis.opendocument.text"), ("ods", "application/vnd.oasis.opendocument.spreadsheet"), ("rtf", "application/rtf"), ("epub", "application/epub+zip"),
+];
+
+/// Typ pliku według rozszerzenia nazwy, a nieznany pusty.
+pub(crate) fn kind_of(name: &str) -> &'static str {
+    let own = name.rsplit_once('.').map(|n| n.1.to_ascii_lowercase()).unwrap_or_default();
+    KINDS.iter().find(|k| k.0 == own).map_or("", |k| k.1)
 }
 
 /// Typ bez parametrów, małymi literami.

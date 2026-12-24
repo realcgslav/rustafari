@@ -11,7 +11,7 @@ use super::{
     live::{Live, SLICE, Stage, console},
 };
 use crate::{
-    input::{Act, Item, Key, Mods},
+    input::{Act, Key, Mods},
     loader::{Done, Event, Job, Loader},
 };
 use rf_css::style::Cursor;
@@ -327,6 +327,11 @@ impl Nook {
         Some(self.above()?.page.borrow().clone())
     }
 
+    /// Czy klawiatura należy do tej ramki albo do ramki w niej.
+    fn focused(&self) -> bool {
+        self.above().zip(self.up.as_ref()).is_none_or(|(up, (_, n))| up.focused() && up.peek(|p| p.state.focus == Some(*n)))
+    }
+
     fn above(&self) -> Option<Rc<Nook>> {
         self.up.as_ref()?.0.upgrade()
     }
@@ -622,6 +627,8 @@ impl Nook {
                     Act::Reload => self.reload(p),
                     Act::State { replace: true, .. } => {}
                     Act::State { .. } => nest.record(Past::Inside(self.me.clone()), &nest.home()),
+                    // Okienko dostaje strona z fokusem, więc inna nie może go otworzyć.
+                    Act::Pick(_) if !self.focused() => {}
                     act => nest.acts.borrow_mut().push(act),
                 }
             }
@@ -1326,12 +1333,16 @@ impl Page {
         self.over_peek(Page::cursor)
     }
 
-    /// Pozycje listy `<select>` ze strony z fokusem i miejsce pola w oknie karty.
-    pub fn popup(&self, select: NodeId) -> (Vec<Item>, Option<Rect>) {
-        let Some((k, n)) = self.focus_kid().zip(self.state.focus) else { return (self.list(select), self.window_rect(select)) };
-        let (list, r) = k.peek(|p| p.popup(select));
-        let r = r.zip(self.corner(n)).map(|(r, (x, y))| Rect { x0: r.x0 + x, x1: r.x1 + x, y0: r.y0 + y, y1: r.y1 + y });
-        (list, r)
+    /// Numer strony, do której trafia klawiatura: tej albo ramki w niej.
+    pub fn keyboard(&self) -> u64 {
+        self.focus_peek(Page::keyboard).unwrap_or(self.id)
+    }
+
+    /// Miejsce elementu ze strony z fokusem w oknie karty.
+    pub fn place_of(&self, n: NodeId) -> Option<Rect> {
+        let Some((k, frame)) = self.focus_kid().zip(self.state.focus) else { return self.window_rect(n) };
+        let (r, (x, y)) = k.peek(|p| p.place_of(n)).zip(self.corner(frame))?;
+        Some(Rect { x0: r.x0 + x, x1: r.x1 + x, y0: r.y0 + y, y1: r.y1 + y })
     }
 
     /// Wybór z listy, którą otworzyła strona z fokusem.
@@ -1344,7 +1355,7 @@ impl Page {
 
     /// Prostokąt elementu z fokusem w oknie karty.
     pub fn focus_rect(&self) -> Option<Rect> {
-        self.popup(self.focus_peek(|p| p.innermost()).flatten().or(self.state.focus)?).1
+        self.place_of(self.innermost()?)
     }
 
     fn innermost(&self) -> Option<NodeId> {

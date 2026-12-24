@@ -5,9 +5,10 @@ use crate::{
     browser::{Browser, Focus, Overlay, Want},
     store::{Hint, Site, short},
     system,
+    pick::{Calendar, Chooser, Colors},
     ui::{self, Row},
 };
-use rf_engine::{Download, Item, Key, NodeId, Rect, Request, State};
+use rf_engine::{Download, Item, Key, NodeId, Page, Rect, Request, State};
 use rf_net::{Url, date};
 use rf_text::Spec;
 use std::sync::Arc;
@@ -25,27 +26,37 @@ pub enum Section {
 pub const SECTIONS: [(Section, &str); 3] = [(Section::Marks, "Zakładki"), (Section::History, "Historia"), (Section::Files, "Pobrane")];
 
 pub enum Kind {
-    Select { select: NodeId, options: Vec<Item> },
+    Select(Vec<Item>),
+    Calendar(Calendar),
+    Colors(Colors),
+    Chooser(Chooser),
     Hints(Vec<Hint>),
     Panel { section: Section, sites: Vec<Site>, armed: Option<String> },
     Files(Vec<Arc<Download>>),
 }
 
 pub struct Popup {
-    kind: Kind,
+    pub kind: Kind,
+    /// Pole, które wypełnia okienko, i strona, na której leży. Panel i podpowiedzi nie mają żadnego.
+    pub field: NodeId,
+    page: u64,
     /// Pozycja wskazana klawiaturą i liczba wszystkich.
-    at: Option<usize>,
+    pub at: Option<usize>,
     count: usize,
 }
 
 impl Popup {
     /// Czy okienko ma własne pole, w którym się pisze.
     pub fn types(&self) -> bool {
-        matches!(self.kind, Kind::Panel { .. } | Kind::Files(_))
+        matches!(self.kind, Kind::Panel { .. } | Kind::Files(_) | Kind::Colors(_) | Kind::Chooser(_))
     }
 
     pub fn is_select(&self) -> bool {
-        matches!(self.kind, Kind::Select { .. })
+        matches!(self.kind, Kind::Select(_))
+    }
+
+    pub fn is_colors(&self) -> bool {
+        matches!(self.kind, Kind::Colors(_))
     }
 
     pub fn is_hints(&self) -> bool {
@@ -54,18 +65,47 @@ impl Popup {
 
     /// Czy da się wskazać pozycję `i`.
     fn free(&self, i: usize) -> bool {
-        i < self.count && !matches!(&self.kind, Kind::Select { options, .. } if options[i].disabled)
+        i < self.count && !matches!(&self.kind, Kind::Select(options) if options[i].disabled)
     }
 }
 
 impl Browser {
     fn show_popup(&mut self, kind: Kind, count: usize, html: String, rect: Rect) {
         Overlay::show(&mut self.list, html, rect);
-        self.popup = Some(Popup { kind, at: None, count });
+        self.popup = Some(Popup { kind, field: NodeId::ROOT, page: 0, at: None, count });
         self.stale[0] = true;
     }
 
+    /// Pokazuje okienko, które wypełnia pole bieżącej strony.
+    pub fn show_field(&mut self, field: NodeId, kind: Kind, count: usize, html: String, rect: Rect) {
+        self.show_popup(kind, count, html, rect);
+        let page = self.page().map_or(0, |p| p.keyboard());
+        if let Some(p) = &mut self.popup {
+            (p.field, p.page) = (field, page);
+        }
+    }
+
+    /// Daje pole z okienka, o ile strona, która je otworzyła, nadal ma klawiaturę.
+    pub fn for_field(&mut self, f: impl FnOnce(&mut Page, NodeId)) {
+        let Some((field, page)) = self.popup.as_ref().map(|p| (p.field, p.page)) else { return };
+        if let Some(p) = self.page_mut().filter(|p| p.keyboard() == page) {
+            f(p, field);
+        }
+    }
+
+    /// Zamyka okienko pola, którego strona już zniknęła.
+    pub fn drop_orphan(&mut self) {
+        let page = self.page().map_or(0, |p| p.keyboard());
+        if self.popup.as_ref().is_some_and(|p| p.page != 0 && p.page != page) {
+            self.close_list();
+        }
+    }
+
     pub fn close_list(&mut self) {
+        // Kolor widać na stronie od razu, a zamknięcie okienka go zatwierdza.
+        if let Some(now) = self.popup.as_ref().and_then(|p| if let Kind::Colors(c) = &p.kind { c.changed() } else { None }) {
+            self.answer(&now, true);
+        }
         if self.popup.take().is_some() {
             self.list = None;
             self.store.rest();
@@ -73,7 +113,7 @@ impl Browser {
         }
     }
 
-    fn point_at(&mut self, to: Option<usize>) {
+    pub fn point_at(&mut self, to: Option<usize>) {
         let (Some(p), Some(o)) = (&mut self.popup, &mut self.list) else { return };
         if let Some(old) = p.at {
             o.page.set_class(&format!("o{old}"), "o", false);
@@ -111,9 +151,17 @@ impl Browser {
     /// Klawisz przy otwartym okienku. `false` oznacza, że ma go dostać ktoś inny.
     pub fn popup_key(&mut self, key: &Key) -> bool {
         let Some(p) = &self.popup else { return false };
-        if p.is_select() {
-            self.select_key(key);
-            return true;
+        match p.kind {
+            Kind::Select(_) => {
+                self.select_key(key);
+                return true;
+            }
+            Kind::Calendar(_) => return self.calendar_key(key),
+            Kind::Colors(_) => {
+                self.colors_key(key);
+                return true;
+            }
+            _ => {}
         }
         if self.step_key(key) {
             return true;
@@ -130,11 +178,13 @@ impl Browser {
             Key::Escape => self.close_list(),
             Key::Enter => {
                 let own = self.list.as_ref().and_then(|l| l.page.focus().and_then(|(n, _)| l.page.id_of(n)).map(str::to_owned));
-                match (own, p.at) {
+                let (at, count) = (p.at, p.count);
+                match (own, at) {
                     (Some(id), _) if id != "query" => self.popup_click(&id, false),
+                    _ if self.chooser_enter() => {}
                     (_, Some(i)) => self.choose_row(i, self.mods.ctrl, !self.mods.ctrl),
                     // Enter bez wskazania bierze jedyny wynik.
-                    _ if p.count == 1 => self.choose_row(0, self.mods.ctrl, !self.mods.ctrl),
+                    _ if count == 1 => self.choose_row(0, self.mods.ctrl, !self.mods.ctrl),
                     _ => {}
                 }
             }
@@ -151,6 +201,12 @@ impl Browser {
 
     /// Kliknięcie elementu okienka.
     pub fn popup_click(&mut self, id: &str, middle: bool) {
+        match self.popup.as_ref().map(|p| &p.kind) {
+            Some(Kind::Calendar(_)) => return self.calendar_click(id),
+            Some(Kind::Colors(_)) => return self.colors_click(id),
+            Some(Kind::Chooser(_)) if !id.starts_with('o') || id == "ok" => return self.chooser_click(id),
+            _ => {}
+        }
         let number = |c: char| id.strip_prefix(c).and_then(|i| i.parse::<usize>().ok());
         let apart = middle || self.mods.ctrl;
         if let Some(i) = number('o') {
@@ -180,20 +236,21 @@ impl Browser {
     /// Pole okienka mogło się zmienić.
     pub fn typed_popup(&mut self) {
         self.stale[0] = true;
-        self.refresh_panel();
+        match self.popup.as_ref().map(|p| &p.kind) {
+            Some(Kind::Chooser(_)) => self.refresh_chooser(),
+            _ => self.refresh_panel(),
+        }
     }
 
     /// Wybiera pozycję: w bieżącej karcie albo w nowej, na wierzchu lub w tle.
     fn choose_row(&mut self, i: usize, apart: bool, show: bool) {
         let url = match self.popup.as_ref().filter(|p| p.free(i)).map(|p| &p.kind) {
-            Some(Kind::Select { select, options }) => {
-                let (select, option) = (*select, options[i].node);
-                self.close_list();
-                if let Some(page) = self.page_mut() {
-                    page.pick(select, option);
-                }
-                return;
+            Some(Kind::Select(options)) => {
+                let option = options[i].node;
+                self.for_field(|p, select| p.pick(select, option));
+                return self.close_list();
             }
+            Some(Kind::Chooser(_)) => return self.choose_file(i),
             Some(Kind::Hints(list)) => &list[i].url,
             Some(Kind::Panel { sites, .. }) => &sites[i].url,
             Some(Kind::Files(list)) => {
@@ -204,7 +261,7 @@ impl Browser {
                 }
                 return;
             }
-            None => return,
+            _ => return,
         };
         let Some(url) = Url::parse(url) else { return };
         let request = Request::from(url);
@@ -251,27 +308,30 @@ impl Browser {
 
     // --- Lista pola `<select>` ---
 
-    pub fn open_list(&mut self, select: NodeId) {
+    /// Miejsce okienka o tym rozmiarze pod polem strony, a gdy się tam nie mieści, to nad nim. Nie zasłania paska przeglądarki.
+    pub fn beside(&self, r: Rect, w: f32, h: f32) -> Rect {
         let (top, zoom, size) = (self.top(), self.tab().zoom, self.size);
-        let Some(p) = self.page() else { return };
-        let (options, Some(r)) = p.popup(select) else { return };
+        let r = Rect { x0: r.x0 * zoom, x1: r.x1 * zoom, y0: r.y0 * zoom + top, y1: r.y1 * zoom + top };
+        let w = w.min(size.0);
+        let (below, above) = (size.1 - r.y1 - 4.0, r.y0 - top - 4.0);
+        let up = below < h && above > below;
+        let h = h.min(if up { above } else { below }.max(ui::ROW * 4.0 + 2.0));
+        let y = if up { r.y0 - h } else { r.y1.min(size.1 - h) }.max(top);
+        Rect::new(r.x0.clamp(0.0, size.0 - w), y, w, h)
+    }
+
+    pub fn open_list(&mut self, select: NodeId, options: Vec<Item>, r: Rect) {
         if options.is_empty() {
             return;
         }
-        let r = Rect { x0: r.x0 * zoom, x1: r.x1 * zoom, y0: r.y0 * zoom + top, y1: r.y1 * zoom + top };
         let spec = Spec { families: &["system-ui".into()], size: 14.0, weight: 600, italic: false, ..Spec::default() };
         let wide = options.iter().map(|o| self.fonts.width(&o.label, &spec)).fold(0.0, f32::max) + 34.0;
-        let w = wide.max(r.w()).min(size.0);
-        let full = options.len() as f32 * ui::ROW + 2.0;
-        let (below, above) = (size.1 - r.y1 - 4.0, r.y0 - top - 4.0);
-        // Lista zostaje nad stroną: nie zasłania paska przeglądarki.
-        let up = below < full && above > below;
-        let h = full.min(if up { above } else { below }).min(420.0).max(ui::ROW + 2.0);
-        let y = if up { r.y0 - h } else { r.y1.min(size.1 - h) }.max(top);
+        let w = wide.max(r.w() * self.tab().zoom);
+        let rect = self.beside(r, w, (options.len() as f32 * ui::ROW + 2.0).min(420.0));
         let at = options.iter().position(|o| o.chosen).unwrap_or(0);
         let html = ui::list(&options);
         let count = options.len();
-        self.show_popup(Kind::Select { select, options }, count, html, Rect::new(r.x0.clamp(0.0, size.0 - w), y, w, h));
+        self.show_field(select, Kind::Select(options), count, html, rect);
         self.point_at(Some(at));
     }
 
@@ -280,7 +340,7 @@ impl Browser {
             return;
         }
         let Some(p) = &self.popup else { return };
-        let Kind::Select { options, .. } = &p.kind else { return };
+        let Kind::Select(options) = &p.kind else { return };
         let (at, n) = (p.at.unwrap_or(0), p.count);
         match key {
             Key::Escape => self.close_list(),
@@ -344,7 +404,7 @@ impl Browser {
             self.store.refresh_marks();
         }
         let kind = if section == Section::Files { Kind::Files(vec![]) } else { Kind::Panel { section, sites: vec![], armed: None } };
-        self.popup = Some(Popup { kind, at: None, count: 0 });
+        self.popup = Some(Popup { kind, field: NodeId::ROOT, page: 0, at: None, count: 0 });
         self.refresh_panel();
         if let Some(l) = &mut self.list {
             l.page.focus_on("query");
@@ -415,7 +475,7 @@ impl Browser {
     fn show_panel(&mut self, section: Section, query: &str, rows: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>, kind: Kind) {
         let names: Vec<&str> = SECTIONS.iter().map(|s| s.1).collect();
         let at = SECTIONS.iter().position(|s| s.0 == section).unwrap_or(0);
-        let html = ui::panel(&names, at, query, rows, empty, foot, armed);
+        let html = ui::panel(&names, at, "Szukaj", query, rows, empty, foot, armed);
         let (top, size) = (self.top(), self.size);
         let w = 440.0f32.min(size.0);
         let rect = Rect::new((size.0 - w - 12.0).max(0.0), top, w, (size.1 - top - 12.0).clamp(1.0, 600.0));

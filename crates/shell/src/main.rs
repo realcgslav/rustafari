@@ -4,6 +4,7 @@ mod app;
 mod browser;
 mod clipboard;
 mod drive;
+mod pick;
 mod popup;
 mod shot;
 mod store;

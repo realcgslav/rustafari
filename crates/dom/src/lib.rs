@@ -7,7 +7,7 @@ mod edit;
 mod form;
 mod shadow;
 
-pub use form::Control;
+pub use form::{Control, Picked, Range};
 
 use std::{
     collections::HashMap,

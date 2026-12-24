@@ -63,6 +63,8 @@ pub enum Travel {
     State { url: Url, replace: bool, scroll: bool },
     Submit { form: NodeId, button: Option<NodeId> },
     Open(Url),
+    /// Okienko pola: wybór plików, koloru, dnia albo pozycji listy.
+    Pick(NodeId),
 }
 
 /// Zdarzenie, które strona wywołała w odpowiedzi na działanie skryptu, np. zmianę fokusu.

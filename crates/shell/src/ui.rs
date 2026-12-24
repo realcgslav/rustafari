@@ -155,6 +155,8 @@ pub struct Row<'a> {
     pub title: &'a str,
     pub under: &'a str,
     pub side: &'a str,
+    /// Znak przed nazwą.
+    pub sign: &'a str,
     pub star: bool,
     /// Postęp pobierania od 0 do 1.
     pub part: Option<f32>,
@@ -184,7 +186,8 @@ fn rows(list: &[Row]) -> String {
         let under = if r.under.is_empty() { String::new() } else { format!("<div class=u>{}</div>", escape(r.under)) };
         let side = if r.side.is_empty() { String::new() } else { format!("<div class=v>{}</div>", escape(r.side)) };
         format!(
-            "{head}<div class=o id=o{i}><div class=main><div class=n>{}</div>{under}{}</div>{side}{}{}</div>",
+            "{head}<div class=o id=o{i}>{}<div class=main><div class=n>{}</div>{under}{}</div>{side}{}{}</div>",
+            r.sign,
             escape(r.title),
             r.part.map(|p| format!("<div class=p><div class=q style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default(),
             if r.star { star(true) } else { String::new() },
@@ -194,13 +197,64 @@ fn rows(list: &[Row]) -> String {
     list.iter().enumerate().map(row).collect()
 }
 
+pub const UP: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#8b867e stroke-width=1.4 stroke-linecap=round stroke-linejoin=round><path d='M9 14.5V4M5 8l4-4 4 4'/></svg>";
+pub const FOLDER: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=#dfeee6 stroke=#1f7a4d stroke-width=1.3 stroke-linejoin=round><path d='M2 4.5h5l1.5 2H16v8H2z'/></svg>";
+pub const PAPER: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#8b867e stroke-width=1.3 stroke-linejoin=round><path d='M4 2h6.5L14 5.5V16H4zM10.5 2v3.5H14'/></svg>";
+pub const EMPTY: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#8b867e stroke-width=1.3><rect x=3 y=3 width=12 height=12 rx=3 /></svg>";
+pub const CHECKED: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#fff stroke-width=1.8 stroke-linecap=round stroke-linejoin=round><rect x=2.5 y=2.5 width=13 height=13 rx=3 fill=#1f7a4d stroke=none /><path d='M5.8 9.2l2.2 2.2 4.3-4.6'/></svg>";
+
+const FIELD: &str = "html { border: 1px solid #c9c4bc } button { font: 13px system-ui; border: 0; border-radius: 8px; background: none; color: #5d5850; height: 28px; padding: 0 10px } button:hover { background: #eceae6 }";
+
+/// Kalendarz z gotowymi polami dni albo miesięcy.
+pub fn calendar(title: &str, columns: usize, grid: &str) -> String {
+    format!(
+        "<!doctype html><style>{COLORS}{FIELD}
+        body {{ padding: 8px }}
+        #top {{ display: flex; align-items: center; height: 32px }} #title {{ flex: 1; text-align: center; font-weight: 600 }}
+        .b {{ width: 32px; height: 32px; border-radius: 8px; text-align: center; line-height: 30px; font-size: 17px }} .b:hover {{ background: #eceae6 }}
+        #grid {{ display: grid; grid-template-columns: repeat({columns}, 1fr); height: 234px }}
+        .w {{ text-align: center; font-size: 12px; color: #8b867e; line-height: 30px }}
+        .c {{ display: flex; align-items: center; justify-content: center; border-radius: 8px; border: 2px solid transparent }}
+        .c:hover {{ background: #f0eeea }} .out {{ color: #a9a49b }} .now {{ color: #1f7a4d; font-weight: 600 }} .off {{ color: #d3cec6; background: none }}
+        .on {{ background: #1f7a4d; color: #fff }} .c.at {{ border-color: #1f7a4d }} .on.at {{ border-color: #155536 }}
+        #foot {{ display: flex; justify-content: space-between; margin-top: 4px }}
+        </style><body><div id=top><div class=b id=prev>‹</div><div id=title>{title}</div><div class=b id=next>›</div></div>
+        <div id=grid>{grid}</div><div id=foot><button id=today>Dzisiaj</button><button id=clear>Wyczyść</button></div>"
+    )
+}
+
+pub const SWATCHES: [&str; 12] = ["#000000", "#5d5850", "#a9a49b", "#ffffff", "#c0392b", "#e67e22", "#f1c40f", "#1f7a4d", "#16a085", "#2471a3", "#6c3483", "#d5639b"];
+
+/// Wybór koloru: barwa, nasycenie, jasność, zapis szesnastkowy i gotowe próbki.
+pub fn colors(now: &str) -> String {
+    let slider = |id: &str, name: &str, max: u32| format!("<label><span>{name}</span><input type=range id={id} max={max} value=0></label>");
+    let swatches: String = SWATCHES.iter().enumerate().map(|(i, c)| format!("<div class=w id=w{i} style='background: {c}'></div>")).collect();
+    format!(
+        "<!doctype html><style>{COLORS}{FIELD}
+        body {{ padding: 10px 12px }}
+        label {{ display: flex; align-items: center; height: 30px }} span {{ width: 76px; font-size: 13px; color: #5d5850 }}
+        input[type=range] {{ appearance: none; flex: 1; min-width: 0; margin: 0; height: 16px; border-radius: 8px; accent-color: #fff; outline: 1px solid #c9c4bc }}
+        input[type=range]:focus-visible {{ outline: 2px solid #1f7a4d; outline-offset: 1px }}
+        #h {{ background: linear-gradient(to right, #f00, #ff0 16.7%, #0f0 33.3%, #0ff 50%, #00f 66.7%, #f0f 83.3%, #f00) }}
+        #row {{ display: flex; align-items: center; gap: 8px; margin: 8px 0 }}
+        #now {{ width: 68px; height: 30px; border-radius: 8px; border: 1px solid #c9c4bc }}
+        #hex {{ flex: 1; min-width: 0; height: 30px; border: 1px solid #dcd9d4; border-radius: 8px; padding: 0 9px; font: 14px system-ui; outline: none; user-select: auto }} #hex:focus {{ border-color: #1f7a4d }}
+        #all {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px }} .w {{ height: 22px; border-radius: 6px; border: 1px solid #c9c4bc }} .w:hover {{ border-color: #24221f }}
+        </style><body>{}{}{}<div id=row><div id=now></div><input id=hex value='{now}'></div><div id=all>{swatches}</div>",
+        slider("h", "Barwa", 360),
+        slider("s", "Nasycenie", 100),
+        slider("v", "Jasność", 100)
+    )
+}
+
 /// Podpowiedzi pod paskiem adresu.
 pub fn hints(list: &[Row]) -> String {
     format!("<!doctype html><style>{COLORS}{ROWS} html {{ border: 1px solid #c9c4bc }} body {{ padding: 3px }}</style><body>{}", rows(list))
 }
 
 /// Panel z częściami `names`. `foot` to przyciski na dole: identyfikator, napis i pytanie przed wykonaniem.
-pub fn panel(names: &[&str], at: usize, query: &str, list: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>) -> String {
+#[allow(clippy::too_many_arguments)]
+pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>) -> String {
     let tab = |(i, n): (usize, &&str)| format!("<button class='s{}' id=s{i}>{n}</button>", if i == at { " on" } else { "" });
     let button = |(id, name, ask): &(&str, &str, &str)| if armed == Some(id) { format!("<button class='f sure' id={id}>{ask}</button>") } else { format!("<button class=f id={id}>{name}</button>") };
     let body = if list.is_empty() { format!("<div id=none>{empty}</div>") } else { rows(list) };
@@ -216,7 +270,7 @@ pub fn panel(names: &[&str], at: usize, query: &str, list: &[Row], empty: &str, 
         #rows {{ flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px }} .o {{ min-height: 46px }}
         #none {{ padding: 24px 10px; color: #8b867e; line-height: 20px }}
         #foot {{ flex: none; display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid #dcd9d4 }} .sure {{ background: #f6e4e1; color: #b3361e }}
-        </style><body><div id=names>{}</div><input id=query placeholder=Szukaj value='{}'><div id=rows>{body}</div>{}",
+        </style><body><div id=names>{}</div><input id=query placeholder='{hint}' value='{}'><div id=rows>{body}</div>{}",
         names.iter().enumerate().map(tab).collect::<String>(),
         escape(query),
         if foot.is_empty() { String::new() } else { format!("<div id=foot>{foot}</div>") }

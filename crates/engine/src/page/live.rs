@@ -10,7 +10,7 @@ use crate::{
     loader::{Job, Loader},
 };
 use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
-use rf_dom::{Document, NodeId, Ns};
+use rf_dom::{Control, Document, NodeId, Ns};
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
 use rf_render::{Picture, Surface, css_transform};
@@ -1092,6 +1092,10 @@ impl Host for Stage {
     }
     fn set_value(&mut self, n: NodeId, v: &str) {
         let p = &mut self.0;
+        if p.doc.control(n) == Some(Control::File) {
+            // Skrypt może wybór tylko cofnąć.
+            return p.set_field(n, |d| d.set_files(n, vec![]));
+        }
         if *p.doc.value(n) == *v {
             return;
         }
@@ -1224,6 +1228,13 @@ impl Host for Stage {
                 }
                 let (target, apart) = (target.map(str::to_owned), self.live().apart);
                 return self.leave(request, target.as_deref(), apart, false);
+            }
+            Travel::Pick(n) => {
+                // Okienko też wymaga działania użytkownika, żeby strona nie wyskakiwała z nim sama.
+                if self.live().gesture.is_none_or(|t| t.elapsed() > GESTURE) || !self.0.doc.has_picker(n) && self.0.doc.control(n) != Some(Control::Select) {
+                    return;
+                }
+                Act::Pick(n)
             }
             Travel::Open(url) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.

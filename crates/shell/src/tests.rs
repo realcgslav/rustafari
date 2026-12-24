@@ -89,6 +89,14 @@ const FILES: &str = "<!doctype html><title>Pliki</title><body style='margin:0'>
 <script>blob.onclick = () => { blob.href = URL.createObjectURL(new Blob(['a,b\\n'], { type: 'text/csv' })); blob.download = 'dane'; setTimeout(() => URL.revokeObjectURL(blob.href)); };
 const wiele = (n) => { for (let i = 0; i < n; i++) { const a = document.createElement('a'); a.href = '/typ'; a.download = 'x'; a.click(); } };</script>";
 
+/// Pola wypełniane w okienkach. Drugi formularz jest na stronie, która sama je pokazuje i zapisuje zdarzenia.
+const PICKERS: &str = "<body style='margin:20px'><form action=/wynik method=post enctype=multipart/form-data><input type=file id=plik name=plik> <input type=file id=wiele name=wiele multiple accept='.txt'>
+<input type=date id=dzien name=dzien min=2024-02-05><input type=week id=tydzien><input type=month id=miesiac><input type=datetime-local id=chwila value=2024-05-06T07:08><br>
+<input type=range id=suwak name=suwak max=10 step=2 value=4 style='width:216px'><input type=color id=kolor name=kolor value=#ff0000><button id=wyslij>w</button></form>";
+const PICKERS_LOG: &str = "<div id=ukryty style='display:none'><input type=file id=tajny></div><button id=przycisk>dodaj</button><script>
+const log = []; for (const t of ['input', 'change']) addEventListener(t, (e) => log.push(t[0] + ':' + e.target.id + '=' + e.target.value));
+przycisk.onclick = () => tajny.click();</script>";
+
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -143,6 +151,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/pliki" => FILES.into(),
+                        "/pola" => PICKERS.into(),
+                        "/pola-js" => format!("{PICKERS}{PICKERS_LOG}").into(),
                         "/osadza" => format!("<iframe src=//localhost:{port}/kto?1></iframe><iframe id=druga></iframe><script>1</script>").into(),
                         p if p.starts_with("/kto") => {
                             seen.lock().unwrap().push(format!("{p} ma [{cookie}]"));
@@ -704,4 +714,94 @@ fn ramka_obcej_witryny_nie_dostaje_ciasteczek() {
     run(&mut d, &format!("open {other}/ciastka\nopen {other}/kto?0\nopen {base}/osadza\njs druga.src = '{other}/kto?2'; 1\nwait"));
     let seen: Vec<String> = log.lock().unwrap().iter().filter(|l| l.contains(" ma ")).cloned().collect();
     assert_eq!(seen, ["/kto?0 ma [trwale=1; sesja=1]", "/kto?1 ma []", "/kto?2 ma []"]);
+}
+
+#[test]
+fn wysylanie_plikow() {
+    let ((base, log), place) = (server(), Place::new("wysylanie"));
+    let home = place.0.join("dom");
+    std::fs::create_dir_all(home.join("teksty")).unwrap();
+    std::fs::write(home.join("teksty/ż \"1\".txt"), "raz").unwrap();
+    std::fs::write(home.join("teksty/b.txt"), "dwa").unwrap();
+    std::fs::write(home.join("teksty/c.png"), "trzy").unwrap();
+    std::fs::write(home.join(".ukryty"), "x").unwrap();
+    let mut d = place.driver();
+    for path in ["pola", "pola-js"] {
+        let from = log.lock().unwrap().len();
+        run(&mut d, &format!("open {base}/{path}\nclick #plik"));
+        // Katalog wyżej i jeden katalog. Ukrytego pliku nie widać, dopóki ktoś nie wpisze kropki.
+        let shown = |d: &Driver| (0..9).filter(|i| d.browser.locate(&format!("o{i}")).is_some()).count();
+        assert_eq!(shown(&d), if path == "pola" { 2 } else { 4 });
+        if path == "pola" {
+            run(&mut d, "click #o1");
+        }
+        // Katalog wyżej, dwa teksty i obraz. Klawiatura wybiera plik.
+        assert_eq!(shown(&d), 4);
+        run(&mut d, "type b.t\nkey Down\nkey Enter");
+        assert!(d.browser.popup.is_none());
+        // Drugie pole przyjmuje tylko teksty, ale kilka naraz.
+        run(&mut d, "click #wiele");
+        assert_eq!(shown(&d), 3);
+        run(&mut d, "click #o1\nclick #o2\nclick #ok\nclick #wyslij\nwait");
+        let body = log.lock().unwrap()[from..].iter().find(|l| l.starts_with("POST /wynik")).cloned().unwrap();
+        let part = |name: &str, file: &str, data: &str| format!("name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: text/plain\r\n\r\n{data}\r\n");
+        for p in [part("plik", "b.txt", "dwa"), part("wiele", "b.txt", "dwa"), part("wiele", "ż %221%22.txt", "raz")] {
+            assert!(body.contains(&p), "{body}");
+        }
+        assert!(!body.contains("teksty") && !body.contains("dom"), "strona nie poznaje ścieżki: {body}");
+    }
+    // Skrypt zna nazwę i treść, a pole z ukrytego elementu otwiera tylko po kliknięciu użytkownika.
+    run(&mut d, &format!("open {base}/pola-js\njs tajny.click(); 1\nwait"));
+    assert!(d.browser.popup.is_none(), "bez działania użytkownika okienko się nie otwiera");
+    run(&mut d, "click #przycisk\nwait\nclick #o1");
+    assert_eq!(js(&mut d, "tajny.value + '|' + tajny.files.length + '|' + tajny.files[0].name + '|' + tajny.files[0].size + '|' + tajny.files[0].type + '|' + (tajny.files === tajny.files)"), "C:\\fakepath\\b.txt|1|b.txt|3|text/plain|true");
+    assert_eq!(js(&mut d, "log.join()"), "i:tajny=C:\\fakepath\\b.txt,c:tajny=C:\\fakepath\\b.txt");
+    run(&mut d, "js tajny.files[0].slice(1).text().then((t) => window.czesc = t); 1\nwait");
+    assert_eq!(js(&mut d, "czesc"), "wa");
+    // Plik zmieniony po wyborze nie wycieka z nową treścią.
+    std::fs::write(home.join("teksty/b.txt"), "zmieniony").unwrap();
+    run(&mut d, "js tajny.files[0].text().catch((e) => window.blad = e.name); 1\nwait");
+    assert_eq!(js(&mut d, "blad"), "NotReadableError");
+    run(&mut d, "js tajny.value = ''; 1");
+    assert_eq!(js(&mut d, "tajny.files.length"), "0");
+    // Wpisana ścieżka i rezygnacja.
+    run(&mut d, &format!("click #plik\ntype {}\nkey Enter\nclick #plik\nkey Escape", home.join("teksty/c.png").display()));
+    assert_eq!(js(&mut d, "plik.files[0].type"), "image/png");
+}
+
+#[test]
+fn kalendarz_suwak_i_kolor() {
+    let ((base, _), place) = (server(), Place::new("pola"));
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/pola-js"));
+    // Kalendarz otwiera się na dozwolonym dniu, a strzałki go przesuwają.
+    let day = |s: &str| format!("d{}", rf_net::date::parse(&format!("{s} 00:00:00 GMT")).unwrap() / 86_400);
+    run(&mut d, "js dzien.value = '2024-02-28'; 1\nclick #dzien\nkey Right\nkey Right\nkey Enter");
+    assert_eq!(js(&mut d, "dzien.value"), "2024-03-01");
+    run(&mut d, &format!("click #dzien\nclick #prev\nclick #{}", day("Thu, 01 Feb 2024")));
+    assert!(d.browser.popup.is_some(), "dzień przed `min` nie daje się wybrać");
+    run(&mut d, &format!("click #{}", day("Tue, 06 Feb 2024")));
+    assert_eq!((js(&mut d, "dzien.value"), d.browser.popup.is_none()), ("2024-02-06".into(), true));
+    assert_eq!(js(&mut d, "log.join(' ')"), "i:dzien=2024-03-01 c:dzien=2024-03-01 i:dzien=2024-02-06 c:dzien=2024-02-06");
+    // Pisanie zamyka kalendarz i trafia do pola.
+    run(&mut d, "click #dzien\nkey Ctrl+a\ntype 2024-07-01");
+    assert_eq!((js(&mut d, "dzien.value"), d.browser.popup.is_none()), ("2024-07-01".into(), true));
+    run(&mut d, "js tydzien.value = '2024-W10'; miesiac.value = '2024-11'; 1\nclick #tydzien\nkey Down\nkey Enter\nclick #miesiac\nkey Down\nkey Enter\nclick #chwila\nkey Left\nkey Enter");
+    assert_eq!(js(&mut d, "[tydzien.value, miesiac.value, chwila.value].join()"), "2024-W11,2025-02,2024-05-05T07:08");
+    run(&mut d, "click #dzien\nclick #clear");
+    assert_eq!(js(&mut d, "dzien.value"), "");
+    // Suwak: tor ma 200 pikseli między środkami uchwytu, czyli 40 na krok.
+    run(&mut d, "js log.length = 0; 1");
+    let (x, y) = d.browser.locate("suwak").unwrap();
+    run(&mut d, &format!("drag {} {y} {} {y}", x - 20.0, x + 65.0));
+    assert_eq!((js(&mut d, "suwak.value"), js(&mut d, "log.at(-1)")), ("8".into(), "c:suwak=8".into()));
+    run(&mut d, "key Right\nkey Right\nkey Home\nkey PageUp");
+    assert_eq!(js(&mut d, "suwak.value"), "2");
+    // Kolor zmienia się na stronie od razu, a `change` przychodzi raz, po zamknięciu.
+    run(&mut d, "js log.length = 0; 1\nclick #kolor\nkey Tab\nkey PageDown\nkey PageDown\nkey Enter");
+    assert_eq!(js(&mut d, "log.join(' ')"), "i:kolor=#ff1a1a i:kolor=#ff3333 c:kolor=#ff3333");
+    run(&mut d, "click #kolor\nclick #w7\nkey Escape");
+    assert_eq!(js(&mut d, "kolor.value"), "#ff3333", "Escape przywraca poprzedni kolor");
+    run(&mut d, "click #kolor\nclick #hex\nkey Ctrl+a\ntype #0a0b0c\nkey Enter");
+    assert_eq!(js(&mut d, "kolor.value"), "#0a0b0c");
 }

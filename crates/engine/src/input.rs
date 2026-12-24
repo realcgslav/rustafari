@@ -6,12 +6,13 @@ use crate::{
     page::Page,
     text::Pos,
 };
-use rf_css::style::Cursor;
+use rf_css::style::{Cursor, WritingMode};
 use rf_dom::{Control, NodeId};
 use rf_layout::Kind;
 use rf_net::{Request, Url};
 use rf_render::{Hit, Motion, Rect, thumb, wide};
 use rf_text::Fonts;
+use std::path::PathBuf;
 
 /// Klawisz niezależny od systemu okien.
 #[derive(Clone, PartialEq, Debug)]
@@ -54,10 +55,20 @@ pub enum Act {
     Step(i32),
     /// Skrypt zmienił adres bez wczytywania strony.
     State { url: Url, replace: bool },
-    /// Otwarcie listy pozycji pola `<select>`.
-    List(NodeId),
+    /// Otwarcie okienka, w którym wypełnia się pole: listy, kalendarza, kolorów albo wyboru plików.
+    Pick(NodeId),
     /// Komunikat dla użytkownika.
     Note(&'static str),
+}
+
+/// Czego potrzebuje okienko, w którym wypełnia się pole.
+pub enum Ask {
+    List(Vec<Item>),
+    /// Atrybut `accept` i czy wolno wybrać wiele plików.
+    Files { accept: String, many: bool },
+    Color(String),
+    /// Rodzaj pola (`date`, `month`, `week`, `datetime-local`), wartość i granice.
+    Date { kind: String, value: String, min: String, max: String },
 }
 
 /// Pozycja rozwijanej listy.
@@ -75,6 +86,8 @@ pub struct Item {
 pub enum Drag {
     Page,
     Field(NodeId),
+    /// Uchwyt pola `<input type=range>` i wartość sprzed przeciągania.
+    Slider(NodeId, f64),
     /// Suwak okna albo pudełka, oś i miejsce chwytu na suwaku.
     Bar { target: Option<NodeId>, axis: usize, grab: f32 },
 }
@@ -83,7 +96,7 @@ impl Drag {
     pub(crate) fn node(&self) -> Option<NodeId> {
         match *self {
             Drag::Page => None,
-            Drag::Field(n) => Some(n),
+            Drag::Field(n) | Drag::Slider(n, _) => Some(n),
             Drag::Bar { target, .. } => target,
         }
     }
@@ -203,6 +216,16 @@ impl Page {
                 e.go(to, true);
                 self.reveal = Some(n);
             }
+            Drag::Slider(n, _) => {
+                let (Some(r), Some(across)) = (self.window_rect(n), self.sliding(n)) else { return false };
+                let (a, b, p, thick) = if across.0 { (r.y0, r.y1, at.1, r.w()) } else { (r.x0, r.x1, at.0, r.h()) };
+                // Uchwyt ma stały rozmiar, więc jego środek nie dochodzi do końców toru.
+                let half = thick.min(16.0) / 2.0;
+                let k = ((p - a - half) / (b - a - 2.0 * half).max(1.0)).clamp(0.0, 1.0) as f64;
+                let range = self.doc.range(n);
+                self.slide(n, range.min + if across.1 { 1.0 - k } else { k } * (range.max - range.min));
+                return true;
+            }
             Drag::Bar { target, axis: i, grab } => {
                 let Some(bar) = self.all_bars().into_iter().find(|b| b.target == target && b.axis == i) else { return false };
                 let (t0, t1) = if i == 0 { (bar.track.x0, bar.track.x1) } else { (bar.track.y0, bar.track.y1) };
@@ -281,9 +304,14 @@ impl Page {
             }
             self.drag = pos.filter(|_| clicks == 1).map(|_| Drag::Page);
         }
+        if let Some(n) = target.filter(|&n| self.doc.control(n) == Some(Control::Range)) {
+            let drag = Drag::Slider(n, self.doc.range(n).value);
+            self.drag = Some(drag);
+            self.dragged(drag, at);
+        }
         self.remark();
         let list = target.filter(|&n| self.doc.control(n) == Some(Control::Select) && !self.doc.is_listbox(n));
-        Some(list.map_or(Act::Done, Act::List))
+        Some(list.map_or(Act::Done, Act::Pick))
     }
 
     /// Puszczenie lewego lub środkowego przycisku. Kliknięcie liczy się, gdy wciśnięto go nad tym samym elementem.
@@ -296,6 +324,11 @@ impl Page {
         let pressed = self.state.active.filter(|&n| self.doc.is_connected(n));
         self.set_active(None);
         let drag = self.drag.take();
+        if let Some(Drag::Slider(n, before)) = drag
+            && self.doc.range(n).value != before
+        {
+            self.note(rf_script::Note::Changed(n));
+        }
         let selected = drag == Some(Drag::Page) && self.selection.is_some_and(|s| s.0 != s.1);
         if matches!(drag, Some(Drag::Bar { .. })) || !self.scripted() && (selected || matches!(drag, Some(Drag::Field(_)))) {
             return (None, None);
@@ -337,6 +370,7 @@ impl Page {
                         return self.submit(self.doc.form_of(n)?, Some(n), (at.0 - r.x0, at.1 - r.y0), tab);
                     }
                     Control::Reset => self.reset(self.doc.form_of(n)?),
+                    _ if self.doc.has_picker(n) => return Some(Act::Pick(n)),
                     Control::Check => self.check(&[n], n, !self.doc.is_checked(n)),
                     Control::Radio => self.check(&self.doc.radio_group(n), n, true),
                     _ => return None,
@@ -486,8 +520,82 @@ impl Page {
         self.note(rf_script::Note::Changed(select));
     }
 
+    /// Czego potrzebuje okienko pola, o które poprosiła strona z fokusem.
+    pub fn ask(&self, n: NodeId) -> Option<Ask> {
+        if let Some(ask) = self.focus_peek(|p| p.ask(n)) {
+            return ask;
+        }
+        let d = &self.doc;
+        let get = |a: &str| d.attr(n, a).unwrap_or_default().trim().to_owned();
+        Some(match d.control(n)? {
+            Control::Select => Ask::List(self.list(n)),
+            _ if !d.has_picker(n) => return None,
+            Control::File => Ask::Files { accept: get("accept"), many: d.attr(n, "multiple").is_some() },
+            Control::Color => Ask::Color(d.value(n).into_owned()),
+            _ => Ask::Date { kind: get("type").to_ascii_lowercase(), value: d.value(n).into_owned(), min: get("min"), max: get("max") },
+        })
+    }
+
+    /// Wpisuje do pola wartość wybraną w okienku. `done` kończy zmianę, więc strona dostaje też `change`.
+    pub fn answer(&mut self, n: NodeId, text: &str, done: bool) {
+        if self.in_focus(|p| p.answer(n, text, done)).is_some() || !self.doc.is_connected(n) || !self.doc.has_picker(n) || self.doc.control(n) == Some(Control::File) {
+            return;
+        }
+        self.put(n, text.to_owned());
+        if done && self.state.focus == Some(n) && self.doc.is_editable(n) {
+            self.settle_field(n);
+        } else if done {
+            self.note(rf_script::Note::Changed(n));
+        }
+    }
+
+    /// Zmienia wartość pola w imieniu użytkownika.
+    fn put(&mut self, n: NodeId, text: String) {
+        if *self.doc.value(n) == *text {
+            return;
+        }
+        self.change(&[n], |p| p.doc.set_value(n, text));
+        self.stale.push(n);
+        if self.state.focus == Some(n) {
+            self.reset_edit();
+        }
+        self.tell_input(n, "", "");
+    }
+
+    /// Oddaje polu pliki, które wybrał użytkownik. Nic innego nie daje stronie dostępu do dysku.
+    pub fn attach(&mut self, n: NodeId, paths: &[PathBuf]) {
+        if self.in_focus(|p| p.attach(n, paths)).is_some() || !self.doc.is_connected(n) || !self.doc.has_picker(n) || self.doc.control(n) != Some(Control::File) {
+            return;
+        }
+        if self.doc.files(n).iter().map(|f| &f.path).eq(paths) {
+            return;
+        }
+        let many = if self.doc.attr(n, "multiple").is_some() { usize::MAX } else { 1 };
+        let files = paths.iter().take(many).filter_map(|p| form::picked(p)).collect();
+        self.change(&[n], |p| p.doc.set_files(n, files));
+        self.stale.push(n);
+        self.tell_input(n, "", "");
+        self.note(rf_script::Note::Changed(n));
+    }
+
+    /// Czy suwak stoi pionowo i czy rośnie w stronę początku osi.
+    fn sliding(&self, n: NodeId) -> Option<(bool, bool)> {
+        let (tree, _) = self.view.as_ref()?;
+        let s = &tree.boxes[tree.box_of(n)?].style;
+        Some((s.writing_mode.vertical(), s.rtl != (s.writing_mode == WritingMode::SidewaysLr)))
+    }
+
+    /// Przesuwa uchwyt do najbliższej dozwolonej wartości.
+    fn slide(&mut self, n: NodeId, to: f64) {
+        let r = self.doc.range(n);
+        let to = r.fit(to);
+        if to != r.value {
+            self.put(n, to.to_string());
+        }
+    }
+
     /// Pozycje listy razem z nagłówkami grup.
-    pub fn list(&self, select: NodeId) -> Vec<Item> {
+    fn list(&self, select: NodeId) -> Vec<Item> {
         let d = &self.doc;
         let chosen = d.selected(select);
         d.descendants(select)
@@ -676,7 +784,27 @@ impl Page {
                 }
                 Some(Act::Done)
             }
-            (Some(Control::Select), Key::Enter | Key::Down | Key::Text(_)) if !self.doc.is_listbox(n) && (space || *key == Key::Enter || mods.alt) => Some(Act::List(n)),
+            (Some(Control::Range), Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End) if !mods.ctrl && !mods.alt => {
+                let r = self.doc.range(n);
+                let step = r.step.unwrap_or((r.max - r.min) / 100.0);
+                let far = ((r.max - r.min) / 10.0).max(step);
+                let side = if self.sliding(n).is_some_and(|s| !s.0 && s.1) { -step } else { step };
+                self.slide(n, match key {
+                    Key::Left => r.value - side,
+                    Key::Right => r.value + side,
+                    Key::Up => r.value + step,
+                    Key::Down => r.value - step,
+                    Key::PageUp => r.value + far,
+                    Key::PageDown => r.value - far,
+                    Key::Home => r.min,
+                    _ => r.max,
+                });
+                if self.doc.range(n).value != r.value {
+                    self.note(rf_script::Note::Changed(n));
+                }
+                Some(Act::Done)
+            }
+            (Some(Control::Select), Key::Enter | Key::Down | Key::Text(_)) if !self.doc.is_listbox(n) && (space || *key == Key::Enter || mods.alt) => Some(Act::Pick(n)),
             (Some(Control::Radio), Key::Up | Key::Down | Key::Left | Key::Right) => {
                 let group: Vec<NodeId> = self.doc.radio_group(n).into_iter().filter(|&r| !self.doc.is_disabled(r)).collect();
                 let at = group.iter().position(|&r| r == n)?;
@@ -752,6 +880,7 @@ impl Page {
             Key::Delete => drop(self.write("deleteContentForward", "", |e| e.delete(if word { Step::WordRight } else { Step::Right }))),
             Key::Enter if lines => drop(self.write("insertLineBreak", "", |e| e.insert("\n"))),
             Key::Enter => return self.submit_by_enter(n),
+            Key::Down if self.doc.has_picker(n) => return Some(Act::Pick(n)),
             Key::Up | Key::Down | Key::PageUp | Key::PageDown if lines || matches!(key, Key::Up | Key::Down) => {
                 let rows = match key {
                     Key::Up => -1,
@@ -967,12 +1096,24 @@ impl Page {
 
     /// Zmienia klasę elementu interfejsu i przewija do niego.
     pub fn set_class(&mut self, id: &str, class: &str, reveal: bool) {
-        let Some(n) = self.by_id(id) else { return };
-        self.doc.set_attr(n, "class", class);
-        self.restyle.push(n);
+        self.set_attr(id, "class", class);
         if reveal {
-            self.reveal = Some(n);
+            self.reveal = self.by_id(id);
         }
+    }
+
+    /// Zmienia atrybut elementu interfejsu.
+    pub fn set_attr(&mut self, id: &str, name: &str, value: &str) {
+        let Some(n) = self.by_id(id) else { return };
+        self.doc.set_attr(n, name, value);
+        self.restyle.push(n);
+    }
+
+    /// Wpisuje wartość do pola interfejsu, w którym nikt teraz nie pisze.
+    pub fn set_text(&mut self, id: &str, value: &str) {
+        let Some(n) = self.by_id(id).filter(|&n| self.edit.is_none() || self.state.focus != Some(n)) else { return };
+        self.doc.set_value(n, value.to_owned());
+        self.stale.push(n);
     }
 
     /// Czy trwa zaznaczanie tekstu strony myszą.
