@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(find("https://www.wiki.pl/r"), ["https://www.wiki.pl/Rust"]);
         assert_eq!(find("rust").len(), 4);
         assert_eq!(find("rust")[0], "https://rust-lang.org/");
-        assert_eq!(find("rust").last().unwrap(), "https://inne.pl/artykul?o=crust", "środek słowa jest najsłabszy");
+        assert_eq!(find("rust").last().unwrap(), "https://inne.pl/artykul?o=crust", "the middle of a word is the weakest");
         assert_eq!(find("język wiki"), ["https://www.wiki.pl/Rust"]);
         assert!(find("nic takiego").is_empty() && find("  ").is_empty());
         assert!(hints("std", &marks, &past, now)[0].marked);
