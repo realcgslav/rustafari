@@ -404,7 +404,8 @@ impl Ramp {
         pos[n - 1].get_or_insert(1.0);
         let mut max = f32::MIN;
         for p in pos.iter_mut().flatten() {
-            max = max.max(*p);
+            // Położenie z dzielenia przez zero jest po prostu bardzo daleko.
+            max = max.max(p.clamp(-1e6, 1e6));
             *p = max;
         }
         let mut i = 0;

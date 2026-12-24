@@ -3005,8 +3005,20 @@ fn image(c: &mut Cur) -> Option<Image> {
         let (name, mut a) = c.function()?;
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("-webkit-").unwrap_or(&name);
-        if name == "image-set" {
-            return image_set(a);
+        let plain = |color: Paint| {
+            let stop = (Some(color), None);
+            Image::Gradient(Rc::new(Gradient { kind: GradientKind::Linear(180.0), stops: vec![stop.clone(), stop], repeating: false }))
+        };
+        match name {
+            "image-set" => return image_set(a),
+            // Jednolity kolor zachowuje się jak gradient: nie ma własnych rozmiarów.
+            "image" => return color::parse(&mut a).filter(|_| a.done()).map(plain),
+            "light-dark" => {
+                let mut two = a.split_commas().into_iter().map(|mut c| image(&mut c).filter(|_| c.done()));
+                let (light, dark) = (two.next()??, two.next()??);
+                return two.next().is_none().then_some(if a.units.dark { dark } else { light });
+            }
+            _ => {}
         }
         let (repeating, name) = name.strip_prefix("repeating-").map_or((false, name), |n| (true, n));
         gradient(name, repeating, &mut a).map(|g| Image::Gradient(Rc::new(g)))
@@ -3020,7 +3032,9 @@ fn image_set(mut a: Cur) -> Option<Image> {
         let img = if let Some(s) = a.string() { Image::Url(s.into()) } else { image(&mut a)? };
         let (mut density, mut known) = (1.0, true);
         while !a.done() {
+            let below = a.rest().starts_with('-');
             if let Some(d) = a.resolution() {
+                (!below).then_some(())?;
                 density = d;
             } else {
                 let (name, mut kind) = a.function()?;
@@ -3029,15 +3043,13 @@ fn image_set(mut a: Cur) -> Option<Image> {
                 known = crate::picture::TYPES.iter().any(|t| t.eq_ignore_ascii_case(&kind));
             }
         }
-        if density < 0.0 {
-            return None;
-        }
         let better = |old: f32| if old < 1.0 { density > old } else { (1.0..old).contains(&density) };
         if known && found.as_ref().is_none_or(|f| better(f.0)) {
             found = Some((density, img));
         }
     }
-    Some(found.map_or(Image::None, |f| f.1))
+    // Obraz bez ani jednego punktu na piksel jest nieskończenie duży, więc nic z niego nie widać.
+    Some(found.filter(|f| f.0 > 0.0).map_or(Image::None, |f| f.1))
 }
 
 fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {

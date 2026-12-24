@@ -396,7 +396,11 @@ impl Method {
             // Brakujący odcień jest taki sam jak ten drugi.
             if a.is_nan() || b.is_nan() { self.arc(0.0, 0.0) } else { self.arc(a, b) }
         });
-        ((arc.abs() / 5.0).round() as usize).max(20)
+        // Im dalsze kolory, tym bardziej wygina się droga między nimi, najmocniej przy zerowej składowej.
+        let (a, b) = (a.to(Space::Srgb).v, b.to(Space::Srgb).v);
+        let far = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max).min(1.0);
+        let least = if arc != 0.0 { 20 } else { 8 + (far * 72.0) as usize };
+        ((arc.abs() / 5.0).round() as usize).max(least)
     }
 
     /// Kolor w ułamku `t` drogi od `a` do `b`.

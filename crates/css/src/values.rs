@@ -37,6 +37,8 @@ pub(crate) enum Dim {
     Time,
     /// Stopnie.
     Angle,
+    /// Punkty obrazu na piksel CSS.
+    Resolution,
 }
 
 impl Units {
@@ -315,6 +317,14 @@ impl<'a> Cur<'a> {
                     _ => return None,
                 });
             }
+            Dim::Resolution => {
+                return Some(n * match unit.to_ascii_lowercase().as_str() {
+                    "x" | "dppx" => 1.0,
+                    "dpi" => 1.0 / 96.0,
+                    "dpcm" => 2.54 / 96.0,
+                    _ => return None,
+                });
+            }
         }
         let (vw, vh) = (u.viewport.0 / 100.0, u.viewport.1 / 100.0);
         let (cw, ch) = (u.container.0 / 100.0, u.container.1 / 100.0);
@@ -382,15 +392,7 @@ impl<'a> Cur<'a> {
 
     /// Gęstość ekranu lub obrazu w punktach na piksel CSS.
     pub fn resolution(&mut self) -> Option<f32> {
-        self.accept(|t| match t {
-            Token::Dim(n, u) => Some(n * match u.to_ascii_lowercase().as_str() {
-                "x" | "dppx" => 1.0,
-                "dpi" => 1.0 / 96.0,
-                "dpcm" => 2.54 / 96.0,
-                _ => return None,
-            }),
-            _ => None,
-        })
+        self.measured(Dim::Resolution)
     }
 
     /// Kąt w stopniach.
