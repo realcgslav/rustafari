@@ -944,6 +944,34 @@ fn physical(name: &str, s: &Style) -> Option<&'static str> {
     })
 }
 
+enum Sides {
+    One(&'static str),
+    Both([&'static str; 2]),
+}
+
+/// `margin-inline-start` to `margin-left` i tak dalej: początek nazwy, krawędzie i jej koniec.
+fn logical<'a>(name: &'a str, s: &Style) -> Option<(String, Sides, &'a str)> {
+    let (base, rest, axis) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|n| (n.0, n.1, *a == "-inline")))?;
+    let [start, end] = match (s.writing_mode.sides()[axis as usize], axis && s.rtl) {
+        ([a, b], true) => [b, a],
+        (sides, false) => sides,
+    };
+    let prefix = if base == "inset" { String::new() } else { format!("{base}-") };
+    Some(match (rest.strip_prefix("-start"), rest.strip_prefix("-end")) {
+        (Some(t), _) => (prefix, Sides::One(start), t),
+        (_, Some(t)) => (prefix, Sides::One(end), t),
+        _ => (prefix, Sides::Both([start, end]), rest),
+    })
+}
+
+/// Fizyczna nazwa właściwości, której nazwa zależy od kierunku pisma, np. `border-block-end-color`.
+pub(crate) fn physical_name(name: &str, s: &Style) -> Option<String> {
+    physical(name, s).map(String::from).or_else(|| match logical(name, s)? {
+        (prefix, Sides::One(side), tail) => Some(format!("{prefix}{side}{tail}")),
+        _ => None,
+    })
+}
+
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
         // Skrót może mieć tę samą nazwę co jego główna część.
@@ -1013,26 +1041,14 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     };
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     let name = physical(name, s).unwrap_or(name);
-    // `margin-inline-start` to `margin-left` i tak dalej.
-    if let Some((base, axis)) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|s| ((s.0, s.1), *a == "-inline"))) {
-        let [start, end] = match (s.writing_mode.sides()[axis as usize], axis && s.rtl) {
-            ([a, b], true) => [b, a],
-            (sides, false) => sides,
+    if let Some((prefix, sides, tail)) = logical(name, s) {
+        let [start, end] = match sides {
+            Sides::One(side) => return apply(s, &format!("{prefix}{side}{tail}"), value, cx),
+            Sides::Both(sides) => sides,
         };
-        let prefix = if base.0 == "inset" { String::new() } else { format!("{}-", base.0) };
-        let (side, tail) = match base.1.strip_prefix("-start") {
-            Some(t) => (Some(start), t),
-            None => match base.1.strip_prefix("-end") {
-                Some(t) => (Some(end), t),
-                None => (None, base.1),
-            },
-        };
-        if let Some(side) = side {
-            return apply(s, &format!("{prefix}{side}{tail}"), value, cx);
-        }
         let mut c = Cur::new(value, cx.units);
         let first = token_text(&mut c)?;
-        let whole = base.0 == "border" && tail.is_empty();
+        let whole = prefix == "border-" && tail.is_empty();
         let second = if whole || c.done() { first } else { token_text(&mut c)? };
         let (first, second) = if whole { (value, value) } else { (first, second) };
         apply(s, &format!("{prefix}{start}{tail}"), first, cx)?;
@@ -1291,7 +1307,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "outline-width" => set!(outline_width = line_width(c)),
         "outline-style" => set!(outline_style = kw!(BorderStyle, c).or_else(|| c.keyword("auto").then_some(BorderStyle::Solid))),
         "outline-color" => set!(outline_color = color::parse(c).or_else(|| c.keyword("invert").then_some(Paint::Current))),
-        "outline-offset" => set!(outline_offset = c.px()),
+        // Obrys do wewnątrz: szerokość znamy dopiero po kaskadzie.
+        "outline-offset" => set!(outline_offset = if c.keyword("inset") { Some(f32::NEG_INFINITY) } else { c.px() }),
         "background-color" => set!(bg_color = color::parse(c)),
         "background" => background(s, c)?,
         "box-shadow" => set!(box_shadow = shadows(c)),

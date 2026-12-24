@@ -622,6 +622,8 @@ impl Layout<'_> {
             // Odpowiada `min-height` i dolnemu dopełnieniu pozycji z arkusza przeglądarki.
             Widget::List { rows } => (0.0, rows * (line().max(1.2 * b.style.font_size) + 1.0)),
             Widget::Range { .. } => (129.0, 16.0),
+            // 13 px razem z ramką, tak jak w arkuszu przeglądarki.
+            Widget::Check { .. } => ((13.0 - b.border.h() - b.padding.h()).max(0.0), (13.0 - b.border.v() - b.padding.v()).max(0.0)),
             _ => return None,
         })
     }

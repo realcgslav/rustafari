@@ -771,6 +771,19 @@ Narzędzie `reftest` pomijało testy z `<script>` i liczyło je jako porażki. T
 - **Wspólne krawędzie tabeli** idą za wierszami do ich kolumn. Gdy cięcie wypada między wierszami, każdy zachowuje połowę krawędzi.
 - **Czego brakuje:** powtarzania nagłówków tabel, tła wierszy i sekcji tabeli liczonego osobno dla każdej kolumny, podziału `<fieldset>`, `box-decoration-break` w elementach śródliniowych i dokładnego podziału zagnieżdżonych rzędów flex. Przy zaznaczaniu myszą pustego miejsca pod krótszą kolumną wygrywa wiersz na tej samej wysokości z kolumny obok.
 
+## 66. Kontrolki bez natywnego wyglądu
+
+`css-ui` było najsłabszym dużym działem: 39,1%. Prawie wszystkie porażki to 802 wygenerowane testy, które odczytują wartość przez `getComputedStyle`, ustawiają ją z powrotem i sprawdzają, że kontrolka straciła natywny wygląd.
+
+- `appearance: none` idzie teraz tą samą drogą co własne tło lub ramka. Wcześniej były to dwa różne wyglądy.
+- `getComputedStyle` podawał kolory natywnego wyglądu zamiast wartości z arkusza. Przy pytaniu o tło lub ramkę kontrolki kaskada liczy styl jeszcze raz bez natywnego wyglądu. Strona, która o to nie pyta, nic nie płaci.
+- Nazwy logiczne (`border-block-end-color`) i `border-image-*` da się odczytać. Zapis i odczyt korzystają z jednej funkcji.
+- Tło elementu `<svg>` w obrazie wypełnia cały obraz.
+- `outline-offset: inset`, a zbyt duży ujemny odstęp ściska obrys do środka pudełka.
+- Pole wyboru z `height: auto` albo w procentach kurczyło się do kreski. Takie style są w wielu resetach CSS.
+
+**Wynik:** cały CSS 71,8% → **73,9%**. Naprawione 513, zepsute 0.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

@@ -156,6 +156,8 @@ pub struct Cascade {
     pub measure: Option<Measure>,
     /// Kontenery z ostatniego układu strony. Zwykle żadnych nie ma.
     pub containers: Containers,
+    /// Pomija natywny wygląd kontrolek. `getComputedStyle` podaje wartości z arkusza, a nie to, co widać.
+    pub plain: bool,
     /// Zmienne z `@property`, których wartość się nie dziedziczy.
     unshared: FastMap<Box<str>, ()>,
     /// Styl korzenia dokumentu, od którego zależą `rem` i `rch`.
@@ -216,6 +218,7 @@ impl Cascade {
             counters: Counters::default(),
             viewport,
             measure: None,
+            plain: false,
             top: Rc::default(),
             shared: FastMap::default(),
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
@@ -577,7 +580,7 @@ impl Cascade {
         let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
         let size = self.container_size(doc, n, pseudo);
         let key: ShareKey = (Same(parent.clone()), rules, own, [size.0.to_bits(), size.1.to_bits()]);
-        if let Some(s) = self.shared.get(&key) {
+        if let Some(s) = self.shared.get(&key).filter(|_| !self.plain) {
             return Some(s.clone());
         }
         let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, size, doc.quirks));
@@ -589,7 +592,9 @@ impl Cascade {
                 Rc::make_mut(&mut style.rare).text_orientation = parent.rare.text_orientation;
             }
         }
-        self.shared.insert(key, style.clone());
+        if !self.plain {
+            self.shared.insert(key, style.clone());
+        }
         Some(style)
     }
 
@@ -697,9 +702,11 @@ impl Cascade {
         // Ciemna strona bez podanego koloru ma jasny tekst.
         let top = std::ptr::eq(parent, &*self.root);
         s.top_element = top;
-        // Własne tło lub ramka wyłączają natywny wygląd kontrolki, ale nie zmieniają jej rozmiaru.
+        // Własne tło lub ramka wyłączają natywny wygląd kontrolki, tak samo jak `appearance: none`, ale nie zmieniają jej rozmiaru.
         // Arkusz przeglądarki podaje osobno wartości dla obu wyglądów.
-        let styled = decls[own..].iter().any(|d| {
+        // Dawne `menulist-button` coś znaczy tylko dla listy wyboru, którą arkusz przeglądarki oznacza jako `menulist`.
+        let bare = look(decls).is_some_and(|v| v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("menulist-button") && look(&decls[..own]) == Some("menulist"));
+        let styled = self.plain || bare || decls[own..].iter().any(|d| {
             let starts = |p: &str| d.name.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
             starts("background") || starts("border") && !starts("border-spacing") && !starts("border-collapse")
         });
@@ -807,6 +814,12 @@ fn monospace_size(s: &mut Style, parent: &Style) {
     }
 }
 
+/// Ostatnia wartość `appearance` na liście deklaracji.
+fn look<'a>(decls: &[Matched<'a>]) -> Option<&'a str> {
+    let named = |d: &&Matched| ["appearance", "-webkit-appearance"].iter().any(|n| d.name.eq_ignore_ascii_case(n));
+    decls.iter().rev().find(named).map(|d| d.value.trim())
+}
+
 /// Zależności między właściwościami, które CSS rozstrzyga po kaskadzie.
 fn finish(s: &mut Style) {
     for (w, st) in [
@@ -814,11 +827,13 @@ fn finish(s: &mut Style) {
         (&mut s.border_right_width, s.border_right_style),
         (&mut s.border_bottom_width, s.border_bottom_style),
         (&mut s.border_left_width, s.border_left_style),
-        (&mut s.outline_width, s.outline_style),
     ] {
         if matches!(st, BorderStyle::None | BorderStyle::Hidden) {
             *w = 0.0;
         }
+    }
+    if s.outline_offset == f32::NEG_INFINITY {
+        s.outline_offset = -s.outline_width;
     }
     if matches!(s.position, Position::Absolute | Position::Fixed) {
         s.float = Float::None;

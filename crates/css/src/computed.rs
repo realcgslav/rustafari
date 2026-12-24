@@ -137,6 +137,8 @@ impl Style {
     /// Wartość obliczona właściwości albo `None`, gdy jej nie znamy. Skróty składają się ze swoich części.
     pub fn css(&self, name: &str) -> Option<String> {
         let s = self;
+        let physical = physical_name(name, s);
+        let name = physical.as_deref().unwrap_or(name);
         let color = |p: Paint| p.resolve(s.color).css();
         let kw = |on: bool, a: &str, b: &str| String::from(if on { a } else { b });
         let image = |i: &Image| match i {
@@ -250,12 +252,31 @@ impl Style {
                 let sides = ["border-top", "border-right", "border-bottom", "border-left"].map(get);
                 if sides.iter().all(|x| *x == sides[0]) { sides[0].clone() } else { String::new() }
             }
+            _ if name.starts_with("border-image") => {
+                let initial = BorderImage::default();
+                let v = s.rare.border_image.as_deref().unwrap_or(&initial);
+                let edge = |e: &EdgeWidth| match e {
+                    EdgeWidth::Auto => "auto".into(),
+                    EdgeWidth::Times(n) => number(*n),
+                    EdgeWidth::Len(l) => len(l),
+                };
+                // Liczby bez jednostki trzymamy jak piksele.
+                let cut = |l: &Len| len(l).trim_end_matches("px").to_string();
+                match name {
+                    "border-image-source" => image(&v.source),
+                    "border-image-slice" => four(v.slice.each_ref().map(cut)) + if v.fill { " fill" } else { "" },
+                    "border-image-width" => four(v.width.each_ref().map(edge)),
+                    "border-image-outset" => four(v.outset.each_ref().map(edge)),
+                    "border-image-repeat" => pair(word(Spread::TABLE, v.repeat.0), word(Spread::TABLE, v.repeat.1)),
+                    _ => return None,
+                }
+            }
             "border-top-left-radius" => radius(&s.radius_tl),
             "border-top-right-radius" => radius(&s.radius_tr),
             "border-bottom-right-radius" => radius(&s.radius_br),
             "border-bottom-left-radius" => radius(&s.radius_bl),
             "border-radius" => four([&s.radius_tl, &s.radius_tr, &s.radius_br, &s.radius_bl].map(|r| len(&r.0))),
-            "outline-width" => width(s.outline_width, s.outline_style),
+            "outline-width" => px(s.outline_width),
             "outline-style" => word(BorderStyle::TABLE, s.outline_style),
             "outline-color" => color(s.outline_color),
             "outline-offset" => px(s.outline_offset),
@@ -478,6 +499,9 @@ mod tests {
             ("width", "calc(100% - 20px)", "calc(100% - 20px)"),
             ("display", "INLINE-block", "inline-block"),
             ("opacity", "0.35", "0.35"),
+            ("border-block-end-width", "4px", "0px"),
+            ("inset-inline-start", "4px", "4px"),
+            ("border-image-slice", "10 20% fill", "10 20% fill"),
             ("transform", "translate(10px, 5px) scale(2)", "matrix(2, 0, 0, 2, 10, 5)"),
             ("grid-template-columns", "1fr minmax(10px, 2fr)", "1fr minmax(10px, 2fr)"),
             ("box-shadow", "1px 2px 3px red", "rgb(255, 0, 0) 1px 2px 3px 0px"),
