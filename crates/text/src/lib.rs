@@ -1,5 +1,6 @@
 //! Fonty: dobór kroju, shaping i rasteryzacja glifów.
 
+mod dirs;
 mod emoji;
 mod fallback;
 mod limits;
@@ -482,7 +483,11 @@ impl Default for Fonts {
 impl Fonts {
     pub fn system() -> Self {
         let mut db = fontdb::Database::new();
-        db.load_system_fonts();
+        let dirs = if cfg!(target_os = "linux") { dirs::listed() } else { vec![] };
+        dirs.iter().for_each(|d| db.load_fonts_dir(d));
+        if db.is_empty() {
+            db.load_system_fonts();
+        }
         let sys = System { db, last_id: 0, by_id: HashMap::new(), orders: Orders::default(), fallback: HashMap::new(), locals: HashMap::new(), shape: ShapeContext::new(), scale: ScaleContext::new() };
         Fonts { sys: Rc::new(RefCell::new(sys)), web: RefCell::default() }
     }
