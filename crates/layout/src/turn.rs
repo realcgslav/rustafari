@@ -439,17 +439,6 @@ impl Layout<'_> {
         (w, w)
     }
 
-    /// Szerokość elementu siatki, który pisze w poprzek niej, gdy jego miejsce ma już ostateczną wysokość.
-    pub(crate) fn turned_width(&mut self, id: Id, (area_w, area_h): (f32, f32)) -> Option<f32> {
-        let b = &self.tree.boxes[id];
-        if !matches!(b.kind, Kind::Turn(Turn { swap: true, .. })) || b.style.width != Size::Auto {
-            return None;
-        }
-        self.measure_turned(id, Some(area_h));
-        let w = self.fit_content(id, area_w - self.tree.boxes[id].margin.h());
-        Some(self.clamp_width(id, w, area_w))
-    }
-
     /// Treść komórki, która pisze w innym kierunku niż tabela.
     pub(crate) fn cell_turn(&self, cell: Id) -> Option<(Id, Turn)> {
         let &[id] = &self.tree.boxes[cell].children[..] else { return None };

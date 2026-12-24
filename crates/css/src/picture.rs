@@ -117,7 +117,7 @@ fn top_comma(s: &str) -> Option<usize> {
 }
 
 /// Najmniejszy plik dość gęsty dla ekranu. Na gęstych ekranach wystarczy, że jest bliżej celu niż następny, tak jak w Chrome.
-fn pick(mut list: Vec<Candidate>, screen: f32) -> Option<(&'_ str, f32)> {
+fn pick(mut list: Vec<Candidate<'_>>, screen: f32) -> Option<(&'_ str, f32)> {
     list.sort_by(|a, b| a.density.total_cmp(&b.density));
     let enough = |i: usize| {
         let (now, next) = (list[i].density, list[i + 1].density);

@@ -192,7 +192,7 @@ impl Tree {
         matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline)
             || matches!(
                 b.style.display,
-                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
+                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineGridLanes | Display::InlineTable
             )
     }
 
@@ -276,6 +276,8 @@ pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, st
     let mut out = Vec::new();
     b.element(n, style, &mut out);
     (tree.boxes, tree.vertical) = (b.boxes, b.vertical);
+    // Lista rośnie dwukrotnie, a pudełka są duże.
+    tree.boxes.shrink_to_fit();
     // Numeracji, która zależy od wcześniejszych części strony, nie da się policzyć z samego fragmentu.
     if b.outside && parent.is_some() {
         return None;
@@ -462,7 +464,7 @@ impl Builder<'_> {
         }
         let marker = (style.display == Display::ListItem).then(|| self.marker(&style)).flatten();
         let mut children = self.children_of(n, &style);
-        if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::Table | Display::InlineTable) {
+        if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
         }
         let first = out.len();
@@ -657,7 +659,7 @@ impl Builder<'_> {
         let span = |a| node.and_then(|n| self.doc.attr(n, a)).and_then(|v| v.trim().parse().ok()).unwrap_or(1usize).clamp(1, 1000);
         let kind = match style.display {
             Display::Flex | Display::InlineFlex => Kind::Flex,
-            Display::Grid | Display::InlineGrid => Kind::Grid,
+            Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => Kind::Grid,
             Display::Table | Display::InlineTable => Kind::Table,
             Display::RowGroup | Display::HeaderGroup | Display::FooterGroup => Kind::RowGroup,
             Display::Row => Kind::Row,

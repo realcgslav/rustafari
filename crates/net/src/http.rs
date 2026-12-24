@@ -2,7 +2,9 @@
 
 use crate::{
     Url,
+    budget::{Budget, Share, full},
     cache::{Cache, Headers, Hit, Raw},
+    cancel::Cancel,
     cookies::{Access, Jar},
     date,
     h2::{Again, Connection},
@@ -11,7 +13,7 @@ use crate::{
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::{Arc, Condvar, Mutex, OnceLock, Weak},
     time::Duration,
 };
@@ -127,7 +129,12 @@ pub(crate) fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'
 
 trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
-type Conn = BufReader<Box<dyn Stream>>;
+
+struct Conn {
+    io: BufReader<Box<dyn Stream>>,
+    /// To samo gniazdo, żeby inny wątek mógł je zamknąć.
+    sock: Arc<TcpStream>,
+}
 
 /// Serwer, port i czy używa TLS.
 type Key = (String, u16, bool);
@@ -154,6 +161,9 @@ pub struct Client {
     freed: Condvar,
     cookies: Mutex<Jar>,
     cache: Mutex<Cache>,
+    budget: Arc<Budget>,
+    /// Woła się, gdy wiadomo już, że serwer ma HTTP/2.
+    opened: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for Client {
@@ -189,21 +199,32 @@ impl Client {
             .with_no_client_auth();
         let plain = Arc::new(tls.clone());
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default() }
+        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default(), budget: Arc::default(), opened: OnceLock::new() }
     }
 
     pub fn get(&self, url: &Url) -> io::Result<Response> {
-        self.send(url.clone().into())
+        self.send(url.clone().into(), &Cancel::default())
     }
 
-    /// Wysyła żądanie i podąża za przekierowaniami.
-    pub fn send(&self, mut req: Request) -> io::Result<Response> {
+    /// `f` działa po każdym nowym połączeniu HTTP/2. Liczy się pierwsze wywołanie.
+    pub fn on_open(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.opened.set(Box::new(f));
+    }
+
+    /// Czy serwer przyjmuje wiele żądań na jednym połączeniu.
+    pub fn many(&self, url: &Url) -> bool {
+        let hosts = self.hosts.lock().unwrap();
+        hosts.get(&key(url)).is_some_and(|h| matches!(h.line.get(), Some(Ok(Some(_)))))
+    }
+
+    /// Wysyła żądanie i podąża za przekierowaniami. Po `Cancel::cancel` kończy się błędem i niczego nie ponawia.
+    pub fn send(&self, mut req: Request, cancel: &Cancel) -> io::Result<Response> {
         if !req.valid() {
             return Err(bad("nieprawidłowe żądanie"));
         }
         for _ in 0..=MAX_REDIRECTS {
             let r = match req.url.scheme.as_str() {
-                "http" | "https" => self.fetch(&req)?,
+                "http" | "https" => self.budget.run(!req.reads(), cancel, |share| self.fetch(&req, cancel, share))?,
                 "file" => Response { body: std::fs::read(percent_decode(&req.url.path).as_slice().to_str()?)?.into(), url: req.url.clone(), status: 200, headers: vec![] },
                 "data" => data(&req.url)?,
                 _ => return Err(bad("nieobsługiwany rodzaj adresu")),
@@ -271,7 +292,7 @@ impl Client {
     }
 
     /// Jedno żądanie HTTP bez przekierowań: ciasteczka, pamięć podręczna, sieć.
-    fn fetch(&self, req: &Request) -> io::Result<Response> {
+    fn fetch(&self, req: &Request, cancel: &Cancel, share: &mut Share) -> io::Result<Response> {
         let mut headers = self.headers(req);
         let now = date::now();
         // Pamięć podręczna jest osobna dla każdej strony. Wspólna zdradzałaby, co otwierano gdzie indziej.
@@ -281,12 +302,12 @@ impl Client {
         let cached = req.method == "GET" && !req.headers.iter().any(own);
         if cached {
             match self.cache.lock().unwrap().find(&key, &headers, req.reload, now) {
-                Some(Hit::Fresh(raw)) => return unpacked(&req.url, raw),
+                Some(Hit::Fresh(raw)) => return unpacked(&req.url, raw, share),
                 Some(Hit::Stale(ask)) => headers.extend(ask),
                 None => {}
             }
         }
-        let mut raw = self.request(req, &headers)?;
+        let mut raw = self.request(req, &headers, cancel, share)?;
         if req.access().is_some() {
             let mut jar = self.cookies.lock().unwrap();
             for (_, v) in raw.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
@@ -304,19 +325,20 @@ impl Client {
             // Zmiana na serwerze unieważnia to, co zapisaliśmy.
             self.cache.lock().unwrap().remove(&key);
         }
-        unpacked(&req.url, raw)
+        unpacked(&req.url, raw, share)
     }
 
     /// Wysyła żądanie i czeka na odpowiedź. Ponawia tylko to, co na pewno nie zmieni niczego dwa razy.
-    fn request(&self, req: &Request, headers: &Headers) -> io::Result<Raw> {
-        let url = &req.url;
-        let key = (url.host.clone(), url.port_or_default(), url.scheme == "https");
+    fn request(&self, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share) -> io::Result<Raw> {
+        let key = key(&req.url);
         let mut attempt = 0;
         while key.2 {
             attempt += 1;
+            cancel.check()?;
+            share.restart();
             let (first, line, reused) = self.line(&key, req.reads())?;
-            let Some(c) = line else { return self.http1(&key, first, req, headers) };
-            let fail = match c.send(req, headers) {
+            let Some(c) = line else { return self.http1(&key, first, req, headers, cancel, share) };
+            let fail = match c.send(req, headers, cancel, share) {
                 Ok(r) => return Ok(r),
                 Err(f) => f,
             };
@@ -331,13 +353,13 @@ impl Client {
                 _ => return Err(fail.into()),
             }
         }
-        self.http1(&key, None, req, headers)
+        self.http1(&key, None, req, headers, cancel, share)
     }
 
     #[cfg(test)]
     pub(crate) fn shared(&self, url: &Url) -> Option<Arc<Connection>> {
         let hosts = self.hosts.lock().unwrap();
-        hosts.get(&(url.host.clone(), url.port_or_default(), true))?.line.get()?.as_ref().ok()?.as_ref()?.upgrade()
+        hosts.get(&key(url))?.line.get()?.as_ref().ok()?.as_ref()?.upgrade()
     }
 
     /// Ustala, jak rozmawiać z serwerem HTTPS, i w razie potrzeby się z nim łączy. Oddaje połączenie HTTP/1.1,
@@ -354,12 +376,13 @@ impl Client {
                         Ok(Some(Arc::downgrade(c)))
                     }
                     tls => {
-                        first = Some(buffered(sock, tls));
+                        first = Some(buffered(sock, tls).map_err(|e| (e.kind(), e.to_string()))?);
                         Ok(None)
                     }
                 }
             });
             if fresh.is_some() {
+                self.opened.get().iter().for_each(|f| f());
                 return Ok((None, fresh, false));
             }
             let old = match found {
@@ -387,9 +410,10 @@ impl Client {
     }
 
     /// Żądanie po HTTP/1.1. `first` to gotowe połączenie, jeśli właśnie powstało.
-    fn http1(&self, key: &Key, first: Option<Conn>, req: &Request, headers: &Headers) -> io::Result<Raw> {
+    fn http1(&self, key: &Key, first: Option<Conn>, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share) -> io::Result<Raw> {
         let mut hosts = self.hosts.lock().unwrap();
         while first.is_none() && hosts.get(key).is_some_and(|h| h.busy >= PER_HOST) {
+            cancel.check()?;
             hosts = self.freed.wait(hosts).unwrap();
         }
         let host = hosts.entry(key.clone()).or_default();
@@ -398,10 +422,18 @@ impl Client {
         // wysłać dwa razy, więc od razu dostaje nowe.
         let reused = if req.reads() && first.is_none() { host.idle.pop() } else { None };
         drop(hosts);
-        let run = |c: Conn| exchange(c, req, headers);
-        let done = match reused.map(run) {
+        let mut run = |c: Conn| {
+            let sock = c.sock.clone();
+            let _watch = cancel.watch(move || drop(sock.shutdown(Shutdown::Both)))?;
+            share.restart();
+            let done = exchange(c, req, headers, share);
+            // Zamknięte gniazdo może wyglądać jak zwykły koniec odpowiedzi.
+            cancel.check().and(done)
+        };
+        let done = match reused.map(&mut run) {
+            Some(Err(e)) if cancel.cancelled() || e.kind() == io::ErrorKind::OutOfMemory => Err(e),
             Some(Ok(done)) => Ok(done),
-            _ => first.map_or_else(|| self.connect(key, &self.plain).map(|(sock, tls)| buffered(sock, tls)), Ok).and_then(run),
+            _ => first.map_or_else(|| self.connect(key, &self.plain).and_then(|(sock, tls)| buffered(sock, tls)), Ok).and_then(&mut run),
         };
         let mut hosts = self.hosts.lock().unwrap();
         let host = hosts.entry(key.clone()).or_default();
@@ -441,16 +473,22 @@ impl Client {
     }
 }
 
-fn buffered(sock: TcpStream, tls: Option<rustls::ClientConnection>) -> Conn {
+fn buffered(sock: TcpStream, tls: Option<rustls::ClientConnection>) -> io::Result<Conn> {
+    let same = Arc::new(sock.try_clone()?);
     let stream: Box<dyn Stream> = match tls {
         Some(tls) => Box::new(rustls::StreamOwned::new(tls, sock)),
         None => Box::new(sock),
     };
-    BufReader::with_capacity(16 << 10, stream)
+    Ok(Conn { io: BufReader::with_capacity(16 << 10, stream), sock: same })
+}
+
+fn key(url: &Url) -> Key {
+    (url.host.clone(), url.port_or_default(), url.scheme == "https")
 }
 
 /// Jedno żądanie HTTP/1.1. Oddaje też połączenie, jeśli wolno go użyć ponownie.
-fn exchange(mut c: Conn, req: &Request, headers: &Headers) -> io::Result<(Raw, Option<Conn>)> {
+fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share) -> io::Result<(Raw, Option<Conn>)> {
+    let c = &mut conn.io;
     let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n", req.method, req.url.path, req.url.authority());
     for (n, v) in headers {
         head += &format!("{n}: {v}\r\n");
@@ -463,7 +501,7 @@ fn exchange(mut c: Conn, req: &Request, headers: &Headers) -> io::Result<(Raw, O
     c.get_mut().write_all(&req.body)?;
     c.get_mut().flush()?;
     let (status, headers, http10) = loop {
-        let h = read_head(&mut c)?;
+        let h = read_head(c)?;
         // Odpowiedzi 1xx tylko zapowiadają właściwą.
         if h.0 >= 200 {
             break h;
@@ -475,63 +513,78 @@ fn exchange(mut c: Conn, req: &Request, headers: &Headers) -> io::Result<(Raw, O
     if req.method == "HEAD" || matches!(status, 204 | 304) {
     } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
         loop {
-            let line = read_line(&mut c)?;
+            let line = read_line(c)?;
             let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("zły rozmiar porcji"))?;
             if size == 0 {
-                while !read_line(&mut c)?.is_empty() {}
+                while !read_line(c)?.is_empty() {}
                 break;
             }
             if size.saturating_add(raw.len() as u64) > MAX_BODY {
                 return Err(bad("odpowiedź jest za duża"));
             }
-            read_exactly(&mut c, size, &mut raw)?;
-            read_line(&mut c)?;
+            read_exactly(c, size, &mut raw, share)?;
+            read_line(c)?;
         }
     } else if let Some(n) = get("content-length").and_then(|v| v.trim().parse::<u64>().ok()) {
         if n > MAX_BODY {
             return Err(bad("odpowiedź jest za duża"));
         }
-        read_exactly(&mut c, n, &mut raw)?;
+        read_exactly(c, n, &mut raw, share)?;
     } else {
         keep = false;
-        match c.by_ref().take(MAX_BODY).read_to_end(&mut raw) {
+        match read_all(c.by_ref().take(MAX_BODY), &mut raw, None, share) {
             // Wiele serwerów zrywa TLS bez pożegnania. Bez podanej długości to normalny koniec.
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
-            r => drop(r?),
+            r => r?,
         }
     }
-    Ok((Raw { status, headers, body: raw.into() }, keep.then_some(c)))
+    Ok((Raw { status, headers, body: raw.into() }, keep.then_some(conn)))
 }
 
 /// Odpowiedź z rozpakowaną treścią.
-fn unpacked(url: &Url, raw: Raw) -> io::Result<Response> {
+fn unpacked(url: &Url, raw: Raw, share: &mut Share) -> io::Result<Response> {
     let encodings = find(&raw.headers, "content-encoding").unwrap_or_default().to_ascii_lowercase();
     let mut body = raw.body;
     // Kodowania są wymienione w kolejności nakładania.
     for e in encodings.rsplit(',').map(str::trim) {
         body = match e {
             _ if body.is_empty() => body,
-            "gzip" | "x-gzip" => unpack(flate2::read::MultiGzDecoder::new(&body[..]))?.into(),
-            "deflate" => unpack(flate2::read::ZlibDecoder::new(&body[..])).or_else(|_| unpack(flate2::read::DeflateDecoder::new(&body[..])))?.into(),
-            "br" => unpack(brotli_decompressor::Decompressor::new(&body[..], 4096))?.into(),
+            "gzip" | "x-gzip" => unpack(flate2::read::MultiGzDecoder::new(&body[..]), share)?.into(),
+            "deflate" => unpack(flate2::read::ZlibDecoder::new(&body[..]), share).or_else(|_| unpack(flate2::read::DeflateDecoder::new(&body[..]), share))?.into(),
+            "br" => unpack(brotli_decompressor::Decompressor::new(&body[..], 4096), share)?.into(),
             _ => body,
         };
     }
     Ok(Response { url: url.clone(), status: raw.status, headers: raw.headers, body })
 }
 
-fn unpack(r: impl Read) -> io::Result<Vec<u8>> {
+fn unpack(r: impl Read, share: &mut Share) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     // Limit chroni przed małym plikiem, który rozpakowuje się do gigabajtów.
-    r.take(MAX_BODY * 2).read_to_end(&mut out)?;
+    read_all(r.take(MAX_BODY * 2), &mut out, None, share)?;
     Ok(out)
 }
 
-fn read_exactly(c: &mut Conn, n: u64, out: &mut Vec<u8>) -> io::Result<()> {
-    if c.by_ref().take(n).read_to_end(out)? as u64 == n { Ok(()) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
+/// Czyta do końca, doliczając każdą porcję do wspólnego limitu. `whole` to zapowiedziany rozmiar.
+fn read_all(mut r: impl Read, out: &mut Vec<u8>, whole: Option<usize>, share: &mut Share) -> io::Result<()> {
+    loop {
+        let n = r.by_ref().take(64 << 10).read_to_end(out)?;
+        if !share.grow(n, whole) {
+            return Err(full());
+        }
+        if n < 64 << 10 {
+            return Ok(());
+        }
+    }
 }
 
-fn read_line(c: &mut Conn) -> io::Result<String> {
+fn read_exactly(c: &mut impl BufRead, n: u64, out: &mut Vec<u8>, share: &mut Share) -> io::Result<()> {
+    let end = out.len() + n as usize;
+    read_all(c.take(n), out, Some(end), share)?;
+    if out.len() == end { Ok(()) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
+}
+
+fn read_line(c: &mut impl BufRead) -> io::Result<String> {
     let mut line = Vec::new();
     c.by_ref().take(MAX_HEADERS).read_until(b'\n', &mut line)?;
     if line.pop() != Some(b'\n') {
@@ -545,7 +598,7 @@ fn read_line(c: &mut Conn) -> io::Result<String> {
 
 type Head = (u16, Vec<(String, String)>, bool);
 
-fn read_head(c: &mut Conn) -> io::Result<Head> {
+fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
     let first = read_line(c)?;
     let status = first.split(' ').nth(1).and_then(|s| s.parse().ok()).filter(|_| first.starts_with("HTTP/1.")).ok_or_else(|| bad("zła odpowiedź serwera"))?;
     let mut headers = Vec::new();
@@ -689,7 +742,7 @@ mod tests {
             let (port, server) = serve(vec![answer(&format!("{status} x"), "Location: /b\r\nConnection: close\r\n", ""), last]);
             let page = url(port, "/formularz?tajne=1");
             let req = Request { method: method.into(), from: Some(page), ..Request::post(url(port, "/a"), "application/x-www-form-urlencoded", b"a=1&b=2".to_vec()) };
-            Client::default().send(req).unwrap();
+            Client::default().send(req, &Cancel::default()).unwrap();
             let seen = server.join().unwrap();
             assert!(seen[1].starts_with(&format!("{want} /b ")), "{status} {method}: {}", seen[1]);
             let keeps = want != "GET";
@@ -699,7 +752,7 @@ mod tests {
             assert!(seen[0].contains("/formularz?tajne=1\r\n"));
         }
         for bad in [Request { method: "GET /x HTTP/1.1\r\nA:".into(), ..url(1, "/").into() }, Request { headers: vec![("A".into(), "b\r\nC: d".into())], ..url(1, "/").into() }] {
-            assert_eq!(Client::default().send(bad).err().unwrap().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(Client::default().send(bad, &Cancel::default()).err().unwrap().kind(), io::ErrorKind::InvalidData);
         }
     }
 
@@ -711,11 +764,11 @@ mod tests {
         client.get(&url(port, "/a")).unwrap();
         assert_eq!(client.cookies(&url(port, "/")), "a=1");
         client.set_cookie(&url(port, "/"), "c=3");
-        client.send(Request::part(url(port, "/obraz"), &url(port, "/"))).unwrap();
+        client.send(Request::part(url(port, "/obraz"), &url(port, "/")), &Cancel::default()).unwrap();
         // Ten sam serwer jako część obcej strony nie dostaje ciasteczek ani ich nie ustawia.
         let foreign = Url::parse("http://inna-strona.pl/tajne?x").unwrap();
-        client.send(Request::part(url(port, "/reklama"), &foreign)).unwrap();
-        client.send(Request { from: Some(foreign), ..url(port, "/odnosnik").into() }).unwrap();
+        client.send(Request::part(url(port, "/reklama"), &foreign), &Cancel::default()).unwrap();
+        client.send(Request { from: Some(foreign), ..url(port, "/odnosnik").into() }, &Cancel::default()).unwrap();
         let seen = server.join().unwrap();
         assert!(!seen[0].contains("Cookie"));
         assert!(seen[1].contains("Cookie: a=1; b=2\r\n"));
@@ -742,7 +795,7 @@ mod tests {
         assert_eq!((r.status, r.header("content-type"), &r.body[..]), (200, Some("text/css"), &b"b"[..]));
         assert_eq!(get("/b"), "c");
         // Wysłanie formularza unieważnia zapisaną stronę.
-        client.send(Request::post(url(port, "/a"), "text/plain", vec![])).unwrap();
+        client.send(Request::post(url(port, "/a"), "text/plain", vec![]), &Cancel::default()).unwrap();
         assert_eq!(get("/a"), "e");
         let seen = server.join().unwrap();
         assert!(seen[2].contains("If-None-Match: \"1\"\r\n") && seen[3].contains("If-None-Match: \"1\"\r\n") && seen[4].starts_with("POST"));
@@ -753,7 +806,7 @@ mod tests {
         let page = Url::parse("https://strona.pl/x").unwrap();
         for (allow, ok) in [("", false), ("Access-Control-Allow-Origin: *\r\n", true), ("Access-Control-Allow-Origin: https://strona.pl\r\n", true), ("Access-Control-Allow-Origin: https://inna.pl\r\n", false)] {
             let (port, server) = serve(vec![answer("200 OK", allow, "font")]);
-            let r = Client::default().send(Request { cors: true, ..Request::part(url(port, "/f"), &page) });
+            let r = Client::default().send(Request { cors: true, ..Request::part(url(port, "/f"), &page) }, &Cancel::default());
             assert_eq!(r.is_ok(), ok, "{allow}");
             assert!(server.join().unwrap()[0].contains("Origin: https://strona.pl\r\n"));
         }
@@ -765,6 +818,7 @@ mod tests {
         let br = b"\x1b\x1b\x02\xf8\x05\xbe\xf7\x96\xea\xd5\xac\xfd\x64\x33\x25\x19\x13\xb2\x29\x51\x33\xcd\xbd\xe0\x30\x54\xc8\x6e\x0a\xde\x3f\x34\x4f\x65\x2f\x76\xf5\x50\x09\x2e\x5d".to_vec();
         let raw = |e: &str, body: Vec<u8>| Raw { status: 200, headers: vec![("Content-Encoding".into(), e.into())], body: body.into() };
         let u = Url::parse("https://a.pl/").unwrap();
+        let unpacked = |u: &Url, raw: Raw| Arc::new(Budget::default()).run(true, &Cancel::default(), |s| super::unpacked(u, raw.clone(), s));
         assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body[..], *"Zażółć gęślą jaźń ".repeat(20).as_bytes());
         assert!(unpacked(&u, raw("br", br[..10].to_vec())).is_err());
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());

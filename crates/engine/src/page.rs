@@ -12,7 +12,7 @@ use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::Url;
-use rf_render::{Frame, Glyphs, List, Mark, Motion, Picture, Rect, Scene, View, thumb};
+use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb};
 use rf_text::{Display, Fonts};
 use std::{
     cell::RefCell,
@@ -31,13 +31,6 @@ struct Slot {
     scope: NodeId,
 }
 
-/// Pobrany obraz. Piksele można porzucić i odtworzyć z pliku.
-#[derive(Default)]
-struct Asset {
-    picture: Option<Picture>,
-    source: Arc<[u8]>,
-}
-
 pub struct Page {
     id: u64,
     pub url: Url,
@@ -50,7 +43,11 @@ pub struct Page {
     slots: Vec<Slot>,
     next_slot: u32,
     /// Obrazy po pełnym adresie. Brak wartości oznacza, że jeszcze nie przyszły albo się nie udały.
-    images: HashMap<String, Asset>,
+    images: HashMap<String, Option<Picture>>,
+    /// Czy od ostatniej klatki przyszedł jakiś obraz.
+    arrived: bool,
+    /// Obrazy, które dekoduje tło, i czy któreś miejsce w oknie na nie czeka.
+    decoding: HashMap<*const Photo, bool>,
     /// Pobrane pliki SVG, które czekają na zamianę w sceny.
     sources: Vec<(String, String)>,
     /// Rysunki z elementów `<svg>` strony i rozmiary, dla których powstały.
@@ -130,7 +127,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -292,12 +289,18 @@ impl Page {
             self.dirty |= late;
             return late;
         }
+        if let Done::Decoded(p) = &e.done {
+            // Obraz spoza okna nie zmienia tego, co widać.
+            let shown = self.decoding.remove(&Arc::as_ptr(p)) == Some(true);
+            self.waiting = self.waiting.saturating_sub(shown as usize);
+            return shown;
+        }
         self.waiting = self.waiting.saturating_sub(1);
         match e.done {
             Done::Sheet { slot, url, css } => self.fill(slot, &css, &url, Some(loader)),
-            Done::Image { url, image, source } => {
+            Done::Image { url, image } => {
                 let image = match image {
-                    Some(Raw::Pixels(p)) => Some(Picture::Pixels(p)),
+                    Some(Raw::Photo(p)) => Some(Picture::Photo(p)),
                     Some(Raw::Svg(s)) => {
                         self.sources.push((url, s));
                         self.repaint = true;
@@ -305,7 +308,7 @@ impl Page {
                     }
                     None => None,
                 };
-                self.arrived(url, Asset { picture: image, source });
+                self.arrived(url, image);
             }
             Done::Font { url, data } => {
                 if let Some(f) = &self.fonts {
@@ -313,21 +316,21 @@ impl Page {
                     self.dirty = true;
                 }
             }
-            Done::Document(_) | Done::FontsLate => return false,
+            Done::Document(_) | Done::Decoded(_) | Done::FontsLate => return false,
         }
         true
     }
 
-    fn arrived(&mut self, url: String, asset: Asset) {
-        if let Some(p) = &asset.picture {
+    fn arrived(&mut self, url: String, picture: Option<Picture>) {
+        if let Some(p) = &picture {
             // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
             let real = p.natural().ratio.unwrap_or(f32::NAN);
             for (&n, _) in self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| !((*a / real - 1.0).abs() <= 0.02)) {
                 if n == NodeId::ROOT { self.dirty = true } else { self.stale.push(n) }
             }
-            self.repaint = true;
+            (self.repaint, self.arrived) = (true, true);
         }
-        self.images.insert(url, asset);
+        self.images.insert(url, picture);
     }
 
     /// Czy są już wszystkie style, więc wolno pokazać stronę bez skoku wyglądu.
@@ -339,9 +342,20 @@ impl Page {
         self.waiting > 0
     }
 
-    /// Przestaje czekać na to, co jeszcze nie przyszło.
-    pub fn stop(&mut self) {
+    /// Numer nawigacji, z której powstała strona.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Przestaje czekać na wyniki, które już nie przyjdą. Obrazy powstają odtąd przy rysowaniu.
+    pub fn detach(&mut self) {
         self.waiting = 0;
+        self.decoding.clear();
+    }
+
+    /// Kończy wczytywanie z tym, co już przyszło.
+    pub fn stop(&mut self) {
+        self.detach();
         // Arkusz, którego nie ma, liczy się jak pusty, więc strona pokaże się bez niego.
         for s in &mut self.slots {
             s.sheet.get_or_insert_with(|| Rc::new(Sheet::parse(String::new())));
@@ -407,7 +421,7 @@ impl Page {
     fn recompute(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         for (url, source) in std::mem::take(&mut self.sources) {
             let picture = rf_svg::image(&source, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
-            self.arrived(url, Asset { picture, source: Arc::default() });
+            self.arrived(url, picture);
         }
         let own = self.own(fonts);
         if self.dirty {
@@ -431,7 +445,7 @@ impl Page {
             let u = self.resolve(src)?;
             let key = u.to_string();
             match self.images.get(&key) {
-                Some(p) => p.picture.clone(),
+                Some(p) => p.clone(),
                 None => {
                     wanted.borrow_mut().push((key, u));
                     None
@@ -527,7 +541,7 @@ impl Page {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
             {
-                self.images.insert(key, Asset::default());
+                self.images.insert(key, None);
                 self.waiting += 1;
                 l.push(self.id, &self.url, Job::Image(u));
             }
@@ -568,16 +582,17 @@ impl Page {
     pub fn sleep(&mut self) {
         (self.view, self.cascade, self.dirty) = (None, None, true);
         self.drawings = HashMap::new();
-        self.images.values_mut().filter(|p| !p.source.is_empty()).for_each(|p| p.picture = None);
+        self.photos().for_each(|p| p.trim(None));
         self.marks = Vec::new();
     }
 
-    /// Odtwarza w tle piksele obrazów porzucone przez `sleep`.
-    pub fn wake(&mut self, loader: &Loader) {
-        for (url, p) in self.images.iter().filter(|(_, p)| p.picture.is_none() && !p.source.is_empty()) {
-            self.waiting += 1;
-            loader.push(self.id, &self.url, Job::Decode { url: url.clone(), source: p.source.clone() });
-        }
+    /// Ile bajtów zajmują rozkodowane obrazy.
+    pub fn decoded(&self) -> usize {
+        self.photos().map(|p| p.bytes()).sum()
+    }
+
+    fn photos(&self) -> impl Iterator<Item = &Arc<Photo>> {
+        self.images.values().filter_map(|p| if let Some(Picture::Photo(p)) = p { Some(p) } else { None })
     }
 
     // --- Przewijanie ---
@@ -624,13 +639,17 @@ impl Page {
         self.view.as_ref().map_or(0.0, |v| v.1.height)
     }
 
-    pub fn paint(&self, scale: f32, fonts: &Fonts, glyphs: &mut Glyphs, frame: &mut Frame) {
+    /// Rysuje okno strony. Obrazy z okolicy okna dekoduje na zapas `loader`, a bez niego strona powstaje od razu cała.
+    pub fn paint(&mut self, scale: f32, fonts: &Fonts, glyphs: &mut Glyphs, frame: &mut Frame, loader: Option<&Loader>) {
         let Some((tree, list)) = &self.view else {
             frame.px.clear();
             return frame.px.resize(frame.w * frame.h, 0xFFFF_FFFF);
         };
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
-        rf_render::render(list, tree, fonts, glyphs, View { scroll: self.scroll, scale, marks: &self.marks, caret }, frame);
+        // W trakcie wczytywania obrazy pojawiają się, gdy są gotowe. Potem klatka ma być zawsze pełna.
+        let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
+        let seen = rf_render::render(list, tree, fonts, glyphs, View { scroll: self.scroll, scale, marks: &self.marks, caret, whole }, frame);
+        self.decode(&seen, loader);
         for r in self.bars().into_iter().flatten() {
             let px = |v: f32, max: usize| ((v * scale).round().max(0.0) as usize).min(max);
             for y in px(r.y0, frame.h)..px(r.y1, frame.h) {
@@ -638,6 +657,25 @@ impl Page {
                     // Półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
                     *p = 0xFF00_0000 | ((*p & 0x00FE_FEFE) >> 1) + 0x0040_4040;
                 }
+            }
+        }
+    }
+
+    /// Zamawia piksele obrazów w oknie i tuż obok, a porzuca te daleko od niego.
+    fn decode(&mut self, seen: &[Seen], loader: Option<&Loader>) {
+        let mut levels: HashMap<*const Photo, u32> = HashMap::new();
+        for s in seen {
+            levels.entry(Arc::as_ptr(&s.photo)).and_modify(|l| *l = s.level.min(*l)).or_insert(s.level);
+        }
+        self.photos().for_each(|p| p.trim(levels.get(&Arc::as_ptr(p)).copied()));
+        let Some(loader) = loader else { return };
+        for s in seen.iter().filter(|s| s.zone < 2 && s.photo.find(s.level).is_none()) {
+            let shown = self.decoding.entry(Arc::as_ptr(&s.photo)).or_insert_with(|| {
+                loader.push(self.id, &self.url, Job::Decode(s.photo.clone(), s.level));
+                false
+            });
+            if s.zone == 0 && !std::mem::replace(shown, true) {
+                self.waiting += 1;
             }
         }
     }
@@ -693,7 +731,7 @@ fn refresh(s: &str) -> Option<(f32, &str)> {
 /// Obraz z adresu `data:` wewnątrz pliku SVG. Sam może być plikiem SVG, ale już bez dalszych obrazów.
 fn nested(url: &str, fonts: &Fonts) -> Option<Picture> {
     Some(match embedded(url)? {
-        Raw::Pixels(p) => Picture::Pixels(p),
+        Raw::Photo(p) => Picture::Photo(p),
         Raw::Svg(s) => Picture::Scene(Rc::new(rf_svg::image(&s, fonts, &|_| None)?)),
     })
 }
