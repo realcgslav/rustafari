@@ -115,6 +115,8 @@ struct Plan {
     lanes: Option<usize>,
     /// Miejsce w poziomie: elementy `grid-lanes` w wierszach same wybierają szerokość.
     room: Room,
+    /// Czy siatka biegnie od prawej. Do końca liczymy ją od lewej, a odbija ją dopiero `mirror`.
+    rtl: bool,
 }
 
 /// Dodatkowe marginesy, które elementom podsiatki narzucają jej ramki i odstępy.
@@ -173,8 +175,13 @@ pub(crate) fn in_grid(s: &Style) -> bool {
     [COL, ROW].iter().any(|&a| edges_of(s, a) != (&GridLine::Auto, &GridLine::Auto))
 }
 
-fn sides(e: &Edges, a: usize) -> (f32, f32) {
-    if a == COL { (e.left, e.right) } else { (e.top, e.bottom) }
+/// Krawędzie na początku i na końcu osi siatki o kierunku `rtl`.
+fn ends(e: &Edges, a: usize, rtl: bool) -> (f32, f32) {
+    match (a == COL, rtl) {
+        (true, false) => (e.left, e.right),
+        (true, true) => (e.right, e.left),
+        _ => (e.top, e.bottom),
+    }
 }
 
 fn is_lanes(s: &Style) -> bool {
@@ -224,6 +231,16 @@ fn pick(own: Align, parent: Align) -> Align {
 }
 
 /// Część wolnego miejsca przed elementem. `margins` mówi, które marginesy są automatyczne.
+/// Wyrównanie w poziomie i automatyczne marginesy (początek, koniec), zanim `mirror` odbije siatkę w piśmie od prawej.
+fn before_mirror(rtl: bool, justify: Align, auto: &[bool; 4]) -> (Align, (bool, bool)) {
+    match justify {
+        _ if !rtl => (justify, (auto[3], auto[1])),
+        Align::Left => (Align::End, (auto[1], auto[3])),
+        Align::Right => (Align::Start, (auto[1], auto[3])),
+        _ => (justify, (auto[1], auto[3])),
+    }
+}
+
 fn offset(free: f32, align: Align, margins: (bool, bool)) -> f32 {
     match margins {
         (true, true) => free.max(0.0) / 2.0,
@@ -282,18 +299,25 @@ impl Layout<'_> {
         self.grids.roles.get(&id)?.shared[a].as_ref()
     }
 
-    /// Siatka w elemencie `c`, jej oś leżąca wzdłuż osi `a` otoczenia i czy biegnie ona w przeciwną stronę.
+    /// Siatka w elemencie `c` i jej oś leżąca wzdłuż osi `a` otoczenia.
     /// Różni się od samego `c` tylko wtedy, gdy element ma inny kierunek pisma.
-    fn within(&self, c: Id, a: usize) -> (Id, usize, bool) {
+    fn within(&self, c: Id, a: usize) -> (Id, usize) {
         match self.tree.boxes[c].kind {
-            Kind::Turn(t) => (self.tree.boxes[c].children[0], if t.swap { 1 - a } else { a }, t.flips(a == COL)),
-            _ => (c, a, false),
+            Kind::Turn(t) => (self.tree.boxes[c].children[0], if t.swap { 1 - a } else { a }),
+            _ => (c, a),
         }
+    }
+
+    /// Czy ta oś biegnie w przeciwną stronę niż oś `a` siatki, w której leży `c`. `rtl` to kierunek tej siatki.
+    fn opposed(&self, c: Id, a: usize, rtl: bool) -> bool {
+        let (inner, along) = self.within(c, a);
+        let flips = if let Kind::Turn(t) = self.tree.boxes[c].kind { t.flips(a == COL) } else { false };
+        flips != ((a == COL && rtl) != (along == COL && self.tree.boxes[inner].style.rtl))
     }
 
     /// Ścieżki, które element dostaje w osi `a` od siatki, w której leży.
     fn given(&self, c: Id, a: usize) -> Option<&Shared> {
-        let (g, own, _) = self.within(c, a);
+        let (g, own) = self.within(c, a);
         self.shared(g, own)
     }
 
@@ -325,7 +349,7 @@ impl Layout<'_> {
 
     /// Czy element w osi `a` korzysta ze ścieżek siatki `parent`.
     fn wants_shared(&self, parent_lanes: Option<usize>, c: Id, a: usize) -> bool {
-        let (id, along, _) = self.within(c, a);
+        let (id, along) = self.within(c, a);
         let b = &self.tree.boxes[id];
         let own = if is_lanes(&b.style) { self.lanes_axis(id) } else { None };
         b.kind == Kind::Grid && template(&b.style, along).subgrid && parent_lanes.is_none_or(|g| g == a) && own.is_none_or(|g| g == along)
@@ -368,7 +392,7 @@ impl Layout<'_> {
         let items = self.ordered(id);
         for &c in &items {
             // Role zależą od tej siatki, więc liczymy je od nowa przy każdym rozmieszczeniu.
-            let (inner, along, _) = self.within(c, lanes.map_or(COL, |g| 1 - g));
+            let (inner, along) = self.within(c, lanes.map_or(COL, |g| 1 - g));
             let b = &self.tree.boxes[inner];
             let stacked = lanes.map(|_| along).filter(|&k| b.kind == Kind::Grid && template(&b.style, k).subgrid);
             self.grids.roles.insert(inner, Role { shared: [None, None], stacked });
@@ -383,7 +407,7 @@ impl Layout<'_> {
                         return (Some(0), 1);
                     }
                     let (from, to) = edges_of(st, a);
-                    let (inner, along, _) = self.within(c, a);
+                    let (inner, along) = self.within(c, a);
                     lines[a].place(from, to, if self.wants_shared(lanes, c, a) { named_span(template(&self.tree.boxes[inner].style, along)) } else { 1 })
                 })
             })
@@ -408,7 +432,7 @@ impl Layout<'_> {
             let auto = lanes.is_some_and(|g| want[g].0.is_none());
             for a in [COL, ROW] {
                 if self.wants_shared(lanes, c, a) {
-                    let (inner, along, back) = self.within(c, a);
+                    let ((inner, along), back) = (self.within(c, a), self.opposed(c, a, s.rtl));
                     let st = self.tree.boxes[inner].style.clone();
                     let own = Lines::areas(st.grid_areas.as_deref().unwrap_or_default(), along == COL).0;
                     let parent = (!auto).then_some((&axes[a].lines, cell[a].0 as i32 - axes[a].lead as i32));
@@ -419,7 +443,7 @@ impl Layout<'_> {
             let at = from_fn(|a| if auto && lanes == Some(a) { (0, (cell[a].1 - cell[a].0).min(axes[a].count())) } else { (axes[a].line(cell[a].0), axes[a].line(cell[a].1)) });
             out.push(Placed { id: c, at, auto });
         }
-        Plan { items: out, axes, lanes, room: size[COL].map_or(Room::Max, Room::Px) }
+        Plan { items: out, axes, lanes, rtl: s.rtl, room: size[COL].map_or(Room::Max, Room::Px) }
     }
 
     // --- Wkłady elementów ---
@@ -554,7 +578,7 @@ impl Layout<'_> {
         if auto[if a == COL { 3 } else { 0 }] || auto[if a == COL { 1 } else { 2 }] || matches!(length, Size::Len(l) if l.has_percent()) {
             return None;
         }
-        let (inner, along, back) = self.within(id, a);
+        let ((inner, along), back) = (self.within(id, a), self.opposed(id, a, grid.rtl));
         let line = if along == COL {
             None
         } else if last {
@@ -564,7 +588,7 @@ impl Layout<'_> {
         };
         // Przed policzeniem kolumn pudełko nie ma jeszcze ustawionych krawędzi.
         let (border, padding, margin) = if a == COL { self.edges(id, 0.0) } else { (b.border, b.padding, b.margin) };
-        let edges = [margin, border, padding].map(|e| sides(&e, a));
+        let edges = [margin, border, padding].map(|e| ends(&e, a, grid.rtl));
         let size = size - edges[0].0 - edges[0].1;
         // Linia elementu, którego bloki biegną przeciwnie, liczy się od drugiej krawędzi.
         let far = last != (back && line.is_some());
@@ -572,6 +596,7 @@ impl Layout<'_> {
         let v = match line {
             Some(v) if inner != id => near(edges[1]) + near(edges[2]) + v,
             Some(v) => v,
+            None if a == COL && grid.rtl => size - under_edge(grid, false, size),
             None => under_edge(grid, a == ROW, size),
         };
         let margin = if far { edges[0].1 } else { edges[0].0 };
@@ -629,9 +654,9 @@ impl Layout<'_> {
     #[allow(clippy::too_many_arguments)]
     fn nested(&mut self, id: Id, grid: &Style, plan: &Plan, a: usize, (width, row): (f32, Option<f32>), frame: Frame, tracks: &[Track], base: Option<f32>) -> Vec<Raw> {
         self.set_edges(id, width);
-        let (own, along, back) = self.within(id, a);
+        let ((own, along), back) = (self.within(id, a), self.opposed(id, a, grid.rtl));
         let b = &self.tree.boxes[id];
-        let rim = |a: usize| [&b.margin, &b.border, &b.padding].map(|e| sides(e, a)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
+        let rim = |a: usize| [&b.margin, &b.border, &b.padding].map(|e| ends(e, a, grid.rtl)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
         let ((start, end), inline, across) = (rim(a), rim(COL), rim(ROW));
         let (sub, cols) = if along == ROW {
             let justify = pick(b.style.justify_self, grid.justify_items);
@@ -747,14 +772,14 @@ impl Layout<'_> {
     }
 
     fn share_one(&mut self, p: &Placed, plan: &Plan, a: usize, tracks: &[(f32, f32)], cols: &[(f32, f32)]) {
-        let (inner, along, back) = self.within(p.id, a);
+        let ((inner, along), back) = (self.within(p.id, a), self.opposed(p.id, a, plan.rtl));
         if self.shared(inner, along).is_none() {
             return;
         }
         self.set_edges(p.id, area(cols, p.at[COL]).1);
         let half = (self.grid_gap(inner, along, None) - plan.axes[a].gap) / 2.0;
         let b = &self.tree.boxes[p.id];
-        let rim = [&b.margin, &b.border, &b.padding].map(|e| sides(e, a)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
+        let rim = [&b.margin, &b.border, &b.padding].map(|e| ends(e, a, plan.rtl)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
         let (from, to) = p.at[a];
         let origin = area(tracks, p.at[a]).0 + rim.0;
         let mut own: Tracked = (from..to.min(tracks.len()))
@@ -848,6 +873,7 @@ impl Layout<'_> {
             let (y, h) = area(&rows, p.at[ROW]);
             self.place_item(id, p.id, (x, y, w, h), off);
         }
+        self.mirror(id, &plan, off.0, width);
         self.anchor_absolute(id, &plan, [&cols, &rows], off, (width, content_h));
         self.grid_baseline(id, &plan);
         content_h
@@ -888,12 +914,23 @@ impl Layout<'_> {
         }
     }
 
+    /// Pismo od prawej odbija gotową siatkę w poziomie.
+    fn mirror(&mut self, id: Id, plan: &Plan, off: f32, width: f32) {
+        if self.tree.boxes[id].style.rtl {
+            for p in &plan.items {
+                let b = &mut self.tree.boxes[p.id];
+                b.x = 2.0 * off + width - (b.x - b.margin.left) - b.w - b.margin.h() + b.margin.left;
+            }
+        }
+    }
+
     /// Ostateczny układ elementu w jego obszarze.
     fn place_item(&mut self, grid: Id, id: Id, (x, y, w, h): (f32, f32, f32, f32), off: (f32, f32)) {
         let s = self.tree.boxes[grid].style.clone();
         let st = self.tree.boxes[id].style.clone();
         let auto = auto_margins(&st);
         let (justify, align) = (pick(st.justify_self, s.justify_items), pick(st.align_self, s.align_items));
+        let (justify, sides) = before_mirror(s.rtl, justify, &auto);
         self.set_edges(id, w);
         if self.tree.boxes[id].kind == Kind::Replaced {
             self.lay_replaced(id, w, Some(h), (justify == Align::Stretch, align == Align::Stretch));
@@ -910,7 +947,7 @@ impl Layout<'_> {
         }
         let ((justify, dx), (align, dy)) = (self.on_baseline(id, COL, justify), self.on_baseline(id, ROW, align));
         let b = &mut self.tree.boxes[id];
-        b.x = off.0 + x + b.margin.left + offset(w - b.w - b.margin.h(), justify, (auto[3], auto[1])) + dx;
+        b.x = off.0 + x + b.margin.left + offset(w - b.w - b.margin.h(), justify, sides) + dx;
         b.y = off.1 + y + b.margin.top + offset(h - b.h - b.margin.v(), align, (auto[0], auto[2])) + dy;
     }
 
@@ -920,6 +957,7 @@ impl Layout<'_> {
         // Przy odwróconym układaniu miejsce bez krawędzi jest po stronie, od której zaczynają się elementy.
         let flip = |a: usize, align: Align| {
             let back = plan.lanes.is_some_and(|g| if g == a { s.grid_lanes.track_reverse } else { s.grid_lanes.fill_reverse });
+            let back = back != (a == COL && s.rtl && !matches!(align, Align::Left | Align::Right));
             match align {
                 Align::Normal | Align::Stretch if back => Align::End,
                 _ if back => lanes::mirrored(align),
@@ -939,7 +977,9 @@ impl Layout<'_> {
                 let to = line(to).filter(|_| !t.is_empty()).map(|i| edge + if i == 0 { t[0].0 } else { end(i.min(t.len()) - 1) });
                 (from, to)
             };
-            (side(COL), side(ROW))
+            let (l, r) = side(COL);
+            let far = |v: f32| 2.0 * off.0 + size.0 - v;
+            (if s.rtl { (r.map(far), l.map(far)) } else { (l, r) }, side(ROW))
         };
         for c in self.tree.boxes[id].children.clone() {
             if !self.tree.is_out_of_flow(c) {
@@ -949,7 +989,7 @@ impl Layout<'_> {
             let align = (flip(COL, pick(st.justify_self, s.justify_items)), flip(ROW, pick(st.align_self, s.align_items)));
             self.anchor(c, sides(&st), (off.0, off.1, size.0, size.1), align);
         }
-        if s.position == Position::Static && s.transform.is_none() {
+        if !s.anchors() {
             return;
         }
         // Linie siatki dotyczą też dalszych potomków, jeśli to ona jest ich punktem odniesienia.
@@ -957,12 +997,12 @@ impl Layout<'_> {
         let mut rest: Vec<Id> = self.tree.boxes[id].children.clone();
         while let Some(c) = rest.pop() {
             let b = &self.tree.boxes[c];
-            if b.style.position == Position::Static && b.style.transform.is_none() {
+            if !b.style.anchors() {
                 rest.extend(&b.children);
             }
             for &c in &b.children {
                 let st = &self.tree.boxes[c].style;
-                if b.style.position == Position::Static && b.style.transform.is_none() && st.position == Position::Absolute && in_grid(st) {
+                if !b.style.anchors() && st.position == Position::Absolute && in_grid(st) {
                     let ((l, r), (t, b)) = sides(st);
                     let (x, y) = (|v: Option<f32>| v.map(|v| v - border.left), |v: Option<f32>| v.map(|v| v - border.top));
                     self.grids.areas.insert(c, ((x(l), x(r)), (y(t), y(b))));

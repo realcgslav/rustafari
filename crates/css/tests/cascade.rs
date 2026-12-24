@@ -1,7 +1,7 @@
 use rf_css::{
     Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
-    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, Size, Track},
+    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, Repeat, Size, Track},
 };
 use rf_dom::{Document, NodeId};
 use std::{cell::RefCell, rc::Rc};
@@ -173,7 +173,7 @@ fn skroty() {
     assert_eq!((s.italic, s.font_weight, s.font_size, s.line_height_px(0.0)), (true, 700, 20.0, 40.0));
     assert_eq!(s.font_family.as_deref().unwrap().iter().map(|f| &**f).collect::<Vec<_>>(), ["A B", "Foo Bar", "serif"]);
     assert_eq!(s.bg_color, Paint::Color(RED));
-    assert_eq!(s.bg_image.as_deref().unwrap()[0], Image::Url("a.png".into()));
+    assert_eq!(s.rare.bg_image.as_deref().unwrap()[0], Image::Url("a.png".into()));
 
     let s = style("<p id=t>", "p{grid-template-columns:[a] 1fr repeat(2,minmax(10px,2fr)) [b];grid-area:2/span 3;place-items:center end}");
     let parts = &s.grid_columns.parts;
@@ -183,7 +183,7 @@ fn skroty() {
     assert_eq!((s.align_items, s.justify_items), (Align::Center, Align::End));
 
     let s = style("<p id=t>", "p{background:linear-gradient(to right,red 10%,rgb(0 0 0/.5) 50% 60%)} p{outline:thin dotted}");
-    let Image::Gradient(g) = &s.bg_image.as_deref().unwrap()[0] else { panic!() };
+    let Image::Gradient(g) = &s.rare.bg_image.as_deref().unwrap()[0] else { panic!() };
     assert_eq!((g.stops.len(), s.outline_width, s.outline_style), (3, 1.0, BorderStyle::Dotted));
 }
 
@@ -260,7 +260,7 @@ fn svg_i_maski() {
     let s = style("<i id=t>", "i { -webkit-mask: url(a.svg) center / contain no-repeat, linear-gradient(#000 0 0) content-box exclude }");
     let r = &s.rare;
     assert_eq!(r.mask_image.as_ref().unwrap()[0], Image::Url("a.svg".into()));
-    assert_eq!((r.mask_size.as_ref().unwrap()[0].clone(), r.mask_repeat.as_ref().unwrap()[0]), (BgSize::Contain, (false, false)));
+    assert_eq!((r.mask_size.as_ref().unwrap()[0].clone(), r.mask_repeat.as_ref().unwrap()[0]), (BgSize::Contain, (Repeat::No, Repeat::No)));
     assert_eq!((r.mask_clip.as_ref().unwrap()[1], r.mask_composite.as_ref().unwrap()[1]), (BgBox::Content, Composite::Exclude));
     let s = style("<i id=t>", "i { mask-image: url(b.svg); mask-size: 1em } #t { mask: none; fill: red; fill: initial }");
     assert_eq!(s.rare, Rc::default(), "powrót do wartości początkowych");
@@ -354,7 +354,7 @@ fn jednostki_z_fontu() {
     c.measure = Some(Rc::new(move |s: &Style| {
         let em = s.font_size;
         log.borrow_mut().push(em);
-        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em }
+        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em, lh: em * 1.5 }
     }));
     c.forget();
     let div = doc.parent(t).unwrap();
@@ -370,6 +370,134 @@ fn jednostki_z_fontu() {
     assert_eq!(*measured.borrow(), [20.0, 20.0, 16.0, 20.0], "po jednym pomiarze dla fontu i dla reszty");
     // Bez dostępu do fontów liczą się typowe proporcje.
     near(px(&style("<p id=t>x</p>", "p{font-size:20px;width:3ch}").width), 30.0);
+}
+
+#[test]
+fn kolejnosc_wartosci_zaleznych() {
+    // Kolor, `color-scheme` i `line-height` działają w innych właściwościach bez względu na kolejność w regule.
+    let s = style("<p id=t>", "p { background-color: color-mix(in srgb, currentColor, white); height: 2lh; line-height: 30px; color: #000 }");
+    assert_eq!(s.bg_color, Paint::Color(Color::rgb(128, 128, 128)));
+    let s = style("<p id=t>", "p { background-color: light-dark(#fff, #123); color-scheme: dark }");
+    assert_eq!(s.bg_color, Paint::Color(Color::rgb(0x11, 0x22, 0x33)));
+}
+
+#[test]
+fn gradienty() {
+    let stops = |v: &str| {
+        let s = style("<p id=t>", &format!("p{{color:#f00;background:linear-gradient({v})}}"));
+        let Some([Image::Gradient(g)]) = s.rare.bg_image.as_deref() else { panic!("{v}") };
+        g.stops.iter().map(|s| s.0).collect::<Vec<_>>()
+    };
+    assert_eq!(stops("currentcolor,#00f")[0], Some(Paint::Current));
+    // Pełne koło barw, także między takimi samymi kolorami.
+    let wheel = stops("in hsl longer hue,red,red");
+    assert_eq!((wheel.len(), wheel[24]), (73, Some(Paint::Color(Color { r: 0, g: 255, b: 0, a: 255 }))));
+    let stops = |css: &str| {
+        let s = style("<p id=t>", &format!("p {{ background-image: {css} }}"));
+        match s.rare.bg_image.as_ref().map(|l| &l[0]) {
+            Some(rf_css::style::Image::Gradient(g)) => g.stops.len(),
+            _ => 0,
+        }
+    };
+    assert_eq!(stops("linear-gradient(red, blue)"), 2);
+    assert_eq!(stops("linear-gradient(red, 20%, blue)"), 3);
+    // Mieszanie w innej przestrzeni przybliżają punkty pośrednie.
+    assert!(stops("linear-gradient(to right in oklch longer hue, red, blue)") > 10);
+    assert!(stops("linear-gradient(oklch(.7 .2 30), blue)") > 10);
+    for bad in ["linear-gradient(red, 20%)", "linear-gradient(20%, red)", "linear-gradient(to, red, blue)", "linear-gradient(in nic, red, blue)"] {
+        assert_eq!(stops(bad), 0, "{bad}");
+    }
+}
+
+#[test]
+fn zapytania_o_kontener() {
+    use rf_css::Container;
+    let css = ".c { container: karta / inline-size } p { color: #f00; width: 50cqw }
+        @container (min-width: 300px) { p { color: #0f0 } }
+        @container inny (min-width: 1px) { p { color: #00f } }
+        @container karta (width < 100px) or (width > 390px) { p { height: 7px } }
+        @container style(--t: a) { p { opacity: .5 } }";
+    let (_, mut c, doc, t) = style_in("<div class=c style='--t:a'><p id=t>", &[css]);
+    let div = doc.parent(t).unwrap();
+    let chain: Vec<NodeId> = [doc.parent(doc.parent(div).unwrap()).unwrap(), doc.parent(div).unwrap(), div, t].into();
+    let mut at = |w: f32| {
+        let run = |c: &mut Cascade| chain.iter().fold(Vec::<Rc<Style>>::new(), |mut v, &n| {
+            v.push(c.style(&doc, n, v.last(), &State::default()));
+            v
+        });
+        let styles = run(&mut c);
+        c.containers.insert(div, Container { size: (w, 10.0), style: styles[2].clone() });
+        c.forget();
+        run(&mut c).pop().unwrap()
+    };
+    let s = at(400.0);
+    assert_eq!((s.color, px(&s.width), px(&s.height), s.opacity), (LIME, 200.0, 7.0, 0.5));
+    let s = at(200.0);
+    assert_eq!((s.color, px(&s.width), &s.height), (RED, 100.0, &Size::Auto));
+}
+
+#[test]
+fn zarejestrowane_zmienne() {
+    let css = "@property --a { syntax: '<color>'; inherits: false; initial-value: #0f0 }
+        @property --b { syntax: '*'; inherits: true; initial-value: 5px }
+        div { --a: #f00; --b: 6px } p { color: var(--a); width: var(--b) }";
+    let s = style("<div><p id=t>", css);
+    assert_eq!((s.color, px(&s.width)), (LIME, 6.0));
+    assert_eq!(px(&style("<p id=t>", css).width), 5.0);
+    assert_eq!(style("<p id=t style='--a: #f00'>", css).color, RED);
+}
+
+#[test]
+fn zasieg_scope() {
+    let css = "@scope (.a) to (.b) { p { color: #0f0 } :scope { width: 5px } }";
+    assert_eq!(style("<div class=a><p id=t>", css).color, LIME);
+    assert_eq!(style("<div class=a><div class=b><p id=t>", css).color, Color::BLACK);
+    assert_eq!(style("<p id=t>", css).color, Color::BLACK);
+    assert_eq!(px(&style("<div class=a id=t>", css).width), 5.0);
+}
+
+#[test]
+fn liczenie_wybranego_rodzenstwa() {
+    let css = ":nth-child(2 of .q) { color: #0f0 }";
+    assert_eq!(style("<i class=q>1</i><i>2</i><i class=q id=t>", css).color, LIME);
+    assert_eq!(style("<i class=q>1</i><i id=t>2</i><i class=q>", css).color, Color::BLACK);
+}
+
+#[test]
+fn import_z_warstwa() {
+    let s = Sheet::parse("@layer a, b; @import url(x.css) layer(a) supports(display: grid) (min-width: 1px); @import 'y.css';".into());
+    assert_eq!(s.imports[0].0, "x.css");
+    assert_eq!(s.imports[0].1, "@layer a,b;@layer a{@supports (display: grid){@media (min-width: 1px){");
+}
+
+#[test]
+fn prefiksy_mozilli_sa_nieznane() {
+    let css = "@supports (-moz-appearance: none) { p { color: #f00 } } @supports font-format(woff2) { p { width: 1px } }";
+    let s = style("<p id=t>", css);
+    assert_eq!((s.color, px(&s.width)), (Color::BLACK, 1.0));
+}
+
+#[test]
+fn efekty_i_ksztalty() {
+    use rf_css::style::{ClipPath, Figure, Filter};
+    let r = |css: &str| style("<p id=t>", &format!("p {{ {css} }}")).rare.clone();
+    // Odcięcie wnętrza nie działa na wiersz tabeli ani na tekst.
+    assert!(r("contain: layout").contain.layout && !r("contain: layout; display: table-row").contain.layout && !r("contain: paint; display: inline").contain.paint);
+    // Sąsiednie zmiany kolorów łączą się w jedną macierz.
+    assert_eq!(r("filter: grayscale(1) invert(1) blur(2px)").filter.as_ref().unwrap().len(), 2);
+    assert!(r("filter: blur(-1px)").filter.is_none() && r("filter: nic(1)").filter.is_none());
+    let shape = |css: &str| match r(css).clip_path.as_deref() {
+        Some(ClipPath::Shape(f, _)) => f.clone(),
+        _ => None,
+    };
+    assert_eq!(shape("clip-path: xywh(10px 20px 30px 40px)"), shape("clip-path: rect(20px 40px 60px 10px)"));
+    assert!(matches!(shape("clip-path: polygon(evenodd, 0 0, 1px 1px)"), Some(Figure::Polygon { even_odd: true, .. })));
+    assert!(r("clip-path: polygon(0 0, 1px)").clip_path.is_none());
+    let b = r("border-image: url(a.png) 30% fill / 2 / 5px round").border_image.clone().unwrap();
+    assert!(b.fill && b.slice[0] == Len::pct(0.3));
+    assert!(matches!(r("filter: hue-rotate(90deg)").filter.as_deref(), Some([Filter::Matrix(_)])));
+    // Skrót `border` zeruje obraz ramki.
+    assert!(r("border-image: url(a.png) 1; border: 1px solid").border_image.is_none());
 }
 
 /// Styl elementu o identyfikatorze `t` w dokumencie z cieniami. `lime` oznacza, że wygrała właściwa reguła.
@@ -419,4 +547,108 @@ fn style_w_cieniu() {
     for (i, (page, inside, light, shadow)) in cases.into_iter().enumerate() {
         assert_eq!(color(page, inside, light, shadow), LIME, "przypadek {i}");
     }
+}
+
+#[test]
+fn linie_i_zawijanie_tekstu() {
+    use rf_css::style::{LineStyle, Thickness, WhiteSpace, WrapStyle};
+    let s = style("<p id=t>", "p { font-size: 20px; text-decoration: wavy underline .1em #f00; text-underline-offset: 25% }");
+    assert_eq!((s.decoration_style, s.decoration_thickness, s.rare.underline_offset), (LineStyle::Wavy, Thickness::Px(2.0), Some(5.0)));
+    let s = style("<div><p id=t>", "div { text-wrap: nowrap balance } p { text-wrap-mode: wrap }");
+    assert_eq!((s.white_space, s.rare.wrap_style), (WhiteSpace::Normal, WrapStyle::Balance));
+    // Po tym Tailwind poznaje stare Safari i włącza zapasowe style.
+    let s = style("<p id=t>", "@supports (-webkit-hyphens: none) { p { color: #f00 } }");
+    assert_eq!(s.color, Color::BLACK);
+}
+
+#[test]
+fn zmienne_z_bledami() {
+    let green = |css: &str| assert_eq!(style("<p id=t>", css).color, Color::rgb(0, 128, 0), "{css}");
+    // Błędne odwołanie unieważnia deklarację już przy czytaniu arkusza.
+    green("p { --a: green; --a: var(--b,!); color: var(--a) }");
+    green("p { color: green; color: var(--a) !important !important }");
+    green("p { --\\61: green; color: VAR( --a ) }");
+    green("p { --w-1\\/2: green; color: var(--w-1\\/2) }");
+    // Zmiennej z cyklu nie ratuje jej własna wartość zapasowa.
+    green("p { --a: var(--a, red); color: var(--a, green) }");
+    green("p { --a: var(--b, red); --b: var(--a, red); color: var(--b, green) }");
+    // Słowo kluczowe z wartości zapasowej działa jak wpisane wprost.
+    assert_eq!(style("<div style='color:red'><p id=t>", "p { color: var(--x, initial) }").color, Color::BLACK);
+    assert!(supports("(color: var(--a)) and (not (color: var(--a,;)))") && !supports("(--: a)"));
+}
+
+#[test]
+fn cofanie_warstwy() {
+    let green = |css: &str| assert_eq!(style("<p id=t>", css).color, Color::rgb(0, 128, 0), "{css}");
+    green("@layer { p { color: green } } @layer { p { color: red; color: revert-layer } }");
+    green("@layer { p { color: green } } p { color: red } p { all: revert-layer }");
+    green("@layer { p { --a: green } } p { --a: red; --a: revert-layer; color: var(--a) }");
+    green("@layer a { p { color: green } } @layer b { p { color: red; color: revert-layer } } @layer c { p { color: blue; color: revert-layer } }");
+}
+
+#[test]
+fn selektory_szczegolne() {
+    let hit = |html: &str, sel: &str| style(html, &format!("{sel} {{ z-index: 7 }}")).z_index == Some(7);
+    assert!(hit("<div lang=fr-Latn-FR><p id=t>", ":lang('*-FR')") && hit("<p id=t lang=fr-CH>", ":lang(de, fr)"));
+    assert!(!hit("<p id=t lang=fr-x-foobar>", ":lang('fr-foobar')") && !hit("<p id=t lang=0>", ":lang(0)"));
+    assert!(hit("<div></div><p id=t class=a>", "p:nth-child(1 of.a)") && !hit("<p id=t>", "p:nth-child(1 n)"));
+    assert!(hit("<details open id=t>", ":open") && hit("<input id=t>", ":optional:read-write") && hit("<p id=t>", ":read-only"));
+    assert!(hit("<p id=t data-x>", "[ |data-x ]"));
+    // W argumencie pseudoklasy nie ma domyślnego `&`, a pseudoelement nie jest elementem.
+    assert!(!hit("<p id=t class='a b'>", ".a { &:not(.b) { z-index: 7 } } .c"));
+    assert!(!hit("<p><b id=t>", "p::before { & b { z-index: 7 } } .c"));
+}
+
+#[test]
+fn wybor_z_image_set() {
+    let url = |v: &str| match style("<p id=t>", &format!("p {{ background-image: {v} }}")).rare.bg_image.as_deref() {
+        Some([Image::Url(u)]) => u.to_string(),
+        i => format!("{i:?}"),
+    };
+    assert_eq!(url("image-set(url(b) 2x, 'a' 1x)"), "a");
+    assert_eq!(url("image-set('a' 0.5x, 'b' 192dpi)"), "b");
+    assert_eq!(url("image-set('a' type('image/avif'), 'b' type('image/png'))"), "b");
+}
+
+#[test]
+fn koniec_animacji() {
+    let see = |css: &str| {
+        let frames = "@keyframes on { 0% { opacity: 0 } 50% { opacity: .2 } 100% { opacity: 1; color: lime } } #t { opacity: .5; color: red }";
+        let s = style("<p id=t>x", &format!("{frames} :root {{ --a: on 1s forwards }} #t {{ {css} }}"));
+        (s.opacity, s.color == LIME)
+    };
+    assert_eq!(see("animation: on 1s"), (0.5, false));
+    for css in ["animation: on 1s ease-in .2s both", "animation: var(--a)", "animation-name: on; animation-fill-mode: forwards", "-webkit-animation: 1s on forwards"] {
+        assert_eq!(see(css), (1.0, true), "{css}");
+    }
+    assert_eq!(see("animation: on 1s reverse forwards"), (0.0, false));
+    assert_eq!(see("animation: on 1s 2 alternate forwards"), (0.0, false));
+    assert_eq!(see("animation: on 1s infinite both"), (0.5, false));
+    assert_eq!(see("animation: on linear both; animation-timeline: scroll()"), (0.0, false));
+    assert_eq!(see("animation: on 1s forwards; opacity: .7 !important"), (0.7, true));
+    assert_eq!(see("animation: none 1s forwards"), (0.5, false));
+}
+
+#[test]
+fn znaczniki_list() {
+    let s = style("<ul><li id=t>x", "ul { list-style: '→ ' inside } li { color: red }");
+    assert_eq!((s.rare.list_text.as_deref(), s.list_inside), (Some("→ "), true));
+    assert_eq!(style("<ul><li id=t>x", "ul { list-style: '→ ' } li { list-style-type: square }").rare.list_text, None);
+}
+
+#[test]
+fn pozycje() {
+    let of = |v: &str| style("<p id=t>", &format!("p{{object-position:1px 2px;object-position:{v}}}")).object_position.clone();
+    let (px, pct) = (Len::px, Len::pct);
+    assert_eq!(of("top left"), (pct(0.0), pct(0.0)));
+    assert_eq!(of("center left"), (pct(0.0), pct(0.5)));
+    assert_eq!(of("bottom"), (pct(0.5), pct(1.0)));
+    assert_eq!(of("5px"), (px(5.0), pct(0.5)));
+    assert_eq!(of("top 4px left 3px"), (px(3.0), px(4.0)));
+    // Druga oś dwa razy, zła kolejność albo za dużo członów unieważnia deklarację.
+    for bad in ["top 10px", "10px left", "top top", "left right", "1px 2px 3px"] {
+        assert_eq!(of(bad), (px(1.0), px(2.0)), "{bad}");
+    }
+    // Trzeci człon punktu odniesienia to głębokość.
+    assert_eq!(style("<p id=t>", "p{transform-origin:10px 20px 5px}").transform_origin, Some((px(10.0), px(20.0))));
 }

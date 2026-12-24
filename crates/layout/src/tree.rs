@@ -4,7 +4,7 @@ use crate::turn::Turn;
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
-    style::{BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
+    style::{Blend, BorderStyle, Content, Display, Float, Image, ListStyle, Position, Size, WhiteSpace},
 };
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use std::{collections::HashMap, rc::Rc};
@@ -65,6 +65,36 @@ pub enum Widget {
     /// Zestaw pól, którego górną ramkę przerywa `Legend`.
     Fieldset,
     Legend,
+    /// Punktor w treści (`list-style-position: inside`).
+    Symbol(ListStyle),
+}
+
+/// Znacznik punktu listy z własnym stylem (`::marker`).
+#[derive(Clone, Debug)]
+pub struct Marker {
+    pub style: Rc<Style>,
+    pub mark: Mark,
+    /// O ile elementy pływające odsuwają pierwszy wiersz.
+    pub shift: f32,
+}
+
+impl PartialEq for Marker {
+    /// Przesunięcie wynika z układu, więc nie rozróżnia znaczników.
+    fn eq(&self, o: &Marker) -> bool {
+        self.mark == o.mark && self.style == o.style
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mark {
+    Text(Rc<str>),
+    /// Punktor rysowany jako kształt, a nie litera.
+    Symbol(ListStyle),
+    Image(Rc<str>, (f32, f32)),
+}
+
+fn is_symbol(k: ListStyle) -> bool {
+    matches!(k, ListStyle::Disc | ListStyle::Circle | ListStyle::Square | ListStyle::Open | ListStyle::Closed)
 }
 
 /// Krawędzie w kolejności: góra, prawo, dół, lewo.
@@ -103,7 +133,7 @@ pub struct Box {
     /// Linia bazowa pierwszego wiersza względem góry pudełka.
     pub baseline: Option<f32>,
     /// Punktor lub numer poza treścią `<li>`.
-    pub marker: Option<Rc<str>>,
+    pub marker: Option<std::boxed::Box<Marker>>,
     pub widget: Widget,
     /// Naturalny rozmiar treści: obrazu albo pola formularza.
     pub natural: Option<(f32, f32)>,
@@ -160,6 +190,8 @@ pub struct Tree {
     /// Linie tabel z `border-collapse`.
     pub rules: HashMap<Id, Vec<Rule>>,
     pub root: Id,
+    /// Rozmiar okna, dla którego powstał układ.
+    pub viewport: (f32, f32),
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
@@ -240,7 +272,8 @@ impl Natural {
 }
 
 /// Rozmiar treści zewnętrznej, np. pobranego obrazu.
-pub type NaturalOf<'a> = &'a dyn Fn(NodeId) -> Option<Natural>;
+/// Dostaje element i adres obrazu z `content`, a bez adresu chodzi o obraz samego elementu.
+pub type NaturalOf<'a> = &'a dyn Fn(NodeId, Option<&str>) -> Option<Natural>;
 
 pub struct Builder<'a> {
     pub doc: &'a Document,
@@ -255,6 +288,14 @@ pub struct Builder<'a> {
     level: usize,
     /// Czy wynik zależy od liczników, które mogły zacząć się przed budowanym elementem.
     outside: bool,
+    /// Elementy śródliniowe zamienione na bloki, bo mają bloki w środku.
+    split: Vec<Id>,
+    /// Czy budowany element jest dzieckiem kontenera flex lub grid, a więc blokiem.
+    item: bool,
+}
+
+fn lays_items(s: &Style) -> bool {
+    matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes)
 }
 
 struct Counter {
@@ -275,7 +316,7 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), vertical: tree.vertical, quotes: 0, counters: Vec::new(), level: 0, outside: false };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), vertical: tree.vertical, quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
@@ -327,6 +368,11 @@ impl Builder<'_> {
     fn children_of(&mut self, n: NodeId, style: &Rc<Style>) -> Vec<Id> {
         let mut out = Vec::new();
         self.level += 1;
+        let item = self.item;
+        // `display: contents` nie ma pudełka, więc jego dzieci należą do wyższego kontenera.
+        if style.display != Display::Contents {
+            self.item = lays_items(style);
+        }
         self.pseudo(n, Pseudo::Before, style, &mut out);
         if self.doc.control(n) == Some(Control::File)
             && let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FileButton, style, self.state).filter(|s| s.display != Display::None)
@@ -361,6 +407,7 @@ impl Builder<'_> {
         // Licznik działa u rodzeństwa i potomków, więc kończy się razem z listą dzieci.
         self.counters.retain(|c| c.level < self.level);
         self.level -= 1;
+        self.item = item;
         out
     }
 
@@ -391,22 +438,55 @@ impl Builder<'_> {
         Some((text, hint))
     }
 
+    /// Pudełko obrazu. Bez znanych wymiarów ma rozmiar `default`.
+    fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>, default: (f32, f32)) -> Id {
+        let id = self.push(node, style, Kind::Replaced, vec![]);
+        self.boxes[id].natural = Some(match natural {
+            // Znane są same proporcje: szerokość wynika z miejsca, a wysokość z niej.
+            Some(Natural { w: None, h: None, ratio: Some(r) }) => {
+                let style = Rc::make_mut(&mut self.boxes[id].style);
+                style.aspect_ratio = style.aspect_ratio.or(Some(r));
+                (0.0, 0.0)
+            }
+            Some(n) => n.within((300.0, 150.0)),
+            None => default,
+        });
+        id
+    }
+
     fn pseudo(&mut self, n: NodeId, which: Pseudo, own: &Rc<Style>, out: &mut Vec<Id>) {
         let Some(style) = self.cascade.pseudo(self.doc, n, which, own, self.state) else { return };
-        let Some(content) = style.content.clone().filter(|_| style.display != Display::None) else { return };
+        let Some(content) = style.content.clone().filter(|c| style.display != Display::None && **c != [Content::None]) else { return };
         self.count(None, &style);
+        let mut children = Vec::new();
+        for m in self.generated(n, &style, &content) {
+            children.push(match m {
+                Mark::Image(u, _) => {
+                    let own = Style { content: Some([Content::Url(u.clone())].into()), ..Style::anonymous(&style, Display::Inline) };
+                    self.image(None, Rc::new(own), (self.natural)(n, Some(&u)), (0.0, 0.0))
+                }
+                Mark::Text(t) => self.text(None, &style, &t),
+                Mark::Symbol(_) => continue,
+            });
+        }
+        self.container(None, style, children, out);
+    }
+
+    /// Wartość `content`: teksty z policzonymi licznikami i cudzysłowami oraz obrazy między nimi.
+    fn generated(&mut self, n: NodeId, style: &Style, content: &[Content]) -> Vec<Mark> {
         let mut text = String::new();
+        let mut out = Vec::new();
         for c in content.iter() {
             match c {
                 Content::Text(t) => text += t,
                 Content::Attr(a) => text += self.doc.attr(n, a).unwrap_or_default(),
                 Content::OpenQuote => {
-                    text += &self.quote(n, &style, true);
+                    text += &self.quote(n, style, true);
                     self.quotes += 1;
                 }
                 Content::CloseQuote if self.quotes > 0 => {
                     self.quotes -= 1;
-                    text += &self.quote(n, &style, false);
+                    text += &self.quote(n, style, false);
                 }
                 Content::CloseQuote => {}
                 Content::SkipQuote { open } => self.quotes = if *open { self.quotes + 1 } else { self.quotes.saturating_sub(1) },
@@ -418,11 +498,19 @@ impl Builder<'_> {
                     }
                     text += &separator.as_ref().map_or_else(|| values.last().cloned().unwrap(), |s| values.join(s));
                 }
-                Content::Url(_) => {}
+                Content::Url(u) => {
+                    if !text.is_empty() {
+                        out.push(Mark::Text(std::mem::take(&mut text).into()));
+                    }
+                    out.push(Mark::Image(u.clone(), (0.0, 0.0)));
+                }
+                Content::None => {}
             }
         }
-        let children = if text.is_empty() { vec![] } else { vec![self.text(None, &style, &text)] };
-        self.container(None, style, children, out);
+        if !text.is_empty() {
+            out.push(Mark::Text(text.into()));
+        }
+        out
     }
 
     fn element(&mut self, n: NodeId, style: Rc<Style>, out: &mut Vec<Id>) {
@@ -430,6 +518,7 @@ impl Builder<'_> {
         if style.display == Display::None {
             return;
         }
+        let style = if self.item && style.display == Display::Inline { with_display(&style, Display::Block) } else { style };
         self.count(Some(n), &style);
         if d.is_html(n, "br") {
             out.push(self.push(Some(n), style, Kind::Break, vec![]));
@@ -437,8 +526,15 @@ impl Builder<'_> {
         }
         let tag = if d.ns(n) == Some(Ns::Html) { d.tag(n).unwrap() } else { "" };
         let svg = d.ns(n) == Some(Ns::Svg);
-        if svg || matches!(tag, "img" | "video" | "canvas" | "iframe" | "embed" | "object") {
-            let natural = (self.natural)(n);
+        // Obraz z `content` zastępuje treść każdego elementu.
+        if let (Some([Content::Url(u)]), false) = (style.content.clone().as_deref(), svg) {
+            out.push(self.image(Some(n), style, (self.natural)(n, Some(u)), (0.0, 0.0)));
+            return;
+        }
+        // `<object>`, którego nie umiemy pokazać, ma w środku treść zastępczą.
+        let natural = if tag == "object" { (self.natural)(n, None) } else { None };
+        if svg || matches!(tag, "img" | "video" | "canvas" | "iframe" | "embed") || natural.is_some() || d.control(n) == Some(Control::Image) {
+            let natural = natural.or_else(|| (self.natural)(n, None));
             let alt = d.attr(n, "alt").unwrap_or_default();
             if tag == "img" && natural.is_none() && !alt.is_empty() && matches!(style.width, Size::Auto) {
                 // Brak obrazu: pokazujemy tekst zastępczy.
@@ -446,19 +542,7 @@ impl Builder<'_> {
                 out.push(self.push(Some(n), with_display(&style, Display::Inline), Kind::Inline, vec![t]));
                 return;
             }
-            let id = self.push(Some(n), style, Kind::Replaced, vec![]);
-            let default = if tag == "img" { (0.0, 0.0) } else { (300.0, 150.0) };
-            self.boxes[id].natural = Some(match natural {
-                // Znane są same proporcje: szerokość wynika z miejsca, a wysokość z niej.
-                Some(Natural { w: None, h: None, ratio: Some(r) }) => {
-                    let style = Rc::make_mut(&mut self.boxes[id].style);
-                    style.aspect_ratio = style.aspect_ratio.or(Some(r));
-                    (0.0, 0.0)
-                }
-                Some(n) => n.within((300.0, 150.0)),
-                None => default,
-            });
-            out.push(id);
+            out.push(self.image(Some(n), style, natural, if matches!(tag, "img" | "input") { (0.0, 0.0) } else { (300.0, 150.0) }));
             return;
         }
         if style.display == Display::Contents {
@@ -466,7 +550,7 @@ impl Builder<'_> {
             out.extend(children);
             return;
         }
-        let marker = (style.display == Display::ListItem).then(|| self.marker(&style)).flatten();
+        let marker = if style.display == Display::ListItem { self.marker(n, &style) } else { None };
         let mut children = self.children_of(n, &style);
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
@@ -476,7 +560,7 @@ impl Builder<'_> {
         let Some(&id) = out.get(first) else { return };
         match marker {
             Some(m) if style.list_inside => {
-                let t = self.text(None, &style, &m);
+                let t = self.marker_box(m);
                 match self.boxes[id].kind {
                     Kind::Lines => self.boxes[id].children.insert(0, t),
                     _ => {
@@ -485,7 +569,7 @@ impl Builder<'_> {
                     }
                 }
             }
-            m => self.boxes[id].marker = m,
+            m => self.boxes[id].marker = m.map(std::boxed::Box::new),
         }
         self.boxes[id].widget = self.widget(n, tag);
     }
@@ -574,7 +658,7 @@ impl Builder<'_> {
         let own = |l: &rf_css::style::List<(Rc<str>, i32)>| l.iter().flat_map(|l| l.iter()).any(|c| c.0 == item);
         s.counter_reset.iter().flat_map(|l| l.iter()).for_each(|(name, v)| reset(self, name, *v));
         if s.display == Display::ListItem && !own(&s.counter_increment) {
-            let numbered = !matches!(s.list_style_type, ListStyle::None | ListStyle::Disc | ListStyle::Circle | ListStyle::Square);
+            let numbered = s.list_style_type != ListStyle::None && !is_symbol(s.list_style_type);
             self.outside |= numbered && !self.counters.iter().any(|c| c.name == item);
             let step = if n.and_then(|n| d.parent(n)).is_some_and(reversed) { -1 } else { 1 };
             change(self, &item, &|v| v + step);
@@ -602,13 +686,57 @@ impl Builder<'_> {
         pairs[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].into()
     }
 
-    fn marker(&self, style: &Style) -> Option<Rc<str>> {
-        let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
-        Some(match style.list_style_type {
-            ListStyle::None => return None,
-            k @ (ListStyle::Disc | ListStyle::Circle | ListStyle::Square) => format!("{} ", numeral(k, value)).into(),
-            k => format!("{}. ", numeral(k, value)).into(),
-        })
+    fn marker(&mut self, n: NodeId, own: &Rc<Style>) -> Option<Marker> {
+        let style = self.cascade.pseudo(self.doc, n, Pseudo::Marker, own, self.state).unwrap_or(own.clone());
+        let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((own.font_size, own.font_size))));
+        let kind = own.list_style_type;
+        let mark = if let Some(content) = style.content.clone().filter(|_| !Rc::ptr_eq(&style, own)) {
+            if *content == [Content::None] {
+                return None;
+            }
+            let parts = self.generated(n, &style, &content);
+            match &parts[..] {
+                [Mark::Image(u, _)] => image(self, u)?,
+                parts => Mark::Text(parts.iter().filter_map(|p| if let Mark::Text(t) = p { Some(&**t) } else { None }).collect::<String>().into()),
+            }
+        } else if let Some(m) = if let Image::Url(u) = &own.rare.list_image { image(self, &(&**u).into()) } else { None } {
+            m
+        } else if let Some(t) = &own.rare.list_text {
+            Mark::Text(t.clone())
+        } else if is_symbol(kind) {
+            Mark::Symbol(kind)
+        } else if kind == ListStyle::None {
+            return None;
+        } else {
+            let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
+            Mark::Text(format!("{}. ", numeral(kind, value)).into())
+        };
+        Some(Marker { style, mark, shift: 0.0 })
+    }
+
+    /// Znacznik stojący w treści, przed pierwszym słowem.
+    fn marker_box(&mut self, m: Marker) -> Id {
+        let gap = |px: f32| {
+            let (mut s, gap) = (Style::anonymous(&m.style, Display::Inline), Size::Len(Len::px(px)));
+            if s.rtl { s.margin_left = gap } else { s.margin_right = gap }
+            s
+        };
+        let em = m.style.font_size;
+        match m.mark {
+            Mark::Text(t) => self.text(None, &m.style, &t),
+            Mark::Image(u, (w, h)) => {
+                let style = Style { content: Some([Content::Url(u)].into()), ..gap(7.0) };
+                let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
+                self.boxes[id].natural = Some((w, h));
+                id
+            }
+            Mark::Symbol(k) => {
+                let style = gap(if matches!(k, ListStyle::Open | ListStyle::Closed) { 0.4 * em } else { em + 1.0 });
+                let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
+                self.boxes[id].widget = Widget::Symbol(k);
+                id
+            }
+        }
     }
 
     /// Wydziela `::first-letter` z pierwszego tekstu bloku razem z sąsiednią interpunkcją.
@@ -693,16 +821,18 @@ impl Builder<'_> {
             Kind::Column { .. } => Rc::new(Style { outline_width: 0.0, box_shadow: None, ..(*style).clone() }),
             _ => style,
         };
+        for &c in children.iter().filter(|c| self.split.contains(c)) {
+            // O położeniu bloków w środku decyduje kierunek pisma kontenera, a nie elementu śródliniowego.
+            if self.boxes[c].style.rtl != style.rtl {
+                Rc::make_mut(&mut self.boxes[c].style).rtl = style.rtl;
+            }
+        }
+        if kind == Kind::Inline && self.view(|t| children.iter().any(|&c| t.in_flow_block(c))) {
+            out.push(self.split_inline(node, &style, children));
+            return;
+        }
         let id = self.push(node, style.clone(), kind.clone(), children);
         match kind {
-            Kind::Inline => {
-                // Blok wewnątrz elementu śródliniowego (`<a><div>`) zamienia go w kontener blokowy.
-                if self.has_block_child(id) {
-                    self.boxes[id].style = with_display(&style, Display::Block);
-                    self.boxes[id].kind = Kind::Block;
-                    self.wrap_inline(id);
-                }
-            }
             Kind::Block => self.wrap_inline(id),
             Kind::Cell { .. } if self.has_block_child(id) => self.wrap_inline(id),
             Kind::Cell { .. } if !self.boxes[id].children.is_empty() => {
@@ -755,6 +885,65 @@ impl Builder<'_> {
         let r = f(&tree);
         self.boxes = tree.boxes;
         r
+    }
+
+    /// Blok wewnątrz elementu śródliniowego (`<a><div>`) dzieli go na części nad blokiem i pod nim.
+    /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
+    fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
+        let s = &**style;
+        let mut whole = Style {
+            position: s.position, z_index: s.z_index, opacity: s.opacity,
+            top: s.top.clone(), right: s.right.clone(), bottom: s.bottom.clone(), left: s.left.clone(),
+            decoration_line: s.decoration_line, decoration_color: s.decoration_color, decoration_style: s.decoration_style, decoration_thickness: s.decoration_thickness,
+            ..Style::anonymous(s, Display::Block)
+        };
+        let mut part = Style { position: Position::Static, z_index: None, opacity: 1.0, decoration_line: 0, ..s.clone() };
+        if s.rare.filter.is_some() || s.rare.blend != Blend::Normal || s.rare.isolate {
+            let to = Rc::make_mut(&mut whole.rare);
+            (to.filter, to.blend, to.isolate) = (s.rare.filter.clone(), s.rare.blend, s.rare.isolate);
+            let from = Rc::make_mut(&mut part.rare);
+            (from.filter, from.blend, from.isolate) = (None, Blend::Normal, false);
+        }
+        let block: Vec<bool> = self.view(|t| children.iter().map(|&c| t.in_flow_block(c)).collect());
+        let (first, last) = (block.iter().position(|b| *b).unwrap_or(0), block.iter().rposition(|b| *b).unwrap_or(0));
+        let zero = || Size::Len(Len::ZERO);
+        // Lewa krawędź należy do pierwszej części, a prawa do ostatniej. W piśmie od prawej jest odwrotnie.
+        let cut = |start: bool, end: bool| {
+            let mut p = part.clone();
+            let (left, right) = if s.rtl { (end, start) } else { (start, end) };
+            if !left {
+                (p.margin_left, p.padding_left, p.border_left_width) = (zero(), Len::ZERO, 0.0);
+            }
+            if !right {
+                (p.margin_right, p.padding_right, p.border_right_width) = (zero(), Len::ZERO, 0.0);
+            }
+            p
+        };
+        let edge = |p: &Style| [&p.margin_left, &p.margin_right].iter().any(|m| !matches!(m, Size::Auto) && **m != zero()) || p.padding_left != Len::ZERO || p.padding_right != Len::ZERO || p.border_left_width + p.border_right_width > 0.0;
+        let mut out = Vec::new();
+        let mut run = Vec::new();
+        for (i, c) in children.iter().map(|c| Some(*c)).chain([None]).enumerate() {
+            if let Some(c) = c
+                && !block[i]
+            {
+                run.push(c);
+                continue;
+            }
+            let (start, end) = (i == first, i > last);
+            let style = cut(start, end);
+            let blank = self.view(|t| run.iter().all(|&r| t.is_blank_text(r) || t.is_out_of_flow(r)));
+            if blank && !((start || end) && edge(&style)) {
+                out.append(&mut run);
+            } else {
+                out.push(self.push(node, Rc::new(style), Kind::Inline, std::mem::take(&mut run)));
+            }
+            out.extend(c);
+        }
+        // Kontener powstaje po częściach, bo elementowi odpowiada jego ostatnie pudełko.
+        let id = self.push(node, Rc::new(whole), Kind::Block, out);
+        self.split.push(id);
+        self.wrap_inline(id);
+        id
     }
 
     fn has_block_child(&mut self, id: Id) -> bool {
@@ -892,8 +1081,13 @@ fn letter_end(s: &str) -> usize {
     let mut chars = s.char_indices().peekable();
     while chars.next_if(|c| c.1.is_whitespace()).is_some() {}
     while chars.next_if(|c| punctuation(c.1)).is_some() {}
-    if chars.next_if(|c| !c.1.is_whitespace()).is_some() {
-        while chars.next_if(|c| mark(c.1)).is_some() {}
+    if let Some((_, first)) = chars.next_if(|c| !c.1.is_whitespace()) {
+        // Flaga to para znaków, a złożone emoji łączy znak U+200D.
+        let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+        chars.next_if(|c| flag(first) && flag(c.1));
+        while let Some((_, c)) = chars.next_if(|c| mark(c.1) || matches!(c.1, '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}')) {
+            chars.next_if(|_| c == '\u{200D}');
+        }
         while chars.next_if(|c| punctuation(c.1)).is_some() {}
     }
     chars.peek().map_or(s.len(), |c| c.0)
@@ -927,6 +1121,8 @@ fn numeral(style: ListStyle, n: i32) -> String {
         ListStyle::Disc => "•".into(),
         ListStyle::Circle => "◦".into(),
         ListStyle::Square => "▪".into(),
+        ListStyle::Open => "▾".into(),
+        ListStyle::Closed => "▸".into(),
         ListStyle::DecimalLeadingZero => if n < 0 { format!("-{:02}", -(n as i64)) } else { format!("{n:02}") },
         ListStyle::LowerAlpha | ListStyle::LowerLatin if n > 0 => latin(b'a'),
         ListStyle::UpperAlpha | ListStyle::UpperLatin if n > 0 => latin(b'A'),

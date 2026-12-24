@@ -1,7 +1,7 @@
 //! Właściwości CSS. Tekst deklaracji zamieniamy wprost na wartość końcową w `Style`.
 
 use crate::{
-    color::{self, Color, Paint},
+    color::{self, Color, Method, Paint, Raw, Space},
     font::{self, Feature, Tag},
     values::{Cur, Len, Units},
 };
@@ -52,7 +52,10 @@ keywords! {
         DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha", UpperAlpha = "upper-alpha",
         LowerLatin = "lower-latin", UpperLatin = "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
         LowerGreek = "lower-greek", Armenian = "armenian", Georgian = "georgian",
+        Open = "disclosure-open", Closed = "disclosure-closed",
     }
+    TransformBox { View = "view-box", Fill = "fill-box", Stroke = "stroke-box", Content = "content-box", Border = "border-box" }
+    ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" }
     FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" }
     FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" }
     Align {
@@ -62,6 +65,14 @@ keywords! {
         SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
         Evenly = "space-evenly",
     }
+    // Linia pod, nad lub przez tekst.
+    LineStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" }
+    UnicodeBidi {
+        Normal = "normal", Embed = "embed", Isolate = "isolate", Override = "bidi-override",
+        IsolateOverride = "isolate-override", Plaintext = "plaintext",
+    }
+    // Jak dobierać miejsca łamania wierszy.
+    WrapStyle { Auto = "auto", Balance = "balance", Pretty = "pretty", Stable = "stable" }
     WritingMode {
         Horizontal = "horizontal-tb", VerticalRl = "vertical-rl", VerticalLr = "vertical-lr", SidewaysRl = "sideways-rl", SidewaysLr = "sideways-lr",
     }
@@ -72,6 +83,14 @@ keywords! {
     // Jak warstwa maski łączy się z warstwami pod nią.
     Composite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" }
     ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" }
+    Repeat { Repeat = "repeat", No = "no-repeat", Space = "space", Round = "round" }
+    Spread { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" }
+    Blend {
+        Normal = "normal", Multiply = "multiply", Screen = "screen", Overlay = "overlay", Darken = "darken", Lighten = "lighten",
+        ColorDodge = "color-dodge", ColorBurn = "color-burn", HardLight = "hard-light", SoftLight = "soft-light",
+        Difference = "difference", Exclusion = "exclusion", Hue = "hue", Saturation = "saturation", Color = "color",
+        Luminosity = "luminosity", PlusLighter = "plus-lighter",
+    }
     BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text" }
     Cursor {
         Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Wait = "wait", Help = "help", Move = "move",
@@ -142,7 +161,8 @@ pub enum RadialSize {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Gradient {
     pub kind: GradientKind,
-    pub stops: Vec<(Paint, Option<Len>)>,
+    /// Kolory, a między nimi podpowiedzi, czyli samo położenie środka przejścia.
+    pub stops: Vec<(Option<Paint>, Option<Len>)>,
     pub repeating: bool,
 }
 
@@ -151,6 +171,70 @@ pub enum Image {
     None,
     Url(Rc<str>),
     Gradient(Rc<Gradient>),
+}
+
+/// Krok z `filter` i `backdrop-filter`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Filter {
+    /// Cztery wiersze macierzy kolorów: współczynniki czerwieni, zieleni, błękitu, alfy i wyraz wolny.
+    Matrix([[f32; 5]; 4]),
+    /// Odchylenie standardowe rozmycia w pikselach.
+    Blur(f32),
+    Shadow(Shadow),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ClipPath {
+    /// Identyfikator `<clipPath>`.
+    Url(Rc<str>),
+    /// Figura i pudełko, od którego liczą się jej wymiary. Bez figury przycina samo pudełko.
+    Shape(Option<Figure>, BgBox),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Figure {
+    /// Odsunięcia od góry, prawej, dołu i lewej oraz promienie rogów od lewego górnego.
+    Inset([Len; 4], [(Len, Len); 4]),
+    /// Promienie i środek. Koło ma `true` i liczy się z pierwszego promienia.
+    Ellipse { circle: bool, rx: Radius, ry: Radius, at: (Len, Len) },
+    Polygon { even_odd: bool, points: Rc<[(Len, Len)]> },
+    Path { even_odd: bool, data: Rc<str> },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Radius {
+    Closest,
+    Farthest,
+    Len(Len),
+}
+
+/// Obraz rozpięty na ramce. Boki są w kolejności góra, prawo, dół, lewo.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BorderImage {
+    pub source: Image,
+    /// Cięcie obrazu w jego pikselach albo procentach.
+    pub slice: [Len; 4],
+    pub fill: bool,
+    pub width: [EdgeWidth; 4],
+    pub outset: [EdgeWidth; 4],
+    pub repeat: (Spread, Spread),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum EdgeWidth {
+    /// Naturalny rozmiar kawałka obrazu.
+    Auto,
+    /// Wielokrotność szerokości ramki.
+    Times(f32),
+    Len(Len),
+}
+
+impl Default for BorderImage {
+    fn default() -> Self {
+        let times = |n: f32| std::array::from_fn(|_| EdgeWidth::Times(n));
+        let slice = std::array::from_fn(|_| Len::pct(1.0));
+        BorderImage { source: Image::None, slice, fill: false, width: times(1.0), outset: times(0.0), repeat: (Spread::Stretch, Spread::Stretch) }
+    }
 }
 
 /// Wypełnienie albo obrys w SVG.
@@ -169,6 +253,18 @@ pub enum BgSize {
     Size(Size, Size),
 }
 
+/// Izolacja z `contain`: czy jest jakakolwiek i czy dotyczy układu albo malowania wnętrza.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contain {
+    pub any: bool,
+    pub layout: bool,
+    pub paint: bool,
+}
+
+impl Contain {
+    pub const NONE: Contain = Contain { any: false, layout: false, paint: false };
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Transform {
     Translate(Len, Len),
@@ -176,6 +272,8 @@ pub enum Transform {
     Rotate(f32),
     Skew(f32, f32),
     Matrix([f32; 6]),
+    /// Krok wychodzący z płaszczyzny: macierz 4×4 kolumnami.
+    Space(Rc<[f32; 16]>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -228,10 +326,20 @@ pub enum Content {
     Url(Rc<str>),
     /// Nazwa licznika i postać liczby. Z separatorem wypisuje wszystkie poziomy zagnieżdżenia.
     Counter(Rc<str>, Option<Rc<str>>, ListStyle),
+    /// `none`: pseudoelement nie powstaje, a punkt listy nie ma znacznika.
+    None,
     OpenQuote,
     CloseQuote,
     /// Zmienia poziom cytatu bez wypisywania znaku.
     SkipQuote { open: bool },
+}
+
+/// Grubość linii pod tekstem.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Thickness {
+    Auto,
+    Font,
+    Px(f32),
 }
 
 /// Linie dekoracji tekstu jako maska bitowa.
@@ -347,7 +455,6 @@ properties! { Style, LONGHANDS
         white_space: WhiteSpace = WhiteSpace::Normal, "white-space";
         word_break: WordBreak = WordBreak::Normal, "word-break";
         overflow_wrap: OverflowWrap = OverflowWrap::Normal, "overflow-wrap";
-        tab_size: f32 = 8.0, "tab-size";
         visible: bool = true, "visibility";
         cursor: Cursor = Cursor::Auto, "cursor";
         pointer_events: bool = true, "pointer-events";
@@ -355,11 +462,12 @@ properties! { Style, LONGHANDS
         accent: Option<Color> = None, "accent-color";
         list_style_type: ListStyle = ListStyle::Disc, "list-style-type";
         list_inside: bool = false, "list-style-position";
-        list_image: Image = Image::None, "list-style-image";
         border_collapse: bool = false, "border-collapse";
         border_spacing: (f32, f32) = (0.0, 0.0), "border-spacing";
         caption_bottom: bool = false, "caption-side";
         rtl: bool = false, "direction";
+        /// Czy obowiązuje ciemny wariant kolorów. Gdy strona obsługuje oba, wybieramy jasny.
+        dark: bool = false, "color-scheme";
         writing_mode: WritingMode = WritingMode::Horizontal, "writing-mode";
         /// Pary cudzysłowów. `None` to `auto`, a pusta lista to brak znaków.
         quotes: Option<Rc<[(Rc<str>, Rc<str>)]>> = None, "quotes";
@@ -413,19 +521,13 @@ properties! { Style, LONGHANDS
         outline_color: Paint = Paint::Current, "outline-color";
         outline_offset: f32 = 0.0, "outline-offset";
         bg_color: Paint = Paint::Color(Color::TRANSPARENT), "background-color";
-        bg_image: List<Image> = None, "background-image";
-        bg_position: List<(Len, Len)> = None, "background-position";
-        bg_size: List<BgSize> = None, "background-size";
-        bg_repeat: List<(bool, bool)> = None, "background-repeat";
-        bg_clip: BgBox = BgBox::Border, "background-clip";
-        bg_origin: BgBox = BgBox::Padding, "background-origin";
         box_shadow: List<Shadow> = None, "box-shadow";
         opacity: f32 = 1.0, "opacity";
         vertical_align: VAlign = VAlign::Baseline, "vertical-align";
         decoration_line: u8 = 0, "text-decoration-line";
         decoration_color: Paint = Paint::Current, "text-decoration-color";
-        decoration_style: BorderStyle = BorderStyle::Solid, "text-decoration-style";
-        decoration_thickness: Option<f32> = None, "text-decoration-thickness";
+        decoration_style: LineStyle = LineStyle::Solid, "text-decoration-style";
+        decoration_thickness: Thickness = Thickness::Auto, "text-decoration-thickness";
         ellipsis: bool = false, "text-overflow";
         line_clamp: u32 = 0, "line-clamp";
         flex_direction: FlexDirection = FlexDirection::Row, "flex-direction";
@@ -463,7 +565,8 @@ properties! { Style, LONGHANDS
         translate: Option<(Len, Len)> = None, "translate";
         rotate: f32 = 0.0, "rotate";
         scale: (f32, f32) = (1.0, 1.0), "scale";
-        transform_origin: (Len, Len) = CENTER, "transform-origin";
+        /// `None` to środek elementu, a w rysunku SVG początek układu.
+        transform_origin: Option<(Len, Len)> = None, "transform-origin";
         object_fit: ObjectFit = ObjectFit::Fill, "object-fit";
         object_position: (Len, Len) = CENTER, "object-position";
         content: List<Content> = None, "content";
@@ -477,6 +580,8 @@ properties! { Style, LONGHANDS
     }
     extra {
         vars: Vars = Rc::clone;
+        // Zmienne, które przez `@property` nie są dziedziczone.
+        own_vars: Option<Vars> = |_| None;
         rare: Rc<Rare> = Rare::pass;
         // Cechy OpenType, które razem dają `font-variant-*`, `font-feature-settings` i `letter-spacing`.
         font_features: List<Feature> = Clone::clone;
@@ -485,7 +590,7 @@ properties! { Style, LONGHANDS
 
 const CENTER: (Len, Len) = (Len::Linear { px: 0.0, pct: 0.5 }, Len::Linear { px: 0.0, pct: 0.5 });
 
-// Właściwości masek, SVG i rzadsze ustawienia fontu. Prawie żaden element ich nie zmienia, więc wszystkie dzielą jeden obiekt.
+// Obrazy tła, maski, efekty, SVG i rzadsze ustawienia fontu. Prawie żaden element ich nie zmienia, więc wszystkie dzielą jeden obiekt.
 properties! { Rare, RARE
     inherited {
         fill: Fill = Fill::Paint(Paint::Color(Color::BLACK)), "fill";
@@ -519,14 +624,44 @@ properties! { Rare, RARE
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
         synthesis: [bool; 3] = [true; 3], "font-synthesis";
+        /// Kolor liter, gdy ma być inny niż `color`.
+        text_fill: Option<Paint> = None, "text-fill-color";
+        text_stroke: f32 = 0.0, "text-stroke-width";
+        text_stroke_color: Paint = Paint::Current, "text-stroke-color";
+        /// Szerokość tabulatora: liczba spacji albo piksele, gdy druga wartość to prawda.
+        tab_size: (f32, bool) = (8.0, false), "tab-size";
+        wrap_style: WrapStyle = WrapStyle::Auto, "text-wrap-style";
+        align_last: Option<TextAlign> = None, "text-align-last";
+        /// `line-break: anywhere` pozwala złamać wiersz po każdym znaku.
+        anywhere: bool = false, "line-break";
+        /// Czy miękki łącznik jest miejscem łamania.
+        soft_hyphens: bool = true, "hyphens";
+        underline_offset: Option<f32> = None, "text-underline-offset";
+        underline_under: bool = false, "text-underline-position";
+        skip_ink: bool = true, "text-decoration-skip-ink";
+        list_image: Image = Image::None, "list-style-image";
+        /// Znacznik podany wprost: `list-style-type: "→ "`.
+        list_text: Option<Rc<str>> = None, "list-style-text";
         text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
         /// Ile cyfr z rzędu składa się w jeden znak kolumny. Największa wartość to cały tekst elementu.
         text_combine: u8 = 0, "text-combine-upright";
     }
     reset {
-        /// Czy element jest odizolowany w jakikolwiek sposób i czy dotyczy to jego układu.
-        contain: (bool, bool) = (false, false), "contain";
-        clip_path: Option<Rc<str>> = None, "clip-path";
+        bg_image: List<Image> = None, "background-image";
+        bg_position: List<(Len, Len)> = None, "background-position";
+        bg_size: List<BgSize> = None, "background-size";
+        bg_repeat: List<(Repeat, Repeat)> = None, "background-repeat";
+        bg_clip: List<BgBox> = None, "background-clip";
+        bg_origin: List<BgBox> = None, "background-origin";
+        /// Czy warstwa tła stoi w miejscu przy przewijaniu strony.
+        bg_fixed: List<bool> = None, "background-attachment";
+        bg_blend: List<Blend> = None, "background-blend-mode";
+        border_image: Option<Rc<BorderImage>> = None, "border-image";
+        filter: List<Filter> = None, "filter";
+        backdrop: List<Filter> = None, "backdrop-filter";
+        blend: Blend = Blend::Normal, "mix-blend-mode";
+        isolate: bool = false, "isolation";
+        clip_path: Option<Rc<ClipPath>> = None, "clip-path";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
         // Przesunięcie linii bazowej tekstu w górę, w ułamku wielkości pisma.
@@ -534,11 +669,27 @@ properties! { Rare, RARE
         mask_image: List<Image> = None, "mask-image";
         mask_position: List<(Len, Len)> = None, "mask-position";
         mask_size: List<BgSize> = None, "mask-size";
-        mask_repeat: List<(bool, bool)> = None, "mask-repeat";
+        mask_repeat: List<(Repeat, Repeat)> = None, "mask-repeat";
         mask_clip: List<BgBox> = None, "mask-clip";
         mask_origin: List<BgBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
         mask_luminance: Option<bool> = None, "mask-mode";
+        unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, "unicode-bidi";
+        container_type: ContainerType = ContainerType::Normal, "container-type";
+        container_name: List<Box<str>> = None, "container-name";
+        transform_box: TransformBox = TransformBox::View, "transform-box";
+        perspective: Option<f32> = None, "perspective";
+        perspective_origin: (Len, Len) = CENTER, "perspective-origin";
+        /// Czy dzieci leżą we wspólnej przestrzeni z elementem (`transform-style: preserve-3d`).
+        preserve: bool = false, "transform-style";
+        hide_back: bool = false, "backface-visibility";
+        /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
+        will: (bool, bool) = (false, false), "will-change";
+        contain: Contain = Contain::NONE, "contain";
+        // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
+        origin_z: f32 = 0.0, "transform-origin-z";
+        lift: f32 = 0.0, "translate-z";
+        turn: Option<Rc<[f32; 16]>> = None, "rotate-axis";
     }
     extra {}
 }
@@ -567,6 +718,21 @@ impl Style {
         self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0, named.unwrap_or_default()));
     }
 
+    pub fn transformed(&self) -> bool {
+        self.transform.is_some() || self.translate.is_some() || self.rotate != 0.0 || self.scale != (1.0, 1.0) || self.rare.turn.is_some()
+    }
+
+    /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
+    pub fn anchors_fixed(&self) -> bool {
+        let r = &self.rare;
+        self.transformed() || r.filter.is_some() || r.backdrop.is_some() || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.layout || r.contain.paint
+    }
+
+    /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
+    pub fn anchors(&self) -> bool {
+        self.position != Position::Static || self.anchors_fixed()
+    }
+
     /// Natywna kontrolka ma w układzie ramkę 2 px, ale widać z niej cienką linię, a reszta wygląda jak wnętrze.
     pub(crate) fn flat_rim(&mut self) {
         macro_rules! side {
@@ -589,17 +755,21 @@ impl Style {
             ($($f:ident)*) => { $(if s.$f != o.$f { s.$f = o.$f.clone(); })* };
         }
         ignore!(
-            color text_shadow visible cursor pointer_events selectable accent z_index opacity vars
+            color text_shadow visible cursor pointer_events selectable accent z_index opacity vars own_vars
             border_top_color border_right_color border_bottom_color border_left_color
             border_top_style border_right_style border_bottom_style border_left_style
             radius_tl radius_tr radius_br radius_bl outline_width outline_style outline_color outline_offset
-            bg_color bg_image bg_position bg_size bg_repeat bg_clip bg_origin box_shadow rare clip
+            bg_color box_shadow rare clip
             decoration_line decoration_color decoration_style decoration_thickness
             transform translate rotate scale transform_origin object_fit object_position
         );
         // Cechy OpenType porównuje już lista `font_features`.
-        let font = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis, s.rare.text_orientation, s.rare.text_combine, s.rare.contain);
-        s == *o && font(self) == font(o)
+        let rare = |s: &Style| {
+            let r = &s.rare;
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
+            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
+        };
+        s == *o && rare(self) == rare(o)
     }
 }
 
@@ -621,7 +791,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
     ("border-style", &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"]),
     ("border-color", &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
-    ("border", &["border-width", "border-style", "border-color"]),
+    ("border", &["border-width", "border-style", "border-color", "border-image"]),
     ("border-top", &["border-top-width", "border-top-style", "border-top-color"]),
     ("border-right", &["border-right-width", "border-right-style", "border-right-color"]),
     ("border-bottom", &["border-bottom-width", "border-bottom-style", "border-bottom-color"]),
@@ -630,13 +800,20 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("outline", &["outline-width", "outline-style", "outline-color"]),
     (
         "background",
-        &["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin"],
+        &["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment"],
     ),
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
+    ("container", &["container-name", "container-type"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
+    ("list-style-type", &["list-style-type", "list-style-text"]),
+    ("translate", &["translate", "translate-z"]),
+    ("rotate", &["rotate", "rotate-axis"]),
+    ("transform-origin", &["transform-origin", "transform-origin-z"]),
     ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings"]),
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
+    ("text-wrap", &["white-space", "text-wrap-style"]),
+    ("text-stroke", &["text-stroke-width", "text-stroke-color"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
     ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
     ("flex-flow", &["flex-direction", "flex-wrap"]),
@@ -711,7 +888,8 @@ fn physical(name: &str, s: &Style) -> Option<&'static str> {
 
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
-        parts.iter().for_each(|p| expand(p, f));
+        // Skrót może mieć tę samą nazwę co jego główna część.
+        parts.iter().for_each(|p| if *p == name { f(p) } else { expand(p, f) });
     } else if let Some((n, _)) = longhand(name) {
         f(n);
     }
@@ -725,16 +903,43 @@ fn longhand(name: &str) -> Option<&'static (&'static str, bool)> {
 pub struct Context<'a> {
     pub units: Units,
     pub parent: &'a Style,
+    /// Krok, w którym skrót `all` ustawia tylko swoje właściwości. `None` ustawia wszystkie.
+    pub step: Option<Step>,
 }
 
-/// Czy właściwość trzeba zastosować przed innymi, bo zależy od niej jednostka `em` albo znaczenie nazw logicznych.
-pub fn is_font(name: &str) -> bool {
-    name.starts_with("font") || matches!(name, "direction" | "writing-mode" | "-webkit-writing-mode" | "text-orientation")
+/// Kolejność stosowania właściwości. Od wcześniejszych zależy znaczenie wartości w późniejszych.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Step {
+    /// Kierunek pisma, od którego zależą nazwy logiczne, i ciemny wariant kolorów.
+    Mode,
+    /// Font i kolor tekstu, czyli `em`, `ch` i `currentColor`.
+    Font,
+    /// Wysokość wiersza, czyli `lh`.
+    Line,
+    Rest,
+}
+
+impl Step {
+    pub const ALL: [Step; 4] = [Step::Mode, Step::Font, Step::Line, Step::Rest];
+
+    pub fn of(name: &str) -> Step {
+        match name {
+            "direction" | "writing-mode" | "-webkit-writing-mode" | "text-orientation" | "color-scheme" => Step::Mode,
+            "color" => Step::Font,
+            "line-height" => Step::Line,
+            n if n.starts_with("font") => Step::Font,
+            _ => Step::Rest,
+        }
+    }
 }
 
 /// Stosuje deklarację. `None` oznacza niepoprawną wartość: styl zostaje bez zmian.
 pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()> {
-    let name = name.strip_prefix("-webkit-").or_else(|| name.strip_prefix("-moz-")).unwrap_or(name);
+    // Brak tej nazwy odróżnia nas od starego Safari w `@supports`, którym Tailwind włącza zapasowe style.
+    if name == "-webkit-hyphens" {
+        return None;
+    }
+    let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     let name = physical(name, s).unwrap_or(name);
     // `margin-inline-start` to `margin-left` i tak dalej.
@@ -776,7 +981,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
         };
         if name == "all" {
-            LONGHANDS.iter().chain(RARE).for_each(|l| set(l.0));
+            let own = |n: &str| !matches!(n, "direction" | "unicode-bidi") && cx.step.is_none_or(|s| Step::of(n) == s);
+            LONGHANDS.iter().chain(RARE).filter(|l| own(l.0)).for_each(|l| set(l.0));
         } else {
             expand(name, &mut set);
         }
@@ -797,7 +1003,15 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         (@ $v:ident, $a:ident, $b:ident, $c:ident, $d:ident) => { [s.$a, s.$b, s.$c, s.$d] = $v };
     }
     match name {
-        "color" => set!(color = color::parse(c).map(|p| p.resolve(cx.parent.color))),
+        "color" => set!(color = color::raw(c).map(|r| r.color())),
+        "color-scheme" => {
+            let (mut light, mut dark) = (false, false);
+            while let Some(word) = c.ident() {
+                light |= word.eq_ignore_ascii_case("light");
+                dark |= word.eq_ignore_ascii_case("dark");
+            }
+            set!(dark = Some(dark && !light));
+        }
         "font-family" => set!(font_family = families(c).map(list)),
         "font-size" => (s.font_size, s.absolute_size) = font_size(c, cx.parent)?,
         "font-weight" => set!(font_weight = font_weight(c, cx.parent.font_weight)),
@@ -840,9 +1054,20 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "text-indent" => set!(text_indent = c.len()),
         "text-shadow" => set!(text_shadow = shadows(c)),
         "white-space" => set!(white_space = kw!(WhiteSpace, c)),
-        "text-wrap" | "text-wrap-mode" => {
-            // Skrót nowszej składni: zmienia tylko zawijanie.
-            let nowrap = c.one_of(&[("nowrap", true), ("wrap", false), ("balance", false), ("pretty", false), ("stable", false)])?;
+        "text-wrap" => {
+            let (mut mode, mut style) = (None, None);
+            while !c.done() {
+                match c.one_of(&[("nowrap", true), ("wrap", false)]) {
+                    Some(v) if mode.is_none() => mode = Some(v),
+                    None if style.is_none() => style = Some(kw!(WrapStyle, c)?),
+                    _ => return None,
+                }
+            }
+            Rc::make_mut(&mut s.rare).wrap_style = style.unwrap_or(WrapStyle::Auto);
+            return apply(s, "text-wrap-mode", if mode == Some(true) { "nowrap" } else { "wrap" }, cx);
+        }
+        "text-wrap-mode" => {
+            let nowrap = c.one_of(&[("nowrap", true), ("wrap", false)])?;
             s.white_space = match (s.white_space, nowrap) {
                 (WhiteSpace::Normal, true) => WhiteSpace::Nowrap,
                 (WhiteSpace::Nowrap, false) => WhiteSpace::Normal,
@@ -853,7 +1078,6 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         }
         "word-break" => set!(word_break = kw!(WordBreak, c)),
         "overflow-wrap" => set!(overflow_wrap = kw!(OverflowWrap, c)),
-        "tab-size" => set!(tab_size = c.number()),
         "visibility" => set!(visible = c.one_of(&[("visible", true), ("hidden", false), ("collapse", false)])),
         "cursor" => {
             let last = c.split_commas().pop()?;
@@ -867,24 +1091,39 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "user-select" => set!(selectable = c.ident().map(|i| i != "none")),
         "accent-color" => set!(accent = if c.keyword("auto") { Some(None) } else { color::parse(c).map(|p| Some(p.resolve(s.color))) }),
         "appearance" => set!(native = c.ident().map(|i| i != "none")),
-        "list-style-type" => set!(list_style_type = list_type(c)),
+        "list-style-type" => {
+            let (kind, text) = list_type(c)?;
+            s.list_style_type = kind;
+            if s.rare.list_text != text {
+                Rc::make_mut(&mut s.rare).list_text = text;
+            }
+        }
         "list-style-position" => set!(list_inside = c.one_of(&[("inside", true), ("outside", false)])),
-        "list-style-image" => set!(list_image = image(c)),
         "list-style" => {
-            let (mut kind, mut inside, mut img, mut none) = (None, false, Image::None, false);
+            let (mut kind, mut inside, mut img, mut none) = (None, false, Image::None, 0);
             while !c.done() {
                 if c.keyword("none") {
-                    none = true;
+                    none += 1;
                 } else if let Some(i) = c.one_of(&[("inside", true), ("outside", false)]) {
                     inside = i;
-                } else if let Some(i) = image(c) {
+                } else if let Some(i) = image(c).filter(|_| img == Image::None) {
                     img = i;
-                } else {
+                } else if kind.is_none() {
                     kind = Some(list_type(c)?);
+                } else {
+                    return None;
                 }
             }
-            s.list_style_type = kind.unwrap_or(if none { ListStyle::None } else { ListStyle::Disc });
-            (s.list_inside, s.list_image) = (inside, img);
+            // `none` dotyczy znacznika i obrazu, o ile nie podano ich osobno.
+            if none + kind.is_some() as i32 + (img != Image::None) as i32 > 2 {
+                return None;
+            }
+            let (kind, text) = kind.unwrap_or((if none > 0 { ListStyle::None } else { ListStyle::Disc }, None));
+            (s.list_style_type, s.list_inside) = (kind, inside);
+            if s.rare.list_text != text || s.rare.list_image != img {
+                let r = Rc::make_mut(&mut s.rare);
+                (r.list_text, r.list_image) = (text, img);
+            }
         }
         "border-collapse" => set!(border_collapse = c.one_of(&[("collapse", true), ("separate", false)])),
         "border-spacing" => set!(border_spacing = pair(c, |c| c.px())),
@@ -901,8 +1140,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             set!(display = c.attempt(two_word_display).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
         }
         "position" => set!(position = kw!(Position, c)),
-        "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", Float::Left), ("inline-end", Float::Right)]))),
-        "clear" => set!(clear = kw!(Clear, c)),
+        "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Float::Right } else { Float::Left }), ("inline-end", if s.rtl { Float::Left } else { Float::Right })]))),
+        "clear" => set!(clear = kw!(Clear, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Clear::Right } else { Clear::Left }), ("inline-end", if s.rtl { Clear::Left } else { Clear::Right })]))),
         "z-index" => set!(z_index = if c.keyword("auto") { Some(None) } else { c.integer().map(Some) }),
         "overflow" => set!(overflow_x, overflow_y = pair(c, |c| kw!(Overflow, c))),
         "overflow-x" => set!(overflow_x = kw!(Overflow, c)),
@@ -966,18 +1205,16 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             for side in SIDES {
                 apply(s, &format!("border-{side}"), value, cx)?;
             }
+            if s.rare.border_image.is_some() {
+                Rc::make_mut(&mut s.rare).border_image = None;
+            }
         }
         "border-top-left-radius" => set!(radius_tl = pair(c, positive)),
         "border-top-right-radius" => set!(radius_tr = pair(c, positive)),
         "border-bottom-right-radius" => set!(radius_br = pair(c, positive)),
         "border-bottom-left-radius" => set!(radius_bl = pair(c, positive)),
         "border-radius" => {
-            set!(radius_tl, radius_tr, radius_br, radius_bl = {
-                let h = four(c, positive)?;
-                let v = if c.delim('/') { four(c, positive)? } else { h.clone() };
-                let mut v = v.into_iter();
-                Some(h.map(|h| (h, v.next().unwrap())))
-            })
+            set!(radius_tl, radius_tr, radius_br, radius_bl = radii(c))
         }
         "outline" => set!(outline_width, outline_style, outline_color = line(c)),
         "outline-width" => set!(outline_width = line_width(c)),
@@ -985,12 +1222,6 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "outline-color" => set!(outline_color = color::parse(c).or_else(|| c.keyword("invert").then_some(Paint::Current))),
         "outline-offset" => set!(outline_offset = c.px()),
         "background-color" => set!(bg_color = color::parse(c)),
-        "background-image" => set!(bg_image = commas(c, image)),
-        "background-position" => set!(bg_position = commas(c, position)),
-        "background-size" => set!(bg_size = commas(c, bg_size)),
-        "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
-        "background-clip" => set!(bg_clip = c.split_commas().first_mut().and_then(|c| kw!(BgBox, c)).inspect(|_| *c = Cur::new("", cx.units))),
-        "background-origin" => set!(bg_origin = c.split_commas().first_mut().and_then(|c| kw!(BgBox, c)).inspect(|_| *c = Cur::new("", cx.units))),
         "background" => background(s, c)?,
         "box-shadow" => set!(box_shadow = shadows(c)),
         "opacity" => set!(opacity = c.channel(1.0).map(|o| o.clamp(0.0, 1.0))),
@@ -1010,14 +1241,14 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         }
         "text-decoration-line" => set!(decoration_line = decoration_line(c)),
         "text-decoration-color" => set!(decoration_color = color::parse(c)),
-        "text-decoration-style" => set!(decoration_style = decoration_style(c)),
+        "text-decoration-style" => set!(decoration_style = kw!(LineStyle, c)),
         "text-decoration-thickness" => set!(decoration_thickness = thickness(c)),
         "text-decoration" => {
-            let (mut l, mut col, mut st, mut th) = (0, Paint::Current, BorderStyle::Solid, None);
+            let (mut l, mut col, mut st, mut th) = (0, Paint::Current, LineStyle::Solid, Thickness::Auto);
             while !c.done() {
                 if let Some(v) = decoration_line(c) {
                     l |= v;
-                } else if let Some(v) = decoration_style(c) {
+                } else if let Some(v) = kw!(LineStyle, c) {
                     st = v;
                 } else if let Some(v) = color::parse(c) {
                     col = v;
@@ -1124,15 +1355,47 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "table-layout" => set!(table_fixed = c.one_of(&[("auto", false), ("fixed", true)])),
         "transform" => set!(transform = transforms(c)),
         "translate" => {
-            set!(translate = if c.keyword("none") {
-                Some(None)
-            } else {
-                c.len().map(|x| Some((x, c.len().unwrap_or(Len::ZERO))))
-            })
+            let v = if c.keyword("none") { None } else { Some((c.len()?, c.len().unwrap_or(Len::ZERO))) };
+            let z = c.px().unwrap_or(0.0);
+            c.done().then_some(())?;
+            s.translate = v;
+            if s.rare.lift != z {
+                Rc::make_mut(&mut s.rare).lift = z;
+            }
         }
-        "rotate" => set!(rotate = if c.keyword("none") { Some(0.0) } else { c.angle() }),
-        "scale" => set!(scale = if c.keyword("none") { Some((1.0, 1.0)) } else { pair(c, |c| c.channel(1.0)) }),
-        "transform-origin" => set!(transform_origin = position(c)),
+        "rotate" => {
+            let (mut angle, mut axis) = (if c.keyword("none") { Some(0.0) } else { c.angle() }, None);
+            if !c.done() {
+                axis = Some(match c.one_of(&[("x", [1.0, 0.0, 0.0]), ("y", [0.0, 1.0, 0.0]), ("z", [0.0, 0.0, 1.0])]) {
+                    Some(a) => a,
+                    None => [c.number()?, c.number()?, c.number()?],
+                });
+                angle = angle.or_else(|| c.angle());
+            }
+            let (angle, plane) = (angle?, axis.is_none_or(|a| a[0] == 0.0 && a[1] == 0.0));
+            c.done().then_some(())?;
+            s.rotate = if plane { angle * axis.map_or(1.0, |a| a[2].signum()) } else { 0.0 };
+            let turn = axis.filter(|_| !plane).map(|a| Rc::new(around(a, angle)));
+            if s.rare.turn != turn {
+                Rc::make_mut(&mut s.rare).turn = turn;
+            }
+        }
+        "scale" => {
+            let v = if c.keyword("none") { (1.0, 1.0) } else { pair(c, |c| c.channel(1.0))? };
+            // Skala w głąb nie zmienia płaskiego elementu.
+            c.channel(1.0);
+            c.done().then_some(())?;
+            s.scale = v;
+        }
+        "transform-origin" => {
+            let v = place(c, 2)?;
+            let z = c.px().unwrap_or(0.0);
+            c.done().then_some(())?;
+            s.transform_origin = Some(v);
+            if s.rare.origin_z != z {
+                Rc::make_mut(&mut s.rare).origin_z = z;
+            }
+        }
         "object-fit" => set!(object_fit = kw!(ObjectFit, c)),
         "object-position" => set!(object_position = position(c)),
         "content" => set!(content = content(c)),
@@ -1141,12 +1404,6 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "counter-set" => set!(counter_set = counters(c, 0)),
         "counter-increment" => set!(counter_increment = counters(c, 1)),
         "clip" => set!(clip = if c.keyword("auto") { Some(None) } else { clip_rect(c).map(Some) }),
-        "clip-path" => {
-            // Popularny sposób ukrywania treści dla czytników ekranu: `inset(50%)`.
-            let hidden = value.replace(' ', "").eq_ignore_ascii_case("inset(50%)") || value.replace(' ', "").eq_ignore_ascii_case("inset(100%)");
-            s.clip = hidden.then_some([Some(0.0); 4]);
-            rare(s, name, c)?;
-        }
         _ => rare(s, name, c)?,
     }
     Some(())
@@ -1175,6 +1432,22 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         return c.done().then_some(());
     }
     match name {
+        "list-style-image" => set!(list_image = image(c)),
+        "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { c.px().filter(|d| *d >= 0.0).map(Some) }),
+        "perspective-origin" => set!(perspective_origin = position(c)),
+        "transform-box" => set!(transform_box = kw!(TransformBox, c)),
+        "transform-style" => set!(preserve = c.one_of(&[("flat", false), ("preserve-3d", true)])),
+        "backface-visibility" => set!(hide_back = c.one_of(&[("visible", false), ("hidden", true)])),
+        "will-change" => {
+            let mut v = (false, false);
+            for mut part in c.split_commas() {
+                let name = part.ident()?.to_ascii_lowercase();
+                let fixed = matches!(&*name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain");
+                let context = matches!(&*name, "opacity" | "position" | "z-index" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode" | "isolation");
+                v = (v.0 || fixed || context, v.1 || fixed);
+            }
+            set!(will = Some(v))
+        }
         "font-variant" => {
             let v = font::variants(c)?;
             let r = Rc::make_mut(&mut s.rare);
@@ -1192,13 +1465,17 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             set!(optimize_speed = c.one_of(&[("auto", false), ("optimizespeed", true), ("optimizelegibility", false), ("geometricprecision", false)]))
         }
         "contain" => {
-            let mut v = (false, false);
+            let mut v = Contain::NONE;
             while !c.done() {
-                let (any, layout) = c.one_of(&[
-                    ("none", (false, false)), ("strict", (true, true)), ("content", (true, true)), ("layout", (true, true)),
-                    ("paint", (true, false)), ("size", (true, false)), ("inline-size", (true, false)), ("style", (true, false)),
-                ])?;
-                v = (v.0 || any, v.1 || layout);
+                match c.ident()?.to_ascii_lowercase().as_str() {
+                    "none" => continue,
+                    "strict" | "content" => (v.layout, v.paint) = (true, true),
+                    "layout" => v.layout = true,
+                    "paint" => v.paint = true,
+                    "size" | "inline-size" | "style" => {}
+                    _ => return None,
+                }
+                v.any = true;
             }
             set!(contain = Some(v))
         }
@@ -1252,11 +1529,64 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let r = Rc::make_mut(&mut s.rare);
             (r.marker_start, r.marker_mid, r.marker_end) = (v.clone(), v.clone(), v);
         }
-        // Kształty CSS, np. `circle()`, na razie pomijamy.
-        "clip-path" => set!(clip_path = reference(c).or_else(|| {
-            while c.accept(Some).is_some() {}
-            Some(None)
-        })),
+        "text-fill-color" => set!(text_fill = color::parse(c).map(Some)),
+        "text-wrap-style" => set!(wrap_style = kw!(WrapStyle, c)),
+        "unicode-bidi" => set!(unicode_bidi = kw!(UnicodeBidi, c)),
+        "text-align-last" => set!(align_last = if c.keyword("auto") { Some(None) } else { kw!(TextAlign, c).map(Some) }),
+        "line-break" => set!(anywhere = c.one_of(&[("anywhere", true), ("auto", false), ("loose", false), ("normal", false), ("strict", false)])),
+        // Bez słowników nie dzielimy wyrazów sami, więc `auto` pozostaje nieznane.
+        "hyphens" => set!(soft_hyphens = c.one_of(&[("manual", true), ("none", false)])),
+        "tab-size" => set!(tab_size = c.number().map(|n| (n, false)).or_else(|| Some((c.len()?.resolve(0.0), true))).filter(|t| t.0 >= 0.0)),
+        "text-underline-offset" => {
+            let em = c.units.em;
+            set!(underline_offset = if c.keyword("auto") { Some(None) } else { c.len().map(|l| Some(l.resolve(em))) })
+        }
+        "text-underline-position" => set!(underline_under = c.one_of(&[("auto", false), ("from-font", false), ("under", true), ("left", false), ("right", false)])),
+        "text-decoration-skip-ink" => set!(skip_ink = c.one_of(&[("auto", true), ("all", true), ("none", false)])),
+        "text-stroke-width" => set!(text_stroke = line_width(c)),
+        "text-stroke-color" => set!(text_stroke_color = color::parse(c)),
+        "text-stroke" => {
+            let (mut w, mut col) = (0.0, Paint::Current);
+            while !c.done() {
+                if let Some(v) = c.attempt(line_width) { w = v } else { col = color::parse(c)? }
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            (r.text_stroke, r.text_stroke_color) = (w, col);
+        }
+        "background-image" => set!(bg_image = commas(c, image)),
+        "background-position" => set!(bg_position = commas(c, position)),
+        "background-position-x" | "background-position-y" => {
+            let axis = commas(c, |c| {
+                let edge = c.one_of(&[("left", 0.0), ("top", 0.0), ("center", 0.5), ("right", 1.0), ("bottom", 1.0)]);
+                match (edge, c.len()) {
+                    (None, l) => l,
+                    (Some(e), None) => Some(Len::pct(e)),
+                    (Some(0.0), l) => l,
+                    (Some(_), l) => l.map(Len::from_end),
+                }
+            })??;
+            let old = s.rare.bg_position.clone().unwrap_or_else(|| [(Len::ZERO, Len::ZERO)].into());
+            let v = (0..axis.len().max(old.len())).map(|i| {
+                let (o, v) = (old[i % old.len()].clone(), axis[i % axis.len()].clone());
+                if name.ends_with('x') { (v, o.1) } else { (o.0, v) }
+            });
+            set!(bg_position = Some(list(v.collect())))
+        }
+        "background-size" => set!(bg_size = commas(c, bg_size)),
+        "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
+        "background-clip" => set!(bg_clip = commas(c, |c| kw!(BgBox, c))),
+        "background-origin" => set!(bg_origin = commas(c, |c| kw!(BgBox, c).filter(|b| *b != BgBox::Text))),
+        "background-attachment" => set!(bg_fixed = commas(c, attachment)),
+        "background-blend-mode" => set!(bg_blend = commas(c, |c| kw!(Blend, c))),
+        "border-image" | "border-image-source" | "border-image-slice" | "border-image-width" | "border-image-outset" | "border-image-repeat" => {
+            let v = border_image(s.rare.border_image.as_deref(), name, c)?;
+            set!(border_image = Some(v.map(Rc::new)))
+        }
+        "filter" => set!(filter = filters(c)),
+        "backdrop-filter" => set!(backdrop = filters(c)),
+        "mix-blend-mode" => set!(blend = kw!(Blend, c)),
+        "isolation" => set!(isolate = c.one_of(&[("auto", false), ("isolate", true)])),
+        "clip-path" => set!(clip_path = clip_path(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
         "stop-opacity" => set!(stop_opacity = alpha(c)),
         "dominant-baseline" | "alignment-baseline" => {
@@ -1275,6 +1605,15 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mask-origin" => set!(mask_origin = commas(c, boxes)),
         "mask-composite" => set!(mask_composite = commas(c, composite)),
         "mask-mode" | "mask-type" => set!(mask_luminance = c.split_commas()[0].ident().map(|i| Some(i == "luminance")).inspect(|_| *c = Cur::new("", c.units))),
+        "container-type" => set!(container_type = kw!(ContainerType, c)),
+        "container-name" => set!(container_name = names(c).map(list)),
+        "container" => {
+            let name = list(names(c)?);
+            let kind = if c.delim('/') { kw!(ContainerType, c)? } else { ContainerType::Normal };
+            c.done().then_some(())?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.container_name, r.container_type) = (name, kind);
+        }
         "mask" => {
             let v = mask(c)?;
             let r = Rc::make_mut(&mut s.rare);
@@ -1284,6 +1623,16 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+/// Nazwy rozdzielone odstępami albo `none`.
+fn names(c: &mut Cur) -> Option<Vec<Box<str>>> {
+    let mut out: Vec<Box<str>> = Vec::new();
+    while let Some(n) = c.ident() {
+        out.push(Box::from(&*n));
+    }
+    let none = out.iter().any(|n| n.eq_ignore_ascii_case("none"));
+    (!out.is_empty() && (!none || out.len() == 1)).then(|| if none { Vec::new() } else { out })
 }
 
 /// Identyfikator z `url(#id)`. `None` w środku oznacza słowo `none`.
@@ -1321,7 +1670,7 @@ struct Mask {
     images: Vec<Image>,
     positions: Vec<(Len, Len)>,
     sizes: Vec<BgSize>,
-    repeats: Vec<(bool, bool)>,
+    repeats: Vec<(Repeat, Repeat)>,
     origins: Vec<BgBox>,
     clips: Vec<BgBox>,
     composites: Vec<Composite>,
@@ -1333,7 +1682,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
     let mut m = Mask::default();
     for mut c in c.split_commas() {
         let c = &mut c;
-        let (mut img, mut pos, mut size, mut rep, mut com, mut boxes) = (Image::None, None, None, (true, true), Composite::Add, vec![]);
+        let (mut img, mut pos, mut size, mut rep, mut com, mut boxes) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat), Composite::Add, vec![]);
         if c.done() {
             return None;
         }
@@ -1533,8 +1882,12 @@ fn line_height(c: &mut Cur, em: f32) -> Option<LineHeight> {
     positive(c).map(|l| LineHeight::Px(l.resolve(em)))
 }
 
-fn list_type(c: &mut Cur) -> Option<ListStyle> {
-    kw!(ListStyle, c).or_else(|| c.string().map(|_| ListStyle::None)).or_else(|| c.ident().map(|_| ListStyle::Decimal))
+/// Rodzaj znacznika i jego tekst, gdy podano go wprost.
+fn list_type(c: &mut Cur) -> Option<(ListStyle, Option<Rc<str>>)> {
+    if let Some(s) = c.string() {
+        return Some((ListStyle::None, Some(s.into())));
+    }
+    kw!(ListStyle, c).or_else(|| c.ident().map(|_| ListStyle::Decimal)).map(|k| (k, None))
 }
 
 fn shadows(c: &mut Cur) -> Option<List<Shadow>> {
@@ -1565,12 +1918,17 @@ fn shadows(c: &mut Cur) -> Option<List<Shadow>> {
 
 /// Pozycja tła: `center`, `left 10px top 20px`, `50% 0` i tak dalej.
 fn position(c: &mut Cur) -> Option<(Len, Len)> {
+    place(c, 4)
+}
+
+/// Pozycja z najwyżej `max` członów.
+fn place(c: &mut Cur, max: usize) -> Option<(Len, Len)> {
     #[derive(Clone, Copy, PartialEq)]
     enum P { X(f32), Y(f32), Center }
     const WORDS: &[(&str, P)] =
         &[("left", P::X(0.0)), ("right", P::X(1.0)), ("top", P::Y(0.0)), ("bottom", P::Y(1.0)), ("center", P::Center)];
     let mut items: Vec<(Option<P>, Option<Len>)> = Vec::new();
-    while items.len() < 4 {
+    while items.len() < max {
         if let Some(w) = c.one_of(WORDS) {
             items.push((Some(w), None));
         } else if let Some(l) = c.len() {
@@ -1587,6 +1945,18 @@ fn position(c: &mut Cur) -> Option<(Len, Len)> {
             Some(prev) if offsets && it.0.is_none() && prev.0.is_some() && prev.1.is_none() => prev.1 = it.1,
             _ => merged.push(it),
         }
+    }
+    // Bez słów pierwszy człon jest poziomy, a drugi pionowy. Dwa człony nie mogą dotyczyć tej samej osi.
+    let valid = match merged.as_slice() {
+        [_] => true,
+        [(a, _), (b, _)] => match (a, b) {
+            (Some(P::X(_)), Some(P::X(_))) | (Some(P::Y(_)), Some(P::Y(_))) | (Some(P::Y(_)), None) | (None, Some(P::X(_))) => false,
+            _ => !offsets || a.is_some() && b.is_some(),
+        },
+        _ => false,
+    };
+    if !valid {
+        return None;
     }
     let edge = |frac: f32, off: Option<Len>| match off {
         None => Len::pct(frac),
@@ -1607,9 +1977,6 @@ fn position(c: &mut Cur) -> Option<(Len, Len)> {
             None => y = off,
         }
     }
-    if x.is_none() && y.is_none() {
-        return None;
-    }
     Some((x.unwrap_or(Len::pct(0.5)), y.unwrap_or(Len::pct(0.5))))
 }
 
@@ -1620,21 +1987,26 @@ fn bg_size(c: &mut Cur) -> Option<BgSize> {
     })
 }
 
-fn bg_repeat(c: &mut Cur) -> Option<(bool, bool)> {
-    if let Some(r) = c.one_of(&[("repeat-x", (true, false)), ("repeat-y", (false, true))]) {
+fn bg_repeat(c: &mut Cur) -> Option<(Repeat, Repeat)> {
+    if let Some(r) = c.one_of(&[("repeat-x", (Repeat::Repeat, Repeat::No)), ("repeat-y", (Repeat::No, Repeat::Repeat))]) {
         return Some(r);
     }
-    pair(c, |c| c.one_of(&[("repeat", true), ("no-repeat", false), ("space", true), ("round", true)]))
+    pair(c, |c| kw!(Repeat, c))
+}
+
+fn attachment(c: &mut Cur) -> Option<bool> {
+    c.one_of(&[("scroll", false), ("local", false), ("fixed", true)])
 }
 
 fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
     let (mut images, mut positions, mut sizes, mut repeats) = (vec![], vec![], vec![], vec![]);
-    let (mut color, mut boxes) = (Paint::Color(Color::TRANSPARENT), vec![]);
+    let (mut color, mut origins, mut clips, mut fixed) = (Paint::Color(Color::TRANSPARENT), vec![], vec![], vec![]);
     let layers = c.split_commas();
     let last = layers.len() - 1;
     for (i, mut c) in layers.into_iter().enumerate() {
         let c = &mut c;
-        let (mut img, mut pos, mut size, mut rep) = (Image::None, None, None, (true, true));
+        let (mut img, mut pos, mut size, mut rep) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat));
+        let (mut boxes, mut still) = (vec![], false);
         if c.done() {
             return None;
         }
@@ -1644,11 +2016,9 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
             } else if let Some(v) = bg_repeat(c) {
                 rep = v;
             } else if let Some(v) = kw!(BgBox, c) {
-                if i == last {
-                    boxes.push(v);
-                }
-            } else if c.one_of(&[("scroll", ()), ("fixed", ()), ("local", ())]).is_some() {
-                // Tło zawsze przewija się z treścią.
+                boxes.push(v);
+            } else if let Some(v) = attachment(c) {
+                still = v;
             } else if pos.is_none()
                 && let Some(v) = position(c)
             {
@@ -1666,16 +2036,250 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
         positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
         sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
         repeats.push(rep);
+        fixed.push(still);
+        origins.push(boxes.first().copied().unwrap_or(BgBox::Padding));
+        clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
     }
-    let any = images.iter().any(|i| *i != Image::None);
     s.bg_color = color;
-    s.bg_image = if any { list(images) } else { None };
-    s.bg_position = if any { list(positions) } else { None };
-    s.bg_size = if any { list(sizes) } else { None };
-    s.bg_repeat = if any { list(repeats) } else { None };
-    s.bg_origin = boxes.first().copied().unwrap_or(BgBox::Padding);
-    s.bg_clip = boxes.last().copied().unwrap_or(BgBox::Border);
+    // Zwykłe `background: kolor` zostawia wspólny obiekt bez kopii.
+    let any = images.iter().any(|i| *i != Image::None);
+    let clips = if clips.iter().all(|c| *c == BgBox::Border) { None } else { list(clips) };
+    let r = &s.rare;
+    if any || clips != r.bg_clip || [r.bg_image.is_some(), r.bg_position.is_some(), r.bg_size.is_some(), r.bg_repeat.is_some(), r.bg_origin.is_some(), r.bg_fixed.is_some()].contains(&true) {
+        let r = Rc::make_mut(&mut s.rare);
+        r.bg_clip = clips;
+        r.bg_image = if any { list(images) } else { None };
+        r.bg_position = if any { list(positions) } else { None };
+        r.bg_size = if any { list(sizes) } else { None };
+        r.bg_repeat = if any { list(repeats) } else { None };
+        r.bg_origin = if any { list(origins) } else { None };
+        r.bg_fixed = if fixed.contains(&true) { list(fixed) } else { None };
+    }
     Some(())
+}
+
+/// Skrót `border-image` albo jedna z jego części nałożona na dotychczasową wartość.
+fn border_image(old: Option<&BorderImage>, name: &str, c: &mut Cur) -> Option<Option<BorderImage>> {
+    let edge = |c: &mut Cur| {
+        if c.keyword("auto") { Some(EdgeWidth::Auto) } else { c.number().map(EdgeWidth::Times).or_else(|| positive(c).map(EdgeWidth::Len)) }
+    };
+    let slice = |c: &mut Cur, v: &mut BorderImage| {
+        v.fill = c.keyword("fill");
+        // Liczba oznacza piksele obrazu.
+        v.slice = four(c, |c| c.number().map(Len::px).or_else(|| positive(c)))?;
+        v.fill |= c.keyword("fill");
+        Some(())
+    };
+    let mut v = old.cloned().unwrap_or_default();
+    match name {
+        "border-image-source" => v.source = image(c)?,
+        "border-image-slice" => slice(c, &mut v)?,
+        "border-image-width" => v.width = four(c, edge)?,
+        "border-image-outset" => v.outset = four(c, edge)?,
+        "border-image-repeat" => v.repeat = pair(c, |c| kw!(Spread, c))?,
+        _ => {
+            v = BorderImage::default();
+            while !c.done() {
+                if let Some(i) = image(c) {
+                    v.source = i;
+                } else if let Some(r) = c.attempt(|c| pair(c, |c| kw!(Spread, c))) {
+                    v.repeat = r;
+                } else {
+                    slice(c, &mut v)?;
+                    if c.delim('/') {
+                        v.width = c.attempt(|c| four(c, edge)).unwrap_or(v.width);
+                        if c.delim('/') {
+                            v.outset = four(c, edge)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    c.done().then(|| (v != BorderImage::default()).then_some(v))
+}
+
+/// Lista funkcji `filter`. Sąsiednie zmiany kolorów łączą się w jedną macierz.
+fn filters(c: &mut Cur) -> Option<List<Filter>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    let mut out: Vec<Filter> = Vec::new();
+    while !c.done() {
+        // Filtry SVG pomijamy, ale reszta listy ma działać.
+        if c.url().is_some() {
+            continue;
+        }
+        let (name, mut a) = c.function()?;
+        let name = name.to_ascii_lowercase();
+        let step = match name.as_str() {
+            "blur" => Filter::Blur(if a.done() { 0.0 } else { a.px().filter(|v| *v >= 0.0)? }),
+            "drop-shadow" => match &*shadows(&mut a)?? {
+                [s] if !s.inset && s.spread == 0.0 => Filter::Shadow(s.clone()),
+                _ => return None,
+            },
+            "hue-rotate" => Filter::Matrix(hue_rotate(if a.done() { 0.0 } else { a.angle_or_number()? })),
+            _ => Filter::Matrix(color_matrix(&name, if a.done() { 1.0 } else { a.channel(1.0).filter(|v| *v >= 0.0)? })?),
+        };
+        a.done().then_some(())?;
+        match (out.last_mut(), step) {
+            (_, Filter::Blur(0.0)) => {}
+            (Some(Filter::Matrix(m)), Filter::Matrix(n)) => {
+                // Najpierw działa `m`, potem `n`.
+                let old = *m;
+                for (i, row) in m.iter_mut().enumerate() {
+                    for (j, v) in row.iter_mut().enumerate() {
+                        *v = (0..4).map(|k| n[i][k] * old[k][j]).sum::<f32>() + if j == 4 { n[i][4] } else { 0.0 };
+                    }
+                }
+            }
+            (_, step) => out.push(step),
+        }
+    }
+    // `blur(0)` niczego nie zmienia, ale nadal tworzy osobną grupę.
+    if out.is_empty() {
+        out.push(Filter::Blur(0.0));
+    }
+    Some(list(out))
+}
+
+/// Wagi, z jakimi filtry CSS liczą jasność.
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+/// Miesza kolor z jego jasnością. `s = 0` daje szarość, a `s = 1` nic nie zmienia.
+fn saturate(s: f32) -> [[f32; 5]; 4] {
+    let mut m = [[0.0; 5]; 4];
+    for (i, row) in m.iter_mut().take(3).enumerate() {
+        for (j, v) in row.iter_mut().take(3).enumerate() {
+            *v = LUMA[j] * (1.0 - s) + if i == j { s } else { 0.0 };
+        }
+    }
+    m[3][3] = 1.0;
+    m
+}
+
+fn color_matrix(name: &str, v: f32) -> Option<[[f32; 5]; 4]> {
+    // Ten sam przepis na każdy kanał: `a * kanał + b`.
+    let same = |a: f32, b: f32| [[a, 0.0, 0.0, 0.0, b], [0.0, a, 0.0, 0.0, b], [0.0, 0.0, a, 0.0, b], [0.0, 0.0, 0.0, 1.0, 0.0]];
+    Some(match name {
+        "brightness" => same(v, 0.0),
+        "contrast" => same(v, 0.5 - 0.5 * v),
+        "invert" => same(1.0 - 2.0 * v.min(1.0), v.min(1.0)),
+        "opacity" => {
+            let mut m = same(1.0, 0.0);
+            m[3][3] = v.min(1.0);
+            m
+        }
+        "saturate" => saturate(v),
+        "grayscale" => saturate(1.0 - v.min(1.0)),
+        "sepia" => {
+            let k = 1.0 - v.min(1.0);
+            const SEPIA: [[f32; 3]; 3] = [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]];
+            let mut m = same(1.0, 0.0);
+            for i in 0..3 {
+                for j in 0..3 {
+                    m[i][j] = SEPIA[i][j] * (1.0 - k) + if i == j { k } else { 0.0 };
+                }
+            }
+            m
+        }
+        _ => return None,
+    })
+}
+
+fn hue_rotate(deg: f32) -> [[f32; 5]; 4] {
+    let (sin, cos) = deg.to_radians().sin_cos();
+    const L: [f32; 3] = [0.213, 0.715, 0.072];
+    const S: [[f32; 3]; 3] = [[-0.213, -0.715, 0.928], [0.143, 0.14, -0.283], [-0.787, 0.715, 0.072]];
+    let mut m = [[0.0; 5]; 4];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = L[j] + cos * (if i == j { 1.0 } else { 0.0 } - L[j]) + sin * S[i][j];
+        }
+    }
+    m[3][3] = 1.0;
+    m
+}
+
+fn clip_path(c: &mut Cur) -> Option<Option<Rc<ClipPath>>> {
+    if let Some(r) = reference(c) {
+        return Some(r.map(|id| Rc::new(ClipPath::Url(id))));
+    }
+    let area = |c: &mut Cur| {
+        kw!(BgBox, c).filter(|b| *b != BgBox::Text).or_else(|| c.one_of(&[("margin-box", BgBox::Border), ("fill-box", BgBox::Content), ("stroke-box", BgBox::Border), ("view-box", BgBox::Border)]))
+    };
+    let before = area(c);
+    let figure = c.attempt(figure);
+    let area = before.or_else(|| area(c));
+    (figure.is_some() || area.is_some()).then(|| Some(Rc::new(ClipPath::Shape(figure, area.unwrap_or(BgBox::Border)))))
+}
+
+fn figure(c: &mut Cur) -> Option<Figure> {
+    let (name, mut a) = c.function()?;
+    let a = &mut a;
+    let round = |a: &mut Cur| {
+        if !a.keyword("round") {
+            return Some(std::array::from_fn(|_| (Len::ZERO, Len::ZERO)));
+        }
+        radii(a)
+    };
+    let center = |a: &mut Cur| if a.keyword("at") { position(a) } else { Some(CENTER) };
+    let side = |a: &mut Cur| {
+        if a.keyword("closest-side") {
+            Some(Radius::Closest)
+        } else if a.keyword("farthest-side") {
+            Some(Radius::Farthest)
+        } else {
+            positive(a).map(Radius::Len)
+        }
+    };
+    let rule = |a: &mut Cur| {
+        let v = a.one_of(&[("nonzero", false), ("evenodd", true)]);
+        if v.is_some() {
+            a.comma();
+        }
+        v.unwrap_or(false)
+    };
+    let figure = match name.to_ascii_lowercase().as_str() {
+        "inset" => Figure::Inset(four(a, |a| a.len())?, round(a)?),
+        "rect" => {
+            let mut side = |far: bool| if a.keyword("auto") { Some(Len::ZERO) } else { a.len().map(|l| if far { l.from_end() } else { l }) };
+            let sides = [side(false)?, side(true)?, side(true)?, side(false)?];
+            Figure::Inset(sides, round(a)?)
+        }
+        "xywh" => {
+            let (x, y, w, h) = (a.len()?, a.len()?, positive(a)?, positive(a)?);
+            let sides = [y.clone(), x.clone().add(w).from_end(), y.add(h).from_end(), x];
+            Figure::Inset(sides, round(a)?)
+        }
+        "circle" => {
+            let r = side(a).unwrap_or(Radius::Closest);
+            Figure::Ellipse { circle: true, rx: r.clone(), ry: r, at: center(a)? }
+        }
+        "ellipse" => {
+            let (rx, ry) = match side(a) {
+                Some(x) => (x, side(a)?),
+                None => (Radius::Closest, Radius::Closest),
+            };
+            Figure::Ellipse { circle: false, rx, ry, at: center(a)? }
+        }
+        "polygon" => {
+            let even_odd = rule(a);
+            let points = a.split_commas().into_iter().map(|mut p| Some((p.len()?, p.len()?)).filter(|_| p.done())).collect::<Option<Vec<_>>>()?;
+            return Some(Figure::Polygon { even_odd, points: points.into() });
+        }
+        "path" => Figure::Path { even_odd: rule(a), data: a.string()?.into() },
+        _ => return None,
+    };
+    a.done().then_some(figure)
+}
+
+/// Promienie rogów w składni `border-radius`.
+fn radii(c: &mut Cur) -> Option<[(Len, Len); 4]> {
+    let h = four(c, positive)?;
+    let v = if c.delim('/') { four(c, positive)? } else { h.clone() };
+    let mut v = v.into_iter();
+    Some(h.map(|h| (h, v.next().unwrap())))
 }
 
 fn image(c: &mut Cur) -> Option<Image> {
@@ -1690,16 +2294,45 @@ fn image(c: &mut Cur) -> Option<Image> {
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("-webkit-").unwrap_or(&name);
         if name == "image-set" {
-            return a.split_commas().first_mut().and_then(|a| image(a).or_else(|| a.string().map(|s| Image::Url(s.into()))));
+            return image_set(a);
         }
         let (repeating, name) = name.strip_prefix("repeating-").map_or((false, name), |n| (true, n));
         gradient(name, repeating, &mut a).map(|g| Image::Gradient(Rc::new(g)))
     })
 }
 
+/// Wybiera z `image-set()` wariant dla zwykłego ekranu: najmniejszy wystarczająco gęsty.
+fn image_set(mut a: Cur) -> Option<Image> {
+    let mut found: Option<(f32, Image)> = None;
+    for mut a in a.split_commas() {
+        let img = if let Some(s) = a.string() { Image::Url(s.into()) } else { image(&mut a)? };
+        let (mut density, mut known) = (1.0, true);
+        while !a.done() {
+            if let Some(d) = a.resolution() {
+                density = d;
+            } else {
+                let (name, mut kind) = a.function()?;
+                name.eq_ignore_ascii_case("type").then_some(())?;
+                let kind = kind.string()?;
+                known = crate::picture::TYPES.iter().any(|t| t.eq_ignore_ascii_case(&kind));
+            }
+        }
+        if density < 0.0 {
+            return None;
+        }
+        let better = |old: f32| if old < 1.0 { density > old } else { (1.0..old).contains(&density) };
+        if known && found.as_ref().is_none_or(|f| better(f.0)) {
+            found = Some((density, img));
+        }
+    }
+    Some(found.map_or(Image::None, |f| f.1))
+}
+
 fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
     let mut parts = a.split_commas();
     let head = &mut parts[0];
+    // Przestrzeń mieszania może stać przed opisem kształtu albo po nim.
+    let method = Method::parse(head);
     let center = || (Len::pct(0.5), Len::pct(0.5));
     // Początek opisuje kształt. Jeśli go nie ma, pierwsza część jest już kolorem.
     let (kind, explicit) = match name {
@@ -1708,13 +2341,14 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
                 (GradientKind::Linear(deg), true)
             } else if head.keyword("to") {
                 let (mut x, mut y) = (0.0, 0.0);
-                while !head.done() {
-                    match head.one_of(&[("left", (-1.0, 0.0)), ("right", (1.0, 0.0)), ("top", (0.0, -1.0)), ("bottom", (0.0, 1.0))])? {
+                while let Some(side) = head.one_of(&[("left", (-1.0, 0.0)), ("right", (1.0, 0.0)), ("top", (0.0, -1.0)), ("bottom", (0.0, 1.0))]) {
+                    match side {
                         (0.0, v) => y = v,
                         (v, _) => x = v,
                     }
                 }
                 let kind = match (x, y) {
+                    (0.0, 0.0) => return None,
                     (0.0, -1.0) => GradientKind::Linear(0.0),
                     (1.0, 0.0) => GradientKind::Linear(90.0),
                     (0.0, _) => GradientKind::Linear(180.0),
@@ -1763,33 +2397,48 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
         }
         _ => return None,
     };
+    let method = method.or_else(|| Method::parse(head));
+    let explicit = explicit || method.is_some();
     if explicit && !head.done() {
-        // Np. `in oklch`: przestrzeń interpolacji pomijamy, liczymy w sRGB.
-        head.keyword("in").then_some(())?;
-        while !head.done() {
-            head.ident()?;
-        }
+        return None;
     }
     let conic = matches!(kind, GradientKind::Conic { .. });
     let stop = |c: &mut Cur| if conic { c.angle().map(|a| Len::pct(a / 360.0)).or_else(|| c.len()) } else { c.len() };
-    let mut stops = Vec::new();
+    let mut raw: Vec<(Option<(Raw, Paint)>, Option<Len>)> = Vec::new();
     for mut p in parts.into_iter().skip(explicit as usize) {
-        // Podpowiedź pozycji między kolorami pomijamy.
-        if stop(&mut p.clone()).is_some() {
+        let first = stop(&mut p);
+        if first.is_some() && p.done() {
+            // Podpowiedź musi stać między dwoma kolorami.
+            raw.last().filter(|s| s.0.is_some())?;
+            raw.push((None, first));
             continue;
         }
-        let first = stop(&mut p);
-        let col = color::parse(&mut p)?;
+        // `currentColor` zostaje słowem, bo potomek może odziedziczyć tło, a mieć inny kolor tekstu.
+        let col = if p.keyword("currentcolor") { (p.units.current.into(), Paint::Current) } else { color::raw(&mut p).map(|r| (r, Paint::Color(r.color())))? };
         let at = first.or_else(|| stop(&mut p));
-        stops.push((col, at));
+        raw.push((Some(col), at));
         if let Some(second) = stop(&mut p) {
-            stops.push((col, Some(second)));
+            raw.push((Some(col), Some(second)));
         }
         if !p.done() {
             return None;
         }
     }
-    (!stops.is_empty()).then_some(Gradient { kind, stops, repeating })
+    raw.last()?.0?;
+    let modern = || raw.iter().filter_map(|s| s.0).any(|(r, _)| !r.legacy);
+    let method = method.unwrap_or_else(|| if modern() { Method::OKLAB } else { Method::SRGB });
+    let mut stops = Vec::new();
+    for (i, (col, at)) in raw.iter().enumerate() {
+        // Mieszanie poza sRGB przybliżają kolory pośrednie. Bez położenia rozkładają się równo między sąsiadami.
+        if let (Some((b, _)), Some(&(Some((a, _)), _))) = (col, i.checked_sub(1).map(|i| &raw[i]))
+            && method.space != Space::Srgb
+        {
+            let n = method.steps(a, *b);
+            stops.extend((1..n).map(|k| (Some(Paint::Color(method.mix(a, *b, k as f32 / n as f32).color())), None)));
+        }
+        stops.push((col.map(|c| c.1), at.clone()));
+    }
+    Some(Gradient { kind, stops, repeating })
 }
 
 fn decoration_line(c: &mut Cur) -> Option<u8> {
@@ -1802,19 +2451,12 @@ fn decoration_line(c: &mut Cur) -> Option<u8> {
     Some(v)
 }
 
-fn decoration_style(c: &mut Cur) -> Option<BorderStyle> {
-    c.one_of(&[
-        ("solid", BorderStyle::Solid), ("double", BorderStyle::Double), ("dotted", BorderStyle::Dotted),
-        ("dashed", BorderStyle::Dashed), ("wavy", BorderStyle::Solid),
-    ])
-}
-
-fn thickness(c: &mut Cur) -> Option<Option<f32>> {
-    if c.keyword("auto") || c.keyword("from-font") {
-        return Some(None);
+fn thickness(c: &mut Cur) -> Option<Thickness> {
+    if let Some(v) = c.one_of(&[("auto", Thickness::Auto), ("from-font", Thickness::Font)]) {
+        return Some(v);
     }
     let em = c.units.em;
-    c.len().map(|l| Some(l.resolve(em)))
+    c.len().map(|l| Thickness::Px(l.resolve(em)))
 }
 
 fn align(c: &mut Cur) -> Option<Align> {
@@ -2141,6 +2783,28 @@ fn pair_of(l: &[GridLine]) -> (GridLine, GridLine) {
     (l[0].clone(), l.get(1).cloned().unwrap_or_else(|| named_or_auto(&l[0])))
 }
 
+/// Obrót wokół osi `axis`, macierz 4×4 kolumnami.
+fn around(axis: [f32; 3], deg: f32) -> [f32; 16] {
+    let len = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let [x, y, z] = if len > 0.0 { axis.map(|v| v / len) } else { [0.0; 3] };
+    let (sin, cos) = if len > 0.0 { deg.to_radians().sin_cos() } else { (0.0, 1.0) };
+    let k = 1.0 - cos;
+    [
+        x * x * k + cos, x * y * k + z * sin, x * z * k - y * sin, 0.0,
+        x * y * k - z * sin, y * y * k + cos, y * z * k + x * sin, 0.0,
+        x * z * k + y * sin, y * z * k - x * sin, z * z * k + cos, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+/// Macierz jednostkowa z jedną zmienioną komórką.
+fn cell(at: usize, v: f32) -> Transform {
+    let mut m = [0.0; 16];
+    [m[0], m[5], m[10], m[15]] = [1.0; 4];
+    m[at] = v;
+    Transform::Space(Rc::new(m))
+}
+
 fn transforms(c: &mut Cur) -> Option<List<Transform>> {
     if c.keyword("none") {
         return Some(None);
@@ -2148,10 +2812,39 @@ fn transforms(c: &mut Cur) -> Option<List<Transform>> {
     let mut out = Vec::new();
     while !c.done() {
         let (name, mut a) = c.function()?;
+        let mut more = None;
         let mut p = a.split_commas();
         let one = |c: Option<&mut Cur>| c.and_then(|c| c.channel(1.0));
         out.push(match name.to_ascii_lowercase().as_str() {
-            "translate" | "translate3d" => Transform::Translate(p[0].len()?, p.get_mut(1).map_or(Some(Len::ZERO), |c| c.len())?),
+            "translate" => Transform::Translate(p[0].len()?, p.get_mut(1).map_or(Some(Len::ZERO), |c| c.len())?),
+            "translate3d" => {
+                let z = p.get_mut(2)?.px()?;
+                let flat = Transform::Translate(p[0].len()?, p[1].len()?);
+                if z == 0.0 {
+                    flat
+                } else {
+                    more = Some(cell(14, z));
+                    flat
+                }
+            }
+            "translatez" => cell(14, p[0].px()?),
+            "scalez" => cell(10, one(p.first_mut())?),
+            "rotatex" => Transform::Space(Rc::new(around([1.0, 0.0, 0.0], p[0].angle()?))),
+            "rotatey" => Transform::Space(Rc::new(around([0.0, 1.0, 0.0], p[0].angle()?))),
+            "rotate3d" => {
+                let axis = [p[0].number()?, p.get_mut(1)?.number()?, p.get_mut(2)?.number()?];
+                Transform::Space(Rc::new(around(axis, p.get_mut(3)?.angle()?)))
+            }
+            "perspective" => {
+                if p[0].keyword("none") {
+                    continue;
+                }
+                cell(11, -1.0 / p[0].px().filter(|d| *d >= 0.0)?.max(1.0))
+            }
+            "matrix3d" => {
+                let v: [f32; 16] = p.iter_mut().map(|c| c.number()).collect::<Option<Vec<_>>>()?.try_into().ok()?;
+                Transform::Space(Rc::new(v))
+            }
             "translatex" => Transform::Translate(p[0].len()?, Len::ZERO),
             "translatey" => Transform::Translate(Len::ZERO, p[0].len()?),
             "scale" | "scale3d" => {
@@ -2168,10 +2861,9 @@ fn transforms(c: &mut Cur) -> Option<List<Transform>> {
                 let v = p.iter_mut().map(|c| c.number()).collect::<Option<Vec<_>>>()?;
                 Transform::Matrix(v.try_into().ok()?)
             }
-            // Trzeci wymiar nie zmienia płaskiego obrazu.
-            "translatez" | "perspective" | "scalez" => continue,
             _ => return None,
         });
+        out.extend(more);
     }
     Some(list(out))
 }
@@ -2214,8 +2906,11 @@ fn counters(c: &mut Cur, default: i32) -> Option<List<(Rc<str>, i32)>> {
 }
 
 fn content(c: &mut Cur) -> Option<List<Content>> {
-    if c.keyword("none") || c.keyword("normal") {
+    if c.keyword("normal") {
         return Some(None);
+    }
+    if c.keyword("none") {
+        return Some(Some([Content::None].into()));
     }
     let mut out = Vec::new();
     while !c.done() {
@@ -2226,8 +2921,8 @@ fn content(c: &mut Cur) -> Option<List<Content>> {
         }
         out.push(if let Some(s) = c.string() {
             Content::Text(s.into())
-        } else if let Some(u) = c.url() {
-            Content::Url(u.into())
+        } else if let Some(u) = c.attempt(|c| if let Image::Url(u) = image(c)? { Some(u) } else { None }) {
+            Content::Url(u)
         } else if let Some(q) = c.one_of(&[
             ("open-quote", Content::OpenQuote),
             ("close-quote", Content::CloseQuote),

@@ -163,6 +163,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Nazwa bez otaczających ją białych znaków i komentarzy, z zachowaniem sekwencji ucieczki.
+    pub fn name(&mut self) -> &'a str {
+        self.skip_ws();
+        let start = self.pos;
+        self.take(is_name);
+        &self.src[start..self.pos]
+    }
+
     /// Przewija do końca bloku lub funkcji, której otwarcie właśnie przeczytano.
     pub fn skip_block(&mut self) {
         let mut depth = 1;

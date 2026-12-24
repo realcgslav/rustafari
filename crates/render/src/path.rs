@@ -2,6 +2,7 @@
 
 use crate::{list::Matrix, shape::Rect};
 use rf_css::style::{LineCap, LineJoin};
+use rf_text::Command;
 use std::f32::consts::{PI, TAU};
 
 pub type Point = (f32, f32);
@@ -56,6 +57,20 @@ fn cross(a: Point, b: Point) -> f32 {
 }
 
 impl Path {
+    /// Dopisuje kontur glifu, który ma oś y skierowaną w górę.
+    pub fn glyph(&mut self, commands: &[Command], (x, y): Point) {
+        let at = |p: rf_text::Vector| (x + p.x, y - p.y);
+        for c in commands {
+            match *c {
+                Command::MoveTo(p) => self.move_to(at(p)),
+                Command::LineTo(p) => self.line_to(at(p)),
+                Command::QuadTo(c, p) => self.quad_to(at(c), at(p)),
+                Command::CurveTo(a, b, p) => self.cubic_to(at(a), at(b), at(p)),
+                Command::Close => self.close(),
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.points.len() < 2
     }
@@ -79,6 +94,14 @@ impl Path {
         let from = self.points.last().copied().unwrap_or_default();
         let toward = |a: Point| add(a, scaled(sub(c, a), 2.0 / 3.0));
         self.cubic_to(toward(from), toward(p), p);
+    }
+
+    /// Prostokąt o bokach równoległych do osi, jeśli ścieżka jest właśnie nim.
+    pub fn as_rect(&self) -> Option<Rect> {
+        let [a, b, c, d] = self.points[..] else { return None };
+        let straight = self.verbs.starts_with(&[Verb::Move, Verb::Line, Verb::Line, Verb::Line]);
+        let square = a.1 == b.1 && b.0 == c.0 && c.1 == d.1 && d.0 == a.0 || a.0 == b.0 && b.1 == c.1 && c.0 == d.0 && d.1 == a.1;
+        (straight && square).then(|| Rect { x0: a.0.min(c.0), y0: a.1.min(c.1), x1: a.0.max(c.0), y1: a.1.max(c.1) })
     }
 
     pub fn close(&mut self) {

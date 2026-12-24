@@ -2,11 +2,12 @@
 
 use crate::{
     list::{Builder, Draw},
+    path::Path,
     scroll::Motion,
     shape::{Rect, Shape},
 };
-use rf_css::{Color, Style, style::{BorderStyle, WritingMode}};
-use rf_layout::{ACCENT, Widget};
+use rf_css::{Color, Style, style::{BorderStyle, ListStyle, WritingMode}};
+use rf_layout::{ACCENT, Turn, Widget, symbol_size};
 
 /// Kolor wyłączonego zaznaczenia.
 const OFF: Color = Color::rgb(0xD1, 0xD1, 0xD1);
@@ -17,6 +18,34 @@ fn round(rect: Rect, r: f32) -> Shape {
 }
 
 impl Builder<'_> {
+    /// Punktor listy, który zaczyna się w `x`, a tekst obok ma linię bazową `base`. Położenie liczy się przed obrotem wierszy.
+    pub(crate) fn symbol(&mut self, k: ListStyle, (x, base): (f32, f32), turn: Turn, ascent: f32, clip: u32, s: &Style) {
+        let size = symbol_size(k, s.font_size, ascent);
+        if matches!(k, ListStyle::Open | ListStyle::Closed) {
+            let at = |(u, v): (f32, f32)| turn.point((x + u * size, base - size + v * size));
+            let corners = match (k, s.rtl) {
+                (ListStyle::Open, _) => [(0.0, 0.07), (1.0, 0.07), (0.5, 0.93)],
+                (_, false) => [(0.07, 0.0), (0.93, 0.5), (0.07, 1.0)],
+                (_, true) => [(0.93, 0.0), (0.07, 0.5), (0.93, 1.0)],
+            };
+            let mut path = Path::default();
+            path.move_to(at(corners[0]));
+            corners[1..].iter().for_each(|&c| path.line_to(at(c)));
+            path.close();
+            return self.push(clip, Draw::Path { path, color: s.color, width: 0.0 });
+        }
+        let top = base - ascent + (1.5 * (ascent - (ascent * 2.0 / 3.0).floor())).floor();
+        let rect = Rect::from(turn.rect((x, top, size, size)));
+        match k {
+            ListStyle::Disc => self.push(clip, Draw::Fill(round(rect, size / 2.0), s.color)),
+            ListStyle::Circle => {
+                let outer = round(rect, size / 2.0);
+                self.push(clip, Draw::Border { outer, widths: [1.0; 4], colors: [s.color; 4], styles: [BorderStyle::Solid; 4] });
+            }
+            _ => self.push(clip, Draw::Fill(rect.into(), s.color)),
+        }
+    }
+
     pub(crate) fn paint_widget(&mut self, widget: Widget, shape: Shape, clip: u32, s: &Style) {
         let r = shape.rect;
         let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
@@ -111,7 +140,7 @@ impl Builder<'_> {
     fn corner(&mut self, clip: u32, (x, y): (f32, f32), (w, h): (f32, f32), widths: [f32; 4], color: Color) {
         let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
         let end = self.list.items.len() + 2;
-        self.push(clip, Draw::Layer { end, opacity: 1.0, matrix: [cos, sin, -sin, cos, x, y], fixed: false, mask: None });
+        self.push(clip, Draw::Layer { end, matrix: [cos, sin, -sin, cos, x, y].into(), fixed: false, fx: Box::default() });
         let outer = Rect::new(-w / 2.0, -h / 2.0, w, h).into();
         self.push(0, Draw::Border { outer, widths, colors: [color; 4], styles: [BorderStyle::Solid; 4] });
     }

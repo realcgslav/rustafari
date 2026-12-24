@@ -1,12 +1,14 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    animation,
+    color::Color,
     font,
     lexer::{Lexer, Token},
     picture,
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
-    sheet::{self, Sheet},
-    style::{self, BorderStyle, Clear, Context, Display, Float, Layer, LineHeight, Overflow, Position, Style, Vars},
+    sheet::{self, Sheet, Test},
+    style::{self, BorderStyle, Clear, Contain, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -102,8 +104,8 @@ enum Origin {
     Outside,
 }
 
-/// Klucz współdzielenia: rodzic, trafione reguły i style zapisane w samym elemencie.
-type ShareKey = (Same, Vec<u64>, String);
+/// Klucz współdzielenia: rodzic, trafione reguły, style zapisane w samym elemencie i bity rozmiaru kontenera.
+type ShareKey = (Same, Vec<u64>, String, [u32; 2]);
 
 /// Styl porównywany po adresie. Trzyma go przy życiu, więc adres nie trafi do innego stylu.
 #[derive(Clone)]
@@ -126,6 +128,15 @@ impl Hash for Same {
 /// Podaje wymiary kroju opisanego stylem. Dzięki niej ten crate nie musi znać fontów.
 pub type Measure = Rc<dyn Fn(&Style) -> FontUnits>;
 
+/// Element, którego rozmiar sprawdza `@container`. Rozmiar treści zna dopiero układ strony.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Container {
+    pub size: (f32, f32),
+    pub style: Rc<Style>,
+}
+
+pub type Containers = FastMap<NodeId, Container>;
+
 pub struct Cascade {
     /// Pierwszy arkusz to style domyślne przeglądarki.
     sheets: Vec<Rc<Sheet>>,
@@ -139,6 +150,10 @@ pub struct Cascade {
     pub viewport: (f32, f32),
     /// Mierzy krój, gdy styl używa jednostek w rodzaju `ch`. Bez niej liczą się typowe proporcje.
     pub measure: Option<Measure>,
+    /// Kontenery z ostatniego układu strony. Zwykle żadnych nie ma.
+    pub containers: Containers,
+    /// Zmienne z `@property`, których wartość się nie dziedziczy.
+    unshared: FastMap<Box<str>, ()>,
     /// Styl korzenia dokumentu, od którego zależą `rem` i `rch`.
     top: Rc<Style>,
     shared: FastMap<ShareKey, Rc<Style>>,
@@ -148,6 +163,8 @@ pub struct Cascade {
 struct Matched<'a> {
     name: &'a str,
     value: &'a str,
+    /// Ile deklaracji pochodzi ze słabszych warstw. Do nich cofa `revert-layer`.
+    from: usize,
 }
 
 impl Cascade {
@@ -160,7 +177,18 @@ impl Cascade {
         if quirks == Quirks::Full {
             sheets.push(QUIRKS.with(Rc::clone));
         }
+        // Rejestracja zmiennych działa w całym dokumencie, a w cieniu specyfikacja ją pomija.
+        let (mut unshared, mut initial) = (FastMap::default(), HashMap::new());
+        for p in author.iter().flat_map(|s| &s.properties) {
+            if p.inherits { unshared.remove(&p.name) } else { unshared.insert(p.name.clone(), ()) };
+            match &p.initial {
+                Some(v) => initial.insert(p.name.clone(), v.clone()),
+                None => initial.remove(&p.name),
+            };
+        }
         let mut c = Cascade {
+            containers: Containers::default(),
+            unshared,
             sheets: Vec::new(),
             scopes: Vec::new(),
             shadows: FastMap::default(),
@@ -170,7 +198,7 @@ impl Cascade {
             measure: None,
             top: Rc::default(),
             shared: FastMap::default(),
-            root: Rc::default(),
+            root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
         };
         c.scope(sheets);
         c.scope(author);
@@ -291,7 +319,7 @@ impl Cascade {
     }
 
     /// Trafione reguły w kolejności rosnącego pierwszeństwa zwykłych deklaracji.
-    fn matching(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, state: &State) -> Vec<Hit> {
+    fn matching(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: &Style, state: &State) -> Vec<Hit> {
         let filter = self.ancestors(doc, n);
         let mut out = Vec::new();
         let mut collect = |scope: usize, via: Via, origin: Origin| {
@@ -299,9 +327,10 @@ impl Cascade {
             let Some(index) = scope.index.get(&(via, pseudo)) else { return };
             for e in index.candidates(doc, n) {
                 let sheet = scope.sheets[e.sheet as usize];
-                let rule = &self.sheets[sheet as usize].rules[e.rule as usize];
+                let source = &self.sheets[sheet as usize];
+                let rule = &source.rules[e.rule as usize];
                 let sel = &rule.selectors[e.selector as usize];
-                if (via != Via::Own || filter.may_match(sel)) && sel.matches(doc, n, state) {
+                if (via != Via::Own || filter.may_match(sel)) && sel.matches(doc, n, state) && source.tests(rule.condition).all(|t| self.test(source, t, doc, n, pseudo, parent, state)) {
                     let layer = rule.layer.map_or(u32::MAX, |l| scope.layer_rank[e.sheet as usize][l as usize]);
                     out.push(Hit { origin, layer, specificity: sel.specificity, place: e.sheet, rule: e.rule, sheet });
                 }
@@ -325,6 +354,73 @@ impl Cascade {
         unique
     }
 
+    /// Elementy od `n` w górę, a dla zwykłego elementu od jego rodzica, bo sam dla siebie nie jest kontenerem.
+    fn containers_of<'a>(&'a self, doc: &'a Document, n: NodeId, pseudo: Option<Pseudo>) -> impl Iterator<Item = &'a Container> {
+        let start = if pseudo.is_some() { Some(n) } else { doc.parent(n) };
+        std::iter::successors(start.filter(|_| !self.containers.is_empty()), |&p| doc.parent(p)).filter_map(|p| self.containers.get(&p))
+    }
+
+    /// Rozmiar, od którego element liczy `cqw` i `cqh`.
+    fn container_size(&self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>) -> (f32, f32) {
+        let both = |c: &&Container| c.style.rare.container_type == ContainerType::Size;
+        let w = self.containers_of(doc, n, pseudo).next().map_or(self.viewport.0, |c| c.size.0);
+        (w, self.containers_of(doc, n, pseudo).find(both).map_or(self.viewport.1, |c| c.size.1))
+    }
+
+    /// Warunki, których wynik zależy od elementu. Zapytania o media rozstrzyga już indeks.
+    #[allow(clippy::too_many_arguments)]
+    fn test(&self, sheet: &Sheet, test: &Test, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: &Style, state: &State) -> bool {
+        match test {
+            Test::Media(_) => true,
+            Test::Scope(roots, limits) => {
+                let hit = |l: &[Selector], m| l.iter().any(|s| s.matches(doc, m, state));
+                // Granica bliższa niż korzeń wyłącza element z zasięgu.
+                std::iter::successors(Some(n), |&m| doc.parent(m))
+                    .filter(|&m| m != NodeId::ROOT)
+                    .find_map(|m| if hit(roots, m) { Some(true) } else { limits.as_ref().filter(|l| hit(l, m)).map(|_| false) })
+                    .unwrap_or(false)
+            }
+            Test::Container(query) => {
+                let query = query.of(sheet.source()).trim();
+                let (name, query) = match query.find(|c: char| c.is_whitespace() || c == '(') {
+                    Some(i) if i > 0 && query.as_bytes()[i] != b'(' && !query[..i].eq_ignore_ascii_case("not") => (Some(&query[..i]), &query[i..]),
+                    None => (Some(query), ""),
+                    _ => (None, query),
+                };
+                let custom = |s: &str| -> bool {
+                    let (name, want) = s.split_once(':').map_or((s, None), |(n, v)| (n, Some(v.trim())));
+                    let value = parent.var(name.trim());
+                    want.map_or(value.is_some(), |w| value.is_some_and(|v| v.trim() == w))
+                };
+                let styles = |s: &str| s.strip_prefix("style(").and_then(|s| s.strip_suffix(')')).map(|s| sheet::condition(s, &|s, _| custom(s)) || custom(s));
+                let lower = query.to_ascii_lowercase();
+                let tall = lower.contains("height") || lower.contains("block-size") || lower.contains("aspect-ratio") || lower.contains("orientation");
+                // Kontenerem dla `style()` jest każdy element, więc wystarczy rodzic.
+                if name.is_none() && lower.contains("style(") {
+                    return sheet::condition(query, &|s, _| styles(s) == Some(true));
+                }
+                let fits = |c: &&Container| {
+                    let r = &c.style.rare;
+                    name.is_none_or(|n| r.container_name.as_deref().unwrap_or_default().iter().any(|m| **m == *n)) && (!tall || r.container_type == ContainerType::Size)
+                };
+                let Some(c) = self.containers_of(doc, n, pseudo).find(fits) else { return false };
+                let (w, h) = c.size;
+                let feature = |name: &str| match name {
+                    "width" | "inline-size" => Some(w),
+                    "height" | "block-size" => Some(h),
+                    "aspect-ratio" => Some(w / h),
+                    _ => None,
+                };
+                let units = Units { rem: self.top.font_size, viewport: self.viewport, ..Units::new(c.style.font_size) };
+                sheet::condition(query, &|s, parens| {
+                    let s = s.trim().to_ascii_lowercase();
+                    let side = |v: &str| (v.trim() == "landscape") == (w > h);
+                    parens && (s.strip_prefix("orientation:").map(side).or_else(|| sheet::size_feature(&s, units, &feature)) == Some(true))
+                })
+            }
+        }
+    }
+
     /// Styl elementu. Rodzic korzenia dokumentu to `None`.
     pub fn style(&mut self, doc: &Document, n: NodeId, parent: Option<&Rc<Style>>, state: &State) -> Rc<Style> {
         let style = self.compute(doc, n, None, parent, state).unwrap_or_else(|| self.root.clone());
@@ -340,7 +436,8 @@ impl Cascade {
     }
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
-        let matched = self.matching(doc, n, pseudo, state);
+        let parent = parent.unwrap_or(&self.root).clone();
+        let matched = self.matching(doc, n, pseudo, &parent, state);
         if pseudo.is_some() && matched.is_empty() {
             return None;
         }
@@ -349,14 +446,14 @@ impl Cascade {
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             Some(_) => (String::new(), ""),
         };
-        let parent = parent.unwrap_or(&self.root).clone();
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };
         let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
-        let key: ShareKey = (Same(parent.clone()), rules, own);
+        let size = self.container_size(doc, n, pseudo);
+        let key: ShareKey = (Same(parent.clone()), rules, own, [size.0.to_bits(), size.1.to_bits()]);
         if let Some(s) = self.shared.get(&key) {
             return Some(s.clone());
         }
-        let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, doc.quirks));
+        let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, size, doc.quirks));
         if pseudo == Some(Pseudo::Placeholder) {
             // Podpowiedź pisze w tym samym kierunku co pole.
             let style = Rc::make_mut(&mut style);
@@ -369,58 +466,126 @@ impl Cascade {
         Some(style)
     }
 
-    fn resolve(&self, matched: &[Hit], hints: &str, inline: &str, parent: &Style, quirks: Quirks) -> Style {
+    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
         let hint_decls = sheet::declarations(hints, 0);
         let inline_decls = sheet::declarations(inline, 0);
         // Deklaracje od najsłabszej do najsilniejszej: zwykłe, a potem `!important` w odwrotnej kolejności źródeł.
         let mut decls: Vec<Matched> = Vec::new();
-        fn push<'a>(list: &mut Vec<Matched<'a>>, src: &'a str, ds: &[sheet::Decl], important: bool) {
+        // `layer` rozróżnia warstwy, a `from` to początek bieżącej warstwy na liście.
+        let (mut layer, mut from) = (None, 0);
+        let mut push = |src: &'a str, ds: &[sheet::Decl], important: bool, next: Option<(Origin, u32)>| {
+            if layer != Some((next, important)) {
+                (layer, from) = (Some((next, important)), decls.len());
+            }
             let new = ds.iter().filter(|d| d.important == important);
-            list.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src) }));
-        }
-        let rules = |list: &mut Vec<_>, m: &Hit, important| {
-            let sheet = &self.sheets[m.sheet as usize];
-            push(list, sheet.source(), sheet.decls(&sheet.rules[m.rule as usize]), important);
+            decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from }));
+            decls.len()
         };
-        let author = matched.partition_point(|m| m.origin == Origin::Browser);
-        matched[..author].iter().for_each(|m| rules(&mut decls, m, false));
-        let own = decls.len();
-        push(&mut decls, hints, &hint_decls, false);
-        matched[author..].iter().for_each(|m| rules(&mut decls, m, false));
-        push(&mut decls, inline, &inline_decls, false);
-        let mut important: Vec<_> = matched[author..].iter().collect();
+        let rule = |m: &Hit| {
+            let sheet = &self.sheets[m.sheet as usize];
+            (sheet.source(), sheet.decls(&sheet.rules[m.rule as usize]), Some((m.origin, m.layer)))
+        };
+        let (browser, author) = matched.split_at(matched.partition_point(|m| m.origin == Origin::Browser));
+        let mut own = 0;
+        for (src, ds, layer) in browser.iter().map(rule) {
+            own = push(src, ds, false, layer);
+        }
+        push(hints, &hint_decls, false, Some((Origin::Browser, 0)));
+        for (src, ds, layer) in author.iter().map(rule) {
+            push(src, ds, false, layer);
+        }
+        let normal = push(inline, &inline_decls, false, None);
+        let mut important: Vec<_> = author.iter().collect();
         important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
-        important.into_iter().for_each(|m| rules(&mut decls, m, true));
-        push(&mut decls, inline, &inline_decls, true);
-        matched[..author].iter().for_each(|m| rules(&mut decls, m, true));
-        self.apply_all(&decls, own, parent, quirks)
+        for (src, ds, layer) in important.into_iter().map(rule) {
+            push(src, ds, true, layer);
+        }
+        push(inline, &inline_decls, true, None);
+        for (src, ds, layer) in browser.iter().map(rule) {
+            push(src, ds, true, layer);
+        }
+        let s = self.apply_all(&decls, own, parent, container, quirks);
+        if !decls.iter().any(|d| animation::animated(d.name)) {
+            return s;
+        }
+        // Końcowa klatka wygrywa ze zwykłymi regułami, ale nie z `!important`.
+        let value = |d: &Matched| (d.name.to_owned(), substitute(d.value, &mut |n| s.var(n).cloned(), 0).unwrap_or_default());
+        let settings: Vec<_> = decls.iter().filter(|d| animation::animated(d.name)).map(value).collect();
+        let mut frames = Vec::new();
+        for (name, which) in animation::endings(settings.iter().map(|(n, v)| (&**n, v.clone()))) {
+            let Some(body) = self.sheets.iter().rev().find_map(|s| s.keyframes(&name, self.viewport)) else { continue };
+            for range in animation::frame(body, which) {
+                let text = &body[range];
+                let new = sheet::declarations(text, 0).into_iter().filter(|d| !d.important && !animation::animated(d.name.of(text)));
+                frames.extend(new.map(|d| Matched { name: d.name.of(text), value: d.value.of(text), from: normal }));
+            }
+        }
+        if frames.is_empty() {
+            return s;
+        }
+        decls[normal..].iter_mut().filter(|d| d.from >= normal).for_each(|d| d.from += frames.len());
+        decls.splice(normal..normal, frames);
+        self.apply_all(&decls, own, parent, container, quirks)
     }
 
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
-    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, quirks: Quirks) -> Style {
+    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
         let mut s = Style::inherit(parent);
-        let custom: HashMap<&str, &str> = decls.iter().filter(|d| d.name.starts_with("--")).map(|d| (d.name, d.value)).collect();
-        if !custom.is_empty() {
-            let own = custom.keys().map(|&name| (name.into(), resolve_custom(name, &custom, &parent.vars, 0)));
-            s.vars = Layer::extend(&parent.vars, own);
+        let mut custom: HashMap<Cow<str>, &str> = HashMap::new();
+        for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
+            let mut found = Some(d);
+            while let Some(d) = found {
+                let end = match d.value {
+                    v if v.eq_ignore_ascii_case("revert-layer") => d.from,
+                    v if v.eq_ignore_ascii_case("revert") => own.min(d.from),
+                    _ => break,
+                };
+                found = decls[..end].iter().rev().find(|o| o.name == d.name);
+            }
+            match found {
+                Some(f) => custom.insert(unescape(d.name), f.value),
+                None => custom.remove(&unescape(d.name)),
+            };
         }
-        // `revert` cofa właściwość do arkusza przeglądarki. Ten stan liczymy tylko wtedy, gdy jest potrzebny.
-        let reverts = |d: &Matched| d.value.eq_ignore_ascii_case("revert") || d.value.eq_ignore_ascii_case("revert-layer");
-        let base = decls.iter().any(|d| reverts(d) && !d.name.starts_with("--")).then(|| self.apply_all(&decls[..own], own, parent, quirks));
+        if !custom.is_empty() {
+            let (mut shared, mut own) = (Vec::new(), Vec::new());
+            let mut search = Search { own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
+            for name in custom.keys() {
+                let value = search.resolve(name);
+                let name = &**name;
+                if self.unshared.contains_key(name) {
+                    own.push((name.into(), value));
+                } else {
+                    shared.push((name.into(), value.or_else(|| self.root.vars.get(name).cloned())));
+                }
+            }
+            s.vars = Layer::extend(&parent.vars, shared.into_iter());
+            if own.iter().any(|v| v.1.is_some()) {
+                s.own_vars = Some(Layer::extend(&Vars::default(), own.into_iter()));
+            }
+        }
+        // `revert` cofa właściwość do arkusza przeglądarki, a `revert-layer` do słabszych warstw.
+        // Taki stan liczymy tylko wtedy, gdy jest potrzebny.
+        let mut bases: Vec<(usize, Style)> = Vec::new();
+        // Ciemna strona bez podanego koloru ma jasny tekst.
+        let top = std::ptr::eq(parent, &*self.root);
         // Własne tło lub ramka wyłączają natywny wygląd kontrolki, ale nie zmieniają jej rozmiaru.
         // Arkusz przeglądarki podaje osobno wartości dla obu wyglądów.
         let styled = decls[own..].iter().any(|d| {
             let starts = |p: &str| d.name.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
             starts("background") || starts("border") && !starts("border-spacing") && !starts("border-collapse")
         });
-        // Najpierw font, bo od niego zależy `em` we wszystkich innych właściwościach.
         // Skrót `font` zeruje `line-height` podane przed nim.
         let mut shorthand = 0;
-        for font in [true, false] {
-            let em = if font { parent.font_size } else { s.font_size };
-            let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), ..Units::new(em) };
-            let mut cx = Context { units, parent };
-            for (i, d) in decls.iter().enumerate().filter(|(_, d)| !d.name.starts_with("--")) {
+        let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(d.name))).collect();
+        let wide = decls.iter().any(|d| d.name.eq_ignore_ascii_case("all"));
+        for step in Step::ALL {
+            let em = if step <= Step::Font { parent.font_size } else { s.font_size };
+            let current = if step <= Step::Font { parent.color } else { s.color };
+            let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, ..Units::new(em) };
+            let mut cx = Context { units, parent, step: Some(step) };
+            let mine = |i: usize| steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
+            for (i, d) in decls.iter().enumerate().filter(|(i, _)| mine(*i)) {
                 let lower;
                 let name = if d.name.bytes().any(|b| b.is_ascii_uppercase()) {
                     lower = d.name.to_ascii_lowercase();
@@ -433,29 +598,35 @@ impl Cascade {
                     (_, Some(n)) if i < own => (Some(true), n),
                     _ => (None, name),
                 };
-                if only.is_some_and(|o| o != styled) {
-                    continue;
-                }
-                if style::is_font(name) != font || name == "line-height" && i < shorthand {
+                if only.is_some_and(|o| o != styled) || step == Step::Line && i < shorthand {
                     continue;
                 }
                 let vars;
-                let substituted = d.value.contains("var(") || d.value.contains("env(");
+                let substituted = sheet::has_var(d.value);
                 let value = if substituted {
-                    vars = s.vars.clone();
-                    substitute(d.value, &|n| vars.get(n).cloned(), 0).map(Cow::Owned)
+                    vars = (s.vars.clone(), s.own_vars.clone());
+                    substitute(d.value, &mut |n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
                 } else {
                     Some(Cow::Borrowed(d.value))
                 };
                 if let (Some(measure), None) = (&self.measure, cx.units.font)
                     && value.as_deref().is_some_and(FontUnits::needed)
                 {
-                    cx.units.font = Some(measure(if font { parent } else { &s }));
+                    cx.units.font = Some(measure(if step <= Step::Font { parent } else { &s }));
                     cx.units.root_font = Some(measure(&self.top));
                 }
                 let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
-                if let Some(base) = base.as_ref().filter(|_| reverts(d)) {
-                    style::apply(&mut s, name, "inherit", &Context { units, parent: base });
+                let end = match value.as_deref().unwrap_or_default().trim() {
+                    v if v.eq_ignore_ascii_case("revert") => Some(own.min(d.from)),
+                    v if v.eq_ignore_ascii_case("revert-layer") => Some(d.from),
+                    _ => None,
+                };
+                if let Some(end) = end {
+                    let at = bases.iter().position(|b| b.0 == end).unwrap_or_else(|| {
+                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, quirks)));
+                        bases.len() - 1
+                    });
+                    style::apply(&mut s, name, "inherit", &Context { units, parent: &bases[at].1, step: Some(step) });
                 } else if substituted {
                     // Błąd po podstawieniu zmiennej nie cofa się do słabszej reguły, tylko zeruje wartość.
                     if value.and_then(|v| style::apply(&mut s, name, &v, &cx)).is_none() {
@@ -471,8 +642,10 @@ impl Cascade {
                     None => {}
                 }
             }
-            if font {
-                monospace_size(&mut s, parent);
+            match step {
+                Step::Mode if s.dark && top => s.color = Color::WHITE,
+                Step::Font => monospace_size(&mut s, parent),
+                _ => {}
             }
         }
         if s.native && !styled && matches!(s.border_top_style, BorderStyle::Inset | BorderStyle::Outset) {
@@ -528,6 +701,10 @@ fn finish(s: &mut Style) {
     if s.float == Float::None && s.position == Position::Static && s.display == Display::None {
         s.clear = Clear::None;
     }
+    // Odcięcie wnętrza nie dotyczy tekstu w wierszu ani wnętrza tabeli poza komórkami.
+    if s.rare.contain.any && matches!(s.display, Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup) {
+        Rc::make_mut(&mut s.rare).contain = Contain::NONE;
+    }
     // `visible` w jednej osi nie może sąsiadować z przewijaniem w drugiej.
     let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
     if scrolls(s.overflow_x) != scrolls(s.overflow_y) {
@@ -562,6 +739,11 @@ impl Style {
         s
     }
 
+    /// Wartość zmiennej `--nazwa`.
+    pub fn var(&self, name: &str) -> Option<&Rc<str>> {
+        self.own_vars.as_ref().and_then(|v| v.get(name)).or_else(|| self.vars.get(name))
+    }
+
     /// Czy treść jest przycinana do pudełka.
     pub fn overflow_hidden(&self) -> bool {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
@@ -577,20 +759,54 @@ impl Style {
     }
 }
 
-fn resolve_custom(name: &str, own: &HashMap<&str, &str>, inherited: &Vars, depth: u32) -> Option<Rc<str>> {
-    let Some(raw) = own.get(name) else { return inherited.get(name).cloned() };
-    match raw.to_ascii_lowercase().as_str() {
-        "initial" => None,
-        "inherit" | "unset" | "revert" | "revert-layer" => inherited.get(name).cloned(),
-        _ if !raw.contains("var(") => Some((*raw).into()),
-        // Limit głębokości przerywa też cykle `--a: var(--b); --b: var(--a)`.
-        _ if depth > 32 => None,
-        _ => substitute(raw, &|n| resolve_custom(n, own, inherited, depth + 1), 0).map(Into::into),
+/// Nazwa z zamienionymi sekwencjami ucieczki: `--w-1\/2` to `--w-1/2`.
+fn unescape(name: &str) -> Cow<'_, str> {
+    match name.contains('\\').then(|| Lexer::new(name).next()) {
+        Some(Some(Token::Ident(n))) => n,
+        _ => Cow::Borrowed(name),
+    }
+}
+
+/// Obliczanie zmiennych elementu.
+struct Search<'a> {
+    own: &'a HashMap<Cow<'a, str>, &'a str>,
+    inherited: &'a Vars,
+    /// Zmienne, których wartości właśnie szukamy.
+    path: Vec<String>,
+    /// Zmienne odwołujące się do siebie nawzajem. Nie ratuje ich nawet wartość zapasowa.
+    cyclic: Vec<String>,
+}
+
+impl Search<'_> {
+    fn resolve(&mut self, name: &str) -> Option<Rc<str>> {
+        let Some(raw) = self.own.get(name) else { return self.inherited.get(name).cloned() };
+        if let Some(i) = self.path.iter().position(|p| p == name) {
+            self.cyclic.extend_from_slice(&self.path[i..]);
+            return None;
+        }
+        let value: Rc<str> = if !sheet::has_var(raw) {
+            (*raw).into()
+        } else if self.path.len() > 100 {
+            return None;
+        } else {
+            self.path.push(name.to_owned());
+            let value = substitute(raw, &mut |n| self.resolve(n), 0);
+            self.path.pop();
+            if self.cyclic.iter().any(|c| c == name) {
+                return None;
+            }
+            value?.trim().into()
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "initial" => None,
+            "inherit" | "unset" | "revert" | "revert-layer" => self.inherited.get(name).cloned(),
+            _ => Some(value),
+        }
     }
 }
 
 /// Podstawia `var()` i `env()` w tekście wartości.
-fn substitute(src: &str, get: &dyn Fn(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
+fn substitute(src: &str, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
     let mut out = String::with_capacity(src.len());
     let mut l = Lexer::new(src);
     let mut copied = 0;
@@ -611,7 +827,7 @@ fn substitute(src: &str, get: &dyn Fn(&str) -> Option<Rc<str>>, depth: u32) -> O
         let (name, fallback) = args.split_once(',').map_or((args, None), |(n, f)| (n, Some(f)));
         out.push_str(&src[copied..at]);
         copied = l.pos;
-        let value = if var { get(name.trim()) } else { None };
+        let value = if var { get(&unescape(Lexer::new(name).name())) } else { None };
         match (value, fallback) {
             (Some(v), _) => out.push_str(&v),
             (None, Some(f)) if depth < 32 => out.push_str(&substitute(f, get, depth + 1)?),
@@ -619,7 +835,9 @@ fn substitute(src: &str, get: &dyn Fn(&str) -> Option<Rc<str>>, depth: u32) -> O
             _ => return None,
         }
         // Komentarz nie pozwala skleić się sąsiednim tokenom, np. `var(--a)var(--b)`.
-        out.push_str("/**/");
+        if copied < src.len() {
+            out.push_str("/**/");
+        }
     }
 }
 
@@ -672,8 +890,12 @@ fn svg_hints(doc: &Document, n: NodeId) -> String {
         let (name, v) = (doc.names.str(name), v.trim());
         let sized = LENGTHS.contains(&name) || outer && matches!(name, "width" | "height");
         if (sized || NAMES.contains(&name)) && !v.contains([';', '{', '}', '!']) {
-            let unit = if sized && v.parse::<f32>().is_ok() { "px" } else { "" };
-            out += &format!("{name}:{v}{unit};");
+            // W atrybutach SVG długość nie potrzebuje jednostki.
+            let plain = sized || name == "transform-origin";
+            let unit = |t: &str| if plain && t.parse::<f32>().is_ok() { "px" } else { "" };
+            out += &format!("{name}:");
+            v.split_whitespace().for_each(|t| out += &format!("{t}{} ", unit(t)));
+            out += ";";
         }
     }
     out
@@ -694,6 +916,9 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
         let end = v.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(v.len());
         (end > 0).then(|| format!("{}{}", &v[..end], if v[end..].starts_with('%') { "%" } else { "px" }))
     };
+    if doc.attr(n, "dir").is_some() || tag == "bdi" {
+        add("direction", if selector::rtl(doc, n) { "rtl" } else { "ltr" });
+    }
     let color = |v: &str| if v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()) { format!("#{v}") } else { v.trim().to_owned() };
     let table = matches!(tag, "table" | "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" | "col" | "colgroup");
     // Rozmiar obrazu może podawać wybrany `<source>`.
@@ -710,7 +935,6 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
         match doc.names.str(name) {
             "width" | "height" if sized != n => {}
             "lang" | "xml:lang" => add("-webkit-locale", &format!("\"{v}\"")),
-            "dir" if matches!(v, "rtl" | "ltr") => add("direction", v),
             "bgcolor" if table || tag == "body" => add("background-color", &color(v)),
             "text" if tag == "body" => add("color", &color(v)),
             "color" if tag == "font" => add("color", &color(v)),
@@ -720,6 +944,20 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
                 let k = k.map(|k| if v.trim().starts_with(['+', '-']) { 3 + k } else { k }.clamp(1, 7));
                 if let Some(k) = k {
                     add("font-size", ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"][k as usize - 1]);
+                }
+            }
+            "size" if tag == "hr" => match v.trim().parse::<f32>() {
+                Ok(n) if n > 1.0 => add("height", &format!("{}px", n - 2.0)),
+                Ok(_) => add("border-bottom-width", "0"),
+                Err(_) => {}
+            },
+            // Linia w jednym kolorze: bez cieniowania krawędzi.
+            a @ ("color" | "noshade") if tag == "hr" => {
+                if a == "color" || doc.attr(n, "color").is_none() {
+                    let c = if a == "color" { color(v) } else { "gray".into() };
+                    add("border-style", "solid");
+                    add("border-color", &c);
+                    add("background-color", &c);
                 }
             }
             a @ ("width" | "height") if table || matches!(tag, "img" | "iframe" | "video" | "canvas" | "embed" | "object" | "hr" | "input") => {

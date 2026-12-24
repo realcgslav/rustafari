@@ -8,7 +8,7 @@ use crate::{
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
 };
-use rf_css::{Cascade, Sheet, State};
+use rf_css::{Cascade, Container, Containers, Sheet, State, style::Content};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::Url;
@@ -26,7 +26,8 @@ use std::{
 struct Slot {
     id: u32,
     sheet: Option<Rc<Sheet>>,
-    media: String,
+    /// Nagłówki bloków, w których leży treść arkusza, np. `@media print{`.
+    wrap: String,
     /// Drzewo, w którym arkusz działa: dokument albo korzeń cienia.
     scope: NodeId,
 }
@@ -58,6 +59,8 @@ pub struct Page {
     pub(crate) view: Option<(Tree, List)>,
     /// Reguły z indeksem. Zostają między przeliczeniami, bo pyta o nie każdy ruch myszy.
     pub(crate) cascade: Option<Cascade>,
+    /// Rozmiary kontenerów `@container` z poprzedniego układu. Dzięki nim następny zwykle trafia za pierwszym razem.
+    containers: Containers,
     /// Czy trzeba przeliczyć układ.
     dirty: bool,
     /// Czy wystarczy odświeżyć listę malowania.
@@ -127,7 +130,7 @@ impl Page {
     }
 
     fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -148,9 +151,10 @@ impl Page {
             });
         let mut found = Vec::new();
         for n in doc.all_descendants(NodeId::ROOT) {
-            let media = doc.attr(n, "media").unwrap_or_default().trim().to_owned();
+            let media = doc.attr(n, "media").unwrap_or_default().trim();
+            let wrap = if media.is_empty() || media.eq_ignore_ascii_case("all") { String::new() } else { format!("@media {media}{{") };
             if doc.is_html(n, "style") {
-                found.push((doc.scope(n), media, Ok(doc.text_content(n))));
+                found.push((doc.scope(n), wrap, Ok(doc.text_content(n))));
             } else if doc.is_html(n, "link")
                 && let Some(rel) = doc.attr(n, "rel").map(str::to_ascii_lowercase)
                 && rel.split_ascii_whitespace().any(|r| r == "stylesheet")
@@ -159,13 +163,13 @@ impl Page {
                 && !media.eq_ignore_ascii_case("print")
                 && let Some(u) = doc.attr(n, "href").and_then(|h| self.resolve(h))
             {
-                found.push((doc.scope(n), media, Err(u)));
+                found.push((doc.scope(n), wrap, Err(u)));
             }
         }
         let base = self.base().clone();
-        for (scope, media, source) in found {
+        for (scope, wrap, source) in found {
             let at = self.slots.len();
-            let id = self.slot(at, scope, media);
+            let id = self.slot(at, scope, wrap);
             match (source, loader) {
                 (Ok(css), _) => self.fill(id, &css, &base, loader),
                 (Err(url), Some(l)) => self.request(id, url, l),
@@ -175,9 +179,9 @@ impl Page {
         self
     }
 
-    fn slot(&mut self, at: usize, scope: NodeId, media: String) -> u32 {
+    fn slot(&mut self, at: usize, scope: NodeId, wrap: String) -> u32 {
         self.next_slot += 1;
-        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, media, scope });
+        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, wrap, scope });
         self.next_slot
     }
 
@@ -189,14 +193,14 @@ impl Page {
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
         let Some(at) = self.slots.iter().position(|s| s.id == slot) else { return };
         let css = absolute_urls(css, base);
-        let (media, scope) = (&self.slots[at].media, self.slots[at].scope);
-        let sheet = Sheet::parse(if media.is_empty() || media.eq_ignore_ascii_case("all") { css } else { format!("@media {media} {{{css}}}") });
+        let (wrap, scope) = (&self.slots[at].wrap, self.slots[at].scope);
+        let sheet = Sheet::parse(if wrap.is_empty() { css } else { format!("{wrap}{css}{}", "}".repeat(wrap.matches('{').count())) });
         if let Some(l) = loader
             && self.slots.len() < 200
         {
-            for (i, (url, media)) in sheet.imports.iter().enumerate() {
+            for (i, (url, wrap)) in sheet.imports.iter().enumerate() {
                 if let Some(u) = base.join(url).filter(|u| self.allowed(u)) {
-                    let id = self.slot(at + i, scope, media.clone());
+                    let id = self.slot(at + i, scope, wrap.clone());
                     self.request(id, u, l);
                 }
             }
@@ -435,6 +439,7 @@ impl Page {
             let mut c = Cascade::new(sheets(NodeId::ROOT), viewport, self.doc.quirks);
             let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
             shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
+            c.containers = std::mem::take(&mut self.containers);
             let fonts = own.clone();
             c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
             c
@@ -453,13 +458,17 @@ impl Page {
             }
         };
         let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
-        let of_node = |n: NodeId| if doc.is_html(n, "img") { image(source(n)?.url) } else { None };
+        let of_node = |n: NodeId| image(source(n)?.url);
         let note = |n: NodeId, ratio: f32| {
             if let Some(u) = source(n).and_then(|s| self.resolve(s.url)) {
                 assumed.borrow_mut().entry(u.to_string()).or_default().insert(n, ratio);
             }
         };
-        let natural = |n: NodeId| {
+        let natural = |n: NodeId, content: Option<&str>| {
+            if let Some(src) = content {
+                assumed.borrow_mut().entry(self.resolve(src)?.to_string()).or_default().insert(n, 0.0);
+                return image(src).map(|p| p.natural());
+            }
             if doc.ns(n) == Some(Ns::Svg) {
                 return Some(rf_svg::natural(doc, n));
             }
@@ -497,12 +506,28 @@ impl Page {
             }
             stale.sort_by_key(|n| n.index());
             stale.dedup();
-            stale.into_iter().all(|n| rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
+            // Kilka zmian w jednym fragmencie załatwia pierwsze przeliczenie. Nowe pudełka leżą na końcu tablicy.
+            let fresh = tree.boxes.len();
+            stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
         });
         if partial.is_none() {
             drawings.clear();
         }
-        let tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
+        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
+        // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
+        for _ in 0..4 {
+            let found = tree.as_ref().map(rf_layout::containers).unwrap_or_default();
+            let same = |(n, c): (&NodeId, &Container)| cascade.containers.get(n).is_some_and(|o| o.size == c.size);
+            let settled = found.len() == cascade.containers.len() && found.iter().all(same);
+            cascade.containers = found;
+            if settled {
+                break;
+            }
+            cascade.forget();
+            // Stary układ oddaje pamięć, zanim powstanie nowy.
+            drop(tree.take());
+            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural);
+        }
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
             let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.flat_ancestors(n)).collect();
@@ -519,6 +544,9 @@ impl Page {
         cascade.forget();
         let view = tree.map(|tree| {
             let replaced = |id: Id| {
+                if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
+                    return image(u);
+                }
                 let n = tree.boxes[id].node?;
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(|| of_node(n))
             };
@@ -532,6 +560,7 @@ impl Page {
             }
             (tree, list)
         });
+        self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed) = (view, Some(cascade), assumed.into_inner());
         self.drawings = drawings;
         (self.dirty, self.repaint) = (false, false);

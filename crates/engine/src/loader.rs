@@ -1,5 +1,6 @@
 //! Pobieranie i dekodowanie w tle.
 
+use image::{ImageDecoder, metadata::Orientation};
 use rf_net::{Cancel, Client, Request, Response, Url};
 use rf_render::{Photo, Pixels, shrink};
 use std::{
@@ -47,7 +48,12 @@ fn raw(r: &Response) -> Option<Raw> {
     if rf_svg::detect(&r.body) {
         return Some(Raw::Svg(decode(r, false)));
     }
-    let size = safely(|| image::ImageReader::new(Cursor::new(&r.body)).with_guessed_format().ok()?.into_dimensions().ok())?;
+    let size = safely(|| {
+        let (decoder, turn) = decoder(&r.body)?;
+        let (w, h) = decoder.dimensions();
+        use Orientation::*;
+        Some(if matches!(turn, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) { (h, w) } else { (w, h) })
+    })?;
     (size.0 > 0 && size.1 > 0).then(|| Raw::Photo(Arc::new(Photo::new(size, r.body.clone(), |data, level| safely(|| pixels(data, level))))))
 }
 
@@ -329,9 +335,18 @@ fn safely<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
 }
 
+/// Dekoder pliku i obrót, który każe wykonać zapis EXIF z aparatu.
+fn decoder(data: &[u8]) -> Option<(impl ImageDecoder, Orientation)> {
+    let mut d = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let turn = d.orientation().unwrap_or(Orientation::NoTransforms);
+    Some((d, turn))
+}
+
 /// Piksele pliku zmniejszone `level` razy o połowę.
 fn pixels(data: &[u8], level: u32) -> Option<Pixels> {
-    let img = image::load_from_memory(data).ok()?;
+    let (decoder, turn) = decoder(data)?;
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(turn);
     let (w, h) = (img.width(), img.height());
     // Zdjęcia nie mają przezroczystości, więc nie potrzebują czwartego bajtu.
     let (size, raw) = if let image::DynamicImage::ImageRgb8(i) = img { (3, i.into_raw()) } else { (4, img.into_rgba8().into_raw()) };

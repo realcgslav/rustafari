@@ -1,8 +1,8 @@
 //! Położenia pudełek dla małych stron. Wartości wyliczone ze specyfikacji, okno 800x600.
 
-use rf_css::{Cascade, Sheet, State};
+use rf_css::{Cascade, Sheet, State, style::ListStyle};
 use rf_dom::NodeId;
-use rf_layout::{Frag, Kind, Natural, Tree, layout};
+use rf_layout::{Frag, Kind, Mark, Natural, Tree, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -19,7 +19,7 @@ fn whole(html: &str) -> (rf_dom::Document, Tree) {
     });
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
-    let natural = |n: NodeId| doc.is_html(n, "img").then_some(Natural::fixed(200.0, 100.0));
+    let natural = |n: NodeId, url: Option<&str>| (url.is_some() || doc.is_html(n, "img")).then_some(Natural::fixed(200.0, 100.0));
     let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural)).unwrap();
     (doc, tree)
 }
@@ -244,6 +244,68 @@ fn spacja_na_koncu_elementu() {
     assert_eq!(link("<a>B </a>B"), (784., 9.));
 }
 
+#[test]
+fn wyrownanie_wierszy() {
+    let words = |css: &str| line_texts(&format!("<p style='margin:0;width:135px;{css}'>aaaa aaaa aaaa aaaa aaaa aaaa"));
+    assert_eq!(words(""), [24, 4]);
+    // Równoważenie nie dodaje wierszy, tylko wyrównuje ich długość.
+    assert_eq!(words("text-wrap:balance"), [14, 14]);
+    // `pretty` nie zostawia ostatniego słowa samego.
+    assert_eq!(words("text-wrap:pretty"), [19, 9]);
+    assert_eq!(words("text-wrap:nowrap balance"), [29]);
+}
+
+#[test]
+fn miekki_lacznik_i_tabulator() {
+    let page = |css: &str, t: &str| line_texts(&format!("<p style='margin:0;{css}'>{t}"));
+    // Pierwszy wiersz ma sześć liter i dopisany łącznik.
+    assert_eq!(page("width:40px", "aaaaaa&shy;aaaaaa")[0], 7);
+    assert_eq!(page("width:40px;hyphens:none", "aaaaaa&shy;aaaaaa").len(), 1);
+    assert_eq!(page("width:30px;line-break:anywhere", "aaaaaaaaaa").len(), 2);
+    check("<pre style='margin:0;font:10px Arial'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [22.2, 4., 5., 5.])]);
+    check("<pre style='margin:0;font:10px Arial;tab-size:40px'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [40., 4., 5., 5.])]);
+}
+
+#[test]
+fn pismo_od_prawej() {
+    let b = |id: &str, css: &str| format!("<b id={id} style='display:block;height:10px;{css}'></b>");
+    let page = |css: &str, kids: &str| format!("<div dir=rtl style='width:300px;{css}'>{kids}</div>");
+    // Blok przylega do prawej, a marginesy logiczne liczą się od niej.
+    check(&page("", &(b("a", "width:100px") + &b("c", "width:100px;margin-inline-start:20px"))), &[("a", [200., 0., 100., 10.]), ("c", [180., 10., 100., 10.])]);
+    check(&page("display:grid;grid-template-columns:100px 50px", &(b("a", "") + &b("c", "width:10px"))), &[("a", [200., 0., 100., 10.]), ("c", [190., 0., 10., 10.])]);
+    for display in ["grid", "grid-lanes"] {
+        let grid = |css: &str| page(&format!("display:{display};position:relative;grid-template-columns:100px 50px"), &b("a", css));
+        for (css, x) in [("width:40px", 260.), ("width:40px;margin-left:auto", 260.), ("width:40px;margin-right:auto", 200.), ("width:40px;justify-self:left", 200.), ("width:40px;grid-column:2", 160.), ("width:40px;grid-column:2;justify-self:end", 150.)] {
+            check(&grid(css), &[("a", [x, 0., 40., 10.])]);
+        }
+        // Bez linii końcowej obszar sięga krawędzi kontenera.
+        check(&grid("position:absolute;grid-column:2;left:0;right:0"), &[("a", [0., 0., 200., 10.])]);
+        check(&grid("position:absolute;grid-column:2;width:20px"), &[("a", [180., 0., 20., 10.])]);
+    }
+    check(&page("display:flex;flex-direction:column", &b("a", "width:40px")), &[("a", [260., 0., 40., 10.])]);
+    check(&page("position:relative", &b("a", "position:absolute;width:40px")), &[("a", [260., 0., 40., 10.])]);
+    check(&page("", "<table style='border-spacing:0'><td id=a style='padding:0;width:30px;height:5px'><td id=c style='padding:0;width:40px'></table>"), &[("a", [270., 0., 30., 5.]), ("c", [230., 0., 40., 5.])]);
+    // Procent przesunięcia odnosi się do rodzica, a nie do najbliższego elementu pozycjonowanego.
+    check(&b("a", "width:100px;margin-left:50px;position:relative;left:10%").replace("<b", "<div style='width:200px'><b"), &[("a", [70., 0., 100., 10.])]);
+}
+
+#[test]
+fn kolejnosc_dwukierunkowa() {
+    use rf_layout::{backwards, clusters, x_at};
+    let frags = |html: &str| {
+        let (_, tree) = page(html);
+        let of = |f: &Frag| if let Frag::Text { x, w, runs, .. } = f { Some((*x, *w, clusters(runs).unwrap(), backwards(runs), x_at(runs, clusters(runs).unwrap().0))) } else { None };
+        tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).filter_map(of).collect::<Vec<_>>()
+    };
+    let f = frags("<p style='margin:0'>ab אבג cd</p>");
+    assert_eq!(f.iter().map(|f| (f.2, f.3)).collect::<Vec<_>>(), [((0, 2), false), ((3, 7), true), ((9, 11), false)]);
+    // Miejsce przed pierwszą literą hebrajską leży po prawej stronie słowa.
+    assert!((f[1].4 - f[1].1).abs() < 0.01 && f[0].0 < f[1].0 && f[1].0 < f[2].0);
+    // W akapicie od prawej wiersz kończy się przy prawej krawędzi, a kolejność części się odwraca.
+    let f = frags("<p dir=rtl style='margin:0;width:200px'>אבג cd</p>");
+    assert!(!f[0].3 && f[0].2.0 == 7 && (f.last().unwrap().0 + f.last().unwrap().1 - 200.0).abs() < 0.1);
+}
+
 /// Rozmiary zmierzone w Chromium. Rodzic ma `font: 16px serif`, a kontrolki 13,33 px Arial.
 #[test]
 fn kontrolki() {
@@ -295,6 +357,37 @@ fn wiersze_w_trybie_zgodnosci() {
         check_page(&format!("{css}{html}"), &[("a", [0., 0., 800., h])]);
     }
     check_page(&format!("{css}<ul><li id=a><span>x</span></li><li id=b><i></i></li><li id=c></li></ul>"), &[("a", [40., 0., 760., 20.]), ("b", [40., 20., 760., 37.]), ("c", [40., 57., 760., 20.])]);
+}
+
+/// Tło, marginesy i szerokość elementu śródliniowego nie obejmują bloku w środku, tylko części obok niego.
+#[test]
+fn blok_w_elemencie_srodliniowym() {
+    check("<span style='width:50px;margin:20px;padding:0 10px'><div id=b>x</div></span>", &[("b", [0., 20., 800., 20.])]);
+    let (_, tree) = page("<span style='background:red;padding-left:10px'>ab<div>x</div>cd</span>");
+    let parts: Vec<_> = tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).filter_map(|f| if let Frag::Box { x, w, .. } = f { Some((*x, *w)) } else { None }).collect();
+    assert_eq!(parts.len(), 2);
+    assert_eq!((parts[0].0, parts[1].0), (0.0, 0.0));
+    assert!(parts[0].1 > parts[1].1 + 5.0, "lewe dopełnienie ma tylko pierwsza część: {parts:?}");
+}
+
+#[test]
+fn znaczniki_list() {
+    let marks = |html: &str| page(html).1.boxes.iter().filter_map(|b| b.marker.clone()).map(|m| (m.mark, m.shift)).collect::<Vec<_>>();
+    let text = |s: &str| (Mark::Text(s.into()), 0.0);
+    assert_eq!(marks("<style>.a::marker{content:'-' counter(list-item)}.b::marker{content:none}</style><ol><li class=a><li>x<li class=b></ol>"), [text("-1"), text("2. ")]);
+    assert_eq!(marks("<ul style='list-style-type:\"→ \"'><li>x</ul>"), [text("→ ")]);
+    // Obok elementu pływającego punktor przesuwa się razem z wierszem.
+    assert_eq!(marks("<div style='float:left;width:60px;height:10px'></div><ul><li>x</ul>"), [(Mark::Symbol(ListStyle::Disc), 20.0)]);
+    assert_eq!(marks("<ul><li><div><div style='float:left;width:60px;height:10px'></div>x</div></ul>"), [(Mark::Symbol(ListStyle::Disc), 0.0)]);
+}
+
+#[test]
+fn obraz_z_content() {
+    // Obraz (200×100) zachowuje naturalny rozmiar w pseudoelemencie, a w elemencie zastępuje treść.
+    check("<style>#a::before{content:url(x);width:10px;height:10px}</style><div id=a style='float:left'></div>", &[("a", [0., 0., 200., 107.])]);
+    check("<div id=a style='content:url(x);width:50px'>tekst</div>", &[("a", [0., 0., 50., 25.])]);
+    // Nieznany `<object>` pokazuje treść zastępczą, a blok w środku stoi w wierszu na linii bazowej.
+    check("<object data=x style='vertical-align:top'><b id=a style='display:block;width:30px;height:5px'></b></object>", &[("a", [0., 0., 30., 5.])]);
 }
 
 #[test]
@@ -355,6 +448,21 @@ fn pismo_pionowe() {
     );
 }
 
+/// Kolumny, w których wiersz zaczyna się na dole. Wartości zgodne z Chromium.
+#[test]
+fn pismo_pionowe_od_prawej() {
+    let page = |mode: &str, css: &str, inner: &str| format!("<div style='width:100px;height:90px;direction:rtl;writing-mode:{mode};{css}'>{inner}</div>");
+    let two = "<div id=a style='width:20px;height:30px'></div><div id=b style='width:20px;height:30px;margin-inline-start:10px'></div>";
+    check(&page("vertical-rl", "", two), &[("a", [80., 60., 20., 30.]), ("b", [60., 50., 20., 30.])]);
+    check(&page("sideways-lr", "", two), &[("a", [0., 0., 20., 30.]), ("b", [20., 10., 20., 30.])]);
+    let three = "<div id=a></div><div id=b></div><div id=c></div>";
+    check(&page("vertical-rl", "display:grid;grid:40px 20px / 30px 50px", three), &[("a", [60., 60., 40., 30.]), ("b", [60., 10., 40., 50.]), ("c", [40., 60., 20., 30.])]);
+    check(&page("vertical-lr", "display:flex", "<div id=a style='height:20px'></div><div id=b style='height:30px'></div>"), &[("a", [0., 70., 100., 20.]), ("b", [0., 40., 100., 30.])]);
+    let floats = "<p id=a style='float:inline-start;width:30px;height:20px;margin:0'></p><p id=b style='float:inline-end;width:50px;height:20px;margin:0'></p><p id=c style='clear:inline-start;width:5px;margin:0'></p>";
+    check(&page("vertical-lr", "", floats), &[("a", [0., 70., 30., 20.]), ("b", [0., 0., 50., 20.]), ("c", [30., 0., 5., 90.])]);
+    check(&page("vertical-rl", "position:relative", "<p id=a style='position:absolute;inset-inline-start:5px;inset-block-start:9px;width:20px;height:40px;margin:0'></p>"), &[("a", [71., 45., 20., 40.])]);
+}
+
 #[test]
 fn kierunek_pisma_strony() {
     // Tryb z `<body>` obowiązuje całe okno, więc strona zaczyna się z prawej.
@@ -374,4 +482,19 @@ fn cyfry_zlozone_w_kolumnie() {
     // Całość zajmuje w kolumnie jeden kwadrat, a zbyt długi ciąg cyfr zostaje zwykłym tekstem.
     assert_eq!((width("all"), width("digits 4")), (20.0, 20.0));
     assert_eq!(width("digits 2"), width("none"));
+}
+
+#[test]
+fn kerning_przez_granice_elementu() {
+    // Szerokość pierwszego fragmentu tekstu, czyli treści `<a>`.
+    let width = |html: &str| {
+        let (_, tree) = page(&format!("<div style='font-size:100px'>{html}</div>"));
+        tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).find_map(|f| if let Frag::Text { w, .. } = f { Some(*w) } else { None }).unwrap()
+    };
+    // Litera przed przecinkiem przysuwa się tak samo w akapicie, w którym coś ma własny kierunek.
+    let (joined, alone) = (width("<a>Odry</a>, x"), width("<a>Odry</a>"));
+    assert!(joined < alone - 3.0, "{joined} {alone}");
+    assert_eq!(width("<a>Odry</a>, <bdi>x</bdi>"), joined);
+    // Znak sterujący na granicy rozdziela tekst, więc tam litery się nie przysuwają.
+    assert_eq!(width("<a>Odry</a><bdi>,</bdi>"), alone);
 }

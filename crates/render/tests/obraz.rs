@@ -1,0 +1,132 @@
+//! Kolory pojedynczych pikseli po całej drodze od HTML do obrazu.
+
+use rf_css::{Cascade, Sheet, State};
+use rf_render::{Frame, Glyphs, View, build, render};
+use std::rc::Rc;
+
+const W: usize = 100;
+
+/// Kolory podanych punktów strony o rozmiarze 100 na 100, przewiniętej w pionie o `scroll`.
+fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32> {
+    let doc = rf_html::parse(&format!("<!doctype html>{html}"));
+    let sheet = Rc::new(Sheet::parse(format!("body {{ margin: 0 }} {css}")));
+    let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
+    let fonts = rf_text::Fonts::system();
+    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None).unwrap();
+    let mut list = build(&tree, &fonts, &|_| None, &|_| None);
+    list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
+    let mut frame = Frame { w: W, h: W, px: vec![] };
+    let view = View { whole: true, scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None };
+    render(&list, &tree, &fonts, &mut Glyphs::default(), view, &mut frame);
+    at.iter().map(|&(x, y)| frame.px[y * W + x] & 0xFF_FFFF).collect()
+}
+
+const BOX: &str = "<div>";
+const RED: &str = "div { width: 40px; height: 40px; background-color: #f00;";
+
+#[test]
+fn filtry() {
+    let one = |f: &str| pixels(BOX, &format!("{RED} filter: {f} }}"), 0.0, &[(20, 20)])[0];
+    assert_eq!(one("invert(1)"), 0x00FFFF);
+    assert_eq!(one("brightness(0)"), 0x000000);
+    assert_eq!(one("opacity(0)"), 0xFFFFFF);
+    // Cień leży obok elementu, a rozmycie wychodzi poza jego krawędź.
+    assert_eq!(pixels(BOX, &format!("{RED} filter: drop-shadow(20px 0 0 #00f) }}"), 0.0, &[(20, 20), (50, 20)]), [0xFF0000, 0x0000FF]);
+    let p = pixels(BOX, &format!("{RED} margin: 20px; filter: blur(4px) }}"), 0.0, &[(17, 40), (40, 40), (1, 40)]);
+    assert!(p[0] != 0xFFFFFF && p[0] != 0xFF0000 && p[1] == 0xFF0000 && p[2] == 0xFFFFFF, "{p:x?}");
+}
+
+#[test]
+fn filtr_tla_dziala_na_to_co_pod_spodem() {
+    let css = "body { background: #f00 } div { position: absolute; top: 10px; left: 10px; width: 20px; height: 20px; backdrop-filter: invert(1) }";
+    assert_eq!(pixels(BOX, css, 0.0, &[(20, 20), (5, 5)]), [0x00FFFF, 0xFF0000]);
+}
+
+#[test]
+fn mieszanie_nie_wychodzi_poza_kontekst() {
+    let css = |outer: &str| format!("body {{ background: #ff0 }} div {{ {outer} height: 50px }} p {{ margin: 0; height: 50px; background: #0ff; mix-blend-mode: multiply }}");
+    assert_eq!(pixels("<div><p>", &css(""), 0.0, &[(10, 10)]), [0x00FF00]);
+    assert_eq!(pixels("<div><p>", &css("isolation: isolate;"), 0.0, &[(10, 10)]), [0x00FFFF]);
+    assert_eq!(pixels("<div><p>", &css("position: relative; z-index: 0;"), 0.0, &[(10, 10)]), [0x00FFFF]);
+    // Strona bez tła nie ma z czym się mieszać.
+    assert_eq!(pixels(BOX, &format!("{RED} mix-blend-mode: difference }}"), 0.0, &[(10, 10)]), [0xFF0000]);
+}
+
+#[test]
+fn przyciecie_ksztaltem() {
+    let css = format!("{RED} clip-path: circle(10px at 20px 20px) }}");
+    assert_eq!(pixels(BOX, &css, 0.0, &[(20, 20), (20, 5)]), [0xFF0000, 0xFFFFFF]);
+    let css = format!("{RED} clip-path: polygon(0 0, 100% 0, 0 100%) }}");
+    assert_eq!(pixels(BOX, &css, 0.0, &[(5, 5), (35, 35)]), [0xFF0000, 0xFFFFFF]);
+    // Prostokąt na ułamkowej pozycji trafia w te same piksele co tło, a w wierszu liczy się pudełko treści.
+    assert_eq!(pixels(BOX, &format!("{RED} margin-left: 8.4px; clip-path: inset(0) }}"), 0.0, &[(7, 5), (8, 5), (47, 5), (48, 5)]), [0xFFFFFF, 0xFF0000, 0xFF0000, 0xFFFFFF]);
+    let css = "span { font: 20px/20px monospace; background: #f00; padding: 0 20px; clip-path: inset(0) content-box }";
+    assert_eq!(pixels("<span>&nbsp;&nbsp;", css, 0.0, &[(10, 10), (30, 10), (60, 10)]), [0xFFFFFF, 0xFF0000, 0xFFFFFF]);
+    // Tak ukrywa się treść przeznaczoną dla czytników ekranu.
+    assert_eq!(pixels(BOX, &format!("{RED} clip-path: inset(50%) }}"), 0.0, &[(20, 20)]), [0xFFFFFF]);
+}
+
+#[test]
+fn warstwy_tla() {
+    let tile = "background-image: linear-gradient(#00f, #00f); background-size: 15px 15px;";
+    // `space` zostawia 10 px odstępu między dwoma kafelkami, a `round` rozciąga trzy na całość.
+    assert_eq!(pixels(BOX, &format!("{RED} {tile} background-repeat: space }}"), 0.0, &[(5, 5), (20, 5), (30, 5)]), [0x0000FF, 0xFF0000, 0x0000FF]);
+    assert_eq!(pixels(BOX, &format!("{RED} {tile} background-repeat: no-repeat; background-position-x: right }}"), 0.0, &[(5, 5), (30, 5)]), [0xFF0000, 0x0000FF]);
+    // Tło nieruchome liczy położenie od okna, a nie od elementu.
+    let fixed = "div { height: 500px; background: linear-gradient(#f00 50px, #00f 50px) fixed }";
+    assert_eq!(pixels(BOX, fixed, 30.0, &[(5, 45), (5, 55)]), [0xFF0000, 0x0000FF]);
+    let framed = "div { width: 20px; height: 20px; border: 10px solid #0f0; border-image: linear-gradient(#00f, #00f) 1 }";
+    assert_eq!(pixels(BOX, framed, 0.0, &[(5, 5), (20, 5), (20, 20)]), [0x0000FF, 0x0000FF, 0xFFFFFF]);
+}
+
+#[test]
+fn podkreslenie_omija_litery() {
+    // Czarny tekst jest niewidoczny, więc widać same linie.
+    let row = |css: &str, y: usize| {
+        let css = format!("div {{ font: 40px/50px 'Liberation Sans', Arial; color: transparent; text-decoration: underline 4px #f00; {css} }}");
+        let at: Vec<_> = (0..W).map(|x| (x, y)).collect();
+        pixels("<div>opo", &css, 0.0, &at).iter().map(|c| if *c == 0xFF0000 { '#' } else { '.' }).collect::<String>()
+    };
+    let lines = |css: &str| (0..60).map(|y| row(css, y)).filter(|r| r.contains('#')).collect::<Vec<_>>();
+    let gaps = |r: &str| r.trim_matches('.').split('#').filter(|s| !s.is_empty()).count();
+    let l = lines("");
+    assert_eq!((l.len(), gaps(&l[0])), (4, 1), "{l:?}");
+    assert_eq!(gaps(&lines("text-decoration-skip-ink: none")[0]), 0);
+    // Podwójna linia to dwie po 4 px.
+    assert_eq!(lines("text-decoration-style: double").len(), 8);
+    // Linia nie wchodzi do `inline-block`.
+    let css = "div { text-decoration: underline #f00 } i { display: inline-block; font: 40px/50px Arial; color: transparent }";
+    let at: Vec<_> = (0..W * 60).map(|i| (i % W, i / W)).collect();
+    assert!(!pixels("<div><i>oo", css, 0.0, &at).contains(&0xFF0000));
+}
+
+#[test]
+fn karta_w_trzech_wymiarach() {
+    // Karta z dwiema stronami: po obrocie rodzica widać tylko tę, która patrzy na obserwatora.
+    let html = "<div id=k><b class=p></b><b class=t></b></div>";
+    let css = |k: &str| {
+        format!(
+            "#k {{ position: relative; width: 40px; height: 40px; transform-style: preserve-3d; {k} }}
+             b {{ position: absolute; inset: 0; backface-visibility: hidden }} .p {{ background: #f00 }} .t {{ background: #00f; transform: rotateY(180deg) }}"
+        )
+    };
+    let see = |k: &str| pixels(html, &css(k), 0.0, &[(20, 20)])[0];
+    assert_eq!((see(""), see("transform: rotateY(180deg)"), see("rotate: y 180deg")), (0xFF0000, 0x0000FF, 0x0000FF));
+    // Bez wspólnej przestrzeni tylna strona zostaje ukryta niezależnie od obrotu rodzica.
+    assert_eq!(see("transform-style: flat; transform: rotateY(180deg)"), 0xFF0000);
+    // Perspektywa zwęża oddaloną krawędź, a bliższe dziecko zasłania dalsze mimo kolejności w dokumencie.
+    let far = pixels(BOX, "body { perspective: 100px } div { width: 60px; height: 60px; background: #f00; transform-origin: 0 0; transform: translateZ(-100px) }", 0.0, &[(80, 40), (5, 10)]);
+    assert_ne!(far, [0xFF0000, 0xFF0000]);
+    let near = "#k { transform-style: preserve-3d; position: relative } b { position: absolute; width: 40px; height: 40px } .p { background: #f00; transform: translateZ(5px) } .t { background: #00f; transform: translateZ(1px) }";
+    assert_eq!(pixels(html, near, 0.0, &[(20, 20)]), [0xFF0000]);
+}
+
+#[test]
+fn podkreslenie_w_ramce() {
+    // Linia ma leżeć pod tekstem także wtedy, gdy element śródliniowy ma dopełnienie.
+    let css = "body { margin: 0; font-size: 20px } u { padding: 20px 0; color: transparent; text-decoration-color: #f00; text-decoration-thickness: 4px }";
+    let column: Vec<_> = (0..80).map(|y| (10, y)).collect();
+    let line = |css: &str| pixels("<u>xxxx</u>", css, 0.0, &column).iter().position(|c| *c == 0xFF0000);
+    assert!(line(css).is_some());
+    assert_eq!(line(css), line(&css.replace("padding: 20px 0", "")));
+}

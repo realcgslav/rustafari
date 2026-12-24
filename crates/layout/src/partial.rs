@@ -1,7 +1,7 @@
 //! Zmiany bez układania całej strony: podmiana stylów w miejscu i przeliczanie najmniejszego wystarczającego poddrzewa.
 
 use crate::{
-    block::Layout,
+    block::{Layout, content_size},
     inline::Frag,
     tree::{Box, Id, Kind, NaturalOf, Tree, Widget, collapses, subtree},
 };
@@ -86,7 +86,7 @@ impl Tree {
             (Kind::Text(x), Kind::Text(y)) => a.node == b.node && (x == y || a.node.is_some() && collapses(a.style.white_space)),
             (x, y) => x == y,
         };
-        let moves = a.style.transform.is_some() != b.style.transform.is_some() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
+        let moves = a.style.anchors() != b.style.anchors() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
         // Kolory wspólnych krawędzi rozstrzyga układ całej tabeli.
         let table = matches!(b.kind, Kind::Table | Kind::RowGroup | Kind::Row | Kind::Cell { .. } | Kind::Column { .. }) && b.style.border_collapse;
         let borders = |s: &Style| {
@@ -286,7 +286,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
             return false;
         }
         (b.margin, b.intrinsic) = (old.margin, old.intrinsic);
-        let shift = l.relative_shift(new, area);
+        if let Some(p) = std::iter::successors(Some(parents[id]), |&p| (p != l.tree.root).then(|| parents[p])).find(|&p| l.tree.boxes[p].node.is_some()) {
+            l.content = content_size(&l.tree.boxes[p]);
+        }
+        let shift = l.relative_shift(new);
         let b = &mut l.tree.boxes[new];
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
@@ -311,7 +314,7 @@ fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone) -> (f3
     let positioned = up.find(|&p| {
         rest.next();
         let s = &l.tree.boxes[p].style;
-        s.position != Position::Static || s.transform.is_some()
+        s.anchors()
     });
     let Some(p) = positioned else { return (0.0, 0.0, l.viewport.0, l.viewport.1) };
     let b = &l.tree.boxes[p];
