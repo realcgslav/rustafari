@@ -27,6 +27,12 @@ fn check(list: &[(&str, &str)]) {
     }
 }
 
+/// `super()` used to bind the `this` that an arrow function had captured in the function around the class.
+#[test]
+fn super_inside_a_function_with_a_captured_this() {
+    check(&[("(function () { let g = () => this; class A {} class B extends A { constructor() { super(); this.x = 1 } } return new B().x + new B().x })()", "2")]);
+}
+
 /// A page that rejects a promise with a blank error used to take the whole browser down.
 #[test]
 fn errors_without_name_and_message() {
