@@ -545,6 +545,14 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Rozwiązanie:** czas znaków rysowanych dłużej niż 5 ms się sumuje. Po pół sekundzie font ze strony zostaje wyłączony, tak samo jak font uszkodzony.
 - **Koszt:** tekst takiego fontu znika do następnego przeliczenia układu.
 
+## 54. Szybsze budowanie na jednym komputerze
+
+- **Pomiar:** zmiana w funkcji układu przebudowuje silnik w 6 s, a nowe pole w `Style` w 19–23 s. Przy pięciu budowaniach naraz ta sama zmiana trwa 26 s.
+- **Przyjęte:** profil `dev` tylko z numerami wierszy (praca procesora 36,6 → 20,8 s). Nowy worktree dostaje zależności przez twarde dowiązania (`tools/zasiew.sh`) i kompiluje tylko nasze crate'y. Katalog budowania ustawia `.cargo/config.toml`, więc nie trzeba już zmiennej środowiskowej.
+- **Odrzucone:** `opt-level = 1` w profilu `pomiar`. Budowanie zostaje takie samo, a testy zwalniają o ok. 10%.
+- **Niespodzianka:** najwięcej kosztuje limit mocy. Przy pełnym obciążeniu komputer zwalnia zegar rdzeni kilkukrotnie.
+- **Bezpiecznik:** `reftest` kończy pracę przy 4 GB. Wcześniej zapętlony układ zajął 10,4 GB i jądro musiało go zabić.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
