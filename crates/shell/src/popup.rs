@@ -4,7 +4,7 @@
 use crate::{
     browser::{Browser, Focus, Overlay, Tab, Want},
     menu::{Do, Item as MenuItem},
-    store::{Hint, Site, short},
+    store::{Hint, Site, short, shown},
     system,
     pick::{Calendar, Chooser, Colors},
     ui::{self, Row},
@@ -182,6 +182,11 @@ impl Browser {
                 let Some(i) = p.at else { return false };
                 self.choose_row(i, self.mods.alt, true);
             }
+            // Tab goes round the suggestions, as in other browsers.
+            Key::Tab if p.is_hints() && !self.mods.ctrl => {
+                let (at, n) = (p.at.unwrap_or(0), p.count);
+                self.point_at(Some((at + if shift { n - 1 } else { 1 }) % n));
+            }
             _ if p.is_hints() => return false,
             Key::Escape => self.close_list(),
             // The buttons of the settings are pressed like any others.
@@ -225,6 +230,9 @@ impl Browser {
         }
         if let Some(i) = number('x') {
             return self.remove(i);
+        }
+        if let Some(i) = number('f') {
+            return self.take_file(i, true);
         }
         if let Some((s, _)) = number('s').and_then(|i| SECTIONS.get(i)) {
             return self.open_panel(*s);
@@ -272,14 +280,7 @@ impl Browser {
                 &list[i].url
             }
             Some(Kind::Panel { sites, .. }) => &sites[i].url,
-            Some(Kind::Files(list)) => {
-                // We never open files: a downloaded program could run that way.
-                if let Some(p) = list[i].path() {
-                    self.wants.push(Want::Copy(p.to_string_lossy().into_owned()));
-                    self.say("File path copied".into());
-                }
-                return;
-            }
+            Some(Kind::Files(_)) => return self.take_file(i, apart),
             _ => return,
         };
         let Some(url) = Url::parse(url) else { return };
@@ -290,6 +291,18 @@ impl Browser {
             self.close_list();
             self.open(request);
         }
+    }
+
+    /// Opens a finished download, or shows it in its folder. Only kinds of files that can't run as programs are opened.
+    fn take_file(&mut self, i: usize, folder: bool) {
+        const TAME: &str = " pdf txt md csv jpg jpeg png gif webp avif svg mp3 ogg opus flac wav mp4 webm mkv mov avi epub odt ods odp docx xlsx pptx zip tar gz xz zst bz2 7z rar ";
+        let Some(Kind::Files(list)) = self.popup.as_ref().map(|p| &p.kind) else { return };
+        let Some(path) = list.get(i).filter(|d| d.state() == State::Done).and_then(|d| d.path()) else { return };
+        if !path.exists() {
+            return self.say("This file was moved or deleted".into());
+        }
+        let tame = path.extension().is_some_and(|e| TAME.contains(&format!(" {} ", e.to_string_lossy().to_lowercase())));
+        self.wants.push(if tame && !folder { Want::Launch(path) } else { Want::Reveal(path) });
     }
 
     /// Removes a row from the history or the bookmarks.
@@ -343,7 +356,7 @@ impl Browser {
         if options.is_empty() {
             return;
         }
-        let spec = Spec { families: &["system-ui".into()], size: 14.0, weight: 600, italic: false, ..Spec::default() };
+        let spec = Spec { families: &["system-ui".into()], size: 13.0, weight: 500, italic: false, ..Spec::default() };
         let wide = options.iter().map(|o| self.fonts.width(&o.label, &spec)).fold(0.0, f32::max) + 42.0;
         let w = wide.max(r.w() * self.tab().zoom);
         let rect = self.beside(r, w, (options.len() as f32 * ui::ROW + 10.0).min(420.0));
@@ -382,20 +395,28 @@ impl Browser {
     pub fn refresh_hints(&mut self) {
         let Some(b) = self.field().filter(|_| self.focus == Focus::Field) else { return };
         let text = b.page.text_in("field");
+        // What was filled in after the typed text is an offer, so it doesn't narrow the search.
+        let typed = if self.completed.is_some() { self.own.clone() } else { text.clone() };
         let rect = b.page.by_id("address").and_then(|n| b.page.window_rect(n)).map(|r| Rect { y0: r.y0 + b.rect.y0, y1: r.y1 + b.rect.y0, ..r });
         // The first row says what Enter will do with the text: open an address or search.
-        let typed = ui::address(&text, self.engine()).map(|u| Hint { url: u.to_string(), title: text.trim().to_owned(), marked: false, tab: None });
-        let search = typed.as_ref().is_some_and(|h| h.url.starts_with(self.engine()));
+        let row = |u: Url, title: &str| Hint { url: u.to_string(), title: title.trim().to_owned(), marked: false, tab: None };
+        let site = self.completed.clone().map(|u| row(u, &text));
+        let plain = ui::address(&typed, self.engine()).map(|u| row(u, &typed));
         // A page already open in another tab is a better answer than opening it again.
-        let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let words: Vec<String> = typed.to_lowercase().split_whitespace().map(str::to_owned).collect();
         let open = |t: &Tab| {
             let p = t.page.as_ref().filter(|_| t.id != self.tab().id)?;
             let h = Hint { url: p.url.to_string(), title: t.title(), marked: false, tab: Some(t.id) };
             let all = format!("{} {}", short(&h.url), h.title).to_lowercase();
             words.iter().all(|w| all.contains(w)).then_some(h)
         };
-        let mut list: Vec<Hint> = typed.into_iter().chain(self.tabs.iter().filter_map(open).take(3)).collect();
-        let more = self.store.hints(&text).into_iter().filter(|h| list.iter().all(|l| l.tab.is_none() || l.url != h.url)).collect::<Vec<_>>();
+        let mut list: Vec<Hint> = site.into_iter().chain(plain).collect();
+        let first = list.len();
+        list.extend(self.tabs.iter().filter_map(open).take(3));
+        let known = self.store.hints(&typed);
+        // The completed site is on the list already, so it only lends its name.
+        let name = self.completed.as_ref().and_then(|u| known.iter().find(|h| h.url == u.to_string())).map(|h| h.title.clone()).unwrap_or_default();
+        let more = known.into_iter().filter(|h| list.iter().enumerate().all(|(i, l)| l.url != h.url || i < first && self.completed.is_none())).collect::<Vec<_>>();
         list.extend(more);
         list.truncate(8);
         let (Some(r), false) = (rect, list.is_empty()) else {
@@ -411,9 +432,10 @@ impl Browser {
             .iter()
             .enumerate()
             .map(|(i, h)| Row {
-                title: if h.title.is_empty() { short(&h.url) } else { &h.title },
-                side: if h.tab.is_some() { "Switch to this tab" } else if i > 0 { short(&h.url) } else if search { &with } else { "Open address" },
-                sign: if h.tab.is_some() { ui::TABBED } else if i > 0 { ui::PAST } else if search { ui::SEARCH } else { ui::GLOBE },
+                title: if h.title.is_empty() { shown(&h.url) } else { &h.title },
+                after: if i == 0 && self.completed.is_some() { &name } else if i < first || h.title.is_empty() { "" } else { shown(&h.url) },
+                side: if h.tab.is_some() { "Switch to tab" } else if i >= first { "" } else if h.url.starts_with(self.engine()) { &with } else { "Open" },
+                sign: if h.tab.is_some() { ui::TABBED } else if i >= first { ui::PAST } else if h.url.starts_with(self.engine()) { ui::SEARCH } else { ui::GLOBE },
                 star: h.marked,
                 ..Row::default()
             })
@@ -421,7 +443,7 @@ impl Browser {
         let h = (rows.len() as f32 * ui::LINE + 12.0).min(self.size.1 - r.y1 - 14.0).max(ui::LINE);
         let html = ui::hints(&rows);
         let count = list.len();
-        self.show_popup(Kind::Hints(list), count, html, Rect::new(r.x0, r.y1 + 6.0, r.w(), h));
+        self.show_popup(Kind::Hints(list), count, html, Rect::new(r.x0, r.y1 + 4.0, r.w(), h));
         self.point_at(Some(0));
     }
 
@@ -471,8 +493,9 @@ impl Browser {
         };
         if section == Section::Files {
             let files: Vec<_> = self.files.iter().filter(|d| words.iter().all(|w| d.name().to_lowercase().contains(w))).cloned().collect();
+            let done: Vec<bool> = files.iter().map(|d| d.state() == State::Done).collect();
             let lines: Vec<_> = files.iter().map(|d| describe(d)).collect();
-            let rows: Vec<Row> = lines.iter().map(|(title, under, part)| Row { title, under, part: *part, close: true, ..Row::default() }).collect();
+            let rows: Vec<Row> = lines.iter().zip(&done).map(|((title, under, part), done)| Row { title, under, part: *part, file: *done, close: true, ..Row::default() }).collect();
             let empty = if words.is_empty() { "Nothing downloaded since the browser started." } else { "No matches." };
             self.show_panel(section, &query, &rows, empty, &[], None, Kind::Files(files.clone()));
             // The list refreshes during a download, so the pick has to stay.
@@ -501,7 +524,7 @@ impl Browser {
         let rows: Vec<Row> = sites
             .iter()
             .zip(&labels)
-            .map(|(s, (head, time))| Row { head, title: if s.title.is_empty() { short(&s.url) } else { &s.title }, under: short(&s.url), side: time, close: true, ..Row::default() })
+            .map(|(s, (head, time))| Row { head, title: if s.title.is_empty() { shown(&s.url) } else { &s.title }, under: shown(&s.url), side: time, close: true, ..Row::default() })
             .collect();
         let empty = match (section, words.is_empty()) {
             (_, false) => "No matches.",
@@ -510,7 +533,7 @@ impl Browser {
         };
         let foot: &[(&str, &str, &str)] = match section {
             Section::Marks => &[],
-            _ => &[("wipe", "Clear history", "Delete all history?"), ("cookies", "Delete cookies and site data", "Sign out of every site?")],
+            _ => &[("wipe", "Delete history", "Delete all history?"), ("cookies", "Delete cookies and site data", "Sign out of every site?")],
         };
         let kind = Kind::Panel { section, sites: sites.clone(), armed: armed.clone() };
         self.show_panel(section, &query, &rows, empty, foot, armed.as_deref(), kind);
@@ -523,7 +546,11 @@ impl Browser {
         let html = ui::panel(&names, at, "Search", query, rows, empty, foot, armed);
         let (top, size) = (self.top(), self.size);
         let w = 440.0f32.min(size.0);
-        let rect = Rect::new((size.0 - w - 8.0).max(0.0), top + 6.0, w, (size.1 - top - 22.0).clamp(1.0, 600.0));
+        // As tall as the list, but it doesn't shrink while someone is searching.
+        let list = rows.iter().map(|r| if r.head.is_empty() { 44.0 } else { 75.0 } + if r.part.is_some() { 10.0 } else { 0.0 }).sum::<f32>().max(100.0);
+        let held = self.list.as_ref().filter(|_| !query.is_empty()).map_or(0.0, |l| l.rect.h());
+        let tall = (list + 112.0 + if foot.is_empty() { 0.0 } else { 47.0 }).max(held).min(600.0);
+        let rect = Rect::new((size.0 - w - 8.0).max(0.0), top + 4.0, w, tall.min(size.1 - top - 20.0).max(1.0));
         self.show_popup(kind, rows.len(), html, rect);
     }
 }

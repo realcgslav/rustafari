@@ -40,7 +40,7 @@ struct App {
 const EDGE: f32 = 4.0;
 const CORNER: f32 = 16.0;
 /// The line around a window that doesn't fill the screen. It separates it from windows underneath.
-const LINE: u32 = 0x00b9_b4ab;
+const LINES: [u32; 2] = [0x00c9_c9c5, 0x0042_4240];
 
 pub fn run(start: Option<&str>) {
     let events = EventLoop::new().expect("no window system");
@@ -49,6 +49,7 @@ pub fn run(start: Option<&str>) {
         let _ = proxy.send_event(());
     }), Dirs::own());
     browser.recolor(system::dark());
+    browser.buttons = system::window_buttons();
     if let Some(u) = start.and_then(|s| ui::address(s, browser.engine())) {
         browser.open(u.into());
     } else {
@@ -73,10 +74,11 @@ impl App {
         let age = buffer.age();
         let fresh = self.browser.draw(&mut buffer, age).unwrap_or_else(|| vec![[0, 0, w, h]]);
         if floats(window) {
-            buffer[..w].fill(LINE);
-            buffer[w * (h - 1)..].fill(LINE);
+            let line = LINES[usize::from(rf_css::sheet::dark())];
+            buffer[..w].fill(line);
+            buffer[w * (h - 1)..].fill(line);
             for row in buffer.chunks_exact_mut(w) {
-                (row[0], row[w - 1]) = (LINE, LINE);
+                (row[0], row[w - 1]) = (line, line);
             }
         }
         window.pre_present_notify();
@@ -115,6 +117,13 @@ impl App {
                     let text = self.clipboard.as_mut().map(Clipboard::get).unwrap_or_default();
                     self.browser.paste(&text);
                 }
+                Want::PasteAndGo => {
+                    let text = self.clipboard.as_mut().map(Clipboard::get).unwrap_or_default();
+                    self.browser.go_to(&text);
+                }
+                Want::Launch(path) => system::launch(path),
+                Want::Reveal(path) => system::reveal(path),
+                Want::Minimize => window.set_minimized(true),
                 // A system that can't do one of these leaves the window as it is.
                 Want::MoveWindow => _ = window.drag_window(),
                 Want::Maximize => window.set_maximized(!window.is_maximized()),

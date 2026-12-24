@@ -186,3 +186,46 @@ pub fn dark() -> bool {
     #[cfg(not(target_os = "linux"))]
     false
 }
+
+/// Whether the user's windows have buttons for minimizing and maximizing. GNOME has none unless the user asked for them.
+pub fn window_buttons() -> bool {
+    #[cfg(target_os = "linux")]
+    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME")) {
+        let text = b"minimize,";
+        return std::fs::read(config().join("dconf/user")).is_ok_and(|b| b.windows(text.len()).any(|w| w == text));
+    }
+    true
+}
+
+/// Runs a program without waiting for it, and says whether it did what it was asked.
+fn started(program: &str, args: &[&std::ffi::OsStr]) -> bool {
+    use std::process::{Command, Stdio};
+    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Opens a file in the program the user has for it.
+pub fn launch(path: PathBuf) {
+    std::thread::spawn(move || started(if cfg!(windows) { "explorer" } else { "xdg-open" }, &[path.as_ref()]));
+}
+
+/// Shows a file in its folder, pointed at if the file manager can do that.
+pub fn reveal(path: PathBuf) {
+    std::thread::spawn(move || {
+        let mut item = std::ffi::OsString::new();
+        if cfg!(windows) {
+            item.push("/select,");
+            item.push(&path);
+            started("explorer", &[&item]);
+            return;
+        }
+        // A comma would divide the list, and other signs would end the address.
+        item.push("array:string:file://");
+        item.push(path.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>());
+        let args = ["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"].map(std::ffi::OsStr::new);
+        if !started("dbus-send", &[&args[..], &[&item, std::ffi::OsStr::new("string:")]].concat())
+            && let Some(dir) = path.parent()
+        {
+            started("xdg-open", &[dir.as_ref()]);
+        }
+    });
+}

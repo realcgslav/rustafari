@@ -621,6 +621,10 @@ impl Page {
     }
 
     fn box_id(&mut self, n: NodeId) -> Option<Id> {
+        // A page without scripts asks only for the style of selected text, so it keeps no table.
+        if self.live.is_none() {
+            return self.view.as_ref()?.0.boxes.iter().rposition(|b| b.node == Some(n) && !matches!(b.kind, Kind::Text(_)));
+        }
         self.boxes().get(&n).copied()
     }
 
