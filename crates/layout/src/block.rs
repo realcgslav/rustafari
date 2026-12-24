@@ -1105,9 +1105,14 @@ impl Layout<'_> {
     /// układzie współrzędnych, w którym podano obszar i róg rodzica.
     pub(crate) fn layout_out_of_flow(&mut self, id: Id, parent: (f32, f32), area: (f32, f32, f32, f32), positioned: bool) {
         // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
-        let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| (a.area, parent));
+        let own = self.anchors.get(&id).filter(|a| {
+            let (s, holder) = (&self.tree.boxes[id].style, &self.tree.boxes[a.owner]);
+            holder.kind == Kind::Grid && if s.position == Position::Fixed { holder.style.anchors_fixed() } else { positioned }
+        });
+        let gridded = own.is_some();
+        let anchor = own.map(|a| (a.area, parent));
         let anchor = anchor.or_else(|| self.grids.areas.get(&id).map(|a| (*a, (area.0, area.1))));
-        let (in_cols, in_rows) = anchor.map_or((false, false), |(((l, r), (t, b)), _)| (l.or(r).is_some(), t.or(b).is_some()));
+        let (in_cols, in_rows) = anchor.map_or((false, false), |(((l, r), (t, b)), _)| (gridded || l.or(r).is_some(), gridded || t.or(b).is_some()));
         let bounds = area;
         let area = anchor.map_or(area, |(((l, r), (t, b)), at)| {
             let (x0, y0) = (l.map_or(area.0, |v| at.0 + v), t.map_or(area.1, |v| at.1 + v));

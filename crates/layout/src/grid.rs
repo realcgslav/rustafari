@@ -258,6 +258,15 @@ fn in_lanes(s: &Style, a: Align) -> Align {
     }
 }
 
+/// Wyrównanie elementu wzdłuż wierszy. `self-start` liczy się od jego własnego kierunku pisma.
+fn justified(own: &Style, grid: &Style) -> Align {
+    match pick(own.justify_self, grid.justify_items) {
+        Align::SelfStart if own.rtl != grid.rtl => Align::End,
+        Align::SelfEnd if own.rtl != grid.rtl => Align::Start,
+        a => a,
+    }
+}
+
 fn pick(own: Align, parent: Align) -> Align {
     if own == Align::Auto { parent } else { own }
 }
@@ -579,7 +588,7 @@ impl Layout<'_> {
             let base = self.item_baseline(id, grid, COL, min);
             return Raw { part: Contribution { span: 0..tracks.len(), least, min, max }, id: Some((id, a, false)), base, loose: false };
         }
-        let justify = pick(self.tree.boxes[id].style.justify_self, grid.justify_items);
+        let justify = justified(&self.tree.boxes[id].style, grid);
         let h = self.measure(id, justify, width, plan);
         let base = self.item_baseline(id, grid, ROW, h);
         let b = &self.tree.boxes[id];
@@ -592,7 +601,7 @@ impl Layout<'_> {
     /// Linia bazowa elementu, który wyrównuje się do niej w osi `a`. `size` to jego rozmiar w tej osi z marginesami.
     fn item_baseline(&self, id: Id, grid: &Style, a: usize, size: f32) -> Option<(bool, f32)> {
         let b = &self.tree.boxes[id];
-        let own = if a == COL { pick(b.style.justify_self, grid.justify_items) } else { pick(b.style.align_self, grid.align_items) };
+        let own = if a == COL { justified(&b.style, grid) } else { pick(b.style.align_self, grid.align_items) };
         let last = match own {
             Align::Baseline => false,
             Align::LastBaseline => true,
@@ -685,7 +694,7 @@ impl Layout<'_> {
         let rim = |a: usize| [&b.margin, &b.border, &b.padding].map(|e| ends(e, a, grid.rtl)).iter().fold((0.0, 0.0), |s, e| (s.0 + e.0, s.1 + e.1));
         let ((start, end), inline, across) = (rim(a), rim(COL), rim(ROW));
         let (sub, cols) = if along == ROW {
-            let justify = pick(b.style.justify_self, grid.justify_items);
+            let justify = justified(&b.style, grid);
             // Kolumny podsiatki w poprzek leżą wzdłuż wierszy rodzica, których wysokość może być jeszcze nieznana.
             let inner = if a == ROW {
                 let w = self.item_width(id, justify, width, None);
@@ -955,7 +964,7 @@ impl Layout<'_> {
         let s = self.tree.boxes[grid].style.clone();
         let st = self.tree.boxes[id].style.clone();
         let auto = auto_margins(&st);
-        let (justify, align) = (pick(st.justify_self, s.justify_items), pick(st.align_self, s.align_items));
+        let (justify, align) = (justified(&st, &s), pick(st.align_self, s.align_items));
         let (justify, sides) = before_mirror(s.rtl, justify, &auto);
         self.set_edges(id, w);
         if self.tree.boxes[id].kind == Kind::Replaced {
@@ -1009,7 +1018,7 @@ impl Layout<'_> {
                 continue;
             }
             let st = self.tree.boxes[c].style.clone();
-            let align = (place(COL, pick(st.justify_self, s.justify_items)), place(ROW, pick(st.align_self, s.align_items)));
+            let align = (place(COL, justified(&st, &s)), place(ROW, pick(st.align_self, s.align_items)));
             self.anchor(id, c, sides(&st), (off.0, off.1, size.0, size.1), align);
         }
         if !s.anchors() {

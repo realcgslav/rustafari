@@ -1810,11 +1810,11 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 a => a,
             }))
         }
-        "align-items" => set!(align_items = align(c)),
-        "align-self" => set!(align_self = align(c)),
-        "place-content" => set!(align_content, justify_content = pair(c, align)),
-        "place-items" => set!(align_items, justify_items = pair(c, align)),
-        "place-self" => set!(align_self, justify_self = pair(c, align)),
+        "align-items" => set!(align_items = upright(c)),
+        "align-self" => set!(align_self = upright(c)),
+        "place-content" => set!(align_content, justify_content = both_aligns(c)),
+        "place-items" => set!(align_items, justify_items = both_aligns(c)),
+        "place-self" => set!(align_self, justify_self = both_aligns(c)),
         "row-gap" => set!(row_gap = gap(c)),
         "column-gap" => set!(column_gap = gap(c)),
         "gap" => set!(row_gap, column_gap = pair(c, gap)),
@@ -3199,6 +3199,16 @@ impl Align {
             a => (a, false),
         }
     }
+}
+
+/// Wyrównanie w poprzek wierszy. Nie zna `left` i `right`.
+fn upright(c: &mut Cur) -> Option<Align> {
+    align(c).filter(|a| !matches!(a, Align::Left | Align::Right))
+}
+
+fn both_aligns(c: &mut Cur) -> Option<(Align, Align)> {
+    let first = upright(c)?;
+    Some((first, align(c).unwrap_or(first)))
 }
 
 fn align(c: &mut Cur) -> Option<Align> {
