@@ -85,13 +85,13 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 *The set: CSS 2, flexbox, tables and part of grid. Since 24 December every pixel has to match; before that 40 pixels could differ. Tests that need JavaScript (509) and blank images (15–17) don't count. The same engine draws the reference, so this is not a comparison with Chrome.*
 
-Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 88.1%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we score 87.7%, still ahead. The browsers' own results have no such rule at all.
+Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 88.6%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting work), still ahead. The browsers' own results have no such rule at all.
 
-An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `css-pseudo`, `css-inline`, `css-position` and `css-text`. 3385 tests that we pass fail in Chrome or Firefox, and 937 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `css-pseudo`, `css-inline`, `css-position` and `css-text`. 3421 tests that we pass fail in Chrome or Firefox, and 854 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **All of CSS** | 24,466 | **88.1%** | 86.9% | 81.2% |
+| **All of CSS** | 24,466 | **88.6%** | 86.9% | 81.2% |
 | `CSS2` | 6,308 | 97.5% | 97.9% | 97.7% |
 | `css-grid` | 1,856 | **89.2%** | 52.7% | 51.1% |
 | `css-text` | 1,585 | 68.5% | 80.4% | 75.6% |
@@ -99,15 +99,16 @@ An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-ov
 | `css-writing-modes` | 1,173 | 97.8% | 96.6% | 97.8% |
 | `css-flexbox` | 1,030 | 92.4% | 98.9% | 92.0% |
 | `css-ui` | 965 | 91.9% | 98.2% | 95.9% |
-| `css-transforms` | 798 | 89.1% | 99.0% | 98.7% |
-| `css-overflow` | 773 | **76.8%** | 56.3% | 41.1% |
+| `css-transforms` | 798 | 96.4% | 99.0% | 98.7% |
+| `css-overflow` | 773 | **77.1%** | 56.3% | 41.1% |
 | `css-sizing` | 618 | 82.4% | 89.6% | 79.0% |
-| `css-backgrounds` | 584 | 93.8% | 82.4% | 94.3% |
+| `css-backgrounds` | 584 | 94.2% | 82.4% | 94.3% |
 | `css-gaps` | 583 | **91.1%** | 61.6% | 8.1% |
-| `css-images` | 497 | 81.7% | 79.5% | 86.1% |
+| `css-images` | 497 | **88.3%** | 79.5% | 86.1% |
 | `css-multicol` | 474 | 96.8% | 97.9% | 81.9% |
 | `css-counter-styles` | 423 | **90.8%** | 64.3% | 61.9% |
-| `css-masking` | 419 | 87.1% | 88.8% | 89.7% |
+| `css-masking` | 419 | 88.8% | 88.8% | 89.7% |
+| `css-fonts` | 390 | 76.2% | 84.4% | 86.9% |
 | `filter-effects` | 409 | 90.2% | 91.0% | 82.4% |
 | `css-text-decor` | 339 | **92.0%** | 76.1% | 85.8% |
 | `css-color` | 321 | **94.4%** | 92.5% | 91.9% |
@@ -135,7 +136,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **HTML:** a parser that follows the WHATWG algorithm. It passes all 3898 tree construction tests we run from [web-platform-tests](https://github.com/web-platform-tests/wpt). The `scripted_*` files are skipped.
 - **CSS:** the cascade, layers, `@scope`, variables with `@property`, nesting, media queries, `@supports` and `@container`.
 - **Colours:** `oklch`, `lab`, `color()`, `color-mix()`, relative colours and `light-dark()`, in gradients too.
-- **Effects:** `filter` (also with SVG filters through `url(#id)`), `backdrop-filter`, `mix-blend-mode`, `clip-path` and masks (also from SVG), `border-image`, fixed backgrounds and 3D transforms. One filter has a bounded cost: `blur(5000px)` takes 46 MB instead of the 7.4 GB it took before.
+- **Effects:** `filter` (also with SVG filters through `url(#id)`), `backdrop-filter`, `mix-blend-mode`, `clip-path` and masks (also from SVG), `border-image`, `mask-border`, `zoom`, motion paths (`offset-path`), `object-view-box`, fixed backgrounds and 3D transforms. One filter has a bounded cost: `blur(5000px)` takes 46 MB instead of the 7.4 GB it took before.
 - **Motion:** CSS transitions and animations, Web Animations and their events. A loading spinner takes 1.4% of one core (measured without a window), and a page at rest draws no frames at all. The system's reduced motion setting is respected.
 - **Text:** right-to-left and mixed text, `text-wrap: balance` and `pretty`, underlines that skip letters, text stroke, soft hyphens and custom list markers.
 - **Shadow DOM** declared in HTML: slots, `:host`, `::slotted()`, `::part()` and styles scoped to a component.
@@ -143,7 +144,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Painting on the CPU:** gradients, shadows, rounded corners, transforms.
 - **SVG and CSS masks:** inline, in `<img>` and in backgrounds, with gradients, patterns, clipping and text. Drawn by our own rasterizer, sharp at any scale.
 - **Web fonts:** TTF, OTF, WOFF and WOFF2, including variable ones. Only the fonts the text uses are downloaded, and they go away with the page.
-- **Typography:** OpenType features and font axes from CSS, small caps, and `ch`, `ex`, `cap` and `ic` units taken from the font's own metrics. Missing characters come from the same system font as in Chromium, chosen by language.
+- **Typography:** OpenType features and font axes from CSS, small caps, and `ch`, `ex`, `cap` and `ic` units taken from the font's own metrics. Missing characters come from the same system font as in Chromium, chosen by language. Colour fonts work in both COLR formats, with `font-palette`.
 - **Networking:** our own HTTP/2 and HTTP/1.1 client with TLS, redirects, gzip and brotli, and an in-memory cache. Leaving a page cancels its downloads, and one slow server doesn't hold up images from others. Persistent cookies are kept on disk, readable only by their owner; session cookies go away when the program closes, and third-party ones are blocked. We introduce ourselves to sites as `Rustafari` and don't pretend to be Chrome. The one exception is Google Fonts, which otherwise sends much larger files.
 - **Forms:** every HTML control, with the sizes and looks of Chromium, submitted with GET and POST, including files. Dates have a calendar, colours have a picker and sliders can be dragged.
 - **Images:** PNG, JPEG, GIF, WebP, BMP, ICO and SVG, with file selection through `<picture>`, `srcset` and `sizes`. Pixels are decoded only near the window and only at the size needed.
@@ -161,17 +162,16 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 ## What is still missing
 
 - a settings page and rounded window corners
-- a cheaper start: drawing the logo on the start page raised it from 25 to 32 million instructions. The program is 26.0 MB
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
 - YouTube: it shows only the skeleton of the page
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
 - in scripts: WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
-- `zoom`, `initial-letter`, `offset-path`, `object-view-box` and ordering `@font-face` by layers
-- scroll-driven animations; a smooth colour change is expensive, because it rebuilds the whole display list
+- `initial-letter`, `corner-shape`, `border-shape` and `offset-path: url()`
+- scroll-driven animations
 - filters, animations and `foreignObject` in SVG
 - HTTP/3
-- `font-palette` and colour fonts in the COLR 1 format (the older COLR 0 works)
+- `palette-mix()` for colour fonts
 - `exportparts`
 - sites that check the browser with a script before letting it in, such as nytimes.com
 - resuming downloads, dropping files onto a page, private windows, and `localStorage` that survives closing the program
@@ -196,7 +196,7 @@ The goal is to beat Chrome and Firefox in public browser tests. Defeats are list
 
 | Public test | Status |
 |---|---|
-| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 88.1% of all of CSS, or 87.7% by our older, stricter count, against 86.9% |
+| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 88.6% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting work and has not been repeated since |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
 | [test262](https://test262.fyi), the JavaScript language | 44,304 of 54,111 (81.9%), or 99.5% without the skipped ones. Most of those are `Temporal`, which we don't have |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window. Not yet compared with Chrome and Firefox |
@@ -205,10 +205,11 @@ The goal is to beat Chrome and Firefox in public browser tests. Defeats are list
 
 ## Early measurements
 
-One computer, a 1280×800 window:
+One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
+| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 26.4 MB |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
