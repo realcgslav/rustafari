@@ -49,6 +49,8 @@ pub enum Test {
     Container(Span),
     /// Element musi leżeć w poddrzewie pierwszego selektora, ale nie w poddrzewie drugiego.
     Scope(Rc<[Selector]>, Option<Rc<[Selector]>>),
+    /// Reguły z `@starting-style`: styl, od którego zaczyna element, który dopiero się pojawia.
+    Starting,
 }
 
 struct Condition {
@@ -60,6 +62,7 @@ struct Condition {
 pub struct Property {
     pub name: Box<str>,
     pub inherits: bool,
+    pub syntax: Rc<str>,
     pub initial: Option<Rc<str>>,
 }
 
@@ -305,6 +308,7 @@ impl Sheet {
         match (name, body) {
             ("media", Some(body)) => under(self, Test::Media(Span::new(prelude)), body, scope.clone()),
             ("container", Some(body)) => under(self, Test::Container(Span::new(prelude)), body, scope.clone()),
+            ("starting-style", Some(body)) => under(self, Test::Starting, body, scope.clone()),
             ("scope", Some(body)) => {
                 let list = |s: &str| -> Option<Rc<[Selector]>> { Some(selector::parse_list(s.trim().strip_prefix('(')?.strip_suffix(')')?, scope.parent.as_ref())?.into()) };
                 let (root, limit) = match head.split_once(" to ") {
@@ -319,7 +323,7 @@ impl Sheet {
                 let text = &src[body];
                 let decls = declarations(text, 0);
                 let get = |n: &str| decls.iter().find(|d| d.name.of(text).eq_ignore_ascii_case(n)).map(|d| d.value.of(text));
-                self.properties.push(Property { name: head.into(), inherits: get("inherits") == Some("true"), initial: get("initial-value").map(Into::into) });
+                self.properties.push(Property { name: head.into(), inherits: get("inherits") == Some("true"), syntax: get("syntax").unwrap_or_default().into(), initial: get("initial-value").map(Into::into) });
             }
             ("supports", Some(body)) if supports(head) => self.block(src, body, scope),
             ("layer", Some(body)) => {
@@ -395,6 +399,11 @@ impl Sheet {
 
     pub(crate) fn feature_values(&self) -> impl Iterator<Item = font::Named> {
         self.feature_values.iter().flat_map(|(families, body)| font::feature_values(families.of(&self.src), body.of(&self.src)))
+    }
+
+    /// Czy arkusz ma reguły `@starting-style`.
+    pub(crate) fn has_starting(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c.test, Test::Starting))
     }
 
     /// Punkty, w których zmiana rozmiaru okna może zmienić zestaw reguł, są w zapytaniach.

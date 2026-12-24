@@ -24,7 +24,7 @@ pub enum Edge {
 /// O ile pikseli filtry wychodzą poza zawartość z każdej strony.
 pub fn reach(filters: &[Filter], scale: f32) -> f32 {
     let one = |f: &Filter| match f {
-        Filter::Matrix(_) => 0.0,
+        Filter::Tint(..) => 0.0,
         Filter::Blur(s) => s * 3.0 * scale,
         Filter::Shadow(s) => (s.blur * 3.0 + s.x.abs().max(s.y.abs())) * scale,
     };
@@ -145,19 +145,34 @@ impl Flat {
     }
 
     pub fn filter(&mut self, filters: &[Filter], scale: f32, current: rf_css::Color, edge: Edge) {
-        for f in filters {
+        let mut rest = filters;
+        while let Some(f) = rest.first() {
+            rest = &rest[1..];
             match f {
                 Filter::Blur(s) => self.blur(s * scale, edge),
-                Filter::Matrix(m) => rows(&mut self.data, self.w.max(1), |_, row| {
-                    let mut last = (0, matrix(m, 0));
-                    for px in row {
-                        // Sąsiednie piksele są zwykle takie same.
-                        if *px != last.0 {
-                            last = (*px, matrix(m, *px));
+                Filter::Tint(t, v) => {
+                    let mut m = t.matrix(*v);
+                    // Kolejne zmiany kolorów to jedna macierz, więc piksele przeliczamy tylko raz.
+                    while let Some(Filter::Tint(t, v)) = rest.first() {
+                        rest = &rest[1..];
+                        let (old, n) = (m, t.matrix(*v));
+                        for (i, row) in m.iter_mut().enumerate() {
+                            for (j, v) in row.iter_mut().enumerate() {
+                                *v = (0..4).map(|k| n[i][k] * old[k][j]).sum::<f32>() + if j == 4 { n[i][4] } else { 0.0 };
+                            }
                         }
-                        *px = last.1;
                     }
-                }),
+                    rows(&mut self.data, self.w.max(1), |_, row| {
+                        let mut last = (0, matrix(&m, 0));
+                        for px in row {
+                            // Sąsiednie piksele są zwykle takie same.
+                            if *px != last.0 {
+                                last = (*px, matrix(&m, *px));
+                            }
+                            *px = last.1;
+                        }
+                    })
+                }
                 Filter::Shadow(s) => {
                     let ink = crate::raster::pack(s.color.resolve(current));
                     let (dx, dy) = ((s.x * scale).round() as i32, (s.y * scale).round() as i32);

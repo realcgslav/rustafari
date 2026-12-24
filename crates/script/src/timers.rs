@@ -165,14 +165,14 @@ pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
 }
 
 /// Wywołuje funkcje zamówione przez `requestAnimationFrame`.
-pub(crate) fn run_frames(vm: &mut Vm) -> R<()> {
+pub(crate) fn run_frames(vm: &mut Vm, now: f64) -> R<()> {
     let w = world(vm);
     let n = {
         let mut t = w.timers.borrow_mut();
         t.running = std::mem::take(&mut t.frames);
         t.running.len()
     };
-    let now = Value::num(w.now());
+    let now = Value::num(now);
     for i in 0..n {
         let f = w.timers.borrow().running.get(i).map_or(Value::UNDEFINED, |f| f.1);
         if f.is_undefined() {

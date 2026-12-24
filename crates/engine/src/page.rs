@@ -1,6 +1,7 @@
 //! Jedna otwarta strona.
 
 mod live;
+mod motion;
 
 use crate::{
     edit::Edit,
@@ -122,6 +123,9 @@ pub struct Page {
     pub blink: bool,
     /// Piksele ekranu na piksel CSS.
     pub ratio: f32,
+    /// Przejścia i animacje.
+    motion: rf_css::motion::Handle,
+    clock: motion::Clock,
     /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
     live: Option<Box<live::Live>>,
 }
@@ -167,7 +171,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, live: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -326,8 +330,11 @@ impl Page {
             }
             let mut wait = self.work(viewport, fonts, loader);
             if self.wants_frame() && !self.scripts_loading() {
+                // Sama animacja może trwać bez końca, więc nie każe czekać na następną klatkę.
+                if self.asks_frame() {
+                    wait = Some(wait.unwrap_or(FRAME).min(FRAME));
+                }
                 self.frame();
-                wait = Some(wait.unwrap_or(FRAME).min(FRAME));
             }
             if self.styled() && self.live.as_ref().is_none_or(|_| !self.scripts_loading()) {
                 self.update(viewport, fonts, Some(loader));
@@ -336,15 +343,20 @@ impl Page {
                 loaded = Some(Instant::now());
             }
             // Zegary i animacje mogą działać bez końca, więc po wczytaniu strona ma na nie tylko chwilę.
-            let quiet = !self.fetching() && wait.is_none_or(|w| w > 6 * FRAME);
+            if self.live.is_none() && loaded.is_some() && !self.outdated() {
+                self.skip(SETTLE);
+                self.update(viewport, fonts, Some(loader));
+            }
+            let resting = self.resting(SETTLE).is_some();
+            let quiet = !self.fetching() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.outdated() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
-                return quiet && wait.is_none();
+                return quiet && wait.is_none() && self.moves_in().is_none();
             }
             if wait == Some(Duration::ZERO) {
                 continue;
             }
-            let rest = PATIENCE.saturating_sub(heard.elapsed()).max(FRAME);
+            let rest = if resting { FRAME } else { PATIENCE.saturating_sub(heard.elapsed()).max(FRAME) };
             if let Ok(e) = loader.events.recv_timeout(wait.unwrap_or(rest).min(rest)) {
                 self.accept(e, loader);
                 heard = Instant::now();
@@ -542,7 +554,10 @@ impl Page {
             own.set_faces(fonts::faces(self.slots.iter().filter_map(|s| s.sheet.as_deref()), viewport));
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
+        self.note_styles();
         let old = self.view.take().filter(|_| !self.dirty);
+        let whole = old.is_none();
+        self.motion.borrow_mut().begin(whole);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
             let sheets = |scope: NodeId| self.slots.iter().filter(|s| s.scope == scope).filter_map(|s| s.sheet.clone()).collect();
@@ -550,6 +565,7 @@ impl Page {
             let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
             shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
             c.containers = std::mem::take(&mut self.containers);
+            c.motion = Some(self.motion.clone());
             let fonts = own.clone();
             c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
             c
@@ -620,7 +636,8 @@ impl Page {
             let fresh = tree.boxes.len();
             stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
         });
-        if partial.is_none() {
+        let partial_failed = partial.is_none();
+        if partial_failed {
             drawings.clear();
         }
         let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
@@ -652,6 +669,8 @@ impl Page {
             }
         }
         cascade.forget();
+        let above: HashSet<NodeId> = if whole || partial_failed { HashSet::new() } else { self.restyle.iter().chain(&self.stale).copied().collect() };
+        self.motion.borrow_mut().finish(|n| whole || partial_failed || !doc.is_connected(n) || above.contains(&n) || doc.flat_ancestors(n).any(|p| above.contains(&p)));
         let view = tree.map(|tree| {
             let replaced = |id: Id| {
                 if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {

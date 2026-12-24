@@ -15,7 +15,7 @@ mod turn;
 pub use fragment::Piece;
 pub use block::symbol_size;
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
-pub use partial::{Change, Update, relayout, restyle};
+pub use partial::{Change, Update, relayout, restyle, swap};
 pub use tree::{ACCENT, Box, Edges, Id, Kind, Mark, Marker, Natural, NaturalOf, Rule, Tree, Widget};
 pub use turn::{Turn, grows_back};
 

@@ -167,7 +167,8 @@ fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
     for _ in 0..2000 {
         let wait = run.work(&mut page, Duration::from_millis(50));
         if run.wants_frame() {
-            run.frame(&mut page);
+            let now = run.clock();
+            run.frame(&mut page, now);
         }
         let steps: Vec<i32> = page.travels.iter().filter_map(|t| if let Travel::Step(n) = t { Some(*n) } else { None }).collect();
         page.travels.retain(|t| !matches!(t, Travel::Step(_)));

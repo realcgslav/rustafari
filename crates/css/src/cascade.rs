@@ -1,13 +1,12 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
-    animation,
     color::Color,
     counter::Counters,
     font,
     has::Anchors,
     lexer::{Lexer, Token},
-    picture,
+    motion, picture,
     selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
     style::{self, BorderStyle, Clear, Contain, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
@@ -158,6 +157,14 @@ pub struct Cascade {
     pub containers: Containers,
     /// Zmienne z `@property`, których wartość się nie dziedziczy.
     unshared: FastMap<Box<str>, ()>,
+    /// Składnie zmiennych z `@property`.
+    syntax: FastMap<Rc<str>, Rc<str>>,
+    /// Trwający ruch strony. Bez niego każda właściwość ma od razu wartość końcową.
+    pub motion: Option<motion::Handle>,
+    /// Czy liczy się właśnie styl początkowy z `@starting-style`.
+    starting: bool,
+    /// Czy któryś arkusz ma takie reguły.
+    has_starting: bool,
     /// Styl korzenia dokumentu, od którego zależą `rem` i `rch`.
     top: Rc<Style>,
     shared: FastMap<ShareKey, Rc<Style>>,
@@ -186,6 +193,79 @@ struct Matched<'a> {
     from: usize,
 }
 
+/// Jeden element razem z tym, co na niego działa. Ruch prosi o jego style w innych warunkach.
+struct One<'a> {
+    cascade: &'a mut Cascade,
+    doc: &'a Document,
+    n: NodeId,
+    pseudo: Option<Pseudo>,
+    parent: Rc<Style>,
+    state: &'a State,
+    matched: Vec<Hit>,
+    hints: String,
+    inline: &'a str,
+    size: (f32, f32),
+}
+
+impl One<'_> {
+    fn resolve(&self, extra: &str) -> Style {
+        let mut style = self.cascade.resolve(&self.matched, &self.hints, self.inline, extra, &self.parent, self.size, self.doc.quirks);
+        if self.pseudo == Some(Pseudo::Placeholder) {
+            // Podpowiedź pisze w tym samym kierunku co pole.
+            (style.writing_mode, style.rtl) = (self.parent.writing_mode, self.parent.rtl);
+            if style.rare.text_orientation != self.parent.rare.text_orientation {
+                Rc::make_mut(&mut style.rare).text_orientation = self.parent.rare.text_orientation;
+            }
+        }
+        style
+    }
+}
+
+impl motion::Source for One<'_> {
+    fn with(&mut self, css: &str) -> Style {
+        self.resolve(css)
+    }
+
+    fn starting(&mut self) -> Option<Rc<Style>> {
+        self.cascade.has_starting.then_some(())?;
+        self.cascade.starting = true;
+        let all = self.cascade.matching(self.doc, self.n, self.pseudo, &self.parent, self.state);
+        self.cascade.starting = false;
+        (all.len() > self.matched.len()).then_some(())?;
+        let plain = std::mem::replace(&mut self.matched, all);
+        let style = self.resolve("");
+        self.matched = plain;
+        Some(Rc::new(style))
+    }
+
+    fn keyframes(&mut self, name: &str) -> Option<Rc<str>> {
+        let c = &self.cascade;
+        c.sheets.iter().rev().find_map(|s| s.keyframes(name, c.viewport)).map(Rc::from)
+    }
+
+    fn important(&mut self, name: &str) -> bool {
+        let hits = |src: &str, ds: &[sheet::Decl]| {
+            ds.iter().filter(|d| d.important).any(|d| {
+                let own = d.name.of(src);
+                own == name || !own.starts_with("--") && (own.eq_ignore_ascii_case("all") || style::targets(&own.to_ascii_lowercase(), &self.parent).contains(&name))
+            })
+        };
+        let rule = |m: &Hit| {
+            let sheet = &self.cascade.sheets[m.sheet as usize];
+            hits(sheet.source(), sheet.decls(&sheet.rules[m.rule as usize]))
+        };
+        self.matched.iter().any(rule) || self.inline.contains('!') && hits(self.inline, &sheet::declarations(self.inline, 0))
+    }
+
+    fn syntax(&self, name: &str) -> Option<Rc<str>> {
+        self.cascade.syntax.get(name).cloned()
+    }
+
+    fn registered(&self) -> Vec<Rc<str>> {
+        self.cascade.syntax.keys().cloned().collect()
+    }
+}
+
 impl Cascade {
     pub fn new(author: Vec<Rc<Sheet>>, viewport: (f32, f32), quirks: Quirks) -> Self {
         thread_local! {
@@ -197,9 +277,10 @@ impl Cascade {
             sheets.push(QUIRKS.with(Rc::clone));
         }
         // Rejestracja zmiennych działa w całym dokumencie, a w cieniu specyfikacja ją pomija.
-        let (mut unshared, mut initial) = (FastMap::default(), HashMap::new());
+        let (mut unshared, mut initial, mut syntax) = (FastMap::default(), HashMap::new(), FastMap::default());
         for p in author.iter().flat_map(|s| &s.properties) {
             if p.inherits { unshared.remove(&p.name) } else { unshared.insert(p.name.clone(), ()) };
+            syntax.insert(p.name.as_ref().into(), p.syntax.clone());
             match &p.initial {
                 Some(v) => initial.insert(p.name.clone(), v.clone()),
                 None => initial.remove(&p.name),
@@ -208,6 +289,10 @@ impl Cascade {
         let mut c = Cascade {
             containers: Containers::default(),
             unshared,
+            syntax,
+            motion: None,
+            starting: false,
+            has_starting: false,
             sheets: Vec::new(),
             scopes: Vec::new(),
             shadows: FastMap::default(),
@@ -244,6 +329,7 @@ impl Cascade {
         let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Vec::new() };
         for (si, sheet) in sheets.into_iter().enumerate() {
             self.named.extend(sheet.feature_values());
+            self.has_starting |= sheet.has_starting();
             for (ri, rule) in sheet.rules.iter().enumerate() {
                 if !sheet.applies(rule, self.viewport) {
                     continue;
@@ -498,6 +584,7 @@ impl Cascade {
     fn test(&self, sheet: &Sheet, test: &Test, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: &Style, state: &State) -> bool {
         match test {
             Test::Media(_) => true,
+            Test::Starting => self.starting,
             Test::Scope(roots, limits) => {
                 let hit = |l: &[Selector], m| l.iter().any(|s| s.matches(doc, m, state));
                 // Granica bliższa niż korzeń wyłącza element z zasięgu.
@@ -577,25 +664,28 @@ impl Cascade {
         let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
         let size = self.container_size(doc, n, pseudo);
         let key: ShareKey = (Same(parent.clone()), rules, own, [size.0.to_bits(), size.1.to_bits()]);
-        if let Some(s) = self.shared.get(&key) {
-            return Some(s.clone());
+        let known = self.shared.get(&key).cloned();
+        let mut one = One { cascade: self, doc, n, pseudo, parent, state, matched, hints, inline, size };
+        let style = known.unwrap_or_else(|| {
+            let style = Rc::new(one.resolve(""));
+            one.cascade.shared.insert(key, style.clone());
+            style
+        });
+        let Some(motion) = one.cascade.motion.clone() else { return Some(style) };
+        if style.rare.moves.is_none() && !motion.borrow().knows(&(n, pseudo)) {
+            return Some(style);
         }
-        let mut style = Rc::new(self.resolve(&matched, &hints, inline, &parent, size, doc.quirks));
-        if pseudo == Some(Pseudo::Placeholder) {
-            // Podpowiedź pisze w tym samym kierunku co pole.
-            let style = Rc::make_mut(&mut style);
-            (style.writing_mode, style.rtl) = (parent.writing_mode, parent.rtl);
-            if style.rare.text_orientation != parent.rare.text_orientation {
-                Rc::make_mut(&mut style.rare).text_orientation = parent.rare.text_orientation;
-            }
-        }
-        self.shared.insert(key, style.clone());
-        Some(style)
+        let parent = one.parent.clone();
+        let out = motion.borrow_mut().flow(doc, (n, pseudo), style, &parent, &mut one);
+        Some(out)
     }
 
-    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
+    /// `extra` to deklaracje ruchu. Wygrywają ze zwykłymi regułami, ale nie z `!important`.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, extra: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
         let hint_decls = sheet::declarations(hints, 0);
         let inline_decls = sheet::declarations(inline, 0);
+        let extra_decls = sheet::declarations(extra, 0);
         // Deklaracje od najsłabszej do najsilniejszej: zwykłe, a potem `!important` w odwrotnej kolejności źródeł.
         let mut decls: Vec<Matched> = Vec::new();
         // `layer` rozróżnia warstwy, a `from` to początek bieżącej warstwy na liście.
@@ -621,7 +711,8 @@ impl Cascade {
         for (src, ds, layer) in author.iter().map(rule) {
             push(src, ds, false, layer);
         }
-        let normal = push(inline, &inline_decls, false, None);
+        push(inline, &inline_decls, false, None);
+        push(extra, &extra_decls, false, Some((Origin::Outside, u32::MAX)));
         let mut important: Vec<_> = author.iter().collect();
         important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
         for (src, ds, layer) in important.into_iter().map(rule) {
@@ -631,27 +722,6 @@ impl Cascade {
         for (src, ds, layer) in browser.iter().map(rule) {
             push(src, ds, true, layer);
         }
-        let s = self.apply_all(&decls, own, parent, container, quirks);
-        if !decls.iter().any(|d| animation::animated(d.name)) {
-            return s;
-        }
-        // Końcowa klatka wygrywa ze zwykłymi regułami, ale nie z `!important`.
-        let value = |d: &Matched| (d.name.to_owned(), substitute(d.value, &mut |n| s.var(n).cloned(), 0).unwrap_or_default());
-        let settings: Vec<_> = decls.iter().filter(|d| animation::animated(d.name)).map(value).collect();
-        let mut frames = Vec::new();
-        for (name, which) in animation::endings(settings.iter().map(|(n, v)| (&**n, v.clone()))) {
-            let Some(body) = self.sheets.iter().rev().find_map(|s| s.keyframes(&name, self.viewport)) else { continue };
-            for range in animation::frame(body, which) {
-                let text = &body[range];
-                let new = sheet::declarations(text, 0).into_iter().filter(|d| !d.important && !animation::animated(d.name.of(text)));
-                frames.extend(new.map(|d| Matched { name: d.name.of(text), value: d.value.of(text), from: normal }));
-            }
-        }
-        if frames.is_empty() {
-            return s;
-        }
-        decls[normal..].iter_mut().filter(|d| d.from >= normal).for_each(|d| d.from += frames.len());
-        decls.splice(normal..normal, frames);
         self.apply_all(&decls, own, parent, container, quirks)
     }
 

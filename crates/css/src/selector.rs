@@ -17,6 +17,26 @@ pub enum Pseudo {
     Other,
 }
 
+impl Pseudo {
+    const NAMES: [(&'static str, Pseudo); 6] = [
+        ("::before", Pseudo::Before),
+        ("::after", Pseudo::After),
+        ("::marker", Pseudo::Marker),
+        ("::placeholder", Pseudo::Placeholder),
+        ("::file-selector-button", Pseudo::FileButton),
+        ("::first-letter", Pseudo::FirstLetter),
+    ];
+
+    pub fn css(self) -> &'static str {
+        Self::NAMES.iter().find(|n| n.1 == self).map_or("", |n| n.0)
+    }
+
+    /// Pseudoelement o nazwie w rodzaju `::before`.
+    pub fn named(name: &str) -> Option<Pseudo> {
+        Self::NAMES.iter().find(|n| n.0.eq_ignore_ascii_case(name)).map(|n| n.1)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Comb {
     Descendant,

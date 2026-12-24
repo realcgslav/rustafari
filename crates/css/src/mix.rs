@@ -1,0 +1,393 @@
+//! Stany pośrednie i dodawanie wartości obliczonych.
+
+use crate::{
+    color::{Color, Paint},
+    counter::Numbering,
+    font,
+    space,
+    style::*,
+    timing::Easing,
+    values::Len,
+};
+use std::rc::Rc;
+
+/// To, od czego zależy mieszanie: kolory tekstu obu stron i nazwa właściwości.
+pub(crate) struct Mixer<'a> {
+    pub from: Color,
+    pub to: Color,
+    pub name: &'a str,
+}
+
+impl Mixer<'_> {
+    /// Krzywa czasu może wyjść poza zakres, w którym wartość ma sens.
+    fn fit(&self, v: f32) -> f32 {
+        match self.name {
+            "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity" => v.clamp(0.0, 1.0),
+            "outline-offset" | "letter-spacing" | "word-spacing" | "text-underline-offset" | "dominant-baseline" => v,
+            _ => v.max(0.0),
+        }
+    }
+
+    fn fit_len(&self, l: Len) -> Len {
+        let n = self.name;
+        let signed = ["margin", "top", "right", "bottom", "left", "text-indent", "background-position", "mask-position", "object-position", "perspective-origin", "transform-origin", "vertical-align", "stroke-dashoffset", "clip-path"];
+        match l {
+            Len::Linear { px, pct: 0.0 } if px < 0.0 && !signed.iter().any(|p| n.starts_with(p)) => Len::ZERO,
+            Len::Linear { px: 0.0, pct } if pct < 0.0 && !signed.iter().any(|p| n.starts_with(p)) => Len::ZERO,
+            l => l,
+        }
+    }
+}
+
+/// Wartość, która może mieć stany pośrednie. Domyślnie da się ją tylko przełączyć.
+pub(crate) trait Mix: Sized + Clone + PartialEq {
+    fn mix(&self, _to: &Self, _t: f32, _k: &Mixer) -> Option<Self> {
+        None
+    }
+
+    /// `self` nałożone na `under`.
+    fn pile(&self, _under: &Self, _k: &Mixer) -> Option<Self> {
+        None
+    }
+
+    /// Wartość tego samego rodzaju, która znaczy to samo co brak wartości, np. pusta lista cieni.
+    fn neutral(&self) -> Option<Self> {
+        None
+    }
+
+    /// Element, którym liczy się lista bez wartości.
+    fn initial() -> Option<Self> {
+        None
+    }
+
+    /// Stan pośredni list. Domyślnie muszą mieć tę samą długość.
+    fn lists(a: &[Self], b: &[Self], t: f32, k: &Mixer) -> Option<Vec<Self>> {
+        (a.len() == b.len()).then(|| a.iter().zip(b).map(|(a, b)| a.mix(b, t, k)).collect())?
+    }
+
+    /// Lista `top` dołożona do `under`.
+    fn join(_under: &[Self], _top: &[Self], _k: &Mixer) -> Option<Vec<Self>> {
+        None
+    }
+}
+
+macro_rules! discrete {
+    ($($t:ty)*) => { $(impl Mix for $t {})* };
+}
+
+discrete! {
+    u8 Rc<str> Box<str> TextAlign TextTransform WhiteSpace WordBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
+    Align GridLine Lanes ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Repeat BgBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain
+    font::Alternate Direction FillMode Stacking Easing Vec<Box<str>>
+}
+
+fn mid(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+impl Mix for f32 {
+    fn mix(&self, to: &f32, t: f32, k: &Mixer) -> Option<f32> {
+        if k.name == "aspect-ratio" {
+            return (*self > 0.0 && *to > 0.0).then(|| mid(self.ln(), to.ln(), t).exp());
+        }
+        Some(k.fit(mid(*self, *to, t)))
+    }
+    fn pile(&self, under: &f32, k: &Mixer) -> Option<f32> {
+        Some(k.fit(self + under))
+    }
+}
+
+impl Mix for bool {
+    fn mix(&self, to: &bool, t: f32, k: &Mixer) -> Option<bool> {
+        // Element jest widoczny przez cały czas przejścia między `hidden` i `visible`.
+        (k.name == "visibility").then_some(if t <= 0.0 { *self } else if t >= 1.0 { *to } else { *self || *to })
+    }
+}
+
+impl Mix for u16 {
+    fn mix(&self, to: &u16, t: f32, k: &Mixer) -> Option<u16> {
+        (*self as i32).mix(&(*to as i32), t, k).map(|v| v.clamp(1, u16::MAX as i32) as u16)
+    }
+}
+
+impl Mix for i32 {
+    fn mix(&self, to: &i32, t: f32, _: &Mixer) -> Option<i32> {
+        Some((mid(*self as f32, *to as f32, t) + 0.5).floor() as i32)
+    }
+    fn pile(&self, under: &i32, _: &Mixer) -> Option<i32> {
+        Some(self.saturating_add(*under))
+    }
+}
+
+impl Mix for u32 {
+    fn mix(&self, to: &u32, t: f32, k: &Mixer) -> Option<u32> {
+        // Zero oznacza brak ograniczenia, a nie liczbę.
+        (*self > 0 && *to > 0).then(|| (*self as i32).mix(&(*to as i32), t, k).map(|v| v.max(1) as u32))?
+    }
+}
+
+impl Mix for Color {
+    fn mix(&self, to: &Color, t: f32, _: &Mixer) -> Option<Color> {
+        // Składowe mieszają się przemnożone przez alfę, więc przejście do przezroczystości nie ciemnieje.
+        let (p, q) = (self.a as f32, to.a as f32);
+        let a = mid(p, q, t).clamp(0.0, 255.0);
+        let f = |x: u8, y: u8| if a > 0.0 { (mid(x as f32 * p, y as f32 * q, t) / a).round().clamp(0.0, 255.0) as u8 } else { 0 };
+        Some(Color { r: f(self.r, to.r), g: f(self.g, to.g), b: f(self.b, to.b), a: a.round() as u8 })
+    }
+    fn pile(&self, under: &Color, _: &Mixer) -> Option<Color> {
+        let a = (self.a as f32 + under.a as f32).min(255.0);
+        let f = |x: u8, y: u8| if a > 0.0 { ((x as f32 * self.a as f32 + y as f32 * under.a as f32) / a).round().min(255.0) as u8 } else { 0 };
+        Some(Color { r: f(self.r, under.r), g: f(self.g, under.g), b: f(self.b, under.b), a: a as u8 })
+    }
+}
+
+impl Mix for Paint {
+    fn mix(&self, to: &Paint, t: f32, k: &Mixer) -> Option<Paint> {
+        if self == to { Some(*self) } else { self.resolve(k.from).mix(&to.resolve(k.to), t, k).map(Paint::Color) }
+    }
+    fn pile(&self, under: &Paint, k: &Mixer) -> Option<Paint> {
+        self.resolve(k.from).pile(&under.resolve(k.to), k).map(Paint::Color)
+    }
+}
+
+impl Mix for Len {
+    fn mix(&self, to: &Len, t: f32, k: &Mixer) -> Option<Len> {
+        Some(k.fit_len(self.toward(to, t)))
+    }
+    fn pile(&self, under: &Len, k: &Mixer) -> Option<Len> {
+        Some(k.fit_len(under.clone().add(self.clone())))
+    }
+    fn initial() -> Option<Len> {
+        Some(Len::ZERO)
+    }
+}
+
+/// Wyliczenia, w których mieszają się tylko warianty z liczbą.
+macro_rules! variants {
+    ($($t:ident { $($v:ident($($a:ident $b:ident),*))* })*) => { $(
+        impl Mix for $t {
+            fn mix(&self, to: &$t, t: f32, k: &Mixer) -> Option<$t> {
+                match (self, to) {
+                    $(($t::$v($($a),*), $t::$v($($b),*)) => Some($t::$v($($a.mix($b, t, k)?),*)),)*
+                    (a, b) => (a == b).then(|| a.clone()),
+                }
+            }
+            fn pile(&self, under: &$t, k: &Mixer) -> Option<$t> {
+                match (self, under) {
+                    $(($t::$v($($a),*), $t::$v($($b),*)) => Some($t::$v($($a.pile($b, k)?),*)),)*
+                    _ => None,
+                }
+            }
+        }
+    )* };
+}
+
+variants! {
+    LineHeight { Number(a b) Px(a b) }
+    VAlign { Len(a b) }
+    BgSize { Size(a b, c d) }
+    Radius { Len(a b) }
+    EdgeWidth { Times(a b) Len(a b) }
+    Track { Size(a b) Fr(a b) FitContent(a b) }
+    Part { Track(a b) }
+    Thickness { Px(a b) }
+}
+
+impl Mix for Size {
+    fn mix(&self, to: &Size, t: f32, k: &Mixer) -> Option<Size> {
+        // Dwa razy `auto` to brak zmiany, ale między `auto` a liczbą nie ma nic pośredniego.
+        match (self, to) {
+            (Size::Len(a), Size::Len(b)) => a.mix(b, t, k).map(Size::Len),
+            (a, b) => (a == b).then(|| a.clone()),
+        }
+    }
+    fn pile(&self, under: &Size, k: &Mixer) -> Option<Size> {
+        if let (Size::Len(a), Size::Len(b)) = (self, under) { a.pile(b, k).map(Size::Len) } else { None }
+    }
+}
+
+impl Mix for Fill {
+    fn mix(&self, to: &Fill, t: f32, k: &Mixer) -> Option<Fill> {
+        if let (Fill::Paint(a), Fill::Paint(b)) = (self, to) { a.mix(b, t, k).map(Fill::Paint) } else { None }
+    }
+}
+
+impl<A: Mix, B: Mix> Mix for (A, B) {
+    fn mix(&self, to: &(A, B), t: f32, k: &Mixer) -> Option<(A, B)> {
+        Some((self.0.mix(&to.0, t, k)?, self.1.mix(&to.1, t, k)?))
+    }
+    fn pile(&self, under: &(A, B), k: &Mixer) -> Option<(A, B)> {
+        Some((self.0.pile(&under.0, k)?, self.1.pile(&under.1, k)?))
+    }
+    fn lists(a: &[Self], b: &[Self], t: f32, k: &Mixer) -> Option<Vec<Self>> {
+        // Listy położeń powtarzają się aż do wspólnej wielokrotności długości.
+        let start: Vec<Self> = if a.is_empty() || b.is_empty() { vec![Self::initial()?] } else { Vec::new() };
+        let (a, b) = (if a.is_empty() { &start } else { a }, if b.is_empty() { &start } else { b });
+        let whole = (1..=b.len()).map(|i| i * a.len()).find(|v| v % b.len() == 0)?;
+        (whole <= 256).then(|| (0..whole).map(|i| a[i % a.len()].mix(&b[i % b.len()], t, k)).collect())?
+    }
+    fn initial() -> Option<(A, B)> {
+        Some((A::initial()?, B::initial()?))
+    }
+}
+
+impl<T: Mix, const N: usize> Mix for [T; N] {
+    fn mix(&self, to: &[T; N], t: f32, k: &Mixer) -> Option<[T; N]> {
+        self.iter().zip(to).map(|(a, b)| a.mix(b, t, k)).collect::<Option<Vec<T>>>()?.try_into().ok()
+    }
+}
+
+impl<T: Mix> Mix for Option<T> {
+    fn mix(&self, to: &Option<T>, t: f32, k: &Mixer) -> Option<Option<T>> {
+        match (self, to) {
+            (None, None) => Some(None),
+            (Some(a), Some(b)) => a.mix(b, t, k).map(Some),
+            (Some(a), None) => a.mix(&a.neutral()?, t, k).map(Some),
+            (None, Some(b)) => b.neutral()?.mix(b, t, k).map(Some),
+        }
+    }
+    fn pile(&self, under: &Option<T>, k: &Mixer) -> Option<Option<T>> {
+        match (self, under) {
+            (None, _) => Some(under.clone()),
+            (Some(a), None) if a.neutral().is_some() => Some(self.clone()),
+            (a, b) => a.as_ref()?.pile(b.as_ref()?, k).map(Some),
+        }
+    }
+}
+
+impl<T: Mix> Mix for Rc<[T]> {
+    fn mix(&self, to: &Rc<[T]>, t: f32, k: &Mixer) -> Option<Rc<[T]>> {
+        T::lists(self, to, t, k).map(Into::into)
+    }
+    fn pile(&self, under: &Rc<[T]>, k: &Mixer) -> Option<Rc<[T]>> {
+        T::join(under, self, k).map(Into::into)
+    }
+    fn neutral(&self) -> Option<Rc<[T]>> {
+        Some(Rc::new([]))
+    }
+}
+
+fn chain<T: Clone>(a: &[T], b: &[T]) -> Option<Vec<T>> {
+    Some([a, b].concat())
+}
+
+impl Mix for Shadow {
+    fn mix(&self, to: &Shadow, t: f32, k: &Mixer) -> Option<Shadow> {
+        (self.inset == to.inset).then_some(())?;
+        let blur = mid(self.blur, to.blur, t).max(0.0);
+        Some(Shadow { x: mid(self.x, to.x, t), y: mid(self.y, to.y, t), blur, spread: mid(self.spread, to.spread, t), color: self.color.mix(&to.color, t, k)?, inset: self.inset })
+    }
+    fn lists(a: &[Shadow], b: &[Shadow], t: f32, k: &Mixer) -> Option<Vec<Shadow>> {
+        let none = |inset: bool| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: Paint::Color(Color::TRANSPARENT), inset };
+        let at = |l: &[Shadow], o: &[Shadow], i: usize| l.get(i).cloned().unwrap_or_else(|| none(o[i].inset));
+        (0..a.len().max(b.len())).map(|i| at(a, b, i).mix(&at(b, a, i), t, k)).collect()
+    }
+    fn join(under: &[Shadow], top: &[Shadow], _: &Mixer) -> Option<Vec<Shadow>> {
+        chain(under, top)
+    }
+}
+
+impl Mix for Filter {
+    fn mix(&self, to: &Filter, t: f32, k: &Mixer) -> Option<Filter> {
+        Some(match (self, to) {
+            (Filter::Tint(a, v), Filter::Tint(b, w)) if a == b => {
+                let v = mid(*v, *w, t);
+                Filter::Tint(*a, match a {
+                    Tint::HueRotate => v,
+                    Tint::Brightness | Tint::Contrast | Tint::Saturate => v.max(0.0),
+                    _ => v.clamp(0.0, 1.0),
+                })
+            }
+            (Filter::Blur(a), Filter::Blur(b)) => Filter::Blur(mid(*a, *b, t).max(0.0)),
+            (Filter::Shadow(a), Filter::Shadow(b)) => Filter::Shadow(a.mix(b, t, k)?),
+            _ => return None,
+        })
+    }
+    fn lists(a: &[Filter], b: &[Filter], t: f32, k: &Mixer) -> Option<Vec<Filter>> {
+        let still = |f: &Filter| match f {
+            Filter::Tint(k, _) => Filter::Tint(*k, matches!(k, Tint::Brightness | Tint::Contrast | Tint::Saturate | Tint::Opacity) as u8 as f32),
+            Filter::Blur(_) => Filter::Blur(0.0),
+            Filter::Shadow(_) => Filter::Shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: Paint::Color(Color::TRANSPARENT), inset: false }),
+        };
+        let at = |l: &[Filter], o: &[Filter], i: usize| l.get(i).cloned().unwrap_or_else(|| still(&o[i]));
+        (0..a.len().max(b.len())).map(|i| at(a, b, i).mix(&at(b, a, i), t, k)).collect()
+    }
+    fn join(under: &[Filter], top: &[Filter], _: &Mixer) -> Option<Vec<Filter>> {
+        chain(under, top)
+    }
+}
+
+impl Mix for Transform {
+    fn mix(&self, to: &Transform, t: f32, _: &Mixer) -> Option<Transform> {
+        self.toward(to, t)
+    }
+    fn neutral(&self) -> Option<Transform> {
+        Some(self.still())
+    }
+    fn lists(a: &[Transform], b: &[Transform], t: f32, _: &Mixer) -> Option<Vec<Transform>> {
+        Some(space::lists(a, b, t))
+    }
+    fn join(under: &[Transform], top: &[Transform], _: &Mixer) -> Option<Vec<Transform>> {
+        chain(under, top)
+    }
+    fn pile(&self, under: &Transform, _: &Mixer) -> Option<Transform> {
+        Some(match (under, self) {
+            (Transform::Translate(a, b, c), Transform::Translate(x, y, z)) => Transform::Translate(a.clone().add(x.clone()), b.clone().add(y.clone()), c + z),
+            (Transform::Scale(a), Transform::Scale(b)) => Transform::Scale(std::array::from_fn(|i| a[i] * b[i])),
+            (Transform::Rotate(a, p), Transform::Rotate(b, q)) if a == b => Transform::Rotate(*a, p + q),
+            _ => return None,
+        })
+    }
+}
+
+/// Punkt odniesienia przekształcenia: `x`, `y` i `z`.
+impl Mix for (Len, Len, f32) {
+    fn mix(&self, to: &Self, t: f32, _: &Mixer) -> Option<Self> {
+        Some((self.0.toward(&to.0, t), self.1.toward(&to.1, t), mid(self.2, to.2, t)))
+    }
+    fn neutral(&self) -> Option<Self> {
+        Some((Len::pct(0.5), Len::pct(0.5), 0.0))
+    }
+    fn pile(&self, under: &Self, _: &Mixer) -> Option<Self> {
+        Some((under.0.clone().add(self.0.clone()), under.1.clone().add(self.1.clone()), self.2 + under.2))
+    }
+}
+
+impl Mix for Figure {
+    fn mix(&self, to: &Figure, t: f32, k: &Mixer) -> Option<Figure> {
+        Some(match (self, to) {
+            (Figure::Inset(a, p), Figure::Inset(b, q)) => Figure::Inset(a.mix(b, t, k)?, p.mix(q, t, k)?),
+            (Figure::Ellipse { circle, rx, ry, at }, Figure::Ellipse { circle: c, rx: x, ry: y, at: b }) if circle == c => {
+                Figure::Ellipse { circle: *circle, rx: rx.mix(x, t, k)?, ry: ry.mix(y, t, k)?, at: at.mix(b, t, k)? }
+            }
+            (Figure::Polygon { even_odd, points }, Figure::Polygon { even_odd: e, points: q }) if even_odd == e && points.len() == q.len() => {
+                Figure::Polygon { even_odd: *even_odd, points: points.mix(q, t, k)? }
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl Mix for Rc<ClipPath> {
+    fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
+        match (&**self, &**to) {
+            (ClipPath::Shape(Some(a), p), ClipPath::Shape(Some(b), q)) if p == q => Some(Rc::new(ClipPath::Shape(Some(a.mix(b, t, k)?), *p))),
+            _ => None,
+        }
+    }
+}
+
+impl Mix for Rc<BorderImage> {
+    fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
+        let (a, b) = (&**self, &**to);
+        let same = a.source == b.source && a.fill == b.fill && a.repeat == b.repeat;
+        same.then(|| Some(Rc::new(BorderImage { slice: a.slice.mix(&b.slice, t, k)?, width: a.width.mix(&b.width, t, k)?, outset: a.outset.mix(&b.outset, t, k)?, ..a.clone() })))?
+    }
+}
+
+impl Mix for Rc<Tracks> {
+    fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
+        let same = self.subgrid == to.subgrid && !self.parts.is_empty();
+        same.then(|| Part::lists(&self.parts, &to.parts, t, k).map(|parts| Rc::new(Tracks { parts, ..(**self).clone() })))?
+    }
+}

@@ -36,7 +36,7 @@ pub(super) struct Live {
     run: Option<Runtime>,
     loader: Loader,
     size: (f32, f32),
-    notes: Vec<Note>,
+    pub(super) notes: Vec<Note>,
     acts: Vec<Act>,
     /// Czy trzeba na nowo zebrać arkusze, tytuł i adres bazowy.
     pub sheets: bool,
@@ -75,6 +75,13 @@ const USED: &[&str] = &[
     "width", "inline-size", "height", "block-size", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding",
 ];
 
+impl Live {
+    /// Czas strony w milisekundach według skryptów.
+    pub fn clock(&self) -> Option<f64> {
+        self.run.as_ref().map(Runtime::clock)
+    }
+}
+
 /// Miejsce, w którym strona leży w trakcie zadania. Poza nim trzyma pustą atrapę.
 struct Stage(Page);
 
@@ -112,6 +119,7 @@ impl Page {
             modified,
         };
         self.live = Some(Box::new(live));
+        self.motion.borrow_mut().listen = true;
         let stage = Stage(Page::new(self.url.clone(), Document::default(), 0));
         let mut run = Runtime::new(Box::new(stage), console());
         run.open(self, html);
@@ -204,14 +212,22 @@ impl Page {
 
     /// Czy przed malowaniem trzeba zawołać [`Page::frame`].
     pub fn wants_frame(&self) -> bool {
+        self.asks_frame() || self.moves_in() == Some(Duration::ZERO)
+    }
+
+    /// Czy na klatkę czekają skrypty.
+    pub(super) fn asks_frame(&self) -> bool {
         self.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(Runtime::wants_frame)
     }
 
-    /// Klatka animacji: `requestAnimationFrame` i obserwatory.
+    /// Klatka animacji: ruch strony i jego zdarzenia, `requestAnimationFrame` i obserwatory.
     pub fn frame(&mut self) {
+        self.animate();
+        let told = self.live.as_ref().is_some_and(|l| !l.notes.is_empty());
+        let now = self.motion.borrow().now;
         self.script(|r, p| {
-            if r.wants_frame() {
-                r.frame(p);
+            if told || r.wants_frame() {
+                r.frame(p, now);
             }
         });
     }
@@ -401,6 +417,16 @@ impl Page {
         }
     }
 
+    /// Zapamiętuje style z ekranu, zanim zniknie układ. Skrypt mógł dopisać przejście razem ze zmianą wartości.
+    pub(super) fn note_styles(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        let mut m = self.motion.borrow_mut();
+        l.asked.1.drain().for_each(|(n, s)| m.remember(n, &s, true));
+        for b in self.view.iter().filter(|_| self.dirty).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
+            b.node.into_iter().for_each(|n| m.remember(n, &b.style, false));
+        }
+    }
+
     /// Układ jest świeży: obserwatory mają co sprawdzić, a usunięte węzły można zwolnić.
     pub(super) fn updated(&mut self) {
         let Some(l) = &mut self.live else { return };
@@ -415,6 +441,7 @@ impl Page {
     /// Zapomina o węzłach, których już nie ma, bo ich numery dostaną następne.
     fn forget_nodes(&mut self) {
         let gone = self.doc.vacant();
+        gone.iter().for_each(|&n| self.motion.borrow_mut().forget(n));
         let alive = |n: &NodeId| !gone.contains(n);
         let keep = |n: Option<NodeId>| n.filter(alive);
         self.offsets.retain(|n, _| alive(n));
@@ -481,12 +508,24 @@ impl Page {
     /// Style elementu przed przeliczeniem układu: wystarczy kaskada od korzenia w dół. Strony na przemian piszą style
     /// i czytają `getComputedStyle`, a pełny układ przy każdym odczycie kosztowałby setki razy więcej.
     fn style_now(&mut self, n: NodeId) -> Option<Rc<Style>> {
+        self.boxes();
         let l = self.live.as_mut()?;
         let cascade = self.cascade.as_mut().filter(|_| !l.sheets)?;
         if l.asked.0 != self.doc.version {
-            l.asked = (self.doc.version, HashMap::new());
+            // Style z poprzedniego pytania są tymi, od których zaczną się przejścia.
+            let old = std::mem::replace(&mut l.asked, (self.doc.version, HashMap::new()));
+            let mut m = self.motion.borrow_mut();
+            old.1.iter().for_each(|(n, s)| m.remember(*n, s, true));
         }
         let path: Vec<NodeId> = [n].into_iter().chain(self.doc.flat_ancestors(n)).filter(|&n| self.doc.element_name(n).is_some()).collect();
+        // Bez układu strony element nie był jeszcze na ekranie.
+        for &n in &path {
+            if !l.asked.1.contains_key(&n)
+                && let (Some(b), Some((tree, _))) = (l.boxes.as_ref().and_then(|b| b.get(&n)), &self.view)
+            {
+                self.motion.borrow_mut().remember(n, &tree.boxes[*b].style, false);
+            }
+        }
         let mut style: Option<Rc<Style>> = None;
         for n in path.into_iter().rev() {
             let known = l.asked.1.get(&n).cloned();

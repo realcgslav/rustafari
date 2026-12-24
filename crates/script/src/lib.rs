@@ -196,8 +196,13 @@ impl Runtime {
         self.moved();
     }
 
-    /// Klatka: zmiana rozmiaru okna, `requestAnimationFrame` i obserwatory.
-    pub fn frame(&mut self, page: &mut dyn Any) {
+    /// Czas strony w milisekundach, ten sam co `performance.now()`.
+    pub fn clock(&self) -> f64 {
+        self.world.now()
+    }
+
+    /// Klatka z chwili `now`: zmiana rozmiaru okna, zdarzenia ruchu, `requestAnimationFrame` i obserwatory.
+    pub fn frame(&mut self, page: &mut dyn Any, now: f64) {
         self.task(page, |vm| {
             let w = world(vm);
             if w.resized.take() {
@@ -207,7 +212,8 @@ impl Runtime {
                     call_export(vm, "mediaTick", &[])?;
                 }
             }
-            timers::run_frames(vm)?;
+            events::notes(vm)?;
+            timers::run_frames(vm, now)?;
             if w.watching.get() && w.exports.borrow().contains_key("layoutTick") {
                 w.look.set(false);
                 call_export(vm, "layoutTick", &[])?;

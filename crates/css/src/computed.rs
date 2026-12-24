@@ -3,6 +3,7 @@
 use crate::{
     color::{Color, Paint},
     counter::Numbering,
+    space,
     style::*,
     values::{Calc, Len},
 };
@@ -35,7 +36,7 @@ impl Color {
     }
 }
 
-fn len(l: &Len) -> String {
+pub(crate) fn len(l: &Len) -> String {
     match l {
         Len::Linear { px: v, pct: 0.0 } => px(*v),
         Len::Linear { px: 0.0, pct } => number(pct * 100.0) + "%",
@@ -357,11 +358,24 @@ impl Style {
                 None => "none".into(),
                 Some(t) => matrix(t),
             },
-            "translate" => s.translate.as_ref().map_or("none".into(), |t| if t.1 == Len::ZERO { len(&t.0) } else { at(t) }),
-            "rotate" if s.rare.turn.is_some() => return None,
-            "rotate" => if s.rotate == 0.0 { "none".into() } else { number(s.rotate) + "deg" },
-            "scale" => if s.scale == (1.0, 1.0) { "none".into() } else { pair(number(s.scale.0), number(s.scale.1)) },
-            "transform-origin" => s.transform_origin.as_ref().map_or("50% 50%".into(), at),
+            "translate" | "rotate" | "scale" => match if name == "translate" { &s.translate } else if name == "rotate" { &s.rotate } else { &s.scale } {
+                Some(Transform::Translate(x, Len::ZERO, 0.0)) => len(x),
+                Some(Transform::Translate(x, y, 0.0)) => format!("{} {}", len(x), len(y)),
+                Some(Transform::Translate(x, y, z)) => format!("{} {} {}", len(x), len(y), px(*z)),
+                Some(Transform::Rotate(axis, a)) => {
+                    let axis = match *axis {
+                        [0.0, 0.0, 1.0] => String::new(),
+                        [1.0, 0.0, 0.0] => "x ".into(),
+                        [0.0, 1.0, 0.0] => "y ".into(),
+                        a => join(&a, |v| number(*v), " ") + " ",
+                    };
+                    format!("{axis}{}deg", number(*a))
+                }
+                Some(Transform::Scale([x, y, 1.0])) => pair(number(*x), number(*y)),
+                Some(Transform::Scale(v)) => join(v, |v| number(*v), " "),
+                _ => "none".into(),
+            },
+            "transform-origin" => s.transform_origin.as_ref().map_or("50% 50%".into(), |(x, y, z)| if *z == 0.0 { format!("{} {}", len(x), len(y)) } else { format!("{} {} {}", len(x), len(y), px(*z)) }),
             "object-fit" => word(ObjectFit::TABLE, s.object_fit),
             "object-position" => at(&s.object_position),
             "content" => match s.content.as_deref() {
@@ -376,13 +390,18 @@ impl Style {
             "fill-opacity" => number(s.rare.fill_opacity),
             "stroke-opacity" => number(s.rare.stroke_opacity),
             "stroke-width" => len(&s.rare.stroke_width),
-            // Animacja od razu pokazuje stan końcowy, więc skrypty nie mają na co czekać.
-            "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s".into(),
-            "transition-property" | "transition" => "all".into(),
-            "animation-name" | "animation" | "resize" => "none".into(),
-            // Filtry i figury pamiętamy w postaci gotowej do rysowania, z której nie da się odtworzyć zapisu.
-            "filter" if s.rare.filter.is_none() => "none".into(),
-            "backdrop-filter" if s.rare.backdrop.is_none() => "none".into(),
+            "resize" => "none".into(),
+            n if n.starts_with("transition") || n.starts_with("animation") => return s.rare.moves.as_ref().map_or_else(|| Moves::default().css(n), |m| m.css(n)),
+            // Figury pamiętamy w postaci gotowej do rysowania, z której nie da się odtworzyć zapisu.
+            "filter" | "backdrop-filter" => match if name == "filter" { &s.rare.filter } else { &s.rare.backdrop } {
+                None => "none".into(),
+                Some(l) => join(l, |f| match f {
+                    Filter::Tint(Tint::HueRotate, a) => format!("hue-rotate({}deg)", number(*a)),
+                    Filter::Tint(t, v) => format!("{}({})", word(Tint::TABLE, *t), number(*v)),
+                    Filter::Blur(v) => format!("blur({})", px(*v)),
+                    Filter::Shadow(w) => format!("drop-shadow({})", shadow(w)),
+                }, " "),
+            },
             "clip-path" if s.rare.clip_path.is_none() => "none".into(),
             "contain" if !s.rare.contain.any => "none".into(),
             "will-change" if s.rare.will == (false, false) => "auto".into(),
@@ -440,25 +459,11 @@ fn gradient(g: &Gradient, color: &dyn Fn(Paint) -> String) -> String {
 }
 
 /// Złożenie przekształceń. Procenty liczą się od zera, bo rozmiaru pudełka tu nie znamy.
-fn matrix(list: &[Transform]) -> String {
-    let flat = |[a, b, c, d, e, f]: [f32; 6]| [a, b, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, e, f, 0.0, 1.0];
-    let m = list.iter().fold(flat([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |m, t| {
-        let n = match t {
-            Transform::Translate(x, y) => flat([1.0, 0.0, 0.0, 1.0, x.resolve(0.0), y.resolve(0.0)]),
-            Transform::Scale(x, y) => flat([*x, 0.0, 0.0, *y, 0.0, 0.0]),
-            Transform::Rotate(d) => {
-                let (s, c) = d.to_radians().sin_cos();
-                flat([c, s, -s, c, 0.0, 0.0])
-            }
-            Transform::Skew(x, y) => flat([1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0]),
-            Transform::Matrix(m) => flat(*m),
-            Transform::Space(m) => **m,
-        };
-        std::array::from_fn(|i| (0..4).map(|k| m[k * 4 + i % 4] * n[i / 4 * 4 + k]).sum())
-    });
+pub(crate) fn matrix(list: &[Transform]) -> String {
+    let m = space::all(list, 0.0, 0.0);
     let write = |m: &[f32]| join(m, |v| number(if v.abs() < 1e-6 { 0.0 } else { *v }), ", ");
     let plane = [m[0], m[1], m[4], m[5], m[12], m[13]];
-    if m == flat(plane) { format!("matrix({})", write(&plane)) } else { format!("matrix3d({})", write(&m)) }
+    if !list.iter().any(Transform::deep) { format!("matrix({})", write(&plane)) } else { format!("matrix3d({})", write(&m)) }
 }
 
 #[cfg(test)]

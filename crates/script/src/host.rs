@@ -71,6 +71,8 @@ pub enum Note {
     Resource { node: NodeId, ok: bool },
     /// Użytkownik skończył zmieniać pole.
     Changed(NodeId),
+    /// Zaczęło się albo skończyło przejście lub animacja.
+    Motion(rf_css::motion::Event),
 }
 
 /// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
