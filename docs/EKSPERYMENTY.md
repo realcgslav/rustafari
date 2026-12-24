@@ -956,7 +956,7 @@ Gdy zmiana nie mieści się w układzie częściowym, strona układa się cała,
 | Krok | Instrukcje (mln) |
 |---|---|
 | przed (wpis 74) | 23 800 |
-| style tylko przy zmianie rozmiaru lub kroju, gdy styl od niego zależy | 23 400 |
+| font czyści tylko style zależne od kroju, a ruch bez zmian oddaje ten sam obiekt | 23 400 |
 | pamięć stylu na element, sceny SVG zostają | 17 200 |
 | elementy z `transition`, na których nic nie trwa | 16 700 |
 | `::before` i `::after` bez treści | 15 800 |
