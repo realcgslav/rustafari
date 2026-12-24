@@ -1310,6 +1310,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-media"
+version = "0.1.0"
+dependencies = [
+ "rf-net",
+]
+
+[[package]]
 name = "rf-net"
 version = "0.1.0"
 dependencies = [
