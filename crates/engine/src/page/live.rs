@@ -336,6 +336,10 @@ impl Page {
 
     /// Skrypty mają się dowiedzieć o przewinięciu, a obserwatory sprawdzić, co widać.
     pub(crate) fn scrolled(&mut self, n: Option<NodeId>) {
+        // They learn about the window itself when the running one ends.
+        if self.told.is_some() && n.is_none() {
+            return;
+        }
         self.look();
         self.note(Note::Scroll(n));
     }

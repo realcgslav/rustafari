@@ -55,6 +55,11 @@ impl Popup {
         matches!(self.kind, Kind::Panel { .. } | Kind::Files(_) | Kind::Colors(_) | Kind::Chooser(_) | Kind::Settings(_))
     }
 
+    /// Whether the popup belongs to a field of the page.
+    pub fn is_of_page(&self) -> bool {
+        self.page != 0
+    }
+
     pub fn is_select(&self) -> bool {
         matches!(self.kind, Kind::Select(_))
     }

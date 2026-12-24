@@ -3,13 +3,19 @@
 
 use crate::{
     browser::{Browser, Want},
-    menu,
+    meanwhile, menu,
     system::{self, Dirs},
     ui,
 };
 use rf_engine::{Key, Loader, Mods};
 use std::{
+    cell::RefCell,
     io::BufRead,
+    rc::Rc,
+    sync::{
+        atomic::Ordering,
+        mpsc::{RecvTimeoutError, channel},
+    },
     time::{Duration, Instant},
 };
 
@@ -21,8 +27,16 @@ pub struct Driver {
     pub window: Vec<Want>,
 }
 
+/// What `ride` measures, in milliseconds.
+struct Ride {
+    px: Vec<u32>,
+    waits: Vec<f32>,
+    gaps: Vec<f32>,
+    last: Instant,
+}
+
 const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
-  | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | swipe DX [X Y] | pinch DY [FRAMES] | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
+  | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | ride DY SECONDS | swipe DX [X Y] | pinch DY [FRAMES] | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
   | clipboard | sleep | mem | watch SECONDS | time N COMMAND [; COMMAND]
 TARGET is X Y in the window or #id of an element";
 
@@ -30,6 +44,7 @@ pub fn run(args: &[String]) {
     let (size, scale) = args.first().map_or(("1280x800", "1"), |a| a.split_once('@').unwrap_or((a, "1")));
     let num = |s: &str, d: f32| s.parse().unwrap_or(d);
     let (w, h) = size.split_once('x').unwrap_or(("1280", "800"));
+    rf_engine::on_pause(meanwhile::pause);
     let mut d = Driver::new((num(w, 1280.0), num(h, 800.0)), num(scale, 1.0), Dirs::given());
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         match d.run(&line) {
@@ -74,6 +89,7 @@ impl Driver {
 
     /// One frame as a window would show it, in the middle of whatever moves.
     fn show(&mut self) {
+        self.browser.animate();
         let (w, h) = self.browser.pixels();
         self.px.resize(w * h, 0);
         self.browser.draw(&mut self.px, 1);
@@ -138,40 +154,72 @@ impl Driver {
     /// Fingers that move by `dy` 60 times a second whatever the browser is doing. Says how long the reader waits for each movement
     /// to be seen, which is what `roll` can't tell: there the fingers wait for the browser.
     fn ride(&mut self, dy: f32, secs: f32) -> String {
-        const STEP: f32 = 1.0 / 60.0;
+        const STEP: Duration = Duration::from_micros(16_667);
         let (start, before) = (Instant::now(), system::cpu());
-        let (mut waits, mut gaps, mut done, mut last) = (Vec::new(), Vec::new(), 0, start);
-        while start.elapsed().as_secs_f32() < secs {
-            let now = Instant::now();
-            self.browser.tick(now);
-            let due = (start.elapsed().as_secs_f32() / STEP) as usize + 1;
-            for _ in done..due {
-                self.browser.wheel(0.0, dy, true);
+        let (fingers, moves) = channel();
+        let waiting = self.browser.meanwhile.waiting.clone();
+        std::thread::spawn(move || {
+            for i in 0..(secs / STEP.as_secs_f32()) as u32 {
+                let at = start + STEP * i;
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                if fingers.send(at).is_err() {
+                    return;
+                }
+                waiting.store(true, Ordering::Relaxed);
             }
-            if self.browser.needs_draw() {
-                rf_net::trace(None, || "frame".into());
-                self.show();
-                rf_net::trace(None, || "shown".into());
+        });
+        let ride = Rc::new(RefCell::new(Ride { px: std::mem::take(&mut self.px), waits: vec![], gaps: vec![], last: start }));
+        let mine = ride.clone();
+        let serve = move |b: &mut Browser, moves: Vec<Instant>| {
+            moves.iter().for_each(|_| b.wheel(0.0, dy, true));
+            if !b.needs_draw() {
+                return;
             }
-            let end = start.elapsed().as_secs_f32();
-            waits.extend((done..due).map(|i| (end - i as f32 * STEP) * 1000.0));
-            if due > done {
-                gaps.push(last.elapsed().as_secs_f32() * 1000.0);
-                last = Instant::now();
+            rf_net::trace(None, || if b.in_script() { "frame in a script" } else { "frame" }.into());
+            b.animate();
+            let ride = &mut *ride.borrow_mut();
+            let (w, h) = b.pixels();
+            ride.px.resize(w * h, 0);
+            b.draw(&mut ride.px, 1);
+            rf_net::trace(None, || "shown".into());
+            if !moves.is_empty() {
+                ride.waits.extend(moves.iter().map(|at| at.elapsed().as_secs_f32() * 1000.0));
+                ride.gaps.push(std::mem::replace(&mut ride.last, Instant::now()).elapsed().as_secs_f32() * 1000.0);
             }
-            done = due;
-            let next = start + Duration::from_secs_f32(due as f32 * STEP);
-            let wake = self.browser.wake_at().map_or(next, |w| w.min(next));
-            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
-        }
-        let spent = system::cpu().zip(before).map_or(0.0, |(a, b)| a - b) / start.elapsed().as_secs_f32();
-        let told = |v: &mut Vec<f32>| {
+        };
+        let told = |v: &[f32]| {
+            let mut v = v.to_vec();
             v.sort_by(f32::total_cmp);
-            let at = |part: f32| v[((v.len() - 1) as f32 * part) as usize];
+            let at = |part: f32| v.get((v.len().max(1) as f32 * part) as usize).or(v.last()).copied().unwrap_or(0.0);
             format!("median {:.1} ms, 95% {:.1} ms, worst {:.1} ms", at(0.5), at(0.95), at(1.0))
         };
-        let slow = gaps.iter().filter(|g| **g > 20.0).count();
-        format!("wait {}; between frames {}, {slow} of {} over 20 ms; {:.0}% of a core", told(&mut waits), told(&mut gaps), gaps.len(), spent * 100.0)
+        let moves = Rc::new(moves);
+        let (serve, own) = (Rc::new(serve), moves.clone());
+        let (desk, waiting) = (serve.clone(), self.browser.meanwhile.waiting.clone());
+        self.browser.meanwhile.desk = Some(Rc::new(move |b| {
+            waiting.store(false, Ordering::Relaxed);
+            desk(b, own.try_iter().collect());
+        }));
+        loop {
+            let now = Instant::now();
+            let next = if self.browser.needs_draw() { now + Duration::from_millis(8) } else { self.browser.wake_at().map_or(now + STEP, |w| w.min(now + STEP)) };
+            let mut list = match moves.recv_timeout(next.saturating_duration_since(now)) {
+                Ok(at) => vec![at],
+                Err(RecvTimeoutError::Timeout) => vec![],
+                Err(_) => break,
+            };
+            list.extend(moves.try_iter());
+            self.browser.meanwhile.waiting.store(false, Ordering::Relaxed);
+            serve(&mut self.browser, list);
+            self.browser.tick(Instant::now());
+        }
+        self.browser.meanwhile.desk = None;
+        let spent = system::cpu().zip(before).map_or(0.0, |(a, b)| a - b) / start.elapsed().as_secs_f32();
+        let ride = &mut *mine.borrow_mut();
+        let slow = ride.gaps.iter().filter(|g| **g > 20.0).count();
+        let out = format!("wait {}; between frames {}, {slow} of {} over 20 ms; {:.0}% of a core", told(&ride.waits), told(&ride.gaps), ride.gaps.len(), spent * 100.0);
+        self.px = std::mem::take(&mut ride.px);
+        out
     }
 
     fn target(&self, words: &[&str]) -> Result<(f32, f32), String> {
