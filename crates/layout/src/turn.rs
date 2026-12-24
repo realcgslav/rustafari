@@ -231,7 +231,9 @@ fn contents(s: &Style, kind: &Kind) -> Style {
     if s.multicol() {
         let (r, own) = (Rc::make_mut(&mut base.rare), &s.rare);
         (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto) = (own.column_count, own.column_width, own.column_height, own.column_wrap, own.column_fill_auto);
-        (r.column_rule_width, r.column_rule_style, r.column_rule_color) = (own.column_rule_width, own.column_rule_style, own.column_rule_color);
+    }
+    if s.rare.ruled() {
+        Rc::make_mut(&mut base.rare).copy_rules(&s.rare);
     }
     // Wielokropek i skracanie wierszy działają tylko w pudełku, które przycina treść.
     let cut = s.overflow_hidden() && (s.ellipsis || s.line_clamp > 0);

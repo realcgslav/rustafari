@@ -9,6 +9,7 @@ mod computed;
 pub mod counter;
 mod has;
 pub mod font;
+pub mod gaps;
 pub mod lexer;
 pub mod picture;
 pub mod selector;

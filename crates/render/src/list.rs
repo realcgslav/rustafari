@@ -174,6 +174,8 @@ pub(crate) struct Builder<'a> {
     replaced: Replaced<'a>,
     pub(crate) list: List,
     clip_of: Vec<u32>,
+    /// Przycinanie treści kontenerów, które mają linie w odstępach.
+    within: HashMap<Id, u32>,
     /// Pudełko, od którego tekst bierze podkreślenie.
     pub(crate) decorated: Vec<Option<Id>>,
     /// Następny element na zewnątrz, który też dekoruje ten sam tekst.
@@ -222,6 +224,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         replaced,
         list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
         clip_of: vec![0; n],
+        within: HashMap::new(),
         decorated: vec![None; n],
         outer_line: HashMap::new(),
         reaches: Reaches::default(),
@@ -423,6 +426,9 @@ impl<'a> Builder<'a> {
                 let rest = if (if across { shape.rect.x0 } else { shape.rect.y0 }) > Rect::ALL.y0 { self.list.clip(Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }.into(), 0, Motion::None) } else { NONE };
                 self.sliced.insert(inner, Slices { outer: parent, parts: list, rest });
             }
+        }
+        if b.kind != Kind::Table && inner != clip && self.tree.rules.contains_key(&id) {
+            self.within.insert(id, inner);
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
         let pad = if inner != clip { b.padding } else { Edges::default() };
@@ -810,6 +816,8 @@ impl<'a> Builder<'a> {
         let tree = self.tree;
         let b = &tree.boxes[id];
         let Some(rules) = tree.rules.get(&id).filter(|_| b.style.visible) else { return };
+        // Linie w odstępach przewijają się razem z treścią.
+        let clip = self.within.get(&id).copied().unwrap_or(self.clip_of[id]);
         for r in rules.iter().filter(|r| r.color.a > 0) {
             let widths = if r.horizontal { [r.h, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, r.w] };
             // We wspólnych krawędziach `inset` wygląda jak `ridge`, a `outset` jak `groove`.
@@ -826,7 +834,7 @@ impl<'a> Builder<'a> {
                     continue;
                 }
             }
-            self.push(self.clip_of[id], Draw::Border { outer: outer.into(), widths, colors: [r.color; 4], styles: [style; 4] });
+            self.push(clip, Draw::Border { outer: outer.into(), widths, colors: [r.color; 4], styles: [style; 4] });
         }
     }
 

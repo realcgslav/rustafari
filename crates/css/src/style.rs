@@ -5,6 +5,7 @@ use crate::{
     counter::Numbering,
     color::{self, Color, Method, Paint, Raw, Space},
     font::{self, Feature, Tag},
+    gaps::{self, Beside, Cut, Inset, Run},
     values::{Cur, Len, Units},
 };
 use rf_dom::FastMap;
@@ -824,9 +825,27 @@ properties! { Rare, RARE
         /// Czy kolumny zapełniają się po kolei, zamiast wyrównywać wysokość.
         column_fill_auto: bool = false, "column-fill";
         column_span_all: bool = false, "column-span";
-        column_rule_width: f32 = 3.0, "column-rule-width";
-        column_rule_style: BorderStyle = BorderStyle::None, "column-rule-style";
-        column_rule_color: Paint = Paint::Current, "column-rule-color";
+        // Linie w odstępach. Brak listy to wartość początkowa: 3 px, `none` i kolor tekstu.
+        column_rule_width: List<Run<f32>> = None, "column-rule-width";
+        column_rule_style: List<Run<BorderStyle>> = None, "column-rule-style";
+        column_rule_color: List<Run<Paint>> = None, "column-rule-color";
+        column_rule_break: Cut = Cut::Normal, "column-rule-break";
+        column_rule_beside: Beside = Beside::Normal, "column-rule-visibility-items";
+        column_rule_cap_start: Inset = Some(Len::ZERO), "column-rule-inset-cap-start";
+        column_rule_cap_end: Inset = Some(Len::ZERO), "column-rule-inset-cap-end";
+        column_rule_junction_start: Inset = Some(Len::ZERO), "column-rule-inset-junction-start";
+        column_rule_junction_end: Inset = Some(Len::ZERO), "column-rule-inset-junction-end";
+        row_rule_width: List<Run<f32>> = None, "row-rule-width";
+        row_rule_style: List<Run<BorderStyle>> = None, "row-rule-style";
+        row_rule_color: List<Run<Paint>> = None, "row-rule-color";
+        row_rule_break: Cut = Cut::Normal, "row-rule-break";
+        row_rule_beside: Beside = Beside::Normal, "row-rule-visibility-items";
+        row_rule_cap_start: Inset = Some(Len::ZERO), "row-rule-inset-cap-start";
+        row_rule_cap_end: Inset = Some(Len::ZERO), "row-rule-inset-cap-end";
+        row_rule_junction_start: Inset = Some(Len::ZERO), "row-rule-inset-junction-start";
+        row_rule_junction_end: Inset = Some(Len::ZERO), "row-rule-inset-junction-end";
+        /// Czy linie między kolumnami leżą nad liniami między wierszami.
+        rule_overlap: bool = false, "rule-overlap";
         break_before: Break = Break::Auto, "break-before";
         break_after: Break = Break::Auto, "break-after";
         break_inside: Break = Break::Auto, "break-inside";
@@ -929,10 +948,9 @@ impl Style {
         let split = |s: &Style| {
             let r = &s.rare;
             let columns = (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto, r.column_span_all);
-            let rule = (r.column_rule_width, r.column_rule_style, r.column_rule_color.resolve(s.color));
-            (columns, rule, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain)
+            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain)
         };
-        if !Rc::ptr_eq(&self.rare, &o.rare) && split(self) != split(o) || self.rare.column_rule_style != BorderStyle::None && self.color != o.color {
+        if !Rc::ptr_eq(&self.rare, &o.rare) && (split(self) != split(o) || !self.rare.same_rules(&o.rare)) || self.rare.ruled() && self.color != o.color {
             return false;
         }
         // Cechy OpenType porównuje już lista `font_features`.
@@ -965,6 +983,28 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("contain-intrinsic-size", &["contain-intrinsic-width", "contain-intrinsic-height"]),
     ("columns", &["column-width", "column-count", "column-height"]),
     ("column-rule", &["column-rule-width", "column-rule-style", "column-rule-color"]),
+    ("row-rule", &["row-rule-width", "row-rule-style", "row-rule-color"]),
+    ("rule", &["column-rule", "row-rule"]),
+    ("rule-width", &["column-rule-width", "row-rule-width"]),
+    ("rule-style", &["column-rule-style", "row-rule-style"]),
+    ("rule-color", &["column-rule-color", "row-rule-color"]),
+    ("rule-break", &["column-rule-break", "row-rule-break"]),
+    ("rule-visibility-items", &["column-rule-visibility-items", "row-rule-visibility-items"]),
+    ("rule-inset", &["column-rule-inset", "row-rule-inset"]),
+    ("rule-inset-start", &["column-rule-inset-start", "row-rule-inset-start"]),
+    ("rule-inset-end", &["column-rule-inset-end", "row-rule-inset-end"]),
+    ("rule-inset-cap", &["column-rule-inset-cap", "row-rule-inset-cap"]),
+    ("rule-inset-junction", &["column-rule-inset-junction", "row-rule-inset-junction"]),
+    ("column-rule-inset", &["column-rule-inset-cap", "column-rule-inset-junction"]),
+    ("column-rule-inset-cap", &["column-rule-inset-cap-start", "column-rule-inset-cap-end"]),
+    ("column-rule-inset-junction", &["column-rule-inset-junction-start", "column-rule-inset-junction-end"]),
+    ("column-rule-inset-start", &["column-rule-inset-cap-start", "column-rule-inset-junction-start"]),
+    ("column-rule-inset-end", &["column-rule-inset-cap-end", "column-rule-inset-junction-end"]),
+    ("row-rule-inset", &["row-rule-inset-cap", "row-rule-inset-junction"]),
+    ("row-rule-inset-cap", &["row-rule-inset-cap-start", "row-rule-inset-cap-end"]),
+    ("row-rule-inset-junction", &["row-rule-inset-junction-start", "row-rule-inset-junction-end"]),
+    ("row-rule-inset-start", &["row-rule-inset-cap-start", "row-rule-inset-junction-start"]),
+    ("row-rule-inset-end", &["row-rule-inset-cap-end", "row-rule-inset-junction-end"]),
     ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
     ("border-style", &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"]),
     ("border-color", &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
@@ -1948,14 +1988,6 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         }
         "column-fill" => set!(column_fill_auto = c.one_of(&[("balance", false), ("balance-all", false), ("auto", true)])),
         "column-span" => set!(column_span_all = c.one_of(&[("none", false), ("all", true)])),
-        "column-rule-width" => set!(column_rule_width = line_width(c)),
-        "column-rule-style" => set!(column_rule_style = kw!(BorderStyle, c)),
-        "column-rule-color" => set!(column_rule_color = color::parse(c)),
-        "column-rule" => {
-            let v = line(c)?;
-            let r = Rc::make_mut(&mut s.rare);
-            (r.column_rule_width, r.column_rule_style, r.column_rule_color) = v;
-        }
         "break-before" => set!(break_before = kw!(Break, c)),
         "break-after" => set!(break_after = kw!(Break, c)),
         "break-inside" => set!(break_inside = kw!(Break, c).filter(|b| matches!(b, Break::Auto | Break::Avoid | Break::AvoidPage | Break::AvoidColumn))),
@@ -1971,7 +2003,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             const HOLD: Contain = Contain { any: true, layout: true, paint: true, ..Contain::NONE };
             set!(content_visibility = c.one_of(&[("visible", Contain::NONE), ("auto", HOLD), ("hidden", Contain { size: true, skip: true, ..HOLD })]))
         }
-        _ => return None,
+        _ => return gaps::set(&mut s.rare, name, c),
     }
     Some(())
 }
@@ -2151,14 +2183,14 @@ fn spacing(c: &mut Cur) -> Option<f32> {
     if c.keyword("normal") { Some(0.0) } else { c.px() }
 }
 
-fn line_width(c: &mut Cur) -> Option<f32> {
+pub(crate) fn line_width(c: &mut Cur) -> Option<f32> {
     let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).or_else(|| c.px().filter(|w| *w >= 0.0))?;
     // Cienkie linie nie znikają: Chrome zaokrągla w dół, ale nie poniżej piksela.
     Some(if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() })
 }
 
 /// Grubość, styl i kolor w dowolnej kolejności.
-fn line(c: &mut Cur) -> Option<(f32, BorderStyle, Paint)> {
+pub(crate) fn line(c: &mut Cur) -> Option<(f32, BorderStyle, Paint)> {
     let (mut w, mut st, mut col) = (None, None, None);
     while !c.done() {
         if w.is_none()

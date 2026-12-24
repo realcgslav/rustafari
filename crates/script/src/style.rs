@@ -48,7 +48,11 @@ white-space-collapse widows width will-change word-break word-spacing word-wrap 
 -webkit-mask -webkit-mask-image -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-tap-highlight-color -webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke \
 -webkit-text-stroke-color -webkit-text-stroke-width -webkit-transform -webkit-transform-origin -webkit-transition -webkit-animation -webkit-animation-name -webkit-user-select -webkit-user-drag \
 -webkit-overflow-scrolling -webkit-filter -webkit-backdrop-filter -webkit-perspective -webkit-transform-style -webkit-backface-visibility -webkit-flex -webkit-border-radius -webkit-box-sizing \
-anchor-name anchor-scope position-anchor position-area position-try position-try-order position-try-fallbacks position-visibility";
+anchor-name anchor-scope position-anchor position-area position-try position-try-order position-try-fallbacks position-visibility \
+column-rule-break column-rule-visibility-items column-rule-inset column-rule-inset-start column-rule-inset-end column-rule-inset-cap column-rule-inset-junction column-rule-inset-cap-start \
+column-rule-inset-cap-end column-rule-inset-junction-start column-rule-inset-junction-end row-rule row-rule-width row-rule-style row-rule-color row-rule-break row-rule-visibility-items \
+row-rule-inset row-rule-inset-start row-rule-inset-end row-rule-inset-cap row-rule-inset-junction row-rule-inset-cap-start row-rule-inset-cap-end row-rule-inset-junction-start \
+row-rule-inset-junction-end rule rule-width rule-style rule-color rule-break rule-visibility-items rule-inset rule-inset-start rule-inset-end rule-inset-cap rule-inset-junction rule-overlap";
 
 fn known(name: &str) -> bool {
     static SET: OnceLock<HashSet<&str>> = OnceLock::new();

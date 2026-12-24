@@ -3,10 +3,12 @@
 use crate::{
     block::{Floats, Layout, auto_margins},
     fragment::{At, Cx, EPS, Entry, Halt, Res, Why},
-    tree::{Id, Kind, Rule},
+    gaps::{Gap, Gaps, Segment},
+    tree::{Id, Kind},
 };
 use rf_css::{
-    style::{BorderStyle, Size},
+    gaps::{Beside, Cut},
+     style::Size,
 };
 
 /// Najwięcej kolumn w jednym ciągu. Chroni przed stroną, która wysoką treść wkłada w kolumny o wysokości piksela.
@@ -608,23 +610,51 @@ impl Layout<'_> {
     fn column_rules(&mut self, f: usize) {
         let flow = &self.flows.list[f];
         let s = self.tree.boxes[flow.id].style.clone();
-        let r = &s.rare;
-        if r.column_rule_width <= 0.0 || matches!(r.column_rule_style, BorderStyle::None | BorderStyle::Hidden) {
+        if !s.rare.ruled() {
             return;
         }
-        let color = r.column_rule_color.resolve(s.color);
-        let w = r.column_rule_width;
-        let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row && !p[1].idle && (!p[1].spare || p[1].end > 0.0)).map(|p| {
-            let left = p[0].x.min(p[1].x) + flow.strip.width + (flow.strip.gap - w) / 2.0;
-            let row = &flow.rows[p[0].row];
+        let (id, corner) = (flow.id, self.inner_corner(flow.id));
+        let full = flow.strip.cols as f32 * (flow.strip.width + flow.strip.gap) - flow.strip.gap;
+        let height = |r: usize| {
+            let row = &flow.rows[r];
             // Pod ostatnim rzędem kreski sięgają końca kontenera o ustalonej wysokości.
-            let h = if p[0].row + 1 == flow.rows.len() && flow.strip.height.is_some() && row.limit.is_finite() { row.limit } else { row.h };
-            Rule { x: left - flow.corner.0, y: p[0].y - flow.corner.1, w, h, horizontal: false, style: r.column_rule_style, color }
-        });
-        let rules: Vec<Rule> = rules.collect();
-        if !rules.is_empty() {
-            self.tree.rules.insert(flow.id, rules);
+            if r + 1 == flow.rows.len() && flow.strip.height.is_some() && row.limit.is_finite() { row.limit } else { row.h }
+        };
+        let outside = |r: usize| flow.ports.iter().position(|p| p.row == r).and_then(|p| flow.outside(p)).map(|o| o.1.port);
+        // Rzędy rozdzielone elementem na całą szerokość nie mają między sobą odstępu, a te z różnych kolumn wyżej go straciły.
+        let top = |r: usize| flow.ports.iter().find(|p| p.row == r).map_or(0.0, |p| p.y - flow.corner.1 - corner.1);
+        let gapped = |r: usize| flow.strip.wrap && if outside(r) == outside(r - 1) { (top(r) - top(r - 1) - height(r - 1) - flow.strip.row_gap).abs() < EPS } else { flow.rows[r - 1].h >= flow.rows[r - 1].limit - EPS };
+        let count = (1..flow.rows.len()).filter(|&r| gapped(r)).count();
+        let cols = flow.ports.iter().map(|p| p.col + 1).fold(flow.strip.cols, usize::max);
+        let step = flow.strip.width + flow.strip.gap;
+        let mut rules = Vec::new();
+        let (mut first, mut passed) = (0, 0);
+        while first < flow.rows.len() {
+            let end = (first + 1..flow.rows.len()).find(|&r| outside(r) != outside(first)).unwrap_or(flow.rows.len());
+            // Czy pole zawiera treść. Pierwsza kolumna rzędu liczy się zawsze.
+            let filled = |r: usize, col: usize| col == 0 || flow.ports.iter().any(|p| p.row == r && p.col == col && !p.idle && (!p.spare || p.end > 0.0));
+            let Some(port) = flow.ports.iter().find(|p| p.row == first) else { break };
+            let across = |col: usize| ((col + 1) as f32 * step - flow.strip.gap, (col + 1) as f32 * step);
+            let mut list = Vec::new();
+            for col in 0..cols - 1 {
+                let segment = |r: usize| Segment { beside: [filled(r, col), filled(r, col + 1)], ..Segment::plain(top(r), top(r) + height(r)) };
+                list.push(Gap { row: false, nth: (col, cols - 1), across: across(col), segments: (first..end).map(segment).collect(), lanes: (0, 0) });
+            }
+            for r in first + 1..end {
+                if gapped(r) {
+                    let segment = |col: usize| Segment { beside: [filled(r - 1, col), filled(r, col)], ..Segment::plain(col as f32 * step, across(col).0) };
+                    list.push(Gap { row: true, nth: (passed, count), across: (top(r - 1) + height(r - 1), top(r)), segments: (0..flow.strip.cols).map(segment).collect(), lanes: (0, 0) });
+                    passed += 1;
+                }
+            }
+            passed += usize::from(end < flow.rows.len() && gapped(end));
+            // Od miejsca pierwszej kolumny, które w piśmie od prawej jest po prawej.
+            let left = if s.rtl { port.x + flow.strip.width - full } else { port.x } - flow.corner.0;
+            let normal = [(Cut::Intersection, Beside::Between), (Cut::None, Beside::All)];
+            rules.extend(self.gap_rules(id, &Gaps { list, normal, corner: (left, corner.1), mirrored: s.rtl.then_some(full) }));
+            first = end;
         }
+        self.set_rules(id, rules);
     }
 }
 

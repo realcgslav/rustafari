@@ -9,6 +9,7 @@ mod columns;
 mod contour;
 mod flex;
 mod fragment;
+mod gaps;
 mod grid;
 mod inline;
 mod partial;

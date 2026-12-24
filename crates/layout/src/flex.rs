@@ -2,6 +2,7 @@
 
 use crate::{
     block::{Layout, auto_margins},
+    gaps::{Gap, Gaps, Segment},
     tree::{Id, Kind},
     turn::under_edge,
 };
@@ -9,6 +10,7 @@ use std::rc::Rc;
 
 use rf_css::{
     Style,
+    gaps::{Beside, Cut},
     style::{Align, FlexDirection, FlexWrap, Overflow, Size},
 };
 
@@ -244,6 +246,8 @@ impl Layout<'_> {
             }
         }
 
+        // Początek i koniec każdego wiersza w poprzek, liczone od początku pisma.
+        let mut places: Vec<(f32, f32)> = Vec::new();
         for (li, l) in lines.iter().enumerate() {
             let line = &mut items[l.clone()];
             let free = main_size - content_main_final(line, main_gap);
@@ -298,6 +302,8 @@ impl Layout<'_> {
                 let b = &mut self.tree.boxes[it.id];
                 (b.x, b.y) = if row { (off_x + main, off_y + cross) } else { (off_x + cross, off_y + main) };
             }
+            let from = if wrap_reverse { cross_size - cross_at - line_cross[li] } else { cross_at };
+            places.push((from, from + line_cross[li]));
             cross_at += line_cross[li] + cross_gap + cross_step;
         }
         let base = |l: &std::ops::Range<usize>, last: bool| {
@@ -310,6 +316,11 @@ impl Layout<'_> {
             Some(v) => self.bases.insert(id, v),
             None => self.bases.remove(&id),
         };
+        if s.rare.ruled() {
+            let (corner, mirrored) = ((off_x, off_y), s.rtl.then_some(if row { main_size } else { cross_size }));
+            let list = self.flex_gaps(&items, &lines, &places, row, main_size, mirrored, corner);
+            self.draw_gaps(id, Gaps { list, normal: [(Cut::None, Beside::All); 2], corner, mirrored });
+        }
         if self.flows.inside {
             self.note_bands(id, lines.iter().map(|l| items[l.clone()].iter().map(|i| i.id).collect()).collect(), row);
         }
@@ -323,6 +334,36 @@ impl Layout<'_> {
             }
         }
         content_h
+    }
+
+    /// Odstępy między elementami i między wierszami elastycznymi. `mirrored` to szerokość treści w piśmie od prawej.
+    fn flex_gaps(&self, items: &[Item], lines: &[std::ops::Range<usize>], places: &[(f32, f32)], row: bool, length: f32, mirrored: Option<f32>, off: (f32, f32)) -> Vec<Gap> {
+        // Brzegi elementu z marginesami i jego środek, który mówi, co stoi pierwsze, nawet gdy margines jest ujemny.
+        let span = |it: &Item| {
+            let b = &self.tree.boxes[it.id];
+            if !row {
+                return (b.y - b.margin.top - off.1, b.y + b.h + b.margin.bottom - off.1, b.y + b.h / 2.0);
+            }
+            let (from, to, mid) = (b.x - b.margin.left - off.0, b.x + b.w + b.margin.right - off.0, b.x + b.w / 2.0);
+            mirrored.map_or((from, to, mid), |m| (m - to, m - from, -mid))
+        };
+        let between = |a: (f32, f32, f32), b: (f32, f32, f32)| if a.2 <= b.2 { (a.1, b.0) } else { (b.1, a.0) };
+        let count = items.len() - lines.len();
+        let mut out: Vec<Gap> = Vec::new();
+        let mut cuts: Vec<Vec<(f32, f32)>> = Vec::new();
+        for (li, (l, &(from, to))) in lines.iter().zip(places).enumerate() {
+            cuts.push(items[l.clone()].windows(2).map(|w| between(span(&w[0]), span(&w[1]))).collect());
+            for &across in &cuts[cuts.len() - 1] {
+                out.push(Gap { row: !row, nth: (out.len(), count), across, segments: vec![Segment::plain(from, to)], lanes: if row { (0, 0) } else { (li, li) } });
+            }
+        }
+        for i in 1..lines.len() {
+            let near = [&cuts[i - 1][..], &cuts[i]].concat();
+            let place = |i: usize| (places[i].0, places[i].1, places[i].0);
+            let lanes = if row { (0, 0) } else { (i - 1, i) };
+            out.push(Gap { lanes, ..Gap::crossed(row, (i - 1, lines.len() - 1), between(place(i - 1), place(i)), length, near) });
+        }
+        out
     }
 
     /// Element flex: podstawa, granice i wymiar poprzeczny, jeśli jest już znany.

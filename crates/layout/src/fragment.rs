@@ -8,6 +8,7 @@
 use crate::{
     block::Layout,
     columns::{Flow, Strip},
+    gaps::{Gaps, Mark},
     inline::Frag,
     tree::{Id, Kind, Rule, Widget},
 };
@@ -198,6 +199,9 @@ pub(crate) struct Flows {
     /// Elementy na wszystkie kolumny, które rzeczywiście leżą w kontekście kontenera.
     pub spanners: HashSet<Id>,
     pub bands: HashMap<Id, Vec<Vec<Band>>>,
+    /// Odstępy z liniami, a po podziale kontenera same linie.
+    pub gaps: HashMap<Id, Gaps>,
+    pub ruled: HashMap<Id, Vec<Rule>>,
     pub list: Vec<Flow>,
     pub plan: Vec<Entry>,
     pub probes: HashMap<Id, Probe>,
@@ -524,6 +528,16 @@ impl Layout<'_> {
     /// Miejsce o `d` pikseli dalej, z pominięciem przerw między kolumnami.
     pub(crate) fn advance(&mut self, at: At, d: f32) -> Res<At> {
         self.stretch(at, d, 0.0)
+    }
+
+    /// Jak `advance`, ale tylko patrzy: nie tworzy kolumn, a za ostatnią się zatrzymuje.
+    pub(crate) fn follow(&self, mut at: At, mut d: f32) -> At {
+        let count = self.flow().ports.len();
+        while d.is_finite() && d > self.room(at) + EPS && at.port + 1 < count {
+            d -= self.room(at).max(0.0);
+            at = At { port: at.port + 1, y: self.top_of(at.port + 1) };
+        }
+        At { y: at.y + d.min(self.room(at).max(0.0)), ..at }
     }
 
     /// Jak `advance`, ale każda następna kolumna zużywa jeszcze `per` pikseli.
@@ -1310,8 +1324,11 @@ impl Layout<'_> {
                 self.note(c, at, x + cx, corner);
             }
         }
+        let gaps = self.flows.gaps.get(&id).cloned();
+        let mut marks: Vec<Vec<Mark>> = Vec::new();
         for lane in lanes {
             self.flows.cx.best = outer;
+            marks.push(Vec::new());
             let (mut cur, mut orig, mut last, mut first, mut tail) = (start, top, Break::Auto, true, 0.0f32);
             for band in lane {
                 let mut gap = band.y - orig;
@@ -1415,11 +1432,19 @@ impl Layout<'_> {
                     }
                 }
                 self.flows.cx.best = if end.port == at.port { best } else { None };
+                if gaps.is_some() {
+                    marks.last_mut().unwrap().push(Mark { y: band.y, h: band.h, at, end });
+                }
                 (cur, orig, last, first) = (end, band.y + band.h, after, false);
                 (done.margin, tail) = (trailing, trailing);
             }
             done.at = later(done.at, cur);
             done.orig = done.orig.max(orig);
+        }
+        if let Some(gaps) = gaps {
+            let bottom = self.follow(start, self.tree.boxes[id].h - top - self.tree.boxes[id].padding.bottom - self.tree.boxes[id].border.bottom);
+            let rules = self.cut_gaps(id, &gaps, &marks, x, corner, (start, later(done.at, bottom)));
+            self.flows.ruled.insert(id, rules);
         }
         Ok(done)
     }
@@ -1477,6 +1502,9 @@ impl Layout<'_> {
                 self.tree.ports.extend(lines.flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some((*a, p.port)) } else { None }));
             }
             if pieces.len() > 1 {
+                if let Some(rules) = self.flows.ruled.remove(&e.id) {
+                    self.set_rules(e.id, rules);
+                }
                 self.tree.pieces.insert(e.id, pieces);
             }
         }

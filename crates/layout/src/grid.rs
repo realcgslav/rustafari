@@ -10,12 +10,14 @@ mod tracks;
 use crate::{
     block::{Layout, Side, auto_margins},
     flex::{distribute, stand},
+    gaps::{Gap, Gaps, Segment},
     tree::{Edges, Id, Kind},
     turn::under_edge,
 };
 use lines::{Lines, Place, named_span};
 use rf_css::{
     Style,
+    gaps::{Beside, Cut},
     style::{Align, Display, GridLine, Overflow, Part, Position, Size, Track, Tracks},
 };
 use std::{
@@ -116,6 +118,37 @@ struct Plan {
     room: Room,
     /// Czy siatka biegnie od prawej. Do końca liczymy ją od lewej, a odbija ją dopiero `mirror`.
     rtl: bool,
+}
+
+impl Plan {
+    /// Odstępy zwykłej siatki pocięte na kawałki długości jednej ścieżki.
+    fn gaps(&self, tracks: [&[(f32, f32)]; 2]) -> Vec<Gap> {
+        let (cols, rows) = (tracks[COL].len(), tracks[ROW].len());
+        // Co leży w polu: cokolwiek, element sięgający następnej kolumny, element sięgający następnego wiersza.
+        let mut cells = vec![[false; 3]; cols * rows];
+        for p in &self.items {
+            for r in p.at[ROW].0..p.at[ROW].1.min(rows) {
+                for c in p.at[COL].0..p.at[COL].1.min(cols) {
+                    let cell = &mut cells[r * cols + c];
+                    *cell = [true, cell[1] || c + 1 < p.at[COL].1, cell[2] || r + 1 < p.at[ROW].1];
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for a in [COL, ROW] {
+            let (t, other) = (tracks[a], tracks[1 - a]);
+            let cell = |i: usize, k: usize| if a == COL { cells[k * cols + i] } else { cells[i * cols + k] };
+            for i in 1..t.len() {
+                let segment = |(k, o): (usize, &(f32, f32))| {
+                    let near = [cell(i - 1, k), cell(i, k)];
+                    Segment { from: o.0, to: o.0 + o.1, covered: near[0][1 + a], beside: near.map(|c| c[0]), flanked: near[0][2 - a] && near[1][2 - a] }
+                };
+                let segments = other.iter().enumerate().map(segment).collect();
+                out.push(Gap { row: a == ROW, nth: (i - 1, t.len() - 1), across: (t[i - 1].0 + t[i - 1].1, t[i].0), segments, lanes: (0, 0) });
+            }
+        }
+        out
+    }
 }
 
 /// Dodatkowe marginesy, które elementom podsiatki narzucają jej ramki i odstępy.
@@ -869,10 +902,14 @@ impl Layout<'_> {
         self.mirror(id, &plan, off.0, width);
         self.anchor_absolute(id, &plan, [&cols, &rows], off, (width, content_h));
         self.grid_baseline(id, &plan);
+        if self.tree.boxes[id].style.rare.ruled() {
+            let list = plan.gaps([&cols, &rows]);
+            self.draw_gaps(id, Gaps { list, normal: [(Cut::Normal, Beside::All); 2], corner: off, mirrored: plan.rtl.then_some(width) });
+        }
         content_h
     }
 
-    fn inner_corner(&self, id: Id) -> (f32, f32) {
+    pub(crate) fn inner_corner(&self, id: Id) -> (f32, f32) {
         let b = &self.tree.boxes[id];
         (b.border.left + b.padding.left, b.border.top + b.padding.top)
     }
