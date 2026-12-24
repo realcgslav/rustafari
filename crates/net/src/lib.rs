@@ -11,13 +11,15 @@ mod hpack;
 mod http;
 pub mod record;
 mod site;
+mod trace;
 mod url;
 
 pub use body::{Body, Part};
 pub use cancel::Cancel;
 pub use cookies::Changes;
-pub use http::{Client, Request, Response, agent, percent_decode};
+pub use http::{Client, Rank, Request, Response, Sink, agent, percent_decode};
 pub use site::site;
+pub use trace::trace;
 pub use url::Url;
 
 /// Losowe bajty z systemu, dobre do kluczy.

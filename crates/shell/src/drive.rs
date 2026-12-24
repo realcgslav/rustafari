@@ -60,7 +60,7 @@ impl Driver {
     }
 
     /// Does what the event loop does in a window.
-    fn draw(&mut self) {
+    pub fn draw(&mut self) {
         for want in std::mem::take(&mut self.browser.wants) {
             match want {
                 Want::MoveWindow | Want::Maximize | Want::WindowMenu | Want::Fullscreen | Want::NewWindow => self.window.push(want),
@@ -77,7 +77,6 @@ impl Driver {
     fn wait(&mut self) -> Result<(), String> {
         let start = Instant::now();
         loop {
-            self.browser.receive();
             self.browser.tick(Instant::now());
             self.draw();
             if self.browser.idle() {
@@ -97,7 +96,6 @@ impl Driver {
         let (mut frames, mut wakes) = (0, 0);
         while start.elapsed().as_secs_f32() < secs {
             let now = Instant::now();
-            self.browser.receive();
             self.browser.tick(now);
             let next = if self.browser.needs_draw() {
                 self.draw();

@@ -695,6 +695,22 @@ fn style_zostaja_miedzy_przeliczeniami() {
     assert!(c.shared_styles() < 200, "{}", c.shared_styles());
 }
 
+/// Several copies of one parsed sheet mean the same as separate sheets, layers and order included.
+#[test]
+fn repeated_sheets() {
+    let doc = rf_html::parse("<!doctype html><p id=t>x</p>");
+    let t = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("t")).unwrap();
+    let texts = ["@layer a{p{color:lime;width:1px}} @layer b{p{width:2px!important}} p{height:1px}", "@layer c,a{p{color:red}} @layer c{p{color:red}} p{height:2px}", "@layer b{p{color:blue;width:3px!important}}"];
+    for order in [&[0, 1][..], &[0, 1, 0], &[1, 0, 1], &[0, 2, 0, 1], &[2, 0, 2, 1, 2]] {
+        let shared: Vec<Rc<Sheet>> = texts.iter().map(|c| Rc::new(Sheet::parse(c.to_string()))).collect();
+        let look = |sheets: Vec<Rc<Sheet>>| {
+            let s = Cascade::new(sheets, (1000.0, 800.0), doc.quirks).style(&doc, t, None, &State::default());
+            (s.color, px(&s.width), px(&s.height))
+        };
+        assert_eq!(look(order.iter().map(|&i| shared[i].clone()).collect()), look(order.iter().map(|&i| Rc::new(Sheet::parse(texts[i].into()))).collect()), "{order:?}");
+    }
+}
+
 #[test]
 fn zoom_enlarges_lengths_once() {
     let s = style("<div><p id=t>", "div{zoom:2;font-size:10px;letter-spacing:1px} p{zoom:150%;width:10px;height:50%;margin-left:1em;margin-top:1rem;border-left:solid}");

@@ -10,10 +10,11 @@ use crate::{
 use rf_dom::{Document, NodeData, NodeId, Ns};
 use rf_html::Parser;
 use rf_js::{Handle, ModuleId, Throw, Value, Vm};
-use rf_net::{Response, Url};
+use rf_net::{Response, Url, trace};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     mem::take,
+    time::Instant,
 };
 
 /// Co uruchomić, gdy przyjdzie kolej.
@@ -130,10 +131,19 @@ fn grown(vm: &mut Vm) -> R<()> {
     let from = w.scripts.borrow().fresh;
     let to = w.doc(|d| d.slots_used());
     w.scripts.borrow_mut().fresh = to;
+    let growth = parse(&w, |p| std::mem::take(&mut p.growth)).unwrap_or_default();
+    if growth.disturbed || growth.content {
+        w.changed(if growth.disturbed { Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT } } else { Change::Grown });
+    } else {
+        for node in growth.hidden {
+            if let Some(parent) = w.doc(|d| d.parent(node)) {
+                w.changed(Change::Child { parent, node });
+            }
+        }
+    }
     if from == to {
         return Ok(());
     }
-    w.changed(Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT });
     w.changed(Change::Sheets);
     let nodes = (from..to).filter_map(|i| NodeId::from_raw(i as u32 + 1));
     mutate::parsed(vm, nodes.collect())
@@ -168,8 +178,10 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
             run(vm, i)?;
             return Ok(true);
         }
+        let start = Instant::now();
         let found = parse(&w, Parser::run).flatten();
         grown(vm)?;
+        trace(Some(start), || "parse".into());
         match found {
             Some(n) => {
                 w.scripts.borrow_mut().parsed.insert(n);
@@ -224,7 +236,9 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
 }
 
 fn ready(vm: &mut Vm, state: &'static str) -> R<()> {
-    world(vm).ready.set(state);
+    let w = world(vm);
+    trace(None, || format!("{} {state}", if w.host.borrow().frame().is_some_and(|f| f.parent().is_some()) { "frame" } else { "document" }));
+    w.ready.set(state);
     let doc = wrap(vm, NodeId::ROOT);
     events::fire_simple(vm, doc, "readystatechange", false).map(drop)
 }
@@ -485,12 +499,15 @@ fn run(vm: &mut Vm, i: Item) -> R<()> {
         Source::Text { src, name } => {
             let shadowed = w.doc(|d| d.root(i.node) != NodeId::ROOT);
             let old = std::mem::replace(&mut w.scripts.borrow_mut().current, Some(i.node).filter(|_| !shadowed));
+            let start = Instant::now();
             let out = enter(vm, |vm| vm.eval(&src, &name).map(drop));
+            trace(Some(start), || format!("script {} B {name}", src.len()));
             w.scripts.borrow_mut().current = old;
             out?;
             true
         }
         Source::Module(m) => {
+            let start = Instant::now();
             enter(vm, |vm| {
                 let p = vm.run_module(m)?;
                 // Błąd w module trafia do konsoli tak samo jak błąd skryptu.
@@ -502,6 +519,7 @@ fn run(vm: &mut Vm, i: Item) -> R<()> {
                 vm.on_settled(p, Value::UNDEFINED, f.into());
                 Ok(())
             })?;
+            trace(Some(start), || format!("module {}", vm.module_name(m)));
             true
         }
     };

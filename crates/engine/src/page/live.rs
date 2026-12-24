@@ -8,9 +8,11 @@ use crate::{
     form,
     input::Act,
     loader::{Job, Loader},
+    lookahead::{self, Ahead},
 };
 use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
 use rf_dom::{Control, Document, NodeId, Ns};
+use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
 use rf_render::{Picture, Surface, css_transform};
@@ -53,6 +55,8 @@ pub(super) struct Live {
     wanted: HashMap<String, Vec<NodeId>>,
     /// Odnośniki `rel=preload`, którym już zgłosiliśmy `load`.
     preloaded: HashSet<NodeId>,
+    /// Whether the parser had finished when we last looked at the links.
+    parsed: bool,
     fetches: HashSet<u64>,
     refused: Vec<u64>,
     /// Pudełko każdego elementu. Powstaje przy pierwszym pytaniu po zmianie układu.
@@ -112,6 +116,7 @@ impl Live {
             pictures: HashMap::new(),
             wanted: HashMap::new(),
             preloaded: HashSet::new(),
+            parsed: false,
             fetches: HashSet::new(),
             refused: vec![],
             boxes: None,
@@ -184,7 +189,8 @@ impl Page {
             let body = self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.is_html(n, "body"));
             body.is_some_and(|b| self.doc.first_child(b).is_some()) || !self.scripts_loading()
         };
-        self.view.is_some() && self.live.is_some() || self.styled() && (self.live.is_none() || content())
+        // A script may ask about the layout before the sheets come, but that is nothing to look at.
+        self.shown && self.live.is_some() || self.styled() && (self.live.is_none() || content())
     }
 
     /// Posuwa skrypty naprzód najwyżej o jeden kawałek czasu. Zwraca, za ile trzeba tu wrócić.
@@ -223,6 +229,15 @@ impl Page {
                 // Obrazy poznajemy dopiero z układu, a `load` ma na nie poczekać.
                 (wait, !r.is_loaded() && !r.is_parsing() && !r.is_dead())
             });
+            // Whether the first picture has to wait for a sheet is known only once the new ones are listed.
+            // That may settle the page, and `load` waits for it, so scripts get another turn.
+            if !self.shown && self.live.as_ref()?.sheets {
+                self.prepare();
+                if Instant::now() < end {
+                    continue;
+                }
+                return Some(Duration::ZERO);
+            }
             let Some((wait, unfinished)) = wait else {
                 self.live.as_mut()?.notes.clear();
                 return None;
@@ -420,9 +435,41 @@ impl Page {
         }
     }
 
+    /// Whether the text is white space that disappears at the end of a block.
+    fn trails(&mut self, parent: NodeId, text: NodeId) -> bool {
+        let blank = |d: &Document, n: NodeId| d.is_comment(n) || d.text(n).map_or_else(|| HIDDEN.iter().any(|t| d.is_html(n, t)), |t| t.trim_ascii().is_empty());
+        if self.doc.text(text).is_none() || !std::iter::successors(Some(text), |&n| self.doc.next(n)).all(|n| blank(&self.doc, n)) {
+            return false;
+        }
+        let Some(id) = self.box_id(parent) else { return false };
+        let s = &self.view.as_ref().unwrap().0.boxes[id].style;
+        matches!(s.display, Display::Block | Display::Flex | Display::Grid) && rf_layout::collapses(s.white_space)
+    }
+
+    /// The content of `n` changed, though not the styles inside it.
+    pub(super) fn refill(&mut self, n: NodeId) {
+        let n = self.doc.host(n).unwrap_or(n);
+        self.known.remove(&n);
+        self.soft.1.push(n);
+    }
+
+    /// Forgets the styles that could be different after what scripts changed so far.
+    pub(super) fn forget_changed(&mut self) {
+        if let Some(c) = &mut self.cascade {
+            c.settle(&self.doc).into_iter().for_each(|n| self.redo(n));
+        }
+    }
+
+    /// Puts all the elements to compute again together, once it is clear which of them have to be forgotten with their insides.
+    fn gather(&mut self) {
+        self.forget.extend(self.restyle.iter().chain(&self.stale));
+        self.restyle.append(&mut self.soft.0);
+        self.stale.append(&mut self.soft.1);
+    }
+
     /// Porządkuje zmiany ze skryptów, zanim ruszy układ.
     pub(super) fn prepare(&mut self) {
-        let Some(l) = &mut self.live else { return };
+        let Some(l) = &mut self.live else { return self.gather() };
         let near = std::mem::take(&mut l.near);
         if std::mem::take(&mut l.sheets) {
             let loader = l.loader.clone();
@@ -434,13 +481,11 @@ impl Page {
             // Także przed pełnym układem, żeby zapamiętane wyniki zgadzały się ze stylami, które zaraz powstaną.
             let turned = if near.is_empty() { vec![] } else { c.anchors(&self.doc, &self.state, &near) };
             for (n, reach) in turned {
-                match reach {
-                    Reach::Document | Reach::Anchor => self.dirty = true,
-                    Reach::Siblings => self.restyle.push(self.doc.parent(n).filter(|&p| p != NodeId::ROOT).unwrap_or(n)),
-                    _ => self.restyle.push(n),
-                }
+                if matches!(reach, Reach::Document | Reach::Anchor) { self.dirty = true } else { self.redo(n) }
             }
         }
+        self.forget_changed();
+        self.gather();
         let ready = !self.dirty && self.view.is_some();
         let (restyle, stale) = (std::mem::take(&mut self.restyle), std::mem::take(&mut self.stale));
         if !ready {
@@ -457,25 +502,38 @@ impl Page {
         // Element bez pudełka jest ukryty albo `display: contents`. Rozstrzygną to jego style.
         let (stale, hidden): (HashSet<NodeId>, HashSet<NodeId>) = stale.into_iter().partition(|n| boxes.contains_key(n));
         restyle.extend(hidden);
+        let boxed: HashSet<NodeId> = restyle.iter().copied().filter(|n| boxes.contains_key(n)).collect();
         let within = |n: NodeId, set: &HashSet<NodeId>| self.doc.flat_ancestors(n).any(|p| set.contains(&p));
         self.stale = stale.iter().copied().filter(|&n| !within(n, &stale)).collect();
         self.restyle = restyle.iter().copied().filter(|&n| !stale.contains(&n) && !within(n, &stale) && !within(n, &restyle)).collect();
-        if self.stale.len() + self.restyle.len() > SCATTERED {
-            self.dirty = true;
-            self.stale.clear();
-            self.restyle.clear();
+        // Most elements without a box are hidden, and it takes just their style to tell.
+        if self.stale.len() + self.restyle.iter().filter(|n| boxed.contains(n)).count() > SCATTERED {
+            self.reflow = true;
         }
     }
 
-    /// Strony ładują style przez `rel=preload` z `onload`, które zmienia je w arkusz. Zgłaszamy je od razu, bez pobierania.
+    /// Pages load sheets through `rel=preload` with an `onload` that turns it into a sheet, so we report them at once.
+    /// Files from links in the HTML are already on their way. Those that a script added start here.
     fn preloads(&mut self) {
-        let doc = &self.doc;
-        let Some(l) = &mut self.live else { return };
+        let (doc, base, sender, within) = (&self.doc, self.base().clone(), self.sender(), self.within());
+        let mut wanted = Vec::new();
+        let Some(l) = self.live.as_mut() else { return };
+        let parsed = l.run.as_ref().is_some_and(|r| !r.is_parsing());
+        let scripted = std::mem::replace(&mut l.parsed, parsed);
         for n in doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "link")) {
-            if doc.attr(n, "rel").is_some_and(|r| r.eq_ignore_ascii_case("preload")) && l.preloaded.insert(n) {
+            let rel = doc.attr(n, "rel").unwrap_or_default();
+            if ["preload", "modulepreload"].iter().any(|r| rel.eq_ignore_ascii_case(r)) && l.preloaded.insert(n) {
                 l.notes.push(Note::Resource { node: n, ok: true });
+                if scripted
+                    && let Some((_, Some((href, cors, rank)))) = lookahead::link(|a| doc.attr(n, a))
+                    && let Some(url) = base.join(href.trim()).filter(Url::is_http)
+                {
+                    wanted.push(Request { cors, rank, within: within.clone(), ..Request::part(url, &sender) });
+                }
             }
         }
+        let loader = l.loader.clone();
+        wanted.into_iter().for_each(|r| self.push(&loader, Job::Ahead(Ahead::Fetch(r))));
     }
 
     /// Zapamiętuje style z ekranu, zanim zniknie układ. Skrypt mógł dopisać przejście razem ze zmianą wartości.
@@ -483,7 +541,7 @@ impl Page {
         let Some(l) = &mut self.live else { return };
         let mut m = self.motion.borrow_mut();
         l.asked.1.drain().for_each(|(n, s)| m.remember(n, &s, true));
-        for b in self.view.iter().filter(|_| self.dirty).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
+        for b in self.view.iter().filter(|_| self.dirty || self.reflow).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
             b.node.into_iter().for_each(|n| m.remember(n, &b.style, false));
         }
     }
@@ -556,16 +614,17 @@ impl Page {
 
     /// Styl obliczony, także elementu ukrytego.
     fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
-        if let Some(id) = self.box_id(n) {
-            return Some(self.view.as_ref()?.0.boxes[id].style.clone());
+        let own = |p: &mut Self, n: NodeId| p.box_id(n).map(|id| &p.view.as_ref().unwrap().0.boxes[id]).filter(|b| !b.opened).map(|b| b.style.clone());
+        if let Some(s) = own(self, n) {
+            return Some(s);
         }
         self.doc.element_name(n)?;
         // Od najbliższego przodka z pudełkiem w dół.
         let mut path = vec![n];
         let mut top = None;
         while let Some(p) = self.doc.flat_parent(*path.last()?).filter(|&p| self.doc.element_name(p).is_some()) {
-            if let Some(id) = self.box_id(p) {
-                top = Some(self.view.as_ref()?.0.boxes[id].style.clone());
+            top = own(self, p);
+            if top.is_some() {
                 break;
             }
             path.push(p);
@@ -737,6 +796,16 @@ impl Page {
     }
 
     /// Zmiana atrybutu: przelicza tylko to, co może od niego zależeć.
+    /// With `dir=auto` on `n` or above it, the text inside decides about the direction.
+    fn lean(&mut self, n: NodeId) {
+        let auto = std::iter::once(n).chain(self.doc.ancestors(n)).find(|&m| self.doc.is_html(m, "bdi") || self.doc.attr(m, "dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")));
+        if let Some(m) = auto
+            && self.known.get(&m).is_none_or(|k| k.turned(&self.doc, m))
+        {
+            self.attr_changed(m, "dir", None);
+        }
+    }
+
     fn attr_changed(&mut self, n: NodeId, name: &str, old: Option<&str>) {
         // Przed pełnym układem ważne jest już tylko to, czego wynik zapamiętało `:has()`.
         if self.dirty && !self.cascade.as_ref().is_some_and(|c| c.watching()) {
@@ -747,26 +816,34 @@ impl Page {
             return;
         };
         let doc = &self.doc;
-        let (reach, has) = cascade.attr_reach(name, old, doc.attr(n, name));
+        let (reach, has) = cascade.attr_reach(doc, n, name, old);
         if let Some(l) = self.live.as_mut().filter(|_| has) {
             l.near.extend(doc.ancestors(n));
         }
         match reach {
             None => {}
             Some(Reach::Document) => self.dirty = true,
-            Some(Reach::Siblings) => self.restyle.push(doc.parent(n).unwrap_or(n)),
-            Some(_) => self.restyle.push(n),
+            Some(r) => {
+                self.known.remove(&n);
+                self.soft.0.push(doc.parent(n).filter(|&p| r == Reach::Siblings && p != NodeId::ROOT).unwrap_or(n));
+            }
         }
         match name {
             _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
             "width" | "height" if doc.is_html(n, "canvas") => self.stale.push(n),
             "size" if doc.control(n).is_some() => self.stale.push(n),
-            "style" | "dir" | "lang" | "xml:lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
+            "style" | "hidden" => {
+                self.known.remove(&n);
+                self.soft.0.push(n);
+            }
+            "dir" | "lang" | "xml:lang" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }
+            "loading" if doc.is_html(n, "img") => self.stale.push(n),
             "slot" => self.stale.extend(doc.parent(n)),
+            "name" if doc.is_html(n, "slot") => self.stale.extend(doc.host(doc.scope(n))),
             _ => {}
         }
     }
@@ -851,6 +928,7 @@ impl Host for Stage {
             _ => None,
         };
         if let Some(n) = filled.filter(|_| !p.dirty) {
+            p.lean(n);
             match p.cascade.as_mut().and_then(|c| c.empty_reach()) {
                 Some(Reach::Siblings) => p.restyle.push(p.doc.parent(n).filter(|&q| q != NodeId::ROOT).unwrap_or(n)),
                 Some(Reach::Document) => p.dirty = true,
@@ -858,19 +936,47 @@ impl Host for Stage {
             }
         }
         match change {
-            Change::Attr { node, name, old } => p.attr_changed(node, name, old),
+            Change::Attr { node, name, old } => {
+                p.attr_changed(node, name, old);
+                if name == "dir" && !p.dirty {
+                    p.doc.parent(node).into_iter().for_each(|n| p.lean(n));
+                }
+            }
             Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
+            Change::Child { node, .. } if p.doc.is_comment(node) => {}
+            Change::Grown => {
+                p.reflow = true;
+                if let Some(c) = &mut p.cascade {
+                    c.moved(NodeId::ROOT);
+                    if !c.watching() {
+                        // Without the earlier results of `:has()` any element could have a new one.
+                        p.dirty |= c.has_anchors();
+                    } else if let Some(l) = &mut p.live {
+                        l.near.extend(p.doc.all_descendants(NodeId::ROOT));
+                    }
+                }
+            }
             Change::Child { parent, node } if !p.dirty || p.cascade.as_ref().is_some_and(|c| c.watching()) => {
                 let (far, has) = p.cascade.as_mut().map_or((true, false), |c| c.tree_reach(&p.doc, node));
                 if let Some(l) = p.live.as_mut().filter(|_| has) {
                     l.near.extend(std::iter::once(parent).chain(p.doc.ancestors(parent)));
                 }
                 p.dirty |= far;
+                // A moved element had other rules and ancestors in its old place.
+                p.forget.push(node);
                 if !p.dirty {
-                    p.stale.push(p.doc.host(parent).unwrap_or(parent));
+                    if p.doc.element_name(node).is_some() {
+                        p.cascade.iter_mut().for_each(|c| c.moved(parent));
+                    }
+                    let connected = p.doc.is_connected(node);
+                    if connected && HIDDEN.iter().any(|t| p.doc.is_html(node, t)) {
+                        p.soft.0.push(node);
+                    } else if !connected || !p.trails(parent, node) {
+                        p.refill(parent);
+                    }
                 }
             }
-            Change::Text(n) => p.stale.extend(p.doc.parent(n).map(|n| p.doc.host(n).unwrap_or(n))),
+            Change::Text(n) => p.doc.parent(n).into_iter().for_each(|n| p.refill(n)),
             Change::Field(n) => p.stale.push(n),
             Change::Child { .. } => {}
             Change::Sheets => {
@@ -906,7 +1012,17 @@ impl Host for Stage {
     fn scroll_to(&mut self, target: Option<NodeId>, to: (f32, f32)) {
         self.0.fresh();
         self.0.glide = None;
-        self.0.scroll_target(target, to);
+        let p = &mut self.0;
+        if p.scroll_target(target, to)
+            && let (Some(n), Some((tree, _))) = (target, &p.view)
+        {
+            // An anchored element follows the scrolling by itself, but the range of scrolling and references to other anchors
+            // count from its new place.
+            let inside = |id: &Id| tree.boxes[*id].node.is_some_and(|m| p.doc.flat_ancestors(m).any(|a| a == n));
+            if tree.followers.iter().any(|(id, f)| inside(id) || inside(&f.anchor)) {
+                p.reflow = true;
+            }
+        }
     }
     fn reveal(&mut self, n: NodeId) {
         self.0.fresh();
@@ -1160,6 +1276,9 @@ impl Host for Stage {
         };
         let key = url.to_string();
         let cors = p.doc.attr(n, "crossorigin").is_some();
+        // The layout orders it when the window gets close.
+        let lazy = p.lazy(n, "img") && !p.images.contains_key(&key);
+        let Some(l) = &mut p.live else { return };
         // Obraz pobrany bez zgody serwera na czytanie trzeba poprosić o nią jeszcze raz.
         let again = cors && p.foreign.contains(&key);
         if let Some(size) = l.pictures.get(&key).filter(|_| !again) {
@@ -1167,6 +1286,9 @@ impl Host for Stage {
             return;
         }
         l.wanted.entry(key.clone()).or_default().push(n);
+        if lazy {
+            return;
+        }
         if again || !p.images.contains_key(&key) {
             p.images.entry(key).or_default();
             p.waiting += 1;

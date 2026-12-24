@@ -8,7 +8,7 @@ use crate::{
     cache::{Headers, Raw},
     cancel::Cancel,
     hpack::{Decoder, Encoder},
-    http::{MAX_BODY, MAX_HEADERS, Out, Request, TIMEOUT, find},
+    http::{MAX_BODY, MAX_HEADERS, Out, Rank, Request, TIMEOUT, find},
 };
 use std::{
     collections::HashMap,
@@ -663,14 +663,19 @@ impl Connection {
             wake.notify_all();
             c.slots.notify_all();
         }).map_err(|_| Fail::cancelled())?;
-        let mut s = self.slot(req.late, cancel)?;
+        let mut s = self.slot(req.rank == Rank::Late, cancel)?;
         let id = s.next;
         s.next += 2;
         let length = req.body.len().to_string();
         let names: Vec<String> = headers.iter().map(|h| h.0.to_ascii_lowercase()).collect();
         let authority = req.url.authority();
         // Pierwszeństwo według RFC 9218: dokument, potem style i fonty, na końcu obrazy.
-        let priority = if req.navigation { "u=0, i" } else if req.late { "u=5, i" } else { "u=1" };
+        let priority = match req.rank {
+            _ if req.navigation => "u=0, i",
+            Rank::Now => "u=1",
+            Rank::Soon => "u=3",
+            Rank::Late => "u=5, i",
+        };
         let mut fields = vec![(":method", &*req.method), (":authority", &authority), (":scheme", &req.url.scheme), (":path", &req.url.path)];
         // Nagłówki dotyczące samego połączenia w HTTP/2 nie istnieją.
         let own = |n: &str| !matches!(n, "host" | "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "te" | "content-length");

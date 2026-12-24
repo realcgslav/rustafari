@@ -261,6 +261,11 @@ pub(crate) fn is_attachment(headers: &Headers) -> bool {
     find(headers, "content-disposition").is_some_and(|d| essence(d) == "attachment")
 }
 
+/// Whether this is a page that may refer to other files.
+pub(crate) fn is_html(headers: &Headers) -> bool {
+    matches!(&*essence(find(headers, "content-type").unwrap_or("text/html")), "text/html" | "application/xhtml+xml")
+}
+
 /// Whether we can show content of this type in a tab.
 pub(crate) fn is_shown(headers: &Headers) -> bool {
     let kind = essence(find(headers, "content-type").unwrap_or_default());

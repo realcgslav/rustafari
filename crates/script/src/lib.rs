@@ -165,7 +165,8 @@ impl Runtime {
             return None;
         }
         let vm = &mut *agent.vm.try_borrow_mut().ok()?;
-        vm.set_deadline(Some(Instant::now() + LIMIT));
+        let start = Instant::now();
+        vm.set_deadline(Some(start + LIMIT));
         w.outer.set(true);
         let out = vm.in_realm(w.realm, |vm| {
             vm.scope(|vm| {
@@ -178,6 +179,9 @@ impl Runtime {
         });
         w.outer.set(false);
         vm.set_deadline(None);
+        if start.elapsed().as_millis() > 0 {
+            rf_net::trace(Some(start), || "task".into());
+        }
         agent.left.take().into_iter().for_each(|r| vm.release_realm(r));
         // Póki strona leży na swoim miejscu, bo odśmiecanie pyta dokument, które węzły jeszcze żyją.
         if out.is_ok() {
