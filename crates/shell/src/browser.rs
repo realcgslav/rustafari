@@ -4,6 +4,7 @@ use crate::{
     popup::{Popup, Section},
     store::Store,
     system::{self, Dirs},
+    touchpad::Touchpad,
     ui::{self, Look},
 };
 use rf_engine::{Act, Cursor, Done, Download, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request, State};
@@ -115,11 +116,17 @@ impl Overlay {
     }
 }
 
-/// Prośba do otoczenia, które ma dostęp do schowka.
+/// A request to whoever holds the window and the clipboard.
 #[derive(PartialEq, Debug)]
 pub enum Want {
     Copy(String),
     Paste,
+    /// Let the mouse carry the window.
+    MoveWindow,
+    /// Fill the screen, or go back to the previous size.
+    Maximize,
+    /// Show the system's window menu.
+    WindowMenu,
 }
 
 pub struct Browser {
@@ -168,6 +175,11 @@ pub struct Browser {
     pub last: Option<(Instant, (f32, f32), u8)>,
     /// Kto dostał wciśnięcie przycisku myszy, ten dostanie też puszczenie.
     grabbed: Option<Layer>,
+    /// Where the bar was pressed. Moving from there carries the whole window.
+    carried: Option<(f32, f32)>,
+    touchpad: Touchpad,
+    /// Whether the last touchpad movement moved the page, so that it may roll on.
+    slid: bool,
     typed: Instant,
     frame: Instant,
     pub wants: Vec<Want>,
@@ -188,6 +200,11 @@ enum Layer {
     Find,
     List,
     Page,
+}
+
+/// Whether nothing on the bar claims the point, so it belongs to the window.
+fn empty(id: Option<&str>) -> bool {
+    matches!(id, None | Some("tabs" | "bar"))
 }
 
 impl Browser {
@@ -226,6 +243,9 @@ impl Browser {
             mods: Mods::default(),
             last: None,
             grabbed: None,
+            carried: None,
+            touchpad: Touchpad::default(),
+            slid: false,
             typed: Instant::now(),
             frame: Instant::now(),
             wants: vec![],
@@ -786,6 +806,12 @@ impl Browser {
             "reload" => self.reload(),
             "new" => self.new_tab(None, true),
             "zoom" => self.zoom(0),
+            "quit" => self.quit = self.may_quit(),
+            "field" if self.focus != Focus::Field => {
+                // The first click selects the whole address, the next one places the caret.
+                self.last = None;
+                self.enter_field();
+            }
             "prev" => self.find_step(-1),
             "next" => self.find_step(1),
             "close" => self.close_find(),
@@ -917,6 +943,15 @@ impl Browser {
     }
 
     pub fn moved(&mut self, to: (f32, f32)) {
+        if self.carried.is_some_and(|(x, y)| (x - to.0).hypot(y - to.1) > 5.0) {
+            self.carried = None;
+            // From now on the system has the mouse, so this press must not end as a click.
+            self.mouse = (-1.0, -1.0);
+            self.release(false);
+            self.last = None;
+            self.wants.push(Want::MoveWindow);
+            return self.moved((-1.0, -1.0));
+        }
         self.mouse = to;
         let now = self.grabbed.unwrap_or_else(|| self.layer());
         for l in [Layer::Bar, Layer::Find, Layer::List, Layer::Page] {
@@ -991,20 +1026,21 @@ impl Browser {
             return self.mark(l);
         }
         if l == Layer::Bar {
-            let on_field = p.node_at(at).and_then(|n| p.id_of(n)) == Some("field");
-            if on_field != was_typing {
-                if on_field {
-                    // Pierwsze kliknięcie zaznacza cały adres, a kolejne stawia kursor.
-                    self.grabbed = None;
-                    self.last = None;
-                    return self.enter_field();
-                }
+            let id = p.node_at(at).and_then(|n| p.id_of(n));
+            let (on_field, empty) = (id == Some("field"), empty(id));
+            // While an address is being typed, dragging over it selects text.
+            self.carried = (!(on_field && was_typing)).then_some(self.mouse);
+            if empty && clicks == 2 {
+                self.wants.push(Want::Maximize);
+            }
+            if was_typing && !on_field {
                 self.set_focus(Focus::Page);
                 self.refresh_bar();
             }
         }
         let Some((p, at)) = self.target(l) else { return };
         let act = p.press(at, clicks, mods);
+        self.touchpad.stop();
         self.mark(l);
         if l == Layer::Page {
             self.act(self.at, act, false);
@@ -1014,7 +1050,18 @@ impl Browser {
         self.typed = now;
     }
 
+    /// The right button opens the window menu on an empty part of the bar.
+    pub fn press_right(&mut self) {
+        if self.layer() == Layer::Bar
+            && let Some((p, at)) = self.target(Layer::Bar)
+            && empty(p.node_at(at).and_then(|n| p.id_of(n)))
+        {
+            self.wants.push(Want::WindowMenu);
+        }
+    }
+
     pub fn release(&mut self, middle: bool) {
+        self.carried = None;
         let Some(l) = self.grabbed.take() else { return };
         let mods = self.mods;
         let Some((p, at)) = self.target(l) else { return };
@@ -1056,7 +1103,7 @@ impl Browser {
         let idle = !self.gliding();
         let Some((p, at)) = self.target(l) else { return };
         if smooth {
-            p.scroll_now(at, dx, dy);
+            self.slid = p.scroll_now(at, dx, dy);
         } else {
             p.wheel(at, dx, dy);
         }
@@ -1065,6 +1112,24 @@ impl Browser {
         }
         self.mark(l);
         self.refresh_status();
+    }
+
+    /// Fingers moved on the touchpad.
+    pub fn slide(&mut self, d: (f32, f32), now: Instant) {
+        let d = if self.mods.ctrl { d } else { self.touchpad.slide(d, now) };
+        self.wheel(d.0, d.1, true);
+    }
+
+    /// Fingers left the touchpad: the page rolls on if they were moving.
+    pub fn lift(&mut self, now: Instant) {
+        let roll = self.touchpad.lift(now);
+        let (l, shift) = (self.layer(), self.mods.shift);
+        if let Some(v) = roll.filter(|_| std::mem::take(&mut self.slid) && !self.mods.ctrl)
+            && let Some((p, at)) = self.target(l)
+            && p.fling(at, if v.0 == 0.0 && shift { (v.1, 0.0) } else { v })
+        {
+            self.frame = now;
+        }
     }
 
     pub fn cursor(&mut self) -> Cursor {

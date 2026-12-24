@@ -688,7 +688,7 @@ impl Vm {
         }
         out
     }
-    /// Opis błędu `Nazwa: komunikat`, bez uruchamiania kodu strony.
+    /// Describes an error as `Name: message` without running any page code.
     pub(crate) fn error_text(&mut self, v: Value) -> String {
         let Some(o) = v.as_obj() else { return self.brief(v) };
         let mut part = |name: PropKey| {
@@ -703,6 +703,8 @@ impl Vm {
         };
         let (name, msg) = (part(atoms::name), part(atoms::message));
         match (name.is_empty(), msg.is_empty()) {
+            // `brief` describes errors with this function, so only other objects may go back to it.
+            (true, true) if matches!(self.heap.objs[o.0].kind, Kind::Error(_)) => "Error".into(),
             (true, true) => self.brief(v),
             (false, true) => name,
             (true, false) => msg,

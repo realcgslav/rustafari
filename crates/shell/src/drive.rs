@@ -16,9 +16,11 @@ pub struct Driver {
     pub browser: Browser,
     pub px: Vec<u32>,
     pub clipboard: String,
+    /// What the browser asked the window to do.
+    pub window: Vec<Want>,
 }
 
-const HELP: &str = "polecenia: open ADRES | wait | move CEL | click CEL | dblclick CEL | tripleclick CEL | middle CEL | drag X Y X Y | wheel DY [X Y]
+const HELP: &str = "polecenia: open ADRES | wait | move CEL | click CEL | dblclick CEL | tripleclick CEL | middle CEL | drag X Y X Y | wheel DY [X Y] | flick DY [X Y]
   | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | js KOD | clipboard | sleep | mem | watch SEKUNDY | time N POLECENIE [; POLECENIE]
 CEL to X Y w oknie albo #identyfikator elementu";
 
@@ -50,7 +52,7 @@ impl Driver {
     pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
         let mut browser = Browser::new(Loader::new(|| {}), dirs);
         browser.resize(size, scale);
-        let mut d = Driver { browser, px: vec![], clipboard: String::new() };
+        let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![] };
         d.draw();
         d
     }
@@ -59,6 +61,7 @@ impl Driver {
     fn draw(&mut self) {
         for want in std::mem::take(&mut self.browser.wants) {
             match want {
+                Want::MoveWindow | Want::Maximize | Want::WindowMenu => self.window.push(want),
                 Want::Copy(s) => self.clipboard = s,
                 Want::Paste => self.browser.paste(&self.clipboard.clone()),
             }
@@ -161,6 +164,18 @@ impl Driver {
                     self.browser.moved(self.target(&words[1..])?);
                 }
                 self.browser.wheel(0.0, words.first().and_then(|w| w.parse().ok()).ok_or("zły DY")?, false);
+            }
+            // A quick touchpad gesture. DY is how far the fingers travel, in ten movements 8 ms apart.
+            "flick" => {
+                if words.len() > 1 {
+                    self.browser.moved(self.target(&words[1..])?);
+                }
+                let dy: f32 = words.first().and_then(|w| w.parse().ok()).ok_or("bad DY")?;
+                let start = Instant::now();
+                for i in 0..10 {
+                    self.browser.slide((0.0, dy / 10.0), start + Duration::from_millis(i * 8));
+                }
+                self.browser.lift(start + Duration::from_millis(80));
             }
             "type" => {
                 for c in rest.chars() {

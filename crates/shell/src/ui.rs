@@ -9,6 +9,9 @@ pub const TABS: f32 = 38.0;
 
 const COLORS: &str = "* { box-sizing: border-box; user-select: none } body { margin: 0; font: 14px system-ui; color: #24221f; background: #fff }";
 
+/// Closes the window. It reaches into the corner, so a maximized window closes without aiming.
+const QUIT: &str = "<div id=quit><div><svg width=10 height=10 viewBox='0 0 10 10' fill=none stroke=currentColor stroke-width=1.5 stroke-linecap=round><path d='M1 1l8 8M9 1l-8 8'/></svg></div></div>";
+
 const CSS: &str = "
 body { background: #f6f5f3 }
 #tabs { height: 38px; display: flex; align-items: flex-end; gap: 2px; padding: 0 12px; background: #e9e6e1 }
@@ -20,13 +23,19 @@ body { background: #f6f5f3 }
 .x:hover { background: #dcd8d1; color: #24221f }
 #bar { height: 48px; display: flex; align-items: center; gap: 4px; padding: 0 12px; border-bottom: 1px solid #dcd9d4 }
 .b { flex: none; width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 18px }
+#quit { flex: none; align-self: stretch; width: 44px; margin: 0 -12px 0 auto; display: flex; align-items: center; justify-content: center; color: #5d5850 }
+#quit div { width: 28px; height: 28px; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: #e6e3de }
+#tabs #quit div { background: #dcd8d1 }
+#quit:hover div, #tabs #quit:hover div { background: #c0392b; color: #fff }
 .b:hover { background: #e6e3de }
 .b:active { background: #dcd8d1 }
 .b.off { color: #bdb8b0; background: none }
 #tabs .b { height: 28px; width: 28px; margin-bottom: 2px }
 #address { flex: 1; min-width: 0; display: flex; position: relative; margin: 0 6px }
 #field { flex: 1; min-width: 0; height: 34px; border-radius: 10px; background: #fff; border: 1px solid #dcd9d4; padding: 0 12px; font: 14px system-ui; color: #24221f }
-div#field { line-height: 32px; cursor: text } .url { margin-right: 24px; overflow: hidden; white-space: pre }
+.url { min-width: 0; overflow: hidden }
+.title { flex: 1 1 0; min-width: 0; padding-left: 24px; text-align: right; overflow: hidden; text-overflow: ellipsis; color: #8b867e; font-size: 13px }
+div#field { display: flex; padding-right: 36px; line-height: 32px; overflow: hidden; white-space: pre; cursor: text }
 input#field { border: 2px solid #1f7a4d; padding: 0 11px; outline: none; user-select: auto }
 #star { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center }
 #star:hover { background: #eceae6 }
@@ -74,7 +83,7 @@ pub fn bar(l: &Look) -> String {
             let on = if i == l.at { " on" } else { "" };
             format!("<div class='t{on}' id=t{id}><div class=name>{}</div><div class=x id=x{id}>×</div></div>", escape(title))
         };
-        format!("<div id=tabs>{}{plus}</div>", l.tabs.iter().enumerate().map(tab).collect::<String>())
+        format!("<div id=tabs>{}{plus}{QUIT}</div>", l.tabs.iter().enumerate().map(tab).collect::<String>())
     } else {
         String::new()
     };
@@ -89,20 +98,26 @@ pub fn bar(l: &Look) -> String {
             None => escape(l.url),
         };
         let star = l.marked.map(|on| format!("<div id=star>{}</div>", star(on))).unwrap_or_default();
-        format!("<div id=field><div class=url>{text}</div></div>{star}")
+        // With a single tab there is no tab strip, so the page's title gets the room the address leaves.
+        let title = match l.tabs[..] {
+            [(_, title)] if !l.url.is_empty() && title != l.url => format!("<div class=title>{}</div>", escape(title)),
+            _ => String::new(),
+        };
+        format!("<div id=field><div class=url>{text}</div>{title}</div>{star}")
     };
     let files = l.files.map(|part| {
         let done = part.map(|p| format!("<div id=all><div id=part style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
         button("files", &format!("{FILES}{done}"), true)
     }).unwrap_or_default();
     format!(
-        "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar>{}{}{}<div id=address>{field}</div>{}{}{}</div>{}",
+        "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar>{}{}{}<div id=address>{field}</div>{}{}{}{}</div>{}",
         button("back", "←", l.back),
         button("forward", "→", l.forward),
         button("reload", if l.loading { "×" } else { "↻" }, true),
         if l.zoom == 1.0 { String::new() } else { format!("<div id=zoom>{:.0}%</div>", l.zoom * 100.0) },
         files + &button("books", MENU, true),
         if l.tabs.len() > 1 { "" } else { &plus },
+        if l.tabs.len() > 1 { "" } else { QUIT },
         if l.loading { "<div id=load></div>" } else { "" }
     )
 }

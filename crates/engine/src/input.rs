@@ -107,7 +107,13 @@ impl Drag {
 pub struct Glide {
     pub target: Option<NodeId>,
     pub to: (f32, f32),
+    /// In how many seconds the remaining distance shrinks e times.
+    pub pace: f32,
 }
+
+/// The pace of a page that rolls on after the fingers lift, and of one that follows the wheel and the keyboard.
+pub const FLING: f32 = 0.4;
+const STEP: f32 = 0.05;
 
 /// Suwak: do kogo należy, oś, prostokąt w oknie strony i odcinek toru.
 struct Bar {
@@ -995,30 +1001,52 @@ impl Page {
         if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy) {
             return true;
         }
+        let target = self.scroller_at(at, dx, dy);
+        let (dx, dy) = if target.is_none() && !wide(self.window_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
+        self.glide_by(target, dx, dy);
+        self.glide.is_some()
+    }
+
+    /// Where a glide is heading. A rolling page has no destination of its own, so a new movement starts from where it is.
+    fn goal(&self, target: Option<NodeId>) -> Option<(f32, f32)> {
+        self.glide.filter(|g| g.target == target && g.pace == STEP).map(|g| g.to)
+    }
+
+    /// The innermost area under the point that can still move in the given direction. `None` means the page itself.
+    fn scroller_at(&self, at: (f32, f32), dx: f32, dy: f32) -> Option<NodeId> {
         let mut clip = self.hit(at).map_or(0, |h| {
             // Puste miejsce w przewijanym pudełku należy do niego, a nie do obszaru, w którym ono leży.
             let own = |c: &rf_render::Clip| matches!(&c.motion, Motion::Scroll(s) if s.id == h.id);
             self.view.as_ref().and_then(|v| v.1.clips.iter().position(own)).map_or(h.clip, |i| i as u32)
         });
-        let mut target = None;
         while let (true, Some((tree, list))) = (clip != 0, &self.view) {
             let c = &list.clips[clip as usize];
             if let Motion::Scroll(s) = &c.motion
                 && let Some(n) = tree.boxes[s.id].node
             {
-                let goal = self.glide.filter(|g| g.target == Some(n)).map_or(s.offset, |g| g.to);
+                let goal = self.goal(Some(n)).unwrap_or(s.offset);
                 let room = list.room(clip as usize);
                 let free = |on: bool, v: f32, d: f32, (min, max): (f32, f32)| on && (d < 0.0 && v > min + 0.5 || d > 0.0 && v < max - 0.5);
                 if free(s.user.0, goal.0, dx, room[0]) || free(s.user.1, goal.1, dy, room[1]) {
-                    target = Some(n);
-                    break;
+                    return Some(n);
                 }
             }
             clip = c.parent;
         }
-        let (dx, dy) = if target.is_none() && !wide(self.window_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
-        self.glide_by(target, dx, dy);
-        self.glide.is_some()
+        None
+    }
+
+    /// Lets the area under the point roll on at `v` pixels per second and slow down by itself.
+    pub fn fling(&mut self, at: (f32, f32), v: (f32, f32)) -> bool {
+        if self.wheel_kid(at, |p, at| p.fling(at, v)) {
+            return true;
+        }
+        let target = self.scroller_at(at, v.0, v.1);
+        let v = if target.is_none() && !wide(self.window_room()[1]) { self.along(v.0, v.1) } else { v };
+        let from = self.offset(target);
+        // The end of the page doesn't shorten the distance, or the page would brake long before reaching it.
+        self.glide = Some(Glide { target, to: (from.0 + v.0 * FLING, from.1 + v.1 * FLING), pace: FLING });
+        true
     }
 
     /// Strona pisana pionowo ciągnie się w bok, więc ruch „w dół” prowadzi tam, gdzie przybywa jej treści.
@@ -1033,10 +1061,10 @@ impl Page {
     }
 
     fn glide_by(&mut self, target: Option<NodeId>, dx: f32, dy: f32) {
-        let from = self.glide.filter(|g| g.target == target).map_or_else(|| self.offset(target), |g| g.to);
+        let from = self.goal(target).unwrap_or_else(|| self.offset(target));
         let room = self.room(target);
         let to = ((from.0 + dx).clamp(room[0].0, room[0].1), (from.1 + dy).clamp(room[1].0, room[1].1));
-        self.glide = (to != self.offset(target)).then_some(Glide { target, to });
+        self.glide = (to != self.offset(target)).then_some(Glide { target, to, pace: STEP });
     }
 
     /// Przewija od razu, bez płynnego dojazdu, np. za gestem gładzika.
@@ -1065,9 +1093,12 @@ impl Page {
     fn glide_on(&mut self, dt: f32) {
         let Some(g) = self.glide else { return };
         let from = self.offset(g.target);
-        let k = 1.0 - (-dt / 0.05).exp();
-        let near = (g.to.0 - from.0).abs() < 0.75 && (g.to.1 - from.1).abs() < 0.75;
-        let to = if near { g.to } else { (from.0 + (g.to.0 - from.0) * k, from.1 + (g.to.1 - from.1) * k) };
+        let k = 1.0 - (-dt / g.pace).exp();
+        let rolls = g.pace != STEP;
+        // A rolling page stops when it becomes too slow. Crawling over the last few pixels would only look like lag.
+        let rest = if rolls { 6.0 } else { 0.75 };
+        let near = (g.to.0 - from.0).abs() < rest && (g.to.1 - from.1).abs() < rest;
+        let to = if near && !rolls { g.to } else { (from.0 + (g.to.0 - from.0) * k, from.1 + (g.to.1 - from.1) * k) };
         if !self.scroll_target(g.target, to) || near {
             self.glide = None;
             // Pod nieruchomą myszą leży już inny element.

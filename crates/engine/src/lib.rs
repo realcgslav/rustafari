@@ -13,7 +13,7 @@ mod text;
 
 pub use download::{Download, State};
 pub use form::{accepts, urlencode};
-pub use input::{Act, Ask, Item, Key, Mods};
+pub use input::{Act, Ask, FLING, Item, Key, Mods};
 pub use loader::{Done, Event, Loader};
 pub use page::{Page, escape};
 pub use rf_css::style::Cursor;

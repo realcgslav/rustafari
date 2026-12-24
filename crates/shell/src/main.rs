@@ -11,6 +11,7 @@ mod store;
 mod system;
 #[cfg(test)]
 mod tests;
+mod touchpad;
 mod ui;
 
 fn main() {

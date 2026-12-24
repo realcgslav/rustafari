@@ -1,6 +1,10 @@
 //! Testy całej przeglądarki bez okna: zdarzenia wejścia, stan i obraz. Serwer działa na 127.0.0.1.
 
-use crate::{browser::Focus, drive::Driver, system::Dirs};
+use crate::{
+    browser::{Focus, Want},
+    drive::Driver,
+    system::Dirs,
+};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
@@ -148,6 +152,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/w-ramce" => INNER.into(),
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
+                        "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/pliki" => FILES.into(),
@@ -829,4 +834,36 @@ fn calendar_slider_and_colour() {
     assert_eq!(js(&mut d, "kolor.value"), "#ff3333", "Escape przywraca poprzedni kolor");
     run(&mut d, "click #kolor\nclick #hex\nkey Ctrl+a\ntype #0a0b0c\nkey Enter");
     assert_eq!(js(&mut d, "kolor.value"), "#0a0b0c");
+}
+
+#[test]
+fn the_bar_carries_the_window() {
+    let (mut d, _, _) = open("/");
+    // The address field moves the window too, and only a click without movement starts typing.
+    run(&mut d, "drag 300 24 360 40");
+    assert_eq!(std::mem::take(&mut d.window), [Want::MoveWindow]);
+    assert!(d.browser.focus != Focus::Field);
+    run(&mut d, "click 300 24");
+    assert!(d.browser.focus == Focus::Field);
+    // Dragging over an address being typed selects its text.
+    run(&mut d, "drag 300 24 200 24\nkey Escape");
+    assert_eq!(d.window, []);
+    run(&mut d, "dblclick 3 3");
+    assert_eq!(std::mem::take(&mut d.window), [Want::Maximize]);
+    run(&mut d, "click #quit");
+    assert!(d.browser.quit);
+}
+
+#[test]
+fn a_flick_keeps_the_page_rolling() {
+    let (mut d, _, _) = open("/tall");
+    let y = |d: &Driver| d.browser.page().unwrap().scroll_y();
+    run(&mut d, "flick 60 400 300");
+    let rolled = y(&d);
+    assert!(rolled > 500.0, "{rolled}");
+    run(&mut d, "flick -20 400 300");
+    assert!(y(&d) < rolled - 100.0);
+    // The end of the page stops the roll.
+    run(&mut d, "flick -600 400 300");
+    assert_eq!(y(&d), 0.0);
 }
