@@ -189,3 +189,12 @@ fn pismo_pionowe() {
     // Wewnątrz obszaru pionowego fragment układa się razem z całą stroną.
     hover("div{writing-mode:vertical-rl} p{width:50px;height:60px;overflow:hidden} p:hover{padding:3px}", "<div>a<p id=x>b c d</p></div>");
 }
+
+/// The replaced fragment lies at the end of the box table and the new one is smaller, so the old number no longer exists.
+/// A subgrid makes layout look for the parents of all boxes in the middle of the replacement.
+#[test]
+fn a_shrinking_fragment_at_the_end_of_the_table() {
+    let css = "main{display:grid} .s{display:grid;grid-template-columns:subgrid} #x{height:90px;width:200px;overflow:hidden} .f{display:flex} .k{display:none} #x:hover .k{display:flex}";
+    let many = "<i>b</i>".repeat(9);
+    assert!(hover(css, &format!("<main><p class=s>a</p></main><div id=x><div class=f><u>a</u></div><div class=k>{many}</div></div>")).1);
+}
