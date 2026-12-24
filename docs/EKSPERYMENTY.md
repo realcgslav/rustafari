@@ -1697,6 +1697,67 @@ The start is now below the 22.6 M from before the new interface. The program gre
 
 **What is left:** the window has square corners. Bar buttons are reached as one group, so Tab doesn't stop at each of them. The Rust icon on the dark bar shows only its white R.
 
+## 97. Layout that keeps what did not change
+
+A page used to be laid out whole whenever a size changed: Wikipedia ("Polska", about 90,000 px high, 32,000 boxes) 7 or 8 times before `load`. Now a layout starts from the old tree. Boxes of elements that nobody touched stay where they are, with their finished lines. A box is laid out again only when its content, the room it gets or the floats around it differ. What only moved is shifted in the last pass. This is one mechanism: the separate partial layout and the in-place change of styles are gone (about 440 lines).
+
+**Where others tripped.** [Chromium's LayoutNG](https://developer.chrome.com/docs/chromium/layoutng) came to be because a tree changed in place kept stale values, and results depended on what had been there before. Gecko had the same with dirty bits (bugs 1159042 and 1474771). So nothing here marks boxes as dirty. The key of a box is a hash of everything it was laid out for, and a test compares every result with a layout from nothing.
+
+**Two prototypes were measured on Wikipedia.**
+
+| | flow of one relayout | the rest of it |
+|---|---:|---|
+| before | 173 to 330 ms | 57 to 240 ms to build the boxes |
+| A: build a whole new tree, take over the layout of equal parts | 1 to 59 ms | building stayed, and taking over cost 30 to 98 ms more |
+| B: only changed elements get new boxes, behind the old ones in the same vector | 1 to 60 ms | 34 to 570 ms to build with styles, taking over under 0.01 ms outside the build |
+
+B stayed. 71% of its building time is matching selectors, so the rest is a matter of styles. The times were taken under load.
+
+**Against `main` (8e956f6), `--profile pomiar`, live pages, median of 3:**
+
+| | instructions, millions | peak memory, MB |
+|---|---:|---:|
+| Wikipedia | 16,147 → 13,191 | 125.8 → 132.4 |
+| GitHub | 9,365 → 8,883 | 111.8 → 110.7 |
+| MDN | 5,796 → 5,568 | 65.1 → 66.8 |
+| HTML specification, saved, 2 layouts | 50,236 → 48,709 | 808 → 815 |
+| HTML specification, saved, 3 layouts | 67,969 → 69,044 | 806 → 818 |
+
+The specification is laid out 2 or 3 times depending on timing, and each row has only one or two runs. Memory at rest (PSS, median of 5): Wikipedia 112.9 → 108.3 MB, GitHub 107.4 → 106.9 MB.
+
+**The `load` event, release builds, median of 5 (range), ms.** "Before" is e07bd08. The computer was busy with other work (load average 10 to 17), so compare only within a row.
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| Wikipedia | 5556 (5038-6046) | 4260 (1580-4522) | 1728 (1455-4151) |
+| gazeta.pl | 6830 (4658-8867) | 5913 (2269-7673) | 1167 (1078-1505) |
+| MDN | 1666 (848-1992) | 1581 (1165-1865) | 750 (555-1026) |
+| wp.pl | 2182 (2074-2839) | 2132 (1935-2550) | 1586 (1189-2756) |
+| GitHub | 3180 (1747-5673) | 3486 (1886-6515) | 2440 (1541-3198) |
+
+Only Wikipedia is clearly better. The other differences are smaller than the spread. Chromium is still ahead on all five.
+
+**wp.pl and gazeta.pl** with the consent dialog taken out by a script: until `load`, all layouts together took 4041 → 1715 ms and 3556 → 2543 ms (`pomiar`, median of 5, load average above 10, so roughly). After `load` nothing changed on wp.pl: 2888 → 2907 ms in about 55 relayouts. The flow itself takes 1 to 2 ms there. The rest is matching styles, up to 320 ms at once when a sheet arrives.
+
+**Found on the way:**
+
+- A least width of `fit-content` counted as `max-content`, so BBC News below 1280 px was 4,675 px wide. Now it has its columns.
+- The parser says in which elements the page grew, instead of "somewhere". On gazeta.pl a new piece used to restyle about 2,000 elements, now often fewer than 100. This also covers `dir=auto` and `:empty`, which were left out before.
+- Sets of CSS variables are compared by a hash. Without it GitHub needed 44% more instructions, because joining the trees compares many styles.
+- The random changes found older bugs too: panics in `::first-letter`, columns and anchors, form controls that let floats out, and captioned tables with stale edges.
+
+**The tests:** random documents and changes (floats, columns, tables, grids with subgrid, containers, anchors with fallbacks, clamping, counters, slots), and pages that arrive in pieces with a layout after each. The last rounds were three ranges of seeds, 5 minutes each, without a difference. On 15 live sites 223 relayouts were equal to fresh ones. That was before the last fixes. WPT: 4 tests fixed, none broken apart from `font-display-change.html`, which passed 3 of 6 runs in a row with the same program.
+
+**What did not work:**
+
+- The first version of B raised the peak on Wikipedia from 124 to between 145 and 161 MB, because a vector that doubles held two trees. It grows by an eighth now and gives the rest back.
+- The random tests missed what WPT found: a width kept although the height it came from had changed, and an anchored box that kept the layout of another fallback. Both kinds of styles are in the random tests now.
+- Keeping boxes of elements that were restyled to the same style: not built, because the time goes to matching, not to boxes.
+
+**What got worse:** the peak on Wikipedia is 5% higher and on MDN 3%. Pages with vertical text or `::first-line` reuse nothing, so hovering there costs a whole layout even when only a colour changes. Pages with ruby or `text-emphasis`, such as the HTML specification, only keep their layout when nothing but the look changes.
+
+**What is left:** the display list is built whole after every layout (50 to 75 ms on Wikipedia), also when a script only asks for a position and when a lazy picture has other proportions than its attributes said. Then matching styles. A change on `<body>` no longer builds a tree to throw it away, but this was not measured on its own.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
