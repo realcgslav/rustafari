@@ -204,7 +204,7 @@ impl Layout<'_> {
             self.flows.plan = plan;
         } else {
             self.purge(id);
-            self.commit();
+            self.commit(root);
             self.flows.plan = plan;
             self.move_lines(id, &lines);
             for f in root..self.flows.list.len() {
@@ -217,10 +217,14 @@ impl Layout<'_> {
 
     /// Usuwa ślady poprzedniego układania tej samej treści.
     fn purge(&mut self, id: Id) {
-        if !self.tree.pieces.is_empty() {
+        if !self.tree.ports.is_empty() {
             for i in self.tree.descendants(id) {
                 self.tree.pieces.remove(&i);
+                self.tree.ports.remove(&i);
             }
+        }
+        if self.tree.ports.is_empty() {
+            self.tree.columns.clear();
         }
     }
 
@@ -345,7 +349,7 @@ impl Layout<'_> {
         let (corner, room) = match &flow.outer {
             Some(o) => {
                 let p = self.point(o.cx.flow, at);
-                ((p.0 + o.x, p.1), self.flows.list[o.cx.flow].ports[at.port].h - o.cx.bottom - at.y)
+                ((p.0 + o.x, p.1), self.room_in(&o.cx, at))
             }
             None => ((0.0, at.y), f32::INFINITY),
         };
@@ -473,7 +477,7 @@ impl Layout<'_> {
         let end = match &self.flows.list[f].outer {
             None => {
                 let left = self.span_left(f);
-                self.flows.plan.push(Entry::whole(id, (left + m.left - corner.0, y - corner.1)));
+                self.flows.plan.push(Entry::whole(id, f, cur, (left + m.left - corner.0, y - corner.1)));
                 At { port: 0, y: y + h }
             }
             Some(o) => {

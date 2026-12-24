@@ -83,6 +83,15 @@ fn nth<T: Clone>(l: &style::List<T>, i: usize) -> Option<T> {
     l.as_ref().map(|l| l[i % l.len()].clone())
 }
 
+/// Brak kolumny.
+const NONE: u32 = u32::MAX;
+
+/// Obszary przycinania części pudełka: numer kolumny i obszar. Poza nimi obowiązuje `outer`.
+struct Slices {
+    outer: u32,
+    parts: Vec<(u32, u32)>,
+}
+
 pub(crate) struct Builder<'a> {
     tree: &'a Tree,
     fonts: &'a Fonts,
@@ -103,8 +112,8 @@ pub(crate) struct Builder<'a> {
     ruled: HashMap<Id, Id>,
     /// Przewijane pudełka, których suwaki czekają na koniec bieżącego kontekstu.
     late: Vec<Id>,
-    /// Przycinanie pudełek przeciętych między kolumny: osobny obszar dla każdej części. Klucz to obszar pierwszej.
-    sliced: HashMap<u32, Vec<(Rect, u32)>>,
+    /// Przycinanie pudełek w układzie kolumn, osobne dla każdej części. Klucz to obszar pierwszej.
+    sliced: HashMap<u32, Slices>,
     /// Czy któryś z przodków jest obszarem odniesienia dla `position: fixed`, i elementy, których to dotyczy.
     held: bool,
     anchored: Vec<Id>,
@@ -149,7 +158,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     b.page = [root].into_iter().chain(tree.boxes[root].children.first().copied()).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
-    b.prepare(root, (0, 0, 0), None, false, Rect::default());
+    b.prepare(root, (0, 0, 0), None, false, Rect::default(), NONE);
     b.context(root);
     b.list
 }
@@ -178,12 +187,14 @@ fn masked(s: &Style) -> bool {
 
 impl Builder<'_> {
     /// Jedno przejście, które wyznacza przycinanie, podkreślenia i pudełka malowane osobno.
-    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: Rect) {
+    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: Rect, port: u32) {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
         let pieces = tree_pieces(self.tree, id);
-        let (flow, abs) = if plain || !pieces.is_empty() { (flow, abs) } else { (self.slice(flow, b.x, b.y), self.slice(abs, b.x, b.y)) };
+        let own = if self.tree.ports.is_empty() { None } else { self.tree.ports.get(&id).copied() };
+        let port = own.unwrap_or(port);
+        let (flow, abs) = if plain || !pieces.is_empty() { (flow, abs) } else { (self.slice(flow, port), self.slice(abs, port)) };
         let clip = match s.position {
             _ if plain => flow,
             Position::Fixed => fixed,
@@ -229,20 +240,27 @@ impl Builder<'_> {
                 Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), offset: (0.0, 0.0), content, thumbs: [None; 2] })
             };
             let parent = inner;
-            inner = self.list.clip(shape, if pieces.is_empty() { parent } else { self.slice(parent, b.x, b.y) }, motion);
-            if !pieces.is_empty() {
-                let parts = pieces.iter().map(|p| (part_of(b, p), p)).collect::<Vec<_>>();
-                let mut list = Vec::new();
-                for (i, (rect, p)) in parts.into_iter().enumerate() {
+            // `clip` przycina tylko w swojej osi.
+            if s.overflow_x == Overflow::Visible && s.rare.contain & contain::PAINT == 0 {
+                (shape.rect.x0, shape.rect.x1) = (Rect::ALL.x0, Rect::ALL.x1);
+            }
+            if s.overflow_y == Overflow::Visible && s.rare.contain & contain::PAINT == 0 {
+                (shape.rect.y0, shape.rect.y1) = (Rect::ALL.y0, Rect::ALL.y1);
+            }
+            inner = self.list.clip(shape, self.slice(parent, port), motion);
+            if own.is_some() {
+                let mut list = if pieces.is_empty() { vec![(port, inner)] } else { Vec::new() };
+                for (i, p) in pieces.iter().enumerate() {
+                    let rect = part_of(b, p);
                     // Przycina całe pudełko przesunięte do tej części, ograniczone do jej wysokości.
                     let own = Shape { rect: Rect { x0: shape.rect.x0 + p.x, x1: shape.rect.x1 + p.x, y0: shape.rect.y0 + p.y - p.skip, y1: shape.rect.y1 + p.y - p.skip }, ..shape };
-                    let whole = Rect { y0: rect.y0, y1: rect.y1, ..Rect::ALL };
-                    let parent = self.slice(parent, rect.x0, rect.y0);
+                    let whole = if s.overflow_y == Overflow::Visible { Rect::ALL } else { Rect { y0: rect.y0, y1: rect.y1, ..Rect::ALL } };
+                    let parent = self.slice(parent, p.port);
                     let id = if i == 0 { inner } else { self.list.clip(own, parent, Motion::None) };
                     self.list.clips[id as usize].shape = Shape { rect: own.rect.and(&whole), ..own };
-                    list.push((rect, id));
+                    list.push((p.port, id));
                 }
-                self.sliced.insert(inner, list);
+                self.sliced.insert(inner, Slices { outer: parent, parts: list });
             }
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
@@ -285,7 +303,7 @@ impl Builder<'_> {
         // Dla komórek tabeli obszarem odniesienia jest cała tabela.
         let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) { area } else { self.shape(id, BgBox::Content).rect };
         for &c in &self.tree.boxes[id].children {
-            self.prepare(c, (inner, abs, fixed), deco, item, area);
+            self.prepare(c, (inner, abs, fixed), deco, item, area, port);
             let (below, own) = (self.holds[c], &mut self.holds[id]);
             own.0 |= below.0 || self.level[c].is_some();
             own.1 |= below.1 || self.tree.is_float(c);
@@ -306,11 +324,18 @@ impl Builder<'_> {
         self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: Rect::new(b.x, b.y, b.w, b.h), area, inset, port })))
     }
 
-    /// Obszar przycinania części, w której leży punkt albo która jest najbliżej.
-    fn slice(&self, clip: u32, x: f32, y: f32) -> u32 {
-        let Some(parts) = self.sliced.get(&clip).filter(|_| !self.sliced.is_empty()) else { return clip };
-        let far = |r: &Rect| (r.x0 - x).max(x - r.x1).max(0.0) + (r.y0 - y).max(y - r.y1).max(0.0);
-        parts.iter().min_by(|a, b| far(&a.0).total_cmp(&far(&b.0))).map_or(clip, |p| p.1)
+    /// Przycinanie obowiązujące w kolumnie `port`.
+    fn slice(&self, clip: u32, port: u32) -> u32 {
+        let Some(s) = (if self.sliced.is_empty() { None } else { self.sliced.get(&clip) }) else { return clip };
+        let columns = std::iter::successors(Some(port), |&p| self.tree.columns.get(p as usize).copied()).take_while(|&p| p != NONE);
+        let own = columns.filter_map(|p| s.parts.iter().find(|q| q.0 == p)).next();
+        // W kolumnie, do której pudełko nie sięga, samo niczego nie przycina.
+        own.map_or_else(|| self.slice(s.outer, port), |q| q.1)
+    }
+
+    /// Kolumna wiersza.
+    fn port_of(&self, id: Id, line: usize) -> u32 {
+        tree_pieces(self.tree, id).iter().find(|p| line < p.lines.1 as usize).map_or(NONE, |p| p.port)
     }
 
     fn shape(&self, id: Id, area: BgBox) -> Shape {
@@ -508,7 +533,7 @@ impl Builder<'_> {
         if !b.lines.is_empty() {
             let clip = b.children.first().map_or(self.clip_of[id], |&c| self.clip_of[c]);
             match self.sliced.get(&clip) {
-                Some(parts) => self.list.targets.extend(parts.iter().map(|p| Target::Lines { id: id as u32, clip: p.1 })),
+                Some(s) => self.list.targets.extend(s.parts.iter().map(|p| Target::Lines { id: id as u32, clip: p.1 })),
                 None => self.list.targets.push(Target::Lines { id: id as u32, clip }),
             }
             if matches!(b.widget, Widget::Field { .. } | Widget::Area { .. }) {
@@ -540,7 +565,7 @@ impl Builder<'_> {
                             let (before, total) = parts.fold((0.0, 0.0), |(b, t), (i, w)| (if i < li { b + w } else { b }, t + w));
                             Rect::new(x - before, *y, total, *h)
                         });
-                        let clip = self.slice(self.clip_of[*owner], *x, *y);
+                        let clip = self.slice(self.clip_of[*owner], self.port_of(id, li));
                         self.decorate(s, shape.normalize(), [edges, Edges::default()], clip, false, whole);
                         self.frame(s, shape.normalize(), edges, clip);
                     }
@@ -557,7 +582,7 @@ impl Builder<'_> {
         if !s.visible {
             return;
         }
-        let clip = self.slice(self.clip_of[owner], x, y);
+        let clip = self.slice(self.clip_of[owner], self.port_of(line_box, line));
         let text = |color: Color, dx: f32, dy: f32| Draw::Text { owner: line_box, line: line as u32, frag: frag as u32, color, dx, dy };
         // Rozmyty cień tekstu przybliżamy tylko wtedy, gdy rozmycie jest małe.
         for sh in s.text_shadow.iter().flat_map(|l| l.iter()).rev().filter(|sh| sh.blur <= 1.0) {
@@ -621,7 +646,7 @@ impl Builder<'_> {
         }
         for (i, p) in pieces.iter().enumerate().filter(|(_, p)| p.h > 0.0) {
             let part = part_of(b, p);
-            let clip = self.slice(clip, part.x0, part.y0);
+            let clip = self.slice(clip, p.port);
             if b.style.rare.decoration_clone {
                 self.paint_part(id, clip, part);
                 continue;

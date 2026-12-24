@@ -131,6 +131,9 @@ pub struct Tree {
     pub root: Id,
     /// Części pudełek przeciętych między kolumny. `x` i `y` takiego pudełka to róg pierwszej części, a `h` ich łączna wysokość.
     pub pieces: HashMap<Id, Vec<Piece>>,
+    /// Numer kolumny pudełek z układu wielokolumnowego i dla każdej kolumny numer kolumny, w której leży jej kontener.
+    pub ports: HashMap<Id, u32>,
+    pub columns: Vec<u32>,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
 }

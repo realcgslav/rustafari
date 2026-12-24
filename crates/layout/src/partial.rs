@@ -225,6 +225,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     own.iter().for_each(|i| {
         l.tree.rules.remove(i);
         l.tree.pieces.remove(i);
+        l.tree.ports.remove(i);
     });
     let tail = first + own.len() == l.tree.boxes.len();
     if tail && !up(id).any(|p| p >= first) {
