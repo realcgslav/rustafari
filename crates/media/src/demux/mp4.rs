@@ -494,6 +494,12 @@ impl Mp4 {
         Some(out)
     }
 
+    /// When a fragment starts to be of use: with its first picture, or without pictures with its first sound.
+    fn starts<'a>(&self, samples: impl Iterator<Item = &'a Sample>) -> Micros {
+        let first = samples.filter(|x| self.lanes[x.lane].on).map(|x| (!self.tracks[x.lane].codec.is_video(), self.at(x.lane, x.shown))).min();
+        first.map_or(Micros::MAX, |f| f.1)
+    }
+
     /// Puts the samples of the next fragment in the queue. Returns whether there was one.
     fn load(&mut self, s: &mut dyn Source, at: u64) -> io::Result<bool> {
         let Some((mut list, next)) = self.fragment(s, at)? else { return Ok(false) };
@@ -549,17 +555,25 @@ impl Demux for Mp4 {
 
     fn seek(&mut self, s: &mut dyn Source, to: Micros) -> io::Result<()> {
         if self.fragments.is_some() {
-            let known = self.index[..self.index.partition_point(|e| e.time <= to)].last().map_or(self.first, |e| e.offset);
             self.lanes.iter_mut().for_each(|l| l.next = 0);
-            self.queue.clear();
-            // Without a complete index the fragments before the place have to be passed one by one.
-            let mut at = known;
-            while self.load(s, at)? {
-                let next = self.fragments.unwrap_or(at);
-                let after = self.fragment(s, next)?.is_some_and(|f| f.0.iter().filter(|x| self.lanes[x.lane].on).map(|x| self.at(x.lane, x.time)).min().is_some_and(|t| t <= to));
-                if !after {
+            let mut known = self.index.partition_point(|e| e.time <= to);
+            let mut at;
+            // An index may tell when decoding starts, and the first picture is shown a little later.
+            loop {
+                known = known.saturating_sub(1);
+                at = self.index.get(known).map_or(self.first, |e| e.offset);
+                self.queue.clear();
+                if !self.load(s, at)? || known == 0 || self.starts(self.queue.iter()) <= to {
                     break;
                 }
+            }
+            // Without a complete index the fragments before the place have to be passed one by one.
+            while !self.queue.is_empty() {
+                let next = self.fragments.unwrap_or(at);
+                if self.fragment(s, next)?.is_none_or(|f| self.starts(f.0.iter()) > to) {
+                    break;
+                }
+                self.load(s, next)?;
                 at = next;
             }
             // `fragment` has looked one further, which only matters for files without times.

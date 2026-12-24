@@ -9,18 +9,23 @@ use std::{
     os::unix::fs::FileExt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::channel,
     },
     time::{Duration, Instant},
 };
 
-struct Last(Mutex<Vec<u32>>, AtomicU64);
+struct Last(Mutex<Vec<u32>>, AtomicU64, AtomicBool);
 
 impl Screen for Last {
     fn show(&self, _: (u32, u32), pixels: Vec<u32>) -> Vec<u32> {
         let sum = pixels.iter().step_by(997).fold(0u64, |a, p| a.wrapping_mul(31).wrapping_add(*p as u64));
         self.1.store(sum, Ordering::Relaxed);
+        // For measuring the offset of the sound: a film that flashes.
+        let bright = pixels[pixels.len() / 2] & 0xFF > 128;
+        if self.2.swap(bright, Ordering::Relaxed) != bright && bright {
+            println!("flash {:.4}", std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs_f64());
+        }
         std::mem::replace(&mut self.0.lock().unwrap(), pixels)
     }
 }
@@ -55,7 +60,7 @@ fn main() {
     });
     let (tx, rx) = channel();
     let start = Instant::now();
-    let screen = Arc::new(Last(Mutex::default(), AtomicU64::new(0)));
+    let screen = Arc::new(Last(Mutex::default(), AtomicU64::new(0), AtomicBool::new(false)));
     let p = Player::new(fetch, false, screen.clone(), move || _ = tx.send(()));
     p.set_size(size);
     if seek > 0.0 {

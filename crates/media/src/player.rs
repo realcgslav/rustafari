@@ -29,6 +29,8 @@ const WAITING_BYTES: usize = 24 << 20;
 const CUSHION: Micros = 120_000;
 /// How early the sound has to be written to be heard in time.
 const LEAD: Micros = 100_000;
+/// How long the picture waits for the device before it starts without it.
+const PATIENCE: Duration = Duration::from_millis(400);
 /// After this long without playing, the decoder ends and gives its memory back.
 const REST: Duration = Duration::from_secs(8);
 /// What is fetched before anybody presses play.
@@ -132,7 +134,9 @@ struct State {
     /// Whether the decoder has been sent away until it is needed.
     asleep: bool,
     turn: u32,
+    /// The wanted size of the picture as the page shows it, and how many quarter turns make it so.
     size: (u32, u32),
+    quarters: u8,
     shots: VecDeque<Shot>,
     clips: VecDeque<Clip>,
     rate: u32,
@@ -147,6 +151,8 @@ struct State {
     idle: Instant,
 
     voice: Option<Arc<dyn Voice>>,
+    /// Since when the device is being opened. It may take a while, so another thread does it.
+    opening: Option<Instant>,
     /// The device can't be had, so the clock is the computer's.
     mute: bool,
     /// The time of the next sample for the device, and those times at the moments when the device was asked for its delay.
@@ -223,6 +229,12 @@ impl State {
         if let Some(to) = &mut self.asks {
             _ = a.send(to);
         }
+    }
+
+    /// The decoder makes pictures the way they are in the file.
+    fn ask_size(&self) -> Ask {
+        let (w, h) = self.size;
+        if self.quarters % 2 == 1 { Ask::Size(h, w) } else { Ask::Size(w, h) }
     }
 
     fn free(&mut self, slot: u32) {
@@ -339,6 +351,7 @@ impl Core {
             let video = tracks[0].as_ref();
             s.content = Some(Content { size: video.map_or((0, 0), Track::shown), video: video.is_some(), audio: tracks[1].is_some(), duration: demux.duration() });
             s.lanes = [0, 1].map(|i| Lane { on: chosen[i].is_some(), ..Lane::default() });
+            s.quarters = video.map_or(0, |t| t.turn % 4);
             s.rate = tracks[1].as_ref().map_or(0, |t| t.rate);
             s.buffered = demux.times(&progress.loaded().parts, progress.loaded().size);
         }
@@ -457,8 +470,7 @@ impl Core {
         }
         let pictures = Arc::new(d.pictures.try_clone()?);
         let mut s = self.lock();
-        let (w, h) = s.size;
-        Ask::Size(w, h).send(&mut to)?;
+        s.ask_size().send(&mut to)?;
         Ask::Flush { turn: s.turn, from: s.written }.send(&mut to)?;
         (s.asks, s.file) = (Some(to), Some(pictures));
         drop(s);
@@ -532,9 +544,25 @@ impl Core {
                 news = true;
             }
             let run = s.playing && s.primed && !s.ended;
-            if run && s.since.is_none() {
-                s = self.start(s);
-                drop(s);
+            let audible = s.volume > 0.0 && s.lanes[1].on && !s.mute && sound::allowed();
+            if run && audible && s.voice.is_none() && s.opening.is_none() && !s.clips.is_empty() {
+                s.opening = Some(Instant::now());
+                let (core, rate) = (Arc::downgrade(&self), s.rate);
+                _ = std::thread::Builder::new().stack_size(128 << 10).spawn(move || Core::open_voice(&core, rate));
+            }
+            let wait = s.opening.filter(|_| audible && s.voice.is_none()).map_or(Duration::ZERO, |o| PATIENCE.saturating_sub(o.elapsed()));
+            if run && s.since.is_none() && wait.is_zero() {
+                s.since = Some(Instant::now());
+                if let Some(v) = s.voice.clone() {
+                    // The first sample needs a moment to reach the ears, and the picture waits for it.
+                    if !s.synced {
+                        s.at -= LEAD / 2;
+                    }
+                    drop(s);
+                    v.pause(false);
+                } else {
+                    drop(s);
+                }
                 (self.news)();
                 s = self.lock();
                 continue;
@@ -562,10 +590,11 @@ impl Core {
                     s.free(late.slot);
                 }
                 let shot = s.shots.pop_front().unwrap();
-                let (file, turn) = (s.file.clone(), s.turn);
+                let (file, turn, quarters) = (s.file.clone(), s.turn, s.quarters);
                 drop(s);
                 if let Some(pixels) = file.filter(|_| shot.size.0 > 0).and_then(|f| fetch_pixels(&f, &shot, std::mem::take(&mut spare))) {
-                    spare = self.screen.show(shot.size, pixels);
+                    let (size, pixels) = turned(shot.size, pixels, quarters);
+                    spare = self.screen.show(size, pixels);
                 }
                 s = self.lock();
                 if s.turn == turn {
@@ -587,18 +616,19 @@ impl Core {
                         s.written = c.time + s.length(&c.data);
                         self.moved.notify_all();
                     }
-                    if s.volume > 0.0 && !s.mute && s.lanes[1].on && sound::allowed() && !s.clips.is_empty() {
-                        s = self.give_voice(s);
-                        continue;
-                    }
                 }
                 let end = s.content.as_ref().and_then(|c| c.duration);
                 let last = if s.lanes[1].on { s.written } else { 0 }.max(if s.lanes[0].on { s.lanes[0].sent } else { 0 });
-                if s.finished() && (now >= last || end.is_some_and(|e| now >= e)) {
+                // Damaged files may have pictures for times that never come.
+                let past = end.is_some_and(|e| now >= e && s.shots.front().is_none_or(|x| x.time > e) && s.lanes.iter().all(|l| !l.on || l.ended));
+                if past || s.finished() && now >= last {
                     s.stop();
                     // Now the length is known for sure. Files are often a little wrong about it, which nobody should notice.
                     let end = end.filter(|e| (e - last).abs() < 1_000_000).unwrap_or(last);
                     s.at = end;
+                    for x in std::mem::take(&mut s.shots) {
+                        s.free(x.slot);
+                    }
                     s.content.iter_mut().for_each(|c| c.duration = Some(end));
                     (s.ended, s.idle) = (true, Instant::now());
                     let voice = s.voice.take();
@@ -645,6 +675,7 @@ impl Core {
             // Until the next picture, or until something changes.
             let next = s.shots.front().filter(|_| s.since.is_some()).map(|x| Duration::from_micros(((x.time - now) as f64 / s.speed).max(0.0) as u64 + 100));
             let wait = match next {
+                None if !wait.is_zero() && run && s.since.is_none() => wait,
                 Some(d) => d.min(Duration::from_millis(250)),
                 None if s.since.is_some() => Duration::from_millis(50),
                 None if !s.asleep && s.primed => REST.saturating_sub(s.idle.elapsed()) + Duration::from_millis(10),
@@ -654,37 +685,18 @@ impl Core {
         }
     }
 
-    /// Starts the clock, with the sound if anybody is to hear it.
-    fn start<'a>(self: &'a Arc<Self>, mut s: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-        let audible = s.volume > 0.0 && s.lanes[1].on && !s.mute && sound::allowed();
-        s.since = Some(Instant::now());
-        if let Some(v) = s.voice.clone() {
-            s.synced = false;
-            drop(s);
-            v.pause(false);
-            return self.lock();
-        }
-        if audible {
-            // The first sample needs a moment to reach the ears, and the picture waits for it.
-            s.at -= LEAD / 2;
-            s = self.give_voice(s);
-        }
-        s
-    }
-
-    /// Opens the device in the middle of the film or at its start.
-    fn give_voice<'a>(self: &'a Arc<Self>, mut s: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-        let rate = s.rate;
-        drop(s);
-        let supply = Arc::new(Feeder(Arc::downgrade(self)));
-        let made = sound::open(rate, supply);
-        s = self.lock();
+    /// Opens the device, at the start of the film or in the middle.
+    fn open_voice(core: &Weak<Core>, rate: u32) {
+        let made = sound::open(rate, Arc::new(Feeder(core.clone())));
+        let Some(core) = core.upgrade() else { return made.iter().for_each(|v| v.close()) };
+        let mut s = core.lock();
+        s.opening = None;
         match made {
-            Ok(v) if s.rate == rate && !s.closed => {
-                // What would be too late by the time it is heard is left out.
-                let now = s.at + s.since.map_or(0, |t| (t.elapsed().as_micros() as f64 * s.speed) as Micros);
-                if s.clips.front().is_some_and(|c| c.time < now) {
-                    s.written = now + LEAD;
+            Ok(v) if s.rate == rate && !s.closed && s.voice.is_none() => {
+                let running = s.since.is_some();
+                if running {
+                    // What would be late by the time it is heard is left out.
+                    s.written = s.position() + LEAD;
                 } else if let Some(c) = s.clips.front() {
                     s.written = c.time;
                 }
@@ -692,18 +704,14 @@ impl Core {
                 s.marks.clear();
                 s.voice = Some(v.clone());
                 drop(s);
-                v.pause(false);
-                self.lock()
+                if running {
+                    v.pause(false);
+                }
             }
-            Ok(v) => {
-                v.close();
-                s
-            }
-            Err(_) => {
-                s.mute = true;
-                s
-            }
+            Ok(v) => v.close(),
+            Err(_) => s.mute = true,
         }
+        core.moved.notify_all();
     }
 }
 
@@ -720,6 +728,18 @@ fn fetch_pixels(file: &File, shot: &Shot, mut out: Vec<u32>) -> Option<Vec<u32>>
         at += len as u64;
     }
     Some(out)
+}
+
+/// Turns a picture clockwise. Phones record everything one way and leave a note about how they were held.
+fn turned((w, h): (u32, u32), from: Vec<u32>, quarters: u8) -> ((u32, u32), Vec<u32>) {
+    let (wide, tall) = (w as usize, h as usize);
+    let columns = |down: bool| (0..wide).flat_map(move |x| (0..tall).map(move |y| if down { (tall - 1 - y) * wide + x } else { y * wide + wide - 1 - x }));
+    match quarters {
+        1 => ((h, w), columns(true).map(|i| from[i]).collect()),
+        2 => ((w, h), from.into_iter().rev().collect()),
+        3 => ((h, w), columns(false).map(|i| from[i]).collect()),
+        _ => ((w, h), from),
+    }
 }
 
 fn listen(from: UnixStream, core: &Weak<Core>) {
@@ -844,6 +864,7 @@ impl Player {
             asleep: false,
             turn: 0,
             size: (0, 0),
+            quarters: 0,
             shots: VecDeque::new(),
             clips: VecDeque::new(),
             rate: 0,
@@ -854,6 +875,7 @@ impl Player {
             ended: false,
             idle: Instant::now(),
             voice: None,
+            opening: None,
             mute: false,
             written: 0,
             marks: VecDeque::new(),
@@ -939,7 +961,8 @@ impl Player {
         }
         let grown = size.0 > s.size.0 || size.1 > s.size.1;
         s.size = size;
-        s.say(Ask::Size(size.0, size.1));
+        let ask = s.ask_size();
+        s.say(ask);
         // A still picture is made again when it would be too small.
         if grown && s.since.is_none() && s.seek.is_none() && s.content.as_ref().is_some_and(|c| c.video) {
             s.seek = Some(s.at);
@@ -976,5 +999,33 @@ impl Drop for Player {
         voice.iter().for_each(|v| v.close());
         progress.iter().for_each(|p| p.close());
         self.0.moved.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_turn_clockwise() {
+        // 1 2 3
+        // 4 5 6
+        let p = || vec![1, 2, 3, 4, 5, 6];
+        assert_eq!(turned((3, 2), p(), 0), ((3, 2), p()));
+        assert_eq!(turned((3, 2), p(), 1), ((2, 3), vec![4, 1, 5, 2, 6, 3]));
+        assert_eq!(turned((3, 2), p(), 2), ((3, 2), vec![6, 5, 4, 3, 2, 1]));
+        assert_eq!(turned((3, 2), p(), 3), ((2, 3), vec![3, 6, 2, 5, 1, 4]));
+    }
+
+    #[test]
+    fn plain_samples_have_the_right_size() {
+        assert_eq!(plain(Pcm::U8, 1, &[128, 0]), [0.0, 0.0, -1.0, -1.0]);
+        assert_eq!(plain(Pcm::S16, 2, &[0, 64, 0, 192]), [0.5, -0.5]);
+        assert_eq!(plain(Pcm::S24, 1, &[0, 0, 64]), [0.5, 0.5]);
+        assert_eq!(plain(Pcm::F32, 1, &f32::NAN.to_le_bytes()), [0.0, 0.0]);
+        // Values from the tables of ITU-T G.711.
+        assert_eq!(plain(Pcm::MuLaw, 1, &[0xFF, 0x00, 0x80]).iter().step_by(2).map(|v| v * 32768.0).collect::<Vec<_>>(), [0.0, -32124.0, 32124.0]);
+        assert_eq!(plain(Pcm::ALaw, 1, &[0xD5, 0x2A, 0xAA]).iter().step_by(2).map(|v| v * 32768.0).collect::<Vec<_>>(), [8.0, -32256.0, 32256.0]);
+        assert!(plain(Pcm::S16, 2, &[1, 2, 3]).is_empty());
     }
 }

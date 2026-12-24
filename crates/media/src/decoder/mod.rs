@@ -60,6 +60,8 @@ impl Decoder {
     pub fn start() -> io::Result<Decoder> {
         let (ours, theirs) = UnixStream::pair()?;
         let pictures = memory()?;
+        // It takes no memory until something is written.
+        pictures.set_len(SLOT * SLOTS as u64)?;
         // The file this process was started from, even if a newer version has replaced it since.
         let mut c = match PROGRAM.get() {
             Some((path, args)) => {
@@ -75,8 +77,10 @@ impl Decoder {
         };
         let quiet = std::env::var_os("RUSTAFARI_TRACE").is_none();
         // Nothing about the user, not even the environment, goes into the sandbox.
-        c.env_clear().envs(std::env::vars_os().filter(|v| v.0 == "LD_LIBRARY_PATH" || v.0 == "RUSTAFARI_DECODER"));
+        c.env_clear().envs(std::env::vars_os().filter(|v| v.0 == "LD_LIBRARY_PATH"));
         let mut child = c.stdin(OwnedFd::from(theirs)).stdout(pictures.try_clone()?).stderr(if quiet { Stdio::null() } else { Stdio::inherit() }).spawn()?;
+        // It holds the other end of the socket, and only when that is closed do we notice a program that didn't start.
+        drop(c);
         ours.set_read_timeout(Some(Duration::from_secs(10)))?;
         // It greets us once its libraries are loaded and its sandbox is closed.
         let hello = Answer::read(&mut &ours);
@@ -105,5 +109,8 @@ static KNOWN: OnceLock<u32> = OnceLock::new();
 
 /// Whether the system can decode this. The first question may start a decoder, later ones cost nothing.
 pub fn supported(codec: Codec) -> bool {
-    matches!(codec, Codec::Pcm(_)) || KNOWN.get().copied().unwrap_or_else(|| Decoder::start().map_or(0, |d| d.codecs)) >> wire::number(codec) & 1 == 1
+    matches!(codec, Codec::Pcm(_)) || KNOWN.get().copied().unwrap_or_else(|| {
+        let codecs = Decoder::start().map_or(0, |d| d.codecs);
+        *KNOWN.get_or_init(|| codecs)
+    }) >> wire::number(codec) & 1 == 1
 }

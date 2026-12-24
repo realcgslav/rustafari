@@ -29,9 +29,6 @@ unsafe impl Send for Mapped {}
 
 impl Mapped {
     pub fn new(file: &File, from: u64, len: usize) -> io::Result<Mapped> {
-        if file.metadata()?.len() < from + len as u64 {
-            file.set_len(from + len as u64)?;
-        }
         // SAFETY: a new mapping doesn't touch existing memory. 3 is reading and writing, 1 is sharing.
         let at = unsafe { mmap(null_mut(), len, 3, 1, file.as_raw_fd(), from as i64) };
         if at as isize == -1 { Err(io::Error::last_os_error()) } else { Ok(Mapped { at: at.cast(), len }) }
@@ -80,9 +77,9 @@ mod calls {
     pub const CLONE: u32 = 56;
     pub const PRCTL: u32 = 157;
     /// read write close poll fstat lseek munmap brk rt_sigaction rt_sigprocmask rt_sigreturn pread pwrite readv writev sched_yield
-    /// mremap madvise nanosleep getpid sendto recvfrom sendmsg recvmsg shutdown exit ftruncate gettimeofday sigaltstack gettid
+    /// mremap madvise nanosleep getpid sendto recvfrom sendmsg recvmsg shutdown exit gettimeofday sigaltstack gettid
     /// futex sched_getaffinity clock_gettime clock_nanosleep exit_group set_robust_list getrandom membarrier rseq
-    pub const FREE: &[u32] = &[0, 1, 3, 7, 5, 8, 11, 12, 13, 14, 15, 17, 18, 19, 20, 24, 25, 28, 35, 39, 44, 45, 46, 47, 48, 60, 77, 96, 131, 186, 202, 204, 228, 230, 231, 273, 318, 324, 334];
+    pub const FREE: &[u32] = &[0, 1, 3, 7, 5, 8, 11, 12, 13, 14, 15, 17, 18, 19, 20, 24, 25, 28, 35, 39, 44, 45, 46, 47, 48, 60, 96, 131, 186, 202, 204, 228, 230, 231, 273, 318, 324, 334];
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -94,7 +91,7 @@ mod calls {
     pub const CLONE: u32 = 220;
     pub const PRCTL: u32 = 167;
     /// The same calls as on x86-64.
-    pub const FREE: &[u32] = &[63, 64, 57, 73, 80, 62, 215, 214, 134, 135, 139, 67, 68, 65, 66, 124, 216, 233, 101, 172, 206, 207, 211, 212, 210, 93, 46, 169, 132, 178, 98, 123, 113, 115, 94, 99, 278, 283, 293];
+    pub const FREE: &[u32] = &[63, 64, 57, 73, 80, 62, 215, 214, 134, 135, 139, 67, 68, 65, 66, 124, 216, 233, 101, 172, 206, 207, 211, 212, 210, 93, 169, 132, 178, 98, 123, 113, 115, 94, 99, 278, 283, 293];
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -153,5 +150,34 @@ pub fn close(room: u64) -> bool {
         }
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         false
+    }
+}
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    const INSIDE: &str = "RUSTAFARI_INSIDE";
+
+    /// The walls can't be taken down again, so they are tried in a process of their own.
+    #[test]
+    fn nothing_outside_can_be_touched() {
+        if std::env::var_os(INSIDE).is_none() {
+            let me = std::env::current_exe().unwrap();
+            let out = Command::new(me).args(["--exact", "decoder::sandbox::tests::nothing_outside_can_be_touched", "--nocapture"]).env(INSIDE, "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        assert!(close(1 << 30));
+        assert!(File::open("/etc/passwd").is_err());
+        assert!(File::create("/tmp/rustafari-escape").is_err());
+        assert!(std::net::TcpStream::connect(("127.0.0.1", 1)).is_err_and(|e| e.raw_os_error() == Some(1)));
+        assert!(std::os::unix::net::UnixStream::pair().is_err());
+        assert!(Command::new("/bin/true").spawn().is_err());
+        // SAFETY: asks for memory with a wish that has to be refused.
+        assert_eq!(unsafe { mmap(null_mut(), 4096, 7, 0x22, -1, 0) } as isize, -1);
+        // Work goes on.
+        assert_eq!(std::thread::spawn(|| vec![1u8; 5 << 20].len()).join().unwrap(), 5 << 20);
     }
 }
