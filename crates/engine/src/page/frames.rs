@@ -629,6 +629,11 @@ impl Nook {
                 up.poke(|p| p.note(Note::Resource { node: *n, ok: true }));
             }
         }
+        // Strona daleko od okna ma już za sobą `load`, więc jej układ do niczego się teraz nie przyda.
+        if self.told.get() && !near && self.awake.get() && wait.flatten().is_none_or(|w| w > SLICE) {
+            self.awake.set(false);
+            self.with(Page::sleep);
+        }
         [wait.flatten(), due.map(|t| t.saturating_duration_since(Instant::now()))].into_iter().flatten().min()
     }
 
