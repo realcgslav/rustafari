@@ -210,12 +210,12 @@ mod tests {
             "<!doctype html><style>div, td { border: 1px solid; background: #eee } .r { color: red } .g { background: #0a0 } .b { border-color: blue } .n { background: none } .s { box-shadow: 0 0 5px } .w { width: 90px }
                 #f::first-line { color: green } .r #i { color: blue } .r path { fill: red }</style>
                 <div id=a>some <a href=x>link</a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
-                <div id=v><svg width=20 height=20 id=z><path fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>",
+                <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>",
             &loader,
         );
         p.run(SIZE, &fonts, &loader);
         let mut kept = 0;
-        for id in ["a", "i", "l", "t", "r", "f", "v", "z", "document.body"] {
+        for id in ["a", "i", "l", "t", "r", "f", "o", "v", "z", "document.body"] {
             for class in ["r", "g", "b", "r g b", "n", "n r", "s", "s r", "w", ""] {
                 p.eval(&format!("{id}.className = '{class}'")).unwrap();
                 let before = p.view.as_ref().unwrap().1.items.as_ptr();

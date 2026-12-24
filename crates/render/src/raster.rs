@@ -1906,7 +1906,9 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let (key, mut found) = (Key::new(list, &view), last.is_some().then(Vec::new));
     let mut now = match last {
         Some(mut last) if key.is_some() && last.key == key => {
-            // Ruszyły się tylko grupy, więc reszta poleceń zostaje z poprzedniej klatki.
+            // Only marked parts changed, so the other commands stay from the previous frame.
+            // A drawing replaced by `List::redraw` belongs to nobody but this memory.
+            glyphs.scenes.retain(|d| Rc::strong_count(&d.scene) > 1);
             let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All, room: room(area), probe: false };
             let mut shift = 0;
             for (items, range) in &mut last.groups {

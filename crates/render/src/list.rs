@@ -497,6 +497,20 @@ impl List {
         true
     }
 
+    /// Puts a new drawing of the same size in place of the old one.
+    pub fn redraw(&mut self, old: &Rc<crate::Scene>, new: &Rc<crate::Scene>) {
+        self.stamp += 1;
+        for (at, item) in self.items.iter_mut().enumerate() {
+            if let Draw::Image { picture: Picture::Scene(s), .. } = &mut item.draw
+                && Rc::ptr_eq(s, old)
+            {
+                *s = new.clone();
+                self.touched.retain(|t| t.0 != at);
+                self.touched.push((at, self.stamp));
+            }
+        }
+    }
+
     /// Whether the change of one box is only in the colours of its marked items.
     fn only_ink(&self, tree: &Tree, id: Id, old: &Rc<Style>) -> bool {
         let b = &tree.boxes[id];
@@ -504,7 +518,7 @@ impl List {
         // Styles of a first line live outside the boxes, and a part with visible colour may have no item yet.
         let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
         let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
-        let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.kind != Kind::Replaced && b.marker.is_none();
+        let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.marker.is_none();
         let ok = plain && tree.leads.is_empty() && self.canvas != Some(id) && !new.border_collapse && old.same_but_colors(new);
         ok && !border() && !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
     }

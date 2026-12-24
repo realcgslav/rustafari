@@ -741,7 +741,9 @@ impl Page {
                 let changes = rf_layout::restyle(&mut tree, &mut u, &restyled);
                 stale.extend(changes.into_iter().filter_map(|c| if let Change::Layout(n) = c { Some(n) } else { None }));
             }
-            if !stale.is_empty() || !kept.as_mut().is_some_and(|l| l.recolor(&tree, &u.painted)) {
+            // Any other picture may have changed without a trace in the style.
+            let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
+            if !stale.is_empty() || !u.painted.iter().all(drawn) || !kept.as_mut().is_some_and(|l| l.recolor(&tree, &u.painted)) {
                 kept = None;
             }
             stale.sort_by_key(|n| n.index());
@@ -784,8 +786,11 @@ impl Page {
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
                 let changed = above.contains(&n) || touched.contains(&n) || doc.flat_ancestors(n).any(|p| touched.contains(&p));
                 if changed || drawings.get(&n).is_none_or(|d| d.1 != size || !Rc::ptr_eq(&d.2, &b.style)) {
-                    kept = None;
-                    drawings.insert(n, (Rc::new(svg.scene(n, &b.style, size)), size, b.style.clone()));
+                    let new = Rc::new(svg.scene(n, &b.style, size));
+                    match (drawings.insert(n, (new.clone(), size, b.style.clone())), &mut kept) {
+                        (Some(old), Some(list)) if old.1 == size => list.redraw(&old.0, &new),
+                        _ => kept = None,
+                    }
                 }
             }
         }
