@@ -1,6 +1,7 @@
 //! Rysowanie na procesorze. Lista zamienia się w polecenia w pikselach ekranu, a pasy obrazu powstają równolegle.
 
 use crate::{
+    Images,
     damage::{self, Key, Last, Patch},
     effect::{self, Edge, Effect, Flat, Mix, Ready},
     list::{Draw, IDENTITY, List, Matrix, Tiling, matrix, mul},
@@ -17,7 +18,7 @@ use surface::Stamp;
 
 use rf_css::{
     Color, Len,
-    style::{Blend, BorderStyle, Composite, Gradient, GradientKind, LineCap, LineJoin, LineStyle, RadialSize},
+    style::{Blend, BorderStyle, Composite, Gradient, GradientKind, Image, LineCap, LineJoin, LineStyle, RadialSize},
 };
 use rf_layout::{Frag, Id, Tree, Turn, backwards, clusters, x_at};
 use rf_text::{Bitmap, Fonts, Run};
@@ -421,7 +422,8 @@ impl Ramp {
         pos[n - 1].get_or_insert(1.0);
         let mut max = f32::MIN;
         for p in pos.iter_mut().flatten() {
-            max = max.max(*p);
+            // Położenie z dzielenia przez zero jest po prostu bardzo daleko.
+            max = max.max(p.clamp(-1e6, 1e6));
             *p = max;
         }
         let mut i = 0;
@@ -659,8 +661,8 @@ impl Lower<'_> {
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture });
                             }
                         }
-                        Picture::Scene(s) if s.overflow || visible => {
-                            let mut ops = self.picture(s, size, &tile, tiling, if s.overflow { &clip } else { &area });
+                        Picture::Scene(s) if s.overflow && !area.is_empty() || visible => {
+                            let mut ops = self.picture(s, size, &tile, tiling, &area);
                             for op in &mut ops {
                                 op.rounded = rounded.clone();
                                 op.rounded.extend(Some(shape).filter(Shape::rounded));
@@ -691,7 +693,8 @@ impl Lower<'_> {
                 }
                 Draw::Text { owner, line, frag, color, dx, dy, blur } => {
                     let turn = self.tree.turn(*owner);
-                    let l = &self.tree.boxes[*owner].lines[*line as usize];
+                    let row = (*owner, *line as usize);
+                    let l = &self.tree.boxes[*owner].lines[row.1];
                     let Frag::Text { owner, x, y, w, runs } = &l.frags[*frag as usize] else { continue };
                     if (*dx, *dy) == (0.0, 0.0) {
                         for (rect, color) in self.marked(*owner, *w, runs) {
@@ -699,7 +702,7 @@ impl Lower<'_> {
                             add(s.rect, OpKind::Fill(s, pack(color)));
                         }
                     }
-                    let size = self.tree.boxes[*owner].style.font_size;
+                    let size = self.tree.text_style(row, *owner).font_size;
                     let sigma = (blur * m[0] / 2.0).min(FAINT);
                     let far = [(sigma * 3.0).ceil(); 4];
                     let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), turn, size, *color, m, &clip.grow(far)) else { continue };
@@ -727,7 +730,7 @@ impl Lower<'_> {
                             s.rect.x0 = s.rect.x0.min(clip.x1 - thick);
                             s.rect.x1 = s.rect.x0 + thick;
                         }
-                        add(s.rect, OpKind::Fill(s, pack(self.tree.boxes[*id].style.color)));
+                        add(s.rect, OpKind::Fill(s, { let st = &self.tree.boxes[*id].style; pack(st.rare.caret_color.resolve(st.color)) }));
                     }
                 }
                 Draw::Path { path, color, width } => {
@@ -736,7 +739,7 @@ impl Lower<'_> {
                     add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
                 }
                 Draw::Line { owner, line, frag, span, whole, y, thick, style, color, down, skip, exact, cast } => {
-                    let Frag::Text { x, y: base, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
+                    let Frag::Text { owner: text, x, y: base, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
                     // Linię liczymy w pikselach, ale przed obrotem wiersza, a na końcu przenosi ją na ekran `to`.
                     let sigma = (cast.blur * m[0] / 2.0).min(FAINT);
                     let far = [(sigma * 3.0).ceil(); 4];
@@ -757,7 +760,7 @@ impl Lower<'_> {
                     let next = if *down < 0.0 { -thick - 1.0 } else { thick + 1.0 };
                     let mut spans = vec![(x0, x1)];
                     if *skip {
-                        let size = self.tree.boxes[*owner].style.font_size;
+                        let size = self.tree.text_style((*owner, *line as usize), *text).font_size;
                         let (a, b) = if *style == LineStyle::Wavy {
                             // Fala wychyla się o niecałe trzecie swojej wysokości sterującej.
                             let middle = top + thick / 2.0 + next;
@@ -846,7 +849,7 @@ impl Lower<'_> {
                     }
                 }
                 Draw::Layer { end, matrix, origin, fixed, fx, .. } => {
-                    let base = if *fixed { self.screen } else { *m };
+                    let base = if *fixed { moved(&self.screen, list.clips[item.clip as usize].total) } else { *m };
                     let full = mul(&base, &matrix.m);
                     let simple = matrix.flat() && full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[0] == full[3];
                     if fx.opacity <= 0.0 {
@@ -1288,13 +1291,13 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, room: f32, out: &mut Vec<Op>) {
                     add(place, kind);
                 }
             }
-            Node::Group { nodes: list, opacity, mask } => {
+            Node::Group { nodes: inner, opacity, mask } => {
                 let mut ops = Vec::new();
-                nodes(list, m, clip, room, &mut ops);
+                nodes(inner, m, clip, room, &mut ops);
                 let Some(bounds) = union(&ops) else { continue };
-                let mask = mask.as_ref().and_then(|(list, luminance)| {
+                let mask = mask.as_ref().and_then(|(shape, luminance)| {
                     let mut ops = Vec::new();
-                    nodes(list, m, clip, room, &mut ops);
+                    nodes(shape, m, clip, room, &mut ops);
                     (!covers(&ops, &bounds.and(clip))).then(|| Mask { layers: vec![(ops, Composite::Add, *luminance)] })
                 });
                 if *opacity >= 1.0 && mask.is_none() {
@@ -1331,6 +1334,32 @@ fn ready(effects: &[Effect], m: &Matrix, area: &Rect, room: f32) -> Vec<Ready> {
         Effect::Graph(p) => Ready::Graph(p.graph.clone(), p.images.iter().map(picture).collect(), *m),
     };
     effects.iter().map(one).collect()
+}
+
+/// Obraz rozciągnięty na `w` na `h` pikseli: wiersze pikseli, z których liczy się tylko alfa.
+pub(crate) fn stretched(image: &Image, picture: Images, (w, h): (usize, usize)) -> Option<Vec<u32>> {
+    let mut out = vec![0; w * h];
+    match image {
+        Image::Gradient(g) => {
+            let ramp = Ramp::new(g, Color::BLACK, w as f32, h as f32, 1.0);
+            out.iter_mut().enumerate().for_each(|(i, px)| *px = ramp.at((i % w) as f32 + 0.5, (i / w) as f32 + 0.5));
+        }
+        Image::Url(u) => match picture(u)? {
+            Picture::Photo(p) => {
+                let p = p.get(0);
+                let (pw, ph) = (p.w as usize, p.h as usize);
+                out.iter_mut().enumerate().for_each(|(i, px)| *px = p.data[(i / w * 2 + 1) * ph / (h * 2) * pw + (i % w * 2 + 1) * pw / (w * 2)]);
+            }
+            Picture::Scene(s) => {
+                let mut ops = Vec::new();
+                nodes(&s.nodes, &s.matrix(w as f32, h as f32), &Rect::new(0.0, 0.0, w as f32, h as f32), room((w * h) as f32), &mut ops);
+                paint(&ops, &[], 0, (0, 0), w, &mut out);
+            }
+            _ => return None,
+        },
+        _ => return None,
+    }
+    Some(out)
 }
 
 /// Zwykły obrys o ostrych złączach.
@@ -1558,7 +1587,17 @@ impl<'a> Canvas<'a> {
                         if exact {
                             return pixels.data[(y as u32).min(pixels.h - 1) as usize * pixels.w as usize + (x as u32).min(pixels.w - 1) as usize];
                         }
-                        sample(&pixels.data, pixels.w as i32, pixels.h as i32, x * kx, y * ky, true)
+                        let (mut x, mut y) = (x * kx, y * ky);
+                        if tiling.near {
+                            (x, y) = (x.floor() + 0.5, y.floor() + 0.5);
+                        }
+                        if let Some(p) = &tiling.part {
+                            let (w, h) = (pixels.w as f32, pixels.h as f32);
+                            // Wycinek cieńszy od piksela ma kolor ze swojego środka.
+                            let keep = |v: f32, a: f32, b: f32| if b - a > 1.0 { v.clamp(a + 0.5, b - 0.5) } else { (a + b) / 2.0 };
+                            (x, y) = (keep(x, p.x0 * w, p.x1 * w), keep(y, p.y0 * h, p.y1 * h));
+                        }
+                        sample(&pixels.data, pixels.w as i32, pixels.h as i32, x, y, true)
                     };
                     self.fill(op, shape, color, None);
                 }

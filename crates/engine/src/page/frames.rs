@@ -552,7 +552,7 @@ impl Nook {
         let fonts = up.as_ref().and_then(|n| n.peek(|p| p.fonts.as_ref().map(|f| Rc::new(f.for_page()))));
         let frames = Frames { me: self.me.clone(), cell: Weak::new(), root: None, origin, site: local.then(|| heir.site.clone()), base: local.then(|| heir.base.clone()), rules, within: self.within.clone(), grab: None, over: None };
         let scripted = read.trusted && rules.scripts && rf_script::preload(&read.html);
-        let mut page = Page::new(read.url, if scripted { Document::default() } else { rf_html::parse(&read.html) }, number());
+        let mut page = Page::new(read.url, if scripted { Document::default() } else { rf_html::page(&read.html, read.xml) }, number());
         (page.fonts, page.frames) = (fonts, Some(Box::new(frames)));
         let referrer = referrer(&heir.from, &page.url);
         self.shows.set(page.id);
@@ -566,7 +566,7 @@ impl Nook {
             nest.record(Past::Frame(self.me.clone(), old, made), &nest.home());
         }
         if scripted {
-            self.with(|p| p.start(&read.html, Live::new(&nest.loader, referrer, read.modified)));
+            self.with(|p| p.start(&read.html, read.xml, Live::new(&nest.loader, referrer, read.modified)));
         } else {
             if let Some(a) = nest.agent.get() {
                 a.switched(&(self.clone() as Rc<dyn Frame>));
@@ -596,8 +596,8 @@ impl Nook {
         if local && !self.lazy.get() {
             let wait = self.wait.take().unwrap();
             let read = match &wait.source {
-                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, modified: None },
-                _ => Read { url: about("blank"), html: String::new(), trusted: true, modified: None },
+                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, xml: false, modified: None },
+                _ => Read { url: about("blank"), html: String::new(), trusted: true, xml: false, modified: None },
             };
             self.install(read, wait);
         }

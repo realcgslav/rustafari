@@ -39,7 +39,7 @@ struct Reference {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Outcome {
     Pass,
-    /// Zgodne, ale oba obrazy są puste, więc niczego nie dowodzą.
+    /// Zgodne, ale oba obrazy są całe białe, więc niczego nie dowodzą.
     Blank,
     Fail,
     Panic,
@@ -175,7 +175,9 @@ fn check(port: u16, path: &str, refs: &[Reference], tools: &(Fonts, Loader), tur
     let ok = (wanted.is_empty() || wanted.iter().any(|r| r.0)) && results.iter().all(|r| r.1 || !r.0);
     match ok {
         false => Outcome::Fail,
-        true if test.iter().all(|p| *p == test[0]) => Outcome::Blank,
+        // Cała strona w kolorze innym niż tło okna to już namalowany wynik.
+        // Biała strona dowodzi czegoś tylko wtedy, gdy wzorzec jest pusty z założenia.
+        true if test.iter().all(|p| p & 0xFF_FFFF == 0xFF_FFFF) && !refs.iter().any(|r| r.same && r.href.ends_with("blank.html")) => Outcome::Blank,
         true => Outcome::Pass,
     }
 }
@@ -250,6 +252,8 @@ fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Option<
                 return None;
             }
         }
+        // Zdarzenie mogło zmienić stronę tuż przed zdjęciem klasy.
+        p.update(size, fonts, Some(loader));
         p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame, None);
         loader.cancel(*turn);
     }

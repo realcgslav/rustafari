@@ -12,7 +12,7 @@ use crate::{
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
 };
-use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::Content};
+use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}};
 use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::{Response, Url};
@@ -153,6 +153,8 @@ struct Read {
     html: String,
     /// Czy treść pochodzi z serwera, a nie z komunikatu o błędzie.
     trusted: bool,
+    /// Czy to XHTML, który czyta się jak XML.
+    xml: bool,
     modified: Option<String>,
 }
 
@@ -161,7 +163,9 @@ impl Read {
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
         match r {
             Ok(r) => {
-                let kind = r.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
+                // Plik z dysku nie ma nagłówków, więc o typie mówi rozszerzenie.
+                let xhtml = r.url.scheme == "file" && [".xht", ".xhtml"].iter().any(|e| r.url.path.ends_with(e));
+                let kind = r.header("content-type").unwrap_or(if xhtml { "application/xhtml+xml" } else { "text/html" }).to_ascii_lowercase();
                 let html = if kind.starts_with("image/") {
                     format!("<!doctype html><title>{0}</title><body style='margin:0;height:100vh;background:#0e0e0e;display:grid'><img src='{0}' style='margin:auto;max-width:100%;max-height:100vh'>", escape(&r.url.to_string()))
                 } else if kind.contains("html") || kind.contains("xml") {
@@ -169,9 +173,9 @@ impl Read {
                 } else {
                     format!("<!doctype html><pre style='white-space:pre-wrap'>{}", escape(&decode(&r, false)))
                 };
-                Read { url: r.url, html, trusted: true, modified }
+                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified }
             }
-            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, modified },
+            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified },
         }
     }
 }
@@ -188,14 +192,14 @@ impl Page {
     /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
     pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
         let Done::Document(r) = e.done else { return None };
-        let Read { url, html, trusted, modified } = Read::from(r, wanted);
+        let Read { url, html, trusted, xml, modified } = Read::from(r, wanted);
         if trusted && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
             page.rooted(loader);
-            page.start(&html, live::Live::new(loader, String::new(), modified));
+            page.start(&html, xml, live::Live::new(loader, String::new(), modified));
             return Some(page);
         }
-        let mut page = Page::new(url, rf_html::parse(&html), e.page);
+        let mut page = Page::new(url, rf_html::page(&html, xml), e.page);
         page.settle_in(loader);
         Some(page)
     }
@@ -591,6 +595,7 @@ impl Page {
                 self.show(n, fonts);
             }
             self.settle();
+            self.stale.clear();
             self.remark();
             self.updated();
             self.place_kids();
@@ -696,11 +701,19 @@ impl Page {
                 None
             })
         };
+        let outline = |n: Option<NodeId>, s: &Style, b: &rf_layout::Outlined| {
+            if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
+                natural(n, Some(u));
+            }
+            rf_render::outline(s, b, &image)
+        };
+        let (offsets, window) = (&self.offsets, self.scroll);
+        let scrolled = |n: Option<NodeId>| n.map_or(window, |n| offsets.get(&n).copied().unwrap_or_default());
         // Zmiana wewnątrz rysunku dotyczy tylko jego sceny, bo jego części nie mają pudełek.
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
         let restyled: Vec<NodeId> = self.restyle.iter().copied().filter(|&n| !drawn(n)).collect();
         let partial = old.map(|v| v.0).and_then(|mut tree| {
-            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural };
+            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural, outline: &outline };
             let mut stale = self.stale.clone();
             if !restyled.is_empty() {
                 let changes = rf_layout::restyle(&mut tree, &mut u, &restyled);
@@ -713,7 +726,7 @@ impl Page {
             stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
         });
         let partial_failed = partial.is_none();
-        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural));
+        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled));
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
         for _ in 0..4 {
             let found = tree.as_ref().map(rf_layout::containers).unwrap_or_default();
@@ -731,7 +744,7 @@ impl Page {
             });
             // Stary układ oddaje pamięć, zanim powstanie nowy.
             drop(tree.take());
-            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural);
+            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled);
         }
         // Wnętrza rysunków nie zapamiętujemy, bo zostają całe sceny.
         let known = cascade.known.take().unwrap_or_default();
@@ -874,17 +887,20 @@ impl Page {
 
     pub(crate) fn settle(&mut self) {
         let window = Rect::new(self.scroll.0, self.scroll.1, self.size.0, self.size.1);
-        if let Some((_, list)) = &mut self.view {
-            list.settle(&window);
+        if let Some((tree, list)) = &mut self.view
+            && list.settle(&window)
+        {
+            // Po przewinięciu element z miejscami zapasowymi może potrzebować innego. Liczy się wtedy cały układ, ale style zostają.
+            self.stale.extend(tree.boxes[tree.root].node);
         }
     }
 
     /// Suwaki okna: położenie w oknie strony dla osi poziomej i pionowej.
     pub(crate) fn bars(&self) -> [Option<Rect>; 2] {
-        if self.view.as_ref().is_some_and(|v| v.1.barless) {
-            return [None; 2];
+        let ([mut x, mut y], s) = (self.window_room(), self.size);
+        if self.view.as_ref().is_some_and(|(t, _)| t.boxes[t.root].style.rare.scrollbar_none) {
+            (x, y) = ((0.0, 0.0), (0.0, 0.0));
         }
-        let ([x, y], s) = (self.window_room(), self.size);
         let x = wide(x).then(|| thumb(self.scroll.0, s.0, x)).map(|(a, l)| Rect::new(a, s.1 - 8.0, l, 5.0));
         let y = wide(y).then(|| thumb(self.scroll.1, s.1, y)).map(|(a, l)| Rect::new(s.0 - 8.0, a, 5.0, l));
         [x, y]

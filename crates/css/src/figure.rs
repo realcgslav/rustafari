@@ -1,6 +1,7 @@
 //! Ścieżki z `clip-path`: `path()` z danymi SVG i `shape()` z długościami CSS. Obie mają tę samą postać, więc mieszają się ze sobą.
 
 use crate::{
+    computed::{len, number},
     style::position,
     values::{Cur, Len},
 };
@@ -93,6 +94,48 @@ pub fn data(steps: &[Step], (w, h): (f32, f32)) -> String {
     out
 }
 
+/// Zapis dla skryptów: `shape()` z długościami CSS albo `path()` z danymi SVG.
+pub(crate) fn css(steps: &[Step], css: bool, even_odd: bool) -> String {
+    let join = |v: &[Len]| v.iter().map(len).collect::<Vec<_>>().join(" ");
+    if !css {
+        let one = |s: &Step| {
+            let kind = if s.by { s.kind.to_ascii_lowercase() } else { s.kind } as char;
+            s.values.iter().fold(kind.to_string(), |out, v| out + " " + &number(v.resolve(0.0)))
+        };
+        return format!("path({}\"{}\")", if even_odd { "evenodd, " } else { "" }, steps.iter().map(one).collect::<Vec<_>>().join(" "));
+    }
+    let mut out = format!("shape({}from {}", if even_odd { "evenodd " } else { "" }, join(&steps[0].values));
+    for s in &steps[1..] {
+        let Some(&(name, _)) = KINDS.iter().find(|k| k.1 == match s.kind { b'Q' => b'C', b'T' => b'S', k => k }) else { continue };
+        out += &format!(", {name}");
+        if s.kind == b'Z' {
+            continue;
+        }
+        let (rest, end) = s.values.split_at(s.values.len() - if matches!(s.kind, b'H' | b'V') { 1 } else { 2 });
+        out += &format!(" {} {}", if s.by { "by" } else { "to" }, join(end));
+        if let [rx, ry, turn, large, sweep] = rest {
+            out += &format!(" of {}", if s.round || rx == ry { len(rx) } else { format!("{} {}", len(rx), len(ry)) });
+            out += if sweep.resolve(0.0) != 0.0 { " cw" } else { "" };
+            out += if large.resolve(0.0) != 0.0 { " large" } else { "" };
+            if turn.resolve(0.0) != 0.0 {
+                out += &format!(" rotate {}deg", number(turn.resolve(0.0)));
+            }
+            continue;
+        }
+        for (i, p) in rest.chunks_exact(2).enumerate() {
+            out += if i == 0 { " with " } else { " / " };
+            out += &join(p);
+            out += match s.from[i] {
+                From::Origin if s.by => " from origin",
+                From::Start if !s.by => " from start",
+                From::End => " from end",
+                _ => "",
+            };
+        }
+    }
+    out + ")"
+}
+
 /// Polecenia z danych SVG. `None`, gdy dane są niepoprawne.
 pub(crate) fn path(d: &str) -> Option<Rc<[Step]>> {
     let mut rest = d.trim_ascii_start();
@@ -122,7 +165,7 @@ pub(crate) fn path(d: &str) -> Option<Rc<[Step]>> {
         }
         let mut values = Vec::with_capacity(count);
         for i in 0..count {
-            let (v, tail) = number(rest, upper == b'A' && (i == 3 || i == 4))?;
+            let (v, tail) = value(rest, upper == b'A' && (i == 3 || i == 4))?;
             values.push(Len::px(v));
             rest = tail;
         }
@@ -133,7 +176,7 @@ pub(crate) fn path(d: &str) -> Option<Rc<[Step]>> {
 }
 
 /// Liczba z początku danych i reszta za nią. Flaga łuku to jedna cyfra, po której liczba może stać bez odstępu.
-fn number(s: &str, flag: bool) -> Option<(f32, &str)> {
+fn value(s: &str, flag: bool) -> Option<(f32, &str)> {
     let s = s.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
     let b = s.as_bytes();
     if flag {
@@ -165,8 +208,9 @@ pub(crate) fn shape(c: &mut Cur) -> Option<Rc<[Step]>> {
     [Some(Step::new(b'M', false, vec![x, y]))].into_iter().chain(steps).collect()
 }
 
+const KINDS: &[(&str, u8)] = &[("move", b'M'), ("line", b'L'), ("hline", b'H'), ("vline", b'V'), ("curve", b'C'), ("smooth", b'S'), ("arc", b'A'), ("close", b'Z')];
+
 fn step(c: &mut Cur) -> Option<Step> {
-    const KINDS: &[(&str, u8)] = &[("move", b'M'), ("line", b'L'), ("hline", b'H'), ("vline", b'V'), ("curve", b'C'), ("smooth", b'S'), ("arc", b'A'), ("close", b'Z')];
     let kind = c.one_of(KINDS)?;
     if kind == b'Z' {
         return Some(Step::new(kind, false, vec![]));

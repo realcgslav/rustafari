@@ -224,7 +224,7 @@ fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
     let agent = Agent::new(false);
     agent.attach(page.clone());
     let run = page.borrow().run.clone().unwrap();
-    run.open(html);
+    run.open(html, false);
     for _ in 0..2000 {
         let wait = run.work(Duration::from_millis(50));
         if run.wants_frame() {

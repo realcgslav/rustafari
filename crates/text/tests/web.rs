@@ -132,6 +132,35 @@ fn zerowy_rozmiar() {
     assert!(fonts.width("Mama", &Spec { size: 0.0, ..spec(&["Arial".into()]) }) < 0.1);
 }
 
+/// Font ikon, w którym ligatura leży tylko w funkcji `rlig`, tak jak w Material Icons.
+#[test]
+fn ligatury_obowiazkowe() {
+    let map = FontRef::from_index(TTF, 0).unwrap().charmap();
+    let (a, m) = (map.map('A'), map.map('M'));
+    let words: Vec<u16> = [
+        &[1, 0, 10, 30, 44][..],                                   // wersja, spisy: pisma, funkcje, reguły
+        &[1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0],            // `latn` z funkcją 0
+        &[1, 0x726C, 0x6967, 8, 0, 1, 0],                          // `rlig` z regułą 0
+        &[1, 4, 4, 0, 1, 8, 1, 8, 1, 14, 1, 1, a, 1, 4, m, 2, m], // A i M razem dają M
+    ]
+    .concat();
+    let gsub: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let mut font = TTF.to_vec();
+    let entry = 12 + font[12..].chunks(16).position(|t| &t[..4] == b"GSUB").unwrap() * 16;
+    let at = font.len() as u32;
+    font[entry + 8..entry + 12].copy_from_slice(&at.to_be_bytes());
+    font[entry + 12..entry + 16].copy_from_slice(&(gsub.len() as u32).to_be_bytes());
+    font.extend(gsub);
+
+    let fonts = Fonts::system().for_page();
+    let fam: Vec<Box<str>> = vec!["Strona".into()];
+    fonts.set_faces(vec![face("ikony")]);
+    fonts.shape("AM", &spec(&fam));
+    fonts.loaded("ikony", decode_font(&font));
+    let glyphs: Vec<u16> = fonts.shape("AM", &spec(&fam))[0].glyphs.iter().map(|g| g.id).collect();
+    assert_eq!(glyphs, [m]);
+}
+
 /// Zmienia losowe bajty i sprawdza, czy uszkodzony font nie wywraca programu.
 #[test]
 fn uszkodzone_fonty() {

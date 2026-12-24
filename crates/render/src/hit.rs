@@ -51,7 +51,7 @@ impl List {
                         Some(pieces) => pieces.iter().any(|p| part_of(b, p).holds(at)),
                         None => Rect::new(b.x, b.y, b.w, b.h).holds(at),
                     };
-                    if b.style.visible && b.style.pointer_events && inside() && self.uncovered(clip, p) {
+                    if b.seen() && b.style.pointer_events && inside() && self.uncovered(clip, p) {
                         best = Some(Hit { id: id as Id, lines: None, at, clip });
                     }
                 }
@@ -64,7 +64,10 @@ impl List {
                         Frag::Box { owner, x, y, w, h, .. } => Rect::new(*x, *y, *w, *h).holds(across).then_some(*owner),
                         Frag::Atomic(_) => None,
                     });
-                    let shown = |o: &Id| tree.boxes[*o].style.visible && tree.boxes[*o].style.pointer_events;
+                    // Kawałki w przyklejonym elemencie śródliniowym mają osobne wpisy, przesunięte razem z nim.
+                    let own = self.stuck.values().any(|c| *c == clip);
+                    let found = found.filter(|o| self.stuck.get(o).map_or(!own, |c| *c == clip));
+                    let shown = |o: &Id| tree.boxes[*o].seen() && tree.boxes[*o].style.pointer_events;
                     if let Some(owner) = found.filter(shown).last()
                         && self.uncovered(clip, p)
                     {
@@ -76,7 +79,8 @@ impl List {
                     if let Draw::Layer { matrix, fixed, .. } = &item.draw
                         && self.uncovered(item.clip, p)
                     {
-                        let base = if *fixed { screen } else { local(item.clip) };
+                        let t = self.clips[item.clip as usize].total;
+                        let base = if *fixed { (screen.0 - t.0, screen.1 - t.1) } else { local(item.clip) };
                         let inside = if *matrix == Plane::IDENTITY { Some(base) } else { matrix.invert().and_then(|m| m.apply(base)) };
                         best = inside.and_then(|q| self.hit_in(tree, i..end as usize, q, screen)).or(best);
                     }

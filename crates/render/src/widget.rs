@@ -20,6 +20,7 @@ fn round(rect: Rect, r: f32) -> Shape {
 impl Builder<'_> {
     /// Punktor listy, który zaczyna się w `x`, a tekst obok ma linię bazową `base`. Położenie liczy się przed obrotem wierszy.
     pub(crate) fn symbol(&mut self, k: ListStyle, (x, base): (f32, f32), turn: Turn, ascent: f32, clip: u32, s: &Style) {
+        let ink = s.rare.text_fill.map_or(s.color, |c| c.resolve(s.color));
         let size = symbol_size(k, s.font_size, ascent);
         if matches!(k, ListStyle::Open | ListStyle::Closed) {
             let at = |(u, v): (f32, f32)| turn.point((x + u * size, base - size + v * size));
@@ -32,17 +33,17 @@ impl Builder<'_> {
             path.move_to(at(corners[0]));
             corners[1..].iter().for_each(|&c| path.line_to(at(c)));
             path.close();
-            return self.push(clip, Draw::Path { path, color: s.color, width: 0.0 });
+            return self.push(clip, Draw::Path { path, color: ink, width: 0.0 });
         }
         let top = base - ascent + (1.5 * (ascent - (ascent * 2.0 / 3.0).floor())).floor();
         let rect = Rect::from(turn.rect((x, top, size, size)));
         match k {
-            ListStyle::Disc => self.push(clip, Draw::Fill(round(rect, size / 2.0), s.color)),
+            ListStyle::Disc => self.push(clip, Draw::Fill(round(rect, size / 2.0), ink)),
             ListStyle::Circle => {
                 let outer = round(rect, size / 2.0);
-                self.push(clip, Draw::Border { outer, widths: [1.0; 4], colors: [s.color; 4], styles: [BorderStyle::Solid; 4] });
+                self.push(clip, Draw::Border { outer, widths: [1.0; 4], colors: [ink; 4], styles: [BorderStyle::Solid; 4] });
             }
-            _ => self.push(clip, Draw::Fill(rect.into(), s.color)),
+            _ => self.push(clip, Draw::Fill(rect.into(), ink)),
         }
     }
 

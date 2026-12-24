@@ -1202,6 +1202,24 @@ fn typed(kind: &str, c: &mut Cur) -> Option<Typed> {
     })
 }
 
+/// Czy wartość pasuje do składni `syntax`.
+pub(crate) fn suits(syntax: &str, value: &str) -> bool {
+    syntax.split('|').any(|kind| {
+        let kind = kind.trim();
+        let (kind, sep) = match kind.strip_suffix('#') {
+            Some(k) => (k, true),
+            None => (kind.strip_suffix('+').unwrap_or(kind), false),
+        };
+        let mut c = Cur::new(value, Units { ..UNITS });
+        let one = |c: &mut Cur| match kind {
+            "<custom-ident>" => c.ident().is_some(),
+            k if k.starts_with('<') => typed(k, c).is_some(),
+            k => c.keyword(k),
+        };
+        kind == "*" || !c.done() && one(&mut c) && std::iter::from_fn(|| (!c.done()).then(|| (!sep || c.comma()) && one(&mut c))).all(|ok| ok)
+    })
+}
+
 /// Stan pośredni dwóch wartości zmiennej zgodnych ze składnią `syntax`.
 fn mix_text(syntax: &str, a: &str, b: &str, t: f32) -> Option<String> {
     let units = Units { ..UNITS };

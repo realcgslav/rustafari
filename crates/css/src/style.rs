@@ -1,10 +1,12 @@
 //! Właściwości CSS. Tekst deklaracji zamieniamy wprost na wartość końcową w `Style`.
 
 use crate::{
+    anchor,
     counter::Numbering,
     color::{self, Color, Method, Paint, Raw, Space},
     figure,
     font::{self, Feature, Tag},
+    gaps::{self, Beside, Cut, Inset, Run},
     mix::{Mix, Mixer},
     timing::{self, Easing},
     values::{Cur, Len, Units},
@@ -35,6 +37,7 @@ keywords! {
         None = "none", Contents = "contents", Block = "block", Inline = "inline", InlineBlock = "inline-block",
         FlowRoot = "flow-root", Flex = "flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
         GridLanes = "grid-lanes", InlineGridLanes = "inline-grid-lanes",
+        OldBox = "-webkit-box", InlineOldBox = "-webkit-inline-box",
         Table = "table", InlineTable = "inline-table", Row = "table-row", RowGroup = "table-row-group",
         HeaderGroup = "table-header-group", FooterGroup = "table-footer-group", Cell = "table-cell",
         Column = "table-column", ColumnGroup = "table-column-group", Caption = "table-caption", ListItem = "list-item",
@@ -47,6 +50,9 @@ keywords! {
     Position { Static = "static", Relative = "relative", Absolute = "absolute", Fixed = "fixed", Sticky = "sticky" }
     Float { None = "none", Left = "left", Right = "right" }
     Clear { None = "none", Left = "left", Right = "right", Both = "both" }
+    TextEdge { Text = "text", Ideographic = "ideographic", Ink = "ideographic-ink", Cap = "cap", Ex = "ex", Alphabetic = "alphabetic" }
+    TextTrim { None = "none", Start = "trim-start", End = "trim-end", Both = "trim-both" }
+    Continue { Normal = "normal", Collapse = "collapse", Discard = "discard", Legacy = "-webkit-legacy" }
     Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" }
     TextAlign { Start = "start", End = "end", Left = "left", Right = "right", Center = "center", Justify = "justify", WebkitCenter = "-webkit-center" }
     TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
@@ -71,8 +77,8 @@ keywords! {
         Normal = "normal", Auto = "auto", Stretch = "stretch", Start = "start", End = "end", Center = "center",
         FlexStart = "flex-start", FlexEnd = "flex-end", SelfStart = "self-start", SelfEnd = "self-end",
         Left = "left", Right = "right", Baseline = "baseline", LastBaseline = "-rf-last-baseline",
-        SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
-        Evenly = "space-evenly",
+        SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", SafeFlexStart = "-rf-safe-flex-start", SafeFlexEnd = "-rf-safe-flex-end", UnsafeCenter = "-rf-unsafe-center", UnsafeEnd = "-rf-unsafe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
+        Evenly = "space-evenly", AnchorCenter = "anchor-center",
     }
     // Linia pod, nad lub przez tekst.
     LineStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" }
@@ -96,7 +102,9 @@ keywords! {
         Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", Always = "always", All = "all",
         Column = "column", Page = "page", Left = "left", Right = "right", Recto = "recto", Verso = "verso",
     }
+    Rendering { Auto = "auto", Smooth = "smooth", Best = "high-quality", Crisp = "crisp-edges", Pixelated = "pixelated", Speed = "optimizespeed", Quality = "optimizequality", Contrast = "-webkit-optimize-contrast" }
     ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" }
+    Attach { Scroll = "scroll", Fixed = "fixed", Local = "local" }
     Repeat { Repeat = "repeat", No = "no-repeat", Space = "space", Round = "round" }
     Spread { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" }
     Blend {
@@ -105,12 +113,13 @@ keywords! {
         Difference = "difference", Exclusion = "exclusion", Hue = "hue", Saturation = "saturation", Color = "color",
         Luminosity = "luminosity", PlusLighter = "plus-lighter",
     }
-    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text" }
-    Scrollbar { Auto = "auto", Thin = "thin", None = "none" }
-    // Pudełka z `clip-path` i masek. Trzy ostatnie różnią się od pozostałych tylko w SVG.
+    // `Half` leży w połowie ramki i mają go tylko figury.
+    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text", Half = "half-border-box", Area = "border-area", AreaText = "border-area text" }
+    // Boxes of `clip-path` and masks. `Fill`, `Stroke` and `View` differ from the rest only in SVG, `Half` lies in the middle of the border.
     RefBox {
         Border = "border-box", Padding = "padding-box", Content = "content-box", Margin = "margin-box",
         Fill = "fill-box", Stroke = "stroke-box", View = "view-box",
+        Half = "half-border-box",
     }
     Cursor {
         Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Wait = "wait", Help = "help", Move = "move",
@@ -134,6 +143,32 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// Całe miejsce w kontenerze, razem z marginesami.
+    Stretch,
+    /// Tylko w `flex-basis`: rozmiar treści niezależnie od `width` i `height`.
+    Content,
+}
+
+/// `contain-intrinsic-width` i `-height`: rozmiar treści, której rozmiar odcięto.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Hint {
+    pub auto: bool,
+    pub size: Option<f32>,
+}
+
+/// Proporcje z `aspect-ratio`. Z `auto` pierwszeństwo mają naturalne proporcje obrazu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ratio {
+    pub size: (f32, f32),
+    pub auto: bool,
+}
+
+impl Ratio {
+    /// Szerokość podzielona przez wysokość. Zero po którejś stronie wyłącza proporcje.
+    pub fn value(self) -> Option<f32> {
+        let (w, h) = self.size;
+        Some(w / h).filter(|r| w > 0.0 && h > 0.0 && r.is_finite() && *r > 0.0)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -226,6 +261,14 @@ pub enum ClipPath {
     Shape(Option<Figure>, RefBox),
 }
 
+/// Kształt, który tekst omija wokół elementu pływającego.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Outside {
+    /// Figura i jej pudełko, gdzie `None` to pudełko z marginesami. Bez figury liczy się samo pudełko.
+    Shape(Option<Figure>, Option<BgBox>),
+    Image(Image),
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Figure {
     /// Odsunięcia od góry, prawej, dołu i lewej oraz promienie rogów od lewego górnego.
@@ -233,7 +276,8 @@ pub enum Figure {
     /// Promienie i środek. Koło ma `true` i liczy się z pierwszego promienia.
     Ellipse { circle: bool, rx: Radius, ry: Radius, at: (Len, Len) },
     Polygon { even_odd: bool, points: Rc<[(Len, Len)]> },
-    Path { even_odd: bool, steps: Rc<[figure::Step]> },
+    /// `path()`, a z `css` funkcja `shape()`.
+    Path { css: bool, even_odd: bool, steps: Rc<[figure::Step]> },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -312,12 +356,14 @@ pub struct Contain {
     pub paint: bool,
     pub size: bool,
     pub inline: bool,
+    /// Liczniki i cudzysłowy zmieniane w środku nie działają na zewnątrz.
+    pub style: bool,
     /// Treść pominięta przez `content-visibility: hidden`.
     pub skip: bool,
 }
 
 impl Contain {
-    pub const NONE: Contain = Contain { any: false, layout: false, paint: false, size: false, inline: false, skip: false };
+    pub const NONE: Contain = Contain { any: false, layout: false, paint: false, size: false, inline: false, style: false, skip: false };
 
     /// Obie izolacje naraz.
     pub fn with(self, o: Contain) -> Contain {
@@ -327,6 +373,7 @@ impl Contain {
             paint: self.paint || o.paint,
             size: self.size || o.size,
             inline: self.inline || o.inline,
+            style: self.style || o.style,
             skip: self.skip || o.skip,
         }
     }
@@ -515,6 +562,12 @@ macro_rules! properties {
                 $style { $($if: parent.$if.clone(),)* $($ef: $pass(&parent.$ef),)* ..$style::default() }
             }
 
+            /// Ten sam styl z wartościami, które się dziedziczą, wziętymi z `from`.
+            #[allow(unused_variables)]
+            fn inheriting(&self, from: &$style) -> $style {
+                $style { $($if: from.$if.clone(),)* $($ef: $pass(&from.$ef),)* ..self.clone() }
+            }
+
             fn copy(&mut self, name: &str, from: &$style) {
                 match name {
                     $($in => self.$if = from.$if.clone(),)*
@@ -614,7 +667,7 @@ properties! { Style, LONGHANDS
         min_height: Size = Size::Auto, "min-height";
         max_width: Size = Size::Auto, "max-width";
         max_height: Size = Size::Auto, "max-height";
-        aspect_ratio: Option<f32> = None, "aspect-ratio";
+        aspect_ratio: Option<Ratio> = None, "aspect-ratio";
         top: Size = Size::Auto, "top";
         right: Size = Size::Auto, "right";
         bottom: Size = Size::Auto, "bottom";
@@ -655,8 +708,8 @@ properties! { Style, LONGHANDS
         decoration_color: Paint = Paint::Current, "text-decoration-color";
         decoration_style: LineStyle = LineStyle::Solid, "text-decoration-style";
         decoration_thickness: Thickness = Thickness::Auto, "text-decoration-thickness";
-        ellipsis: bool = false, "text-overflow";
-        line_clamp: u32 = 0, "line-clamp";
+        /// Tekst na końcu wiersza, który nie mieści się w pudełku.
+        ellipsis: Option<Rc<str>> = None, "text-overflow";
         flex_direction: FlexDirection = FlexDirection::Row, "flex-direction";
         flex_wrap: FlexWrap = FlexWrap::Nowrap, "flex-wrap";
         flex_grow: f32 = 0.0, "flex-grow";
@@ -711,6 +764,8 @@ properties! { Style, LONGHANDS
         native: bool = false, "appearance";
     }
     extra {
+        // `visibility: collapse`: wiersz albo kolumna tabeli bez miejsca.
+        folded: bool = |v: &bool| *v;
         vars: Vars = Rc::clone;
         // Zmienne, które przez `@property` nie są dziedziczone.
         own_vars: Option<Vars> = |_| None;
@@ -728,6 +783,10 @@ properties! { Rare, RARE
         fill: Fill = Fill::Paint(Paint::Color(Color::BLACK)), "fill";
         fill_opacity: f32 = 1.0, "fill-opacity";
         fill_even_odd: bool = false, "fill-rule";
+        /// Do jakiej linii pisma nad i pod wierszem przycina `text-box-trim`. `None` to `auto`.
+        text_edge: Option<(TextEdge, TextEdge)> = None, "text-box-edge";
+        /// Tekst na końcu ostatniego widocznego wiersza.
+        block_ellipsis: Option<Rc<str>> = None, "block-ellipsis";
         clip_even_odd: bool = false, "clip-rule";
         /// Czy filtry SVG liczą na kolorach proporcjonalnych do światła, a nie na zapisanych w sRGB.
         filter_linear: bool = true, "color-interpolation-filters";
@@ -782,6 +841,8 @@ properties! { Rare, RARE
         text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
         emphasis: Emphasis = Emphasis::None, "text-emphasis-style";
         emphasis_color: Paint = Paint::Current, "text-emphasis-color";
+        caret_color: Paint = Paint::Current, "caret-color";
+        rendering: Rendering = Rendering::Auto, "image-rendering";
         /// Pod tekstem zamiast nad nim, a w kolumnie z lewej zamiast z prawej. `None` to `auto`, zależne od języka.
         emphasis_position: Option<(bool, bool)> = Some((false, false)), "text-emphasis-position";
         ruby_under: bool = false, "ruby-position";
@@ -796,7 +857,7 @@ properties! { Rare, RARE
         bg_clip: List<BgBox> = None, "background-clip";
         bg_origin: List<BgBox> = None, "background-origin";
         /// Czy warstwa tła stoi w miejscu przy przewijaniu strony.
-        bg_fixed: List<bool> = None, "background-attachment";
+        bg_attach: List<Attach> = None, "background-attachment";
         bg_blend: List<Blend> = None, "background-blend-mode";
         border_image: Option<Rc<BorderImage>> = None, "border-image";
         filter: List<Filter> = None, "filter";
@@ -804,9 +865,21 @@ properties! { Rare, RARE
         blend: Blend = Blend::Normal, "mix-blend-mode";
         isolate: bool = false, "isolation";
         clip_path: Option<Rc<ClipPath>> = None, "clip-path";
+        shape_outside: Option<Rc<Outside>> = None, "shape-outside";
+        shape_margin: Len = Len::ZERO, "shape-margin";
+        shape_threshold: f32 = 0.0, "shape-image-threshold";
+        scrollbar_none: bool = false, "scrollbar-width";
+        anchor_name: List<Rc<str>> = None, "anchor-name";
+        anchor_scope: Option<Rc<anchor::Reach>> = None, "anchor-scope";
+        position_anchor: anchor::Target = anchor::Target::Normal, "position-anchor";
+        position_area: Option<anchor::Area> = None, "position-area";
+        position_visibility: anchor::Visibility = anchor::Visibility::INITIAL, "position-visibility";
+        try_fallbacks: List<anchor::Try> = None, "position-try-fallbacks";
+        try_order: anchor::Order = anchor::Order::Normal, "position-try-order";
+        /// Gotowe style miejsc zapasowych. Wylicza je kaskada.
+        options: List<Rc<Style>> = None, "-rf-position-options";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
-        scrollbar: Scrollbar = Scrollbar::Auto, "scrollbar-width";
         // Położenie i promienie kształtów SVG. `None` zostawia wartość atrybutowi.
         svg_x: Option<Len> = None, "x";
         svg_y: Option<Len> = None, "y";
@@ -827,6 +900,8 @@ properties! { Rare, RARE
         /// `None` to `no-clip`.
         mask_clip: List<Option<RefBox>> = None, "mask-clip";
         mask_origin: List<RefBox> = None, "mask-origin";
+        // Punkt listy, którego `display` nie jest samym `list-item`.
+        item: bool = false, "display-item";
         mask_composite: List<Composite> = None, "mask-composite";
         /// Czy maskuje jasność, a nie alfa. `None` zostawia wybór źródłu maski.
         mask_mode: List<Option<bool>> = None, "mask-mode";
@@ -838,9 +913,27 @@ properties! { Rare, RARE
         /// Czy kolumny zapełniają się po kolei, zamiast wyrównywać wysokość.
         column_fill_auto: bool = false, "column-fill";
         column_span_all: bool = false, "column-span";
-        column_rule_width: f32 = 3.0, "column-rule-width";
-        column_rule_style: BorderStyle = BorderStyle::None, "column-rule-style";
-        column_rule_color: Paint = Paint::Current, "column-rule-color";
+        // Linie w odstępach. Brak listy to wartość początkowa: 3 px, `none` i kolor tekstu.
+        column_rule_width: List<Run<f32>> = None, "column-rule-width";
+        column_rule_style: List<Run<BorderStyle>> = None, "column-rule-style";
+        column_rule_color: List<Run<Paint>> = None, "column-rule-color";
+        column_rule_break: Cut = Cut::Normal, "column-rule-break";
+        column_rule_beside: Beside = Beside::Normal, "column-rule-visibility-items";
+        column_rule_cap_start: Inset = Some(Len::ZERO), "column-rule-inset-cap-start";
+        column_rule_cap_end: Inset = Some(Len::ZERO), "column-rule-inset-cap-end";
+        column_rule_junction_start: Inset = Some(Len::ZERO), "column-rule-inset-junction-start";
+        column_rule_junction_end: Inset = Some(Len::ZERO), "column-rule-inset-junction-end";
+        row_rule_width: List<Run<f32>> = None, "row-rule-width";
+        row_rule_style: List<Run<BorderStyle>> = None, "row-rule-style";
+        row_rule_color: List<Run<Paint>> = None, "row-rule-color";
+        row_rule_break: Cut = Cut::Normal, "row-rule-break";
+        row_rule_beside: Beside = Beside::Normal, "row-rule-visibility-items";
+        row_rule_cap_start: Inset = Some(Len::ZERO), "row-rule-inset-cap-start";
+        row_rule_cap_end: Inset = Some(Len::ZERO), "row-rule-inset-cap-end";
+        row_rule_junction_start: Inset = Some(Len::ZERO), "row-rule-inset-junction-start";
+        row_rule_junction_end: Inset = Some(Len::ZERO), "row-rule-inset-junction-end";
+        /// Czy linie między kolumnami leżą nad liniami między wierszami.
+        rule_overlap: bool = false, "rule-overlap";
         break_before: Break = Break::Auto, "break-before";
         break_after: Break = Break::Auto, "break-after";
         break_inside: Break = Break::Auto, "break-inside";
@@ -862,8 +955,20 @@ properties! { Rare, RARE
         /// To samo, ale na czas animacji właściwości, od których to zależy.
         lifted: (bool, bool) = (false, false), "lifted";
         contain: Contain = Contain::NONE, "contain";
+        /// Od którego pudełka i o ile dalej przycina `overflow: clip`.
+        clip_margin: (BgBox, f32) = (BgBox::Padding, 0.0), "overflow-clip-margin";
         /// Składniki `contain`, które wynikają z `content-visibility`.
         content_visibility: Contain = Contain::NONE, "content-visibility";
+        /// Ile wierszy zostawić (zero to bez ograniczenia) i czy uciąć treść, która nie mieści się w wysokości.
+        max_lines: (u32, bool) = (0, true), "max-lines";
+        carry: Continue = Continue::Normal, "continue";
+        text_trim: TextTrim = TextTrim::None, "text-box-trim";
+        box_vertical: bool = false, "box-orient";
+        box_flex: f32 = 0.0, "box-flex";
+        // Kontener ma dawne `-webkit-box`, więc jego elementy słuchają `-webkit-box-flex`.
+        old_box: bool = false, "old-box";
+        contain_width: Hint = Hint::default(), "contain-intrinsic-width";
+        contain_height: Hint = Hint::default(), "contain-intrinsic-height";
     }
     extra {
         // Przejścia i animacje. Element bez nich płaci za nie jednym wskaźnikiem.
@@ -902,7 +1007,7 @@ pub(crate) fn copy_moves(to: &mut Moves, from: &Moves, prefix: &str) {
 }
 
 /// Pola pomocnicze, które nie są właściwościami widocznymi dla strony.
-const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted"];
+const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted", "-rf-position-options", "old-box"];
 
 /// Właściwości, których według specyfikacji nie da się animować.
 const STILL: &[&str] = &["contain", "container-type", "container-name", "will-change", "direction", "writing-mode"];
@@ -929,6 +1034,11 @@ impl Rare {
 }
 
 impl Style {
+    /// Czy element jest punktem listy ze znacznikiem.
+    pub fn is_item(&self) -> bool {
+        self.display == Display::ListItem || self.rare.item
+    }
+
     fn moves(&mut self) -> &mut Moves {
         Rc::make_mut(Rc::make_mut(&mut self.rare).moves.get_or_insert_default())
     }
@@ -1044,17 +1154,18 @@ impl Style {
         let split = |s: &Style| {
             let r = &s.rare;
             let columns = (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto, r.column_span_all);
-            let rule = (r.column_rule_width, r.column_rule_style, r.column_rule_color.resolve(s.color));
-            (columns, rule, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain)
+            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain, r.max_lines, r.carry, (r.block_ellipsis.clone(), r.text_trim, r.text_edge))
         };
-        if !Rc::ptr_eq(&self.rare, &o.rare) && split(self) != split(o) || self.rare.column_rule_style != BorderStyle::None && self.color != o.color {
+        if !Rc::ptr_eq(&self.rare, &o.rare) && (split(self) != split(o) || !self.rare.same_rules(&o.rare)) || self.rare.ruled() && self.color != o.color {
             return false;
         }
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
+            let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), (r.position_anchor.clone(), r.item), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
+            let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
-            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text)
+            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
         };
         s == *o && rare(self) == rare(o)
     }
@@ -1074,9 +1185,34 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("padding", &["padding-top", "padding-right", "padding-bottom", "padding-left"]),
     ("inset", &["top", "right", "bottom", "left"]),
     ("overflow", &["overflow-x", "overflow-y"]),
+    ("line-clamp", &["max-lines", "continue", "block-ellipsis"]),
+    ("text-box", &["text-box-trim", "text-box-edge"]),
     ("gap", &["row-gap", "column-gap"]),
+    ("contain-intrinsic-size", &["contain-intrinsic-width", "contain-intrinsic-height"]),
     ("columns", &["column-width", "column-count", "column-height"]),
     ("column-rule", &["column-rule-width", "column-rule-style", "column-rule-color"]),
+    ("row-rule", &["row-rule-width", "row-rule-style", "row-rule-color"]),
+    ("rule", &["column-rule", "row-rule"]),
+    ("rule-width", &["column-rule-width", "row-rule-width"]),
+    ("rule-style", &["column-rule-style", "row-rule-style"]),
+    ("rule-color", &["column-rule-color", "row-rule-color"]),
+    ("rule-break", &["column-rule-break", "row-rule-break"]),
+    ("rule-visibility-items", &["column-rule-visibility-items", "row-rule-visibility-items"]),
+    ("rule-inset", &["column-rule-inset", "row-rule-inset"]),
+    ("rule-inset-start", &["column-rule-inset-start", "row-rule-inset-start"]),
+    ("rule-inset-end", &["column-rule-inset-end", "row-rule-inset-end"]),
+    ("rule-inset-cap", &["column-rule-inset-cap", "row-rule-inset-cap"]),
+    ("rule-inset-junction", &["column-rule-inset-junction", "row-rule-inset-junction"]),
+    ("column-rule-inset", &["column-rule-inset-cap", "column-rule-inset-junction"]),
+    ("column-rule-inset-cap", &["column-rule-inset-cap-start", "column-rule-inset-cap-end"]),
+    ("column-rule-inset-junction", &["column-rule-inset-junction-start", "column-rule-inset-junction-end"]),
+    ("column-rule-inset-start", &["column-rule-inset-cap-start", "column-rule-inset-junction-start"]),
+    ("column-rule-inset-end", &["column-rule-inset-cap-end", "column-rule-inset-junction-end"]),
+    ("row-rule-inset", &["row-rule-inset-cap", "row-rule-inset-junction"]),
+    ("row-rule-inset-cap", &["row-rule-inset-cap-start", "row-rule-inset-cap-end"]),
+    ("row-rule-inset-junction", &["row-rule-inset-junction-start", "row-rule-inset-junction-end"]),
+    ("row-rule-inset-start", &["row-rule-inset-cap-start", "row-rule-inset-junction-start"]),
+    ("row-rule-inset-end", &["row-rule-inset-cap-end", "row-rule-inset-junction-end"]),
     ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
     ("border-style", &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"]),
     ("border-color", &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
@@ -1107,6 +1243,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("place-content", &["align-content", "justify-content"]),
     ("place-items", &["align-items", "justify-items"]),
     ("place-self", &["align-self", "justify-self"]),
+    ("position-try", &["position-try-order", "position-try-fallbacks"]),
     ("grid-row", &["grid-row-start", "grid-row-end"]),
     ("grid-column", &["grid-column-start", "grid-column-end"]),
     ("grid-area", &["grid-row", "grid-column"]),
@@ -1139,6 +1276,8 @@ const ALIASES: &[(&str, &str)] = &[
 const SIZES: &[(&str, &str, &str)] = &[
     ("inline-size", "width", "height"),
     ("block-size", "height", "width"),
+    ("contain-intrinsic-inline-size", "contain-intrinsic-width", "contain-intrinsic-height"),
+    ("contain-intrinsic-block-size", "contain-intrinsic-height", "contain-intrinsic-width"),
     ("min-inline-size", "min-width", "min-height"),
     ("min-block-size", "min-height", "min-width"),
     ("max-inline-size", "max-width", "max-height"),
@@ -1287,6 +1426,9 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     if name == "-webkit-hyphens" {
         return None;
     }
+    if name == "-webkit-line-clamp" && let Ok(n) = value.trim().parse::<u32>() {
+        return apply(s, "line-clamp", &format!("{n} -webkit-legacy"), cx);
+    }
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     // Dawne `always` oznaczało podział tego, od czego wzięło nazwę.
     let value = match name {
@@ -1381,8 +1523,13 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 Some(())
             }) {}
             let (size, absolute) = font_size(c, cx.parent)?;
-            let lh = if c.delim('/') { line_height(c, size)? } else { LineHeight::Normal };
+            let em = if cx.step == Some(Step::Line) { s.font_size } else { size };
+            let lh = if c.delim('/') { line_height(c, em)? } else { LineHeight::Normal };
             let family = families(c)?;
+            if cx.step == Some(Step::Line) {
+                s.line_height = lh;
+                return Some(());
+            }
             // Reszta ustawień fontu wraca do wartości początkowych.
             let (initial, mut r) = (Rare::default(), (*s.rare).clone());
             expand("font", &mut |n| r.copy(n, &initial));
@@ -1398,6 +1545,12 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "line-height" => set!(line_height = line_height(c, s.font_size)),
         "letter-spacing" => set!(letter_spacing = spacing(c)),
         "word-spacing" => set!(word_spacing = spacing(c)),
+        // Nagłówek tabeli jest wyśrodkowany tylko wtedy, gdy nic nie ustawiło wyrównania wyżej.
+        "text-align" if c.keyword("-internal-th") => {
+            if s.text_align == TextAlign::Start {
+                s.text_align = TextAlign::Center;
+            }
+        }
         "text-align" => set!(text_align = kw!(TextAlign, c)),
         "text-transform" => set!(text_transform = kw!(TextTransform, c)),
         "text-indent" => set!(text_indent = c.len()),
@@ -1427,7 +1580,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         }
         "word-break" => set!(word_break = kw!(WordBreak, c)),
         "overflow-wrap" => set!(overflow_wrap = kw!(OverflowWrap, c)),
-        "visibility" => set!(visible = c.one_of(&[("visible", true), ("hidden", false), ("collapse", false)])),
+        "visibility" => set!(visible, folded = c.one_of(&[("visible", (true, false)), ("hidden", (false, false)), ("collapse", (false, true))])),
         "cursor" => {
             let last = c.split_commas().pop()?;
             *c = last;
@@ -1486,7 +1639,11 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             ])
         })),
         "display" => {
-            set!(display = c.attempt(two_word_display).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
+            let item = c.attempt(item_display);
+            if s.rare.item != item.is_some() {
+                Rc::make_mut(&mut s.rare).item = item.is_some();
+            }
+            set!(display = item.or_else(|| c.attempt(two_word_display)).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
         }
         "position" => set!(position = kw!(Position, c)),
         "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Float::Right } else { Float::Left }), ("inline-end", if s.rtl { Float::Left } else { Float::Right })]))),
@@ -1508,9 +1665,10 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 let ratio = c.attempt(|c| {
                     let w = c.number()?;
                     let h = if c.delim('/') { c.number()? } else { 1.0 };
-                    (w > 0.0 && h > 0.0).then(|| w / h)
+                    (w >= 0.0 && h >= 0.0).then_some((w, h))
                 });
-                (auto || ratio.is_some()).then_some(ratio)
+                let auto = auto || c.keyword("auto");
+                (auto || ratio.is_some()).then(|| ratio.map(|size| Ratio { size, auto }))
             })
         }
         "top" => set!(top = size(c)),
@@ -1608,8 +1766,42 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
             (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (l, col, st, th);
         }
-        "text-overflow" => set!(ellipsis = c.one_of(&[("clip", false), ("ellipsis", true)])),
-        "line-clamp" => set!(line_clamp = if c.keyword("none") { Some(0) } else { c.integer().map(|n| n.max(0) as u32) }),
+        "text-overflow" => set!(ellipsis = if c.keyword("clip") { Some(None) } else if c.keyword("ellipsis") { Some(Some("…".into())) } else { one_line(c).map(|t| Some(t.into())) }),
+        "text-box" => {
+            let (mut trim, mut edge) = (None, None);
+            if c.keyword("normal") {
+                (trim, edge) = (Some(TextTrim::None), Some(None));
+            }
+            while !c.done() {
+                if let Some(t) = trim.is_none().then(|| kw!(TextTrim, c)).flatten() {
+                    trim = Some(t);
+                } else {
+                    edge = Some(edge.is_none().then(|| text_edge(c))??);
+                }
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            (r.text_trim, r.text_edge) = (trim.unwrap_or(TextTrim::Both), edge.unwrap_or(None));
+        }
+        "line-clamp" => {
+            let (mut lines, mut mark, mut carry) = (None, None, Continue::Collapse);
+            if c.keyword("none") {
+                (lines, mark, carry) = (Some((0, true)), Some(None), Continue::Normal);
+            }
+            while !c.done() {
+                if c.keyword("-webkit-legacy") {
+                    carry = (carry == Continue::Collapse && c.done()).then_some(Continue::Legacy)?;
+                } else if let Some(m) = mark.is_none().then(|| c.attempt(block_ellipsis)).flatten() {
+                    mark = Some(m);
+                } else {
+                    lines = Some(lines.is_none().then(|| max_lines(c))??);
+                }
+            }
+            if carry != Continue::Normal && lines.is_none() && mark.is_none() {
+                return None;
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            (r.max_lines, r.carry, r.block_ellipsis) = (lines.unwrap_or((0, true)), carry, mark.unwrap_or_else(|| Some("…".into())));
+        }
         "flex-direction" => set!(flex_direction = kw!(FlexDirection, c)),
         "flex-wrap" => set!(flex_wrap = kw!(FlexWrap, c)),
         "flex-flow" => {
@@ -1641,7 +1833,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                     }
                     // `flex: 1` zeruje bazę, a `flex: auto` ustawia rozciąganie.
                     let (g, sh) = nums.unwrap_or((1.0, 1.0));
-                    Some((g, sh, basis.unwrap_or(Size::Len(Len::pct(0.0)))))
+                    Some((g, sh, basis.unwrap_or(Size::Len(Len::pct(-0.0)))))
                 }
             })
         }
@@ -1649,12 +1841,20 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "justify-content" => set!(justify_content = align(c)),
         "justify-items" => set!(justify_items = align(c)),
         "justify-self" => set!(justify_self = align(c)),
-        "align-content" => set!(align_content = align(c)),
-        "align-items" => set!(align_items = align(c)),
-        "align-self" => set!(align_self = align(c)),
-        "place-content" => set!(align_content, justify_content = pair(c, align)),
-        "place-items" => set!(align_items, justify_items = pair(c, align)),
-        "place-self" => set!(align_self, justify_self = pair(c, align)),
+        "align-content" => {
+            // Treść bloku, która się nie mieści, domyślnie zostaje przy początku, więc tylko tu `unsafe` coś zmienia.
+            let forced = c.clone().keyword("unsafe");
+            set!(align_content = align(c).map(|a| match a {
+                Align::Center if forced => Align::UnsafeCenter,
+                Align::End | Align::FlexEnd if forced => Align::UnsafeEnd,
+                a => a,
+            }))
+        }
+        "align-items" => set!(align_items = upright(c)),
+        "align-self" => set!(align_self = upright(c)),
+        "place-content" => set!(align_content, justify_content = both_aligns(c)),
+        "place-items" => set!(align_items, justify_items = both_aligns(c)),
+        "place-self" => set!(align_self, justify_self = both_aligns(c)),
         "row-gap" => set!(row_gap = gap(c)),
         "column-gap" => set!(column_gap = gap(c)),
         "gap" => set!(row_gap, column_gap = pair(c, gap)),
@@ -1757,7 +1957,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
     let alpha = |c: &mut Cur| c.channel(1.0).map(|o| o.clamp(0.0, 1.0));
     // Długości w SVG mogą nie mieć jednostki.
     let length = |c: &mut Cur| c.number().map(Len::px).or_else(|| c.len());
-    let boxes = |c: &mut Cur| kw!(RefBox, c).filter(|b| *b != RefBox::Margin);
+    let boxes = |c: &mut Cur| kw!(RefBox, c).filter(|b| !matches!(b, RefBox::Margin | RefBox::Half));
     if let Some(i) = font::VARIANTS.iter().position(|v| v.0 == name) {
         let v = list(font::variant(c, i)?);
         let r = Rc::make_mut(&mut s.rare);
@@ -1810,13 +2010,13 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             while !c.done() {
                 match c.ident()?.to_ascii_lowercase().as_str() {
                     "none" => continue,
-                    "strict" => (v.layout, v.paint, v.size) = (true, true, true),
-                    "content" => (v.layout, v.paint) = (true, true),
+                    "strict" => (v.layout, v.paint, v.style, v.size) = (true, true, true, true),
+                    "content" => (v.layout, v.paint, v.style) = (true, true, true),
                     "layout" => v.layout = true,
                     "paint" => v.paint = true,
                     "size" => v.size = true,
                     "inline-size" => v.inline = true,
-                    "style" => {}
+                    "style" => v.style = true,
                     _ => return None,
                 }
                 v.any = true;
@@ -1824,6 +2024,8 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             set!(contain = Some(v))
         }
         "text-emphasis-style" => set!(emphasis = emphasis(c)),
+        "image-rendering" => set!(rendering = kw!(Rendering, c)),
+        "caret-color" => set!(caret_color = color::parse(c).or_else(|| c.keyword("auto").then_some(Paint::Current))),
         "text-emphasis-color" => set!(emphasis_color = color::parse(c)),
         "text-emphasis" => {
             let (mut style, mut paint) = (None, None);
@@ -1978,9 +2180,9 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         }
         "background-size" => set!(bg_size = commas(c, bg_size)),
         "background-repeat" => set!(bg_repeat = commas(c, bg_repeat)),
-        "background-clip" => set!(bg_clip = commas(c, |c| kw!(BgBox, c))),
-        "background-origin" => set!(bg_origin = commas(c, |c| kw!(BgBox, c).filter(|b| *b != BgBox::Text))),
-        "background-attachment" => set!(bg_fixed = commas(c, attachment)),
+        "background-clip" => set!(bg_clip = commas(c, clip_box)),
+        "background-origin" => set!(bg_origin = commas(c, |c| layer_box(c).filter(|b| *b != BgBox::Text))),
+        "background-attachment" => set!(bg_attach = commas(c, |c| kw!(Attach, c))),
         "background-blend-mode" => set!(bg_blend = commas(c, |c| kw!(Blend, c))),
         "border-image" | "border-image-source" | "border-image-slice" | "border-image-width" | "border-image-outset" | "border-image-repeat" => {
             let v = border_image(s.rare.border_image.as_deref(), name, c)?;
@@ -1991,9 +2193,36 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mix-blend-mode" => set!(blend = kw!(Blend, c)),
         "isolation" => set!(isolate = c.one_of(&[("auto", false), ("isolate", true)])),
         "clip-path" => set!(clip_path = clip_path(c)),
+        "shape-outside" => set!(shape_outside = shape_outside(c)),
+        "scrollbar-width" => set!(scrollbar_none = c.one_of(&[("auto", false), ("thin", false), ("none", true)])),
+        "anchor-name" => set!(anchor_name = anchor::names(c)),
+        "anchor-scope" => set!(anchor_scope = anchor::reach(c)),
+        "position-anchor" => set!(position_anchor = anchor::target(c)),
+        "position-area" => set!(position_area = anchor::area(c)),
+        "position-visibility" => set!(position_visibility = anchor::visibility(c)),
+        "position-try-fallbacks" => set!(try_fallbacks = anchor::fallbacks(c)),
+        "position-try-order" => set!(try_order = anchor::order(c)),
+        "position-try" => {
+            let order = c.attempt(anchor::order).unwrap_or(anchor::Order::Normal);
+            let list = anchor::fallbacks(c)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.try_order, r.try_fallbacks) = (order, list);
+        }
+        "overflow-clip-margin" => {
+            let (mut which, mut by) = (None, None);
+            while !c.done() {
+                if which.is_none() && let Some(b) = figure_box(c).filter(|b| *b != BgBox::Half) {
+                    which = Some(b);
+                } else {
+                    by = Some(c.px().filter(|_| by.is_none())?);
+                }
+            }
+            set!(clip_margin = (which.is_some() || by.is_some()).then(|| (which.unwrap_or(BgBox::Padding), by.unwrap_or(0.0))))
+        }
+        "shape-margin" => set!(shape_margin = positive(c)),
+        "shape-image-threshold" => set!(shape_threshold = alpha(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
         "stop-opacity" => set!(stop_opacity = alpha(c)),
-        "scrollbar-width" => set!(scrollbar = kw!(Scrollbar, c)),
         "x" => set!(svg_x = c.len().map(Some)),
         "y" => set!(svg_y = c.len().map(Some)),
         "cx" => set!(svg_cx = c.len().map(Some)),
@@ -2067,23 +2296,29 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         }
         "column-fill" => set!(column_fill_auto = c.one_of(&[("balance", false), ("balance-all", false), ("auto", true)])),
         "column-span" => set!(column_span_all = c.one_of(&[("none", false), ("all", true)])),
-        "column-rule-width" => set!(column_rule_width = line_width(c)),
-        "column-rule-style" => set!(column_rule_style = kw!(BorderStyle, c)),
-        "column-rule-color" => set!(column_rule_color = color::parse(c)),
-        "column-rule" => {
-            let v = line(c)?;
-            let r = Rc::make_mut(&mut s.rare);
-            (r.column_rule_width, r.column_rule_style, r.column_rule_color) = v;
-        }
         "break-before" => set!(break_before = kw!(Break, c)),
         "break-after" => set!(break_after = kw!(Break, c)),
         "break-inside" => set!(break_inside = kw!(Break, c).filter(|b| matches!(b, Break::Auto | Break::Avoid | Break::AvoidPage | Break::AvoidColumn))),
         "box-decoration-break" => set!(decoration_clone = c.one_of(&[("slice", false), ("clone", true)])),
+        "contain-intrinsic-width" => set!(contain_width = hint(c)),
+        "contain-intrinsic-height" => set!(contain_height = hint(c)),
+        "contain-intrinsic-size" => {
+            let v = pair(c, hint)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.contain_width, r.contain_height) = v;
+        }
+        "text-box-trim" => set!(text_trim = kw!(TextTrim, c)),
+        "text-box-edge" => set!(text_edge = text_edge(c)),
+        "max-lines" => set!(max_lines = max_lines(c)),
+        "continue" => set!(carry = kw!(Continue, c)),
+        "block-ellipsis" => set!(block_ellipsis = block_ellipsis(c)),
+        "box-flex" => set!(box_flex = c.number().filter(|n| *n >= 0.0)),
+        "box-orient" => set!(box_vertical = c.one_of(&[("horizontal", false), ("inline-axis", false), ("vertical", true), ("block-axis", true)])),
         "content-visibility" => {
-            const HOLD: Contain = Contain { any: true, layout: true, paint: true, ..Contain::NONE };
+            const HOLD: Contain = Contain { any: true, layout: true, paint: true, style: true, ..Contain::NONE };
             set!(content_visibility = c.one_of(&[("visible", Contain::NONE), ("auto", HOLD), ("hidden", Contain { size: true, skip: true, ..HOLD })]))
         }
-        _ => return None,
+        _ => return gaps::set(&mut s.rare, name, c),
     }
     Some(())
 }
@@ -2173,7 +2408,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
                 rep = v;
             } else if let Some(v) = composite(c) {
                 com = v;
-            } else if let Some(v) = kw!(RefBox, c).filter(|b| *b != RefBox::Margin) {
+            } else if let Some(v) = kw!(RefBox, c).filter(|b| !matches!(b, RefBox::Margin | RefBox::Half)) {
                 boxes.push(v);
             } else if !open && c.keyword("no-clip") {
                 open = true;
@@ -2256,10 +2491,15 @@ fn positive_size(c: &mut Cur) -> Option<Size> {
         ("fit-content", Size::FitContent),
         ("-webkit-fit-content", Size::FitContent),
         ("-moz-fit-content", Size::FitContent),
-        ("stretch", Size::Len(Len::Linear { px: 0.0, pct: 1.0 })),
-        ("-webkit-fill-available", Size::Len(Len::Linear { px: 0.0, pct: 1.0 })),
+        ("stretch", Size::Stretch),
+        ("-webkit-fill-available", Size::Stretch),
     ])
     .or_else(|| positive(c).map(Size::Len))
+}
+
+fn hint(c: &mut Cur) -> Option<Hint> {
+    let auto = c.keyword("auto");
+    if c.keyword("none") { Some(Hint { auto, size: None }) } else { c.px().filter(|v| *v >= 0.0).map(|v| Hint { auto, size: Some(v) }) }
 }
 
 fn max_size(c: &mut Cur) -> Option<Size> {
@@ -2267,7 +2507,7 @@ fn max_size(c: &mut Cur) -> Option<Size> {
 }
 
 fn flex_basis(c: &mut Cur) -> Option<Size> {
-    if c.keyword("content") { Some(Size::MaxContent) } else { positive_size(c) }
+    if c.keyword("content") { Some(Size::Content) } else { positive_size(c) }
 }
 
 fn gap(c: &mut Cur) -> Option<Option<Len>> {
@@ -2278,14 +2518,14 @@ fn spacing(c: &mut Cur) -> Option<f32> {
     if c.keyword("normal") { Some(0.0) } else { c.px() }
 }
 
-fn line_width(c: &mut Cur) -> Option<f32> {
+pub(crate) fn line_width(c: &mut Cur) -> Option<f32> {
     let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).or_else(|| positive_px(c))?;
     // Cienkie linie nie znikają: Chrome zaokrągla w dół, ale nie poniżej piksela.
     Some(if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() })
 }
 
 /// Grubość, styl i kolor w dowolnej kolejności.
-fn line(c: &mut Cur) -> Option<(f32, BorderStyle, Paint)> {
+pub(crate) fn line(c: &mut Cur) -> Option<(f32, BorderStyle, Paint)> {
     let (mut w, mut st, mut col) = (None, None, None);
     while !c.done() {
         if w.is_none()
@@ -2488,8 +2728,9 @@ fn place(c: &mut Cur, max: usize) -> Option<(Len, Len)> {
 
 fn bg_size(c: &mut Cur) -> Option<BgSize> {
     c.one_of(&[("cover", BgSize::Cover), ("contain", BgSize::Contain)]).or_else(|| {
-        let w = size(c)?;
-        Some(BgSize::Size(w, size(c).unwrap_or(Size::Auto)))
+        let side = |c: &mut Cur| if c.keyword("auto") { Some(Size::Auto) } else { positive(c).map(Size::Len) };
+        let w = side(c)?;
+        Some(BgSize::Size(w, side(c).unwrap_or(Size::Auto)))
     })
 }
 
@@ -2500,19 +2741,15 @@ fn bg_repeat(c: &mut Cur) -> Option<(Repeat, Repeat)> {
     pair(c, |c| kw!(Repeat, c))
 }
 
-fn attachment(c: &mut Cur) -> Option<bool> {
-    c.one_of(&[("scroll", false), ("local", false), ("fixed", true)])
-}
-
 fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
     let (mut images, mut positions, mut sizes, mut repeats) = (vec![], vec![], vec![], vec![]);
-    let (mut color, mut origins, mut clips, mut fixed) = (Paint::Color(Color::TRANSPARENT), vec![], vec![], vec![]);
+    let (mut color, mut origins, mut clips, mut attached) = (Paint::Color(Color::TRANSPARENT), vec![], vec![], vec![]);
     let layers = c.split_commas();
     let last = layers.len() - 1;
     for (i, mut c) in layers.into_iter().enumerate() {
         let c = &mut c;
         let (mut img, mut pos, mut size, mut rep) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat));
-        let (mut boxes, mut still) = (vec![], false);
+        let (mut boxes, mut still) = (vec![], Attach::Scroll);
         if c.done() {
             return None;
         }
@@ -2521,9 +2758,9 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
                 img = v;
             } else if let Some(v) = bg_repeat(c) {
                 rep = v;
-            } else if let Some(v) = kw!(BgBox, c) {
+            } else if let Some(v) = clip_box(c) {
                 boxes.push(v);
-            } else if let Some(v) = attachment(c) {
+            } else if let Some(v) = kw!(Attach, c) {
                 still = v;
             } else if pos.is_none()
                 && let Some(v) = position(c)
@@ -2542,16 +2779,18 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
         positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
         sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
         repeats.push(rep);
-        fixed.push(still);
-        origins.push(boxes.first().copied().unwrap_or(BgBox::Padding));
+        attached.push(still);
+        origins.push(boxes.first().map_or(BgBox::Padding, |b| if matches!(b, BgBox::Area | BgBox::AreaText) { BgBox::Border } else { *b }));
         clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
     }
     s.bg_color = color;
     // Zwykłe `background: kolor` zostawia wspólny obiekt bez kopii.
     let any = images.iter().any(|i| *i != Image::None);
     let clips = if clips.iter().all(|c| *c == BgBox::Border) { None } else { list(clips) };
+    // Kolor bez obrazu też może przewijać się z treścią.
+    let attached = if attached.iter().any(|a| *a == Attach::Local || any && *a != Attach::Scroll) { list(attached) } else { None };
     let r = &s.rare;
-    if any || clips != r.bg_clip || [r.bg_image.is_some(), r.bg_position.is_some(), r.bg_size.is_some(), r.bg_repeat.is_some(), r.bg_origin.is_some(), r.bg_fixed.is_some()].contains(&true) {
+    if any || attached != r.bg_attach || clips != r.bg_clip || [r.bg_image.is_some(), r.bg_position.is_some(), r.bg_size.is_some(), r.bg_repeat.is_some(), r.bg_origin.is_some()].contains(&true) {
         let r = Rc::make_mut(&mut s.rare);
         r.bg_clip = clips;
         r.bg_image = if any { list(images) } else { None };
@@ -2559,7 +2798,7 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
         r.bg_size = if any { list(sizes) } else { None };
         r.bg_repeat = if any { list(repeats) } else { None };
         r.bg_origin = if any { list(origins) } else { None };
-        r.bg_fixed = if fixed.contains(&true) { list(fixed) } else { None };
+        r.bg_attach = attached;
     }
     Some(())
 }
@@ -2708,6 +2947,20 @@ fn clip_path(c: &mut Cur) -> Option<Option<Rc<ClipPath>>> {
     (figure.is_some() || area.is_some()).then(|| Some(Rc::new(ClipPath::Shape(figure, area.unwrap_or(RefBox::Border)))))
 }
 
+fn shape_outside(c: &mut Cur) -> Option<Option<Rc<Outside>>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    if let Some(i) = image(c) {
+        return Some(Some(Rc::new(Outside::Image(i))));
+    }
+    let area = |c: &mut Cur| figure_box(c).map(Some).or_else(|| c.keyword("margin-box").then_some(None));
+    let before = area(c);
+    let figure = c.attempt(figure);
+    let area = before.or_else(|| area(c));
+    (figure.is_some() || area.is_some()).then(|| Some(Rc::new(Outside::Shape(figure, area.flatten()))))
+}
+
 fn figure(c: &mut Cur) -> Option<Figure> {
     let (name, mut a) = c.function()?;
     let a = &mut a;
@@ -2762,14 +3015,33 @@ fn figure(c: &mut Cur) -> Option<Figure> {
             let points = a.split_commas().into_iter().map(|mut p| Some((p.len()?, p.len()?)).filter(|_| p.done())).collect::<Option<Vec<_>>>()?;
             return Some(Figure::Polygon { even_odd, points: points.into() });
         }
-        "path" => Figure::Path { even_odd: rule(a), steps: figure::path(&a.string()?)? },
+        "path" => Figure::Path { css: false, even_odd: rule(a), steps: figure::path(&a.string()?)? },
         "shape" => {
             let even_odd = a.one_of(&[("nonzero", false), ("evenodd", true)]).unwrap_or(false);
-            return Some(Figure::Path { even_odd, steps: figure::shape(a)? });
+            return Some(Figure::Path { css: true, even_odd, steps: figure::shape(a)? });
         }
         _ => return None,
     };
     a.done().then_some(figure)
+}
+
+/// Pudełko warstwy tła albo maski.
+fn layer_box(c: &mut Cur) -> Option<BgBox> {
+    c.attempt(|c| kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Half | BgBox::Area)))
+}
+
+/// `background-clip` zna też samą ramkę, osobno albo razem z tekstem.
+fn clip_box(c: &mut Cur) -> Option<BgBox> {
+    if c.keyword("border-area") {
+        return Some(if c.keyword("text") { BgBox::AreaText } else { BgBox::Area });
+    }
+    let own = layer_box(c)?;
+    Some(if own == BgBox::Text && c.keyword("border-area") { BgBox::AreaText } else { own })
+}
+
+/// Pudełko, od którego liczy się figura.
+fn figure_box(c: &mut Cur) -> Option<BgBox> {
+    kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Text | BgBox::Area))
 }
 
 /// Promienie rogów w składni `border-radius`.
@@ -2791,14 +3063,22 @@ fn image(c: &mut Cur) -> Option<Image> {
         let (name, mut a) = c.function()?;
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("-webkit-").unwrap_or(&name);
-        if name == "image-set" {
-            return image_set(a);
-        }
-        // `image(kolor)` to gradient z jednej barwy.
-        if name == "image" {
-            let color = color::parse(&mut a).filter(|_| a.done())?;
-            let stop = |at| (Some(color), Some(Len::pct(at)));
-            return Some(Image::Gradient(Rc::new(Gradient { kind: GradientKind::Linear(0.0), stops: vec![stop(0.0), stop(1.0)], repeating: false })));
+        let plain = |color: Paint| {
+            let stop = (Some(color), None);
+            Image::Gradient(Rc::new(Gradient { kind: GradientKind::Linear(180.0), stops: vec![stop.clone(), stop], repeating: false }))
+        };
+        match name {
+            "image-set" => return image_set(a),
+            // Jednolity kolor zachowuje się jak gradient: nie ma własnych rozmiarów.
+            "image" => return color::parse(&mut a).filter(|_| a.done()).map(plain),
+            "light-dark" => {
+                let mut two = a.split_commas().into_iter().map(|mut c| image(&mut c).filter(|_| c.done()));
+                let (light, dark) = (two.next()??, two.next()??);
+                let one = if a.units.dark { dark } else { light };
+                // `none` jest tu przezroczystym obrazem, a nie jego brakiem.
+                return two.next().is_none().then_some(if one == Image::None { plain(Paint::Color(Color::TRANSPARENT)) } else { one });
+            }
+            _ => {}
         }
         let (repeating, name) = name.strip_prefix("repeating-").map_or((false, name), |n| (true, n));
         gradient(name, repeating, &mut a).map(|g| Image::Gradient(Rc::new(g)))
@@ -2812,7 +3092,9 @@ fn image_set(mut a: Cur) -> Option<Image> {
         let img = if let Some(s) = a.string() { Image::Url(s.into()) } else { image(&mut a)? };
         let (mut density, mut known) = (1.0, true);
         while !a.done() {
+            let below = a.rest().starts_with('-');
             if let Some(d) = a.resolution() {
+                (!below).then_some(())?;
                 density = d;
             } else {
                 let (name, mut kind) = a.function()?;
@@ -2821,15 +3103,13 @@ fn image_set(mut a: Cur) -> Option<Image> {
                 known = crate::picture::TYPES.iter().any(|t| t.eq_ignore_ascii_case(&kind));
             }
         }
-        if density < 0.0 {
-            return None;
-        }
         let better = |old: f32| if old < 1.0 { density > old } else { (1.0..old).contains(&density) };
         if known && found.as_ref().is_none_or(|f| better(f.0)) {
             found = Some((density, img));
         }
     }
-    Some(found.map_or(Image::None, |f| f.1))
+    // Obraz bez ani jednego punktu na piksel jest nieskończenie duży, więc nic z niego nie widać.
+    Some(found.filter(|f| f.0 > 0.0).map_or(Image::None, |f| f.1))
 }
 
 fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
@@ -2977,12 +3257,60 @@ fn thickness(c: &mut Cur) -> Option<Thickness> {
     c.len().map(|l| Thickness::Px(l.resolve(em)))
 }
 
+impl Style {
+    /// Styl pierwszego wiersza bloku. Z `lead`, czyli stylu `::first-line`, bierze to, co się dziedziczy.
+    pub fn led(&self, lead: &Style) -> Style {
+        Style { rare: Rc::new(self.rare.inheriting(&lead.rare)), ..self.inheriting(lead) }
+    }
+
+    /// Dokłada tło, linie i położenie, które `::first-line` maluje jak element śródliniowy.
+    pub fn dress(&mut self, lead: &Style) {
+        if lead.bg_color != Style::default().bg_color || lead.rare.bg_image.is_some() {
+            self.bg_color = lead.bg_color;
+            let (to, from) = (Rc::make_mut(&mut self.rare), &lead.rare);
+            to.bg_image = from.bg_image.clone();
+            (to.bg_position, to.bg_size, to.bg_repeat, to.bg_clip, to.bg_origin) = (from.bg_position.clone(), from.bg_size.clone(), from.bg_repeat.clone(), from.bg_clip.clone(), from.bg_origin.clone());
+        }
+        if lead.decoration_line != 0 {
+            (self.decoration_line, self.decoration_color, self.decoration_style, self.decoration_thickness) = (lead.decoration_line, lead.decoration_color, lead.decoration_style, lead.decoration_thickness);
+        }
+        self.vertical_align = lead.vertical_align.clone();
+    }
+}
+
+impl Align {
+    /// Wyrównanie bez słowa `safe` i to, czy ono było.
+    pub fn unguarded(self) -> (Align, bool) {
+        match self {
+            Align::SafeCenter => (Align::Center, true),
+            Align::SafeEnd => (Align::End, true),
+            Align::UnsafeCenter => (Align::Center, false),
+            Align::UnsafeEnd => (Align::End, false),
+            Align::SafeFlexStart => (Align::FlexStart, true),
+            Align::SafeFlexEnd => (Align::FlexEnd, true),
+            a => (a, false),
+        }
+    }
+}
+
+/// Wyrównanie w poprzek wierszy. Nie zna `left` i `right`.
+fn upright(c: &mut Cur) -> Option<Align> {
+    align(c).filter(|a| !matches!(a, Align::Left | Align::Right))
+}
+
+fn both_aligns(c: &mut Cur) -> Option<(Align, Align)> {
+    let first = upright(c)?;
+    Some((first, align(c).unwrap_or(first)))
+}
+
 fn align(c: &mut Cur) -> Option<Align> {
     if c.keyword("safe") {
         // Element, który się nie mieści, wystaje za koniec, a nie przed początek.
         return Some(match kw!(Align, c)? {
             Align::Center => Align::SafeCenter,
-            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right => Align::SafeEnd,
+            Align::FlexStart => Align::SafeFlexStart,
+            Align::FlexEnd => Align::SafeFlexEnd,
+            Align::End | Align::SelfEnd | Align::Right => Align::SafeEnd,
             a => a,
         });
     }
@@ -3229,6 +3557,69 @@ fn grid_lanes(s: &mut Style, c: &mut Cur) -> Option<()> {
     Some(())
 }
 
+/// Linie nad i pod tekstem. Jedno słowo obowiązuje z obu stron, a gdzie nie ma sensu, zastępuje je `text`.
+fn text_edge(c: &mut Cur) -> Option<Option<(TextEdge, TextEdge)>> {
+    if c.keyword("auto") {
+        return Some(None);
+    }
+    let first = kw!(TextEdge, c)?;
+    let second = c.attempt(|c| kw!(TextEdge, c));
+    Some(Some(match (first, second) {
+        (TextEdge::Alphabetic, None) => (TextEdge::Text, first),
+        (TextEdge::Cap | TextEdge::Ex, None) => (first, TextEdge::Text),
+        (_, None) => (first, first),
+        (TextEdge::Alphabetic, _) | (_, Some(TextEdge::Cap | TextEdge::Ex)) => return None,
+        (_, Some(s)) => (first, s),
+    }))
+}
+
+fn max_lines(c: &mut Cur) -> Option<(u32, bool)> {
+    let mut auto = c.keyword("auto");
+    let lines = c.attempt(|c| c.integer().filter(|n| *n > 0));
+    auto |= lines.is_some() && !auto && c.keyword("auto");
+    (auto || lines.is_some()).then_some((lines.unwrap_or(0) as u32, auto))
+}
+
+/// Pusty napis znaczy to samo, co brak wielokropka.
+fn block_ellipsis(c: &mut Cur) -> Option<Option<Rc<str>>> {
+    if let Some(word) = c.one_of(&[("no-ellipsis", None), ("ellipsis", Some("…"))]) {
+        return Some(word.map(Rc::from));
+    }
+    one_line(c).map(|t| (!t.is_empty()).then(|| t.into()))
+}
+
+/// Napis, w którym każdy ciąg końców wiersza staje się jednym odstępem.
+fn one_line(c: &mut Cur) -> Option<String> {
+    let (mut out, mut broken) = (String::new(), false);
+    for ch in c.string()?.chars() {
+        let ends = matches!(ch, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        if !(ends && broken) {
+            out.push(if ends { ' ' } else { ch });
+        }
+        broken = ends;
+    }
+    Some(out)
+}
+
+/// Punkt listy, który nie jest zwykłym blokiem: `inline list-item`, `flow-root list-item` i oba naraz.
+fn item_display(c: &mut Cur) -> Option<Display> {
+    let (mut item, mut inline, mut root, mut words) = (false, false, false, 0);
+    while !c.done() {
+        match c.one_of(&[("list-item", 0), ("inline", 1), ("flow-root", 2), ("block", 3), ("flow", 3)])? {
+            0 => item = true,
+            1 => inline = true,
+            2 => root = true,
+            _ => {}
+        }
+        words += 1;
+    }
+    (item && (2..4).contains(&words) && (inline || root)).then_some(match (inline, root) {
+        (true, true) => Display::InlineBlock,
+        (true, false) => Display::Inline,
+        _ => Display::FlowRoot,
+    })
+}
+
 /// `inline grid`, `block flow-root` i podobne zapisy z dwóch słów.
 fn two_word_display(c: &mut Cur) -> Option<Display> {
     let (mut inline, mut inner, mut item, mut words) = (false, None, false, 0);
@@ -3245,10 +3636,11 @@ fn two_word_display(c: &mut Cur) -> Option<Display> {
         }
     }
     if words < 2 {
-        return None;
+        // Samo `flow` to zwykły blok.
+        return inner.filter(|&d| d == Display::Block);
     }
     Some(match (inner.unwrap_or(Display::Block), inline) {
-        _ if item => Display::ListItem,
+        _ if item => return inner.is_none_or(|d| d == Display::Block).then_some(Display::ListItem),
         (Display::Block, true) => Display::Inline,
         (Display::FlowRoot, true) => Display::InlineBlock,
         (Display::Table, true) => Display::InlineTable,
@@ -3362,19 +3754,15 @@ fn quotes(c: &mut Cur) -> Option<Option<Rc<[(Rc<str>, Rc<str>)]>>> {
 fn clip_rect(c: &mut Cur) -> Option<[Option<f32>; 4]> {
     let (name, mut a) = c.function()?;
     let mut out = [None; 4];
-    // Starsza składnia nie ma przecinków, ale nie można jej mieszać z nową.
-    let mut commas = false;
+    let mut commas = 0;
     for (i, side) in out.iter_mut().enumerate() {
         if i > 0 {
-            let comma = a.comma();
-            if i > 1 && comma != commas {
-                return None;
-            }
-            commas = comma;
+            commas += a.comma() as i32;
         }
         *side = if a.keyword("auto") { None } else { Some(a.px()?) };
     }
-    (name.eq_ignore_ascii_case("rect") && a.done()).then_some(out)
+    // Starsza składnia nie ma przecinków, ale mieszać ich nie wolno.
+    (name.eq_ignore_ascii_case("rect") && a.done() && matches!(commas, 0 | 3)).then_some(out)
 }
 
 /// Pary „nazwa liczba”. Brak liczby oznacza `default`.
@@ -3417,7 +3805,7 @@ fn content(c: &mut Cur) -> Option<List<Content>> {
         } else {
             let (name, mut a) = c.function()?;
             let name = name.to_ascii_lowercase();
-            let arg: Rc<str> = a.ident()?.into();
+            let arg: Rc<str> = a.ident().filter(|n| name == "attr" || !["inherit", "initial", "unset", "revert", "revert-layer", "default", "none"].iter().any(|w| n.eq_ignore_ascii_case(w)))?.into();
             let separator = if name == "counters" { Some(a.comma().then(|| a.string())??.into()) } else { None };
             let style = if name == "attr" || !a.comma() {
                 Numbering::Name("decimal".into())

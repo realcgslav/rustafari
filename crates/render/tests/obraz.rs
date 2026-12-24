@@ -1,7 +1,7 @@
 //! Kolory pojedynczych pikseli po całej drodze od HTML do obrazu.
 
 use rf_css::{Cascade, Sheet, State};
-use rf_render::{Frame, Glyphs, View, build, render};
+use rf_render::{Frame, Glyphs, View, build, outline, render};
 use std::rc::Rc;
 
 const W: usize = 100;
@@ -12,7 +12,7 @@ fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32>
     let sheet = Rc::new(Sheet::parse(format!("body {{ margin: 0 }} {css}")));
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
-    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None).unwrap();
+    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None, &|_, s, b| outline(s, b, &|_| None), &|_| (0.0, 0.0)).unwrap();
     let mut list = build(&tree, &fonts, &|_| None, &|_| None, &mut ());
     list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
     let mut frame = Frame::new(W, W);
@@ -162,11 +162,20 @@ fn mysz_trafia_w_kolumne() {
     let sheet = Rc::new(Sheet::parse(format!("body, p {{ margin: 0 }} {COLUMNS} div {{ height: 50px }} p {{ height: 5px }}")));
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
-    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None).unwrap();
+    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None, &|_, _, _| None, &|_| (0.0, 0.0)).unwrap();
     let mut list = build(&tree, &fonts, &|_| None, &|_| None, &mut ());
     list.settle(&rf_render::Rect::new(0.0, 0.0, W as f32, W as f32));
     let tag = |x: f32, y: f32| list.hit(&tree, (x, y), (0.0, 0.0)).and_then(|h| tree.boxes[h.id].node).and_then(|n| doc.tag(n));
     assert_eq!([tag(20.0, 25.0), tag(80.0, 10.0), tag(80.0, 22.0), tag(50.0, 10.0)], [Some("div"), Some("div"), Some("p"), Some("main")]);
+}
+
+#[test]
+fn tekst_wchodzi_na_przezroczysta_czesc_ksztaltu() {
+    let css = |shape: &str| format!("div {{ float: left; width: 40px; height: 40px; shape-outside: {shape} }} body {{ line-height: 0 }} b {{ display: inline-block; width: 10px; height: 10px; background: #f00 }}");
+    let red = |shape: &str, at: (usize, usize)| pixels("<div></div><b></b>", &css(shape), 0.0, &[at])[0] == 0xFF0000;
+    assert!(red("none", (41, 5)) && red("linear-gradient(90deg, #000 50%, transparent 50%)", (21, 5)));
+    assert!(red("inset(0 10px 0 0)", (31, 5)) && red("inset(20px 0 0 0)", (1, 5)));
+    assert!(red("shape(from 0 0, hline to 25%, vline by 40px, hline to left, close)", (11, 5)));
 }
 
 #[test]
@@ -196,4 +205,16 @@ fn cien_podkreslenia() {
     let p = pixels("<div>&#x2014;&#x2014;", css, 0.0, &column);
     let line = |c: u32| p.iter().rposition(|p| *p == c);
     assert_eq!(line(0x0000FF), line(0xFF0000).map(|y| y + 20), "{p:x?}");
+}
+
+#[test]
+fn potomkowie_kontekstu_w_wierszu() {
+    // Element śródliniowy z własnym kontekstem maluje też to, co jest w nim pozycjonowane.
+    let css = |own: &str| format!("a {{ position: relative; {own} }} b {{ position: absolute; left: 0; top: 40px; width: 20px; height: 20px; background: #f00 }}");
+    let one = |own: &str, text: &str| pixels(&format!("<a>{text}<b></b></a>"), &css(own), 0.0, &[(10, 50)])[0];
+    for own in ["", "z-index: 1", "isolation: isolate"] {
+        assert_eq!([one(own, "x"), one(own, "")], [0xFF0000; 2], "{own}");
+    }
+    // Przezroczystość całego elementu obejmuje takiego potomka.
+    assert_eq!(one("opacity: 0", "x"), 0xFFFFFF);
 }

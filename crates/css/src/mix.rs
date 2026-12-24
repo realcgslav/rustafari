@@ -4,6 +4,8 @@ use crate::{
     color::{Color, Paint},
     counter::Numbering,
     font,
+    anchor::{Order, Reach, Target, Try, Visibility, Zone},
+    gaps::{Beside, Cut, Run},
     space,
     style::*,
     timing::Easing,
@@ -24,15 +26,15 @@ impl Mixer<'_> {
     /// Krzywa czasu może wyjść poza zakres, w którym wartość ma sens.
     fn fit(&self, v: f32) -> f32 {
         match self.name {
-            "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity" => v.clamp(0.0, 1.0),
-            "outline-offset" | "letter-spacing" | "word-spacing" | "text-underline-offset" | "dominant-baseline" => v,
+            "opacity" | "shape-image-threshold" | "fill-opacity" | "stroke-opacity" | "stop-opacity" => v.clamp(0.0, 1.0),
+            "outline-offset" | "letter-spacing" | "word-spacing" | "text-underline-offset" | "dominant-baseline" | "clip" => v,
             _ => v.max(0.0),
         }
     }
 
     fn fit_len(&self, l: Len) -> Len {
         let n = self.name;
-        let signed = ["margin", "top", "right", "bottom", "left", "text-indent", "background-position", "mask-position", "object-position", "perspective-origin", "transform-origin", "vertical-align", "stroke-dashoffset", "clip-path"];
+        let signed = ["margin", "top", "right", "bottom", "left", "text-indent", "background-position", "mask-position", "object-position", "perspective-origin", "transform-origin", "vertical-align", "stroke-dashoffset", "clip-path", "shape-outside", "column-rule-inset", "row-rule-inset", "text-decoration-inset"];
         match l {
             Len::Linear { px, pct: 0.0 } if px < 0.0 && !signed.iter().any(|p| n.starts_with(p)) => Len::ZERO,
             Len::Linear { px: 0.0, pct } if pct < 0.0 && !signed.iter().any(|p| n.starts_with(p)) => Len::ZERO,
@@ -79,7 +81,8 @@ macro_rules! discrete {
 
 discrete! {
     u8 Rc<str> Box<str> TextAlign TextTransform WhiteSpace WordBreak LineBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
-    Align GridLine Lanes ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Repeat BgBox RefBox Scrollbar Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis UnderlineAt SkipSpaces
+    Align GridLine Lanes Rendering ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Attach Repeat BgBox RefBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis UnderlineAt SkipSpaces
+    TextEdge TextTrim Continue Target Rc<Reach> Zone Visibility Try Order Rc<Style> Cut Beside Run<BorderStyle>
     font::Alternate Direction FillMode Stacking Easing Vec<Box<str>>
 }
 
@@ -89,13 +92,25 @@ fn mid(a: f32, b: f32, t: f32) -> f32 {
 
 impl Mix for f32 {
     fn mix(&self, to: &f32, t: f32, k: &Mixer) -> Option<f32> {
-        if k.name == "aspect-ratio" {
-            return (*self > 0.0 && *to > 0.0).then(|| mid(self.ln(), to.ln(), t).exp());
-        }
         Some(k.fit(mid(*self, *to, t)))
     }
     fn pile(&self, under: &f32, k: &Mixer) -> Option<f32> {
         Some(k.fit(self + under))
+    }
+}
+
+impl Mix for Ratio {
+    fn mix(&self, to: &Ratio, t: f32, _: &Mixer) -> Option<Ratio> {
+        let log = |r: &Ratio| Some((r.size.0 / r.size.1).ln()).filter(|v| v.is_finite());
+        (self.auto == to.auto).then_some(())?;
+        Some(Ratio { size: (mid(log(self)?, log(to)?, t).exp(), 1.0), ..*self })
+    }
+}
+
+impl Mix for Hint {
+    fn mix(&self, to: &Hint, t: f32, k: &Mixer) -> Option<Hint> {
+        (self.auto == to.auto).then_some(())?;
+        Some(Hint { size: Some(self.size?.mix(&to.size?, t, k)?), ..*self })
     }
 }
 
@@ -187,7 +202,6 @@ macro_rules! variants {
 variants! {
     LineHeight { Number(a b) Px(a b) }
     BgSize { Size(a b, c d) }
-    Radius { Len(a b) }
     EdgeWidth { Times(a b) Len(a b) }
     Track { Size(a b) Fr(a b) FitContent(a b) }
     Part { Track(a b) }
@@ -228,6 +242,36 @@ impl Mix for Fill {
     }
 }
 
+/// Listy, które powtarzają się aż do wspólnej wielokrotności długości.
+fn cycle<T: Mix>(a: &[T], b: &[T], t: f32, k: &Mixer) -> Option<Vec<T>> {
+    let whole = (1..=b.len()).map(|i| i * a.len()).find(|v| v % b.len() == 0)?;
+    (whole <= 256).then(|| (0..whole).map(|i| a[i % a.len()].mix(&b[i % b.len()], t, k)).collect())?
+}
+
+/// Szerokości i kolory linii w odstępach. Pusta lista to wartość początkowa.
+macro_rules! runs {
+    ($($t:ty = $initial:expr),*) => { $(
+        impl Mix for Run<$t> {
+            fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
+                (self.times == to.times).then_some(())?;
+                Some(Run { times: self.times, values: cycle(&self.values, &to.values, t, k)?.into() })
+            }
+            fn lists(a: &[Self], b: &[Self], t: f32, k: &Mixer) -> Option<Vec<Self>> {
+                let start = [Run { times: None, values: [$initial].into() }];
+                let (a, b) = (if a.is_empty() { &start } else { a }, if b.is_empty() { &start } else { b });
+                if a.iter().chain(b).any(|r| r.times == Some(0)) {
+                    // Przy `repeat(auto)` pozycje liczą się od obu końców, więc listy muszą mieć ten sam układ.
+                    return (a.len() == b.len()).then(|| a.iter().zip(b).map(|(a, b)| a.mix(b, t, k)).collect())?;
+                }
+                let flat = |l: &[Self]| -> Vec<$t> { l.iter().flat_map(|r| (0..r.times.unwrap_or(1)).flat_map(|_| r.values.iter().copied())).collect() };
+                Some(cycle(&flat(a), &flat(b), t, k)?.into_iter().map(|v| Run { times: None, values: [v].into() }).collect())
+            }
+        }
+    )* };
+}
+
+runs! { f32 = 3.0, Paint = Paint::Current }
+
 impl<A: Mix, B: Mix> Mix for (A, B) {
     fn mix(&self, to: &(A, B), t: f32, k: &Mixer) -> Option<(A, B)> {
         Some((self.0.mix(&to.0, t, k)?, self.1.mix(&to.1, t, k)?))
@@ -238,9 +282,7 @@ impl<A: Mix, B: Mix> Mix for (A, B) {
     fn lists(a: &[Self], b: &[Self], t: f32, k: &Mixer) -> Option<Vec<Self>> {
         // Listy położeń powtarzają się aż do wspólnej wielokrotności długości.
         let start: Vec<Self> = if a.is_empty() || b.is_empty() { vec![Self::initial()?] } else { Vec::new() };
-        let (a, b) = (if a.is_empty() { &start } else { a }, if b.is_empty() { &start } else { b });
-        let whole = (1..=b.len()).map(|i| i * a.len()).find(|v| v % b.len() == 0)?;
-        (whole <= 256).then(|| (0..whole).map(|i| a[i % a.len()].mix(&b[i % b.len()], t, k)).collect())?
+        cycle(if a.is_empty() { &start } else { a }, if b.is_empty() { &start } else { b }, t, k)
     }
     fn initial() -> Option<(A, B)> {
         Some((A::initial()?, B::initial()?))
@@ -250,6 +292,9 @@ impl<A: Mix, B: Mix> Mix for (A, B) {
 impl<T: Mix, const N: usize> Mix for [T; N] {
     fn mix(&self, to: &[T; N], t: f32, k: &Mixer) -> Option<[T; N]> {
         self.iter().zip(to).map(|(a, b)| a.mix(b, t, k)).collect::<Option<Vec<T>>>()?.try_into().ok()
+    }
+    fn pile(&self, under: &[T; N], k: &Mixer) -> Option<[T; N]> {
+        self.iter().zip(under).map(|(a, b)| a.pile(b, k)).collect::<Option<Vec<T>>>()?.try_into().ok()
     }
 }
 
@@ -402,21 +447,54 @@ impl Mix for (Len, Len, f32) {
     }
 }
 
+/// Two figures of the same kind joined length by length. Radii never go below zero, and keywords in their place join with nothing.
+fn joined(a: &Figure, b: &Figure, f: impl Fn(&Len, &Len) -> Len) -> Option<Figure> {
+    let round = |a: &Len, b: &Len| match f(a, b) {
+        Len::Linear { px, pct } if px <= 0.0 && pct <= 0.0 => Len::ZERO,
+        l => l,
+    };
+    let pair = |a: &(Len, Len), b: &(Len, Len)| (f(&a.0, &b.0), f(&a.1, &b.1));
+    let radius = |a: &Radius, b: &Radius| if let (Radius::Len(a), Radius::Len(b)) = (a, b) { Some(Radius::Len(round(a, b))) } else { None };
+    Some(match (a, b) {
+        (Figure::Inset(a, p), Figure::Inset(b, q)) => {
+            Figure::Inset(std::array::from_fn(|i| f(&a[i], &b[i])), std::array::from_fn(|i| (round(&p[i].0, &q[i].0), round(&p[i].1, &q[i].1))))
+        }
+        (Figure::Ellipse { circle, rx, ry, at }, Figure::Ellipse { circle: c, rx: x, ry: y, at: b }) if circle == c => {
+            Figure::Ellipse { circle: *circle, rx: radius(rx, x)?, ry: radius(ry, y)?, at: pair(at, b) }
+        }
+        (Figure::Polygon { even_odd, points }, Figure::Polygon { even_odd: e, points: q }) if even_odd == e && points.len() == q.len() => {
+            Figure::Polygon { even_odd: *even_odd, points: points.iter().zip(&**q).map(|(a, b)| pair(a, b)).collect() }
+        }
+        _ => return None,
+    })
+}
+
 impl Mix for Figure {
-    fn mix(&self, to: &Figure, t: f32, k: &Mixer) -> Option<Figure> {
-        Some(match (self, to) {
-            (Figure::Inset(a, p), Figure::Inset(b, q)) => Figure::Inset(a.mix(b, t, k)?, p.mix(q, t, k)?),
-            (Figure::Ellipse { circle, rx, ry, at }, Figure::Ellipse { circle: c, rx: x, ry: y, at: b }) if circle == c => {
-                Figure::Ellipse { circle: *circle, rx: rx.mix(x, t, k)?, ry: ry.mix(y, t, k)?, at: at.mix(b, t, k)? }
+    fn mix(&self, to: &Figure, t: f32, _: &Mixer) -> Option<Figure> {
+        match (self, to) {
+            (Figure::Path { css, even_odd, steps }, Figure::Path { css: c, even_odd: e, steps: to }) if even_odd == e && steps.len() == to.len() => {
+                Some(Figure::Path { css: *css || *c, even_odd: *even_odd, steps: steps.iter().zip(&**to).map(|(a, b)| a.mix(b, t)).collect::<Option<_>>()? })
             }
-            (Figure::Polygon { even_odd, points }, Figure::Polygon { even_odd: e, points: q }) if even_odd == e && points.len() == q.len() => {
-                Figure::Polygon { even_odd: *even_odd, points: points.mix(q, t, k)? }
-            }
-            (Figure::Path { even_odd, steps }, Figure::Path { even_odd: e, steps: to }) if even_odd == e && steps.len() == to.len() => {
-                Figure::Path { even_odd: *even_odd, steps: steps.iter().zip(&**to).map(|(a, b)| a.mix(b, t)).collect::<Option<_>>()? }
-            }
-            _ => return None,
-        })
+            _ => joined(self, to, |a, b| a.toward(b, t)),
+        }
+    }
+    fn pile(&self, under: &Figure, _: &Mixer) -> Option<Figure> {
+        joined(under, self, |a, b| a.clone().add(b.clone()))
+    }
+}
+
+impl Mix for Rc<Outside> {
+    fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
+        match (&**self, &**to) {
+            (Outside::Shape(Some(a), p), Outside::Shape(Some(b), q)) if p == q => Some(Rc::new(Outside::Shape(Some(a.mix(b, t, k)?), *p))),
+            _ => None,
+        }
+    }
+    fn pile(&self, under: &Self, k: &Mixer) -> Option<Self> {
+        match (&**self, &**under) {
+            (Outside::Shape(Some(a), p), Outside::Shape(Some(b), q)) if p == q => Some(Rc::new(Outside::Shape(Some(a.pile(b, k)?), *p))),
+            _ => None,
+        }
     }
 }
 
@@ -424,6 +502,12 @@ impl Mix for Rc<ClipPath> {
     fn mix(&self, to: &Self, t: f32, k: &Mixer) -> Option<Self> {
         match (&**self, &**to) {
             (ClipPath::Shape(Some(a), p), ClipPath::Shape(Some(b), q)) if p == q => Some(Rc::new(ClipPath::Shape(Some(a.mix(b, t, k)?), *p))),
+            _ => None,
+        }
+    }
+    fn pile(&self, under: &Self, k: &Mixer) -> Option<Self> {
+        match (&**self, &**under) {
+            (ClipPath::Shape(Some(a), p), ClipPath::Shape(Some(b), q)) if p == q => Some(Rc::new(ClipPath::Shape(Some(a.pile(b, k)?), *p))),
             _ => None,
         }
     }

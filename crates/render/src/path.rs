@@ -218,7 +218,7 @@ impl Path {
 
     /// Zamienia ścieżkę na łamane. Krzywe dzieli tak, by po przekształceniu `m` błąd był niewidoczny.
     /// Miejsce, w którym jedna krzywa gładko przechodzi w drugą, jest wierzchołkiem tylko dla znaczników (`every`).
-    fn flatten(&self, m: &Matrix, tolerance: f32, every: bool) -> Vec<Line> {
+    pub fn flatten(&self, m: &Matrix, tolerance: f32, every: bool) -> Vec<Line> {
         let mut out: Vec<Line> = Vec::new();
         let mut points = self.points.iter().map(|&p| apply(m, p));
         let mut next = || points.next().unwrap_or_default();
@@ -333,6 +333,10 @@ pub struct Line {
 impl Line {
     fn new(p: Point) -> Line {
         Line { points: vec![(p, true)], closed: false }
+    }
+
+    pub fn points(&self) -> impl Iterator<Item = Point> {
+        self.points.iter().map(|p| p.0)
     }
 
     fn push(&mut self, p: Point, corner: bool) {

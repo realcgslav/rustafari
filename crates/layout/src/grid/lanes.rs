@@ -179,7 +179,7 @@ impl Layout<'_> {
             if let Some(w) = ratio {
                 return w + l.edges(p.id, 0.0).2.h();
             }
-            let (min, max) = l.outer_intrinsic(p.id);
+            let (min, max) = l.within_height(row, |l| l.outer_intrinsic(p.id));
             if plan.room == Room::Min { min } else { max }
         });
         extent(&slots)
@@ -223,7 +223,7 @@ impl Layout<'_> {
         let loose = slack(&plan.items, g, &slots, plan.axes[1 - g].gap, end);
         let off = self.inner_corner(id);
         let Lanes { fill_reverse, .. } = s.grid_lanes;
-        for ((p, (at, _)), loose) in plan.items.iter().zip(slots).zip(loose) {
+        for ((p, &(at, _)), loose) in plan.items.iter().zip(&slots).zip(loose) {
             let st = self.tree.boxes[p.id].style.clone();
             let auto = auto_margins(&st);
             let (mut justify, mut align) = (pick(st.justify_self, s.justify_items), pick(st.align_self, s.align_items));
@@ -254,12 +254,73 @@ impl Layout<'_> {
             };
             (b.x, b.y) = (off.0 + x + b.margin.left, off.1 + y + b.margin.top);
         }
+        if s.rare.ruled() {
+            let list = self.lane_gaps(&s, plan, g, tracks, &slots, (whole, room, end), off);
+            self.draw_gaps(id, Gaps { list, normal: [(Cut::Normal, Beside::All); 2], corner: off, mirrored: s.rtl.then_some(width) });
+        }
         self.mirror(id, plan, off.0, width);
         let stack = [(0.0, room)];
         let both: [&[(f32, f32)]; 2] = if g == COL { [&cols, &stack] } else { [&stack, &rows] };
         self.anchor_absolute(id, plan, both, off, (width, content_h));
         self.grid_baseline(id, plan);
         content_h
+    }
+
+    /// Odstępy `grid-lanes`: na każdej ścieżce przed kolejnymi elementami i między ścieżkami, na całej długości kontenera.
+    /// `whole` to przesunięcie całej treści w osi układania, która ma `room` miejsca, a `length` długość samej treści.
+    fn lane_gaps(&self, s: &Style, plan: &Plan, g: usize, tracks: &[(f32, f32)], slots: &[Slot], (whole, room, length): (f32, f32, f32), off: (f32, f32)) -> Vec<Gap> {
+        let gutter = plan.axes[1 - g].gap;
+        let on = |i: usize, t: usize| (plan.items[i].at[g].0..plan.items[i].at[g].1).contains(&t);
+        let reverse = s.grid_lanes.fill_reverse;
+        let ends = if reverse { (room - whole - length, room - whole) } else { (whole, whole + length) };
+        // Odstępy przed elementami ścieżki, o ile coś nad nimi jest. Wyrównanie elementu ich nie rusza.
+        let gutters = |t: usize| {
+            let mut from: Vec<f32> = (0..slots.len()).filter(|&i| on(i, t) && slots[i].0 > 0.0).map(|i| slots[i].0 + whole).collect();
+            from.sort_by(f32::total_cmp);
+            from.into_iter().map(|at| if reverse { (room - at, room - at + gutter) } else { (at - gutter, at) }).collect::<Vec<_>>()
+        };
+        let own: Vec<Vec<(f32, f32)>> = (0..tracks.len()).map(gutters).collect();
+        let extent = |i: usize| {
+            let b = &self.tree.boxes[plan.items[i].id];
+            if g == COL { (b.y - b.margin.top - off.1, b.y + b.h + b.margin.bottom - off.1) } else { (b.x - b.margin.left - off.0, b.x + b.w + b.margin.right - off.0) }
+        };
+        // `between` kończy linię tam, gdzie element, a `around` pokazuje cały kawałek, przy którym cokolwiek leży.
+        let trims = s.rare.rule_lines(g == ROW).beside == Beside::Between;
+        let mut out = Vec::new();
+        for (track, own) in tracks.iter().zip(&own) {
+            for (i, &across) in own.iter().enumerate() {
+                out.push(Gap { row: g == COL, nth: (i, own.len()), across, segments: vec![Segment::plain(track.0, track.0 + track.1)], lanes: (0, 0) });
+            }
+        }
+        for t in 1..tracks.len() {
+            // Linię przerywają odstępy na obu ścieżkach i elementy leżące na obu naraz, razem z odstępem wokół nich.
+            let near = |t: usize| (0..slots.len()).filter(move |&i| on(i, t)).map(extent);
+            let across: Vec<(f32, f32)> = (0..slots.len()).filter(|&i| on(i, t - 1) && on(i, t)).map(extent).collect();
+            let wide = across.iter().map(|e| (e.0 - gutter, e.1 + gutter));
+            let cuts = Gap::crossed(g == ROW, (0, 1), (0.0, 0.0), room, own[t - 1].iter().chain(&own[t]).copied().chain(wide).collect());
+            let mut segments: Vec<Segment> = Vec::new();
+            for whole in &cuts.segments {
+                let whole = (whole.from.max(ends.0), whole.to.min(ends.1));
+                if whole.1 <= whole.0 {
+                    continue;
+                }
+                // Tam, gdzie kończy się element, może się zmienić widoczność linii, ale nie jest to skrzyżowanie.
+                let mut edges: Vec<f32> = near(t - 1).chain(near(t)).flat_map(|e| [e.0, e.1]).filter(|e| trims && *e > whole.0 && *e < whole.1).collect();
+                edges.push(whole.1);
+                edges.sort_by(f32::total_cmp);
+                let mut from = whole.0;
+                for to in edges {
+                    let beside = [t - 1, t].map(|t| near(t).any(|e| if trims { e.0 <= from + 0.01 && e.1 >= to - 0.01 } else { e.1 > from + 0.01 && e.0 < to - 0.01 }));
+                    segments.push(Segment { from, to, covered: false, beside, flanked: to < whole.1 });
+                    from = to;
+                }
+            }
+            segments.extend(across.iter().map(|e| Segment { covered: true, ..Segment::plain(e.0, e.1) }));
+            segments.sort_by(|a, b| a.from.total_cmp(&b.from));
+            let i = if s.grid_lanes.track_reverse { tracks.len() - 1 - t } else { t - 1 };
+            out.push(Gap { row: g == ROW, nth: (i, tracks.len() - 1), across: (tracks[t - 1].0 + tracks[t - 1].1, tracks[t].0), segments, lanes: (0, 0) });
+        }
+        out
     }
 
     /// Układa element w `grid-lanes`. `row` to wysokość jego ścieżek, gdy leżą one w wierszach,

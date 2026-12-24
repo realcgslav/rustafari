@@ -113,7 +113,7 @@ mod tests {
     fn scripted(html: &str, loader: &Loader) -> Page {
         let mut p = page("");
         p.rooted(loader);
-        p.start(html, Live::new(loader, String::new(), None));
+        p.start(html, false, Live::new(loader, String::new(), None));
         p
     }
 

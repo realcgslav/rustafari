@@ -1,6 +1,7 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    anchor::Try,
     color::Color,
     counter::Counters,
     font,
@@ -9,7 +10,7 @@ use crate::{
     motion, picture,
     selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
-    style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
+    style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Continue, Display, FlexDirection, FlexWrap, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -112,7 +113,7 @@ pub struct Known {
     parent: Rc<Style>,
     style: Rc<Style>,
     /// Pseudoelementy bez reguł albo bez treści, czyli takie, których nie widać.
-    without: u8,
+    without: u16,
 }
 
 type ShareKey = (Same, Vec<u64>, String, [u32; 2]);
@@ -184,6 +185,8 @@ pub struct Cascade {
     shared: FastMap<ShareKey, (Rc<Style>, bool)>,
     /// Czy liczony właśnie styl pytał o wymiary kroju.
     measured: Cell<bool>,
+    /// Czy ostatni styl zależał od samego elementu, a nie tylko od reguł.
+    private: Cell<bool>,
     /// Ile stylów może tu leżeć, zanim wyrzucimy te, których nikt już nie używa.
     keep: usize,
     root: Rc<Style>,
@@ -208,6 +211,13 @@ struct Names {
     attr_values: bool,
 }
 
+/// Czy właściwość działa na `::first-line`.
+fn on_line(name: &str) -> bool {
+    let groups = ["--", "font", "color", "background", "line-height", "letter-spacing", "word-spacing", "text-decoration", "text-underline", "text-transform", "text-shadow", "text-emphasis", "text-box-edge", "vertical-align"];
+    groups.iter().any(|g| name.get(..g.len()).is_some_and(|n| n.eq_ignore_ascii_case(g)))
+}
+
+#[derive(Clone, Copy)]
 struct Matched<'a> {
     name: &'a str,
     value: &'a str,
@@ -231,7 +241,7 @@ struct One<'a> {
 
 impl One<'_> {
     fn resolve(&self, extra: &str) -> Style {
-        let mut style = self.cascade.resolve(&self.matched, &self.hints, self.inline, extra, &self.parent, self.size, self.doc.quirks);
+        let mut style = self.cascade.resolve(&self.matched, &self.hints, self.inline, extra, &self.parent, self.size, Here { doc: self.doc, n: self.n }, self.pseudo == Some(Pseudo::FirstLine));
         if self.pseudo == Some(Pseudo::Placeholder) {
             // Podpowiedź pisze w tym samym kierunku co pole.
             (style.writing_mode, style.rtl) = (self.parent.writing_mode, self.parent.rtl);
@@ -328,6 +338,7 @@ impl Cascade {
             keep: 0,
             shared: FastMap::default(),
             measured: Cell::new(false),
+            private: Cell::new(false),
             known: None,
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
             names: None,
@@ -649,12 +660,12 @@ impl Cascade {
                     let value = parent.var(name.trim());
                     want.map_or(value.is_some(), |w| value.is_some_and(|v| v.trim() == w))
                 };
-                let styles = |s: &str| s.strip_prefix("style(").and_then(|s| s.strip_suffix(')')).map(|s| sheet::condition(s, &|s, _| custom(s)) || custom(s));
+                let styles = |s: &str| s.strip_prefix("style(").and_then(|s| s.strip_suffix(')')).map(|s| sheet::condition(s, &|s, _| Some(custom(s))) == Some(true) || custom(s));
                 let lower = query.to_ascii_lowercase();
                 let tall = lower.contains("height") || lower.contains("block-size") || lower.contains("aspect-ratio") || lower.contains("orientation");
                 // Kontenerem dla `style()` jest każdy element, więc wystarczy rodzic.
                 if name.is_none() && lower.contains("style(") {
-                    return sheet::condition(query, &|s, _| styles(s) == Some(true));
+                    return sheet::condition(query, &|s, _| styles(s)) == Some(true);
                 }
                 let fits = |c: &&Container| {
                     let r = &c.style.rare;
@@ -672,8 +683,8 @@ impl Cascade {
                 sheet::condition(query, &|s, parens| {
                     let s = s.trim().to_ascii_lowercase();
                     let side = |v: &str| (v.trim() == "landscape") == (w > h);
-                    parens && (s.strip_prefix("orientation:").map(side).or_else(|| sheet::size_feature(&s, units, &feature)) == Some(true))
-                })
+                    s.strip_prefix("orientation:").map(side).or_else(|| sheet::size_feature(&s, units, &feature)).filter(|_| parens)
+                }) == Some(true)
             }
         }
     }
@@ -689,7 +700,9 @@ impl Cascade {
 
     /// Styl `::before` i podobnych. `None`, gdy żadna reguła ich nie dotyczy.
     pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
-        self.compute(doc, n, Some(pseudo), Some(own), state)
+        // Większość stron nie zna większości pseudoelementów.
+        let known = self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))));
+        if known { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
     }
 
     fn compute(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: Option<&Rc<Style>>, state: &State) -> Option<Rc<Style>> {
@@ -710,7 +723,7 @@ impl Cascade {
         let (hints, inline) = match pseudo {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
-            Some(Pseudo::Marker) => ("unicode-bidi:isolate".into(), ""),
+            Some(Pseudo::Marker | Pseudo::BeforeMarker | Pseudo::AfterMarker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };
@@ -721,8 +734,9 @@ impl Cascade {
         let mut one = One { cascade: self, doc, n, pseudo, parent, state, matched, hints, inline, size };
         let style = known.unwrap_or_else(|| {
             one.cascade.measured.set(false);
+            one.cascade.private.set(false);
             let style = Rc::new(one.resolve(""));
-            if !one.cascade.plain {
+            if !one.cascade.plain && !one.cascade.private.get() {
                 let measured = one.cascade.measured.get();
                 one.cascade.shared.insert(key, (style.clone(), measured));
             }
@@ -743,7 +757,7 @@ impl Cascade {
     }
 
     /// Pseudoelement nie ma reguł albo treści, więc nie powstanie z niego pudełko.
-    fn lacks(&mut self, n: NodeId, own: &Style, bit: u8) {
+    fn lacks(&mut self, n: NodeId, own: &Style, bit: u16) {
         if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| Rc::ptr_eq(&k.style.vars, &own.vars)) {
             k.without |= bit;
         }
@@ -751,7 +765,7 @@ impl Cascade {
 
     /// `extra` to deklaracje ruchu. Wygrywają ze zwykłymi regułami, ale nie z `!important`.
     #[allow(clippy::too_many_arguments)]
-    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, extra: &'a str, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
+    fn resolve<'a>(&'a self, matched: &[Hit], hints: &'a str, inline: &'a str, extra: &'a str, parent: &Style, container: (f32, f32), here: Here, line: bool) -> Style {
         let hint_decls = sheet::declarations(hints, 0);
         let inline_decls = sheet::declarations(inline, 0);
         let extra_decls = sheet::declarations(extra, 0);
@@ -763,7 +777,7 @@ impl Cascade {
             if layer != Some((next, important)) {
                 (layer, from) = (Some((next, important)), decls.len());
             }
-            let new = ds.iter().filter(|d| d.important == important);
+            let new = ds.iter().filter(|d| d.important == important && (!line || on_line(d.name.of(src))));
             decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from }));
             decls.len()
         };
@@ -780,7 +794,8 @@ impl Cascade {
         for (src, ds, layer) in author.iter().map(rule) {
             push(src, ds, false, layer);
         }
-        push(inline, &inline_decls, false, None);
+        // Miejsca zapasowe wygrywają ze zwykłymi regułami, ale przegrywają z ruchem.
+        let normal = push(inline, &inline_decls, false, None);
         push(extra, &extra_decls, false, Some((Origin::Outside, u32::MAX)));
         let mut important: Vec<_> = author.iter().collect();
         important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
@@ -791,11 +806,39 @@ impl Cascade {
         for (src, ds, layer) in browser.iter().map(rule) {
             push(src, ds, true, layer);
         }
-        self.apply_all(&decls, own, parent, container, quirks)
+        let mut s = self.apply_all(&decls, own, parent, container, here);
+        if s.rare.try_fallbacks.is_some() && matches!(s.position, Position::Absolute | Position::Fixed) {
+            let options = self.options(&s, &decls, normal, |d| self.apply_all(d, own, parent, container, here));
+            Rc::make_mut(&mut s.rare).options = Some(options);
+        }
+        s
+    }
+
+    /// Style miejsc zapasowych. Deklaracje z `@position-try` wygrywają ze zwykłymi regułami.
+    fn options(&self, s: &Style, decls: &[Matched], normal: usize, apply: impl Fn(&[Matched]) -> Style) -> Rc<[Rc<Style>]> {
+        let one = |t: &Try| {
+            let mut new = match t {
+                Try::Rule(Some(name), _) => {
+                    let body = self.sheets.iter().rev().find_map(|s| s.place(name, self.viewport))?;
+                    let extra = sheet::declarations(body, 0);
+                    let mut all = decls.to_vec();
+                    splice(&mut all, normal, extra.iter().filter(|d| !d.important).map(|d| Matched { name: d.name.of(body), value: d.value.of(body), from: normal }).collect());
+                    apply(&all)
+                }
+                _ => s.clone(),
+            };
+            match t {
+                Try::Area(a) => Rc::make_mut(&mut new.rare).position_area = Some(*a),
+                Try::Rule(_, tactics) => tactics.iter().for_each(|&t| new.flip(t)),
+            }
+            Rc::make_mut(&mut new.rare).try_fallbacks = None;
+            Some(Rc::new(new))
+        };
+        s.rare.try_fallbacks.iter().flat_map(|l| l.iter()).filter_map(one).collect()
     }
 
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
-    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
+    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here) -> Style {
         let mut s = Style::inherit(parent);
         let mut custom: FastMap<Cow<str>, &str> = FastMap::default();
         for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
@@ -815,7 +858,7 @@ impl Cascade {
         }
         if !custom.is_empty() {
             let (mut shared, mut own) = (Vec::new(), Vec::new());
-            let mut search = Search { own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
+            let mut search = Search { here: Reader { cascade: self, here }, own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
             for name in custom.keys() {
                 let value = search.resolve(name);
                 let name = &**name;
@@ -846,18 +889,20 @@ impl Cascade {
         });
         // Skrót `font` zeruje `line-height` podane przed nim.
         let mut shorthand = 0;
-        let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(d.name))).collect();
+        let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(&unescape(d.name)))).collect();
         let wide = decls.iter().any(|d| d.name.eq_ignore_ascii_case("all"));
         for step in Step::ALL {
             let em = if step <= Step::Font { parent.font_size } else { s.font_size };
             let current = if step <= Step::Font { parent.color } else { s.color };
             let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, ..Units::new(em) };
             let mut cx = Context { units, parent, step: Some(step) };
-            let mine = |i: usize| steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
+            // Skrót `font` podaje też wysokość wiersza, a ta liczy się od ostatecznej wielkości pisma.
+            let again = Some(shorthand).filter(|&i| step == Step::Line && decls.get(i).is_some_and(|d| d.name.eq_ignore_ascii_case("font") && d.value.contains('/')));
+            let mine = |i: usize| again == Some(i) || steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
             for (i, d) in decls.iter().enumerate().filter(|(i, _)| mine(*i)) {
                 let lower;
-                let name = if d.name.bytes().any(|b| b.is_ascii_uppercase()) {
-                    lower = d.name.to_ascii_lowercase();
+                let name = if d.name.bytes().any(|b| b.is_ascii_uppercase() || b == b'\\') {
+                    lower = unescape(d.name).to_ascii_lowercase();
                     &lower
                 } else {
                     d.name
@@ -874,7 +919,7 @@ impl Cascade {
                 let substituted = sheet::has_var(d.value);
                 let value = if substituted {
                     vars = (s.vars.clone(), s.own_vars.clone());
-                    substitute(d.value, &mut |n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
+                    substitute(d.value, &Reader { cascade: self, here }, &mut |n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
                 } else {
                     Some(Cow::Borrowed(d.value))
                 };
@@ -893,7 +938,7 @@ impl Cascade {
                 };
                 if let Some(end) = end {
                     let at = bases.iter().position(|b| b.0 == end).unwrap_or_else(|| {
-                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, quirks)));
+                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, here)));
                         bases.len() - 1
                     });
                     style::apply(&mut s, name, "inherit", &Context { units, parent: &bases[at].1, step: Some(step) });
@@ -902,7 +947,7 @@ impl Cascade {
                     if value.and_then(|v| style::apply(&mut s, name, &v, &cx)).is_none() {
                         style::apply(&mut s, name, "unset", &cx);
                     }
-                } else if style::apply(&mut s, name, d.value, &cx).is_none() && quirks == Quirks::Full && unitless(name, d.value) {
+                } else if style::apply(&mut s, name, d.value, &cx).is_none() && here.doc.quirks == Quirks::Full && unitless(name, d.value) {
                     style::apply(&mut s, name, &format!("{}px", d.value), &cx);
                 }
                 // Niezmieniona wartość oznacza, że skrót był niepoprawny.
@@ -929,6 +974,12 @@ impl Cascade {
         finish(&mut s);
         s
     }
+}
+
+/// Wstawia deklaracje za pierwszymi `at`.
+fn splice<'a>(decls: &mut Vec<Matched<'a>>, at: usize, new: Vec<Matched<'a>>) {
+    decls[at..].iter_mut().filter(|d| d.from >= at).for_each(|d| d.from += new.len());
+    decls.splice(at..at, new);
 }
 
 /// Stare strony bez DOCTYPE piszą `width: 100` bez jednostki.
@@ -973,6 +1024,21 @@ fn finish(s: &mut Style) {
     if matches!(s.position, Position::Absolute | Position::Fixed) {
         s.float = Float::None;
     }
+    // Dawne `-webkit-box` to dziś kontener flex, a przy skracaniu wierszy zwykły blok.
+    let inline = s.display == Display::InlineOldBox;
+    let old = inline || s.display == Display::OldBox;
+    let clamps = s.rare.carry != Continue::Normal && s.rare.box_vertical && old;
+    if clamps {
+        s.display = if inline { Display::InlineBlock } else { Display::FlowRoot };
+    } else if old {
+        s.display = if inline { Display::InlineFlex } else { Display::Flex };
+        s.flex_direction = if s.rare.box_vertical { FlexDirection::Column } else { FlexDirection::Row };
+        s.flex_wrap = FlexWrap::Nowrap;
+        Rc::make_mut(&mut s.rare).old_box = true;
+    }
+    if s.rare.carry == Continue::Legacy && !clamps {
+        Rc::make_mut(&mut s.rare).carry = Continue::Normal;
+    }
     if s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed) {
         s.was_block = blockify(s.display) == s.display;
         s.display = blockify(s.display);
@@ -984,7 +1050,8 @@ fn finish(s: &mut Style) {
     let hold = s.rare.contain.with(s.rare.content_visibility);
     if hold.any {
         let hold = match s.display {
-            Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup | Display::Contents => Contain::NONE,
+            Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup => Contain { style: hold.style, ..Contain::NONE },
+            Display::Contents => Contain::NONE,
             Display::Table | Display::InlineTable | Display::Cell => Contain { size: false, inline: false, skip: false, ..hold },
             _ => hold,
         };
@@ -1038,7 +1105,14 @@ impl Style {
 
     /// Czy treść jest przycinana do pudełka.
     pub fn overflow_hidden(&self) -> bool {
-        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+        // Części tabeli poza komórką niczego nie przycinają.
+        let part = matches!(self.display, Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Row | Display::Column | Display::ColumnGroup);
+        (self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible) && !part
+    }
+
+    /// Czy pudełko da się przewinąć, choćby tylko skryptem. `clip` samo przycina.
+    pub fn scrolls(&self) -> bool {
+        self.overflow_hidden() && self.overflow_x != Overflow::Clip && self.overflow_y != Overflow::Clip
     }
 
     /// Wysokość linii w pikselach. `normal` podaje font.
@@ -1061,6 +1135,7 @@ fn unescape(name: &str) -> Cow<'_, str> {
 
 /// Obliczanie zmiennych elementu.
 struct Search<'a> {
+    here: Reader<'a>,
     own: &'a FastMap<Cow<'a, str>, &'a str>,
     inherited: &'a Vars,
     /// Zmienne, których wartości właśnie szukamy.
@@ -1082,7 +1157,7 @@ impl Search<'_> {
             return None;
         } else {
             self.path.push(name.to_owned());
-            let value = substitute(raw, &mut |n| self.resolve(n), 0);
+            let value = { let here = self.here; substitute(raw, &here, &mut |n| self.resolve(n), 0) };
             self.path.pop();
             if self.cyclic.iter().any(|c| c == name) {
                 return None;
@@ -1097,8 +1172,55 @@ impl Search<'_> {
     }
 }
 
-/// Podstawia `var()` i `env()` w tekście wartości.
-fn substitute(src: &str, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
+/// Element, którego styl powstaje.
+#[derive(Clone, Copy)]
+struct Here<'a> {
+    doc: &'a Document,
+    n: NodeId,
+}
+
+/// Czyta z dokumentu to, co zależy od samego elementu. Taki styl nie nadaje się dla innych elementów o tych samych regułach.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    cascade: &'a Cascade,
+    here: Here<'a>,
+}
+
+impl Reader<'_> {
+    /// Miejsce elementu wśród rodzeństwa albo jego liczebność.
+    fn place(&self, count: bool) -> usize {
+        self.cascade.private.set(true);
+        let Here { doc, n } = self.here;
+        let mut all = doc.parent(n).into_iter().flat_map(|p| doc.children(p)).filter(|&c| doc.element_name(c).is_some());
+        if count { all.count().max(1) } else { all.position(|c| c == n).unwrap_or(0) + 1 }
+    }
+
+    /// Wartość z `attr(nazwa rodzaj)` bez wartości zapasowej.
+    fn attr(&self, ask: &str) -> Option<String> {
+        self.cascade.private.set(true);
+        let Here { doc, n } = self.here;
+        let mut l = Lexer::new(ask);
+        let name = l.name().to_owned();
+        let name = if selector::is_html(doc, n) { unescape(&name).to_ascii_lowercase() } else { unescape(&name).into_owned() };
+        let rest = ask[l.pos..].trim();
+        let value = doc.attr(n, &name);
+        if let Some(syntax) = rest.strip_prefix("type(") {
+            let value = value?.trim();
+            return motion::suits(syntax.strip_suffix(')')?, value).then(|| value.to_owned());
+        }
+        match rest.to_ascii_lowercase().as_str() {
+            "" | "raw-string" | "string" => value.map(crate::canon::string),
+            unit => {
+                let v: f32 = value?.trim().parse().ok()?;
+                let unit = if unit == "number" { "" } else { unit };
+                (unit.is_empty() || unit == "%" || Lexer::is_ident(unit)).then(|| format!("{v}{unit}"))
+            }
+        }
+    }
+}
+
+/// Podstawia `var()`, `env()`, `attr()` i miejsce wśród rodzeństwa w tekście wartości.
+fn substitute(src: &str, here: &Reader, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u32) -> Option<String> {
     let mut out = String::with_capacity(src.len());
     let mut l = Lexer::new(src);
     let mut copied = 0;
@@ -1109,19 +1231,27 @@ fn substitute(src: &str, get: &mut dyn FnMut(&str) -> Option<Rc<str>>, depth: u3
             return (out.len() < 1 << 20).then_some(out);
         };
         let Token::Function(f) = t else { continue };
-        let (var, env) = (f.eq_ignore_ascii_case("var"), f.eq_ignore_ascii_case("env"));
-        if !var && !env {
+        let is = |n: &str| f.eq_ignore_ascii_case(n);
+        let (var, env, attr, index, count) = (is("var"), is("env"), is("attr"), is("sibling-index"), is("sibling-count"));
+        if !var && !env && !attr && !index && !count {
             continue; // Wnętrze innych funkcji przejrzymy w tej samej pętli.
         }
         let args = l.skip_block();
         let (name, fallback) = args.split_once(',').map_or((args, None), |(n, f)| (n, Some(f)));
         out.push_str(&src[copied..at]);
         copied = l.pos;
-        let value = if var { get(&unescape(Lexer::new(name).name())) } else { None };
+        let value: Option<Rc<str>> = match () {
+            _ if var => get(&unescape(Lexer::new(name).name())),
+            _ if attr => here.attr(name.trim()).map(Into::into),
+            _ if index || count => Some(here.place(count).to_string().into()),
+            _ => None,
+        };
         match (value, fallback) {
             (Some(v), _) => out.push_str(&v),
-            (None, Some(f)) if depth < 32 => out.push_str(&substitute(f, get, depth + 1)?),
+            (None, Some(f)) if depth < 32 => out.push_str(&substitute(f, here, get, depth + 1)?),
             (None, None) if env => out.push_str("0px"),
+            // Zwykły tekst z atrybutu, którego nie ma, jest pusty.
+            (None, None) if attr && !name.trim().contains(' ') => out.push_str("\"\""),
             _ => return None,
         }
         // Komentarz nie pozwala skleić się sąsiednim tokenom, np. `var(--a)var(--b)`.
@@ -1223,6 +1353,12 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
             }
         }
     }
+    if matches!(tag, "img" | "canvas" | "video") || tag == "input" && doc.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")) {
+        let side = |a: &str| doc.attr(sized, a).and_then(dim).filter(|d| d.ends_with("px")).map(|d| d.trim_end_matches("px").to_owned());
+        if let (Some(w), Some(h)) = (side("width"), side("height")) {
+            add("aspect-ratio", &format!("auto {w} / {h}"));
+        }
+    }
     for (name, v) in doc.attrs(n) {
         match doc.names.str(name) {
             "width" | "height" if sized != n => {}
@@ -1261,6 +1397,7 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
             "align" if tag == "table" && v.eq_ignore_ascii_case("center") => add("margin-inline", "auto"),
             "align" if tag != "img" => add("text-align", if v.eq_ignore_ascii_case("center") { "-webkit-center" } else { v }),
             "valign" => add("vertical-align", v),
+            "clear" if tag == "br" => add("clear", if v.eq_ignore_ascii_case("all") { "both" } else { v }),
             "nowrap" if matches!(tag, "td" | "th") => add("white-space", "nowrap"),
             "border" if tag == "table" => {
                 let d = dim(v).unwrap_or("1px".into());

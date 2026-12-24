@@ -206,9 +206,9 @@ impl Runtime {
         self.world().is_none_or(|w| w.dead.get())
     }
 
-    /// Zaczyna stronę od źródła HTML. Dokument w `page` powinien być pusty.
-    pub fn open(&self, html: &str) {
-        self.task(|vm| scripts::open(vm, html));
+    /// Zaczyna stronę od źródła HTML albo XHTML (`xml`). Dokument w `page` powinien być pusty.
+    pub fn open(&self, html: &str, xml: bool) {
+        self.task(|vm| scripts::open(vm, html, xml));
     }
 
     /// Posuwa stronę naprzód: parsowanie, skrypty, zegary. Kończy po upływie `budget` i mówi, za ile trzeba wrócić.

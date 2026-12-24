@@ -73,6 +73,7 @@ pub(super) struct Live {
 /// Właściwości, dla których `getComputedStyle` podaje wynik układu.
 const USED: &[&str] = &[
     "width", "inline-size", "height", "block-size", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding",
+    "grid-template-columns", "grid-template-rows",
 ];
 
 impl Live {
@@ -127,7 +128,7 @@ impl Live {
 
 impl Page {
     /// Zaczyna wczytywać stronę ze skryptami. Dokument powstaje kawałkami w [`Page::work`].
-    pub(super) fn start(&mut self, html: &str, live: Live) {
+    pub(super) fn start(&mut self, html: &str, xml: bool, live: Live) {
         self.live = Some(Box::new(live));
         self.motion.borrow_mut().listen = true;
         if let (Some(nest), Some(nook), Some(cell)) = (self.nest(), self.nook(), self.cell()) {
@@ -136,7 +137,7 @@ impl Page {
                 agent.attach(cell);
                 agent.switched(&(nook as Rc<dyn Frame>));
             });
-            self.script(|r| r.open(html));
+            self.script(|r| r.open(html, xml));
         }
     }
 
@@ -637,6 +638,14 @@ impl Page {
         })
     }
 
+    /// Ścieżki siatki po ułożeniu.
+    fn grid_tracks(&mut self, n: NodeId, axis: usize) -> Option<String> {
+        let id = self.box_id(n)?;
+        let tree = &self.view.as_ref()?.0;
+        let inner = if let Kind::Turn(_) = tree.boxes[id].kind { tree.boxes[id].children[0] } else { id };
+        Some(tree.grids.get(&inner)?.axes[axis].css())
+    }
+
     /// Prostokąty elementu w oknie, po przekształceniach i przewinięciach.
     fn parts(&mut self, n: NodeId) -> Vec<[f32; 4]> {
         let Some(id) = self.box_id(n) else { return vec![] };
@@ -657,7 +666,7 @@ impl Page {
                     {
                         let (x, y, w, h) = tree.turn(i).rect((*x, *y, *w, *h));
                         out.push([x, y, w, h]);
-                        clip = Some(list.clip_of(i));
+                        clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(i)));
                     }
                 }
             }
@@ -754,7 +763,7 @@ impl Page {
             "size" if doc.control(n).is_some() => self.stale.push(n),
             "style" | "dir" | "lang" | "xml:lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
-            "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
+            "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }
             "slot" => self.stale.extend(doc.parent(n)),
@@ -916,7 +925,8 @@ impl Host for Stage {
         self.0.fresh();
         let id = self.0.box_id(n)?;
         let p = &self.0;
-        let b = &p.view.as_ref()?.0.boxes[id];
+        let (tree, list) = p.view.as_ref()?;
+        let b = &tree.boxes[id];
         let sides = |e: &rf_layout::Edges| [e.top, e.right, e.bottom, e.left];
         let inline = matches!(b.kind, Kind::Inline | Kind::Break);
         let rect = if inline { p.rect(n).map_or([0.0; 4], |(r, _)| [r.x0, r.y0, r.w(), r.h()]) } else { [b.x, b.y, b.w, b.h] };
@@ -928,7 +938,8 @@ impl Host for Stage {
             None if inline => (0.0, 0.0),
             None => p.inside(id),
         };
-        Some(Metrics { rect, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline })
+        let stuck = if b.style.position == rf_css::style::Position::Sticky { list.glue(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(id))) } else { (0.0, 0.0) };
+        Some(Metrics { rect, stuck, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline })
     }
 
     fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]> {
@@ -954,7 +965,9 @@ impl Host for Stage {
             "after" => Some(Pseudo::After),
             "marker" => Some(Pseudo::Marker),
             "placeholder" => Some(Pseudo::Placeholder),
+            "backdrop" => Some(Pseudo::Backdrop),
             "first-letter" => Some(Pseudo::FirstLetter),
+            "first-line" => Some(Pseudo::FirstLine),
             _ => Some(Pseudo::Other),
         };
         if let Some(which) = which {
@@ -964,6 +977,8 @@ impl Host for Stage {
             let own = c.pseudo(&p.doc, n, which, &style, &p.state);
             c.motion = motion;
             style = own.unwrap_or_else(|| Rc::new(Style::anonymous(&style, Display::Inline)));
+        } else if let Some(v) = ["grid-template-columns", "grid-template-rows"].iter().position(|g| *g == name).filter(|_| !now).and_then(|axis| p.grid_tracks(n, axis)) {
+            return Some(v);
         } else if let Some(v) = p.used(n, name, &style).filter(|_| !now) {
             return Some(rf_css::px(v));
         } else if name == "display" && (now || p.box_id(n).is_none()) && style.display != Display::None {

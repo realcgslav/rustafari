@@ -2,8 +2,9 @@
 
 use crate::{
     lexer::{Lexer, Token},
-    values::Cur,
+    values::{Cur, Units},
 };
+use std::sync::RwLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Color {
@@ -18,15 +19,24 @@ pub struct Color {
 pub enum Paint {
     Current,
     Color(Color),
-    /// Policzony z `currentColor`, np. przez `color-mix`.
-    Mixed(Color),
+    /// Wyrażenie z `currentColor` w środku, np. `rgb(from currentColor r g b)`: numer jego zapisu w [`LATE`].
+    /// Element, który je odziedziczy, liczy je od własnego koloru tekstu.
+    Late(u32),
 }
+
+/// Różne wyrażenia z `currentColor` i to, czy obowiązuje w nich ciemny wariant. Na stronie jest ich najwyżej kilka.
+static LATE: RwLock<Vec<(Box<str>, bool)>> = RwLock::new(Vec::new());
 
 impl Paint {
     pub fn resolve(self, current: Color) -> Color {
         match self {
             Paint::Current => current,
-            Paint::Color(c) | Paint::Mixed(c) => c,
+            Paint::Color(c) => c,
+            Paint::Late(i) => {
+                let all = LATE.read().unwrap();
+                let (text, dark) = &all[i as usize];
+                raw(&mut Cur::new(text, Units { current, dark: *dark, ..Units::new(16.0) })).map_or(current, Raw::color)
+            }
         }
     }
 }
@@ -386,7 +396,11 @@ impl Method {
             // Brakujący odcień jest taki sam jak ten drugi.
             if a.is_nan() || b.is_nan() { self.arc(0.0, 0.0) } else { self.arc(a, b) }
         });
-        ((arc.abs() / 5.0).round() as usize).max(20)
+        // Im dalsze kolory, tym bardziej wygina się droga między nimi, najmocniej przy zerowej składowej.
+        let (a, b) = (a.to(Space::Srgb).v, b.to(Space::Srgb).v);
+        let far = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max).min(1.0);
+        let least = if arc != 0.0 { 20 } else { 8 + (far * 72.0) as usize };
+        ((arc.abs() / 5.0).round() as usize).max(least)
     }
 
     /// Kolor w ułamku `t` drogi od `a` do `b`.
@@ -424,11 +438,22 @@ pub fn parse(c: &mut Cur) -> Option<Paint> {
     if c.keyword("currentcolor") {
         return Some(Paint::Current);
     }
-    let text = c.rest();
+    let from = c.rest();
     let color = raw(c)?.color();
-    let used = &text[..text.len() - c.rest().len().min(text.len())];
-    let mixed = used.contains('(') && used.as_bytes().windows(12).any(|w| w.eq_ignore_ascii_case(b"currentcolor"));
-    Some(if mixed { Paint::Mixed(color) } else { Paint::Color(color) })
+    let text = from[..from.len() - c.rest().len()].trim();
+    if !text.ends_with(')') || !text.to_ascii_lowercase().contains("currentcolor") {
+        return Some(Paint::Color(color));
+    }
+    let mut all = LATE.write().unwrap();
+    let at = all.iter().position(|l| *l.0 == *text && l.1 == c.units.dark);
+    // Skrypt, który w kółko wymyśla nowe wyrażenia, nie może zająć pamięci.
+    if at.is_none() && all.len() >= 1000 {
+        return Some(Paint::Color(color));
+    }
+    Some(Paint::Late(at.unwrap_or_else(|| {
+        all.push((text.into(), c.units.dark));
+        all.len() - 1
+    }) as u32))
 }
 
 /// Jak `parse`, ale `currentColor` zamienia od razu na kolor tekstu elementu.

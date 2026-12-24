@@ -68,6 +68,8 @@ pub struct Property {
 
 pub struct Sheet {
     src: String,
+    /// Czy były już reguły, po których `@import` nie działa.
+    begun: bool,
     pub rules: Vec<Rule>,
     conditions: Vec<Condition>,
     /// Pełne nazwy warstw w kolejności pojawienia się.
@@ -83,6 +85,8 @@ pub struct Sheet {
     feature_values: Vec<(Span, Span)>,
     /// Nazwy, ciała i warunki reguł `@keyframes`.
     keyframes: Vec<(Span, Span, Option<u32>)>,
+    /// Tak samo dla `@position-try`.
+    places: Vec<(Span, Span, Option<u32>)>,
 }
 
 #[derive(Clone, Default)]
@@ -104,10 +108,11 @@ pub fn declarations(src: &str, base: usize) -> Vec<Decl> {
         let named = matches!(l.next(), Some(Token::Ident(_)));
         let name = start..l.pos;
         l.skip_ws();
-        let mut ok = named && l.next() == Some(Token::Colon);
-        if !named && src[start..].starts_with(';') {
+        let after = if named { l.next() } else { None };
+        if after == Some(Token::Semi) || !named && src[start..].starts_with(';') {
             continue;
         }
+        let mut ok = after == Some(Token::Colon);
         let from = l.pos;
         let (mut end, mut bang) = (src.len(), None);
         loop {
@@ -145,10 +150,15 @@ pub fn declarations(src: &str, base: usize) -> Vec<Decl> {
     out
 }
 
-/// Czy wartość odwołuje się do zmiennych lub środowiska.
+/// Czy w wartości jest coś, co podstawia się przed jej odczytaniem: zmienna, środowisko, atrybut albo miejsce wśród rodzeństwa.
+/// Samo `attr(nazwa)` to tekst, który `content` czyta bez podstawiania, więc elementy mogą dalej dzielić styl.
 pub(crate) fn has_var(value: &str) -> bool {
-    let ends = |s: &str| s.len() >= 3 && s.is_char_boundary(s.len() - 3) && matches!(&s[s.len() - 3..], v if v.eq_ignore_ascii_case("var") || v.eq_ignore_ascii_case("env"));
-    value.match_indices('(').any(|(i, _)| ends(&value[..i]))
+    value.match_indices('(').any(|(i, _)| {
+        let head = &value.as_bytes()[..i];
+        let ends = |f: &str| head.len() >= f.len() && head[head.len() - f.len()..].eq_ignore_ascii_case(f.as_bytes());
+        let inside = || value[i + 1..].split(')').next().unwrap().trim();
+        ends("var") || ends("env") || ends("sibling-index") || ends("sibling-count") || ends("attr") && inside().contains([',', ' ', '\n', '\t', '('])
+    })
 }
 
 /// Czy każde `var()` ma poprawną nazwę i zapasową wartość bez `!` i `;`. Błąd unieważnia całą deklarację.
@@ -186,7 +196,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![] };
+            Sheet { src: String::new(), begun: false, rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![], places: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -253,6 +263,7 @@ impl Sheet {
             plain = l.pos;
             match at_rule {
                 Some(name) => {
+                    self.begun |= braces;
                     let prelude = start + 1 + name.len()..head_end;
                     self.at_rule(src, &name, prelude, braces.then_some(body), scope);
                 }
@@ -265,6 +276,7 @@ impl Sheet {
                         _ => selector::parse_list(&head, scope.parent.as_ref()),
                     };
                     if let Some(sel) = sel {
+                        self.begun = true;
                         let scope = Scope { parent: Some(sel.into()), ..scope.clone() };
                         if src[body.clone()].contains('{') {
                             self.block(src, body, &scope);
@@ -336,7 +348,7 @@ impl Sheet {
                     self.layer(name.trim(), scope.layer);
                 }
             }
-            ("import", None) => {
+            ("import", None) if !self.begun => {
                 let mut c = Cur::new(head, UNITS);
                 let Some(url) = c.url().or_else(|| c.string()) else { return };
                 // Warstwy ogłoszone przed importem muszą zachować swoją kolejność.
@@ -363,6 +375,7 @@ impl Sheet {
             // `none` i słowa wspólne dla wszystkich właściwości mogą być nazwą tylko w cudzysłowie.
             ("keyframes" | "-webkit-keyframes", Some(_)) if ["none", "initial", "inherit", "unset", "revert", "revert-layer", "default"].iter().any(|w| head.eq_ignore_ascii_case(w)) => {}
             ("keyframes" | "-webkit-keyframes", Some(body)) => self.keyframes.push((Span::new(prelude), Span::new(body), scope.condition)),
+            ("position-try", Some(body)) => self.places.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("counter-style", Some(body)) => self.counters.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
             _ => {}
@@ -392,6 +405,11 @@ impl Sheet {
     pub(crate) fn keyframes(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
         let named = |s: Span| s.of(&self.src).trim().trim_matches(['"', '\'']) == name;
         self.keyframes.iter().rfind(|k| named(k.0) && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
+    }
+
+    /// Ciało ostatniej obowiązującej reguły `@position-try` o tej nazwie.
+    pub(crate) fn place(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
+        self.places.iter().rfind(|k| k.0.of(&self.src).trim() == name && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
     }
 
     /// Nazwy i ciała obowiązujących reguł `@counter-style`.
@@ -425,52 +443,59 @@ fn calm() -> bool {
 pub(crate) const UNITS: Units = Units::new(16.0);
 
 /// Wyrażenie logiczne `not`, `and`, `or` z nawiasami. `leaf` ocenia pojedynczy człon.
-pub(crate) fn condition(src: &str, leaf: &dyn Fn(&str, bool) -> bool) -> bool {
+/// `None` to wynik nieznany: człon, którego nie rozumiemy, albo błąd w zapisie. Zaprzeczenie go nie zmienia.
+pub(crate) fn condition(src: &str, leaf: &dyn Fn(&str, bool) -> Option<bool>) -> Option<bool> {
     let mut l = Lexer::new(src.trim());
-    let (mut acc, mut or, mut not) = (None::<bool>, false, false);
+    let (mut acc, mut first) = (None::<bool>, true);
+    // Spójnik całego wyrażenia. Bez nawiasów nie wolno mieszać różnych.
+    let (mut joint, mut not) = (None::<bool>, false);
     loop {
         l.skip_ws();
-        let start = l.pos;
-        let value = match l.next() {
-            None => return acc.unwrap_or(true),
-            Some(Token::Ident(w)) => match w.to_ascii_lowercase().as_str() {
-                "and" => {
-                    or = false;
-                    continue;
-                }
-                "or" => {
-                    or = true;
-                    continue;
-                }
-                "not" => {
-                    not = true;
-                    continue;
-                }
-                "only" => continue,
-                _ => leaf(&w, false),
-            },
-            Some(Token::Open(_)) => {
+        if !first {
+            let or = match l.next() {
+                None => return acc,
+                Some(Token::Ident(w)) if w.eq_ignore_ascii_case("and") => false,
+                Some(Token::Ident(w)) if w.eq_ignore_ascii_case("or") => true,
+                _ => return None,
+            };
+            if not || *joint.get_or_insert(or) != or {
+                return None;
+            }
+            l.skip_ws();
+        }
+        let mut start = l.pos;
+        let mut t = l.next();
+        if first && matches!(&t, Some(Token::Ident(w)) if w.eq_ignore_ascii_case("not")) {
+            not = true;
+            l.skip_ws();
+            (start, t) = (l.pos, l.next());
+        }
+        let value = match t {
+            Some(Token::Ident(w)) if !["and", "or", "not", "only", "layer"].iter().any(|r| w.eq_ignore_ascii_case(r)) => leaf(&w, false),
+            Some(Token::Open(b'(')) => {
                 let inner = l.skip_block().trim();
-                let nested = inner.starts_with('(') || inner.to_ascii_lowercase().starts_with("not");
-                if nested { condition(inner, leaf) } else { leaf(inner, true) }
+                let negated = inner.get(..3).is_some_and(|n| n.eq_ignore_ascii_case("not")) && inner[3..].starts_with(|c: char| c == '(' || c.is_whitespace());
+                if negated || inner.starts_with('(') { condition(inner, leaf) } else { leaf(inner, true) }
             }
             Some(Token::Function(_)) => {
                 l.skip_block();
                 leaf(&l.src[start..l.pos], false)
             }
-            Some(_) => return false,
+            _ => return None,
         };
-        let value = value != std::mem::take(&mut not);
-        acc = Some(match acc {
-            None => value,
-            Some(a) if or => a || value,
-            Some(a) => a && value,
-        });
+        let value = value.map(|v| v != not);
+        acc = match (first, joint) {
+            (true, _) => value,
+            // Nieznany człon rozstrzyga tylko wtedy, gdy drugi nie wystarcza.
+            (_, Some(true)) => if acc == Some(true) || value == Some(true) { Some(true) } else { acc.and(value) },
+            _ => if acc == Some(false) || value == Some(false) { Some(false) } else { acc.and(value) },
+        };
+        first = false;
     }
 }
 
 pub fn supports(src: &str) -> bool {
-    condition(src, &|s, parens| {
+    let known = |s: &str, parens: bool| {
         if !parens {
             let Some((name, inner)) = s.strip_suffix(')').and_then(|s| s.split_once('(')) else { return false };
             return match name.to_ascii_lowercase().as_str() {
@@ -483,7 +508,8 @@ pub fn supports(src: &str) -> bool {
         let parsed = declarations(s, 0);
         let [d] = &parsed[..] else { return false };
         !s.trim_end().ends_with(';') && accepts(d.name.of(s), d.value.of(s))
-    })
+    };
+    condition(src, &|s, parens| Some(known(s, parens))) == Some(true)
 }
 
 /// Czy silnik rozumie właściwość z taką wartością. Tej z `var()` nie da się sprawdzić przed użyciem.
@@ -502,44 +528,82 @@ pub fn part(shorthand: &str, value: &str, name: &str) -> Option<String> {
 pub fn media(src: &str, viewport: (f32, f32)) -> bool {
     let query = |q: &str| condition(q, &|s, parens| media_feature(s, parens, viewport));
     src.trim().is_empty()
-        || src.split(',').map(str::trim).any(|q| match q.split_once(char::is_whitespace) {
-            // `not screen and (...)` neguje całe zapytanie, a nie tylko typ medium.
-            Some((not, rest)) if not.eq_ignore_ascii_case("not") && !rest.trim_start().starts_with('(') => !query(rest),
-            _ => query(q),
+        || src.split(',').map(str::trim).any(|q| {
+            let value = match q.split_once(char::is_whitespace) {
+                // `not screen and (...)` neguje całe zapytanie, a nie tylko typ medium.
+                Some((not, rest)) if not.eq_ignore_ascii_case("not") && !rest.trim_start().starts_with('(') => query(rest).map(|v| !v),
+                Some((only, rest)) if only.eq_ignore_ascii_case("only") => query(rest),
+                _ => query(q),
+            };
+            value == Some(true)
         })
 }
 
-fn media_feature(s: &str, parens: bool, (w, h): (f32, f32)) -> bool {
+/// Cechy ze słowami: nazwa, możliwe wartości i to, czy sama nazwa wystarcza (`(hover)`), gdy obowiązuje inna niż pierwsza.
+const FEATURES: &[(&str, &[&str])] = &[
+    ("orientation", &["portrait", "landscape"]),
+    ("prefers-color-scheme", &["light", "dark"]),
+    ("prefers-reduced-motion", &["no-preference", "reduce"]),
+    ("prefers-contrast", &["no-preference", "more", "less", "custom"]),
+    ("prefers-reduced-transparency", &["no-preference", "reduce"]),
+    ("prefers-reduced-data", &["no-preference", "reduce"]),
+    ("hover", &["none", "hover"]),
+    ("any-hover", &["none", "hover"]),
+    ("pointer", &["none", "coarse", "fine"]),
+    ("any-pointer", &["none", "coarse", "fine"]),
+    ("forced-colors", &["none", "active"]),
+    ("inverted-colors", &["none", "inverted"]),
+    ("display-mode", &["", "browser", "fullscreen", "standalone", "minimal-ui", "picture-in-picture", "window-controls-overlay"]),
+    ("scripting", &["none", "initial-only", "enabled"]),
+    ("update", &["none", "slow", "fast"]),
+    ("color-gamut", &["", "srgb", "p3", "rec2020"]),
+    ("dynamic-range", &["", "standard", "high"]),
+    ("video-dynamic-range", &["", "standard", "high"]),
+    ("overflow-block", &["none", "scroll", "paged"]),
+    ("overflow-inline", &["none", "scroll"]),
+    ("scan", &["", "interlace", "progressive"]),
+    ("nav-controls", &["none", "back"]),
+];
+
+fn media_feature(s: &str, parens: bool, (w, h): (f32, f32)) -> Option<bool> {
     let s = s.trim().to_ascii_lowercase();
     if !parens {
-        return matches!(s.as_str(), "all" | "screen");
+        return (!s.contains('(')).then(|| matches!(s.as_str(), "all" | "screen"));
     }
     let units = Units { viewport: (w, h), ..UNITS };
     let feature = |name: &str| match name {
         "width" | "device-width" => Some(w),
         "height" | "device-height" => Some(h),
-        "aspect-ratio" => Some(w / h),
+        "aspect-ratio" | "device-aspect-ratio" => Some(w / h),
         "resolution" | "-webkit-device-pixel-ratio" | "device-pixel-ratio" => Some(1.0),
         "color" => Some(8.0),
-        "monochrome" | "grid" => Some(0.0),
+        "monochrome" | "grid" | "color-index" => Some(0.0),
         _ => None,
     };
-    size_feature(&s, units, &feature).unwrap_or_else(|| match s.split_once(':').map(|(n, v)| (n.trim(), v.trim())) {
-        Some(("orientation", v)) => (v == "landscape") == (w > h),
-        Some(("prefers-color-scheme", v)) => v == "light",
-        Some(("prefers-reduced-motion", v)) => v == if calm() { "reduce" } else { "no-preference" },
-        Some(("prefers-contrast" | "prefers-reduced-transparency" | "prefers-reduced-data", v)) => v == "no-preference",
-        Some(("hover" | "any-hover", v)) => v == "hover",
-        Some(("pointer" | "any-pointer", v)) => v == "fine",
-        Some(("forced-colors" | "inverted-colors", v)) => v == "none",
-        Some(("display-mode", v)) => v == "browser",
-        Some(("scripting", v)) => v == "enabled",
-        Some(("update", v)) => v == "fast",
-        Some(("color-gamut", v)) => v == "srgb",
-        Some(("dynamic-range", v)) => v == "standard",
-        Some(_) => false,
-        None => matches!(s.as_str(), "hover" | "pointer" | "any-hover" | "any-pointer") || s == "prefers-reduced-motion" && calm(),
-    })
+    if let Some(v) = size_feature(&s, units, &feature) {
+        return Some(v);
+    }
+    let (name, want) = s.split_once(':').map_or((s.as_str(), None), |(n, v)| (n.trim(), Some(v.trim())));
+    let (_, all) = FEATURES.iter().find(|f| f.0 == name)?;
+    let now = match name {
+        "orientation" => if w > h { "landscape" } else { "portrait" },
+        "prefers-reduced-motion" if calm() => "reduce",
+        "hover" | "any-hover" => "hover",
+        "pointer" | "any-pointer" => "fine",
+        "display-mode" => "browser",
+        "scripting" => "enabled",
+        "update" => "fast",
+        "color-gamut" => "srgb",
+        "dynamic-range" | "video-dynamic-range" => "standard",
+        "overflow-block" | "overflow-inline" => "scroll",
+        "scan" => "progressive",
+        "nav-controls" => "back",
+        _ => all[0],
+    };
+    match want {
+        Some(v) => all.iter().any(|a| *a == v && !v.is_empty()).then_some(v == now),
+        None => Some(name == "orientation" || now != all[0]),
+    }
 }
 
 /// Porównanie wielkości: `min-width: 600px`, `width >= 600px`, `400px <= width < 700px` albo samo `width`.
@@ -553,14 +617,15 @@ pub(crate) fn size_feature(s: &str, units: Units, feature: &dyn Fn(&str) -> Opti
         }
         let mut c = Cur::new(v, units);
         if let Some(n) = c.number() {
-            return if c.delim('/') { Some(n / c.number()?) } else { Some(n) };
+            // Proporcja z zerem jest nieskończona.
+            let n = if c.delim('/') { Some(c.number()?).filter(|d| *d != 0.0).map_or(f32::INFINITY, |d| n / d) } else { n };
+            return c.done().then_some(n);
         }
-        let v = v.trim();
-        v.strip_suffix("dppx").or(v.strip_suffix('x')).and_then(|n| n.parse().ok()).or_else(|| Some(v.strip_suffix("dpi")?.parse::<f32>().ok()? / 96.0))
+        Cur::new(v, units).resolution()
     };
     if let Some((name, v)) = s.split_once(':') {
         let name = name.trim().replace("-webkit-min-device", "min-device").replace("-webkit-max-device", "max-device");
-        let compare = |name: &str, f: fn(f32, f32) -> bool| feature(name).map(|a| value(v).is_some_and(|b| f(a, b)));
+        let compare = |name: &str, f: fn(f32, f32) -> bool| feature(name).and_then(|a| value(v).map(|b| f(a, b)));
         if let Some(n) = name.strip_prefix("min-") {
             return compare(n, |a, b| a >= b);
         }
@@ -596,4 +661,21 @@ pub(crate) fn size_feature(s: &str, units: Units, feature: &dyn Fn(&str) -> Opti
             ">" => n[i] > n[i + 1],
             _ => n[i] == n[i + 1],
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zapytania_o_media() {
+        let yes = |q: &str| media(q, (800.0, 600.0));
+        for q in ["", "screen", "not print", "only screen and (width >= 800px)", "not all and (color-gamut: p3)", "(resolution: calc(96dpi))", "(hover) and (not (width < 5px))", "(bzdura) or (width > 1px)", "print, (orientation: landscape)"] {
+            assert!(yes(q), "{q}");
+        }
+        // Zaprzeczenie nieznanego członu dalej jest nieznane, a `and` z `or` bez nawiasów to błąd.
+        for q in ["print", "not screen", "not (bzdura)", "(bzdura) and (width > 1px)", "(width) and (height) or (color)", "(hover: nie)", "not", "or", "(update: none)"] {
+            assert!(!yes(q), "{q}");
+        }
+    }
 }

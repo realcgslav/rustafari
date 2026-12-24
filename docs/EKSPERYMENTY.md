@@ -1121,17 +1121,67 @@ What we change: live pages are part of the check before a build goes out, not on
 
 We tested the real window on a hidden desktop (`mutter --headless`) with simulated input: rolling took 77 and 124 frames in two runs and then no frames at all, and moving, resizing, maximizing and closing from the corner of the screen all worked.
 
-## 84. SVG filters, masks and clipping on HTML elements, and filters with a bounded cost
+## 84. Układ CSS: jeden model, a nie osobna ścieżka na właściwość
+
+Zadanie: testy css/ z WPT, które przechodzą Chrome i Firefox, a my nie. Punkt wyjścia: `main` z punktu 78.
+
+**Wynik (WPT, cały css/, te same 24 469 testów):** 76,7% → **87,2%**. Chrome 159 ma 86,9%, Firefox 162 81,2%. To wyniki tych przeglądarek z wpt.fyi, a nie z naszego komputera. Wciąż jest 1128 testów, które przechodzą obie, a my nie, i 3347, które przechodzimy my, a nie przechodzi co najmniej jedna z nich.
+
+**Zmieniliśmy przy tym regułę liczenia.** Test zgodny z wzorcem, ale jednolity, był dotąd „pusty” i nie liczył się. Teraz pusty jest tylko obraz cały biały, a i on się liczy, gdy wzorcem jest `blank.html`. Zmiana dodaje 83 testy również `main` (76,3% → 76,7%), więc obie liczby wyżej są liczone tak samo.
+
+Co się sprawdziło:
+
+- **`shape-outside`** zamienia kształt, gradient albo obraz na jeden kontur z odcinków. Wiersz pyta tylko o ten kontur, więc pudełka, wielokąty i obrazy z przezroczystością idą jedną drogą, także w piśmie pionowym.
+- **Kotwice**: elementy zakotwiczone czekają w kolejce, aż kotwica ma swoje miejsce. Przy przewijaniu przesuwa się gotowy element, bez układania. Wyjątek: gdy leży w innym przewijanym obszarze niż kotwica, układa się cała strona.
+- **`::first-line`** to podmiana stylu dla jednego wiersza przy łamaniu, a nie osobne pudełko.
+- **`line-clamp`** układa treść dwa razy: pierwszy raz liczy wiersze, drugi raz zna już miejsce ucięcia.
+- **Linie w odstępach** (css-gaps) dla siatki, flexa i kolumn rysuje jeden moduł z listy odstępów. 91,1%, a Chrome ma 61,6%.
+- **Kontener flex w kolumnie** pamięta, z jaką wysokością był mierzony. Gdy układ wypada tak samo, drugi przebieg odpada.
+- **`attr()` z rodzajem i `sibling-index()`** podstawiają się jak `var()`, na poziomie tekstu. Taki element nie dzieli stylu z innymi, bo dwa takie same mogą wyglądać różnie.
+- **`currentColor` w wyrażeniach** dziedziczy się nierozwiązany. Styl trzyma numer zapisanego wyrażenia, więc sam kolor w stylu nie urósł.
+- **Obraz ramki**: rozciągnięte wycinki mieszały na brzegach kolory sąsiadów. Próbkowanie nie wychodzi teraz poza wycinek. Naprawiło to 19 testów naraz.
+- **XHTML** czytamy parserem XML także w testach. Część dawnych porażek CSS2 to były błędy odczytu strony, a nie układu.
+
+Co się nie sprawdziło:
+
+- **Zaokrąglanie początku tekstu do pełnego piksela**: +14 testów i −375. Wycofane.
+- **Sklejanie sąsiednich kawałków linii w odstępach** w jedną dłuższą: wynik był gorszy. Wycofane.
+
+**Testy WPT nie wystarczą.** Kiedy pozycjonowane elementy śródliniowe dostały własne miejsce w kolejności malowania, zniknęli ich pozycjonowani potomkowie, jeśli element miał też `z-index`, `opacity` albo `isolation`. Tak zbudowana jest niejedna rozwijana lista w menu. Liczba przechodzących testów nawet nie drgnęła, bo brakowało ich i w teście, i we wzorcu. Błąd wyszedł przy oglądaniu obrazu innego testu. Teraz pilnuje go `crates/render/tests/obraz.rs`.
+
+**WPT does not see everything either.** Comparing element rectangles with Chromium on about 40 live pages found bugs that no test covers: `flex-shrink` weighed the padding too, icon fonts lost their mandatory ligatures (`rlig`), block-level controls did not wrap their content, and floats dropped to the next row over differences below 1/64 px. react.dev went from 60.7% to 95.0% of elements in place, wp.pl from 83.5% to 98.8%.
+
+**Trial layouts (section 81) and the new features.** The memo key also holds what a parent passes besides sizes: an indefinite height, being inside a cell, being inside a shrink-to-fit container, and an item measured without its own `height`. The result also remembers whether a percentage height went unanswered. Each recalled result was compared with a fresh layout: 39,360 in the CSS tests and 324,750 on 46 saved pages, no differences. One case is still exponential: grids nested in grids with `align-items: last baseline` on every level, because it needs finished content twice.
+
+**Boxes from a failed partial layout** left their gap lines under numbers that new boxes then received. `Tree::forget` now clears everything stored about a box in one place.
+
+**Cost** (release build, `tools/licznik.py -n 5`, saved pages without scripts from the network, `main` → branch):
+
+| Page | Instructions | Peak memory |
+|---|---:|---:|
+| blank | 30 → 30 M | 20.0 → 20.9 MB |
+| Hacker News | 110 → 116 M (+5%) | 22.2 → 22.7 MB |
+| MDN | 296 → 318 M (+7%) | 28.8 → 30.2 MB |
+| Wikipedia | 875 → 929 M (+6%) | 43.0 → 44.6 MB |
+| GitHub | 1348 → 1394 M (+3%) | 47.3 → 48.5 MB |
+| The Guardian | 2093 → 2023 M (−3%) | 47.8 → 49.9 MB |
+| onet.pl | 1336 → 1401 M (+5%) | 66.4 → 67.6 MB |
+
+The program file grew from 24.3 to 25.3 MB. So this is a real price: up to 7% more work and 0.5–2.1 MB per page.
+
+## 85. SVG filters, masks and clipping on HTML elements, and filters with a bounded cost
 
 `filter: url(#id)`, `<mask>` and `<clipPath>` now work on ordinary elements, and `backdrop-filter` works inside transformed groups. All of it runs on the existing rasterizer, with no new dependencies. A page keeps its SVG builder alive while the display list is built, so a filter from the document becomes a short program of steps on 16-bit pixels.
 
 | WPT, image tests | before | after | Chrome 159 | Firefox 162 |
 |---|---:|---:|---:|---:|
-| `css/filter-effects` | 55.5% | **88.0%** | 91.0% | 82.4% |
-| `css/css-masking` | 65.4% | **85.4%** | 88.8% | 89.7% |
-| all of `css/` | 76.4% | **77.5%** | 86.9% | 81.2% |
+| `css/filter-effects` | 57.2% | **90.2%** | 91.0% | 82.4% |
+| `css/css-masking` | 71.8% | **87.1%** | 88.8% | 89.7% |
+| all of `css/` | 87.2% | **88.1%** | 86.9% | 81.2% |
 
-265 tests gained, 1 lost: `reference-filter-geometry-004`. Chrome and Firefox fail it too, and it contradicts `filter-region-*-child`, which both pass. Script tests in the two sections: 6564 → 6778 of 9424, no file got worse.
+233 tests gained, 1 lost: `reference-filter-geometry-004`. Chrome and Firefox fail it too, and it contradicts `filter-region-*-child`, which both pass. Script tests in the two sections: 6307 → 6752 of 9424, no file got worse.
+
+**Tests that passed by comparing nothing with nothing.** `getComputedStyle` used to return an empty string for most `clip-path` values, so the interpolation tests compared two empty strings and passed. Once section 84 taught it the real value, 275 of them failed. The bugs had been there all along: radii below zero, `circle(farthest-side)` that slid instead of switching, and `animation-composition: add` that replaced a figure instead of adding to it. Fixing them brought back 233.
 
 **A page could take gigabytes with one line of CSS.** The image being filtered reaches three radii beyond the window, and nothing limited it. `blur(5000px)` on a 9000 px element, which worked this way before SVG filters too:
 
@@ -1154,7 +1204,7 @@ We tested the real window on a hidden desktop (`mutter --headless`) with simulat
 - The limit first applied to perspective too, and two 3D tests went blurry: the near end of a plane is big on the screen even when the whole plane is huge. Groups in perspective have a separate fixed limit (32 million pixels, about 130 MB in the test).
 - The filter's reach was capped in pixels of the grid, so a coarser grid asked for relatively more. Memory stayed at 1.1 GB until the cap went away.
 
-**Cost of ordinary pages:** images of MDN, Wikipedia and Hacker News are identical to the byte, instructions from −3% to 0%. A nearly empty page: +2%. Allocated memory +4 KB, up to 1 MB more of the program file mapped. The program grew by 0.42 MB (1.7%).
+**Cost of ordinary pages:** images of MDN, Wikipedia and Hacker News are identical to the byte, instructions within the noise (0% on MDN and Hacker News, ±5% on Wikipedia between runs of the same program). `blur(200px)` +6%, `backdrop-filter: blur(20px)` +7%. Allocated memory +4 KB; peak memory up to 0.7 MB higher, because more of the program file is mapped. The program grew by 0.42 MB (1.7%).
 
 **Still limited per element, not per page:** a hundred big filters still add up.
 

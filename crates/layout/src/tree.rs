@@ -1,15 +1,15 @@
 //! Drzewo pudełek: DOM i style zamienione na strukturę, którą da się układać.
 
-use crate::{bidi, turn::Turn};
+use crate::{bidi, quotes::pairs, turn::Turn};
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
     counter::Numbering,
-    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Image, ListStyle, Position, Size, TextAlign, UnicodeBidi, WhiteSpace},
+    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Gradient, Image, ListStyle, Position, Size, TextAlign, TextTransform, UnicodeBidi, WhiteSpace},
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::{HashMap, HashSet}, rc::Rc};
 
 pub type Id = usize;
 
@@ -95,6 +95,8 @@ pub enum Mark {
     /// Punktor rysowany jako kształt, a nie litera.
     Symbol(ListStyle),
     Image(Rc<str>, (f32, f32)),
+    /// Kwadrat o boku równym rozmiarowi pisma punktu listy.
+    Gradient(Rc<Gradient>),
 }
 
 fn is_symbol(k: ListStyle) -> bool {
@@ -140,7 +142,7 @@ pub struct Box {
     pub marker: Option<std::boxed::Box<Marker>>,
     pub widget: Widget,
     /// Naturalny rozmiar treści: obrazu albo pola formularza.
-    pub natural: Option<(f32, f32)>,
+    pub natural: Option<Natural>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
@@ -149,9 +151,19 @@ pub struct Box {
     pub(crate) opened: bool,
     /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
     pub merged: bool,
+    /// Obejmuje tabelę i jej podpisy.
+    pub(crate) captioned: bool,
+    /// Leży za punktem ucięcia `line-clamp`, więc go nie widać.
+    pub clamped: bool,
+    /// Wysokość nie wynika z treści, więc dolne marginesy dzieci zostają w środku.
+    pub(crate) closed: bool,
 }
 
 impl Box {
+    pub fn seen(&self) -> bool {
+        self.style.visible && !self.clamped
+    }
+
     pub(crate) fn new(node: Option<NodeId>, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Box {
         let edges = Edges::default();
         Box {
@@ -175,6 +187,9 @@ impl Box {
             item: false,
             opened: false,
             merged: false,
+            captioned: false,
+            clamped: false,
+            closed: false,
         }
     }
 }
@@ -191,6 +206,8 @@ pub struct Rule {
     pub color: Color,
 }
 
+pub type Leads = HashMap<Id, Vec<(Id, Rc<Style>)>>;
+
 #[derive(Default)]
 pub struct Tree {
     pub boxes: Vec<Box>,
@@ -206,6 +223,15 @@ pub struct Tree {
     pub columns: Vec<u32>,
     /// Rozmiar okna, dla którego powstał układ.
     pub viewport: (f32, f32),
+    /// Elementy, które przesuwają się za kotwicami, i te, które ukrywa `position-visibility`.
+    pub followers: HashMap<Id, crate::attach::Follow>,
+    pub unseen: HashSet<Id>,
+    /// Elementy pływające w pudełkach z `line-clamp`, których dół je przycina.
+    pub trimmed: HashMap<Id, Id>,
+    /// Policzone ścieżki siatek.
+    pub grids: HashMap<Id, crate::grid::Laid>,
+    /// Style pierwszego wiersza z `::first-line`: dla pudełka z wierszami ono samo i to, co w nim śródliniowe.
+    pub leads: Leads,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
@@ -219,6 +245,28 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Styl części wiersza `line` pudełka `holder`: w pierwszym może obowiązywać `::first-line`.
+    pub fn line_style(&self, (holder, line): (Id, usize), owner: Id) -> &Rc<Style> {
+        let lead = self.leads.get(&holder).filter(|_| line == 0).and_then(|l| l.iter().find(|s| s.0 == owner));
+        lead.map_or(&self.boxes[owner].style, |s| &s.1)
+    }
+
+    /// Styl tekstu z tego wiersza. Wielokropek, czyli tekst samego pudełka z wierszami, nie należy do `::first-line`.
+    pub fn text_style(&self, row: (Id, usize), owner: Id) -> &Rc<Style> {
+        if owner == row.0 { &self.boxes[owner].style } else { self.line_style(row, owner) }
+    }
+
+    /// Usuwa to, co układ zapisał o pudełku poza nim samym. Jego numer może dostać inne.
+    pub(crate) fn forget(&mut self, id: Id) {
+        self.rules.remove(&id);
+        self.grids.remove(&id);
+        self.pieces.remove(&id);
+        self.ports.remove(&id);
+        self.noted.remove(&id);
+        self.trimmed.remove(&id);
+        self.unseen.remove(&id);
+    }
+
     pub(crate) fn add(&mut self, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
         self.boxes.push(Box::new(None, style, kind, children));
         self.boxes.len() - 1
@@ -226,6 +274,27 @@ impl Tree {
 
     pub fn is_out_of_flow(&self, id: Id) -> bool {
         matches!(self.boxes[id].style.position, Position::Absolute | Position::Fixed) && !matches!(self.boxes[id].kind, Kind::Text(_) | Kind::Break)
+    }
+
+    /// Pudełko `<body>`, jeśli jego tło i `overflow` mogą przejść na całą stronę.
+    pub fn body(&self) -> Option<Id> {
+        let mut at = &self.boxes[self.root];
+        if at.style.rare.contain.any {
+            return None;
+        }
+        // Śródliniowe `<body>` leży w anonimowym pudełku wierszy.
+        loop {
+            let c = at.children.iter().copied().find(|&c| self.boxes[c].node.is_some() || !self.boxes[c].children.is_empty())?;
+            at = &self.boxes[c];
+            if at.node.is_some() {
+                return (!at.style.rare.contain.any).then_some(c);
+            }
+        }
+    }
+
+    /// Pudełko, którego `overflow` dotyczy okna: `<html>`, a gdy ten go nie ustawia, `<body>`.
+    pub fn page(&self) -> Id {
+        [self.root].into_iter().chain(self.body()).find(|&i| self.boxes[i].style.overflow_hidden()).unwrap_or(self.root)
     }
 
     /// Legenda, która przerywa górną ramkę zestawu pól.
@@ -252,7 +321,7 @@ impl Tree {
         !self.is_inline_level(id) && !self.is_float(id) && !self.is_out_of_flow(id)
     }
 
-    fn is_blank_text(&self, id: Id) -> bool {
+    pub(crate) fn is_blank_text(&self, id: Id) -> bool {
         let b = &self.boxes[id];
         matches!(&b.kind, Kind::Text(t) if collapses(b.style.white_space) && t.chars().all(|c| c.is_ascii_whitespace()))
     }
@@ -271,6 +340,11 @@ pub struct Natural {
 }
 
 impl Natural {
+    /// To samo po zamianie osi.
+    pub(crate) fn turned(self) -> Natural {
+        Natural { w: self.h, h: self.w, ratio: self.ratio.map(|r| 1.0 / r) }
+    }
+
     pub fn fixed(w: f32, h: f32) -> Natural {
         Natural { w: Some(w), h: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) }
     }
@@ -297,10 +371,13 @@ pub struct Builder<'a> {
     pub state: &'a State,
     pub natural: NaturalOf<'a>,
     boxes: Vec<Box>,
+    leads: Leads,
     vertical: bool,
     annotated: bool,
     quotes: usize,
     counters: Vec<Counter>,
+    /// Liczniki sprzed tego miejsca można czytać, ale zmiana zakłada nowy (`contain: style`).
+    fence: usize,
     /// Głębokość bieżącego elementu, od której zależy zasięg liczników.
     level: usize,
     /// Czy wynik zależy od liczników, które mogły zacząć się przed budowanym elementem.
@@ -333,11 +410,11 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), leads: std::mem::take(&mut tree.leads), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
-    (tree.boxes, tree.vertical, tree.annotated) = (b.boxes, b.vertical, b.annotated);
+    (tree.boxes, tree.leads, tree.vertical, tree.annotated) = (b.boxes, b.leads, b.vertical, b.annotated);
     // Lista rośnie dwukrotnie, a pudełka są duże.
     tree.boxes.shrink_to_fit();
     // Numeracji, która zależy od wcześniejszych części strony, nie da się policzyć z samego fragmentu.
@@ -368,8 +445,12 @@ impl Builder<'_> {
 
     /// Pudełko bez elementu, które grupuje dzieci rodzica.
     fn anonymous(&mut self, parent: &Style, display: Display, kind: Kind, children: Vec<Id>) -> Id {
-        let style = Rc::new(Style::anonymous(parent, display));
-        self.push(None, style, kind, children)
+        let mut style = Style::anonymous(parent, display);
+        if kind == Kind::Lines && parent.rare.unicode_bidi != style.rare.unicode_bidi {
+            // Kierunek narzucony blokowi dotyczy tekstu, który leży wprost w nim.
+            Rc::make_mut(&mut style.rare).unicode_bidi = parent.rare.unicode_bidi;
+        }
+        self.push(None, Rc::new(style), kind, children)
     }
 
     fn text(&mut self, node: Option<NodeId>, parent: &Rc<Style>, s: &str) -> Id {
@@ -378,7 +459,13 @@ impl Builder<'_> {
 
     fn children_of(&mut self, n: NodeId, style: &Rc<Style>) -> Vec<Id> {
         let mut out = Vec::new();
-        self.level += 1;
+        // Bez pudełka nie ma też osobnego zasięgu, więc liczniki widać u sąsiadów, także przez `<slot>`.
+        let level = (style.display != Display::Contents) as usize;
+        self.level += level;
+        let outer = (self.quotes, self.fence);
+        if style.rare.contain.style {
+            self.fence = self.counters.len();
+        }
         let item = self.item;
         // `display: contents` nie ma pudełka, więc jego dzieci należą do wyższego kontenera.
         if style.display != Display::Contents {
@@ -422,8 +509,13 @@ impl Builder<'_> {
         }
         self.pseudo(n, Pseudo::After, style, &mut out);
         // Licznik działa u rodzeństwa i potomków, więc kończy się razem z listą dzieci.
-        self.counters.retain(|c| c.level < self.level);
-        self.level -= 1;
+        if level > 0 {
+            self.counters.retain(|c| c.level < self.level);
+        }
+        self.level -= level;
+        if style.rare.contain.style {
+            (self.quotes, self.fence) = outer;
+        }
         self.item = item;
         out
     }
@@ -459,19 +551,9 @@ impl Builder<'_> {
         Some((text, hint))
     }
 
-    /// Pudełko obrazu. Bez znanych wymiarów ma rozmiar `default`.
-    fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>, default: (f32, f32)) -> Id {
+    fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>) -> Id {
         let id = self.push(node, style, Kind::Replaced, vec![]);
-        self.boxes[id].natural = Some(match natural {
-            // Znane są same proporcje: szerokość wynika z miejsca, a wysokość z niej.
-            Some(Natural { w: None, h: None, ratio: Some(r) }) => {
-                let style = Rc::make_mut(&mut self.boxes[id].style);
-                style.aspect_ratio = style.aspect_ratio.or(Some(r));
-                (0.0, 0.0)
-            }
-            Some(n) => n.within((300.0, 150.0)),
-            None => default,
-        });
+        self.boxes[id].natural = Some(natural.unwrap_or(Natural::fixed(0.0, 0.0)));
         id
     }
 
@@ -479,18 +561,23 @@ impl Builder<'_> {
         let Some(style) = self.cascade.pseudo(self.doc, n, which, own, self.state) else { return };
         let Some(content) = style.content.clone().filter(|c| style.display != Display::None && **c != [Content::None]) else { return };
         self.count(None, &style);
+        let marker = if style.is_item() { self.marker(n, &style, if which == Pseudo::Before { Pseudo::BeforeMarker } else { Pseudo::AfterMarker }) } else { None };
         let mut children = Vec::new();
         for m in self.generated(n, &style, &content) {
             children.push(match m {
                 Mark::Image(u, _) => {
                     let own = Style { content: Some([Content::Url(u.clone())].into()), ..Style::anonymous(&style, Display::Inline) };
-                    self.image(None, Rc::new(own), (self.natural)(n, Some(&u)), (0.0, 0.0))
+                    self.image(None, Rc::new(own), (self.natural)(n, Some(&u)))
                 }
                 Mark::Text(t) => self.text(None, &style, &t),
-                Mark::Symbol(_) => continue,
+                Mark::Symbol(_) | Mark::Gradient(_) => continue,
             });
         }
-        self.container(None, style, children, out);
+        let first = out.len();
+        self.container(None, style.clone(), children, out);
+        if let (Some(m), Some(&id)) = (marker, out.get(first)) {
+            self.mark(id, Some(m), &style);
+        }
     }
 
     /// Wartość `content`: teksty z policzonymi licznikami i cudzysłowami oraz obrazy między nimi.
@@ -498,6 +585,8 @@ impl Builder<'_> {
         let mut text = String::new();
         let mut out = Vec::new();
         for c in content.iter() {
+            // Głębokość zagnieżdżenia zna tylko układ całej strony.
+            self.outside |= matches!(c, Content::OpenQuote | Content::CloseQuote | Content::SkipQuote { .. });
             match c {
                 Content::Text(t) => text += t,
                 Content::Attr(a) => text += self.doc.attr(n, a).unwrap_or_default(),
@@ -541,7 +630,12 @@ impl Builder<'_> {
             return;
         }
         let style = if self.item && style.display == Display::Inline { with_display(&style, Display::Block) } else { style };
-        self.count(Some(n), &style);
+        // Kontrolka jest zawsze osobnym pudełkiem, choćby autor chciał ją wpleść w wiersz.
+        let block = |t| matches!(t, "button" | "fieldset" | "textarea" | "input" | "select" | "meter" | "progress");
+        let style = if style.display == Display::Inline && d.ns(n) == Some(Ns::Html) && d.tag(n).is_some_and(block) { with_display(&style, Display::InlineBlock) } else { style };
+        if style.display != Display::Contents {
+            self.count(Some(n), &style);
+        }
         if d.is_html(n, "br") {
             out.push(self.push(Some(n), style, Kind::Break, vec![]));
             return;
@@ -550,13 +644,13 @@ impl Builder<'_> {
         let svg = d.ns(n) == Some(Ns::Svg);
         // Obraz z `content` zastępuje treść każdego elementu.
         if let (Some([Content::Url(u)]), false) = (style.content.clone().as_deref(), svg) {
-            out.push(self.image(Some(n), style, (self.natural)(n, Some(u)), (0.0, 0.0)));
+            out.push(self.image(Some(n), style, (self.natural)(n, Some(u))));
             return;
         }
         // `<object>`, którego nie umiemy pokazać, ma w środku treść zastępczą.
         let natural = if tag == "object" { (self.natural)(n, None) } else { None };
         if svg || matches!(tag, "img" | "video" | "canvas" | "iframe" | "embed") || natural.is_some() || d.control(n) == Some(Control::Image) {
-            let natural = natural.or_else(|| (self.natural)(n, None));
+            let natural = natural.or_else(|| if tag == "canvas" { None } else { (self.natural)(n, None) });
             let alt = d.attr(n, "alt").unwrap_or_default();
             if tag == "img" && natural.is_none() && !alt.is_empty() && matches!(style.width, Size::Auto) {
                 // Brak obrazu: pokazujemy tekst zastępczy.
@@ -564,7 +658,17 @@ impl Builder<'_> {
                 out.push(self.push(Some(n), with_display(&style, Display::Inline), Kind::Inline, vec![t]));
                 return;
             }
-            out.push(self.image(Some(n), style, natural, if matches!(tag, "img" | "input") { (0.0, 0.0) } else { (300.0, 150.0) }));
+            let natural = natural.or(match tag {
+                "img" | "input" => None,
+                "canvas" => {
+                    let side = |a, or| d.attr(n, a).and_then(|v| v.trim().parse::<u32>().ok()).map_or(or, |v| v as f32);
+                    Some(Natural::fixed(side("width", 300.0), side("height", 150.0)))
+                }
+                "video" => Some(Natural::fixed(300.0, 150.0)),
+                // Ramka ma domyślny rozmiar, ale nie ma proporcji.
+                _ => Some(Natural { w: Some(300.0), h: Some(150.0), ratio: None }),
+            });
+            out.push(self.image(Some(n), style, natural));
             return;
         }
         if style.display == Display::Contents {
@@ -572,29 +676,120 @@ impl Builder<'_> {
             out.extend(children);
             return;
         }
-        let marker = if style.display == Display::ListItem { self.marker(n, &style) } else { None };
+        let marker = if style.is_item() { self.marker(n, &style, Pseudo::Marker) } else { None };
         let inline = matches!(style.display, Display::Inline | Display::Ruby | Display::RubyText);
         let mut children = if style.rare.contain.skip && !inline { Vec::new() } else { self.children_of(n, &style) };
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
         }
+        if ["data-rf-modal", "data-rf-popover-open"].iter().any(|a| d.attr(n, a).is_some())
+            && let Some(back) = self.cascade.pseudo(d, n, Pseudo::Backdrop, &style, self.state).filter(|s| s.display != Display::None)
+        {
+            // Zasłona leży tuż pod oknem, na tym samym poziomie.
+            let id = self.push(None, back, Kind::Block, vec![]);
+            out.push(id);
+        }
         let first = out.len();
         self.container(Some(n), style.clone(), children, out);
         let Some(&id) = out.get(first) else { return };
+        self.mark(id, marker, &style);
+        self.boxes[id].widget = self.widget(n, tag);
+        if self.cascade.pseudo(d, n, Pseudo::FirstLine, &style, self.state).is_some() {
+            self.lead(id, n);
+        }
+    }
+
+    /// Daje znacznik gotowemu pudełku punktu listy.
+    fn mark(&mut self, id: Id, marker: Option<Marker>, style: &Rc<Style>) {
         match marker {
-            Some(m) if style.list_inside => {
-                let t = self.marker_box(m, &style);
+            // Punkt w środku wiersza nie ma miejsca obok siebie.
+            Some(m) if style.list_inside || style.display == Display::Inline => {
+                let t = self.marker_box(m, style);
                 match self.boxes[id].kind {
-                    Kind::Lines => self.boxes[id].children.insert(0, t),
+                    Kind::Lines | Kind::Inline => self.boxes[id].children.insert(0, t),
                     _ => {
-                        let line = self.anonymous(&style, Display::Block, Kind::Lines, vec![t]);
+                        let line = self.anonymous(style, Display::Block, Kind::Lines, vec![t]);
                         self.boxes[id].children.insert(0, line);
                     }
                 }
             }
             m => self.boxes[id].marker = m.map(std::boxed::Box::new),
         }
-        self.boxes[id].widget = self.widget(n, tag);
+    }
+
+    /// Style pierwszego wiersza bloku `id` elementu `n`, który ma `::first-line`. Wiersz może leżeć w bloku głębiej,
+    /// a wtedy działają na niego też style przodków, od zewnętrznego.
+    fn lead(&mut self, mut id: Id, n: NodeId) {
+        let mut path = vec![n];
+        while self.boxes[id].kind == Kind::Block {
+            let first = |t: &Tree| t.boxes[id].children.iter().copied().find(|&c| t.in_flow_block(c));
+            let Some(c) = self.view(first) else { return };
+            path.extend(self.boxes[c].node.filter(|_| !self.boxes[c].opened));
+            id = c;
+        }
+        let field = path.last().is_some_and(|&n| self.doc.control(n).is_some() && self.boxes[id].widget != Widget::Button);
+        if self.boxes[id].kind != Kind::Lines || field {
+            return;
+        }
+        let own = self.boxes[id].style.clone();
+        let (mut lead, mut plain) = (own.clone(), Style { bg_color: Style::default().bg_color, decoration_line: 0, ..(*own).clone() });
+        Rc::make_mut(&mut plain.rare).bg_image = None;
+        for &n in &path {
+            if let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FirstLine, &lead, self.state) {
+                plain.dress(&s);
+                lead = s;
+            }
+        }
+        let mut list = vec![(id, Rc::new(plain.led(&lead)))];
+        self.lead_inside(id, (*path.last().unwrap(), &own), &Rc::new(own.led(&lead)), &mut list);
+        self.leads.insert(id, list);
+    }
+
+    /// Style tego, co leży w pudełku `id` w pierwszym wierszu. `from` to najbliższy element i jego zwykły styl.
+    fn lead_inside(&mut self, id: Id, from: (NodeId, &Rc<Style>), lead: &Rc<Style>, list: &mut Vec<(Id, Rc<Style>)>) {
+        for c in self.boxes[id].children.clone() {
+            let b = &self.boxes[c];
+            let (own, node) = (b.style.clone(), b.node);
+            // Elementy z `display: contents` nie mają pudełek, ale ich style się dziedziczą.
+            let between: Vec<NodeId> = node.map_or(vec![], |n| self.doc.flat_ancestors(n).take_while(|&p| p != from.0).collect());
+            let mut inherited = lead.clone();
+            for &p in between.iter().rev() {
+                let s = self.cascade.style(self.doc, p, Some(&inherited), self.state);
+                if s.display != Display::Contents {
+                    break;
+                }
+                inherited = s;
+            }
+            let lead = &inherited;
+            let (style, from) = match (&b.kind, node) {
+                (Kind::Text(_), _) => (lead.clone(), from),
+                (Kind::Inline | Kind::Break, Some(n)) => {
+                    let new = self.cascade.style(self.doc, n, Some(lead), self.state);
+                    let whole = self.cascade.style(self.doc, n, Some(from.1), self.state);
+                    // Część elementu rozciętego blokiem ma własne krawędzie.
+                    let part = |s: &Style| Style {
+                        display: own.display, position: own.position, margin_left: own.margin_left.clone(), margin_right: own.margin_right.clone(),
+                        padding_left: own.padding_left.clone(), padding_right: own.padding_right.clone(), border_left_width: own.border_left_width, border_right_width: own.border_right_width,
+                        ..s.clone()
+                    };
+                    (if Rc::ptr_eq(&own, &whole) { new } else { Rc::new(part(&new)) }, (n, &own))
+                }
+                (Kind::Inline, None) => {
+                    // Pudełko nie pamięta, z którego pseudoelementu powstało, ale poznamy je po stylu.
+                    let mut found = own.clone();
+                    for which in [Pseudo::Before, Pseudo::After, Pseudo::FirstLetter] {
+                        if self.cascade.pseudo(self.doc, from.0, which, from.1, self.state).is_some_and(|s| s == own) {
+                            found = self.cascade.pseudo(self.doc, from.0, which, lead, self.state).unwrap();
+                            break;
+                        }
+                    }
+                    (found, from)
+                }
+                _ => continue,
+            };
+            list.push((c, style.clone()));
+            self.lead_inside(c, from, &style, list);
+        }
     }
 
     fn widget(&self, n: NodeId, tag: &str) -> Widget {
@@ -659,7 +854,7 @@ impl Builder<'_> {
                 None => b.counters.push(Counter { name: name.clone(), level, value }),
             }
         };
-        let change = |b: &mut Self, name: &Rc<str>, f: &dyn Fn(i32) -> i32| match b.counters.iter_mut().rfind(|c| c.name == *name) {
+        let change = |b: &mut Self, name: &Rc<str>, f: &dyn Fn(i32) -> i32| match b.counters.iter_mut().skip(b.fence).rfind(|c| c.name == *name) {
             Some(c) => c.value = f(c.value),
             None => reset(b, name, f(0)),
         };
@@ -678,13 +873,13 @@ impl Builder<'_> {
         }
         let own = |l: &rf_css::style::List<(Rc<str>, i32)>| l.iter().flat_map(|l| l.iter()).any(|c| c.0 == item);
         s.counter_reset.iter().flat_map(|l| l.iter()).for_each(|(name, v)| reset(self, name, *v));
-        if s.display == Display::ListItem && !own(&s.counter_increment) {
+        if s.is_item() && !own(&s.counter_increment) {
             let numbered = s.list_style_type != ListStyle::None && !is_symbol(s.list_style_type);
             self.outside |= numbered && !self.counters.iter().any(|c| c.name == item);
             let step = if n.and_then(|n| d.parent(n)).is_some_and(reversed) { -1 } else { 1 };
             change(self, &item, &|v| v + step);
         }
-        s.counter_increment.iter().flat_map(|l| l.iter()).for_each(|(name, by)| change(self, name, &|v| v.saturating_add(*by)));
+        s.counter_increment.iter().flat_map(|l| l.iter()).for_each(|(name, by)| change(self, name, &|v| v.checked_add(*by).unwrap_or(v)));
         if let (true, Some(v)) = (tag == "li", number("value")) {
             change(self, &item, &|_| v);
         }
@@ -696,19 +891,13 @@ impl Builder<'_> {
         if let Some(list) = &s.quotes {
             return list.get(self.quotes.min(list.len().saturating_sub(1))).map_or("".into(), |(a, b)| pick(a, b));
         }
-        let lang = std::iter::successors(Some(n), |&n| self.doc.flat_parent(n)).find_map(|n| self.doc.attr(n, "lang")).unwrap_or_default().to_ascii_lowercase();
-        let pairs = match lang.split('-').next().unwrap_or_default() {
-            "pl" => ["„", "”", "«", "»"],
-            "de" | "cs" | "sk" => ["„", "“", "‚", "‘"],
-            "fr" => ["«\u{202F}", "\u{202F}»", "«\u{202F}", "\u{202F}»"],
-            "es" | "it" | "uk" | "ru" => ["«", "»", "“", "”"],
-            _ => ["“", "”", "‘", "’"],
-        };
-        pairs[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].into()
+        // Liczy się język otoczenia cytatu, a nie jego samego.
+        let lang = self.doc.flat_ancestors(n).find_map(|n| self.doc.attr(n, "lang")).unwrap_or_default();
+        pairs(lang)[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].to_string().into()
     }
 
-    fn marker(&mut self, n: NodeId, own: &Rc<Style>) -> Option<Marker> {
-        let style = self.cascade.pseudo(self.doc, n, Pseudo::Marker, own, self.state).unwrap_or(own.clone());
+    fn marker(&mut self, n: NodeId, own: &Rc<Style>, which: Pseudo) -> Option<Marker> {
+        let style = self.cascade.pseudo(self.doc, n, which, own, self.state).unwrap_or(own.clone());
         let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((own.font_size, own.font_size))));
         let kind = own.list_style_type;
         let mark = if let Some(content) = style.content.clone().filter(|_| !Rc::ptr_eq(&style, own)) {
@@ -722,6 +911,8 @@ impl Builder<'_> {
             }
         } else if let Some(m) = if let Image::Url(u) = &own.rare.list_image { image(self, &(&**u).into()) } else { None } {
             m
+        } else if let Image::Gradient(g) = &own.rare.list_image {
+            Mark::Gradient(g.clone())
         } else if let Some(Numbering::Text(t)) = &own.rare.numbering {
             Mark::Text(t.clone())
         } else if is_symbol(kind) {
@@ -732,6 +923,19 @@ impl Builder<'_> {
             let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
             Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
         };
+        if style.text_transform == TextTransform::None {
+            return Some(Marker { style, mark, shift: 0.0 });
+        }
+        // Znacznik bez własnych reguł nie zmienia wielkości liter razem z treścią.
+        let mark = match mark {
+            Mark::Text(t) if !Rc::ptr_eq(&style, own) => {
+                let mut t = t.to_string();
+                crate::letters::change(&mut t, 0, style.text_transform, style.locale.as_deref());
+                Mark::Text(t.into())
+            }
+            m => m,
+        };
+        let style = Rc::new(Style { text_transform: TextTransform::None, ..(*style).clone() });
         Some(Marker { style, mark, shift: 0.0 })
     }
 
@@ -757,8 +961,14 @@ impl Builder<'_> {
             Mark::Image(u, (w, h)) => {
                 let style = Style { content: Some([Content::Url(u)].into()), ..gap(7.0) };
                 let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
-                self.boxes[id].natural = Some((w, h));
+                self.boxes[id].natural = Some(Natural::fixed(w, h));
                 id
+            }
+            Mark::Gradient(g) => {
+                let side = Size::Len(Len::px(own.font_size));
+                let mut style = Style { display: Display::InlineBlock, width: side.clone(), height: side, ..gap(7.0) };
+                Rc::make_mut(&mut style.rare).bg_image = Some([Image::Gradient(g)].into());
+                self.push(None, Rc::new(style), Kind::Block, vec![])
             }
             Mark::Symbol(k) => {
                 let style = gap(if matches!(k, ListStyle::Open | ListStyle::Closed) { 0.4 * em } else { em + 1.0 });
@@ -827,7 +1037,7 @@ impl Builder<'_> {
             Display::Row => Kind::Row,
             Display::Column | Display::ColumnGroup => Kind::Column { span: span("span") },
             Display::Cell => {
-                Kind::Cell { colspan: span("colspan"), rowspan: span("rowspan") }
+                Kind::Cell { colspan: span("colspan"), rowspan: if node.and_then(|n| self.doc.attr(n, "rowspan")).is_some_and(|v| v.trim() == "0") { usize::MAX } else { span("rowspan") } }
             }
             Display::Inline | Display::Ruby => Kind::Inline,
             _ => Kind::Block,
@@ -853,9 +1063,14 @@ impl Builder<'_> {
             _ => style,
         };
         for &c in children.iter().filter(|c| self.split.contains(c)) {
-            // O położeniu bloków w środku decyduje kierunek pisma kontenera, a nie elementu śródliniowego.
-            if self.boxes[c].style.rtl != style.rtl {
-                Rc::make_mut(&mut self.boxes[c].style).rtl = style.rtl;
+            // O położeniu bloków i wierszy w środku decyduje kontener, a nie element śródliniowy.
+            let lines = self.boxes[c].children.iter().copied().filter(|&l| self.boxes[l].kind == Kind::Lines && self.boxes[l].node.is_none());
+            for b in lines.chain([c]).collect::<Vec<_>>() {
+                let own = &self.boxes[b].style;
+                if (own.rtl, own.text_align) != (style.rtl, style.text_align) {
+                    let own = Rc::make_mut(&mut self.boxes[b].style);
+                    (own.rtl, own.text_align) = (style.rtl, style.text_align);
+                }
             }
         }
         if kind == Kind::Inline && self.view(|t| children.iter().any(|&c| t.in_flow_block(c))) {
@@ -883,8 +1098,9 @@ impl Builder<'_> {
         let zero = Size::Len(Len::ZERO);
         let t = (*style).clone();
         let display = if t.display == Display::InlineTable { Display::InlineBlock } else { Display::FlowRoot };
-        let outer = Style {
+        let mut outer = Style {
             position: t.position, float: t.float, clear: t.clear, z_index: t.z_index,
+            align_self: t.align_self, justify_self: t.justify_self, order: t.order, flex_grow: t.flex_grow, flex_shrink: t.flex_shrink, flex_basis: t.flex_basis.clone(),
             top: t.top.clone(), right: t.right.clone(), bottom: t.bottom.clone(), left: t.left.clone(),
             margin_top: t.margin_top.clone(), margin_right: t.margin_right.clone(), margin_bottom: t.margin_bottom.clone(), margin_left: t.margin_left.clone(),
             width: if auto { Size::FitContent } else { t.width.clone() },
@@ -893,22 +1109,26 @@ impl Builder<'_> {
             border_box: true,
             ..Style::anonymous(&style, display)
         };
-        let inner = Style {
+        let mut inner = Style {
             display: Display::Table, position: Position::Static, float: Float::None,
             margin_top: zero.clone(), margin_right: zero.clone(), margin_bottom: zero.clone(), margin_left: zero,
-            width: if auto { Size::Auto } else { Size::Len(Len::pct(1.0)) },
+            width: if auto { Size::Auto } else { Size::Stretch },
             ..t
         };
-        let table = self.push(node, Rc::new(inner), Kind::Table, rows);
-        let below = self.boxes[captions[0]].style.caption_bottom;
-        for &c in &captions {
-            // Podpis zawija się do szerokości tabeli, zamiast ją rozpychać.
-            self.boxes[c].intrinsic = Some((0.0, 0.0));
-            self.boxes[c].style = with_display(&self.boxes[c].style, Display::Block);
+        if inner.rare.contain.any {
+            // Odcięcie obejmuje też podpisy.
+            Rc::make_mut(&mut outer.rare).contain = std::mem::replace(&mut Rc::make_mut(&mut inner.rare).contain, Contain::NONE);
         }
-        let mut children = captions;
-        children.insert(if below { 0 } else { children.len() }, table);
-        self.push(node, Rc::new(outer), Kind::Block, children)
+        let table = self.push(node, Rc::new(inner), Kind::Table, rows);
+        for &c in &captions {
+            self.boxes[c].style = with_display(&self.boxes[c].style, Display::FlowRoot);
+        }
+        let (below, mut children): (Vec<Id>, Vec<Id>) = captions.into_iter().partition(|&c| self.boxes[c].style.caption_bottom);
+        children.push(table);
+        children.extend(below);
+        let id = self.push(node, Rc::new(outer), Kind::Block, children);
+        self.boxes[id].captioned = true;
+        id
     }
 
     fn view<T>(&mut self, f: impl FnOnce(&Tree) -> T) -> T {
@@ -922,6 +1142,24 @@ impl Builder<'_> {
     /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
     fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
         let s = &**style;
+        // Skrajne części elementu rozciętego głębiej należą do tych samych wierszy co skrajne części tego.
+        let mut flat = Vec::new();
+        for c in children {
+            let r = &self.boxes[c].style;
+            let plain = r.position == Position::Static && r.opacity == 1.0 && r.decoration_line == 0 && r.rare.filter.is_none() && r.rare.blend == Blend::Normal && !r.rare.isolate;
+            if !self.boxes[c].opened || !plain {
+                flat.push(c);
+                continue;
+            }
+            let kids = self.boxes[c].children.clone();
+            let line = |b: &Self, id: Option<&Id>| id.filter(|&&l| b.boxes[l].kind == Kind::Lines && b.boxes[l].node.is_none()).map_or_else(Vec::new, |&l| b.boxes[l].children.clone());
+            let (before, after) = (line(self, kids.first()), line(self, kids.last()));
+            self.boxes[c].children = kids[!before.is_empty() as usize..kids.len() - !after.is_empty() as usize].to_vec();
+            flat.extend(before);
+            flat.push(c);
+            flat.extend(after);
+        }
+        let children = flat;
         let mut whole = Style {
             position: s.position, z_index: s.z_index, opacity: s.opacity,
             top: s.top.clone(), right: s.right.clone(), bottom: s.bottom.clone(), left: s.left.clone(),
@@ -1036,7 +1274,13 @@ impl Builder<'_> {
             // Same białe znaki między blokami nie tworzą wiersza.
             let inline = self.view(|t| run.iter().any(|&r| t.is_inline_level(r) && !t.is_blank_text(r) && !t.is_out_of_flow(r)));
             if inline {
-                out.push(self.anonymous(&style, Display::Block, Kind::Lines, std::mem::take(&mut run)));
+                // Wcięcie dostaje tylko pierwszy wiersz całego bloku.
+                let later = self.view(|t| out.iter().any(|&o| t.in_flow_block(o)));
+                let line = self.anonymous(&style, Display::Block, Kind::Lines, std::mem::take(&mut run));
+                if later && style.text_indent != Len::ZERO {
+                    Rc::make_mut(&mut self.boxes[line].style).text_indent = Len::ZERO;
+                }
+                out.push(line);
             } else {
                 let kept = self.view(|t| run.drain(..).filter(|&r| !t.is_blank_text(r)).collect::<Vec<_>>());
                 out.extend(kept);
@@ -1058,7 +1302,8 @@ impl Builder<'_> {
                 continue;
             }
             let text = std::mem::take(&mut run);
-            if self.view(|t| text.iter().any(|&r| !t.is_blank_text(r))) {
+            // Same białe znaki nie tworzą elementu nawet przy `white-space: pre`.
+            if text.iter().any(|&r| !matches!(&self.boxes[r].kind, Kind::Text(t) if t.chars().all(|c| c.is_ascii_whitespace()))) {
                 out.push(self.anonymous(parent, Display::Block, Kind::Lines, text));
             }
             if let Some(c) = c {
@@ -1068,10 +1313,40 @@ impl Builder<'_> {
                 if b.kind == Kind::Inline {
                     b.kind = Kind::Lines;
                 }
+                self.unpart(c);
+                if self.boxes[c].captioned {
+                    // Kontener rozciąga i dzieli całe pudełko, a tabela je wypełnia.
+                    let table = self.boxes[c].children.iter().copied().find(|&t| self.boxes[t].kind == Kind::Table);
+                    let inner = &mut self.boxes[table.unwrap_or(c)].style;
+                    Rc::make_mut(inner).width = Size::Stretch;
+                    if self.boxes[c].style.width == Size::FitContent {
+                        Rc::make_mut(&mut self.boxes[c].style).width = Size::Auto;
+                    }
+                }
                 out.push(c);
             }
         }
         out
+    }
+
+    /// Wiersz albo grupa wierszy jako element flex lub grid przestaje być częścią tabeli, a z nią pudełka, które ją uzupełniały.
+    fn unpart(&mut self, id: Id) {
+        if !matches!(self.boxes[id].kind, Kind::Row | Kind::RowGroup) {
+            return;
+        }
+        self.boxes[id].kind = Kind::Block;
+        let kids = std::mem::take(&mut self.boxes[id].children);
+        for &k in &kids {
+            if self.boxes[k].node.is_none() && self.boxes[k].style.content.is_none() {
+                self.unpart(k);
+                if matches!(self.boxes[k].kind, Kind::Cell { .. }) {
+                    self.boxes[k].kind = Kind::Block;
+                }
+                self.boxes[k].style = with_display(&self.boxes[k].style, Display::Block);
+            }
+        }
+        let style = self.boxes[id].style.clone();
+        self.boxes[id].children = self.adopt_stray(&style, kids);
     }
 
     /// Uzupełnia brakujące poziomy tabeli, np. komórkę bez wiersza.
@@ -1122,7 +1397,9 @@ impl Builder<'_> {
                 }
             }
             let stray = std::mem::take(&mut run);
-            if !stray.is_empty() {
+            // Same odstępy między częściami tabeli znikają także przy `white-space: pre`.
+            let blank = |&c: &Id| matches!(&self.boxes[c].kind, Kind::Text(t) if t.chars().all(|c| c.is_ascii_whitespace()));
+            if !stray.iter().all(blank) {
                 let display = allowed[0];
                 self.container(None, Rc::new(Style::anonymous(parent, display)), stray, &mut out);
             }

@@ -20,7 +20,7 @@ fn whole(html: &str) -> (rf_dom::Document, Tree) {
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
     let natural = |n: NodeId, url: Option<&str>| (url.is_some() || doc.is_html(n, "img")).then_some(Natural::fixed(200.0, 100.0));
-    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural)).unwrap();
+    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural, &|_, _, _| None, &|_| (0.0, 0.0))).unwrap();
     (doc, tree)
 }
 
@@ -106,7 +106,19 @@ fn slowo_w_szczelinie() {
 /// Każdy poziom układa dziecko na próbę i ostatecznie. Bez pamięci 40 poziomów to 2^40 układów, więc test by się nie skończył.
 #[test]
 fn glebokie_zagniezdzenie() {
-    for style in ["display:flex", "display:flex;flex-direction:column", "display:grid"] {
+    for style in [
+        "display:flex",
+        "display:flex;flex-direction:column",
+        "display:grid",
+        // Items with their own height, a shared last baseline, wrapping and masonry each measure the child in their own way.
+        "display:flex;flex-direction:column;height:100%",
+        "display:flex;flex-direction:column;flex:1",
+        "display:flex;align-items:last baseline",
+        "display:flex;flex-wrap:wrap",
+        "display:flex;align-items:flex-start",
+        "display:grid-lanes",
+        "display:inline-flex",
+    ] {
         let depth = 40;
         let html = format!("{}<p id=x style='margin:0'>a</p>{}", format!("<div style='{style}'><i style='height:30px'></i>").repeat(depth), "</div>".repeat(depth));
         let (doc, tree) = page(&html);
@@ -526,6 +538,15 @@ fn kerning_przez_granice_elementu() {
 }
 
 #[test]
+fn element_plywajacy_pod_wysokim_wierszem() {
+    // Nie mieści się obok, więc staje pod całym wierszem, a nie pod jego domyślną wysokością.
+    check(
+        "<div style='width:100px;line-height:0'><i style='display:inline-block;width:80px;height:50px'></i><p id=f style='float:left;margin:0;width:50px;height:10px'></p></div>",
+        &[("f", [0., 50., 50., 10.])],
+    );
+}
+
+#[test]
 fn miejsca_lamania() {
     let page = |css: &str, t: &str| line_texts(&format!("<p style='margin:0;font:10px/1 monospace;{css}'>{t}"));
     // Koreańskie strony proszą o łamanie tylko między wyrazami.
@@ -570,6 +591,12 @@ fn linia_bazowa_wiersza_z_wyrownanym_obrazkiem() {
 }
 
 #[test]
+fn overflow_strony_nie_zamyka_marginesow() {
+    check("<style>body{overflow:hidden;margin:8px}</style><p id=p style='margin:20px 0;height:10px'></p>", &[("p", [8., 20., 784., 10.])]);
+    check("<style>html{overflow:auto}body{overflow:hidden;margin:8px}</style><p id=p style='margin:20px 0;height:10px'></p>", &[("p", [8., 28., 784., 10.])]);
+}
+
+#[test]
 fn ruby() {
     // Liczby zmierzone w Chromium: dopisek stoi na ramce em podstawy i podnosi wiersz tylko o tyle, ile brakuje miejsca.
     let pair = "<ruby>ab<rt id=t>gg</rt></ruby>";
@@ -590,4 +617,158 @@ fn kierunek_za_zlamaniem() {
     let first = |l: &rf_layout::Line| l.frags.iter().find_map(|f| if let Frag::Text { runs, .. } = f { runs[0].glyphs.first().map(|g| g.cluster % 3) } else { None });
     let rows: Vec<_> = tree.boxes.iter().flat_map(|b| &b.lines).map(first).collect();
     assert_eq!(rows, [Some(1), Some(1)]);
+}
+
+#[test]
+fn linie_w_odstepach() {
+    let rules = |html: &str| {
+        let (_, tree) = page(html);
+        let mut v: Vec<_> = tree.rules.values().flatten().map(|r| [r.x, r.y, r.w, r.h].map(|v| v.round() as i32)).collect();
+        v.sort_unstable();
+        v
+    };
+    let grid = |css: &str, items: &str| rules(&format!("<div style='display:grid;width:110px;grid-template:50px 50px/50px 50px;gap:10px;column-rule:4px solid;{css}'>{items}</div>"));
+    let four = "<p></p>".repeat(4);
+    assert_eq!(grid("", &four), [[53, 0, 4, 110]]);
+    assert_eq!(grid("rule-break:intersection", &four), [[53, 0, 4, 50], [53, 60, 4, 50]]);
+    // Element na obie kolumny przerywa linię.
+    assert_eq!(grid("", "<p></p><p></p><p style='grid-column:1/3'></p>"), [[53, 0, 4, 50]]);
+    assert_eq!(grid("rule-visibility-items:between", "<p></p>"), [[0; 4]; 0]);
+    let flex = "<div style='display:flex;flex-wrap:wrap;width:110px;gap:10px;row-rule:2px solid'><p style='width:50px;height:20px;margin:0'></p><p style='width:50px;margin:0'></p><p style='width:60px;height:20px;margin:0'></p></div>";
+    assert_eq!(rules(flex), [[0, 24, 110, 2]]);
+}
+
+#[test]
+fn kotwice() {
+    let html = |css: &str| format!("<div style='position:absolute;left:100px;top:50px;width:40px;height:20px;anchor-name:--a'></div><div id=a style='position:absolute;position-anchor:--a;width:10px;height:10px;{css}'></div>");
+    check(&html("left:anchor(right);top:anchor(bottom)"), &[("a", [140., 70., 10., 10.])]);
+    check(&html("position-area:bottom center"), &[("a", [115., 70., 10., 10.])]);
+    check(&html("left:0;top:0;width:anchor-size(width)"), &[("a", [0., 0., 40., 10.])]);
+    // Nad kotwicą się nie mieści, więc przechodzi pod nią.
+    check(&html("position-area:top center;height:60px;position-try:flip-block"), &[("a", [115., 70., 10., 60.])]);
+}
+
+#[test]
+fn uciete_wiersze_i_text_box() {
+    check("<div id=a style='line-clamp:2'>a<br>b<br>c</div><div id=b>x</div>", &[("a", [0., 0., 800., 40.]), ("b", [0., 40., 800., 20.])]);
+    // Arial ma wersaliki na 0,716 em: przy 10 px zostaje ich wysokość.
+    check("<div id=a style='text-box:trim-both cap alphabetic'>x</div>", &[("a", [0., 0., 800., 7.])]);
+    check("<style>#a::first-line{line-height:50px}</style><div id=a>a<br>b</div>", &[("a", [0., 0., 800., 70.])]);
+}
+
+#[test]
+fn wysokosc_wierszy_tabeli() {
+    let table = |a: &str, b: &str| format!("<table style='height:200px;border-spacing:0'><tr id=a style='{a}'><td style='padding:0'>x<tr id=b style='{b}'><td style='padding:0'>x</table>");
+    let rows = |a: &str, b: &str, h: f32| check(&table(a, b), &[("a", [0., 0., 5., h]), ("b", [0., h, 5., 200. - h])]);
+    rows("", "", 100.);
+    // Wolne miejsce biorą najpierw wiersze bez podanej wysokości.
+    rows("height:30px", "", 30.);
+}
+
+#[test]
+fn siatka_statycznie_i_procenty() {
+    // Element pozycjonowany bez współrzędnych stoi w swoim obszarze siatki.
+    check(
+        "<div style='display:grid;position:relative;width:200px;height:100px;justify-items:end;align-items:end'><div id=a style='position:absolute;width:10px;height:10px'></div></div>",
+        &[("a", [190., 90., 10., 10.])],
+    );
+    // Procent wysokości w wierszu z treści nie zależy od kontenera.
+    check(
+        "<div style='display:grid;height:10px;width:100px;align-content:start'><div id=a style='writing-mode:vertical-lr;max-height:100%'><p style='margin:0;width:20px;height:30px'></p></div></div>",
+        &[("a", [0., 0., 100., 30.])],
+    );
+}
+
+#[test]
+fn tabele_z_podpisem_i_kolumny() {
+    // Podpis stoi nad siatką tabeli i nie liczy się do `min-height`, które rozciąga wiersze.
+    check(
+        "<table id=t style='border-spacing:0;min-height:100px'><caption id=c>x</caption><tr id=r><td style='padding:0;width:50px'>x</table>",
+        &[("t", [0., 20., 50., 100.]), ("c", [0., 0., 50., 20.]), ("r", [0., 20., 50., 100.])],
+    );
+}
+
+#[test]
+fn starszy_flex_i_strona_bez_doctype() {
+    check(
+        "<div style='display:-webkit-box;width:300px'><div id=a style='-webkit-box-flex:1'></div><div id=b style='-webkit-box-flex:2;height:10px'></div></div>",
+        &[("a", [0., 0., 100., 10.]), ("b", [100., 0., 200., 10.])],
+    );
+    // Bez doctype `body` wypełnia okno, a procent wysokości przechodzi przez pudełka bez wysokości.
+    check_page("<div><div id=a style='height:50%'></div></div>", &[("a", [0., 0., 800., 300.])]);
+}
+
+#[test]
+fn punkty_listy_w_wierszu() {
+    // Punkt `inline flow-root` stoi w wierszu, a znacznik obok niego nie zajmuje miejsca.
+    check(
+        "<style>i{display:inline flow-root list-item;width:30px;height:10px}</style><div style='font-size:0;line-height:0'><i id=a></i><i id=b></i></div>",
+        &[("a", [0., 0., 30., 10.]), ("b", [30., 0., 30., 10.])],
+    );
+    // Punkt listy z `::before` dostaje znacznik, a zwykły `::before` nie.
+    let (_, tree) = page("<style>p::before{content:'x';display:list-item}b::before{content:'y'}</style><p></p><b></b>");
+    assert_eq!(tree.boxes.iter().filter(|b| b.marker.is_some()).count(), 1);
+}
+
+#[test]
+fn kurczenie_wazy_sama_trescia() {
+    // Dopełnienie nie liczy się do wagi przy `flex-shrink`. Wynik jak w Chrome.
+    check(
+        "<div style='display:flex;width:500px'><div id=a style='width:300px;padding:0 50px'></div><div id=b style='width:300px'></div></div>",
+        &[("a", [0., 0., 300., 0.]), ("b", [300., 0., 200., 0.])],
+    );
+}
+
+#[test]
+fn elementy_plywajace_jeden_pod_drugim_mimo_ulamkow() {
+    // Suma ułamków nie może przesunąć kolejnego elementu obok poprzedniego.
+    let row = "<div style='float:left;clear:none;width:50px;height:33.16px' class=f></div><div style='height:33.16px;margin-bottom:4px'></div>";
+    let html = format!("<div style='width:400px;padding-top:14.4px'>{}{}</div>", row.repeat(40), "<div id=a style='float:left;width:50px;height:33.16px'></div>");
+    let y = 14.4 + 40. * 37.16;
+    check(&html, &[("a", [0., y, 50., 33.16])]);
+}
+
+#[test]
+fn siatka_po_tresci_nie_rozpycha_sie_elementem_z_min_width() {
+    // Ścieżka `auto` bierze najmniejszy wkład elementu, a ten przy `min-width: 0` albo `overflow: hidden` jest zerowy. Jak w Chrome.
+    let long = "<div style='width:900px'></div>";
+    let html = format!(
+        "<div style='display:grid;grid-template-columns:1fr 100px;width:600px'><div id=a style='display:grid;grid-template-columns:repeat(2,50%)'><div id=b style='min-width:0'>{long}</div><div style='overflow:hidden'>{long}</div></div></div>"
+    );
+    check(&html, &[("a", [0., 0., 500., 0.]), ("b", [0., 0., 250., 0.])]);
+}
+
+#[test]
+fn kontrolka_blokowa_obejmuje_tresc() {
+    check(
+        "<div style='width:400px'><button id=a style='display:block;padding:0;border:0'><div style='width:30px;height:10px'></div></button><button id=b style='display:flex;padding:0;border:0;width:100%'></button></div>",
+        &[("a", [0., 0., 30., 10.]), ("b", [0., 10., 400., 0.])],
+    );
+}
+
+#[test]
+fn proporcja_przy_nieznanym_procencie_wysokosci() {
+    // Dosłowne `auto` rośnie z treścią, a procent nieznanej wysokości zostaje przy proporcji. Jak w Chrome.
+    let inner = "<div style='width:10px;height:300px'></div>";
+    for flow in ["display:block", "display:flex;flex-direction:column", "display:grid"] {
+        let boxed = |h: &str| format!("<div style='width:300px;{flow}'><div id=a style='width:100%;height:{h};aspect-ratio:2'>{inner}</div></div>");
+        check(&boxed("100%"), &[("a", [0., 0., 300., 150.])]);
+    }
+    check(&format!("<div style='width:300px'><div id=a style='aspect-ratio:2'>{inner}</div></div>"), &[("a", [0., 0., 300., 300.])]);
+}
+
+#[test]
+fn procent_wysokosci_w_wierszu_siatki_daje_szerokosc_kolumny() {
+    // Wiersz ma 100 px, więc proporcja daje elementowi 200 px, a reszta kolumn dzieli się tym, co zostało.
+    check(
+        "<div style='display:grid;grid-template:100px / 1fr 1fr 1fr;width:300px'><div><div id=a style='height:100%;aspect-ratio:2'></div></div><div id=b></div></div>",
+        &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])],
+    );
+}
+
+#[test]
+fn wiersz_pola_tekstowego_nie_nizszy_niz_normal() {
+    let field = |lh: &str| format!("<input id=a style='display:block;font:16px Arial;padding:0;border:0;width:100px;line-height:{lh}'>");
+    check(&field("1"), &[("a", [0., 0., 100., 18.])]);
+    check(&field("3"), &[("a", [0., 0., 100., 48.])]);
 }

@@ -1,4 +1,4 @@
-use rf_css::{Cascade, Color, Len, Sheet, State, Style, motion::Handle, style::Size};
+use rf_css::{Cascade, Color, Len, Sheet, State, Style, motion::Handle, style::{ClipPath, Figure, Radius, Size}};
 use rf_dom::{Document, NodeId};
 use std::rc::Rc;
 
@@ -146,4 +146,23 @@ fn dodawanie_i_wlasne_funkcje() {
     s.tick(1000.0);
     let next = s.motion.borrow().next().unwrap();
     assert!((1250.0..1251.0).contains(&next), "{next}");
+}
+
+/// Radii stop at zero, positions don't, and an added figure sums with the one underneath.
+#[test]
+fn figures() {
+    let shape = |s: &Style| s.rare.clip_path.as_deref().cloned();
+    let expect = |css: &str| shape(&Scene::new(&format!("#t {{ clip-path: {css} }}")).set(""));
+    let mut s = Scene::new("#t { clip-path: circle(20px at 10px 0px); transition: clip-path 1s cubic-bezier(0, -9, 1, -9) }");
+    s.set("");
+    s.set("clip-path: circle(40px at 20px 0px)");
+    s.tick(0.0);
+    let Some(ClipPath::Shape(Some(Figure::Ellipse { rx: Radius::Len(r), at, .. }), _)) = shape(&s.tick(500.0).unwrap()) else { panic!() };
+    assert_eq!(r, Len::ZERO);
+    assert!(at.0.resolve(0.0) < 0.0);
+
+    let mut s = Scene::new("@keyframes a { from, to { clip-path: circle(10px at 5px 5px) } } #t { clip-path: circle(20px at 1px 2px); animation: a 1s linear infinite; animation-composition: add }");
+    s.set("");
+    s.tick(0.0);
+    assert_eq!(shape(&s.set("")), expect("circle(30px at 6px 7px)"));
 }

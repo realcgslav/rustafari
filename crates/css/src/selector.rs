@@ -12,19 +12,26 @@ pub enum Pseudo {
     Placeholder,
     /// Przycisk w polu wyboru pliku.
     FileButton,
+    Backdrop,
     FirstLetter,
+    FirstLine,
+    /// Znaczniki, gdy samo `::before` albo `::after` jest punktem listy.
+    BeforeMarker,
+    AfterMarker,
     /// Rozpoznany, ale jeszcze nieobsługiwany pseudoelement.
     Other,
 }
 
 impl Pseudo {
-    const NAMES: [(&'static str, Pseudo); 6] = [
+    const NAMES: [(&'static str, Pseudo); 8] = [
         ("::before", Pseudo::Before),
         ("::after", Pseudo::After),
         ("::marker", Pseudo::Marker),
         ("::placeholder", Pseudo::Placeholder),
         ("::file-selector-button", Pseudo::FileButton),
         ("::first-letter", Pseudo::FirstLetter),
+        ("::first-line", Pseudo::FirstLine),
+        ("::backdrop", Pseudo::Backdrop),
     ];
 
     pub fn css(self) -> &'static str {
@@ -341,6 +348,12 @@ fn combinator(t: &Token) -> Option<Comb> {
     })
 }
 
+/// Pseudoelementy, które rozumiemy tylko jako poprawny selektor.
+const PSEUDO_ELEMENTS: &[&str] = &[
+    "selection", "target-text", "spelling-error", "grammar-error", "search-text", "highlight", "cue", "cue-region", "details-content", "checkmark", "picker", "picker-icon", "column",
+    "scroll-marker", "scroll-marker-group", "scroll-button", "interest-hint", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new",
+];
+
 /// Zwraca wiodący kombinator, selektor i informację, czy użyto `&`.
 fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<Comb>, Selector, bool)> {
     let mut l = Lexer::new(src);
@@ -368,6 +381,10 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 lead = Some(c);
             }
         }
+        // Za pseudoelementem mogą stać już tylko pseudoklasy.
+        if pseudo.is_some() && t != Token::Colon {
+            return None;
+        }
         let simples = &mut parts.last_mut()?.0;
         match t {
             Token::Ident(n) if simples.is_empty() => simples.push(Simple::Tag(n.into())),
@@ -377,7 +394,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 nested = true;
                 simples.push(parent.map_or(Simple::Root, |p| Simple::Is(p.clone())));
             }
-            Token::Hash(n) => simples.push(Simple::Id(n.into())),
+            Token::Hash(n) if Lexer::is_ident(l.src[..l.pos].rsplit('#').next()?) => simples.push(Simple::Id(n.into())),
             Token::Delim('.') => match l.next()? {
                 Token::Ident(n) => simples.push(Simple::Class(n.into())),
                 _ => return None,
@@ -408,16 +425,26 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         (vec![Simple::Is(parse_inner(args, parent)?.into())], Comb::Slot)
                     });
                 } else if double || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
+                    // Po `::before` i `::after` może stać tylko znacznik.
+                    if matches!(pseudo, Some(Pseudo::Before | Pseudo::After)) && name != "marker" {
+                        return None;
+                    }
                     pseudo = Some(match name.as_str() {
                         "before" => Pseudo::Before,
                         "after" => Pseudo::After,
-                        "marker" => Pseudo::Marker,
+                        "marker" => match pseudo {
+                            Some(Pseudo::Before) => Pseudo::BeforeMarker,
+                            Some(Pseudo::After) => Pseudo::AfterMarker,
+                            _ => Pseudo::Marker,
+                        },
                         "placeholder" => Pseudo::Placeholder,
                         "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
                         "first-letter" => Pseudo::FirstLetter,
-                        // Obce prefiksy unieważniają selektor, tak jak w Chrome.
-                        n if n.starts_with("-moz-") || n.starts_with("-ms-") => return None,
-                        _ => Pseudo::Other,
+                        "first-line" => Pseudo::FirstLine,
+                        "backdrop" => Pseudo::Backdrop,
+                        // Nieznana nazwa unieważnia selektor, chyba że zaczyna się od `-webkit-`, jak w Chrome.
+                        n if n.starts_with("-webkit-") || PSEUDO_ELEMENTS.contains(&n) => Pseudo::Other,
+                        _ => return None,
                     });
                 } else {
                     nested |= args.is_some_and(|a| a.contains('&'));

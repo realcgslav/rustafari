@@ -189,7 +189,7 @@ impl Sizing {
         let of = move |max: Fun| !flexible || matches!(max, Fun::Fr(_));
         let any = Fun::intrinsic;
         let large = |f: Fun| matches!(f, Fun::Max | Fun::Auto | Fun::Fit(_));
-        self.grow(false, &sizes(&|i| if let Room::Px(_) = room { items[i].least } else { limited[i].0 }), &|a, b| of(b) && a.intrinsic(), &any, flexible);
+        self.grow(false, &sizes(&|i| if room == Room::Max { limited[i].0 } else { items[i].least }), &|a, b| of(b) && a.intrinsic(), &any, flexible);
         self.grow(false, &sizes(&|i| items[i].min), &|a, b| of(b) && matches!(a, Fun::Min | Fun::Max), &any, flexible);
         if room == Room::Max {
             self.grow(false, &sizes(&|i| limited[i].1), &|a, b| of(b) && matches!(a, Fun::Auto | Fun::Max), &large, flexible);

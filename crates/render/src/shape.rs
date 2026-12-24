@@ -12,6 +12,7 @@ pub struct Rect {
 
 impl Rect {
     pub const ALL: Rect = Rect { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 };
+    pub const NONE: Rect = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
 
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Rect { x0: x, y0: y, x1: x + w, y1: y + h }

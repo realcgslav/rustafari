@@ -4,7 +4,7 @@ use crate::{
     list::{Draw, List},
     shape::{Rect, Shape},
 };
-use rf_layout::Id;
+use rf_layout::{Follow, Id};
 
 /// Obszar przycinania i wspólnego przesunięcia. Zerowy to cała strona.
 #[derive(Debug)]
@@ -14,11 +14,13 @@ pub struct Clip {
     pub motion: Motion,
     /// Przesunięcie treści razem z przesunięciami wszystkich obszarów powyżej.
     pub total: (f32, f32),
+    /// Pudełko podzielone między kolumny: przycinają jego części, a `shape` pokazuje je w całości.
+    pub sliced: bool,
 }
 
 impl Default for Clip {
     fn default() -> Self {
-        Clip { shape: Rect::ALL.into(), parent: 0, motion: Motion::None, total: (0.0, 0.0) }
+        Clip { shape: Rect::ALL.into(), parent: 0, motion: Motion::None, total: (0.0, 0.0), sliced: false }
     }
 }
 
@@ -27,6 +29,19 @@ pub enum Motion {
     None,
     Scroll(Scroll),
     Sticky(Box<Sticky>),
+    Follow(Box<Follower>),
+}
+
+/// Element, który trzyma się kotwicy leżącej w innym przewijanym obszarze.
+#[derive(Debug)]
+pub struct Follower {
+    pub id: Id,
+    pub follow: Follow,
+    /// Obszary, które przesuwają kotwicę i sam element, od najbliższego. Każda warstwa po drodze dokłada swój.
+    pub with: Vec<u32>,
+    pub own: Vec<u32>,
+    /// Czy przewijanie strony przesuwa kotwicę (1), sam element (-1), czy oba albo żadne.
+    pub page: f32,
 }
 
 /// Pudełko z `overflow` innym niż `visible`.
@@ -51,10 +66,20 @@ pub struct Sticky {
     /// Odstępy od krawędzi: góra, prawo, dół, lewo.
     pub inset: [Option<f32>; 4],
     pub port: u32,
+    /// Obszar, z którym przesuwa się `area`. Element może leżeć głębiej, w innym przyklejonym.
+    pub base: u32,
+    /// Przycinanie grup między elementem a obszarem `port`.
+    pub via: Vec<u32>,
+    /// Leży w elemencie stojącym w oknie, więc przewijanie strony go nie dotyczy.
+    pub pinned: bool,
+    /// Odległość `area` od krawędzi całej treści obszaru `port`, gdy to on jest rodzicem elementu.
+    pub whole: Option<[f32; 4]>,
 }
 
 impl Sticky {
-    fn shift(&self, port: &Rect) -> (f32, f32) {
+    /// `port` to widoczna część przewijanej treści, a `content` jej najdalszy róg.
+    /// O `by` różni się przesunięcie `area` i miejsca, w którym leży element.
+    fn shift(&self, port: &Rect, content: (f32, f32), by: (f32, f32)) -> (f32, f32) {
         let axis = |start: Option<f32>, end: Option<f32>, (a, b): (f32, f32), port: (f32, f32), area: (f32, f32)| {
             let mut d = 0.0f32;
             if let Some(e) = end {
@@ -65,7 +90,12 @@ impl Sticky {
             }
             d
         };
-        let (r, a, i) = (&self.rect, &self.area, &self.inset);
+        let mut area = self.area;
+        if let Some([t, r, b, l]) = self.whole {
+            area = Rect { x0: area.x0.min(content.0 + l), y0: area.y0.min(content.1 + t), x1: area.x1.max(content.0 - r), y1: area.y1.max(content.1 - b) };
+        }
+        area = area.grow([-by.1, by.0, by.1, -by.0]);
+        let (r, a, i) = (&self.rect, &area, &self.inset);
         (axis(i[3], i[1], (r.x0, r.x1), (port.x0, port.x1), (a.x0, a.x1)), axis(i[0], i[2], (r.y0, r.y1), (port.y0, port.y1), (a.y0, a.y1)))
     }
 }
@@ -84,8 +114,18 @@ pub fn wide(room: (f32, f32)) -> bool {
 
 impl List {
     pub(crate) fn clip(&mut self, shape: Shape, parent: u32, motion: Motion) -> u32 {
-        self.clips.push(Clip { shape, parent, motion, total: (0.0, 0.0) });
+        self.clips.push(Clip { shape, parent, motion, total: (0.0, 0.0), sliced: false });
         self.clips.len() as u32 - 1
+    }
+
+    /// Przesunięcie najbliższego przyklejonego elementu, w którym leży `clip`.
+    pub fn glue(&self, mut clip: u32) -> (f32, f32) {
+        while clip != 0 && !matches!(self.clips[clip as usize].motion, Motion::Sticky(_)) {
+            clip = self.clips[clip as usize].parent;
+        }
+        let c = &self.clips[clip as usize];
+        let from = self.clips[c.parent as usize].total;
+        (c.total.0 - from.0, c.total.1 - from.1)
     }
 
     /// Najbliższy przewijany obszar nad `clip`. Zero to okno.
@@ -97,18 +137,34 @@ impl List {
     }
 
     /// Powiększa przewijaną treść tak, by objęła prostokąt.
-    pub(crate) fn extend(&mut self, mut clip: u32, r: Rect) {
-        let far = |(x, y): (f32, f32), back: (bool, bool)| (if back.0 { x.min(r.x0) } else { x.max(r.x1) }, if back.1 { y.min(r.y0) } else { y.max(r.y1) });
+    /// Oddaje część, która sięga poza wszystkie obszary, aż do zera.
+    pub(crate) fn extend(&mut self, mut clip: u32, mut r: Rect) -> Option<Rect> {
+        let far = |r: &Rect, (x, y): (f32, f32), back: (bool, bool)| (if back.0 { x.min(r.x0) } else { x.max(r.x1) }, if back.1 { y.min(r.y0) } else { y.max(r.y1) });
         while clip != 0 {
             let c = &mut self.clips[clip as usize];
             match &mut c.motion {
-                Motion::Sticky(_) => clip = c.parent,
-                Motion::Scroll(s) => return s.content = far(s.content, s.back),
-                Motion::None => return,
+                Motion::Sticky(_) | Motion::Follow(_) => clip = c.parent,
+                Motion::Scroll(s) => {
+                    s.content = far(&r, s.content, s.back);
+                    return None;
+                }
+                Motion::None => {
+                    // Za przycięciem nic już nie zajmuje miejsca, ale samo może sięgać poza pudełko (`overflow-clip-margin`).
+                    r = r.and(&c.shape.rect);
+                    if r.is_empty() || c.sliced {
+                        return None;
+                    }
+                    clip = c.parent;
+                }
             }
         }
+        Some(r)
+    }
+
+    /// Powiększa treść całej strony.
+    pub(crate) fn widen(&mut self, r: &Rect) {
         (self.width, self.height) = (self.width.max(r.x1), self.height.max(r.y1));
-        self.start = far(self.start, (true, true));
+        self.start = (self.start.0.min(r.x0), self.start.1.min(r.y0));
     }
 
     /// Najmniejsze i największe przesunięcie obszaru w poziomie i w pionie.
@@ -129,21 +185,68 @@ impl List {
     }
 
     /// Wylicza przesunięcia wszystkich obszarów dla widocznego fragmentu strony.
-    pub fn settle(&mut self, view: &Rect) {
+    /// Zwraca, czy któryś element z miejscami zapasowymi odsunął się od miejsca, w którym go ułożono.
+    pub fn settle(&mut self, view: &Rect) -> bool {
         self.renew();
+        // Kotwica bywa dalej na liście niż element, który się jej trzyma, a łańcuch kotwic wymaga kilku przejść.
+        let chain = self.clips.iter().filter(|c| matches!(c.motion, Motion::Follow(_))).count().min(4);
+        for _ in 0..=chain {
+            self.settle_once(view);
+        }
+        self.clips.iter().any(|c| {
+            let base = self.clips[c.parent as usize].total;
+            matches!(&c.motion, Motion::Follow(f) if f.follow.picky && ((c.total.0 - base.0).abs() > 0.5 || (c.total.1 - base.1).abs() > 0.5))
+        })
+    }
+
+    /// Przesunięcie elementu za kotwicą i czy kotwicę w ogóle widać.
+    fn follow(&self, f: &Follower, view: &Rect) -> ((f32, f32), bool) {
+        let sum = |l: &[u32]| l.iter().map(|&c| self.clips[c as usize].total).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let (a, b) = (sum(&f.with), sum(&f.own));
+        let from = f.follow.from;
+        let by = (a.0 - b.0 - f.page * view.x0 - from.0, a.1 - b.1 - f.page * view.y0 - from.1);
+        let chain = |c: u32| std::iter::successors(Some(c), |&c| (c != 0).then(|| self.clips[c as usize].parent));
+        let own: Vec<u32> = f.own.iter().flat_map(|&c| chain(c)).collect();
+        let seen = !f.follow.visible || f.with.iter().flat_map(|&c| chain(c)).filter(|c| !own.contains(c)).all(|c| {
+            let clip = &self.clips[c as usize];
+            let base = self.clips[clip.parent as usize].total;
+            let (x, y, w, h) = f.follow.rect;
+            let (x, y) = (x - from.0, y - from.1);
+            // Kotwica w tym samym układzie, w którym zapisano obszar.
+            let (dx, dy) = (self.clips[f.with[0] as usize].total.0 - base.0, self.clips[f.with[0] as usize].total.1 - base.1);
+            let (r, p) = (Rect::new(x + dx, y + dy, w, h), &clip.shape.rect);
+            r.x0 < p.x1 && r.x1 > p.x0 && r.y0 < p.y1 && r.y1 > p.y0
+        });
+        ((if f.follow.x { by.0 } else { 0.0 }, if f.follow.y { by.1 } else { 0.0 }), seen)
+    }
+
+    fn settle_once(&mut self, view: &Rect) {
         for i in 1..self.clips.len() {
             // Obszar nadrzędny ma zawsze niższy numer, więc jest już policzony.
             let base = self.clips[self.clips[i].parent as usize].total;
+            if let Motion::Follow(f) = &self.clips[i].motion {
+                let (by, seen) = self.follow(f, view);
+                self.clips[i].total = (base.0 + by.0, base.1 + by.1);
+                self.clips[i].shape = if seen { Rect::ALL } else { Rect::NONE }.into();
+                continue;
+            }
             let c = &self.clips[i];
+            let above = self.clips[c.parent as usize].total;
             let own = match &c.motion {
-                Motion::None => (0.0, 0.0),
+                Motion::None | Motion::Follow(_) => (0.0, 0.0),
                 Motion::Scroll(s) => (-s.offset.0, -s.offset.1),
                 Motion::Sticky(s) => {
-                    let port = match &self.clips[s.port as usize] {
-                        Clip { shape, motion: Motion::Scroll(p), .. } => shape.rect.grow([-p.offset.1, p.offset.0, p.offset.1, -p.offset.0]),
-                        _ => *view,
+                    let (port, content) = match &self.clips[s.port as usize] {
+                        Clip { shape, motion: Motion::Scroll(p), .. } => (shape.rect.grow([-p.offset.1, p.offset.0, p.offset.1, -p.offset.0]), p.content),
+                        _ if s.pinned => (Rect::new(0.0, 0.0, view.w(), view.h()), (0.0, 0.0)),
+                        _ => (*view, (0.0, 0.0)),
                     };
-                    s.shift(&port)
+                    // Element w innym przyklejonym elemencie jedzie razem z nim.
+                    let port_at = self.clips[s.port as usize].total;
+                    let (dx, dy) = s.via.iter().map(|&c| self.clips[c as usize].total).fold((above.0 - port_at.0, above.1 - port_at.1), |a, t| (a.0 + t.0, a.1 + t.1));
+                    let from = self.clips[s.base as usize].total;
+                    let (ax, ay) = (from.0 - above.0, from.1 - above.1);
+                    s.shift(&port.grow([dy, -dx, -dy, dx]), content, (ax, ay))
                 }
             };
             self.clips[i].total = (base.0 + own.0, base.1 + own.1);
@@ -170,14 +273,14 @@ mod tests {
 
     #[test]
     fn przyklejanie() {
-        let s = Sticky { rect: Rect::new(0.0, 100.0, 50.0, 20.0), area: Rect::new(0.0, 80.0, 50.0, 300.0), inset: [Some(10.0), None, None, None], port: 0 };
-        let at = |y: f32| s.shift(&Rect::new(0.0, y, 800.0, 600.0)).1;
+        let s = Sticky { rect: Rect::new(0.0, 100.0, 50.0, 20.0), area: Rect::new(0.0, 80.0, 50.0, 300.0), inset: [Some(10.0), None, None, None], port: 0, base: 0, via: vec![], pinned: false, whole: None };
+        let at = |y: f32| s.shift(&Rect::new(0.0, y, 800.0, 600.0), (0.0, 0.0), (0.0, 0.0)).1;
         assert_eq!((at(0.0), at(90.0), at(150.0)), (0.0, 0.0, 60.0));
         // Element nie wychodzi poza dolną krawędź rodzica (80 + 300 - 20).
         assert_eq!(at(1000.0), 260.0);
         let s = Sticky { inset: [None, None, Some(0.0), None], ..s };
         // Okno kończy się nad elementem, więc element podjeżdża, ale nie wyżej niż początek rodzica.
-        assert_eq!((s.shift(&Rect::new(0.0, 0.0, 800.0, 110.0)).1, s.shift(&Rect::new(0.0, 0.0, 800.0, 50.0)).1), (-10.0, -20.0));
+        assert_eq!((s.shift(&Rect::new(0.0, 0.0, 800.0, 110.0), (0.0, 0.0), (0.0, 0.0)).1, s.shift(&Rect::new(0.0, 0.0, 800.0, 50.0), (0.0, 0.0), (0.0, 0.0)).1), (-10.0, -20.0));
     }
 
     #[test]

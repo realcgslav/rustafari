@@ -60,10 +60,7 @@ fn talk(s: TcpStream, root: &Path, report: &str, ports: [u16; 2]) {
             body = fill(&body).into_bytes();
         }
         let kind = match file.extension().map(|e| e.to_string_lossy().into_owned()).as_deref() {
-            Some("xht" | "xhtml") => {
-                body = html(&String::from_utf8_lossy(&body)).into_bytes();
-                "text/html; charset=utf-8"
-            }
+            Some("xht" | "xhtml") => "application/xhtml+xml",
             Some("html" | "htm") => "text/html",
             Some("css") => "text/css",
             Some("js" | "mjs") => "text/javascript",
@@ -138,21 +135,4 @@ fn wrapper(file: &Path) -> Option<Vec<u8>> {
     let title: String = text.lines().filter_map(|l| l.strip_prefix("// META: title=")).collect();
     let name = Path::new(&script).file_name()?.to_str()?;
     Some(format!("<!doctype html><meta charset=utf-8><title>{title}</title><script>self.GLOBAL = {{ isWindow: () => true, isWorker: () => false, isShadowRealm: () => false }};</script><script src='/resources/testharness.js'></script><script src='/resources/testharnessreport.js'></script>{more}<div id=log></div><script src='{name}'></script>").into_bytes())
-}
-
-/// Zapisuje XHTML tak, żeby parser HTML zbudował to samo drzewo.
-fn html(s: &str) -> String {
-    const VOID: [&str; 10] = ["area", "base", "br", "col", "hr", "img", "input", "link", "meta", "param"];
-    let s = s.replace("<![CDATA[", "").replace("]]>", "");
-    let mut out = String::with_capacity(s.len());
-    let mut rest = &s[..];
-    while let Some(i) = rest.find("/>") {
-        let (before, after) = rest.split_at(i);
-        out += before;
-        let open = before.rfind('<').map_or("", |j| &before[j + 1..]);
-        let name = open.split(|c: char| c.is_whitespace()).next().unwrap_or_default();
-        out += &if name.is_empty() || VOID.contains(&name) || !name.chars().all(|c| c.is_ascii_alphanumeric()) { "/>".into() } else { format!("></{name}>") };
-        rest = &after[2..];
-    }
-    out + rest
 }

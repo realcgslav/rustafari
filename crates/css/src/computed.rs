@@ -1,6 +1,7 @@
 //! Zapis wartości obliczonych jako tekst CSS, np. dla `getComputedStyle`.
 
 use crate::{
+    anchor::{Area, Axis, Edge, Extent, Order, Reach, Tactic, Target, Try, Want, Zone},
     color::{Color, Paint},
     counter::Numbering,
     space,
@@ -38,6 +39,7 @@ impl Color {
 
 pub(crate) fn len(l: &Len) -> String {
     match l {
+        Len::Linear { px: 0.0, pct } if *pct == 0.0 && pct.is_sign_negative() => "0%".into(),
         Len::Linear { px: v, pct: 0.0 } => px(*v),
         Len::Linear { px: 0.0, pct } => number(pct * 100.0) + "%",
         Len::Linear { px: v, pct } => format!("calc({}% {} {})", number(pct * 100.0), if *v < 0.0 { '-' } else { '+' }, px(v.abs())),
@@ -46,6 +48,34 @@ pub(crate) fn len(l: &Len) -> String {
             Calc::Max(v) => format!("max({})", join(v, len, ", ")),
             Calc::Sum(a, b) => format!("calc({} + {})", len(a), len(b)),
             Calc::Mul(a, k) => format!("calc({} * {})", len(a), number(*k)),
+            Calc::Anchor(r) => {
+                let part = |p: f32, own: bool| match p {
+                    0.0 => if own { "self-start" } else { "start" }.into(),
+                    1.0 => if own { "self-end" } else { "end" }.into(),
+                    0.5 => "center".into(),
+                    p => number(p * 100.0) + "%",
+                };
+                let (name, want) = match r.want {
+                    Want::Edge(e) => ("anchor", match e {
+                        Edge::Top => "top".into(),
+                        Edge::Right => "right".into(),
+                        Edge::Bottom => "bottom".into(),
+                        Edge::Left => "left".into(),
+                        Edge::Inside => "inside".into(),
+                        Edge::Outside => "outside".into(),
+                        Edge::Part(p, own) => part(p, own),
+                    }),
+                    Want::Extent(e) => ("anchor-size", match e {
+                        Extent::Same => String::new(),
+                        Extent::Width => "width".into(),
+                        Extent::Height => "height".into(),
+                        Extent::Flow(along, own) => format!("{}{}", if own { "self-" } else { "" }, if along { "inline" } else { "block" }),
+                    }),
+                };
+                let head: Vec<&str> = r.name.as_deref().into_iter().chain(Some(&*want)).filter(|s| !s.is_empty()).collect();
+                let tail = r.fallback.as_ref().map(len).unwrap_or_default();
+                format!("{name}({}{}{tail})", head.join(" "), if tail.is_empty() || head.is_empty() { "" } else { ", " })
+            }
         },
     }
 }
@@ -57,7 +87,14 @@ fn size(s: &Size, auto: &str) -> String {
         Size::MinContent => "min-content".into(),
         Size::MaxContent => "max-content".into(),
         Size::FitContent => "fit-content".into(),
+        Size::Stretch => "stretch".into(),
+        Size::Content => "content".into(),
     }
+}
+
+fn hint(h: Hint) -> String {
+    let size = h.size.map_or("none".into(), px);
+    if h.auto { format!("auto {size}") } else { size }
 }
 
 /// Dwie części skrótu. Druga znika, gdy ma wartość początkową.
@@ -78,7 +115,11 @@ fn list<T>(v: &List<T>, f: impl Fn(&T) -> String, empty: &str) -> String {
 }
 
 fn pair(a: String, b: String) -> String {
-    if a == b { a } else { format!("{a} {b}") }
+    pair_by(a, b, " ")
+}
+
+fn pair_by(a: String, b: String, by: &str) -> String {
+    if a == b { a } else { a + by + &b }
 }
 
 /// Cztery boki w najkrótszym zapisie.
@@ -188,10 +229,12 @@ impl Style {
             "line-break" => word(LineBreak::TABLE, s.rare.line_break),
             "overflow-wrap" | "word-wrap" => word(OverflowWrap::TABLE, s.overflow_wrap),
             "tab-size" => if s.rare.tab_size.1 { px(s.rare.tab_size.0) } else { number(s.rare.tab_size.0) },
-            "visibility" => kw(s.visible, "visible", "hidden"),
+            "visibility" => kw(s.visible, "visible", if s.folded { "collapse" } else { "hidden" }),
             "cursor" => word(Cursor::TABLE, s.cursor),
             "pointer-events" => kw(s.pointer_events, "auto", "none"),
             "user-select" | "-webkit-user-select" => kw(s.selectable, "auto", "none"),
+            "image-rendering" => word(Rendering::TABLE, s.rare.rendering),
+            "caret-color" => color(s.rare.caret_color),
             "accent-color" => s.accent.map_or("auto".into(), Color::css),
             "appearance" | "-webkit-appearance" => kw(s.native, "auto", "none"),
             "list-style-type" => match &s.rare.numbering {
@@ -207,6 +250,12 @@ impl Style {
             "border-spacing" => pair(px(s.border_spacing.0), px(s.border_spacing.1)),
             "caption-side" => kw(s.caption_bottom, "bottom", "top"),
             "direction" => kw(s.rtl, "rtl", "ltr"),
+            "display" if s.rare.item => match s.display {
+                Display::Inline => "inline list-item",
+                Display::InlineBlock => "inline flow-root list-item",
+                Display::FlowRoot => "flow-root list-item",
+                _ => "list-item",
+            }.into(),
             "display" => word(Display::TABLE, s.display),
             "position" => word(Position::TABLE, s.position),
             "float" => word(Float::TABLE, s.float),
@@ -222,7 +271,10 @@ impl Style {
             "min-height" => size(&s.min_height, "auto"),
             "max-width" => size(&s.max_width, "none"),
             "max-height" => size(&s.max_height, "none"),
-            "aspect-ratio" => s.aspect_ratio.map_or("auto".into(), |r| number(r) + " / 1"),
+            "aspect-ratio" => s.aspect_ratio.map_or("auto".into(), |r| format!("{}{} / {}", if r.auto { "auto " } else { "" }, number(r.size.0), number(r.size.1))),
+            "contain-intrinsic-width" => hint(s.rare.contain_width),
+            "contain-intrinsic-height" => hint(s.rare.contain_height),
+            "contain-intrinsic-size" => pair(get("contain-intrinsic-width"), get("contain-intrinsic-height")),
             "top" => size(&s.top, "auto"),
             "right" => size(&s.right, "auto"),
             "bottom" => size(&s.bottom, "auto"),
@@ -295,7 +347,7 @@ impl Style {
             "background-repeat" => list(&s.rare.bg_repeat, repeat, "repeat"),
             "background-clip" => list(&s.rare.bg_clip, |b| word(BgBox::TABLE, *b), "border-box"),
             "background-origin" => list(&s.rare.bg_origin, |b| word(BgBox::TABLE, *b), "padding-box"),
-            "background-attachment" => list(&s.rare.bg_fixed, |f| kw(*f, "fixed", "scroll"), "scroll"),
+            "background-attachment" => list(&s.rare.bg_attach, |a| word(Attach::TABLE, *a), "scroll"),
             "background" => format!("{} {} {} {} {} / {} {} {}", get("background-color"), get("background-image"), get("background-repeat"), get("background-attachment"), get("background-position"), get("background-size"), get("background-origin"), get("background-clip")),
             "box-shadow" => list(&s.box_shadow, shadow, "none"),
             "opacity" => number(s.opacity),
@@ -378,8 +430,52 @@ impl Style {
                 Some((under, true)) => kw(under, "under left", "over left"),
             },
             "ruby-position" => kw(s.rare.ruby_under, "under", "over"),
-            "text-overflow" => kw(s.ellipsis, "ellipsis", "clip"),
-            "line-clamp" | "-webkit-line-clamp" => if s.line_clamp == 0 { "none".into() } else { s.line_clamp.to_string() },
+            "text-overflow" => match s.ellipsis.as_deref() {
+                None => "clip".into(),
+                Some("…") => "ellipsis".into(),
+                Some(t) => format!("{t:?}"),
+            },
+            "text-box-trim" => word(TextTrim::TABLE, s.rare.text_trim),
+            "text-box-edge" => match s.rare.text_edge {
+                None => "auto".into(),
+                Some((a @ (TextEdge::Cap | TextEdge::Ex), TextEdge::Text)) => word(TextEdge::TABLE, a),
+                Some((TextEdge::Text, TextEdge::Alphabetic)) => "alphabetic".into(),
+                Some((a, b)) if a == b => word(TextEdge::TABLE, a),
+                Some((a, b)) => format!("{} {}", word(TextEdge::TABLE, a), word(TextEdge::TABLE, b)),
+            },
+            "text-box" => match (s.rare.text_trim, s.rare.text_edge) {
+                (TextTrim::None, None) => "normal".into(),
+                (_, None) => get("text-box-trim"),
+                (TextTrim::Both, _) => get("text-box-edge"),
+                _ => format!("{} {}", get("text-box-trim"), get("text-box-edge")),
+            },
+            "max-lines" => match s.rare.max_lines {
+                (0, _) => "auto".into(),
+                (n, true) => format!("{n} auto"),
+                (n, false) => n.to_string(),
+            },
+            "continue" => word(Continue::TABLE, s.rare.carry),
+            "block-ellipsis" => match s.rare.block_ellipsis.as_deref() {
+                None => "no-ellipsis".into(),
+                Some("…") => "ellipsis".into(),
+                Some(t) => format!("{t:?}"),
+            },
+            "-webkit-line-clamp" => if s.rare.max_lines.0 == 0 { "none".into() } else { s.rare.max_lines.0.to_string() },
+            "-webkit-box-flex" => number(s.rare.box_flex),
+            "-webkit-box-orient" => kw(s.rare.box_vertical, "vertical", "horizontal"),
+            "line-clamp" => {
+                let mut out = Vec::new();
+                if s.rare.max_lines.0 > 0 || s.rare.block_ellipsis.as_deref() == Some("…") {
+                    out.push(get("max-lines"));
+                }
+                if s.rare.block_ellipsis.as_deref() != Some("…") {
+                    out.push(get("block-ellipsis"));
+                }
+                if s.rare.carry == Continue::Legacy {
+                    out.push("-webkit-legacy".into());
+                }
+                if s.rare.carry == Continue::Normal { "none".into() } else { out.join(" ") }
+            }
             "flex-direction" => word(FlexDirection::TABLE, s.flex_direction),
             "flex-wrap" => word(FlexWrap::TABLE, s.flex_wrap),
             "flex-flow" => brief(get("flex-direction"), get("flex-wrap"), "nowrap"),
@@ -420,10 +516,7 @@ impl Style {
             },
             "column-fill" => kw(s.rare.column_fill_auto, "auto", "balance"),
             "column-span" => kw(s.rare.column_span_all, "all", "none"),
-            "column-rule-width" => width(s.rare.column_rule_width, s.rare.column_rule_style),
-            "column-rule-style" => word(BorderStyle::TABLE, s.rare.column_rule_style),
-            "column-rule-color" => color(s.rare.column_rule_color),
-            "column-rule" => format!("{} {} {}", get("column-rule-width"), get("column-rule-style"), get("column-rule-color")),
+            _ if crate::gaps::owns(name) => return crate::gaps::css(&s.rare, name, &color, &len),
             "break-before" => word(Break::TABLE, s.rare.break_before),
             "break-after" => word(Break::TABLE, s.rare.break_after),
             "break-inside" => word(Break::TABLE, s.rare.break_inside),
@@ -467,7 +560,6 @@ impl Style {
             "stroke-opacity" => number(s.rare.stroke_opacity),
             "stop-color" => color(s.rare.stop_color),
             "stop-opacity" => number(s.rare.stop_opacity),
-            "scrollbar-width" => word(Scrollbar::TABLE, s.rare.scrollbar),
             // Bez wartości w arkuszu liczy się atrybut, o którym styl nic nie wie.
             "x" => len(s.rare.svg_x.as_ref()?),
             "y" => len(s.rare.svg_y.as_ref()?),
@@ -483,7 +575,7 @@ impl Style {
             "stroke-width" => len(&s.rare.stroke_width),
             "resize" => "none".into(),
             n if n.starts_with("transition") || n.starts_with("animation") => return s.rare.moves.as_ref().map_or_else(|| Moves::default().css(n), |m| m.css(n)),
-            // Figury pamiętamy w postaci gotowej do rysowania, z której nie da się odtworzyć zapisu.
+            // Rysunki pamiętamy w postaci gotowej do rysowania, z której nie da się odtworzyć zapisu.
             "filter" | "backdrop-filter" => match if name == "filter" { &s.rare.filter } else { &s.rare.backdrop } {
                 None => "none".into(),
                 Some(l) => join(l, |f| match f {
@@ -494,7 +586,48 @@ impl Style {
                     Filter::Url(u) => format!("url(\"{u}\")"),
                 }, " "),
             },
-            "clip-path" if s.rare.clip_path.is_none() => "none".into(),
+            "clip-path" => match s.rare.clip_path.as_deref() {
+                None => "none".into(),
+                Some(ClipPath::Url(id)) => format!("url(\"#{id}\")"),
+                Some(ClipPath::Shape(f, b)) => shape(f, (*b != RefBox::Border).then_some(word(RefBox::TABLE, *b)), "border-box"),
+            },
+            "shape-outside" => match s.rare.shape_outside.as_deref() {
+                None => "none".into(),
+                Some(Outside::Image(i)) => image(i),
+                Some(Outside::Shape(f, b)) => shape(f, b.map(|b| word(BgBox::TABLE, b)), "margin-box"),
+            },
+            "scrollbar-width" => if s.rare.scrollbar_none { "none" } else { "auto" }.into(),
+            "anchor-name" => list(&s.rare.anchor_name, |n| n.to_string(), "none"),
+            "anchor-scope" => match s.rare.anchor_scope.as_deref() {
+                None => "none".into(),
+                Some(Reach::All) => "all".into(),
+                Some(Reach::Names(n)) => join(n, |n| n.to_string(), ", "),
+            },
+            "position-anchor" => match &s.rare.position_anchor {
+                Target::Normal => "normal".into(),
+                Target::None => "none".into(),
+                Target::Auto => "auto".into(),
+                Target::Name(n) => n.to_string(),
+            },
+            "position-area" => s.rare.position_area.map_or("none".into(), |a| area(&a)),
+            "position-try-order" => order(s.rare.try_order).into(),
+            "position-try-fallbacks" => list(&s.rare.try_fallbacks, fallback, "none"),
+            "position-try" => {
+                let (order, list) = (order(s.rare.try_order), get("position-try-fallbacks"));
+                if order == "normal" { list } else { format!("{order} {list}") }
+            }
+            "position-visibility" => {
+                let v = s.rare.position_visibility;
+                let words: Vec<&str> = [(v.anchor_valid, "anchors-valid"), (v.anchor_visible, "anchors-visible"), (v.no_overflow, "no-overflow")].iter().filter(|w| w.0).map(|w| w.1).collect();
+                if words.is_empty() { "always".into() } else { words.join(" ") }
+            }
+            "overflow-clip-margin" => match s.rare.clip_margin {
+                (BgBox::Padding, by) => px(by),
+                (b, 0.0) => word(BgBox::TABLE, b),
+                (b, by) => format!("{} {}", word(BgBox::TABLE, b), px(by)),
+            },
+            "shape-margin" => len(&s.rare.shape_margin),
+            "shape-image-threshold" => number(s.rare.shape_threshold),
             "contain" if !s.rare.contain.any => "none".into(),
             "will-change" if s.rare.will == ((false, false), false) => "auto".into(),
             "clip" => s.clip.map_or("auto".into(), |c| format!("rect({})", join(&c, |v| v.map_or("auto".into(), px), ", "))),
@@ -526,6 +659,109 @@ impl Style {
             "color-scheme" => kw(s.dark, "dark", "normal"),
             _ => return self.var(name).map(|v| v.trim().to_owned()),
         })
+    }
+}
+
+fn area(a: &Area) -> String {
+    let word = |z: &Zone, named: bool| {
+        if z.bands == (0, 2) {
+            return "span-all".into();
+        }
+        if z.bands == (1, 1) {
+            return "center".to_owned();
+        }
+        let (span, end) = (z.bands.0 != z.bands.1, z.bands.1 == 2);
+        let span = if span { "span-" } else { "" };
+        if !z.flow {
+            return format!("{span}{}", match (z.axis, end) {
+                (Axis::X, false) => "left",
+                (Axis::X, true) => "right",
+                (_, false) => "top",
+                (_, true) => "bottom",
+            });
+        }
+        let axis = match z.axis {
+            _ if !named => "",
+            Axis::X => "x-",
+            Axis::Y => "y-",
+            Axis::Inline => "inline-",
+            Axis::Block => "block-",
+        };
+        format!("{span}{}{axis}{}", if z.own { "self-" } else { "" }, if end { "end" } else { "start" })
+    };
+    // Kolejność: najpierw oś pozioma albo w poprzek wierszy.
+    let [a, b] = if matches!(a[0].axis, Axis::Y | Axis::Inline) { [a[1], a[0]] } else { *a };
+    let plain = |z: &Zone| !z.flow || z.bands == (0, 2) || z.bands == (1, 1);
+    let named = matches!(a.axis, Axis::X) || plain(&a) != plain(&b) || a.bands == (0, 2) || b.bands == (0, 2);
+    let (x, y) = (word(&a, named), word(&b, named));
+    if y == "span-all" && !plain(&a) || y == "span-all" && !a.flow && x != "span-all" && x != "center" || x == y && matches!(a.axis, Axis::Block) {
+        x
+    } else if x == "span-all" && y != "center" {
+        y
+    } else {
+        format!("{x} {y}")
+    }
+}
+
+fn order(o: Order) -> &'static str {
+    match o {
+        Order::Normal => "normal",
+        Order::Width => "most-width",
+        Order::Height => "most-height",
+        Order::Inline => "most-inline-size",
+        Order::Block => "most-block-size",
+    }
+}
+
+fn fallback(t: &Try) -> String {
+    match t {
+        Try::Area(a) => area(a),
+        Try::Rule(name, tactics) => {
+            let word = |t: &Tactic| match t {
+                Tactic::Block => "flip-block",
+                Tactic::Inline => "flip-inline",
+                Tactic::X => "flip-x",
+                Tactic::Y => "flip-y",
+                Tactic::Start => "flip-start",
+            };
+            name.as_deref().into_iter().chain(tactics.iter().map(word)).collect::<Vec<_>>().join(" ")
+        }
+    }
+}
+
+/// Figura i pudełko. Domyślnego pudełka obok figury się nie pisze.
+fn shape(f: &Option<Figure>, area: Option<String>, initial: &str) -> String {
+    match (f, area) {
+        (Some(f), Some(b)) => format!("{} {b}", figure(f)),
+        (Some(f), None) => figure(f),
+        (None, b) => b.unwrap_or(initial.into()),
+    }
+}
+
+fn figure(f: &Figure) -> String {
+    let rule = |even_odd: bool| if even_odd { "evenodd, " } else { "" };
+    match f {
+        Figure::Inset(sides, radii) => {
+            let sides = four(sides.each_ref().map(len));
+            let round = pair_by(four(radii.each_ref().map(|r| len(&r.0))), four(radii.each_ref().map(|r| len(&r.1))), " / ");
+            if round == "0px" { format!("inset({sides})") } else { format!("inset({sides} round {round})") }
+        }
+        Figure::Ellipse { circle, rx, ry, at } => {
+            let one = |r: &Radius| match r {
+                Radius::Closest => "closest-side".into(),
+                Radius::Farthest => "farthest-side".into(),
+                Radius::Len(l) => len(l),
+            };
+            let place = format!("at {} {}", len(&at.0), len(&at.1));
+            let sizes = match (circle, rx, ry) {
+                (true, Radius::Closest, _) | (false, Radius::Closest, Radius::Closest) => String::new(),
+                (true, r, _) => one(r) + " ",
+                (false, x, y) => format!("{} {} ", one(x), one(y)),
+            };
+            format!("{}({sizes}{place})", if *circle { "circle" } else { "ellipse" })
+        }
+        Figure::Polygon { even_odd, points } => format!("polygon({}{})", rule(*even_odd), join(points, |p| format!("{} {}", len(&p.0), len(&p.1)), ", ")),
+        Figure::Path { css, even_odd, steps } => crate::figure::css(steps, *css, *even_odd),
     }
 }
 

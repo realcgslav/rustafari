@@ -107,9 +107,9 @@ pub(crate) fn setup(vm: &mut Vm) {
 
 // --- Parsowanie ---
 
-pub(crate) fn open(vm: &mut Vm, html: &str) -> R<()> {
+pub(crate) fn open(vm: &mut Vm, html: &str, xml: bool) -> R<()> {
     let w = world(vm);
-    w.scripts.borrow_mut().parser = Some(Parser::new(html, true));
+    w.scripts.borrow_mut().parser = Some(if xml { Parser::xml(html, true) } else { Parser::new(html, true) });
     w.edit(|d| *d = Document::new());
     Ok(())
 }

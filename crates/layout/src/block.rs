@@ -1,14 +1,16 @@
 //! Układ blokowy, elementy pływające, pozycjonowanie i wymiary wspólne dla wszystkich rodzajów układu.
 
 use crate::{
-    flex::distribute,
+    attach::{Later, Paths, ScrolledOf, Spot},
+    contour::{Contour, OutlineOf},
+    flex::{Stand, distribute},
     inline::{Frag, Line, Pieces, spec},
     tree::{Edges, Id, Kind, Tree, Widget},
-    turn::{Recast, Space, Turn, under_edge},
+    turn::{Recast, Space, Turn},
 };
 use rf_css::{
-    Len, Style,
-    style::{Align, Clear, ContainerType, Display, Float, ListStyle, Position, Size, TextAlign},
+    Style,
+    style::{Align, Clear, ContainerType, Display, FlexDirection, FlexWrap, Float, LineHeight, ListStyle, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
 use rf_dom::{Document, FastMap};
@@ -32,11 +34,17 @@ impl FloatRow {
     }
 }
 
+/// Obszar odniesienia dla `position: relative`: szerokość, wysokość, jeśli ją ustalono, i czy pismo biegnie od prawej.
+pub(crate) type Around = (f32, Option<f32>, bool);
+
 pub struct Layout<'a> {
     pub tree: Tree,
     pub fonts: &'a Fonts,
+    pub(crate) outline: OutlineOf<'a>,
     pub viewport: (f32, f32),
     pub(crate) pieces: HashMap<Id, Rc<Pieces>>,
+    /// Kawałki złożone stylem `::first-line`.
+    pub(crate) lead_pieces: HashMap<Id, Rc<Pieces>>,
     pub(crate) doc: &'a Document,
     pub(crate) anchors: HashMap<Id, Anchor>,
     /// Elementy wyjęte z przepływu, dla których zapamiętane miejsce to prawa krawędź, bo leżą w piśmie od prawej.
@@ -50,24 +58,58 @@ pub struct Layout<'a> {
     /// Obszar odniesienia dla `position: fixed`, jeśli jest nim któryś z przodków, a nie okno.
     pub(crate) fixed: Option<(f32, f32, f32, f32)>,
     /// Od czego liczą się procenty w `position: relative`.
-    pub(crate) around: (f32, Option<f32>),
+    pub(crate) around: Around,
     pub(crate) turned: Recast,
     /// Obszar pisma, w którym jest właśnie kończone pudełko. `None` to zwykłe pismo poziome.
     pub(crate) space: Option<Space>,
     pub(crate) grids: crate::grid::Grids,
+    pub(crate) scrolled: ScrolledOf<'a>,
+    pub(crate) later: Vec<Later>,
+    pub(crate) paths: Paths,
+    pub(crate) heights: crate::size::Heights,
+    /// Pierwsza i ostatnia linia bazowa kontenerów flex i siatek.
+    pub(crate) bases: HashMap<Id, (f32, f32)>,
+    /// Czy pierwszy wiersz następnego pudełka ma stracić odstęp nad tekstem (`text-box-trim`).
+    pub(crate) trim: bool,
+    /// Pudełko z wierszami, w którym `<br>` ominął elementy pływające, i dokąd sięgnął.
+    pub(crate) broken: (Id, f32),
+    /// Czy obszar odniesienia dla `position: absolute` pisze od prawej.
+    pub(crate) from_end: bool,
+    /// Układamy albo mierzymy wnętrze elastycznego kontenera, siatki lub komórki, więc tabela w środku nie rozpycha się ponad treść.
+    pub(crate) packed: bool,
+    /// Pudełka odsunięte przez `clear` pod element pływający: ich marginesy nie łączą się z tym, co wyżej.
+    cleared: HashSet<Id>,
+    /// Pierwsze pudełka, które nie zmieściły się obok elementu pływającego albo zeszły pod niego przez `clear`.
+    /// Ich górny margines nie należy do rodzica. Wiadomo to dopiero po ułożeniu, więc rodzic układa się wtedy jeszcze raz.
+    apart: HashSet<Id>,
+    /// Czy od ostatniego sprawdzenia przybyło czegoś w `apart`.
+    parted: bool,
+    /// `line-clamp` kontekstu, którego treść właśnie powstaje.
+    pub(crate) clamp: Option<crate::clamp::Clamp>,
     pub(crate) memo: Memo,
 }
 
 /// Wymiary, dla których układa się element flex, siatki albo tabeli: szerokość i wysokość odniesienia, własna szerokość i narzucona wysokość.
-type Room = [u32; 4];
+/// The last number packs whatever else around the box changes its layout (see `Layout::trial`).
+type Room = [u32; 5];
+
+/// What a parent reads from a box laid out on trial.
+#[derive(Clone, Copy)]
+struct Known {
+    h: f32,
+    baseline: Option<f32>,
+    /// Whether the layout asked for a percentage height, and whether it got no answer.
+    asked: bool,
+    missed: bool,
+}
 
 /// Rodzic układa dziecko kilka razy: najpierw na próbę, potem ostatecznie. Bez pamięci koszt podwaja się z każdym zagnieżdżeniem.
 #[derive(Default)]
 pub(crate) struct Memo {
     /// Dla jakich wymiarów jest teraz ułożone wnętrze pudełka.
-    laid: FastMap<Id, Room>,
+    pub laid: FastMap<Id, Room>,
     /// Wysokość i linia bazowa dla wymiarów, które już były.
-    sizes: FastMap<(Id, Room), (f32, Option<f32>)>,
+    sizes: FastMap<(Id, Room), Known>,
     /// Pudełka z podsiatką w środku.
     bound: Option<HashSet<Id>>,
 }
@@ -81,24 +123,31 @@ pub(crate) struct Anchor {
     owner: Id,
     /// Obszar siatki: poziomo i pionowo.
     area: (Side, Side),
-    /// Element bez podanych krawędzi: początek i rozmiar pola, w którym stoi, oraz część wolnego miejsca przed nim.
+    /// Element bez podanych krawędzi: początek i rozmiar pola, w którym stoi, oraz część wolnego miejsca przed nim (osobno, gdy miejsca brakuje).
     content: (f32, f32, f32, f32),
-    align: (f32, f32),
+    align: (Stand, Stand),
+}
+
+/// W takim pudełku szerokość treści nie może rosnąć bez końca przez procenty kolumn.
+pub(crate) fn packs(kind: &Kind) -> bool {
+    matches!(kind, Kind::Flex | Kind::Grid | Kind::Cell { .. })
 }
 
 impl<'a> Layout<'a> {
-    pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), memo: Memo::default() }
+    pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, clamp: None, memo: Memo::default() }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct FloatRect {
     left: f32,
     right: f32,
     top: f32,
     bottom: f32,
     side: Float,
+    /// Kształt, który omija tekst. Inne pudełka i tak trzymają się prostokąta.
+    shape: Option<Contour>,
 }
 
 /// Elementy pływające jednego kontekstu blokowego, w jego własnym układzie współrzędnych.
@@ -107,24 +156,85 @@ pub struct Floats {
     list: Vec<FloatRect>,
 }
 
+/// Najmniejsza różnica położeń, która się liczy: jednostka układu w Chrome. Suma ułamków `f32` potrafi się rozminąć o włos.
+const TICK: f32 = 1.0 / 64.0;
+
+impl FloatRect {
+    /// Czy zajmuje coś z pasa `y..y + h`.
+    fn meets(&self, y: f32, h: f32) -> bool {
+        self.top < y + h.max(TICK) && self.bottom > y + TICK && (h <= TICK || self.top < y + h - TICK)
+    }
+}
+
 impl Floats {
+    /// Miejsce dla pudełka, które nie może zachodzić na elementy pływające. Te bez szerokości nie zawadzają.
+    /// Prawy brzeg leży przed lewym, gdy marginesy nie mieszczą się obok elementu pływającego.
+    fn room(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
+        self.free(|f| f.right > f.left, y, h, left, right)
+    }
+
     /// Wolny pas między elementami pływającymi na wysokości `y..y + h`.
-    pub fn band(&self, y: f32, h: f32, mut left: f32, mut right: f32) -> (f32, f32) {
-        for f in self.list.iter().filter(|f| f.top < y + h.max(0.01) && f.bottom > y) {
+    pub fn band(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
+        let (left, right) = self.free(|_| true, y, h, left, right);
+        (left, right.max(left))
+    }
+
+    fn free(&self, counts: impl Fn(&FloatRect) -> bool, y: f32, h: f32, mut left: f32, mut right: f32) -> (f32, f32) {
+        for f in self.list.iter().filter(|f| counts(f) && f.meets(y, h)) {
             match f.side {
                 Float::Left => left = left.max(f.right),
                 _ => right = right.min(f.left),
             }
         }
-        (left, right.max(left))
+        (left, right)
+    }
+
+    /// Wolny pas dla wiersza, który może wejść na elementy pływające z `shape-outside`.
+    pub fn wrap(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
+        if !self.shaped() {
+            return self.band(y, h, left, right);
+        }
+        let (mut l, mut r) = (left, right);
+        for f in self.list.iter().filter(|f| f.meets(y, h)) {
+            let edge = match &f.shape {
+                None => Some(if f.side == Float::Left { f.right } else { f.left }),
+                Some(s) => s.reach(y, h, f.side).map(|x| x.clamp(f.left, f.right.max(f.left))),
+            };
+            match (edge, f.side) {
+                (None, _) => {}
+                (Some(x), Float::Left) => l = l.max(x),
+                (Some(x), _) => r = r.min(x),
+            }
+        }
+        (l, r.max(l))
+    }
+
+    pub fn shaped(&self) -> bool {
+        self.list.iter().any(|f| f.shape.is_some())
+    }
+
+    /// Następna wysokość, na której wiersz może mieć więcej miejsca. Wzdłuż kształtu schodzi się po pikselu.
+    pub fn next_room(&self, y: f32) -> Option<f32> {
+        let next = self.next_edge(y)?;
+        let shaped = self.list.iter().any(|f| f.shape.is_some() && f.top <= y && f.bottom > y);
+        Some(if shaped { next.min(y + 1.0) } else { next })
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Zapomina elementy dodane po pierwszych `n`.
+    pub fn truncate(&mut self, n: usize) {
+        self.list.truncate(n);
     }
 
     /// Najbliższy dolny brzeg elementu pływającego poniżej `y`.
     pub fn next_edge(&self, y: f32) -> Option<f32> {
-        self.list.iter().map(|f| f.bottom).filter(|b| *b > y).reduce(f32::min)
+        self.list.iter().map(|f| f.bottom).filter(|b| *b > y + TICK).reduce(f32::min)
     }
 
-    fn clear(&self, clear: Clear) -> f32 {
+    pub(crate) fn clear(&self, clear: Clear) -> f32 {
         self.list
             .iter()
             .filter(|f| match clear {
@@ -172,297 +282,10 @@ pub(crate) fn auto_margins(s: &Style) -> [bool; 4] {
 
 /// O ile `align-content` przesuwa treść bloku lub komórki, gdy zostaje `free` pikseli.
 pub(crate) fn align_block(align: Align, free: f32) -> f32 {
-    distribute(if align == Align::FlowEnd { Align::End } else { align }, free, 1).0
+    distribute(align, free, 1, false).0
 }
 
 impl Layout<'_> {
-    /// Obramowanie, dopełnienie i margines. Procenty odnoszą się do szerokości kontenera.
-    pub fn edges(&self, id: Id, base: f32) -> (Edges, Edges, Edges) {
-        let b = &self.tree.boxes[id];
-        if matches!(b.kind, Kind::Text(_) | Kind::Break) {
-            return Default::default();
-        }
-        let s = &b.style;
-        let border = if b.merged {
-            // Pudełko ułożone wcześniej ma już rozstrzygniętą krawędź u siebie.
-            self.merged.get(&id).copied().unwrap_or(b.border)
-        } else {
-            Edges { top: s.border_top_width, right: s.border_right_width, bottom: s.border_bottom_width, left: s.border_left_width }
-        };
-        // Tabela ze scalonymi krawędziami nie ma dopełnienia.
-        let merged = b.kind == Kind::Table && s.border_collapse;
-        let p = |l: &Len| if merged { 0.0 } else { l.resolve(base).max(0.0) };
-        let padding = Edges { top: p(&s.padding_top), right: p(&s.padding_right), bottom: p(&s.padding_bottom), left: p(&s.padding_left) };
-        let m = |l: &Size| if let Size::Len(l) = l { l.resolve(base) } else { 0.0 };
-        let margin = Edges { top: m(&s.margin_top), right: m(&s.margin_right), bottom: m(&s.margin_bottom), left: m(&s.margin_left) };
-        (border, padding, if matches!(self.tree.boxes[id].kind, Kind::Row | Kind::RowGroup | Kind::Column { .. }) { Edges::default() } else { margin })
-    }
-
-    pub(crate) fn set_edges(&mut self, id: Id, base: f32) {
-        let (border, padding, margin) = self.edges(id, base);
-        let b = &mut self.tree.boxes[id];
-        (b.border, b.padding, b.margin) = (border, padding, margin);
-    }
-
-    /// Zamienia wartość `width` lub `height` na wymiar całego obramowania.
-    fn border_size(&self, id: Id, size: &Size, base: Option<f32>, extra: f32) -> Option<f32> {
-        let Size::Len(l) = size else { return None };
-        let v = l.resolve_opt(base)?;
-        Some(if self.tree.boxes[id].style.border_box { v.max(extra) } else { v.max(0.0) + extra })
-    }
-
-    fn width_keyword(&mut self, id: Id, size: &Size, avail: f32) -> Option<f32> {
-        let (min, max) = match size {
-            Size::MinContent | Size::MaxContent | Size::FitContent => self.intrinsic(id),
-            _ => return None,
-        };
-        Some(match size {
-            Size::MinContent => min,
-            Size::MaxContent => max,
-            _ => max.min(avail.max(min)),
-        })
-    }
-
-    /// Stosuje `min-width` i `max-width`.
-    pub(crate) fn clamp_width(&mut self, id: Id, w: f32, base: f32) -> f32 {
-        let s = self.tree.boxes[id].style.clone();
-        let b = &self.tree.boxes[id];
-        let extra = b.border.h() + b.padding.h();
-        let mut w = w;
-        if let Some(max) = self.border_size(id, &s.max_width, Some(base), extra).or_else(|| self.width_keyword(id, &s.max_width, base)) {
-            w = w.min(max);
-        }
-        if let Some(min) = self.border_size(id, &s.min_width, Some(base), extra).or_else(|| self.width_keyword(id, &s.min_width, base)) {
-            w = w.max(min);
-        }
-        // Tabela nigdy nie jest węższa niż jej treść.
-        let table = self.tree.boxes[id].kind == Kind::Table || self.turned_table(id);
-        if table && !(s.table_fixed && s.width != Size::Auto) {
-            w = w.max(self.min_content(id));
-        }
-        w.max(extra)
-    }
-
-    pub(crate) fn clamp_height(&self, id: Id, h: f32, base: Option<f32>) -> f32 {
-        let b = &self.tree.boxes[id];
-        let extra = b.border.v() + b.padding.v();
-        let mut h = h;
-        if let Some(max) = self.border_size(id, &b.style.max_height, base, extra) {
-            h = h.min(max);
-        }
-        if let Some(min) = self.border_size(id, &b.style.min_height, base, extra) {
-            h = h.max(min);
-        }
-        h.max(extra)
-    }
-
-    /// Szerokość z CSS albo `None` dla `auto`.
-    pub(crate) fn specified_width(&mut self, id: Id, base: f32) -> Option<f32> {
-        let s = self.tree.boxes[id].style.clone();
-        let b = &self.tree.boxes[id];
-        let (extra, margin) = (b.border.h() + b.padding.h(), b.margin.h());
-        self.border_size(id, &s.width, Some(base), extra).or_else(|| self.width_keyword(id, &s.width, base - margin))
-    }
-
-    pub(crate) fn specified_height(&self, id: Id, base: Option<f32>) -> Option<f32> {
-        let b = &self.tree.boxes[id];
-        self.border_size(id, &b.style.height, base, b.border.v() + b.padding.v())
-    }
-
-    /// Szerokość ze znanej wysokości i `aspect-ratio`. Obrazy liczy osobno `replaced_size`.
-    pub(crate) fn width_from_ratio(&self, id: Id, base_h: Option<f32>) -> Option<f32> {
-        let b = &self.tree.boxes[id];
-        b.style.aspect_ratio.filter(|_| b.kind != Kind::Replaced)?;
-        let (border, padding, _) = self.edges(id, 0.0);
-        self.ratio_width(id, self.border_size(id, &b.style.height, base_h, border.v() + padding.v())?)
-    }
-
-    /// Szerokość, którą `aspect-ratio` daje pudełku o wysokości `h`.
-    pub(crate) fn ratio_width(&self, id: Id, h: f32) -> Option<f32> {
-        let b = &self.tree.boxes[id];
-        let r = b.style.aspect_ratio?;
-        let (border, padding, _) = self.edges(id, 0.0);
-        let tall = border.v() + padding.v();
-        Some(if b.style.border_box { h * r } else { (h - tall) * r + border.h() + padding.h() })
-    }
-
-    // --- Szerokości wynikające z treści ---
-
-    /// Najmniejsza i największa szerokość obramowania z pominięciem `width`.
-    pub(crate) fn intrinsic(&mut self, id: Id) -> (f32, f32) {
-        if let Some(i) = self.tree.boxes[id].intrinsic {
-            return i;
-        }
-        if let Kind::Turn(t) = self.tree.boxes[id].kind
-            && t.swap
-        {
-            self.set_edges(id, 0.0);
-            return self.measure_turned(id, None);
-        }
-        // Liczenie szerokości siatki układa jej elementy na próbę.
-        self.memo.laid.remove(&id);
-        let (border, padding, _) = self.edges(id, 0.0);
-        let extra = border.h() + padding.h();
-        let control = self.control_size(id).map(|c| c.0).filter(|w| *w > 0.0);
-        // Elementy na wszystkie kolumny nie mnożą się przez ich liczbę.
-        let columns = self.is_columns(id);
-        let above = self.flows.spanning;
-        if columns || self.isolates(id) || self.tree.boxes[id].style.anchors_fixed() {
-            self.flows.spanning = columns.then_some((0.0, 0.0));
-        }
-        let (min, max) = match self.tree.boxes[id].kind.clone() {
-            Kind::Replaced => {
-                let w = self.replaced_size(id, None, None).0 - extra;
-                (w, w)
-            }
-            // Rozmiar kontenera nie może zależeć od treści, bo treść zależy od niego.
-            _ if self.tree.boxes[id].style.rare.container_type != ContainerType::Normal => (0.0, 0.0),
-            _ if control.is_some() => (control.unwrap(), control.unwrap()),
-            Kind::Lines if self.tree.boxes[id].widget == Widget::Select => {
-                let w = self.select_width(id);
-                (w, w)
-            }
-            Kind::Lines => self.lines_intrinsic(id),
-            Kind::Flex => self.flex_intrinsic(id),
-            Kind::Grid => self.grid_intrinsic(id),
-            Kind::Table => self.table_intrinsic(id),
-            _ => {
-                let (mut min, mut max, mut floats) = (0.0f32, 0.0f32, FloatRow::default());
-                for c in self.tree.boxes[id].children.clone() {
-                    if self.tree.is_out_of_flow(c) {
-                        continue;
-                    }
-                    let (a, b) = self.outer_intrinsic(c);
-                    if self.tree.boxes[c].style.rare.column_span_all
-                        && let Some(s) = &mut self.flows.spanning
-                    {
-                        *s = (s.0.max(a), s.1.max(b));
-                        continue;
-                    }
-                    min = min.max(a);
-                    if self.tree.is_float(c) {
-                        max = max.max(floats.add(&self.tree.boxes[c].style, b));
-                    } else {
-                        floats = FloatRow::default();
-                        max = max.max(b);
-                    }
-                }
-                // Pary z ruby nie łamiemy.
-                (if self.tree.boxes[id].kind == Kind::Ruby { max } else { min }, max)
-            }
-        };
-        let spanning = self.flows.spanning.unwrap_or_default();
-        if columns || self.flows.spanning.is_none() {
-            self.flows.spanning = above;
-        }
-        let contain = self.tree.boxes[id].style.rare.contain;
-        let (min, max) = match () {
-            _ if (contain.size || contain.inline) && self.tree.boxes[id].kind != Kind::Replaced => (0.0, 0.0),
-            _ if columns => {
-                let (min, max) = self.columns_intrinsic(id, (min, max));
-                (min.max(spanning.0), max.max(spanning.1))
-            }
-            _ => (min, max),
-        };
-        let r = (min + extra, max.max(min) + extra);
-        self.tree.boxes[id].intrinsic = Some(r);
-        r
-    }
-
-    /// Wkład pudełka w szerokość rodzica, z jego `width`, ograniczeniami i marginesem.
-    pub(crate) fn outer_intrinsic(&mut self, id: Id) -> (f32, f32) {
-        let (border, padding, margin) = self.edges(id, 0.0);
-        let extra = border.h() + padding.h();
-        let s = self.tree.boxes[id].style.clone();
-        let fixed = |this: &Self, size: &Size| if let Size::Len(l) = size { if l.has_percent() { None } else { this.border_size(id, size, None, extra) } } else { None };
-        let (mut min, mut max) = match fixed(self, &s.width) {
-            Some(w) => (w, w),
-            None => {
-                let (a, b) = self.intrinsic(id);
-                match (&s.width, self.width_from_ratio(id, None)) {
-                    (Size::MinContent, _) => (a, a),
-                    (Size::MaxContent, _) => (b, b),
-                    (Size::Auto, Some(w)) => (w, w),
-                    _ => (a, b),
-                }
-            }
-        };
-        // Procent szerokości nie może wymusić minimum dla obrazów i pól, które da się ścisnąć.
-        let percent = |z: &Size| matches!(z, Size::Len(l) if l.has_percent());
-        let b = &self.tree.boxes[id];
-        if (b.kind == Kind::Replaced || matches!(b.widget, Widget::Field { .. } | Widget::Area { .. })) && (percent(&s.width) || percent(&s.max_width)) {
-            min = 0.0;
-        }
-        if let Some(m) = fixed(self, &s.max_width) {
-            (min, max) = (min.min(m), max.min(m));
-        }
-        if let Some(m) = fixed(self, &s.min_width) {
-            (min, max) = (min.max(m), max.max(m));
-        }
-        (min + margin.h(), max + margin.h())
-    }
-
-    /// Szerokość dopasowana do treści, ale nie większa niż dostępne miejsce.
-    pub(crate) fn fit_content(&mut self, id: Id, avail: f32) -> f32 {
-        let (min, max) = self.intrinsic(id);
-        max.min(avail.max(min))
-    }
-
-    pub(crate) fn min_content(&mut self, id: Id) -> f32 {
-        self.intrinsic(id).0
-    }
-
-    pub(crate) fn max_content(&mut self, id: Id) -> f32 {
-        self.intrinsic(id).1
-    }
-
-    /// Rozmiar obrazu z zachowaniem proporcji. Podstawy procentów mogą być nieznane.
-    pub(crate) fn replaced_size(&mut self, id: Id, base_w: Option<f32>, base_h: Option<f32>) -> (f32, f32) {
-        self.set_edges(id, base_w.unwrap_or(0.0));
-        let b = &self.tree.boxes[id];
-        let (ew, eh) = (b.border.h() + b.padding.h(), b.border.v() + b.padding.v());
-        let (nw, nh) = match b.widget {
-            Widget::Symbol(k) => {
-                let m = self.fonts.metrics(&spec(&b.style));
-                (symbol_size(k, b.style.font_size, m.ascent), m.ascent)
-            }
-            _ => b.natural.unwrap_or((0.0, 0.0)),
-        };
-        let ratio = b.style.aspect_ratio.or((nw > 0.0 && nh > 0.0).then(|| nw / nh));
-        let s = b.style.clone();
-        let inner_w = |this: &Self, z: &Size| this.border_size(id, z, base_w, ew).map(|v| v - ew);
-        let inner_h = |this: &Self, z: &Size| this.border_size(id, z, base_h, eh).map(|v| v - eh);
-        let (w, h) = (inner_w(self, &s.width), inner_h(self, &s.height));
-        let (mut rw, mut rh) = match (w, h) {
-            (Some(w), Some(h)) => (w, h),
-            (Some(w), None) => (w, ratio.map_or(nh, |r| w / r)),
-            (None, Some(h)) => (ratio.map_or(nw, |r| h * r), h),
-            (None, None) if nw == 0.0 && nh == 0.0 && ratio.is_some() => {
-                let w = base_w.map_or(0.0, |b| (b - ew - self.tree.boxes[id].margin.h()).max(0.0));
-                (w, w / ratio.unwrap())
-            }
-            (None, None) => (nw, if s.aspect_ratio.is_some() { nw / ratio.unwrap() } else { nh }),
-        };
-        // Ograniczenie jednego wymiaru zmienia drugi, jeśli autor go nie ustalił.
-        let (min_w, max_w) = (inner_w(self, &s.min_width).unwrap_or(0.0), inner_w(self, &s.max_width).unwrap_or(f32::MAX));
-        let (min_h, max_h) = (inner_h(self, &s.min_height).unwrap_or(0.0), inner_h(self, &s.max_height).unwrap_or(f32::MAX));
-        let cw = rw.min(max_w).max(min_w);
-        if cw != rw {
-            rw = cw;
-            if let (None, Some(r)) = (h, ratio) {
-                rh = rw / r;
-            }
-        }
-        let ch = rh.min(max_h).max(min_h);
-        if ch != rh {
-            rh = ch;
-            if let (None, Some(r)) = (w, ratio) {
-                rw = (rh * r).min(max_w).max(min_w);
-            }
-        }
-        (rw + ew, rh + eh)
-    }
-
     // --- Układanie ---
 
     /// Czy pudełko tworzy własny kontekst: nie łączy marginesów i zamyka w sobie elementy pływające.
@@ -471,7 +294,7 @@ impl Layout<'_> {
         let s = &b.style;
         !matches!(b.kind, Kind::Block | Kind::Lines)
             || b.item
-            || s.overflow_hidden()
+            || s.scrolls() && id != self.tree.page()
             || s.float != Float::None
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
@@ -482,41 +305,68 @@ impl Layout<'_> {
             || s.rare.contain.paint
             || s.rare.column_span_all
             || self.is_columns(id)
+            || self.clamps(id)
             || id == self.tree.root
     }
 
     /// Układa pudełko o znanej szerokości. `floats` i `origin` dotyczą zawartości zwykłego przepływu.
     pub(crate) fn layout(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
+        let trim = std::mem::take(&mut self.trim);
         self.memo.laid.remove(&id);
         self.set_edges(id, base_w);
+        self.keep_line_height(id);
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
         let extra_v = border.v() + padding.v();
-        let base_h = if let Kind::Turn(Turn { swap: true, .. }) = kind { Some(self.turned_room(id, base_h)) } else { base_h };
+        let base_h = self.turned_base(id, base_h);
         let inner_w = (w - border.h() - padding.h()).max(0.0);
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela, a tutaj służy procentom.
         // Treść pisana w innym kierunku dostałaby ją jako miejsce na wiersze.
         let cell = matches!(kind, Kind::Cell { .. });
         let mut h = forced_h.or_else(|| self.specified_height(id, base_h).filter(|_| !cell || self.cell_turn(id).is_none()));
         let mut grows = false;
-        if h.is_none()
-            && let Some(r) = self.tree.boxes[id].style.aspect_ratio
-            && kind != Kind::Replaced
-        {
+        let ratio = !matches!(kind, Kind::Replaced | Kind::Cell { .. } | Kind::Row | Kind::RowGroup) && self.tree.boxes[id].style.aspect_ratio.is_some_and(|r| r.value().is_some());
+        if h.is_none() && ratio {
             let s = &self.tree.boxes[id].style;
-            grows = s.min_height == Size::Auto && !s.overflow_hidden();
-            h = Some(if self.tree.boxes[id].style.border_box { w / r } else { inner_w / r + extra_v });
+            // Jak w Chrome: wysokość w procentach nieznanego rodzica to wciąż nie `auto`, więc treść jej nie powiększa.
+            grows = kind != Kind::Table && !matches!(s.height, Size::Len(_)) && s.min_height == Size::Auto && !s.scrolls();
+            h = self.ratio_height(id, w);
         }
-        let h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
-        let mut h = h;
+        let mut h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
         if let (true, Kind::Turn(Turn { swap: true, .. }), Some(tall)) = (grows, &kind, h) {
             // W poprzek otoczenia wysokość to długość wierszy, więc najmniejszą treść trzeba znać przed układem.
             let inner = self.tree.boxes[id].children[0];
             let least = self.min_content(inner) + extra_v;
             h = Some(tall.max(self.clamp_height(id, least, base_h)));
         }
-        let inner_h = h.map(|h| (h - extra_v).max(0.0));
+        let fixed = h.is_some();
+        // Pudełko, które tylko grupuje treść, nie jest dla niej punktem odniesienia.
+        let page = self.old_page(id);
+        // Margines pierwszego dziecka wychodzi z pudełka i też zabiera miejsce w oknie.
+        let around = if page { self.top_strut(id, base_w).0.value() + self.tree.boxes[id].margin.bottom } else { 0.0 };
+        let inner_h = match h {
+            Some(h) => Some((h - extra_v).max(0.0)),
+            None if page => base_h.map(|h| (h - around - extra_v).max(0.0)),
+            None if self.see_through(id) || self.old_through(id) => base_h,
+            None => None,
+        };
+        // Najpierw widać, ile zajmuje sama treść, a dopiero potem dzieli się wysokość z proporcji.
+        let s = &self.tree.boxes[id].style;
+        // Kolumna, która się łamie, potrzebuje do tego wysokości od początku.
+        let folds = s.flex_wrap != FlexWrap::Nowrap && matches!(s.flex_direction, FlexDirection::Column | FlexDirection::ColumnReverse);
+        let split = grows && (kind == Kind::Grid || kind == Kind::Flex && !folds);
+        let inner_h = inner_h.filter(|_| !split);
+        // Siatka bez widocznej treści dzieli na wiersze rozmiar zastępczy.
+        let stub = self.tree.boxes[id].style.rare.contain;
+        let inner_h = inner_h.or_else(|| if stub.size && kind == Kind::Grid { self.tree.boxes[id].style.rare.contain_height.size } else { None });
+        let vague = self.heights.vague.take() == Some(id) && matches!(kind, Kind::Lines | Kind::Block | Kind::Flex) && !self.is_columns(id);
+        self.heights.shared = inner_h.filter(|_| vague && kind == Kind::Flex);
+        let inner_h = inner_h.filter(|_| !vague);
         self.tree.boxes[id].w = w;
+        if kind == Kind::Replaced {
+            self.tree.boxes[id].h = if let Some(h) = forced_h { h } else { self.scaled(id, Some(w), Some(base_w), base_h).1 };
+            return;
+        }
         let isolated = outer.is_none() || self.isolates(id);
         let mut own = Floats::default();
         // Element na wszystkie kolumny musi leżeć w tym samym kontekście co kontener, a całego pudełka nikt nie potnie.
@@ -525,19 +375,39 @@ impl Layout<'_> {
             self.flows.span = None;
         }
         self.flows.inside &= !self.solid(id);
+        let outside = std::mem::replace(&mut self.heights.base, inner_h);
+        let clamp = if isolated { self.clamp.take() } else { None };
+        self.heights.outer = base_h;
         // Ramka i nowy kontekst odcinają wolne miejsce, w które mogłyby wejść dopiski ruby.
+        let trims = self.trims(id);
+        self.trim = trims.0 || trim && border.top + padding.top == 0.0 && matches!(kind, Kind::Lines | Kind::Block);
         self.flows.room = padding.top + if outer.is_some() && border.top == 0.0 { self.flows.room } else { 0.0 };
+        let packed = self.packed;
+        self.packed |= packs(&kind);
+        let within = self.heights.cell;
+        self.heights.cell = cell || within && !fixed;
         let content = match kind {
-            Kind::Replaced => {
-                let (_, rh) = self.replaced_size(id, Some(base_w), base_h);
-                self.tree.boxes[id].h = h.unwrap_or(rh);
-                return;
-            }
             Kind::Flex => self.layout_flex(id, inner_w, inner_h),
             Kind::Grid => self.layout_grid(id, inner_w, inner_h),
             Kind::Ruby => self.layout_ruby(id, inner_w),
             Kind::Table => self.layout_table(id, inner_w, inner_h),
             Kind::Turn(t) => self.layout_turned(id, t, inner_w, inner_h, base_h),
+            Kind::Lines | Kind::Block if self.clamps(id) => {
+                let limit = self.heights.roof.take().unwrap_or_else(|| h.unwrap_or_else(|| self.limit_height(id, f32::INFINITY, base_h, None)) - extra_v);
+                let lines = kind == Kind::Lines;
+                let trim = self.trim;
+                let content = self.layout_clamped(id, Some(limit).filter(|l| l.is_finite()), &mut |l| {
+                    l.trim = trim;
+                    // Elementy pływające nie powiększają takiego pudełka.
+                    let floats = &mut Floats::default();
+                    let content = if lines { l.layout_lines(id, inner_w, inner_h, floats, (0.0, 0.0)) } else { l.layout_blocks(id, inner_w, inner_h, floats, (0.0, 0.0)) };
+                    if trims.1 { content - l.trim_end(id) } else { content }
+                });
+                if lines {
+                    self.shift_lines(id, border.left + padding.left, border.top + padding.top);
+                }
+                content
+            }
             Kind::Lines | Kind::Block | Kind::Cell { .. } | Kind::Inline => {
                 let (floats, origin) = match outer {
                     Some((f, (x, y))) if !isolated => (f, (x + border.left + padding.left, y + border.top + padding.top)),
@@ -554,17 +424,48 @@ impl Layout<'_> {
                 } else {
                     self.layout_blocks(id, inner_w, inner_h, floats, origin)
                 };
+                let content = if trims.1 { content - self.trim_end(id) } else { content };
                 let (rtl, marker) = (self.tree.boxes[id].style.rtl, &mut self.tree.boxes[id].marker);
                 if let Some(m) = marker {
                     m.shift = if rtl { origin.0 + inner_w - right } else { left - origin.0 };
                 }
+                let content = match self.captioned(id).zip(forced_h) {
+                    // Podpisy zachowują swoją wysokość, a resztę bierze tabela.
+                    Some((t, h)) if h - extra_v > content + 0.01 => {
+                        let (more, b) = (h - extra_v - content, &self.tree.boxes[t]);
+                        let (y, at) = (b.y, (b.x, b.y));
+                        self.layout_forced(t, inner_w, None, self.tree.boxes[t].w, Some(self.tree.boxes[t].h + more));
+                        let kids = self.tree.boxes[id].children.clone();
+                        for c in kids.into_iter().filter(|&c| c != t) {
+                            let b = &mut self.tree.boxes[c];
+                            b.y += if b.y > y { more } else { 0.0 };
+                        }
+                        (self.tree.boxes[t].x, self.tree.boxes[t].y) = at;
+                        content + more
+                    }
+                    _ => content,
+                };
                 if isolated { content.max(own.bottom()) } else { content }
             }
             _ => 0.0,
         };
         (self.flows.span, self.flows.inside) = above;
+        self.packed = packed;
+        self.heights.cell = within;
+        self.heights.base = outside;
+        if isolated {
+            self.clamp = clamp;
+        }
+        self.trim = false;
         self.flows.room = if border.bottom == 0.0 && matches!(kind, Kind::Lines | Kind::Block) { self.flows.room + padding.bottom } else { 0.0 };
-        let content = if self.tree.boxes[id].style.rare.contain.size { 0.0 } else { content };
+        let content = if self.tree.boxes[id].style.rare.contain.size {
+            let s = &self.tree.boxes[id].style;
+            // Lista rozwijana ma wiersz także bez treści.
+            let bare = if self.tree.boxes[id].widget == Widget::Select { s.line_height_px(self.fonts.metrics(&spec(s)).line_height()) } else { 0.0 };
+            s.rare.contain_height.size.unwrap_or(bare)
+        } else {
+            content
+        };
         // Punktor zajmuje wiersz także obok pustej treści.
         let marked = |b: &crate::tree::Box| b.marker.is_some() && b.lines.is_empty() && b.children.iter().all(|&c| self.tree.is_out_of_flow(c));
         let content = if content == 0.0 && marked(&self.tree.boxes[id]) {
@@ -578,12 +479,13 @@ impl Layout<'_> {
         let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela. Tu liczą się od niej procenty.
         let cell = matches!(kind, Kind::Cell { .. });
-        let mut h = h.map(|h| if self.turned_table(id) { h.max(auto) } else { h });
+        // Tabela zawsze mieści swoje wiersze.
+        let mut h = h.map(|h| if kind == Kind::Table || self.turned_table(id) { h.max(auto) } else { h });
         // Wysokość z proporcji nie może być mniejsza niż treść, chyba że autor na to pozwoli.
-        if grows && h.is_some_and(|h| auto > h + 0.01) {
-            let tall = self.clamp_height(id, auto, base_h);
+        if grows && let Some(own) = h {
+            let tall = if auto > own + 0.01 { self.clamp_height(id, auto, base_h) } else { own };
             // We flex i siatce od wysokości zależy położenie elementów.
-            if matches!(kind, Kind::Flex | Kind::Grid) && h.is_some_and(|h| tall > h + 0.01) {
+            if split {
                 return self.layout(id, base_w, base_h, w, Some(tall), None);
             }
             h = Some(tall);
@@ -591,14 +493,23 @@ impl Layout<'_> {
         let h = match h {
             _ if cell && forced_h.is_none() => auto,
             Some(h) => h,
-            None => self.clamp_height(id, auto, base_h),
+            None => {
+                let h = self.limit_height(id, auto, base_h, Some(auto));
+                match base_h.filter(|_| page) {
+                    Some(b) => h.max(b - around),
+                    None if kind == Kind::Table => h.max(auto),
+                    None => h,
+                }
+            }
         };
+        // Margines ostatniego dziecka wychodzi z pudełka tylko wtedy, gdy o wysokości zdecydowała treść.
+        self.tree.boxes[id].closed = fixed || (h - auto).abs() > 0.01;
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
         let align = self.tree.boxes[id].style.align_content;
         if align != Align::Normal && matches!(kind, Kind::Lines | Kind::Block) && !self.is_columns(id) {
             let free = h - extra_v - content;
-            let dy = align_block(align, if self.tree.boxes[id].style.overflow_hidden() { free.max(0.0) } else { free });
+            let dy = align_block(align, if matches!(align, Align::UnsafeCenter | Align::UnsafeEnd) { free } else { free.max(0.0) });
             if self.flows.inside && dy != 0.0 {
                 self.flows.aligned.insert(id, dy);
             }
@@ -615,12 +526,25 @@ impl Layout<'_> {
         let (b, doc, fonts) = (&self.tree.boxes[id], self.doc, self.fonts);
         // Element, który pisze inaczej niż otoczenie, ma swój kierunek pisma dopiero w środku.
         let style = b.children.first().filter(|_| matches!(b.kind, Kind::Turn(_))).map_or(&b.style, |&c| &self.tree.boxes[c].style);
-        let widths = b.node.into_iter().flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(style)));
+        let widths = b.node.into_iter().filter(|_| !style.rare.contain.size).flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(style)));
         widths.fold(0.0, f32::max).ceil() + if b.style.native { 12.0 } else { 0.0 }
     }
 
+    /// Wiersz pola tekstowego nie jest niższy niż `normal`, a systemowa lista rozwijana zawsze ma taki.
+    fn keep_line_height(&mut self, id: Id) {
+        let b = &self.tree.boxes[id];
+        let (field, list) = (matches!(b.widget, Widget::Field { .. }), b.widget == Widget::Select && b.style.native);
+        if !(field || list) || b.style.line_height == LineHeight::Normal {
+            return;
+        }
+        let normal = self.fonts.metrics(&spec(&b.style)).line_height();
+        if list || b.style.line_height_px(normal) < normal {
+            Rc::make_mut(&mut self.tree.boxes[id].style).line_height = LineHeight::Normal;
+        }
+    }
+
     /// Szerokość i wysokość treści kontrolki. Zero znaczy, że zwykły układ policzy ją lepiej.
-    fn control_size(&self, id: Id) -> Option<(f32, f32)> {
+    pub(crate) fn control_size(&self, id: Id) -> Option<(f32, f32)> {
         let b = &self.tree.boxes[id];
         if matches!(b.widget, Widget::None | Widget::Button | Widget::Select | Widget::Fieldset | Widget::Legend) || matches!(b.kind, Kind::Turn(_)) {
             return None;
@@ -686,15 +610,16 @@ impl Layout<'_> {
             match self.tree.ports.get(&c) {
                 Some(&port) => self.column_baselines(c, (port, dy + own.y), last, out),
                 None => {
-                    let y = if last { self.last_line(c) } else { own.baseline };
+                    let y = if last { self.last_line(c, true) } else { own.baseline };
                     y.map(|v| out.entry(port).and_modify(|o| if last { *o = o.max(v + dy + own.y) }).or_insert(v + dy + own.y));
                 }
             }
         }
     }
 
-    /// Linia bazowa ostatniego wiersza: na niej stoi `inline-block`.
-    pub(crate) fn last_line(&self, id: Id) -> Option<f32> {
+    /// Linia bazowa ostatniego wiersza: na niej stoi `inline-block`. Taki element (`inline`) bierze z flexa i siatki
+    /// pierwszą linię, a wyrównanie `last baseline` ostatnią.
+    pub(crate) fn last_line(&self, id: Id, inline: bool) -> Option<f32> {
         let b = &self.tree.boxes[id];
         if b.style.rare.contain.layout {
             return None;
@@ -702,18 +627,22 @@ impl Layout<'_> {
         if let Some(l) = b.lines.last() {
             return l.baseline();
         }
+        if b.clamped {
+            return None;
+        }
         match b.kind {
-            Kind::Turn(t) => self.turned_baseline(b, t, self.last_line(b.children[0])),
+            Kind::Turn(t) => self.turned_baseline(b, t, self.last_line(b.children[0], inline)),
             _ if self.is_columns(id) => {
                 let mut found = HashMap::new();
                 self.column_baselines(id, (0, 0.0), true, &mut found);
                 found.into_values().max_by(f32::total_cmp)
             }
+            Kind::Grid | Kind::Flex if !inline => self.bases.get(&id).map(|b| b.1),
             // Jak w Chrome: tabela w środku się nie liczy.
             Kind::Table => None,
             Kind::Block | Kind::Lines => {
                 let flow = b.children.iter().rev().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-                flow.map(|&c| (c, self.last_line(c))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
+                flow.map(|&c| (c, self.last_line(c, inline))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
             }
             _ => b.baseline,
         }
@@ -742,14 +671,11 @@ impl Layout<'_> {
             return self.turned_baseline(b, t, self.tree.boxes[b.children[0]].baseline);
         }
         let mut flow = b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-        if b.kind == Kind::Flex {
-            return flow.next().map(|&c| &self.tree.boxes[c]).map(|c| c.y + c.baseline.unwrap_or_else(|| under_edge(&b.style, true, c.h)));
-        }
         if b.kind == Kind::Table {
             return self.table_baseline(id);
         }
-        if b.kind == Kind::Grid {
-            return self.grids.baselines.get(&id).copied();
+        if matches!(b.kind, Kind::Grid | Kind::Flex) {
+            return self.bases.get(&id).map(|b| b.0);
         }
         // Pusty przycisk stoi na linii bazowej dołem swojego wnętrza.
         let button = || b.node.is_some_and(|n| self.doc.is_html(n, "button")).then(|| b.h - b.border.bottom - b.padding.bottom);
@@ -783,41 +709,103 @@ impl Layout<'_> {
         out
     }
 
-    /// Margines górny pudełka połączony z marginesem pierwszego dziecka.
-    pub(crate) fn top_strut(&self, id: Id, base: f32) -> Strut {
+    /// Marginesy, które łączą się z górnym marginesem pudełka, i czy pudełko jest puste, czyli przepuszcza je dalej w dół.
+    /// Własnego dolnego marginesu pustego pudełka tu nie ma.
+    pub(crate) fn top_strut(&self, id: Id, base: f32) -> (Strut, bool) {
         let (border, padding, margin) = self.edges(id, base);
-        let own = Strut::of(margin.top);
-        if border.top + padding.top > 0.0 || self.isolates(id) || self.tree.boxes[id].kind != Kind::Block {
-            return own;
+        let mut strut = Strut::of(margin.top);
+        let b = &self.tree.boxes[id];
+        if border.top + padding.top > 0.0 || self.isolates(id) {
+            return (strut, false);
         }
-        let spanner = |c: Id| self.spanner(c) && !self.tree.boxes[id].style.anchors_fixed();
-        match self.first_in_flow(id) {
-            Some(c) if self.tree.boxes[c].style.clear == Clear::None && !spanner(c) => own.join(self.top_strut(c, base)),
-            _ => own,
+        let spanner = |c: Id| self.spanner(c) && !b.style.anchors_fixed();
+        // Procentowe marginesy dzieci liczą się od szerokości tego pudełka.
+        let given = |z: &Size| self.border_size(id, z, Some(base), false).map(|w| w - self.extra(id).0);
+        let room = given(&b.style.width).unwrap_or(base - margin.h() - border.h() - padding.h());
+        let base = given(&b.style.max_width).map_or(room, |max| room.min(max));
+        for &c in b.children.iter().filter(|_| b.kind == Kind::Block) {
+            if self.tree.is_out_of_flow(c) || self.tree.is_float(c) {
+                continue;
+            }
+            if self.apart.contains(&c) || spanner(c) {
+                return (strut, false);
+            }
+            let (inner, empty) = self.top_strut(c, base);
+            strut = strut.join(inner);
+            if !empty {
+                return (strut, false);
+            }
+            strut = strut.join(Strut::of(self.edges(c, base).2.bottom));
         }
+        let flat = |s: &Size| matches!(s, Size::Auto) || *s == Size::Len(rf_css::Len::ZERO);
+        let empty = border.bottom + padding.bottom == 0.0 && b.marker.is_none() && flat(&b.style.height) && flat(&b.style.min_height);
+        (strut, empty && b.style.aspect_ratio.is_none() && (b.kind == Kind::Block || self.hollow(id)))
+    }
+
+    /// Czy treść śródliniowa nie utworzy żadnego wiersza.
+    fn hollow(&self, id: Id) -> bool {
+        self.tree.boxes[id].children.iter().all(|&c| {
+            let b = &self.tree.boxes[c];
+            self.tree.is_out_of_flow(c)
+                || self.tree.is_float(c)
+                || match &b.kind {
+                    Kind::Text(t) => t.is_empty() || self.tree.is_blank_text(c),
+                    Kind::Inline => {
+                        let e = self.edges(c, 0.0);
+                        [e.0, e.1, e.2].iter().all(|e| e.left == 0.0 && e.right == 0.0) && self.hollow(c)
+                    }
+                    _ => false,
+                }
+        })
     }
 
     /// Margines nad pudełkiem, które zaczyna nową kolumnę, i pod ostatnim pudełkiem kontenera.
     pub(crate) fn margin_above(&self, id: Id, base: f32) -> f32 {
-        self.top_strut(id, base).value()
+        self.top_strut(id, base).0.value()
     }
 
     pub(crate) fn margin_below(&self, id: Id) -> f32 {
         self.bottom_strut(id).value()
     }
 
-    fn first_in_flow(&self, id: Id) -> Option<Id> {
-        self.tree.boxes[id].children.iter().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c))
+    /// Czy ułożone pudełko jest puste, więc jego marginesy łączą się ze sobą i z sąsiadami.
+    fn flat(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        // Niskie pudełko może mieć w środku wiersz albo osobny kontekst, które tylko z niego wystają.
+        let inner = |&&c: &&Id| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped;
+        b.h == 0.0 && !self.isolates(id) && b.lines.is_empty() && (b.kind != Kind::Block || b.children.iter().filter(inner).all(|&c| self.flat(c)))
     }
 
+    /// Pierwsze pudełko `id` ma mieć margines osobny od marginesu rodzica.
+    fn part(&mut self, id: Id) {
+        self.parted |= self.apart.insert(id);
+    }
+
+    /// Marginesy, które łączą się z dolnym marginesem ułożonego pudełka.
     pub(crate) fn bottom_strut(&self, id: Id) -> Strut {
         let b = &self.tree.boxes[id];
-        let own = Strut::of(b.margin.bottom);
-        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || b.style.height != Size::Auto {
-            return own;
+        let mut strut = Strut::of(b.margin.bottom);
+        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || b.closed {
+            return strut;
         }
-        let last = b.children.iter().rev().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-        last.filter(|&c| !self.spanner(c) || b.style.anchors_fixed()).map_or(own, |c| own.join(self.bottom_strut(c)))
+        for &c in b.children.iter().rev() {
+            if self.tree.is_out_of_flow(c) || self.tree.is_float(c) || self.tree.boxes[c].clamped {
+                continue;
+            }
+            if self.spanner(c) && !b.style.anchors_fixed() {
+                break;
+            }
+            let empty = self.flat(c);
+            if empty && self.cleared.contains(&c) {
+                return Strut::of(b.margin.bottom);
+            }
+            strut = strut.join(self.bottom_strut(c));
+            if !empty {
+                break;
+            }
+            strut = strut.join(Strut::of(self.tree.boxes[c].margin.top));
+        }
+        strut
     }
 
     /// Układa dzieci blokowe jedno pod drugim. Zwraca wysokość treści.
@@ -825,7 +813,8 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (off_x, off_y) = (b.border.left + b.padding.left, b.border.top + b.padding.top);
         let top_collapses = off_y == 0.0 && !self.isolates(id) && b.kind == Kind::Block;
-        let (center, rtl) = (b.style.text_align == TextAlign::WebkitCenter, b.style.rtl);
+        let (text_align, rtl) = (b.style.text_align, b.style.rtl);
+        let center = text_align == TextAlign::WebkitCenter;
         let mut y = 0.0f32;
         let mut pending = Strut::default();
         let mut first = true;
@@ -846,13 +835,45 @@ impl Layout<'_> {
             (b.x, b.y) = (off_x + b.margin.left, b.margin.top + ((rim - tall) / 2.0).max(0.0));
             y = (tall - rim).max(0.0);
         }
-        for c in self.tree.boxes[id].children.clone() {
+        let children = self.tree.boxes[id].children.clone();
+        let mut trim = std::mem::take(&mut self.trim);
+        // Punkty ucięcia leżą między kolejnymi pudełkami w przepływie, przed tym, co wyjęte z przepływu.
+        let last = if self.clamp.is_some() { children.iter().rposition(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c)) } else { None };
+        let mut follows = false;
+        // Stan sprzed ukrytych pudełek: liczymy dalej tylko ich położenie.
+        let mut kept = None;
+        // Puste pudełko odsunięte przez `clear` trzyma marginesy pod sobą wewnątrz rodzica.
+        let mut held = false;
+        for (i, c) in children.into_iter().enumerate() {
             if legend == Some(c) {
                 continue;
             }
+            if self.clamp.is_some() {
+                if std::mem::take(&mut follows) && last.is_some_and(|l| i <= l) {
+                    self.clamp_point();
+                }
+                if self.clamped() {
+                    kept.get_or_insert((y, pending, first, room));
+                    if !self.tree.is_out_of_flow(c) {
+                        self.suppress(c);
+                    }
+                }
+            }
             if self.tree.is_out_of_flow(c) {
                 let b = &mut self.tree.boxes[c];
-                (b.x, b.y) = (off_x + if rtl { width } else { 0.0 }, off_y + y + pending.value());
+                (b.x, b.y) = (off_x + if rtl { width } else { 0.0 }, off_y + y + if first && top_collapses { 0.0 } else { pending.value() });
+                if !b.style.was_block {
+                    // Element śródliniowy stoi tam, gdzie zaczynałby się jego wiersz.
+                    let (l, r) = floats.band(origin.1 + y + pending.value(), 1.0, origin.0, origin.0 + width);
+                    let at = match text_align {
+                        TextAlign::Center | TextAlign::WebkitCenter => 0.5,
+                        TextAlign::Right => 1.0,
+                        TextAlign::Left => 0.0,
+                        TextAlign::End => if rtl { 0.0 } else { 1.0 },
+                        _ => if rtl { 1.0 } else { 0.0 },
+                    };
+                    self.tree.boxes[c].x = off_x + l - origin.0 + (r - l) * at;
+                }
                 if rtl {
                     self.from_right.insert(c);
                 }
@@ -872,81 +893,141 @@ impl Layout<'_> {
                 continue;
             }
             self.set_edges(c, width);
-            let strut = pending.join(self.top_strut(c, width));
-            let mut top = y + if first && top_collapses { 0.0 } else { strut.value() };
-            let natural = top;
             let clear = floats.clear(self.tree.boxes[c].style.clear) - origin.1;
-            let cleared = clear > top;
-            top = top.max(clear);
-
             let auto = auto_margins(&self.tree.boxes[c].style);
             let margin = self.tree.boxes[c].margin;
             let isolated = self.isolates(c);
             // Szerokość tych pudełek wynika z treści, a nie z wolnego miejsca.
             let table = matches!(self.tree.boxes[c].kind, Kind::Table | Kind::Turn(Turn { swap: true, .. }));
+            // Marginesy pudełka mogą zachodzić na element pływający, a ono samo nie. Tabelę treść może rozepchnąć ponad podaną szerokość.
+            let beside = isolated && !floats.list.is_empty();
             self.measure_turned(c, height);
             // Szerokość, która nie zależy od wolnego miejsca.
             let fixed = if self.tree.boxes[c].kind == Kind::Replaced {
                 Some(self.replaced_size(c, Some(width), height).0)
             } else {
-                self.specified_width(c, width).map(|w| self.clamp_width(c, w, width))
+                let own = if beside && self.tree.boxes[c].style.width == Size::Stretch { None } else { self.specified_width(c, width) };
+                // Kontrolka z `width: auto` obejmuje swoją treść także jako blok.
+                let hugs = self.squeezes(c) && self.tree.boxes[c].style.width == Size::Auto;
+                own.or_else(|| self.width_from_ratio(c, height)).or_else(|| hugs.then(|| self.fit_content(c, width - margin.h()))).map(|w| self.clamp_width(c, w, width))
             };
-            let (mut left, mut avail) = (0.0, width);
-            if isolated && !floats.list.is_empty() {
-                // Pudełko z własnym kontekstem nie zachodzi na elementy pływające, tylko staje obok nich.
-                // Tabelę treść może rozepchnąć ponad podaną szerokość.
-                let least = if table { self.min_content(c) } else { 0.0 };
-                let need = fixed.unwrap_or_else(|| self.clamp_width(c, 0.0, width)).max(least);
-                loop {
-                    let (l, r) = floats.band(origin.1 + top, 1.0, origin.0, origin.0 + width);
+            let least = if table && beside { self.min_content(c) } else { 0.0 };
+            let need = fixed.unwrap_or_else(|| self.clamp_width(c, 0.0, width)).max(least);
+            // Ujemny margines to najmniejsza szerokość pudełka z `width: auto`, a miejsce na nią liczy się w samym rodzicu.
+            let pulled = if fixed.is_none() { -margin.h() } else { 0.0 };
+            let sides = (origin.0 + margin.left, origin.0 + width - margin.right);
+            let mark = floats.len();
+            // Ustalenia z poprzedniego układu, np. przy innej szerokości, już nie obowiązują.
+            let known = if first && top_collapses { None } else { Some(std::mem::take(&mut self.apart)) };
+            let mut strut = pending.join(self.top_strut(c, width).0);
+            // Miejsce i wysokość, na której musi się zmieścić, ustalone w poprzedniej próbie.
+            let (mut from, mut tall) = (f32::NEG_INFINITY, 1.0f32);
+            let (top, joined) = loop {
+                if first && top_collapses && clear > y {
+                    self.part(c);
+                }
+                let joined = first && top_collapses && !self.apart.contains(&c);
+                // Margines albo odsunął już rodzica, albo przepadł, bo pudełko ma leżeć zaraz pod elementem pływającym.
+                let natural = y + if first && top_collapses { 0.0 } else { strut.value() };
+                if clear > natural {
+                    self.cleared.insert(c);
+                } else {
+                    self.cleared.remove(&c);
+                }
+                let mut top = natural.max(clear).max(from);
+                let (mut left, mut avail) = (margin.left, width - margin.h());
+                while beside {
+                    let (mut l, mut r) = floats.room(origin.1 + top, tall, sides.0, sides.1);
+                    if fixed.is_some() && need > r - l {
+                        // Margines po stronie końca wiersza może się nie zmieścić.
+                        let wide = if rtl { (sides.0.min(origin.0), sides.1) } else { (sides.0, sides.1.max(origin.0 + width)) };
+                        (l, r) = floats.room(origin.1 + top, tall, wide.0, wide.1);
+                    }
                     (left, avail) = (l - origin.0, r - l);
-                    if need + margin.h() <= avail + 0.01 || avail >= width {
+                    let inner = l.max(origin.0)..r.min(origin.0 + width);
+                    let fits = need <= avail + 0.01 && (pulled <= 0.0 || pulled <= inner.end - inner.start + 0.01);
+                    if fits || avail >= width - margin.h() {
                         break;
                     }
-                    match floats.next_edge(origin.1 + top) {
-                        Some(e) => top = e - origin.1,
-                        None => break,
+                    let Some(e) = floats.next_edge(origin.1 + top) else { break };
+                    (top, tall) = (e - origin.1, 1.0);
+                }
+                if joined && top > natural {
+                    self.part(c);
+                    continue;
+                }
+                if self.flows.inside && top > natural {
+                    self.flows.pushed.insert(c, off_y + natural);
+                }
+                let w = fixed.unwrap_or_else(|| {
+                    let w = if table { self.fit_content(c, avail) } else { avail.max(0.0) };
+                    self.clamp_width(c, w, width)
+                });
+                let free = avail - w;
+                let x = left
+                    + match (auto[3], auto[1]) {
+                        (true, true) => free.max(0.0) / 2.0,
+                        (true, false) => free.max(0.0),
+                        (false, false) if center && free > 0.0 => free / 2.0,
+                        (false, false) if rtl => free,
+                        _ => 0.0,
+                    };
+                self.flows.room = room + top - y;
+                let lines = self.clamp.as_ref().map_or(0, |c| c.lines);
+                self.trim = trim;
+                let outside = std::mem::take(&mut self.parted);
+                self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
+                let inside = std::mem::replace(&mut self.parted, outside);
+                if joined {
+                    self.parted |= inside;
+                } else if inside {
+                    let less = pending.join(self.top_strut(c, width).0);
+                    if less != strut {
+                        strut = less;
+                        floats.truncate(mark);
+                        continue;
                     }
                 }
-            }
-            if self.flows.inside && top > natural {
-                self.flows.pushed.insert(c, off_y + natural);
-            }
-            let w = fixed.unwrap_or_else(|| {
-                let room = avail - margin.h();
-                let w = if table { self.fit_content(c, room) } else { room };
-                self.clamp_width(c, w, width)
-            });
-            let free = avail - w - margin.h();
-            let x = left
-                + match (auto[3], auto[1]) {
-                    (true, true) => free.max(0.0) / 2.0,
-                    (true, false) => free.max(0.0),
-                    (false, false) if center && free > 0.0 => margin.left + free / 2.0,
-                    (false, false) if rtl => margin.left + free,
-                    _ => margin.left,
-                };
-            self.flows.room = room + top - y;
-            self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
-            let bottom = self.bottom_strut(c);
-            let b = &mut self.tree.boxes[c];
-            (b.x, b.y) = (off_x + x, off_y + top);
-            let empty = b.h == 0.0 && !isolated && b.lines.is_empty() && !cleared;
-            if empty {
-                // Puste pudełko: jego marginesy łączą się ze sobą i z sąsiadami.
-                pending = strut.join(bottom);
-                if !(first && top_collapses) {
-                    first = false;
+                let b = &mut self.tree.boxes[c];
+                (b.x, b.y) = (off_x + x, off_y + top);
+                if beside && b.h > tall {
+                    // Niżej może być ciaśniej: pudełko musi się zmieścić na całej swojej wysokości.
+                    let (l, r) = floats.room(origin.1 + top, b.h, sides.0, sides.1);
+                    if r - l < avail - 0.01 && (fixed.is_none() || need > r - l || l > origin.0 + left + 0.01) {
+                        (from, tall) = (top, b.h);
+                        continue;
+                    }
                 }
+                if let Some(l) = &mut self.clamp {
+                    l.after &= !isolated && l.lines > lines;
+                    follows = true;
+                }
+                break (top, joined);
+            };
+            if let Some(known) = known {
+                self.apart = known;
+            }
+            let bottom = self.bottom_strut(c);
+            if self.flat(c) {
+                trim &= self.blank(c);
+                held |= self.cleared.contains(&c);
+                if held {
+                    y = top - strut.value();
+                }
+                first &= joined && !held;
+                pending = strut.join(bottom);
                 continue;
             }
-            y = top + b.h;
+            trim = false;
+            held = false;
+            y = top + self.tree.boxes[c].h;
             pending = bottom;
             room = self.flows.room;
             first = false;
         }
+        (y, pending, first, room) = kept.unwrap_or((y, pending, first, room));
         let b = &self.tree.boxes[id];
-        let bottom_collapses = b.border.bottom + b.padding.bottom == 0.0 && !self.isolates(id) && b.kind == Kind::Block && b.style.height == Size::Auto;
+        let bottom_collapses = !held && b.border.bottom + b.padding.bottom == 0.0 && !self.isolates(id) && b.kind == Kind::Block;
         let gap = if bottom_collapses || first && top_collapses { 0.0 } else { pending.value() };
         self.flows.room = room + gap;
         if gap == 0.0 { y } else { (y + gap).max(0.0) }
@@ -956,14 +1037,14 @@ impl Layout<'_> {
     pub(crate) fn layout_atomic(&mut self, id: Id, base_w: f32, base_h: Option<f32>) {
         self.set_edges(id, base_w);
         self.measure_turned(id, base_h);
-        let w = if self.tree.boxes[id].kind == Kind::Replaced {
-            self.replaced_size(id, Some(base_w), base_h).0
-        } else {
-            let margin = self.tree.boxes[id].margin.h();
-            let ratio = self.width_from_ratio(id, base_h);
-            let w = self.specified_width(id, base_w).or(ratio).unwrap_or_else(|| self.fit_content(id, base_w - margin));
-            self.clamp_width(id, w, base_w)
-        };
+        let w = self.within_height(base_h, |l| {
+            if l.tree.boxes[id].kind == Kind::Replaced {
+                return l.replaced_size(id, Some(base_w), base_h).0;
+            }
+            let margin = l.tree.boxes[id].margin.h();
+            let w = l.specified_width(id, base_w).unwrap_or_else(|| l.fit_content(id, base_w - margin));
+            l.clamp_width(id, w, base_w)
+        });
         self.layout(id, base_w, base_h, w, None, None);
     }
 
@@ -974,7 +1055,9 @@ impl Layout<'_> {
         let mut y = top.max(floats.clear(b.style.clear)).max(floats.list.iter().map(|f| f.top).fold(f32::MIN, f32::max));
         let (left, right) = loop {
             let band = floats.band(y, h, origin.0, origin.0 + width);
-            if w <= band.1 - band.0 + 0.01 {
+            // Za szeroki dla całego rodzica trafia obok, o ile po tej stronie nic mu nie zabiera miejsca.
+            let clear = |out: (f32, f32)| if side == Float::Left { band.0 == origin.0 && band.0 + w <= out.1 } else { band.1 == origin.0 + width && band.1 - w >= out.0 };
+            if w <= band.1 - band.0 + 0.01 || clear(floats.band(y, h, f32::NEG_INFINITY, f32::INFINITY)) {
                 break band;
             }
             match floats.next_edge(y) {
@@ -983,7 +1066,11 @@ impl Layout<'_> {
             }
         };
         let x = if side == Float::Left { left } else { right - w };
-        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side });
+        let shape = self.contour(id, (x, y), width);
+        if let Some(c) = &self.clamp {
+            self.tree.trimmed.insert(id, c.owner);
+        }
+        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side, shape });
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (x - origin.0 + b.margin.left, y - origin.1 + b.margin.top);
         if self.flows.inside && y > top {
@@ -1005,7 +1092,9 @@ impl Layout<'_> {
     /// Czy układ pudełka zależy od czegoś więcej niż wymiary: od podziału na kolumny albo od ścieżek siatki wyżej.
     /// Wnętrze komórki tabela przesuwa jeszcze po ułożeniu.
     fn varies(&mut self, id: Id) -> bool {
-        if self.tree.vertical || self.flows.inside || self.flows.span.is_some() || matches!(self.tree.boxes[id].kind, Kind::Cell { .. }) {
+        // A height only the parent knows, or a captioned table, which the parent also measures inside.
+        let known = self.trim || self.heights.roof.is_some() || self.heights.known.is_some_and(|k| k.0 == id) || self.captioned(id).is_some();
+        if known || self.tree.vertical || self.flows.inside || self.flows.span.is_some() || matches!(self.tree.boxes[id].kind, Kind::Cell { .. }) {
             return true;
         }
         let tree = &self.tree;
@@ -1023,53 +1112,69 @@ impl Layout<'_> {
         bound.contains(&id)
     }
 
-    fn recall(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>, inside: bool) -> bool {
+    /// The key under which trial layouts are remembered.
+    fn trial(&self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>) -> Room {
+        let bits = |v: Option<f32>| v.map_or(u32::MAX, f32::to_bits);
+        // A flex column measures the content of an item as if it had no `height`.
+        let free = self.tree.boxes[id].style.height == Size::Auto;
+        let around = [self.heights.vague == Some(id), self.heights.cell, self.packed, free];
+        [base_w.to_bits(), bits(base_h), w.to_bits(), bits(h), around.iter().fold(0, |n, &b| n << 1 | u32::from(b))]
+    }
+
+    /// Lays the box out or recalls the result. With `inside` the content is guaranteed to be laid out for this room.
+    pub(crate) fn recall(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, h: Option<f32>, inside: bool) -> bool {
         if self.varies(id) {
             self.layout(id, base_w, base_h, w, h, None);
             return true;
         }
-        let bits = |v: Option<f32>| v.map_or(u32::MAX, f32::to_bits);
-        let room = [base_w.to_bits(), bits(base_h), w.to_bits(), bits(h)];
-        if let Some(&(h, baseline)) = self.memo.sizes.get(&(id, room))
-            && let laid = self.memo.laid.get(&id) == Some(&room)
-            && (laid || !inside)
-        {
-            self.set_edges(id, base_w);
-            let b = &mut self.tree.boxes[id];
-            (b.w, b.h, b.baseline) = (w, h, baseline);
-            return laid;
-        }
-        self.layout(id, base_w, base_h, w, h, None);
-        let b = &self.tree.boxes[id];
-        self.memo.sizes.insert((id, room), (b.h, b.baseline));
-        self.memo.laid.insert(id, room);
-        true
+        let room = self.trial(id, base_w, base_h, w, h);
+        let laid = self.memo.laid.get(&id) == Some(&room);
+        let known = self.memo.sizes.get(&(id, room)).copied().filter(|_| laid || !inside);
+        let laid = laid || known.is_none();
+        let known = known.unwrap_or_else(|| {
+            let above = (self.heights.asked.replace(false), self.heights.missed.replace(false));
+            self.layout(id, base_w, base_h, w, h, None);
+            let b = &self.tree.boxes[id];
+            let known = Known { h: b.h, baseline: b.baseline, asked: self.heights.asked.replace(above.0), missed: self.heights.missed.replace(above.1) };
+            self.memo.sizes.insert((id, room), known);
+            self.memo.laid.insert(id, room);
+            known
+        });
+        self.heights.vague = None;
+        self.heights.asked.set(self.heights.asked.get() || known.asked);
+        self.heights.missed.set(self.heights.missed.get() || known.missed);
+        self.set_edges(id, base_w);
+        let b = &mut self.tree.boxes[id];
+        (b.w, b.h, b.baseline) = (w, known.h, known.baseline);
+        laid
     }
 
     // --- Ostatni przebieg: współrzędne strony i elementy pozycjonowane ---
 
     /// Zamienia położenia względne na bezwzględne. `cb` to obszar odniesienia dla `position: absolute`.
     /// Zapamiętuje położenie elementu wyjętego z przepływu w polu treści kontenera flex albo grid.
-    pub(crate) fn anchor(&mut self, owner: Id, id: Id, area: (Side, Side), content: (f32, f32, f32, f32), (ax, ay): (Align, Align)) {
-        let part = |a: Align| match a {
-            Align::Center | Align::SafeCenter | Align::Around | Align::Evenly => 0.5,
-            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right | Align::LastBaseline | Align::SafeEnd | Align::FlowEnd => 1.0,
-            _ => 0.0,
-        };
-        self.anchors.insert(id, Anchor { owner, area, content, align: (part(ax), part(ay)) });
+    pub(crate) fn anchor(&mut self, owner: Id, id: Id, area: (Side, Side), content: (f32, f32, f32, f32), align: (Stand, Stand)) {
+        self.anchors.insert(id, Anchor { owner, area, content, align });
     }
 
     pub(crate) fn finish(&mut self, id: Id, parent: (f32, f32), cb: (f32, f32, f32, f32), positioned: bool) {
         // Element, którego obszar odniesienia leży w kolumnach, ułożyło już dzielenie.
         if self.tree.is_out_of_flow(id) && !self.flows.settled.contains_key(&id) {
             let area = if self.tree.boxes[id].style.position == Position::Fixed { self.fixed.unwrap_or_else(|| self.window()) } else { cb };
+            if self.waits(id) {
+                return self.postpone(id, parent, area, cb, positioned);
+            }
             self.layout_out_of_flow(id, parent, area, positioned);
+        } else {
             let b = &mut self.tree.boxes[id];
-            (b.x, b.y) = (b.x - parent.0, b.y - parent.1);
+            (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
         }
-        let b = &mut self.tree.boxes[id];
-        (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
-        let s = b.style.clone();
+        self.finish_placed(id, cb);
+    }
+
+    /// Reszta przebiegu dla pudełka, którego róg ma już współrzędne strony.
+    pub(crate) fn finish_placed(&mut self, id: Id, cb: (f32, f32, f32, f32)) {
+        let s = self.tree.boxes[id].style.clone();
         let shift = self.relative_shift(id, self.around);
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
@@ -1095,7 +1200,10 @@ impl Layout<'_> {
         let positioned = s.anchors();
         let own = (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
         let cb = if positioned { own } else { cb };
-        let fixed = self.fixed;
+        let (fixed, from_end) = (self.fixed, self.from_end);
+        if positioned {
+            self.from_end = s.rtl;
+        }
         if s.anchors_fixed() {
             self.fixed = Some(own);
         }
@@ -1103,9 +1211,12 @@ impl Layout<'_> {
             let mut kids = self.loose_children(id);
             kids.extend(self.tree.boxes[id].lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some(*a) } else { None }));
             for c in kids {
-                // Element śródliniowy z `position: relative` też bywa punktem odniesienia.
-                let area = holders.get(&c).and_then(|&h| self.inline_area(id, h)).map_or(cb, |[(_, x0, y0), (_, x1, y1)]| (x0, y0, x1 - x0, y1 - y0));
                 let (dx, dy) = moved.get(&c).copied().unwrap_or_default();
+                // Element śródliniowy z `position: relative` też bywa punktem odniesienia. Pusty leży tam, gdzie jego dziecko.
+                let area = holders.get(&c).map_or(cb, |&h| match self.inline_area(id, h) {
+                    Some([(_, x0, y0), (_, x1, y1)]) => (x0, y0, x1 - x0, y1 - y0),
+                    None => (x + dx + self.tree.boxes[c].x, y + dy + self.tree.boxes[c].y, 0.0, 0.0),
+                });
                 self.finish(c, (x + dx, y + dy), area, false);
             }
         } else if let Kind::Turn(t) = b.kind {
@@ -1117,7 +1228,7 @@ impl Layout<'_> {
                 self.finish(c, (x, y), cb, positioned);
             }
         }
-        (self.fixed, self.around) = (fixed, outer);
+        (self.fixed, self.around, self.from_end) = (fixed, outer, from_end);
         if let Some(space) = self.space {
             self.settle(id, space);
         }
@@ -1127,26 +1238,43 @@ impl Layout<'_> {
     /// układzie współrzędnych, w którym podano obszar i róg rodzica.
     pub(crate) fn layout_out_of_flow(&mut self, id: Id, parent: (f32, f32), area: (f32, f32, f32, f32), positioned: bool) {
         // Obszar siatki liczy się tylko wtedy, gdy to jej kontener jest punktem odniesienia.
-        let anchor = self.anchors.get(&id).filter(|_| positioned).map(|a| (a.area, parent));
+        let own = self.anchors.get(&id).filter(|a| {
+            let (s, holder) = (&self.tree.boxes[id].style, &self.tree.boxes[a.owner]);
+            holder.kind == Kind::Grid && if s.position == Position::Fixed { holder.style.anchors_fixed() } else { positioned }
+        });
+        let gridded = own.is_some();
+        let anchor = own.map(|a| (a.area, parent));
         let anchor = anchor.or_else(|| self.grids.areas.get(&id).map(|a| (*a, (area.0, area.1))));
-        let (in_cols, in_rows) = anchor.map_or((false, false), |(((l, r), (t, b)), _)| (l.or(r).is_some(), t.or(b).is_some()));
+        let (in_cols, in_rows) = anchor.map_or((false, false), |(((l, r), (t, b)), _)| (gridded || l.or(r).is_some(), gridded || t.or(b).is_some()));
+        let bounds = area;
         let area = anchor.map_or(area, |(((l, r), (t, b)), at)| {
             let (x0, y0) = (l.map_or(area.0, |v| at.0 + v), t.map_or(area.1, |v| at.1 + v));
             let (x1, y1) = (r.map_or(area.0 + area.2, |v| at.0 + v), b.map_or(area.1 + area.3, |v| at.1 + v));
             (x0, y0, x1 - x0, y1 - y0)
         });
         let pieces = self.anchors.get(&id).and_then(|a| self.tree.pieces.get(&a.owner)).filter(|_| !self.flows.inside).cloned().unwrap_or_default();
-        self.layout_absolute(id, area, |a: Option<&Anchor>, own, size, margin| {
+        let flow = move |a: Option<&Anchor>, own: (f32, f32), size: (f32, f32), margin: (f32, f32)| {
             let Some(a) = a else { return (parent.0 + own.0, parent.1 + own.1) };
             let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
             let (x, w) = if in_cols { (area.0, area.2) } else { (x, w) };
             let (y, h) = if in_rows { (area.1, area.3) } else { (y, h) };
-            let at = (x + a.align.0 * (w - size.0 - margin.0), y + a.align.1 * (h - size.1 - margin.1));
+            // `safe` działa dopiero wtedy, gdy element wystaje też poza obszar odniesienia.
+            let shift = |s: Stand, at: f32, free: f32, size: f32, (from, room): (f32, f32)| {
+                let near = at + free * s.0;
+                if free < 0.0 && (near < from || near + size > from + room) { at + free * s.1 } else { near }
+            };
+            let outer = (size.0 + margin.0, size.1 + margin.1);
+            let at = (shift(a.align.0, x, w - outer.0, outer.0, (area.0, area.2)), shift(a.align.1, y, h - outer.1, outer.1, (area.1, area.3)));
             // Kontener przecięty między kolumny: miejsce w nim wskazuje też kolumnę.
             let deep = at.1 - parent.1;
             let piece = pieces.iter().rev().find(|p| p.skip.1 <= deep + 0.5 && !in_rows);
             piece.map_or(at, |p| (at.0 + p.x, parent.1 + p.y + deep - p.skip.1))
-        });
+        };
+        if self.waits(id) {
+            self.attach(id, area, bounds, &flow);
+        } else {
+            self.layout_absolute(id, area, area, [None; 2], &flow);
+        }
     }
 
     /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`, i najbliższy taki element.
@@ -1171,8 +1299,8 @@ impl Layout<'_> {
     }
 
     /// Od czego liczą się procenty przesunięcia dziecka `c` pudełka `id`: szerokość i wysokość, jeśli ją ustalono.
-    /// `outer` to ta sama para dla samego pudełka.
-    pub(crate) fn relative_base(&self, id: Id, c: Id, outer: (f32, Option<f32>)) -> (f32, Option<f32>) {
+    /// `outer` to to samo dla samego pudełka.
+    pub(crate) fn relative_base(&self, id: Id, c: Id, outer: Around) -> Around {
         let b = &self.tree.boxes[id];
         match b.kind {
             // Pudełka bez własnego elementu i części tabeli nie są obszarem odniesienia.
@@ -1181,7 +1309,7 @@ impl Layout<'_> {
             // Element siatki odnosi się do swojego obszaru, który zwykle wypełnia.
             Kind::Grid => {
                 let c = &self.tree.boxes[c];
-                (c.w + c.margin.h(), Some(c.h + c.margin.v()))
+                (c.w + c.margin.h(), Some(c.h + c.margin.v()), b.style.rtl)
             }
             _ => {
                 let s = &b.style;
@@ -1190,21 +1318,23 @@ impl Layout<'_> {
                     _ if b.item => true,
                     _ => self.tree.is_out_of_flow(id) && matches!((&s.top, &s.bottom), (Size::Len(_), Size::Len(_))),
                 };
-                (b.w - b.border.h() - b.padding.h(), known.then(|| b.h - b.border.v() - b.padding.v()))
+                // Tabela rośnie ponad podaną wysokość, ale procenty liczą się od podanej.
+                let tall = self.specified_height(id, outer.1).filter(|_| b.kind == Kind::Table).unwrap_or(b.h);
+                (b.w - b.border.h() - b.padding.h(), known.then(|| tall - b.border.v() - b.padding.v()), b.style.rtl)
             }
         }
     }
 
     /// Przesunięcie elementu z `position: relative`. Procent od nieustalonej wysokości nic nie znaczy.
-    pub(crate) fn relative_shift(&self, id: Id, (w, h): (f32, Option<f32>)) -> (f32, f32) {
+    pub(crate) fn relative_shift(&self, id: Id, (w, h, rtl): Around) -> (f32, f32) {
         let s = &self.tree.boxes[id].style;
         if s.position != Position::Relative {
             return (0.0, 0.0);
         }
         let get = |z: &Size, base: Option<f32>| if let Size::Len(l) = z { l.resolve_opt(base) } else { None };
         let axis = |start, end, base| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
-        // Gdy podano obie krawędzie, wygrywa ta, od której zaczyna się pismo.
-        let x = if s.rtl { -axis(&s.right, &s.left, Some(w)) } else { axis(&s.left, &s.right, Some(w)) };
+        // Gdy podano obie krawędzie, wygrywa ta, od której zaczyna się pismo w obszarze odniesienia.
+        let x = if rtl { -axis(&s.right, &s.left, Some(w)) } else { axis(&s.left, &s.right, Some(w)) };
         (x, axis(&s.top, &s.bottom, h))
     }
 
@@ -1236,11 +1366,16 @@ impl Layout<'_> {
         });
         let first = parts.next()?;
         let last = parts.last().unwrap_or(first);
+        if self.tree.boxes[container].style.rtl {
+            // W piśmie od prawej element zaczyna się na prawym brzegu pierwszego kawałka.
+            return Some([(first.0, last.1 + b.left, first.2 + b.top), (last.0, first.3 - b.right, last.4 - b.bottom)]);
+        }
         Some([(first.0, first.1 + b.left, first.2 + b.top), (last.0, last.3 - b.right, last.4 - b.bottom)])
     }
 
     /// `flow` podaje położenie na wypadek braku krawędzi: z kotwicy, własnego położenia, rozmiaru i marginesów.
-    fn layout_absolute(&mut self, id: Id, (cx, cy, cw, ch): (f32, f32, f32, f32), flow: impl Fn(Option<&Anchor>, (f32, f32), (f32, f32), (f32, f32)) -> (f32, f32)) {
+    /// `spots` to wyrównanie w obu osiach, a `bounds` granice, w których trzyma się wtedy element. Zwraca, czy się zmieścił.
+    pub(crate) fn layout_absolute(&mut self, id: Id, (cx, cy, cw, ch): (f32, f32, f32, f32), bounds: (f32, f32, f32, f32), spots: [Option<Spot>; 2], flow: &dyn Fn(Option<&Anchor>, (f32, f32), (f32, f32), (f32, f32)) -> (f32, f32)) -> bool {
         self.set_edges(id, cw);
         self.measure_turned(id, Some(ch));
         let s = self.tree.boxes[id].style.clone();
@@ -1249,47 +1384,65 @@ impl Layout<'_> {
         let margin = self.tree.boxes[id].margin;
         let auto = auto_margins(&s);
         let replaced = self.tree.boxes[id].kind == Kind::Replaced;
+        // Tabela zawsze kurczy się do treści.
+        let table = self.tree.boxes[id].kind == Kind::Table;
         // Krawędzie rozciągają najpierw oś wierszy elementu, a drugą wyznaczają jego proporcje.
-        let across = matches!(self.tree.boxes[id].kind, Kind::Turn(Turn { swap: true, .. }));
+        let across = self.across(id);
         let tall = match (top, bottom) {
-            (Some(t), Some(b)) if s.aspect_ratio.is_some() && !replaced && s.width == Size::Auto && s.height == Size::Auto && (across || left.is_none() || right.is_none()) => {
-                Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch)))
-            }
+            (Some(t), Some(b)) if !replaced && !table && spots[1].is_none() && s.height == Size::Auto => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
+            _ if s.height == Size::Stretch => Some(self.clamp_height(id, ch - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - margin.v(), Some(ch))),
             _ => None,
         };
-        let ratio = tall.and_then(|h| self.ratio_width(id, h)).or_else(|| self.width_from_ratio(id, Some(ch)));
-        let w = match (self.specified_width(id, cw).or(ratio), left, right) {
-            _ if replaced => self.replaced_size(id, Some(cw), Some(ch)).0,
-            (Some(w), ..) => w,
-            // Tabela zawsze kurczy się do treści.
-            (None, Some(l), Some(r)) if self.tree.boxes[id].kind != Kind::Table => cw - l - r - margin.h(),
-            _ => self.fit_content(id, cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.h()),
-        };
-        let w = if replaced { w } else { self.clamp_width(id, w, cw) };
-        let h = match (self.specified_height(id, Some(ch)), top, bottom) {
-            _ if replaced => None,
-            _ if tall.is_some() => tall,
-            (None, Some(t), Some(b)) if s.aspect_ratio.is_none() => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
-            _ => None,
-        };
+        let tall = tall.filter(|_| s.aspect_ratio.is_none() || s.width == Size::Auto && (across || left.is_none() || right.is_none()));
+        let room = cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.h();
+        let fills = left.is_some() && right.is_some() && !table && spots[0].is_none();
+        let w = self.within_height(Some(ch), |l| {
+            l.with_height(id, tall, |l| {
+                let w = match &s.width {
+                    _ if replaced => return l.replaced_size(id, Some(cw), Some(ch)).0,
+                    Size::Stretch => room,
+                    Size::Auto => l.width_from_ratio(id, Some(ch)).unwrap_or_else(|| if fills { room } else { l.fit_content(id, room) }),
+                    Size::Len(_) => l.specified_width(id, cw).unwrap(),
+                    Size::MinContent => l.min_content(id),
+                    Size::MaxContent => l.max_content(id),
+                    _ => l.fit_content(id, room),
+                };
+                l.clamp_width(id, w, cw)
+            })
+        });
+        let h = tall.filter(|_| !replaced);
         self.layout(id, cw, Some(ch), w, h, None);
         let b = &mut self.tree.boxes[id];
         // Bez podanych krawędzi element zostaje tam, gdzie wypadłby w zwykłym przepływie.
-        let place = |start: Option<f32>, end: Option<f32>, origin: f32, area: f32, size: f32, m: (f32, f32), auto: (bool, bool), fallback: f32| match (start, end) {
+        let from_end = self.from_end;
+        let place = |across: bool, start: Option<f32>, end: Option<f32>, origin: f32, area: f32, size: f32, m: (f32, f32), auto: (bool, bool), fallback: f32| match (start, end) {
             (Some(s), Some(e)) if auto.0 || auto.1 => {
                 let free = area - s - e - size - m.0 - m.1;
-                origin + s + m.0 + if auto.0 && auto.1 { free / 2.0 } else if auto.0 { free } else { 0.0 }
+                // Za duży element zaczyna się tam, gdzie pismo, a nie wystaje w obie strony.
+                let half = if free >= 0.0 || !across { free / 2.0 } else if from_end { free } else { 0.0 };
+                origin + s + m.0 + if auto.0 && auto.1 { half } else if auto.0 { free } else { 0.0 }
             }
             (Some(s), _) => origin + s + m.0,
             (None, Some(e)) => origin + area - e - size - m.1,
             (None, None) => fallback + m.0,
         };
+        let edges = (left.unwrap_or(0.0), right.unwrap_or(0.0));
         // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
-        let left = left.filter(|_| !(s.rtl && right.is_some() && s.width != Size::Auto && !auto[1] && !auto[3]));
+        let left = left.filter(|_| !(from_end && right.is_some() && (replaced || s.width != Size::Auto) && !auto[1] && !auto[3]));
         let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
         let flow = (flow.0 - if self.from_right.contains(&id) { b.w + margin.h() } else { 0.0 }, flow.1);
-        let x = place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0);
-        let y = place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1);
+        let (whole_w, whole_h) = (b.w + margin.h(), b.h + margin.v());
+        let (x_room, y_room) = ((cx + edges.0, cx + cw - edges.1), (cy + top.unwrap_or(0.0), cy + ch - bottom.unwrap_or(0.0)));
+        let x = match spots[0] {
+            Some(s) => s.place(whole_w, x_room, (bounds.0, bounds.0 + bounds.2)) + margin.left,
+            None => place(true, left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0),
+        };
+        let y = match spots[1] {
+            Some(s) => s.place(whole_h, y_room, (bounds.1, bounds.1 + bounds.3)) + margin.top,
+            None => place(false, top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1),
+        };
         (b.x, b.y) = (x, y);
+        let holds = |at: f32, size: f32, room: (f32, f32)| at >= room.0 - 0.05 && at + size <= room.1 + 0.05;
+        holds(x - margin.left, whole_w, x_room) && holds(y - margin.top, whole_h, y_room)
     }
 }

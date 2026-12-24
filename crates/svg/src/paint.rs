@@ -293,7 +293,7 @@ impl<'a> Builder<'a> {
         let outer = match which {
             RefBox::View => return Rect::new(0.0, 0.0, cx.size.0, cx.size.1),
             RefBox::Fill | RefBox::Content | RefBox::Padding => false,
-            RefBox::Stroke | RefBox::Border | RefBox::Margin => true,
+            RefBox::Stroke | RefBox::Border | RefBox::Half | RefBox::Margin => true,
         };
         match own {
             Some((n, tag)) => self.measure(n, tag, style, cx, outer),
@@ -361,7 +361,7 @@ impl<'a> Builder<'a> {
             return vec![];
         }
         let natural = picture.as_ref().map(Picture::natural).unwrap_or_default();
-        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, fixed: &None };
+        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None, near: false };
         let Some((tile, tiling)) = tiles.place(i, &natural, origin) else { return vec![] };
         // Numery powtórzeń, które zachodzą na widoczny obszar.
         let span = |on: bool, start: f32, step: f32, from: f32, to: f32| if on { (((from - start) / step).floor(), ((to - start) / step).ceil()) } else { (0.0, 1.0) };

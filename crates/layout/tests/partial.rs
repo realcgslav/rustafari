@@ -50,17 +50,17 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
     let on = State { hover: Some(x), ..off };
     FONTS.with(|fonts| {
         let mut c = cascade();
-        let mut tree = layout(&doc, &mut c, &off, fonts, &natural).unwrap();
+        let mut tree = layout(&doc, &mut c, &off, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0)).unwrap();
         let mut last = (vec![], true);
         // Tam i z powrotem, bo druga zmiana trafia już na podmienione pudełka.
         for (from, to) in [(off, on), (on, off), (off, on)] {
             let touched: Vec<NodeId> = [x].into_iter().chain(doc.ancestors(x)).collect();
             let (a, b) = (c.dynamic_hits(&doc, &touched, &from), c.dynamic_hits(&doc, &touched, &to));
             let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.1).collect();
-            let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural };
+            let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural, outline: &|_, _, _| None };
             let changes = restyle(&mut tree, &mut u, &nodes);
             let local = changes.iter().all(|ch| if let Change::Layout(n) = ch { relayout(&mut tree, &mut u, *n) } else { true });
-            let fresh = layout(&doc, &mut cascade(), &to, fonts, &natural).unwrap();
+            let fresh = layout(&doc, &mut cascade(), &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0)).unwrap();
             if !local {
                 tree = fresh;
             } else {
@@ -188,6 +188,21 @@ fn pismo_pionowe() {
     assert_eq!(hover("div{writing-mode:sideways-lr} b:hover{color:red}", "<div>a <b id=x>b</b></div>"), (vec![Change::Paint], true));
     // Wewnątrz obszaru pionowego fragment układa się razem z całą stroną.
     hover("div{writing-mode:vertical-rl} p{width:50px;height:60px;overflow:hidden} p:hover{padding:3px}", "<div>a<p id=x>b c d</p></div>");
+}
+
+/// Zwykły blok w pudełku, które przycina wiersze, i marginesy dzieci zatrzymane przez wysokość.
+#[test]
+fn zwykly_blok_a_przycinanie_i_marginesy() {
+    for css in [
+        "#o{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden} #x:hover b{font-size:15px}",
+        "#o{text-box:trim-both cap alphabetic} #x:hover b{font-size:15px}",
+        "#x{height:60px} #x p{margin:20px 0} #x:hover b{font-size:15px}",
+        "#x{min-height:60px} #x p{margin:20px 0} #x:hover p{height:60px;margin:0 0 20px}",
+        "#x{min-height:40px} #x p{height:20px;margin:0 0 20px} #x:hover p{height:40px}",
+        "#x p{margin:20px 0} #x:hover p{margin:20px 0 30px}",
+    ] {
+        hover(css, "<p>a</p><div id=o><div id=x><p>jeden <b>dwa</b> trzy</p></div><div>cztery<br>pięć</div></div><p>b");
+    }
 }
 
 /// The replaced fragment lies at the end of the box table and the new one is smaller, so the old number no longer exists.

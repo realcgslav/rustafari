@@ -2,6 +2,7 @@
 
 use crate::{
     block::{Layout, Strut},
+    contour::OutlineOf,
     inline::Frag,
     tree::{Box, Id, Kind, NaturalOf, Tree, Widget, collapses, subtree},
 };
@@ -11,7 +12,7 @@ use rf_css::{
     motion,
     style::{Display, Position, Size},
 };
-use rf_dom::{Document, FastMap, NodeId};
+use rf_dom::{Document, FastMap, NodeId, Quirks};
 use rf_text::Fonts;
 use std::{collections::HashMap, rc::Rc};
 
@@ -22,6 +23,7 @@ pub struct Update<'a> {
     pub state: &'a State,
     pub fonts: &'a Fonts,
     pub natural: NaturalOf<'a>,
+    pub outline: OutlineOf<'a>,
 }
 
 /// Skutek nowych reguł dla elementu.
@@ -201,6 +203,9 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
             }
             if !tree.alike(old, new) {
                 Change::Layout(n)
+            } else if !tree.leads.is_empty() {
+                // Style pierwszego wiersza zna tylko świeże drzewo.
+                Change::Layout(n)
             } else if tree.repaint(old, new) {
                 Change::Paint
             } else {
@@ -209,6 +214,7 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
         }
     };
     tree.boxes.truncate(end);
+    tree.leads.retain(|&id, _| id < end);
     change
 }
 
@@ -218,13 +224,14 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
 pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     let Some(first) = [n].into_iter().chain(u.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n)) else { return false };
     // Porzucone pudełka zostają w tablicy. Gdy jest ich dużo, taniej ułożyć wszystko od nowa.
-    if tree.wasted > 1000 + tree.boxes.len() / 4 {
+    // Położenie kotwic zależy od całej strony, a pierwszy wiersz bierze styl od przodków.
+    if !tree.leads.is_empty() || tree.wasted > 1000 + tree.boxes.len() / 4 || tree.boxes.iter().any(|b| b.style.attached() || b.style.rare.anchor_name.is_some()) {
         return false;
     }
     let parents = tree.parents();
     // Każda nieudana próba to praca na darmo. Na dużej stronie razem nie mogą kosztować więcej niż połowę pełnego układu.
     let mut budget = (tree.boxes.len().saturating_sub(tree.wasted) / 2).max(500);
-    let mut l = Layout::new(std::mem::take(tree), u.doc, u.fonts, u.cascade.viewport);
+    let mut l = Layout::new(std::mem::take(tree), u.doc, u.fonts, u.outline, u.cascade.viewport);
     // Nieudana próba odcina fragment od drzewa, więc jego wpływ na otoczenie spisujemy przed pierwszą.
     let floats = spans(&l, &parents);
     let chain = std::iter::successors(Some(first), |&i| Some(parents[i])).take_while(|&i| i != l.tree.root && parents[i] != i);
@@ -243,10 +250,11 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
                 break;
             }
             // Po nieudanej próbie nie zostaje ani nowy fragment, ani odnośnik do starego.
+            (start..l.tree.boxes.len()).for_each(|i| l.tree.forget(i));
             l.tree.boxes.truncate(start);
             l.tree.boxes[parents[id]].children.retain(|&c| c != id && c < start);
             // Numery odrzuconych pudełek dostaną następne, więc nic, co o nich zapamiętano, nie może przetrwać.
-            l = Layout::new(l.tree, l.doc, l.fonts, l.viewport);
+            l = Layout::new(l.tree, l.doc, l.fonts, l.outline, l.viewport);
         }
     }
     *tree = l.tree;
@@ -256,13 +264,15 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
 /// Czy wnętrze pudełka nie wpływa na otoczenie inaczej niż przez swój rozmiar.
 fn boundary(l: &Layout, id: Id) -> bool {
     let b = &l.tree.boxes[id];
+    // Kształt omijany przez tekst obok zależy od obrazu, a nie tylko od rozmiaru.
+    let shapeless = b.style.rare.shape_outside.is_none();
     // Przeciętego pudełka nie da się podmienić bez ponownego dzielenia całej treści kolumn.
-    b.node.is_some() && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. })
+    b.node.is_some() && shapeless && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Column { .. } | Kind::Cell { .. })
 }
 
 /// Marginesy zwykłego bloku, które łączą się z sąsiadami.
 fn struts(l: &Layout, id: Id, around: f32) -> Option<(Strut, Strut)> {
-    (!l.isolates(id)).then(|| (l.top_strut(id, around), l.bottom_strut(id)))
+    (!l.isolates(id)).then(|| (l.top_strut(id, around).0, l.bottom_strut(id)))
 }
 
 /// Szerokość treści pudełka, w którym leży `id`.
@@ -290,7 +300,10 @@ fn spans(l: &Layout, parents: &[Id]) -> Vec<(Option<Id>, f32, f32)> {
 fn plain(l: &Layout, id: Id, parents: &[Id], floats: &[(Option<Id>, f32, f32)]) -> bool {
     let b = &l.tree.boxes[id];
     let own = context(l, id, parents);
-    b.h > 0.0 && !l.tree.annotated && !matches!(l.tree.boxes[parents[id]].kind, Kind::Lines | Kind::Inline) && !floats.iter().any(|f| f.0 == own && f.1 < b.y + b.h && f.2 > b.y)
+    // Przycinanie wierszy (`line-clamp`, `text-box-trim`) sięga w głąb zwykłych bloków.
+    let mut above = std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1);
+    let cut = above.any(|p| l.clamps(p) || l.trims(p) != (false, false));
+    b.h > 0.0 && !cut && !b.opened && !l.tree.annotated && !matches!(l.tree.boxes[parents[id]].kind, Kind::Lines | Kind::Inline) && !floats.iter().any(|f| f.0 == own && f.1 < b.y + b.h && f.2 > b.y)
 }
 
 /// `start` to miejsce, od którego leżą w tablicy pudełka nowego fragmentu.
@@ -298,6 +311,9 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     let up = |id: Id| std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1);
     let b = &l.tree.boxes[id];
     let n = b.node.unwrap();
+    if b.clamped {
+        return false;
+    }
     let old = Box { style: b.style.clone(), kind: b.kind.clone(), children: Vec::new(), lines: Vec::new(), marker: None, ..*b };
     let absolute = l.tree.is_out_of_flow(id);
     // W środku pisma pionowego położenia są już przeliczone na ekran i nie da się od nich zacząć.
@@ -325,16 +341,14 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         let s = &l.tree.boxes[i].style;
         s.position == Position::Absolute && crate::grid::in_grid(s)
     };
-    if own.iter().any(anchored) {
+    // Zwinięta kolumna zabrała tabeli szerokość, której nie da się już odczytać z pudełka.
+    let shrunk = |&i: &Id| matches!(l.tree.boxes[i].kind, Kind::Column { .. }) && l.tree.boxes[i].style.folded;
+    if own.iter().any(|i| anchored(i) || shrunk(i)) {
         // Linie siatki zna tylko układ jej kontenera.
         return false;
     }
     let first = *own.iter().min().unwrap();
-    own.iter().for_each(|i| {
-        l.tree.rules.remove(i);
-        l.tree.pieces.remove(i);
-        l.tree.ports.remove(i);
-    });
+    own.iter().for_each(|&i| l.tree.forget(i));
     let tail = first + own.len() == l.tree.boxes.len();
     if tail && !up(id).any(|p| p >= first) {
         l.tree.boxes.truncate(first);
@@ -360,6 +374,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     if b.node != Some(n) || matches!(b.kind, Kind::Inline | Kind::Break) || absolute != l.tree.is_out_of_flow(new) {
         return false;
     }
+    if absolute && old.style.was_block != style.was_block {
+        // Bez podanych krawędzi zależy od tego położenie, a zna je dopiero układ rodzica.
+        return false;
+    }
     if absolute {
         // Bez podanych krawędzi element leży tam, gdzie wypadłby w zwykłym przepływie. Zna to miejsce tylko układ rodzica,
         // chyba że element już na nim leżał, a pismo od prawej nie liczy go od drugiego brzegu.
@@ -378,30 +396,38 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         if !old.style.same_layout(&style) || sized && old.widget != b.widget {
             return false;
         }
+        if kind == Kind::Flex && style.height != Size::Auto && style.min_height == Size::Auto {
+            // Najmniejszą wysokością elementu kolumny jest jego treść, choćby `height` było mniejsze.
+            return false;
+        }
+        if l.tree.boxes[new].kind == Kind::Replaced && (l.replaced_size(new, Some(around), None).0 - old.w).abs() > 0.05 {
+            return false;
+        }
         if let Some(a) = old.intrinsic {
-            let b = l.intrinsic(new);
+            let b = l.content_widths(new);
             if (a.0 - b.0).abs() > 0.05 || (a.1 - b.1).abs() > 0.05 {
                 return false;
             }
-        } else if b.kind == Kind::Replaced && (l.replaced_size(new, Some(around), None).0 - old.w).abs() > 0.05 {
-            // Obraz, który dopiero przyszedł.
-            return false;
         }
         l.layout_forced(new, around, None, old.w, None);
         // Marginesy zwykłego bloku sięgają sąsiadów, więc muszą zostać takie same.
         if struts(l, new, around) != before || before.is_some() && l.tree.descendants(new).into_iter().any(|i| l.tree.is_float(i)) {
             return false;
         }
+        if u.doc.quirks == Quirks::Full && l.heights.missed.get() {
+            // Procenty wysokości mogą tam sięgać aż do okna.
+            return false;
+        }
         let b = &mut l.tree.boxes[new];
         // Wiersz ustawia pudełko z `overflow` według jego dolnej krawędzi.
-        let loose = b.style.overflow_hidden() && !matches!(kind, Kind::Flex | Kind::Grid);
+        let loose = b.style.scrolls() && !matches!(kind, Kind::Flex | Kind::Grid);
         let base = |v: Option<f32>| v.filter(|_| !loose).unwrap_or(-1.0);
         if (b.h - old.h).abs() > 0.05 || (base(b.baseline) - base(old.baseline)).abs() > 0.05 || (b.padding, b.border) != (old.padding, old.border) {
             return false;
         }
         (b.margin, b.intrinsic) = (old.margin, old.intrinsic);
         let chain: Vec<Id> = up(id).collect();
-        let base = chain.windows(2).rev().fold((l.viewport.0, Some(l.viewport.1)), |base, w| l.relative_base(w[1], w[0], base));
+        let base = chain.windows(2).rev().fold((l.viewport.0, Some(l.viewport.1), false), |base, w| l.relative_base(w[1], w[0], base));
         l.around = chain.first().map_or(base, |&p| l.relative_base(p, new, base));
         let shift = l.relative_shift(new, l.around);
         let b = &mut l.tree.boxes[new];
@@ -409,7 +435,8 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     }
     // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
     l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
-    l.finish(new, (0.0, 0.0), area, false);
+    l.from_end = l.tree.boxes[up(id).find(|&p| l.tree.boxes[p].style.anchors()).unwrap_or(l.tree.root)].style.rtl;
+    l.finish_all(new, (0.0, 0.0), area);
     l.restore();
     let b = &l.tree.boxes[new];
     if aligned && ((b.w - old.w).abs() > 0.05 || (b.h - old.h).abs() > 0.05 || !old.style.same_layout(&style)) {

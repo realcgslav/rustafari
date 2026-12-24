@@ -421,9 +421,11 @@ fn parent_box(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
         return None;
     }
     let mut h = w.host.borrow_mut();
-    if !h.has_box(n) || h.css(n, "", "position").as_deref() == Some("fixed") {
+    let position = h.css(n, "", "position");
+    if !h.has_box(n) || position.as_deref() == Some("fixed") {
         return None;
     }
+    let still = position.as_deref() == Some("static");
     let mut at = h.doc().flat_parent(n);
     while let Some(p) = at {
         let d = h.doc();
@@ -431,7 +433,7 @@ fn parent_box(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
             break;
         }
         let cell = d.is_html(p, "td") || d.is_html(p, "th") || d.is_html(p, "table");
-        if cell || h.css(p, "", "position").is_some_and(|v| v != "static") || h.css(p, "", "transform").is_some_and(|v| v != "none") {
+        if cell && still || h.css(p, "", "position").is_some_and(|v| v != "static") || h.css(p, "", "transform").is_some_and(|v| v != "none") {
             break;
         }
         at = h.doc().flat_parent(p);
@@ -451,7 +453,7 @@ fn offset_edge(vm: &mut Vm, a: &Args, axis: usize) -> R {
     }
     let p = parent_box(vm, n);
     let mut h = w.host.borrow_mut();
-    let own = h.metrics(n).map_or(0.0, |m| m.rect[axis]);
+    let own = h.metrics(n).map_or(0.0, |m| m.rect[axis] + [m.stuck.0, m.stuck.1][axis]);
     let from = p.filter(|&p| !h.doc().is_html(p, "body")).and_then(|p| h.metrics(p)).map_or(0.0, |m| m.rect[axis] + m.border[if axis == 0 { 3 } else { 0 }]);
     Ok(Value::int((own - from).round() as i32))
 }
@@ -645,7 +647,8 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
     let w = world(vm);
     let (kind, form) = w.doc(|d| (d.control(n), d.control(n).and_then(|_| d.form_of(n))));
     match kind {
-        Some(Control::Submit | Control::Image) => return form.map_or(Ok(()), |f| submit(vm, f, Some(n), true)),
+        // Zwykły `<button>` poza formularzem też otwiera okienka.
+        Some(Control::Submit | Control::Image) if form.is_some() => return submit(vm, form.unwrap(), Some(n), true),
         Some(Control::Reset) => return form.map_or(Ok(()), |f| reset_form(vm, f)),
         Some(Control::Button) => return popover_target(vm, n),
         Some(_) => {

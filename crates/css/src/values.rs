@@ -1,6 +1,7 @@
 //! Czytanie wartości CSS: kursor po tokenach, długości i `calc()`.
 
 use crate::{
+    anchor::{self, Reference},
     color::Color,
     lexer::{Lexer, Token},
 };
@@ -36,6 +37,8 @@ pub(crate) enum Dim {
     Time,
     /// Stopnie.
     Angle,
+    /// Punkty obrazu na piksel CSS.
+    Resolution,
 }
 
 impl Units {
@@ -84,6 +87,7 @@ pub enum Calc {
     Max(Vec<Len>),
     Sum(Len, Len),
     Mul(Len, f32),
+    Anchor(Reference),
 }
 
 impl Len {
@@ -106,13 +110,15 @@ impl Len {
                 Calc::Max(v) => v.iter().map(|l| l.resolve(base)).fold(f32::NEG_INFINITY, f32::max),
                 Calc::Sum(a, b) => a.resolve(base) + b.resolve(base),
                 Calc::Mul(a, k) => a.resolve(base) * k,
+                Calc::Anchor(r) => r.fallback.as_ref().map_or(0.0, |l| l.resolve(base)),
             },
         }
     }
 
     pub fn has_percent(&self) -> bool {
         match self {
-            Len::Linear { pct, .. } => *pct != 0.0,
+            // Ujemne zero to `0%`: bez podstawy procentów działa jak `auto`, a nie jak `0px`.
+            Len::Linear { pct, .. } => *pct != 0.0 || pct.is_sign_negative(),
             Len::Calc(_) => true,
         }
     }
@@ -132,7 +138,10 @@ impl Len {
 
     pub fn add(self, o: Len) -> Len {
         match (&self, &o) {
-            (Len::Linear { px: a, pct: b }, Len::Linear { px: c, pct: d }) => Len::Linear { px: a + c, pct: b + d },
+            (Len::Linear { px: a, pct: b }, Len::Linear { px: c, pct: d }) => {
+                let zero = b + d == 0.0 && (self.has_percent() || o.has_percent());
+                Len::Linear { px: a + c, pct: if zero { -0.0 } else { b + d } }
+            }
             _ => Len::Calc(Rc::new(Calc::Sum(self, o))),
         }
     }
@@ -150,7 +159,7 @@ impl Len {
 
     pub(crate) fn mul(self, k: f32) -> Len {
         match self {
-            Len::Linear { px, pct } => Len::Linear { px: px * k, pct: pct * k },
+            Len::Linear { px, pct } => Len::Linear { px: px * k, pct: if pct == 0.0 { pct } else { pct * k } },
             l => Len::Calc(Rc::new(Calc::Mul(l, k))),
         }
     }
@@ -308,6 +317,14 @@ impl<'a> Cur<'a> {
                     _ => return None,
                 });
             }
+            Dim::Resolution => {
+                return Some(n * match unit.to_ascii_lowercase().as_str() {
+                    "x" | "dppx" => 1.0,
+                    "dpi" => 1.0 / 96.0,
+                    "dpcm" => 2.54 / 96.0,
+                    _ => return None,
+                });
+            }
         }
         let (vw, vh) = (u.viewport.0 / 100.0, u.viewport.1 / 100.0);
         let (cw, ch) = (u.container.0 / 100.0, u.container.1 / 100.0);
@@ -375,15 +392,7 @@ impl<'a> Cur<'a> {
 
     /// Gęstość ekranu lub obrazu w punktach na piksel CSS.
     pub fn resolution(&mut self) -> Option<f32> {
-        self.accept(|t| match t {
-            Token::Dim(n, u) => Some(n * match u.to_ascii_lowercase().as_str() {
-                "x" | "dppx" => 1.0,
-                "dpi" => 1.0 / 96.0,
-                "dpcm" => 2.54 / 96.0,
-                _ => return None,
-            }),
-            _ => None,
-        })
+        self.measured(Dim::Resolution)
     }
 
     /// Kąt w stopniach.
@@ -429,7 +438,8 @@ impl<'a> Cur<'a> {
         let units = self.clone();
         if let Some(v) = self.accept(|t| match t {
             Token::Number(n) | Token::Real(n) => Some(Math::Num(n)),
-            Token::Percent(p) => Some(Math::Len(Len::pct(p / 100.0))),
+            // Zero procent bez podstawy działa inaczej niż zero pikseli, więc musi być widać, że to procent.
+            Token::Percent(p) => Some(Math::Len(Len::pct(if p == 0.0 { -0.0 } else { p / 100.0 }))),
             Token::Dim(n, u) => units.unit(n, &u).map(|v| Math::Len(Len::px(v))),
             _ => None,
         }) {
@@ -437,6 +447,9 @@ impl<'a> Cur<'a> {
         }
         let (name, mut args) = self.function()?;
         let name = name.to_ascii_lowercase();
+        if name == "anchor" || name == "anchor-size" {
+            return anchor::reference(name != "anchor", &mut args).map(|r| Math::Len(Len::Calc(Rc::new(Calc::Anchor(r)))));
+        }
         let step = if name == "round" { args.one_of(&[("nearest", 0), ("up", 1), ("down", 2), ("to-zero", 3)]) } else { None };
         args.comma();
         if name == "calc" || name == "-webkit-calc" {
@@ -511,12 +524,11 @@ impl<'a> Cur<'a> {
                 };
             } else if self.delim('/') {
                 let Math::Num(k) = self.factor()? else { return None };
-                if k == 0.0 {
-                    return None;
-                }
+                // Dzielenie przez zero daje nieskończoność, a nie błąd.
+                let k = if k == 0.0 { f32::MAX.copysign(k) } else { 1.0 / k };
                 acc = match acc {
-                    Math::Num(a) => Math::Num(a / k),
-                    Math::Len(l) => Math::Len(l.mul(1.0 / k)),
+                    Math::Num(a) => Math::Num(a * k),
+                    Math::Len(l) => Math::Len(l.mul(k)),
                 };
             } else {
                 return Some(acc);
@@ -579,6 +591,7 @@ mod tests {
             ("round(down, 29px, 10px)", 20.0),
             ("calc(mod(17px, 5px) + rem(-17px, 5px) + 1px * pow(2, 3))", 8.0),
             ("min(50%, 30px)", 30.0),
+            ("min(30px, calc(1px / 0))", 30.0),
             ("clamp(10px, 80%, 90px)", 90.0),
             ("max(1px, calc(10% + min(5px, 50%)))", 25.0),
         ] {
@@ -617,13 +630,15 @@ mod tests {
             ("color-mix(in hsl longer hue, red, lime)", rgba(0, 0, 255, 255)),
             // Szary nie ma odcienia, więc bierze go od czerwonego.
             ("color-mix(in hsl, #808080, red)", rgba(191, 64, 64, 255)),
-            ("color-mix(in srgb, currentColor, white)", Some(Paint::Mixed(Color::rgb(128, 128, 128)))),
             ("color-mix(in srgb, red 20%, blue 20%)", rgba(128, 0, 128, 102)),
             ("light-dark(red, blue)", rgba(255, 0, 0, 255)),
             ("rgb(none 128 255)", rgba(0, 128, 255, 255)),
         ] {
             assert_eq!(color::parse(&mut cur(s)), want, "{s}");
         }
+        // Wyrażenie z `currentColor` liczy się dopiero przy użyciu, bo kolor bywa inny u każdego, kto je dziedziczy.
+        let late = color::parse(&mut cur("color-mix(in srgb, currentColor, white)")).unwrap();
+        assert_eq!([late.resolve(Color::BLACK), late.resolve(Color::WHITE)], [Color::rgb(128, 128, 128), Color::WHITE]);
     }
 
     #[test]

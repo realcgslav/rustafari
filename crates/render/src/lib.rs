@@ -3,6 +3,7 @@
 mod damage;
 mod data;
 mod effect;
+mod figure;
 pub mod graph;
 mod hit;
 mod list;
@@ -18,8 +19,9 @@ mod widget;
 
 pub use damage::Patch;
 pub use data::{Numbers, path_data, points};
+pub use figure::{figure_path, outline};
 pub use hit::Hit;
-pub use list::{Effects, IDENTITY, Item, List, Matrix, Tiles, build, figure_path, mul, nth};
+pub use list::{Effects, IDENTITY, Item, List, Matrix, Tiles, build, mul, nth};
 pub use space::{about, css_transform, flat, origin};
 pub use path::{Path, Point, Stroke, apply};
 pub use photo::{Decode, Photo, shrink};

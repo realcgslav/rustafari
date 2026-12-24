@@ -64,11 +64,13 @@ pub struct Parser {
     /// Rodzic wszystkiego, co powstaje: dokument, a dla fragmentu element `<html>`.
     pub root: NodeId,
     tokens: Tokenizer,
+    /// Dokument XHTML.
+    pub(crate) xml: bool,
     scripting: bool,
     mode: Mode,
     return_mode: Mode,
     template_modes: Vec<Mode>,
-    open: Vec<NodeId>,
+    pub(crate) open: Vec<NodeId>,
     /// Aktywne formatowanie. `None` to znacznik granicy, np. komórki tabeli.
     formatting: Vec<Option<NodeId>>,
     head: Option<NodeId>,
@@ -98,6 +100,7 @@ impl Parser {
             doc,
             root,
             tokens: Tokenizer::new(input),
+            xml: false,
             scripting,
             mode: Mode::Initial,
             return_mode: Mode::Initial,
@@ -155,7 +158,7 @@ impl Parser {
     /// Parsuje tylko to, co wstawił `write`, i zatrzymuje się na granicy albo na skrypcie.
     pub fn run_to(&mut self, mark: usize) -> Option<NodeId> {
         while !self.done {
-            let cdata = self.adjusted_current().is_some_and(|n| self.doc.ns(n) != Some(Ns::Html));
+            let cdata = self.reads_cdata();
             let token = self.tokens.next_before(cdata, mark)?;
             if let Some(script) = self.feed_one(token) {
                 return Some(script);
@@ -167,7 +170,7 @@ impl Parser {
     /// Parsuje do końca albo do zamknięcia skryptu. Skrypt należy wykonać i wywołać `run` ponownie.
     pub fn run(&mut self) -> Option<NodeId> {
         while !self.done {
-            let cdata = self.adjusted_current().is_some_and(|n| self.doc.ns(n) != Some(Ns::Html));
+            let cdata = self.reads_cdata();
             let token = self.tokens.next(cdata);
             if let Some(script) = self.feed_one(token) {
                 return Some(script);
@@ -176,14 +179,23 @@ impl Parser {
         None
     }
 
+    fn reads_cdata(&self) -> bool {
+        self.xml || self.adjusted_current().is_some_and(|n| self.doc.ns(n) != Some(Ns::Html))
+    }
+
     /// Przetwarza token i zwraca skrypt, który się na nim skończył.
     fn feed_one(&mut self, token: Token) -> Option<NodeId> {
         let script = match (&token, self.open.last()) {
             (Token::End(t), Some(&n)) if t.name == "script" && self.doc.tag(n) == Some("script") => Some(n),
             _ => None,
         };
+        // W XML `<div/>` to od razu cały element.
+        let end = match &token {
+            Token::Start(t) if self.xml && t.self_closing => Some(Token::End(Tag { name: t.name.clone(), ..Tag::default() })),
+            _ => None,
+        };
         self.feed(token);
-        script
+        end.map_or(script, |t| self.feed_one(t))
     }
 
     /// Czy cały dokument jest już w drzewie.
@@ -192,6 +204,9 @@ impl Parser {
     }
 
     fn feed(&mut self, token: Token) {
+        if self.xml {
+            return self.feed_xml(token);
+        }
         let skip = std::mem::take(&mut self.skip_newline);
         let mut next = match token {
             Token::Text(mut s) => {
@@ -220,7 +235,7 @@ impl Parser {
     // --- Pomocnicze: stos otwartych elementów ---
 
     fn current(&self) -> NodeId {
-        *self.open.last().expect("stos otwartych elementów jest pusty")
+        self.open.last().copied().unwrap_or(self.root)
     }
 
     fn adjusted_current(&self) -> Option<NodeId> {
@@ -343,7 +358,7 @@ impl Parser {
     }
 
     /// Wstawia element i otwiera go. Po przekroczeniu limitu nowy element zastępuje bieżący na stosie.
-    fn insert_open(&mut self, n: NodeId) {
+    pub(crate) fn insert_open(&mut self, n: NodeId) {
         if self.open.len() >= MAX_DEPTH {
             self.open.pop();
         }
@@ -351,7 +366,7 @@ impl Parser {
         self.open.push(n);
     }
 
-    fn insert_text(&mut self, s: &str) {
+    pub(crate) fn insert_text(&mut self, s: &str) {
         if s.is_empty() {
             return;
         }
@@ -366,7 +381,7 @@ impl Parser {
         }
     }
 
-    fn create(&mut self, ns: Ns, tag: &Tag) -> NodeId {
+    pub(crate) fn create(&mut self, ns: Ns, tag: &Tag) -> NodeId {
         let n = self.doc.create_element_ns(ns, &tag.name);
         for (name, value) in &tag.attrs {
             self.doc.set_attr(n, name, value);
@@ -390,7 +405,7 @@ impl Parser {
     }
 
     /// Komentarz lub instrukcja przetwarzania. `parent` nadpisuje zwykłe miejsce.
-    fn insert_comment(&mut self, token: Token, parent: Option<NodeId>) -> Option<Token> {
+    pub(crate) fn insert_comment(&mut self, token: Token, parent: Option<NodeId>) -> Option<Token> {
         let n = match &token {
             Token::Comment(s) => self.doc.create_comment(s),
             Token::Pi(s) => self.doc.create_pi(s),
@@ -830,7 +845,7 @@ impl Parser {
         self.switch(Mode::InBody, token)
     }
 
-    fn stop(&mut self) -> Option<Token> {
+    pub(crate) fn stop(&mut self) -> Option<Token> {
         self.done = true;
         for select in std::mem::take(&mut self.selects) {
             update_selected_content(&mut self.doc, select);
