@@ -177,7 +177,9 @@ fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
         }
         let steps: Vec<i32> = page.travels.iter().filter_map(|t| if let Travel::Step(n) = t { Some(*n) } else { None }).collect();
         page.travels.retain(|t| !matches!(t, Travel::Step(_)));
-        steps.iter().for_each(|&n| drop(run.step(&mut page, n)));
+        steps.iter().for_each(|&n| {
+            run.step(&mut page, n);
+        });
         let all = std::mem::take(&mut page.fetches);
         let quiet = all.is_empty() && steps.is_empty();
         // Odpowiedzi przychodzą w odwrotnej kolejności, żeby wykryć błędy szeregowania.

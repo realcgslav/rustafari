@@ -38,6 +38,7 @@ keywords! {
         Table = "table", InlineTable = "inline-table", Row = "table-row", RowGroup = "table-row-group",
         HeaderGroup = "table-header-group", FooterGroup = "table-footer-group", Cell = "table-cell",
         Column = "table-column", ColumnGroup = "table-column-group", Caption = "table-caption", ListItem = "list-item",
+        Ruby = "ruby", RubyText = "ruby-text",
     }
     Direction { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" }
     FillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" }
@@ -51,6 +52,7 @@ keywords! {
     TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
     WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
+    EmphasisShape { Dot = "dot", Circle = "circle", DoubleCircle = "double-circle", Triangle = "triangle", Sesame = "sesame" }
     LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" }
     OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" }
     BorderStyle {
@@ -389,6 +391,15 @@ pub enum Thickness {
 }
 
 /// Linie dekoracji tekstu jako maska bitowa.
+/// Znak wyróżnienia nad literami.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Emphasis {
+    None,
+    /// Bez kształtu zależy on od kierunku pisma.
+    Shape { open: bool, shape: Option<EmphasisShape> },
+    Text(Rc<str>),
+}
+
 pub mod decoration {
     pub const UNDERLINE: u8 = 1;
     pub const OVERLINE: u8 = 2;
@@ -739,6 +750,11 @@ properties! { Rare, RARE
         /// Znacznik inny niż rodzaje z `ListStyle`: nazwa stylu numeracji, `symbols()` albo gotowy tekst.
         numbering: Option<Numbering> = None, "list-style-text";
         text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
+        emphasis: Emphasis = Emphasis::None, "text-emphasis-style";
+        emphasis_color: Paint = Paint::Current, "text-emphasis-color";
+        /// Pod tekstem zamiast nad nim, a w kolumnie z lewej zamiast z prawej. `None` to `auto`, zależne od języka.
+        emphasis_position: Option<(bool, bool)> = Some((false, false)), "text-emphasis-position";
+        ruby_under: bool = false, "ruby-position";
         /// Ile cyfr z rzędu składa się w jeden znak kolumny. Największa wartość to cały tekst elementu.
         text_combine: u8 = 0, "text-combine-upright";
     }
@@ -989,7 +1005,7 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text)
         };
         s == *o && rare(self) == rare(o)
@@ -1036,6 +1052,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-wrap", &["white-space", "text-wrap-style"]),
     ("text-stroke", &["text-stroke-width", "text-stroke-color"]),
+    ("text-emphasis", &["text-emphasis-style", "text-emphasis-color"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
     ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
     ("flex-flow", &["flex-direction", "flex-wrap"]),
@@ -1756,6 +1773,34 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             }
             set!(contain = Some(v))
         }
+        "text-emphasis-style" => set!(emphasis = emphasis(c)),
+        "text-emphasis-color" => set!(emphasis_color = color::parse(c)),
+        "text-emphasis" => {
+            let (mut style, mut paint) = (None, None);
+            while !c.done() {
+                if let (None, Some(v)) = (&style, emphasis(c)) {
+                    style = Some(v);
+                } else {
+                    paint = Some(color::parse(c).filter(|_| paint.is_none())?);
+                }
+            }
+            set!(emphasis = Some(style.unwrap_or(Emphasis::None)));
+            set!(emphasis_color = Some(paint.unwrap_or(Paint::Current)));
+        }
+        "text-emphasis-position" if c.keyword("auto") => set!(emphasis_position = Some(None)),
+        "text-emphasis-position" => {
+            let (mut under, mut left) = (None, None);
+            while !c.done() {
+                if let (None, Some(v)) = (under, c.one_of(&[("over", false), ("under", true)])) {
+                    under = Some(v);
+                } else {
+                    left = Some(c.one_of(&[("right", false), ("left", true)]).filter(|_| left.is_none())?);
+                }
+            }
+            set!(emphasis_position = Some(Some((under?, left.unwrap_or(false)))));
+        }
+        // Dawne nazwy `before` i `after` mają nadal przedrostek `-webkit-`.
+        "ruby-position" => set!(ruby_under = c.one_of(&[("over", false), ("under", true), ("before", false), ("after", true), ("alternate", false)])),
         "text-orientation" => set!(text_orientation = kw!(TextOrientation, c).or_else(|| c.one_of(&[("sideways-right", TextOrientation::Sideways), ("vertical-right", TextOrientation::Mixed)]))),
         "text-combine-upright" | "text-combine" => {
             set!(text_combine = c.one_of(&[("none", 0), ("all", u8::MAX), ("horizontal", u8::MAX)]).or_else(|| {
@@ -2784,6 +2829,20 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
         stops.push((col.map(|c| c.1), at.clone()));
     }
     Some(Gradient { kind, stops, repeating })
+}
+
+fn emphasis(c: &mut Cur) -> Option<Emphasis> {
+    if c.keyword("none") {
+        return Some(Emphasis::None);
+    }
+    if let Some(t) = c.string() {
+        return Some(Emphasis::Text((&*t).into()));
+    }
+    let fill = |c: &mut Cur| c.one_of(&[("filled", false), ("open", true)]);
+    let first = fill(c);
+    let shape = c.one_of(EmphasisShape::TABLE);
+    let open = first.or_else(|| fill(c));
+    (open.is_some() || shape.is_some()).then(|| Emphasis::Shape { open: open.unwrap_or(false), shape })
 }
 
 fn decoration_line(c: &mut Cur) -> Option<u8> {

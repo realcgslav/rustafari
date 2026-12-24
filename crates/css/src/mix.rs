@@ -79,7 +79,7 @@ macro_rules! discrete {
 
 discrete! {
     u8 Rc<str> Box<str> TextAlign TextTransform WhiteSpace WordBreak LineBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
-    Align GridLine Lanes ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Repeat BgBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain
+    Align GridLine Lanes ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Repeat BgBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis
     font::Alternate Direction FillMode Stacking Easing Vec<Box<str>>
 }
 

@@ -86,10 +86,10 @@ Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi
 
 | Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **Całość CSS** | 24 466 | **74,3%** | 86,9% | 81,2% |
+| **Całość CSS** | 24 466 | **74,8%** | 86,9% | 81,2% |
 | `CSS2` | 6308 | 92,9% | 97,9% | 97,7% |
 | `css-grid` | 1856 | **83,0%** | 52,7% | 51,1% |
-| `css-text` | 1585 | 65,6% | 80,4% | 75,6% |
+| `css-text` | 1585 | 65,7% | 80,4% | 75,6% |
 | `css-break` | 1236 | 83,9% | 85,4% | 50,2% |
 | `css-writing-modes` | 1173 | 94,1% | 96,6% | 97,8% |
 | `css-flexbox` | 1030 | 76,1% | 98,9% | 92,0% |
@@ -97,7 +97,7 @@ Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi
 | `css-transforms` | 798 | 84,2% | 99,0% | 98,7% |
 | `css-overflow` | 773 | 27,6% | 56,3% | 41,1% |
 | `css-sizing` | 618 | 47,7% | 89,6% | 79,0% |
-| `css-backgrounds` | 584 | 76,0% | 82,4% | 94,3% |
+| `css-backgrounds` | 584 | 75,9% | 82,4% | 94,3% |
 | `css-images` | 497 | 72,0% | 79,5% | 86,1% |
 | `css-counter-styles` | 423 | **90,8%** | 64,3% | 61,9% |
 | `css-color` | 321 | 86,9% | 92,5% | 91,9% |
@@ -170,7 +170,7 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 
 | Publiczny test | Stan |
 |---|---|
-| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 87% naszego zestawu, 74,3% całości CSS |
+| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 87% naszego zestawu, 74,8% całości CSS |
 | [WPT](https://wpt.fyi), skrypty | podtesty: `dom` 95,5%, `html/dom` 99,0%, `css/selectors` 90,0%. Liczą się tylko podtesty, które się zgłosiły: 1066 z 1229 plików dobiegło do końca |
 | [test262](https://test262.fyi), język JavaScript | 44 296 z 54 111 (81,9%), a bez pominiętych 99,5%. Pominięte to głównie `Temporal`, którego nie mamy |
 | [Speedometer 3](https://browserbench.org/Speedometer3.1/), [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | oficjalnie jeszcze się nie uruchamiają, bo wymagają `iframe` i `canvas`. W naszym przebiegu bez `iframe` działa 30 z 32 zestawów Speedometera |
