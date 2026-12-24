@@ -94,6 +94,19 @@ fn uklad_fragmentu() {
     assert!(hover(boxed, "<p>tekst <span class=b id=x>a <i>b c d</i></span> dalej</p>").1);
     // Element z `position: absolute` może urosnąć, bo nikogo nie rozpycha.
     assert!(hover("#x{position:absolute;right:10px;top:5px} #x:hover{padding:9px}", "<p style='position:relative'>abc<b id=x>tekst</b>").1);
+    // W elastycznym kontenerze też, gdy ma podane położenie albo nie zmienia rozmiaru.
+    for (display, place, change, alone) in [
+        ("flex", "left:3px;bottom:4px", "padding:9px", true),
+        ("grid", "right:3px;top:0", "font-size:30px", true),
+        ("flex", "width:30px;height:20px", "text-indent:4px", false),
+        ("flex", "width:30px;height:20px", "", true),
+        ("flex", "left:3px", "padding:9px", false),
+        ("grid", "", "padding:9px", false),
+    ] {
+        let css = format!("p{{display:{display};position:relative;height:90px;align-items:center;justify-content:end}} #x{{position:absolute;{place}}} #x:hover{{{change}}} #x:hover i{{letter-spacing:2px}}");
+        let found = hover(&css, "<p><u>abc</u><b id=x>a <i>b</i></b></p><p>c").1;
+        assert!(found || !alone, "{display} {place} {change}");
+    }
     // Rosnący akapit przesuwa resztę strony, więc trzeba ułożyć całość.
     assert!(!hover("p:hover{font-size:30px}", "<p id=x>a<p>b").1);
     // Numer punktu zależy od wcześniejszych, więc nie da się go policzyć z samego elementu.

@@ -165,3 +165,32 @@ fn tekst_wchodzi_na_przezroczysta_czesc_ksztaltu() {
     assert!(red("inset(0 10px 0 0)", (31, 5)) && red("inset(20px 0 0 0)", (1, 5)));
     assert!(red("shape(from 0 0, hline to 25%, vline by 40px, hline to left, close)", (11, 5)));
 }
+
+#[test]
+fn zasieg_linii() {
+    // Które piksele wiersza zajmuje linia, jako początek i koniec.
+    let span = |html: &str, css: &str| {
+        let css = format!("div {{ font: 20px/30px 'Liberation Sans', Arial; color: transparent; padding-left: 20px; text-decoration: underline 4px #f00; text-decoration-skip-ink: none; {css} }}");
+        let at: Vec<_> = (0..W * 40).map(|i| (i % W, i / W)).collect();
+        let hit: Vec<_> = pixels(html, &css, 0.0, &at).iter().zip(&at).filter(|p| *p.0 == 0xFF0000).map(|p| p.1.0).collect();
+        (hit.iter().min().copied().unwrap_or(0), hit.iter().max().map_or(0, |x| x + 1))
+    };
+    let (from, to) = span("<div>xxxx", "");
+    assert_eq!((from, to), (20, 60));
+    assert_eq!(span("<div>xxxx", "text-decoration-inset: 5px"), (25, 55));
+    assert_eq!(span("<div>x<b style='font-weight:400'>x</b>xx", "text-decoration-inset: 10px -10px"), (30, 70));
+    assert_eq!(span("<div>xxxx", "text-decoration-inset: 25% 0"), (30, 60));
+    assert_eq!(span("<div>xxxx", "text-decoration-inset: 50px"), (0, 0));
+    // Odstępy na krańcach wiersza nie dostają linii.
+    assert_eq!(span("<div>xxxx&nbsp;&nbsp;", ""), (20, 60));
+    assert!(span("<div>xxxx&nbsp;&nbsp;", "text-decoration-skip-spaces: none").1 > 65);
+}
+
+#[test]
+fn cien_podkreslenia() {
+    let css = "div { font: 20px/30px Arial; color: transparent; text-decoration: underline 4px #f00; text-decoration-skip-ink: none; text-shadow: 0 20px #00f }";
+    let column: Vec<_> = (0..60).map(|y| (5, y)).collect();
+    let p = pixels("<div>&#x2014;&#x2014;", css, 0.0, &column);
+    let line = |c: u32| p.iter().rposition(|p| *p == c);
+    assert_eq!(line(0x0000FF), line(0xFF0000).map(|y| y + 20), "{p:x?}");
+}

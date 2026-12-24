@@ -70,10 +70,10 @@ textarea {
   font-family: monospace; white-space: pre-wrap; overflow: auto;
 }
 select {
-  background: #efefef; -rf-native-background: white; border: 1px solid #767676; -rf-native-border-radius: 2px;
+  appearance: menulist; background: #efefef; -rf-native-background: white; border: 1px solid #767676; -rf-native-border-radius: 2px;
   box-sizing: border-box; white-space: pre; padding: 1px 4px;
 }
-select:is([multiple], [size]) { overflow: auto; padding: 0; vertical-align: text-bottom; background: white }
+select:is([multiple], [size]) { appearance: auto; overflow: auto; padding: 0; vertical-align: text-bottom; background: white }
 select:is([multiple], [size]) option { padding: 0 2px 1px; min-height: 1.2em }
 select:is([multiple], [size]) option:checked { background: #cecece; color: #101010 }
 button, input:is([type=submit], [type=reset], [type=button]), ::file-selector-button {
@@ -91,7 +91,7 @@ input[type=radio] { border-radius: 50%; margin: 3px 3px 3px 5px }
 input[type=image] { border: 0; padding: 0; background: none }
 input[type=range] { margin: 2px; padding: 0; border: 0; background: none; cursor: default }
 input[type=color] { inline-size: 50px; block-size: 27px; box-sizing: border-box; border: 1px solid #767676; padding: 1px 2px; background: #efefef; cursor: default }
-progress, meter { appearance: auto; display: inline-block; inline-size: 10em; block-size: 1em; box-sizing: border-box; vertical-align: -.2em }
+progress, meter { appearance: auto; -rf-styled-appearance: none; display: inline-block; inline-size: 10em; block-size: 1em; box-sizing: border-box; vertical-align: -.2em }
 meter { inline-size: 5em }
 :disabled { color: #6d6d6d; cursor: default }
 :is(input, select, textarea):disabled { border-color: #d0d0d0 }
@@ -100,8 +100,9 @@ meter { inline-size: 5em }
 q::before { content: open-quote }
 q::after { content: close-quote }
 details:not([open]) > :not(summary:first-of-type) { display: none }
-ruby { display: inline }
-rt { font-size: 50% }
+ruby { display: ruby; text-indent: 0 }
+ruby > rt { display: ruby-text }
+rt { font-size: 50%; line-height: normal; text-indent: 0; text-emphasis: none }
 frameset, frame { display: block }
 
 /* Najwyższej warstwy jeszcze nie ma, więc zastępuje ją z-index. */

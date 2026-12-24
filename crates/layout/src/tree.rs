@@ -5,7 +5,7 @@ use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
     counter::Numbering,
-    style::{Blend, BorderStyle, Content, Display, Float, Image, ListStyle, Position, Size, UnicodeBidi, WhiteSpace},
+    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Image, ListStyle, Position, Size, TextAlign, UnicodeBidi, WhiteSpace},
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
@@ -30,6 +30,8 @@ pub enum Kind {
     Replaced,
     Flex,
     Grid,
+    /// Para z ruby: wiersz podstawy i dopisek nad nim.
+    Ruby,
     Table,
     RowGroup,
     Row,
@@ -195,6 +197,8 @@ pub struct Tree {
     /// Linie tabel z `border-collapse`.
     pub rules: HashMap<Id, Vec<Rule>>,
     pub root: Id,
+    /// Wysokość dopisku ruby przy wierszu podstawy i czy stoi on pod nią.
+    pub noted: HashMap<Id, (f32, bool)>,
     /// Części pudełek przeciętych między kolumny. `x` i `y` takiego pudełka to róg pierwszej części, a `h` ich łączna wysokość.
     pub pieces: HashMap<Id, Vec<Piece>>,
     /// Numer kolumny pudełek z układu wielokolumnowego i dla każdej kolumny numer kolumny, w której leży jej kontener.
@@ -209,6 +213,8 @@ pub struct Tree {
     pub(crate) wasted: usize,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
     pub(crate) vertical: bool,
+    /// Czy na stronie jest ruby albo `text-emphasis`. Bez nich nikt nie liczy wolnego miejsca między wierszami.
+    pub(crate) annotated: bool,
     /// Kierunek pisma całej strony.
     pub flow: Turn,
     /// Czy treść strony rośnie w lewo i w górę.
@@ -248,7 +254,7 @@ impl Tree {
         matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline)
             || matches!(
                 b.style.display,
-                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineGridLanes | Display::InlineTable
+                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineGridLanes | Display::InlineTable | Display::Ruby
             )
     }
 
@@ -307,6 +313,7 @@ pub struct Builder<'a> {
     pub natural: NaturalOf<'a>,
     boxes: Vec<Box>,
     vertical: bool,
+    annotated: bool,
     quotes: usize,
     counters: Vec<Counter>,
     /// Głębokość bieżącego elementu, od której zależy zasięg liczników.
@@ -341,11 +348,11 @@ pub fn build(doc: &Document, cascade: &mut Cascade, state: &State, natural: Natu
 
 /// Dokłada pudełka elementu na koniec listy. `None`, gdy element nie ma dokładnie jednego pudełka.
 pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, n: NodeId, parent: Option<&Rc<Style>>) -> Option<Id> {
-    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), vertical: tree.vertical, quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
+    let mut b = Builder { doc, cascade, state, natural, boxes: std::mem::take(&mut tree.boxes), vertical: tree.vertical, annotated: tree.annotated, quotes: 0, counters: Vec::new(), level: 0, outside: false, split: Vec::new(), item: parent.is_some_and(|p| lays_items(p)) };
     let style = b.cascade.style(doc, n, parent, state);
     let mut out = Vec::new();
     b.element(n, style, &mut out);
-    (tree.boxes, tree.vertical) = (b.boxes, b.vertical);
+    (tree.boxes, tree.vertical, tree.annotated) = (b.boxes, b.vertical, b.annotated);
     // Lista rośnie dwukrotnie, a pudełka są duże.
     tree.boxes.shrink_to_fit();
     // Numeracji, która zależy od wcześniejszych części strony, nie da się policzyć z samego fragmentu.
@@ -376,6 +383,7 @@ fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
 impl Builder<'_> {
     fn push(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
         self.vertical |= style.writing_mode.vertical();
+        self.annotated |= kind == Kind::Ruby || style.rare.emphasis != Emphasis::None;
         self.boxes.push(Box::new(node, style, kind, children));
         self.boxes.len() - 1
     }
@@ -577,7 +585,8 @@ impl Builder<'_> {
             return;
         }
         let marker = if style.display == Display::ListItem { self.marker(n, &style) } else { None };
-        let mut children = if style.rare.contain.skip { Vec::new() } else { self.children_of(n, &style) };
+        let inline = matches!(style.display, Display::Inline | Display::Ruby | Display::RubyText);
+        let mut children = if style.rare.contain.skip && !inline { Vec::new() } else { self.children_of(n, &style) };
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
         }
@@ -841,9 +850,10 @@ impl Builder<'_> {
             Display::Cell => {
                 Kind::Cell { colspan: span("colspan"), rowspan: span("rowspan") }
             }
-            Display::Inline => Kind::Inline,
+            Display::Inline | Display::Ruby => Kind::Inline,
             _ => Kind::Block,
         };
+        let children = if style.display == Display::Ruby { self.ruby_pairs(&style, children) } else { children };
         let children = match kind {
             Kind::Flex | Kind::Grid => self.wrap_items(&style, children),
             Kind::Table => self.wrap_table(&style, children, &[Display::RowGroup, Display::HeaderGroup, Display::FooterGroup, Display::Caption, Display::Column, Display::ColumnGroup]),
@@ -987,6 +997,33 @@ impl Builder<'_> {
         self.boxes[id].opened = true;
         self.wrap_inline(id);
         id
+    }
+
+    /// Dopisek łączy się w parę z treścią, która stoi przed nim.
+    fn ruby_pairs(&mut self, style: &Rc<Style>, children: Vec<Id>) -> Vec<Id> {
+        let centered = |s: &mut Rc<Style>| {
+            let s = Rc::make_mut(s);
+            (s.text_align, s.text_indent) = (TextAlign::Center, Len::ZERO);
+        };
+        let (mut out, mut base) = (Vec::new(), Vec::new());
+        for c in children {
+            if self.boxes[c].style.display != Display::RubyText || self.view(|t| t.is_float(c) || t.is_out_of_flow(c)) {
+                base.push(c);
+                continue;
+            }
+            let line = self.anonymous(style, Display::Block, Kind::Lines, std::mem::take(&mut base));
+            centered(&mut self.boxes[line].style);
+            centered(&mut self.boxes[c].style);
+            // Dopisku nie da się odizolować od podstawy.
+            if self.boxes[c].style.rare.contain.any {
+                Rc::make_mut(&mut Rc::make_mut(&mut self.boxes[c].style).rare).contain = Contain::NONE;
+            }
+            out.push(self.anonymous(style, Display::InlineBlock, Kind::Ruby, vec![line, c]));
+        }
+        if out.is_empty() || !self.view(|t| base.iter().all(|&c| t.is_blank_text(c))) {
+            out.extend(base);
+        }
+        out
     }
 
     fn has_block_child(&mut self, id: Id) -> bool {

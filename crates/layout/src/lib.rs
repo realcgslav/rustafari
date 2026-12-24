@@ -1,8 +1,10 @@
 //! Układ strony: od DOM i stylów do pudełek z położeniem w pikselach CSS.
 
 mod attach;
+mod annotation;
 mod bidi;
 mod block;
+mod breaks;
 mod columns;
 mod contour;
 mod flex;
@@ -16,6 +18,7 @@ mod tree;
 mod turn;
 
 pub use attach::{Follow, ScrolledOf};
+pub use annotation::Emphasized;
 pub use fragment::Piece;
 pub use block::symbol_size;
 pub use contour::{OutlineOf, Outlined};

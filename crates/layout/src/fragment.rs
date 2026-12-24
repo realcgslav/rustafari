@@ -184,6 +184,8 @@ impl Cx {
 pub(crate) struct Flows {
     /// Czy układamy właśnie pasek, który potnie ktoś wyżej.
     pub inside: bool,
+    /// Wolne miejsce nad układanym właśnie blokiem, w które mogą wejść dopiski jego pierwszego wiersza.
+    pub room: f32,
     /// Szerokość dla `column-span: all`.
     pub span: Option<f32>,
     /// Najmniejsza i największa szerokość takich elementów, zbierana przy mierzeniu kontenera.

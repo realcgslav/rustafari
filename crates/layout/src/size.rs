@@ -396,7 +396,8 @@ impl Layout<'_> {
                         max = max.max(b);
                     }
                 }
-                (min, max)
+                // Pary z ruby nie łamiemy.
+                (if self.tree.boxes[id].kind == Kind::Ruby { max } else { min }, max)
             }
         };
         let spanning = self.flows.spanning.unwrap_or_default();

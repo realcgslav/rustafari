@@ -85,9 +85,20 @@ def serve(to):
     return f"http://127.0.0.1:{server.server_port}{page.path or '/'}"
 
 
+def same_fonts(work):
+    """Ogólne nazwy fontów prowadzą w Chromium tam, gdzie w naszym silniku. Inaczej porównujemy fonty, a nie układ."""
+    ours = {"monospace": "Liberation Mono", "Courier": "Liberation Mono", "Times": "Liberation Serif", "Helvetica": "Liberation Sans"}
+    rules = "".join(f'<match target="pattern"><test name="family" qual="first"><string>{a}</string></test>'
+                    f'<edit name="family" mode="prepend" binding="strong"><string>{b}</string></edit></match>' for a, b in ours.items())
+    conf = work / "fonts.conf"
+    conf.write_text(f'<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>{rules}'
+                    '<include ignore_missing="yes">/etc/fonts/fonts.conf</include></fontconfig>')
+    return conf
+
+
 def chromium(url, work):
     profile = tempfile.mkdtemp(prefix="profil-", dir=work)
-    cmd = os.environ.get("CHROMIUM") or f"flatpak run --filesystem={shlex.quote(str(work))} org.chromium.Chromium"
+    cmd = os.environ.get("CHROMIUM") or f"flatpak run --filesystem={shlex.quote(str(work))} --env=FONTCONFIG_FILE={shlex.quote(str(same_fonts(work)))} org.chromium.Chromium"
     flags = ["--headless=new", f"--user-data-dir={profile}", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--disable-extensions",
              "--disable-sync", "--force-device-scale-factor=1", f"--window-size={SIZE[0]},{SIZE[1] + FRAME}", "--virtual-time-budget=15000", "--dump-dom", url]
     try:

@@ -96,6 +96,8 @@ struct Col {
     max: f32,
     pct: f32,
     fixed: bool,
+    /// Kolumna ma własną komórkę albo `<col>`, a nie tylko leży pod szerszą komórką.
+    own: bool,
 }
 
 /// Linia bazowa komórki o wysokości `h`. Bez żadnego wiersza jest nią dolna krawędź treści, chyba że tabelę potną kolumny.
@@ -277,7 +279,7 @@ impl Layout<'_> {
         for (id, from, to) in g.columns.iter().rev() {
             if let Size::Len(l) = &self.tree.boxes[*id].style.width {
                 for c in &mut cols[*from..*to] {
-                    *c = if l.has_percent() { Col { pct: l.resolve(1.0), ..Col::default() } } else { Col { max: l.resolve(0.0), fixed: true, ..Col::default() } };
+                    *c = if l.has_percent() { Col { pct: l.resolve(1.0), own: true, ..Col::default() } } else { Col { max: l.resolve(0.0), fixed: true, own: true, ..Col::default() } };
                 }
             }
         }
@@ -298,16 +300,39 @@ impl Layout<'_> {
                     span[0].fixed = true;
                 }
             }
+            span[0].own |= c.cols == 1;
             let gaps = g.gap.0 * (c.cols - 1) as f32;
+            let any_own = span.iter().any(|c| c.own);
             for (want, field) in [(min, 0), (max, 1)] {
                 let get = |c: &Col| if field == 0 { c.min } else { c.max };
                 let have: f32 = span.iter().map(get).sum::<f32>() + gaps;
                 if want > have {
-                    let total: f32 = span.iter().map(|c| c.max).sum();
-                    let n = span.len() as f32;
-                    for c in span.iter_mut() {
-                        let add = (want - have) * if total > 0.0 { c.max / total } else { 1.0 / n };
-                        if field == 0 { c.min += add } else { c.max += add }
+                    let mut extra = want - have;
+                    let auto = |c: &Col| c.pct == 0.0 && !c.fixed && (c.own || !any_own);
+                    let (any_auto, any_fixed) = (span.iter().any(auto), span.iter().any(|c| c.fixed));
+                    // Resztę biorą kolumny automatyczne, bez nich te o stałej szerokości, a na końcu procentowe.
+                    let rest = |c: &Col| match (any_auto, any_fixed) {
+                        _ if any_own && !c.own => 0.0,
+                        (true, _) if !auto(c) => 0.0,
+                        (false, true) if c.pct > 0.0 => 0.0,
+                        (false, false) => c.pct,
+                        _ => c.max.max(0.01),
+                    };
+                    // Najpierw kolumny procentowe rosną do swojej części komórki.
+                    for percent in [true, false] {
+                        let weight: Vec<f32> = span
+                            .iter()
+                            .map(|c| if percent { (c.pct * want - get(c)).max(0.0) } else { rest(c) })
+                            .collect();
+                        let total: f32 = weight.iter().sum();
+                        if total <= 0.0 {
+                            continue;
+                        }
+                        let k = if percent { (extra / total).min(1.0) } else { extra / total };
+                        for (c, w) in span.iter_mut().zip(weight) {
+                            if field == 0 { c.min += w * k } else { c.max += w * k }
+                        }
+                        extra -= total * k;
                     }
                 }
             }

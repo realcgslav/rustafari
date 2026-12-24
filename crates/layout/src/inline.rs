@@ -3,16 +3,16 @@
 use crate::{
     bidi,
     block::{FloatRow, Floats, Layout},
+    breaks,
     tree::{Edges, Id, Kind, Widget, collapses},
 };
 use rf_css::{
     FontUnits, Style,
-    style::{Display, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle, WritingMode},
+    style::{Display, Emphasis, LineBreak, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle, WritingMode},
 };
 use rf_dom::Quirks;
 use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec, Stance};
 use std::{borrow::Cow, collections::HashMap, rc::Rc};
-use swash::text::{analyze, cluster::Boundary};
 
 /// Znak, na którym wolno podzielić wyraz.
 const SOFT_HYPHEN: char = '\u{AD}';
@@ -32,6 +32,11 @@ impl std::fmt::Debug for Line {
 }
 
 impl Line {
+    /// Linia bazowa w układzie kontenera. Wiersz bez treści jej nie ma.
+    pub(crate) fn baseline(&self) -> Option<f32> {
+        (!self.frags.is_empty()).then_some(self.y + self.base)
+    }
+
     /// Przesuwa wiersz razem z elementami, które w nim stoją.
     pub(crate) fn shift(&mut self, boxes: &mut [crate::tree::Box], dx: f32, dy: f32) {
         self.y += dy;
@@ -149,6 +154,10 @@ pub struct Pieces {
     levels: Vec<u8>,
     /// Kierunek kolejnych akapitów. Więcej niż jeden jest tylko dla `unicode-bidi: plaintext`.
     rtl: Vec<bool>,
+    /// Czy w tekście są zachowane tabulatory. Ich szerokość zależy od miejsca w wierszu.
+    tabs: bool,
+    /// Czy są tu ruby albo znaki wyróżnienia, które mogą rozsunąć wiersze.
+    noted: bool,
 }
 
 pub fn spec(s: &Style) -> Spec<'_> {
@@ -187,6 +196,13 @@ pub fn font_units(fonts: &Fonts, s: &Style) -> FontUnits {
     }
 }
 
+/// Ile tekst o wysokości wiersza `lh` sięga nad i pod linię bazową.
+fn leading(lh: f32, m: &Metrics) -> (f32, f32) {
+    // Jak w Chrome: górna połowa w dół do pełnego piksela, żeby linia bazowa nie wypadała między pikselami.
+    let above = ((lh - m.ascent - m.descent) / 2.0).floor();
+    (m.ascent + above, lh - m.ascent - above)
+}
+
 fn wraps(w: WhiteSpace) -> bool {
     !matches!(w, WhiteSpace::Nowrap | WhiteSpace::Pre)
 }
@@ -219,6 +235,7 @@ impl Layout<'_> {
         let lead = text.len();
         // Spacja na początku wiersza i po innej spacji znika.
         let mut after_space = true;
+        let mut noted = false;
         // O łamaniu między dwoma znakami decyduje `white-space` ich najbliższego wspólnego przodka.
         let mut ancestors = vec![wraps(self.tree.boxes[id].style.white_space)];
         let mut common = 0;
@@ -245,6 +262,7 @@ impl Layout<'_> {
                     let start = text.len();
                     self.collect_text(t, &b.style, &mut text, &mut after_space);
                     if text.len() > start {
+                        noted |= b.style.rare.emphasis != Emphasis::None;
                         events.push(Ev::Item(Item { owner: c, range: start..text.len(), wrap: ancestors[common] }));
                         common = ancestors.len() - 1;
                     }
@@ -264,24 +282,47 @@ impl Layout<'_> {
                 _ => {
                     text.push('\u{FFFC}');
                     after_space = false;
+                    noted |= b.kind == Kind::Ruby;
                     events.push(Ev::Piece(Piece::Atomic(c), ancestors[common], "\u{FFFC}"));
                     common = ancestors.len() - 1;
                 }
             }
         }
         // Miejsca łamania liczymy dla całego tekstu, bo słowo może przechodzić przez `<b>`.
-        let mut allowed = vec![false; text.len() + 1];
-        for ((i, _), (_, boundary)) in text.char_indices().zip(analyze(text.chars())) {
-            allowed[i] = matches!(boundary, Boundary::Line | Boundary::Mandatory);
-        }
+        let parts: Vec<_> = events.iter().filter_map(|e| if let Ev::Item(i) = e { Some((i.range.clone(), &*self.tree.boxes[i.owner].style)) } else { None }).collect();
+        let mut allowed = breaks::allowed(&text, &parts);
         let mut levels = Vec::new();
         let mut rights = vec![rtl];
         // Znaki stojące prosto idą zawsze po kolei.
         let upright = spec(&self.tree.boxes[id].style).stance == Stance::Upright;
         if !upright && (rtl || lead > 0 || bidi::needed(&text)) {
-            let found = bidi::levels(&text, (!plain).then_some(rtl as u8));
+            // Kierunek z CSS obowiązuje także za wymuszonym złamaniem wiersza, więc otwieramy go tam na nowo.
+            // Znaki sterujące z treści strony kończą się razem z akapitem.
+            let (mut full, mut kept) = (text[..lead].to_string(), vec![true; text[..lead].chars().count()]);
+            let mut open = vec![&text[..lead]];
+            for ev in &events {
+                let part = match ev {
+                    Ev::Item(i) => &text[i.range.clone()],
+                    Ev::Piece(_, _, s) => s,
+                };
+                for c in part.chars() {
+                    full.push(c);
+                    kept.push(true);
+                    if c == '\n' {
+                        open.iter().for_each(|o| full.push_str(o));
+                        kept.resize(kept.len() + open.iter().map(|o| o.chars().count()).sum::<usize>(), false);
+                    }
+                }
+                match ev {
+                    Ev::Piece(Piece::Open(_), _, s) => open.push(s),
+                    Ev::Piece(Piece::Close(_), ..) => drop(open.pop()),
+                    _ => {}
+                }
+            }
+            let found = bidi::levels(&full, (!plain).then_some(rtl as u8));
+            let found = found.iter().zip(&kept).filter(|l| *l.1).map(|l| l.0);
             levels = vec![0; text.len() + 1];
-            for ((i, c), level) in text.char_indices().zip(&found) {
+            for ((i, c), level) in text.char_indices().zip(found) {
                 levels[i] = *level;
                 // Zgoda na złamanie przed znakiem sterującym przechodzi na znak za nim.
                 if matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') && allowed[i] {
@@ -325,7 +366,7 @@ impl Layout<'_> {
                 Ev::Piece(..) => last = None,
             }
         }
-        let mut out = Pieces { list: Vec::new(), breaks: Vec::new(), levels: Vec::new(), rtl: rights };
+        let mut out = Pieces { list: Vec::new(), breaks: Vec::new(), levels: Vec::new(), rtl: rights, tabs: text.contains('\t'), noted };
         let mut at = lead;
         for (ev, joined) in events.into_iter().zip(joined) {
             match ev {
@@ -429,7 +470,6 @@ impl Layout<'_> {
         let style = &self.tree.boxes[owner].style;
         let spec = |s| Spec { rtl, ..spec(s) };
         let can_wrap = wraps(style.white_space);
-        let anywhere = style.word_break == WordBreak::BreakAll || style.rare.anywhere;
         let soft = style.rare.soft_hyphens;
         let src = &text[range.clone()];
         let solid = Self::combined(style).map_or(Vec::new(), |n| solid(src, n));
@@ -446,7 +486,7 @@ impl Layout<'_> {
                     continue;
                 }
             }
-            if i > start && can_wrap && ((allowed[range.start + i] && (soft || !src[..i].ends_with(SOFT_HYPHEN))) || anywhere && !c.is_whitespace()) {
+            if i > start && can_wrap && allowed[range.start + i] && (soft || style.rare.line_break == LineBreak::Anywhere || !src[..i].ends_with(SOFT_HYPHEN)) {
                 cuts.push((i, false));
                 start = i;
             }
@@ -496,8 +536,8 @@ impl Layout<'_> {
                 first = false;
             } else if end > from {
                 let piece = slice(from, end);
-                let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
+                let trailing = end - from - src[from..end].trim_end_matches(|c| matches!(c, ' ' | '\t') || breaks::wide_space(c)).len();
                 let mut space = 0.0;
                 if trailing > 0 && hangs {
                     let gap = slice(end - trailing, end);
@@ -540,22 +580,17 @@ impl Layout<'_> {
     }
 
     fn adjust_spacing(&self, style: &Style, src: &str, runs: &mut [Run]) {
-        let tabs = src.contains('\t');
-        if style.letter_spacing == 0.0 && style.word_spacing == 0.0 && !tabs && !src.contains('\n') {
+        if style.letter_spacing == 0.0 && style.word_spacing == 0.0 && !src.contains(['\n', '\t']) {
             return;
         }
-        let tab = match style.rare.tab_size {
-            (px, true) => px,
-            (n, _) => n * self.fonts.width(" ", &spec(style)),
-        };
         let mut shift = 0.0;
         for g in runs.iter_mut().flat_map(|r| &mut r.glyphs) {
             g.x += shift;
             let c = src.as_bytes()[g.cluster as usize];
             let extra = match c {
-                b'\t' if tab > 0.0 => (tab - g.x.rem_euclid(tab)) - g.advance,
-                b'\n' => -g.advance,
-                b' ' => style.letter_spacing + style.word_spacing,
+                // Szerokość tabulatora ustala `tabbed`, gdy wiadomo, w którym miejscu wiersza stoi.
+                b'\t' | b'\n' => -g.advance,
+                _ if src.get(g.cluster as usize..).is_some_and(|s| s.starts_with([' ', '\u{A0}'])) => style.letter_spacing + style.word_spacing,
                 _ => style.letter_spacing,
             };
             if matches!(c, b'\t' | b'\n') {
@@ -563,6 +598,58 @@ impl Layout<'_> {
             }
             g.advance += extra;
             shift += extra;
+        }
+    }
+
+    /// Czy odstęp na końcu wiersza wystaje za krawędź i nadal go widać. Zwykła złączona spacja po prostu znika.
+    fn hangs(&self, owner: Id, text: &Slice) -> bool {
+        let b = &self.tree.boxes[owner];
+        let Kind::Text(src) = &b.kind else { return false };
+        let last = || text.glyphs().map(|g| g.cluster as usize).max().and_then(|i| src.get(i..)?.chars().next());
+        b.style.white_space == WhiteSpace::PreWrap || last().is_some_and(breaks::wide_space)
+    }
+
+    /// Kawałek tekstu, który zaczyna się w miejscu `x` wiersza, z tabulatorami sięgającymi do kolejnych kolumn.
+    fn tabbed(&self, p: &mut Piece, x: f32, rtl: bool) {
+        let Piece::Text { owner, text, w, space, .. } = p else { return };
+        let b = &self.tree.boxes[*owner];
+        let Kind::Text(src) = &b.kind else { return };
+        let tab = |g: &Glyph| src.as_bytes().get(g.cluster as usize) == Some(&b'\t');
+        if !text.glyphs().any(tab) {
+            return;
+        }
+        let spec = spec(&b.style);
+        let step = match b.style.rare.tab_size {
+            (px, true) => px,
+            (n, _) => n * (self.fonts.width(" ", &spec) + b.style.letter_spacing + b.style.word_spacing),
+        };
+        // Tabulator węższy niż pół cyfry zlałby się z tekstem, więc sięga do następnej kolumny.
+        let least = self.fonts.width("0", &spec) / 2.0;
+        let mut runs = Vec::new();
+        append(&mut runs, text, 0.0);
+        let mut glyphs: Vec<&mut Glyph> = runs.iter_mut().flat_map(|r| &mut r.glyphs).collect();
+        // Szerokości w kolejności czytania. `hanging` to odstępy, które zawisną, jeśli wiersz skończy się na tym kawałku.
+        let (mut at, mut hanging, mut extra) = (x, 0.0, vec![0.0; glyphs.len()]);
+        for i in 0..glyphs.len() {
+            let i = if rtl { glyphs.len() - 1 - i } else { i };
+            let g = &mut *glyphs[i];
+            if tab(g) {
+                let gap = if step > 0.0 { step - at.rem_euclid(step) } else { 0.0 };
+                let new = if gap < least { gap + step } else { gap };
+                extra[i] = new - g.advance;
+                g.advance = new;
+            }
+            at += g.advance;
+            hanging = if matches!(src.as_bytes().get(g.cluster as usize), Some(b' ' | b'\t')) { hanging + g.advance } else { 0.0 };
+        }
+        let mut shift = 0.0;
+        for (g, extra) in glyphs.into_iter().zip(extra) {
+            g.x += shift;
+            shift += extra;
+        }
+        (*text, *w) = (runs.into(), at - x);
+        if b.style.white_space == WhiteSpace::PreWrap {
+            *space = hanging;
         }
     }
 
@@ -583,11 +670,17 @@ impl Layout<'_> {
         let (mut floats, mut row) = (0.0f32, FloatRow::default());
         // Spacja po słowie liczy się do minimum dopiero wtedy, gdy nie wolno za nią złamać wiersza.
         let mut hanging = 0.0f32;
-        for (p, &can_break) in pieces.list.iter().zip(&pieces.breaks) {
+        for (i, (p, &can_break)) in pieces.list.iter().zip(&pieces.breaks).enumerate() {
             if can_break {
                 min = min.max(word);
                 (word, hanging) = (0.0, 0.0);
             }
+            let mut wide = None;
+            if pieces.tabs {
+                let p = wide.insert(p.clone());
+                self.tabbed(p, line, pieces.levels.get(i).is_some_and(|l| l % 2 == 1));
+            }
+            let p = wide.as_ref().unwrap_or(p);
             let (mn, mx, sp) = match p {
                 Piece::Text { owner, w, space, hyphen, .. } => {
                     let anywhere = self.tree.boxes[*owner].style.overflow_wrap == OverflowWrap::Anywhere;
@@ -624,7 +717,9 @@ impl Layout<'_> {
             // Sama granica elementu niczego nie zmienia.
             if let Some(sp) = sp {
                 word += hanging;
-                (space, hanging) = (sp, sp);
+                // Spacje zachowane przez `pre-wrap` na końcu akapitu zajmują miejsce, dopóki się mieszczą.
+                let kept = matches!(p, Piece::Text { owner, .. } if self.tree.boxes[*owner].style.white_space == WhiteSpace::PreWrap);
+                (space, hanging) = (if kept { 0.0 } else { sp }, sp);
             }
         }
         (min.max(word), max.max(line - space) + floats)
@@ -643,6 +738,10 @@ impl Layout<'_> {
         let strut = self.fonts.metrics(&spec(&style));
         let min_line = style.line_height_px(strut.line_height());
         let mut lines: Vec<Line> = Vec::new();
+        // W samej podstawie ruby miejsce na dopiski robi dopiero wiersz, w którym stoi para.
+        let noted = pieces.noted && !self.tree.noted.contains_key(&id);
+        // Dopiski pierwszego wiersza mogą wejść w odstęp nad treścią.
+        let mut room = self.flows.room;
         let mut open: Vec<Id> = Vec::new();
         let (mut i, mut y) = (0, 0.0f32);
         let mut pending: Vec<Piece> = pieces.list.clone();
@@ -676,11 +775,22 @@ impl Layout<'_> {
                 if breaks[i] && content && !matches!(pending[i - 1], Piece::Text { hyphen, .. } if !room(hyphen)) {
                     last_break = Some(i);
                 }
+                if pieces.tabs {
+                    // Kolumny liczą się od krawędzi treści, a nie od elementu pływającego.
+                    let start = if levels.first().is_some_and(|l| l % 2 == 1) { origin.0 + width - right } else { left - origin.0 };
+                    self.tabbed(&mut pending[i], x + start, levels.get(i).is_some_and(|l| l % 2 == 1));
+                }
                 let (w, space) = match &pending[i] {
                     Piece::Text { w, space, .. } => (*w, *space),
                     p @ (Piece::Open(_) | Piece::Close(_)) => (self.side(p, width), 0.0),
                     Piece::Atomic(b) => {
                         self.layout_atomic(*b, width, height);
+                        if self.tree.boxes[*b].kind == Kind::Ruby {
+                            let edge = |p: &&Piece| !matches!(p, Piece::Open(_) | Piece::Close(_));
+                            let text = |p: Option<&Piece>| matches!(p, Some(Piece::Text { .. }));
+                            let beside = (text(pending[line_start..i].iter().rev().find(edge)), text(pending[i + 1..].iter().find(edge)));
+                            self.overhang(*b, beside);
+                        }
                         let b = &self.tree.boxes[*b];
                         (b.w + b.margin.h(), 0.0)
                     }
@@ -803,7 +913,7 @@ impl Layout<'_> {
             let mut line = if levels.is_empty() {
                 self.finish_line(id, &shown, &mut open, lb, width)
             } else {
-                let (shown, bare) = self.visual(&shown, &levels[line_start..end], &mut open);
+                let (shown, bare) = self.visual(&shown, &levels[line_start..end], &mut open, rtl);
                 self.finish_line(id, &shown, &mut Vec::new(), LineBox { bare, ..lb }, width)
             };
             // Po zwężeniu część treści mogła spaść niżej i wiersz znów jest niski, więc raz sprawdzamy też jego własną wysokość.
@@ -829,7 +939,14 @@ impl Layout<'_> {
                     line.h = if owner == id || self.doc.quirks == Quirks::No { own.max(min_line) } else { own };
                     // Pusty tekst trzyma linię bazową wiersza.
                     let base = m.ascent + ((own - m.ascent - m.descent) / 2.0).floor();
+                    line.base = base;
                     line.frags = vec![Frag::Text { owner, x: left - origin.0, y: y + base, w: 0.0, runs: Vec::new() }];
+                }
+                if noted {
+                    let push = self.make_room(&line, &style, &mut room);
+                    line.shift(&mut self.tree.boxes, 0.0, push);
+                    // Odstęp należy do wiersza, żeby kolumny cięły treść między wierszami.
+                    (line.y, line.h, line.base) = (line.y - push, line.h + push, line.base + push);
                 }
                 y += line.h;
                 lines.push(line);
@@ -840,6 +957,15 @@ impl Layout<'_> {
             }
             first = false;
         }
+        // Dopiski pod ostatnim wierszem też zajmują miejsce.
+        if noted {
+            let below = -room.min(0.0);
+            lines.iter_mut().rev().take(1).for_each(|l| l.h += below);
+            y += below;
+        } else if self.tree.annotated && let Some(l) = lines.last() {
+            self.make_room(l, &style, &mut room);
+        }
+        self.flows.room = room.max(0.0);
         let b = &mut self.tree.boxes[id];
         lines.shrink_to_fit();
         b.lines = lines;
@@ -949,7 +1075,7 @@ impl Layout<'_> {
 
     /// Układa kawałki wiersza w kolejności na ekranie. Element rozcięty przez pismo w drugą stronę otwiera się kilka razy.
     /// Druga lista mówi, które otwarcia i zamknięcia są tylko takim przecięciem.
-    fn visual(&self, pieces: &[Piece], levels: &[u8], open: &mut Vec<Id>) -> (Vec<Piece>, Vec<bool>) {
+    fn visual(&self, pieces: &[Piece], levels: &[u8], open: &mut Vec<Id>, rtl: bool) -> (Vec<Piece>, Vec<bool>) {
         struct Leaf {
             piece: Option<Piece>,
             level: u8,
@@ -986,14 +1112,20 @@ impl Layout<'_> {
             }
         }
         // Spacja kończąca wiersz znika, zanim kolejność się odwróci.
-        if let Some(Leaf { piece: Some(Piece::Text { text, w, space, .. }), level, .. }) = leaves.iter_mut().rfind(|l| l.piece.is_some())
+        let end = leaves.iter().rposition(|l| l.piece.is_some());
+        let mut hanging = None;
+        if let Some(Leaf { piece: Some(Piece::Text { owner, text, w, space, .. }), level, .. }) = end.map(|i| &mut leaves[i])
             && *space > 0.0
         {
+            if !rtl && level.is_multiple_of(2) && self.hangs(*owner, text) {
+                hanging = end;
+            } else {
             let right = level.is_multiple_of(2);
             let edge = if right { *w - *space } else { *space };
             let before = text.glyphs().filter(|g| g.x - text.origin() < edge - 0.01).count() as u32;
             (text.first, text.count) = if right { (text.first, before) } else { (text.first + before, text.count - before) };
             (*w, *space) = (*w - *space, 0.0);
+            }
         }
         let mut all: Vec<(usize, u8)> = leaves.iter().map(|l| l.level).enumerate().collect();
         for (at, level) in marks.into_iter().rev() {
@@ -1026,7 +1158,9 @@ impl Layout<'_> {
             }
             if let Some(p) = &leaves[l].piece {
                 let mut p = p.clone();
-                if let Piece::Text { space, .. } = &mut p {
+                if let Piece::Text { space, .. } = &mut p
+                    && (hanging != Some(l) || i + 1 < order.len())
+                {
                     *space = 0.0;
                 }
                 out.push(p);
@@ -1044,11 +1178,6 @@ impl Layout<'_> {
         let container = self.tree.boxes[id].style.clone();
         let root = self.fonts.metrics(&spec(&container));
         // Pionowy zasięg wiersza względem jego linii bazowej.
-        let leading = |lh: f32, m: &Metrics| {
-            // Jak w Chrome: górna połowa w dół do pełnego piksela, żeby linia bazowa nie wypadała między pikselami.
-            let above = ((lh - m.ascent - m.descent) / 2.0).floor();
-            (m.ascent + above, lh - m.ascent - above)
-        };
         // W `vertical-lr` pierwszy wiersz jest z lewej, a litery stoją górą w prawo. Liczymy jak zwykle, a na końcu odbijamy wiersz.
         let flipped = container.writing_mode == WritingMode::VerticalLr;
         let over = |e: &Edges| if flipped { e.bottom } else { e.top };
@@ -1076,6 +1205,7 @@ impl Layout<'_> {
             part: usize,
             slot: usize,
         }
+        let mut hung = 0.0; // Szerokość odstępów wystających za koniec treści.
         let bare = |i: usize| lb.bare.get(i).is_some_and(|b| *b);
         let mut x = if lb.rtl { 0.0 } else { lb.indent };
         let mut frags: Vec<Frag> = Vec::new();
@@ -1133,7 +1263,18 @@ impl Layout<'_> {
             }
             match p {
                 Piece::Text { owner, text, w, space, .. } => {
-                    let shown = if Some(i) == last_text && trailing > 0.0 { w - space } else { *w };
+                    let mut shown = *w;
+                    if Some(i) == last_text && trailing > 0.0 {
+                        shown -= space;
+                        if self.hangs(*owner, text) {
+                            let kept = self.tree.boxes[*owner].style.white_space == WhiteSpace::PreWrap;
+                            let room = (lb.avail - x - shown).max(0.0);
+                            let seen = if kept { space.min(room) } else { *space };
+                            // Przed twardym końcem wiersza `pre-wrap` zwisa tylko tym, co się nie mieści.
+                            hung = if kept && lb.last { 0.0 } else { seen };
+                            shown += seen;
+                        }
+                    }
                     // Sąsiednie kawałki tego samego tekstu łączymy, żeby malować je jednym poleceniem.
                     let joined = match frags.last_mut() {
                         Some(Frag::Text { owner: o, x: fx, w: fw, runs: r, .. }) if o == owner && (lb.bare.is_empty() || follows(ends(r), text.ends())) => {
@@ -1204,7 +1345,7 @@ impl Layout<'_> {
                 Piece::Float(_) | Piece::Absolute(_) | Piece::Break => {}
             }
         }
-        let content_end = x;
+        let content_end = x - hung;
         // Spacja kończąca wiersz znika razem z glifem, więc nie trafia pod podkreślenie, w tło odnośnika ani do justowania.
         if trailing > 0.0
             && let Some(Frag::Text { w, runs, .. }) = frags.iter_mut().rfind(|f| matches!(f, Frag::Text { .. }))
@@ -1215,7 +1356,7 @@ impl Layout<'_> {
             runs.retain(|r| !r.glyphs.is_empty());
         }
         while let Some(o) = stack.pop() {
-            close(self, o, &mut frags, content_end, false);
+            close(self, o, &mut frags, x, false);
         }
         if !has_content {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.

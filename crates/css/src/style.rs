@@ -7,7 +7,8 @@ use crate::{
     font::{self, Feature, Tag},
     values::{Cur, Len, Units},
 };
-use std::{collections::HashMap, rc::Rc};
+use rf_dom::FastMap;
+use std::rc::Rc;
 
 /// Lista, która zwykle jest pusta i wtedy nic nie alokuje.
 pub type List<T> = Option<Rc<[T]>>;
@@ -35,6 +36,7 @@ keywords! {
         Table = "table", InlineTable = "inline-table", Row = "table-row", RowGroup = "table-row-group",
         HeaderGroup = "table-header-group", FooterGroup = "table-footer-group", Cell = "table-cell",
         Column = "table-column", ColumnGroup = "table-column-group", Caption = "table-caption", ListItem = "list-item",
+        Ruby = "ruby", RubyText = "ruby-text",
     }
     Position { Static = "static", Relative = "relative", Absolute = "absolute", Fixed = "fixed", Sticky = "sticky" }
     Float { None = "none", Left = "left", Right = "right" }
@@ -44,6 +46,8 @@ keywords! {
     TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
     WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
+    EmphasisShape { Dot = "dot", Circle = "circle", DoubleCircle = "double-circle", Triangle = "triangle", Sesame = "sesame" }
+    LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" }
     OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" }
     BorderStyle {
         None = "none", Hidden = "hidden", Solid = "solid", Dashed = "dashed", Dotted = "dotted", Double = "double",
@@ -319,6 +323,22 @@ pub enum BgSize {
     Size(Size, Size),
 }
 
+/// Skąd liczy się położenie podkreślenia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderlineAt {
+    Auto,
+    Font,
+    Under,
+}
+
+/// Które odstępy omija linia z `text-decoration`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipSpaces {
+    /// Na początku i na końcu wiersza.
+    Edges(bool, bool),
+    All,
+}
+
 /// Izolacja z `contain`: czy jest jakakolwiek i czego dotyczy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contain {
@@ -425,6 +445,15 @@ pub enum Thickness {
 }
 
 /// Linie dekoracji tekstu jako maska bitowa.
+/// Znak wyróżnienia nad literami.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Emphasis {
+    None,
+    /// Bez kształtu zależy on od kierunku pisma.
+    Shape { open: bool, shape: Option<EmphasisShape> },
+    Text(Rc<str>),
+}
+
 pub mod decoration {
     pub const UNDERLINE: u8 = 1;
     pub const OVERLINE: u8 = 2;
@@ -438,7 +467,7 @@ pub type Vars = Rc<Layer>;
 #[derive(Default, PartialEq, Debug)]
 pub struct Layer {
     /// `None` zasłania wartość rodzica.
-    own: HashMap<Box<str>, Option<Rc<str>>>,
+    own: FastMap<Box<str>, Option<Rc<str>>>,
     parent: Option<Vars>,
     depth: u8,
 }
@@ -457,7 +486,7 @@ impl Layer {
 
     /// Zestaw dziecka. Zmienne o wartości takiej jak u rodzica nie zajmują miejsca.
     pub fn extend(parent: &Vars, own: impl Iterator<Item = (Box<str>, Option<Rc<str>>)>) -> Vars {
-        let mut own: HashMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
+        let mut own: FastMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
         if own.is_empty() {
             return parent.clone();
         }
@@ -465,13 +494,20 @@ impl Layer {
         if parent.depth < 8 {
             return Rc::new(Layer { own, parent: Some(parent.clone()), depth: parent.depth + 1 });
         }
-        for l in std::iter::successors(Some(parent), |l| l.parent.as_ref()) {
+        // Duży zestaw, np. tysiąc kolorów z korzenia strony, zostaje wspólny: łączymy tylko warstwy leżące przed nim.
+        let mut rest = Some(parent);
+        while let Some(l) = rest.filter(|l| l.own.len() <= 4 * own.len().max(8) || l.depth >= 32) {
             for (n, v) in &l.own {
-                own.entry(n.clone()).or_insert_with(|| v.clone());
+                if !own.contains_key(n) {
+                    own.insert(n.clone(), v.clone());
+                }
             }
+            rest = l.parent.as_ref();
         }
-        own.retain(|_, v| v.is_some());
-        Rc::new(Layer { own, parent: None, depth: 0 })
+        if rest.is_none() {
+            own.retain(|_, v| v.is_some());
+        }
+        Rc::new(Layer { own, parent: rest.cloned(), depth: rest.map_or(0, |l| l.depth + 1) })
     }
 }
 
@@ -720,17 +756,23 @@ properties! { Rare, RARE
         tab_size: (f32, bool) = (8.0, false), "tab-size";
         wrap_style: WrapStyle = WrapStyle::Auto, "text-wrap-style";
         align_last: Option<TextAlign> = None, "text-align-last";
-        /// `line-break: anywhere` pozwala złamać wiersz po każdym znaku.
-        anywhere: bool = false, "line-break";
+        line_break: LineBreak = LineBreak::Auto, "line-break";
         /// Czy miękki łącznik jest miejscem łamania.
         soft_hyphens: bool = true, "hyphens";
         underline_offset: Option<f32> = None, "text-underline-offset";
-        underline_under: bool = false, "text-underline-position";
+        /// Położenie i to, czy w kolumnie podkreślenie stoi z prawej. Bez strony decyduje język.
+        underline_position: (UnderlineAt, Option<bool>) = (UnderlineAt::Auto, None), "text-underline-position";
         skip_ink: bool = true, "text-decoration-skip-ink";
+        skip_spaces: SkipSpaces = SkipSpaces::Edges(true, true), "text-decoration-skip-spaces";
         list_image: Image = Image::None, "list-style-image";
         /// Znacznik inny niż rodzaje z `ListStyle`: nazwa stylu numeracji, `symbols()` albo gotowy tekst.
         numbering: Option<Numbering> = None, "list-style-text";
         text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
+        emphasis: Emphasis = Emphasis::None, "text-emphasis-style";
+        emphasis_color: Paint = Paint::Current, "text-emphasis-color";
+        /// Pod tekstem zamiast nad nim, a w kolumnie z lewej zamiast z prawej. `None` to `auto`, zależne od języka.
+        emphasis_position: Option<(bool, bool)> = Some((false, false)), "text-emphasis-position";
+        ruby_under: bool = false, "ruby-position";
         /// Ile cyfr z rzędu składa się w jeden znak kolumny. Największa wartość to cały tekst elementu.
         text_combine: u8 = 0, "text-combine-upright";
     }
@@ -789,6 +831,8 @@ properties! { Rare, RARE
         break_after: Break = Break::Auto, "break-after";
         break_inside: Break = Break::Auto, "break-inside";
         decoration_clone: bool = false, "box-decoration-break";
+        /// O ile skrócić linię na początku i na końcu tekstu. `None` to `auto`.
+        decoration_inset: Option<(Len, Len)> = Some((Len::ZERO, Len::ZERO)), "text-decoration-inset";
         unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, "unicode-bidi";
         container_type: ContainerType = ContainerType::Normal, "container-type";
         container_name: List<Box<str>> = None, "container-name";
@@ -896,7 +940,7 @@ impl Style {
             let r = &s.rare;
             let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), r.position_anchor.clone(), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
             let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
-            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text, shape)
         };
         s == *o && rare(self) == rare(o)
@@ -947,6 +991,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-wrap", &["white-space", "text-wrap-style"]),
     ("text-stroke", &["text-stroke-width", "text-stroke-color"]),
+    ("text-emphasis", &["text-emphasis-style", "text-emphasis-color"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
     ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
     ("flex-flow", &["flex-direction", "flex-wrap"]),
@@ -1028,6 +1073,34 @@ fn physical(name: &str, s: &Style) -> Option<&'static str> {
     })
 }
 
+enum Sides {
+    One(&'static str),
+    Both([&'static str; 2]),
+}
+
+/// `margin-inline-start` to `margin-left` i tak dalej: początek nazwy, krawędzie i jej koniec.
+fn logical<'a>(name: &'a str, s: &Style) -> Option<(String, Sides, &'a str)> {
+    let (base, rest, axis) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|n| (n.0, n.1, *a == "-inline")))?;
+    let [start, end] = match (s.writing_mode.sides()[axis as usize], axis && s.rtl) {
+        ([a, b], true) => [b, a],
+        (sides, false) => sides,
+    };
+    let prefix = if base == "inset" { String::new() } else { format!("{base}-") };
+    Some(match (rest.strip_prefix("-start"), rest.strip_prefix("-end")) {
+        (Some(t), _) => (prefix, Sides::One(start), t),
+        (_, Some(t)) => (prefix, Sides::One(end), t),
+        _ => (prefix, Sides::Both([start, end]), rest),
+    })
+}
+
+/// Fizyczna nazwa właściwości, której nazwa zależy od kierunku pisma, np. `border-block-end-color`.
+pub(crate) fn physical_name(name: &str, s: &Style) -> Option<String> {
+    physical(name, s).map(String::from).or_else(|| match logical(name, s)? {
+        (prefix, Sides::One(side), tail) => Some(format!("{prefix}{side}{tail}")),
+        _ => None,
+    })
+}
+
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
         // Skrót może mieć tę samą nazwę co jego główna część.
@@ -1097,26 +1170,14 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     };
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     let name = physical(name, s).unwrap_or(name);
-    // `margin-inline-start` to `margin-left` i tak dalej.
-    if let Some((base, axis)) = ["-inline", "-block"].iter().find_map(|a| name.split_once(a).map(|s| ((s.0, s.1), *a == "-inline"))) {
-        let [start, end] = match (s.writing_mode.sides()[axis as usize], axis && s.rtl) {
-            ([a, b], true) => [b, a],
-            (sides, false) => sides,
+    if let Some((prefix, sides, tail)) = logical(name, s) {
+        let [start, end] = match sides {
+            Sides::One(side) => return apply(s, &format!("{prefix}{side}{tail}"), value, cx),
+            Sides::Both(sides) => sides,
         };
-        let prefix = if base.0 == "inset" { String::new() } else { format!("{}-", base.0) };
-        let (side, tail) = match base.1.strip_prefix("-start") {
-            Some(t) => (Some(start), t),
-            None => match base.1.strip_prefix("-end") {
-                Some(t) => (Some(end), t),
-                None => (None, base.1),
-            },
-        };
-        if let Some(side) = side {
-            return apply(s, &format!("{prefix}{side}{tail}"), value, cx);
-        }
         let mut c = Cur::new(value, cx.units);
         let first = token_text(&mut c)?;
-        let whole = base.0 == "border" && tail.is_empty();
+        let whole = prefix == "border-" && tail.is_empty();
         let second = if whole || c.done() { first } else { token_text(&mut c)? };
         let (first, second) = if whole { (value, value) } else { (first, second) };
         apply(s, &format!("{prefix}{start}{tail}"), first, cx)?;
@@ -1376,7 +1437,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "outline-width" => set!(outline_width = line_width(c)),
         "outline-style" => set!(outline_style = kw!(BorderStyle, c).or_else(|| c.keyword("auto").then_some(BorderStyle::Solid))),
         "outline-color" => set!(outline_color = color::parse(c).or_else(|| c.keyword("invert").then_some(Paint::Current))),
-        "outline-offset" => set!(outline_offset = c.px()),
+        // Obrys do wewnątrz: szerokość znamy dopiero po kaskadzie.
+        "outline-offset" => set!(outline_offset = if c.keyword("inset") { Some(f32::NEG_INFINITY) } else { c.px() }),
         "background-color" => set!(bg_color = color::parse(c)),
         "background" => background(s, c)?,
         "box-shadow" => set!(box_shadow = shadows(c)),
@@ -1638,6 +1700,34 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             }
             set!(contain = Some(v))
         }
+        "text-emphasis-style" => set!(emphasis = emphasis(c)),
+        "text-emphasis-color" => set!(emphasis_color = color::parse(c)),
+        "text-emphasis" => {
+            let (mut style, mut paint) = (None, None);
+            while !c.done() {
+                if let (None, Some(v)) = (&style, emphasis(c)) {
+                    style = Some(v);
+                } else {
+                    paint = Some(color::parse(c).filter(|_| paint.is_none())?);
+                }
+            }
+            set!(emphasis = Some(style.unwrap_or(Emphasis::None)));
+            set!(emphasis_color = Some(paint.unwrap_or(Paint::Current)));
+        }
+        "text-emphasis-position" if c.keyword("auto") => set!(emphasis_position = Some(None)),
+        "text-emphasis-position" => {
+            let (mut under, mut left) = (None, None);
+            while !c.done() {
+                if let (None, Some(v)) = (under, c.one_of(&[("over", false), ("under", true)])) {
+                    under = Some(v);
+                } else {
+                    left = Some(c.one_of(&[("right", false), ("left", true)]).filter(|_| left.is_none())?);
+                }
+            }
+            set!(emphasis_position = Some(Some((under?, left.unwrap_or(false)))));
+        }
+        // Dawne nazwy `before` i `after` mają nadal przedrostek `-webkit-`.
+        "ruby-position" => set!(ruby_under = c.one_of(&[("over", false), ("under", true), ("before", false), ("after", true), ("alternate", false)])),
         "text-orientation" => set!(text_orientation = kw!(TextOrientation, c).or_else(|| c.one_of(&[("sideways-right", TextOrientation::Sideways), ("vertical-right", TextOrientation::Mixed)]))),
         "text-combine-upright" | "text-combine" => {
             set!(text_combine = c.one_of(&[("none", 0), ("all", u8::MAX), ("horizontal", u8::MAX)]).or_else(|| {
@@ -1692,7 +1782,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "text-wrap-style" => set!(wrap_style = kw!(WrapStyle, c)),
         "unicode-bidi" => set!(unicode_bidi = kw!(UnicodeBidi, c)),
         "text-align-last" => set!(align_last = if c.keyword("auto") { Some(None) } else { kw!(TextAlign, c).map(Some) }),
-        "line-break" => set!(anywhere = c.one_of(&[("anywhere", true), ("auto", false), ("loose", false), ("normal", false), ("strict", false)])),
+        "line-break" => set!(line_break = kw!(LineBreak, c)),
         // Bez słowników nie dzielimy wyrazów sami, więc `auto` pozostaje nieznane.
         "hyphens" => set!(soft_hyphens = c.one_of(&[("manual", true), ("none", false)])),
         "tab-size" => set!(tab_size = c.number().map(|n| (n, false)).or_else(|| Some((c.len()?.resolve(0.0), true))).filter(|t| t.0 >= 0.0)),
@@ -1700,7 +1790,38 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let em = c.units.em;
             set!(underline_offset = if c.keyword("auto") { Some(None) } else { c.len().map(|l| Some(l.resolve(em))) })
         }
-        "text-underline-position" => set!(underline_under = c.one_of(&[("auto", false), ("from-font", false), ("under", true), ("left", false), ("right", false)])),
+        "text-underline-position" if c.keyword("auto") => set!(underline_position = Some((UnderlineAt::Auto, None))),
+        "text-underline-position" => {
+            let (mut at, mut right) = (None, None);
+            while !c.done() {
+                if let (None, Some(v)) = (at, c.one_of(&[("under", UnderlineAt::Under), ("from-font", UnderlineAt::Font)])) {
+                    at = Some(v);
+                } else if let (None, Some(v)) = (right, c.one_of(&[("left", false), ("right", true)])) {
+                    right = Some(v);
+                } else {
+                    return None;
+                }
+            }
+            set!(underline_position = Some((at.unwrap_or(UnderlineAt::Auto), right)))
+        }
+        "text-decoration-inset" if c.keyword("auto") => set!(decoration_inset = Some(None)),
+        "text-decoration-inset" => {
+            let start = c.len()?;
+            let end = if c.done() { start.clone() } else { c.len()? };
+            set!(decoration_inset = Some(Some((start, end))))
+        }
+        "text-decoration-skip-spaces" if c.keyword("none") => set!(skip_spaces = Some(SkipSpaces::Edges(false, false))),
+        "text-decoration-skip-spaces" if c.keyword("all") => set!(skip_spaces = Some(SkipSpaces::All)),
+        "text-decoration-skip-spaces" => {
+            let (mut start, mut end) = (false, false);
+            while !c.done() {
+                let edge = if c.keyword("start") { &mut start } else if c.keyword("end") { &mut end } else { return None };
+                if std::mem::replace(edge, true) {
+                    return None;
+                }
+            }
+            set!(skip_spaces = Some(SkipSpaces::Edges(start, end)))
+        }
         "text-decoration-skip-ink" => set!(skip_ink = c.one_of(&[("auto", true), ("all", true), ("none", false)])),
         "text-stroke-width" => set!(text_stroke = line_width(c)),
         "text-stroke-color" => set!(text_stroke_color = color::parse(c)),
@@ -2777,6 +2898,20 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
         stops.push((col.map(|c| c.1), at.clone()));
     }
     Some(Gradient { kind, stops, repeating })
+}
+
+fn emphasis(c: &mut Cur) -> Option<Emphasis> {
+    if c.keyword("none") {
+        return Some(Emphasis::None);
+    }
+    if let Some(t) = c.string() {
+        return Some(Emphasis::Text((&*t).into()));
+    }
+    let fill = |c: &mut Cur| c.one_of(&[("filled", false), ("open", true)]);
+    let first = fill(c);
+    let shape = c.one_of(EmphasisShape::TABLE);
+    let open = first.or_else(|| fill(c));
+    (open.is_some() || shape.is_some()).then(|| Emphasis::Shape { open: open.unwrap_or(false), shape })
 }
 
 fn decoration_line(c: &mut Cur) -> Option<u8> {
