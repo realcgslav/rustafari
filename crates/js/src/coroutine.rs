@@ -1,7 +1,7 @@
-//! Generatory, funkcje asynchroniczne, obietnice, mikrozadania i iteracja.
+//! Generators, async functions, promises, microtasks and iteration.
 //!
-//! Wstrzymanie funkcji to skopiowanie jej okna rejestrów do obiektu generatora,
-//! a wznowienie to przywrócenie okna na szczycie stosu.
+//! Suspending a function means copying its window of registers to the generator object, and resuming it means putting
+//! the window back on top of the stack.
 
 use crate::atoms;
 use crate::builtins::I;
@@ -39,7 +39,7 @@ impl Vm {
             _ => None,
         }
     }
-    /// Zapisuje bieżącą ramkę w jej obiekcie generatora.
+    /// Stores the current frame in its generator object.
     fn save_frame(&mut self, state: GenState) {
         let Vm { heap, stack, cur, .. } = self;
         if let Kind::Generator(d) = &mut heap.objs[cur.gen_obj.0].kind {
@@ -56,7 +56,7 @@ impl Vm {
     pub(crate) fn suspend(&mut self) {
         self.save_frame(GenState::Suspended);
     }
-    /// Koniec wstępu: powstaje generator, a ramka czeka na pierwsze wznowienie.
+    /// The end of the introduction: the generator comes to be, and the frame waits for the first resumption.
     pub(crate) fn start_generator(&mut self) -> JsResult {
         let (is_async, is_gen) = (self.cur.code.is_async, self.cur.code.is_gen);
         let g = if is_gen {
@@ -68,14 +68,14 @@ impl Vm {
             };
             self.new_gen(if is_async { GenKind::AsyncGen } else { GenKind::Sync }, proto, Value::UNDEFINED)
         } else {
-            // Moduł: wynikiem jest obietnica tylko przy `await` na najwyższym poziomie.
+            // A module: the result is a promise only with `await` at the top level.
             let p = if is_async { Value::obj(self.new_promise()) } else { Value::UNDEFINED };
             self.new_gen(GenKind::AsyncFn, ObjId::NONE, p)
         };
         self.save_frame(GenState::Start);
         Ok(Value::obj(g))
     }
-    /// Wznawia wstrzymaną ramkę i czeka, aż znów się wstrzyma lub skończy.
+    /// Resumes a suspended frame and waits until it is suspended again or ends.
     pub(crate) fn resume(&mut self, g: ObjId, mode: Mode, v: Value) -> JsResult {
         self.guard()?;
         let (top, realm) = (self.top, self.realm);
@@ -111,7 +111,7 @@ impl Vm {
                 Mode::Throw => pending = Some(Throw(v)),
                 _ => {
                     self.stack[reg(dst)] = v;
-                    // Za `Yield` stoi skok do ścieżki `return()`.
+                    // Behind `Yield` stands a jump to the path of `return()`.
                     pc += (mode == Mode::Next) as u32;
                 }
             },
@@ -141,14 +141,14 @@ impl Vm {
         }
         self.gen_out = GenOut::Done;
     }
-    /// Przerwany skrypt: generator jest skończony, nic się nie rozstrzyga.
+    /// An interrupted script: the generator is finished, nothing gets settled.
     pub(crate) fn abandon_gen(&mut self) -> Option<Value> {
         if let Some(g) = self.cur.gen_obj.some() {
             self.finish_gen(g);
         }
         None
     }
-    /// `return` w generatorze lub funkcji asynchronicznej; daje wynik wywołania.
+    /// `return` in a generator or an async function; gives the result of the call.
     pub(crate) fn frame_returned(&mut self, v: Value) -> JsResult {
         let g = self.cur.gen_obj;
         let (is_async, is_gen) = (self.cur.code.is_async, self.cur.code.is_gen);
@@ -172,7 +172,7 @@ impl Vm {
         }
         Ok(Value::UNDEFINED)
     }
-    /// Wyjątek opuszcza ramkę. `Some`: to funkcja asynchroniczna i oto jej wynik.
+    /// An exception leaves the frame. `Some`: it is an async function and this is its result.
     pub(crate) fn frame_threw(&mut self, e: Throw) -> Option<Value> {
         let g = self.cur.gen_obj;
         let (is_async, is_gen) = (self.cur.code.is_async, self.cur.code.is_gen);
@@ -194,7 +194,7 @@ impl Vm {
         self.reject_promise(p, e.0);
         Some(if g.is_none() { Value::obj(p) } else { Value::UNDEFINED })
     }
-    /// `yield` oddał wartość.
+    /// `yield` gave a value.
     pub(crate) fn yielded(&mut self, v: Value, plain: bool) -> JsResult {
         let g = self.cur.gen_obj;
         if self.cur.code.is_async {
@@ -204,8 +204,8 @@ impl Vm {
         self.gen_out = if plain { GenOut::Yield } else { GenOut::Raw };
         Ok(v)
     }
-    /// Wstrzymuje funkcję do rozstrzygnięcia `v`. Wynikiem jest obietnica całej
-    /// funkcji, gdy to jej pierwsze wstrzymanie.
+    /// Suspends the function until `v` is settled. The result is the promise of the whole function when it is
+    /// suspended for the first time.
     pub(crate) fn await_value(&mut self, v: Value) -> JsResult {
         let p = self.promise_resolve(v)?;
         let first = self.cur.gen_obj.is_none();
@@ -219,7 +219,7 @@ impl Vm {
         self.add_reaction(p, Reaction::Await(self.cur.gen_obj));
         Ok(out)
     }
-    /// Krok zwykłego generatora: `None` po zakończeniu.
+    /// A step of an ordinary generator: `None` after the end.
     fn gen_step(&mut self, g: ObjId) -> JsResult<Option<Value>> {
         let v = self.gen_resume(g, Mode::Next, Value::UNDEFINED)?;
         match self.gen_out {
@@ -228,7 +228,7 @@ impl Vm {
             GenOut::Raw => self.unpack_result(v),
         }
     }
-    /// Wznawia zwykły generator; rodzaj wyniku zostaje w `gen_out`.
+    /// Resumes an ordinary generator; the kind of the result stays in `gen_out`.
     pub(crate) fn gen_resume(&mut self, g: ObjId, mode: Mode, v: Value) -> JsResult {
         let state = match self.gen_data(g) {
             Some(d) if d.kind == GenKind::Sync => d.state,
@@ -287,7 +287,7 @@ impl Vm {
             }
         }
     }
-    /// Obsługuje kolejne żądania, dopóki generator na coś nie czeka.
+    /// Handles the following requests as long as the generator isn't waiting for something.
     fn async_gen_drain(&mut self, g: ObjId) -> JsResult<()> {
         loop {
             self.tick()?;
@@ -318,11 +318,11 @@ impl Vm {
             }
         }
     }
-    /// Iterator bez metody `throw` w `yield*`: trzeba go domknąć.
+    /// An iterator without the method `throw` in `yield*`: it has to be closed.
     pub(crate) fn close_delegate(&mut self, o: ObjId, is_async: bool) -> JsResult<()> {
         if let Some(m) = self.get_method(o, atoms::return_)? {
             let r = self.call(m, Value::obj(o), &[])?;
-            // Asynchroniczny powinien jeszcze odczekać wynik; błąd i tak nadejdzie zaraz.
+            // An asynchronous one should still await the result; an error is coming in a moment anyway.
             if !r.is_object() && !is_async {
                 return Err(self.iter_result_error(r));
             }
@@ -365,11 +365,11 @@ impl Vm {
     pub(crate) fn fulfill_promise(&mut self, p: ObjId, v: Value) {
         self.settle(p, PState::Fulfilled, v);
     }
-    /// Odrzuca obietnicę.
+    /// Rejects the promise.
     pub fn reject_promise(&mut self, p: ObjId, reason: Value) {
         self.settle(p, PState::Rejected, reason);
     }
-    /// Rozstrzyga obietnicę wartością; obiekty z `then` są śledzone.
+    /// Settles a promise with a value; objects with `then` are followed.
     pub fn resolve_promise(&mut self, p: ObjId, v: Value) -> JsResult<()> {
         let Some(o) = v.as_obj() else {
             self.fulfill_promise(p, v);
@@ -390,15 +390,14 @@ impl Vm {
         }
         Ok(())
     }
-    /// Funkcje `resolve` i `reject`; działa tylko pierwsza wywołana.
+    /// The functions `resolve` and `reject`; only the first one called works.
     pub(crate) fn resolving_functions(&mut self, p: ObjId) -> (Value, Value) {
-        let used = self.heap.new_obj(ObjId::NONE, Kind::Primitive(Value::FALSE));
-        let mut make = |f: NativeFn| {
-            Value::obj(self.native_with(f, atoms::empty, 1, vec![Value::obj(p), Value::obj(used)]))
-        };
-        (make(resolve_fn), make(reject_fn))
+        // Whether either was called already is kept in the first one.
+        let resolve = self.native_with(resolve_fn, atoms::empty, 1, [Value::obj(p), Value::FALSE]).into();
+        let reject = self.native_with(reject_fn, atoms::empty, 1, [Value::obj(p), resolve]).into();
+        (resolve, reject)
     }
-    /// `Promise.resolve(v)` dla wbudowanego konstruktora.
+    /// `Promise.resolve(v)` for the built-in constructor.
     pub(crate) fn promise_resolve(&mut self, v: Value) -> JsResult<ObjId> {
         if let Some(o) = v.as_obj()
             && matches!(self.heap.objs[o.0].kind, Kind::Promise(_))
@@ -417,6 +416,10 @@ impl Vm {
         let was_handled = std::mem::replace(&mut d.handled, true);
         let (state, value) = (d.state, d.value);
         if state == PState::Pending {
+            // Almost every promise has one, and a growing vector would begin with places for four.
+            if d.reactions.is_empty() {
+                d.reactions.reserve_exact(1);
+            }
             d.reactions.push(reaction);
             return;
         }
@@ -425,7 +428,7 @@ impl Vm {
         }
         self.jobs.push_back(Job::Reaction { reaction, ok: state == PState::Fulfilled, value });
     }
-    /// Podpina funkcje do obietnicy, jak `promise.then(ok, err)` bez wyniku.
+    /// Attaches functions to a promise, like `promise.then(ok, err)` without a result.
     pub fn on_settled(&mut self, p: ObjId, ok: Value, err: Value) {
         self.add_reaction(p, Reaction::Then { ok, err, cap: None });
     }
@@ -465,7 +468,7 @@ impl Vm {
         }
         self.call(c.reject, Value::UNDEFINED, &[v]).map(|_| ())
     }
-    /// Funkcje rozstrzygające jako wartości (dla kombinatorów, które je przekazują).
+    /// The settling functions as values (for combinators that pass them on).
     pub(crate) fn cap_functions(&mut self, c: Cap) -> Cap {
         match c.promise.as_obj() {
             Some(p) if c.resolve.is_empty() => {
@@ -478,9 +481,9 @@ impl Vm {
 
     // ----- mikrozadania -----
 
-    /// Wykonuje mikrozadania, aż kolejka będzie pusta. Błąd oznacza tylko
-    /// przerwanie skryptu: wyjątki zadań trafiają do obietnic. Przerwanie usuwa
-    /// resztę kolejki, żeby niekończący się łańcuch zadań nie wrócił.
+    /// Runs microtasks until the queue is empty. An error means only that the script was interrupted: exceptions of
+    /// jobs go to promises. An interruption drops the rest of the queue, so that an endless chain of jobs does not
+    /// come back.
     pub fn run_microtasks(&mut self) -> JsResult<()> {
         self.enter_host(|vm| {
             while let Some(job) = vm.jobs.pop_front() {
@@ -559,7 +562,7 @@ impl Vm {
         let Some(d) = self.gen_data(g) else { return Ok(()) };
         let kind = d.kind;
         if d.state == GenState::Draining {
-            // Skończony generator doczekał się wartości z `return()`.
+            // A finished generator got the value from `return()` that it waited for.
             d.state = GenState::Done;
             self.complete_request(g, if ok { Ok(value) } else { Err(Throw(value)) }, true);
             return self.async_gen_drain(g);
@@ -577,8 +580,8 @@ impl Vm {
 
     // ----- iteracja -----
 
-    /// Czy iterowanie zwykłej tablicy to po prostu przejście po elementach.
-    fn plain_array_iteration(&mut self, o: ObjId) -> bool {
+    /// Whether iterating an ordinary array is just walking over its elements.
+    pub(crate) fn plain_array_iteration(&self, o: ObjId) -> bool {
         let ob = &self.heap.objs[o.0];
         if !matches!(ob.kind, Kind::Array(_)) || ob.shape != self.realms[self.realm].array_shape {
             return false;
@@ -587,12 +590,15 @@ impl Vm {
             (I::ArrayProto, atoms::sym_iterator, I::ArrayValues),
             (I::ArrayIteratorProto, atoms::next, I::ArrayIterNext),
         ];
-        check.into_iter().all(|(p, k, f)| {
-            let p = self.intr(p);
-            let shape = self.heap.objs[p.0].shape;
-            self.heap
-                .find(shape, k)
-                .is_some_and(|(s, _)| self.heap.objs[p.0].slots[s as usize] == Value::obj(self.intr(f)))
+        check.into_iter().zip(&self.iter_places).all(|((p, k, f), place)| {
+            let p = &self.heap.objs[self.intr(p).0];
+            // A hidden class can only get another meaning after a collection.
+            let key = (self.heap.gc_count, p.shape);
+            if place.get().0 != key {
+                let Some((slot, _)) = self.heap.find(p.shape, k) else { return false };
+                place.set((key, slot));
+            }
+            p.slots[place.get().1 as usize] == Value::obj(self.intr(f))
         })
     }
     pub(crate) fn iter_open(&mut self, v: Value) -> JsResult<Iter> {
@@ -619,10 +625,10 @@ impl Vm {
         };
         self.iter_direct(o)
     }
-    /// Iterator bez wywoływania `Symbol.iterator`.
+    /// An iterator without calling `Symbol.iterator`.
     pub(crate) fn iter_direct(&mut self, o: ObjId) -> JsResult<Iter> {
         let next = self.get(o, atoms::next)?;
-        // Wbudowany krok wykonujemy sami, bez obiektu z wynikiem.
+        // A built-in step is done by ourselves, without an object with the result.
         let engine = next.as_obj().is_some_and(|n| match &self.heap.objs[o.0].kind {
             Kind::Iter(_) => {
                 [I::ArrayIterNext, I::MapIterNext, I::SetIterNext, I::StringIterNext, I::HelperNext]
@@ -662,7 +668,7 @@ impl Vm {
         let next = self.get(w, atoms::next)?;
         Ok(Iter { it: Value::obj(w), next, pos: Value::UNDEFINED })
     }
-    /// Następna wartość albo `None` na końcu.
+    /// The next value or `None` at the end.
     #[inline]
     pub(crate) fn iter_next(&mut self, i: &mut Iter) -> JsResult<Option<Value>> {
         let Some(o) = i.it.as_obj() else { return Ok(None) };
@@ -688,7 +694,7 @@ impl Vm {
         self.iter_next_slow(o, i)
     }
     fn iter_next_slow(&mut self, o: ObjId, i: &mut Iter) -> JsResult<Option<Value>> {
-        // W pętli interpretera iterator nie leży teraz w żadnym rejestrze.
+        // In the loop of the interpreter the iterator lies in no register now.
         self.root(i.it);
         let r = if i.next.is_empty() {
             if matches!(self.heap.objs[o.0].kind, Kind::Generator(_)) { self.gen_step(o)? } else { self.iter_step(o)? }
@@ -708,13 +714,13 @@ impl Vm {
             None => Ok(None),
         }
     }
-    /// Obiekt wyniku, o ile iterator się nie skończył.
+    /// The object of the result, unless the iterator has ended.
     fn unpack_done(&mut self, r: Value) -> JsResult<Option<ObjId>> {
         let Some(o) = r.as_obj() else { return Err(self.iter_result_error(r)) };
         let done = self.get(o, atoms::done)?;
         Ok((!self.truthy(done)).then_some(o))
     }
-    /// Pomija jeden element bez czytania jego wartości; fałsz oznacza koniec.
+    /// Skips one element without reading its value; false means the end.
     pub(crate) fn iter_skip(&mut self, i: &mut Iter) -> JsResult<bool> {
         if i.next.is_empty() {
             return Ok(self.iter_next(i)?.is_some());
@@ -736,7 +742,7 @@ impl Vm {
         }
         Ok(())
     }
-    /// Domyka iterator z powodu błędu `e`, który ma pierwszeństwo.
+    /// Closes the iterator because of the error `e`, which goes first.
     pub(crate) fn close_with(&mut self, i: &Iter, e: Throw) -> Throw {
         self.root(e.0);
         match self.iter_close(i) {
@@ -744,7 +750,7 @@ impl Vm {
             _ => e,
         }
     }
-    /// Przechodzi po wszystkich wartościach; błąd `f` domyka iterator.
+    /// Walks over all values; an error of `f` closes the iterator.
     pub(crate) fn for_each(&mut self, v: Value, mut f: impl FnMut(&mut Vm, Value) -> JsResult<()>) -> JsResult<()> {
         let mut it = self.iter_open(v)?;
         while let Some(x) = self.iter_next(&mut it)? {
@@ -766,8 +772,7 @@ impl Vm {
 
     // ----- zasoby `using` -----
 
-    /// Dopisuje zasób: wartość, metoda i jej rodzaj (0 zwykła, 1 asynchroniczna,
-    /// 2 zwykła wywoływana asynchronicznie).
+    /// Adds a resource: value, method and its kind (0 ordinary, 1 asynchronous, 2 ordinary called asynchronously).
     pub(crate) fn add_resource(&mut self, list: Value, v: Value, is_async: bool) -> JsResult<()> {
         let Some(list) = list.as_obj() else { return Ok(()) };
         let (method, kind) = if v.is_nullish() {
@@ -795,7 +800,7 @@ impl Vm {
             None => Err(self.type_error("Symbol.dispose is not a function")),
         }
     }
-    /// Zwalnia ostatni zasób; `None`, gdy lista jest pusta.
+    /// Releases the last resource; `None` when the list is empty.
     pub(crate) fn dispose_next(&mut self, list: Value) -> JsResult<Option<Value>> {
         let Some(o) = list.as_obj() else { return Ok(None) };
         let Kind::Array(a) = &mut self.heap.objs[o.0].kind else { return Ok(None) };
@@ -817,7 +822,7 @@ impl Vm {
         if kind != 2 {
             return r;
         }
-        // Zwykłe zwalnianie w bloku `await using`: wynik się nie liczy, błąd odrzuca.
+        // Ordinary releasing in an `await using` block: the result does not count, an error rejects.
         let p = self.new_promise();
         match r {
             Err(e) if e.0.is_empty() => return Err(e),
@@ -827,13 +832,13 @@ impl Vm {
         Ok(Value::obj(p))
     }
 
-    // ----- funkcje natywne z danymi -----
+    // ----- native functions with data -----
 
-    /// Funkcja natywna, która przechwytuje wartości; odczytuje je [`Vm::captured`].
-    pub fn native_with(&mut self, f: NativeFn, name: PropKey, len: u8, data: Vec<Value>) -> ObjId {
+    /// A native function that captures values; it reads them with [`Vm::captured`].
+    pub fn native_with(&mut self, f: NativeFn, name: PropKey, len: u8, data: impl Into<Slots>) -> ObjId {
         let n = Native { f, name, len, ctor: false, prefix: 0, realm: self.realm as u16, host: false };
         let proto = self.intr(I::FunctionProto);
-        let o = self.heap.new_obj(proto, Kind::NativeWith(Box::new(NativeWith { n, data })));
+        let o = self.heap.new_obj(proto, Kind::NativeWith(Box::new(NativeWith { n, data: data.into() })));
         self.heap.objs[o.0].flags |= Obj::LAZY;
         o
     }
@@ -848,7 +853,7 @@ impl Vm {
             n.data[i] = v;
         }
     }
-    /// Zapala znacznik jednorazowości; `false`, gdy był już zapalony.
+    /// Lights a one-time flag; `false` when it was already lit.
     pub(crate) fn use_once(&mut self, flag: Value) -> bool {
         match flag.as_obj().map(|o| &mut self.heap.objs[o.0].kind) {
             Some(Kind::Primitive(v)) => std::mem::replace(v, Value::TRUE) == Value::FALSE,
@@ -857,10 +862,17 @@ impl Vm {
     }
 }
 
+impl Vm {
+    /// Marks the pair of a promise's functions as used; `false` when it already was.
+    fn first_answer(&mut self, resolve: ObjId) -> bool {
+        let first = self.captured(resolve, 1) == Value::FALSE;
+        self.set_captured(resolve, 1, Value::TRUE);
+        first
+    }
+}
 fn resolve_fn(vm: &mut Vm, a: Args) -> JsResult {
-    let (p, used) = (vm.captured(a.callee, 0), vm.captured(a.callee, 1));
-    if vm.use_once(used)
-        && let Some(p) = p.as_obj()
+    if vm.first_answer(a.callee)
+        && let Some(p) = vm.captured(a.callee, 0).as_obj()
     {
         let v = a.at(vm, 0);
         vm.resolve_promise(p, v)?;
@@ -868,9 +880,9 @@ fn resolve_fn(vm: &mut Vm, a: Args) -> JsResult {
     Ok(Value::UNDEFINED)
 }
 fn reject_fn(vm: &mut Vm, a: Args) -> JsResult {
-    let (p, used) = (vm.captured(a.callee, 0), vm.captured(a.callee, 1));
-    if vm.use_once(used)
-        && let Some(p) = p.as_obj()
+    if let Some(resolve) = vm.captured(a.callee, 1).as_obj()
+        && vm.first_answer(resolve)
+        && let Some(p) = vm.captured(a.callee, 0).as_obj()
     {
         let v = a.at(vm, 0);
         vm.reject_promise(p, v);

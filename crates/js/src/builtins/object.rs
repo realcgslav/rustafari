@@ -198,7 +198,7 @@ fn construct(vm: &mut Vm, a: Args) -> JsResult {
     if v.is_nullish() { Ok(vm.new_object().into()) } else { Ok(vm.to_object(v)?.into()) }
 }
 
-/// Elementy 0 i 1 wpisu `[klucz, wartość]`.
+/// Elements 0 and 1 of an entry `[key, value]`.
 pub(crate) fn pair(vm: &mut Vm, e: Value) -> JsResult<(Value, Value)> {
     let Some(o) = e.as_obj() else {
         let t = vm.brief(e);
@@ -207,7 +207,7 @@ pub(crate) fn pair(vm: &mut Vm, e: Value) -> JsResult<(Value, Value)> {
     Ok((vm.get(o, PropKey::index(0))?, vm.get(o, PropKey::index(1))?))
 }
 
-/// Grupowanie dla `Object.groupBy` (klucze właściwości) i `Map.groupBy`.
+/// Grouping for `Object.groupBy` (property keys) and `Map.groupBy`.
 pub(crate) fn group_by(vm: &mut Vm, a: Args, as_map: bool) -> JsResult<Vec<(Value, Vec<Value>)>> {
     let (items, f) = (a.at(vm, 0), a.at(vm, 1));
     if items.is_nullish() {
@@ -227,10 +227,10 @@ pub(crate) fn group_by(vm: &mut Vm, a: Args, as_map: bool) -> JsResult<Vec<(Valu
         vm.root(k);
         i += 1.0;
         let nk = Table::normalize(&mut vm.heap, k);
-        match index.get(&vm.heap, nk).and_then(|g| g.as_int()) {
+        match index.get(&vm.heap.bigs, nk).and_then(|g| g.as_int()) {
             Some(g) => groups[g as usize].1.push(v),
             None => {
-                index.set(&vm.heap, nk, Value::int(groups.len() as i32));
+                index.set(&vm.heap.bigs, nk, Value::int(groups.len() as i32));
                 groups.push((nk, vec![v]));
             }
         }
@@ -413,13 +413,27 @@ fn own_names(vm: &mut Vm, a: Args, symbols: bool) -> JsResult {
     }
     Ok(vm.new_array(out).into())
 }
-/// Własne wyliczalne nazwy tekstowe: 0 klucze, 1 wartości, 2 pary.
+/// Own enumerable text names: 0 keys, 1 values, 2 pairs.
 fn enumerable(vm: &mut Vm, a: Args, what: u8) -> JsResult {
     let o = vm.to_object(a.at(vm, 0))?;
     let out = enumerable_of(vm, o, what)?;
     Ok(vm.new_array(out).into())
 }
 pub(crate) fn enumerable_of(vm: &mut Vm, o: ObjId, what: u8) -> JsResult<Vec<Value>> {
+    if let Some(props) = vm.heap.plain_fields(o) {
+        let slots = &vm.heap.objs[o.0].slots;
+        let names = props.iter().map(|p| Value::str(p.0.str()));
+        if what == 0 {
+            return Ok(names.collect());
+        }
+        if !slots.iter().any(|v| v.is_accessor()) {
+            if what == 1 {
+                return Ok(slots.to_vec());
+            }
+            let pairs: Vec<_> = names.zip(slots.iter()).map(|(k, &v)| vec![k, v]).collect();
+            return Ok(pairs.into_iter().map(|p| vm.new_array(p).into()).collect());
+        }
+    }
     let mut out = Vec::new();
     for k in vm.own_keys(o)? {
         if vm.heap.is_symbol_key(k) || vm.get_own(o, k)?.is_none_or(|p| p.flags & E == 0) {
@@ -443,7 +457,7 @@ fn integrity(vm: &mut Vm, a: Args, freeze: bool) -> JsResult {
     Ok(v)
 }
 impl Vm {
-    /// Zamraża obiekt albo, przy `freeze == false`, tylko go pieczętuje.
+    /// Freezes an object or, with `freeze == false`, only seals it.
     pub(crate) fn freeze(&mut self, o: ObjId, freeze: bool) -> JsResult<()> {
         if freeze
             && let Kind::Typed(_) = self.heap.objs[o.0].kind

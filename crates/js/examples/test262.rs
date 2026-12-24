@@ -1,15 +1,14 @@
-//! Uruchamia oficjalne testy ECMAScript na silniku.
+//! Runs the official ECMAScript tests on the engine.
 //!
 //! ```text
-//! cargo run --release -p rf-js --example test262 -- ŚCIEŻKA [opcje] [przedrostek...]
+//! cargo run --release -p rf-js --example test262 -- PATH [options] [prefix...]
 //! gzip -dc test262.tar.gz | cargo run ... --example test262 -- - language/
 //! ```
 //!
-//! ŚCIEŻKA to klon https://github.com/tc39/test262 albo `-`, czyli archiwum tar
-//! z wejścia. Przedrostki (np. `built-ins/Array`) zawężają zestaw. Opcje:
-//! `--fails` wypisuje nieudane testy z powodem, `--threads N`, `--stress`
-//! odśmieca przy każdej okazji, `--ms N` to limit czasu testu, `--part K/N`
-//! bierze co N-ty test.
+//! PATH is a clone of https://github.com/tc39/test262 or `-`, a tar archive from the input. Prefixes (such as
+//! `built-ins/Array`) narrow the set down. Options: `--fails` lists failed tests with the reason, `--threads N`,
+//! `--stress` collects garbage at every occasion, `--ms N` is the time limit of a test, `--part K/N` takes every Nth
+//! test.
 
 use rf_js::{Handle, ModuleId, ObjId, RealmId, Throw, Value, Vm};
 use std::cell::RefCell;
@@ -23,7 +22,7 @@ use std::time::{Duration, Instant};
 
 type Files = HashMap<String, Vec<u8>>;
 
-/// Propozycje spoza opublikowanego standardu i elementy, których silnik nie ma.
+/// Proposals outside of the published standard and things that the engine does not have.
 const SKIP: &[&str] = &[
     "Temporal",
     "ShadowRealm",
@@ -40,7 +39,6 @@ const SKIP: &[&str] = &[
     "error-stack-accessor",
     "Iterator.prototype.join",
     "regexp-buffer-boundaries",
-    "legacy-regexp",
     "tail-call-optimization",
     "Atomics.waitAsync",
     "IsHTMLDDA",
@@ -56,7 +54,7 @@ struct Meta {
     includes: Vec<String>,
     flags: Vec<String>,
     features: Vec<String>,
-    /// Faza i typ oczekiwanego błędu.
+    /// Phase and type of the expected error.
     negative: Option<(String, String)>,
 }
 fn meta(src: &str) -> Meta {
@@ -97,7 +95,7 @@ fn meta(src: &str) -> Meta {
     m
 }
 
-/// Czyta tylko katalogi `test` i `harness`.
+/// Reads only the directories `test` and `harness`.
 fn wanted(p: &str) -> bool {
     p.starts_with("harness/") || p.starts_with("test/")
 }
@@ -167,7 +165,7 @@ fn resolve(base: &str, spec: &str) -> String {
     }
     parts.join("/")
 }
-/// Wczytuje moduł z całym grafem zależności.
+/// Loads a module with its whole graph of dependencies.
 fn load(vm: &mut Vm, h: &Rc<Host>, path: &str, kind: &str) -> Result<ModuleId, Throw> {
     let key = format!("{kind}:{path}");
     if let Some(m) = h.modules.borrow().get(&key) {
@@ -197,7 +195,7 @@ fn load(vm: &mut Vm, h: &Rc<Host>, path: &str, kind: &str) -> Result<ModuleId, T
     Ok(m)
 }
 
-/// Obiekt `$262`, którego wymagają testy.
+/// The object `$262` that the tests need.
 fn install(vm: &mut Vm, realm: RealmId, out: &Rc<RefCell<Vec<String>>>) -> ObjId {
     let g = vm.global();
     let o = vm.object();
@@ -233,7 +231,7 @@ fn install(vm: &mut Vm, realm: RealmId, out: &Rc<RefCell<Vec<String>>>) -> ObjId
     o
 }
 
-/// Uruchamia test w jednym trybie. `Err` niesie powód niepowodzenia.
+/// Runs a test in one mode. `Err` carries the reason of a failure.
 fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt: &Opt) -> Result<(), String> {
     let flag = |f: &str| m.flags.iter().any(|x| x == f);
     let mut vm = Vm::new();
@@ -295,7 +293,7 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
         && let Some(p) = p.obj(&vm)
         && let Some(Err(e)) = vm.promise_result(p)
     {
-        // Błąd składni zależności wychodzi przed uruchomieniem.
+        // A syntax error in a dependency comes out before running.
         r = Err(Throw::new(e));
     }
     match (&m.negative, r) {
@@ -368,7 +366,7 @@ fn main() {
     list.sort();
     let list: Vec<_> = list.into_iter().skip(part.0).step_by(part.1).collect();
 
-    // Panika to błąd silnika, więc tylko zapisujemy jej treść.
+    // A panic is a bug of the engine, so we only write down what it says.
     thread_local!(static PANIC: RefCell<String> = const { RefCell::new(String::new()) });
     std::panic::set_hook(Box::new(|i| PANIC.with(|p| *p.borrow_mut() = i.to_string().replace('\n', " "))));
     let next = AtomicUsize::new(0);

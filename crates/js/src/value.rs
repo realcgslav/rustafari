@@ -1,9 +1,8 @@
-//! Wartość JavaScriptu w 64 bitach.
+//! A JavaScript value in 64 bits.
 //!
-//! Liczby zmiennoprzecinkowe leżą wprost, a pozostałe typy w nieużywanej
-//! przestrzeni NaN. Obiekty, napisy, symbole i BigInt to 32-bitowe numery miejsc
-//! w stercie, więc wartość jest `Copy` i nie zawiera żadnego wskaźnika.
-//! Nieaktualny numer może wskazać inny obiekt, ale nigdy cudzą pamięć.
+//! Floating-point numbers are stored as they are, the other types in the unused space of NaN. Objects, strings,
+//! symbols and BigInts are 32-bit numbers of places in the heap, so a value is `Copy` and holds no pointer.
+//! A stale number may point at another object, but never at foreign memory.
 
 use std::fmt;
 
@@ -11,18 +10,19 @@ use std::fmt;
 pub struct Value(u64);
 
 const SHIFT: u32 = 48;
-const INT: u64 = 0xFFF9;
-const SPECIAL: u64 = 0xFFFA;
-const STR: u64 = 0xFFFB;
-const SYM: u64 = 0xFFFC;
-const BIG: u64 = 0xFFFD;
-const OBJ: u64 = 0xFFFE;
-const ACC: u64 = 0xFFFF;
+const SPECIAL: u64 = 0xFFF9;
+const STR: u64 = 0xFFFA;
+const SYM: u64 = 0xFFFB;
+const BIG: u64 = 0xFFFC;
+const OBJ: u64 = 0xFFFD;
+const ACC: u64 = 0xFFFE;
+/// All ones, so one comparison recognises an integer and `a & b` two of them.
+const INT: u64 = 0xFFFF;
 
-/// Numer obiektu w stercie.
+/// The number of an object in the heap.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct ObjId(pub u32);
-/// Numer napisu w stercie.
+/// The number of a string in the heap.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct StrId(pub u32);
 
@@ -41,8 +41,7 @@ impl Value {
     pub const NULL: Value = Value(SPECIAL << SHIFT | 1);
     pub const FALSE: Value = Value(SPECIAL << SHIFT | 2);
     pub const TRUE: Value = Value(SPECIAL << SHIFT | 3);
-    /// Brak wartości: dziura w tablicy albo zmienna przed inicjalizacją.
-    /// Nigdy nie wycieka do kodu strony.
+    /// No value: a hole in an array or a variable before initialisation. Never leaks to the code of a page.
     pub const EMPTY: Value = Value(SPECIAL << SHIFT | 4);
     pub const ZERO: Value = Value(INT << SHIFT);
 
@@ -50,7 +49,7 @@ impl Value {
     pub const fn int(i: i32) -> Value {
         Value(INT << SHIFT | i as u32 as u64)
     }
-    /// Liczba w najtańszej postaci: całkowite z zakresu i32 jako `int`.
+    /// A number in the cheapest form: integers in the range of i32 as `int`.
     #[inline(always)]
     pub fn num(f: f64) -> Value {
         let i = f as i32;
@@ -59,10 +58,15 @@ impl Value {
         }
         Value::double(f)
     }
+    /// The result of arithmetic on values. Unlike `num` it leaves whole numbers as floating point. A NaN needs no
+    /// care: the processor only passes on the harmless one it got or makes its own, which is harmless too.
+    #[inline(always)]
+    pub(crate) fn float(f: f64) -> Value {
+        Value(f.to_bits())
+    }
     #[inline(always)]
     fn double(f: f64) -> Value {
-        // Każdy NaN zapisujemy tak samo: obcy ładunek (np. z tablicy typowanej)
-        // mógłby udawać inny typ.
+        // Every NaN is written the same way: a foreign payload (say from a typed array) could pass for another type.
         if f.is_nan() { Value(0x7FF8 << SHIFT) } else { Value(f.to_bits()) }
     }
     #[inline(always)]
@@ -86,11 +90,15 @@ impl Value {
     pub(crate) const fn big(b: u32) -> Value {
         Value(BIG << SHIFT | b as u64)
     }
-    /// Para getter/setter trzymana w polu obiektu (numer obiektu `Kind::Accessor`).
+    /// A pair of getter/setter held in a field of an object (the number of an object `Kind::Accessor`).
     pub(crate) const fn accessor(o: ObjId) -> Value {
         Value(ACC << SHIFT | o.0 as u64)
     }
 
+    /// The bits must come from `bits` or be zero.
+    pub(crate) fn from_bits(x: u64) -> Value {
+        Value(x)
+    }
     pub(crate) fn bits(self) -> u64 {
         self.0
     }
@@ -100,15 +108,16 @@ impl Value {
     }
     #[inline(always)]
     pub fn is_double(self) -> bool {
-        self.0 < INT << SHIFT
+        self.0 < SPECIAL << SHIFT
     }
     #[inline(always)]
     pub fn is_int(self) -> bool {
-        self.tag() == INT
+        self.0 >= INT << SHIFT
     }
     #[inline(always)]
     pub fn is_number(self) -> bool {
-        self.0 < SPECIAL << SHIFT
+        // Integers wrap around to zero.
+        self.0.wrapping_add(1 << SHIFT) < STR << SHIFT
     }
     #[inline(always)]
     pub fn is_object(self) -> bool {
@@ -152,7 +161,17 @@ impl Value {
     pub fn as_int(self) -> Option<i32> {
         if self.is_int() { Some(self.0 as i32) } else { None }
     }
-    /// Wartość liczbowa bez konwersji innych typów.
+    /// Two integers at once, which is the most common operand pair.
+    #[inline(always)]
+    pub(crate) fn ints(self, o: Value) -> Option<(i32, i32)> {
+        if Value(self.0 & o.0).is_int() { Some((self.0 as i32, o.0 as i32)) } else { None }
+    }
+    /// Two numbers of any kind.
+    #[inline(always)]
+    pub(crate) fn nums(self, o: Value) -> Option<(f64, f64)> {
+        Some((self.as_num()?, o.as_num()?))
+    }
+    /// The numeric value without converting other types.
     #[inline(always)]
     pub fn as_num(self) -> Option<f64> {
         if self.is_int() {
@@ -180,7 +199,7 @@ impl Value {
     pub(crate) fn as_accessor(self) -> Option<ObjId> {
         self.is_accessor().then_some(ObjId(self.0 as u32))
     }
-    /// Dziura widziana przez kod strony to `undefined`.
+    /// A hole seen by the code of a page is `undefined`.
     #[inline(always)]
     pub(crate) fn or_undefined(self) -> Value {
         if self.is_empty() { Value::UNDEFINED } else { self }
@@ -230,8 +249,8 @@ impl fmt::Debug for Value {
     }
 }
 
-/// Klucz właściwości: indeks (bit 31), napis z tablicy unikatów albo symbol.
-/// Napisy i symbole mają wspólną przestrzeń numerów, więc porównanie to jedno `==`.
+/// A property key: an index (bit 31), a string from the table of unique ones, or a symbol. Strings and symbols share
+/// one space of numbers, so comparing is a single `==`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PropKey(pub(crate) u32);
 
@@ -239,7 +258,7 @@ const INDEX_BIT: u32 = 1 << 31;
 
 impl PropKey {
     pub(crate) const NONE: PropKey = PropKey(INDEX_BIT - 1);
-    /// Indeks tablicy. Większe od 2^31-1 są zwykłymi napisami.
+    /// The index of an array. Greater than 2^31-1 are ordinary strings.
     #[inline(always)]
     pub fn index(i: u32) -> PropKey {
         debug_assert!(i < INDEX_BIT);

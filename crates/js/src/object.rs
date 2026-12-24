@@ -1,7 +1,7 @@
-//! Obiekty: wspólny nagłówek z polami i dane zależne od rodzaju.
+//! Objects: a common header with fields, and data that depend on the kind.
 
 use crate::code::{Code, Script, Template};
-use crate::heap::{Entry, Heap, Marker, NONE};
+use crate::heap::{Arena, Entry, Heap, Marker, NONE};
 use crate::interp::{Args, Vm};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::any::Any;
@@ -11,32 +11,122 @@ use std::rc::Rc;
 pub struct Obj {
     pub shape: u32,
     pub flags: u8,
-    pub slots: Vec<Value>,
+    pub slots: Slots,
     pub kind: Kind,
+}
+
+/// Values of the fields. One or two of them, the most common numbers, live in the object itself. That takes no more
+/// room than the vector would, and saves an allocation.
+#[derive(Clone)]
+pub enum Slots {
+    None,
+    One([Value; 1]),
+    Two([Value; 2]),
+    Many(Vec<Value>),
+}
+const _: () = assert!(size_of::<Slots>() == size_of::<Vec<Value>>() && size_of::<Obj>() == 64);
+
+impl From<Vec<Value>> for Slots {
+    fn from(v: Vec<Value>) -> Slots {
+        match v[..] {
+            [] => Slots::None,
+            [a] => Slots::One([a]),
+            [a, b] => Slots::Two([a, b]),
+            _ => Slots::Many(v),
+        }
+    }
+}
+impl From<[Value; 2]> for Slots {
+    fn from(v: [Value; 2]) -> Slots {
+        Slots::Two(v)
+    }
+}
+impl Slots {
+    pub fn heap_bytes(&self) -> usize {
+        if let Slots::Many(v) = self { v.capacity() * 8 } else { 0 }
+    }
+    /// `n` places for variables, the first `undef` of them undefined and the others not initialised yet.
+    #[inline]
+    pub fn vars(n: usize, undef: usize) -> Slots {
+        let v = |i| if i < undef { Value::UNDEFINED } else { Value::EMPTY };
+        match n {
+            0 => Slots::None,
+            1 => Slots::One([v(0)]),
+            2 => Slots::Two([v(0), v(1)]),
+            _ => Slots::Many((0..n).map(v).collect()),
+        }
+    }
+    #[inline]
+    pub fn push(&mut self, v: Value) {
+        *self = match self {
+            Slots::Many(x) => return x.push(v),
+            Slots::None => Slots::One([v]),
+            Slots::One([a]) => Slots::Two([*a, v]),
+            Slots::Two([a, b]) => {
+                let mut x = Vec::with_capacity(4);
+                x.extend([*a, *b, v]);
+                Slots::Many(x)
+            }
+        }
+    }
+}
+impl From<&[Value]> for Slots {
+    #[inline]
+    fn from(v: &[Value]) -> Slots {
+        match *v {
+            [] => Slots::None,
+            [a] => Slots::One([a]),
+            [a, b] => Slots::Two([a, b]),
+            _ => Slots::Many(v.to_vec()),
+        }
+    }
+}
+impl std::ops::Deref for Slots {
+    type Target = [Value];
+    #[inline(always)]
+    fn deref(&self) -> &[Value] {
+        match self {
+            Slots::Many(v) => v,
+            Slots::Two(v) => v,
+            Slots::One(v) => v,
+            Slots::None => &[],
+        }
+    }
+}
+impl std::ops::DerefMut for Slots {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [Value] {
+        match self {
+            Slots::Many(v) => v,
+            Slots::Two(v) => v,
+            Slots::One(v) => v,
+            Slots::None => &mut [],
+        }
+    }
 }
 
 impl Obj {
     pub const EXTENSIBLE: u8 = 1;
-    /// Jest prototypem innego obiektu, więc zmiana jego pól unieważnia pamięci podręczne.
+    /// It is a prototype of another object, so a change of its fields makes caches invalid.
     pub const IS_PROTO: u8 = 2;
-    /// Funkcja, której `length`, `name` i `prototype` jeszcze nie powstały.
+    /// A function whose `length`, `name` and `prototype` were not created yet.
     pub const LAZY: u8 = 4;
-    /// Tablica z zablokowaną długością.
+    /// An array with a locked length.
     pub const LEN_RO: u8 = 8;
-    /// Obiekt globalny. Gospodarz tworzy jego właściwości dopiero na żądanie.
+    /// The global object. The host creates its properties only on demand.
     pub const GLOBAL: u8 = 16;
 }
 
 impl Entry for Obj {
     fn dead() -> Self {
-        Obj { shape: 0, flags: 0, slots: Vec::new(), kind: Kind::Ordinary }
+        Obj { shape: 0, flags: 0, slots: Slots::None, kind: Kind::Ordinary }
     }
 }
 
 pub type NativeFn = fn(&mut Vm, Args) -> Result<Value, Throw>;
 
-/// Wyjątek w drodze do najbliższego `catch`. `EMPTY` oznacza przerwanie skryptu,
-/// którego kod strony nie może przechwycić.
+/// An exception on its way to the nearest `catch`. `EMPTY` means an interruption of the script, which the code of a
+/// page can't catch.
 #[derive(Clone, Copy, Debug)]
 pub struct Throw(pub(crate) Value);
 
@@ -44,15 +134,15 @@ pub type JsResult<T = Value> = Result<T, Throw>;
 
 pub enum Kind {
     Ordinary,
-    /// Tablica zwarta: `EMPTY` to dziura, długość to długość wektora.
+    /// A dense array: `EMPTY` is a hole, the length is the length of the vector.
     Array(Vec<Value>),
-    /// Tablica rzadka: elementy są zwykłymi właściwościami o kluczach liczbowych.
+    /// A sparse array: elements are ordinary properties with numbers as keys.
     SlowArray(u32),
     Function(Closure),
     Native(Native),
-    /// Funkcja natywna z przechwyconymi wartościami.
+    /// A native function with captured values.
     NativeWith(Box<NativeWith>),
-    /// Funkcja gospodarza jako domknięcie Rusta.
+    /// A function of the host as a Rust closure.
     HostFn(Box<HostFn>),
     Bound(Box<Bound>),
     Proxy(Box<ProxyData>),
@@ -62,7 +152,7 @@ pub enum Kind {
     RegExp(Box<RegExpData>),
     Map(Box<Table>),
     Set(Box<Table>),
-    /// Mapa słaba albo, gdy `Table::is_set`, zbiór słaby.
+    /// A weak map or, with `Table::is_set`, a weak set.
     WeakMap(Box<Table>),
     WeakRef(Value),
     Registry(Box<Registry>),
@@ -77,12 +167,12 @@ pub enum Kind {
     ForIn(Box<ForInState>),
     ImportCell { env: u32, slot: u16 },
     Accessor(Value, Value),
-    /// Środowisko `eval`: obiekt niewidoczny dla kodu.
+    /// The environment of `eval`: an object that code does not see.
     VarObj,
     RawJson,
     Host(Box<HostData>),
-    /// Rzecz gospodarza opisana rodzajem i numerem, np. węzeł DOM. Nic nie alokuje.
-    /// Górne bity rodzaju to numer realmu.
+    /// A thing of the host described with a kind and a number, such as a DOM node. It allocates nothing. The upper
+    /// bits of the kind are the number of the realm.
     Foreign(u32, u32),
     Intl(Box<crate::builtins::intl::IntlData>),
     DisposeStack(DisposeStack),
@@ -92,7 +182,7 @@ pub struct Closure {
     pub tpl: Rc<Template>,
     pub env: u32,
     pub home: ObjId,
-    /// Funkcja inicjalizująca pola klasy.
+    /// A function that initialises the fields of a class.
     pub fields: ObjId,
     pub realm: u16,
 }
@@ -106,13 +196,13 @@ pub struct Native {
     /// Przedrostek nazwy: 0 brak, 1 `get`, 2 `set`.
     pub prefix: u8,
     pub realm: u16,
-    /// Funkcja gospodarza: działa w realmie obiektu, na którym ją wywołano.
+    /// A function of the host: works in the realm of the object that it was called on.
     pub host: bool,
 }
 
 pub struct NativeWith {
     pub n: Native,
-    pub data: Vec<Value>,
+    pub data: Slots,
 }
 
 pub type HostCall = dyn Fn(&mut Vm, Args) -> JsResult;
@@ -128,7 +218,7 @@ pub struct Bound {
 }
 
 pub struct ProxyData {
-    /// Brak po `revoke()`.
+    /// None after `revoke()`.
     pub target: ObjId,
     pub handler: ObjId,
     pub callable: bool,
@@ -146,7 +236,7 @@ pub struct RegExpData {
     pub source: StrId,
     pub flags: u16,
     pub prog: Rc<crate::regexp::Program>,
-    /// Utworzony bezpośrednio przez `%RegExp%`, a nie klasę pochodną.
+    /// Created directly by `%RegExp%`, not by a derived class.
     pub plain: bool,
     pub realm: u16,
 }
@@ -165,10 +255,10 @@ pub struct Cell {
 
 pub struct ArgsData {
     pub elems: Vec<Value>,
-    /// Powiązanie z parametrami: środowisko i pole dla każdego indeksu.
+    /// The tie to parameters: the environment and the field for each index.
     pub env: u32,
     pub slots: Vec<u16>,
-    /// Atrybuty elementów; puste, dopóki wszystkie są zwykłe.
+    /// Attributes of elements; empty as long as all are ordinary.
     pub attrs: Vec<u8>,
 }
 impl ArgsData {
@@ -183,8 +273,8 @@ pub enum PState {
     Fulfilled,
     Rejected,
 }
-/// Obietnica i funkcje, które ją rozstrzygają. `resolve` równe `EMPTY` oznacza
-/// zwykłą obietnicę, którą silnik rozstrzyga bezpośrednio.
+/// A promise and the functions that settle it. `resolve` equal to `EMPTY` means an ordinary promise, which the engine
+/// settles directly.
 #[derive(Clone, Copy)]
 pub struct Cap {
     pub promise: Value,
@@ -194,7 +284,7 @@ pub struct Cap {
 #[derive(Clone, Copy)]
 pub enum Reaction {
     Then { ok: Value, err: Value, cap: Option<Cap> },
-    /// Wznawia funkcję czekającą na `await`.
+    /// Resumes a function that waits at `await`.
     Await(ObjId),
 }
 pub struct PromiseData {
@@ -209,7 +299,7 @@ pub enum GenState {
     Start,
     Suspended,
     Running,
-    /// Generator asynchroniczny czeka na wartość `return()` po zakończeniu.
+    /// An async generator waits for the value of `return()` after its end.
     Draining,
     Done,
 }
@@ -219,7 +309,7 @@ pub enum GenKind {
     AsyncFn,
     AsyncGen,
 }
-/// Wstrzymana ramka funkcji.
+/// A suspended frame of a function.
 pub struct GenData {
     pub kind: GenKind,
     pub state: GenState,
@@ -232,7 +322,7 @@ pub struct GenData {
     pub new_target: Value,
     /// Funkcja, `this` i rejestry.
     pub window: Vec<Value>,
-    /// Obietnica wyniku funkcji asynchronicznej.
+    /// The promise of the result of an async function.
     pub promise: Value,
     pub queue: VecDeque<GenRequest>,
 }
@@ -242,7 +332,7 @@ pub struct GenRequest {
     pub value: Value,
     pub cap: Cap,
 }
-/// Sposób wznowienia generatora.
+/// The way of resuming a generator.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Next,
@@ -251,18 +341,18 @@ pub enum Mode {
 }
 
 pub enum IterState {
-    /// `kind`: 0 klucze, 1 wartości, 2 pary.
+    /// `kind`: 0 keys, 1 values, 2 pairs.
     Array { target: Value, pos: f64, kind: u8 },
     Map { map: ObjId, seq: u32, kind: u8 },
     Set { set: ObjId, seq: u32, kind: u8 },
     Str { s: StrId, pos: u32 },
     RegExp { rx: ObjId, s: StrId, global: bool, unicode: bool },
     Helper(Helper),
-    /// Opakowanie z `Iterator.from`.
+    /// The wrapper from `Iterator.from`.
     Wrap { it: Value, next: Value },
     /// Iterator synchroniczny widziany jako asynchroniczny.
     FromSync { it: Value, next: Value },
-    /// Skończony; numer rodzaju, do którego należał.
+    /// Finished; the number of the kind that it belonged to.
     Done(u8),
 }
 
@@ -277,7 +367,7 @@ pub enum HelperKind {
     Zip,
     ZipKeyed,
     Chunks,
-    /// Okna przesuwne; `mode` 1 oddaje też niepełne.
+    /// Sliding windows; `mode` 1 gives incomplete ones too.
     Windows,
 }
 pub struct Helper {
@@ -286,9 +376,9 @@ pub struct Helper {
     pub next: Value,
     pub func: Value,
     pub count: f64,
-    /// Bieżący iterator wewnętrzny (`flatMap`, `concat`).
+    /// The current inner iterator (`flatMap`, `concat`).
     pub inner: Option<(Value, Value)>,
-    /// Dane `concat` i `zip`: iteratory, metody, wypełnienia i klucze.
+    /// Data of `concat` and `zip`: iterators, methods, paddings and keys.
     pub list: Vec<Value>,
     pub list2: Vec<Value>,
     pub pads: Vec<Value>,
@@ -340,7 +430,7 @@ pub struct TypedData {
     pub buf: ObjId,
     pub elem: Elem,
     pub offset: usize,
-    /// Długość w elementach; brak oznacza śledzenie długości bufora.
+    /// The length in elements; none means following the length of the buffer.
     pub len: Option<usize>,
 }
 
@@ -348,53 +438,51 @@ pub struct ForInState {
     pub obj: ObjId,
     pub keys: Vec<PropKey>,
     pub pos: usize,
-    /// Klucze już odwiedzone lub przesłonięte.
+    /// Keys already visited or hidden.
     pub seen: Option<Box<crate::heap::FxMap<PropKey, ()>>>,
-    /// Zwykły obiekt bez zmian od początku: klucze nie wymagają sprawdzania.
+    /// An ordinary object unchanged since the beginning: keys need no checking.
     pub shape: u32,
 }
 
-/// `DisposableStack`: tablica zasobów jak w `using`, po zwolnieniu undefined.
+/// `DisposableStack`: an array of resources as in `using`, undefined after releasing.
 #[derive(Clone, Copy)]
 pub struct DisposeStack {
     pub is_async: bool,
     pub list: Value,
 }
 
-/// Obiekt gospodarza: dane Rusta i zachowanie wspólne dla klasy.
+/// A host object: Rust data and behaviour common for the class.
 pub struct HostData {
     pub class: Rc<dyn HostClass>,
     pub data: Box<dyn Any>,
-    /// Realm, w którym obiekt powstał. Tylko tam numery w `data` coś znaczą.
+    /// The realm in which the object was made. Only there do the numbers in `data` mean anything.
     pub realm: u16,
 }
 
-/// Zachowanie obiektów gospodarza, których nie da się opisać zwykłymi
-/// właściwościami: dostęp przez nazwę lub indeks (`NodeList`, `dataset`).
-/// Domyślne metody oznaczają obiekt bez takiego dostępu.
+/// Behaviour of host objects that can't be described with ordinary properties: access by name or index (`NodeList`,
+/// `dataset`). The default methods mean an object without such access.
 ///
-/// Klucz przychodzi jako [`PropKey`]: [`PropKey::as_index`] daje indeks, a
-/// [`Vm::key_text`] tekst nazwy.
+/// The key comes as a [`PropKey`]: [`PropKey::as_index`] gives an index, and [`Vm::key_text`] the text of a name.
 #[allow(unused_variables)]
 pub trait HostClass {
-    /// Czy obiekt w ogóle ma dostęp przez nazwę lub indeks. Gdy nie, silnik nie
-    /// pyta o pozostałe metody i może używać pamięci podręcznych.
+    /// Whether the object has access by name or index at all. When not, the engine does not ask for the other methods
+    /// and can use caches.
     fn exotic(&self) -> bool {
         false
     }
-    /// Czy nazwy obiektu przesłaniają właściwości z prototypu (jak w `dataset`).
+    /// Whether names of the object hide properties of the prototype (as in `dataset`).
     fn overrides(&self) -> bool {
         false
     }
-    /// Wartość pod nazwą lub indeksem albo `None`, gdy jej nie ma.
+    /// The value under a name or an index, or `None` when there is none.
     fn get(&self, vm: &mut Vm, this: ObjId, key: PropKey) -> JsResult<Option<Value>> {
         Ok(None)
     }
-    /// Zapis; `false` oznacza, że obiekt go nie obsługuje i ma powstać zwykła właściwość.
+    /// Writing; `false` means that the object does not handle it and an ordinary property should be created.
     fn set(&self, vm: &mut Vm, this: ObjId, key: PropKey, value: Value) -> JsResult<bool> {
         Ok(false)
     }
-    /// Usunięcie; `None` oznacza, że obiekt nie ma takiej nazwy.
+    /// Deleting; `None` means that the object has no such name.
     fn delete(&self, vm: &mut Vm, this: ObjId, key: PropKey) -> JsResult<Option<bool>> {
         Ok(None)
     }
@@ -402,26 +490,27 @@ pub trait HostClass {
     fn keys(&self, vm: &mut Vm, this: ObjId) -> JsResult<Vec<PropKey>> {
         Ok(Vec::new())
     }
-    /// Czy nazwy (nie indeksy) pokazują się w `for-in` i `Object.keys`.
+    /// Whether names (not indices) show up in `for-in` and `Object.keys`.
     fn names_enumerable(&self) -> bool {
         true
     }
-    /// Czy zapis nazwy obsługuje [`HostClass::set`]; inaczej jest tylko do odczytu.
+    /// Whether [`HostClass::set`] handles writing of the name; otherwise it is read-only.
     fn writable(&self) -> bool {
         false
     }
-    /// Pokazuje odśmiecaczowi wartości JS trzymane w danych obiektu.
+    /// Shows the collector the JS values held in the data of the object.
     fn trace(&self, data: &dyn Any, m: &mut Marker) {}
 }
 
-/// Gospodarz, który sam wie, że niektóre obiekty trzymają przy życiu inne, np. węzły jednego drzewa.
+/// A host that knows by itself that some objects keep others alive, such as nodes of one tree.
 #[allow(unused_variables)]
 pub trait Embedder {
-    /// Zaznacza to, co wynika z już zaznaczonych obiektów. `true`, gdy coś przybyło; wtedy silnik zapyta ponownie.
+    /// Marks what follows from the objects already marked. `true` when there was something new; the engine will then
+    /// ask again.
     fn trace(&self, m: &mut Marker) -> bool;
-    /// Koniec odśmiecania. `live` mówi, które obiekty przeżyły; numery pozostałych dostaną nowe obiekty.
+    /// The end of a collection. `live` tells which objects survived; numbers of the others will go to new objects.
     fn swept(&self, live: &dyn Fn(ObjId) -> bool);
-    /// Właściwość, której nie ma ani obiekt [`Vm::new_foreign`], ani jego prototypy, np. `document.nazwaFormularza`.
+    /// A property that neither an object [`Vm::new_foreign`] nor its prototypes have, such as `document.nameOfForm`.
     fn missing(&self, vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Value> {
         None
     }
@@ -429,8 +518,8 @@ pub trait Embedder {
 
 // ----- mapy i zbiory -----
 
-/// Tablica mieszająca z kolejnością dodawania. Iterator pamięta numer kolejny
-/// wpisu, więc przeżywa usuwanie i zagęszczanie.
+/// A hash table with the order of adding. An iterator remembers the serial number of an entry, so it survives removing
+/// and making the table dense.
 #[derive(Default)]
 pub struct Table {
     list: Vec<TEntry>,
@@ -445,9 +534,11 @@ struct TEntry {
     seq: u32,
 }
 
-fn hash_value(h: &Heap, k: Value) -> usize {
+/// The hash and equality of a BigInt key need its value.
+type Bigs = Arena<crate::bigint::BigInt>;
+fn hash_value(h: &Bigs, k: Value) -> usize {
     let bits = match k.as_big() {
-        Some(b) => h.bigs[b].to_u64_wrap(),
+        Some(b) => h[b].to_u64_wrap(),
         None => k.bits(),
     };
     let x = bits.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -455,21 +546,23 @@ fn hash_value(h: &Heap, k: Value) -> usize {
 }
 
 impl Table {
-    /// Klucz w postaci, w której równość to równość bitów (oprócz BigInt).
+    /// The key in a form in which equal means the same bits (except for BigInt).
     pub fn normalize(h: &mut Heap, k: Value) -> Value {
         if let Some(s) = k.as_str() {
             return Value::str(h.atom_of(s));
         }
         match k.as_num() {
             Some(0.0) => Value::ZERO,
+            // Arithmetic leaves whole numbers as floating point.
+            Some(f) if !k.is_int() => Value::num(f),
             _ => k,
         }
     }
-    fn same(h: &Heap, a: Value, b: Value) -> bool {
+    fn same(h: &Bigs, a: Value, b: Value) -> bool {
         a == b
-            || matches!((a.as_big(), b.as_big()), (Some(x), Some(y)) if h.bigs[x].cmp(&h.bigs[y]).is_eq())
+            || matches!((a.as_big(), b.as_big()), (Some(x), Some(y)) if h[x].cmp(&h[y]).is_eq())
     }
-    fn find(&self, h: &Heap, k: Value) -> Option<usize> {
+    fn find(&self, h: &Bigs, k: Value) -> Option<usize> {
         if self.index.is_empty() {
             return self.list.iter().position(|e| Self::same(h, e.key, k));
         }
@@ -489,11 +582,11 @@ impl Table {
     pub fn len(&self) -> usize {
         self.live as usize
     }
-    pub fn get(&self, h: &Heap, k: Value) -> Option<Value> {
+    pub fn get(&self, h: &Bigs, k: Value) -> Option<Value> {
         self.find(h, k).map(|i| self.list[i].val)
     }
-    /// Klucz musi być znormalizowany.
-    pub fn set(&mut self, h: &Heap, k: Value, v: Value) {
+    /// The key has to be normalised.
+    pub fn set(&mut self, h: &Bigs, k: Value, v: Value) {
         if let Some(i) = self.find(h, k) {
             self.list[i].val = v;
             return;
@@ -510,7 +603,7 @@ impl Table {
             self.link(h, self.list.len() - 1);
         }
     }
-    fn link(&mut self, h: &Heap, e: usize) {
+    fn link(&mut self, h: &Bigs, e: usize) {
         let mask = self.index.len() - 1;
         let mut i = hash_value(h, self.list[e].key) & mask;
         while self.index[i] != NONE {
@@ -518,30 +611,30 @@ impl Table {
         }
         self.index[i] = e as u32;
     }
-    fn reindex(&mut self, h: &Heap) {
+    fn reindex(&mut self, h: &Bigs) {
         self.index.clear();
         if self.list.len() <= 8 {
             return;
         }
         self.index.resize((self.list.len() * 2).next_power_of_two(), NONE);
         for e in 0..self.list.len() {
-            // Usunięte wpisy zostają na liście, ale nie w indeksie.
+            // Removed entries stay on the list, but not in the index.
             if !self.list[e].key.is_empty() {
                 self.link(h, e);
             }
         }
     }
-    fn compact(&mut self, h: &Heap) {
+    fn compact(&mut self, h: &Bigs) {
         self.list.retain(|e| !e.key.is_empty());
         if self.list.capacity() > self.list.len() * 4 {
             self.list.shrink_to(self.list.len() * 2);
         }
         self.reindex(h);
     }
-    pub fn remove(&mut self, h: &Heap, k: Value) -> bool {
+    pub fn remove(&mut self, h: &Bigs, k: Value) -> bool {
         let Some(i) = self.find(h, k) else { return false };
         if !self.index.is_empty() {
-            // Usuwanie z przesunięciem następnych, bez nagrobków.
+            // Removing with a shift of the following ones, without tombstones.
             let mask = self.index.len() - 1;
             let mut hole = hash_value(h, k) & mask;
             while self.index[hole] != i as u32 {
@@ -575,9 +668,9 @@ impl Table {
         self.index = Vec::new();
         self.live = 0;
     }
-    /// Pierwszy żywy wpis o numerze co najmniej `seq`: klucz, wartość, następny numer.
+    /// The first live entry with a number of at least `seq`: key, value, next number.
     pub fn next(&self, seq: u32) -> Option<(Value, Value, u32)> {
-        // Bez usuwania numer minus pierwszy numer to wprost pozycja na liście.
+        // Without removals the number minus the first number is simply the position on the list.
         let first = self.list.first()?.seq;
         let guess = seq.saturating_sub(first) as usize;
         let i = match self.list.get(guess) {
@@ -594,7 +687,7 @@ impl Table {
     }
 }
 
-// ----- odśmiecanie -----
+// ----- garbage collection -----
 
 impl Kind {
     pub fn heap_bytes(&self) -> usize {
@@ -608,14 +701,14 @@ impl Kind {
             Kind::Iter(_) => size_of::<IterState>(),
             Kind::Error(t) => t.capacity() * size_of::<TraceFrame>(),
             Kind::ForIn(f) => f.keys.capacity() * 4 + size_of::<ForInState>(),
-            Kind::NativeWith(n) => n.data.capacity() * 8 + size_of::<NativeWith>(),
+            Kind::NativeWith(n) => n.data.heap_bytes() + size_of::<NativeWith>(),
             Kind::Typed(_) | Kind::DataView(_) => size_of::<TypedData>(),
             Kind::RegExp(_) => size_of::<RegExpData>(),
             Kind::Bound(b) => b.args.capacity() * 8 + size_of::<Bound>(),
             _ => 0,
         }
     }
-    /// Realm, bez którego obiekt nie działa.
+    /// The realm without which the object does not work.
     fn realm(&self) -> Option<u16> {
         Some(match self {
             Kind::Function(c) => c.realm,

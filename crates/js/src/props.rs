@@ -1,5 +1,5 @@
-//! Właściwości obiektów: odczyt, zapis, definiowanie, usuwanie i wyliczanie,
-//! razem z zachowaniem szczególnych rodzajów obiektów.
+//! Properties of objects: reading, writing, defining, deleting and listing, together with the behaviour of special
+//! kinds of objects.
 
 use crate::atoms;
 use crate::builtins::I;
@@ -9,13 +9,13 @@ use crate::interp::{Vm, is_ctor_kind, is_fn_prop};
 use crate::object::*;
 use crate::value::{ObjId, PropKey, Value};
 
-/// Opis zmiany właściwości, jak argument `Object.defineProperty`.
+/// A description of a change of a property, like the argument of `Object.defineProperty`.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Desc {
     pub value: Option<Value>,
     pub get: Option<Value>,
     pub set: Option<Value>,
-    /// Wartości atrybutów i maska tych, które podano.
+    /// Values of the attributes and a mask of those that were given.
     pub flags: u8,
     pub mask: u8,
 }
@@ -31,29 +31,29 @@ impl Desc {
     }
 }
 
-/// Gdzie leży znaleziona właściwość.
+/// Where the found property lies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Loc {
     Slot(u32),
     Elem(u32),
-    /// Wartość wyliczana (długość tablicy, znak napisu, element tablicy typowanej).
+    /// A computed value (length of an array, a character of a string, an element of a typed array).
     Virtual,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Own {
-    /// Przy `flags & ACC` numer obiektu z parą funkcji.
+    /// With `flags & ACC` the number of the object with the pair of functions.
     pub v: Value,
     pub flags: u8,
     pub loc: Loc,
 }
 
-/// Do takiej długości `new Array(n)` jest zwarta.
+/// Up to this length `new Array(n)` is dense.
 pub(crate) const DENSE_MAX: usize = 1 << 25;
-/// Największa dziura, jaką zapis poza końcem może zostawić w zwartej tablicy.
+/// The greatest hole that writing beyond the end can leave in a dense array.
 const MAX_GAP: usize = 1024;
 
 impl Vm {
-    /// Obiekty, o których właściwości trzeba pytać osobno.
+    /// Objects that have to be asked about properties separately.
     #[inline]
     pub(crate) fn is_exotic(&self, o: ObjId) -> bool {
         match &self.heap.objs[o.0].kind {
@@ -62,7 +62,7 @@ impl Vm {
             _ => false,
         }
     }
-    /// Wykonuje `f` w realmie, z którego pochodzi obiekt gospodarza.
+    /// Runs `f` in the realm where the host object comes from.
     fn at_home<T>(&mut self, o: ObjId, f: impl FnOnce(&mut Vm) -> T) -> T {
         let old = self.realm;
         self.realm = self.home_realm(o).unwrap_or(old);
@@ -74,7 +74,7 @@ impl Vm {
         self.heap.temp.push(v);
     }
 
-    /// Własna właściwość zwykłego obiektu, tablicy, napisu lub funkcji.
+    /// An own property of an ordinary object, array, string or function.
     pub(crate) fn own(&mut self, o: ObjId, key: PropKey) -> Option<Own> {
         let ob = &self.heap.objs[o.0];
         if let Some(i) = key.as_index() {
@@ -131,14 +131,14 @@ impl Vm {
         let (slot, flags) = self.heap.find(ob.shape, key)?;
         Some(Own { v: ob.slots[slot as usize], flags, loc: Loc::Slot(slot) })
     }
-    /// Element obiektu `arguments`, być może powiązany z parametrem.
+    /// An element of the object `arguments`, perhaps tied to a parameter.
     fn arg_value(&self, a: &ArgsData, i: usize) -> Value {
         match a.slots.get(i) {
             Some(&s) if s != u16::MAX => self.heap.envs[a.env].vars[s as usize],
             _ => a.elems[i],
         }
     }
-    /// Klucz tekstowy, który tablica typowana traktuje jak liczbę (np. `-0`, `1.5`).
+    /// A text key that a typed array treats as a number (such as `-0`, `1.5`).
     pub(crate) fn canonical_number(&self, key: PropKey) -> Option<f64> {
         let s = self.heap.peek(crate::value::StrId(key.as_atom()?));
         if s.is_empty() || self.heap.is_symbol_key(key) {
@@ -155,7 +155,7 @@ impl Vm {
         crate::number::to_js(f).view().eq(s).then_some(f)
     }
 
-    /// Własna właściwość dowolnego obiektu ([[GetOwnProperty]]).
+    /// An own property of any object ([[GetOwnProperty]]).
     pub(crate) fn get_own(&mut self, o: ObjId, key: PropKey) -> JsResult<Option<Own>> {
         match &self.heap.objs[o.0].kind {
             Kind::Proxy(_) => return self.proxy_get_own(o, key),
@@ -185,7 +185,7 @@ impl Vm {
             _ => {}
         }
         let found = self.own(o, key);
-        // Okno strony tworzy swoje właściwości dopiero wtedy, gdy ktoś o nie zapyta.
+        // The window of a page creates its properties only when somebody asks for them.
         if found.is_none()
             && self.heap.objs[o.0].flags & Obj::GLOBAL != 0
             && let Some(p) = self.heap.proto_of(o).some()
@@ -196,13 +196,13 @@ impl Vm {
         Ok(found)
     }
 
-    /// Odczyt właściwości obiektu, także z łańcucha prototypów.
+    /// Reading a property of an object, also from the prototype chain.
     pub fn get(&mut self, o: ObjId, key: PropKey) -> JsResult {
         let v = self.get_from(o, key, Value::obj(o))?;
         self.root(v);
         Ok(v)
     }
-    /// Odczyt, w którym gettery dostają `recv` jako `this`.
+    /// Reading in which getters get `recv` as `this`.
     pub(crate) fn get_from(&mut self, mut o: ObjId, key: PropKey, recv: Value) -> JsResult {
         loop {
             match &self.heap.objs[o.0].kind {
@@ -232,7 +232,7 @@ impl Vm {
             }
         }
     }
-    /// Wynik odczytu, który nic nie znalazł. Ostatnie słowo ma gospodarz.
+    /// The result of reading that found nothing. The host has the last word.
     pub(crate) fn absent(&mut self, recv: Value, key: PropKey) -> Value {
         let Some(o) = recv.as_obj() else { return Value::UNDEFINED };
         let Kind::Foreign(tag, _) = self.heap.objs[o.0].kind else { return Value::UNDEFINED };
@@ -266,7 +266,7 @@ impl Vm {
             return None;
         }))
     }
-    /// Odczyt właściwości dowolnej wartości, jak `v.key` w kodzie.
+    /// Reading a property of any value, like `v.key` in code.
     pub fn get_v(&mut self, v: Value, key: PropKey) -> JsResult {
         if let Some(o) = v.as_obj() {
             return self.get(o, key);
@@ -290,7 +290,7 @@ impl Vm {
     }
     pub(crate) fn get_elem(&mut self, o: Value, k: Value) -> JsResult {
         if o.is_nullish() {
-            // Klucz tylko do komunikatu, bez wywoływania jego `toString`.
+            // The key only for a message, without calling its `toString`.
             let key = if k.is_object() { PropKey::NONE } else { self.to_key(k)? };
             return Err(self.nullish_error(o, key, "read"));
         }
@@ -321,12 +321,12 @@ impl Vm {
         }
         Ok(())
     }
-    /// Zapis właściwości; niepowodzenie jest wyjątkiem.
+    /// Writing a property; a failure is an exception.
     pub fn set(&mut self, o: ObjId, key: PropKey, v: Value) -> JsResult<()> {
         self.set_v(Value::obj(o), key, v, true)
     }
 
-    /// Zapis ([[Set]]) od obiektu `start` z odbiorcą `recv`.
+    /// Writing ([[Set]]) from the object `start` with the receiver `recv`.
     pub(crate) fn set_on(&mut self, start: ObjId, key: PropKey, v: Value, recv: Value) -> JsResult<bool> {
         if self.heap.objs[start.0].flags & Obj::GLOBAL != 0 {
             self.get_own(start, key)?;
@@ -352,7 +352,7 @@ impl Vm {
                     let class = h.class.clone();
                     let own = self.own(o, key);
                     if own.is_none() && recv_obj == Some(o) {
-                        // Setter z prototypu ma pierwszeństwo, chyba że obiekt go przesłania.
+                        // A setter of the prototype goes first, unless the object hides it.
                         let proto = self.heap.proto_of(o);
                         let inherited = !class.overrides()
                             && key.as_index().is_none()
@@ -384,7 +384,7 @@ impl Vm {
                 break;
             }
         }
-        // Właściwość powstaje na odbiorcy.
+        // The property is created on the receiver.
         let Some(r) = recv_obj else { return Ok(false) };
         if r != start || self.is_exotic(r) {
             if let Some(p) = self.get_own(r, key)? {
@@ -397,8 +397,8 @@ impl Vm {
         }
         self.add_new(r, key, v, WEC)
     }
-    /// Zapis, gdy łańcuch prototypów ma już właściwość `p`. `None`: ma powstać
-    /// nowa właściwość na odbiorcy.
+    /// Writing when the prototype chain already has the property `p`. `None`: a new property should be created on the
+    /// receiver.
     fn write_found(&mut self, o: ObjId, key: PropKey, p: Own, v: Value, recv: Value) -> JsResult<Option<bool>> {
         if let Some(a) = p.v.as_accessor() {
             let set = match self.heap.objs[a.0].kind {
@@ -419,7 +419,7 @@ impl Vm {
         }
         self.write_own(o, key, p.loc, v).map(Some)
     }
-    /// Nadpisuje wartość istniejącej, zapisywalnej właściwości.
+    /// Overwrites the value of an existing writable property.
     fn write_own(&mut self, o: ObjId, key: PropKey, loc: Loc, v: Value) -> JsResult<bool> {
         let ob = &mut self.heap.objs[o.0];
         match loc {
@@ -449,7 +449,7 @@ impl Vm {
         Ok(true)
     }
 
-    /// Dodaje właściwość, której obiekt nie ma. `false`, gdy nie wolno.
+    /// Adds a property that the object does not have. `false` when that is not allowed.
     fn add_new(&mut self, o: ObjId, key: PropKey, v: Value, flags: u8) -> JsResult<bool> {
         let index = match self.heap.objs[o.0].kind {
             Kind::Array(_) | Kind::SlowArray(_) => self.array_index(key),
@@ -503,7 +503,7 @@ impl Vm {
             self.materialize(o);
         }
         if key.as_index().is_some() {
-            // Obiekt używany jak słownik liczb: bez drzewa klas dla każdego klucza.
+            // An object used as a dictionary of numbers: without a tree of classes for every key.
             self.heap.make_dict(o);
         }
         self.heap.add_prop(o, key, v, flags);
@@ -533,14 +533,14 @@ impl Vm {
         {
             return Ok(i as u32);
         }
-        // Według specyfikacji konwersja dzieje się dwa razy.
+        // By the specification the conversion happens twice.
         let a = crate::number::to_int32(self.to_number(v)?) as u32;
         if a as f64 != self.to_number(v)? {
             return Err(self.range_error("Invalid array length"));
         }
         Ok(a)
     }
-    /// Zmienia długość tablicy; `false`, gdy przeszkodził element nieusuwalny.
+    /// Changes the length of an array; `false` when an element that can't be deleted stood in the way.
     pub(crate) fn set_array_len(&mut self, o: ObjId, n: u32) -> bool {
         let ob = &mut self.heap.objs[o.0];
         if self_len(&ob.kind) == n {
@@ -597,7 +597,7 @@ impl Vm {
             _ => false,
         }
     }
-    /// Indeks tablicy z klucza; te od 2^31 są zapisane jako napisy.
+    /// The index of an array from a key; those from 2^31 are written as strings.
     pub(crate) fn array_index(&self, k: PropKey) -> Option<u32> {
         match k.as_index() {
             Some(i) => Some(i),
@@ -606,7 +606,7 @@ impl Vm {
         }
     }
 
-    /// Definiuje własną właściwość ([[DefineOwnProperty]]).
+    /// Defines an own property ([[DefineOwnProperty]]).
     pub(crate) fn define(&mut self, o: ObjId, key: PropKey, d: &Desc) -> JsResult<bool> {
         let ob = &self.heap.objs[o.0];
         match &ob.kind {
@@ -649,7 +649,7 @@ impl Vm {
             }
             return Ok(false);
         };
-        // Sprawdzenie zgodności z tym, co już jest.
+        // Checking agreement with what is already there.
         let cur_acc = cur.flags & ACC != 0;
         if cur.flags & C == 0 {
             if d.flags & d.mask & C != 0 || (d.mask & E != 0 && (d.flags ^ cur.flags) & E != 0) {
@@ -691,7 +691,7 @@ impl Vm {
         if let (Loc::Elem(i), Kind::Arguments(a)) = (loc, &mut self.heap.objs[o.0].kind)
             && flags & (W | ACC) == W
         {
-            // Zapisywalny element zostaje na miejscu razem z powiązaniem z parametrem.
+            // A writable element stays in place together with its tie to the parameter.
             if flags != a.attr(i as usize) {
                 a.attrs.resize(a.elems.len(), WEC);
                 a.attrs[i as usize] = flags;
@@ -699,7 +699,7 @@ impl Vm {
         } else if let Loc::Elem(i) = loc
             && flags != WEC
         {
-            // Element przestaje być zwykły, więc przenosi się do właściwości.
+            // The element stops being ordinary, so it moves to properties.
             match &mut self.heap.objs[o.0].kind {
                 Kind::Arguments(_) => {
                     if let Some(v) = value.filter(|v| !v.is_accessor()) {
@@ -728,7 +728,7 @@ impl Vm {
             (Loc::Elem(_), Some(v)) => {
                 self.write_own(o, key, loc, v)?;
             }
-            // Znaki napisu: zgodność już sprawdzona, nic się nie zmienia.
+            // Characters of a string: agreement is already checked, nothing changes.
             _ => {}
         }
         Ok(true)
@@ -774,7 +774,7 @@ impl Vm {
         self.define_or_throw(o, key, &Desc::data(v, WEC))
     }
 
-    /// Usuwa właściwość; `false`, gdy jest nieusuwalna.
+    /// Deletes a property; `false` when it can't be deleted.
     pub fn delete(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
         match &self.heap.objs[o.0].kind {
             Kind::Proxy(_) => return self.proxy_delete(o, key),
@@ -808,7 +808,7 @@ impl Vm {
                 }
                 _ => {}
             },
-            // Elementy tablic typowanych są nieusuwalne mimo atrybutów.
+            // Elements of typed arrays can't be deleted despite their attributes.
             Loc::Virtual => return Ok(false),
         }
         Ok(true)
@@ -848,7 +848,7 @@ impl Vm {
         }
     }
 
-    /// Własne klucze: indeksy rosnąco, napisy, symbole.
+    /// Own keys: indices in rising order, strings, symbols.
     pub fn own_keys(&mut self, o: ObjId) -> JsResult<Vec<PropKey>> {
         let mut out: Vec<PropKey> = Vec::new();
         match &self.heap.objs[o.0].kind {
@@ -897,7 +897,7 @@ impl Vm {
                     symbols.push(k);
                 }
             } else {
-                // Indeksy od 2^31 do 2^32-2 też idą przed napisami, rosnąco.
+                // Indices from 2^31 to 2^32-2 also go before strings, in rising order.
                 match parse_index(self.heap.peek(crate::value::StrId(k.0))) {
                     Some(i) => big.push((i, k)),
                     None => strings.push(k),
@@ -956,7 +956,7 @@ impl Vm {
     pub(crate) fn prevent_extensions(&mut self, o: ObjId) -> JsResult<bool> {
         match &self.heap.objs[o.0].kind {
             Kind::Proxy(_) => return self.proxy_prevent_extensions(o),
-            // Tablica o zmiennej długości może jeszcze zyskać elementy.
+            // An array of a variable length can still gain elements.
             Kind::Typed(t) => {
                 let growing = t.len.is_none()
                     || matches!(&self.heap.objs[t.buf.0].kind, Kind::Buffer(b) if b.max.is_some() && !b.shared);
@@ -967,13 +967,13 @@ impl Vm {
             _ => {}
         }
         self.materialize(o);
-        // Osobna klasa, żeby pamięci podręczne nie dodały tu nowego pola.
+        // A separate class, so that caches don't add a new field here.
         self.heap.make_dict(o);
         self.heap.objs[o.0].flags &= !Obj::EXTENSIBLE;
         Ok(true)
     }
 
-    /// Tworzy odłożone `length`, `name` i `prototype` funkcji.
+    /// Creates the put off `length`, `name` and `prototype` of a function.
     pub(crate) fn materialize(&mut self, o: ObjId) {
         let ob = &mut self.heap.objs[o.0];
         if ob.flags & Obj::LAZY == 0 {
@@ -1024,7 +1024,7 @@ impl Vm {
             self.heap.add_prop(o, key, v, flags);
         }
     }
-    /// Nazwa funkcji z klucza: symbole w nawiasach, przedrostki getterów.
+    /// The name of a function from a key: symbols in brackets, prefixes of getters.
     pub(crate) fn fn_name_text(&mut self, key: PropKey, prefix: u8) -> Value {
         let pre = ["", "get ", "set "][prefix as usize];
         if key == PropKey::NONE {
@@ -1065,7 +1065,7 @@ impl Vm {
 
     // ----- pomocnicze -----
 
-    /// Metoda pod kluczem albo `None`, gdy jest undefined lub null.
+    /// The method under a key, or `None` when it is undefined or null.
     pub(crate) fn get_method(&mut self, o: ObjId, key: PropKey) -> JsResult<Option<Value>> {
         self.get_method_v(Value::obj(o), key)
     }
@@ -1080,13 +1080,13 @@ impl Vm {
         }
         Ok(Some(f))
     }
-    /// Kopiuje własne wyliczalne właściwości `src` bez kluczy `skip`.
+    /// Copies own enumerable properties of `src` without the keys `skip`.
     pub(crate) fn copy_props(&mut self, to: ObjId, src: Value, skip: &[PropKey]) -> JsResult<()> {
         if src.is_nullish() {
             return Ok(());
         }
         let from = self.to_object(src)?;
-        // Kopia zwykłego obiektu do pustego: te same pola i ta sama klasa.
+        // A copy of an ordinary object to an empty one: the same fields and the same class.
         let a = &self.heap.objs[from.0];
         let b = &self.heap.objs[to.0];
         if skip.is_empty()
@@ -1099,7 +1099,7 @@ impl Vm {
             && self.heap.props(from).all(|p| p.2 == WEC)
         {
             let (shape, slots) = (a.shape, a.slots.clone());
-            self.heap.charge(slots.len() * 8);
+            self.heap.charge(slots.heap_bytes());
             let b = &mut self.heap.objs[to.0];
             b.shape = shape;
             b.slots = slots;
@@ -1120,22 +1120,22 @@ impl Vm {
     }
     pub(crate) fn new_object(&mut self) -> ObjId {
         let shape = self.realms[self.realm].object_shape;
-        self.heap.new_obj_shaped(shape, Vec::new(), Kind::Ordinary)
+        self.heap.new_obj_shaped(shape, Slots::None, Kind::Ordinary)
     }
     pub(crate) fn new_array(&mut self, items: Vec<Value>) -> ObjId {
         self.new_array_in(items, self.realm)
     }
     pub(crate) fn new_array_in(&mut self, items: Vec<Value>, realm: usize) -> ObjId {
         let shape = self.realms[realm].array_shape;
-        self.heap.new_obj_shaped(shape, Vec::new(), Kind::Array(items))
+        self.heap.new_obj_shaped(shape, Slots::None, Kind::Array(items))
     }
     pub(crate) fn iter_result(&mut self, value: Value, done: bool) -> Value {
         let shape = self.realms[self.realm].result_shape;
-        let slots = vec![value, Value::bool(done)];
+        let slots = Slots::Two([value, Value::bool(done)]);
         Value::obj(self.heap.new_obj_shaped(shape, slots, Kind::Ordinary))
     }
-    /// Prototyp nowego obiektu z `newTarget.prototype`; gdy to nie obiekt, domyślny
-    /// z realmu funkcji.
+    /// The prototype of a new object from `newTarget.prototype`; when that is no object, the default one from the
+    /// realm of the function.
     pub(crate) fn proto_from_ctor(&mut self, nt: Value, default: I) -> JsResult<ObjId> {
         let Some(f) = nt.as_obj() else { return Ok(self.intr(default)) };
         if let Some(p) = self.get(f, atoms::prototype)?.as_obj() {
@@ -1199,7 +1199,7 @@ impl Vm {
             }
         }
     }
-    /// `new.target`-niezależny konstruktor gatunku ([[SpeciesConstructor]]).
+    /// The constructor of the species, independent of `new.target` ([[SpeciesConstructor]]).
     pub(crate) fn species(&mut self, o: ObjId, default: I) -> JsResult<ObjId> {
         let def = self.intr(default);
         let c = self.get(o, atoms::constructor)?;

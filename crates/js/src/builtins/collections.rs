@@ -1,10 +1,10 @@
-//! `Map`, `Set`, ich słabe odpowiedniki, `WeakRef` i `FinalizationRegistry`.
+//! `Map`, `Set`, their weak counterparts, `WeakRef` and `FinalizationRegistry`.
 
 use super::*;
 use crate::interp::Iter;
 use crate::heap::StrData;
 
-/// Rodzaj kolekcji, której oczekuje metoda.
+/// The kind of collection that the method expects.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum T {
     Map,
@@ -30,7 +30,7 @@ pub(crate) fn init(vm: &mut Vm) {
         let mut t = Table::default();
         for (k, items) in groups {
             let v = vm.new_array(items);
-            t.set(&vm.heap, k, v.into());
+            t.set(&vm.heap.bigs, k, v.into());
         }
         let p = vm.intr(I::MapProto);
         Ok(vm.heap.new_obj(p, Kind::Map(Box::new(t))).into())
@@ -187,7 +187,7 @@ pub(crate) fn init(vm: &mut Vm) {
         ],
     );
     vm.tag(p, "FinalizationRegistry");
-    // Zadanie, które odśmiecacz dopisuje po śmierci zarejestrowanych obiektów.
+    // The job that the collector adds after registered objects died.
     let f = vm.native(
         atoms::empty,
         1,
@@ -216,7 +216,7 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.set_intr(I::RegistryCleanup, f);
 }
 
-/// Obiekty i niezarejestrowane symbole mogą być słabymi kluczami.
+/// Objects and unregistered symbols can be weak keys.
 fn can_be_weak(vm: &Vm, v: Value) -> bool {
     v.is_object()
         || v.as_sym().is_some_and(|s| !matches!(vm.heap.strs[s].data, StrData::Symbol { registered: true, .. }))
@@ -249,20 +249,16 @@ fn table<'a>(vm: &'a mut Vm, a: Args, what: T, name: &str) -> JsResult<(ObjId, &
     }
 }
 impl Vm {
-    /// Zmienia tablicę kolekcji. Na czas zmiany wyjmuje ją ze sterty, bo skrót
-    /// BigInt wymaga jej do odczytu.
-    fn edit_table<R>(&mut self, o: ObjId, f: impl FnOnce(&mut Table, &crate::heap::Heap) -> R) -> Option<R> {
-        let slot = match &mut self.heap.objs[o.0].kind {
+    /// Changes the table of a collection and accounts for its memory.
+    fn edit_table<R>(&mut self, o: ObjId, f: impl FnOnce(&mut Table, &crate::heap::Arena<crate::bigint::BigInt>) -> R) -> Option<R> {
+        let t = match &mut self.heap.objs[o.0].kind {
             Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t,
             _ => return None,
         };
-        let mut t = std::mem::take(&mut **slot);
         let before = t.bytes();
-        let r = f(&mut t, &self.heap);
-        self.heap.charge(t.bytes().saturating_sub(before));
-        if let Kind::Map(s) | Kind::Set(s) | Kind::WeakMap(s) = &mut self.heap.objs[o.0].kind {
-            **s = t;
-        }
+        let r = f(t, &self.heap.bigs);
+        let grown = t.bytes().saturating_sub(before);
+        self.heap.charge(grown);
         Some(r)
     }
     pub(super) fn table_set(&mut self, o: ObjId, k: Value, v: Value) {
@@ -292,7 +288,7 @@ fn construct(vm: &mut Vm, a: Args, what: T, proto: I) -> JsResult {
         let t = vm.brief(add);
         return Err(vm.type_error(&format!("'{t}' returned for property 'add' of object '#<{}>' is not a function", what.name())));
     }
-    // Oryginalna metoda: wstawiamy bez wywołań.
+    // The original method: we insert without calls.
     let plain: Option<NativeFn> = match &vm.heap.objs[add.as_obj().map_or(0, |o| o.0)].kind {
         Kind::Native(n) if !what.weak() => Some(n.f),
         _ => None,
@@ -317,7 +313,7 @@ fn get(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "get")?;
     let k = a.at(vm, 0);
     let k = Table::normalize(&mut vm.heap, k);
-    Ok(table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap, k)).unwrap_or(Value::UNDEFINED))
+    Ok(table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap.bigs, k)).unwrap_or(Value::UNDEFINED))
 }
 fn has(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "has")?;
@@ -327,7 +323,7 @@ fn has(vm: &mut Vm, a: Args, what: T) -> JsResult {
 fn contains(vm: &mut Vm, o: ObjId, k: Value) -> bool {
     let k = Table::normalize(&mut vm.heap, k);
     match &vm.heap.objs[o.0].kind {
-        Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t.get(&vm.heap, k).is_some(),
+        Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t.get(&vm.heap.bigs, k).is_some(),
         _ => false,
     }
 }
@@ -367,7 +363,7 @@ fn get_or_insert(vm: &mut Vm, a: Args, what: T, computed: bool) -> JsResult {
     }
     let k = Table::normalize(&mut vm.heap, k);
     vm.root(k);
-    if let Some(old) = table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap, k)) {
+    if let Some(old) = table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.get(&vm.heap.bigs, k)) {
         return Ok(old);
     }
     if computed {
@@ -380,12 +376,13 @@ fn for_each(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "forEach")?;
     let (f, this) = (a.at(vm, 0), a.at(vm, 1));
     vm.need_callable(f)?;
+    let mut f = crate::interp::Callback::new(f, this);
     let mut seq = 0;
     while let Some((k, v, n)) = table_of(&vm.heap.objs[o.0].kind, what).and_then(|t| t.next(seq)) {
         seq = n;
         let v = if what == T::Set { k } else { v };
         let mark = vm.heap.temp.len();
-        vm.call(f, this, &[v, k, o.into()])?;
+        vm.call_back(&mut f, [v, k, o.into()])?;
         vm.heap.temp.truncate(mark);
         vm.tick()?;
     }
@@ -402,7 +399,7 @@ fn iter(vm: &mut Vm, a: Args, what: T, kind: u8) -> JsResult {
     Ok(vm.heap.new_obj(p, Kind::Iter(Box::new(s))).into())
 }
 
-// ----- działania na zbiorach -----
+// ----- operations on sets -----
 
 /// Obiekt podobny do zbioru: rozmiar i metody `has` oraz `keys`.
 struct SetLike {
@@ -462,7 +459,7 @@ fn new_set(vm: &mut Vm, copy: Option<ObjId>) -> ObjId {
     let mut t = Table::default();
     if let Some(from) = copy.and_then(|o| table_of(&vm.heap.objs[o.0].kind, T::Set)) {
         for (k, _) in from.entries() {
-            t.set(&vm.heap, k, Value::UNDEFINED);
+            t.set(&vm.heap.bigs, k, Value::UNDEFINED);
         }
     }
     vm.heap.charge(t.bytes());
@@ -530,7 +527,7 @@ fn symmetric_difference(vm: &mut Vm, a: Args) -> JsResult {
     let mut it = other.keys(vm)?;
     let out = new_set(vm, Some(me));
     while let Some(k) = vm.iter_next(&mut it)? {
-        // Liczy się obecność w pierwotnym zbiorze, nie w budowanym wyniku.
+        // What counts is being in the original set, not in the result being built.
         if contains(vm, me, k) {
             remove(vm, out, k);
         } else {

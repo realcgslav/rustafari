@@ -1,7 +1,7 @@
-//! Dane Unicode 17: zbiory znaków, zwijanie wielkości liter i normalizacja.
+//! Unicode 17 data: sets of characters, case folding and normalisation.
 //!
-//! Plik `unicode.bin` buduje `tools/unicode.py`. Rozpakowujemy z niego tylko to,
-//! o co ktoś zapyta, więc strony bez takich znaków nic nie płacą.
+//! The file `unicode.bin` is built by `tools/unicode.py`. We unpack only what somebody asks for, so pages without such
+//! characters pay nothing.
 
 use crate::string::View;
 use std::collections::HashMap;
@@ -40,7 +40,7 @@ fn entry(name: &str) -> Reader {
     Reader(entries().find(|e| e.0 == name).map_or(&[], |e| e.1))
 }
 
-/// Rozłączne przedziały w kolejności rosnącej, oba końce należą do zbioru.
+/// Separate ranges in rising order, both ends belong to the set.
 pub type Ranges = Vec<(u32, u32)>;
 
 pub fn contains(r: &[(u32, u32)], c: u32) -> bool {
@@ -56,7 +56,7 @@ pub fn contains(r: &[(u32, u32)], c: u32) -> bool {
     .is_ok()
 }
 
-/// Zbiór `\p{prop}` lub `\p{prop=value}`.
+/// The set `\p{prop}` or `\p{prop=value}`.
 pub fn property(prop: &str, value: Option<&str>) -> Option<&'static Ranges> {
     static CACHE: Mutex<Option<HashMap<&'static str, &'static Ranges>>> = Mutex::new(None);
     let (prefix, name) = match (prop, value) {
@@ -72,10 +72,10 @@ pub fn property(prop: &str, value: Option<&str>) -> Option<&'static Ranges> {
         })
     };
     let (key, data) = find(prefix)
-        // Skrypty bez rozszerzeń mają jeden wspólny wpis.
+        // Scripts without extensions have one common entry.
         .or_else(|| (prefix == "scx=").then(|| find("sc=")).flatten())
         .or_else(|| (prefix.is_empty()).then(|| find("gc=")).flatten())?;
-    // Najwyżej kilkaset zbiorów o stałym rozmiarze, więc trzymamy je na zawsze.
+    // At most a few hundred sets of a constant size, so we keep them forever.
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     Some(cache.get_or_insert_default().entry(key).or_insert_with(|| {
         let mut r = Reader(data);
@@ -91,7 +91,7 @@ fn is_internal(k: &str) -> bool {
     k.contains('=') || matches!(k, "fold" | "decomp" | "ccc")
 }
 
-/// Ciągi znaków właściwości z flagą `v`, np. `RGI_Emoji`.
+/// Strings of a property with the flag `v`, such as `RGI_Emoji`.
 pub fn string_property(name: &str) -> Option<Vec<Vec<u32>>> {
     let known = |k: &str| k.strip_prefix("str=").is_some_and(|k| name == "RGI_Emoji" || k == name);
     let mut out = Vec::new();
@@ -133,7 +133,7 @@ pub fn folds() -> &'static Folds {
         out
     })
 }
-/// Proste zwijanie wielkości liter.
+/// Simple case folding.
 pub fn fold(c: u32) -> u32 {
     if c < 128 {
         return if (65..91).contains(&c) { c + 32 } else { c };
@@ -143,7 +143,7 @@ pub fn fold(c: u32) -> u32 {
 }
 
 struct Norm {
-    /// Znak -> (zgodnościowy, rozkład).
+    /// Character -> (compatibility, decomposition).
     decomp: HashMap<u32, (bool, Vec<u32>)>,
     comp: HashMap<(u32, u32), u32>,
     ccc: HashMap<u32, u8>,
@@ -195,6 +195,11 @@ fn compose_pair(n: &Norm, a: u32, b: u32) -> Option<u32> {
         return Some(a + b - 0x11A7);
     }
     n.comp.get(&(a, b)).copied()
+}
+
+/// Canonical combining class: 0 for anything but a mark, 230 for the ones above a letter.
+pub fn combining_class(c: u32) -> u8 {
+    norm().ccc.get(&c).copied().unwrap_or(0)
 }
 
 /// Normalizacja NFC/NFD/NFKC/NFKD.
