@@ -50,6 +50,9 @@ struct Screen {
     cursor: Option<CursorIcon>,
     /// The window edge under the mouse.
     edge: Option<ResizeDirection>,
+    /// Whether a frame has been asked for and hasn't come yet. The other thread learns that a frame is on its way to the screen
+    /// only when it is drawn, so a second request before that would bring a second frame at once.
+    asked: bool,
 }
 
 /// The thread that talks to the system. It does nothing else, so it always has time for input.
@@ -88,7 +91,7 @@ pub fn run(start: Option<&str>) {
     } else {
         browser.restore();
     }
-    let screen = Rc::new(RefCell::new(Screen { events, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None }));
+    let screen = Rc::new(RefCell::new(Screen { events, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false }));
     let desk = screen.clone();
     browser.meanwhile.waiting = waiting;
     browser.meanwhile.desk = Some(Rc::new(move |b| Screen::serve(&desk, b)));
@@ -161,6 +164,8 @@ impl Screen {
             Msg::Window(window, display) => me.borrow_mut().open(b, window, display),
             Msg::Event(WindowEvent::RedrawRequested) => {
                 b.animate();
+                // Only now, because the window is served also while the scripts of this frame run.
+                me.borrow_mut().asked = false;
                 me.borrow_mut().draw(b);
             }
             Msg::Event(e) => Screen::handle(me, b, e),
@@ -171,8 +176,8 @@ impl Screen {
     fn open(&mut self, b: &mut Browser, window: Arc<Window>, display: OwnedDisplayHandle) {
         let context = softbuffer::Context::new(display).expect("no access to the screen");
         let surface = Surface::new(&context, window.clone()).expect("no window buffer");
-        window.request_redraw();
         self.window = Some((surface, window));
+        self.ask();
         self.resized(b);
     }
 
@@ -260,7 +265,14 @@ impl Screen {
             window.set_cursor(cursor.unwrap_or_default());
         }
         if b.needs_draw() {
-            window.request_redraw();
+            me.ask();
+        }
+    }
+
+    /// Asks the system for a frame.
+    fn ask(&mut self) {
+        if let Some((_, w)) = self.window.as_ref().filter(|_| !std::mem::replace(&mut self.asked, true)) {
+            w.request_redraw();
         }
     }
 }
