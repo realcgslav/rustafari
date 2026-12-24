@@ -1615,10 +1615,10 @@ Safari's compact tabs were disliked because the address jumps about. Here tabs h
 
 | | Before | After |
 |---|---|---|
-| Empty start | 22.6 M instructions, 24.4 MB | 23.4 M, 24.2 MB |
-| Program | 28,656,712 B | 28,660,344 B |
+| Empty start | 22.6 M instructions, 24.6 MB | 23.4 M, 24.4–24.8 MB |
+| Program | 28,656,712 B | 28,661,512 B |
 
-The start costs 0.8 M instructions (3.5%) more. The program is 3.6 KB larger. An empty tab still draws nothing at rest.
+The start costs 0.8 M instructions (3.5%) more. The program is 4.8 KB larger. An empty tab still draws nothing at rest.
 
 **What did not work:** two elements called `field` in the bar at once sent the typing to the wrong one. The first widths left the pointer over another tab's title after closing several tabs in a row, because the wider active tab slid under it.
 
