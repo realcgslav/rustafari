@@ -165,7 +165,7 @@ pub struct Browser {
     pub tabs: Vec<Tab>,
     pub at: usize,
     turn: u64,
-    closed: Vec<Url>,
+    closed: Vec<(Url, usize)>,
     pub focus: Focus,
     /// Size of the window in CSS pixels, and the number of screen pixels in one of them.
     pub size: (f32, f32),
@@ -574,7 +574,7 @@ impl Browser {
         tab.page.iter().for_each(|p| self.loader.cancel(p.id()));
         rf_engine::forget_tab(tab.id);
         let kept = tab.later.as_ref().and_then(|_| tab.history.first()).map(|e| e.request.url.clone());
-        self.closed.extend(tab.page.map(|p| p.url).or(kept));
+        self.closed.extend(tab.page.map(|p| p.url).or(kept).map(|u| (u, i)));
         if self.tabs.is_empty() {
             self.quit = true;
             return self.new_tab(None, true);
@@ -755,7 +755,7 @@ impl Browser {
             // The newest of those that have finished, because the user doesn't know about it yet.
             let text = self.files.iter().find_map(|d| match d.state() {
                 State::Done => Some(format!("Downloaded {}", d.name())),
-                State::Failed(e) => Some(format!("Couldn't download {}: {e}", d.name())),
+                State::Failed(_) => Some(format!("Couldn't download {}", d.name())),
                 _ => None,
             });
             text.into_iter().for_each(|t| self.say(t));
@@ -1790,8 +1790,12 @@ impl Browser {
             Key::Text(t) if ctrl && !alt => match (t.as_str(), shift) {
                 ("t", false) => self.new_tab(None, true),
                 ("t", true) => {
-                    if let Some(u) = self.closed.pop() {
+                    if let Some((u, place)) = self.closed.pop() {
                         self.new_tab(Some(u.into()), true);
+                        // Back to the place it was closed at.
+                        let tab = self.tabs.remove(self.at);
+                        self.at = place.min(self.tabs.len());
+                        self.tabs.insert(self.at, tab);
                     }
                 }
                 ("w", _) => self.close(self.at),

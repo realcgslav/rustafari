@@ -533,7 +533,7 @@ impl Browser {
         };
         let foot: &[(&str, &str, &str)] = match section {
             Section::Marks => &[],
-            _ => &[("wipe", "Clear history", "Delete all history?"), ("cookies", "Delete cookies and site data", "Sign out of every site?")],
+            _ => &[("wipe", "Delete history", "Delete all history?"), ("cookies", "Delete cookies and site data", "Sign out of every site?")],
         };
         let kind = Kind::Panel { section, sites: sites.clone(), armed: armed.clone() };
         self.show_panel(section, &query, &rows, empty, foot, armed.as_deref(), kind);

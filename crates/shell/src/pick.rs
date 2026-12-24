@@ -326,7 +326,7 @@ impl Browser {
     fn show_calendar(&mut self, field: NodeId, c: Calendar) {
         let r = self.page().and_then(|p| p.place_of(field)).unwrap_or_default();
         let html = c.html();
-        let rect = self.beside(r, 268.0, 318.0);
+        let rect = self.beside(r, 268.0, 320.0);
         self.show_field(field, Kind::Calendar(c), 0, html, rect);
     }
 

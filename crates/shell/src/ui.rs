@@ -16,7 +16,7 @@ pub const GAP: f32 = 4.0;
 const TAB: f32 = 240.0;
 const SLIM: f32 = 72.0;
 /// The active tab stays wide enough to tell the site.
-const SITE: f32 = 184.0;
+const SITE: f32 = 212.0;
 const LEAST: f32 = 24.0;
 /// Width of the address while it is being typed.
 pub const FIELD: f32 = 600.0;
@@ -25,8 +25,8 @@ pub const FIELD: f32 = 600.0;
 /// everything that floats, letters are 12, 13 and 15 pixels tall. All pairs of text and background have a contrast of at least 4.5.
 /// `fill` lies on anything, so it is transparent.
 const BASE: &str = "<!doctype html><style>
-:root { --bar: #f1f1ef; --card: #fff; --on: #fff; --fill: #1c1c1b12; --press: #1c1c1b20; --line: #1c1c1b1c; --ink: #1c1c1b; --dim: #63635d; --off: #aeaea8; --ring: #85857e; --mark: #d3d3ce; --red: #ff3b2f; --alert: #c0271c }
-@media (prefers-color-scheme: dark) { :root { --bar: #1b1b1a; --card: #2b2b29; --on: #4b4b48; --fill: #ececea14; --press: #ececea24; --line: #ececea1c; --ink: #ececea; --dim: #a9a9a3; --off: #666661; --ring: #8d8d87; --mark: #5b5b57; --alert: #ff8378 } }
+:root { --bar: #f1f1ef; --card: #fff; --tab: #fff; --on: #fff; --fill: #1c1c1b12; --press: #1c1c1b20; --line: #1c1c1b1c; --ink: #1c1c1b; --dim: #63635d; --off: #aeaea8; --ring: #85857e; --mark: #d3d3ce; --red: #ff3b2f; --alert: #c0271c }
+@media (prefers-color-scheme: dark) { :root { --bar: #1b1b1a; --card: #2b2b29; --tab: #353533; --on: #4b4b48; --fill: #ececea14; --press: #ececea24; --line: #ececea1c; --ink: #ececea; --dim: #a9a9a3; --off: #666661; --ring: #8d8d87; --mark: #5b5b57; --alert: #ff8378 } }
 * { box-sizing: border-box; user-select: none } body { margin: 0; font: 13px system-ui; color: var(--ink); background: var(--card) }
 svg { display: block; flex: none } input { user-select: auto; outline: none; color: var(--ink); caret-color: var(--ink) } input::placeholder { color: var(--dim) } input::selection { background: var(--mark); color: var(--ink) }
 .b { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
@@ -40,7 +40,7 @@ body { background: var(--bar) }
 #nav { flex: none; width: 102px; display: flex } .blank #nav { visibility: hidden }
 #tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden }
 .t { position: relative; flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; color: var(--dim) }
-.t:hover { background: var(--fill); color: var(--ink) } .t.on { background: var(--card); color: var(--ink); padding: 0 6px 0 0; gap: 0 }
+.t:hover { background: var(--fill); color: var(--ink) } .t.on { background: var(--tab); color: var(--ink); padding: 0 6px 0 0; gap: 0 }
 .field { flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; gap: 8px; padding-left: 8px }
 .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis } .name .dim { margin-left: 8px }
 .i { flex: none; width: 16px; height: 16px; border-radius: 4px; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; text-transform: uppercase; background: var(--press); color: var(--ink) }
@@ -356,8 +356,8 @@ pub fn calendar(title: &str, columns: usize, grid: &str, now: &str) -> String {
         "{BASE}{POPUP}
         body {{ padding: 8px }}
         #top {{ display: flex; align-items: center; height: 32px }} #title {{ flex: 1; text-align: center; font-weight: 500 }}
-        #grid {{ display: grid; grid-template-columns: repeat({columns}, 1fr); height: 234px }}
-        .w {{ text-align: center; font-size: 12px; color: var(--dim); line-height: 30px }}
+        #grid {{ display: grid; grid-template-columns: repeat({columns}, 1fr); grid-auto-rows: 1fr; height: 234px }}
+        .w {{ text-align: center; font-size: 12px; color: var(--dim); line-height: 32px }}
         .d {{ display: flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid transparent }}
         .d:hover {{ background: var(--fill) }} .out {{ color: var(--dim) }} .now {{ font-weight: 600; text-decoration: underline }} .off {{ color: var(--off); background: none }}
         .d.on {{ background: var(--press); font-weight: 600 }} .d.at {{ border-color: var(--ring) }}

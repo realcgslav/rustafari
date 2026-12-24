@@ -1095,6 +1095,10 @@ fn tabs_follow_the_mouse() {
     run(&mut d, &format!("drag {} {} {} {}", first.0, first.1, third.0, third.1));
     assert_eq!((order(&d).as_str(), d.browser.at), ("/zielona /tall /dalej /typ2 /statyczna", 2));
     assert_eq!(d.window, []);
+    // A tab opened again returns to its place.
+    run(&mut d, "key Ctrl+2\nkey Ctrl+w\nkey Ctrl+4\nkey Ctrl+Shift+t\nwait");
+    assert_eq!((order(&d).as_str(), d.browser.at), ("/zielona /tall /dalej /typ2 /statyczna", 1));
+    run(&mut d, "key Ctrl+3");
     // Closing with the mouse leaves the next cross under the pointer, however many tabs are left.
     let next = format!("move #t{}", id(&d, 1));
     run(&mut d, &next);
