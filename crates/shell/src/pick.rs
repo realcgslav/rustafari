@@ -141,7 +141,7 @@ impl Calendar {
         let (title, grid) = if self.unit == Unit::Month {
             let cell = |m: i64| {
                 let day = date::days(year, m, 1);
-                format!("<div class='c m {}' id=d{day}>{}</div>", class(day, false), SHORT[m as usize - 1])
+                format!("<div class='d m {}' id=d{day}>{}</div>", class(day, false), SHORT[m as usize - 1])
             };
             (year.to_string(), (1..=12).map(cell).collect::<String>())
         } else {
@@ -158,7 +158,7 @@ impl Calendar {
                 }
                 let (_, m, d) = date::civil(day);
                 let unit = self.unit.start(day);
-                out += &format!("<div class='c {}' id=d{day}>{d}</div>", class(unit, m != month));
+                out += &format!("<div class='d {}' id=d{day}>{d}</div>", class(unit, m != month));
             }
             (format!("{} {year}", ui::MONTHS[month as usize - 1]), out)
         };
