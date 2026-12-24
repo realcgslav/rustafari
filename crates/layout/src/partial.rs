@@ -24,6 +24,8 @@ pub struct Update<'a> {
     pub fonts: &'a Fonts,
     pub natural: NaturalOf<'a>,
     pub outline: OutlineOf<'a>,
+    /// Boxes that `restyle` changed in place, with their previous styles.
+    pub painted: Vec<(Id, Rc<Style>)>,
 }
 
 /// Skutek nowych reguł dla elementu.
@@ -107,15 +109,19 @@ impl Tree {
     }
 
     /// Przenosi wygląd z nowego poddrzewa do starego. Zwraca, czy coś się zmieniło.
-    fn repaint(&mut self, old: Id, new: Id) -> bool {
+    /// `painted` collects the boxes to look at, along with those whose content is not in the style.
+    fn repaint(&mut self, old: Id, new: Id, painted: &mut Vec<(Id, Rc<Style>)>) -> bool {
         let (style, widget) = (self.boxes[new].style.clone(), self.boxes[new].widget);
         let b = &mut self.boxes[old];
         let mut changed = b.widget != widget || !Rc::ptr_eq(&b.style, &style) && b.style != style;
+        if changed || b.kind == Kind::Replaced || b.marker.is_some() {
+            painted.push((old, b.style.clone()));
+        }
         if changed {
             (b.style, b.widget) = (style, widget);
         }
         for i in 0..self.boxes[old].children.len() {
-            changed |= self.repaint(self.boxes[old].children[i], self.boxes[new].children[i]);
+            changed |= self.repaint(self.boxes[old].children[i], self.boxes[new].children[i], painted);
         }
         changed
     }
@@ -206,7 +212,7 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
             } else if !tree.leads.is_empty() {
                 // Style pierwszego wiersza zna tylko świeże drzewo.
                 Change::Layout(n)
-            } else if tree.repaint(old, new) {
+            } else if tree.repaint(old, new, &mut u.painted) {
                 Change::Paint
             } else {
                 Change::None

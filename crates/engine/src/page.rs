@@ -732,12 +732,17 @@ impl Page {
         // Zmiana wewnątrz rysunku dotyczy tylko jego sceny, bo jego części nie mają pudełek.
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
         let restyled: Vec<NodeId> = self.restyle.iter().copied().filter(|&n| !drawn(n)).collect();
-        let partial = old.map(|v| v.0).and_then(|mut tree| {
-            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural, outline: &outline };
+        // The finished list stays as long as only colours change.
+        let (old, mut kept) = old.map_or((None, None), |(tree, list)| (Some(tree), Some(list).filter(|_| !self.repaint && self.stale.is_empty())));
+        let partial = old.and_then(|mut tree| {
+            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural, outline: &outline, painted: Vec::new() };
             let mut stale = self.stale.clone();
             if !restyled.is_empty() {
                 let changes = rf_layout::restyle(&mut tree, &mut u, &restyled);
                 stale.extend(changes.into_iter().filter_map(|c| if let Change::Layout(n) = c { Some(n) } else { None }));
+            }
+            if !stale.is_empty() || !kept.as_mut().is_some_and(|l| l.recolor(&tree, &u.painted)) {
+                kept = None;
             }
             stale.sort_by_key(|n| n.index());
             stale.dedup();
@@ -746,6 +751,7 @@ impl Page {
             stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
         });
         let partial_failed = partial.is_none();
+        kept = kept.filter(|_| !partial_failed);
         let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled));
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
         for _ in 0..4 {
@@ -757,6 +763,7 @@ impl Page {
             if turned.is_empty() {
                 break;
             }
+            kept = None;
             cascade.forget();
             within(doc, turned, |n| {
                 cascade.known.iter_mut().for_each(|k| drop(k.remove(&n)));
@@ -777,6 +784,7 @@ impl Page {
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
                 let changed = above.contains(&n) || touched.contains(&n) || doc.flat_ancestors(n).any(|p| touched.contains(&p));
                 if changed || drawings.get(&n).is_none_or(|d| d.1 != size || !Rc::ptr_eq(&d.2, &b.style)) {
+                    kept = None;
                     drawings.insert(n, (Rc::new(svg.scene(n, &b.style, size)), size, b.style.clone()));
                 }
             }
@@ -784,6 +792,9 @@ impl Page {
         let above: HashSet<NodeId> = if whole || partial_failed { HashSet::new() } else { self.restyle.iter().chain(&self.stale).copied().collect() };
         self.motion.borrow_mut().finish(|n| whole || partial_failed || !doc.is_connected(n) || above.contains(&n) || doc.flat_ancestors(n).any(|p| above.contains(&p)));
         let view = tree.map(|tree| {
+            if let Some(list) = kept {
+                return (tree, list);
+            }
             let replaced = |id: Id| {
                 if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
                     return image(u);

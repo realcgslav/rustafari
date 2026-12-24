@@ -1930,14 +1930,12 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             glyphs.scenes.iter_mut().for_each(|d| d.used = false);
             let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All, room: room(area), probe: false };
             let (mut ops, mut groups, mut done) = (Vec::new(), Vec::new(), 0);
-            while let Some((at, end)) = list.group_after(done) {
-                ops.extend(lower.lower(done..at, &page, &zones));
-                let start = ops.len();
-                ops.extend(lower.lower(at..end, &page, &zones));
-                groups.push((at..end, start..ops.len()));
+            while done < list.items.len() {
+                let (end, start) = (list.part_end(done), ops.len());
+                ops.extend(lower.lower(done..end, &page, &zones));
+                groups.push((done..end, start..ops.len()));
                 done = end;
             }
-            ops.extend(lower.lower(done..list.items.len(), &page, &zones));
             let seen = lower.seen;
             glyphs.scenes.retain(|d| d.used);
             // Półprzezroczysta szarość suwaka jest czytelna na jasnym i ciemnym tle.

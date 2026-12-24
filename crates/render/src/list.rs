@@ -52,6 +52,8 @@ pub fn mul(a: &Matrix, b: &Matrix) -> Matrix {
 
 pub struct Item {
     pub clip: u32,
+    /// The box whose style gives this item its colour, or [`NONE`] when the colour comes from elsewhere.
+    pub ink: u32,
     pub draw: Draw,
 }
 
@@ -144,6 +146,8 @@ pub struct List {
     pub(crate) backed: bool,
     /// Czy macierze grup zależą od siebie nawzajem, bo strona używa trzeciego wymiaru albo kolumn.
     bound: bool,
+    /// The box that gives the page its background.
+    canvas: Option<Id>,
     /// Inny dla każdej listy i po każdym przewinięciu.
     pub(crate) issue: u64,
     /// Grupy zmienione przez `retouch` i numer ostatniej zmiany każdej z nich.
@@ -365,7 +369,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         images,
         replaced,
         defs,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
         clip_of: vec![0; n],
         within: HashMap::new(),
         unfixed: HashSet::new(),
@@ -413,7 +417,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         if !grouped(&tree.boxes[root].style) {
             b.list.background = Some(color(id)).filter(|c| c.a > 0).unwrap_or(b.list.background);
         }
-        b.canvas = Some(id);
+        (b.canvas, b.list.canvas) = (Some(id), Some(id));
     }
     // A page that asks for dark colours but paints no background gets the one Chrome gives it.
     if tree.boxes[root].style.dark && source.is_none_or(|id| color(id).a == 0) {
@@ -466,14 +470,58 @@ impl List {
         found == ids.len()
     }
 
+    /// Gives the finished list the new colours of the boxes in `changes`, which come with their previous styles.
+    /// `false` means that something else changed too, or a colour reaches further, and the list has to be built again.
+    pub fn recolor(&mut self, tree: &Tree, changes: &[(Id, Rc<Style>)]) -> bool {
+        if !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) {
+            return false;
+        }
+        self.stamp += 1;
+        if changes.is_empty() {
+            return true;
+        }
+        for (at, item) in self.items.iter_mut().enumerate().filter(|i| i.1.ink != NONE) {
+            let s = &tree.boxes[item.ink as usize].style;
+            let changed = match &mut item.draw {
+                Draw::Fill(_, c) => set(c, s.bg_color.resolve(s.color)),
+                Draw::Text { color, .. } => set(color, s.ink()),
+                Draw::Line { color, .. } => set(color, s.decoration_color.resolve(s.color)),
+                Draw::Border { colors, .. } => set(colors, s.border_colors()),
+                _ => false,
+            };
+            if changed {
+                self.touched.retain(|t| t.0 != at);
+                self.touched.push((at, self.stamp));
+            }
+        }
+        true
+    }
+
+    /// Whether the change of one box is only in the colours of its marked items.
+    fn only_ink(&self, tree: &Tree, id: Id, old: &Rc<Style>) -> bool {
+        let b = &tree.boxes[id];
+        let new = &b.style;
+        // Styles of a first line live outside the boxes, and a part with visible colour may have no item yet.
+        let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
+        let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
+        let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.kind != Kind::Replaced && b.marker.is_none();
+        let ok = plain && tree.leads.is_empty() && self.canvas != Some(id) && !new.border_collapse && old.same_but_colors(new);
+        ok && !border() && !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
+    }
+
     /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.
     pub(crate) fn touched_in(&self, items: &Range<usize>, stamp: u64) -> bool {
         self.touched.iter().any(|t| t.1 > stamp && items.contains(&t.0))
     }
 
-    /// Pierwsza grupa, która zaczyna się od elementu `from` albo dalej.
-    pub(crate) fn group_after(&self, from: usize) -> Option<(usize, usize)> {
-        self.items[from..].iter().enumerate().find_map(|(i, item)| if let Draw::Layer { end, .. } = item.draw { Some((from + i, end)) } else { None })
+    /// The end of the part that starts at `from`: one group, or up to 64 items outside groups.
+    /// After a change only the parts it touched are prepared for painting again.
+    pub(crate) fn part_end(&self, from: usize) -> usize {
+        if let Draw::Layer { end, .. } = self.items[from].draw {
+            return end;
+        }
+        let loose = self.items[from..].iter().take(64).take_while(|i| !matches!(i.draw, Draw::Layer { .. })).count();
+        from + loose
     }
 
     pub(crate) fn renew(&mut self) {
@@ -524,6 +572,23 @@ fn clustered(s: &Style) -> bool {
 }
 
 /// Czy element używa filtra SVG.
+/// Puts in a new value and tells whether it differs.
+fn set<T: PartialEq>(place: &mut T, new: T) -> bool {
+    let differs = *place != new;
+    *place = new;
+    differs
+}
+
+/// Whether `currentColor` may reach items that are not marked with their box.
+fn spreads(s: &Style) -> bool {
+    let r = &s.rare;
+    let drawn = |l: &style::List<Image>| l.iter().flat_map(|l| l.iter()).any(|i| matches!(i, Image::Gradient(_)));
+    let outlined = s.outline_width > 0.0 && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden);
+    let shaded = s.box_shadow.is_some() || s.text_shadow.is_some() || r.filter.is_some() || r.backdrop.is_some();
+    shaded || outlined || drawn(&r.bg_image) || drawn(&r.mask_image) || r.border_image.is_some() || r.mask_border.is_some()
+        || r.emphasis != Emphasis::None || r.text_stroke > 0.0 || r.column_rule_width.is_some() || r.row_rule_width.is_some()
+}
+
 fn refers(s: &Style) -> bool {
     s.rare.filter.iter().flat_map(|l| l.iter()).any(|f| matches!(f, Filter::Url(_)))
 }
@@ -936,7 +1001,13 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
         self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_), .. });
-        self.list.items.push(Item { clip, draw });
+        self.list.items.push(Item { clip, ink: NONE, draw });
+    }
+
+    /// An item that [`List::recolor`] can give a new colour from the style of `id`.
+    fn push_inked(&mut self, clip: u32, id: Id, draw: Draw) {
+        self.push(clip, draw);
+        self.list.items.last_mut().unwrap().ink = id as u32;
     }
 
     /// Suwaki przewijanego pudełka, malowane po jego treści. Ich położenie ustala `List::settle`.
@@ -1318,7 +1389,7 @@ impl<'a> Builder<'a> {
                         });
                         let clip = self.slice(clip, self.port_of(id, li));
                         self.decorate(s, shape.normalize(), [edges, Edges::default()], clip, false, whole, (*owner, Some(id)));
-                        self.frame(s, shape.normalize(), edges, clip);
+                        self.frame(*owner, s, shape.normalize(), edges, clip);
                     }
                     Frag::Text { owner, y, .. } => self.paint_text(id, li, fi, *owner, *y),
                 }
@@ -1458,14 +1529,14 @@ impl<'a> Builder<'a> {
                 self.push(clip, text(color, dx, dy, sh.blur));
             }
         }
-        let ink = s.rare.text_fill.map_or(s.color, |c| c.resolve(s.color));
+        let ink = s.ink();
         // Najpierw linie elementów zewnętrznych.
         lines.reverse();
         for &d in &lines {
             self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::UNDERLINE | decoration::OVERLINE, None);
         }
         if ink.a > 0 {
-            self.push(clip, text(ink, 0.0, 0.0, 0.0));
+            self.push_inked(clip, owner, text(ink, 0.0, 0.0, 0.0));
         }
         if s.rare.text_stroke > 0.0 {
             self.stroke_text(s, (line_box, line, frag), clip);
@@ -1580,6 +1651,9 @@ impl<'a> Builder<'a> {
                 let (spans, whole) = self.strokes(id, (owner, line, frag));
                 for span in spans {
                     self.push(clip, Draw::Line { owner, line: line as u32, frag: frag as u32, span, whole, y, thick, style: s.decoration_style, color, down, skip, exact, cast });
+                    if shade.is_none() {
+                        self.list.items.last_mut().unwrap().ink = id as u32;
+                    }
                 }
             }
         }
@@ -1765,10 +1839,10 @@ impl<'a> Builder<'a> {
             let below = Rect::new(l.x, r.y0 + border.top, l.w, r.h());
             for part in [Rect { x1: l.x, ..r }, Rect { x0: l.x + l.w, ..r }, below] {
                 let clip = self.list.clip(part.into(), clip, Motion::None);
-                self.frame(&style, shape, border, clip);
+                self.frame(id, &style, shape, border, clip);
             }
         } else {
-            self.frame(&style, shape, border, clip);
+            self.frame(id, &style, shape, border, clip);
         }
         // Wnętrze kontrolki, która pisze inaczej niż otoczenie, zna jej rodzaj tylko ze względu na wymiary.
         if let Widget::Symbol(k) = b.widget {
@@ -1865,7 +1939,7 @@ impl<'a> Builder<'a> {
             let last = images.len().max(1) - 1;
             let which = nth(&r.bg_clip, last).unwrap_or(BgBox::Border);
             let (clip, shape) = local(last, which).map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
-            self.inked(clip, which, owner, edge, |b, clip| b.push(clip, Draw::Fill(shape, color)));
+            self.inked(clip, which, owner, edge, |b, clip| b.push_inked(clip, owner.0, Draw::Fill(shape, color)));
         }
         let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach, near: Tiling::of(s).near, zoom: r.zoomed };
         let (loose, unfixed) = (Tiles { attach: &None, ..tiles }, self.unfixed.contains(&owner.0));
@@ -2013,16 +2087,16 @@ impl<'a> Builder<'a> {
     }
 
     /// Ramka i obrys.
-    fn frame(&mut self, s: &Style, outer: Shape, border: Edges, clip: u32) {
+    fn frame(&mut self, id: Id, s: &Style, outer: Shape, border: Edges, clip: u32) {
         if !s.visible {
             return;
         }
         let widths = [border.top, border.right, border.bottom, border.left];
         let replaced = s.rare.border_image.as_ref().is_some_and(|v| self.border_image(v, outer.rect, &border, s, clip));
-        let colors = [s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color].map(|c| c.resolve(s.color));
+        let colors = s.border_colors();
         if !replaced && (0..4).any(|i| widths[i] > 0.0 && colors[i].a > 0) {
             let styles = [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style];
-            self.push(clip, Draw::Border { outer, widths, colors, styles });
+            self.push_inked(clip, id, Draw::Border { outer, widths, colors, styles });
         }
         if s.outline_width > 0.0 && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden) {
             // Ujemny odstęp najwyżej ściska obrys do środka pudełka.

@@ -1125,6 +1125,23 @@ impl Style {
         s == *o
     }
 
+    /// Whether the styles differ only in the colours that [`List::recolor`] in the painting crate can replace.
+    pub fn same_but_colors(&self, o: &Style) -> bool {
+        let mut s = self.clone();
+        (s.color, s.bg_color, s.decoration_color) = (o.color, o.bg_color, o.decoration_color);
+        (s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color) = (o.border_top_color, o.border_right_color, o.border_bottom_color, o.border_left_color);
+        s == *o
+    }
+
+    pub fn border_colors(&self) -> [Color; 4] {
+        [self.border_top_color, self.border_right_color, self.border_bottom_color, self.border_left_color].map(|c| c.resolve(self.color))
+    }
+
+    /// The colour of the letters.
+    pub fn ink(&self) -> Color {
+        self.rare.text_fill.map_or(self.color, |c| c.resolve(self.color))
+    }
+
     /// The style under a `zoom` that is `k` times larger.
     pub fn magnified(&self, k: f32) -> Style {
         let mut s = self.grown(k);
