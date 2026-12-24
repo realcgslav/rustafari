@@ -149,7 +149,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Forms:** every HTML control, with the sizes and looks of Chromium, submitted with GET and POST, including files. Dates have a calendar, colours have a picker and sliders can be dragged.
 - **Images:** PNG, JPEG, GIF, WebP, BMP, ICO and SVG, with file selection through `<picture>`, `srcset` and `sizes`. Pixels are decoded only near the window and only at the size needed.
 - **Interaction:** `:hover`, `:focus` and `:active`, text selection, the clipboard, scrollable areas, `position: sticky`. On a touchpad the page speeds up with the fingers and keeps rolling after they lift.
-- **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.5% of the test262 tests we run. It runs lodash, prettier and the TypeScript compiler, among others.
+- **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.9% of the test262 tests we run. It runs lodash, prettier and the TypeScript compiler, among others.
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
@@ -213,10 +213,11 @@ What a person waits for is a different question from a finished screenshot, so t
 |---|---|
 | [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 89.8% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
-| [test262](https://test262.fyi), the JavaScript language | 44,304 of 54,111 (81.9%), or 99.5% without the skipped ones. Most of those are `Temporal`, which we don't have |
-| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window. Not yet compared with Chrome and Firefox |
-| [JetStream 3](https://browserbench.org/JetStream/), [MotionMark](https://browserbench.org/MotionMark/) | not run yet |
-| JavaScript microbenchmarks, interpreter only | losing: 754 ms against 462 ms for V8 without its JIT. With the JIT the gap will be larger |
+| [test262](https://test262.fyi), the JavaScript language | 44,496 of 54,111 (82.2%), or 99.9% without the skipped ones. Most of those are `Temporal`, which we don't have |
+| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window, before the latest work on the engine. Not yet compared with Chrome and Firefox |
+| [JetStream 3](https://browserbench.org/JetStream/), JavaScript tests only | losing: 21.2, against 31.7 for V8 without its JIT and 117.3 with it. All 62 tests run, in a third of the memory V8 takes. The tests with WebAssembly don't run. Our own shell comparison with 5 iterations, not an official score |
+| [MotionMark](https://browserbench.org/MotionMark/) | not run yet |
+| JavaScript microbenchmarks, interpreter only | losing: 721 ms against 589 ms for V8 without its JIT and 138 ms with it, on the same computer |
 
 ## Early measurements
 
@@ -224,7 +225,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 28.1 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 28.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
