@@ -924,7 +924,57 @@ Obraz złożony z kawałków jest co do piksela taki sam jak malowany w całośc
 
 **Koszt dla stron bez ruchu:** plik programu urósł o 0,9 MB (22,2 → 23,1 MB). Pusta strona: tyle samo instrukcji (29 mln), pamięć 19,0 → 19,7 MB. Artykuł „Rust” z Wikipedii: instrukcje o ok. 1% więcej, pamięć 70,6 → 71,5 MB.
 
-## 74. Ramki: jedna maszyna skryptów na kartę, osobny świat na dokument
+## 74. GitHub: styl policzony raz zostaje
+
+Strona główna GitHuba ma tylko 2654 elementy, a zajmowała procesor przez ponad 10 s. Skrypty na przemian zmieniają styl i pytają o wymiary, a jedno pełne przeliczenie trwało ok. 500 ms, czyli 200 µs na element.
+
+`tools/profil.py` pokazał dwie przyczyny:
+
+1. **Porównywanie zmiennych CSS samych ze sobą, 22% czasu.** `Rc` pomija porównanie przy tym samym wskaźniku tylko wtedy, gdy typ ma `Eq`. Zestaw zmiennych miał samo `PartialEq`. Jedno słowo w `derive` skróciło pierwszy układ z 2,6 do 0,8 s.
+2. **Wyrzucanie gotowych stylów.** Pamięć wspólnych stylów znikała po każdym przeliczeniu. Teraz zostaje, więc nietknięty element dostaje ten sam obiekt: bez liczenia, kopiowania i porównań. Martwe style znikają, gdy lista urośnie dwukrotnie, a wszystkie, gdy strona dostanie nowy font.
+
+**Wynik:** pełne przeliczenie 500 → 125 ms. Cała strona (mln instrukcji, dwie serie po 3 próby):
+
+| Wersja | Instrukcje |
+|---|---|
+| przed scaleniem animacji | 24 600–24 900 |
+| po scaleniu animacji | 31 100–37 600 |
+| teraz | 20 500–23 300 |
+
+Samo scalenie animacji pogorszyło więc GitHuba o co najmniej jedną czwartą. Kontrola przed scaleniem tego nie wyłapała, bo mierzyła koszt tylko na stronach bez skryptów.
+
+**Koszt:** pamięć na GitHubie bez wyraźnej zmiany (121–124 MB przed, 121–123 MB po). Strony bez skryptów wykonują tyle samo instrukcji.
+
+**Co dalej:** 125 ms na przeliczenie to nadal dużo, a część drobnych zmian wciąż kończy się pełnym układem.
+
+## 75. Pełny układ nie liczy stylów od nowa
+
+Gdy zmiana nie mieści się w układzie częściowym, strona układa się cała, a dotąd razem z nią liczyły się wszystkie style. Tymczasem wiadomo dokładnie, których elementów zmiana dotknęła, bo układ częściowy i tak na tym polega.
+
+**Pomiar.** Żywy GitHub się nie nadaje: zrzut kończy się po ustalonym czasie, więc szybszy silnik wykonuje w nim więcej klatek i suma stoi w miejscu. `tools/zapisz.py` zapisuje stronę ze stylami, bez jej skryptów, i dokłada 40 zmian nagłówków z pytaniem o wymiary.
+
+| Krok | Instrukcje (mln) |
+|---|---|
+| przed (wpis 74) | 23 800 |
+| font czyści tylko style zależne od kroju, a ruch bez zmian oddaje ten sam obiekt | 23 400 |
+| pamięć stylu na element, sceny SVG zostają | 17 200 |
+| elementy z `transition`, na których nic nie trwa | 16 700 |
+| `::before` i `::after` bez treści | 15 800 |
+| `@container` zapomina tylko wnętrza zmienionych kontenerów | 14 500 |
+
+Razem **−39%** przy identycznym obrazie. Pełne przeliczenie skróciło się mniej więcej o połowę.
+
+**Koszt:** szczyt pamięci na tej stronie wzrósł o ok. 3–4 MB (z 72–73 do ok. 76 MB). Pamięć działa tylko na stronach ze skryptami, inne nic nie płacą.
+
+**Chybione hipotezy:**
+
+- Winne miały być fonty, których nadejście czyściło wszystkie style. Zdarza się to raz na stronę.
+- Potem kopie stylu z zakończonego ruchu. Było ich 2448, ale mediana przeliczenia nie drgnęła. Poprawka została, bo jest słuszna i mała.
+- Dodatkowa pamięć miała pochodzić ze scen SVG, a potem z ich wnętrz. Nie pochodzi. Dokładnej przyczyny nie ustaliłem.
+
+**Sprawdzian.** W tymczasowym trybie każde trafienie było liczone też od nowa, a różnica przerywała program. Całe testy CSS i 9 żywych stron: cztery różnice, wszystkie z jednego starego błędu. `:lang()` i `:dir()` nie zgłaszały, że zależą od atrybutów `lang` i `dir`, więc zmiana języka ze skryptu działała tylko przy okazji pełnego układu. Po poprawce różnic nie ma.
+
+## 76. Ramki: jedna maszyna skryptów na kartę, osobny świat na dokument
 
 Ramka mogła dostać własny proces (jak w Chrome), własną maszynę skryptów albo miejsce we wspólnej. Wybraliśmy trzecie: cała karta ma jedną maszynę JavaScript, a każdy dokument osobny `realm` i osobny „świat” (DOM, zegary, zdarzenia). Strony z tej samej witryny sięgają do siebie wprost, bez przekazywania wiadomości. Strona z innego pochodzenia widzi tylko obiekt `Remote` z tym, na co pozwala specyfikacja, a reszta rzuca `SecurityError`.
 
@@ -950,7 +1000,7 @@ Ramka daleko od okna oddaje układ i listę malowania zaraz po wczytaniu, a z `l
 
 **Czego brakuje:** `window.open` z uchwytem okna, Navigation API, `sandbox` z nagłówka CSP, `allow` i `allowfullscreen`, obrazów w ramce z `display: none`.
 
-## 75. Płótno na rasteryzatorze strony
+## 77. Płótno na rasteryzatorze strony
 
 `<canvas>` nie ma osobnego rasteryzatora. Każde wywołanie zamienia się w te same polecenia, z których składa się strona (`crates/render/src/raster/surface.rs`), więc wygładzanie krawędzi, gradienty, tekst i cienie są w jednym miejscu. Doszły tylko tryby mieszania warstw z `globalCompositeOperation` i wzory.
 
@@ -962,7 +1012,7 @@ Ramka daleko od okna oddaje układ i listę malowania zaraz po wczytaniu, a z `l
 
 **Pomiar, który się przydał:** pełny przebieg testów po scaleniu pokazał, że `createImageBitmap` i `toBlob` oddają `null` zamiast wyniku. Błąd wszedł przy drobnej poprawce kolejności zadań i zepsuł 433 podtesty, a test w repozytorium go nie widział. Teraz widzi.
 
-## 76. Speedometer 3.1 bez zmian w jego kodzie
+## 78. Speedometer 3.1 bez zmian w jego kodzie
 
 Dotąd uruchamialiśmy zestawy pojedynczo, własnym kodem w miejsce ramki. Teraz `examples/speedometer.rs` otwiera niezmienione `index.html` z lokalnej kopii repozytorium, a wynik czyta z jego strony.
 

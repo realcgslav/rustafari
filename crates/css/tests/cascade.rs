@@ -667,3 +667,30 @@ fn natywny_wyglad_kontrolki() {
     let s = style("<p id=t>", "p{outline:4px solid;outline-offset:inset}");
     assert_eq!(s.outline_offset, -4.0);
 }
+
+#[test]
+fn style_zostaja_miedzy_przeliczeniami() {
+    let (_, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["div{--a:red}p{color:var(--a);width:2ch}"]);
+    c.measure = Some(Rc::new(|s: &Style| FontUnits { ex: 1.0, ch: s.font_size, cap: 1.0, ic: 1.0, lh: 1.0 }));
+    let div = doc.parent(t).unwrap();
+    let mut run = |c: &mut Cascade| {
+        let parent = c.style(&doc, div, None, &State::default());
+        c.style(&doc, t, Some(&parent), &State::default())
+    };
+    let first = run(&mut c);
+    c.forget();
+    // Niezmieniony element dostaje ten sam obiekt, a nie jego kopię.
+    assert!(Rc::ptr_eq(&first, &run(&mut c)));
+    // Nowy font zmienia tylko style, które pytały o jego wymiary.
+    let above = c.style(&doc, div, None, &State::default());
+    c.fonts_changed();
+    assert!(Rc::ptr_eq(&above, &c.style(&doc, div, None, &State::default())));
+    assert!(!Rc::ptr_eq(&first, &run(&mut c)));
+    // Porzucone style nie zbierają się bez końca.
+    for i in 0..2000 {
+        let odd = Rc::new(Style { font_size: i as f32, ..Style::default() });
+        c.style(&doc, t, Some(&odd), &State::default());
+        c.forget();
+    }
+    assert!(c.shared_styles() < 200, "{}", c.shared_styles());
+}

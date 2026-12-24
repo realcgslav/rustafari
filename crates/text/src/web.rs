@@ -129,6 +129,8 @@ pub(crate) struct Web {
     pub faces: Vec<WebFace>,
     data: HashMap<Rc<str>, Load>,
     wanted: Vec<Rc<str>>,
+    /// Rośnie przy każdej zmianie, po której ten sam opis może dać inny krój.
+    pub version: u32,
     built: HashMap<(usize, Look), Rc<Face>>,
     /// Odmiany krojów: niewidoczne, złożone z pomniejszonych wersalików i stojące w kolumnie.
     hidden: HashMap<u32, Rc<Face>>,
@@ -157,6 +159,7 @@ impl Web {
     }
 
     fn forget(&mut self) {
+        self.version += 1;
         self.matches.clear();
         self.words.clear();
     }

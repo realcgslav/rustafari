@@ -505,6 +505,7 @@ impl Page {
         let keep = |n: Option<NodeId>| n.filter(alive);
         self.offsets.retain(|n, _| alive(n));
         self.drawings.retain(|n, _| alive(n));
+        self.known.retain(|n, _| alive(n));
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
         (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
         self.reveal = keep(self.reveal);
@@ -750,7 +751,7 @@ impl Page {
         match name {
             _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
             "width" | "height" if doc.is_html(n, "canvas") => self.stale.push(n),
-            "style" | "dir" | "lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
+            "style" | "dir" | "lang" | "xml:lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);

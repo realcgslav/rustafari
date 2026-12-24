@@ -110,6 +110,13 @@ mod tests {
         Page::from_html(Url::parse("https://a.pl/").unwrap(), html)
     }
 
+    fn scripted(html: &str, loader: &Loader) -> Page {
+        let mut p = page("");
+        p.rooted(loader);
+        p.start(html, Live::new(loader, String::new(), None));
+        p
+    }
+
     /// Prowadzi stronę klatka po klatce i porównuje obraz składany z kawałków z namalowanym od nowa.
     /// Zwraca liczbę klatek, w których wystarczył kawałek.
     fn same(html: &str) -> usize {
@@ -184,15 +191,13 @@ mod tests {
     #[test]
     fn zdarzenia_usunietych_elementow() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-        let mut p = Page::new(Url::parse("https://a.pl/").unwrap(), Default::default(), 0);
-        p.rooted(&loader);
-        p.start(
+        let mut p = scripted(
             "<style>@keyframes a { to { opacity: 0 } } b { animation: a 9s infinite }</style><div id=d></div><script>
                 let kept, seen = 0;
                 addEventListener('animationcancel', () => seen++, true);
-                setTimeout(() => { d.innerHTML = '<b></b>'.repeat(4000); kept = d.firstChild; kept.onanimationcancel = () => seen += 10;
-                    kept.onanimationstart = () => setTimeout(() => { d.textContent = '' }, 50) }, 1)</script>",
-            Live::new(&loader, String::new(), None),
+                setTimeout(() => { d.innerHTML = '<b></b>'.repeat(4000); kept = d.firstChild; kept.onanimationcancel = () => seen += 10 }, 1);
+                addEventListener('animationstart', () => setTimeout(() => { d.textContent = '' }, 1), {capture: true, once: true})</script>",
+            &loader,
         );
         p.run(SIZE, &fonts, &loader);
         for _ in 0..30 {
@@ -202,6 +207,39 @@ mod tests {
             p.update(SIZE, &fonts, Some(&loader));
         }
         assert_eq!(p.eval("d.childNodes.length + ' ' + seen").as_deref(), Ok("0 10"));
+    }
+
+    /// Style zapamiętane z poprzedniego układu dają to samo co policzone od nowa, a pełny układ nie zapomina reszty strony.
+    #[test]
+    fn pamiec_stylow_po_zmianach() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted(
+            "<!doctype html><style>*, ::before, ::after { box-sizing: border-box } .w { container-type: inline-size } @container (width > 300px) { i { height: 9px } }
+                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } h1::before { content: attr(id) } p { transition: color 1s }</style>
+                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><script></script>",
+            &loader,
+        );
+        p.run(SIZE, &fonts, &loader);
+        // Po każdej zmianie rośnie też nagłówek, więc układ częściowy nie wystarczy.
+        let steps = [
+            ("s.lang = 'pl'", "getComputedStyle(p).marginTop", "7px"),
+            ("s.dir = 'rtl'", "getComputedStyle(p).paddingTop", "3px"),
+            ("s.className = 'a'", "getComputedStyle(p).borderTopWidth", "2px"),
+            ("b.className = 'b'", "q.offsetWidth", "50"),
+            ("w.style.width = '400px'", "i.offsetHeight", "9"),
+            ("s.className = ''", "getComputedStyle(p).borderTopWidth", "0px"),
+            ("w.style.width = '100px'", "i.offsetHeight", "0"),
+        ];
+        for (change, ask, want) in steps {
+            let got = p.eval(&format!("{change}; h.textContent += ' długi nagłówek strony, który się zawija'; document.body.offsetHeight + '|' + ({ask})"));
+            let got = got.unwrap();
+            let (high, value) = got.split_once('|').unwrap();
+            assert_eq!(value, want, "{change}");
+            assert!(p.known.len() > 8, "{change}: {}", p.known.len());
+            p.known.clear();
+            p.dirty = true;
+            assert_eq!(p.eval("document.body.offsetHeight + ''").as_deref(), Ok(high), "{change}");
+        }
     }
 
     #[test]
