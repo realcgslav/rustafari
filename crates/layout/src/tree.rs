@@ -576,6 +576,13 @@ impl Builder<'_> {
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
         }
+        if ["data-rf-modal", "data-rf-popover-open"].iter().any(|a| d.attr(n, a).is_some())
+            && let Some(back) = self.cascade.pseudo(d, n, Pseudo::Backdrop, &style, self.state).filter(|s| s.display != Display::None)
+        {
+            // Zasłona leży tuż pod oknem, na tym samym poziomie.
+            let id = self.push(None, back, Kind::Block, vec![]);
+            out.push(id);
+        }
         let first = out.len();
         self.container(Some(n), style.clone(), children, out);
         let Some(&id) = out.get(first) else { return };

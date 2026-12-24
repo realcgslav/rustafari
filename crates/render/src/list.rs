@@ -255,7 +255,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     b.page = tree.page();
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
-    b.prepare(root, (0, 0, 0), None, false, Rect::default(), NONE);
+    b.prepare(root, (0, 0, 0), None, false, (Rect::default(), root), NONE);
     b.hold_anchors();
     b.context(root);
     b.list.items.shrink_to_fit();
@@ -304,7 +304,7 @@ fn masked(s: &Style) -> bool {
 
 impl<'a> Builder<'a> {
     /// Jedno przejście, które wyznacza przycinanie, podkreślenia i pudełka malowane osobno.
-    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: Rect, port: u32) {
+    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: (Rect, Id), port: u32) {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
@@ -320,11 +320,12 @@ impl<'a> Builder<'a> {
             _ if plain => flow,
             Position::Fixed => fixed,
             Position::Absolute => abs,
-            Position::Sticky => self.sticky(id, flow, area),
+            Position::Sticky => self.sticky(id, flow, area.0, area.1),
             _ => flow,
         };
         let clip = if self.tree.unseen.contains(&id) { self.list.clip(Rect::NONE.into(), clip, Motion::None) } else { clip };
         let clip = match self.tree.followers.get(&id) {
+            Some(f) if f.visible && !self.tree.boxes[f.anchor].style.visible => self.list.clip(Rect::NONE.into(), clip, Motion::None),
             Some(&follow) => {
                 let follower = Follower { id, follow, with: vec![], own: vec![clip], page: 0.0 };
                 self.list.clip(Rect::ALL.into(), clip, Motion::Follow(Box::new(follower)))
@@ -469,8 +470,8 @@ impl<'a> Builder<'a> {
         }
         self.decorated[id] = deco;
         let item = matches!(b.kind, Kind::Flex | Kind::Grid);
-        // Dla komórek tabeli obszarem odniesienia jest cała tabela.
-        let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) { area } else { self.shape(id, BgBox::Content).rect };
+        // Dla komórek tabeli obszarem odniesienia jest cała tabela, a pudełka bez własnego elementu się nie liczą.
+        let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) || b.node.is_none() && s.content.is_none() { area } else { (self.shape(id, BgBox::Content).rect, id) };
         for &c in &self.tree.boxes[id].children {
             if plain && let Some(&g) = self.group.get(&id) {
                 self.group.insert(c, g);
@@ -511,7 +512,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Element z `position: sticky` dostaje własne przesunięcie, które zależy od przewinięcia.
-    fn sticky(&mut self, id: Id, flow: u32, area: Rect) -> u32 {
+    fn sticky(&mut self, id: Id, flow: u32, area: Rect, holder: Id) -> u32 {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         let port = self.list.scroller(flow);
@@ -521,7 +522,7 @@ impl<'a> Builder<'a> {
         let m = &b.margin;
         // Wprost w przewijanym pudełku element może iść aż do końca jego treści.
         let whole = match &self.list.clips[port as usize].motion {
-            Motion::Scroll(p) if self.tree.boxes[p.id].children.contains(&id) => {
+            Motion::Scroll(p) if p.id == holder => {
                 let r = &self.list.clips[port as usize].shape.rect;
                 Some([area.y0 - r.y0 + m.top, r.x1 - area.x1 + m.right, r.y1 - area.y1 + m.bottom, area.x0 - r.x0 + m.left])
             }

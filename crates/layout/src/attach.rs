@@ -329,7 +329,6 @@ impl Layout<'_> {
         if fit.is_none() && turns.len() > 1 {
             run(self, 0);
         }
-        if std::env::var_os("ANCHOR").is_some() { let b = &self.tree.boxes[id]; eprintln!("{id} holder {holder:?} area {area:?} -> {:?} {:?} {:?} box {:?}", plans[chosen].area, plans[chosen].spots, plans[chosen].follow, (b.x, b.y, b.w, b.h)); }
         let p = &plans[chosen];
         if self.tree.vertical {
             self.turned.original.insert(id, p.style.clone());
@@ -339,9 +338,6 @@ impl Layout<'_> {
             self.tree.unseen.insert(id);
         }
         if let Some(f) = p.follow {
-            if want.anchor_visible && !self.tree.boxes[f.anchor].style.visible {
-                self.tree.unseen.insert(id);
-            }
             self.tree.followers.insert(id, Follow { picky: plans.len() > 1 || base.rare.position_area.is_some() || want.no_overflow, ..f });
         }
     }

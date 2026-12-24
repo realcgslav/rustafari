@@ -776,11 +776,11 @@ impl Page {
 
     pub(crate) fn settle(&mut self) {
         let window = Rect::new(self.scroll.0, self.scroll.1, self.size.0, self.size.1);
-        if let Some((_, list)) = &mut self.view
+        if let Some((tree, list)) = &mut self.view
             && list.settle(&window)
         {
             // Po przewinięciu element z miejscami zapasowymi może potrzebować innego. Liczy się wtedy cały układ, ale style zostają.
-            self.stale.push(NodeId::ROOT);
+            self.stale.extend(tree.boxes[tree.root].node);
         }
     }
 

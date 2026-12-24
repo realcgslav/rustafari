@@ -640,7 +640,8 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
     let w = world(vm);
     let (kind, form) = w.doc(|d| (d.control(n), d.control(n).and_then(|_| d.form_of(n))));
     match kind {
-        Some(Control::Submit | Control::Image) => return form.map_or(Ok(()), |f| submit(vm, f, Some(n), true)),
+        // Zwykły `<button>` poza formularzem też otwiera okienka.
+        Some(Control::Submit | Control::Image) if form.is_some() => return submit(vm, form.unwrap(), Some(n), true),
         Some(Control::Reset) => return form.map_or(Ok(()), |f| reset_form(vm, f)),
         Some(_) => return popover_target(vm, n),
         None => {}

@@ -780,6 +780,7 @@ impl Host for Stage {
             "after" => Some(Pseudo::After),
             "marker" => Some(Pseudo::Marker),
             "placeholder" => Some(Pseudo::Placeholder),
+            "backdrop" => Some(Pseudo::Backdrop),
             "first-letter" => Some(Pseudo::FirstLetter),
             _ => Some(Pseudo::Other),
         };

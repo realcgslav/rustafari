@@ -4,7 +4,7 @@ use crate::{
     block::{Layout, align_block},
     tree::{Id, Kind},
 };
-use crate::tree::{Edges, Rule};
+use crate::tree::{Box, Edges, Rule};
 use rf_css::{
     Color, Paint, Style,
     style::{Align, BorderStyle, Display, Size, VAlign},
@@ -96,6 +96,11 @@ struct Col {
     max: f32,
     pct: f32,
     fixed: bool,
+}
+
+/// Linia bazowa komórki o wysokości `h`. Bez żadnego wiersza jest nią dolna krawędź treści, chyba że tabelę potną kolumny.
+fn cell_base(b: &Box, h: f32, cut: bool) -> f32 {
+    b.baseline.unwrap_or(if cut { 0.0 } else { h - b.border.bottom - b.padding.bottom })
 }
 
 impl Layout<'_> {
@@ -425,14 +430,14 @@ impl Layout<'_> {
             self.layout_forced(c.id, w, None, w, None);
             content.push(self.tree.boxes[c.id].h);
             if self.tree.boxes[c.id].style.vertical_align == VAlign::Baseline {
-                above[c.row] = above[c.row].max(self.tree.boxes[c.id].baseline.unwrap_or(0.0));
+                above[c.row] = above[c.row].max(cell_base(&self.tree.boxes[c.id], self.tree.boxes[c.id].h, self.flows.inside));
             }
         }
         for multi in [false, true] {
             for (c, h) in g.cells.iter().zip(&content).filter(|(c, _)| (c.rows > 1) == multi) {
                 let least = self.specified_height(c.id, None).unwrap_or(0.0);
                 let b = &self.tree.boxes[c.id];
-                let shift = if b.style.vertical_align == VAlign::Baseline { above[c.row] - b.baseline.unwrap_or(0.0) } else { 0.0 };
+                let shift = if b.style.vertical_align == VAlign::Baseline { above[c.row] - cell_base(b, *h, self.flows.inside) } else { 0.0 };
                 let have: f32 = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * (c.rows - 1) as f32;
                 heights[c.row + c.rows - 1] += ((h + shift).max(least) - have).max(0.0);
             }
@@ -500,7 +505,7 @@ impl Layout<'_> {
                 _ if b.style.align_content != Align::Normal => align_block(b.style.align_content, h - natural),
                 VAlign::Middle => (h - natural) / 2.0,
                 VAlign::Bottom => h - natural,
-                VAlign::Baseline => above[c.row] - b.baseline.unwrap_or(0.0),
+                VAlign::Baseline => above[c.row] - cell_base(b, natural, self.flows.inside),
                 _ => 0.0,
             }
             .max(0.0);

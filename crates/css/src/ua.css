@@ -104,11 +104,13 @@ ruby { display: inline }
 rt { font-size: 50% }
 frameset, frame { display: block }
 
-/* Najwyższej warstwy jeszcze nie ma, więc zastępuje ją z-index, a tło pod oknem rysuje cień. */
+/* Najwyższej warstwy jeszcze nie ma, więc zastępuje ją z-index. */
 dialog, [popover] {
   position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; border: 3px solid; padding: 1em;
   background: #fff; color: #000;
 }
 dialog[data-rf-modal], [popover] { position: fixed; top: 0; bottom: 0; overflow: auto; z-index: 2147483647 }
-dialog[data-rf-modal] { max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .1) }
+dialog[data-rf-modal] { max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em)}
+::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 2147483647 }
+dialog::backdrop { background: rgba(0, 0, 0, .1) }
 [popover]:not(dialog) { padding: .25em }
