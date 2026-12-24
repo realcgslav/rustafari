@@ -146,6 +146,8 @@ pub struct List {
     pub(crate) backed: bool,
     /// Czy macierze grup zależą od siebie nawzajem, bo strona używa trzeciego wymiaru albo kolumn.
     bound: bool,
+    /// Whether something here refers to a clip, mask or filter from the document, which may change without a trace in any box.
+    linked: bool,
     /// The box that gives the page its background.
     canvas: Option<Id>,
     /// Inny dla każdej listy i po każdym przewinięciu.
@@ -369,7 +371,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         images,
         replaced,
         defs,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, bound: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
         clip_of: vec![0; n],
         within: HashMap::new(),
         unfixed: HashSet::new(),
@@ -473,7 +475,7 @@ impl List {
     /// Gives the finished list the new colours of the boxes in `changes`, which come with their previous styles.
     /// `false` means that something else changed too, or a colour reaches further, and the list has to be built again.
     pub fn recolor(&mut self, tree: &Tree, changes: &[(Id, Rc<Style>)]) -> bool {
-        if !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) {
+        if self.linked || !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) {
             return false;
         }
         self.stamp += 1;
@@ -1477,7 +1479,10 @@ impl<'a> Builder<'a> {
 
     fn filters(&mut self, list: &style::List<Filter>, current: Color, area: &Rect, reach: &Rect) -> Vec<Effect> {
         let reach = Rect::new(reach.x0 - area.x0, reach.y0 - area.y0, reach.w(), reach.h());
-        effects(list, current, |u, tainted| self.defs.filter(u, area, &reach, tainted))
+        effects(list, current, |u, tainted| {
+            self.list.linked = true;
+            self.defs.filter(u, area, &reach, tainted)
+        })
     }
 
     /// Efekty ze stylu elementu, którego pudełko zajmuje `area`.
@@ -2126,7 +2131,10 @@ impl<'a> Builder<'a> {
     fn paint_mask(&mut self, s: &Style, whole: &Rect, border: Edges, parts: impl Fn(&Self, RefBox) -> Vec<(Shape, Option<Rect>)>) -> Option<LayerMask> {
         let r = &s.rare;
         let cut = match r.clip_path.as_deref() {
-            Some(ClipPath::Url(u)) => self.defs.clip(u, whole),
+            Some(ClipPath::Url(u)) => {
+                self.list.linked = true;
+                self.defs.clip(u, whole)
+            }
             _ => None,
         };
         if cut.is_none() && !masked(s) {
@@ -2148,6 +2156,7 @@ impl<'a> Builder<'a> {
         for (i, image) in r.mask_image.iter().filter(|l| l.iter().any(|i| *i != Image::None)).flat_map(|l| l.iter()).enumerate() {
             let mode = nth(&r.mask_mode, i).flatten();
             let mut luminance = mode.unwrap_or(false);
+            self.list.linked |= matches!(image, Image::Url(_));
             let found = if let Image::Url(u) = image { self.defs.mask(u, whole) } else { None };
             if let Some((picture, own)) = found {
                 luminance = mode.unwrap_or(own);
