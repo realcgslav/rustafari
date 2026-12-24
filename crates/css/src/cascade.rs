@@ -1,6 +1,7 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    counter::Counters,
     animation,
     color::Color,
     font,
@@ -147,6 +148,8 @@ pub struct Cascade {
     path: Vec<(NodeId, Ancestors)>,
     /// Nazwy odmian znaków z `@font-feature-values`.
     named: Vec<font::Named>,
+    /// Style numeracji z arkuszy dokumentu.
+    pub counters: Counters,
     pub viewport: (f32, f32),
     /// Mierzy krój, gdy styl używa jednostek w rodzaju `ch`. Bez niej liczą się typowe proporcje.
     pub measure: Option<Measure>,
@@ -194,12 +197,14 @@ impl Cascade {
             shadows: FastMap::default(),
             path: Vec::new(),
             named: Vec::new(),
+            counters: Counters::default(),
             viewport,
             measure: None,
             top: Rc::default(),
             shared: FastMap::default(),
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
         };
+        author.iter().flat_map(|s| s.counters(viewport)).for_each(|(name, body)| c.counters.add(name, body));
         c.scope(sheets);
         c.scope(author);
         c
@@ -444,6 +449,7 @@ impl Cascade {
         let (hints, inline) = match pseudo {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
+            Some(Pseudo::Marker) => ("unicode-bidi:isolate".into(), ""),
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };

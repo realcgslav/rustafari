@@ -82,12 +82,12 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 
 *Zestaw: CSS 2, flexbox, tabele i część grid. Od 24.12 obowiązuje zgodność co do piksela, wcześniej 40 pikseli mogło się różnić. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
-Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, kolumnami i osadzonymi stronami. Celem jest wynik wyższy niż u obu. Na razie udało się to w jednym dziale: `css-grid`.
+Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, kolumnami i osadzonymi stronami. Celem jest wynik wyższy niż u obu. Na razie udało się to w dwóch działach: `css-grid` i `css-counter-styles`. W tym drugim całą przewagę dają rzadkie style numeracji z dokumentu W3C, których Chrome i Firefox nie mają wbudowanych.
 
 | Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **Całość CSS** | 24 466 | **56,9%** | 86,9% | 81,2% |
-| `CSS2` | 6308 | 86,4% | 97,9% | 97,7% |
+| **Całość CSS** | 24 466 | **58,2%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 86,5% | 97,9% | 97,7% |
 | `css-grid` | 1856 | **76,5%** | 52,7% | 51,1% |
 | `css-text` | 1585 | 55,3% | 80,4% | 75,6% |
 | `css-break` | 1236 | 11,9% | 85,4% | 50,2% |
@@ -99,6 +99,7 @@ Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi
 | `css-sizing` | 618 | 45,0% | 89,6% | 79,0% |
 | `css-backgrounds` | 584 | 69,9% | 82,4% | 94,3% |
 | `css-images` | 497 | 69,6% | 79,5% | 86,1% |
+| `css-counter-styles` | 423 | **87,0%** | 64,3% | 61,9% |
 | `css-color` | 321 | 85,4% | 92,5% | 91,9% |
 | `css-gaps` | 583 | 3,1% | 61,6% | 8,1% |
 
@@ -140,7 +141,7 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 
 - skryptów na stronach, więc wiele nowoczesnych stron będzie pustych lub niepełnych. Silnik JavaScript już działa, ale nie ma jeszcze dostępu do DOM.
 - w silniku JavaScript: kompilacji do kodu maszynowego (JIT), `Temporal` i pełnego `Intl`
-- kolumn (`columns`), osadzonych stron (`<iframe>`, `<object>`), `::first-line`, `text-emphasis`, `zoom`, `offset-path` i `@counter-style`
+- kolumn (`columns`), osadzonych stron (`<iframe>`, `<object>`), `::first-line`, `text-emphasis`, `zoom` i `offset-path`
 - ruchu w animacjach i przejściach CSS
 - filtrów, animacji i `foreignObject` w SVG
 - HTTP/3
@@ -233,4 +234,4 @@ Zasady dla agentów AI są w [AGENTS.md](AGENTS.md).
 
 ## Licencja
 
-MIT ([LICENSE-MIT](LICENSE-MIT)) albo Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), do wyboru. Dane testowe w `crates/html/tests/data` pochodzą z web-platform-tests i mają [własną licencję](crates/html/tests/data/LICENSE.md). Tablice znaków w `crates/js/src/unicode.bin` powstały z danych Unicode (© Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt)).
+MIT ([LICENSE-MIT](LICENSE-MIT)) albo Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), do wyboru. Dane testowe w `crates/html/tests/data` pochodzą z web-platform-tests i mają [własną licencję](crates/html/tests/data/LICENSE.md). Tablice znaków w `crates/js/src/unicode.bin` powstały z danych Unicode (© Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt)). Tabela rzadszych stylów numeracji w `crates/css/src/counters-more.css` pochodzi z dokumentu W3C i ma [jego licencję](docs/licencje/W3C.txt).

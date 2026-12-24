@@ -1,6 +1,7 @@
 //! Właściwości CSS. Tekst deklaracji zamieniamy wprost na wartość końcową w `Style`.
 
 use crate::{
+    counter::Numbering,
     color::{self, Color, Method, Paint, Raw, Space},
     font::{self, Feature, Tag},
     values::{Cur, Len, Units},
@@ -49,9 +50,6 @@ keywords! {
     }
     ListStyle {
         None = "none", Disc = "disc", Circle = "circle", Square = "square", Decimal = "decimal",
-        DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha", UpperAlpha = "upper-alpha",
-        LowerLatin = "lower-latin", UpperLatin = "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
-        LowerGreek = "lower-greek", Armenian = "armenian", Georgian = "georgian",
         Open = "disclosure-open", Closed = "disclosure-closed",
     }
     TransformBox { View = "view-box", Fill = "fill-box", Stroke = "stroke-box", Content = "content-box", Border = "border-box" }
@@ -325,7 +323,7 @@ pub enum Content {
     Attr(Rc<str>),
     Url(Rc<str>),
     /// Nazwa licznika i postać liczby. Z separatorem wypisuje wszystkie poziomy zagnieżdżenia.
-    Counter(Rc<str>, Option<Rc<str>>, ListStyle),
+    Counter(Rc<str>, Option<Rc<str>>, Numbering),
     /// `none`: pseudoelement nie powstaje, a punkt listy nie ma znacznika.
     None,
     OpenQuote,
@@ -640,8 +638,8 @@ properties! { Rare, RARE
         underline_under: bool = false, "text-underline-position";
         skip_ink: bool = true, "text-decoration-skip-ink";
         list_image: Image = Image::None, "list-style-image";
-        /// Znacznik podany wprost: `list-style-type: "→ "`.
-        list_text: Option<Rc<str>> = None, "list-style-text";
+        /// Znacznik inny niż rodzaje z `ListStyle`: nazwa stylu numeracji, `symbols()` albo gotowy tekst.
+        numbering: Option<Numbering> = None, "list-style-text";
         text_orientation: TextOrientation = TextOrientation::Mixed, "text-orientation";
         /// Ile cyfr z rzędu składa się w jeden znak kolumny. Największa wartość to cały tekst elementu.
         text_combine: u8 = 0, "text-combine-upright";
@@ -1094,8 +1092,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "list-style-type" => {
             let (kind, text) = list_type(c)?;
             s.list_style_type = kind;
-            if s.rare.list_text != text {
-                Rc::make_mut(&mut s.rare).list_text = text;
+            if s.rare.numbering != text {
+                Rc::make_mut(&mut s.rare).numbering = text;
             }
         }
         "list-style-position" => set!(list_inside = c.one_of(&[("inside", true), ("outside", false)])),
@@ -1120,9 +1118,9 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
             let (kind, text) = kind.unwrap_or((if none > 0 { ListStyle::None } else { ListStyle::Disc }, None));
             (s.list_style_type, s.list_inside) = (kind, inside);
-            if s.rare.list_text != text || s.rare.list_image != img {
+            if s.rare.numbering != text || s.rare.list_image != img {
                 let r = Rc::make_mut(&mut s.rare);
-                (r.list_text, r.list_image) = (text, img);
+                (r.numbering, r.list_image) = (text, img);
             }
         }
         "border-collapse" => set!(border_collapse = c.one_of(&[("collapse", true), ("separate", false)])),
@@ -1882,12 +1880,13 @@ fn line_height(c: &mut Cur, em: f32) -> Option<LineHeight> {
     positive(c).map(|l| LineHeight::Px(l.resolve(em)))
 }
 
-/// Rodzaj znacznika i jego tekst, gdy podano go wprost.
-fn list_type(c: &mut Cur) -> Option<(ListStyle, Option<Rc<str>>)> {
-    if let Some(s) = c.string() {
-        return Some((ListStyle::None, Some(s.into())));
+/// Rodzaj znacznika i styl numeracji, gdy sam rodzaj nie wystarcza.
+fn list_type(c: &mut Cur) -> Option<(ListStyle, Option<Numbering>)> {
+    if let Some(k) = kw!(ListStyle, c) {
+        return Some((k, None));
     }
-    kw!(ListStyle, c).or_else(|| c.ident().map(|_| ListStyle::Decimal)).map(|k| (k, None))
+    let n = Numbering::parse(c)?;
+    Some((if matches!(n, Numbering::Text(_)) { ListStyle::None } else { ListStyle::Decimal }, Some(n)))
 }
 
 fn shadows(c: &mut Cur) -> Option<List<Shadow>> {
@@ -2935,7 +2934,13 @@ fn content(c: &mut Cur) -> Option<List<Content>> {
             let name = name.to_ascii_lowercase();
             let arg: Rc<str> = a.ident()?.into();
             let separator = if name == "counters" { Some(a.comma().then(|| a.string())??.into()) } else { None };
-            let style = if name != "attr" && a.comma() { a.one_of(ListStyle::TABLE)? } else { ListStyle::Decimal };
+            let style = if name == "attr" || !a.comma() {
+                Numbering::Name("decimal".into())
+            } else if a.keyword("none") {
+                Numbering::Text("".into())
+            } else {
+                Numbering::parse(&mut a).filter(|n| a.done() && !matches!(n, Numbering::Text(_)))?
+            };
             match name.as_str() {
                 "attr" => Content::Attr(arg),
                 "counter" | "counters" => Content::Counter(arg, separator, style),

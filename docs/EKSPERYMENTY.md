@@ -622,6 +622,14 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 
 - **Pułapka przy scalaniu:** w akapicie z choćby jednym `<bdi>` litery przestały się zbliżać przez granicę elementu, np. w `<a>Prusy</a>,`. Testy WPT tego nie wykryły. Pokazało to dopiero porównanie położeń z Chromium: Wikipedia spadła z 98,9% do 98,3%, a po poprawce wróciła do 98,9%.
 
+## 57. Style numeracji zapisane jako CSS
+
+- **Pomysł:** gotowe style (`lower-roman`, `hebrew`, `hiragana`) to zwykłe reguły `@counter-style` w pliku CSS. Czyta je ten sam kod, który czyta reguły ze stron. W programie zostały tylko zapisy chińskie, japońskie, koreańskie i etiopski, bo ich reguła nie opisze.
+- **Lekkość:** 55 podstawowych stylów wczytujemy dopiero przy pierwszym użyciu. Kolejne 154, z dokumentu W3C „Ready-made Counter Styles”, dopiero gdy strona poda nieznaną nazwę. Zwykła lista numerowana nie czyta żadnego. Program rośnie o ok. 40 kB samych tabel.
+- **Wynik:** `css/css-counter-styles` 11,1% → 87,0% (Chrome 159: 64,3%, Firefox 162: 61,9%). To drugi dział, w którym wygrywamy z oboma. Cały CSS 56,9% → 58,2%.
+- **Zastrzeżenie:** całą przewagę daje jeden katalog, 134 testy stylów z dokumentu W3C: my 133, Chrome 7, Firefox 0. W pozostałych 289 testach przegrywamy: my 235, Chrome 265, Firefox 262. Brakuje nam tam głównie testów ze skryptami.
+- **Czego brakuje:** obrazów jako znaków, stylów z arkuszy Shadow DOM i kolejności warstw `@layer` dla `@counter-style`.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

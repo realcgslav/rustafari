@@ -1,10 +1,11 @@
 //! Drzewo pudełek: DOM i style zamienione na strukturę, którą da się układać.
 
-use crate::turn::Turn;
+use crate::{bidi, turn::Turn};
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
-    style::{Blend, BorderStyle, Content, Display, Float, Image, ListStyle, Position, Size, WhiteSpace},
+    counter::Numbering,
+    style::{Blend, BorderStyle, Content, Display, Float, Image, ListStyle, Position, Size, UnicodeBidi, WhiteSpace},
 };
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use std::{collections::HashMap, rc::Rc};
@@ -492,9 +493,10 @@ impl Builder<'_> {
                 Content::SkipQuote { open } => self.quotes = if *open { self.quotes + 1 } else { self.quotes.saturating_sub(1) },
                 Content::Counter(name, separator, kind) => {
                     self.outside = true;
-                    let mut values = self.counters.iter().filter(|c| c.name == *name).map(|c| numeral(*kind, c.value)).collect::<Vec<_>>();
+                    let write = |n| self.cascade.counters.write(kind, n, false);
+                    let mut values = self.counters.iter().filter(|c| c.name == *name).map(|c| write(c.value)).collect::<Vec<_>>();
                     if values.is_empty() {
-                        values.push(numeral(*kind, 0));
+                        values.push(write(0));
                     }
                     text += &separator.as_ref().map_or_else(|| values.last().cloned().unwrap(), |s| values.join(s));
                 }
@@ -560,7 +562,7 @@ impl Builder<'_> {
         let Some(&id) = out.get(first) else { return };
         match marker {
             Some(m) if style.list_inside => {
-                let t = self.marker_box(m);
+                let t = self.marker_box(m, &style);
                 match self.boxes[id].kind {
                     Kind::Lines => self.boxes[id].children.insert(0, t),
                     _ => {
@@ -701,7 +703,7 @@ impl Builder<'_> {
             }
         } else if let Some(m) = if let Image::Url(u) = &own.rare.list_image { image(self, &(&**u).into()) } else { None } {
             m
-        } else if let Some(t) = &own.rare.list_text {
+        } else if let Some(Numbering::Text(t)) = &own.rare.numbering {
             Mark::Text(t.clone())
         } else if is_symbol(kind) {
             Mark::Symbol(kind)
@@ -709,13 +711,13 @@ impl Builder<'_> {
             return None;
         } else {
             let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
-            Mark::Text(format!("{}. ", numeral(kind, value)).into())
+            Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
         };
         Some(Marker { style, mark, shift: 0.0 })
     }
 
     /// Znacznik stojący w treści, przed pierwszym słowem.
-    fn marker_box(&mut self, m: Marker) -> Id {
+    fn marker_box(&mut self, m: Marker, own: &Rc<Style>) -> Id {
         let gap = |px: f32| {
             let (mut s, gap) = (Style::anonymous(&m.style, Display::Inline), Size::Len(Len::px(px)));
             if s.rtl { s.margin_left = gap } else { s.margin_right = gap }
@@ -723,7 +725,16 @@ impl Builder<'_> {
         };
         let em = m.style.font_size;
         match m.mark {
-            Mark::Text(t) => self.text(None, &m.style, &t),
+            Mark::Text(t) => {
+                let text = self.text(None, &m.style, &t);
+                let mut style = Style::anonymous(&m.style, Display::Inline);
+                // Znacznik nie miesza się z treścią, gdy obie mają różne kierunki pisma.
+                if bidi::needed(&t) || style.rtl {
+                    let kind = if Rc::ptr_eq(&m.style, own) { UnicodeBidi::Isolate } else { m.style.rare.unicode_bidi };
+                    Rc::make_mut(&mut style.rare).unicode_bidi = kind;
+                }
+                self.push(None, Rc::new(style), Kind::Inline, vec![text])
+            }
             Mark::Image(u, (w, h)) => {
                 let style = Style { content: Some([Content::Url(u)].into()), ..gap(7.0) };
                 let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
@@ -1091,61 +1102,4 @@ fn letter_end(s: &str) -> usize {
         while chars.next_if(|c| punctuation(c.1)).is_some() {}
     }
     chars.peek().map_or(s.len(), |c| c.0)
-}
-
-/// Zapis liczby w stylu listy. Poza zakresem stylu wracamy do cyfr.
-fn numeral(style: ListStyle, n: i32) -> String {
-    let alpha = |letters: &[char]| {
-        let (mut i, mut s, len) = (n, Vec::new(), letters.len() as i32);
-        while i > 0 {
-            s.push(letters[((i - 1) % len) as usize]);
-            i = (i - 1) / len;
-        }
-        s.iter().rev().collect::<String>()
-    };
-    let latin = |base: u8| alpha(&(0..26).map(|i| (base + i) as char).collect::<Vec<_>>());
-    // Systemy addytywne: litery dla jedności, dziesiątek, setek i tysięcy.
-    let additive = |letters: &str| {
-        let l: Vec<char> = letters.chars().collect();
-        let mut out = String::new();
-        for (place, div) in [(3, 1000), (2, 100), (1, 10), (0, 1)] {
-            let digit = (n / div % 10) as usize;
-            if digit > 0 {
-                out.push(l[place * 9 + digit - 1]);
-            }
-        }
-        out
-    };
-    match style {
-        ListStyle::None => String::new(),
-        ListStyle::Disc => "•".into(),
-        ListStyle::Circle => "◦".into(),
-        ListStyle::Square => "▪".into(),
-        ListStyle::Open => "▾".into(),
-        ListStyle::Closed => "▸".into(),
-        ListStyle::DecimalLeadingZero => if n < 0 { format!("-{:02}", -(n as i64)) } else { format!("{n:02}") },
-        ListStyle::LowerAlpha | ListStyle::LowerLatin if n > 0 => latin(b'a'),
-        ListStyle::UpperAlpha | ListStyle::UpperLatin if n > 0 => latin(b'A'),
-        ListStyle::LowerGreek if n > 0 => alpha(&"αβγδεζηθικλμνξοπρστυφχψω".chars().collect::<Vec<_>>()),
-        ListStyle::LowerRoman if (1..4000).contains(&n) => roman(n),
-        ListStyle::UpperRoman if (1..4000).contains(&n) => roman(n).to_uppercase(),
-        ListStyle::Armenian if (1..10000).contains(&n) => additive("ԱԲԳԴԵԶԷԸԹԺԻԼԽԾԿՀՁՂՃՄՅՆՇՈՉՊՋՌՍՎՏՐՑՒՓՔ"),
-        ListStyle::Georgian if (1..10000).contains(&n) => additive("აბგდევზჱთიკლმნჲოპჟრსტჳფქღყშჩცძწჭხჴჯჰ"),
-        _ => n.to_string(),
-    }
-}
-
-fn roman(mut n: i32) -> String {
-    const R: [(i32, &str); 13] = [
-        (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"),
-        (5, "v"), (4, "iv"), (1, "i"),
-    ];
-    let mut s = String::new();
-    for (v, r) in R {
-        while n >= v {
-            s += r;
-            n -= v;
-        }
-    }
-    s
 }

@@ -3,6 +3,7 @@
 mod animation;
 pub mod cascade;
 pub mod color;
+pub mod counter;
 pub mod font;
 pub mod lexer;
 pub mod picture;

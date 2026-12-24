@@ -74,6 +74,8 @@ pub struct Sheet {
     pub properties: Vec<Property>,
     /// Ciała reguł `@font-face` i ich warunki.
     font_faces: Vec<(Span, Option<u32>)>,
+    /// Nazwy i ciała reguł `@counter-style` oraz ich warunki.
+    counters: Vec<(Span, Span, Option<u32>)>,
     /// Rodziny i ciała reguł `@font-feature-values`.
     feature_values: Vec<(Span, Span)>,
     /// Nazwy, ciała i warunki reguł `@keyframes`.
@@ -181,7 +183,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], feature_values: vec![], keyframes: vec![] };
+            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -356,6 +358,7 @@ impl Sheet {
             }
             ("font-feature-values", Some(body)) => self.feature_values.push((Span::new(prelude), Span::new(body))),
             ("keyframes" | "-webkit-keyframes", Some(body)) => self.keyframes.push((Span::new(prelude), Span::new(body), scope.condition)),
+            ("counter-style", Some(body)) => self.counters.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
             _ => {}
         }
@@ -384,6 +387,11 @@ impl Sheet {
     pub(crate) fn keyframes(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
         let named = |s: Span| s.of(&self.src).trim().trim_matches(['"', '\'']) == name;
         self.keyframes.iter().rfind(|k| named(k.0) && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
+    }
+
+    /// Nazwy i ciała obowiązujących reguł `@counter-style`.
+    pub fn counters(&self, viewport: (f32, f32)) -> impl Iterator<Item = (&str, &str)> {
+        self.counters.iter().filter(move |r| self.holds(r.2, viewport)).map(|r| (r.0.of(&self.src).trim(), r.1.of(&self.src)))
     }
 
     pub(crate) fn feature_values(&self) -> impl Iterator<Item = font::Named> {

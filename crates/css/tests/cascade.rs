@@ -1,5 +1,6 @@
 use rf_css::{
     Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
+    counter::Numbering,
     sheet::{media, supports},
     style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, Repeat, Size, Track},
 };
@@ -632,8 +633,8 @@ fn koniec_animacji() {
 #[test]
 fn znaczniki_list() {
     let s = style("<ul><li id=t>x", "ul { list-style: '→ ' inside } li { color: red }");
-    assert_eq!((s.rare.list_text.as_deref(), s.list_inside), (Some("→ "), true));
-    assert_eq!(style("<ul><li id=t>x", "ul { list-style: '→ ' } li { list-style-type: square }").rare.list_text, None);
+    assert_eq!((s.rare.numbering.clone(), s.list_inside), (Some(Numbering::Text("→ ".into())), true));
+    assert_eq!(style("<ul><li id=t>x", "ul { list-style: '→ ' } li { list-style-type: square }").rare.numbering, None);
 }
 
 #[test]
