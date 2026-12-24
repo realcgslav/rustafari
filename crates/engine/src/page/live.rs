@@ -9,7 +9,7 @@ use crate::{
     input::Act,
     loader::{Job, Loader},
 };
-use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
+use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
 use rf_dom::{Control, Document, NodeId, Ns};
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
@@ -75,7 +75,7 @@ pub(super) struct Live {
 /// Właściwości, dla których `getComputedStyle` podaje wynik układu.
 const USED: &[&str] = &[
     "width", "inline-size", "height", "block-size", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding",
-    "grid-template-columns", "grid-template-rows",
+    "grid-template-columns", "grid-template-rows", "transform-origin", "perspective-origin",
 ];
 
 impl Live {
@@ -1004,6 +1004,26 @@ impl Host for Stage {
             cascade.plain = true;
             style = cascade.style(&p.doc, n, parent.as_ref(), &p.state);
             cascade.plain = false;
+        }
+        if which.is_none() {
+            // Scripts read these with `parseFloat` and expect lengths.
+            let size = p.box_id(n).and_then(|id| Some(&p.view.as_ref()?.0.boxes[id])).map(|b| if matches!(b.kind, Kind::Inline | Kind::Break) { (0.0, 0.0) } else { (b.w, b.h) });
+            let origin = match name {
+                "transform-origin" => Some(style.transform_origin.clone().unwrap_or((Len::pct(0.5), Len::pct(0.5), 0.0))),
+                "perspective-origin" => Some((style.rare.perspective_origin.0.clone(), style.rare.perspective_origin.1.clone(), 0.0)),
+                _ => None,
+            };
+            if let (Some((x, y, z)), Some((w, h))) = (origin, size) {
+                let all = [x.resolve(w), y.resolve(h), z].map(|v| rf_css::px(v / style.rare.zoomed));
+                return Some(all[..if z == 0.0 { 2 } else { 3 }].join(" "));
+            }
+            // `auto` has a meaning only for the items of flex and grid containers.
+            if matches!(name, "min-width" | "min-height" | "min-inline-size" | "min-block-size") && style.css(name).is_some_and(|v| v == "auto") {
+                let up = p.doc.flat_parent(n).filter(|&q| p.doc.element_name(q).is_some()).and_then(|q| if now { p.style_now(q) } else { p.style_of(q) });
+                if !up.is_some_and(|s| matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)) {
+                    return Some("0px".into());
+                }
+            }
         }
         style.css(name)
     }
