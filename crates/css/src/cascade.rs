@@ -418,7 +418,7 @@ impl Cascade {
         let mut shorthand = 0;
         for font in [true, false] {
             let em = if font { parent.font_size } else { s.font_size };
-            let units = Units { rem: self.top.font_size, viewport: self.viewport, ..Units::new(em) };
+            let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), ..Units::new(em) };
             let mut cx = Context { units, parent };
             for (i, d) in decls.iter().enumerate().filter(|(_, d)| !d.name.starts_with("--")) {
                 let lower;

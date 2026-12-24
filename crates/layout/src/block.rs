@@ -235,10 +235,17 @@ impl Layout<'_> {
     /// Szerokość ze znanej wysokości i `aspect-ratio`. Obrazy liczy osobno `replaced_size`.
     pub(crate) fn width_from_ratio(&self, id: Id, base_h: Option<f32>) -> Option<f32> {
         let b = &self.tree.boxes[id];
-        let r = b.style.aspect_ratio.filter(|_| b.kind != Kind::Replaced)?;
+        b.style.aspect_ratio.filter(|_| b.kind != Kind::Replaced)?;
+        let (border, padding, _) = self.edges(id, 0.0);
+        self.ratio_width(id, self.border_size(id, &b.style.height, base_h, border.v() + padding.v())?)
+    }
+
+    /// Szerokość, którą `aspect-ratio` daje pudełku o wysokości `h`.
+    fn ratio_width(&self, id: Id, h: f32) -> Option<f32> {
+        let b = &self.tree.boxes[id];
+        let r = b.style.aspect_ratio?;
         let (border, padding, _) = self.edges(id, 0.0);
         let tall = border.v() + padding.v();
-        let h = self.border_size(id, &b.style.height, base_h, tall)?;
         Some(if b.style.border_box { h * r } else { (h - tall) * r + border.h() + padding.h() })
     }
 
@@ -966,7 +973,15 @@ impl Layout<'_> {
         let margin = self.tree.boxes[id].margin;
         let auto = auto_margins(&s);
         let replaced = self.tree.boxes[id].kind == Kind::Replaced;
-        let ratio = self.width_from_ratio(id, Some(ch));
+        // Krawędzie rozciągają najpierw oś wierszy elementu, a drugą wyznaczają jego proporcje.
+        let across = matches!(self.tree.boxes[id].kind, Kind::Turn(Turn { swap: true, .. }));
+        let tall = match (top, bottom) {
+            (Some(t), Some(b)) if s.aspect_ratio.is_some() && !replaced && s.width == Size::Auto && s.height == Size::Auto && (across || left.is_none() || right.is_none()) => {
+                Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch)))
+            }
+            _ => None,
+        };
+        let ratio = tall.and_then(|h| self.ratio_width(id, h)).or_else(|| self.width_from_ratio(id, Some(ch)));
         let w = match (self.specified_width(id, cw).or(ratio), left, right) {
             _ if replaced => self.replaced_size(id, Some(cw), Some(ch)).0,
             (Some(w), ..) => w,
@@ -977,6 +992,7 @@ impl Layout<'_> {
         let w = if replaced { w } else { self.clamp_width(id, w, cw) };
         let h = match (self.specified_height(id, Some(ch)), top, bottom) {
             _ if replaced => None,
+            _ if tall.is_some() => tall,
             (None, Some(t), Some(b)) if s.aspect_ratio.is_none() => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
             _ => None,
         };

@@ -10,6 +10,8 @@ pub struct Units {
     pub rem: f32,
     /// Szerokość i wysokość okna w pikselach CSS.
     pub viewport: (f32, f32),
+    /// Czy wiersze elementu są pionowe: wtedy `vi` mierzy wysokość okna, a `vb` szerokość.
+    pub vertical: bool,
     /// Wymiary kroju elementu i kroju korzenia. `None`, gdy wartość ich nie używa albo nie ma skąd ich wziąć.
     pub font: Option<FontUnits>,
     pub root_font: Option<FontUnits>,
@@ -17,7 +19,7 @@ pub struct Units {
 
 impl Units {
     pub const fn new(em: f32) -> Units {
-        Units { em, rem: 16.0, viewport: (0.0, 0.0), font: None, root_font: None }
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, font: None, root_font: None }
     }
 }
 
@@ -272,8 +274,10 @@ impl<'a> Cur<'a> {
             "rcap" => root().cap,
             "ric" => root().ic,
             "lh" | "rlh" => u.em * 1.2,
-            "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => vw,
-            "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => vh,
+            "vw" | "svw" | "lvw" | "dvw" | "cqw" => vw,
+            "vh" | "svh" | "lvh" | "dvh" | "cqh" => vh,
+            "vi" | "svi" | "lvi" | "dvi" | "cqi" => if u.vertical { vh } else { vw },
+            "vb" | "svb" | "lvb" | "dvb" | "cqb" => if u.vertical { vw } else { vh },
             "vmin" => vw.min(vh),
             "vmax" => vw.max(vh),
             "pt" => 96.0 / 72.0,
