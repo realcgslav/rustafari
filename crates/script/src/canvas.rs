@@ -1721,7 +1721,7 @@ fn write_text(vm: &mut Vm, ctx: Value, text: &str) -> Option<(Rc<Fonts>, Written
     for g in runs.iter_mut().flat_map(|r| &mut r.glyphs) {
         g.x += extra;
         let space = text.as_bytes().get(g.cluster as usize) == Some(&b' ');
-        extra += t.style.letter_spacing + if space { t.style.word_spacing } else { 0.0 };
+        extra += t.style.letter_gap() + if space { t.style.word_gap() } else { 0.0 };
         width += g.advance;
     }
     width += extra;

@@ -17,7 +17,7 @@ h3 { font-size: 1.17em; margin-block: 1em }
 h4 { margin-block: 1.33em }
 h5 { font-size: .83em; margin-block: 1.67em }
 h6 { font-size: .67em; margin-block: 2.33em }
-code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace; text-autospace: no-autospace }
 pre, listing, plaintext, xmp { white-space: pre }
 big { font-size: larger }
 small, sub, sup { font-size: smaller }

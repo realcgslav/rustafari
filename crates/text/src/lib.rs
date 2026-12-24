@@ -2,11 +2,13 @@
 
 mod emoji;
 mod fallback;
+mod hyphen;
 mod limits;
 mod upright;
 mod web;
 mod woff;
 
+pub use hyphen::hyphenate;
 pub use web::{Display, Source as FontSource, Tune, WebFace};
 pub use woff::decode as decode_font;
 
@@ -867,6 +869,11 @@ fn glyph(map: &swash::Charmap, c: char) -> u16 {
 }
 
 /// Znaki, które się nie rysują, np. miękki dywiz. Brak ich w foncie nie jest powodem do szukania innego.
+/// Whether the letter belongs to a script whose letters join.
+pub fn cursive(c: char) -> bool {
+    c >= '\u{600}' && c.script().is_joined()
+}
+
 fn ignorable(c: char) -> bool {
     matches!(c as u32, 0xAD | 0x34F | 0x61C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
         | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE0FFF)

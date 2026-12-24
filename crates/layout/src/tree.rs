@@ -923,7 +923,7 @@ impl Builder<'_> {
             let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
             Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
         };
-        if style.text_transform == TextTransform::None {
+        if style.text_transform == TextTransform::NONE {
             return Some(Marker { style, mark, shift: 0.0 });
         }
         // Znacznik bez własnych reguł nie zmienia wielkości liter razem z treścią.
@@ -935,7 +935,7 @@ impl Builder<'_> {
             }
             m => m,
         };
-        let style = Rc::new(Style { text_transform: TextTransform::None, ..(*style).clone() });
+        let style = Rc::new(Style { text_transform: TextTransform::NONE, ..(*style).clone() });
         Some(Marker { style, mark, shift: 0.0 })
     }
 

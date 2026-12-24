@@ -55,7 +55,9 @@ keywords! {
     Continue { Normal = "normal", Collapse = "collapse", Discard = "discard", Legacy = "-webkit-legacy" }
     Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" }
     TextAlign { Start = "start", End = "end", Left = "left", Right = "right", Center = "center", Justify = "justify", WebkitCenter = "-webkit-center" }
-    TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
+    TextJustify { Auto = "auto", None = "none", InterWord = "inter-word", InterCharacter = "inter-character" }
+    Case { Keep = "none", Upper = "uppercase", Lower = "lowercase", Capital = "capitalize" }
+    Hyphens { Manual = "manual", None = "none", Auto = "auto" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
     WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
     EmphasisShape { Dot = "dot", Circle = "circle", DoubleCircle = "double-circle", Triangle = "triangle", Sesame = "sesame" }
@@ -626,10 +628,10 @@ properties! { Style, LONGHANDS
         /// Język z atrybutu `lang`. Jak w Chromium przenosi go właściwość `-webkit-locale`.
         locale: Option<Rc<str>> = None, "locale";
         line_height: LineHeight = LineHeight::Normal, "line-height";
-        letter_spacing: f32 = 0.0, "letter-spacing";
-        word_spacing: f32 = 0.0, "word-spacing";
+        letter_spacing: Len = Len::ZERO, "letter-spacing";
+        word_spacing: Len = Len::ZERO, "word-spacing";
         text_align: TextAlign = TextAlign::Start, "text-align";
-        text_transform: TextTransform = TextTransform::None, "text-transform";
+        text_transform: TextTransform = TextTransform::NONE, "text-transform";
         text_indent: Len = Len::ZERO, "text-indent";
         text_shadow: List<Shadow> = None, "text-shadow";
         white_space: WhiteSpace = WhiteSpace::Normal, "white-space";
@@ -828,8 +830,16 @@ properties! { Rare, RARE
         wrap_style: WrapStyle = WrapStyle::Auto, "text-wrap-style";
         align_last: Option<TextAlign> = None, "text-align-last";
         line_break: LineBreak = LineBreak::Auto, "line-break";
-        /// Czy miękki łącznik jest miejscem łamania.
-        soft_hyphens: bool = true, "hyphens";
+        hyphens: Hyphens = Hyphens::Manual, "hyphens";
+        /// Text shown where a word is divided. `None` is `auto`.
+        hyphen: Option<Rc<str>> = None, "hyphenate-character";
+        /// Fewest letters in a word divided automatically, before the hyphen and after it.
+        hyphen_limits: [u8; 3] = [5, 2, 2], "hyphenate-limit-chars";
+        justify: TextJustify = TextJustify::Auto, "text-justify";
+        /// `text-indent` with `hanging` and with `each-line`.
+        indent_rule: (bool, bool) = (false, false), "-rf-indent-rule";
+        /// Gap between ideographs and: letters, digits.
+        autospace: (bool, bool) = (false, false), "text-autospace";
         underline_offset: Option<f32> = None, "text-underline-offset";
         /// Położenie i to, czy w kolumnie podkreślenie stoi z prawej. Bez strony decyduje język.
         underline_position: (UnderlineAt, Option<bool>) = (UnderlineAt::Auto, None), "text-underline-position";
@@ -1007,7 +1017,7 @@ pub(crate) fn copy_moves(to: &mut Moves, from: &Moves, prefix: &str) {
 }
 
 /// Pola pomocnicze, które nie są właściwościami widocznymi dla strony.
-const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted", "-rf-position-options", "old-box"];
+const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted", "-rf-position-options", "old-box", "-rf-indent-rule"];
 
 /// Właściwości, których według specyfikacji nie da się animować.
 const STILL: &[&str] = &["contain", "container-type", "container-name", "will-change", "direction", "writing-mode"];
@@ -1098,7 +1108,17 @@ impl Style {
     /// Zbiera ustawienia fontu w jedną listę cech.
     pub fn collect_features(&mut self, known: &[font::Named]) {
         let named = self.rare.alternates.0.as_ref().map(|a| font::named(a, self.font_family.as_deref().unwrap_or_default(), known));
-        self.font_features = list(font::features(&self.rare, self.letter_spacing != 0.0, named.unwrap_or_default()));
+        self.font_features = list(font::features(&self.rare, self.letter_spacing != Len::ZERO, named.unwrap_or_default()));
+    }
+
+    /// Space added after every letter, in pixels.
+    pub fn letter_gap(&self) -> f32 {
+        self.letter_spacing.resolve(self.font_size)
+    }
+
+    /// Space added to every space, in pixels.
+    pub fn word_gap(&self) -> f32 {
+        self.word_spacing.resolve(self.font_size)
     }
 
     pub fn transformed(&self) -> bool {
@@ -1164,7 +1184,7 @@ impl Style {
             let r = &s.rare;
             let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), (r.position_anchor.clone(), r.item), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
             let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
-            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, (r.hyphens, r.hyphen.clone(), r.hyphen_limits, r.justify, r.indent_rule, r.autospace), (r.text_orientation, r.text_combine), r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
         };
         s == *o && rare(self) == rare(o)
@@ -1235,6 +1255,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("font-variant", &["font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-alternates"]),
     ("list-style", &["list-style-type", "list-style-position", "list-style-image"]),
     ("text-wrap", &["white-space", "text-wrap-style"]),
+    ("text-indent", &["text-indent", "-rf-indent-rule"]),
     ("text-stroke", &["text-stroke-width", "text-stroke-color"]),
     ("text-emphasis", &["text-emphasis-style", "text-emphasis-color"]),
     ("text-decoration", &["text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness"]),
@@ -1551,9 +1572,33 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 s.text_align = TextAlign::Center;
             }
         }
+        "text-align" if c.keyword("match-parent") => {
+            let p = cx.parent;
+            s.text_align = match p.text_align {
+                // The root has no parent to match.
+                a if s.top_element => a,
+                TextAlign::Start => if p.rtl { TextAlign::Right } else { TextAlign::Left },
+                TextAlign::End => if p.rtl { TextAlign::Left } else { TextAlign::Right },
+                a => a,
+            };
+        }
         "text-align" => set!(text_align = kw!(TextAlign, c)),
-        "text-transform" => set!(text_transform = kw!(TextTransform, c)),
-        "text-indent" => set!(text_indent = c.len()),
+        "text-transform" => set!(text_transform = TextTransform::parse(c)),
+        "text-indent" => {
+            let (mut len, mut hanging, mut each) = (None, false, false);
+            while !c.done() {
+                match c.one_of(&[("hanging", true), ("each-line", false)]) {
+                    Some(true) if !hanging => hanging = true,
+                    Some(false) if !each => each = true,
+                    None if len.is_none() => len = Some(c.len()?),
+                    _ => return None,
+                }
+            }
+            set!(text_indent = len);
+            if s.rare.indent_rule != (hanging, each) {
+                Rc::make_mut(&mut s.rare).indent_rule = (hanging, each);
+            }
+        }
         "text-shadow" => set!(text_shadow = shadows(c)),
         "white-space" => set!(white_space = kw!(WhiteSpace, c)),
         "text-wrap" => {
@@ -2109,8 +2154,17 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "unicode-bidi" => set!(unicode_bidi = kw!(UnicodeBidi, c)),
         "text-align-last" => set!(align_last = if c.keyword("auto") { Some(None) } else { kw!(TextAlign, c).map(Some) }),
         "line-break" => set!(line_break = kw!(LineBreak, c)),
-        // Bez słowników nie dzielimy wyrazów sami, więc `auto` pozostaje nieznane.
-        "hyphens" => set!(soft_hyphens = c.one_of(&[("manual", true), ("none", false)])),
+        "hyphens" => set!(hyphens = kw!(Hyphens, c)),
+        "text-justify" => set!(justify = c.one_of(&[("distribute", TextJustify::InterCharacter)]).or_else(|| kw!(TextJustify, c))),
+        "text-autospace" => set!(autospace = autospace(c)),
+        "hyphenate-character" => set!(hyphen = if c.keyword("auto") { Some(None) } else { c.string().map(|s| Some((&*s).into())) }),
+        "hyphenate-limit-chars" => {
+            let mut one = || if c.keyword("auto") { Some(None) } else { c.number().filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| Some(n.min(255.0) as u8)) };
+            let word = one()?;
+            let before = one();
+            let after = one().or(before);
+            set!(hyphen_limits = Some([word.unwrap_or(5), before.flatten().unwrap_or(2), after.flatten().unwrap_or(2)]));
+        }
         "tab-size" => set!(tab_size = c.number().map(|n| (n, false)).or_else(|| Some((c.len()?.resolve(0.0), true))).filter(|t| t.0 >= 0.0)),
         "text-underline-offset" => {
             let em = c.units.em;
@@ -2514,8 +2568,67 @@ fn gap(c: &mut Cur) -> Option<Option<Len>> {
     if c.keyword("normal") { Some(None) } else { positive(c).map(Some) }
 }
 
-fn spacing(c: &mut Cur) -> Option<f32> {
-    if c.keyword("normal") { Some(0.0) } else { c.px() }
+fn spacing(c: &mut Cur) -> Option<Len> {
+    if c.keyword("normal") { Some(Len::ZERO) } else { c.len() }
+}
+
+/// Between ideographs and: letters, digits.
+fn autospace(c: &mut Cur) -> Option<(bool, bool)> {
+    if let Some(v) = c.one_of(&[("normal", (true, true)), ("auto", (true, true)), ("no-autospace", (false, false))]) {
+        return Some(v);
+    }
+    let (mut letters, mut digits) = (false, false);
+    while !c.done() {
+        match c.ident()?.to_ascii_lowercase().as_str() {
+            "ideograph-alpha" if !letters => letters = true,
+            "ideograph-numeric" if !digits => digits = true,
+            "insert" | "punctuation" => {}
+            _ => return None,
+        }
+    }
+    Some((letters, digits))
+}
+
+/// `text-transform`: one change of case and independent changes of letter shapes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TextTransform {
+    pub case: Case,
+    pub wide: bool,
+    /// Small kana become full-size.
+    pub kana: bool,
+    pub math: bool,
+}
+
+impl TextTransform {
+    pub const NONE: TextTransform = TextTransform { case: Case::Keep, wide: false, kana: false, math: false };
+
+    fn parse(c: &mut Cur) -> Option<TextTransform> {
+        let mut t = TextTransform::NONE;
+        if c.keyword("none") {
+            return Some(t);
+        }
+        if c.keyword("math-auto") {
+            return Some(TextTransform { math: true, ..t });
+        }
+        while !c.done() {
+            match c.one_of(&[("full-width", true), ("full-size-kana", false)]) {
+                Some(true) if !t.wide => t.wide = true,
+                Some(false) if !t.kana => t.kana = true,
+                None if t.case == Case::Keep => t.case = kw!(Case, c).filter(|c| *c != Case::Keep)?,
+                _ => return None,
+            }
+        }
+        (t != TextTransform::NONE).then_some(t)
+    }
+
+    pub(crate) fn css(self) -> String {
+        let mut words = vec![];
+        if self.case != Case::Keep {
+            words.extend(Case::TABLE.iter().find(|c| c.1 == self.case).map(|c| c.0));
+        }
+        words.extend([("full-width", self.wide), ("full-size-kana", self.kana), ("math-auto", self.math)].iter().filter(|w| w.1).map(|w| w.0));
+        if words.is_empty() { "none".into() } else { words.join(" ") }
+    }
 }
 
 pub(crate) fn line_width(c: &mut Cur) -> Option<f32> {

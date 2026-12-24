@@ -1481,7 +1481,7 @@ impl<'a> Builder<'a> {
             for r in runs {
                 for g in r.glyphs.chunk_by(|a, b| a.cluster == b.cluster) {
                     if src[g[0].cluster as usize..].chars().next().is_some_and(Emphasized::covers) {
-                        centers.push(x + g[0].x + (g.iter().map(|g| g.advance).sum::<f32>() - s.letter_spacing) / 2.0);
+                        centers.push(x + g[0].x + (g.iter().map(|g| g.advance).sum::<f32>() - s.letter_gap()) / 2.0);
                     }
                 }
             }

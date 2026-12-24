@@ -5,7 +5,7 @@ use rf_css::{
     style::{LineBreak, WhiteSpace, WordBreak},
 };
 use std::ops::Range;
-use swash::text::{ClusterBreak, Codepoint, LineBreak as Class, analyze, cluster::Boundary};
+use swash::text::{Category, ClusterBreak, Codepoint, LineBreak as Class, analyze, cluster::Boundary};
 
 /// Znak, który łączy się z poprzednim, np. akcent nad literą.
 fn extends(c: char) -> bool {
@@ -15,6 +15,71 @@ fn extends(c: char) -> bool {
 /// Odstęp inny niż zwykła i twarda spacja, np. ideograficzny.
 pub fn wide_space(c: char) -> bool {
     matches!(c, '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
+}
+
+/// Whether the character has an East Asian width of F, W or H and isn't Hangul.
+pub fn broad(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x303E | 0x3041..=0x312F | 0x3190..=0x31FF | 0x3220..=0x325F | 0x3280..=0x4DBF | 0x4E00..=0xA4CF
+        | 0xF900..=0xFAFF | 0xFE10..=0xFE19 | 0xFE30..=0xFE6F | 0xFF01..=0xFF9F | 0xFFE0..=0xFFEE | 0x16FE0..=0x18DFF | 0x1B000..=0x1B2FF | 0x20000..=0x3FFFD)
+}
+
+fn chinese_or_japanese(s: &Style) -> bool {
+    s.locale.as_deref().is_some_and(|l| ["ja", "zh", "yi"].iter().any(|a| l.get(..2).is_some_and(|l| l.eq_ignore_ascii_case(a))))
+}
+
+/// Whether white space with a line feed, which starts `rest`, disappears instead of becoming a space.
+/// Unlike Chrome we follow the specification here: text without spaces between words may be wrapped in the source.
+pub fn vanishes(before: Option<char>, rest: &str, s: &Style) -> bool {
+    const ZWSP: char = '\u{200B}';
+    let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C');
+    let end = rest.find(|c| !space(c)).unwrap_or(rest.len());
+    let next = rest[end..].chars().next();
+    if before.is_none_or(|c| c < ZWSP) && next.is_none_or(|c| c < ZWSP) || !rest[..end].contains('\n') {
+        return false;
+    }
+    let (Some(a), Some(b)) = (before, next) else { return before == Some(ZWSP) };
+    let mark = |c: char| broad(c) && c != '\u{3000}' && matches!(c.category(), Category::ConnectorPunctuation | Category::DashPunctuation | Category::OpenPunctuation | Category::ClosePunctuation | Category::InitialPunctuation | Category::FinalPunctuation | Category::OtherPunctuation);
+    a == ZWSP || b == ZWSP || broad(a) && broad(b) || chinese_or_japanese(s) && (mark(a) || mark(b))
+}
+
+/// Places in the text where an ideograph meets a letter or a digit, if the style of both puts a gap there.
+pub fn autospaces(text: &str, parts: &[(Range<usize>, &Style)], along: impl Fn(&Style) -> bool) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Side {
+        Ideograph,
+        Letter,
+        Digit,
+        Other,
+    }
+    let side = |c: char| match c.category() {
+        _ if matches!(c as u32, 0x3041..=0x30FF | 0x31C0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFD | 0x3005..=0x3007) && c != '・' && c != '゠' => Side::Ideograph,
+        _ if broad(c) => Side::Other,
+        Category::UppercaseLetter | Category::LowercaseLetter | Category::TitlecaseLetter | Category::ModifierLetter | Category::OtherLetter => Side::Letter,
+        Category::DecimalNumber => Side::Digit,
+        _ => Side::Other,
+    };
+    let mut out = Vec::new();
+    let mut last = (Side::Other, (false, false), usize::MAX);
+    for (range, s) in parts {
+        let wants = if along(s) { s.rare.autospace } else { (false, false) };
+        if last.2 != range.start {
+            last.0 = Side::Other;
+        }
+        for (i, c) in text[range.clone()].char_indices() {
+            if extends(c) {
+                continue;
+            }
+            let now = side(c);
+            let on = (wants.0 && last.1.0, wants.1 && last.1.1);
+            let meets = |a, b| (last.0, now) == (a, b) || (last.0, now) == (b, a);
+            if on.0 && meets(Side::Ideograph, Side::Letter) || on.1 && meets(Side::Ideograph, Side::Digit) {
+                out.push(range.start + i);
+            }
+            (last.0, last.1) = (now, wants);
+        }
+        last.2 = range.end;
+    }
+    out
 }
 
 /// Znak, który ma udawać `c` przy szukaniu miejsc łamania: ideogram wolno od sąsiadów oddzielić, a litery nie.
