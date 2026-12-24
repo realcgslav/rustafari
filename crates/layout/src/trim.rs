@@ -30,15 +30,15 @@ impl Layout<'_> {
         let up = match over {
             TextEdge::Cap if m.cap_height > 0.0 => m.cap_height,
             TextEdge::Ex => m.x_height,
-            TextEdge::Ideographic | TextEdge::Ink => em.0,
-            _ => m.ascent,
+            TextEdge::Ideographic | TextEdge::Ink => em.0.round(),
+            _ => m.ascent.round(),
         };
         let down = match under {
             TextEdge::Alphabetic => 0.0,
-            TextEdge::Ideographic | TextEdge::Ink => em.1,
-            _ => m.descent,
+            TextEdge::Ideographic | TextEdge::Ink => em.1.round(),
+            _ => m.descent.round(),
         };
-        (up.round(), down.round())
+        (up, down)
     }
 
     /// Wysokość tła elementu śródliniowego nad i pod linią bazową. `flipped` to wiersze, których początek leży pod tekstem.
@@ -79,7 +79,7 @@ impl Layout<'_> {
             self.tree.boxes[id].lines.last_mut().unwrap().h -= less;
             // `<br>`, który omija elementy pływające, trzyma dół treści.
             let floor = if self.broken.0 == id { self.broken.1 } else { f32::MIN };
-            return end + less - end.max(floor).min(end + less);
+            return end + less - end.max(floor.min(end + less));
         }
         let flow = b.children.iter().rev().copied().filter(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped);
         // Pusty blok zatrzymuje przycinanie, ale nie robią tego same białe znaki między blokami.
