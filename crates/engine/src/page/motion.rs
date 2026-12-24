@@ -90,13 +90,13 @@ impl Page {
         let (which, ids): (Vec<usize>, Vec<_>) = done.into_iter().unzip();
         if !self.repaint && which.iter().all(|&i| light(&changes[i])) && list.retouch(tree, &ids) {
             self.touched = true;
-            self.updated();
+            self.restyled();
             return;
         }
         let colors: Vec<_> = which.iter().zip(&ids).map(|(&i, &id)| (id, changes[i].old.clone())).collect();
         if !self.repaint && list.recolor(tree, &colors) {
             self.touched = true;
-            self.updated();
+            self.restyled();
         } else {
             self.repaint = true;
         }

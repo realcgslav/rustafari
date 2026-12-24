@@ -559,8 +559,15 @@ impl Page {
 
     /// Układ jest świeży: obserwatory mają co sprawdzić, a usunięte węzły można zwolnić.
     pub(super) fn updated(&mut self) {
+        if let Some(l) = &mut self.live {
+            l.boxes = None;
+        }
+        self.restyled();
+    }
+
+    /// Styles changed inside the layout, whose boxes stay where they were.
+    pub(super) fn restyled(&mut self) {
         let Some(l) = &mut self.live else { return };
-        l.boxes = None;
         l.asked.1.clear();
         self.look();
         if self.script(|r| r.tidy()) == Some(true) {

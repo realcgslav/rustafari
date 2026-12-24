@@ -101,6 +101,8 @@ pub struct Page {
     images: HashMap<String, Option<Picture>>,
     /// Images with `loading=lazy` that are still far from the window.
     later: HashMap<String, Url>,
+    /// The display list, the scrolling and the number of images for which `later` was last checked.
+    checked: (u64, (f32, f32), usize),
     /// Adresy obrazów z obcych serwerów, których pikseli skrypt nie może czytać.
     foreign: HashSet<String>,
     /// Czy od ostatniej klatki przyszedł jakiś obraz.
@@ -248,7 +250,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), checked: Default::default(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -751,7 +753,11 @@ impl Page {
             return;
         }
         let Some((tree, list)) = &self.view else { return };
-        let places: HashMap<NodeId, Id> = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect();
+        let now = (list.issue, self.scroll, self.later.len());
+        if std::mem::replace(&mut self.checked, now) == now {
+            return;
+        }
+        let places: FastMap<NodeId, Id> = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect();
         let near = |n: &NodeId| {
             let Some(&id) = places.get(n) else { return false };
             let (b, moved) = (&tree.boxes[id], list.clips[list.clip_of(id) as usize].total);

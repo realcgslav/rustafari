@@ -149,7 +149,7 @@ pub struct List {
     /// The box that gives the page its background.
     canvas: Option<Id>,
     /// Inny dla każdej listy i po każdym przewinięciu.
-    pub(crate) issue: u64,
+    pub issue: u64,
     /// Grupy zmienione przez `retouch` i numer ostatniej zmiany każdej z nich.
     touched: Vec<(usize, u64)>,
     /// How many times the finished list was changed in place.
