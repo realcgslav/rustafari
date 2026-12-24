@@ -842,6 +842,8 @@ Pierwszy model, w którym dopisek po prostu powiększa wiersz, był zły. Pomiar
 
 **Koszt:** strona bez ruby wykonuje tyle samo instrukcji co przed zmianą (694 mln). Wolne miejsce między wierszami liczymy dopiero, gdy na stronie jest jakiś dopisek.
 
+**Zepsute przy okazji:** dwa testy, które wcześniej przechodziły tylko dlatego, że znaków wyróżnienia nie było: `clip-text-text-emphasis` (tło przycięte do tekstu nie obejmuje znaków) i `marker-content-024` (znaki w kolumnach z numerem listy).
+
 **Czego brakuje:** rozkładania liter dopisku na szerokość podstawy (`ruby-align`), łamania wiersza wewnątrz pary i sprawdzenia na prawdziwej japońskiej stronie. Na tym komputerze nie ma fontów z tymi znakami.
 
 Przy okazji porównanie z Chromium znalazło trzy błędy na Wikipedii: nadmiar szerokości komórki przez kilka kolumn trafiał do złej kolumny, `word-spacing` pomijał twardą spację, a linia bazowa wiersza z obrazkiem wyrównanym do środka była zgadywana. Artykuł „Rust”: 99,1% → 99,5%.
