@@ -863,6 +863,16 @@ fn the_bar_carries_the_window() {
     assert!(d.browser.quit);
 }
 
+/// Sites leave out parts of a page for a browser which doesn't say how fast it was.
+#[test]
+fn the_page_knows_when_it_was_drawn() {
+    let (mut d, _, _) = open("/locked");
+    run(&mut d, "watch 0.1");
+    let code = "const [n] = performance.getEntriesByType('navigation'), p = performance.getEntriesByName('first-contentful-paint'); \
+        [n instanceof PerformanceNavigationTiming, n.domInteractive > 0 && n.domInteractive <= n.loadEventEnd, n.duration === n.toJSON().loadEventEnd, p.length, p[0]?.startTime > 0, performance.timing.loadEventEnd >= performance.timing.navigationStart].join()";
+    assert_eq!(js(&mut d, code), "true,true,true,1,true,true");
+}
+
 /// `overflow: hidden` on the page stops the reader but not the scripts.
 #[test]
 fn a_locked_page_scrolls_only_by_script() {
@@ -877,6 +887,8 @@ fn a_locked_page_scrolls_only_by_script() {
 fn a_sheet_for_print_can_be_switched_on() {
     let (mut d, _, _) = open("/locked");
     assert_eq!(js(&mut d, "shape()"), "50,false,2");
+    // Old polyfills give every list the iterator of an array.
+    assert_eq!(js(&mut d, "StyleSheetList.prototype[Symbol.iterator] = function () { return [].values.call(this) }; [...document.styleSheets].map(s => s.cssRules.length).join()"), "1,1");
     assert_eq!(js(&mut d, "document.querySelectorAll('link')[1].media = ''; shape()"), "50,true,2");
 }
 

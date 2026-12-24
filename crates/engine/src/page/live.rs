@@ -68,6 +68,8 @@ pub(super) struct Live {
     before: Option<(NodeId, String)>,
     referrer: String,
     modified: Option<String>,
+    /// Whether the page has been drawn at least once.
+    drawn: bool,
 }
 
 /// Właściwości, dla których `getComputedStyle` podaje wynik układu.
@@ -122,6 +124,7 @@ impl Live {
             before: None,
             referrer,
             modified,
+            drawn: false,
         }
     }
 }
@@ -298,6 +301,14 @@ impl Page {
             l.fetches.remove(&id);
         }
         self.script(|r| r.deliver(id, reply));
+    }
+
+    pub(super) fn note_drawn(&mut self) {
+        if let Some(l) = &mut self.live
+            && !std::mem::replace(&mut l.drawn, true)
+        {
+            l.notes.push(Note::Painted);
+        }
     }
 
     pub(crate) fn note(&mut self, n: Note) {
@@ -522,7 +533,7 @@ impl Page {
         l.near.retain(alive);
         // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
         l.notes.retain(|n| match n {
-            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts => true,
+            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts | Note::Painted => true,
             Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } => alive(n),
             Note::Motion(e) => alive(&e.place.0),
         });

@@ -32,10 +32,10 @@ static CHUNKS: &[Chunk] = &[
     chunk!("console.js", "", "inspect"),
     chunk!(
         "window.js",
-        "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure crypto Crypto SubtleCrypto matchMedia MediaQueryList \
+        "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformancePaintTiming PerformanceResourceTiming PerformanceNavigationTiming crypto Crypto SubtleCrypto matchMedia MediaQueryList \
 requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
 Notification Image Audio Option",
-        "newPort mediaTick lastModified"
+        "newPort mediaTick paintTick lastModified"
     ),
     chunk!(
         "animations.js",

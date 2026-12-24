@@ -999,6 +999,7 @@ impl Page {
         let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
         let moving = caret.is_some() || self.moves_in().is_some();
         let seen = self.draw(View { scroll: self.scroll, scale, marks: &self.marks, caret, whole, bars: self.bars(), moving, inner: None }, fonts, glyphs, frame);
+        self.note_drawn();
         self.decode(&seen, 0, loader);
         self.decode_kids(&seen, loader);
     }

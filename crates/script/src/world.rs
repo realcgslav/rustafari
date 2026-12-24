@@ -165,6 +165,20 @@ pub struct World {
     pub(crate) live: Cell<bool>,
     /// Zdarzenia strony, które poczekają na koniec zadania.
     pub(crate) later: RefCell<Vec<Note>>,
+    /// When the page reached each `Stage`, in its own time. 0 for those still ahead.
+    pub(crate) stages: Cell<[f64; 7]>,
+}
+
+/// Moments in the life of a page which `performance` tells about, in the order `window.js` reads them.
+#[derive(Clone, Copy)]
+pub(crate) enum Stage {
+    Interactive,
+    ContentStart,
+    ContentEnd,
+    Complete,
+    LoadStart,
+    LoadEnd,
+    Painted,
 }
 
 impl World {
@@ -227,6 +241,7 @@ impl World {
             made: RefCell::default(),
             gesture: Cell::new(false),
             later: RefCell::default(),
+            stages: Cell::default(),
         }
     }
 
@@ -253,6 +268,12 @@ impl World {
     /// Milisekundy od początku strony. Rozdzielczość 0,1 ms utrudnia ataki oparte na pomiarze czasu.
     pub(crate) fn now(&self) -> f64 {
         (self.start.elapsed().as_secs_f64() * 10_000.0).floor() / 10.0
+    }
+
+    pub(crate) fn reach(&self, s: Stage) {
+        let mut all = self.stages.get();
+        all[s as usize] = self.now().max(0.1);
+        self.stages.set(all);
     }
 
     pub(crate) fn new_id(&self) -> u64 {

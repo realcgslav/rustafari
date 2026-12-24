@@ -42,21 +42,28 @@
     deleteMedium(m) { this.#list = this.#list.filter((x) => x !== m); }
     toString() { return this.mediaText; }
   }
-  // Dostęp przez indeks do listy, która się zmienia.
-  const indexed = (o, list) => new Proxy(o, {
-    get(t, k) { if (typeof k === 'string' && /^\d+$/.test(k)) return list()[k]; const v = Reflect.get(t, k, t); return typeof v === 'function' ? v.bind(t) : v; },
-    has: (t, k) => typeof k === 'string' && /^\d+$/.test(k) ? +k < list().length : k in t,
-    ownKeys: (t) => [...list().keys()].map(String).concat(Reflect.ownKeys(t)),
-    getOwnPropertyDescriptor: (t, k) => typeof k === 'string' && /^\d+$/.test(k) ? list()[k] && { value: list()[k], enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, k)
-  });
-  class CSSRuleList {
-    #list;
-    constructor(key, list) { only(key); this.#list = list; }
-    get length() { return this.#list().length; }
-    item(i) { return this.#list()[i] ?? null; }
-    [Symbol.iterator]() { return this.#list()[Symbol.iterator](); }
-  }
-  const ruleList = (list) => indexed(new CSSRuleList($, list), list);
+  // Lists that change by themselves. Their methods work on any receiver of the right kind, because pages replace
+  // some of them with `Array.prototype` ones, and those have to reach the items through the proxy.
+  const items = new WeakMap();
+  const listClass = (name) => ({ [name]: class {
+    constructor(key) { only(key); }
+    get length() { return items.get(this)().length; }
+    item(i) { return items.get(this)()[i] ?? null; }
+    static { Object.defineProperty(this.prototype, Symbol.iterator, { value: [].values, writable: true, configurable: true }); }
+  } })[name];
+  const at = (k) => typeof k === 'string' && /^\d+$/.test(k);
+  const indexed = (o, list) => {
+    const p = new Proxy(o, {
+      get: (t, k, r) => at(k) ? list()[k] : Reflect.get(t, k, r),
+      has: (t, k) => at(k) ? +k < list().length : k in t,
+      ownKeys: (t) => [...list().keys()].map(String).concat(Reflect.ownKeys(t)),
+      getOwnPropertyDescriptor: (t, k) => at(k) ? list()[k] && { value: list()[k], enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, k)
+    });
+    items.set(p, list);
+    return p;
+  };
+  const CSSRuleList = listClass('CSSRuleList'), StyleSheetList = listClass('StyleSheetList');
+  const ruleList = (list) => indexed(new CSSRuleList($), list);
 
   const kinds = { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12 };
   class CSSRule {
@@ -212,19 +219,12 @@
     own.set(el, { src, sheet });
     return sheet;
   };
-  class StyleSheetList {
-    #list;
-    constructor(key, list) { only(key); this.#list = list; }
-    get length() { return this.#list().length; }
-    item(i) { return this.#list()[i] ?? null; }
-    [Symbol.iterator]() { return this.#list()[Symbol.iterator](); }
-  }
   const lists = new WeakMap();
   const styleSheets = (scope) => {
     let l = lists.get(scope);
     if (!l) {
       const all = () => [...scope.querySelectorAll('style, link[rel~="stylesheet" i]')].map(sheetOf).filter(Boolean);
-      lists.set(scope, l = indexed(new StyleSheetList($, all), all));
+      lists.set(scope, l = indexed(new StyleSheetList($), all));
     }
     return l;
   };

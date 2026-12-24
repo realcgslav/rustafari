@@ -98,6 +98,8 @@ pub enum Note {
     Resource { node: NodeId, ok: bool },
     /// Przyszedł font albo minął czas czekania na niego.
     Fonts,
+    /// The page was drawn for the first time.
+    Painted,
     /// Użytkownik skończył zmieniać pole.
     Changed(NodeId),
     /// Zaczęło się albo skończyło przejście lub animacja.
