@@ -496,7 +496,20 @@ impl Browser {
         if self.full != full {
             (self.full, self.peek) = (full, false);
             self.stale = [true; 2];
+            self.tell_full(full);
         }
+    }
+
+    /// The page learns that the screen is all its own, or not any more.
+    fn tell_full(&mut self, full: bool) {
+        let view = self.view(self.at);
+        let fonts = &self.fonts;
+        if let Some(p) = &mut self.tabs[self.at].page {
+            // Scripts measure the page as soon as they hear about it.
+            p.work(view, fonts);
+            p.filled(full);
+        }
+        self.tabs[self.at].due = Some(Instant::now());
     }
 
     // --- Tabs ---
@@ -870,6 +883,10 @@ impl Browser {
                 }
                 (t.due, t.loaded) = (None, None);
                 if let Some(old) = std::mem::replace(&mut t.page, page) {
+                    // The new page hasn't asked for the whole screen.
+                    if self.full && old.is_full() {
+                        self.wants.push(Want::Fullscreen);
+                    }
                     self.loader.cancel(old.id());
                     system::trim_memory();
                 }
@@ -1019,6 +1036,14 @@ impl Browser {
                 }
             }
             Some(Act::Pick(n)) if i == self.at => self.open_field(n),
+            Some(Act::Full(on)) if i == self.at => {
+                if self.full == on {
+                    self.tell_full(on);
+                } else {
+                    self.wants.push(Want::Fullscreen);
+                }
+            }
+            Some(Act::Full(_)) => {}
             Some(Act::Note(s)) => self.note = Some(Note { text: s.to_owned(), field: true }),
             Some(Act::Done | Act::Pick(_)) | None => {}
         }

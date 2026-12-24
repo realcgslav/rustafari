@@ -52,7 +52,9 @@ impl Driver {
     }
 
     pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
-        let mut browser = Browser::new(Loader::new(|| {}), dirs);
+        // News from the network and from films ends the sleep of `watch`, as it does in a window.
+        let me = std::thread::current();
+        let mut browser = Browser::new(Loader::new(move || me.unpark()), dirs);
         browser.resize(size, scale);
         let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![] };
         d.draw();
@@ -110,7 +112,7 @@ impl Driver {
                 self.browser.wake_at().unwrap_or(now + Duration::from_secs(1))
             };
             wakes += 1;
-            std::thread::sleep(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_secs(1)));
+            std::thread::park_timeout(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_secs(1)));
         }
         let (time, spent) = (start.elapsed().as_secs_f32(), system::cpu().zip(before).map_or(0.0, |(a, b)| a - b));
         format!("{:.0} frames/s, {:.0} wake-ups/s, {:.2}% of a core", frames as f32 / time, wakes as f32 / time, spent / time * 100.0)
