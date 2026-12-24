@@ -150,7 +150,7 @@ pub struct Box {
     /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
     pub merged: bool,
     /// Leży za punktem ucięcia `line-clamp`, więc go nie widać.
-    pub(crate) clamped: bool,
+    pub clamped: bool,
 }
 
 impl Box {
@@ -216,6 +216,8 @@ pub struct Tree {
     /// Elementy, które przesuwają się za kotwicami, i te, które ukrywa `position-visibility`.
     pub followers: HashMap<Id, crate::attach::Follow>,
     pub unseen: HashSet<Id>,
+    /// Elementy pływające w pudełkach z `line-clamp`, których dół je przycina.
+    pub trimmed: HashMap<Id, Id>,
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
     pub(crate) wasted: usize,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.

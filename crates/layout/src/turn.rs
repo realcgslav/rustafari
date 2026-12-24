@@ -240,7 +240,7 @@ fn contents(s: &Style, kind: &Kind) -> Style {
         Rc::make_mut(&mut base.rare).copy_rules(&s.rare);
     }
     // Wielokropek działa tylko w pudełku, które przycina treść.
-    let cut = s.overflow_hidden() && s.ellipsis;
+    let cut = s.overflow_hidden() && s.ellipsis.is_some();
     macro_rules! keep {
         ($($f:ident)*) => { Style { $($f: s.$f.clone(),)* overflow_x: if cut { Overflow::Clip } else { Overflow::Visible }, overflow_y: Overflow::Visible, ..base } };
     }

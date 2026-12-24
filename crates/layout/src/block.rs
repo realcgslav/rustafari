@@ -779,6 +779,9 @@ impl Layout<'_> {
         };
         let x = if side == Float::Left { left } else { right - w };
         let shape = self.contour(id, (x, y), width);
+        if let Some(c) = &self.clamp {
+            self.tree.trimmed.insert(id, c.owner);
+        }
         floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side, shape });
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (x - origin.0 + b.margin.left, y - origin.1 + b.margin.top);

@@ -354,8 +354,20 @@ impl<'a> Builder<'a> {
             }
             None => clip,
         };
+        let clip = match self.tree.trimmed.get(&id) {
+            Some(&c) => {
+                let area = self.shape(c, BgBox::Content).rect;
+                let rect = match self.tree.flow_of(c) {
+                    t if !t.swap => Rect { y1: area.y1, ..Rect::ALL },
+                    _ if grows_back(&self.tree.boxes[c].style).0 => Rect { x0: area.x0, ..Rect::ALL },
+                    _ => Rect { x1: area.x1, ..Rect::ALL },
+                };
+                self.list.clip(rect.into(), clip, Motion::None)
+            }
+            None => clip,
+        };
         self.clip_of[id] = if plain || !pieces.is_empty() { clip } else { self.slice(clip, port) };
-        if s.position != Position::Fixed && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
+        if s.position != Position::Fixed && !b.clamped && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
             if pieces.is_empty() {
                 self.list.extend(clip, Rect::new(b.x, b.y, b.w, b.h));
             }
@@ -456,7 +468,7 @@ impl<'a> Builder<'a> {
             let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
             let axis = |start: &Size, end: &Size, base: f32| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
             // Tekst i elementy śródliniowe nie mają własnych prostokątów, a ich wiersze są już policzone.
-            for c in b.children.iter().map(|&c| &self.tree.boxes[c]).filter(|c| !matches!(c.kind, Kind::Text(_) | Kind::Break | Kind::Inline)) {
+            for c in b.children.iter().map(|&c| &self.tree.boxes[c]).filter(|c| !c.clamped && !matches!(c.kind, Kind::Text(_) | Kind::Break | Kind::Inline)) {
                 // Liczy się miejsce w przepływie, bez przesunięcia z `position: relative`.
                 let (dx, dy) = match c.style.position {
                     Position::Absolute | Position::Fixed => continue,

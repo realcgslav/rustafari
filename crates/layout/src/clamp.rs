@@ -5,7 +5,7 @@
 
 use crate::{
     block::Layout,
-    tree::{Id, Kind},
+    tree::{Id, Kind, Widget},
 };
 use rf_css::style::{Continue, Position};
 use std::rc::Rc;
@@ -13,6 +13,7 @@ use std::rc::Rc;
 /// Stan układania treści jednego pudełka z `line-clamp`.
 #[derive(Default)]
 pub(crate) struct Clamp {
+    pub owner: Id,
     /// Ułożone wiersze.
     pub lines: usize,
     /// Czy ostatnią ułożoną rzeczą jest wiersz.
@@ -30,7 +31,7 @@ impl Layout<'_> {
     /// Czy pudełko ucina swoją treść po kilku wierszach. Kolumny tego nie robią.
     pub(crate) fn clamps(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
-        b.style.rare.carry != Continue::Normal && matches!(b.kind, Kind::Block | Kind::Lines) && !b.style.multicol()
+        b.style.rare.carry != Continue::Normal && matches!(b.kind, Kind::Block | Kind::Lines) && matches!(b.widget, Widget::None | Widget::Button) && !b.style.multicol()
     }
 
     /// Mija punkt ucięcia. Zwraca, czy dalsza treść jest ukryta.
@@ -67,7 +68,7 @@ impl Layout<'_> {
         self.tree.descendants(id).into_iter().for_each(|c| self.tree.boxes[c].clamped = false);
         let (most, auto) = self.tree.boxes[id].style.rare.max_lines;
         let mut run = |l: &mut Self, cut| {
-            l.clamp = Some(Clamp { cut, ..Clamp::default() });
+            l.clamp = Some(Clamp { owner: id, cut, ..Clamp::default() });
             l.clamp_point();
             let height = flow(l);
             let c = l.clamp.take().unwrap_or_default();
@@ -97,7 +98,7 @@ impl Layout<'_> {
 
     /// Ukrywa pudełko z potomkami. Zostają te, które odnoszą się do widocznego przodka.
     /// `holds` i `pins` mówią, czy wśród ukrytych jest już punkt odniesienia dla `absolute` i `fixed`.
-    fn hide(&mut self, id: Id, holds: bool, pins: bool) {
+    pub(crate) fn hide(&mut self, id: Id, holds: bool, pins: bool) {
         let s = &self.tree.boxes[id].style;
         let free = match s.position {
             Position::Absolute => !holds,

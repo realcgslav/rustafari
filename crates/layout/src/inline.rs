@@ -753,7 +753,7 @@ impl Layout<'_> {
         let mut higher = None;
         let (narrow, limit) = self.even(id, &pieces, floats, origin, width, height);
         while i < pending.len() {
-            let mark = self.block_ellipsis(id).map(|t| Slice::from(self.fonts.shape(&t, &spec(&style))));
+            let mark = self.block_ellipsis(id).map(|t| self.phrase(&t, &style, *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false)));
             let reserve = mark.as_ref().map_or(0.0, Slice::width);
             // Założona wysokość wiersza. Gdy wyższy wiersz trafia na węższe miejsce, układamy go jeszcze raz.
             let (tall, again, locked) = higher.take().unwrap_or((min_line, false, false));
@@ -765,6 +765,7 @@ impl Layout<'_> {
             let mut last_break: Option<usize> = None;
             let mut content = false;
             let mut forced = false;
+            let mut broken = false;
             // Blokowe elementy pozycjonowane, które wypadły za treścią wiersza.
             let mut below: Vec<Id> = Vec::new();
             // Elementy pływające, które nie zmieściły się obok treści, i ich miejsce w kolejności.
@@ -861,7 +862,7 @@ impl Layout<'_> {
                         i = b;
                         break;
                     }
-                    if !content && mark.is_none() && (left > origin.0 || right < origin.0 + width) {
+                    if !content && (mark.is_none() || over > reserve) && (left > origin.0 || right < origin.0 + width) {
                         // Obok elementów pływających jest za ciasno: schodzimy niżej.
                         if let Some(next) = floats.next_room(origin.1 + y) {
                             y = next - origin.1;
@@ -869,19 +870,38 @@ impl Layout<'_> {
                             continue;
                         }
                     }
+                    if mark.is_some() {
+                        // Wielokropek może stanąć po dowolnym znaku, a łącznik się wtedy nie pojawia.
+                        broken = true;
+                        let (mut from, over) = (indent, i);
+                        i = line_start;
+                        while i < over {
+                            let (w, space) = match &pending[i] {
+                                Piece::Text { w, space, .. } => (*w, *space),
+                                Piece::Atomic(b) => (self.tree.boxes[*b].w + self.tree.boxes[*b].margin.h(), 0.0),
+                                p => (self.side(p, width), 0.0),
+                            };
+                            if from + w - space > avail + 0.01 {
+                                break;
+                            }
+                            from += w;
+                            i += 1;
+                        }
+                        if let Piece::Text { owner, text, .. } = &pending[i]
+                            && let Some(parts) = text.split(avail - from, false, levels.get(i).is_some_and(|l| l % 2 == 1))
+                        {
+                            cut_text(*owner, parts, i, &mut pending, &mut breaks, &mut levels);
+                            i += 1;
+                        }
+                        break;
+                    }
                     if let Piece::Text { owner, text, .. } = &pending[i] {
                         let s = &self.tree.boxes[*owner].style;
                         let split = s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord;
-                        if (split && wraps(s.white_space) || mark.is_some())
-                            && let Some((a, b)) = text.split(avail - x, !content && mark.is_none(), levels.get(i).is_some_and(|l| l % 2 == 1))
+                        if split && wraps(s.white_space)
+                            && let Some(parts) = text.split(avail - x, !content, levels.get(i).is_some_and(|l| l % 2 == 1))
                         {
-                            let owner = *owner;
-                            pending[i] = Piece::Text { owner, w: a.width(), text: a, space: 0.0, hyphen: 0.0 };
-                            pending.insert(i + 1, Piece::Text { owner, w: b.width(), text: b, space, hyphen: 0.0 });
-                            breaks.insert(i + 1, true);
-                            if !levels.is_empty() {
-                                levels.insert(i + 1, levels[i]);
-                            }
+                            cut_text(*owner, parts, i, &mut pending, &mut breaks, &mut levels);
                             i += 1;
                             break;
                         }
@@ -896,7 +916,7 @@ impl Layout<'_> {
             let rtl = *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false);
             let mut shown = Cow::Borrowed(&pending[line_start..end]);
             // Wyraz podzielony na miękkim łączniku dostaje widoczny łącznik.
-            if !forced && end < pending.len()
+            if !forced && !broken && end < pending.len()
                 && matches!(shown.last(), Some(Piece::Text { hyphen, .. }) if *hyphen > 0.0)
                 && let Some(Piece::Text { owner, text, w, hyphen, .. }) = shown.to_mut().last_mut()
             {
@@ -1282,7 +1302,7 @@ impl Layout<'_> {
                     let mut shown = *w;
                     if Some(i) == last_text && trailing > 0.0 {
                         shown -= space;
-                        if self.hangs(*owner, text) {
+                        if lb.mark.is_none() && self.hangs(*owner, text) {
                             let kept = self.tree.boxes[*owner].style.white_space == WhiteSpace::PreWrap;
                             let room = (lb.avail - x - shown).max(0.0);
                             let seen = if kept { space.min(room) } else { *space };
@@ -1333,6 +1353,10 @@ impl Layout<'_> {
                     open.pop();
                 }
                 Piece::Atomic(b) => {
+                    if self.tree.boxes[*b].clamped {
+                        // Ślad po `text-overflow` z poprzedniego układu.
+                        self.tree.descendants(*b).into_iter().for_each(|c| self.tree.boxes[c].clamped = false);
+                    }
                     let bx = &self.tree.boxes[*b];
                     let outer = bx.h + bx.margin.v();
                     // Bez wierszy w środku linią bazową jest dolny margines.
@@ -1379,7 +1403,10 @@ impl Layout<'_> {
             // Wielokropek należy do kontenera, nie zmienia wysokości wiersza i stoi za całą jego treścią.
             let w = mark.width();
             if !has_content {
+                // Zostaje tylko wysokość wiersza kontenera, bez przerwanych elementów.
                 let m = self.fonts.metrics(&spec(&container));
+                extents.line = NONE;
+                extents.edges.iter_mut().for_each(|e| e.1 = NONE);
                 extents.grow(0, leading(container.line_height_px(m.line_height()), &m), 0.0);
             }
             let mut runs = Vec::with_capacity(1);
@@ -1404,10 +1431,7 @@ impl Layout<'_> {
         let tallest = extents.edges.iter().map(|e| real(e.1)).map(|e| e.0 + e.1).fold(0.0, f32::max);
         let (up, down) = real(extents.line);
         let down = down.max(tallest - up);
-        let mut cut = None;
-        if container.overflow_hidden() && container.ellipsis && content_end > lb.avail + 0.5 {
-            cut = Some(lb.avail);
-        }
+        let cut = container.ellipsis.as_deref().filter(|_| container.overflow_hidden() && content_end > lb.avail + 0.5);
         let free = lb.avail - content_end - if lb.rtl { lb.indent } else { 0.0 };
         // Za długi wiersz wystaje po stronie, w którą biegnie pismo.
         let free = if lb.rtl { free } else { free.max(0.0) };
@@ -1447,8 +1471,8 @@ impl Layout<'_> {
                 }
             }
         }
-        if let Some(limit) = cut {
-            self.ellipsize(&mut frags, (lb.left, lb.left + limit), lb.rtl, id, baseline);
+        if let Some(text) = cut {
+            self.ellipsize(&mut frags, text, (lb.left, lb.left + lb.avail), lb.rtl, id, baseline);
         }
         if flipped {
             let sum = 2.0 * lb.y + up + down;
@@ -1515,65 +1539,81 @@ impl Layout<'_> {
         }
     }
 
-    /// Ucina wiersz do `limit` i kończy go wielokropkiem.
-    fn ellipsize(&mut self, frags: &mut Vec<Frag>, (left, limit): (f32, f32), rtl: bool, id: Id, baseline: f32) {
-        let container = self.tree.boxes[id].style.clone();
-        let owner = frags.iter().rev().find_map(|f| if let Frag::Text { owner, .. } = f { Some(*owner) } else { None });
-        let Some(owner) = owner else { return };
-        let runs = self.fonts.shape("…", &spec(&container));
-        let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
-        if rtl {
-            // Pismo od prawej traci lewy koniec.
-            let min = left + w;
-            let mut end = limit;
-            for f in frags.iter_mut() {
-                match f {
-                    Frag::Text { x, w, runs, .. } => {
-                        runs.iter_mut().for_each(|r| r.glyphs.retain(|g| *x + g.x >= min - 0.05));
-                        runs.retain(|r| !r.glyphs.is_empty());
-                        let first = runs.first().and_then(|r| r.glyphs.first()).map_or(0.0, |g| g.x);
-                        runs.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.x -= first);
-                        (*x, *w) = (*x + first, *w - first);
-                        if !runs.is_empty() {
-                            end = end.min(*x);
-                        }
-                    }
-                    Frag::Box { x, w, .. } => {
-                        let x0 = x.max(left);
-                        (*x, *w) = (x0, (*x + *w - x0).max(0.0));
-                    }
-                    Frag::Atomic(b) => end = end.min(self.tree.boxes[*b].x.max(min)),
-                }
-            }
-            frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
-            frags.push(Frag::Text { owner, x: end - w, y: baseline, w, runs });
-            return;
+    /// Krótki napis bez własnego pudełka, na przykład wielokropek, odizolowany od reszty wiersza.
+    fn phrase(&self, text: &str, style: &Style, rtl: bool) -> Slice {
+        let spec = spec(style);
+        if !rtl && !bidi::needed(text) {
+            return Slice::from(self.fonts.shape(text, &spec));
         }
-        let max = limit - w;
+        let levels = bidi::levels(text, Some(rtl as u8));
+        // Kawałki o wspólnym poziomie.
+        let mut parts: Vec<(u8, String)> = Vec::new();
+        for (c, &l) in text.chars().zip(&levels) {
+            match parts.last_mut() {
+                Some(p) if p.0 == l => p.1.push(c),
+                _ => parts.push((l, c.into())),
+            }
+        }
+        let (mut runs, mut x) = (Vec::new(), 0.0);
+        for i in bidi::visual(&parts.iter().map(|p| p.0).collect::<Vec<_>>()) {
+            let s = Slice::from(self.fonts.shape(&parts[i].1, &Spec { rtl: parts[i].0 % 2 == 1, ..spec }));
+            append(&mut runs, &s, x);
+            x += s.width();
+        }
+        runs.into()
+    }
+
+    /// Usuwa z końca wiersza to, przy czym nie zmieści się tekst z `text-overflow`, i dostawia ten tekst.
+    fn ellipsize(&mut self, frags: &mut Vec<Frag>, text: &str, (left, right): (f32, f32), rtl: bool, id: Id, baseline: f32) {
+        let mark = self.phrase(text, &self.tree.boxes[id].style.clone(), rtl);
+        let w = mark.width();
+        // Położenia liczymy od początku wiersza w kierunku pisma. Pierwszy znak zostaje zawsze.
+        let along = |a: f32, b: f32| if rtl { (right - b, right - a) } else { (a - left, b - left) };
+        let room = right - left - w + 0.05;
+        let mut start = f32::MAX;
+        for f in frags.iter() {
+            match f {
+                Frag::Text { x, runs, .. } => runs.iter().flat_map(|r| &r.glyphs).for_each(|g| start = start.min(along(x + g.x, x + g.x + g.advance).0)),
+                Frag::Atomic(b) => start = start.min(along(self.tree.boxes[*b].x, self.tree.boxes[*b].x + self.tree.boxes[*b].w).0),
+                Frag::Box { .. } => {}
+            }
+        }
         let mut end = 0.0f32;
+        let mut keeps = |a: f32, b: f32| {
+            let (from, to) = along(a, b);
+            let kept = to <= room || from <= start;
+            if kept {
+                end = end.max(to);
+            }
+            kept
+        };
+        let mut hidden = Vec::new();
         for f in frags.iter_mut() {
             match f {
                 Frag::Text { x, w, runs, .. } => {
-                    for r in runs.iter_mut() {
-                        r.glyphs.retain(|g| *x + g.x + g.advance <= max + 0.05);
-                    }
+                    runs.iter_mut().for_each(|r| r.glyphs.retain(|g| keeps(*x + g.x, *x + g.x + g.advance)));
                     runs.retain(|r| !r.glyphs.is_empty());
-                    *w = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.x + g.advance).fold(0.0, f32::max);
-                    if !runs.is_empty() {
-                        end = end.max(*x + *w);
-                    }
+                    let first = runs.first().and_then(|r| r.glyphs.first()).map_or(0.0, |g| g.x);
+                    runs.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.x -= first);
+                    (*x, *w) = (*x + first, runs.iter().flat_map(|r| &r.glyphs).map(|g| g.x + g.advance).fold(0.0, f32::max));
                 }
-                Frag::Box { x, w, .. } => *w = w.min((limit - *x).max(0.0)),
+                Frag::Box { x, w, .. } => {
+                    let (from, to) = (x.max(left), (*x + *w).min(right));
+                    (*x, *w) = if rtl { (from, (*x + *w - from).max(0.0)) } else { (*x, (to - *x).max(0.0)) };
+                }
                 Frag::Atomic(b) => {
-                    let b = &self.tree.boxes[*b];
-                    if b.x + b.w <= max {
-                        end = end.max(b.x + b.w);
+                    let own = &self.tree.boxes[*b];
+                    if !keeps(own.x, own.x + own.w) {
+                        hidden.push(*b);
                     }
                 }
             }
         }
         frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
-        frags.push(Frag::Text { owner, x: end, y: baseline, w, runs });
+        hidden.into_iter().for_each(|b| self.hide(b, false, false));
+        let mut runs = Vec::with_capacity(1);
+        append(&mut runs, &mark, 0.0);
+        frags.push(Frag::Text { owner: id, x: if rtl { right - end - w } else { left + end }, y: baseline, w, runs });
     }
 }
 
@@ -1691,6 +1731,17 @@ pub fn x_at(runs: &[Run], at: usize) -> f32 {
         end = g.x + g.advance;
     }
     end
+}
+
+/// Zastępuje kawałek `i` dwiema częściami, między którymi złamie się wiersz.
+fn cut_text(owner: Id, (a, b): (Slice, Slice), i: usize, pending: &mut Vec<Piece>, breaks: &mut Vec<bool>, levels: &mut Vec<u8>) {
+    let Piece::Text { space, .. } = pending[i] else { return };
+    pending[i] = Piece::Text { owner, w: a.width(), text: a, space: 0.0, hyphen: 0.0 };
+    pending.insert(i + 1, Piece::Text { owner, w: b.width(), text: b, space, hyphen: 0.0 });
+    breaks.insert(i + 1, true);
+    if !levels.is_empty() {
+        levels.insert(i + 1, levels[i]);
+    }
 }
 
 fn append(to: &mut Vec<Run>, from: &Slice, dx: f32) {

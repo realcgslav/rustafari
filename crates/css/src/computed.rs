@@ -415,7 +415,11 @@ impl Style {
                 Some((under, true)) => kw(under, "under left", "over left"),
             },
             "ruby-position" => kw(s.rare.ruby_under, "under", "over"),
-            "text-overflow" => kw(s.ellipsis, "ellipsis", "clip"),
+            "text-overflow" => match s.ellipsis.as_deref() {
+                None => "clip".into(),
+                Some("…") => "ellipsis".into(),
+                Some(t) => format!("{t:?}"),
+            },
             "max-lines" => match s.rare.max_lines {
                 (0, _) => "auto".into(),
                 (n, true) => format!("{n} auto"),

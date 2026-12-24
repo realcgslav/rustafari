@@ -649,7 +649,8 @@ properties! { Style, LONGHANDS
         decoration_color: Paint = Paint::Current, "text-decoration-color";
         decoration_style: LineStyle = LineStyle::Solid, "text-decoration-style";
         decoration_thickness: Thickness = Thickness::Auto, "text-decoration-thickness";
-        ellipsis: bool = false, "text-overflow";
+        /// Tekst na końcu wiersza, który nie mieści się w pudełku.
+        ellipsis: Option<Rc<str>> = None, "text-overflow";
         flex_direction: FlexDirection = FlexDirection::Row, "flex-direction";
         flex_wrap: FlexWrap = FlexWrap::Nowrap, "flex-wrap";
         flex_grow: f32 = 0.0, "flex-grow";
@@ -870,7 +871,7 @@ properties! { Rare, RARE
         /// Składniki `contain`, które wynikają z `content-visibility`.
         content_visibility: Contain = Contain::NONE, "content-visibility";
         /// Ile wierszy zostawić (zero to bez ograniczenia) i czy uciąć treść, która nie mieści się w wysokości.
-        max_lines: (u32, bool) = (0, false), "max-lines";
+        max_lines: (u32, bool) = (0, true), "max-lines";
         carry: Continue = Continue::Normal, "continue";
         box_vertical: bool = false, "box-orient";
         contain_width: Hint = Hint::default(), "contain-intrinsic-width";
@@ -1527,11 +1528,11 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
             (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (l, col, st, th);
         }
-        "text-overflow" => set!(ellipsis = c.one_of(&[("clip", false), ("ellipsis", true)])),
+        "text-overflow" => set!(ellipsis = if c.keyword("clip") { Some(None) } else if c.keyword("ellipsis") { Some(Some("…".into())) } else { c.string().map(|t| Some(t.as_ref().into())) }),
         "line-clamp" => {
             let (mut lines, mut mark, mut carry) = (None, None, Continue::Collapse);
             if c.keyword("none") {
-                (lines, mark, carry) = (Some((0, false)), Some(None), Continue::Normal);
+                (lines, mark, carry) = (Some((0, true)), Some(None), Continue::Normal);
             }
             while !c.done() {
                 if c.keyword("-webkit-legacy") {
@@ -3277,8 +3278,16 @@ fn block_ellipsis(c: &mut Cur) -> Option<Option<Rc<str>>> {
     if let Some(word) = c.one_of(&[("no-ellipsis", None), ("ellipsis", Some("…"))]) {
         return Some(word.map(Rc::from));
     }
-    let text = c.string()?;
-    Some((!text.is_empty()).then(|| text.split(['\n', '\r', '\u{c}']).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ").into()))
+    // Ciąg końców wiersza staje się jednym odstępem.
+    let (mut out, mut broken) = (String::new(), false);
+    for ch in c.string()?.chars() {
+        let ends = matches!(ch, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        if !(ends && broken) {
+            out.push(if ends { ' ' } else { ch });
+        }
+        broken = ends;
+    }
+    Some((!out.is_empty()).then(|| out.into()))
 }
 
 /// `inline grid`, `block flow-root` i podobne zapisy z dwóch słów.
