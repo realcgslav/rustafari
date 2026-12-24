@@ -570,11 +570,17 @@ impl Layout<'_> {
         b.h + b.margin.v()
     }
 
+    /// Czy element rozciąga się na cały wiersz, więc jego wysokość wynika z wiersza.
+    fn fills_row(&self, id: Id, align: Align) -> bool {
+        let b = &self.tree.boxes[id];
+        let auto = auto_margins(&b.style);
+        let plain = align == Align::Normal && b.style.aspect_ratio.is_none() && b.kind != Kind::Replaced;
+        (align == Align::Stretch || plain) && b.style.height == Size::Auto && !auto[0] && !auto[2]
+    }
+
     /// Czy element rozciągnięty na cały wiersz dostaje przez proporcje szerokość.
     fn keeps_ratio(&self, id: Id, align: Align) -> bool {
-        let st = &self.tree.boxes[id].style;
-        let auto = auto_margins(st);
-        align == Align::Stretch && st.aspect_ratio.is_some() && st.height == Size::Auto && !auto[0] && !auto[2]
+        self.tree.boxes[id].style.aspect_ratio.is_some() && self.fills_row(id, align)
     }
 
     /// Najmniejszy, minimalny i maksymalny wkład w szerokość kolumn.
@@ -582,7 +588,7 @@ impl Layout<'_> {
         let s = self.tree.boxes[id].style.clone();
         // Szerokość w procentach kolumny nic jeszcze nie mówi, a wysokość `auto` wypełnia wiersz. Przez proporcje daje szerokość.
         let fills = s.height == Size::Auto && matches!(&s.width, Size::Len(l) if l.has_percent()) && self.tree.boxes[id].kind != Kind::Replaced;
-        let known = row.filter(|_| fills || self.keeps_ratio(id, align)).map(|h| h - self.edges(id, 0.0).2.v());
+        let known = row.filter(|_| fills || self.fills_row(id, align)).map(|h| h - self.edges(id, 0.0).2.v());
         let (min, max) = self.within_height(row, |l| l.with_height(id, known, |l| l.outer_intrinsic(id)));
         let depends = match &s.width {
             Size::Auto => true,

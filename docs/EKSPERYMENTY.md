@@ -1028,6 +1028,36 @@ Najwolniejsze: `TodoMVC-jQuery` 577 ms, `React-Stockcharts-SVG` 468 ms, `NewsSit
 
 **Po drodze:** ustawienie `iframe.src` na ten sam adres z `#` nie wczytuje strony od nowa, tylko przewija. Tak mówi specyfikacja, a skutek jest taki, że pojedynczy zestaw uruchomiony kilka razy z rzędu działa na jednym dokumencie. Wycieku nie było więc widać, dopóki zestawy się nie przeplatały.
 
+## 79. Układ CSS: jeden model, a nie osobna ścieżka na właściwość
+
+Zadanie: testy css/ z WPT, które przechodzą Chrome i Firefox, a my nie. Punkt wyjścia: `main` z punktu 78.
+
+**Wynik (WPT, cały css/, te same 24 469 testów):** 76,7% → **87,1%**. Chrome 159 ma 86,9%, Firefox 162 81,2%. To wyniki tych przeglądarek z wpt.fyi, a nie z naszego komputera. Wciąż są 1138 testów, które przechodzą obie, a my nie, i 3346, które przechodzimy my, a nie przechodzi co najmniej jedna z nich.
+
+**Zmieniliśmy przy tym regułę liczenia.** Test zgodny z wzorcem, ale jednolity, był dotąd „pusty” i nie liczył się. Teraz pusty jest tylko obraz cały biały, a i on się liczy, gdy wzorcem jest `blank.html`. Zmiana dodaje 83 testy również `main` (76,3% → 76,7%), więc obie liczby wyżej są liczone tak samo.
+
+Co się sprawdziło:
+
+- **`shape-outside`** zamienia kształt, gradient albo obraz na jeden kontur z odcinków. Wiersz pyta tylko o ten kontur, więc pudełka, wielokąty i obrazy z przezroczystością idą jedną drogą, także w piśmie pionowym.
+- **Kotwice**: elementy zakotwiczone czekają w kolejce, aż kotwica ma swoje miejsce. Przy przewijaniu przesuwa się gotowy element, bez układania. Wyjątek: gdy leży w innym przewijanym obszarze niż kotwica, układa się cała strona.
+- **`::first-line`** to podmiana stylu dla jednego wiersza przy łamaniu, a nie osobne pudełko.
+- **`line-clamp`** układa treść dwa razy: pierwszy raz liczy wiersze, drugi raz zna już miejsce ucięcia.
+- **Linie w odstępach** (css-gaps) dla siatki, flexa i kolumn rysuje jeden moduł z listy odstępów. 91,1%, a Chrome ma 61,6%.
+- **Kontener flex w kolumnie** pamięta, z jaką wysokością był mierzony. Gdy układ wypada tak samo, drugi przebieg odpada.
+- **`attr()` z rodzajem i `sibling-index()`** podstawiają się jak `var()`, na poziomie tekstu. Taki element nie dzieli stylu z innymi, bo dwa takie same mogą wyglądać różnie.
+- **`currentColor` w wyrażeniach** dziedziczy się nierozwiązany. Styl trzyma numer zapisanego wyrażenia, więc sam kolor w stylu nie urósł.
+- **Obraz ramki**: rozciągnięte wycinki mieszały na brzegach kolory sąsiadów. Próbkowanie nie wychodzi teraz poza wycinek. Naprawiło to 19 testów naraz.
+- **XHTML** czytamy parserem XML także w testach. Część dawnych porażek CSS2 to były błędy odczytu strony, a nie układu.
+
+Co się nie sprawdziło:
+
+- **Zaokrąglanie początku tekstu do pełnego piksela**: +14 testów i −375. Wycofane.
+- **Sklejanie sąsiednich kawałków linii w odstępach** w jedną dłuższą: wynik był gorszy. Wycofane.
+
+**Testy WPT nie wystarczą.** Kiedy pozycjonowane elementy śródliniowe dostały własne miejsce w kolejności malowania, zniknęli ich pozycjonowani potomkowie, jeśli element miał też `z-index`, `opacity` albo `isolation`. Tak zbudowana jest niejedna rozwijana lista w menu. Liczba przechodzących testów nawet nie drgnęła, bo brakowało ich i w teście, i we wzorcu. Błąd wyszedł przy oglądaniu obrazu innego testu. Teraz pilnuje go `crates/render/tests/obraz.rs`.
+
+**Koszt:** @KOSZT@
+
 ## Do zbadania
 
 - `@font-face` w warstwach (`@layer`): wygrywa ostatni zapis, a powinna kolejność warstw. Test `layer-cssom-order-reverse` przechodził dotąd przypadkiem, bo fonty się nie wczytywały.
