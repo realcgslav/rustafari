@@ -228,6 +228,8 @@ pub struct Vm {
     pub(crate) stack_budget: usize,
     pub(crate) entered: u32,
     pub(crate) deadline: Option<Instant>,
+    /// Where the last interrupted script was.
+    pub(crate) stopped: Trace,
     pub(crate) interrupt: Arc<AtomicBool>,
     pub(crate) handles: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) weak: Rc<std::cell::RefCell<HandleSlab>>,
@@ -764,9 +766,14 @@ impl Vm {
         self.heap.fuel = self.heap.fuel.max(if self.gc_stress { 5 } else { FUEL });
         let late = self.deadline.is_some_and(|d| Instant::now() >= d);
         if late || self.interrupt.load(Ordering::Relaxed) || self.heap.live_bytes + self.heap.debt > self.heap.limit {
-            return Err(Throw(Value::EMPTY));
+            return Err(self.stop());
         }
         Ok(())
+    }
+    #[cold]
+    pub(crate) fn stop(&mut self) -> Throw {
+        self.stopped = self.capture_trace(None);
+        Throw(Value::EMPTY)
     }
     /// Called in loops of native functions, so that they can be interrupted.
     #[inline]

@@ -225,6 +225,7 @@ pub struct ProxyData {
     pub ctor: bool,
 }
 
+#[derive(Clone)]
 pub struct TraceFrame {
     pub script: Rc<Script>,
     pub pos: u32,

@@ -226,6 +226,7 @@ impl Vm {
             stack_budget: STACK_BUDGET,
             entered: 0,
             deadline: None,
+            stopped: Vec::new(),
             interrupt: Arc::new(AtomicBool::new(false)),
             handles: slab(),
             weak: slab(),
@@ -484,7 +485,8 @@ impl Vm {
     /// The message, place and stack of an exception. Does not run code of the page.
     pub fn describe(&mut self, e: Throw) -> ErrorInfo {
         if e.is_termination() {
-            return ErrorInfo { message: "Script terminated".into(), ..ErrorInfo::default() };
+            let trace = std::mem::take(&mut self.stopped);
+            return ErrorInfo { message: "Script terminated".into(), stack: self.frames_text(&trace), ..ErrorInfo::default() };
         }
         let mut info = ErrorInfo { message: self.error_text(e.0), ..ErrorInfo::default() };
         if let Some(o) = e.0.as_obj()
