@@ -194,3 +194,15 @@ fn cien_podkreslenia() {
     let line = |c: u32| p.iter().rposition(|p| *p == c);
     assert_eq!(line(0x0000FF), line(0xFF0000).map(|y| y + 20), "{p:x?}");
 }
+
+#[test]
+fn potomkowie_kontekstu_w_wierszu() {
+    // Element śródliniowy z własnym kontekstem maluje też to, co jest w nim pozycjonowane.
+    let css = |own: &str| format!("a {{ position: relative; {own} }} b {{ position: absolute; left: 0; top: 40px; width: 20px; height: 20px; background: #f00 }}");
+    let one = |own: &str, text: &str| pixels(&format!("<a>{text}<b></b></a>"), &css(own), 0.0, &[(10, 50)])[0];
+    for own in ["", "z-index: 1", "isolation: isolate"] {
+        assert_eq!([one(own, "x"), one(own, "")], [0xFF0000; 2], "{own}");
+    }
+    // Przezroczystość całego elementu obejmuje takiego potomka.
+    assert_eq!(one("opacity: 0", "x"), 0xFFFFFF);
+}

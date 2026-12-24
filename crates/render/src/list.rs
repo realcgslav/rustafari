@@ -997,10 +997,21 @@ impl<'a> Builder<'a> {
     fn stacked(&mut self, id: Id) {
         let s = &self.tree.boxes[id].style;
         if let Some(rows) = self.spans.get(&id).map(|s| s.rows.clone()) {
-            self.floats(id);
-            for (b, ..) in rows {
-                self.cluster(b, id);
+            // Własny kontekst sam maluje pozycjonowanych potomków. Bez niego zebrał ich już kontekst przodka.
+            let mut above = Vec::new();
+            if s.z_index.is_some() || self.layered(id) {
+                self.collect(id, &mut above);
+                above.sort_by_key(|c| c.0);
             }
+            let mut below: Vec<_> = above.extract_if(.., |c| c.0 < 0).collect();
+            self.floats(id);
+            let last = rows.len().saturating_sub(1);
+            for (i, (b, ..)) in rows.into_iter().enumerate() {
+                let above = if i == last { std::mem::take(&mut above) } else { Vec::new() };
+                self.cluster(b, id, (std::mem::take(&mut below), above));
+            }
+            // Element bez ani jednego kawałka w wierszach też może mieć takich potomków.
+            below.into_iter().chain(above).for_each(|c| self.stacked(c.1));
         } else if s.z_index.is_some() || self.layered(id) {
             self.context(id)
         } else {
@@ -1185,19 +1196,24 @@ impl<'a> Builder<'a> {
             }
         }
         for g in inner {
-            self.cluster(id, g);
+            self.cluster(id, g, Default::default());
         }
     }
 
-    /// Kawałki elementu śródliniowego `g` w wierszach pudełka `id`.
-    fn cluster(&mut self, id: Id, g: Id) {
+    /// Kawałki elementu śródliniowego `g` w wierszach pudełka `id`, a pod nimi i nad nimi jego pozycjonowani potomkowie.
+    fn cluster(&mut self, id: Id, g: Id, (below, above): (Vec<(i32, Id)>, Vec<(i32, Id)>)) {
         let tree = self.tree;
         let (b, turn, s) = (&tree.boxes[id], tree.turn(id), tree.boxes[g].style.clone());
         if self.list.stuck.contains_key(&g) {
             self.list.targets.push(Target::Lines { id: id as u32, clip: self.clip_of[g] });
         }
+        let content = |b: &mut Self| {
+            below.iter().for_each(|c| b.stacked(c.1));
+            b.lines(id, Some(g));
+            above.iter().for_each(|c| b.stacked(c.1));
+        };
         if !grouped(&s) {
-            return self.lines(id, Some(g));
+            return content(self);
         }
         let start = self.list.items.len();
         let mut area: Option<Rect> = None;
@@ -1218,7 +1234,7 @@ impl<'a> Builder<'a> {
         };
         let clip = area.and_then(|a| clip_path(&s, |which| Shape::from(a).grow(less(which))));
         self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { clip, ..effects(&s) }.into() });
-        self.lines(id, Some(g));
+        content(self);
         self.close(start, None);
     }
 
