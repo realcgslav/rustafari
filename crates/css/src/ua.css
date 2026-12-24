@@ -52,6 +52,7 @@ thead { display: table-header-group; vertical-align: middle }
 tbody { display: table-row-group; vertical-align: middle }
 tfoot { display: table-footer-group; vertical-align: middle }
 tr { display: table-row; vertical-align: inherit }
+table > tr { vertical-align: middle }
 td, th { display: table-cell; padding: 1px; vertical-align: inherit }
 th { text-align: center }
 fieldset { margin-inline: 2px; border: 2px groove #efefef; min-width: min-content; padding: .35em .75em .625em }

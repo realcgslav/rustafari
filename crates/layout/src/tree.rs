@@ -415,8 +415,12 @@ impl Builder<'_> {
 
     /// Pudełko bez elementu, które grupuje dzieci rodzica.
     fn anonymous(&mut self, parent: &Style, display: Display, kind: Kind, children: Vec<Id>) -> Id {
-        let style = Rc::new(Style::anonymous(parent, display));
-        self.push(None, style, kind, children)
+        let mut style = Style::anonymous(parent, display);
+        if kind == Kind::Lines && parent.rare.unicode_bidi != style.rare.unicode_bidi {
+            // Kierunek narzucony blokowi dotyczy tekstu, który leży wprost w nim.
+            Rc::make_mut(&mut style.rare).unicode_bidi = parent.rare.unicode_bidi;
+        }
+        self.push(None, Rc::new(style), kind, children)
     }
 
     fn text(&mut self, node: Option<NodeId>, parent: &Rc<Style>, s: &str) -> Id {
@@ -1035,6 +1039,24 @@ impl Builder<'_> {
     /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
     fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
         let s = &**style;
+        // Skrajne części elementu rozciętego głębiej należą do tych samych wierszy co skrajne części tego.
+        let mut flat = Vec::new();
+        for c in children {
+            let r = &self.boxes[c].style;
+            let plain = r.position == Position::Static && r.opacity == 1.0 && r.decoration_line == 0 && r.rare.filter.is_none() && r.rare.blend == Blend::Normal && !r.rare.isolate;
+            if !self.boxes[c].opened || !plain {
+                flat.push(c);
+                continue;
+            }
+            let kids = self.boxes[c].children.clone();
+            let line = |b: &Self, id: Option<&Id>| id.filter(|&&l| b.boxes[l].kind == Kind::Lines && b.boxes[l].node.is_none()).map_or_else(Vec::new, |&l| b.boxes[l].children.clone());
+            let (before, after) = (line(self, kids.first()), line(self, kids.last()));
+            self.boxes[c].children = kids[!before.is_empty() as usize..kids.len() - !after.is_empty() as usize].to_vec();
+            flat.extend(before);
+            flat.push(c);
+            flat.extend(after);
+        }
+        let children = flat;
         let mut whole = Style {
             position: s.position, z_index: s.z_index, opacity: s.opacity,
             top: s.top.clone(), right: s.right.clone(), bottom: s.bottom.clone(), left: s.left.clone(),
@@ -1237,7 +1259,9 @@ impl Builder<'_> {
                 }
             }
             let stray = std::mem::take(&mut run);
-            if !stray.is_empty() {
+            // Same odstępy między częściami tabeli znikają także przy `white-space: pre`.
+            let blank = |&c: &Id| matches!(&self.boxes[c].kind, Kind::Text(t) if t.chars().all(|c| c.is_ascii_whitespace()));
+            if !stray.iter().all(blank) {
                 let display = allowed[0];
                 self.container(None, Rc::new(Style::anonymous(parent, display)), stray, &mut out);
             }

@@ -34,10 +34,7 @@ pub fn serve(root: PathBuf, report: &'static str) -> u16 {
                         body = text.replace("{{host}}", "127.0.0.1").replace("{{location[host]}}", &format!("127.0.0.1:{port}")).replace("{{ports[http][0]}}", &port.to_string()).into_bytes();
                     }
                     let kind = match file.extension().map(|e| e.to_string_lossy().into_owned()).as_deref() {
-                        Some("xht" | "xhtml") => {
-                            body = html(&String::from_utf8_lossy(&body)).into_bytes();
-                            "text/html; charset=utf-8"
-                        }
+                        Some("xht" | "xhtml") => "application/xhtml+xml",
                         Some("html" | "htm") => "text/html",
                         Some("css") => "text/css",
                         Some("js" | "mjs") => "text/javascript",
@@ -48,7 +45,14 @@ pub fn serve(root: PathBuf, report: &'static str) -> u16 {
                         _ => "application/octet-stream",
                     };
                     // Jeden zapis: dwa małe kosztowałyby 40 ms czekania na potwierdzenie TCP.
-                    let mut answer = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+                    // Serwer WPT dokłada nagłówki z pliku `nazwa.headers`.
+                    let own = read(&PathBuf::from(format!("{}.headers", file.display()))).map(|h| String::from_utf8_lossy(&h).into_owned()).unwrap_or_default();
+                    let has = |name: &str| own.lines().any(|l| l.split(':').next().is_some_and(|n| n.trim().eq_ignore_ascii_case(name)));
+                    let mut head: String = own.lines().filter(|l| l.contains(':')).map(|l| format!("{}\r\n", l.trim())).collect();
+                    if !has("content-type") {
+                        head += &format!("Content-Type: {kind}\r\n");
+                    }
+                    let mut answer = format!("HTTP/1.1 {status}\r\n{head}Content-Length: {}\r\n\r\n", body.len()).into_bytes();
                     answer.append(&mut body);
                     if r.get_mut().write_all(&answer).is_err() {
                         return;
@@ -69,21 +73,4 @@ fn wrapper(file: &Path) -> Option<Vec<u8>> {
     let title: String = text.lines().filter_map(|l| l.strip_prefix("// META: title=")).collect();
     let name = Path::new(&script).file_name()?.to_str()?;
     Some(format!("<!doctype html><meta charset=utf-8><title>{title}</title><script>self.GLOBAL = {{ isWindow: () => true, isWorker: () => false, isShadowRealm: () => false }};</script><script src='/resources/testharness.js'></script><script src='/resources/testharnessreport.js'></script>{more}<div id=log></div><script src='{name}'></script>").into_bytes())
-}
-
-/// Zapisuje XHTML tak, żeby parser HTML zbudował to samo drzewo.
-fn html(s: &str) -> String {
-    const VOID: [&str; 10] = ["area", "base", "br", "col", "hr", "img", "input", "link", "meta", "param"];
-    let s = s.replace("<![CDATA[", "").replace("]]>", "");
-    let mut out = String::with_capacity(s.len());
-    let mut rest = &s[..];
-    while let Some(i) = rest.find("/>") {
-        let (before, after) = rest.split_at(i);
-        out += before;
-        let open = before.rfind('<').map_or("", |j| &before[j + 1..]);
-        let name = open.split(|c: char| c.is_whitespace()).next().unwrap_or_default();
-        out += &if name.is_empty() || VOID.contains(&name) || !name.chars().all(|c| c.is_ascii_alphanumeric()) { "/>".into() } else { format!("></{name}>") };
-        rest = &after[2..];
-    }
-    out + rest
 }

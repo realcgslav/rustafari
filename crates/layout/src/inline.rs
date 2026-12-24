@@ -689,27 +689,29 @@ impl Layout<'_> {
     /// Najmniejsza i największa szerokość wierszy.
     pub(crate) fn lines_intrinsic(&mut self, id: Id) -> (f32, f32) {
         let pieces = self.cached_pieces(id);
-        let Some(lead) = self.lead_pieces.get(&id).cloned() else { return self.pieces_intrinsic(&pieces) };
+        let indent = self.tree.boxes[id].style.text_indent.resolve(0.0);
+        let Some(lead) = self.lead_pieces.get(&id).cloned() else { return self.pieces_intrinsic(&pieces, indent) };
         // Do pierwszego wiersza trafia przynajmniej pierwsze słowo, a najwyżej wszystko przed pierwszym twardym końcem.
         let rest = |list: &[Piece]| list.iter().position(|p| matches!(p, Piece::Break(_))).map_or(list.len(), |i| i + 1);
         let word = lead.breaks.iter().enumerate().position(|(i, b)| *b && lead.list[..i].iter().any(|p| matches!(p, Piece::Text { .. } | Piece::Atomic(_))));
         let word = word.unwrap_or(lead.list.len());
         self.swap_lead(id);
-        let first = (self.pieces_intrinsic(&lead.part(0..word)).0, self.pieces_intrinsic(&lead.part(0..rest(&lead.list))).1);
+        let first = (self.pieces_intrinsic(&lead.part(0..word), indent).0, self.pieces_intrinsic(&lead.part(0..rest(&lead.list)), indent).1);
         self.swap_lead(id);
-        let min = self.pieces_intrinsic(&pieces).0;
-        let max = self.pieces_intrinsic(&pieces.part(rest(&pieces.list)..pieces.list.len())).1;
+        let min = self.pieces_intrinsic(&pieces, 0.0).0;
+        let max = self.pieces_intrinsic(&pieces.part(rest(&pieces.list)..pieces.list.len()), 0.0).1;
         (min.max(first.0), max.max(first.1))
     }
 
-    fn pieces_intrinsic(&mut self, pieces: &Pieces) -> (f32, f32) {
+    fn pieces_intrinsic(&mut self, pieces: &Pieces, indent: f32) -> (f32, f32) {
         let (mut min, mut max): (f32, f32) = (0.0, 0.0);
-        let (mut word, mut line, mut space) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut word, mut line, mut space) = (indent, indent, 0.0f32);
         let (mut floats, mut row) = (0.0f32, FloatRow::default());
         // Spacja po słowie liczy się do minimum dopiero wtedy, gdy nie wolno za nią złamać wiersza.
         let mut hanging = 0.0f32;
         for (i, (p, &can_break)) in pieces.list.iter().zip(&pieces.breaks).enumerate() {
-            if can_break {
+            // Przed pierwszym kawałkiem nie ma czego łamać, a `word` niesie już wcięcie.
+            if can_break && i > 0 {
                 min = min.max(word);
                 (word, hanging) = (0.0, 0.0);
             }
