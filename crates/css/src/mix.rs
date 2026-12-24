@@ -78,7 +78,7 @@ macro_rules! discrete {
 }
 
 discrete! {
-    u8 Rc<str> Box<str> TextAlign TextTransform WhiteSpace WordBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
+    u8 Rc<str> Box<str> TextAlign TextTransform WhiteSpace WordBreak LineBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
     Align GridLine Lanes ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Repeat BgBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain
     font::Alternate Direction FillMode Stacking Easing Vec<Box<str>>
 }
@@ -376,8 +376,9 @@ impl Mix for Transform {
         Some(match (under, self) {
             (Transform::Translate(a, b, c), Transform::Translate(x, y, z)) => Transform::Translate(a.clone().add(x.clone()), b.clone().add(y.clone()), c + z),
             (Transform::Scale(a), Transform::Scale(b)) => Transform::Scale(std::array::from_fn(|i| if k.gather { a[i] + b[i] - 1.0 } else { a[i] * b[i] })),
-            (Transform::Skew(a, b), Transform::Skew(x, y)) if k.gather => Transform::Skew(a + x, b + y),
+            (Transform::Skew(a), Transform::Skew(b)) if k.gather => Transform::Skew(space::pairs(a, b, |a, b| a + b)?),
             (Transform::Rotate(a, p), Transform::Rotate(b, q)) if a == b => Transform::Rotate(*a, p + q),
+            (Transform::Rotate(a, p), Transform::Rotate(b, q)) => space::twice((a, *p), (b, *q)),
             _ => return None,
         })
     }

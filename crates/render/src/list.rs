@@ -1424,8 +1424,11 @@ impl<'a> Builder<'a> {
             let styles = [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style];
             self.push(clip, Draw::Border { outer, widths, colors, styles });
         }
-        if s.outline_width > 0.0 {
-            let shape = outer.grow([s.outline_offset + s.outline_width; 4]);
+        if s.outline_width > 0.0 && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden) {
+            // Ujemny odstęp najwyżej ściska obrys do środka pudełka.
+            let by = |size: f32| (s.outline_offset + s.outline_width).max(s.outline_width - size / 2.0);
+            let (x, y) = (by(outer.rect.w()), by(outer.rect.h()));
+            let shape = outer.grow([y, x, y, x]);
             self.push(clip, Draw::Border { outer: shape, widths: [s.outline_width; 4], colors: [s.outline_color.resolve(s.color); 4], styles: [s.outline_style; 4] });
         }
     }

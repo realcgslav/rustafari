@@ -764,7 +764,7 @@ impl Lower<'_> {
                 d.used = true;
                 d.pixels.clone()
             } else {
-                self.nodes(&s.nodes, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &mut out);
+                self.scene(s, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &Rect::new(0.0, 0.0, w, h), &mut out);
                 let mut data = vec![0; pw as usize * ph as usize];
                 paint(&out, &self.glyphs.list, 0, (0, 0), pw as usize, &mut data);
                 let pixels = Arc::new(Pixels { w: pw, h: ph, data });
@@ -776,9 +776,18 @@ impl Lower<'_> {
         }
         for (x, y) in ys.flat_map(|y| xs.clone().map(move |x| (x, y))) {
             let own = Rect::new(tile.x0 + x as f32 * step.0, tile.y0 + y as f32 * step.1, w, h);
-            self.nodes(&s.nodes, &place(own.x0, own.y0), &own.and(area), &mut out);
+            self.scene(s, &place(own.x0, own.y0), &own, area, &mut out);
         }
         out
+    }
+
+    /// Rysunek z tłem w prostokącie `own`.
+    fn scene(&mut self, s: &Scene, m: &Matrix, own: &Rect, area: &Rect, out: &mut Vec<Op>) {
+        let clip = own.and(area);
+        if let Some(c) = s.back.filter(|_| !clip.is_empty()) {
+            out.push(Op { clip, rounded: vec![], bounds: *own, kind: OpKind::Fill((*own).into(), pack(c)) });
+        }
+        self.nodes(&s.nodes, m, &clip, out);
     }
 
     fn nodes(&mut self, nodes: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {

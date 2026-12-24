@@ -856,6 +856,13 @@ impl Host for Stage {
                 style = Rc::new(Style { display: blockify(style.display), ..(*style).clone() });
             }
         }
+        if which.is_none() && style.native && (name.starts_with("border") || name.starts_with("background")) {
+            let parent = p.doc.flat_parent(n).filter(|&q| p.doc.element_name(q).is_some()).and_then(|q| if now { p.style_now(q) } else { p.style_of(q) });
+            let cascade = p.cascade.as_mut()?;
+            cascade.plain = true;
+            style = cascade.style(&p.doc, n, parent.as_ref(), &p.state);
+            cascade.plain = false;
+        }
         style.css(name)
     }
 

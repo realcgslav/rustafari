@@ -622,6 +622,8 @@ impl Layout<'_> {
             // Odpowiada `min-height` i dolnemu dopełnieniu pozycji z arkusza przeglądarki.
             Widget::List { rows } => (0.0, rows * (line().max(1.2 * b.style.font_size) + 1.0)),
             Widget::Range { .. } => (129.0, 16.0),
+            // 13 px razem z ramką, tak jak w arkuszu przeglądarki.
+            Widget::Check { .. } => ((13.0 - b.border.h() - b.padding.h()).max(0.0), (13.0 - b.border.v() - b.padding.v()).max(0.0)),
             _ => return None,
         })
     }
@@ -674,14 +676,7 @@ impl Layout<'_> {
             return None;
         }
         if let Some(l) = b.lines.last() {
-            return l.frags.iter().find_map(|f| match f {
-                Frag::Text { y, .. } => Some(*y),
-                Frag::Atomic(a) => {
-                    let a = &self.tree.boxes[*a];
-                    Some(a.y + a.baseline.unwrap_or(a.h))
-                }
-                Frag::Box { .. } => None,
-            });
+            return l.baseline();
         }
         match b.kind {
             Kind::Turn(t) => self.turned_baseline(b, t, self.last_line(b.children[0])),
@@ -717,11 +712,7 @@ impl Layout<'_> {
             _ => {}
         }
         if let Some(l) = b.lines.first() {
-            let text = l.frags.iter().find_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None });
-            let atomic = || {
-                l.frags.iter().find_map(|f| if let Frag::Atomic(a) = f { Some(self.tree.boxes[*a].y + self.tree.boxes[*a].baseline.unwrap_or(self.tree.boxes[*a].h)) } else { None })
-            };
-            return text.or_else(atomic);
+            return l.baseline();
         }
         if let Kind::Turn(t) = b.kind {
             return self.turned_baseline(b, t, self.tree.boxes[b.children[0]].baseline);

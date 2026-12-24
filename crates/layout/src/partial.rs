@@ -9,7 +9,7 @@ use rf_css::{
     Cascade, State, Style,
     cascade::blockify,
     motion,
-    style::{Display, Position},
+    style::{Display, Position, Size},
 };
 use rf_dom::{Document, NodeId};
 use rf_text::Fonts;
@@ -219,12 +219,19 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
         return false;
     }
     let parents = tree.parents();
+    // Każda nieudana próba to praca na darmo. Na dużej stronie razem nie mogą kosztować więcej niż połowę pełnego układu.
+    let mut budget = (tree.boxes.len().saturating_sub(tree.wasted) / 2).max(500);
     let mut l = Layout::new(std::mem::take(tree), u.doc, u.fonts, u.cascade.viewport);
     let done = loop {
         if id == l.tree.root || parents[id] == id {
             break false;
         }
         if boundary(&l, id) {
+            let size = l.tree.descendants(id).len();
+            if size > budget {
+                break false;
+            }
+            budget -= size;
             let mut start = l.tree.boxes.len();
             if replace(&mut l, u, id, &parents, &mut start) {
                 break true;
@@ -270,10 +277,9 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         // Ścieżki podsiatki zna tylko układ jej rodzica.
         return false;
     }
-    if absolute && matches!(l.tree.boxes[parents[id]].kind, Kind::Flex | Kind::Grid) {
-        // Położenie w takim kontenerze wyznacza jego układ, a nie sam element.
-        return false;
-    }
+    // Bez podanych krawędzi położenie w takim kontenerze wyznacza jego układ, a zależy ono od rozmiaru elementu.
+    let set = |a: &Size, b: &Size| *a != Size::Auto || *b != Size::Auto;
+    let aligned = absolute && matches!(l.tree.boxes[parents[id]].kind, Kind::Flex | Kind::Grid) && !(set(&b.style.top, &b.style.bottom) && set(&b.style.left, &b.style.right));
     let fixed = b.style.position == Position::Fixed;
     let area = containing_block(l, up(id), fixed);
 
@@ -351,6 +357,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
     l.finish(new, (0.0, 0.0), area, false);
     l.restore();
+    let b = &l.tree.boxes[new];
+    if aligned && ((b.w - old.w).abs() > 0.05 || (b.h - old.h).abs() > 0.05 || !old.style.same_layout(&style)) {
+        return false;
+    }
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
         *c = new;
     }

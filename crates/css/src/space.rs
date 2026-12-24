@@ -52,7 +52,7 @@ impl Transform {
             Transform::Translate(x, y, z) => (m[12], m[13], m[14]) = (x.resolve(w), y.resolve(h), *z),
             Transform::Scale([x, y, z]) => (m[0], m[5], m[10]) = (*x, *y, *z),
             Transform::Rotate(axis, deg) => return around(*axis, *deg),
-            Transform::Skew(x, y) => (m[1], m[4]) = (y.to_radians().tan(), x.to_radians().tan()),
+            Transform::Skew(v) => [m[4], m[1]] = v.map(|v| v.unwrap_or(0.0).to_radians().tan()),
             Transform::Perspective(d) => m[11] = d.map_or(0.0, |d| -1.0 / d.max(1.0)),
             Transform::Matrix([a, b, c, d, e, f]) => (m[0], m[1], m[4], m[5], m[12], m[13]) = (*a, *b, *c, *d, *e, *f),
             Transform::Space(s) => return **s,
@@ -70,7 +70,7 @@ impl Transform {
             Transform::Translate(..) => Transform::Translate(Len::ZERO, Len::ZERO, 0.0),
             Transform::Scale(_) => Transform::Scale([1.0; 3]),
             Transform::Rotate(axis, _) => Transform::Rotate(*axis, 0.0),
-            Transform::Skew(..) => Transform::Skew(0.0, 0.0),
+            Transform::Skew(v) => Transform::Skew(v.map(|v| v.map(|_| 0.0))),
             Transform::Perspective(_) => Transform::Perspective(None),
             Transform::Matrix(_) => Transform::Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
             Transform::Space(_) | Transform::Mix(_) => Transform::Space(Rc::new(UNIT)),
@@ -83,16 +83,14 @@ impl Transform {
         Some(match (self, to) {
             (Transform::Translate(a, b, c), Transform::Translate(x, y, z)) => Transform::Translate(a.toward(x, t), b.toward(y, t), f(*c, *z)),
             (Transform::Scale(a), Transform::Scale(b)) => Transform::Scale(std::array::from_fn(|i| f(a[i], b[i]))),
-            (Transform::Skew(a, b), Transform::Skew(x, y)) => Transform::Skew(f(*a, *x), f(*b, *y)),
+            (Transform::Skew(a), Transform::Skew(b)) => Transform::Skew(pairs(a, b, f)?),
+            // Dalsze kroki po parze macierzy mieszają się już osobno.
+            (Transform::Matrix(_) | Transform::Space(_), Transform::Matrix(_) | Transform::Space(_)) => Transform::Mix(Rc::new((vec![self.clone()], vec![to.clone()], t))),
             (Transform::Perspective(a), Transform::Perspective(b)) => {
                 let k = f(a.map_or(0.0, |d| 1.0 / d.max(1.0)), b.map_or(0.0, |d| 1.0 / d.max(1.0)));
                 Transform::Perspective((k > 0.0).then(|| 1.0 / k))
             }
             (Transform::Rotate(a, p), Transform::Rotate(b, q)) => {
-                let unit = |v: &[f32; 3]| {
-                    let len = v.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    v.map(|v| if len > 0.0 { v / len } else { 0.0 })
-                };
                 let (u, v) = (unit(a), unit(b));
                 let same = u.iter().zip(&v).all(|(a, b)| (a - b).abs() < 1e-4);
                 if same || *q == 0.0 || v == [0.0; 3] {
@@ -100,19 +98,42 @@ impl Transform {
                 } else if *p == 0.0 || u == [0.0; 3] {
                     Transform::Rotate(*b, f(*p, *q))
                 } else {
-                    let turn = |axis: [f32; 3], deg: f32| {
-                        let (s, c) = (deg.to_radians() / 2.0).sin_cos();
-                        [axis[0] * s, axis[1] * s, axis[2] * s, c]
-                    };
-                    let q = slerp(turn(u, *p), turn(v, *q), t);
-                    let axis = [q[0], q[1], q[2]];
-                    let s = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    if s < 1e-6 { Transform::Rotate([0.0, 0.0, 1.0], 0.0) } else { Transform::Rotate(axis.map(|v| v / s), 2.0 * s.atan2(q[3]).to_degrees()) }
+                    turned(slerp(quarter(u, *p), quarter(v, *q), t))
                 }
             }
             _ => return None,
         })
     }
+}
+
+fn unit(v: &Triple) -> Triple {
+    let len = dot(*v, *v).sqrt();
+    v.map(|v| if len > 0.0 { v / len } else { 0.0 })
+}
+
+/// Obrót o kąt wokół osi jednostkowej jako kwaternion.
+fn quarter(axis: Triple, deg: f32) -> [f32; 4] {
+    let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+    [axis[0] * s, axis[1] * s, axis[2] * s, c]
+}
+
+fn turned([x, y, z, w]: [f32; 4]) -> Transform {
+    let axis = [x, y, z];
+    let s = dot(axis, axis).sqrt();
+    if s < 1e-6 { Transform::Rotate([0.0, 0.0, 1.0], 0.0) } else { Transform::Rotate(axis.map(|v| v / s), 2.0 * s.atan2(w).to_degrees()) }
+}
+
+/// Jeden obrót zamiast dwóch: najpierw działa `b`, a potem `a`.
+pub(crate) fn twice((a, p): (&Triple, f32), (b, q): (&Triple, f32)) -> Transform {
+    let ([x, y, z, w], [i, j, k, r]) = (quarter(unit(a), p), quarter(unit(b), q));
+    let [cx, cy, cz] = cross([x, y, z], [i, j, k]);
+    turned([w * i + r * x + cx, w * j + r * y + cy, w * k + r * z + cz, w * r - x * i - y * j - z * k])
+}
+
+/// Łączy pochylenia. `skewX()`, `skewY()` i `skew()` to trzy różne rodzaje kroków.
+pub(crate) fn pairs(a: &[Option<f32>; 2], b: &[Option<f32>; 2], f: impl Fn(f32, f32) -> f32) -> Option<[Option<f32>; 2]> {
+    let same = a.iter().zip(b).all(|(a, b)| a.is_some() == b.is_some());
+    same.then(|| std::array::from_fn(|i| a[i].zip(b[i]).map(|(a, b)| f(a, b))))
 }
 
 /// Stan pośredni dwóch list kroków. Od pierwszej różnicy w rodzajach kroków mieszają się całe macierze.
@@ -310,7 +331,7 @@ mod tests {
     #[test]
     fn rozklad_macierzy_wraca_do_poczatku() {
         let z = |deg| Transform::Rotate([0.0, 0.0, 1.0], deg);
-        let flat = all(&[Transform::Translate(Len::px(5.0), Len::px(7.0), 0.0), z(30.0), Transform::Skew(20.0, 0.0), Transform::Scale([2.0, -3.0, 1.0])], 0.0, 0.0);
+        let flat = all(&[Transform::Translate(Len::px(5.0), Len::px(7.0), 0.0), z(30.0), Transform::Skew([Some(20.0), None]), Transform::Scale([2.0, -3.0, 1.0])], 0.0, 0.0);
         let solid = all(&[Transform::Perspective(Some(400.0)), Transform::Rotate([1.0, 2.0, 0.5], 40.0), Transform::Scale([1.0, 2.0, 3.0]), Transform::Translate(Len::px(5.0), Len::ZERO, 9.0)], 0.0, 0.0);
         for m in [flat, solid] {
             near(&between(&m, &UNIT, 0.0).unwrap(), &m);

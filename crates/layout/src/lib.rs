@@ -2,6 +2,7 @@
 
 mod bidi;
 mod block;
+mod breaks;
 mod columns;
 mod flex;
 mod fragment;

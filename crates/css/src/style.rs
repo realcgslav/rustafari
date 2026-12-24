@@ -8,7 +8,8 @@ use crate::{
     timing::{self, Easing},
     values::{Cur, Len, Units},
 };
-use std::{collections::HashMap, rc::Rc};
+use rf_dom::FastMap;
+use std::rc::Rc;
 
 /// Lista, która zwykle jest pusta i wtedy nic nie alokuje.
 pub type List<T> = Option<Rc<[T]>>;
@@ -49,6 +50,7 @@ keywords! {
     TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
     WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
+    LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" }
     OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" }
     BorderStyle {
         None = "none", Hidden = "hidden", Solid = "solid", Dashed = "dashed", Dotted = "dotted", Double = "double",
@@ -309,7 +311,8 @@ pub enum Transform {
     Scale([f32; 3]),
     /// Oś i kąt w stopniach.
     Rotate([f32; 3], f32),
-    Skew(f32, f32),
+    /// Kąty w poziomie i w pionie. `skewX()` nie podaje drugiego, a `skewY()` pierwszego.
+    Skew([Option<f32>; 2]),
     Perspective(Option<f32>),
     Matrix([f32; 6]),
     /// Macierz 4×4 kolumnami.
@@ -398,7 +401,7 @@ pub type Vars = Rc<Layer>;
 #[derive(Default, PartialEq, Debug)]
 pub struct Layer {
     /// `None` zasłania wartość rodzica.
-    own: HashMap<Box<str>, Option<Rc<str>>>,
+    own: FastMap<Box<str>, Option<Rc<str>>>,
     parent: Option<Vars>,
     depth: u8,
 }
@@ -417,7 +420,7 @@ impl Layer {
 
     /// Zestaw dziecka. Zmienne o wartości takiej jak u rodzica nie zajmują miejsca.
     pub fn extend(parent: &Vars, own: impl Iterator<Item = (Box<str>, Option<Rc<str>>)>) -> Vars {
-        let mut own: HashMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
+        let mut own: FastMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
         if own.is_empty() {
             return parent.clone();
         }
@@ -425,13 +428,20 @@ impl Layer {
         if parent.depth < 8 {
             return Rc::new(Layer { own, parent: Some(parent.clone()), depth: parent.depth + 1 });
         }
-        for l in std::iter::successors(Some(parent), |l| l.parent.as_ref()) {
+        // Duży zestaw, np. tysiąc kolorów z korzenia strony, zostaje wspólny: łączymy tylko warstwy leżące przed nim.
+        let mut rest = Some(parent);
+        while let Some(l) = rest.filter(|l| l.own.len() <= 4 * own.len().max(8) || l.depth >= 32) {
             for (n, v) in &l.own {
-                own.entry(n.clone()).or_insert_with(|| v.clone());
+                if !own.contains_key(n) {
+                    own.insert(n.clone(), v.clone());
+                }
             }
+            rest = l.parent.as_ref();
         }
-        own.retain(|_, v| v.is_some());
-        Rc::new(Layer { own, parent: None, depth: 0 })
+        if rest.is_none() {
+            own.retain(|_, v| v.is_some());
+        }
+        Rc::new(Layer { own, parent: rest.cloned(), depth: rest.map_or(0, |l| l.depth + 1) })
     }
 }
 
@@ -718,8 +728,7 @@ properties! { Rare, RARE
         tab_size: (f32, bool) = (8.0, false), "tab-size";
         wrap_style: WrapStyle = WrapStyle::Auto, "text-wrap-style";
         align_last: Option<TextAlign> = None, "text-align-last";
-        /// `line-break: anywhere` pozwala złamać wiersz po każdym znaku.
-        anywhere: bool = false, "line-break";
+        line_break: LineBreak = LineBreak::Auto, "line-break";
         /// Czy miękki łącznik jest miejscem łamania.
         soft_hyphens: bool = true, "hyphens";
         underline_offset: Option<f32> = None, "text-underline-offset";
@@ -827,6 +836,9 @@ pub(crate) fn copy_moves(to: &mut Moves, from: &Moves, prefix: &str) {
 
 /// Pola pomocnicze, które nie są właściwościami widocznymi dla strony.
 const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance"];
+
+/// Właściwości, których według specyfikacji nie da się animować.
+const STILL: &[&str] = &["contain", "container-type", "container-name", "will-change", "direction", "writing-mode"];
 
 fn longhands() -> impl Iterator<Item = &'static (&'static str, bool)> {
     LONGHANDS.iter().chain(RARE).chain(MOVES)
@@ -963,7 +975,7 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
         };
         s == *o && rare(self) == rare(o)
@@ -1093,6 +1105,11 @@ fn physical(name: &str, s: &Style) -> Option<&'static str> {
     })
 }
 
+/// Fizyczna nazwa właściwości, której nazwa zależy od kierunku pisma, np. `border-block-end-color`.
+pub(crate) fn physical_name(name: &str, s: &Style) -> Option<String> {
+    physical(name, s).map(String::from).or_else(|| flowing(name, s).filter(|sides| sides.len() == 1)?.pop())
+}
+
 fn expand(name: &str, f: &mut dyn FnMut(&'static str)) {
     if let Some((_, parts)) = SHORTHANDS.iter().find(|s| s.0 == name) {
         // Skrót może mieć tę samą nazwę co jego główna część.
@@ -1171,7 +1188,7 @@ pub(crate) fn targets(name: &str, s: &Style) -> Vec<&'static str> {
         Some(sides) => sides.iter().flat_map(|n| parts(n)).collect(),
         None => parts(name),
     };
-    out.retain(|n| !HELPERS.contains(n));
+    out.retain(|n| !HELPERS.contains(n) && !STILL.contains(n));
     out
 }
 
@@ -1467,7 +1484,8 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "outline-width" => set!(outline_width = line_width(c)),
         "outline-style" => set!(outline_style = kw!(BorderStyle, c).or_else(|| c.keyword("auto").then_some(BorderStyle::Solid))),
         "outline-color" => set!(outline_color = color::parse(c).or_else(|| c.keyword("invert").then_some(Paint::Current))),
-        "outline-offset" => set!(outline_offset = c.px()),
+        // Obrys do wewnątrz: szerokość znamy dopiero po kaskadzie.
+        "outline-offset" => set!(outline_offset = if c.keyword("inset") { Some(f32::NEG_INFINITY) } else { c.px() }),
         "background-color" => set!(bg_color = color::parse(c)),
         "background" => background(s, c)?,
         "box-shadow" => set!(box_shadow = shadows(c)),
@@ -1779,7 +1797,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "text-wrap-style" => set!(wrap_style = kw!(WrapStyle, c)),
         "unicode-bidi" => set!(unicode_bidi = kw!(UnicodeBidi, c)),
         "text-align-last" => set!(align_last = if c.keyword("auto") { Some(None) } else { kw!(TextAlign, c).map(Some) }),
-        "line-break" => set!(anywhere = c.one_of(&[("anywhere", true), ("auto", false), ("loose", false), ("normal", false), ("strict", false)])),
+        "line-break" => set!(line_break = kw!(LineBreak, c)),
         // Bez słowników nie dzielimy wyrazów sami, więc `auto` pozostaje nieznane.
         "hyphens" => set!(soft_hyphens = c.one_of(&[("manual", true), ("none", false)])),
         "tab-size" => set!(tab_size = c.number().map(|n| (n, false)).or_else(|| Some((c.len()?.resolve(0.0), true))).filter(|t| t.0 >= 0.0)),
@@ -3124,9 +3142,9 @@ pub(crate) fn transforms(c: &mut Cur) -> Option<List<Transform>> {
                 let axis = [p[0].number()?, p.get_mut(1)?.number()?, p.get_mut(2)?.number()?];
                 Transform::Rotate(axis, p.get_mut(3)?.angle()?)
             }
-            "skew" => Transform::Skew(p[0].angle()?, p.get_mut(1).map_or(Some(0.0), |c| c.angle())?),
-            "skewx" => Transform::Skew(p[0].angle()?, 0.0),
-            "skewy" => Transform::Skew(0.0, p[0].angle()?),
+            "skew" => Transform::Skew([Some(p[0].angle()?), Some(p.get_mut(1).map_or(Some(0.0), |c| c.angle())?)]),
+            "skewx" => Transform::Skew([Some(p[0].angle()?), None]),
+            "skewy" => Transform::Skew([None, Some(p[0].angle()?)]),
             "perspective" => Transform::Perspective(if p[0].keyword("none") { None } else { Some(p[0].px().filter(|d| *d >= 0.0)?) }),
             "matrix" | "matrix3d" => {
                 let v = p.iter_mut().map(|c| c.number()).collect::<Option<Vec<_>>>()?;

@@ -771,6 +771,62 @@ Narzędzie `reftest` pomijało testy z `<script>` i liczyło je jako porażki. T
 - **Wspólne krawędzie tabeli** idą za wierszami do ich kolumn. Gdy cięcie wypada między wierszami, każdy zachowuje połowę krawędzi.
 - **Czego brakuje:** powtarzania nagłówków tabel, tła wierszy i sekcji tabeli liczonego osobno dla każdej kolumny, podziału `<fieldset>`, `box-decoration-break` w elementach śródliniowych i dokładnego podziału zagnieżdżonych rzędów flex. Przy zaznaczaniu myszą pustego miejsca pod krótszą kolumną wygrywa wiersz na tej samej wysokości z kolumny obok.
 
+## 66. Kontrolki bez natywnego wyglądu
+
+`css-ui` było najsłabszym dużym działem: 39,1%. Prawie wszystkie porażki to 802 wygenerowane testy, które odczytują wartość przez `getComputedStyle`, ustawiają ją z powrotem i sprawdzają, że kontrolka straciła natywny wygląd.
+
+- `appearance: none` idzie teraz tą samą drogą co własne tło lub ramka. Wcześniej były to dwa różne wyglądy.
+- `getComputedStyle` podawał kolory natywnego wyglądu zamiast wartości z arkusza. Przy pytaniu o tło lub ramkę kontrolki kaskada liczy styl jeszcze raz bez natywnego wyglądu. Strona, która o to nie pyta, nic nie płaci.
+- Nazwy logiczne (`border-block-end-color`) i `border-image-*` da się odczytać. Zapis i odczyt korzystają z jednej funkcji.
+- Tło elementu `<svg>` w obrazie wypełnia cały obraz.
+- `outline-offset: inset`, a zbyt duży ujemny odstęp ściska obrys do środka pudełka.
+- Pole wyboru z `height: auto` albo w procentach kurczyło się do kreski. Takie style są w wielu resetach CSS.
+
+**Wynik:** cały CSS 71,8% → **73,9%**. Naprawione 513, zepsute 0.
+
+## 67. Strony ze skryptami: gdzie znika czas
+
+Próbkowanie stosu (`gdb` i zegar `SIGPROF`, bo na komputerze nie ma `perf`) pokazało, że na MDN 59% czasu zajmuje układ liczony w trakcie wczytywania.
+
+- **Warstwa kursora w edytorze MDN** ma `position: absolute` w kontenerze flex. Układ częściowy odmawiał takim elementom i za każdym razem liczył prawie całą stronę. Element z podanymi krawędziami nie zależy od kontenera, a bez nich wystarczy, że nie zmienił rozmiaru. Jedno przeliczenie: 50 ms → 0,4 ms.
+- **Nieudane próby na Wikipedii** wspinały się po coraz większych fragmentach i kosztowały do 396 ms, więcej niż cały układ (215 ms). Teraz razem nie mogą przekroczyć połowy pełnego układu.
+- **Zmienne CSS** co osiem poziomów zagnieżdżenia kopiowały się w całości. Teraz łączą się tylko drobne warstwy, a duży zestaw z korzenia strony zostaje wspólny. Strona próbna (1000 zmiennych, 4000 elementów z własnymi): 731 → 274 mln instrukcji, 67 → 29 MB.
+
+| Czas procesora, profil `pomiar` | przed | po |
+|---|---|---|
+| MDN, `flex` | 1,97 s | 0,58 s |
+| Wikipedia, „Rust” | 1,27 s | 0,95 s |
+
+Pomiary sprzed zmiennych, na mało obciążonym komputerze. Wcześniejsze 3,9 s dla Wikipedii zawyżyła równoległa praca. Dlatego powstał `tools/licznik.py`, który liczy instrukcje procesora: ich liczba prawie nie zależy od obciążenia. Żywe strony i tak różnią się między próbami o kilka procent, bo pliki przychodzą w innej kolejności.
+
+BBC (2,0 s) i GitHub (1,3 s) to głównie skrypty samych stron: na BBC 81% czasu spędza silnik JavaScript.
+
+## 68. Kursywa po poprzedniej stronie
+
+Jeden test fontów przechodził raz na kilka prób. Powód okazał się prawdziwym błędem: `swash` pamięta osie fontu zmiennego po poprzednim użyciu, a `variations()` ustawia tylko te podane. Po stronie z pochylonym fontem następna strona z fontem zmiennym mogła narysować się kursywą. Osie są teraz zerowane przed każdym użyciem: 25 prób z rzędu bez błędu, wcześniej zawodziło 5 z 12.
+
+Uboczny skutek: `font-slant-2c` przechodził dotąd tylko dzięki temu błędowi i teraz zawodzi za każdym razem. Jawne `font-style: normal` w `@font-face` powinno zabraniać użycia osi pochylenia, a my kątów pochylenia jeszcze nie rozróżniamy.
+
+**Wniosek:** niestabilny test traktujemy jak błąd, a nie jak szum.
+
+## 69. Gdzie Chrome naprawdę łamie wiersze
+
+Miejsca łamania wyznaczał dotąd wprost algorytm Unicode z crate'a `swash`. Na oficjalnym zestawie Unicode 16 ma on 988 błędów na 16 672 przypadki, ale nie to było najważniejsze: Chrome dla zwykłych znaków w ogóle się tego algorytmu nie trzyma. Zmierzyliśmy w nim wszystkie 8836 par znaków ASCII. Wynik zmieścił się w kilku regułach zamiast w tabeli: łamać wolno po `-` i `?`, przed nawiasem otwierającym po innym znaku przestankowym i nigdy wewnątrz `C++`, `a/b` ani `x=y`.
+
+Doszły przy tym:
+
+- `line-break` (`loose`, `normal`, `strict`), `word-break: keep-all` i `break-all` jedną sztuczką: znak, który wolno oddzielić, udaje przy szukaniu miejsc łamania ideogram, a ten, którego nie wolno, literę,
+- tabulatory liczone od początku wiersza, a nie od początku elementu,
+- odstępy na końcu wiersza: zwykły znika, a zachowany przez `pre-wrap` i ideograficzny zwisa za krawędzią i nadal go widać.
+
+**Wynik:** `css-text` 58,9% → **65,6%**, cały CSS 73,9% → **74,3%**. Naprawione 113, zepsute 5. Cztery z tych pięciu nie przechodzą też w Chrome ani w Firefoksie, a u nas przechodziły przypadkiem. Piąty wymaga słownika japońskiego (`auto-phrase`). Artykuł „Polska”: elementy bez własnego błędu 99,1% → 99,5%.
+
+**Koszt:** +1,9% instrukcji na stronie z samym tekstem (681 → 694 mln), pamięć bez zmian.
+
+**Wniosek o pomiarze:** ten sam program na tej samej dużej stronie dawał od 4933 do 5663 mln instrukcji. Przywiązany do jednego rdzenia (`taskset -c 2`) powtarza wynik co do miliona, więc małe różnice mierzymy tylko tak.
+
+**Fałszywy alarm:** w trakcie prac artykuł „Rust” z angielskiej Wikipedii spadł z 99,0% do 81,9% elementów bez własnego błędu. Starsze wersje silnika dawały to samo, więc winny był pomiar: dla `monospace` i `Times` Chromium z Flatpaka brało inne fonty niż my. `tools/geometria.py` podaje mu teraz te, które wybiera nasz silnik. Po poprawce: „Rust” 99,1% (wysokość strony 35 726 px wobec 35 725 px), „Polska” 99,5%, MDN 100%, Hacker News 99,3%.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

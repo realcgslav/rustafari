@@ -15,7 +15,7 @@ use crate::{
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     hash::{Hash, Hasher},
     rc::Rc,
 };
@@ -155,6 +155,8 @@ pub struct Cascade {
     pub measure: Option<Measure>,
     /// Kontenery z ostatniego układu strony. Zwykle żadnych nie ma.
     pub containers: Containers,
+    /// Pomija natywny wygląd kontrolek. `getComputedStyle` podaje wartości z arkusza, a nie to, co widać.
+    pub plain: bool,
     /// Zmienne z `@property`, których wartość się nie dziedziczy.
     unshared: FastMap<Box<str>, ()>,
     /// Składnie zmiennych z `@property`.
@@ -277,7 +279,7 @@ impl Cascade {
             sheets.push(QUIRKS.with(Rc::clone));
         }
         // Rejestracja zmiennych działa w całym dokumencie, a w cieniu specyfikacja ją pomija.
-        let (mut unshared, mut initial, mut syntax) = (FastMap::default(), HashMap::new(), FastMap::default());
+        let (mut unshared, mut initial, mut syntax) = (FastMap::default(), FastMap::default(), FastMap::default());
         for p in author.iter().flat_map(|s| &s.properties) {
             if p.inherits { unshared.remove(&p.name) } else { unshared.insert(p.name.clone(), ()) };
             syntax.insert(p.name.as_ref().into(), p.syntax.clone());
@@ -301,6 +303,7 @@ impl Cascade {
             counters: Counters::default(),
             viewport,
             measure: None,
+            plain: false,
             top: Rc::default(),
             shared: FastMap::default(),
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
@@ -664,14 +667,16 @@ impl Cascade {
         let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
         let size = self.container_size(doc, n, pseudo);
         let key: ShareKey = (Same(parent.clone()), rules, own, [size.0.to_bits(), size.1.to_bits()]);
-        let known = self.shared.get(&key).cloned();
+        let known = self.shared.get(&key).filter(|_| !self.plain).cloned();
         let mut one = One { cascade: self, doc, n, pseudo, parent, state, matched, hints, inline, size };
         let style = known.unwrap_or_else(|| {
             let style = Rc::new(one.resolve(""));
-            one.cascade.shared.insert(key, style.clone());
+            if !one.cascade.plain {
+                one.cascade.shared.insert(key, style.clone());
+            }
             style
         });
-        let Some(motion) = one.cascade.motion.clone() else { return Some(style) };
+        let Some(motion) = one.cascade.motion.clone().filter(|_| !one.cascade.plain) else { return Some(style) };
         if style.rare.moves.is_none() && !motion.borrow().knows(&(n, pseudo)) {
             return Some(style);
         }
@@ -728,7 +733,7 @@ impl Cascade {
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
     fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
         let mut s = Style::inherit(parent);
-        let mut custom: HashMap<Cow<str>, &str> = HashMap::new();
+        let mut custom: FastMap<Cow<str>, &str> = FastMap::default();
         for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
             let mut found = Some(d);
             while let Some(d) = found {
@@ -767,9 +772,11 @@ impl Cascade {
         // Ciemna strona bez podanego koloru ma jasny tekst.
         let top = std::ptr::eq(parent, &*self.root);
         s.top_element = top;
-        // Własne tło lub ramka wyłączają natywny wygląd kontrolki, ale nie zmieniają jej rozmiaru.
+        // Własne tło lub ramka wyłączają natywny wygląd kontrolki, tak samo jak `appearance: none`, ale nie zmieniają jej rozmiaru.
         // Arkusz przeglądarki podaje osobno wartości dla obu wyglądów.
-        let styled = decls[own..].iter().any(|d| {
+        // Dawne `menulist-button` coś znaczy tylko dla listy wyboru, którą arkusz przeglądarki oznacza jako `menulist`.
+        let bare = look(decls).is_some_and(|v| v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("menulist-button") && look(&decls[..own]) == Some("menulist"));
+        let styled = self.plain || bare || decls[own..].iter().any(|d| {
             let starts = |p: &str| d.name.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
             starts("background") || starts("border") && !starts("border-spacing") && !starts("border-collapse")
         });
@@ -877,6 +884,12 @@ fn monospace_size(s: &mut Style, parent: &Style) {
     }
 }
 
+/// Ostatnia wartość `appearance` na liście deklaracji.
+fn look<'a>(decls: &[Matched<'a>]) -> Option<&'a str> {
+    let named = |d: &&Matched| ["appearance", "-webkit-appearance"].iter().any(|n| d.name.eq_ignore_ascii_case(n));
+    decls.iter().rev().find(named).map(|d| d.value.trim())
+}
+
 /// Zależności między właściwościami, które CSS rozstrzyga po kaskadzie.
 fn finish(s: &mut Style) {
     for (w, st) in [
@@ -884,11 +897,13 @@ fn finish(s: &mut Style) {
         (&mut s.border_right_width, s.border_right_style),
         (&mut s.border_bottom_width, s.border_bottom_style),
         (&mut s.border_left_width, s.border_left_style),
-        (&mut s.outline_width, s.outline_style),
     ] {
         if matches!(st, BorderStyle::None | BorderStyle::Hidden) {
             *w = 0.0;
         }
+    }
+    if s.outline_offset == f32::NEG_INFINITY {
+        s.outline_offset = -s.outline_width;
     }
     if matches!(s.position, Position::Absolute | Position::Fixed) {
         s.float = Float::None;
@@ -981,7 +996,7 @@ fn unescape(name: &str) -> Cow<'_, str> {
 
 /// Obliczanie zmiennych elementu.
 struct Search<'a> {
-    own: &'a HashMap<Cow<'a, str>, &'a str>,
+    own: &'a FastMap<Cow<'a, str>, &'a str>,
     inherited: &'a Vars,
     /// Zmienne, których wartości właśnie szukamy.
     path: Vec<String>,

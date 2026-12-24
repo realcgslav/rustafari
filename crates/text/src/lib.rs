@@ -20,7 +20,7 @@ use std::{
 };
 use swash::{
     CacheKey, FontRef, Tag,
-    scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
+    scale::{Render, ScaleContext, Scaler, Source, StrikeWith, image::Content},
     shape::{Direction, ShapeContext},
     text::{
         Codepoint, Script,
@@ -190,6 +190,12 @@ impl Face {
     /// Fonty bez osi `opsz` ją pomijają.
     fn variations(&self, size: f32) -> impl Iterator<Item = (Tag, f32)> + Clone {
         self.axes.iter().copied().chain(self.optical.then(|| (tag(b"opsz"), size)))
+    }
+
+    fn scaler<'a>(&'a self, context: &'a mut ScaleContext, size: f32) -> Scaler<'a> {
+        // `variations` ustawia tylko podane osie, a reszta zostaje po poprzednim foncie, np. pochylenie.
+        let clean = context.builder(self.font()).normalized_coords(std::iter::empty::<i16>());
+        clean.size(size).hint(false).variations(self.variations(size)).build()
     }
 
     fn has(&self, c: char) -> bool {
@@ -674,7 +680,7 @@ impl Fonts {
         }
         let sys = &mut *self.sys.borrow_mut();
         let path = face.draw(|| {
-            let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
+            let mut scaler = face.scaler(&mut sys.scale, size);
             let mut outline = scaler.scale_outline(glyph)?;
             if face.fake_bold {
                 outline.embolden(size / 48.0, size / 48.0);
@@ -700,7 +706,7 @@ impl Fonts {
         }
         let sys = &mut *self.sys.borrow_mut();
         let img = face.draw(|| {
-            let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
+            let mut scaler = face.scaler(&mut sys.scale, size);
             let outline = scaler.scale_color_outline(glyph).or_else(|| scaler.scale_outline(glyph));
             if let Some([x0, y0, x1, y1]) = outline.as_ref().filter(|o| !o.is_color() && !face.fake_italic && !face.fake_bold).and_then(|o| block(o, size)) {
                 return Some(Ok([x0 * face.narrow, y0, x1 * face.narrow, y1]));

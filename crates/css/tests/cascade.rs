@@ -643,3 +643,27 @@ fn blok_konczy_nawias_do_pary() {
     assert_eq!(color("p{color:red];color:green}"), green);
     assert_eq!(color("p{color:green}q{x:[ } ];}"), green);
 }
+
+#[test]
+fn natywny_wyglad_kontrolki() {
+    let native = |css: &str| style("<button id=t>", css).native;
+    assert!(native("") && native("button{color:red}") && !native("button{appearance:none}"));
+    // Dawna nazwa wyłącza wygląd tylko listy wyboru, a `none` działa tak samo jak własna ramka.
+    assert!(native("button{appearance:menulist-button}"));
+    let rim = |css: &str| style("<button id=t>", css).css("border-top-color");
+    assert_eq!(rim("button{appearance:none}"), rim("button{background:white}"));
+    assert_ne!(rim("button{appearance:none}"), rim(""));
+
+    // `getComputedStyle` podaje wartości z arkusza, a tryb `plain` nie zostaje w pamięci podręcznej.
+    let (seen, mut cascade, doc, n) = style_in("<button id=t>", &[]);
+    let parent = Rc::new(Style::default());
+    cascade.plain = true;
+    let plain = cascade.style(&doc, n, Some(&parent), &State::default());
+    cascade.plain = false;
+    let again = cascade.style(&doc, n, Some(&parent), &State::default());
+    assert_ne!(plain.css("border-block-start-color"), seen.css("border-block-start-color"));
+    assert_eq!(again.css("border-top-color"), seen.css("border-top-color"));
+
+    let s = style("<p id=t>", "p{outline:4px solid;outline-offset:inset}");
+    assert_eq!(s.outline_offset, -4.0);
+}

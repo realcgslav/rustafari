@@ -262,6 +262,8 @@ fn miekki_lacznik_i_tabulator() {
     assert_eq!(page("width:40px", "aaaaaa&shy;aaaaaa")[0], 7);
     assert_eq!(page("width:40px;hyphens:none", "aaaaaa&shy;aaaaaa").len(), 1);
     assert_eq!(page("width:30px;line-break:anywhere", "aaaaaaaaaa").len(), 2);
+    // Tabulator liczy się od początku wiersza, a nie od początku elementu, w którym stoi.
+    check("<pre style='margin:0;font:10px Arial;tab-size:40px'>aaa<i>a\t</i><b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [40., 4., 5., 5.])]);
     check("<pre style='margin:0;font:10px Arial'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [22.2, 4., 5., 5.])]);
     check("<pre style='margin:0;font:10px Arial;tab-size:40px'>a\t<b id=a style='display:inline-block;width:5px;height:5px'></b></pre>", &[("a", [40., 4., 5., 5.])]);
 }
@@ -497,4 +499,48 @@ fn kerning_przez_granice_elementu() {
     assert_eq!(width("<a>Odry</a>, <bdi>x</bdi>"), joined);
     // Znak sterujący na granicy rozdziela tekst, więc tam litery się nie przysuwają.
     assert_eq!(width("<a>Odry</a><bdi>,</bdi>"), alone);
+}
+
+#[test]
+fn miejsca_lamania() {
+    let page = |css: &str, t: &str| line_texts(&format!("<p style='margin:0;font:10px/1 monospace;{css}'>{t}"));
+    // Koreańskie strony proszą o łamanie tylko między wyrazami.
+    assert_eq!(page("width:1px", "가나다 라마").len(), 5);
+    assert_eq!(page("width:1px;word-break:keep-all", "가나다 라마").len(), 2);
+    // Litery wolno rozdzielić, ale kropka trzyma się ostatniej, a akcent swojej.
+    assert_eq!(page("width:18px;word-break:break-all", "aaaa."), [3, 2]);
+    assert_eq!(page("width:6px;word-break:break-all", "ae\u{301}a").len(), 3);
+    assert_eq!(page("width:6px;line-break:anywhere", "a.b").len(), 3);
+    // Każda zachowana spacja może zacząć nowy wiersz.
+    assert_eq!(page("width:12px;white-space:break-spaces", "a    b").len(), 3);
+    // Mała kana zaczyna wiersz tylko poza trybem `strict`.
+    assert_eq!(page("width:1px;line-break:strict", "ああっあ"), [1, 2, 1]);
+}
+
+#[test]
+fn odstep_na_koncu_wiersza() {
+    let block = |css: &str, text: &str| format!("<div id=a style='float:left;font:10px/1 monospace;{css}'>{text}</div>");
+    // Zwykła spacja znika, a zachowana zajmuje miejsce.
+    check(&block("", "aa  "), &[("a", [0., 0., 12., 10.])]);
+    check(&block("white-space:pre-wrap", "aa  "), &[("a", [0., 0., 24., 10.])]);
+    // Zawijanie nie zostawia spacji na początku następnego wiersza, a nadmiar niczego nie poszerza.
+    check(&block("white-space:pre-wrap;width:min-content", "aa   aa"), &[("a", [0., 0., 12., 20.])]);
+    assert_eq!(line_texts(&block("white-space:pre-wrap;width:18px", "aa    ")).len(), 1);
+}
+
+#[test]
+fn komorka_przez_kilka_kolumn() {
+    // Liczby zmierzone w Chromium. Nadmiar bierze kolumna 100%, a nie sąsiednia z 1%.
+    let table = |a: &str, b: &str| format!("<table style='border-spacing:0'><td colspan=2 style='padding:0'><div style='width:400px'>x</div><tr><td id=a style='padding:0;{a}'><div style='width:50px'>a</div><td id=b style='padding:0;{b}'>b</table>");
+    check(&table("width:1%", "width:100%"), &[("a", [0., 20., 50., 20.]), ("b", [50., 20., 750., 20.])]);
+    check(&table("width:50px", ""), &[("a", [0., 20., 50., 20.]), ("b", [50., 20., 350., 20.])]);
+}
+
+#[test]
+fn linia_bazowa_wiersza_z_wyrownanym_obrazkiem() {
+    // Element flex z obrazkiem na środku wiersza ma linię bazową tekstu, a nie dolną krawędź obrazka. Liczby z Chromium.
+    check(
+        "<div id=a style='font-size:12px;line-height:24px'><span style='display:inline-flex;align-items:center;height:44px;font-size:16px;line-height:32px'><b><img width=88 height=31 style='vertical-align:middle;width:88px;height:31px'></b></span></div>",
+        &[("a", [0., 0., 800., 44.])],
+    );
 }
