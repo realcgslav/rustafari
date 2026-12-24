@@ -1502,7 +1502,9 @@ impl Compiler<'_> {
         let s = self.fs.next;
         self.at(target);
         let Node::Ident(name) = self.ast.nodes[target as usize] else {
-            let r = self.expr_any(init)?;
+            // The pattern may write the variable it reads from, as in `var { a: e, b } = e`, so it works on a copy.
+            let r = self.tmp()?;
+            self.expr(init, r)?;
             self.pattern(target, r, Some(kind))?;
             self.fs.next = s;
             return Ok(());

@@ -33,6 +33,16 @@ fn super_inside_a_function_with_a_captured_this() {
     check(&[("(function () { let g = () => this; class A {} class B extends A { constructor() { super(); this.x = 1 } } return new B().x + new B().x })()", "2")]);
 }
 
+/// Minified code reuses a parameter's name for a part of it.
+#[test]
+fn a_pattern_overwrites_its_own_source() {
+    check(&[
+        ("(function (e) { var { a: e, b: t } = e; return e + t })({ a: 1, b: 2 })", "3"),
+        ("(function (e) { var { a: e = 5, ...t } = e; return e + t.b })({ b: 2 })", "7"),
+        ("(function (e) { let { a = (e = null, 1), b } = e; return a + b })({ b: 2 })", "3"),
+    ]);
+}
+
 /// A page that rejects a promise with a blank error used to take the whole browser down.
 #[test]
 fn errors_without_name_and_message() {
