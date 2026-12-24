@@ -1333,6 +1333,7 @@ impl Layout<'_> {
         let bare = |i: usize| lb.bare.get(i).is_some_and(|b| *b);
         let mut x = if lb.rtl { 0.0 } else { lb.indent };
         let mut frags: Vec<Frag> = Vec::new();
+        let mut pins: Vec<(Id, f32)> = Vec::new();
         let mut shifts: Vec<(f32, usize)> = Vec::new(); // Przesunięcie linii bazowej i numer zasięgu dla każdej części.
         let mut stack: Vec<Open> = Vec::new();
         let trailing = pieces
@@ -1489,6 +1490,8 @@ impl Layout<'_> {
                     shifts.push((s, own));
                     x += w;
                 }
+                // Bez podanych krawędzi element wyjęty z wiersza stoi tam, gdzie stałaby jego treść.
+                Piece::Absolute(b) if !lb.rtl && !self.tree.boxes[*b].style.was_block => pins.push((*b, x)),
                 Piece::Float(_) | Piece::Absolute(_) | Piece::Break(_) => {}
             }
         }
@@ -1505,6 +1508,27 @@ impl Layout<'_> {
         while let Some(o) = stack.pop() {
             close(self, o, &mut frags, x, false);
         }
+        // Miejsce, które zostaje, przesunięcie wiersza i to, czy odstępy mają je wypełnić.
+        let aligned = |content_end: f32| {
+        let free = lb.avail - content_end - if lb.rtl { lb.indent } else { 0.0 };
+        // Za długi wiersz wystaje po stronie, w którą biegnie pismo.
+        let free = if lb.rtl { free } else { free.max(0.0) };
+        let align = match container.rare.align_last.filter(|_| lb.last).unwrap_or(container.text_align) {
+            TextAlign::Start => if lb.rtl { TextAlign::Right } else { TextAlign::Left },
+            TextAlign::End => if lb.rtl { TextAlign::Left } else { TextAlign::Right },
+            a => a,
+        };
+        let spread = align == TextAlign::Justify && (!lb.last || container.rare.align_last.is_some()) && free > 0.0;
+        let dx = lb.left
+            + match align {
+                TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
+                TextAlign::Right => free,
+                TextAlign::Justify if lb.rtl && !spread => free,
+                _ if lb.rtl => free.min(0.0),
+                _ => 0.0,
+            };
+            (free, dx, spread)
+        };
         let mut content_end = content_end;
         if let Some(mark) = &lb.mark {
             // Wielokropek należy do kontenera, nie zmienia wysokości wiersza i stoi za całą jego treścią.
@@ -1532,6 +1556,8 @@ impl Layout<'_> {
             content_end += w;
         } else if !has_content {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
+            let dx = aligned(content_end).1;
+            pins.into_iter().for_each(|(b, x)| self.tree.boxes[b].x = x + dx);
             return Line { y: lb.y, h: 0.0, base: 0.0, frags: Vec::new() };
         }
         if backed && let Frag::Box { x, y, w, h, .. } = &mut frags[0] {
@@ -1544,23 +1570,8 @@ impl Layout<'_> {
         let down = down.max(tallest(true) - up);
         let up = up.max(tallest(false) - down);
         let cut = container.ellipsis.as_deref().filter(|_| container.overflow_hidden() && content_end > lb.avail + 0.5);
-        let free = lb.avail - content_end - if lb.rtl { lb.indent } else { 0.0 };
-        // Za długi wiersz wystaje po stronie, w którą biegnie pismo.
-        let free = if lb.rtl { free } else { free.max(0.0) };
-        let align = match container.rare.align_last.filter(|_| lb.last).unwrap_or(container.text_align) {
-            TextAlign::Start => if lb.rtl { TextAlign::Right } else { TextAlign::Left },
-            TextAlign::End => if lb.rtl { TextAlign::Left } else { TextAlign::Right },
-            a => a,
-        };
-        let spread = align == TextAlign::Justify && (!lb.last || container.rare.align_last.is_some()) && free > 0.0;
-        let dx = lb.left
-            + match align {
-                TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
-                TextAlign::Right => free,
-                TextAlign::Justify if lb.rtl && !spread => free,
-                _ if lb.rtl => free.min(0.0),
-                _ => 0.0,
-            };
+        let (free, dx, spread) = aligned(content_end);
+        pins.into_iter().for_each(|(b, x)| self.tree.boxes[b].x = x + dx);
         if spread {
             self.justify(&mut frags, free);
         }

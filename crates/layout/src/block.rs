@@ -697,7 +697,8 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (off_x, off_y) = (b.border.left + b.padding.left, b.border.top + b.padding.top);
         let top_collapses = off_y == 0.0 && !self.isolates(id) && b.kind == Kind::Block;
-        let (center, rtl) = (b.style.text_align == TextAlign::WebkitCenter, b.style.rtl);
+        let (text_align, rtl) = (b.style.text_align, b.style.rtl);
+        let center = text_align == TextAlign::WebkitCenter;
         let mut y = 0.0f32;
         let mut pending = Strut::default();
         let mut first = true;
@@ -745,6 +746,18 @@ impl Layout<'_> {
             if self.tree.is_out_of_flow(c) {
                 let b = &mut self.tree.boxes[c];
                 (b.x, b.y) = (off_x + if rtl { width } else { 0.0 }, off_y + y + pending.value());
+                if !b.style.was_block {
+                    // Element śródliniowy stoi tam, gdzie zaczynałby się jego wiersz.
+                    let (l, r) = floats.band(origin.1 + y + pending.value(), 1.0, origin.0, origin.0 + width);
+                    let at = match text_align {
+                        TextAlign::Center | TextAlign::WebkitCenter => 0.5,
+                        TextAlign::Right => 1.0,
+                        TextAlign::Left => 0.0,
+                        TextAlign::End => if rtl { 0.0 } else { 1.0 },
+                        _ => if rtl { 1.0 } else { 0.0 },
+                    };
+                    self.tree.boxes[c].x = off_x + l - origin.0 + (r - l) * at;
+                }
                 if rtl {
                     self.from_right.insert(c);
                 }
@@ -1160,6 +1173,10 @@ impl Layout<'_> {
         });
         let first = parts.next()?;
         let last = parts.last().unwrap_or(first);
+        if self.tree.boxes[container].style.rtl {
+            // W piśmie od prawej element zaczyna się na prawym brzegu pierwszego kawałka.
+            return Some([(first.0, last.1 + b.left, first.2 + b.top), (last.0, first.3 - b.right, last.4 - b.bottom)]);
+        }
         Some([(first.0, first.1 + b.left, first.2 + b.top), (last.0, last.3 - b.right, last.4 - b.bottom)])
     }
 
