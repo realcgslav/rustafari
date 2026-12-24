@@ -567,7 +567,22 @@ impl Layout<'_> {
         }
     }
 
+    /// Linia bazowa kontenera wielokolumnowego to najwyższa z linii bazowych jego kolumn.
+    fn columns_baseline(&self, id: Id) -> Option<f32> {
+        let b = &self.tree.boxes[id];
+        let lines = b.lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None });
+        let flow = b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
+        let blocks = flow.filter_map(|&c| {
+            let own = if self.tree.boxes[c].kind == Kind::Lines { self.columns_baseline(c) } else { self.tree.boxes[c].baseline };
+            Some(own? + self.tree.boxes[c].y)
+        });
+        lines.chain(blocks).min_by(f32::total_cmp)
+    }
+
     fn find_baseline(&self, id: Id) -> Option<f32> {
+        if self.is_columns(id) {
+            return self.columns_baseline(id);
+        }
         let b = &self.tree.boxes[id];
         match b.widget {
             Widget::Check { .. } | Widget::Range { .. } => return Some(b.h),

@@ -599,15 +599,20 @@ impl Layout<'_> {
             let end = i;
             let clamped = lines.len() + 1 == clamp && end < pending.len();
             let last = end >= pending.len() || forced;
-            let line = self.finish_line(id, &pending[line_start..end], &mut open, LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped }, width);
+            let mut line = self.finish_line(id, &pending[line_start..end], &mut open, LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped }, width);
             if line.h > 0.0 || !line.frags.is_empty() || forced {
-                y += if line.h == 0.0 && forced {
+                if line.h == 0.0 && forced {
                     // Wysokość pustego wiersza daje element z `<br>`, a poza trybem zgodności co najmniej kontener.
-                    let own = open.last().map(|&o| &self.tree.boxes[o].style).map(|s| s.line_height_px(self.fonts.metrics(&spec(s)).line_height()));
-                    own.map_or(min_line, |h| if self.doc.quirks == Quirks::No { h.max(min_line) } else { h })
-                } else {
-                    line.h
-                };
+                    let owner = open.last().copied().unwrap_or(id);
+                    let s = &self.tree.boxes[owner].style;
+                    let m = self.fonts.metrics(&spec(s));
+                    let own = s.line_height_px(m.line_height());
+                    line.h = if owner == id || self.doc.quirks == Quirks::No { own.max(min_line) } else { own };
+                    // Pusty tekst trzyma linię bazową wiersza.
+                    let base = m.ascent + ((own - m.ascent - m.descent) / 2.0).floor();
+                    line.frags = vec![Frag::Text { owner, x: left - origin.0, y: y + base, w: 0.0, runs: Vec::new() }];
+                }
+                y += line.h;
                 lines.push(line);
             }
             below.into_iter().for_each(|b| self.tree.boxes[b].y = y);

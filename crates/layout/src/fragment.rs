@@ -13,7 +13,7 @@ use crate::{
 };
 use rf_css::{
     Style,
-    style::{Break, Overflow, Position, Size, contain},
+    style::{Break, Clear, Overflow, Position, Size, contain},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -145,6 +145,8 @@ pub(crate) struct Cx {
     pub bottom: f32,
     /// Elementy pływające: dolna krawędź w pasku, a po podziale początek i koniec.
     pub floats: Vec<(f32, At, At)>,
+    /// Góra dalszych kolumn zajęta przez elementy pływające, obok których pudełko się nie mieści.
+    pub blocked: Vec<At>,
     /// Ostatnia kolumna przodka, który przycina treść w pionie. Dalej i tak nic nie widać, więc nie ma co tworzyć kolumn.
     pub last: Option<usize>,
     /// Czy wolno wejść do kolumn, których zwykła treść nie użyła, bo rząd zamknął element na całą szerokość.
@@ -395,7 +397,11 @@ impl Layout<'_> {
                 match last {
                     None => {
                         p.before = join(p.before, q.before);
-                        (p.head, p.least) = (y + q.head, y + q.least);
+                        // Między elementem pływającym a treścią zepchniętą pod niego też wolno dzielić.
+                        (p.head, p.least) = match self.flows.pushed.get(&c) {
+                            Some(&top) => (top, top),
+                            None => (y + q.head, y + q.least),
+                        };
                     }
                     Some(l) => {
                         p.special |= forces(join(l, q.before));
@@ -450,6 +456,12 @@ impl Layout<'_> {
         at.y <= self.flows.cx.top + EPS
     }
 
+    /// Skąd zaczyna się treść w kolumnie.
+    fn top_of(&self, port: usize) -> f32 {
+        let cx = &self.flows.cx;
+        cx.blocked.iter().filter(|b| b.port == port).map(|b| b.y).fold(cx.top, f32::max)
+    }
+
     /// Czy na niższej kolumnie nic nie zyskamy: ta zaczyna się dopiero tutaj i żadna dalsza nie będzie wyższa.
     fn stuck(&self, at: At) -> bool {
         self.at_top(at) && !self.squeezed(self.flows.cx.flow, at.port)
@@ -466,7 +478,7 @@ impl Layout<'_> {
         }
         let next = (at.port + 1..).find(|&p| self.flows.cx.spare || !self.flow().ports[p].spare).unwrap();
         self.flows.list[f].ports[next].idle = false;
-        Ok(At { port: next, y: self.flows.cx.top })
+        Ok(At { port: next, y: self.top_of(next) })
     }
 
     /// Miejsce o `d` pikseli dalej, z pominięciem przerw między kolumnami.
@@ -727,7 +739,7 @@ impl Layout<'_> {
         let mut out = Split { lines, ..Split::default() };
         for i in (start.port..=end.port).filter(|&i| cx.spare || !f.ports[i].spare) {
             let p = &f.ports[i];
-            let y0 = if i == start.port { start.y } else { cx.top };
+            let y0 = if i == start.port { start.y } else { self.top_of(i) };
             let y1 = if i == end.port { end.y } else { p.cut.unwrap_or(p.h - cx.bottom) };
             let h = (y1 - y0).max(0.0);
             let from = ports.partition_point(|&p| p < i) as u32;
@@ -821,8 +833,13 @@ impl Layout<'_> {
             }
             let between = join(last, p.before);
             let mut gap = gap;
+            let beside = pushed && self.tree.boxes[c].style.clear == Clear::None;
+            if beside {
+                self.flows.cx.blocked = self.blocked(oy + cy);
+            }
             if pushed && !(forces(between) && !first) {
-                let at = self.below_floats(At { y: cur.y + gap, ..cur }, oy + cy);
+                let at = At { y: cur.y + gap, ..cur };
+                let at = if beside { At { y: at.y.max(self.top_of(at.port)), ..at } } else { self.below_floats(at, oy + cy) };
                 if at.port != cur.port {
                     self.flows.cx.best = None;
                 }
@@ -851,6 +868,9 @@ impl Layout<'_> {
                 }
             };
             cur = self.place(c, at, x + cx, corner, oy + cy)?;
+            if beside {
+                self.flows.cx.blocked.clear();
+            }
             (orig, first, last) = (cy + ch, false, p.after);
             margin = self.margin_below(c);
         }
@@ -910,7 +930,7 @@ impl Layout<'_> {
         }
         let cx = &self.flows.cx;
         let height = |p: usize| self.flow().ports[p].cut.unwrap_or(self.flow().ports[p].h - cx.bottom);
-        height(from.port) - from.y + (from.port + 1..to.port).filter(|&p| !self.flow().ports[p].spare).map(|p| height(p) - cx.top).sum::<f32>() + to.y - cx.top
+        height(from.port) - from.y + (from.port + 1..to.port).filter(|&p| !self.flow().ports[p].spare).map(|p| height(p) - self.top_of(p)).sum::<f32>() + to.y - self.top_of(to.port)
     }
 
     /// Miejsce o `d` pikseli dalej albo wcześniej w pudełku, które zaczyna się w `at`. Liczy się tylko wysokość jego części.
@@ -1018,6 +1038,12 @@ impl Layout<'_> {
     /// Miejsce nie wyżej niż koniec elementów pływających, które w pasku kończyły się nad `oy`.
     fn below_floats(&self, at: At, oy: f32) -> At {
         self.flows.cx.floats.iter().filter(|f| f.0 <= oy + 0.5).map(|f| f.2).fold(at, later)
+    }
+
+    /// Miejsca zajęte przez te same elementy pływające, kolumna po kolumnie.
+    fn blocked(&self, oy: f32) -> Vec<At> {
+        let blocking = self.flows.cx.floats.iter().filter(|f| f.0 <= oy + 0.5);
+        blocking.flat_map(|&(_, top, end)| (top.port..=end.port).map(move |port| At { port, y: if port == end.port { end.y } else { f32::INFINITY } })).map(|at| At { y: at.y.min(self.depth(at.port)), ..at }).collect()
     }
 
     /// Element pływający tworzy własny ciąg: przechodzi do następnej kolumny, ale nie zabiera ze sobą reszty.
