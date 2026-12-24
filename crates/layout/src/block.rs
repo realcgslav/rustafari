@@ -9,7 +9,7 @@ use rf_css::{
     Len, Style,
     style::{Align, Clear, Display, Float, Position, Size, TextAlign},
 };
-use rf_text::Fonts;
+use rf_text::{Fonts, Stance};
 use rf_dom::{Control, Document};
 use std::{collections::HashMap, rc::Rc};
 
@@ -406,9 +406,10 @@ impl Layout<'_> {
         let extra_v = border.v() + padding.v();
         let base_h = if let Kind::Turn(Turn { swap: true, .. }) = kind { Some(self.turned_room(id, base_h)) } else { base_h };
         let inner_w = (w - border.h() - padding.h()).max(0.0);
-        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
+        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela. Treść pisana w innym
+        // kierunku dostałaby ją jako miejsce na wiersze.
         let cell = matches!(kind, Kind::Cell { .. });
-        let mut h = forced_h.or_else(|| if cell { None } else { self.specified_height(id, base_h) });
+        let mut h = forced_h.or_else(|| self.specified_height(id, base_h).filter(|_| !cell || self.cell_turn(id).is_none()));
         if h.is_none()
             && let Some(r) = self.tree.boxes[id].style.aspect_ratio
             && kind != Kind::Replaced
@@ -528,6 +529,7 @@ impl Layout<'_> {
         }
         match b.kind {
             Kind::Turn(t) => self.turned_baseline(b, t, self.last_baseline(b.children[0])),
+            Kind::Table => self.table_baseline(id, true),
             Kind::Block | Kind::Lines => {
                 let flow = b.children.iter().rev().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
                 flow.map(|&c| (c, self.last_baseline(c))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
@@ -558,10 +560,12 @@ impl Layout<'_> {
         // Element flex bez tekstu ma umowną linię bazową na swojej dolnej krawędzi.
         let bottom = |c: Id| self.tree.boxes[c].y + self.tree.boxes[c].h;
         if b.kind == Kind::Flex {
-            return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(bottom(c), |v| v + self.tree.boxes[c].y));
+            let upright = spec(&b.style).stance != Stance::Along;
+            let edge = |c: Id| bottom(c) - if upright { self.tree.boxes[c].h / 2.0 } else { 0.0 };
+            return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(edge(c), |v| v + self.tree.boxes[c].y));
         }
         if b.kind == Kind::Table {
-            return self.table_baseline(id);
+            return self.table_baseline(id, false);
         }
         let first = flow.clone().next().filter(|_| b.kind == Kind::Grid).map(|&c| bottom(c));
         // Pusty przycisk stoi na linii bazowej dołem swojego wnętrza.

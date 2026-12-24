@@ -465,6 +465,7 @@ impl Layout<'_> {
             } else {
                 let stretch = align == Align::Stretch && !auto[0] && !auto[2] && st.height == Size::Auto && st.aspect_ratio.is_none();
                 let forced = stretch.then(|| self.clamp_height(p.id, area_h - margin.v(), Some(area_h)));
+                let w = if justify == Align::Stretch { w } else { self.turned_width(p.id, (area_w, area_h)).unwrap_or(w) };
                 self.layout_forced(p.id, area_w, Some(area_h), w, forced);
             }
             let b = &mut self.tree.boxes[p.id];

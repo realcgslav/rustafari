@@ -280,9 +280,13 @@ impl Ramp {
             }
             i += 1;
         }
-        let stops: Vec<(f32, [f32; 4])> = pos.iter().zip(&g.stops).map(|(p, s)| (p.unwrap(), premultiplied(s.0.resolve(current)))).collect();
+        let mut stops: Vec<(f32, [f32; 4])> = pos.iter().zip(&g.stops).map(|(p, s)| (p.unwrap(), premultiplied(s.0.resolve(current)))).collect();
         let first = stops[0].0;
-        let span = (stops[n - 1].0 - first).max(1e-6);
+        if g.repeating && stops[n - 1].0 - first < 1e-6 {
+            // Powtarzany odcinek bez długości ma jeden kolor, ten ostatni.
+            stops.drain(..n - 1);
+        }
+        let span = (stops[stops.len() - 1].0 - first).max(1e-6);
         let norm = |c: f32| c / span;
         let kind = match kind {
             RampKind::Linear(a, b, c) => RampKind::Linear(norm(a), norm(b), norm(c - first)),

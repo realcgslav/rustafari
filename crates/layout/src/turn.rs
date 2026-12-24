@@ -12,7 +12,7 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Display, Float, Overflow, Position, Size, TextOrientation, VAlign, WritingMode},
+    style::{Display, Float, GridLine, Overflow, Position, Size, TextOrientation, VAlign, WritingMode},
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -213,6 +213,8 @@ fn table(s: &Style) -> (Style, Style) {
         top = Size::Auto, right = Size::Auto, bottom = Size::Auto, left = Size::Auto,
         margin_top = zero.clone(), margin_right = zero.clone(), margin_bottom = zero.clone(), margin_left = zero,
         width = Size::Auto, height = Size::Auto, min_width = Size::Auto, min_height = Size::Auto, max_width = Size::Auto, max_height = Size::Auto,
+        flex_grow = 0.0, flex_shrink = 1.0, flex_basis = Size::Auto,
+        grid_row_start = GridLine::Auto, grid_row_end = GridLine::Auto, grid_column_start = GridLine::Auto, grid_column_end = GridLine::Auto,
         align_self = rf_css::style::Align::Auto, justify_self = rf_css::style::Align::Auto, vertical_align = rf_css::style::VAlign::Baseline
     );
     outer.border_box = true;
@@ -437,14 +439,29 @@ impl Layout<'_> {
         (w, w)
     }
 
-    /// Komórka wyrównuje treść w kierunku swojego pisma, a nie pisma tabeli. `h` to ostateczna wysokość komórki w osiach tabeli.
-    pub(crate) fn align_turned(&mut self, cell: Id, id: Id, h: f32) -> bool {
+    /// Szerokość elementu siatki, który pisze w poprzek niej, gdy jego miejsce ma już ostateczną wysokość.
+    pub(crate) fn turned_width(&mut self, id: Id, (area_w, area_h): (f32, f32)) -> Option<f32> {
+        let b = &self.tree.boxes[id];
+        if !matches!(b.kind, Kind::Turn(Turn { swap: true, .. })) || b.style.width != Size::Auto {
+            return None;
+        }
+        self.measure_turned(id, Some(area_h));
+        let w = self.fit_content(id, area_w - self.tree.boxes[id].margin.h());
+        Some(self.clamp_width(id, w, area_w))
+    }
+
+    /// Treść komórki, która pisze w innym kierunku niż tabela.
+    pub(crate) fn cell_turn(&self, cell: Id) -> Option<(Id, Turn)> {
+        let &[id] = &self.tree.boxes[cell].children[..] else { return None };
         let k = &self.tree.boxes[id];
         // Własny element strony, który pisze inaczej niż komórka, wyrównuje się razem z resztą treści.
-        let Kind::Turn(turn) = k.kind.clone() else { return false };
-        if k.node.is_some() || k.style.content.is_some() {
-            return false;
-        }
+        let whole = k.node.is_none() && k.style.content.is_none();
+        if let Kind::Turn(t) = k.kind { whole.then_some((id, t)) } else { None }
+    }
+
+    /// Komórka wyrównuje treść w kierunku swojego pisma, a nie pisma tabeli. `h` to ostateczna wysokość komórki w osiach tabeli.
+    pub(crate) fn align_turned(&mut self, cell: Id, h: f32) -> bool {
+        let Some((id, turn)) = self.cell_turn(cell) else { return false };
         let b = &self.tree.boxes[cell];
         let part = match b.style.vertical_align {
             VAlign::Middle => 0.5,

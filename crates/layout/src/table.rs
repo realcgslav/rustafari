@@ -374,13 +374,15 @@ impl Layout<'_> {
         w
     }
 
-    /// Linia bazowa tabeli to linia bazowa jej pierwszego wiersza, a bez niej dolna krawędź treści jego komórek.
-    pub(crate) fn table_baseline(&self, id: Id) -> Option<f32> {
+    /// Linia bazowa tabeli to linia bazowa jej pierwszego albo ostatniego wiersza, a bez niej dolna krawędź treści jego komórek.
+    pub(crate) fn table_baseline(&self, id: Id, last: bool) -> Option<f32> {
         let at = |c: Id| &self.tree.boxes[c];
-        for &c in &at(id).children {
+        let rows = &at(id).children;
+        for i in 0..rows.len() {
+            let c = rows[if last { rows.len() - 1 - i } else { i }];
             match at(c).kind {
                 Kind::RowGroup => {
-                    if let Some(v) = self.table_baseline(c) {
+                    if let Some(v) = self.table_baseline(c, last) {
                         return Some(v + at(c).y);
                     }
                 }
@@ -489,7 +491,7 @@ impl Layout<'_> {
             }
             .max(0.0);
             let kids = self.tree.boxes[c.id].children.clone();
-            let turned = if let [k] = kids[..] { self.align_turned(c.id, k, h) } else { false };
+            let turned = self.align_turned(c.id, h);
             for k in kids.into_iter().filter(|_| !turned) {
                 self.tree.boxes[k].y += dy;
             }

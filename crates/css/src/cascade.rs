@@ -356,7 +356,15 @@ impl Cascade {
         if let Some(s) = self.shared.get(&key) {
             return Some(s.clone());
         }
-        let style = Rc::new(self.resolve(&matched, &hints, inline, &parent, doc.quirks));
+        let mut style = self.resolve(&matched, &hints, inline, &parent, doc.quirks);
+        if pseudo == Some(Pseudo::Placeholder) {
+            // Podpowiedź pisze w tym samym kierunku co pole.
+            (style.writing_mode, style.rtl) = (parent.writing_mode, parent.rtl);
+            if style.rare.text_orientation != parent.rare.text_orientation {
+                Rc::make_mut(&mut style.rare).text_orientation = parent.rare.text_orientation;
+            }
+        }
+        let style = Rc::new(style);
         self.shared.insert(key, style.clone());
         Some(style)
     }
