@@ -682,3 +682,12 @@ fn kurczenie_wazy_sama_trescia() {
         &[("a", [0., 0., 300., 0.]), ("b", [300., 0., 200., 0.])],
     );
 }
+
+#[test]
+fn elementy_plywajace_jeden_pod_drugim_mimo_ulamkow() {
+    // Suma ułamków nie może przesunąć kolejnego elementu obok poprzedniego.
+    let row = "<div style='float:left;clear:none;width:50px;height:33.16px' class=f></div><div style='height:33.16px;margin-bottom:4px'></div>";
+    let html = format!("<div style='width:400px;padding-top:14.4px'>{}{}</div>", row.repeat(40), "<div id=a style='float:left;width:50px;height:33.16px'></div>");
+    let y = 14.4 + 40. * 37.16;
+    check(&html, &[("a", [0., y, 50., 33.16])]);
+}

@@ -132,6 +132,16 @@ pub struct Floats {
     list: Vec<FloatRect>,
 }
 
+/// Najmniejsza różnica położeń, która się liczy: jednostka układu w Chrome. Suma ułamków `f32` potrafi się rozminąć o włos.
+const TICK: f32 = 1.0 / 64.0;
+
+impl FloatRect {
+    /// Czy zajmuje coś z pasa `y..y + h`.
+    fn meets(&self, y: f32, h: f32) -> bool {
+        self.top < y + h.max(TICK) && self.bottom > y + TICK && (h <= TICK || self.top < y + h - TICK)
+    }
+}
+
 impl Floats {
     /// Miejsce dla pudełka, które nie może zachodzić na elementy pływające. Te bez szerokości nie zawadzają.
     /// Prawy brzeg leży przed lewym, gdy marginesy nie mieszczą się obok elementu pływającego.
@@ -146,7 +156,7 @@ impl Floats {
     }
 
     fn free(&self, counts: impl Fn(&FloatRect) -> bool, y: f32, h: f32, mut left: f32, mut right: f32) -> (f32, f32) {
-        for f in self.list.iter().filter(|f| counts(f) && f.top < y + h.max(0.01) && f.bottom > y) {
+        for f in self.list.iter().filter(|f| counts(f) && f.meets(y, h)) {
             match f.side {
                 Float::Left => left = left.max(f.right),
                 _ => right = right.min(f.left),
@@ -161,7 +171,7 @@ impl Floats {
             return self.band(y, h, left, right);
         }
         let (mut l, mut r) = (left, right);
-        for f in self.list.iter().filter(|f| f.top < y + h.max(0.01) && f.bottom > y) {
+        for f in self.list.iter().filter(|f| f.meets(y, h)) {
             let edge = match &f.shape {
                 None => Some(if f.side == Float::Left { f.right } else { f.left }),
                 Some(s) => s.reach(y, h, f.side).map(|x| x.clamp(f.left, f.right.max(f.left))),
@@ -197,7 +207,7 @@ impl Floats {
 
     /// Najbliższy dolny brzeg elementu pływającego poniżej `y`.
     pub fn next_edge(&self, y: f32) -> Option<f32> {
-        self.list.iter().map(|f| f.bottom).filter(|b| *b > y).reduce(f32::min)
+        self.list.iter().map(|f| f.bottom).filter(|b| *b > y + TICK).reduce(f32::min)
     }
 
     pub(crate) fn clear(&self, clear: Clear) -> f32 {
