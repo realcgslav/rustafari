@@ -331,7 +331,10 @@ impl Page {
         let to = if rows != 0 {
             let (r, container) = self.spot(texts[i], end.at as u32)?;
             let t = list.clips[list.clip_of_lines(container) as usize].total;
-            self.pos_at((r.x0 + t.0 - self.scroll.0, (r.y0 + r.y1) / 2.0 + rows as f32 * r.h() + t.1 - self.scroll.1))?
+            let flow = tree.flow_of(container);
+            let step = |line: f32| flow.point((0.0, rows as f32 * line));
+            let (x, y) = if flow.swap { ((r.x0 + r.x1) / 2.0 + step(r.w()).0, r.y0) } else { (r.x0, (r.y0 + r.y1) / 2.0 + step(r.h()).1) };
+            self.pos_at((x + t.0 - self.scroll.0, y + t.1 - self.scroll.1))?
         } else {
             let mut e = Edit::new(text.to_owned(), true, None);
             e.go(end.at, false);

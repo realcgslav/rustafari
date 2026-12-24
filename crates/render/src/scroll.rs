@@ -36,7 +36,9 @@ pub struct Scroll {
     /// Czy użytkownik może przewijać w poziomie i w pionie.
     pub user: (bool, bool),
     pub offset: (f32, f32),
-    /// Prawy dolny róg treści.
+    /// Czy treść rośnie w lewo i w górę. Przesunięcia są wtedy ujemne.
+    pub back: (bool, bool),
+    /// Róg treści najdalszy od jej początku.
     pub content: (f32, f32),
     pub(crate) thumbs: [Option<usize>; 2],
 }
@@ -68,10 +70,16 @@ impl Sticky {
     }
 }
 
-/// Położenie i długość suwaka w torze o długości `view`.
-pub fn thumb(offset: f32, view: f32, content: f32) -> (f32, f32) {
-    let long = (view * view / content).max(24.0).min(view);
-    (offset / (content - view).max(1.0) * (view - long - 4.0) + 2.0, long)
+/// Położenie i długość suwaka w torze o długości `view`, gdy przesunięcie mieści się w `room`.
+pub fn thumb(offset: f32, view: f32, room: (f32, f32)) -> (f32, f32) {
+    let hidden = room.1 - room.0;
+    let long = (view * view / (view + hidden)).max(24.0).min(view);
+    ((offset - room.0) / hidden.max(1.0) * (view - long - 4.0) + 2.0, long)
+}
+
+/// Czy jest co przewijać. Ułamek piksela to błąd zaokrągleń, a nie treść.
+pub fn wide(room: (f32, f32)) -> bool {
+    room.1 - room.0 > 1.0
 }
 
 impl List {
@@ -88,31 +96,35 @@ impl List {
         clip
     }
 
-    /// Powiększa przewijaną treść tak, by objęła punkt.
-    pub(crate) fn extend(&mut self, mut clip: u32, x: f32, y: f32) {
+    /// Powiększa przewijaną treść tak, by objęła prostokąt.
+    pub(crate) fn extend(&mut self, mut clip: u32, r: Rect) {
+        let far = |(x, y): (f32, f32), back: (bool, bool)| (if back.0 { x.min(r.x0) } else { x.max(r.x1) }, if back.1 { y.min(r.y0) } else { y.max(r.y1) });
         while clip != 0 {
             let c = &mut self.clips[clip as usize];
             match &mut c.motion {
                 Motion::Sticky(_) => clip = c.parent,
-                Motion::Scroll(s) => return s.content = (s.content.0.max(x), s.content.1.max(y)),
+                Motion::Scroll(s) => return s.content = far(s.content, s.back),
                 Motion::None => return,
             }
         }
-        (self.width, self.height) = (self.width.max(x), self.height.max(y));
+        (self.width, self.height) = (self.width.max(r.x1), self.height.max(r.y1));
+        self.start = far(self.start, (true, true));
     }
 
-    /// O ile da się przewinąć obszar w poziomie i w pionie.
-    pub fn room(&self, clip: usize) -> [f32; 2] {
+    /// Najmniejsze i największe przesunięcie obszaru w poziomie i w pionie.
+    pub fn room(&self, clip: usize) -> [(f32, f32); 2] {
         let c = &self.clips[clip];
-        let Motion::Scroll(s) = &c.motion else { return [0.0; 2] };
-        [(s.content.0 - c.shape.rect.x1).max(0.0), (s.content.1 - c.shape.rect.y1).max(0.0)]
+        let Motion::Scroll(s) = &c.motion else { return [(0.0, 0.0); 2] };
+        let axis = |back: bool, far: f32, (a, b): (f32, f32)| if back { ((far - a).min(0.0), 0.0) } else { (0.0, (far - b).max(0.0)) };
+        let r = &c.shape.rect;
+        [axis(s.back.0, s.content.0, (r.x0, r.x1)), axis(s.back.1, s.content.1, (r.y0, r.y1))]
     }
 
     /// Ustawia przewinięcie obszaru w dozwolonych granicach. Zwraca, czy coś się ruszyło.
     pub fn scroll(&mut self, clip: usize, to: (f32, f32)) -> bool {
         let room = self.room(clip);
         let Motion::Scroll(s) = &mut self.clips[clip].motion else { return false };
-        let to = (to.0.clamp(0.0, room[0]), to.1.clamp(0.0, room[1]));
+        let to = (to.0.clamp(room[0].0, room[0].1), to.1.clamp(room[1].0, room[1].1));
         std::mem::replace(&mut s.offset, to) != to
     }
 
@@ -139,8 +151,8 @@ impl List {
             let Motion::Scroll(s) = &c.motion else { continue };
             let r = c.shape.rect;
             let bars = [
-                s.thumbs[0].map(|t| (t, thumb(s.offset.0, r.w(), r.w() + room[0]))).map(|(t, (a, l))| (t, Rect::new(r.x0 + a, r.y1 - 8.0, l, 5.0))),
-                s.thumbs[1].map(|t| (t, thumb(s.offset.1, r.h(), r.h() + room[1]))).map(|(t, (a, l))| (t, Rect::new(r.x1 - 8.0, r.y0 + a, 5.0, l))),
+                s.thumbs[0].map(|t| (t, thumb(s.offset.0, r.w(), room[0]))).map(|(t, (a, l))| (t, Rect::new(r.x0 + a, r.y1 - 8.0, l, 5.0))),
+                s.thumbs[1].map(|t| (t, thumb(s.offset.1, r.h(), room[1]))).map(|(t, (a, l))| (t, Rect::new(r.x1 - 8.0, r.y0 + a, 5.0, l))),
             ];
             for (at, rect) in bars.into_iter().flatten() {
                 if let Draw::Fill(shape, _) = &mut self.items[at].draw {

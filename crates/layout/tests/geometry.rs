@@ -320,3 +320,51 @@ fn wzglednie_w_wierszu() {
         assert!((b.0 - a.0 - 3.0).abs() < 1e-3 && (b.1 - a.1 + 4.0).abs() < 1e-3, "{a:?} {b:?}");
     }
 }
+
+#[test]
+fn pismo_pionowe() {
+    // Bloki idą od prawej, a wiersze z góry na dół.
+    check(
+        "<div id=a style='writing-mode:vertical-rl;width:100px;height:80px;padding:1px 2px 3px 4px'><div id=b style='width:20px;margin-inline-start:5px'></div><div id=c style='block-size:30px;inline-size:50%'></div></div>",
+        &[("a", [0., 0., 106., 84.]), ("b", [84., 6., 20., 75.]), ("c", [54., 1., 30., 40.])],
+    );
+    check(
+        "<div style='writing-mode:sideways-lr;width:100px;height:80px'><div id=a style='width:20px;height:30px'></div><div id=b style='width:20px;height:30px;margin-inline-start:10px'></div></div>",
+        &[("a", [0., 50., 20., 30.]), ("b", [20., 40., 20., 30.])],
+    );
+    // Pudełko pisane w poprzek otoczenia zajmuje tyle, ile jego wiersze (dwa po 20 px), i stoi dołem na linii bazowej.
+    check("<div id=a style='writing-mode:vertical-lr;display:inline-block'>x<br>x</div>", &[("a", [0., 8., 40., 5.])]);
+    check(
+        "<div style='display:flex;writing-mode:vertical-rl;width:100px;height:90px'><div id=a style='flex:1'></div><div id=b style='flex:2;width:10px'></div></div>",
+        &[("a", [0., 0., 100., 30.]), ("b", [90., 30., 10., 60.])],
+    );
+    check(
+        "<div style='position:relative;width:200px;height:100px;writing-mode:vertical-rl'><p id=a style='position:absolute;inset-block-start:10px;inset-inline-end:20px;width:30px;height:40px;margin:0'></p></div>",
+        &[("a", [160., 40., 30., 40.])],
+    );
+    check(
+        "<table style='writing-mode:vertical-rl;border-spacing:0'><tr><td id=a style='padding:0;width:20px;height:30px'><td id=b style='padding:0;height:40px'><tr><td id=c style='padding:0;width:10px'></table>",
+        &[("a", [10., 0., 20., 30.]), ("b", [10., 30., 20., 40.]), ("c", [0., 0., 10., 30.])],
+    );
+}
+
+#[test]
+fn kierunek_pisma_strony() {
+    // Tryb z `<body>` obowiązuje całe okno, więc strona zaczyna się z prawej.
+    let (doc, tree) = page("<body style='writing-mode:vertical-rl'><div id=a style='width:50px'></div>");
+    let node = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("a"));
+    let b = tree.boxes.iter().find(|b| b.node == node).unwrap();
+    assert_eq!((b.x, b.w, tree.back, tree.flow.swap), (750.0, 50.0, (true, false), true));
+}
+
+#[test]
+fn cyfry_zlozone_w_kolumnie() {
+    let width = |css: &str| {
+        let (_, tree) = page(&format!("<div style='writing-mode:vertical-rl;font-size:20px'><span style='text-combine-upright:{css}'>2026</span></div>"));
+        let frags = tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags);
+        frags.filter_map(|f| if let Frag::Text { w, .. } = f { Some(*w) } else { None }).sum::<f32>()
+    };
+    // Całość zajmuje w kolumnie jeden kwadrat, a zbyt długi ciąg cyfr zostaje zwykłym tekstem.
+    assert_eq!((width("all"), width("digits 4")), (20.0, 20.0));
+    assert_eq!(width("digits 2"), width("none"));
+}

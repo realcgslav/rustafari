@@ -255,9 +255,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     let Some(new) = subtree(&mut l.tree, u.doc, u.cascade, u.state, u.natural, n, Some(&inherit)) else { return false };
     let kind = l.tree.boxes[parents[id]].kind.clone();
     l.tree.fit(new, &kind);
-    if l.tree.vertical {
-        l.turn_part(new);
-    }
+    let style = if l.tree.vertical { l.turn_part(new) } else { l.tree.boxes[new].style.clone() };
     l.merge_borders(*start);
     let b = &l.tree.boxes[new];
     if b.node != Some(n) || matches!(b.kind, Kind::Inline | Kind::Break) || absolute != l.tree.is_out_of_flow(new) {
@@ -268,7 +266,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         let b = &mut l.tree.boxes[new];
         (b.x, b.y) = (old.x - b.margin.left, old.y - b.margin.top);
     } else {
-        if !old.style.same_layout(&b.style) {
+        if !old.style.same_layout(&style) {
             return false;
         }
         // Rozmiar pola formularza nie zależy od tego, co w nim wpisano.

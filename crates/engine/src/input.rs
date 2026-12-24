@@ -10,7 +10,7 @@ use rf_css::style::Cursor;
 use rf_dom::{Control, NodeId};
 use rf_layout::Kind;
 use rf_net::{Request, Url};
-use rf_render::{Hit, Motion, Rect, thumb};
+use rf_render::{Hit, Motion, Rect, thumb, wide};
 use rf_text::Fonts;
 
 /// Klawisz niezależny od systemu okien.
@@ -175,7 +175,7 @@ impl Page {
                 let long = if i == 0 { bar.thumb.w() } else { bar.thumb.h() };
                 let k = ((axis(at, i) - grab - t0 - 2.0) / (t1 - t0 - long - 4.0).max(1.0)).clamp(0.0, 1.0);
                 let (mut to, room) = (self.offset(target), self.room(target));
-                *(if i == 0 { &mut to.0 } else { &mut to.1 }) = k * room[i];
+                *(if i == 0 { &mut to.0 } else { &mut to.1 }) = room[i].0 + k * (room[i].1 - room[i].0);
                 return self.scroll_target(target, to);
             }
         }
@@ -502,16 +502,17 @@ impl Page {
         if let Some(act) = self.key_in_control(key, mods) {
             return Some(act);
         }
-        let page = self.size.1 * 0.9;
+        let page = 0.9 * if self.view.as_ref().is_some_and(|v| v.0.flow.swap) { self.size.0 } else { self.size.1 };
         let word = mods.ctrl;
-        match key {
+        let own = self.selection.filter(|_| mods.shift).and_then(|s| self.along_text(s.1.node, key));
+        match own.as_ref().unwrap_or(key) {
             Key::Tab if !mods.ctrl => return self.tab(mods.shift).then_some(Act::Done),
             Key::Text(t) if mods.ctrl && t == "a" => {
                 self.select_page();
                 self.remark();
             }
             Key::Left | Key::Right if mods.shift && self.selection.is_some() => {
-                let step = match (key, word) {
+                let step = match (own.as_ref().unwrap_or(key), word) {
                     (Key::Left, false) => Step::Left,
                     (Key::Left, true) => Step::WordLeft,
                     (_, false) => Step::Right,
@@ -521,7 +522,7 @@ impl Page {
                 self.remark();
             }
             Key::Up | Key::Down if mods.shift && self.selection.is_some() => {
-                self.extend_selection(Step::Left, if *key == Key::Up { -1 } else { 1 });
+                self.extend_selection(Step::Left, if own.as_ref() == Some(&Key::Up) { -1 } else { 1 });
                 self.remark();
             }
             _ if mods.alt => return None,
@@ -529,11 +530,11 @@ impl Page {
             Key::Up => self.glide_by(None, 0.0, -60.0),
             Key::Left => self.glide_by(None, -60.0, 0.0),
             Key::Right => self.glide_by(None, 60.0, 0.0),
-            Key::Text(t) if t == " " && !mods.ctrl => self.glide_by(None, 0.0, if mods.shift { -page } else { page }),
-            Key::PageDown => self.glide_by(None, 0.0, page),
-            Key::PageUp => self.glide_by(None, 0.0, -page),
-            Key::Home => self.glide_by(None, 0.0, -1e9),
-            Key::End => self.glide_by(None, 0.0, 1e9),
+            Key::Text(t) if t == " " && !mods.ctrl => self.glide_along(if mods.shift { -page } else { page }),
+            Key::PageDown => self.glide_along(page),
+            Key::PageUp => self.glide_along(-page),
+            Key::Home => self.glide_along(-1e9),
+            Key::End => self.glide_along(1e9),
             _ => return None,
         }
         Some(Act::Done)
@@ -585,7 +586,28 @@ impl Page {
         }
     }
 
+    /// Strzałka naciśnięta w piśmie pionowym jako ruch wzdłuż wiersza albo między wierszami.
+    fn along_text(&self, n: NodeId, key: &Key) -> Option<Key> {
+        let (tree, _) = self.view.as_ref()?;
+        let flow = tree.flow_of(tree.boxes.iter().rposition(|b| b.node == Some(n))?);
+        let to = match key {
+            Key::Left => (-1.0, 0.0),
+            Key::Right => (1.0, 0.0),
+            Key::Up => (0.0, -1.0),
+            Key::Down => (0.0, 1.0),
+            _ => return None,
+        };
+        Some(match flow.inverse().point(to) {
+            (x, _) if x < 0.0 => Key::Left,
+            (x, _) if x > 0.0 => Key::Right,
+            (_, y) if y < 0.0 => Key::Up,
+            _ => Key::Down,
+        })
+    }
+
     fn key_in_text(&mut self, n: NodeId, key: &Key, mods: Mods) -> Option<Act> {
+        let own = self.along_text(n, key);
+        let key = own.as_ref().unwrap_or(key);
         let lines = self.doc.control(n) == Some(Control::TextArea);
         let (word, extend) = (mods.ctrl, mods.shift);
         let step = match key {
@@ -654,10 +676,10 @@ impl Page {
         self.offsets.get(&n).copied().unwrap_or_default()
     }
 
-    fn room(&self, target: Option<NodeId>) -> [f32; 2] {
+    fn room(&self, target: Option<NodeId>) -> [(f32, f32); 2] {
         match target {
-            None => [self.extent().0 - self.size.0, self.extent().1 - self.size.1],
-            Some(n) => self.scroller_of(n).map_or([0.0; 2], |i| self.view.as_ref().unwrap().1.room(i)),
+            None => self.window_room(),
+            Some(n) => self.scroller_of(n).map_or([(0.0, 0.0); 2], |i| self.view.as_ref().unwrap().1.room(i)),
         }
     }
 
@@ -701,11 +723,11 @@ impl Page {
             let (r, t) = (c.shape.rect, list.clips[c.parent as usize].total);
             let r = Rect::new(r.x0 + t.0 - self.scroll.0, r.y0 + t.1 - self.scroll.1, r.w(), r.h());
             for axis in 0..2 {
-                if ![s.user.0, s.user.1][axis] || room[axis] <= 1.0 {
+                if ![s.user.0, s.user.1][axis] || !wide(room[axis]) {
                     continue;
                 }
                 let (view, offset) = if axis == 0 { (r.w(), s.offset.0) } else { (r.h(), s.offset.1) };
-                let (a, l) = thumb(offset, view, view + room[axis]);
+                let (a, l) = thumb(offset, view, room[axis]);
                 let (thumb, track) = if axis == 0 {
                     (Rect::new(r.x0 + a, r.y1 - 8.0, l, 5.0), Rect::new(r.x0, r.y1 - 12.0, r.w(), 12.0))
                 } else {
@@ -732,7 +754,7 @@ impl Page {
             {
                 let goal = self.glide.filter(|g| g.target == Some(n)).map_or(s.offset, |g| g.to);
                 let room = list.room(clip as usize);
-                let free = |on: bool, v: f32, d: f32, max: f32| on && (d < 0.0 && v > 0.5 || d > 0.0 && v < max - 0.5);
+                let free = |on: bool, v: f32, d: f32, (min, max): (f32, f32)| on && (d < 0.0 && v > min + 0.5 || d > 0.0 && v < max - 0.5);
                 if free(s.user.0, goal.0, dx, room[0]) || free(s.user.1, goal.1, dy, room[1]) {
                     target = Some(n);
                     break;
@@ -740,13 +762,25 @@ impl Page {
             }
             clip = c.parent;
         }
+        let (dx, dy) = if target.is_none() && !wide(self.window_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
+    }
+
+    /// Strona pisana pionowo ciągnie się w bok, więc ruch „w dół” prowadzi tam, gdzie przybywa jej treści.
+    fn along(&self, dx: f32, dy: f32) -> (f32, f32) {
+        let Some((tree, _)) = self.view.as_ref().filter(|v| v.0.flow.swap) else { return (dx, dy) };
+        (dx + if tree.back.0 { -dy } else { dy }, 0.0)
+    }
+
+    fn glide_along(&mut self, by: f32) {
+        let (dx, dy) = self.along(0.0, by);
+        self.glide_by(None, dx, dy);
     }
 
     fn glide_by(&mut self, target: Option<NodeId>, dx: f32, dy: f32) {
         let from = self.glide.filter(|g| g.target == target).map_or_else(|| self.offset(target), |g| g.to);
         let room = self.room(target);
-        let to = ((from.0 + dx).clamp(0.0, room[0].max(0.0)), (from.1 + dy).clamp(0.0, room[1].max(0.0)));
+        let to = ((from.0 + dx).clamp(room[0].0, room[0].1), (from.1 + dy).clamp(room[1].0, room[1].1));
         self.glide = (to != self.offset(target)).then_some(Glide { target, to });
     }
 

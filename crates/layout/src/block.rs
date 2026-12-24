@@ -10,7 +10,7 @@ use rf_css::{
     style::{Align, Clear, Display, Float, Position, Size, TextAlign},
 };
 use rf_text::{Fonts, Stance};
-use rf_dom::{Control, Document};
+use rf_dom::Document;
 use std::{collections::HashMap, rc::Rc};
 
 /// Szerokość elementów pływających stojących obok siebie, z lewej i z prawej.
@@ -407,8 +407,8 @@ impl Layout<'_> {
         let extra_v = border.v() + padding.v();
         let base_h = if let Kind::Turn(Turn { swap: true, .. }) = kind { Some(self.turned_room(id, base_h)) } else { base_h };
         let inner_w = (w - border.h() - padding.h()).max(0.0);
-        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela. Treść pisana w innym
-        // kierunku dostałaby ją jako miejsce na wiersze.
+        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela, a tutaj służy procentom.
+        // Treść pisana w innym kierunku dostałaby ją jako miejsce na wiersze.
         let cell = matches!(kind, Kind::Cell { .. });
         let mut h = forced_h.or_else(|| self.specified_height(id, base_h).filter(|_| !cell || self.cell_turn(id).is_none()));
         let mut grows = false;
@@ -420,7 +420,14 @@ impl Layout<'_> {
             grows = s.min_height == Size::Auto && !s.overflow_hidden();
             h = Some(if self.tree.boxes[id].style.border_box { w / r } else { inner_w / r + extra_v });
         }
-        let mut h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
+        let h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
+        let mut h = h;
+        if let (true, Kind::Turn(Turn { swap: true, .. }), Some(tall)) = (grows, &kind, h) {
+            // W poprzek otoczenia wysokość to długość wierszy, więc najmniejszą treść trzeba znać przed układem.
+            let inner = self.tree.boxes[id].children[0];
+            let least = self.min_content(inner) + extra_v;
+            h = Some(tall.max(self.clamp_height(id, least, base_h)));
+        }
         let inner_h = h.map(|h| (h - extra_v).max(0.0));
         self.tree.boxes[id].w = w;
         let isolated = outer.is_none() || self.isolates(id);
@@ -471,7 +478,7 @@ impl Layout<'_> {
             }
             h = Some(tall);
         }
-        let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
+        let h = if cell { forced_h.unwrap_or(auto) } else { h.unwrap_or_else(|| self.clamp_height(id, auto, base_h)) };
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
         self.tree.boxes[id].baseline = self.find_baseline(id);
@@ -530,6 +537,9 @@ impl Layout<'_> {
     /// Linia bazowa ostatniego wiersza: na niej stoi `inline-block`.
     pub(crate) fn last_line(&self, id: Id) -> Option<f32> {
         let b = &self.tree.boxes[id];
+        if b.style.rare.contain.1 {
+            return None;
+        }
         if let Some(l) = b.lines.last() {
             return l.frags.iter().find_map(|f| match f {
                 Frag::Text { y, .. } => Some(*y),
@@ -542,7 +552,8 @@ impl Layout<'_> {
         }
         match b.kind {
             Kind::Turn(t) => self.turned_baseline(b, t, self.last_line(b.children[0])),
-            Kind::Table => self.table_baseline(id, true),
+            // Jak w Chrome: tabela w środku się nie liczy.
+            Kind::Table => None,
             Kind::Block | Kind::Lines => {
                 let flow = b.children.iter().rev().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
                 flow.map(|&c| (c, self.last_line(c))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
@@ -553,6 +564,9 @@ impl Layout<'_> {
 
     fn find_baseline(&self, id: Id) -> Option<f32> {
         let b = &self.tree.boxes[id];
+        if b.style.rare.contain.1 {
+            return None;
+        }
         match b.widget {
             Widget::Check { .. } | Widget::Range { .. } => return Some(b.h),
             // Tyle od dołu ma w Chrome próbka koloru.
@@ -578,7 +592,7 @@ impl Layout<'_> {
             return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(edge(c), |v| v + self.tree.boxes[c].y));
         }
         if b.kind == Kind::Table {
-            return self.table_baseline(id, false);
+            return self.table_baseline(id);
         }
         if b.kind == Kind::Grid {
             return self.grids.baselines.get(&id).copied();

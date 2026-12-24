@@ -164,6 +164,10 @@ pub struct Tree {
     pub(crate) wasted: usize,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
     pub(crate) vertical: bool,
+    /// Kierunek pisma całej strony.
+    pub flow: Turn,
+    /// Czy treść strony rośnie w lewo i w górę.
+    pub back: (bool, bool),
 }
 
 impl Tree {

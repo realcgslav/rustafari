@@ -3,14 +3,14 @@
 use crate::{
     Images, Picture, Replaced,
     hit::Target,
-    scroll::{Clip, Motion, Scroll, Sticky},
+    scroll::{Clip, Motion, Scroll, Sticky, wide},
     shape::{Rect, Shape},
 };
 use rf_css::{
     Color, Len, Style,
     style::{self, BgBox, BgSize, BorderStyle, Composite, Float, Gradient, Image, ObjectFit, Overflow, Position, Shadow, Size, Transform, decoration},
 };
-use rf_layout::{Edges, Frag, Id, Kind, Tree, Turn, Widget, spec};
+use rf_layout::{Edges, Frag, Id, Kind, Tree, Turn, Widget, grows_back, spec};
 use rf_text::{Fonts, Run};
 use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
@@ -69,6 +69,8 @@ pub struct List {
     pub height: f32,
     /// Czy strona pozwala się przewijać w poziomie i w pionie.
     pub free: [bool; 2],
+    /// Lewy górny róg treści. Bywa ujemny w piśmie, które biegnie od prawej albo w górę.
+    pub start: (f32, f32),
     pub(crate) targets: Vec<Target>,
 }
 
@@ -113,7 +115,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         fonts,
         images,
         replaced,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, width: 0.0, height: 0.0, free: [true; 2], targets: Vec::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
         level: vec![None; n],
@@ -188,7 +190,7 @@ impl<'a> Builder<'a> {
         };
         self.clip_of[id] = clip;
         if s.position != Position::Fixed && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
-            self.list.extend(clip, b.x + b.w, b.y + b.h);
+            self.list.extend(clip, Rect::new(b.x, b.y, b.w, b.h));
         }
         let positioned = s.position != Position::Static;
         if !plain && (positioned || layered(s) || item && s.z_index.is_some()) {
@@ -199,7 +201,7 @@ impl<'a> Builder<'a> {
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
         if !plain && (s.overflow_hidden() || field) && id != self.page {
             let mut shape = self.shape(id, BgBox::Padding);
-            let end = (shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom);
+            let (end, back) = ((shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom), grows_back(s));
             if field {
                 // Tekst pola nie wchodzi na jego boczne dopełnienie, bo tam bywają ikony.
                 (shape.rect.x0, shape.rect.x1) = (shape.rect.x0 + b.padding.left, end.0);
@@ -210,28 +212,34 @@ impl<'a> Builder<'a> {
             let motion = if s.overflow_x == Overflow::Clip && !field {
                 Motion::None
             } else {
+                let pick = |back: bool, a: f32, b: f32| if back { a } else { b };
                 let content = if field { (shape.rect.x1, shape.rect.y1) } else { end };
-                Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), offset: (0.0, 0.0), content, thumbs: [None; 2] })
+                let content = (pick(back.0, shape.rect.x0, content.0), pick(back.1, shape.rect.y0, content.1));
+                Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), back, offset: (0.0, 0.0), content, thumbs: [None; 2] })
             };
             inner = self.list.clip(shape, inner, motion);
         }
         // Do przewijanej treści należy też dopełnienie za ostatnim dzieckiem.
-        let pad = if inner != clip { (b.padding.right, b.padding.bottom) } else { (0.0, 0.0) };
+        let pad = if inner != clip { b.padding } else { Edges::default() };
+        let out = |e: Edges| [e.top, e.right, e.bottom, e.left];
         let turn = self.tree.turn(id);
-        let more = if field { (0.0, 0.0) } else { pad };
+        let more = out(if field { Edges::default() } else { pad });
         for l in &b.lines {
             for f in &l.frags {
                 if let Frag::Text { x, w, .. } = f {
                     let r = Rect::from(turn.rect((*x, l.y, *w, l.h)));
-                    self.list.extend(inner, r.x1 + more.0, r.y1 + more.1);
+                    self.list.extend(inner, r.grow(more));
                 }
             }
         }
         if let Some(l) = b.lines.last() {
             let r = Rect::from(turn.rect((0.0, l.y, 0.0, l.h)));
-            self.list.extend(inner, if turn.swap { r.x1 + more.0 } else { 0.0 }, if turn.swap { 0.0 } else { r.y1 + more.1 });
+            // Długość wiersza tu nie obowiązuje, bo liczy się tylko jego tekst.
+            let none = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
+            let r = r.grow(more);
+            self.list.extend(inner, if turn.swap { Rect { x0: r.x0, x1: r.x1, ..none } } else { Rect { y0: r.y0, y1: r.y1, ..none } });
         }
-        if pad != (0.0, 0.0) {
+        if pad != Edges::default() {
             let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
             let axis = |start: &Size, end: &Size, base: f32| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
             for c in b.children.iter().map(|&c| &self.tree.boxes[c]) {
@@ -243,7 +251,9 @@ impl<'a> Builder<'a> {
                 };
                 // W zwykłym bloku prawy margines bywa pomijany, bo szerokość jest już wyznaczona.
                 let right = if matches!(b.kind, Kind::Flex | Kind::Grid) { c.margin.right } else { 0.0 };
-                self.list.extend(inner, c.x - dx + c.w + right + pad.0, c.y - dy + c.h + c.margin.bottom + pad.1);
+                let left = if right != 0.0 { c.margin.left } else { 0.0 };
+                let r = Rect::new(c.x - dx, c.y - dy, c.w, c.h);
+                self.list.extend(inner, r.grow([c.margin.top + pad.top, right + pad.right, c.margin.bottom + pad.bottom, left + pad.left]));
             }
         }
         let abs = if positioned && !plain || layer { inner } else { abs };
@@ -300,7 +310,7 @@ impl<'a> Builder<'a> {
         let Some(i) = found else { return };
         for axis in 0..2 {
             let Motion::Scroll(s) = &self.list.clips[i].motion else { return };
-            if [s.user.0, s.user.1][axis] && self.list.room(i)[axis] > 1.0 {
+            if [s.user.0, s.user.1][axis] && wide(self.list.room(i)[axis]) {
                 let at = self.list.items.len();
                 self.push(clip, Draw::Fill(Shape::default(), Color { r: 110, g: 110, b: 110, a: 150 }));
                 if let Motion::Scroll(s) = &mut self.list.clips[i].motion {

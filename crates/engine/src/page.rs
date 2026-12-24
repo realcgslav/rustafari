@@ -12,7 +12,7 @@ use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::Url;
-use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb};
+use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
 use rf_text::{Display, Fonts};
 use std::{
     cell::RefCell,
@@ -597,18 +597,23 @@ impl Page {
 
     // --- Przewijanie ---
 
-    /// Rozmiar treści, nie mniejszy niż okno.
-    pub(crate) fn extent(&self) -> (f32, f32) {
-        let (w, h) = self.view.as_ref().map_or((0.0, 0.0), |v| (if v.1.free[0] { v.1.width } else { 0.0 }, if v.1.free[1] { v.1.height } else { 0.0 }));
-        // Ułamek piksela to błąd zaokrągleń, a nie treść do przewinięcia.
-        (if w > self.size.0 + 1.0 { w } else { self.size.0 }, h.max(self.size.1))
+    /// Najmniejsze i największe przesunięcie strony w poziomie i w pionie.
+    pub(crate) fn window_room(&self) -> [(f32, f32); 2] {
+        let Some((tree, list)) = &self.view else { return [(0.0, 0.0); 2] };
+        let axis = |on: bool, back: bool, start: f32, far: f32| match (on, back) {
+            (false, _) => (0.0, 0.0),
+            (_, true) => (start.min(0.0), 0.0),
+            _ => (0.0, far.max(0.0)),
+        };
+        let x = axis(list.free[0], tree.back.0, list.start.0, list.width - self.size.0);
+        [if wide(x) { x } else { (0.0, 0.0) }, axis(list.free[1], tree.back.1, list.start.1, list.height - self.size.1)]
     }
 
     /// Przewija stronę w dozwolonych granicach. Zwraca, czy się ruszyła.
     pub fn scroll_to(&mut self, to: (f32, f32)) -> bool {
         // Dopóki nie ma układu, granice nie są znane, więc miejsce z historii czeka bez zmian.
-        let e = if self.view.is_some() { self.extent() } else { (f32::MAX, f32::MAX) };
-        let to = (to.0.min(e.0 - self.size.0).max(0.0), to.1.min(e.1 - self.size.1).max(0.0));
+        let [x, y] = if self.view.is_some() { self.window_room() } else { [(f32::MIN, f32::MAX); 2] };
+        let to = (to.0.clamp(x.0, x.1), to.1.clamp(y.0, y.1));
         let moved = std::mem::replace(&mut self.scroll, to) != to;
         if moved {
             self.settle();
@@ -629,9 +634,9 @@ impl Page {
 
     /// Suwaki okna: położenie w oknie strony dla osi poziomej i pionowej.
     pub(crate) fn bars(&self) -> [Option<Rect>; 2] {
-        let (e, s) = (self.extent(), self.size);
-        let x = (e.0 > s.0).then(|| thumb(self.scroll.0, s.0, e.0)).map(|(a, l)| Rect::new(a, s.1 - 8.0, l, 5.0));
-        let y = (e.1 > s.1 + 1.0).then(|| thumb(self.scroll.1, s.1, e.1)).map(|(a, l)| Rect::new(s.0 - 8.0, a, 5.0, l));
+        let ([x, y], s) = (self.window_room(), self.size);
+        let x = wide(x).then(|| thumb(self.scroll.0, s.0, x)).map(|(a, l)| Rect::new(a, s.1 - 8.0, l, 5.0));
+        let y = wide(y).then(|| thumb(self.scroll.1, s.1, y)).map(|(a, l)| Rect::new(s.0 - 8.0, a, 5.0, l));
         [x, y]
     }
 

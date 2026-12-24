@@ -524,6 +524,8 @@ properties! { Rare, RARE
         text_combine: u8 = 0, "text-combine-upright";
     }
     reset {
+        /// Czy element jest odizolowany w jakikolwiek sposób i czy dotyczy to jego układu.
+        contain: (bool, bool) = (false, false), "contain";
         clip_path: Option<Rc<str>> = None, "clip-path";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
@@ -596,7 +598,7 @@ impl Style {
             transform translate rotate scale transform_origin object_fit object_position
         );
         // Cechy OpenType porównuje już lista `font_features`.
-        let font = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis);
+        let font = |s: &Style| (s.rare.variation_settings.clone(), s.rare.variant_caps.clone(), s.rare.optical_sizing, s.rare.synthesis, s.rare.text_orientation, s.rare.text_combine, s.rare.contain);
         s == *o && font(self) == font(o)
     }
 }
@@ -1184,6 +1186,17 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "font-kerning" => set!(kerning = c.one_of(&[("auto", true), ("normal", true), ("none", false)])),
         "text-rendering" => {
             set!(optimize_speed = c.one_of(&[("auto", false), ("optimizespeed", true), ("optimizelegibility", false), ("geometricprecision", false)]))
+        }
+        "contain" => {
+            let mut v = (false, false);
+            while !c.done() {
+                let (any, layout) = c.one_of(&[
+                    ("none", (false, false)), ("strict", (true, true)), ("content", (true, true)), ("layout", (true, true)),
+                    ("paint", (true, false)), ("size", (true, false)), ("inline-size", (true, false)), ("style", (true, false)),
+                ])?;
+                v = (v.0 || any, v.1 || layout);
+            }
+            set!(contain = Some(v))
         }
         "text-orientation" => set!(text_orientation = kw!(TextOrientation, c).or_else(|| c.one_of(&[("sideways-right", TextOrientation::Sideways), ("vertical-right", TextOrientation::Mixed)]))),
         "text-combine-upright" | "text-combine" => {

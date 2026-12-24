@@ -48,6 +48,12 @@ impl Turn {
         (if self.flip_x { -x } else { x }, if self.flip_y { -y } else { y })
     }
 
+    /// Czy wiersze i kolejne bloki rosną na ekranie w lewo i w górę.
+    fn back_from(self, rtl: bool) -> (bool, bool) {
+        let (x, y) = self.point((if rtl { -1.0 } else { 1.0 }, 1.0));
+        (x < 0.0, y < 0.0)
+    }
+
     /// Prostokąt po obrocie: położenie i rozmiar.
     pub fn rect(self, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
         let (a, b) = (self.point((x, y)), self.point((x + w, y + h)));
@@ -117,6 +123,13 @@ fn rotation(m: WritingMode) -> Turn {
     Turn::of(if m == WritingMode::SidewaysLr { m } else { WritingMode::VerticalRl })
 }
 
+/// Po której stronie pudełka przybywa treści, która się w nim nie mieści: czy w lewo i czy w górę.
+pub fn grows_back(s: &Style) -> (bool, bool) {
+    let m = s.writing_mode;
+    let upright = s.rare.text_orientation == TextOrientation::Upright && matches!(m, WritingMode::VerticalRl | WritingMode::VerticalLr);
+    Turn::of(m).back_from(s.rtl && !upright)
+}
+
 impl Tree {
     /// Jak wiersze pudełka przechodzą na ekran. W piśmie poziomym nic nie zmienia.
     pub fn turn(&self, id: Id) -> Turn {
@@ -124,10 +137,18 @@ impl Tree {
         if m.vertical() { rotation(m) } else { Turn::default() }
     }
 
+    /// Jak kierunek wzdłuż wiersza i w poprzek niego przechodzi na ekran w tym pudełku.
+    pub fn flow_of(&self, id: Id) -> Turn {
+        Turn::of(self.boxes[id].style.writing_mode)
+    }
+
     /// Kierunek pisma całej strony pochodzi z `<body>`, a gdy go nie ma, z `<html>`.
     pub(crate) fn principal(&self, body: impl Fn(&Box) -> bool) -> (WritingMode, bool) {
         let root = &self.boxes[self.root];
-        let source = root.children.iter().map(|&c| &self.boxes[c]).find(|b| body(b)).unwrap_or(root);
+        // Odizolowany element zachowuje swój kierunek dla siebie.
+        let open = |b: &&Box| !b.style.rare.contain.0;
+        let body = root.children.iter().map(|&c| &self.boxes[c]).find(|b| body(b));
+        let source = body.filter(open).filter(|_| open(&root)).unwrap_or(root);
         (source.style.writing_mode, source.style.rtl)
     }
 
@@ -330,11 +351,13 @@ impl Layout<'_> {
 
     /// Przygotowuje całą stronę: dzieli pudełka, zamienia osie i podaje kierunek pisma strony.
     pub(crate) fn turn_page(&mut self) -> Turn {
+        let (root, doc) = (self.tree.root, self.doc);
+        let (mode, rtl) = self.tree.principal(|b| b.node.is_some_and(|n| doc.is_html(n, "body")));
+        self.tree.flow = Turn::of(mode);
+        self.tree.back = self.tree.flow.back_from(rtl);
         if !self.tree.vertical {
             return Turn::default();
         }
-        let (root, doc) = (self.tree.root, self.doc);
-        let (mode, rtl) = self.tree.principal(|b| b.node.is_some_and(|n| doc.is_html(n, "body")));
         // Wartość z `<body>` przejmują też wiersze samego `<html>`.
         let own = self.tree.boxes[root].style.writing_mode;
         let mut inherit = self.tree.boxes[root].children.clone();
@@ -348,17 +371,19 @@ impl Layout<'_> {
         self.tree.split(root, mode);
         self.recast(root, mode, self.viewport, self.viewport);
         Rc::make_mut(&mut self.tree.boxes[root].style).rtl = rtl;
-        let turn = Turn::of(mode);
+        let turn = self.tree.flow;
         if turn.swap {
             self.space = Some(Space::filling(turn, (0.0, 0.0, self.viewport.0, self.viewport.1)));
         }
         turn
     }
 
-    /// Przygotowuje przeliczany kawałek strony, który leży w piśmie poziomym.
-    pub(crate) fn turn_part(&mut self, id: Id) {
+    /// Przygotowuje przeliczany kawałek strony, który leży w piśmie poziomym. Zwraca jego styl sprzed zamiany osi.
+    pub(crate) fn turn_part(&mut self, id: Id) -> Rc<Style> {
         self.tree.split(id, WritingMode::Horizontal);
+        let style = self.tree.boxes[id].style.clone();
         self.recast(id, WritingMode::Horizontal, self.viewport, self.viewport);
+        style
     }
 
     /// Długość wiersza w elemencie, który pisze w poprzek otoczenia i nie ma podanej wysokości: tyle, ile zajmuje treść,

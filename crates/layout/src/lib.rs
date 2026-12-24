@@ -12,7 +12,7 @@ mod turn;
 pub use inline::{Frag, Line, font_units, spec, x_at};
 pub use partial::{Change, Update, relayout, restyle};
 pub use tree::{ACCENT, Box, Edges, Id, Kind, Natural, NaturalOf, Rule, Tree, Widget};
-pub use turn::Turn;
+pub use turn::{Turn, grows_back};
 
 use rf_css::{Cascade, State};
 use rf_dom::Document;
