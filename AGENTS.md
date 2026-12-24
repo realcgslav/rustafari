@@ -1,58 +1,60 @@
 # Rustafari
 
-Przeglądarka internetowa w Rust z własnym silnikiem. Otwartość Firefoksa, jakość wyświetlania Chrome.
-Najpierw Linux, później port na Windows.
+A web browser in Rust with its own engine. The openness of Firefox, the rendering quality of Chrome.
+Linux first, a Windows port later. Made in Poland.
 
-## Priorytety (obowiązują przy każdym kroku i każdego agenta)
+## Priorities (they apply at every step and to every agent)
 
-Kolejność ma znaczenie: przy konflikcie wygrywa punkt wyższy.
+The order matters: when two conflict, the higher one wins.
 
-1. **Jakość wyświetlania stron**
-2. **Lekkość**, szczególnie zużycie RAM i czas startu
+1. **Rendering quality**
+2. **Lightness**, especially RAM use and startup time
 3. **Design**
 
-Przed każdą zmianą sprawdź ją względem tych trzech punktów. Jeśli zmiana pogarsza któryś z nich,
-powiedz o tym użytkownikowi wprost, zamiast to przemilczeć.
+Check every change against these three before you make it. If a change makes any of them worse,
+tell the user plainly instead of keeping quiet.
 
-W praktyce:
+In practice:
 
-- Jakość: wzorcem jest specyfikacja i zachowanie Chrome. Efekt sprawdzaj na wyrenderowanym obrazie,
-  a nie tylko testem jednostkowym.
-- Lekkość: RAM i czas startu mierz, nie zgaduj. Nową zależność dodawaj tylko z uzasadnieniem kosztu.
-  Rzeczy niepotrzebne do pierwszej klatki ładuj leniwie.
-- Design: interfejs przeglądarki ma być dopracowany, ale nie kosztem punktów 1 i 2.
+- Quality: the reference is the specification and what Chrome does. Check the result on a rendered image,
+  not only with a unit test.
+- Lightness: measure RAM and startup time, don't guess. Add a dependency only with a justification of its cost.
+  Load lazily whatever the first frame doesn't need.
+- Design: the browser's interface should be polished, but not at the expense of points 1 and 2.
 
-Uruchamiając subagenta, wklej mu te trzy priorytety i zasady pracy do promptu. Nie każdy typ agenta wczytuje ten plik.
+When you start a subagent, paste these three priorities and the working rules into its prompt. Not every agent type reads this file.
 
-## Zasady pracy
+## Working rules
 
-- **DRY i KISS wszędzie.** Jedno źródło prawdy, najprostsze rozwiązanie, które działa. Bez warstw i abstrakcji na zapas.
-- To poważny produkt: powstaje, bo dostępne przeglądarki są słabe. Nie robimy zabawki ani demo.
-- **Wymyślaj i testuj nieszablonowe rozwiązania.** Nie kopiuj architektury innych przeglądarek z przyzwyczajenia.
-- **Nie powtarzaj cudzych błędów.** Zanim coś zbudujesz, sprawdź, na czym potknęli się w tym miejscu inni (Chrome, Firefox, WebKit, Servo, Ladybird) i co musieli potem przepisać. Zacznij od rozwiązania, które tę pułapkę omija.
-- **Nie bój się przebudowy i zmiany paradygmatu**, gdy pomiar pokazuje lepszą drogę. Stary wariant wtedy usuń.
-- **Celem nie jest dorównać Chrome i Firefoksowi, tylko być lepszym.** Testuj, krytykuj własne rozwiązania i ulepszaj. Przewagę wykazuj porównaniem: ta sama strona, ten sam komputer, te same warunki.
-- O pomyśle decyduje pomiar. Wynik, także negatywny, dopisz do `docs/EKSPERYMENTY.md`.
+- **DRY and KISS everywhere.** One source of truth, the simplest solution that works. No layers or abstractions just in case.
+- This is a serious product: it exists because the available browsers are poor. We are not building a toy or a demo.
+- **Invent and test unconventional solutions.** Don't copy other browsers' architecture out of habit.
+- **Don't repeat other people's mistakes.** Before you build something, find out where others (Chrome, Firefox, WebKit, Servo, Ladybird) tripped at this point and what they later had to rewrite. Start from a solution that avoids the trap.
+- **Don't be afraid to rebuild or change the paradigm** when a measurement shows a better way. Then delete the old variant.
+- **The goal is not to match Chrome and Firefox but to beat them.** Test, criticise your own solutions and improve them. Prove a lead by comparison: the same page, the same computer, the same conditions.
+- Measurements decide which ideas stay. Add the result, including a negative one, to `docs/EKSPERYMENTY.md`.
 
-## Praca publiczna
+## Building in public
 
-Projekt powstaje na oczach ludzi: https://github.com/realcgslav/rustafari
+The project is built in the open: https://github.com/realcgslav/rustafari
 
-- Małe commity, gdy testy przechodzą, wypychane na bieżąco. Podpisuje je tylko tożsamość z lokalnego `git config`, bez dopisków.
-- README zawsze opisuje stan faktyczny: co działa, czego brakuje i zmierzone liczby, także słabe.
-- Agent w osobnym worktree commituje na swojej gałęzi. Scala i wypycha główna sesja.
-- Każdy worktree buduje w swoim `target/build-dir` (ustawia to `.cargo/config.toml`). W nowym worktree zacznij od `tools/zasiew.sh`: przejmie gotowe zależności z głównego katalogu.
-- Układ i testy WPT sprawdzaj na `--profile pomiar`. `--release` (LTO, kilka minut) tylko do końcowego pomiaru czasu i pamięci. Przy pracy równoległej dawaj `-j 6`.
-- Przed commitem sprawdź kod wyjścia samego `cargo`, a nie polecenia za potokiem.
+- Small commits when the tests pass, pushed as you go. They are signed only with the identity from the local `git config`, with no trailers.
+- The README always describes the actual state: what works, what is missing, and measured numbers, including the weak ones.
+- An agent in a separate worktree commits on its own branch. The main session merges and pushes.
+- Every worktree builds in its own `target/build-dir` (set by `.cargo/config.toml`). In a new worktree start with `tools/zasiew.sh`: it takes over the built dependencies from the main directory.
+- Check layout and WPT with `--profile pomiar`. Use `--release` (LTO, several minutes) only for the final time and memory measurements. When working in parallel, pass `-j 6`.
+- Before a commit, check the exit code of `cargo` itself, not of a command after a pipe.
 
-## Decyzje użytkownika
+## The user's decisions
 
-- Własne: HTML, CSS, DOM, layout, malowanie, HTTP, UI i silnik JavaScript.
-- Z crate'ów: TLS (`rustls`), okna (`winit`), dostęp do GPU (`wgpu`), fonty i shaping, dekodery obrazów.
-- Silnik JavaScript powstaje od początku, równolegle z renderowaniem.
-- Licencja: MIT OR Apache-2.0.
-- Kod ma pozostać przenośny na Windows: elementy zależne od platformy trzymaj w wydzielonych modułach.
+- Our own: HTML, CSS, DOM, layout, painting, HTTP, UI and the JavaScript engine.
+- From crates: TLS (`rustls`), windows (`winit`), GPU access (`wgpu`), fonts and shaping, image decoders.
+- The JavaScript engine is written from scratch, in parallel with rendering.
+- License: MIT OR Apache-2.0.
+- The code must stay portable to Windows: keep platform-dependent parts in separate modules.
 
-## Język
+## Language
 
-Z użytkownikiem rozmawiaj po polsku, z pełnymi znakami diakrytycznymi. Komentarze w kodzie też po polsku.
+Everything in the project is in English: code, comments, tests, documentation, commit messages and the browser's interface.
+Older comments and the experiment log are still in Polish. Translate what you touch, and don't add anything new in Polish.
+Talk to the user in Polish, with full diacritics.
