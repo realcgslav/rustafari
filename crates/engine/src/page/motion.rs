@@ -252,7 +252,7 @@ mod tests {
         const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
             p:last-child > * { border-top: 3px solid } .d:not(.a .d) { padding-right: 4px } :not(.b) > .a { margin-left: 5px } .a:not(:empty) .c { margin-top: 6px } [data-x] .b, .c[data-x='1'] { padding-bottom: 7px }
             .d:has(.a) { width: 60px } p:has(+ .b) .c { height: 8px } :is(.a, .b) :is(.c, .d) { letter-spacing: 1px } .b::before { content: attr(data-x); width: 9px } .a .d::before { content: 'x'; width: 10px } .e .a { --v: 13px } .d { min-width: var(--v, 0px) }
-            #i .a .b { max-width: 77px } .c:empty { min-height: 14px } u + p, .e > u { height: 15px } @layer m { .d { opacity: .5 } } .c > .e { opacity: inherit; width: inherit } .a.b { display: flex; font-size: 20px } .b .d { max-width: 3em }";
+            #i .a .b { max-width: 77px } .c:empty { min-height: 14px } u + p, .e > u { height: 15px } @layer m { .d { opacity: .5 } } .c > .e { opacity: inherit; width: inherit } .a.b { display: flex; font-size: 20px } .b .d { max-width: 3em } .d:dir(rtl) + .c { word-spacing: 2px }";
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         let mut p = scripted(
             &format!(
@@ -266,10 +266,12 @@ mod tests {
                      () => !n.contains(m) && !m.contains(n) && m.append(n), () => list.length > 40 && n.id != 'i' && n.localName != 'body' && n.remove(), () => n.toggleAttribute('data-x'), () => n.setAttribute('data-x', next(2)),
                      () => n.style.color = any(['', 'red']), () => n.append('t'), () => n.lastChild && n.lastChild.nodeType == 3 && n.lastChild.remove(), () => {{
                         const s = document.createElement('style'); s.textContent = '.' + any('abcde') + ' .' + c + ' {{ text-indent: ' + next(30) + 'px }} ' + any(['', '@layer m {{ .' + c + ' {{ opacity: .7 }} }}', '@layer n {{ .' + c + ' {{ opacity: .8 }} }}']);
-                        document.querySelectorAll('style').length < 9 && any([document.head, document.body]).append(s) }}][next(14)]();
+                        document.querySelectorAll('style').length < 9 && any([document.head, document.body]).append(s) }},
+                     () => n.style.transform = any(['', 'translateX(4px)']), () => n.style.position = any(['', 'absolute', 'fixed', 'relative']), () => n.style.left = any(['', '9px']), () => n.dir = any(['', 'auto', 'rtl']),
+                     () => n.append('\u{5d0}')][next(19)]();
                 }}
                 const look = () => all().map((n, i) => {{ const s = getComputedStyle(n), b = getComputedStyle(n, '::before'), r = n.getBoundingClientRect();
-                    return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }}).join('\\n');
+                    return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }}).join('\\n');
                 </script>"
             ),
             &loader,
