@@ -298,6 +298,11 @@ fn leading(lh: f32, m: &Metrics) -> (f32, f32) {
     (m.ascent + above, lh - m.ascent - above)
 }
 
+/// Whether the piece is something that stands in the line, not an edge of an element nor what left the flow.
+fn in_line(p: &Piece) -> bool {
+    matches!(p, Piece::Text { .. } | Piece::Atomic(_) | Piece::Break(_))
+}
+
 fn wraps(w: WhiteSpace) -> bool {
     !matches!(w, WhiteSpace::Nowrap | WhiteSpace::Pre)
 }
@@ -337,6 +342,7 @@ impl Layout<'_> {
         const NEVER: (bool, Gap) = (false, Gap::Closed);
         let mut ancestors = vec![allows(&self.tree.boxes[id].style)];
         let mut common = 0;
+        let mut split = false;
         let mut stack: Vec<(Id, bool)> = self.tree.boxes[id].children.iter().rev().map(|&c| (c, false)).collect();
         while let Some((c, closing)) = stack.pop() {
             let b = &self.tree.boxes[c];
@@ -362,7 +368,9 @@ impl Layout<'_> {
                     if text.len() > start {
                         noted |= b.style.rare.emphasis != Emphasis::None;
                         let (wrap, loose) = ancestors[common];
-                        events.push(Ev::Item(Item { owner: c, range: start..text.len(), wrap, loose }));
+                        events.push(Ev::Item(Item { owner: c, range: start..text.len(), wrap: wrap || split, loose }));
+                        // `<wbr>` works inside `<nobr>` too.
+                        split = text.ends_with('\u{200B}') && wraps(b.style.white_space);
                         common = ancestors.len() - 1;
                     }
                 }
@@ -382,7 +390,7 @@ impl Layout<'_> {
                     text.push('\u{FFFC}');
                     after_space = false;
                     noted |= b.kind == Kind::Ruby;
-                    events.push(Ev::Piece(Piece::Atomic(c), ancestors[common], "\u{FFFC}"));
+                    events.push(Ev::Piece(Piece::Atomic(c), (ancestors[common].0 || std::mem::take(&mut split), ancestors[common].1), "\u{FFFC}"));
                     common = ancestors.len() - 1;
                 }
             }
@@ -533,8 +541,12 @@ impl Layout<'_> {
         }
         // Możliwość złamania przed treścią elementu przenosimy przed jego otwarcie, żeby `<a>` nie został pusty.
         for i in (1..out.list.len()).rev() {
-            if out.breaks[i] > Gap::Closed && matches!(out.list[i - 1], Piece::Open(_)) {
-                out.breaks.swap(i, i - 1);
+            // A box out of the flow right behind the opening changes nothing.
+            if out.breaks[i] > Gap::Closed {
+                let to = out.list[..i].iter().rposition(|p| !matches!(p, Piece::Absolute(_))).filter(|&k| matches!(out.list[k], Piece::Open(_)));
+                if let Some(k) = to {
+                    out.breaks.swap(i, k);
+                }
             }
         }
         out
@@ -566,7 +578,7 @@ impl Layout<'_> {
                     continue;
                 }
                 ' ' | '\t' | '\n' | '\x0C' if collapses(ws) => {
-                    if std::mem::replace(after_space, true) || breaks::vanishes(out.chars().next_back(), &src[i..], style) {
+                    if std::mem::replace(after_space, true) || breaks::vanishes(out, &src[i..], style) {
                         continue;
                     }
                     out.push(' ');
@@ -574,7 +586,8 @@ impl Layout<'_> {
                 }
                 c => c,
             };
-            *after_space = false;
+            // A space at the start of a line collapses too.
+            *after_space = c == '\n' || *after_space && c == '\u{200B}';
             out.push(c);
         }
         if style.text_transform != TextTransform::NONE {
@@ -771,6 +784,14 @@ impl Layout<'_> {
         spaced
     }
 
+    /// Width of preserved spaces at the end of a piece which can't be wrapped.
+    fn blank_end(&self, list: &[Piece], i: usize) -> f32 {
+        let Some((src, from)) = self.text_of(list, i) else { return 0.0 };
+        let Piece::Text { text, .. } = &list[i] else { return 0.0 };
+        let end = (from + src.trim_end_matches(' ').len()) as u32;
+        text.glyphs().filter(|g| g.cluster >= end).map(|g| g.advance).sum()
+    }
+
     /// The part of its box's text which a piece shows, and where that part starts.
     fn text_of(&self, list: &[Piece], i: usize) -> Option<(&str, usize)> {
         let first = |p: &Piece, o: Id| if let Piece::Text { owner, text, .. } = p && *owner == o { text.ends().map(|e| e.0.min(e.1) as usize) } else { None };
@@ -778,7 +799,10 @@ impl Layout<'_> {
         let Kind::Text(src) = &self.tree.boxes[*owner].kind else { return None };
         let from = first(&list[i], *owner)?;
         let to = list.get(i + 1).and_then(|p| first(p, *owner)).filter(|&to| to > from).unwrap_or(src.len());
-        Some((src.get(from..to)?, from))
+        let text = src.get(from..to)?;
+        // The rest of the text behind a line feed belongs to other pieces.
+        let line = matches!(list.get(i + 1), Some(Piece::Break(_))).then(|| text.split('\n').next()).flatten();
+        Some((line.unwrap_or(text), from))
     }
 
     /// Places where `hyphens: auto` may divide the word around piece `i`: a piece and a position in the text of its box.
@@ -847,7 +871,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[owner];
         let Kind::Text(src) = &b.kind else { return false };
         let last = || text.glyphs().map(|g| g.cluster as usize).max().and_then(|i| src.get(i..)?.chars().next());
-        b.style.white_space == WhiteSpace::PreWrap || last().is_some_and(breaks::wide_space)
+        b.style.white_space == WhiteSpace::PreWrap || last().is_some_and(|c| breaks::wide_space(c) && c != '\u{1680}')
     }
 
     /// Kawałek tekstu, który zaczyna się w miejscu `x` wiersza, z tabulatorami sięgającymi do kolejnych kolumn.
@@ -1050,8 +1074,8 @@ impl Layout<'_> {
         let (mut first, mut paragraph) = (true, 0);
         let mut paragraph_start = true;
         let mut higher = None;
-        let (narrow, limit) = self.even(id, &pieces, floats, origin, width, height);
-        while i < pending.len() {
+        let mut even = None;
+        'lines: while i < pending.len() {
             if lead.is_some() && !lines.is_empty() {
                 self.swap_lead(id);
                 lead = None;
@@ -1090,7 +1114,7 @@ impl Layout<'_> {
             while i < pending.len() {
                 let room = |hyphen: f32| hyphen == 0.0 || x + hyphen + reserve <= right - left + 0.01;
                 if breaks[i] == Gap::Free && content {
-                    let mark = pending[line_start..i].iter().rev().find(|p| !matches!(p, Piece::Open(_) | Piece::Close(_)));
+                    let mark = pending[line_start..i].iter().rev().find(|p| in_line(p));
                     if matches!(mark, Some(Piece::Text { hyphen, .. }) if !room(*hyphen)) {
                         tight.get_or_insert(i);
                     } else {
@@ -1164,7 +1188,9 @@ impl Layout<'_> {
                         break;
                     }
                 };
-                let avail = if lines.len() >= narrow { limit.min(right - left) } else { right - left } - reserve;
+                // Floats before the text are already in place here.
+                let (narrow, limit) = *even.get_or_insert_with(|| self.even(id, &pieces, floats, origin, width, height));
+                let avail = right - left - if lines.len() >= narrow { width - limit } else { 0.0 } - reserve;
                 // Margines na błąd zaokrągleń, żeby tekst nie łamał się we własnej szerokości.
                 trailing = match pending[i] {
                     Piece::Open(_) | Piece::Close(_) => trailing,
@@ -1249,7 +1275,15 @@ impl Layout<'_> {
                         }
                     }
                     let part = spot;
-                    if !content && part.is_none() && (mark.is_none() || over > reserve) && (left > origin.0 || right < origin.0 + width) {
+                    let beside = left > origin.0 || right < origin.0 + width;
+                    if tight.is_some() && part.is_none() && mark.is_none() && beside && floats.len() == start.0
+                        && let Some(next) = floats.next_room(origin.1 + y)
+                    {
+                        // There may be room for the hyphen below the float.
+                        (i, y) = (line_start, next - origin.1);
+                        continue 'lines;
+                    }
+                    if !content && part.is_none() && (space > 0.0 || over > self.blank_end(&pending, i)) && !matches!(&pending[i], Piece::Text { owner, .. } if self.tree.boxes[*owner].style.white_space == WhiteSpace::Pre) && (mark.is_none() || over > reserve) && (left > origin.0 || right < origin.0 + width) {
                         // Obok elementów pływających nie zmieści się nawet kawałek słowa: schodzimy niżej.
                         if let Some(next) = floats.next_room(origin.1 + y) {
                             y = next - origin.1;
@@ -1301,7 +1335,7 @@ impl Layout<'_> {
             let rtl = *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false);
             let mut shown = Cow::Borrowed(&pending[line_start..end]);
             // A divided word gets a visible hyphen.
-            let tail = shown.iter().rposition(|p| !matches!(p, Piece::Open(_) | Piece::Close(_)));
+            let tail = shown.iter().rposition(in_line);
             if !forced && !broken && end < pending.len()
                 && let Some(at) = tail.filter(|&t| matches!(shown[t], Piece::Text { hyphen, .. } if hyphen > 0.0))
             {
@@ -1422,9 +1456,16 @@ impl Layout<'_> {
         const NONE: (usize, f32) = (usize::MAX, 0.0);
         let style = self.tree.boxes[id].style.clone();
         let balance = style.rare.wrap_style == WrapStyle::Balance;
-        if !(balance || style.rare.wrap_style == WrapStyle::Pretty) || !wraps(style.white_space) || floats.next_edge(origin.1).is_some() {
+        if !(balance || style.rare.wrap_style == WrapStyle::Pretty) || !wraps(style.white_space) {
             return NONE;
         }
+        // Beside floats lines differ in width. Their height is a guess.
+        let tall = style.line_height_px(self.fonts.metrics(&spec(&style)).line_height());
+        let bands: Vec<f32> = if floats.next_edge(origin.1).is_some() {
+            (0..10).map(|i| floats.wrap(origin.1 + i as f32 * tall, tall, origin.0, origin.0 + width)).map(|b| width - (b.1 - b.0)).collect()
+        } else {
+            Vec::new()
+        };
         // Przy `line-clamp` wyrównują się dopiero wiersze, które zostają, a w ostatnim trzeba zmieścić wielokropek.
         let kept = match &mut self.clamp {
             Some(c) if !c.even => {
@@ -1448,6 +1489,8 @@ impl Layout<'_> {
                     (b.w + b.margin.h(), 0.0, can)
                 }
                 Piece::Absolute(_) => (0.0, 0.0, can),
+                // Floats before the text are among `floats`.
+                Piece::Float(_) if units.iter().all(|u| u.0 == 0.0) => (0.0, 0.0, can),
                 Piece::Float(_) | Piece::Break(_) => return NONE,
             });
         }
@@ -1462,7 +1505,7 @@ impl Layout<'_> {
                 if can && i > out.last()?.0 {
                     last = Some((i, x - units[i - 1].1));
                 }
-                let avail = if out.len() > from { limit } else { width } - if Some(out.len()) == kept { reserve } else { 0.0 };
+                let avail = if out.len() > from { limit } else { width } - bands.get(out.len() - 1).copied().unwrap_or(0.0) - if Some(out.len()) == kept { reserve } else { 0.0 };
                 if x + w - space > avail + 0.01 {
                     let (at, end) = last.take()?;
                     out.last_mut()?.1 = end;
@@ -2053,8 +2096,9 @@ impl Layout<'_> {
         let to = units.iter().rposition(|u| !blank(u)).unwrap_or(0);
         let grows = |i: usize| {
             let (Some(a), Some(b)) = (units.get(i), units.get(i + 1)) else { return false };
-            let ideograph = |u: &(char, TextJustify)| u.1 == TextJustify::Auto && breaks::broad(u.0);
+            let ideograph = |u: &(char, TextJustify)| u.1 == TextJustify::Auto && rf_text::broad(u.0);
             i >= from && i < to && match (a.1, b.1) {
+                _ if (a.0, b.0) == ('\u{FFFC}', '\u{FFFC}') => false,
                 (TextJustify::None, _) => false,
                 _ if blank(a) => true,
                 (_, TextJustify::None) => false,

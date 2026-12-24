@@ -59,7 +59,7 @@ keywords! {
     Case { Keep = "none", Upper = "uppercase", Lower = "lowercase", Capital = "capitalize" }
     Hyphens { Manual = "manual", None = "none", Auto = "auto" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
-    WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
+    WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", Manual = "manual", BreakWord = "break-word" }
     EmphasisShape { Dot = "dot", Circle = "circle", DoubleCircle = "double-circle", Triangle = "triangle", Sesame = "sesame" }
     LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" }
     OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" }

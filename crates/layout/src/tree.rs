@@ -479,6 +479,14 @@ impl Builder<'_> {
             self.container(None, s, vec![label], &mut out);
         }
         if let Some(v) = self.control_text(n) {
+            // Spaces in a text area are what the user typed, so no style may collapse them.
+            let kept = match style.white_space {
+                WhiteSpace::Normal | WhiteSpace::PreLine => Some(WhiteSpace::PreWrap),
+                WhiteSpace::Nowrap => Some(WhiteSpace::Pre),
+                _ => None,
+            };
+            let kept = kept.filter(|_| self.doc.control(n) == Some(Control::TextArea)).map(|w| Rc::new(Style { white_space: w, ..(**style).clone() }));
+            let style = kept.as_ref().unwrap_or(style);
             out.push(self.text(Some(n), style, &v.0));
             if v.1 {
                 let placeholder = self.cascade.pseudo(self.doc, n, Pseudo::Placeholder, style, self.state);
@@ -526,11 +534,11 @@ impl Builder<'_> {
         let kind = d.control(n).filter(|_| !d.is_html(n, "button"))?;
         let or = |default: &str| d.attr(n, "value").unwrap_or(default).to_owned();
         let mut text = match kind {
-            Control::Submit => or("Wyślij"),
-            Control::Reset => or("Resetuj"),
+            Control::Submit => or("Submit"),
+            Control::Reset => or("Reset"),
             Control::Button => or(""),
             Control::File => match d.files(n) {
-                [] => "Nie wybrano pliku".into(),
+                [] => "No file chosen".into(),
                 [one] => one.name.clone(),
                 many => format!("{} files", many.len()),
             },

@@ -6,9 +6,11 @@ mod hyphen;
 mod limits;
 mod upright;
 mod web;
+mod words;
 mod woff;
 
 pub use hyphen::hyphenate;
+pub use words::words;
 pub use web::{Display, Source as FontSource, Tune, WebFace};
 pub use woff::decode as decode_font;
 
@@ -254,6 +256,11 @@ impl Face {
 
     fn has(&self, c: char) -> bool {
         !self.broken.get() && self.guard(|| glyph(&self.font().charmap(), c) != 0) == Some(true)
+    }
+
+    /// Whether the font draws something in place of a missing character.
+    fn boxed(&self, sys: &mut System) -> bool {
+        self.draw(|| self.scaler(&mut sys.scale, 16.0).scale_outline(0)).flatten().is_some_and(|o| o.bounds().width() > 0.0)
     }
 
     /// Czy krój złoży znak razem ze znakami, które się z nim łączą. Shaping sam zamienia `ṩ` na literę ze znakami
@@ -699,8 +706,17 @@ impl Fonts {
                         x += height;
                         return;
                     }
+                    // What isn't meant to be seen stays hidden, even if the font draws it.
+                    // The box in place of an ideograph is as wide as the ideograph.
+                    let boxed = text[at..].starts_with(broad);
+                    let mut source = text[at..start + cluster.source.end as usize].chars();
+                    let hidden = source.next().is_some_and(|c| ignorable(c) && cluster.glyphs.iter().all(|g| g.id == map.map(c))) && source.next().is_none();
                     for g in cluster.glyphs {
-                        let advance = blank.unwrap_or(g.advance);
+                        if hidden {
+                            glyphs.push(Glyph { id: u16::MAX, x, y: beside, advance: 0.0, cluster: at as u32 });
+                            continue;
+                        }
+                        let advance = blank.unwrap_or(if g.id == 0 && boxed { size } else { g.advance });
                         glyphs.push(Glyph { id: g.id, x: x + g.x, y: beside - g.y, advance, cluster: at as u32 });
                         x += advance;
                     }
@@ -862,19 +878,27 @@ fn blank(c: char, width: impl Fn(char) -> f32, em: f32) -> Option<f32> {
 /// Glif znaku. Brakujący odstęp i dywiz zastępujemy zwykłymi, jak HarfBuzz, zamiast szukać innego kroju.
 fn glyph(map: &swash::Charmap, c: char) -> u16 {
     match map.map(c) {
+        // Control characters show up as an empty box, whatever the font has for them.
+        _ if c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0C') => 0,
         0 if c == '\u{2011}' => map.map('\u{2010}'),
         0 if blank(c, |_| 0.0, 0.0).is_some() => map.map(' '),
         g => g,
     }
 }
 
-/// Znaki, które się nie rysują, np. miękki dywiz. Brak ich w foncie nie jest powodem do szukania innego.
+/// Whether the character has an East Asian width of F, W or H and isn't Hangul.
+pub fn broad(c: char) -> bool {
+    matches!(c as u32, 0x2329 | 0x232A | 0x2E80..=0x303E | 0x3041..=0x312F | 0x3190..=0x31FF | 0x3220..=0x325F | 0x3280..=0x4DBF | 0x4E00..=0xA4CF
+        | 0xF900..=0xFAFF | 0xFE10..=0xFE19 | 0xFE30..=0xFE6F | 0xFF01..=0xFF9F | 0xFFE0..=0xFFEE | 0x16FE0..=0x18DFF | 0x1B000..=0x1B2FF | 0x20000..=0x3FFFD)
+}
+
 /// Whether the letter belongs to a script whose letters join.
 pub fn cursive(c: char) -> bool {
     c >= '\u{600}' && c.script().is_joined()
 }
 
-fn ignorable(c: char) -> bool {
+/// Znaki, które się nie rysują, np. miękki dywiz. Brak ich w foncie nie jest powodem do szukania innego.
+pub fn ignorable(c: char) -> bool {
     matches!(c as u32, 0xAD | 0x34F | 0x61C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
         | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE0FFF)
 }
@@ -909,7 +933,16 @@ fn face_for(c: char, marks: &str, emoji: bool, faces: &[Candidate], used: &mut V
         // Żaden krój nie ma całości, więc ważniejsza jest litera niż znaki nad nią.
         .or_else(|| faces.iter().filter(|f| web.covers(f, c)).find_map(|f| f.face.clone().filter(|f| f.composes(c, ""))))
         .or_else(|| sys.fallback(c, spec))
-        .or_else(|| faces.iter().find_map(|f| f.face.clone().filter(|f| !f.broken.get())))?;
+        .or_else(|| {
+            // Nobody has the character, so an empty box stands for it. Some fonts leave that box blank.
+            let first = faces.iter().find_map(|f| f.face.clone().filter(|f| !f.broken.get()));
+            let private = matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..);
+            if private || ignorable(c) || matches!(c, '\t' | '\n' | '\r' | '\x0C') || first.as_ref().is_some_and(|f| f.boxed(sys)) {
+                return first;
+            }
+            let other = faces.iter().filter_map(|f| f.face.clone()).find(|f| f.boxed(sys));
+            other.or_else(|| sys.family("sans-serif", spec).filter(|f| f.boxed(sys))).or_else(|| sys.family("monospace", spec).filter(|f| f.boxed(sys))).or(first)
+        })?;
     Some(if hide { web.hide(&found, sys) } else { found })
 }
 

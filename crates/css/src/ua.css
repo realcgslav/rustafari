@@ -28,6 +28,8 @@ u, ins { text-decoration: underline }
 mark { background: yellow; color: black }
 center { text-align: -webkit-center }
 nobr { white-space: nowrap }
+wbr { white-space: normal }
+wbr::before { content: "\200B" }
 abbr[title] { text-decoration: underline dotted }
 :link { color: #0000ee; text-decoration: underline; cursor: pointer }
 :link:active { color: #ff0000 }
@@ -38,6 +40,7 @@ hr { color: gray; border: 1px inset #eee; margin: .5em auto; overflow: hidden }
 dd { margin-inline-start: 40px }
 ol, ul, menu, dir { padding-inline-start: 40px }
 [dir], bdi, output { unicode-bidi: isolate }
+textarea[dir=auto i], pre[dir=auto i] { unicode-bidi: plaintext }
 bdo, bdo[dir] { unicode-bidi: isolate-override }
 :is(ol, ul, menu, dir, dl) :is(ol, ul, menu, dir, dl) { margin-block: 0 }
 ol { list-style-type: decimal }
