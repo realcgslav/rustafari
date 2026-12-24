@@ -1,5 +1,6 @@
 //! Fonty: dobór kroju, shaping i rasteryzacja glifów.
 
+mod alternate;
 mod dirs;
 mod emoji;
 mod fallback;
@@ -29,6 +30,7 @@ use swash::{
     },
     zeno::{Format, PathData, Transform},
 };
+use alternate::Choice;
 use fallback::Orders;
 use web::{Candidate, Web};
 pub use swash::zeno::{Command, Vector};
@@ -72,6 +74,8 @@ pub struct Face {
     spent: Rc<Cell<Duration>>,
     /// Wymiary w jednostkach fontu, odczytane przy pierwszym użyciu.
     units: OnceCell<Option<swash::Metrics>>,
+    /// Features that choose one of several shapes, read when first used.
+    alternates: OnceCell<Vec<(Tag, u16)>>,
     pub id: u32,
 }
 
@@ -135,6 +139,7 @@ impl Face {
             broken: Rc::default(),
             spent: Rc::default(),
             units: OnceCell::new(),
+            alternates: OnceCell::new(),
             id: 0,
         })
     }
@@ -663,8 +668,10 @@ impl Fonts {
             let aside = spec.stance != Stance::Along && !face.upright;
             let beside = if aside { face.metrics(spec.size).map_or(0.0, |m| (m.ascent - m.descent) / 2.0) } else { 0.0 };
             let column: &[(Tag, u16)] = if face.upright { &[(tag(b"vert"), 1), (tag(b"kern"), 0)] } else { &[] };
+            let own = face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied();
             let done = face.guard(|| {
-                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(ALWAYS.iter().chain(&face.features).chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
+                let choice = own.clone().next().and_then(|_| Choice::new(face, own.clone()));
+                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(ALWAYS.into_iter().chain(own.clone()).chain(choice.iter().flat_map(Choice::done))).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
@@ -679,7 +686,7 @@ impl Fonts {
                 let mut parser = Parser::new(script, chars);
                 let mut cluster = CharCluster::new();
                 while parser.next(&mut cluster) {
-                    cluster.map(|c| glyph(&map, c));
+                    cluster.map(|c| choice.as_ref().map_or_else(|| glyph(&map, c), |k| k.glyph(glyph(&map, c))));
                     shaper.add_cluster(&cluster);
                 }
                 shaper.shape_with(|cluster| {
