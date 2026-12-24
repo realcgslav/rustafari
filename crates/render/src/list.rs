@@ -327,6 +327,10 @@ impl<'a> Builder<'a> {
 
     /// Przycinanie obowiązujące w kolumnie `port`.
     fn slice(&self, clip: u32, port: u32) -> u32 {
+        if port == NONE {
+            // Wnętrze niepodzielnego pudełka zna już przycinanie swojej kolumny.
+            return clip;
+        }
         let Some(s) = (if self.sliced.is_empty() { None } else { self.sliced.get(&clip) }) else { return clip };
         let columns = std::iter::successors(Some(port), |&p| self.tree.columns.get(p as usize).copied()).take_while(|&p| p != NONE);
         let own = columns.filter_map(|p| s.parts.iter().find(|q| q.0 == p)).next();

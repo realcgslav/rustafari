@@ -114,7 +114,7 @@ pub(crate) struct Flow {
     /// Najwyższa rzecz, której nie da się przeciąć.
     pub tallest: f32,
     /// Dolny margines elementu na całą szerokość, za którym nic jeszcze nie stoi.
-    margin: f32,
+    pub margin: f32,
     /// Skąd odliczamy rzędy o stałej wysokości.
     grid: At,
 }
@@ -254,6 +254,7 @@ impl Layout<'_> {
         let flow = self.flows.list.len();
         let outer = Outer { cx: self.flows.cx.clone(), x };
         let mut f = Flow::new(id, self.flows.strips[&id], corner, Some(outer));
+        f.last = false;
         f.start = At { y: start.y + self.under_legend(id), ..start };
         self.flows.list.push(f);
         let saved = std::mem::replace(&mut self.flows.cx, Cx::of(flow));
@@ -287,15 +288,15 @@ impl Layout<'_> {
             let height = self.flows.list[f].rows.get(r).map_or(f32::INFINITY, |r| r.h);
             if out.is_ok() && height.is_infinite() && self.flows.list[f].last {
                 // Bez ograniczenia wysokości `column-fill: auto` mieści wszystko w jednej kolumnie.
-                let flow = &mut self.flows.list[f];
-                flow.rows[r].h = flow.ports.iter().filter(|p| p.row == r).map(|p| p.end).fold(0.0, f32::max);
+                let h = self.flows.list[f].ports.iter().filter(|p| p.row == r).map(|p| p.end).fold(0.0, f32::max);
+                out = self.pass(f, mark, Trial::Try(h))?;
             } else if matches!(out, Err(Halt { why: Why::Span, .. })) || height.is_infinite() {
                 let measured = self.pass(f, mark, Trial::Measure)?;
                 let limit = self.flows.list[f].rows[r].limit;
                 let mut h = self.flows.list[f].guess(r).min(limit);
                 // Wystające elementy pozycjonowane też nie powinny tworzyć kolumn ponad liczbę.
                 let mut more = h;
-                if measured.is_ok() {
+                if !matches!(measured, Err(Halt { why: Why::Full, .. })) {
                     let _ = self.rehearse(mark.2);
                     more = self.flows.list[f].guess(r).min(limit);
                 }
@@ -303,7 +304,7 @@ impl Layout<'_> {
                     out = self.pass(f, mark, Trial::Try(h))?;
                     let known = (self.flows.list[f].ports.len(), self.flows.list[f].rows.len());
                     let fits = self.flows.list[f].ports.iter().filter(|p| p.row == r).count() <= self.flows.list[f].strip.cols;
-                    if out.is_ok() {
+                    if !matches!(out, Err(Halt { why: Why::Full, .. })) {
                         let _ = self.rehearse(mark.2);
                     }
                     let flow = &mut self.flows.list[f];
@@ -313,7 +314,7 @@ impl Layout<'_> {
                     if used <= flow.strip.cols && !flow.violated || h >= limit - EPS || flow.short.is_infinite() {
                         break;
                     }
-                    if fits && out.is_ok() && h < more - EPS {
+                    if fits && h < more - EPS {
                         h = more;
                         continue;
                     }

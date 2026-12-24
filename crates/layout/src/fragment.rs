@@ -373,13 +373,16 @@ impl Layout<'_> {
                     p.special = true;
                     continue;
                 }
+                if self.spanner(c) {
+                    (p.special, last) = (true, Some(Break::Auto));
+                    continue;
+                }
                 let (q, y) = (self.probe(c), self.tree.boxes[c].y);
                 p.reach = p.reach.max(y + q.reach);
                 p.special |= q.special;
                 if self.tree.is_float(c) {
                     continue;
                 }
-                p.special |= self.flows.spanners.contains(&c);
                 match last {
                     None => {
                         p.before = join(p.before, q.before);
@@ -505,6 +508,7 @@ impl Layout<'_> {
             return Ok((self.next_port(cur)?, true));
         }
         let room = self.room(pos);
+        // To, co ma wysokość, nie zaczyna się na samym dole kolumny.
         if need <= room + EPS || stuck {
             if !self.at_top(cur) {
                 self.offer(appeal, spot);
@@ -544,6 +548,9 @@ impl Layout<'_> {
         if p.solid || !p.special && known && p.reach <= self.room(at) + EPS {
             if let Some((appeal, spot)) = p.spot {
                 self.offer(if self.flows.cx.avoid { appeal.min(Appeal::Avoid) } else { appeal }, spot);
+            }
+            if p.solid {
+                self.escape(id, at, x, corner);
             }
             if p.solid && p.reach > self.room(at) + EPS {
                 // Niepodzielna treść wystaje poza kolumnę, a pudełka wokół niej razem z nią.
@@ -781,6 +788,9 @@ impl Layout<'_> {
                 (orig, first, last, margin) = (cy + ch, false, Break::Auto, 0.0);
                 continue;
             }
+            // Marginesy dwóch elementów na wszystkie kolumny łączą się tylko wtedy, gdy nic ich nie rozdziela.
+            let flow = self.flows.cx.flow;
+            self.flows.list[flow].margin = 0.0;
             let p = self.probe(c);
             let between = join(last, p.before);
             let mut gap = gap;
@@ -833,6 +843,28 @@ impl Layout<'_> {
         let p = self.point(flow, at);
         self.flows.pending.push(Pending { id, flow, parent: self.flows.cx.owner, corner, at, x });
         self.flows.plan.push(Entry { id, port: (flow, at.port), rel: (p.0 + x - corner.0, p.1 - corner.1), split: None });
+    }
+
+    /// Zapamiętuje elementy z wnętrza niepodzielnego pudełka, których obszar odniesienia leży poza nim.
+    fn escape(&mut self, id: Id, at: At, x: f32, corner: (f32, f32)) {
+        let holds = |s: &Style| (s.position != Position::Static || s.holds_fixed(), s.holds_fixed());
+        let mut stack = vec![(id, (0.0, 0.0), holds(&self.tree.boxes[id].style))];
+        while let Some((b, (dx, dy), (abs, fixed))) = stack.pop() {
+            for i in 0..self.tree.boxes[b].children.len() {
+                let c = self.tree.boxes[b].children[i];
+                let k = &self.tree.boxes[c];
+                let (cx, cy) = (dx + k.x, dy + k.y);
+                if !self.tree.is_out_of_flow(c) {
+                    let own = holds(&k.style);
+                    stack.push((c, (cx, cy), (abs || own.0, fixed || own.1)));
+                } else if !(if k.style.position == Position::Fixed { fixed } else { abs }) {
+                    let (flow, rel) = (self.flows.cx.flow, (k.x, k.y));
+                    let down = |y: f32| At { y: at.y + y, ..at };
+                    self.flows.pending.push(Pending { id: c, flow, parent: (down(dy), x + dx), corner: (corner.0 + dx, corner.1 + dy), at: down(cy), x: x + cx });
+                    self.flows.plan.push(Entry { id: c, port: (flow, at.port), rel, split: None });
+                }
+            }
+        }
     }
 
     /// Miejsce w ciągu `flow`, w którym leży miejsce z ciągu zagnieżdżonego.
@@ -1143,7 +1175,7 @@ impl Layout<'_> {
                     (cur, gap) = (self.advance(cur, gap)?, 0.0);
                 }
                 let room = self.room(cur) - gap;
-                let (mut before, mut after, mut head, mut least, mut want) = (Break::Auto, Break::Auto, 0.0f32, 0.0f32, f32::INFINITY);
+                let (mut before, mut after, mut head, mut least, mut want) = (Break::Auto, Break::Auto, 0.0f32, 0.0f32, 0.0f32);
                 let mut trailing = 0.0f32;
                 for &c in &band.items {
                     let (p, y) = (self.probe(c), self.tree.boxes[c].y - band.y);
@@ -1154,7 +1186,7 @@ impl Layout<'_> {
                         continue;
                     }
                     (head, least) = (head.max(y + p.head), least.max(y + p.least));
-                    want = want.min(y + p.want);
+                    want = want.max(y + p.want);
                 }
                 let Some(&lead) = band.items.first() else { continue };
                 let between = join(last, before);
