@@ -32,6 +32,13 @@ use std::{
 /// The argument that turns the program into a decoder.
 pub const ARGUMENT: &str = "--decoder";
 
+/// Becomes a decoder when the program was started as one. Has to come first in `main` of every program that shows pages.
+pub fn serve_if_asked() {
+    if std::env::args().nth(1).as_deref() == Some(ARGUMENT) {
+        serve();
+    }
+}
+
 /// The program to start and its arguments, when it isn't this one. Tests need it.
 pub static PROGRAM: OnceLock<(PathBuf, Vec<String>)> = OnceLock::new();
 
@@ -113,4 +120,18 @@ pub fn supported(codec: Codec) -> bool {
         let codecs = Decoder::start().map_or(0, |d| d.codecs);
         *KNOWN.get_or_init(|| codecs)
     }) >> wire::number(codec) & 1 == 1
+}
+
+/// The same answer without waiting. Until something has been played we assume the usual codecs are there: starting a decoder
+/// for every page that only asks what we can play would cost more than being wrong on a system without FFmpeg.
+pub fn likely(codec: Codec) -> bool {
+    match KNOWN.get() {
+        Some(_) => supported(codec),
+        None => codec != Codec::Hevc,
+    }
+}
+
+/// Whether the system turned out to have no decoder at all.
+pub fn missing() -> bool {
+    KNOWN.get() == Some(&0)
 }

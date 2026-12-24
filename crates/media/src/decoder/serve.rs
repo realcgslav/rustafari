@@ -70,7 +70,12 @@ impl Shared {
 
 /// Runs the decoder until the browser hangs up. The program calls it when started with [`super::ARGUMENT`].
 pub fn serve() -> ! {
-    _ = run();
+    // The end of the socket is how the browser says goodbye.
+    if let Err(e) = run()
+        && e.kind() != io::ErrorKind::UnexpectedEof
+    {
+        eprintln!("the decoder stops: {e}");
+    }
     std::process::exit(0)
 }
 

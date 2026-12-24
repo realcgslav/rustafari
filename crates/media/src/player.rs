@@ -129,7 +129,8 @@ struct State {
 
     /// Pictures and sound.
     lanes: [Lane; 2],
-    asks: Option<UnixStream>,
+    /// Whoever writes holds the lock for a whole message: one message inside another would be the end of the decoder.
+    asks: Option<Arc<Mutex<UnixStream>>>,
     file: Option<Arc<File>>,
     /// Whether the decoder has been sent away until it is needed.
     asleep: bool,
@@ -146,6 +147,8 @@ struct State {
     since: Option<Instant>,
     /// Whether there is enough to play on.
     primed: bool,
+    /// A still picture is being made again in another size, which is nobody's business.
+    again: bool,
     seeking: bool,
     ended: bool,
     idle: Instant,
@@ -211,10 +214,10 @@ impl State {
         if self.content.is_none() {
             return Ready::Nothing;
         }
-        if self.seeking || self.shown == 0 && self.lanes[0].on && !self.primed {
+        if !self.again && (self.seeking || self.shown == 0 && self.lanes[0].on && !self.primed) {
             return Ready::Content;
         }
-        if !self.primed {
+        if !self.again && !self.primed {
             return Ready::Now;
         }
         let now = self.position();
@@ -226,8 +229,8 @@ impl State {
 
     fn say(&mut self, a: Ask) {
         // A decoder that has gone is noticed by the thread that listens to it.
-        if let Some(to) = &mut self.asks {
-            _ = a.send(to);
+        if let Some(to) = &self.asks {
+            _ = a.send(&mut *to.lock().unwrap());
         }
     }
 
@@ -453,11 +456,11 @@ impl Core {
                 continue;
             }
             lane.inside += 1 + p.data.len() / (WAITING_BYTES / PACKETS);
-            let to = s.asks.as_ref().and_then(|a| a.try_clone().ok());
+            let to = s.asks.clone();
             drop(s);
             // Outside the lock: a busy decoder may be slow to read.
-            if let Some(mut to) = to {
-                _ = Ask::Packet { sound, time: p.time, length: p.length, data: p.data }.send(&mut to);
+            if let Some(to) = to {
+                _ = Ask::Packet { sound, time: p.time, length: p.length, data: p.data }.send(&mut *to.lock().unwrap());
             }
         }
     }
@@ -472,10 +475,11 @@ impl Core {
         let mut s = self.lock();
         s.ask_size().send(&mut to)?;
         Ask::Flush { turn: s.turn, from: s.written }.send(&mut to)?;
-        (s.asks, s.file) = (Some(to), Some(pictures));
+        let to = Arc::new(Mutex::new(to));
+        (s.asks, s.file) = (Some(to.clone()), Some(pictures));
         drop(s);
         let (from, core) = (d.asks.try_clone()?, Arc::downgrade(self));
-        std::thread::Builder::new().name("media-answers".into()).stack_size(256 << 10).spawn(move || listen(from, &core))?;
+        std::thread::Builder::new().name("media-answers".into()).stack_size(256 << 10).spawn(move || listen(from, &to, &core))?;
         Ok(())
     }
 
@@ -539,6 +543,7 @@ impl Core {
             }
             if !s.primed && !s.asleep && s.can_start() {
                 s.primed = true;
+                s.again = false;
                 s.seeking = false;
                 s.idle = Instant::now();
                 news = true;
@@ -742,7 +747,7 @@ fn turned((w, h): (u32, u32), from: Vec<u32>, quarters: u8) -> ((u32, u32), Vec<
     }
 }
 
-fn listen(from: UnixStream, core: &Weak<Core>) {
+fn listen(from: UnixStream, to: &Arc<Mutex<UnixStream>>, core: &Weak<Core>) {
     let mut from = io::BufReader::with_capacity(32 << 10, from);
     loop {
         let a = Answer::read(&mut from);
@@ -750,9 +755,9 @@ fn listen(from: UnixStream, core: &Weak<Core>) {
         match a {
             Ok(a) => core.take(a),
             Err(_) => {
-                // Sent away on purpose, or crashed.
+                // Sent away on purpose, maybe with another one at work already, or crashed.
                 let s = core.lock();
-                let expected = s.closed || s.asleep || s.asks.is_none();
+                let expected = s.closed || s.asleep || !s.asks.as_ref().is_some_and(|a| Arc::ptr_eq(a, to));
                 drop(s);
                 if !expected {
                     core.fail(Failure::Decode("the decoder stopped".into()));
@@ -871,6 +876,7 @@ impl Player {
             at: 0,
             since: None,
             primed: false,
+            again: false,
             seeking: false,
             ended: false,
             idle: Instant::now(),
@@ -927,7 +933,7 @@ impl Player {
         let mut s = self.0.lock();
         let end = s.content.as_ref().and_then(|c| c.duration).unwrap_or(Micros::MAX);
         let to = to.clamp(0, end);
-        (s.at, s.since, s.seek, s.seeking, s.ended) = (to, None, Some(to), true, false);
+        (s.at, s.since, s.seek, s.seeking, s.ended, s.again) = (to, None, Some(to), true, false, false);
         let (voice, progress) = (s.voice.clone(), s.progress.clone());
         drop(s);
         voice.iter().for_each(|v| {
@@ -966,6 +972,7 @@ impl Player {
         // A still picture is made again when it would be too small.
         if grown && s.since.is_none() && s.seek.is_none() && s.content.as_ref().is_some_and(|c| c.video) {
             s.seek = Some(s.at);
+            s.again = s.primed;
         }
         drop(s);
         self.0.moved.notify_all();
