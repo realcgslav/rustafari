@@ -506,7 +506,7 @@ impl Layout<'_> {
     }
 
     /// Obraz albo pole formularza, które może być mniejsze niż jego treść.
-    fn squeezes(&self, id: Id) -> bool {
+    pub(crate) fn squeezes(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
         b.kind == Kind::Replaced || !matches!(b.widget, Widget::None | Widget::Fieldset | Widget::Legend)
     }

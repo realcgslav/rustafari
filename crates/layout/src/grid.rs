@@ -613,7 +613,12 @@ impl Layout<'_> {
     fn known_row(&self, id: Id, plan: &Plan, p: &Placed) -> Option<f32> {
         match self.shared(id, ROW) {
             Some(shared) => (!shared.tracks.is_empty()).then(|| area(&shared.tracks, p.at[ROW]).1),
-            None => plan.fixed_rows(p),
+            None => plan.fixed_rows(p).or_else(|| {
+                // Jedyny wiersz bierze całą znaną wysokość kontenera.
+                let align = self.tree.boxes[id].style.align_content;
+                let whole = |t: &Track| matches!(t, Track::Fr(f) if *f >= 1.0) || *t == AUTO && matches!(align, Align::Normal | Align::Stretch);
+                matches!(&plan.axes[ROW].tracks[..], [t] if whole(t)).then(|| self.fixed_height(id)).flatten()
+            }),
         }
     }
 

@@ -861,7 +861,9 @@ impl Layout<'_> {
                 Some(self.replaced_size(c, Some(width), height).0)
             } else {
                 let own = if beside && self.tree.boxes[c].style.width == Size::Stretch { None } else { self.specified_width(c, width) };
-                own.or_else(|| self.width_from_ratio(c, height)).map(|w| self.clamp_width(c, w, width))
+                // Kontrolka z `width: auto` obejmuje swoją treść także jako blok.
+                let hugs = self.squeezes(c) && self.tree.boxes[c].style.width == Size::Auto;
+                own.or_else(|| self.width_from_ratio(c, height)).or_else(|| hugs.then(|| self.fit_content(c, width - margin.h()))).map(|w| self.clamp_width(c, w, width))
             };
             let least = if table && beside { self.min_content(c) } else { 0.0 };
             let need = fixed.unwrap_or_else(|| self.clamp_width(c, 0.0, width)).max(least);
