@@ -1385,7 +1385,10 @@ dependencies = [
  "rf-dom",
  "rf-html",
  "rf-js",
+ "rf-layout",
  "rf-net",
+ "rf-render",
+ "rf-text",
 ]
 
 [[package]]
