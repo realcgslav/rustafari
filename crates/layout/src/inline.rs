@@ -896,10 +896,7 @@ impl Layout<'_> {
                         i += 1;
                         forced = true;
                         // Element, który kończy się zaraz za łamaniem, nie sięga następnego wiersza.
-                        while let Some(p @ Piece::Close(_)) = pending.get(i) {
-                            x += self.side(p, width);
-                            i += 1;
-                        }
+                        i += pending[i..].iter().take_while(|p| matches!(p, Piece::Close(_))).count();
                         break;
                     }
                 };

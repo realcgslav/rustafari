@@ -10,7 +10,7 @@ use crate::{
 };
 use rf_css::{
     Style,
-    style::{Align, Clear, ContainerType, Display, FlexDirection, FlexWrap, Float, ListStyle, Position, Size, TextAlign},
+    style::{Align, Clear, ContainerType, Display, FlexDirection, FlexWrap, Float, LineHeight, ListStyle, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
 use rf_dom::{Document, FastMap};
@@ -289,6 +289,7 @@ impl Layout<'_> {
     pub(crate) fn layout(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
         let trim = std::mem::take(&mut self.trim);
         self.set_edges(id, base_w);
+        self.keep_line_height(id);
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
         let extra_v = border.v() + padding.v();
@@ -506,6 +507,19 @@ impl Layout<'_> {
         let style = b.children.first().filter(|_| matches!(b.kind, Kind::Turn(_))).map_or(&b.style, |&c| &self.tree.boxes[c].style);
         let widths = b.node.into_iter().filter(|_| !style.rare.contain.size).flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(style)));
         widths.fold(0.0, f32::max).ceil() + if b.style.native { 12.0 } else { 0.0 }
+    }
+
+    /// Wiersz pola tekstowego nie jest niższy niż `normal`, a systemowa lista rozwijana zawsze ma taki.
+    fn keep_line_height(&mut self, id: Id) {
+        let b = &self.tree.boxes[id];
+        let (field, list) = (matches!(b.widget, Widget::Field { .. }), b.widget == Widget::Select && b.style.native);
+        if !(field || list) || b.style.line_height == LineHeight::Normal {
+            return;
+        }
+        let normal = self.fonts.metrics(&spec(&b.style)).line_height();
+        if list || b.style.line_height_px(normal) < normal {
+            Rc::make_mut(&mut self.tree.boxes[id].style).line_height = LineHeight::Normal;
+        }
     }
 
     /// Szerokość i wysokość treści kontrolki. Zero znaczy, że zwykły układ policzy ją lepiej.

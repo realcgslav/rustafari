@@ -729,3 +729,10 @@ fn procent_wysokosci_w_wierszu_siatki_daje_szerokosc_kolumny() {
         &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])],
     );
 }
+
+#[test]
+fn wiersz_pola_tekstowego_nie_nizszy_niz_normal() {
+    let field = |lh: &str| format!("<input id=a style='display:block;font:16px Arial;padding:0;border:0;width:100px;line-height:{lh}'>");
+    check(&field("1"), &[("a", [0., 0., 100., 18.])]);
+    check(&field("3"), &[("a", [0., 0., 100., 48.])]);
+}
