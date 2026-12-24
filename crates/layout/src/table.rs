@@ -289,7 +289,10 @@ impl Layout<'_> {
             let s = self.tree.boxes[c.id].style.clone();
             let (min, max) = self.outer_intrinsic(c.id);
             let content = self.min_content(c.id);
-            let (min, max) = (min.max(content), max.max(content));
+            // Podana szerokość to cel, a nie minimum: ciasna tabela zwęża kolumnę do treści.
+            let least = self.border_size(c.id, &s.min_width, None, false).unwrap_or(0.0);
+            let given = matches!(&s.width, Size::Len(l) if !l.has_percent());
+            let (min, max) = (if given { content.max(least) } else { min.max(content) }, max.max(content));
             let span = &mut cols[c.col..c.col + c.cols];
             if let Size::Len(l) = &s.width {
                 if l.has_percent() {

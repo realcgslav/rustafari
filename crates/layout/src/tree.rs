@@ -286,7 +286,7 @@ impl Tree {
         !self.is_inline_level(id) && !self.is_float(id) && !self.is_out_of_flow(id)
     }
 
-    fn is_blank_text(&self, id: Id) -> bool {
+    pub(crate) fn is_blank_text(&self, id: Id) -> bool {
         let b = &self.boxes[id];
         matches!(&b.kind, Kind::Text(t) if collapses(b.style.white_space) && t.chars().all(|c| c.is_ascii_whitespace()))
     }

@@ -72,7 +72,7 @@ impl Layout<'_> {
             let end = l.y + l.h - less;
             self.tree.boxes[id].lines.last_mut().unwrap().h -= less;
             // `<br>`, który omija elementy pływające, trzyma dół treści.
-            let floor = if self.cleared.0 == id { self.cleared.1 } else { f32::MIN };
+            let floor = if self.broken.0 == id { self.broken.1 } else { f32::MIN };
             return end + less - end.max(floor).min(end + less);
         }
         let flow = b.children.iter().rev().copied().filter(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped);

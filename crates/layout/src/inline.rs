@@ -1056,7 +1056,7 @@ impl Layout<'_> {
                 let below = floats.clear(cleared) - origin.1;
                 if below > y {
                     y = below;
-                    self.cleared = (id, below);
+                    self.broken = (id, below);
                 }
             }
             first = false;
@@ -1316,7 +1316,8 @@ impl Layout<'_> {
             Piece::Atomic(_) => true,
             Piece::Open(b) | Piece::Close(b) => {
                 let e = self.edges(*b, width);
-                e.0.h() + e.1.h() + e.2.h() > 0.0
+                let side = |e: &Edges| if matches!(p, Piece::Open(_)) { e.left } else { e.right };
+                [e.0, e.1, e.2].iter().any(|e| side(e) != 0.0)
             }
             _ => false,
         });

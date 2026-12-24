@@ -47,18 +47,22 @@ impl Layout<'_> {
             return Default::default();
         }
         let s = &b.style;
+        // Wiersze i kolumny tabeli nie mają własnych krawędzi, a komórka marginesu. Wyjątkiem są krawędzie scalone.
+        let part = matches!(b.kind, Kind::Row | Kind::RowGroup | Kind::Column { .. });
         let border = if b.merged {
             self.merged[&id]
+        } else if part {
+            Edges::default()
         } else {
             Edges { top: s.border_top_width, right: s.border_right_width, bottom: s.border_bottom_width, left: s.border_left_width }
         };
         // Tabela ze scalonymi krawędziami nie ma dopełnienia.
-        let merged = b.kind == Kind::Table && s.border_collapse;
+        let merged = b.kind == Kind::Table && s.border_collapse || part;
         let p = |l: &Len| if merged { 0.0 } else { l.resolve(base).max(0.0) };
         let padding = Edges { top: p(&s.padding_top), right: p(&s.padding_right), bottom: p(&s.padding_bottom), left: p(&s.padding_left) };
         let m = |l: &Size| if let Size::Len(l) = l { l.resolve(base) } else { 0.0 };
         let margin = Edges { top: m(&s.margin_top), right: m(&s.margin_right), bottom: m(&s.margin_bottom), left: m(&s.margin_left) };
-        (border, padding, if matches!(self.tree.boxes[id].kind, Kind::Row | Kind::RowGroup | Kind::Column { .. }) { Edges::default() } else { margin })
+        (border, padding, if part || matches!(b.kind, Kind::Cell { .. }) { Edges::default() } else { margin })
     }
 
     pub(crate) fn set_edges(&mut self, id: Id, base: f32) {

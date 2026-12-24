@@ -69,7 +69,16 @@ pub struct Layout<'a> {
     /// Czy pierwszy wiersz następnego pudełka ma stracić odstęp nad tekstem (`text-box-trim`).
     pub(crate) trim: bool,
     /// Pudełko z wierszami, w którym `<br>` ominął elementy pływające, i dokąd sięgnął.
-    pub(crate) cleared: (Id, f32),
+    pub(crate) broken: (Id, f32),
+    /// Pudełka odsunięte przez `clear` pod element pływający: ich marginesy nie łączą się z tym, co wyżej.
+    cleared: HashSet<Id>,
+    /// Pierwsze pudełka, które nie zmieściły się obok elementu pływającego albo zeszły pod niego przez `clear`.
+    /// Ich górny margines nie należy do rodzica. Wiadomo to dopiero po ułożeniu, więc rodzic układa się wtedy jeszcze raz.
+    apart: HashSet<Id>,
+    /// Czy od ostatniego sprawdzenia przybyło czegoś w `apart`.
+    parted: bool,
+    /// Pudełka, których wysokość nie wynika z treści, więc dolne marginesy dzieci zostają w środku.
+    closed: HashSet<Id>,
     /// `line-clamp` kontekstu, którego treść właśnie powstaje.
     pub(crate) clamp: Option<crate::clamp::Clamp>,
 }
@@ -90,7 +99,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, cleared: (Id::MAX, 0.0), clamp: None }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
     }
 }
 
@@ -112,15 +121,26 @@ pub struct Floats {
 }
 
 impl Floats {
+    /// Miejsce dla pudełka, które nie może zachodzić na elementy pływające. Te bez szerokości nie zawadzają.
+    /// Prawy brzeg leży przed lewym, gdy marginesy nie mieszczą się obok elementu pływającego.
+    fn room(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
+        self.free(|f| f.right > f.left, y, h, left, right)
+    }
+
     /// Wolny pas między elementami pływającymi na wysokości `y..y + h`.
-    pub fn band(&self, y: f32, h: f32, mut left: f32, mut right: f32) -> (f32, f32) {
-        for f in self.list.iter().filter(|f| f.top < y + h.max(0.01) && f.bottom > y) {
+    pub fn band(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
+        let (left, right) = self.free(|_| true, y, h, left, right);
+        (left, right.max(left))
+    }
+
+    fn free(&self, counts: impl Fn(&FloatRect) -> bool, y: f32, h: f32, mut left: f32, mut right: f32) -> (f32, f32) {
+        for f in self.list.iter().filter(|f| counts(f) && f.top < y + h.max(0.01) && f.bottom > y) {
             match f.side {
                 Float::Left => left = left.max(f.right),
                 _ => right = right.min(f.left),
             }
         }
-        (left, right.max(left))
+        (left, right)
     }
 
     /// Wolny pas dla wiersza, który może wejść na elementy pływające z `shape-outside`.
@@ -187,7 +207,7 @@ impl Floats {
 }
 
 /// Łączące się marginesy: największy dodatni i najmniejszy ujemny.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 struct Strut {
     pos: f32,
     neg: f32,
@@ -270,6 +290,7 @@ impl Layout<'_> {
             let least = self.min_content(inner) + extra_v;
             h = Some(tall.max(self.clamp_height(id, least, base_h)));
         }
+        let fixed = h.is_some();
         // Pudełko, które tylko grupuje treść, nie jest dla niej punktem odniesienia.
         let inner_h = if self.see_through(id) && h.is_none() { base_h } else { h.map(|h| (h - extra_v).max(0.0)) };
         let vague = self.heights.vague.take() == Some(id) && matches!(kind, Kind::Lines | Kind::Block) && !self.is_columns(id);
@@ -362,7 +383,8 @@ impl Layout<'_> {
         let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela. Tu liczą się od niej procenty.
         let cell = matches!(kind, Kind::Cell { .. });
-        let mut h = h.map(|h| if self.turned_table(id) { h.max(auto) } else { h });
+        // Tabela zawsze mieści swoje wiersze.
+        let mut h = h.map(|h| if kind == Kind::Table || self.turned_table(id) { h.max(auto) } else { h });
         // Wysokość z proporcji nie może być mniejsza niż treść, chyba że autor na to pozwoli.
         if grows && h.is_some_and(|h| auto > h + 0.01) {
             let tall = self.clamp_height(id, auto, base_h);
@@ -377,6 +399,12 @@ impl Layout<'_> {
             Some(h) => h,
             None => self.limit_height(id, auto, base_h, Some(auto)),
         };
+        // Margines ostatniego dziecka wychodzi z pudełka tylko wtedy, gdy o wysokości zdecydowała treść.
+        if fixed || (h - auto).abs() > 0.01 {
+            self.closed.insert(id);
+        } else {
+            self.closed.remove(&id);
+        }
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
         let align = self.tree.boxes[id].style.align_content;
@@ -569,41 +597,97 @@ impl Layout<'_> {
         out
     }
 
-    /// Margines górny pudełka połączony z marginesem pierwszego dziecka.
-    fn top_strut(&self, id: Id, base: f32) -> Strut {
+    /// Marginesy, które łączą się z górnym marginesem pudełka, i czy pudełko jest puste, czyli przepuszcza je dalej w dół.
+    /// Własnego dolnego marginesu pustego pudełka tu nie ma.
+    fn top_strut(&self, id: Id, base: f32) -> (Strut, bool) {
         let (border, padding, margin) = self.edges(id, base);
-        let own = Strut::of(margin.top);
-        if border.top + padding.top > 0.0 || self.isolates(id) || self.tree.boxes[id].kind != Kind::Block {
-            return own;
+        let mut strut = Strut::of(margin.top);
+        let b = &self.tree.boxes[id];
+        if border.top + padding.top > 0.0 || self.isolates(id) {
+            return (strut, false);
         }
-        let spanner = |c: Id| self.spanner(c) && !self.tree.boxes[id].style.anchors_fixed();
-        match self.first_in_flow(id) {
-            Some(c) if self.tree.boxes[c].style.clear == Clear::None && !spanner(c) => own.join(self.top_strut(c, base)),
-            _ => own,
+        let spanner = |c: Id| self.spanner(c) && !b.style.anchors_fixed();
+        for &c in b.children.iter().filter(|_| b.kind == Kind::Block) {
+            if self.tree.is_out_of_flow(c) || self.tree.is_float(c) {
+                continue;
+            }
+            if self.apart.contains(&c) || spanner(c) {
+                return (strut, false);
+            }
+            let (inner, empty) = self.top_strut(c, base);
+            strut = strut.join(inner);
+            if !empty {
+                return (strut, false);
+            }
+            strut = strut.join(Strut::of(self.edges(c, base).2.bottom));
         }
+        let flat = |s: &Size| matches!(s, Size::Auto) || *s == Size::Len(rf_css::Len::ZERO);
+        let empty = border.bottom + padding.bottom == 0.0 && b.marker.is_none() && flat(&b.style.height) && flat(&b.style.min_height);
+        (strut, empty && b.style.aspect_ratio.is_none() && (b.kind == Kind::Block || self.hollow(id)))
+    }
+
+    /// Czy treść śródliniowa nie utworzy żadnego wiersza.
+    fn hollow(&self, id: Id) -> bool {
+        self.tree.boxes[id].children.iter().all(|&c| {
+            let b = &self.tree.boxes[c];
+            self.tree.is_out_of_flow(c)
+                || self.tree.is_float(c)
+                || match &b.kind {
+                    Kind::Text(t) => t.is_empty() || self.tree.is_blank_text(c),
+                    Kind::Inline => {
+                        let e = self.edges(c, 0.0);
+                        [e.0, e.1, e.2].iter().all(|e| e.left == 0.0 && e.right == 0.0) && self.hollow(c)
+                    }
+                    _ => false,
+                }
+        })
     }
 
     /// Margines nad pudełkiem, które zaczyna nową kolumnę, i pod ostatnim pudełkiem kontenera.
     pub(crate) fn margin_above(&self, id: Id, base: f32) -> f32 {
-        self.top_strut(id, base).value()
+        self.top_strut(id, base).0.value()
     }
 
     pub(crate) fn margin_below(&self, id: Id) -> f32 {
         self.bottom_strut(id).value()
     }
 
-    fn first_in_flow(&self, id: Id) -> Option<Id> {
-        self.tree.boxes[id].children.iter().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c))
+    /// Czy ułożone pudełko jest puste, więc jego marginesy łączą się ze sobą i z sąsiadami.
+    fn flat(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        b.h == 0.0 && !self.isolates(id) && b.lines.is_empty()
     }
 
+    /// Pierwsze pudełko `id` ma mieć margines osobny od marginesu rodzica.
+    fn part(&mut self, id: Id) {
+        self.parted |= self.apart.insert(id);
+    }
+
+    /// Marginesy, które łączą się z dolnym marginesem ułożonego pudełka.
     fn bottom_strut(&self, id: Id) -> Strut {
         let b = &self.tree.boxes[id];
-        let own = Strut::of(b.margin.bottom);
-        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || b.style.height != Size::Auto {
-            return own;
+        let mut strut = Strut::of(b.margin.bottom);
+        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || self.closed.contains(&id) {
+            return strut;
         }
-        let last = b.children.iter().rev().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped);
-        last.filter(|&c| !self.spanner(c) || b.style.anchors_fixed()).map_or(own, |c| own.join(self.bottom_strut(c)))
+        for &c in b.children.iter().rev() {
+            if self.tree.is_out_of_flow(c) || self.tree.is_float(c) || self.tree.boxes[c].clamped {
+                continue;
+            }
+            if self.spanner(c) && !b.style.anchors_fixed() {
+                break;
+            }
+            let empty = self.flat(c);
+            if empty && self.cleared.contains(&c) {
+                return Strut::of(b.margin.bottom);
+            }
+            strut = strut.join(self.bottom_strut(c));
+            if !empty {
+                break;
+            }
+            strut = strut.join(Strut::of(self.tree.boxes[c].margin.top));
+        }
+        strut
     }
 
     /// Układa dzieci blokowe jedno pod drugim. Zwraca wysokość treści.
@@ -639,6 +723,8 @@ impl Layout<'_> {
         let mut follows = false;
         // Stan sprzed ukrytych pudełek: liczymy dalej tylko ich położenie.
         let mut kept = None;
+        // Puste pudełko odsunięte przez `clear` trzyma marginesy pod sobą wewnątrz rodzica.
+        let mut held = false;
         for (i, c) in children.into_iter().enumerate() {
             if legend == Some(c) {
                 continue;
@@ -676,13 +762,7 @@ impl Layout<'_> {
                 continue;
             }
             self.set_edges(c, width);
-            let strut = pending.join(self.top_strut(c, width));
-            let mut top = y + if first && top_collapses { 0.0 } else { strut.value() };
-            let natural = top;
             let clear = floats.clear(self.tree.boxes[c].style.clear) - origin.1;
-            let cleared = clear > top;
-            top = top.max(clear);
-
             let auto = auto_margins(&self.tree.boxes[c].style);
             let margin = self.tree.boxes[c].margin;
             let isolated = self.isolates(c);
@@ -695,71 +775,125 @@ impl Layout<'_> {
             } else {
                 self.specified_width(c, width).or_else(|| self.width_from_ratio(c, height)).map(|w| self.clamp_width(c, w, width))
             };
-            let (mut left, mut avail) = (0.0, width);
-            if isolated && !floats.list.is_empty() {
-                // Pudełko z własnym kontekstem nie zachodzi na elementy pływające, tylko staje obok nich.
-                // Tabelę treść może rozepchnąć ponad podaną szerokość.
-                let least = if table { self.min_content(c) } else { 0.0 };
-                let need = fixed.unwrap_or_else(|| self.clamp_width(c, 0.0, width)).max(least);
-                loop {
-                    let (l, r) = floats.band(origin.1 + top, 1.0, origin.0, origin.0 + width);
+            // Marginesy pudełka mogą zachodzić na element pływający, a ono samo nie. Tabelę treść może rozepchnąć ponad podaną szerokość.
+            let beside = isolated && !floats.list.is_empty();
+            let least = if table && beside { self.min_content(c) } else { 0.0 };
+            let need = fixed.unwrap_or_else(|| self.clamp_width(c, 0.0, width)).max(least);
+            // Ujemny margines to najmniejsza szerokość pudełka z `width: auto`, a miejsce na nią liczy się w samym rodzicu.
+            let pulled = if fixed.is_none() { -margin.h() } else { 0.0 };
+            let sides = (origin.0 + margin.left, origin.0 + width - margin.right);
+            let mark = floats.len();
+            // Ustalenia z poprzedniego układu, np. przy innej szerokości, już nie obowiązują.
+            let known = if first && top_collapses { None } else { Some(std::mem::take(&mut self.apart)) };
+            let mut strut = pending.join(self.top_strut(c, width).0);
+            // Miejsce i wysokość, na której musi się zmieścić, ustalone w poprzedniej próbie.
+            let (mut from, mut tall) = (f32::NEG_INFINITY, 1.0f32);
+            let (top, joined) = loop {
+                if first && top_collapses && clear > y {
+                    self.part(c);
+                }
+                let joined = first && top_collapses && !self.apart.contains(&c);
+                // Margines albo odsunął już rodzica, albo przepadł, bo pudełko ma leżeć zaraz pod elementem pływającym.
+                let natural = y + if first && top_collapses { 0.0 } else { strut.value() };
+                if clear > natural {
+                    self.cleared.insert(c);
+                } else {
+                    self.cleared.remove(&c);
+                }
+                let mut top = natural.max(clear).max(from);
+                let (mut left, mut avail) = (margin.left, width - margin.h());
+                while beside {
+                    let (mut l, mut r) = floats.room(origin.1 + top, tall, sides.0, sides.1);
+                    if fixed.is_some() && need > r - l {
+                        // Margines po stronie końca wiersza może się nie zmieścić.
+                        let wide = if rtl { (sides.0.min(origin.0), sides.1) } else { (sides.0, sides.1.max(origin.0 + width)) };
+                        (l, r) = floats.room(origin.1 + top, tall, wide.0, wide.1);
+                    }
                     (left, avail) = (l - origin.0, r - l);
-                    if need + margin.h() <= avail + 0.01 || avail >= width {
+                    let inner = l.max(origin.0)..r.min(origin.0 + width);
+                    let fits = need <= avail + 0.01 && (pulled <= 0.0 || pulled <= inner.end - inner.start + 0.01);
+                    if fits || avail >= width - margin.h() {
                         break;
                     }
-                    match floats.next_edge(origin.1 + top) {
-                        Some(e) => top = e - origin.1,
-                        None => break,
+                    let Some(e) = floats.next_edge(origin.1 + top) else { break };
+                    (top, tall) = (e - origin.1, 1.0);
+                }
+                if joined && top > natural {
+                    self.part(c);
+                    continue;
+                }
+                if self.flows.inside && top > natural {
+                    self.flows.pushed.insert(c, off_y + natural);
+                }
+                let w = fixed.unwrap_or_else(|| {
+                    let w = if table { self.fit_content(c, avail) } else { avail.max(0.0) };
+                    self.clamp_width(c, w, width)
+                });
+                let free = avail - w;
+                let x = left
+                    + match (auto[3], auto[1]) {
+                        (true, true) => free.max(0.0) / 2.0,
+                        (true, false) => free.max(0.0),
+                        (false, false) if center && free > 0.0 => free / 2.0,
+                        (false, false) if rtl => free,
+                        _ => 0.0,
+                    };
+                self.flows.room = room + top - y;
+                let lines = self.clamp.as_ref().map_or(0, |c| c.lines);
+                self.trim = trim;
+                let outside = std::mem::take(&mut self.parted);
+                self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
+                let inside = std::mem::replace(&mut self.parted, outside);
+                if joined {
+                    self.parted |= inside;
+                } else if inside {
+                    let less = pending.join(self.top_strut(c, width).0);
+                    if less != strut {
+                        strut = less;
+                        floats.truncate(mark);
+                        continue;
                     }
                 }
-            }
-            if self.flows.inside && top > natural {
-                self.flows.pushed.insert(c, off_y + natural);
-            }
-            let w = fixed.unwrap_or_else(|| {
-                let room = avail - margin.h();
-                let w = if table { self.fit_content(c, room) } else { room };
-                self.clamp_width(c, w, width)
-            });
-            let free = avail - w - margin.h();
-            let x = left
-                + match (auto[3], auto[1]) {
-                    (true, true) => free.max(0.0) / 2.0,
-                    (true, false) => free.max(0.0),
-                    (false, false) if center && free > 0.0 => margin.left + free / 2.0,
-                    (false, false) if rtl => margin.left + free,
-                    _ => margin.left,
-                };
-            self.flows.room = room + top - y;
-            let lines = self.clamp.as_ref().map_or(0, |c| c.lines);
-            self.trim = trim;
-            self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
-            if let Some(l) = &mut self.clamp {
-                l.after &= !isolated && l.lines > lines;
-                follows = true;
+                let b = &mut self.tree.boxes[c];
+                (b.x, b.y) = (off_x + x, off_y + top);
+                if beside && b.h > tall {
+                    // Niżej może być ciaśniej: pudełko musi się zmieścić na całej swojej wysokości.
+                    let (l, r) = floats.room(origin.1 + top, b.h, sides.0, sides.1);
+                    if r - l < avail - 0.01 && (fixed.is_none() || need > r - l) {
+                        (from, tall) = (top, b.h);
+                        continue;
+                    }
+                }
+                if let Some(l) = &mut self.clamp {
+                    l.after &= !isolated && l.lines > lines;
+                    follows = true;
+                }
+                break (top, joined);
+            };
+            if let Some(known) = known {
+                self.apart = known;
             }
             let bottom = self.bottom_strut(c);
-            let b = &mut self.tree.boxes[c];
-            (b.x, b.y) = (off_x + x, off_y + top);
-            let empty = b.h == 0.0 && !isolated && b.lines.is_empty() && !cleared;
-            if empty {
-                // Puste pudełko: jego marginesy łączą się ze sobą i z sąsiadami.
-                trim &= b.node.is_none();
-                pending = strut.join(bottom);
-                if !(first && top_collapses) {
-                    first = false;
+            if self.flat(c) {
+                trim &= self.tree.boxes[c].node.is_none();
+                held |= self.cleared.contains(&c);
+                if held {
+                    y = top - strut.value();
                 }
+                first &= joined && !held;
+                pending = strut.join(bottom);
                 continue;
             }
             trim = false;
-            y = top + b.h;
+            held = false;
+            y = top + self.tree.boxes[c].h;
             pending = bottom;
             room = self.flows.room;
             first = false;
         }
         (y, pending, first, room) = kept.unwrap_or((y, pending, first, room));
         let b = &self.tree.boxes[id];
-        let bottom_collapses = b.border.bottom + b.padding.bottom == 0.0 && !self.isolates(id) && b.kind == Kind::Block && b.style.height == Size::Auto;
+        let bottom_collapses = !held && b.border.bottom + b.padding.bottom == 0.0 && !self.isolates(id) && b.kind == Kind::Block;
         let gap = if bottom_collapses || first && top_collapses { 0.0 } else { pending.value() };
         self.flows.room = room + gap;
         if gap == 0.0 { y } else { (y + gap).max(0.0) }
@@ -787,7 +921,9 @@ impl Layout<'_> {
         let mut y = top.max(floats.clear(b.style.clear)).max(floats.list.iter().map(|f| f.top).fold(f32::MIN, f32::max));
         let (left, right) = loop {
             let band = floats.band(y, h, origin.0, origin.0 + width);
-            if w <= band.1 - band.0 + 0.01 {
+            // Za szeroki dla całego rodzica trafia obok, o ile po tej stronie nic mu nie zabiera miejsca.
+            let clear = |out: (f32, f32)| if side == Float::Left { band.0 == origin.0 && band.0 + w <= out.1 } else { band.1 == origin.0 + width && band.1 - w >= out.0 };
+            if w <= band.1 - band.0 + 0.01 || clear(floats.band(y, h, f32::NEG_INFINITY, f32::INFINITY)) {
                 break band;
             }
             match floats.next_edge(y) {
