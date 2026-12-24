@@ -1,7 +1,7 @@
 use rf_css::{
     Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
     sheet::{media, supports},
-    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Repeat, Size, Track},
+    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, Repeat, Size, Track},
 };
 use rf_dom::{Document, NodeId};
 use std::{cell::RefCell, rc::Rc};
@@ -116,6 +116,23 @@ fn zmienne() {
     assert_eq!(px(&style(h, "p{--s:4px;margin:calc(var(--s)*2) var(--s)}").margin_top), 8.0);
 }
 
+/// Zmienne leżą w warstwach, a co kilka poziomów zestaw powstaje od nowa.
+#[test]
+fn zmienne_w_glebokim_drzewie() {
+    let depth = 40;
+    let html = format!("{}<p id=t>", (0..depth).map(|i| format!("<div class=d{i}>")).collect::<String>());
+    let rules: String = (0..depth).map(|i| format!(".d{i}{{--v{i}:{i}px;--last:{i}px}}")).collect();
+    let css = format!(":root{{--a:7px;--b:9px}}.d3{{--b:initial}}{rules}");
+    for (value, expected) in [("var(--a)", 7.0), ("var(--b,1px)", 1.0), ("var(--v0)", 0.0), ("var(--v17)", 17.0), ("var(--last)", 39.0)] {
+        assert_eq!(px(&style(&html, &format!("{css}p{{margin-top:{value}}}")).margin_top), expected, "{value}");
+    }
+    // Ta sama wartość co u rodzica nie tworzy nowego zestawu.
+    let (style, mut c, doc, t) = style_in("<div><p id=t>", &["*{--a:1px;--b:var(--a)}"]);
+    let parent = c.style(&doc, doc.parent(t).unwrap(), None, &State::default());
+    assert_eq!(*style.vars, *parent.vars);
+    assert!(Rc::ptr_eq(&c.style(&doc, t, Some(&parent), &State::default()).vars, &parent.vars));
+}
+
 #[test]
 fn jednostki_i_dziedziczenie() {
     let s = style("<div><p id=t>", "html{font-size:10px} div{font-size:2em;line-height:1.5em} p{font-size:50%;width:2em;height:3rem;margin:1em 10%}");
@@ -128,6 +145,20 @@ fn jednostki_i_dziedziczenie() {
     assert_eq!(style("<code id=t>", "code{font-family:X,monospace}").font_size, 16.0);
     let s = style("<div><p id=t>", "div{border:1px solid red;color:red} p{border:inherit;all:unset}");
     assert_eq!((s.border_top_width, s.color, s.display), (0.0, RED, Display::Inline));
+}
+
+#[test]
+fn siatka() {
+    let s = style("<p id=t>", "p{grid:subgrid [a b] [] repeat(auto-fill,[c]) / auto-flow dense 10px;grid-row:x 2/span y;display:inline grid-lanes}");
+    assert!(s.grid_rows.subgrid && s.grid_rows.parts.len() == 3 && s.grid_flow == (true, true) && s.grid_auto_columns.is_some());
+    assert_eq!((&s.grid_row_start, &s.grid_row_end), (&GridLine::Named("x".into(), Some(2)), &GridLine::Span(1, Some("y".into()))));
+    assert_eq!(s.display, Display::InlineGridLanes);
+    // Nierówne wiersze i obszary, które nie są prostokątami, unieważniają deklarację.
+    for bad in ["'a b' 'a'", "'a b' 'b a'", "'a b a'", "''"] {
+        assert!(style("<p id=t>", &format!("p{{grid-template-areas:{bad}}}")).grid_areas.is_none(), "{bad}");
+    }
+    let s = style("<p id=t>", "p{grid-lanes:row fill-reverse 'a ..b' 10px 1fr}");
+    assert_eq!((s.grid_rows.parts.len(), s.grid_areas.as_ref().unwrap().len(), s.grid_lanes.fill_reverse), (2, 3, true));
 }
 
 #[test]
@@ -145,9 +176,10 @@ fn skroty() {
     assert_eq!(s.rare.bg_image.as_deref().unwrap()[0], Image::Url("a.png".into()));
 
     let s = style("<p id=t>", "p{grid-template-columns:[a] 1fr repeat(2,minmax(10px,2fr)) [b];grid-area:2/span 3;place-items:center end}");
-    assert_eq!(s.grid_columns.list.len(), 3);
-    assert_eq!(s.grid_columns.list[0], Track::Fr(1.0));
-    assert_eq!((&s.grid_row_start, &s.grid_column_start, &s.grid_row_end), (&GridLine::Line(2), &GridLine::Span(3), &GridLine::Auto));
+    let parts = &s.grid_columns.parts;
+    assert_eq!(parts.iter().filter(|p| matches!(p, Part::Track(_))).count(), 3);
+    assert_eq!(parts[..2], [Part::Names(vec!["a".into()]), Part::Track(Track::Fr(1.0))]);
+    assert_eq!((&s.grid_row_start, &s.grid_column_start, &s.grid_row_end), (&GridLine::Line(2), &GridLine::Span(3, None), &GridLine::Auto));
     assert_eq!((s.align_items, s.justify_items), (Align::Center, Align::End));
 
     let s = style("<p id=t>", "p{background:linear-gradient(to right,red 10%,rgb(0 0 0/.5) 50% 60%)} p{outline:thin dotted}");
@@ -351,6 +383,15 @@ fn kolejnosc_wartosci_zaleznych() {
 
 #[test]
 fn gradienty() {
+    let stops = |v: &str| {
+        let s = style("<p id=t>", &format!("p{{color:#f00;background:linear-gradient({v})}}"));
+        let Some([Image::Gradient(g)]) = s.rare.bg_image.as_deref() else { panic!("{v}") };
+        g.stops.iter().map(|s| s.0).collect::<Vec<_>>()
+    };
+    assert_eq!(stops("currentcolor,#00f")[0], Some(Paint::Current));
+    // Pełne koło barw, także między takimi samymi kolorami.
+    let wheel = stops("in hsl longer hue,red,red");
+    assert_eq!((wheel.len(), wheel[24]), (73, Some(Paint::Color(Color { r: 0, g: 255, b: 0, a: 255 }))));
     let stops = |css: &str| {
         let s = style("<p id=t>", &format!("p {{ background-image: {css} }}"));
         match s.rare.bg_image.as_ref().map(|l| &l[0]) {
@@ -591,4 +632,21 @@ fn znaczniki_list() {
     let s = style("<ul><li id=t>x", "ul { list-style: '→ ' inside } li { color: red }");
     assert_eq!((s.rare.list_text.as_deref(), s.list_inside), (Some("→ "), true));
     assert_eq!(style("<ul><li id=t>x", "ul { list-style: '→ ' } li { list-style-type: square }").rare.list_text, None);
+}
+
+#[test]
+fn pozycje() {
+    let of = |v: &str| style("<p id=t>", &format!("p{{object-position:1px 2px;object-position:{v}}}")).object_position.clone();
+    let (px, pct) = (Len::px, Len::pct);
+    assert_eq!(of("top left"), (pct(0.0), pct(0.0)));
+    assert_eq!(of("center left"), (pct(0.0), pct(0.5)));
+    assert_eq!(of("bottom"), (pct(0.5), pct(1.0)));
+    assert_eq!(of("5px"), (px(5.0), pct(0.5)));
+    assert_eq!(of("top 4px left 3px"), (px(3.0), px(4.0)));
+    // Druga oś dwa razy, zła kolejność albo za dużo członów unieważnia deklarację.
+    for bad in ["top 10px", "10px left", "top top", "left right", "1px 2px 3px"] {
+        assert_eq!(of(bad), (px(1.0), px(2.0)), "{bad}");
+    }
+    // Trzeci człon punktu odniesienia to głębokość.
+    assert_eq!(style("<p id=t>", "p{transform-origin:10px 20px 5px}").transform_origin, Some((px(10.0), px(20.0))));
 }

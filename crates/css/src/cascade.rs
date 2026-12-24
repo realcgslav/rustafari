@@ -8,7 +8,7 @@ use crate::{
     picture,
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
-    style::{self, BorderStyle, Clear, ContainerType, Context, Display, Float, LineHeight, Overflow, Position, Step, Style, Vars},
+    style::{self, BorderStyle, Clear, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -198,7 +198,7 @@ impl Cascade {
             measure: None,
             top: Rc::default(),
             shared: FastMap::default(),
-            root: Rc::new(Style { vars: Rc::new(initial), ..Style::default() }),
+            root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
         };
         c.scope(sheets);
         c.scope(author);
@@ -540,27 +540,20 @@ impl Cascade {
             };
         }
         if !custom.is_empty() {
-            // Pełną mapę kopiujemy tylko dla zmiennych dziedziczonych. `None` jako kopia oznacza brak zmian.
-            let (mut vars, mut own) = (None, HashMap::new());
+            let (mut shared, mut own) = (Vec::new(), Vec::new());
             let mut search = Search { own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
             for name in custom.keys() {
                 let value = search.resolve(name);
                 let name = &**name;
                 if self.unshared.contains_key(name) {
-                    value.map(|v| own.insert(name.into(), v));
-                    continue;
+                    own.push((name.into(), value));
+                } else {
+                    shared.push((name.into(), value.or_else(|| self.root.vars.get(name).cloned())));
                 }
-                let vars = vars.get_or_insert_with(|| (*parent.vars).clone());
-                match value.or_else(|| self.root.vars.get(name).cloned()) {
-                    Some(v) => vars.insert(name.into(), v),
-                    None => vars.remove(name),
-                };
             }
-            if let Some(v) = vars {
-                s.vars = Rc::new(v);
-            }
-            if !own.is_empty() {
-                s.own_vars = Some(Rc::new(own));
+            s.vars = Layer::extend(&parent.vars, shared.into_iter());
+            if own.iter().any(|v| v.1.is_some()) {
+                s.own_vars = Some(Layer::extend(&Vars::default(), own.into_iter()));
             }
         }
         // `revert` cofa właściwość do arkusza przeglądarki, a `revert-layer` do słabszych warstw.
@@ -716,6 +709,7 @@ pub fn blockify(d: Display) -> Display {
         | Display::Cell | Display::Column | Display::ColumnGroup | Display::Caption => Display::Block,
         Display::InlineFlex => Display::Flex,
         Display::InlineGrid => Display::Grid,
+        Display::InlineGridLanes => Display::GridLanes,
         Display::InlineTable => Display::Table,
         d => d,
     }

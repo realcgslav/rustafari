@@ -43,13 +43,18 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if path == "/wolna" {
                         std::thread::sleep(Duration::from_millis(400));
                     }
-                    let html = match path.as_str() {
+                    let html: Vec<u8> = match path.as_str() {
+                        p if p.starts_with("/obraz/") => picture(&p[7..]),
+                        "/galeria" => {
+                            let list: String = (0..40).map(|i| format!("<img src=/obraz/{i} style='display:block;width:300px;height:300px;margin-bottom:200px'>")).collect();
+                            format!("<!doctype html><title>Galeria</title><style>body{{margin:0}}</style>{list}<img src=/obraz/zly width=9 height=9>").into()
+                        }
                         "/" => PAGE.into(),
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
-                        p => format!("<!doctype html><title>Wynik</title><p>{p}"),
+                        p => format!("<!doctype html><title>Wynik</title><p>{p}").into(),
                     };
                     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n", html.len());
-                    if r.get_mut().write_all((head + &html).as_bytes()).is_err() {
+                    if r.get_mut().write_all(&[head.as_bytes(), &html].concat()).is_err() {
                         return;
                     }
                 }
@@ -57,6 +62,15 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
         }
     });
     (base, log)
+}
+
+/// Obraz PNG 600 na 600, którego kolor wynika z numeru. Inna nazwa daje plik ucięty w połowie.
+fn picture(name: &str) -> Vec<u8> {
+    let i: u8 = name.parse().unwrap_or(0);
+    let mut out = Vec::new();
+    image::RgbImage::from_pixel(600, 600, image::Rgb([i * 5, 100, 200])).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out.truncate(if name.parse::<u8>().is_ok() { out.len() } else { out.len() / 2 });
+    out
 }
 
 fn open(path: &str) -> (Driver, String, Arc<Mutex<Vec<String>>>) {
@@ -229,4 +243,28 @@ fn pasek_adresu() {
     assert_eq!(url(&d), format!("{base}/dalej"));
     run(&mut d, "key Ctrl+l\ntype zapomniane\nkey Escape\nkey Ctrl+l\nkey Ctrl+c");
     assert_eq!(d.clipboard, format!("{base}/dalej"));
+}
+
+#[test]
+fn obrazy_maja_piksele_tylko_blisko_okna() {
+    /// Obraz 300 na 300 pikseli.
+    const ONE: usize = 300 * 300 * 4;
+    let (mut d, _, _) = open("/galeria");
+    let color = |i: u32| i * 5 << 16 | 100 << 8 | 200;
+    let near = |d: &Driver| d.browser.page().unwrap().decoded();
+    assert_eq!(d.pixel((150.0, 200.0)), color(0));
+    // Okno i jedno okno niżej, a po drodze najwyżej drugie: razem najwyżej pięć obrazów, zmniejszonych do rozmiaru z ekranu.
+    assert!((ONE..=5 * ONE).contains(&near(&d)), "{}", near(&d));
+    // Po skoku w dowolne miejsce już pierwsza klatka jest pełna.
+    let top = d.browser.top();
+    for i in [39, 20, 0, 31] {
+        d.browser.page_mut().unwrap().scroll_to((0.0, i as f32 * 500.0));
+        run(&mut d, "move 600 300");
+        assert_eq!(d.pixel((150.0, top + 150.0)), color(i), "obraz {i}");
+        assert!(near(&d) <= 7 * ONE, "{}", near(&d));
+    }
+    // Powiększona strona dostaje więcej szczegółów z pliku.
+    let before = near(&d);
+    run(&mut d, "key Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++");
+    assert!(near(&d) >= 4 * ONE && near(&d) > before / 2, "{}", near(&d));
 }

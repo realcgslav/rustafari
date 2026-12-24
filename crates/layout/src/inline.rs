@@ -10,8 +10,8 @@ use rf_css::{
     style::{Display, LineHeight, OverflowWrap, TextAlign, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle},
 };
 use rf_dom::Quirks;
-use rf_text::{Fonts, Metrics, Run, Spec};
-use std::collections::HashMap;
+use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec};
+use std::{collections::HashMap, rc::Rc};
 use swash::text::{analyze, cluster::Boundary};
 
 /// Znak, na którym wolno podzielić wyraz.
@@ -46,13 +46,82 @@ pub enum Frag {
 #[derive(Clone)]
 enum Piece {
     /// `hyphen` to szerokość łącznika, który pojawia się, gdy wiersz kończy się na miękkim łączniku.
-    Text { owner: Id, runs: Vec<Run>, w: f32, space: f32, hyphen: f32 },
+    Text { owner: Id, text: Slice, w: f32, space: f32, hyphen: f32 },
     Open(Id),
     Close(Id),
     Atomic(Id),
     Float(Id),
     Absolute(Id),
     Break,
+}
+
+/// Kolejne glify ze wspólnej listy całego pudełka tekstu. Dzięki temu słowa nie mają własnych kopii.
+#[derive(Clone)]
+struct Slice {
+    runs: Rc<Vec<Run>>,
+    first: u32,
+    count: u32,
+}
+
+impl From<Vec<Run>> for Slice {
+    fn from(runs: Vec<Run>) -> Slice {
+        let count = runs.iter().map(|r| r.glyphs.len() as u32).sum();
+        Slice { runs: Rc::new(runs), first: 0, count }
+    }
+}
+
+impl Slice {
+    fn parts(&self) -> impl Iterator<Item = (&Rc<Face>, &[Glyph])> {
+        let (mut skip, mut left) = (self.first as usize, self.count as usize);
+        self.runs.iter().filter_map(move |r| {
+            let from = skip.min(r.glyphs.len());
+            let to = (from + left).min(r.glyphs.len());
+            (skip, left) = (skip - from, left - (to - from));
+            (to > from).then(|| (&r.face, &r.glyphs[from..to]))
+        })
+    }
+
+    fn glyphs(&self) -> impl Iterator<Item = &Glyph> {
+        self.parts().flat_map(|p| p.1)
+    }
+
+    /// Położenie początku na wspólnej liście.
+    fn origin(&self) -> f32 {
+        self.glyphs().next().map_or(0.0, |g| g.x)
+    }
+
+    fn width(&self) -> f32 {
+        self.glyphs().map(|g| g.advance).sum()
+    }
+
+    /// Klastry pierwszego i ostatniego glifu.
+    fn ends(&self) -> Option<(u32, u32)> {
+        Some((self.glyphs().next()?.cluster, self.glyphs().last()?.cluster))
+    }
+
+    /// Dzieli za długie słowo. `force` gwarantuje co najmniej jeden znak, żeby układ zawsze szedł naprzód.
+    fn split(&self, width: f32, force: bool, rtl: bool) -> Option<(Slice, Slice)> {
+        let mut glyphs: Vec<_> = self.glyphs().collect();
+        if rtl {
+            // Pierwsze litery leżą na końcu listy.
+            glyphs.reverse();
+        }
+        let mut used = 0.0;
+        let mut cut = glyphs.iter().position(|g| {
+            used += g.advance;
+            used > width
+        })?;
+        cut = cut.max(force as usize);
+        while cut < glyphs.len() && cut > 0 && glyphs[cut].cluster == glyphs[cut - 1].cluster {
+            cut += 1;
+        }
+        if cut == 0 || cut >= glyphs.len() {
+            return None;
+        }
+        let part = |from: u32, to: u32| Slice { first: self.first + from, count: to - from, ..self.clone() };
+        let (at, all) = (cut as u32, self.count);
+        Some(if rtl { (part(all - at, all), part(0, all - at)) } else { (part(0, at), part(at, all)) })
+    }
 }
 
 #[derive(Clone)]
@@ -339,18 +408,29 @@ impl Layout<'_> {
         }
         self.adjust_spacing(style, src, &mut runs);
         let hyphen = if soft && src.contains(SOFT_HYPHEN) { self.fonts.width("-", &spec(style)) } else { 0.0 };
+        // Glify idą po kolei, a w piśmie od prawej wstecz, więc każdy kawałek tekstu to ciągły odcinek listy.
+        let clusters: Vec<u32> = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.cluster).collect();
+        runs.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.cluster += base as u32);
+        let runs = Rc::new(runs);
+        let slice = |from: usize, to: usize| {
+            let (a, b) = if rtl {
+                (clusters.partition_point(|&c| c as usize >= to), clusters.partition_point(|&c| c as usize >= from))
+            } else {
+                (clusters.partition_point(|&c| (c as usize) < from), clusters.partition_point(|&c| (c as usize) < to))
+            };
+            Slice { runs: runs.clone(), first: a as u32, count: (b - a) as u32 }
+        };
         let mut from = 0;
         let mut first = true;
         for (end, newline) in cuts {
             if end > from {
-                let (mut piece, w) = slice(&runs, from, end);
-                piece.iter_mut().flat_map(|r| &mut r.glyphs).for_each(|g| g.cluster += base as u32);
+                let piece = slice(from, end);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
-                let space = if trailing > 0 && hangs { slice(&runs, end - trailing, end).1 } else { 0.0 };
+                let space = if trailing > 0 && hangs { slice(end - trailing, end).width() } else { 0.0 };
                 out.breaks.push(if first { wrap && allowed[range.start] } else { true });
                 let hyphen = if src[from..end].ends_with(SOFT_HYPHEN) { hyphen } else { 0.0 };
-                out.list.push(Piece::Text { owner, runs: piece, w, space, hyphen });
+                out.list.push(Piece::Text { owner, w: piece.width(), text: piece, space, hyphen });
                 first = false;
             }
             from = end;
@@ -390,11 +470,11 @@ impl Layout<'_> {
         }
     }
 
-    fn cached_pieces(&mut self, id: Id) -> std::rc::Rc<Pieces> {
+    fn cached_pieces(&mut self, id: Id) -> Rc<Pieces> {
         if let Some(p) = self.pieces.get(&id) {
             return p.clone();
         }
-        let p = std::rc::Rc::new(self.pieces(id));
+        let p = Rc::new(self.pieces(id));
         self.pieces.insert(id, p.clone());
         p
     }
@@ -557,17 +637,15 @@ impl Layout<'_> {
                             continue;
                         }
                     }
-                    if let Piece::Text { owner, runs, .. } = &pending[i] {
+                    if let Piece::Text { owner, text, .. } = &pending[i] {
                         let s = &self.tree.boxes[*owner].style;
                         let split = s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord;
                         if split && wraps(s.white_space)
-                            && let Some((a, b)) = split_at_width(runs, avail - x, !content, levels.get(i).is_some_and(|l| l % 2 == 1))
+                            && let Some((a, b)) = text.split(avail - x, !content, levels.get(i).is_some_and(|l| l % 2 == 1))
                         {
                             let owner = *owner;
-                            let measure = |r: &[Run]| r.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum::<f32>();
-                            let (wa, wb) = (measure(&a), measure(&b));
-                            pending[i] = Piece::Text { owner, runs: a, w: wa, space: 0.0, hyphen: 0.0 };
-                            pending.insert(i + 1, Piece::Text { owner, runs: b, w: wb, space, hyphen: 0.0 });
+                            pending[i] = Piece::Text { owner, w: a.width(), text: a, space: 0.0, hyphen: 0.0 };
+                            pending.insert(i + 1, Piece::Text { owner, w: b.width(), text: b, space, hyphen: 0.0 });
                             breaks.insert(i + 1, true);
                             if !levels.is_empty() {
                                 levels.insert(i + 1, levels[i]);
@@ -586,9 +664,12 @@ impl Layout<'_> {
             paragraph += forced as usize;
             // Wyraz podzielony na miękkim łączniku dostaje widoczny łącznik.
             if !forced && end < pending.len()
-                && let Some(Piece::Text { owner, runs, w, hyphen, .. }) = pending[line_start..end].last_mut().filter(|p| matches!(p, Piece::Text { hyphen, .. } if *hyphen > 0.0))
+                && let Some(Piece::Text { owner, text, w, hyphen, .. }) = pending[line_start..end].last_mut().filter(|p| matches!(p, Piece::Text { hyphen, .. } if *hyphen > 0.0))
             {
-                append(runs, &self.fonts.shape("-", &spec(&self.tree.boxes[*owner].style)), *w);
+                let mut runs = Vec::new();
+                append(&mut runs, text, 0.0);
+                append(&mut runs, &Slice::from(self.fonts.shape("-", &spec(&self.tree.boxes[*owner].style))), *w);
+                *text = runs.into();
                 *w += *hyphen;
             }
             let clamped = lines.len() + 1 == clamp && end < pending.len();
@@ -613,6 +694,7 @@ impl Layout<'_> {
             first = false;
         }
         let b = &mut self.tree.boxes[id];
+        lines.shrink_to_fit();
         b.lines = lines;
         y
     }
@@ -757,18 +839,13 @@ impl Layout<'_> {
             }
         }
         // Spacja kończąca wiersz znika, zanim kolejność się odwróci.
-        if let Some(Leaf { piece: Some(Piece::Text { runs, w, space, .. }), level, .. }) = leaves.iter_mut().rfind(|l| l.piece.is_some())
+        if let Some(Leaf { piece: Some(Piece::Text { text, w, space, .. }), level, .. }) = leaves.iter_mut().rfind(|l| l.piece.is_some())
             && *space > 0.0
         {
             let right = level.is_multiple_of(2);
             let edge = if right { *w - *space } else { *space };
-            for r in runs.iter_mut() {
-                r.glyphs.retain(|g| if right { g.x < edge - 0.01 } else { g.x > edge - 0.01 });
-                if !right {
-                    r.glyphs.iter_mut().for_each(|g| g.x -= edge);
-                }
-            }
-            runs.retain(|r| !r.glyphs.is_empty());
+            let before = text.glyphs().filter(|g| g.x - text.origin() < edge - 0.01).count() as u32;
+            (text.first, text.count) = if right { (text.first, before) } else { (text.first + before, text.count - before) };
             (*w, *space) = (*w - *space, 0.0);
         }
         let mut all: Vec<(usize, u8)> = leaves.iter().map(|l| l.level).enumerate().collect();
@@ -906,12 +983,12 @@ impl Layout<'_> {
                 extent = (extent.0.max(a - shift), extent.1.max(d + shift));
             }
             match p {
-                Piece::Text { owner, runs, w, space, .. } => {
+                Piece::Text { owner, text, w, space, .. } => {
                     let shown = if Some(i) == last_text && trailing > 0.0 { w - space } else { *w };
                     // Sąsiednie kawałki tego samego tekstu łączymy, żeby malować je jednym poleceniem.
                     let joined = match frags.last_mut() {
-                        Some(Frag::Text { owner: o, x: fx, w: fw, runs: r, .. }) if o == owner && (lb.bare.is_empty() || follows(r, runs)) => {
-                            append(r, runs, x - *fx);
+                        Some(Frag::Text { owner: o, x: fx, w: fw, runs: r, .. }) if o == owner && (lb.bare.is_empty() || follows(ends(r), text.ends())) => {
+                            append(r, text, x - *fx);
                             *fw = x + shown - *fx;
                             true
                         }
@@ -920,13 +997,15 @@ impl Layout<'_> {
                     let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                     if s.line_height == LineHeight::Normal {
                         // Zwykła wysokość wiersza mieści każdy użyty krój, także zapasowy, na przykład emoji.
-                        for m in runs.iter().filter_map(|r| r.face.metrics(s.font_size)) {
+                        for m in text.parts().filter_map(|p| p.0.metrics(s.font_size)) {
                             let (a, d) = leading(m.line_height(), &m);
                             extent = (extent.0.max(a - shift), extent.1.max(d + shift));
                         }
                     }
                     if !joined {
-                        frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs: runs.clone() });
+                        let mut runs = Vec::with_capacity(1);
+                        append(&mut runs, text, 0.0);
+                        frags.push(Frag::Text { owner: *owner, x, y: 0.0, w: shown, runs });
                         shifts.push(shift);
                     }
                     x += shown;
@@ -1040,6 +1119,13 @@ impl Layout<'_> {
         if let Some(limit) = cut {
             self.ellipsize(&mut frags, (lb.left, lb.left + limit), lb.rtl, id, baseline);
         }
+        // Wiersze żyją tak długo jak strona, więc oddajemy miejsce wzięte na zapas.
+        for f in &mut frags {
+            if let Frag::Text { runs, .. } = f {
+                runs.iter_mut().for_each(|r| r.glyphs.shrink_to_fit());
+            }
+        }
+        frags.shrink_to_fit();
         Line { y: lb.y, h: up + down, base: up, frags }
     }
 
@@ -1191,20 +1277,24 @@ fn vertical_shift(va: &VAlign, parent: &Style, pm: &Metrics, (ascent, descent): 
 
 /// Najmniejszy i największy numer klastra w części wiersza.
 pub fn clusters(runs: &[Run]) -> Option<(usize, usize)> {
-    let (a, b) = (runs.first()?.glyphs.first()?.cluster as usize, runs.last()?.glyphs.last()?.cluster as usize);
-    Some((a.min(b), a.max(b)))
+    let (a, b) = ends(runs)?;
+    Some((a.min(b) as usize, a.max(b) as usize))
+}
+
+/// Klastry pierwszego i ostatniego glifu.
+fn ends(runs: &[Run]) -> Option<(u32, u32)> {
+    Some((runs.first()?.glyphs.first()?.cluster, runs.last()?.glyphs.last()?.cluster))
 }
 
 /// Czy część biegnie od prawej do lewej.
 pub fn backwards(runs: &[Run]) -> bool {
-    clusters(runs).is_some_and(|(min, _)| runs[0].glyphs[0].cluster as usize > min)
+    ends(runs).is_some_and(|(a, b)| a > b)
 }
 
-/// Czy `next` to dalszy ciąg tekstu `runs` w tym samym kierunku.
-fn follows(runs: &[Run], next: &[Run]) -> bool {
-    let (Some(a), Some(b)) = (clusters(runs), clusters(next)) else { return false };
-    let ltr = |r| !backwards(r);
-    a.1 < b.0 && ltr(runs) && ltr(next) || a.0 > b.1 && (a.0 == a.1 || backwards(runs)) && (b.0 == b.1 || backwards(next))
+/// Czy tekst o krańcach `b` to dalszy ciąg tekstu o krańcach `a` w tym samym kierunku.
+fn follows(a: Option<(u32, u32)>, b: Option<(u32, u32)>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    a.0 <= a.1 && a.1 < b.0 && b.0 <= b.1 || a.0 >= a.1 && a.1 > b.0 && b.0 >= b.1
 }
 
 /// Położenie w poziomie miejsca przed klastrem `at`, względem początku części.
@@ -1223,67 +1313,13 @@ pub fn x_at(runs: &[Run], at: usize) -> f32 {
     end
 }
 
-/// Glify z klastrów `from..to`, przesunięte tak, by zaczynały się w zerze.
-fn slice(runs: &[Run], from: usize, to: usize) -> (Vec<Run>, f32) {
-    let inside = |c: u32| (from..to).contains(&(c as usize));
-    let origin = runs.iter().flat_map(|r| &r.glyphs).find(|g| inside(g.cluster)).map_or(0.0, |g| g.x);
-    let mut w = 0.0;
-    let out = runs
-        .iter()
-        .filter_map(|r| {
-            let glyphs: Vec<_> = r
-                .glyphs
-                .iter()
-                .filter(|g| inside(g.cluster))
-                .map(|g| {
-                    w += g.advance;
-                    rf_text::Glyph { x: g.x - origin, ..*g }
-                })
-                .collect();
-            (!glyphs.is_empty()).then(|| Run { face: r.face.clone(), glyphs })
-        })
-        .collect();
-    (out, w)
-}
-
-fn append(to: &mut Vec<Run>, from: &[Run], dx: f32) {
-    for r in from {
-        let moved = r.glyphs.iter().map(|g| rf_text::Glyph { x: g.x + dx, ..*g });
+fn append(to: &mut Vec<Run>, from: &Slice, dx: f32) {
+    let origin = from.origin();
+    for (face, glyphs) in from.parts() {
+        let moved = glyphs.iter().map(|g| Glyph { x: g.x - origin + dx, ..*g });
         match to.last_mut() {
-            Some(l) if std::rc::Rc::ptr_eq(&l.face, &r.face) => l.glyphs.extend(moved),
-            _ => to.push(Run { face: r.face.clone(), glyphs: moved.collect() }),
+            Some(l) if Rc::ptr_eq(&l.face, face) => l.glyphs.extend(moved),
+            _ => to.push(Run { face: face.clone(), glyphs: moved.collect() }),
         }
     }
-}
-
-/// Dzieli za długie słowo. `force` gwarantuje co najmniej jeden znak, żeby układ zawsze szedł naprzód.
-fn split_at_width(runs: &[Run], width: f32, force: bool, rtl: bool) -> Option<(Vec<Run>, Vec<Run>)> {
-    if rtl {
-        // Pierwsze litery leżą na końcu listy.
-        let glyphs: Vec<_> = runs.iter().flat_map(|r| &r.glyphs).rev().collect();
-        let mut used = 0.0;
-        let mut cut = glyphs.iter().position(|g| {
-            used += g.advance;
-            used > width
-        })?;
-        cut = cut.max(force as usize);
-        while cut < glyphs.len() && cut > 0 && glyphs[cut].cluster == glyphs[cut - 1].cluster {
-            cut += 1;
-        }
-        let at = glyphs.get(cut).filter(|_| cut > 0)?.cluster as usize;
-        return Some((slice(runs, 0, at).0, slice(runs, at, usize::MAX).0));
-    }
-    let glyphs: Vec<_> = runs.iter().flat_map(|r| &r.glyphs).collect();
-    let mut cut = glyphs.iter().position(|g| g.x + g.advance > width)?;
-    if cut == 0 && force {
-        cut = 1;
-    }
-    while cut < glyphs.len() && cut > 0 && glyphs[cut].cluster == glyphs[cut - 1].cluster {
-        cut += 1;
-    }
-    if cut == 0 || cut >= glyphs.len() {
-        return None;
-    }
-    let at = glyphs[cut].cluster as usize;
-    Some((slice(runs, 0, at).0, slice(runs, at, usize::MAX).0))
 }

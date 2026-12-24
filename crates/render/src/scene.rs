@@ -1,8 +1,9 @@
-//! Obrazy: gotowe piksele albo rysunek wektorowy, który powstaje dopiero w rozmiarze z ekranu.
+//! Obrazy: plik z pikselami albo rysunek wektorowy, który powstaje dopiero w rozmiarze z ekranu.
 
 use crate::{
     list::{Matrix, mul},
     path::{Path, Stroke},
+    photo::Photo,
     raster::Ramp,
     shape::Rect,
 };
@@ -10,7 +11,7 @@ use rf_css::Color;
 use rf_layout::Natural;
 use std::{rc::Rc, sync::Arc};
 
-/// Obraz w pamięci: piksele ARGB z kolorem przemnożonym przez alfę.
+/// Gotowy obraz: piksele ARGB z kolorem przemnożonym przez alfę.
 pub struct Pixels {
     pub w: u32,
     pub h: u32,
@@ -19,14 +20,14 @@ pub struct Pixels {
 
 #[derive(Clone)]
 pub enum Picture {
-    Pixels(Arc<Pixels>),
+    Photo(Arc<Photo>),
     Scene(Rc<Scene>),
 }
 
 impl Picture {
     pub fn natural(&self) -> Natural {
         match self {
-            Picture::Pixels(p) => Natural::fixed(p.w as f32, p.h as f32),
+            Picture::Photo(p) => Natural::fixed(p.w as f32, p.h as f32),
             Picture::Scene(s) => s.natural,
         }
     }

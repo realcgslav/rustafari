@@ -18,7 +18,7 @@ use rf_css::{
 };
 use rf_layout::{Edges, Frag, Id, Kind, Mark, Tree, Widget, spec, symbol_size};
 use rf_text::{Fonts, Run, Spec};
-use std::{collections::HashMap, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
 /// Przekształcenie afiniczne w kolejności z CSS: a, b, c, d, e, f.
 pub type Matrix = [f32; 6];
@@ -208,7 +208,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     }
     // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
     let color = |id: Id| tree.boxes[id].style.bg_color.resolve(tree.boxes[id].style.color);
-    let source = [root].into_iter().chain(tree.boxes[root].children.iter().copied().take(1)).find(|&i| color(i).a > 0 || tree.boxes[i].style.rare.bg_image.is_some());
+    let source = [root].into_iter().chain(tree.boxes[root].children.iter().copied().take(1)).find(|&i| color(i).a > 0 || tree.boxes[i].style.rare.bg_image.iter().flat_map(|l| l.iter()).any(|v| *v != Image::None));
     if let Some(id) = source {
         b.list.background = Some(color(id)).filter(|c| c.a > 0).unwrap_or(b.list.background);
         b.canvas = Some(id);
@@ -220,6 +220,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
     b.prepare(root, (0, 0, 0), None, false, Rect::default());
     b.context(root);
+    b.list.items.shrink_to_fit();
     b.list
 }
 
@@ -248,7 +249,7 @@ fn masked(s: &Style) -> bool {
     })
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     /// Jedno przejście, które wyznacza przycinanie, podkreślenia i pudełka malowane osobno.
     fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: Rect) {
         let b = &self.tree.boxes[id];
@@ -408,7 +409,7 @@ impl Builder<'_> {
 
     /// Potomkowie malowani osobno, należący do tego samego kontekstu.
     fn collect(&self, id: Id, out: &mut Vec<(i32, Id)>) {
-        for &c in &self.tree.boxes[id].children {
+        for &c in self.kids(id).iter() {
             if let Some(z) = self.level[c] {
                 out.push((z, c));
                 let s = &self.tree.boxes[c].style;
@@ -420,6 +421,24 @@ impl Builder<'_> {
                 self.collect(c, out);
             }
         }
+    }
+
+    /// Dzieci w kolejności malowania: we flex i siatce ustala ją `order`.
+    fn kids(&self, id: Id) -> Cow<'a, [Id]> {
+        let (tree, b) = (self.tree, &self.tree.boxes[id]);
+        // Elementów wyjętych z przepływu `order` nie dotyczy.
+        let order = |c: &Id| if tree.is_out_of_flow(*c) { 0 } else { tree.boxes[*c].style.order };
+        if !self.hosts(id) || b.children.iter().all(|c| order(c) == 0) {
+            return Cow::Borrowed(&b.children);
+        }
+        let mut out = b.children.clone();
+        out.sort_by_key(order);
+        Cow::Owned(out)
+    }
+
+    /// Elementy flex i siatki malują się w całości jeden po drugim, jak `inline-block`.
+    fn hosts(&self, id: Id) -> bool {
+        matches!(self.tree.boxes[id].kind, Kind::Flex | Kind::Grid)
     }
 
     fn context(&mut self, id: Id) {
@@ -548,7 +567,8 @@ impl Builder<'_> {
 
     fn blocks(&mut self, id: Id) {
         let tree = self.tree;
-        for &c in &tree.boxes[id].children {
+        let kids = if self.hosts(id) { &[][..] } else { &tree.boxes[id].children };
+        for &c in kids {
             if self.level[c].is_none() && !tree.is_float(c) && !tree.is_inline_level(c) {
                 self.paint_box(c, self.clip_of[c]);
                 self.blocks(c);
@@ -588,6 +608,9 @@ impl Builder<'_> {
 
     fn floats(&mut self, id: Id) {
         let tree = self.tree;
+        if self.hosts(id) {
+            return;
+        }
         for &c in &tree.boxes[id].children {
             if self.level[c].is_some() {
                 continue;
@@ -605,8 +628,14 @@ impl Builder<'_> {
         let b = &tree.boxes[id];
         self.paint_marker(id);
         if b.kind != Kind::Lines {
-            for &c in &b.children {
-                if self.level[c].is_none() && !tree.is_float(c) {
+            let whole = self.hosts(id);
+            for &c in self.kids(id).iter() {
+                if self.level[c].is_some() {
+                    continue;
+                }
+                if whole {
+                    self.atomic(c);
+                } else if !tree.is_float(c) {
                     self.inlines(c);
                 }
             }

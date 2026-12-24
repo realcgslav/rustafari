@@ -75,28 +75,30 @@ Jakość układu mierzymy testami referencyjnymi WPT: silnik rysuje test i jego 
 | 23.12.2026 | 6462 z 7696 (84%) | spacje na końcu wiersza |
 | 24.12.2026 | 6465 z 7696 (84%) | kontrolki formularzy, cieniowane ramki, tryb zgodności, `<picture>` |
 | 24.12.2026 | 6475 z 7696 (84%) | przesuwanie elementów w wierszu, proporcje, szerokość elementów pływających |
+| 24.12.2026 | 6432 z 7696 (84%) | ten sam kod, ale oficjalna reguła porównywania obrazów: zgodność co do piksela |
+| 24.12.2026 | 6516 z 7696 (85%) | siatka od nowa: podsiatki, `grid-lanes`, kolejność malowania według `order` |
 
-*Zestaw: CSS 2, flexbox, tabele i część grid. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
+*Zestaw: CSS 2, flexbox, tabele i część grid. Od 24.12 obowiązuje zgodność co do piksela, wcześniej 40 pikseli mogło się różnić. Nie liczą się testy wymagające JavaScriptu (509) i puste obrazy (15–17). Wzorzec rysuje ten sam silnik, więc wynik nie jest porównaniem z Chrome.*
 
-Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, pismem pionowym i kolumnami. Celem jest wynik wyższy niż u obu.
+Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi](https://wpt.fyi). To wszystkie testy obrazowe CSS, także te, których jeszcze nie obsługujemy: ze skryptami, pismem pionowym i kolumnami. Celem jest wynik wyższy niż u obu. Na razie udało się to w jednym dziale: `css-grid`.
 
 | Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **Całość CSS** | 24 466 | **45,3%** | 86,9% | 81,2% |
-| `CSS2` | 6308 | 84,2% | 97,9% | 97,7% |
-| `css-grid` | 1856 | 32,0% | 52,7% | 51,1% |
-| `css-text` | 1585 | 50,7% | 80,4% | 75,6% |
-| `css-break` | 1236 | 11,6% | 85,4% | 50,2% |
+| **Całość CSS** | 24 466 | **47,8%** | 86,9% | 81,2% |
+| `CSS2` | 6308 | 83,6% | 97,9% | 97,7% |
+| `css-grid` | 1856 | **71,0%** | 52,7% | 51,1% |
+| `css-text` | 1585 | 49,8% | 80,4% | 75,6% |
+| `css-break` | 1236 | 11,5% | 85,4% | 50,2% |
 | `css-writing-modes` | 1173 | 18,6% | 96,6% | 97,8% |
-| `css-flexbox` | 1030 | 64,8% | 98,9% | 92,0% |
+| `css-flexbox` | 1030 | 65,1% | 98,9% | 92,0% |
 | `css-ui` | 965 | 7,8% | 98,2% | 95,9% |
-| `css-transforms` | 798 | 56,8% | 99,0% | 98,7% |
-| `css-overflow` | 773 | 21,7% | 56,3% | 41,1% |
-| `css-sizing` | 618 | 37,9% | 89,6% | 79,0% |
+| `css-transforms` | 798 | 54,3% | 99,0% | 98,7% |
+| `css-overflow` | 773 | 16,4% | 56,3% | 41,1% |
+| `css-sizing` | 618 | 41,1% | 89,6% | 79,0% |
 | `css-backgrounds` | 584 | 61,6% | 82,4% | 94,3% |
-| `css-gaps` | 583 | 2,9% | 61,6% | 8,1% |
+| `css-gaps` | 583 | 3,1% | 61,6% | 8,1% |
 
-*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z podobną tolerancją. Testy ze skryptami liczą się nam jako porażki.*
+*Stan z 24.12.2026, największe działy. Liczy [`tools/wptfyi.py`](tools/wptfyi.py). Chrome i Firefoksa testuje oficjalna infrastruktura WPT, nas własne narzędzie z tą samą regułą: zgodność co do piksela, chyba że test sam deklaruje tolerancję. Testy ze skryptami liczą się nam jako porażki. **Sprostowanie:** wcześniej podawaliśmy tu 45,3%, ale nasze narzędzie dopuszczało 40 różnych pikseli. Według oficjalnej reguły tamta wersja miała 44,7%.*
 
 Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) daje ten sam HTML bez skryptów nam i Chromium, a potem porównuje położenie każdego elementu z dokładnością do 1 px.
 
@@ -104,7 +106,7 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 |---|---|---|---|
 | Hacker News | 731 | 99,3% | 99,3% |
 | Wikipedia, „Polska” | 17 174 | 28,5% | 98,9% |
-| MDN, `display` | 1 848 | 99,1% | 99,6% |
+| MDN, `display` | 1 848 | 99,6% | 99,6% |
 
 *Na długiej stronie jeden błąd u góry przesuwa wszystko poniżej, stąd niskie wyniki w trzeciej kolumnie. „Bez własnego błędu” znaczy: dobry rozmiar i dobre położenie względem sąsiadów. Wynik MDN wzrósł z 4,3% i 48,4% dzięki Shadow DOM, poprawce `:has()` i szerokości liczonej z `aspect-ratio`, a częściowo dlatego, że w starym pomiarze żadna z przeglądarek nie dostawała fontów tej strony. Celem jest wynik lepszy niż w Chrome, a nie tylko taki sam, ale najpierw trzeba dorównać.*
 
@@ -115,14 +117,14 @@ Trzecia miara to prawdziwe strony. [`tools/geometria.py`](tools/geometria.py) da
 - **HTML:** parser według algorytmu WHATWG. Przechodzi wszystkie 3898 uruchomionych testów budowy drzewa z [web-platform-tests](https://github.com/web-platform-tests/wpt). Pominięte są pliki `scripted_*`, które wymagają JavaScriptu.
 - **CSS:** kaskada, warstwy, zmienne, zagnieżdżanie, media queries.
 - **Shadow DOM** zapisany w HTML: sloty, `:host`, `::slotted()`, `::part()` i style zamknięte w komponencie.
-- **Układ:** bloki, tekst, elementy pływające, flexbox, grid, tabele, pozycjonowanie.
+- **Układ:** bloki, tekst, elementy pływające, flexbox, grid (z podsiatkami i `grid-lanes`), tabele, pozycjonowanie.
 - **Malowanie na procesorze:** gradienty, cienie, zaokrąglenia, przekształcenia.
 - **SVG i maski CSS:** w treści strony, w `<img>` i w tłach, z gradientami, wzorami, przycinaniem i tekstem. Rysuje je własny rasteryzator, ostro w każdej skali.
 - **Fonty ze stron:** TTF, OTF, WOFF i WOFF2, też zmienne. Pobierają się tylko te, których tekst używa, i znikają razem ze stroną.
 - **Typografia:** cechy OpenType i osie fontów z CSS, kapitaliki, jednostki `ch`, `ex`, `cap` i `ic` z wymiarów fontu. Brakujące znaki rysuje ten sam font systemowy co w Chromium, dobrany według języka.
-- **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
+- **Sieć:** własny klient HTTP/2 i HTTP/1.1 z TLS, przekierowania, gzip i brotli, pamięć podręczna w RAM. Po odejściu ze strony jej pobrania się przerywają, a jeden powolny serwer nie zatrzymuje obrazów z innych. Ciasteczka żyją do zamknięcia programu, a te od obcych witryn są blokowane. Stronom przedstawiamy się jako `Rustafari`, bez udawania Chrome. Wyjątkiem jest Google Fonts, które inaczej wysyła dużo większe pliki.
 - **Formularze:** wszystkie kontrolki HTML z wymiarami i wyglądem jak w Chromium, wysyłanie metodą GET i POST.
-- **Obrazy:** PNG, JPEG, GIF, WebP, BMP, ICO i SVG, z wyborem pliku przez `<picture>`, `srcset` i `sizes`.
+- **Obrazy:** PNG, JPEG, GIF, WebP, BMP, ICO i SVG, z wyborem pliku przez `<picture>`, `srcset` i `sizes`. Piksele powstają dopiero blisko okna i tylko w potrzebnym rozmiarze.
 - **Interakcja:** `:hover`, `:focus` i `:active`, zaznaczanie tekstu, schowek, przewijane obszary, `position: sticky`.
 - **Silnik JavaScript:** współczesny język z modułami, klasami, `async` i generatorami, własne wyrażenia regularne, bez zależności i bez `unsafe`. Przechodzi 99,5% uruchomionych testów test262. Uruchamia m.in. lodash, prettier i kompilator TypeScriptu. **Nie jest jeszcze podpięty do stron.**
 - **Okno:** karty, historia, pasek adresu z wyszukiwaniem, szukanie na stronie, powiększenie. Interfejs to strona HTML rysowana tym samym silnikiem.
@@ -145,12 +147,12 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 
 | Zrzut strony 1280×800 | Rustafari | Chromium 159 |
 |---|---|---|
-| Pusta strona | **0,02 s** | 0,44 s |
-| Hacker News | **1,00 s, 11 MB** | 1,59 s, 361 MB |
-| MDN, `display` | **0,49 s, 20 MB** | 1,11 s, 403 MB |
-| Wikipedia, „Polska” | **1,65 s, 121 MB** | 3,11 s, 478 MB |
+| Pusta strona | **0,03 s** | 0,76 s |
+| Hacker News | **1,14 s, 11 MB** | 2,58 s, 366 MB |
+| MDN, `display` | **0,76 s, 20 MB** | 1,80 s, 399 MB |
+| Wikipedia, „Polska” | **2,28 s, 81 MB** | 4,08 s, 476 MB |
 
-*Mediany z 5 prób na przemian, [`tools/porownanie.py`](tools/porownanie.py): bez okna, nowy profil, JavaScript w Chromium wyłączony. Czas sandboxa Flatpaka odjęty, pamięć to szczyt PSS wszystkich procesów. Część przewagi bierze się stąd, że nie mamy jeszcze JavaScriptu na stronach ani osobnych procesów, które w Chromium izolują strony od siebie.*
+*Mediany z 5 prób na przemian, [`tools/porownanie.py`](tools/porownanie.py): bez okna, nowy profil, JavaScript w Chromium wyłączony. Czas sandboxa Flatpaka odjęty, pamięć to szczyt PSS wszystkich procesów. Komputer był w tym czasie obciążony, więc czasy obu są dłuższe niż na wolnym. Część przewagi bierze się stąd, że nie mamy jeszcze JavaScriptu na stronach ani osobnych procesów, które w Chromium izolują strony od siebie.*
 
 | Publiczny test | Stan |
 |---|---|
@@ -167,11 +169,14 @@ Jeden komputer, okno 1280×800:
 |---|---|
 | Kolejna klatka (Hacker News, MDN, Wikipedia, onet) | 0,5–3 ms |
 | Artykuł „Polska” z Wikipedii, z siecią i obrazkami | ok. 2 s |
-| Pamięć (PSS) z tym artykułem | 132 MB w oknie, 108 MB bez okna |
+| Pamięć (PSS) z tym artykułem, bez okna | 69 MB, a było 125 MB |
+| Strona główna Guardiana, bez okna | 35 MB, a było 72 MB |
+| Strona z 40 zdjęciami po 12 Mpx | 81 MB, a było 1985 MB |
+| Skok na koniec tej strony ze zdjęciami | ok. 120 ms, a było ok. 40 ms |
 | Ta sama karta po 30 s w tle | 39 MB razem z przeglądarką |
 | Zmiana wyglądu odnośnika pod myszą na tej stronie | 15–17 ms |
 
-Pomiary pamięci pochodzą sprzed dobierania krojów zapasowych. Ten artykuł zajmuje z nimi ok. 6 MB więcej, bo ma nazwy 71 języków.
+Prawdziwe okno zajmuje więcej, ale od tych zmian nie było mierzone. Wynik karty w tle jest starszy.
 
 ## Uruchomienie
 

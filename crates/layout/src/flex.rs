@@ -31,6 +31,8 @@ struct Item {
 pub fn distribute(align: Align, free: f32, count: usize) -> (f32, f32) {
     let n = count as f32;
     match align {
+        Align::SafeCenter => (free.max(0.0) / 2.0, 0.0),
+        Align::SafeEnd => (free.max(0.0), 0.0),
         Align::End | Align::FlexEnd | Align::Right => (free, 0.0),
         Align::Center => (free / 2.0, 0.0),
         Align::Between if count > 1 && free > 0.0 => (0.0, free / (n - 1.0)),
@@ -40,9 +42,19 @@ pub fn distribute(align: Align, free: f32, count: usize) -> (f32, f32) {
     }
 }
 
+/// We flex `flow-start` i `flow-end` znaczą to samo co `flex-start` i `flex-end`.
+fn in_flow(a: Align) -> Align {
+    match a {
+        Align::FlowStart => Align::FlexStart,
+        Align::FlowEnd => Align::FlexEnd,
+        a => a,
+    }
+}
+
 pub fn resolve_align(own: Align, parent: Align) -> Align {
-    match if own == Align::Auto { parent } else { own } {
+    match in_flow(if own == Align::Auto { parent } else { own }) {
         Align::Normal => Align::Stretch,
+        Align::LastBaseline => Align::Baseline,
         a => a,
     }
 }
@@ -66,7 +78,7 @@ impl Layout<'_> {
         if !is_row(&s) {
             return (largest(|s| s.0), largest(|s| s.1));
         }
-        let gaps = s.column_gap.resolve(0.0) * sizes.len().saturating_sub(1) as f32;
+        let gaps = s.column_gap.as_ref().map_or(0.0, |g| g.resolve(0.0)) * sizes.len().saturating_sub(1) as f32;
         let min = if s.flex_wrap == FlexWrap::Nowrap { sizes.iter().map(|s| s.0).sum::<f32>() + gaps } else { largest(|s| s.0) };
         (min, sizes.iter().map(|s| s.1).sum::<f32>() + gaps)
     }
@@ -77,7 +89,7 @@ impl Layout<'_> {
         let (border, padding) = (self.tree.boxes[id].border, self.tree.boxes[id].padding);
         let (off_x, off_y) = (border.left + padding.left, border.top + padding.top);
         let extra_v = border.v() + padding.v();
-        let gap = |l: &rf_css::Len, base: Option<f32>| l.resolve(base.unwrap_or(0.0));
+        let gap = |l: &Option<rf_css::Len>, base: Option<f32>| l.as_ref().map_or(0.0, |l| l.resolve(base.unwrap_or(0.0)));
         let (main_gap, cross_gap) = if row { (gap(&s.column_gap, Some(width)), gap(&s.row_gap, height)) } else { (gap(&s.row_gap, height), gap(&s.column_gap, Some(width))) };
         let main_size = if row { Some(width) } else { height };
 
@@ -147,7 +159,7 @@ impl Layout<'_> {
                 let add = free.max(0.0) / lines.len() as f32;
                 line_cross.iter_mut().for_each(|l| *l += add);
             } else {
-                (cross_at, cross_step) = distribute(s.align_content, free, lines.len());
+                (cross_at, cross_step) = distribute(in_flow(s.align_content), free, lines.len());
             }
         }
 
@@ -161,7 +173,7 @@ impl Layout<'_> {
             let autos = line.iter().map(|i| i.auto[0] as usize + i.auto[1] as usize).sum::<usize>();
             let auto_share = if autos > 0 { free.max(0.0) / autos as f32 } else { 0.0 };
             // `start` i `end` zależą od kierunku pisma, a nie od odwróconej osi.
-            let justify = match s.justify_content {
+            let justify = match in_flow(s.justify_content) {
                 Align::Start | Align::Left if reverse => Align::FlexEnd,
                 Align::End | Align::Right if reverse => Align::FlexStart,
                 a => a,
@@ -185,6 +197,8 @@ impl Layout<'_> {
                     (false, true) => 0.0,
                     _ => match it.align {
                         Align::Center => free_cross / 2.0,
+                        Align::SafeCenter => free_cross.max(0.0) / 2.0,
+                        Align::SafeEnd => free_cross.max(0.0),
                         Align::End | Align::SelfEnd => free_cross,
                         Align::FlexEnd if !wrap_reverse => free_cross,
                         Align::FlexStart if wrap_reverse => free_cross,
@@ -218,7 +232,7 @@ impl Layout<'_> {
                     Align::FlexEnd if flip => Align::Start,
                     a => a,
                 };
-                let main = flipped(s.justify_content, reverse);
+                let main = flipped(in_flow(s.justify_content), reverse);
                 let cross = flipped(resolve_align(self.tree.boxes[c].style.align_self, s.align_items), wrap_reverse != mirror);
                 self.anchor(c, Default::default(), (off_x, off_y, content_w, content_h), if row { (main, cross) } else { (cross, main) });
             }

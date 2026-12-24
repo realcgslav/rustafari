@@ -43,7 +43,7 @@ pub fn run(a: &[String]) {
     page.update((w, h), &fonts, None);
     let mut frame = Frame { w: (w * scale) as usize, h: (h * scale) as usize, px: Vec::new() };
     page.scroll_to((0.0, scroll));
-    page.paint(scale, &fonts, &mut Glyphs::default(), &mut frame);
+    page.paint(scale, &fonts, &mut Glyphs::default(), &mut frame, None);
     let rgb: Vec<u8> = frame.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
     match image::save_buffer(file, &rgb, frame.w as u32, frame.h as u32, image::ColorType::Rgb8) {
         Ok(()) => println!("{} | {} | wysokość {:.0} | {:.1?}", page.title, page.url, page.height(), start.elapsed()),

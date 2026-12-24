@@ -59,7 +59,6 @@ legend { padding-inline: 2px }
 img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }
 iframe { border: 2px inset }
 svg { overflow: hidden }
-svg * { transform-origin: 0 0 }
 /* Kontrolki. Wymiary i kolory zmierzone w Chrome. `-rf-native-*` działa, dopóki strona nie zmieni tła ani ramki, a `-rf-styled-*` potem. */
 input, select, button, textarea, ::file-selector-button {
   display: inline-block; margin: 0; font: 13.3333px sans-serif; color: black; letter-spacing: normal; word-spacing: normal;

@@ -16,7 +16,7 @@ fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32>
     let mut list = build(&tree, &fonts, &|_| None, &|_| None);
     list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
     let mut frame = Frame { w: W, h: W, px: vec![] };
-    let view = View { scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None };
+    let view = View { whole: true, scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None };
     render(&list, &tree, &fonts, &mut Glyphs::default(), view, &mut frame);
     at.iter().map(|&(x, y)| frame.px[y * W + x] & 0xFF_FFFF).collect()
 }

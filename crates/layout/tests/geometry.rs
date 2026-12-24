@@ -161,6 +161,29 @@ fn grid() {
 }
 
 #[test]
+fn podsiatka() {
+    // Podsiatka leży na liniach rodzica, a jej dopełnienie skraca pierwszą ścieżkę.
+    let html = |c: &str| {
+        format!("<div style='display:grid;width:320px;grid-template-columns:50px 100px 150px;gap:10px'><div id=s style='display:grid;grid-column:2/-1;grid-template-columns:subgrid;padding-left:5px;{c}'><p id=a style='height:10px;margin:0'></p><p id=b style='margin:0'></p></div></div>")
+    };
+    check(&html(""), &[("s", [60., 0., 260., 10.]), ("a", [65., 0., 95., 10.]), ("b", [170., 0., 150., 10.])]);
+    // Większy odstęp podsiatki po połowie zabiera sąsiednim ścieżkom.
+    check(&html("gap:30px"), &[("a", [65., 0., 85., 10.]), ("b", [180., 0., 140., 10.])]);
+}
+
+#[test]
+fn siatka_z_torami() {
+    let g = |c: &str| {
+        let items: String = [30, 10, 20, 40].iter().enumerate().map(|(i, h)| format!("<div id=i{i} style='height:{h}px'></div>")).collect();
+        format!("<div id=c style='display:grid-lanes;width:300px;grid-template-columns:repeat(3,100px);{c}'>{items}</div>")
+    };
+    // Czwarty element trafia pod najkrótszy tor.
+    check(&g(""), &[("i3", [100., 10., 100., 40.]), ("c", [0., 0., 300., 50.])]);
+    check(&g("grid-lanes-direction:column fill-reverse;height:100px"), &[("i0", [0., 70., 100., 30.]), ("i3", [100., 50., 100., 40.])]);
+    check(&g("grid-lanes-direction:column track-reverse"), &[("i0", [200., 0., 100., 30.]), ("i3", [100., 10., 100., 40.])]);
+}
+
+#[test]
 fn tabele() {
     let t = "<table id=t cellspacing=0 cellpadding=0 width=300><tr><td id=a width=100>x<td id=b>y<tr><td id=c colspan=2 height=50>z</table>";
     check(t, &[("t", [0., 0., 300., 70.]), ("a", [0., 0., 100., 20.]), ("b", [100., 0., 200., 20.]), ("c", [0., 20., 300., 50.])]);
@@ -250,6 +273,15 @@ fn pismo_od_prawej() {
     // Blok przylega do prawej, a marginesy logiczne liczą się od niej.
     check(&page("", &(b("a", "width:100px") + &b("c", "width:100px;margin-inline-start:20px"))), &[("a", [200., 0., 100., 10.]), ("c", [180., 10., 100., 10.])]);
     check(&page("display:grid;grid-template-columns:100px 50px", &(b("a", "") + &b("c", "width:10px"))), &[("a", [200., 0., 100., 10.]), ("c", [190., 0., 10., 10.])]);
+    for display in ["grid", "grid-lanes"] {
+        let grid = |css: &str| page(&format!("display:{display};position:relative;grid-template-columns:100px 50px"), &b("a", css));
+        for (css, x) in [("width:40px", 260.), ("width:40px;margin-left:auto", 260.), ("width:40px;margin-right:auto", 200.), ("width:40px;justify-self:left", 200.), ("width:40px;grid-column:2", 160.), ("width:40px;grid-column:2;justify-self:end", 150.)] {
+            check(&grid(css), &[("a", [x, 0., 40., 10.])]);
+        }
+        // Bez linii końcowej obszar sięga krawędzi kontenera.
+        check(&grid("position:absolute;grid-column:2;left:0;right:0"), &[("a", [0., 0., 200., 10.])]);
+        check(&grid("position:absolute;grid-column:2;width:20px"), &[("a", [180., 0., 20., 10.])]);
+    }
     check(&page("display:flex;flex-direction:column", &b("a", "width:40px")), &[("a", [260., 0., 40., 10.])]);
     check(&page("position:relative", &b("a", "position:absolute;width:40px")), &[("a", [260., 0., 40., 10.])]);
     check(&page("", "<table style='border-spacing:0'><td id=a style='padding:0;width:30px;height:5px'><td id=c style='padding:0;width:40px'></table>"), &[("a", [270., 0., 30., 5.]), ("c", [230., 0., 40., 5.])]);

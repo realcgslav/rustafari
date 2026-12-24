@@ -350,6 +350,29 @@ impl Method {
         })
     }
 
+    /// Droga między odcieniami w stopniach.
+    fn arc(self, from: f32, to: f32) -> f32 {
+        let d = (to - from).rem_euclid(360.0);
+        match self.hue {
+            Hue::Shorter if d > 180.0 => d - 360.0,
+            Hue::Longer if d == 0.0 => 360.0,
+            Hue::Longer if d < 180.0 => d - 360.0,
+            Hue::Decreasing if d > 0.0 => d - 360.0,
+            _ => d,
+        }
+    }
+
+    /// Na ile odcinków podzielić przejście, żeby proste mieszanie w sRGB nie różniło się od niego widocznie.
+    /// Co 5 stopni trafiamy dokładnie w załamania koła barw.
+    pub fn steps(self, a: Raw, b: Raw) -> usize {
+        let arc = self.space.hue().map_or(0.0, |h| {
+            let (a, b) = (a.to(self.space).v[h], b.to(self.space).v[h]);
+            // Brakujący odcień jest taki sam jak ten drugi.
+            if a.is_nan() || b.is_nan() { self.arc(0.0, 0.0) } else { self.arc(a, b) }
+        });
+        ((arc.abs() / 5.0).round() as usize).max(20)
+    }
+
     /// Kolor w ułamku `t` drogi od `a` do `b`.
     pub fn mix(self, a: Raw, b: Raw, t: f32) -> Raw {
         let (mut p, mut q) = (a.to(self.space), b.to(self.space));
@@ -364,14 +387,7 @@ impl Method {
         }
         let (pa, qa) = (if p.a.is_nan() { q.a } else { p.a }, if q.a.is_nan() { p.a } else { q.a });
         if let Some(h) = self.space.hue() {
-            let d = (q.v[h] - p.v[h]).rem_euclid(360.0);
-            q.v[h] = p.v[h]
-                + match self.hue {
-                    Hue::Shorter if d > 180.0 => d - 360.0,
-                    Hue::Longer if d < 180.0 && d > 0.0 => d - 360.0,
-                    Hue::Decreasing if d > 0.0 => d - 360.0,
-                    _ => d,
-                };
+            q.v[h] = p.v[h] + self.arc(p.v[h], q.v[h]);
         }
         let alpha = pa + (qa - pa) * t;
         let v = std::array::from_fn(|i| {

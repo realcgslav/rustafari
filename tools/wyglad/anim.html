@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><style>body{margin:8px;font:16px/1.4 "Liberation Sans"} .g{display:grid;grid-template-columns:repeat(4,150px);gap:10px} .g>div{background:#8cf;height:50px}
+@keyframes in{from{opacity:0;transform:translateY(30px)}to{opacity:1;transform:none}} @keyframes only{to{opacity:1}} @keyframes col{0%{background:red}100%{background:lime}}
+@keyframes mid{0%,100%{opacity:1}50%{opacity:.2}} @keyframes mv{to{margin-left:40px;width:60px}}
+.a{opacity:0;animation:only 1ms forwards}.b{animation:in 1ms both}.c{animation:col 1ms forwards}.d{animation:col 1ms}.e{animation:mid 1ms infinite}.f{animation:mv 1ms ease-out 0s 1 normal forwards}
+.h{opacity:0;animation-name:in;animation-duration:1ms;animation-fill-mode:forwards}.i{animation:col 1ms reverse forwards}.j{animation:col 1ms alternate 2 forwards}.k{animation:col 1s 5s backwards}</style>
+<div class=g><div class=a>a</div><div class=b>b</div><div class=c>c</div><div class=d>d</div><div class=f>f</div><div class=h>h</div><div class=i>i</div><div class=j>j</div><div class=k>k</div></div>

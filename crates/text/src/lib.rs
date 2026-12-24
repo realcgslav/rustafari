@@ -15,6 +15,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 use swash::{
     CacheKey, FontRef, Tag,
@@ -59,6 +60,8 @@ pub struct Face {
     hidden: bool,
     /// Uszkodzony font wywołał błąd w bibliotece. Odtąd udajemy, że nie ma żadnych znaków.
     broken: Rc<Cell<bool>>,
+    /// Ile trwało rysowanie wolnych glifów.
+    spent: Rc<Cell<Duration>>,
     /// Wymiary w jednostkach fontu, odczytane przy pierwszym użyciu.
     units: OnceCell<Option<swash::Metrics>>,
     pub id: u32,
@@ -116,6 +119,7 @@ impl Face {
             tinted,
             hidden: false,
             broken: Rc::default(),
+            spent: Rc::default(),
             units: OnceCell::new(),
             id: 0,
         })
@@ -186,6 +190,24 @@ impl Face {
             return Some(f());
         }
         catch_unwind(AssertUnwindSafe(f)).inspect_err(|_| self.broken.set(true)).ok()
+    }
+
+    /// Jak `guard`, ale wyłącza też font, którego kształty celowo rysują się bardzo długo. Zwykły glif
+    /// potrzebuje mikrosekund, więc font nie traci na tym, że komputer jest zajęty.
+    fn draw<T>(&self, f: impl FnOnce() -> Option<T>) -> Option<Option<T>> {
+        const SLOW: Duration = Duration::from_millis(5);
+        const LIMIT: Duration = Duration::from_millis(500);
+        if self.broken.get() {
+            return Some(None);
+        }
+        let start = Instant::now();
+        let out = self.guard(f);
+        let time = start.elapsed();
+        if self.web && time > SLOW {
+            self.spent.set(self.spent.get() + time);
+            self.broken.set(self.broken.get() || self.spent.get() > LIMIT);
+        }
+        out
     }
 }
 
@@ -557,21 +579,21 @@ impl Fonts {
             return Vec::new();
         }
         let sys = &mut *self.sys.borrow_mut();
-        let path = face.guard(|| {
+        let path = face.draw(|| {
             let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
-            let Some(mut outline) = scaler.scale_outline(glyph) else { return Vec::new() };
+            let mut outline = scaler.scale_outline(glyph)?;
             if face.fake_bold {
                 outline.embolden(size / 48.0, size / 48.0);
             }
             if face.fake_italic {
                 outline.transform(&slant());
             }
-            outline.path().commands().collect()
+            Some(outline.path().commands().collect())
         });
-        path.unwrap_or_else(|| {
+        if path.is_none() {
             sys.scale = ScaleContext::new();
-            Vec::new()
-        })
+        }
+        path.flatten().unwrap_or_default()
     }
 
     /// Obraz glifu. `ink` to kolor tekstu, potrzebny tylko krojom z `tinted`. `sub` to przesunięcie w poziomie o ułamek piksela, które wygładza odstępy.
@@ -583,7 +605,7 @@ impl Fonts {
             return None;
         }
         let sys = &mut *self.sys.borrow_mut();
-        let img = face.guard(|| {
+        let img = face.draw(|| {
             let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
             let outline = scaler.scale_color_outline(glyph).or_else(|| scaler.scale_outline(glyph));
             if let Some(b) = outline.map(|o| o.bounds())

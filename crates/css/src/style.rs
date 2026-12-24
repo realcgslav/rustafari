@@ -29,6 +29,7 @@ keywords! {
     Display {
         None = "none", Contents = "contents", Block = "block", Inline = "inline", InlineBlock = "inline-block",
         FlowRoot = "flow-root", Flex = "flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
+        GridLanes = "grid-lanes", InlineGridLanes = "inline-grid-lanes",
         Table = "table", InlineTable = "inline-table", Row = "table-row", RowGroup = "table-row-group",
         HeaderGroup = "table-header-group", FooterGroup = "table-footer-group", Cell = "table-cell",
         Column = "table-column", ColumnGroup = "table-column-group", Caption = "table-caption", ListItem = "list-item",
@@ -60,7 +61,8 @@ keywords! {
     Align {
         Normal = "normal", Auto = "auto", Stretch = "stretch", Start = "start", End = "end", Center = "center",
         FlexStart = "flex-start", FlexEnd = "flex-end", SelfStart = "self-start", SelfEnd = "self-end",
-        Left = "left", Right = "right", Baseline = "baseline", Between = "space-between", Around = "space-around",
+        Left = "left", Right = "right", Baseline = "baseline", LastBaseline = "-rf-last-baseline",
+        SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
         Evenly = "space-evenly",
     }
     // Linia pod, nad lub przez tekst.
@@ -266,12 +268,20 @@ pub enum Track {
     FitContent(Len),
 }
 
+/// Kawałek listy ścieżek siatki. `repeat()` z podaną liczbą jest już rozwinięte.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Part {
+    /// Nazwy linii. W `subgrid` każdy nawias, także pusty, to osobna linia.
+    Names(Vec<Rc<str>>),
+    Track(Track),
+    /// `repeat(auto-fill | auto-fit, ...)`. Prawda oznacza `auto-fit`.
+    Auto(bool, Vec<Part>),
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Tracks {
-    pub list: Vec<Track>,
-    /// `repeat(auto-fill | auto-fit, ...)`: pozycja na liście, ścieżki i czy to `auto-fit`.
-    pub auto_repeat: Option<(usize, Vec<Track>, bool)>,
-    pub names: Vec<(Box<str>, usize)>,
+    pub parts: Vec<Part>,
+    pub subgrid: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -279,8 +289,18 @@ pub enum GridLine {
     #[default]
     Auto,
     Line(i32),
-    Span(u32),
-    Named(Rc<str>),
+    /// Rozpiętość liczona w ścieżkach albo w liniach o podanej nazwie.
+    Span(u32, Option<Rc<str>>),
+    /// Obszar lub linia o tej nazwie. Z liczbą to zawsze kolejna linia.
+    Named(Rc<str>, Option<i32>),
+}
+
+/// Ułożenie `grid-lanes`: wymuszona oś ścieżek (prawda to wiersze), kierunek układania i kolejność ścieżek.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Lanes {
+    pub rows: Option<bool>,
+    pub fill_reverse: bool,
+    pub track_reverse: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -313,7 +333,49 @@ pub mod decoration {
     pub const LINE_THROUGH: u8 = 4;
 }
 
-pub type Vars = Rc<HashMap<Box<str>, Rc<str>>>;
+pub type Vars = Rc<Layer>;
+
+/// Zmienne `--nazwa`: własne elementu, a reszta we wspólnym zestawie rodzica.
+/// Kopia wszystkich zmiennych w każdym elemencie zajmowała na dużych stronach dziesiątki megabajtów.
+#[derive(Default, PartialEq, Debug)]
+pub struct Layer {
+    /// `None` zasłania wartość rodzica.
+    own: HashMap<Box<str>, Option<Rc<str>>>,
+    parent: Option<Vars>,
+    depth: u8,
+}
+
+impl Layer {
+    pub fn get(&self, name: &str) -> Option<&Rc<str>> {
+        let mut l = self;
+        loop {
+            match (l.own.get(name), &l.parent) {
+                (Some(v), _) => return v.as_ref(),
+                (None, Some(p)) => l = p,
+                (None, None) => return None,
+            }
+        }
+    }
+
+    /// Zestaw dziecka. Zmienne o wartości takiej jak u rodzica nie zajmują miejsca.
+    pub fn extend(parent: &Vars, own: impl Iterator<Item = (Box<str>, Option<Rc<str>>)>) -> Vars {
+        let mut own: HashMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
+        if own.is_empty() {
+            return parent.clone();
+        }
+        // Krótki łańcuch oznacza szybkie szukanie, więc co kilka poziomów zaczynamy od nowa.
+        if parent.depth < 8 {
+            return Rc::new(Layer { own, parent: Some(parent.clone()), depth: parent.depth + 1 });
+        }
+        for l in std::iter::successors(Some(parent), |l| l.parent.as_ref()) {
+            for (n, v) in &l.own {
+                own.entry(n.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        own.retain(|_, v| v.is_some());
+        Rc::new(Layer { own, parent: None, depth: 0 })
+    }
+}
 
 /// Jedno źródło prawdy o właściwościach: pole, typ, wartość początkowa i nazwa CSS.
 /// Pola `extra` nie są właściwościami, więc same mówią, jak powstają z wartości rodzica.
@@ -463,8 +525,9 @@ properties! { Style, LONGHANDS
         align_content: Align = Align::Normal, "align-content";
         align_items: Align = Align::Normal, "align-items";
         align_self: Align = Align::Auto, "align-self";
-        row_gap: Len = Len::ZERO, "row-gap";
-        column_gap: Len = Len::ZERO, "column-gap";
+        /// Brak wartości to `normal`.
+        row_gap: Option<Len> = None, "row-gap";
+        column_gap: Option<Len> = None, "column-gap";
         grid_columns: Rc<Tracks> = Rc::default(), "grid-template-columns";
         grid_rows: Rc<Tracks> = Rc::default(), "grid-template-rows";
         grid_areas: List<Vec<Box<str>>> = None, "grid-template-areas";
@@ -472,6 +535,10 @@ properties! { Style, LONGHANDS
         grid_auto_rows: List<Track> = None, "grid-auto-rows";
         /// Czy układać kolumnami i czy gęsto.
         grid_flow: (bool, bool) = (false, false), "grid-auto-flow";
+        grid_lanes: Lanes = Lanes::default(), "grid-lanes-direction";
+        lanes_dense: bool = false, "grid-lanes-pack";
+        /// Różnica położeń, której `grid-lanes` nie zauważa. Brak wartości to `normal`.
+        fit_tolerance: Option<Len> = None, "fit-tolerance";
         grid_row_start: GridLine = GridLine::Auto, "grid-row-start";
         grid_row_end: GridLine = GridLine::Auto, "grid-row-end";
         grid_column_start: GridLine = GridLine::Auto, "grid-column-start";
@@ -738,6 +805,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("grid-area", &["grid-row", "grid-column"]),
     ("grid-template", &["grid-template-rows", "grid-template-columns", "grid-template-areas"]),
     ("grid", &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow"]),
+    ("grid-lanes", &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-lanes-direction"]),
 ];
 
 /// Nazwy zastępcze: logiczne (dla pisma poziomego od lewej) i historyczne.
@@ -1007,7 +1075,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "caption-side" => set!(caption_bottom = c.one_of(&[("top", false), ("bottom", true)])),
         "direction" => set!(rtl = c.one_of(&[("ltr", false), ("rtl", true)])),
         "display" => {
-            set!(display = kw!(Display, c).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
+            set!(display = c.attempt(two_word_display).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
         }
         "position" => set!(position = kw!(Position, c)),
         "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Float::Right } else { Float::Left }), ("inline-end", if s.rtl { Float::Left } else { Float::Right })]))),
@@ -1188,12 +1256,20 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 while let Some(r) = c.string() {
                     rows.push(area_row(&r));
                 }
-                set!(grid_areas = (!rows.is_empty()).then(|| list(rows)));
+                set!(grid_areas = areas(rows));
             }
         }
-        "grid-template" | "grid" => grid_template(s, c)?,
-        "grid-auto-columns" => set!(grid_auto_columns = tracks(c).map(|t| list(t.list))),
-        "grid-auto-rows" => set!(grid_auto_rows = tracks(c).map(|t| list(t.list))),
+        "grid-template" => grid_template(s, c)?,
+        "grid" => grid(s, c)?,
+        "grid-lanes" => grid_lanes(s, c)?,
+        "grid-auto-columns" => set!(grid_auto_columns = sizes(c)),
+        "grid-auto-rows" => set!(grid_auto_rows = sizes(c)),
+        "grid-lanes-direction" => {
+            let normal = c.keyword("normal");
+            set!(grid_lanes = if normal { Some(Lanes::default()) } else { Some(lanes(c)).filter(|l| *l != Lanes::default()) })
+        }
+        "grid-lanes-pack" => set!(lanes_dense = c.one_of(&[("normal", false), ("dense", true)])),
+        "fit-tolerance" => set!(fit_tolerance = c.one_of(&[("normal", None), ("infinite", Some(Len::px(f32::INFINITY)))]).or_else(|| positive(c).map(Some))),
         "grid-auto-flow" => {
             let mut flow = (false, false);
             while !c.done() {
@@ -1250,7 +1326,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             s.scale = v;
         }
         "transform-origin" => {
-            let v = position(c)?;
+            let v = place(c, 2)?;
             let z = c.px().unwrap_or(0.0);
             c.done().then_some(())?;
             s.transform_origin = Some(v);
@@ -1622,8 +1698,8 @@ fn flex_basis(c: &mut Cur) -> Option<Size> {
     if c.keyword("content") { Some(Size::MaxContent) } else { positive_size(c) }
 }
 
-fn gap(c: &mut Cur) -> Option<Len> {
-    if c.keyword("normal") { Some(Len::ZERO) } else { positive(c) }
+fn gap(c: &mut Cur) -> Option<Option<Len>> {
+    if c.keyword("normal") { Some(None) } else { positive(c).map(Some) }
 }
 
 fn spacing(c: &mut Cur) -> Option<f32> {
@@ -1766,12 +1842,17 @@ fn shadows(c: &mut Cur) -> Option<List<Shadow>> {
 
 /// Pozycja tła: `center`, `left 10px top 20px`, `50% 0` i tak dalej.
 fn position(c: &mut Cur) -> Option<(Len, Len)> {
+    place(c, 4)
+}
+
+/// Pozycja z najwyżej `max` członów.
+fn place(c: &mut Cur, max: usize) -> Option<(Len, Len)> {
     #[derive(Clone, Copy, PartialEq)]
     enum P { X(f32), Y(f32), Center }
     const WORDS: &[(&str, P)] =
         &[("left", P::X(0.0)), ("right", P::X(1.0)), ("top", P::Y(0.0)), ("bottom", P::Y(1.0)), ("center", P::Center)];
     let mut items: Vec<(Option<P>, Option<Len>)> = Vec::new();
-    while items.len() < 4 {
+    while items.len() < max {
         if let Some(w) = c.one_of(WORDS) {
             items.push((Some(w), None));
         } else if let Some(l) = c.len() {
@@ -1788,6 +1869,18 @@ fn position(c: &mut Cur) -> Option<(Len, Len)> {
             Some(prev) if offsets && it.0.is_none() && prev.0.is_some() && prev.1.is_none() => prev.1 = it.1,
             _ => merged.push(it),
         }
+    }
+    // Bez słów pierwszy człon jest poziomy, a drugi pionowy. Dwa człony nie mogą dotyczyć tej samej osi.
+    let valid = match merged.as_slice() {
+        [_] => true,
+        [(a, _), (b, _)] => match (a, b) {
+            (Some(P::X(_)), Some(P::X(_))) | (Some(P::Y(_)), Some(P::Y(_))) | (Some(P::Y(_)), None) | (None, Some(P::X(_))) => false,
+            _ => !offsets || a.is_some() && b.is_some(),
+        },
+        _ => false,
+    };
+    if !valid {
+        return None;
     }
     let edge = |frac: f32, off: Option<Len>| match off {
         None => Len::pct(frac),
@@ -1807,9 +1900,6 @@ fn position(c: &mut Cur) -> Option<(Len, Len)> {
             None if x.is_none() => x = off,
             None => y = off,
         }
-    }
-    if x.is_none() && y.is_none() {
-        return None;
     }
     Some((x.unwrap_or(Len::pct(0.5)), y.unwrap_or(Len::pct(0.5))))
 }
@@ -2238,7 +2328,7 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
     }
     let conic = matches!(kind, GradientKind::Conic { .. });
     let stop = |c: &mut Cur| if conic { c.angle().map(|a| Len::pct(a / 360.0)).or_else(|| c.len()) } else { c.len() };
-    let mut raw: Vec<(Option<Raw>, Option<Len>)> = Vec::new();
+    let mut raw: Vec<(Option<(Raw, Paint)>, Option<Len>)> = Vec::new();
     for mut p in parts.into_iter().skip(explicit as usize) {
         let first = stop(&mut p);
         if first.is_some() && p.done() {
@@ -2247,7 +2337,8 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
             raw.push((None, first));
             continue;
         }
-        let col = color::raw(&mut p)?;
+        // `currentColor` zostaje słowem, bo potomek może odziedziczyć tło, a mieć inny kolor tekstu.
+        let col = if p.keyword("currentcolor") { (p.units.current.into(), Paint::Current) } else { color::raw(&mut p).map(|r| (r, Paint::Color(r.color())))? };
         let at = first.or_else(|| stop(&mut p));
         raw.push((Some(col), at));
         if let Some(second) = stop(&mut p) {
@@ -2258,23 +2349,21 @@ fn gradient(name: &str, repeating: bool, a: &mut Cur) -> Option<Gradient> {
         }
     }
     raw.last()?.0?;
-    let modern = || raw.iter().filter_map(|s| s.0).any(|r| !r.legacy);
+    let modern = || raw.iter().filter_map(|s| s.0).any(|(r, _)| !r.legacy);
     let method = method.unwrap_or_else(|| if modern() { Method::OKLAB } else { Method::SRGB });
     let mut stops = Vec::new();
     for (i, (col, at)) in raw.iter().enumerate() {
         // Mieszanie poza sRGB przybliżają kolory pośrednie. Bez położenia rozkładają się równo między sąsiadami.
-        if let (Some(b), Some(&(Some(a), _))) = (col, i.checked_sub(1).map(|i| &raw[i]))
+        if let (Some((b, _)), Some(&(Some((a, _)), _))) = (col, i.checked_sub(1).map(|i| &raw[i]))
             && method.space != Space::Srgb
         {
-            stops.extend((1..STEPS).map(|k| (Some(Paint::Color(method.mix(a, *b, k as f32 / STEPS as f32).color())), None)));
+            let n = method.steps(a, *b);
+            stops.extend((1..n).map(|k| (Some(Paint::Color(method.mix(a, *b, k as f32 / n as f32).color())), None)));
         }
-        stops.push((col.map(|c| Paint::Color(c.color())), at.clone()));
+        stops.push((col.map(|c| c.1), at.clone()));
     }
     Some(Gradient { kind, stops, repeating })
 }
-
-/// Na tyle odcinków dzielimy przejście między kolorami w przestrzeni innej niż sRGB.
-const STEPS: usize = 20;
 
 fn decoration_line(c: &mut Cur) -> Option<u8> {
     use decoration::*;
@@ -2295,9 +2384,17 @@ fn thickness(c: &mut Cur) -> Option<Thickness> {
 }
 
 fn align(c: &mut Cur) -> Option<Align> {
-    let _ = c.keyword("safe") || c.keyword("unsafe") || c.keyword("legacy");
-    if c.keyword("first") || c.keyword("last") {
-        return c.keyword("baseline").then_some(Align::Baseline);
+    if c.keyword("safe") {
+        // Element, który się nie mieści, wystaje za koniec, a nie przed początek.
+        return Some(match kw!(Align, c)? {
+            Align::Center => Align::SafeCenter,
+            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right => Align::SafeEnd,
+            a => a,
+        });
+    }
+    let _ = c.keyword("unsafe") || c.keyword("legacy");
+    if let Some(line) = c.one_of(&[("first", Align::Baseline), ("last", Align::LastBaseline)]) {
+        return c.keyword("baseline").then_some(line);
     }
     kw!(Align, c)
 }
@@ -2328,49 +2425,113 @@ fn track(c: &mut Cur) -> Option<Track> {
 }
 
 fn tracks(c: &mut Cur) -> Option<Tracks> {
-    let mut t = Tracks::default();
     if c.keyword("none") {
-        return Some(t);
+        return Some(Tracks::default());
     }
-    fn names(c: &mut Cur, t: &mut Tracks) {
-        while let Some(mut b) = c.brackets() {
-            while let Some(n) = b.ident() {
-                t.names.push((n.into(), t.list.len()));
-            }
-        }
-    }
+    let subgrid = c.keyword("subgrid");
+    parts(c, subgrid).map(|parts| Tracks { parts, subgrid })
+}
+
+fn line_names(c: &mut Cur) -> Option<Part> {
+    let mut b = c.brackets()?;
+    let names = std::iter::from_fn(|| b.ident()).map(|n| Rc::from(&*n)).collect();
+    b.done().then_some(Part::Names(names))
+}
+
+fn parts(c: &mut Cur, subgrid: bool) -> Option<Vec<Part>> {
+    let mut out = Vec::new();
     while !c.done() {
-        names(c, &mut t);
-        if c.done() {
-            break;
+        if let Some(names) = c.attempt(line_names) {
+            out.push(names);
+            continue;
         }
         let repeat = c.attempt(|c| {
             let (name, a) = c.function()?;
             name.eq_ignore_ascii_case("repeat").then_some(a)
         });
         let Some(mut a) = repeat else {
-            t.list.push(track(c)?);
+            if subgrid {
+                return None;
+            }
+            out.push(Part::Track(track(c)?));
             continue;
         };
         let auto = a.one_of(&[("auto-fill", false), ("auto-fit", true)]);
         let count = if auto.is_some() { 1 } else { a.integer().filter(|n| *n > 0)?.min(1000) };
         a.comma().then_some(())?;
-        let inner = tracks(&mut a)?;
-        if let Some(fit) = auto {
-            t.auto_repeat = Some((t.list.len(), inner.list, fit));
-        } else {
-            for _ in 0..count {
-                let at = t.list.len();
-                t.names.extend(inner.names.iter().map(|(n, i)| (n.clone(), at + i)));
-                t.list.append(&mut inner.list.clone());
-            }
+        let inner = parts(&mut a, subgrid)?;
+        if inner.is_empty() || inner.iter().any(is_auto) {
+            return None;
+        }
+        match auto {
+            Some(fit) => out.push(Part::Auto(fit, inner)),
+            None => (0..count).for_each(|_| out.extend_from_slice(&inner)),
         }
     }
-    Some(t)
+    // Obok automatycznego powtórzenia mogą stać tylko ścieżki o znanym rozmiarze.
+    let known = |s: &Size| matches!(s, Size::Len(_));
+    let fixed = |p: &Part| match p {
+        Part::Track(Track::Size(s)) => known(s),
+        Part::Track(Track::MinMax(a, b)) => known(a) || matches!(&**b, Track::Size(b) if known(b)),
+        Part::Track(_) => false,
+        _ => true,
+    };
+    let autos = out.iter().filter(|p| is_auto(p)).count();
+    (autos == 0 || autos == 1 && out.iter().all(fixed)).then_some(out)
+}
+
+fn is_auto(p: &Part) -> bool {
+    matches!(p, Part::Auto(..))
+}
+
+/// Same rozmiary ścieżek, bez nazw i powtórzeń.
+fn sizes(c: &mut Cur) -> Option<List<Track>> {
+    let mut out = Vec::new();
+    while !c.done() {
+        out.push(track(c)?);
+    }
+    (!out.is_empty()).then(|| list(out))
 }
 
 fn area_row(s: &str) -> Vec<Box<str>> {
-    s.split_ascii_whitespace().map(Into::into).collect()
+    let mut row: Vec<String> = Vec::new();
+    let mut last = ' ';
+    for ch in s.chars() {
+        // Dowolnie wiele kropek obok siebie to jedno puste pole.
+        let fresh = if ch == '.' { last != '.' } else { last == '.' || last.is_whitespace() };
+        if !ch.is_whitespace() {
+            match row.last_mut().filter(|_| !fresh) {
+                Some(name) if ch != '.' => name.push(ch),
+                Some(_) => {}
+                None => row.push(ch.into()),
+            }
+        }
+        last = ch;
+    }
+    row.into_iter().map(Into::into).collect()
+}
+
+/// Wiersze muszą mieć tyle samo pól, a każdy obszar musi być prostokątem.
+fn areas(rows: Vec<Vec<Box<str>>>) -> Option<List<Vec<Box<str>>>> {
+    let width = rows.first()?.len();
+    if width == 0 || rows.iter().any(|r| r.len() != width) {
+        return None;
+    }
+    let cells = || rows.iter().enumerate().flat_map(|(y, r)| r.iter().enumerate().map(move |(x, n)| (x, y, n)));
+    for (x, y, name) in cells().filter(|c| **c.2 != *".") {
+        let first = cells().find(|c| c.2 == name)?;
+        if (first.0, first.1) != (x, y) {
+            continue;
+        }
+        let (mut x1, mut y1, mut count) = (x, y, 0);
+        for c in cells().filter(|c| c.2 == name) {
+            (x1, y1, count) = (x1.max(c.0), y1.max(c.1), count + 1);
+        }
+        if (x1 + 1 - x) * (y1 + 1 - y) != count || cells().any(|c| c.2 == name && c.0 < x) {
+            return None;
+        }
+    }
+    Some(list(rows))
 }
 
 fn grid_template(s: &mut Style, c: &mut Cur) -> Option<()> {
@@ -2381,30 +2542,152 @@ fn grid_template(s: &mut Style, c: &mut Cur) -> Option<()> {
     let value = c.rest();
     let (rows, columns) = value.split_once('/').map_or((value, None), |(r, c)| (r, Some(c)));
     let mut r = Cur::new(rows, c.units);
-    let (mut areas, mut row_tracks) = (Vec::new(), Tracks::default());
+    let (mut cells, mut row_tracks) = (Vec::new(), Tracks::default());
     if rows.contains(['"', '\'']) {
         while !r.done() {
-            while r.brackets().is_some() {}
-            areas.push(area_row(&r.string()?));
-            row_tracks.list.push(track(&mut r).unwrap_or(Track::Size(Size::Auto)));
-            while r.brackets().is_some() {}
+            if let Some(names) = r.attempt(line_names) {
+                row_tracks.parts.push(names);
+                continue;
+            }
+            cells.push(area_row(&r.string()?));
+            row_tracks.parts.push(Part::Track(track(&mut r).unwrap_or(Track::Size(Size::Auto))));
         }
     } else {
         row_tracks = tracks(&mut r)?;
     }
     let column_tracks = columns.map_or(Some(Tracks::default()), |t| tracks(&mut Cur::new(t, c.units)))?;
-    (s.grid_rows, s.grid_columns, s.grid_areas) = (Rc::new(row_tracks), Rc::new(column_tracks), list(areas));
+    let cells = if cells.is_empty() { None } else { areas(cells)? };
+    (s.grid_rows, s.grid_columns, s.grid_areas) = (Rc::new(row_tracks), Rc::new(column_tracks), cells);
     Some(())
+}
+
+/// `grid`: szablon albo `auto-flow` po jednej ze stron ukośnika.
+fn grid(s: &mut Style, c: &mut Cur) -> Option<()> {
+    let (value, units) = (c.rest(), c.units);
+    let flow = |src: &str| {
+        let mut c = Cur::new(src, units);
+        let (mut flow, mut dense) = (false, false);
+        while let Some(auto) = c.one_of(&[("auto-flow", true), ("dense", false)]) {
+            (flow, dense) = (flow | auto, dense | !auto);
+        }
+        flow.then(|| if c.done() { Some((dense, None)) } else { sizes(&mut c).map(|t| (dense, t)) })
+    };
+    if let Some((rows, columns)) = value.split_once('/') {
+        let of = |src: &str| tracks(&mut Cur::new(src, units)).map(Rc::new);
+        if let Some(auto) = flow(rows) {
+            let ((dense, auto), columns) = (auto?, of(columns)?);
+            (s.grid_rows, s.grid_columns, s.grid_areas) = (Rc::default(), columns, None);
+            (s.grid_flow, s.grid_auto_rows, s.grid_auto_columns) = ((false, dense), auto, None);
+            return Some(());
+        }
+        if let Some(auto) = flow(columns) {
+            let ((dense, auto), rows) = (auto?, of(rows)?);
+            (s.grid_rows, s.grid_columns, s.grid_areas) = (rows, Rc::default(), None);
+            (s.grid_flow, s.grid_auto_columns, s.grid_auto_rows) = ((true, dense), auto, None);
+            return Some(());
+        }
+    }
+    grid_template(s, c)?;
+    (s.grid_flow, s.grid_auto_rows, s.grid_auto_columns) = ((false, false), None, None);
+    Some(())
+}
+
+fn lanes(c: &mut Cur) -> Lanes {
+    let mut l = Lanes::default();
+    loop {
+        match c.one_of(&[("column", 0), ("row", 1), ("fill-reverse", 2), ("track-reverse", 3)]) {
+            Some(2) => l.fill_reverse = true,
+            Some(3) => l.track_reverse = true,
+            Some(rows) => l.rows = Some(rows == 1),
+            None => return l,
+        }
+    }
+}
+
+/// `grid-lanes`: ścieżki, obszary i kierunek w dowolnej kolejności.
+fn grid_lanes(s: &mut Style, c: &mut Cur) -> Option<()> {
+    let (mut dir, mut cells, mut list) = (Lanes::default(), None, Vec::new());
+    let _ = c.keyword("none") || c.keyword("normal");
+    while !c.done() {
+        let more = lanes(c);
+        dir = Lanes { rows: more.rows.or(dir.rows), fill_reverse: dir.fill_reverse | more.fill_reverse, track_reverse: dir.track_reverse | more.track_reverse };
+        if more != Lanes::default() {
+            continue;
+        }
+        if let Some(row) = c.string() {
+            cells = Some(area_row(&row));
+            continue;
+        }
+        // Lista ścieżek kończy się na pierwszym słowie kierunku albo napisie.
+        let rest = c.rest();
+        let end = ["row", "column", "fill-reverse", "track-reverse", "\"", "'"].iter().filter_map(|w| rest.find(&format!(" {w}"))).min().unwrap_or(rest.len());
+        list.extend(parts(&mut Cur::new(&rest[..end], c.units), false)?);
+        *c = Cur::new(&rest[end..], c.units);
+    }
+    let tracks = Rc::new(Tracks { parts: list, subgrid: false });
+    let rows = dir.rows == Some(true);
+    s.grid_areas = match cells {
+        Some(row) => areas(if rows { row.into_iter().map(|n| vec![n]).collect() } else { vec![row] })?,
+        None => None,
+    };
+    (s.grid_rows, s.grid_columns) = if rows { (tracks, Rc::default()) } else { (Rc::default(), tracks) };
+    (s.grid_auto_rows, s.grid_auto_columns, s.grid_lanes) = (None, None, dir);
+    Some(())
+}
+
+/// `inline grid`, `block flow-root` i podobne zapisy z dwóch słów.
+fn two_word_display(c: &mut Cur) -> Option<Display> {
+    let (mut inline, mut inner, mut item, mut words) = (false, None, false, 0);
+    while !c.done() {
+        words += 1;
+        match c.one_of(&[("block", 0), ("inline", 1), ("list-item", 2)]) {
+            Some(1) => inline = true,
+            Some(2) => item = true,
+            Some(_) => {}
+            None => {
+                let table = [("flow", Display::Block), ("flow-root", Display::FlowRoot), ("table", Display::Table), ("flex", Display::Flex), ("grid", Display::Grid), ("grid-lanes", Display::GridLanes)];
+                inner = Some(c.one_of(&table).filter(|_| inner.is_none())?);
+            }
+        }
+    }
+    if words < 2 {
+        return None;
+    }
+    Some(match (inner.unwrap_or(Display::Block), inline) {
+        _ if item => Display::ListItem,
+        (Display::Block, true) => Display::Inline,
+        (Display::FlowRoot, true) => Display::InlineBlock,
+        (Display::Table, true) => Display::InlineTable,
+        (Display::Flex, true) => Display::InlineFlex,
+        (Display::Grid, true) => Display::InlineGrid,
+        (Display::GridLanes, true) => Display::InlineGridLanes,
+        (d, _) => d,
+    })
 }
 
 fn grid_line(c: &mut Cur) -> Option<GridLine> {
     if c.keyword("auto") {
         return Some(GridLine::Auto);
     }
-    if c.keyword("span") {
-        return c.integer().filter(|n| *n > 0).map(|n| GridLine::Span(n as u32));
+    let (mut span, mut number, mut name) = (false, None, None);
+    loop {
+        if !span && c.keyword("span") {
+            span = true;
+        } else if let Some(n) = number.is_none().then(|| c.integer()).flatten() {
+            number = Some(n);
+        } else if let Some(n) = name.is_none().then(|| c.ident()).flatten() {
+            name = Some(Rc::from(&*n));
+        } else {
+            break;
+        }
     }
-    c.integer().filter(|n| *n != 0).map(GridLine::Line).or_else(|| c.ident().map(|n| GridLine::Named(n.into())))
+    match (span, number, name) {
+        (_, Some(0), _) => None,
+        (true, None, None) => None,
+        (true, n, name) => Some(GridLine::Span(u32::try_from(n.unwrap_or(1)).ok()?, name)),
+        (false, n, Some(name)) => Some(GridLine::Named(name, n)),
+        (false, n, None) => n.map(GridLine::Line),
+    }
 }
 
 fn grid_lines(c: &mut Cur, max: usize) -> Option<Vec<GridLine>> {
@@ -2417,7 +2700,7 @@ fn grid_lines(c: &mut Cur, max: usize) -> Option<Vec<GridLine>> {
 
 /// Pominięty koniec powtarza nazwę początku, a w innych przypadkach jest automatyczny.
 fn named_or_auto(l: &GridLine) -> GridLine {
-    if let GridLine::Named(_) = l { l.clone() } else { GridLine::Auto }
+    if let GridLine::Named(_, None) = l { l.clone() } else { GridLine::Auto }
 }
 
 fn pair_of(l: &[GridLine]) -> (GridLine, GridLine) {
