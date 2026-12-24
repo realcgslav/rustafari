@@ -660,12 +660,12 @@ impl Cascade {
                     let value = parent.var(name.trim());
                     want.map_or(value.is_some(), |w| value.is_some_and(|v| v.trim() == w))
                 };
-                let styles = |s: &str| s.strip_prefix("style(").and_then(|s| s.strip_suffix(')')).map(|s| sheet::condition(s, &|s, _| custom(s)) || custom(s));
+                let styles = |s: &str| s.strip_prefix("style(").and_then(|s| s.strip_suffix(')')).map(|s| sheet::condition(s, &|s, _| Some(custom(s))) == Some(true) || custom(s));
                 let lower = query.to_ascii_lowercase();
                 let tall = lower.contains("height") || lower.contains("block-size") || lower.contains("aspect-ratio") || lower.contains("orientation");
                 // Kontenerem dla `style()` jest każdy element, więc wystarczy rodzic.
                 if name.is_none() && lower.contains("style(") {
-                    return sheet::condition(query, &|s, _| styles(s) == Some(true));
+                    return sheet::condition(query, &|s, _| styles(s)) == Some(true);
                 }
                 let fits = |c: &&Container| {
                     let r = &c.style.rare;
@@ -683,8 +683,8 @@ impl Cascade {
                 sheet::condition(query, &|s, parens| {
                     let s = s.trim().to_ascii_lowercase();
                     let side = |v: &str| (v.trim() == "landscape") == (w > h);
-                    parens && (s.strip_prefix("orientation:").map(side).or_else(|| sheet::size_feature(&s, units, &feature)) == Some(true))
-                })
+                    s.strip_prefix("orientation:").map(side).or_else(|| sheet::size_feature(&s, units, &feature)).filter(|_| parens)
+                }) == Some(true)
             }
         }
     }
@@ -723,7 +723,7 @@ impl Cascade {
         let (hints, inline) = match pseudo {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
-            Some(Pseudo::Marker) => ("unicode-bidi:isolate".into(), ""),
+            Some(Pseudo::Marker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };

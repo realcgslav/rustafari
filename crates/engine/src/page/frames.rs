@@ -546,7 +546,7 @@ impl Nook {
         let within = up.map(|n| n.line()).unwrap_or_default();
         let frames = Frames { me: self.me.clone(), cell: Weak::new(), root: None, origin, site: local.then(|| heir.site.clone()), base: local.then(|| heir.base.clone()), rules, within, grab: None, over: None };
         let scripted = read.trusted && rules.scripts && rf_script::preload(&read.html);
-        let mut page = Page::new(read.url, if scripted { Document::default() } else if read.xml { rf_html::parse_xml(&read.html) } else { rf_html::parse(&read.html) }, number());
+        let mut page = Page::new(read.url, if scripted { Document::default() } else { rf_html::page(&read.html, read.xml) }, number());
         (page.fonts, page.frames) = (fonts, Some(Box::new(frames)));
         let referrer = referrer(&heir.from, &page.url);
         self.shows.set(page.id);

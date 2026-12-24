@@ -5,7 +5,7 @@ use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
     counter::Numbering,
-    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Image, ListStyle, Position, Size, TextAlign, UnicodeBidi, WhiteSpace},
+    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Image, ListStyle, Position, Size, TextAlign, TextTransform, UnicodeBidi, WhiteSpace},
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
@@ -893,6 +893,19 @@ impl Builder<'_> {
             let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
             Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
         };
+        if style.text_transform == TextTransform::None {
+            return Some(Marker { style, mark, shift: 0.0 });
+        }
+        // Znacznik bez własnych reguł nie zmienia wielkości liter razem z treścią.
+        let mark = match mark {
+            Mark::Text(t) if !Rc::ptr_eq(&style, own) => {
+                let mut t = t.to_string();
+                crate::letters::change(&mut t, 0, style.text_transform, style.locale.as_deref());
+                Mark::Text(t.into())
+            }
+            m => m,
+        };
+        let style = Rc::new(Style { text_transform: TextTransform::None, ..(*style).clone() });
         Some(Marker { style, mark, shift: 0.0 })
     }
 

@@ -524,12 +524,11 @@ impl<'a> Cur<'a> {
                 };
             } else if self.delim('/') {
                 let Math::Num(k) = self.factor()? else { return None };
-                if k == 0.0 {
-                    return None;
-                }
+                // Dzielenie przez zero daje nieskończoność, a nie błąd.
+                let k = if k == 0.0 { f32::MAX.copysign(k) } else { 1.0 / k };
                 acc = match acc {
-                    Math::Num(a) => Math::Num(a / k),
-                    Math::Len(l) => Math::Len(l.mul(1.0 / k)),
+                    Math::Num(a) => Math::Num(a * k),
+                    Math::Len(l) => Math::Len(l.mul(k)),
                 };
             } else {
                 return Some(acc);

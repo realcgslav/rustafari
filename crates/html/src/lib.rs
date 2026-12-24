@@ -14,6 +14,11 @@ pub fn parse(input: &str) -> Document {
     finish(Parser::new(input, false))
 }
 
+/// Strona z sieci w przeglądarce, w której działają skrypty, choćby sama żadnego nie miała: treść `<noscript>` jej nie dotyczy.
+pub fn page(input: &str, xml: bool) -> Document {
+    finish(if xml { Parser::xml(input, true) } else { Parser::new(input, true) })
+}
+
 /// To samo dla strony XHTML.
 pub fn parse_xml(input: &str) -> Document {
     finish(Parser::xml(input, false))

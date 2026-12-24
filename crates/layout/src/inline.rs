@@ -424,7 +424,6 @@ impl Layout<'_> {
 
     fn collect_text(&self, src: &str, style: &Style, out: &mut String, after_space: &mut bool) {
         let ws = style.white_space;
-        let mut word_start = true;
         let whole = Self::combined(style) == Some(u8::MAX);
         let from = out.len();
         if whole {
@@ -443,7 +442,6 @@ impl Layout<'_> {
                     continue;
                 }
                 ' ' | '\t' | '\n' | '\x0C' if collapses(ws) => {
-                    word_start = true;
                     if *after_space {
                         continue;
                     }
@@ -454,18 +452,14 @@ impl Layout<'_> {
                 c => c,
             };
             *after_space = false;
-            match style.text_transform {
-                TextTransform::Uppercase => out.extend(c.to_uppercase()),
-                TextTransform::Lowercase => out.extend(c.to_lowercase()),
-                TextTransform::FullWidth => out.push(match c {
-                    ' ' => '\u{3000}',
-                    '!'..='~' => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
-                    _ => c,
-                }),
-                TextTransform::Capitalize if word_start && c.is_alphabetic() => out.extend(c.to_uppercase()),
-                _ => out.push(c),
-            }
-            word_start = !c.is_alphanumeric() && c != '\'' && c != '’';
+            out.push(match c {
+                ' ' if style.text_transform == TextTransform::FullWidth => '\u{3000}',
+                '!'..='~' if style.text_transform == TextTransform::FullWidth => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
+                _ => c,
+            });
+        }
+        if matches!(style.text_transform, TextTransform::Uppercase | TextTransform::Lowercase | TextTransform::Capitalize) {
+            crate::letters::change(out, from, style.text_transform, style.locale.as_deref());
         }
         if whole {
             while collapses(ws) && out.len() > from && out.ends_with(' ') {

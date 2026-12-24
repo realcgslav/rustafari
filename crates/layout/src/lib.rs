@@ -13,6 +13,7 @@ mod fragment;
 mod gaps;
 pub mod grid;
 mod inline;
+mod letters;
 mod partial;
 mod quotes;
 mod size;

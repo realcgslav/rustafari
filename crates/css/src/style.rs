@@ -113,7 +113,7 @@ keywords! {
         Luminosity = "luminosity", PlusLighter = "plus-lighter",
     }
     // `Half` leży w połowie ramki i mają go tylko figury.
-    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text", Half = "half-border-box", Area = "border-area", AreaText = "border-area text" }
+    BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text", Half = "half-border-box", Area = "border-area", AreaText = "border-area text", All = "no-clip" }
     Cursor {
         Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Wait = "wait", Help = "help", Move = "move",
         NotAllowed = "not-allowed", Grab = "grab", Grabbing = "grabbing", Crosshair = "crosshair", ColResize = "col-resize",
@@ -2193,7 +2193,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mask-position" => set!(mask_position = commas(c, position)),
         "mask-size" => set!(mask_size = commas(c, bg_size)),
         "mask-repeat" => set!(mask_repeat = commas(c, bg_repeat)),
-        "mask-clip" => set!(mask_clip = commas(c, boxes)),
+        "mask-clip" => set!(mask_clip = commas(c, |c| if c.keyword("no-clip") { Some(BgBox::All) } else { boxes(c) })),
         "mask-origin" => set!(mask_origin = commas(c, boxes)),
         "mask-composite" => set!(mask_composite = commas(c, composite)),
         "mask-mode" | "mask-type" => set!(mask_luminance = c.split_commas()[0].ident().map(|i| Some(i == "luminance")).inspect(|_| *c = Cur::new("", c.units))),
@@ -2351,7 +2351,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
                 rep = v;
             } else if let Some(v) = composite(c) {
                 com = v;
-            } else if let Some(v) = layer_box(c).or_else(|| c.keyword("no-clip").then_some(BgBox::Border)) {
+            } else if let Some(v) = layer_box(c).or_else(|| c.keyword("no-clip").then_some(BgBox::All)) {
                 boxes.push(v);
             } else if let Some(v) = c.one_of(&[("alpha", Some(false)), ("luminance", Some(true)), ("match-source", None)]) {
                 m.luminance = v;
@@ -2366,7 +2366,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
         m.positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
         m.sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
         m.repeats.push(rep);
-        m.origins.push(boxes.first().copied().unwrap_or(BgBox::Border));
+        m.origins.push(boxes.first().copied().filter(|b| *b != BgBox::All).unwrap_or(BgBox::Border));
         m.clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
         m.composites.push(com);
     }
@@ -2969,7 +2969,7 @@ fn figure(c: &mut Cur) -> Option<Figure> {
 
 /// Pudełko warstwy tła albo maski.
 fn layer_box(c: &mut Cur) -> Option<BgBox> {
-    c.attempt(|c| kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Half | BgBox::Area)))
+    c.attempt(|c| kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Half | BgBox::Area | BgBox::All)))
 }
 
 /// `background-clip` zna też samą ramkę, osobno albo razem z tekstem.
@@ -2983,7 +2983,7 @@ fn clip_box(c: &mut Cur) -> Option<BgBox> {
 
 /// Pudełko, od którego liczy się figura.
 fn figure_box(c: &mut Cur) -> Option<BgBox> {
-    kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Text | BgBox::Area))
+    kw!(BgBox, c).filter(|b| !matches!(b, BgBox::Text | BgBox::Area | BgBox::All))
 }
 
 /// Promienie rogów w składni `border-radius`.

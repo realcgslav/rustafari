@@ -199,7 +199,7 @@ impl Page {
             page.start(&html, xml, live::Live::new(loader, String::new(), modified));
             return Some(page);
         }
-        let mut page = Page::new(url, if xml { rf_html::parse_xml(&html) } else { rf_html::parse(&html) }, e.page);
+        let mut page = Page::new(url, rf_html::page(&html, xml), e.page);
         page.settle_in(loader);
         Some(page)
     }

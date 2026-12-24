@@ -1211,7 +1211,7 @@ pub(crate) fn suits(syntax: &str, value: &str) -> bool {
             None => (kind.strip_suffix('+').unwrap_or(kind), false),
         };
         let mut c = Cur::new(value, Units { ..UNITS });
-        let mut one = |c: &mut Cur| match kind {
+        let one = |c: &mut Cur| match kind {
             "<custom-ident>" => c.ident().is_some(),
             k if k.starts_with('<') => typed(k, c).is_some(),
             k => c.keyword(k),

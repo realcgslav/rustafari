@@ -27,6 +27,8 @@ pub(crate) fn box_shape(s: &Style, rect: Rect, border: &Edges, padding: &Edges, 
             less(outer, &Edges { top: half(border.top), right: half(border.right), bottom: half(border.bottom), left: half(border.left) })
         }
         BgBox::Padding => less(outer, border),
+        // `mask-clip: no-clip` nie przycina niczego.
+        BgBox::All => Rect::ALL.into(),
         BgBox::Content | BgBox::Text => less(less(outer, border), padding),
     }
 }
