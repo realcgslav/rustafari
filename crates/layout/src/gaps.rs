@@ -161,12 +161,14 @@ impl Layout<'_> {
                     cut.segments.iter_mut().for_each(|s| (s.from, s.to) = (s.from + from, s.to + from));
                     list.push(cut);
                 } else {
-                    let place = |s: &Segment| {
+                    let place = |(k, s): (usize, &Segment)| {
                         let (a, b) = (start(lane, s.from + top), end(lane, s.to + top));
-                        let (from, to) = part(a, b);
+                        // Odstęp urwany za ostatnim rzędem kolumny ciągnie się do jej końca.
+                        let next = g.segments.get(k + 1).map(|n| start(lane, n.from + top)).filter(|n| n.port > b.port);
+                        let (from, to) = part(a, next.unwrap_or(b));
                         (here(a, b) && to > from).then(|| Segment { from, to, ..s.clone() })
                     };
-                    let segments: Vec<Segment> = g.segments.iter().filter_map(place).collect();
+                    let segments: Vec<Segment> = g.segments.iter().enumerate().filter_map(place).collect();
                     if !segments.is_empty() {
                         list.push(Gap { segments, ..g.clone() });
                     }
@@ -215,18 +217,18 @@ impl Layout<'_> {
                     (crossings().filter(|(_, o)| (o.across.1 - at).abs() < EPS).map(|(_, o)| o.across.0).fold(at, f32::min), at)
                 }
             };
-            let size = place.1 - place.0;
-            let real = size > EPS || g.segments.get(next).is_some();
+            // Przerwa bez odstępu w poprzek, np. na element na całą szerokość kolumn, nie jest skrzyżowaniem.
+            let real = crossings().any(|(_, o)| touch(o.across, place)) && (place.1 > place.0 + EPS || g.segments.get(next).is_some());
+            let size = if real { place.1 - place.0 } else { 0.0 };
             let drawn = |j: usize| gaps[j].segments.iter().zip(&painted[j]).any(|(s, p)| *p && touch((s.from, s.to), g.across));
-            let over = crossings().filter(|(j, o)| real && touch(o.across, place) && drawn(*j)).map(|(j, _)| looks[j].0).reduce(f32::max);
-            let ahead = (painted[i].get(next) == Some(&true) && crossings().any(|(_, o)| touch(o.across, place))).then_some(0.0);
-            Joint { size, crossing: over.or(ahead) }
+            let over = crossings().filter(|(j, o)| touch(o.across, place) && drawn(*j)).map(|(j, _)| looks[j].0).reduce(f32::max);
+            let ahead = (painted[i].get(next) == Some(&true)).then_some(0.0);
+            Joint { size, crossing: over.or(ahead).filter(|_| real) }
         };
-        let mut out: [Vec<Rule>; 2] = Default::default();
+        let mut out = [Vec::new(), Vec::new()];
         for (i, g) in gaps.iter().enumerate() {
             let (cut, line, (w, style, color)) = (cuts[g.row as usize], &lines[g.row as usize], looks[i]);
             let color = color.resolve(s.color);
-            let mut reached = f32::NEG_INFINITY;
             let joined = |k: usize| painted[i][k] && painted[i][k + 1] && (cut != Cut::Intersection || g.segments[k].flanked);
             let mut k = 0;
             while k < g.segments.len() {
@@ -250,26 +252,10 @@ impl Layout<'_> {
                 if to <= from {
                     continue;
                 }
-                let own = &mut out[(g.row != s.rare.rule_overlap) as usize];
-                if from < reached - EPS
-                    && let Some(r) = own.last_mut()
-                {
-                    // Kawałki, które na siebie zachodzą, to jedna linia. Inaczej półprzezroczyste miałyby ciemniejsze miejsca.
-                    let more = (to - reached).max(0.0);
-                    if g.row {
-                        r.x -= if mirrored.is_some() { more } else { 0.0 };
-                        r.w += more;
-                    } else {
-                        r.h += more;
-                    }
-                    reached = reached.max(to);
-                    continue;
-                }
-                reached = to;
                 let at = (g.across.0 + g.across.1 - w) / 2.0;
                 let (x, y, w, h) = if g.row { (from, at, to - from, w) } else { (at, from, w, to - from) };
                 let x = mirrored.map_or(x, |m| m - x - w);
-                own.push(Rule { x: corner.0 + x, y: corner.1 + y, w, h, horizontal: g.row, style, color });
+                out[(g.row != s.rare.rule_overlap) as usize].push(Rule { x: corner.0 + x, y: corner.1 + y, w, h, horizontal: g.row, style, color });
             }
         }
         out.concat()

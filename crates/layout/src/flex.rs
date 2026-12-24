@@ -317,9 +317,8 @@ impl Layout<'_> {
             None => self.bases.remove(&id),
         };
         if s.rare.ruled() {
-            let (corner, mirrored) = ((off_x, off_y), s.rtl.then_some(if row { main_size } else { cross_size }));
-            let list = self.flex_gaps(&items, &lines, &places, row, main_size, mirrored, corner);
-            self.draw_gaps(id, Gaps { list, normal: [(Cut::None, Beside::All); 2], corner, mirrored });
+            let gaps = self.flex_gaps(id, &items, &lines, &places, if row { (main_size, cross_size) } else { (cross_size, main_size) });
+            self.draw_gaps(id, gaps);
         }
         if self.flows.inside {
             self.note_bands(id, lines.iter().map(|l| items[l.clone()].iter().map(|i| i.id).collect()).collect(), row);
@@ -336,34 +335,35 @@ impl Layout<'_> {
         content_h
     }
 
-    /// Odstępy między elementami i między wierszami elastycznymi. `mirrored` to szerokość treści w piśmie od prawej.
-    fn flex_gaps(&self, items: &[Item], lines: &[std::ops::Range<usize>], places: &[(f32, f32)], row: bool, length: f32, mirrored: Option<f32>, off: (f32, f32)) -> Vec<Gap> {
-        // Brzegi elementu z marginesami i jego środek, który mówi, co stoi pierwsze, nawet gdy margines jest ujemny.
+    /// Odstępy między elementami i między wierszami elastycznymi. `places` to początek i koniec każdego wiersza, a `size` rozmiar treści.
+    fn flex_gaps(&self, id: Id, items: &[Item], lines: &[std::ops::Range<usize>], places: &[(f32, f32)], size: (f32, f32)) -> Gaps {
+        let s = &self.tree.boxes[id].style;
+        let (row, off, mirrored) = (is_row(s), self.inner_corner(id), s.rtl.then_some(size.0));
+        let backward = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
         let span = |it: &Item| {
             let b = &self.tree.boxes[it.id];
             if !row {
-                return (b.y - b.margin.top - off.1, b.y + b.h + b.margin.bottom - off.1, b.y + b.h / 2.0);
+                return (b.y - b.margin.top - off.1, b.y + b.h + b.margin.bottom - off.1);
             }
-            let (from, to, mid) = (b.x - b.margin.left - off.0, b.x + b.w + b.margin.right - off.0, b.x + b.w / 2.0);
-            mirrored.map_or((from, to, mid), |m| (m - to, m - from, -mid))
+            let (from, to) = (b.x - b.margin.left - off.0, b.x + b.w + b.margin.right - off.0);
+            mirrored.map_or((from, to), |m| (m - to, m - from))
         };
-        let between = |a: (f32, f32, f32), b: (f32, f32, f32)| if a.2 <= b.2 { (a.1, b.0) } else { (b.1, a.0) };
+        let between = |a: (f32, f32), b: (f32, f32), back: bool| if back { (b.1, a.0) } else { (a.1, b.0) };
         let count = items.len() - lines.len();
         let mut out: Vec<Gap> = Vec::new();
         let mut cuts: Vec<Vec<(f32, f32)>> = Vec::new();
         for (li, (l, &(from, to))) in lines.iter().zip(places).enumerate() {
-            cuts.push(items[l.clone()].windows(2).map(|w| between(span(&w[0]), span(&w[1]))).collect());
+            cuts.push(items[l.clone()].windows(2).map(|w| between(span(&w[0]), span(&w[1]), backward)).collect());
             for &across in &cuts[cuts.len() - 1] {
                 out.push(Gap { row: !row, nth: (out.len(), count), across, segments: vec![Segment::plain(from, to)], lanes: if row { (0, 0) } else { (li, li) } });
             }
         }
         for i in 1..lines.len() {
             let near = [&cuts[i - 1][..], &cuts[i]].concat();
-            let place = |i: usize| (places[i].0, places[i].1, places[i].0);
             let lanes = if row { (0, 0) } else { (i - 1, i) };
-            out.push(Gap { lanes, ..Gap::crossed(row, (i - 1, lines.len() - 1), between(place(i - 1), place(i)), length, near) });
+            out.push(Gap { lanes, ..Gap::crossed(row, (i - 1, lines.len() - 1), between(places[i - 1], places[i], places[i].0 < places[i - 1].0), if row { size.0 } else { size.1 }, near) });
         }
-        out
+        Gaps { list: out, normal: [(Cut::None, Beside::All); 2], corner: off, mirrored }
     }
 
     /// Element flex: podstawa, granice i wymiar poprzeczny, jeśli jest już znany.
