@@ -1409,8 +1409,8 @@ impl Marker {
             self.bytes += 32;
         }
     }
+    /// Marks what is in the list. Its memory is counted with the object that has it, see `heap_bytes`.
     pub fn values(&mut self, vs: &[Value]) {
-        self.bytes += vs.len() * 8;
         vs.iter().for_each(|&v| self.value(v));
     }
     pub fn obj(&mut self, o: ObjId) {
