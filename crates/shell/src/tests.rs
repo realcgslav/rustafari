@@ -487,6 +487,8 @@ fn plotno_rysuje_i_pilnuje_pochodzenia() {
     // Nowy rozmiar czyści płótno i zmienia miejsce na stronie.
     assert_eq!(run(&mut d, "js c.width = 100; [c.getBoundingClientRect().height, x.fillStyle, x.getImageData(0, 0, 1, 1).data[3], e.offsetWidth].join()"), "400,#000000,0,300");
     assert_eq!(run(&mut d, "js e.toDataURL().slice(0, 22) + new OffscreenCanvas(3, 4).getContext('2d').canvas.width"), "data:image/png;base64,3");
+    run(&mut d, "js e.toBlob(async (b) => { const m = await createImageBitmap(b); x.drawImage(m, 0, 0, 1, 1); t = b.type + [m.width, m.height] }); 1\nwait");
+    assert_eq!(run(&mut d, "js t"), "image/png300,150");
 }
 
 #[test]

@@ -87,7 +87,7 @@
   /** Gotowa bitmapa trafia do strony zawsze w osobnym zadaniu. */
   function createImageBitmap(source, ...rest) {
     const made = build(...arguments);
-    return new Promise((ok, no) => made.then((b) => $.task(ok, null, b), no));
+    return new Promise((ok, no) => made.then((b) => $.task(ok, b), no));
   }
   async function build(source, ...rest) {
     if (!arguments.length) throw new TypeError("Failed to execute 'createImageBitmap' on 'Window': 1 argument required, but only 0 present.");
@@ -199,7 +199,7 @@
   };
   const toBlob = (el, f, type, quality) => {
     if (typeof f !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': parameter 1 is not of type 'Function'.");
-    $.task(f, null, blob(el, type, quality));
+    $.task(f, blob(el, type, quality));
   };
 
   // --- OffscreenCanvas ---
