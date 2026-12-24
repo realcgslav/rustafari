@@ -527,3 +527,11 @@ fn odstep_na_koncu_wiersza() {
     check(&block("white-space:pre-wrap;width:min-content", "aa   aa"), &[("a", [0., 0., 12., 20.])]);
     assert_eq!(line_texts(&block("white-space:pre-wrap;width:18px", "aa    ")).len(), 1);
 }
+
+#[test]
+fn komorka_przez_kilka_kolumn() {
+    // Liczby zmierzone w Chromium. Nadmiar bierze kolumna 100%, a nie sąsiednia z 1%.
+    let table = |a: &str, b: &str| format!("<table style='border-spacing:0'><td colspan=2 style='padding:0'><div style='width:400px'>x</div><tr><td id=a style='padding:0;{a}'><div style='width:50px'>a</div><td id=b style='padding:0;{b}'>b</table>");
+    check(&table("width:1%", "width:100%"), &[("a", [0., 20., 50., 20.]), ("b", [50., 20., 750., 20.])]);
+    check(&table("width:50px", ""), &[("a", [0., 20., 50., 20.]), ("b", [50., 20., 350., 20.])]);
+}

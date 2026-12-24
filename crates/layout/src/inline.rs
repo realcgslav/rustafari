@@ -549,7 +549,7 @@ impl Layout<'_> {
             let extra = match c {
                 // Szerokość tabulatora ustala `tabbed`, gdy wiadomo, w którym miejscu wiersza stoi.
                 b'\t' | b'\n' => -g.advance,
-                b' ' => style.letter_spacing + style.word_spacing,
+                _ if src.get(g.cluster as usize..).is_some_and(|s| s.starts_with([' ', '\u{A0}'])) => style.letter_spacing + style.word_spacing,
                 _ => style.letter_spacing,
             };
             if matches!(c, b'\t' | b'\n') {
