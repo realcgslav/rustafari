@@ -8,6 +8,7 @@ mod list;
 mod path;
 mod photo;
 mod raster;
+mod reach;
 mod scene;
 mod scroll;
 mod shape;

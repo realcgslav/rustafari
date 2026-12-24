@@ -558,3 +558,12 @@ fn ruby() {
     check(&html(&format!("<p id=a style='margin:0;ruby-position:under'>x<br>{pair}")), &[("a", [0., 0., 800., 51.])]);
     check(&html("<p id=a style='margin:0;text-emphasis:circle'>ab<br>cd"), &[("a", [0., 0., 800., 58.])]);
 }
+
+#[test]
+fn kierunek_za_zlamaniem() {
+    // `unicode-bidi` obowiązuje też za `<br>`, więc pierwsza litera drugiego wiersza stoi z prawej.
+    let (_, tree) = page("<div style='direction:rtl;unicode-bidi:bidi-override;font:20px Arial'>ab<br>ab</div>");
+    let first = |l: &rf_layout::Line| l.frags.iter().find_map(|f| if let Frag::Text { runs, .. } = f { runs[0].glyphs.first().map(|g| g.cluster % 3) } else { None });
+    let rows: Vec<_> = tree.boxes.iter().flat_map(|b| &b.lines).map(first).collect();
+    assert_eq!(rows, [Some(1), Some(1)]);
+}

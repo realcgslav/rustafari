@@ -625,15 +625,18 @@ impl Lower<'_> {
                     if *width > 0.0 { edges.stroke(path, &pen(*width), m) } else { edges.fill(path, m) }
                     add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
                 }
-                Draw::Line { owner, line, frag, y, thick, style, color, down, skip, exact } => {
-                    let Frag::Text { x, y: base, w, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
+                Draw::Line { owner, line, frag, span, whole, y, thick, style, color, down, skip, exact, cast } => {
+                    let Frag::Text { x, y: base, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
                     // Linię liczymy w pikselach, ale przed obrotem wiersza, a na końcu przenosi ją na ekran `to`.
-                    let (turn, screen) = (self.tree.turn(*owner), &clip);
+                    let sigma = cast.blur * m[0] / 2.0;
+                    let far = [(sigma * 3.0).ceil(); 4];
+                    let (turn, screen) = (self.tree.turn(*owner), &clip.grow(far));
                     let (back, to) = (turn.inverse(), matrix(turn));
                     let (tx, ty) = back.point((m[4], m[5]));
-                    let m = &[m[0], 0.0, 0.0, m[3], tx, ty];
+                    let m = &[m[0], 0.0, 0.0, m[3], tx + cast.dx * m[0], ty + cast.dy * m[3]];
                     let clip = Rect::from(back.rect((screen.x0, screen.y0, screen.w(), screen.h())));
-                    let (x0, x1) = ((x * m[0] + m[4]).round(), ((x + w) * m[0] + m[4]).round());
+                    let place = |x: f32| (x * m[0] + m[4]).round();
+                    let (x0, x1) = (place(span.0), place(span.1));
                     let thick = thick * m[0];
                     let (top, thick) = ((y * m[3] + m[5]).round(), if *exact || !matches!(style, LineStyle::Solid | LineStyle::Double) { thick.round() } else { thick.floor() }.max(1.0));
                     let reach = if matches!(style, LineStyle::Double | LineStyle::Wavy) { thick * 3.0 + 1.0 } else { 0.0 };
@@ -641,71 +644,91 @@ impl Lower<'_> {
                         continue;
                     }
                     // Druga linia podwójnej leży dalej od liter, o grubość i piksel przerwy.
-                    let far = if *down < 0.0 { -thick - 1.0 } else { thick + 1.0 };
+                    let next = if *down < 0.0 { -thick - 1.0 } else { thick + 1.0 };
                     let mut spans = vec![(x0, x1)];
                     if *skip {
                         let size = self.tree.boxes[*owner].style.font_size;
                         let (a, b) = if *style == LineStyle::Wavy {
                             // Fala wychyla się o niecałe trzecie swojej wysokości sterującej.
-                            let middle = top + thick / 2.0 + far;
+                            let middle = top + thick / 2.0 + next;
                             (middle - thick * 1.5, middle + thick * 1.5)
-                        } else if reach > 0.0 { (top.min(top + far), top.max(top + far) + thick) } else { (top, top + thick) };
+                        } else if reach > 0.0 { (top.min(top + next), top.max(top + next) + thick) } else { (top, top + thick) };
                         if let Some((_, glyphs)) = self.text(runs, (*x, *base), Turn::default(), size, *color, m, &clip) {
-                            self.cut_ink(&glyphs, (a as i32, b as i32), thick, &mut spans);
+                            // Szersza przerwa przy bardzo grubej linii odsłaniałaby za dużo.
+                            self.cut_ink(&glyphs, (a as i32, b as i32), thick.min(13.0), &mut spans);
                         }
                     }
                     let mut path = Path::default();
                     let bar = |path: &mut Path, x: f32, y: f32, w: f32| path.extend(&Path::rect(x, y, w, thick, 0.0, 0.0), &IDENTITY);
-                    for &(a, b) in &spans {
-                        match style {
-                            LineStyle::Solid => bar(&mut path, a, top, b - a),
-                            LineStyle::Double => {
+                    let mut edges = Edges::new(*screen);
+                    let (start, end) = (place(whole.0), place(whole.1));
+                    // Grubość wzoru nad i pod linią, w której go przycinamy.
+                    let mut over = 0.0;
+                    match style {
+                        LineStyle::Solid | LineStyle::Double => {
+                            for &(a, b) in &spans {
                                 bar(&mut path, a, top, b - a);
-                                bar(&mut path, a, top + far, b - a);
-                            }
-                            LineStyle::Dashed | LineStyle::Dotted => {
-                                let (dash, gap) = match style {
-                                    LineStyle::Dotted => (thick, thick),
-                                    _ if thick >= 3.0 => (thick * 2.0, thick),
-                                    _ => (thick * 3.0, thick * 2.0),
-                                };
-                                // Przerwa dopasowuje się tak, żeby linia kończyła się pełną kreską.
-                                let n = ((b - a + gap) / (dash + gap)).floor().max(1.0);
-                                let fit = |n: f32| if n > 1.0 { (b - a - n * dash) / (n - 1.0) } else { 0.0 };
-                                let n = if fit(n + 1.0) > 0.0 && (fit(n + 1.0) - gap).abs() < (fit(n) - gap).abs() { n + 1.0 } else { n };
-                                for i in 0..n as i32 {
-                                    let x = a + (dash + fit(n)) * i as f32;
-                                    if *style == LineStyle::Dotted && thick > 3.0 {
-                                        path.extend(&Path::ellipse(x + thick / 2.0, top + thick / 2.0, thick / 2.0, thick / 2.0), &IDENTITY);
-                                    } else {
-                                        bar(&mut path, x, top, dash.min(b - x));
-                                    }
+                                if *style == LineStyle::Double {
+                                    bar(&mut path, a, top + next, b - a);
                                 }
                             }
-                            LineStyle::Wavy => {}
+                            edges.fill(&path, &to);
+                        }
+                        LineStyle::Dashed | LineStyle::Dotted => {
+                            let (dash, gap) = match style {
+                                LineStyle::Dotted => (thick, thick),
+                                _ if thick >= 3.0 => (thick * 2.0, thick),
+                                _ => (thick * 3.0, thick * 2.0),
+                            };
+                            // Przerwa dopasowuje się tak, żeby linia kończyła się pełną kreską.
+                            let long = end - start;
+                            let n = ((long + gap) / (dash + gap)).floor().max(1.0);
+                            let fit = |n: f32| if n > 1.0 { (long - n * dash) / (n - 1.0) } else { 0.0 };
+                            let n = if fit(n + 1.0) > 0.0 && (fit(n + 1.0) - gap).abs() < (fit(n) - gap).abs() { n + 1.0 } else { n };
+                            let step = dash + fit(n);
+                            let first = ((x0 - start) / step).floor().max(0.0);
+                            for i in first as i32..(((x1 - start) / step).ceil().min(n) as i32).max(first as i32) {
+                                let x = start + step * i as f32;
+                                if *style == LineStyle::Dotted && thick > 3.0 {
+                                    path.extend(&Path::ellipse(x + thick / 2.0, top + thick / 2.0, thick / 2.0, thick / 2.0), &IDENTITY);
+                                } else {
+                                    bar(&mut path, x, top, dash.min(end - x));
+                                }
+                            }
+                            edges.fill(&path, &to);
+                        }
+                        LineStyle::Wavy => {
+                            // Rozmiar fali jak w Chromium.
+                            let (step, high) = ((2.0 * thick + 0.5).round() + 0.5, (3.0 * thick + 0.5).round() + 0.5);
+                            let middle = top + thick / 2.0 + if *down == 0.0 { 0.0 } else { next };
+                            let mut x = start + ((x0 - start) / (2.0 * step)).floor() * 2.0 * step;
+                            path.move_to((x, middle));
+                            while x < x1 {
+                                path.cubic_to((x + step, middle + high), (x + step, middle - high), (x + 2.0 * step, middle));
+                                x += 2.0 * step;
+                            }
+                            edges.stroke(&path, &pen(thick), &to);
+                            over = high + 2.0 * thick;
                         }
                     }
-                    let mut edges = Edges::new(*screen);
-                    if *style == LineStyle::Wavy {
-                        // Rozmiar fali jak w Chromium.
-                        let (step, high) = ((2.0 * thick + 0.5).round() + 0.5, (3.0 * thick + 0.5).round() + 0.5);
-                        let middle = top + thick / 2.0 + if *down == 0.0 { 0.0 } else { far };
-                        let mut x = x0;
-                        path.move_to((x, middle));
-                        while x < x1 {
-                            path.cubic_to((x + step, middle + high), (x + step, middle - high), (x + 2.0 * step, middle));
-                            x += 2.0 * step;
-                        }
-                        edges.stroke(&path, &pen(thick), &to);
-                        for (x0, x1) in spans {
-                            let kind = OpKind::Path { edges: edges.list.clone(), even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) };
-                            let span = turn.rect((x0, middle - high - thick, x1 - x0, 2.0 * (high + thick)));
-                            add(edges.bounds.and(&span.into()), kind);
-                        }
+                    let ink = |edges| OpKind::Path { edges, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) };
+                    // Wzór jest wspólny dla całej linii, więc każdy odcinek pokazuje tylko swoją część.
+                    let ops: Vec<(Rect, OpKind)> = if matches!(style, LineStyle::Solid | LineStyle::Double) {
+                        vec![(edges.bounds, ink(edges.list))]
+                    } else {
+                        let part = |&(a, b): &(f32, f32)| edges.bounds.and(&turn.rect((a, top - over, b - a, thick + 2.0 * over)).into());
+                        spans.iter().map(|s| (part(s), ink(edges.list.clone()))).collect()
+                    };
+                    if sigma <= 0.0 {
+                        ops.into_iter().for_each(|(bounds, kind)| add(bounds, kind));
                         continue;
                     }
-                    edges.fill(&path, &to);
-                    add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
+                    let ops: Vec<Op> = ops.into_iter().map(|(bounds, kind)| Op { clip: bounds, rounded: vec![], bounds, kind }).collect();
+                    if let Some(bounds) = union(&ops).map(|b| b.grow(far).and(screen)).filter(|b| !b.is_empty()) {
+                        let mut flat = self.flatten(&ops, &bounds);
+                        flat.blur(sigma, Edge::Clear);
+                        add(bounds, OpKind::Layer { content: Content::Flat(flat), opacity: 1.0, inverse: None, mask: None, blend: Blend::Normal });
+                    }
                 }
                 Draw::Glyphs { x, y, size, color, runs, turn } => {
                     if let Some((bounds, g)) = self.text(runs, (*x, *y), *turn, *size, *color, m, &clip) {

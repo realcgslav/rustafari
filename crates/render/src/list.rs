@@ -1,6 +1,7 @@
 //! Lista poleceń malowania w kolejności z CSS 2.1, dodatek E.
 
 use crate::{
+    reach::Reaches,
     Images, Picture, Replaced,
     data::path_data,
     hit::Target,
@@ -14,7 +15,7 @@ use rf_css::{
     figure::data,
     style::{
         self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Emphasis, Figure, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Radius,
-        LineStyle, Repeat, Shadow, Size, Spread, Thickness, decoration,
+        LineStyle, Repeat, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
     },
 };
 use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Piece, Tree, Turn, Widget, grows_back, spec, symbol_size};
@@ -65,7 +66,8 @@ pub enum Draw {
     Text { owner: Id, line: u32, frag: u32, color: Color, dx: f32, dy: f32, blur: f32 },
     /// Linia pod, nad lub przez część wiersza. `y` to jej góra, a `down` mówi, w którą stronę rośnie linia podwójna.
     /// `exact` to grubość podana przez autora. Domyślną linii ciągłej zaokrąglamy w dół.
-    Line { owner: Id, line: u32, frag: u32, y: f32, thick: f32, style: LineStyle, color: Color, down: f32, skip: bool, exact: bool },
+    /// `span` to odcinek w poziomie, a `whole` to cała linia w tym wierszu, po której biegnie wzór kropek, kresek i fali.
+    Line { owner: Id, line: u32, frag: u32, span: (f32, f32), whole: (f32, f32), y: f32, thick: f32, style: LineStyle, color: Color, down: f32, skip: bool, exact: bool, cast: Cast },
     /// Obrys ścieżki o podanej grubości. Zero oznacza wypełnienie.
     Path { path: Path, color: Color, width: f32 },
     /// Tekst spoza układu. Współrzędne sprzed obrotu wierszy, tak jak w układzie.
@@ -171,8 +173,16 @@ struct Slices {
     rest: u32,
 }
 
+/// Przesunięcie i rozmycie cienia. Same zera to zwykłe malowanie.
+#[derive(Clone, Copy, Default)]
+pub struct Cast {
+    pub dx: f32,
+    pub dy: f32,
+    pub blur: f32,
+}
+
 pub(crate) struct Builder<'a> {
-    tree: &'a Tree,
+    pub(crate) tree: &'a Tree,
     fonts: &'a Fonts,
     images: Images<'a>,
     replaced: Replaced<'a>,
@@ -180,9 +190,10 @@ pub(crate) struct Builder<'a> {
     pub(crate) list: List,
     clip_of: Vec<u32>,
     /// Pudełko, od którego tekst bierze podkreślenie.
-    decorated: Vec<Option<Id>>,
+    pub(crate) decorated: Vec<Option<Id>>,
     /// Następny element na zewnątrz, który też dekoruje ten sam tekst.
-    outer_line: HashMap<Id, Id>,
+    pub(crate) outer_line: HashMap<Id, Id>,
+    pub(crate) reaches: Reaches,
     /// Poziom `z-index` pudełek malowanych poza zwykłą kolejnością.
     level: Vec<Option<i32>>,
     /// Czy wśród potomków są pudełka malowane osobno i pływające. Pozwala pominąć całe gałęzie.
@@ -230,6 +241,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, cli
         clip_of: vec![0; n],
         decorated: vec![None; n],
         outer_line: HashMap::new(),
+        reaches: Reaches::default(),
         level: vec![None; n],
         holds: vec![(false, false); n],
         canvas: None,
@@ -1058,19 +1070,22 @@ impl<'a> Builder<'a> {
         let clip = self.slice(self.clip_of[owner], self.port_of(line_box, line));
         let text = |color: Color, dx: f32, dy: f32, blur: f32| Draw::Text { owner: line_box, line: line as u32, frag: frag as u32, color, dx, dy, blur };
         let turn = self.tree.turn(line_box);
+        let mut lines: Vec<Id> = std::iter::successors(self.decorated[owner], |d| self.outer_line.get(d).copied()).collect();
         for sh in s.text_shadow.iter().flat_map(|l| l.iter()).rev() {
             let color = sh.color.resolve(s.color);
             if color.a > 0 {
                 let (dx, dy) = turn.inverse().point((sh.x, sh.y));
+                for &d in &lines {
+                    self.paint_decoration(d, (line_box, line, frag), clip, y, u8::MAX, Some((color, Cast { dx, dy, blur: sh.blur })));
+                }
                 self.push(clip, text(color, dx, dy, sh.blur));
             }
         }
         let ink = s.rare.text_fill.map_or(s.color, |c| c.resolve(s.color));
         // Najpierw linie elementów zewnętrznych.
-        let mut lines: Vec<Id> = std::iter::successors(self.decorated[owner], |d| self.outer_line.get(d).copied()).collect();
         lines.reverse();
         for &d in &lines {
-            self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::UNDERLINE | decoration::OVERLINE);
+            self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::UNDERLINE | decoration::OVERLINE, None);
         }
         if ink.a > 0 {
             self.push(clip, text(ink, 0.0, 0.0, 0.0));
@@ -1082,7 +1097,7 @@ impl<'a> Builder<'a> {
             self.paint_emphasis(owner, (line_box, line, frag), clip);
         }
         for d in lines {
-            self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::LINE_THROUGH);
+            self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::LINE_THROUGH, None);
         }
     }
 
@@ -1135,13 +1150,16 @@ impl<'a> Builder<'a> {
     }
 
     /// Linie elementu `id` przy części wiersza o linii bazowej `y`.
-    fn paint_decoration(&mut self, id: Id, (owner, line, frag): (Id, usize, usize), clip: u32, y: f32, mask: u8) {
+    /// `shade` to kolor i przesunięcie cienia z `text-shadow`.
+    fn paint_decoration(&mut self, id: Id, (owner, line, frag): (Id, usize, usize), clip: u32, y: f32, mask: u8, shade: Option<(Color, Cast)>) {
         let tree = self.tree;
         let s = &tree.boxes[id].style;
         if s.decoration_line & mask == 0 {
             return;
         }
-        let m = self.fonts.metrics(&spec(s));
+        // Linia bloku należy do wiersza, więc ma rozmiar jego pisma, a nie pisma dekorowanego przodka.
+        let letters = if tree.boxes[id].kind == Kind::Inline { s } else { &tree.boxes[owner].style };
+        let m = self.fonts.metrics(&spec(letters));
         let l = &tree.boxes[owner].lines[line];
         // Linia trzyma się linii bazowej dekorowanego elementu, a nie małych liter czy indeksów w środku.
         let top = tree.turn(owner).side(0);
@@ -1153,30 +1171,40 @@ impl<'a> Builder<'a> {
         });
         let y = own.unwrap_or(if tree.boxes[id].kind == Kind::Inline { y } else { l.y + l.base });
         let thick = match s.decoration_thickness {
-            Thickness::Auto => s.font_size / 10.0,
+            Thickness::Auto => letters.font_size / 10.0,
             Thickness::Font => m.underline_size.floor(),
             Thickness::Px(t) => t,
         }
         .max(1.0);
         let r = &s.rare;
         // W kolumnie linią bazową jest jej środek, więc podkreślenie idzie wzdłuż krawędzi.
-        let centered = spec(s).stance != Stance::Along;
+        let centered = spec(letters).stance != Stance::Along;
+        let (at, right) = r.underline_position;
+        // W kolumnie podkreślenie może stać z prawej, po stronie góry liter. W tych językach tak jest zwykle.
+        let far_east = || letters.locale.as_deref().and_then(|l| l.get(..2)).is_some_and(|l| ["ja", "ko", "mn"].iter().any(|n| l.eq_ignore_ascii_case(n)));
+        let above = centered && right.unwrap_or_else(far_east);
+        let past = r.underline_offset.unwrap_or(0.0);
         let under = match r.underline_offset {
-            _ if r.underline_under || centered => m.descent + r.underline_offset.unwrap_or(0.0),
+            _ if at == UnderlineAt::Under || centered => m.descent + past,
+            _ if at == UnderlineAt::Font => -m.underline_offset + past,
             Some(o) => o.round(),
             None if s.decoration_thickness == Thickness::Font => -m.underline_offset,
-            None => (thick / 2.0).ceil().max(1.0),
+            None => (thick.round() / 2.0).ceil().max(1.0),
         };
+        let (under, over) = if above { ((y - m.ascent - thick - past, -1.0), (y + m.descent, 1.0)) } else { ((y + under, 1.0), (y - m.ascent - thick, -1.0)) };
         for (bit, y, down) in [
-            (decoration::UNDERLINE, y + under, 1.0),
-            (decoration::OVERLINE, y - m.ascent - thick, -1.0),
+            (decoration::UNDERLINE, under.0, under.1),
+            (decoration::OVERLINE, over.0, over.1),
             (decoration::LINE_THROUGH, y - if centered { 0.0 } else { m.ascent / 3.0 } - thick / 2.0, 0.0),
         ] {
             if s.decoration_line & mask & bit != 0 {
-                let color = s.decoration_color.resolve(s.color);
+                let (color, cast) = shade.unwrap_or((s.decoration_color.resolve(s.color), Cast::default()));
                 let exact = s.decoration_thickness != Thickness::Auto;
                 let skip = r.skip_ink && bit != decoration::LINE_THROUGH;
-                self.push(clip, Draw::Line { owner, line: line as u32, frag: frag as u32, y, thick, style: s.decoration_style, color, down, skip, exact });
+                let (spans, whole) = self.strokes(id, (owner, line, frag));
+                for span in spans {
+                    self.push(clip, Draw::Line { owner, line: line as u32, frag: frag as u32, span, whole, y, thick, style: s.decoration_style, color, down, skip, exact, cast });
+                }
             }
         }
     }
