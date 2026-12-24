@@ -673,3 +673,12 @@ fn punkty_listy_w_wierszu() {
     let (_, tree) = page("<style>p::before{content:'x';display:list-item}b::before{content:'y'}</style><p></p><b></b>");
     assert_eq!(tree.boxes.iter().filter(|b| b.marker.is_some()).count(), 1);
 }
+
+#[test]
+fn kurczenie_wazy_sama_trescia() {
+    // Dopełnienie nie liczy się do wagi przy `flex-shrink`. Wynik jak w Chrome.
+    check(
+        "<div style='display:flex;width:500px'><div id=a style='width:300px;padding:0 50px'></div><div id=b style='width:300px'></div></div>",
+        &[("a", [0., 0., 300., 0.]), ("b", [300., 0., 200., 0.])],
+    );
+}

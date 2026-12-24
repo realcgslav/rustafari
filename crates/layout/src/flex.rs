@@ -24,6 +24,8 @@ struct Item {
     cross: f32,
     margin_main: f32,
     margin_cross: f32,
+    /// Ramka i dopełnienie wzdłuż osi głównej. Kurczy się tylko treść, więc nie liczą się do wagi.
+    edges: f32,
     grow: f32,
     shrink: f32,
     /// Automatyczne marginesy: początek i koniec osi głównej, początek i koniec poprzecznej.
@@ -404,7 +406,9 @@ impl Layout<'_> {
         };
         // W dawnym `-webkit-box` elementy rosną i kurczą się tylko z `-webkit-box-flex`.
         let (grow, shrink) = if s.rare.old_box { (st.rare.box_flex, st.rare.box_flex) } else { (st.flex_grow, st.flex_shrink) };
-        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: grow.min(1e30), shrink: shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false };
+        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, edges: 0.0, grow: grow.min(1e30), shrink: shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false };
+        let (border, padding) = (&self.tree.boxes[c].border, &self.tree.boxes[c].padding);
+        item.edges = if row { border.h() + padding.h() } else { border.v() + padding.v() };
         let hidden = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
         // W kontenerze z jednym wierszem rozciągnięty element zna swój wymiar poprzeczny od razu.
         let fills = align == Align::Stretch && !auto[2] && !auto[3] && s.flex_wrap == FlexWrap::Nowrap;
@@ -526,7 +530,7 @@ fn resolve_flex(items: &mut [Item], size: f32, gap: f32) {
         if factor < 1.0 {
             free *= factor;
         }
-        let weight = |i: &Item| if grow { i.grow } else { i.shrink * i.base };
+        let weight = |i: &Item| if grow { i.grow } else { i.shrink * (i.base - i.edges).max(0.0) };
         let total: f32 = active().map(weight).sum();
         let mut violation = 0.0;
         let targets: Vec<(f32, f32)> = items
