@@ -138,11 +138,19 @@ mod tests {
             out
         };
         assert_eq!(show("ภาษาไทยเป็นภาษาที่สวยงาม"), "ภาษา|ไทย|เป็น|ภาษา|ที่|สวยงาม");
-        assert_eq!(show("ພາສາລາວ"), "ພາສາລາວ");
-        assert_eq!(show("ខ្ញុំស្រលាញ់ភាសាខ្មែរ"), "ខ្ញុំ|ស្រលាញ់|ភាសា|ខ្មែរ");
-        assert_eq!(show("မြန်မာစာမြန်မာစာ"), "မြန်မာစာ|မြန်မာစာ");
+        assert_eq!(show("ພາສາລາວ"), "ພາສາ|ລາວ");
+        assert_eq!(show("ខ្ញុំស្រលាញ់ភាសាខ្មែរ"), "ខ្ញុំ|ស្រលាញ់|ភាសាខ្មែរ");
+        assert_eq!(show("မြန်မာစာမြန်မာစာ"), "မြန်မာ|စာ|မြန်မာ|စာ");
         for p in PACKED {
-            assert!(Dictionary::unpack(p.1).is_some_and(|d| d.full.len() * BLOCK > 20_000));
+            let d = Dictionary::unpack(p.1).unwrap();
+            let (mut word, mut count) = (Vec::new(), 0);
+            for part in d.data.chunk_by(|_, &b| b >= 32) {
+                word.truncate(part[0] as usize);
+                word.extend_from_slice(&part[1..]);
+                assert!(d.find(&word).0);
+                count += 1;
+            }
+            assert!(count > 20_000);
         }
     }
 }
