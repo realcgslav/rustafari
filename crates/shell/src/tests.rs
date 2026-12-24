@@ -54,6 +54,12 @@ const LOCKED: &str = "<!doctype html><html style='overflow:hidden'>
 <body style='margin:0;height:30000px'><p id=p style='margin:0'>
 <script>const shape = () => [p.offsetWidth, p.offsetHeight === 50, document.styleSheets.length].join()</script>";
 
+/// A sticky header, a list with its own scrolling and places to go to.
+const PLACES: &str = "<!doctype html><style>html { scroll-padding-top: 60px } body { margin: 0; height: 9000px }
+#list { height: 200px; width: 300px; overflow: auto; margin-top: 1000px } #in { height: 40px; margin: 900px 0; width: 900px } #far { position: absolute; top: 5000px; scroll-margin-top: 15px }</style>
+<a id=go href='%23far'>far</a> <a id=go2 href='#far'>far</a> <a id=go3 href='#in'>in</a><div id=list><div id=in></div></div><p id=far style='margin:0'>far</p>
+<script>const at = () => [scrollY, list.scrollTop].map(Math.round).join()</script>";
+
 /// Strona z ramkami: ta sama witryna, obca (`localhost` zamiast 127.0.0.1), pusta, `srcdoc` i piaskownica.
 const FRAMES: &str = "<!doctype html><title>Ramki</title><body style='margin:0'>
 <iframe id=a name=ra src=/w-ramce style='border:0;position:absolute;left:0;top:0;width:300px;height:200px'></iframe>
@@ -161,6 +167,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
                         "/locked" => LOCKED.into(),
+                        "/places" => PLACES.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
@@ -871,6 +878,22 @@ fn the_page_knows_when_it_was_drawn() {
     let code = "const [n] = performance.getEntriesByType('navigation'), p = performance.getEntriesByName('first-contentful-paint'); \
         [n instanceof PerformanceNavigationTiming, n.domInteractive > 0 && n.domInteractive <= n.loadEventEnd, n.duration === n.toJSON().loadEventEnd, p.length, p[0]?.startTime > 0, performance.timing.loadEventEnd >= performance.timing.navigationStart].join()";
     assert_eq!(js(&mut d, code), "true,true,true,1,true,true");
+}
+
+/// Links and scripts bring an element to its place in every area around it, below what covers their edges.
+#[test]
+fn elements_are_brought_to_their_place() {
+    let (mut d, _, _) = open("/places");
+    run(&mut d, "click #go2");
+    assert_eq!(js(&mut d, "at()"), "4925,0");
+    js(&mut d, "scrollTo(0, 0)");
+    let top: f32 = js(&mut d, "list.getBoundingClientRect().top").parse().unwrap();
+    run(&mut d, "click #go3");
+    assert_eq!(js(&mut d, "at()"), format!("{},900", (top - 60.0).round()));
+    assert_eq!(js(&mut d, "scrollTo(0, 0); list.scrollTop = 0; document.getElementById('in').scrollIntoView({ block: 'center' }); list.scrollTop"), "820");
+    assert_eq!(js(&mut d, "document.getElementById('in').scrollIntoView({ block: 'nearest', inline: 'end' }); [list.scrollTop, list.scrollLeft].join()"), "820,600");
+    assert_eq!(js(&mut d, "list.scrollTop = 830; document.getElementById('in').scrollIntoViewIfNeeded(); list.scrollTop"), "830");
+    assert_eq!(js(&mut d, "try { far.scrollIntoView({ block: 'middle' }) } catch (e) { e.name }"), "TypeError");
 }
 
 /// `overflow: hidden` on the page stops the reader but not the scripts.

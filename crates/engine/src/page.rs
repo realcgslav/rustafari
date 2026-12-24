@@ -17,6 +17,7 @@ use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::{Response, Url};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
+use rf_script::Fit;
 use rf_text::{Display, Fonts};
 use std::{
     cell::RefCell,
@@ -1039,14 +1040,19 @@ impl Page {
         std::iter::successors(Some(n), |&n| self.doc.parent(n)).find_map(|n| self.doc.attr(n, "id"))
     }
 
-    /// Położenie elementu wskazanego przez `#fragment`.
-    pub fn anchor(&self, fragment: &str) -> Option<f32> {
-        if fragment.is_empty() {
-            return Some(0.0);
+    /// Scrolls to the place named by the fragment of the page's address.
+    pub fn to_fragment(&mut self) {
+        let Some(f) = self.url.fragment.clone() else { return };
+        let decoded = String::from_utf8_lossy(&rf_net::percent_decode(&f)).into_owned();
+        let named = |f: &str| {
+            let is = |n: &NodeId| self.doc.attr(*n, "id") == Some(f) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(f);
+            self.doc.descendants(NodeId::ROOT).find(is)
+        };
+        match named(&f).or_else(|| named(&decoded)).filter(|_| !f.is_empty()) {
+            Some(n) => self.bring_node(n, [Fit::Near(0.0), Fit::Start]),
+            None if f.is_empty() || decoded.eq_ignore_ascii_case("top") => _ = self.scroll_to((self.scroll.0, 0.0)),
+            None => {}
         }
-        let named = |n: &NodeId| self.doc.attr(*n, "id") == Some(fragment) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(fragment);
-        let n = self.doc.descendants(NodeId::ROOT).find(named);
-        n.or_else(|| fragment.eq_ignore_ascii_case("top").then_some(NodeId::ROOT)).and_then(|n| if n == NodeId::ROOT { Some(0.0) } else { self.rect(n).map(|r| r.0.y0) })
     }
 }
 

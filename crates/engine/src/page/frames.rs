@@ -1416,13 +1416,6 @@ impl Page {
         }
     }
 
-    /// Przewija do miejsca z adresu.
-    fn to_fragment(&mut self) {
-        if let Some(y) = self.url.fragment.as_deref().and_then(|f| self.anchor(&String::from_utf8_lossy(&rf_net::percent_decode(f)))) {
-            self.scroll_to((self.scroll.0, y));
-        }
-    }
-
     /// Prośby ramek do karty. Zapamiętuje też, które wpisy historii należą do samej strony.
     pub(super) fn nest_acts(&mut self, own: &[Act]) -> Vec<Act> {
         let Some(nest) = self.nest() else { return vec![] };

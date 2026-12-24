@@ -4,6 +4,7 @@ use crate::{page::Page, text::text_of};
 use rf_css::Color;
 use rf_layout::{Frag, Id, Kind};
 use rf_render::Mark;
+use rf_script::Fit;
 use std::collections::HashSet;
 
 const FOUND: Color = Color { r: 255, g: 214, b: 0, a: 150 };
@@ -52,7 +53,7 @@ impl Page {
         if let Some((r, id)) = self.spot(start.owner, start.from) {
             let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
             self.glide = None;
-            self.bring(clip, r, self.size.1 * 0.3);
+            self.bring(clip, r, [Fit::Near(0.0), Fit::Near(self.size.1 * 0.3)]);
         }
         self.remark();
         (self.find.at + 1, n)

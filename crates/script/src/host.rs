@@ -22,6 +22,35 @@ pub enum Change<'a> {
     Sheets,
 }
 
+/// The place an element takes in an area scrolled for it, along one axis.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fit {
+    /// The smallest move after which it is visible, with some room around.
+    Near(f32),
+    Start,
+    Center,
+    End,
+    /// In the middle, unless it is visible already.
+    Needed,
+}
+
+impl Fit {
+    /// The offset of an area seen between `lo` and `hi`, after which the part from `a` to `b` takes its place.
+    pub fn place(self, offset: f32, (a, b): (f32, f32), (lo, hi): (f32, f32)) -> f32 {
+        match self {
+            Fit::Near(gap) => {
+                let (start, end) = (a - gap - lo, b + gap - hi);
+                // What is too long shows its beginning.
+                if offset > start { start } else { offset.max(end).min(start.max(offset)) }
+            }
+            Fit::Needed if offset <= a - lo && offset >= b - hi => offset,
+            Fit::Start => a - lo,
+            Fit::Center | Fit::Needed => (a + b - lo - hi) / 2.0,
+            Fit::End => b - hi,
+        }
+    }
+}
+
 /// Wymiary pudełka elementu do `offset*`, `client*` i `scroll*`.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Metrics {
@@ -197,7 +226,7 @@ pub trait Host {
     fn media(&self, query: &str) -> bool;
     fn scroll(&self) -> (f32, f32);
     fn scroll_to(&mut self, target: Option<NodeId>, to: (f32, f32));
-    fn reveal(&mut self, n: NodeId);
+    fn reveal(&mut self, n: NodeId, fit: [Fit; 2]);
     /// Rozmiar całego dokumentu.
     fn extent(&mut self) -> (f32, f32);
     fn metrics(&mut self, n: NodeId) -> Option<Metrics>;

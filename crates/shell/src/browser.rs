@@ -918,10 +918,8 @@ impl Browser {
         self.remember(i);
         let t = &mut self.tabs[i];
         let Some(p) = &mut t.page else { return };
-        if let Some(y) = request.url.fragment.as_deref().and_then(|f| p.anchor(f)) {
-            p.scroll_to((0.0, y));
-        }
         p.url = request.url.clone();
+        p.to_fragment();
         p.jumped();
         let e = Entry { request, scroll: p.scroll_y(), doc: t.turn };
         t.history.truncate(t.at + 1);
@@ -1866,8 +1864,8 @@ impl Browser {
                 let first = p.height() == 0.0;
                 let moved = p.outdated();
                 p.update(view, &self.fonts, Some(&self.loader));
-                if first && let Some(y) = p.url.fragment.as_deref().and_then(|f| p.anchor(f)) && t.history[t.at].scroll == 0.0 {
-                    p.scroll_to((0.0, y));
+                if first && t.history[t.at].scroll == 0.0 {
+                    p.to_fragment();
                 }
                 // Po zmianie układu pod nieruchomą myszą może leżeć inny element.
                 if moved && p.moved_again() {

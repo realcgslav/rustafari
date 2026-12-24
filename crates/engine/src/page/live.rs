@@ -14,7 +14,7 @@ use rf_dom::{Control, Document, NodeId, Ns};
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
 use rf_render::{Picture, Surface, css_transform};
-use rf_script::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Runtime, Travel};
+use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Note, Reply, Runtime, Travel};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -919,12 +919,11 @@ impl Host for Stage {
         self.0.glide = None;
         self.0.scroll_target(target, to);
     }
-    fn reveal(&mut self, n: NodeId) {
+    fn reveal(&mut self, n: NodeId, fit: [Fit; 2]) {
         self.0.fresh();
-        if let Some(fonts) = self.0.fonts.clone() {
-            self.0.show(n, &fonts);
-            self.0.settle();
-        }
+        self.0.glide = None;
+        self.0.bring_node(n, fit);
+        self.0.settle();
     }
     fn extent(&mut self) -> (f32, f32) {
         self.0.fresh();
@@ -1236,9 +1235,9 @@ impl Host for Stage {
                 self.0.url = url.clone();
                 if scroll {
                     self.0.fresh();
-                    let at = self.0.url.fragment.as_deref().map_or(Some(0.0), |f| self.0.anchor(&String::from_utf8_lossy(&rf_net::percent_decode(f))));
-                    if let Some(y) = at {
-                        self.0.scroll_to((self.0.scroll.0, y));
+                    match self.0.url.fragment {
+                        Some(_) => self.0.to_fragment(),
+                        None => _ = self.0.scroll_to((self.0.scroll.0, 0.0)),
                     }
                 }
                 Act::State { url, replace }
