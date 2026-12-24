@@ -50,6 +50,7 @@ impl Name {
     // Atrybuty czytane przy każdym dopasowaniu selektora mają stałe numery, więc nie wymagają szukania w słowniku.
     pub const ID: Name = Name(0);
     pub const CLASS: Name = Name(1);
+    pub const NAME: Name = Name(3);
     pub const STYLE: Name = Name(2);
 }
 
@@ -94,7 +95,7 @@ pub struct Names {
 impl Default for Names {
     fn default() -> Self {
         let mut n = Names { ids: FastMap::default(), strings: Vec::new() };
-        for (s, name) in [("id", Name::ID), ("class", Name::CLASS), ("style", Name::STYLE)] {
+        for (s, name) in [("id", Name::ID), ("class", Name::CLASS), ("style", Name::STYLE), ("name", Name::NAME)] {
             assert_eq!(n.intern(s), name);
         }
         n
@@ -196,7 +197,7 @@ pub struct Document {
     /// Bajty tekstu i atrybuty, do których nic już nie prowadzi.
     wasted: usize,
     lost: usize,
-    /// Kandydaci dla `by_id`.
+    /// Kandydaci dla `by_id` i `by_name`: węzły, które miały kiedyś taki `id` albo `name`.
     ids: Option<FastMap<Box<str>, Vec<NodeId>>>,
     /// Rośnie przy każdej zmianie, więc pozwala sprawdzić, czy wynik szukania jest aktualny.
     pub version: u64,
@@ -263,10 +264,12 @@ impl Document {
         if let Some(l) = self.live.get(&n).cloned() {
             self.live.insert(copy, l);
         }
-        if self.ids.is_some()
-            && let Some(id) = self.attr_named(copy, Name::ID).map(str::to_owned)
-        {
-            self.note_id(copy, &id);
+        for a in [Name::ID, Name::NAME] {
+            if self.ids.is_some()
+                && let Some(v) = self.attr_named(copy, a).map(str::to_owned)
+            {
+                self.note_id(copy, &v);
+            }
         }
         copy
     }
@@ -491,7 +494,7 @@ impl Document {
         let NodeData::Element { ns, name: tag, attrs, attr_count } = self.data(n) else { return };
         let name = self.names.intern(name);
         self.version += 1;
-        if name == Name::ID {
+        if name == Name::ID || name == Name::NAME {
             self.note_id(n, value);
         }
         let value = self.store(value);

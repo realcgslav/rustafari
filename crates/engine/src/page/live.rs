@@ -54,6 +54,10 @@ pub(super) struct Live {
     refused: Vec<u64>,
     /// Pudełko każdego elementu. Powstaje przy pierwszym pytaniu po zmianie układu.
     boxes: Option<HashMap<NodeId, Id>>,
+    /// Rodzice zmienionych węzłów, których zmianę może widzieć `:has()`, i przodkowie tych rodziców z chwili zmiany.
+    near: HashSet<NodeId>,
+    /// Style policzone bez układu i wersja drzewa, dla której są ważne.
+    asked: (u64, HashMap<NodeId, Rc<Style>>),
     moved: bool,
     /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
     gesture: Option<Instant>,
@@ -65,6 +69,11 @@ pub(super) struct Live {
     referrer: String,
     modified: Option<String>,
 }
+
+/// Właściwości, dla których `getComputedStyle` podaje wynik układu.
+const USED: &[&str] = &[
+    "width", "inline-size", "height", "block-size", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding",
+];
 
 /// Miejsce, w którym strona leży w trakcie zadania. Poza nim trzyma pustą atrapę.
 struct Stage(Page);
@@ -91,6 +100,8 @@ impl Page {
             fetches: HashSet::new(),
             refused: vec![],
             boxes: None,
+            near: HashSet::new(),
+            asked: Default::default(),
             moved: false,
             gesture: None,
             apart: false,
@@ -335,11 +346,23 @@ impl Page {
     /// Porządkuje zmiany ze skryptów, zanim ruszy układ.
     pub(super) fn prepare(&mut self) {
         let Some(l) = &mut self.live else { return };
+        let near = std::mem::take(&mut l.near);
         if std::mem::take(&mut l.sheets) {
             let loader = l.loader.clone();
             self.read_head();
             self.collect(Some(&loader));
             self.preloads();
+        }
+        if let Some(c) = &mut self.cascade {
+            // Także przed pełnym układem, żeby zapamiętane wyniki zgadzały się ze stylami, które zaraz powstaną.
+            let turned = if near.is_empty() { vec![] } else { c.anchors(&self.doc, &self.state, &near) };
+            for (n, reach) in turned {
+                match reach {
+                    Reach::Document | Reach::Anchor => self.dirty = true,
+                    Reach::Siblings => self.restyle.push(self.doc.parent(n).filter(|&p| p != NodeId::ROOT).unwrap_or(n)),
+                    _ => self.restyle.push(n),
+                }
+            }
         }
         let ready = !self.dirty && self.view.is_some();
         let (restyle, stale) = (std::mem::take(&mut self.restyle), std::mem::take(&mut self.stale));
@@ -382,6 +405,7 @@ impl Page {
     pub(super) fn updated(&mut self) {
         let Some(l) = &mut self.live else { return };
         l.boxes = None;
+        l.asked.1.clear();
         self.look();
         if self.script(|r, p| r.tidy(p)) == Some(true) {
             self.forget_nodes();
@@ -407,6 +431,10 @@ impl Page {
         self.drag = self.drag.filter(|d| d.node().as_ref().is_none_or(alive));
         let Some(l) = &mut self.live else { return };
         l.texts.retain(|n, _| alive(n));
+        l.near.retain(alive);
+        if let Some(c) = &mut self.cascade {
+            c.retain(alive);
+        }
         l.adopted.retain(|a| alive(&a.0));
         l.wanted.values_mut().for_each(|v| v.retain(alive));
         l.preloaded.retain(alive);
@@ -448,6 +476,25 @@ impl Page {
             top = Some(cascade.style(&self.doc, n, top.as_ref(), &self.state));
         }
         top
+    }
+
+    /// Style elementu przed przeliczeniem układu: wystarczy kaskada od korzenia w dół. Strony na przemian piszą style
+    /// i czytają `getComputedStyle`, a pełny układ przy każdym odczycie kosztowałby setki razy więcej.
+    fn style_now(&mut self, n: NodeId) -> Option<Rc<Style>> {
+        let l = self.live.as_mut()?;
+        let cascade = self.cascade.as_mut().filter(|_| !l.sheets)?;
+        if l.asked.0 != self.doc.version {
+            l.asked = (self.doc.version, HashMap::new());
+        }
+        let path: Vec<NodeId> = [n].into_iter().chain(self.doc.flat_ancestors(n)).filter(|&n| self.doc.element_name(n).is_some()).collect();
+        let mut style: Option<Rc<Style>> = None;
+        for n in path.into_iter().rev() {
+            let known = l.asked.1.get(&n).cloned();
+            let s = known.unwrap_or_else(|| cascade.style(&self.doc, n, style.as_ref(), &self.state));
+            l.asked.1.insert(n, s.clone());
+            style = Some(s);
+        }
+        style
     }
 
     /// Wartość użyta zamiast obliczonej tam, gdzie każe tak CSSOM: rozmiary, marginesy i położenie w pikselach.
@@ -562,7 +609,8 @@ impl Page {
 
     /// Zmiana atrybutu: przelicza tylko to, co może od niego zależeć.
     fn attr_changed(&mut self, n: NodeId, name: &str, old: Option<&str>) {
-        if self.dirty {
+        // Przed pełnym układem ważne jest już tylko to, czego wynik zapamiętało `:has()`.
+        if self.dirty && !self.cascade.as_ref().is_some_and(|c| c.watching()) {
             return;
         }
         let Some(cascade) = &mut self.cascade else {
@@ -570,7 +618,11 @@ impl Page {
             return;
         };
         let doc = &self.doc;
-        match cascade.attr_reach(name, old, doc.attr(n, name)) {
+        let (reach, has) = cascade.attr_reach(name, old, doc.attr(n, name));
+        if let Some(l) = self.live.as_mut().filter(|_| has) {
+            l.near.extend(doc.ancestors(n));
+        }
+        match reach {
             None => {}
             Some(Reach::Document) => self.dirty = true,
             Some(Reach::Siblings) => self.restyle.push(doc.parent(n).unwrap_or(n)),
@@ -612,10 +664,13 @@ impl Host for Stage {
         match change {
             Change::Attr { node, name, old } => p.attr_changed(node, name, old),
             Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
-            Change::Child { parent, node } if !p.dirty => {
-                if p.cascade.as_mut().is_none_or(|c| c.tree_reach(&p.doc, node)) {
-                    p.dirty = true;
-                } else {
+            Change::Child { parent, node } if !p.dirty || p.cascade.as_ref().is_some_and(|c| c.watching()) => {
+                let (far, has) = p.cascade.as_mut().map_or((true, false), |c| c.tree_reach(&p.doc, node));
+                if let Some(l) = p.live.as_mut().filter(|_| has) {
+                    l.near.extend(std::iter::once(parent).chain(p.doc.ancestors(parent)));
+                }
+                p.dirty |= far;
+                if !p.dirty {
                     p.stale.push(p.doc.host(parent).unwrap_or(parent));
                 }
             }
@@ -699,8 +754,12 @@ impl Host for Stage {
 
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String> {
         let p = &mut self.0;
-        p.fresh();
-        let mut style = p.style_of(n)?;
+        let early = if p.outdated() && !USED.contains(&name) { p.style_now(n) } else { None };
+        let now = early.is_some();
+        let mut style = early.or_else(|| {
+            p.fresh();
+            p.style_of(n)
+        })?;
         let which = match pseudo.trim_start_matches(':') {
             "" => None,
             "before" => Some(Pseudo::Before),
@@ -713,11 +772,11 @@ impl Host for Stage {
         if let Some(which) = which {
             let own = p.cascade.as_mut()?.pseudo(&p.doc, n, which, &style, &p.state);
             style = own.unwrap_or_else(|| Rc::new(Style::anonymous(&style, Display::Inline)));
-        } else if let Some(v) = p.used(n, name, &style) {
+        } else if let Some(v) = p.used(n, name, &style).filter(|_| !now) {
             return Some(rf_css::px(v));
-        } else if name == "display" && p.box_id(n).is_none() && style.display != Display::None {
+        } else if name == "display" && (now || p.box_id(n).is_none()) && style.display != Display::None {
             // Ukryty przodek nie zmienia `display` elementu poza dziećmi elastycznych pudełek.
-            let parent = p.doc.flat_parent(n).filter(|&q| p.doc.element_name(q).is_some()).and_then(|q| p.style_of(q));
+            let parent = p.doc.flat_parent(n).filter(|&q| p.doc.element_name(q).is_some()).and_then(|q| if now { p.style_now(q) } else { p.style_of(q) });
             if parent.is_some_and(|s| matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)) {
                 style = Rc::new(Style { display: blockify(style.display), ..(*style).clone() });
             }
@@ -726,8 +785,12 @@ impl Host for Stage {
     }
 
     fn has_box(&mut self, n: NodeId) -> bool {
-        self.0.fresh();
-        self.0.box_id(n).is_some()
+        // Element widoczny przy ostatnim układzie zwykle nadal jest widoczny. Pełny układ przy każdym `focus()`
+        // zajmował połowę czasu strony, która po każdym klawiszu wraca do pola.
+        self.0.box_id(n).is_some() || {
+            self.0.fresh();
+            self.0.box_id(n).is_some()
+        }
     }
     fn image(&self, n: NodeId) -> Option<(f32, f32)> {
         self.live().pictures.get(&self.0.image_key(n)?.to_string()).copied()

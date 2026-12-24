@@ -233,6 +233,8 @@ pub enum Reach {
     /// Rodzeństwo i jego potomkowie.
     Siblings,
     Document,
+    /// Nazwa z wnętrza `:has()`. Zasięg zależy od tego, czy zmienił się jego wynik.
+    Anchor,
 }
 
 const ID: u32 = 1 << 20;
@@ -618,7 +620,7 @@ impl Selector {
                     Simple::Tag(n) => f(Mention::Tag(n), reach),
                     Simple::Attr { name, .. } => f(Mention::Attr(name), reach),
                     Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().for_each(|s| s.mentions(reach, f)),
-                    Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Document, f)),
+                    Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Anchor, f)),
                     Simple::Nth { .. } | Simple::Empty => f(Mention::Place, reach),
                     Simple::Link => f(Mention::Attr("href"), reach),
                     Simple::Checked => ["checked", "selected", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
@@ -665,7 +667,7 @@ impl Selector {
 
 impl Simple {
     /// Czy warunek dotyczy gospodarza cienia: na pewno (`always`) albo w którejś z możliwości.
-    fn is_host(&self, always: bool) -> bool {
+    pub(crate) fn is_host(&self, always: bool) -> bool {
         let host = |s: &Selector| s.parts.len() == 1 && s.parts[0].simples.iter().any(|s| s.is_host(always));
         match self {
             Simple::Host { .. } => true,
@@ -675,7 +677,7 @@ impl Simple {
         }
     }
 
-    fn is_dynamic(&self) -> bool {
+    pub(crate) fn is_dynamic(&self) -> bool {
         match self {
             Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown => true,
             Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(Selector::is_dynamic),
@@ -694,7 +696,7 @@ impl Simple {
         }
     }
 
-    fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
+    pub(crate) fn matches(&self, doc: &Document, n: NodeId, state: &State) -> bool {
         let is = |tags: &[&str]| tags.iter().any(|t| doc.is_html(n, t));
         match self {
             Simple::Tag(t) => doc.tag(n).is_some_and(|tag| tag == &**t || tag.eq_ignore_ascii_case(t)),

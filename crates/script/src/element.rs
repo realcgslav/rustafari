@@ -840,11 +840,13 @@ fn scroll_top(vm: &mut Vm, a: Args) -> R {
 
 fn go(vm: &mut Vm, a: &Args, to: impl FnOnce((f32, f32)) -> (f32, f32)) -> R {
     let n = this_element(vm, a)?;
-    let from = offset(vm, a)?;
     let w = world(vm);
     let view = w.doc(|d| is_viewport(d, n));
-    if w.doc(|d| d.is_connected(n)) {
-        w.host.borrow_mut().scroll_to((!view).then_some(n), to(from));
+    let from = if view { w.host.borrow().scroll() } else { offset(vm, a)? };
+    let to = to(from);
+    // Powrót na początek strony, która na nim stoi, nie wymaga układu. Robią to routery przy każdym przejściu.
+    if w.doc(|d| d.is_connected(n)) && !(view && from == (0.0, 0.0) && to.0 <= 0.0 && to.1 <= 0.0) {
+        w.host.borrow_mut().scroll_to((!view).then_some(n), to);
     }
     Ok(Value::UNDEFINED)
 }

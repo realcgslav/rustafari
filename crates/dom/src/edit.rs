@@ -136,25 +136,36 @@ impl Document {
     /// Spis kandydatów powstaje przy pierwszym pytaniu i tylko rośnie, a każdy kandydat jest sprawdzany przy odczycie.
     /// Dzięki temu przenoszenie węzłów nic nie kosztuje.
     pub fn by_id(&mut self, id: &str) -> Option<NodeId> {
+        self.first_with(Name::ID, id, |_, _| true)
+    }
+
+    /// Pierwszy element dokumentu o tej wartości `name`, który spełnia warunek.
+    pub fn by_name(&mut self, name: &str, fits: impl Fn(&Document, NodeId) -> bool) -> Option<NodeId> {
+        self.first_with(Name::NAME, name, fits)
+    }
+
+    fn first_with(&mut self, attr: Name, value: &str, fits: impl Fn(&Document, NodeId) -> bool) -> Option<NodeId> {
         if self.ids.is_none() {
             let mut ids: FastMap<Box<str>, Vec<NodeId>> = FastMap::default();
             for n in (0..self.nodes.len()).map(NodeId::from_index) {
-                if let Some(v) = self.attr_named(n, Name::ID) {
+                for v in [Name::ID, Name::NAME].into_iter().filter_map(|a| self.attr_named(n, a)) {
                     ids.entry(v.into()).or_default().push(n);
                 }
             }
             self.ids = Some(ids);
         }
-        let mut list = std::mem::take(self.ids.as_mut()?.get_mut(id)?);
-        list.retain(|&n| self.attr_named(n, Name::ID) == Some(id));
+        let mut list = std::mem::take(self.ids.as_mut()?.get_mut(value)?);
+        list.retain(|&n| [Name::ID, Name::NAME].into_iter().any(|a| self.attr_named(n, a) == Some(value)));
         list.sort_unstable_by_key(|n| n.index());
         list.dedup();
-        let mut live = list.iter().copied().filter(|&n| self.root(n) == NodeId::ROOT);
+        let right = |n: NodeId| self.attr_named(n, attr) == Some(value) && fits(self, n);
+        let mut live = list.iter().copied().filter(|&n| right(n) && self.root(n) == NodeId::ROOT);
         let first = live.next();
         let many = live.next().is_some();
-        self.ids.as_mut()?.insert(id.into(), list);
-        // Powtórzony identyfikator rozstrzyga kolejność w dokumencie.
-        if many { self.descendants(NodeId::ROOT).find(|&n| self.attr_named(n, Name::ID) == Some(id)) } else { first }
+        // Powtórzoną wartość rozstrzyga kolejność w dokumencie.
+        let out = if many { self.descendants(NodeId::ROOT).find(|&n| right(n)) } else { first };
+        self.ids.as_mut()?.insert(value.into(), list);
+        out
     }
 
     pub(crate) fn note_id(&mut self, n: NodeId, id: &str) {
@@ -220,10 +231,10 @@ impl Document {
         // Najniższe numery idą do użycia pierwsze, więc żywe węzły zbierają się na początku.
         self.free.extend(&dead);
         self.free.sort_unstable_by_key(|n| std::cmp::Reverse(n.index()));
-        while self.free.first().is_some_and(|n| n.index() + 1 == self.nodes.len()) {
-            self.free.remove(0);
-            self.nodes.pop();
-        }
+        let len = self.nodes.len();
+        let tail = self.free.iter().enumerate().take_while(|(i, n)| n.index() + i + 1 == len).count();
+        self.free.drain(..tail);
+        self.nodes.truncate(len - tail);
         if self.nodes.capacity() > 2 * self.nodes.len() + 1024 {
             self.nodes.shrink_to(self.nodes.len() * 3 / 2);
         }

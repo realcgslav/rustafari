@@ -11,6 +11,38 @@ use std::{
 const PAGE: &str = include_str!("../testy/formularz.html");
 const SCRIPTS: &str = include_str!("../testy/skrypty.html");
 
+/// Wysokość każdego elementu zależy od `:has()`. Skrypt zmienia drzewo losowo, ale zawsze tak samo.
+const HAS: &str = "<!doctype html><style>
+body { margin: 0 } div { height: 60px; width: 90%; box-sizing: border-box; overflow: hidden }
+div:has(> .x) { padding-top: 2px } .k:has(.x .y) { padding-top: 5px } div:has(+ .y) { margin-top: 3px }
+.y:not(:has(.x)) > div { padding-bottom: 4px } div:has(:empty) ~ div { width: 50% } .k { &:has(~ .x) .y { margin-left: 7px } } .k .x { &:has(.y) { padding-left: 6px } }
+body:has(.k > .k > .x) div { border-top: 1px solid } div:has(input:checked) { padding-right: 9px }
+</style><body><div id=r style='width: 600px; height: 400px; overflow: hidden; position: absolute'></div><script>
+let seed = 7; const rnd = (n) => (seed = seed * 48271 % 2147483647) % n;
+const all = () => [r, ...r.querySelectorAll('div')];
+const shape = () => all().map((e) => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].join(); }).join('|');
+function step() {
+  const l = all(), e = l[rnd(l.length)], o = l[rnd(l.length)], names = ['', 'x', 'y', 'k', 'x k'];
+  const d = document.createElement(rnd(6) ? 'div' : 'input'); d.type = 'checkbox'; d.className = names[rnd(5)];
+  switch (rnd(7)) {
+    case 0: case 1: case 2: e.append(d); break;
+    case 3: if (e !== r && l.length > 9) e.remove(); break;
+    case 4: if (e !== r && !e.contains(o)) o.prepend(e); break;
+    case 5: e.className = names[rnd(5)]; break;
+    case 6: { const c = r.querySelector('input'); if (c) c.checked = !c.checked; }
+  }
+}
+function test() {
+  let a;
+  // Po każdej zmianie układ liczy się częściowo, a na końcu porównuje się go z policzonym od zera.
+  for (let i = 0; i < 25; i++) { for (let k = rnd(3); k >= 0; k--) step(); a = shape(); }
+  document.head.append(document.createElement('style'));
+  const b = shape();
+  if (a !== b) return r.outerHTML + '\\n' + a + '\\n' + b;
+  return 'zgodne';
+}
+</script>";
+
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -47,6 +79,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     let html = match path.as_str() {
                         "/" => PAGE.into(),
                         "/skrypty" => SCRIPTS.into(),
+                        "/has" => HAS.into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
                         p => format!("<!doctype html><title>Wynik</title><p>{p}"),
@@ -253,6 +286,15 @@ fn skrypty_kolejnosc_i_uklad() {
     // Układ policzony w środku skryptu widzi zmianę od razu.
     assert_eq!(js(&mut d, "el('kolor').style.width = '30px'; el('kolor').getBoundingClientRect().width + getComputedStyle(el('kolor')).width + el('potem').offsetTop"), "44" .to_owned() + "30px64");
     assert_eq!(js(&mut d, "el('potem').className = 'ukryty'; [el('potem').offsetWidth, el('potem').offsetParent, getComputedStyle(el('potem')).display, el('f').offsetTop].join()"), "0,,none,64");
+}
+
+/// Układ po zmianach drzewa jest taki sam jak policzony od zera, także gdy style zależą od `:has()`.
+#[test]
+fn skrypty_has() {
+    let (mut d, _, _) = open("/has");
+    for i in 0..12 {
+        assert_eq!(js(&mut d, "test()"), "zgodne", "przebieg {i}");
+    }
 }
 
 #[test]

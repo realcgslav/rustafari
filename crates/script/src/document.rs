@@ -671,9 +671,5 @@ pub(crate) fn window_named(w: &World, name: &str) -> Option<NodeId> {
 
 /// Element dostępny jako właściwość dokumentu przez `name`.
 pub(crate) fn named(w: &World, name: &str) -> Option<NodeId> {
-    w.doc(|d| {
-        d.names.get("name")?;
-        let fits = |t: &str| matches!(t, "embed" | "form" | "iframe" | "img" | "object");
-        d.descendants(NodeId::ROOT).find(|&n| d.tag(n).is_some_and(fits) && d.attr(n, "name") == Some(name))
-    })
+    w.edit(|d| d.by_name(name, |d, n| matches!(d.tag(n), Some("embed" | "form" | "iframe" | "img" | "object"))))
 }

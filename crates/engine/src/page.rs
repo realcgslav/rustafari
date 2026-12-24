@@ -471,6 +471,9 @@ impl Page {
         let hits = |p: &Page| p.cascade.as_ref().map(|c| c.dynamic_hits(&p.doc, touched, &p.state)).unwrap_or_default();
         let before = hits(self);
         f(self);
+        if let Some(c) = &mut self.cascade {
+            c.touched();
+        }
         let after = hits(self);
         if before != after {
             let gone = before.iter().filter(|h| !after.contains(h));
