@@ -1926,10 +1926,19 @@ impl<'a> Canvas<'a> {
             }
         };
         let mut ring = |bounds: Rect| {
-            self.each(op, &bounds, |x, y, clip, px| {
-                let k = outer.coverage(x, y) * (1.0 - inner.coverage(x, y));
-                if k > 0.0 {
-                    blend(px, color(x, y), k * clip);
+            self.rows(op, &bounds, |y, x0, row| {
+                let y = y as f32 + 0.5;
+                let end = x0 + row.len() as i32;
+                // Between round corners most of a row lies inside the frame, where there is nothing to paint.
+                let (a, b) = inner.solid(y);
+                let (a, b) = if a < b { (a.clamp(x0, end), b.clamp(x0, end)) } else { (end, end) };
+                for i in (x0..a).chain(b..end) {
+                    let x = i as f32 + 0.5;
+                    let k = outer.coverage(x, y) * (1.0 - inner.coverage(x, y));
+                    let k = op.rounded.iter().fold(k, |k, s| if k > 0.0 { k * s.coverage(x, y) } else { k });
+                    if k > 0.0 {
+                        blend(&mut row[(i - x0) as usize], color(x, y), k);
+                    }
                 }
             });
         };
