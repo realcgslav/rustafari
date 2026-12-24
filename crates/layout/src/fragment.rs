@@ -540,6 +540,12 @@ impl Layout<'_> {
         At { y: at.y + d.min(self.room(at).max(0.0)), ..at }
     }
 
+    /// Dno kolumny to dla następnej treści początek kolejnej.
+    pub(crate) fn top_after(&self, at: At) -> At {
+        let ends = self.room(at) <= EPS && at.port + 1 < self.flow().ports.len();
+        if ends { At { port: at.port + 1, y: self.top_of(at.port + 1) } } else { at }
+    }
+
     /// Jak `advance`, ale każda następna kolumna zużywa jeszcze `per` pikseli.
     fn stretch(&mut self, mut at: At, mut d: f32, per: f32) -> Res<At> {
         while d > self.room(at) + EPS {

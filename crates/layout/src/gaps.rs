@@ -123,17 +123,22 @@ impl Layout<'_> {
     /// a `ends` początek i koniec jego treści.
     pub(crate) fn cut_gaps(&self, id: Id, gaps: &Gaps, marks: &[Vec<Mark>], x: f32, corner: (f32, f32), ends: (At, At)) -> Vec<Rule> {
         // Miejsce, w którym zaczyna się to, co w pasku zaczynało się w `y`.
-        let start = |lane: usize, y: f32| match marks[lane].iter().find(|m| y < m.y + m.h - EPS) {
-            Some(m) if y >= m.y => self.follow(m.at, y - m.y),
-            Some(m) => At { y: (m.at.y + y - m.y).max(0.0), ..m.at },
-            None => ends.1,
+        let top = gaps.corner.1;
+        // Miejsce za rzędem `m`, a bez niego od początku treści. Puste ścieżki siatki nie mają swojego rzędu.
+        let after = |m: Option<&Mark>, y: f32| m.map_or_else(|| self.follow(ends.0, y - top), |m| self.follow(m.end, y - m.y - m.h));
+        let start = |lane: usize, y: f32| {
+            let i = marks[lane].partition_point(|m| y >= m.y + m.h - EPS);
+            let own = marks[lane].get(i).map(|m| (m.at.y + y - m.y, m)).filter(|o| o.0 >= 0.0);
+            match own {
+                Some((_, m)) if y >= m.y => self.follow(m.at, y - m.y),
+                Some((y, m)) => At { y, ..m.at },
+                None => self.top_after(after(i.checked_sub(1).map(|i| &marks[lane][i]), y)),
+            }
         };
         let end = |lane: usize, y: f32| match marks[lane].iter().rev().find(|m| y > m.y + EPS) {
             Some(m) if y < m.y + m.h - EPS => self.follow(m.at, y - m.y),
-            Some(m) => At { y: (m.end.y + y - m.y - m.h).min(self.follow(m.end, f32::INFINITY).y), ..m.end },
-            None => ends.0,
+            m => after(m, y),
         };
-        let top = gaps.corner.1;
         let mut out = Vec::new();
         for port in ends.0.port..=ends.1.port {
             // Część odcinka, która trafiła do tej kolumny.

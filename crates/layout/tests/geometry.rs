@@ -582,3 +582,22 @@ fn kierunek_za_zlamaniem() {
     let rows: Vec<_> = tree.boxes.iter().flat_map(|b| &b.lines).map(first).collect();
     assert_eq!(rows, [Some(1), Some(1)]);
 }
+
+#[test]
+fn linie_w_odstepach() {
+    let rules = |html: &str| {
+        let (_, tree) = page(html);
+        let mut v: Vec<_> = tree.rules.values().flatten().map(|r| [r.x, r.y, r.w, r.h].map(|v| v.round() as i32)).collect();
+        v.sort_unstable();
+        v
+    };
+    let grid = |css: &str, items: &str| rules(&format!("<div style='display:grid;width:110px;grid-template:50px 50px/50px 50px;gap:10px;column-rule:4px solid;{css}'>{items}</div>"));
+    let four = "<p></p>".repeat(4);
+    assert_eq!(grid("", &four), [[53, 0, 4, 110]]);
+    assert_eq!(grid("rule-break:intersection", &four), [[53, 0, 4, 50], [53, 60, 4, 50]]);
+    // Element na obie kolumny przerywa linię.
+    assert_eq!(grid("", "<p></p><p></p><p style='grid-column:1/3'></p>"), [[53, 0, 4, 50]]);
+    assert_eq!(grid("rule-visibility-items:between", "<p></p>"), [[0; 4]; 0]);
+    let flex = "<div style='display:flex;flex-wrap:wrap;width:110px;gap:10px;row-rule:2px solid'><p style='width:50px;height:20px;margin:0'></p><p style='width:50px;margin:0'></p><p style='width:60px;height:20px;margin:0'></p></div>";
+    assert_eq!(rules(flex), [[0, 24, 110, 2]]);
+}

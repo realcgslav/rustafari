@@ -324,13 +324,12 @@ pub(crate) fn owns(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{Style, style::{self, Context}, values::Units};
+    use crate::{Style, style::{self, Context}};
 
     fn styled(css: &[(&str, &str)]) -> Option<Style> {
         let mut s = Style::default();
         let parent = Style::default();
-        let cx = Context { units: Units::default(), parent: &parent, step: None };
+        let cx = Context { units: crate::sheet::UNITS, parent: &parent, step: None };
         css.iter().try_for_each(|(n, v)| style::apply(&mut s, n, v, &cx))?;
         Some(s)
     }
