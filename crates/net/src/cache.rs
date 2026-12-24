@@ -8,6 +8,8 @@ use std::{collections::HashMap, sync::Arc};
 
 /// Limit całości. Pojedyncza odpowiedź może zająć najwyżej ćwierć.
 const MAX_BYTES: usize = 16 << 20;
+/// How many seconds a response fetched ahead of need waits for the page, whatever the server says.
+const AHEAD: u64 = 30;
 const YEAR: u64 = 365 * 86_400;
 
 pub type Headers = Vec<(String, String)>;
@@ -26,6 +28,8 @@ struct Entry {
     vary: Vec<(String, Option<String>)>,
     /// Do kiedy wolno użyć odpowiedzi bez pytania serwera.
     fresh: u64,
+    /// Fetched ahead of need, and the server allowed no reuse, so it serves one request.
+    once: bool,
     used: u64,
 }
 
@@ -69,6 +73,11 @@ fn lifetime(status: u16, headers: &[(String, String)], now: u64) -> u64 {
     whole.min(YEAR).saturating_sub(age)
 }
 
+/// Until when a response is fresh, and whether for one use only.
+fn keep(life: u64, now: u64, ahead: bool) -> (u64, bool) {
+    if ahead && life == 0 { (now + AHEAD, true) } else { (now + life, false) }
+}
+
 pub enum Hit {
     Fresh(Raw),
     /// Nagłówki pytania, czy zapisana odpowiedź jest nadal aktualna.
@@ -88,37 +97,44 @@ impl Cache {
     pub fn find(&mut self, key: &str, request: &[(String, String)], reload: bool, now: u64) -> Option<Hit> {
         let e = self.entry(key, request)?;
         if e.fresh > now && !reload {
-            return Some(Hit::Fresh(e.raw.clone()));
+            let raw = e.raw.clone();
+            if std::mem::take(&mut e.once) {
+                e.fresh = 0;
+                if directive(&raw.headers, "no-store").is_some() {
+                    self.remove(key);
+                }
+            }
+            return Some(Hit::Fresh(raw));
         }
         let ask = [("ETag", "If-None-Match"), ("Last-Modified", "If-Modified-Since")];
         Some(Hit::Stale(ask.iter().filter_map(|(have, ask)| Some((ask.to_string(), find(&e.raw.headers, have)?.to_owned()))).collect()))
     }
 
     /// Po odpowiedzi 304 odświeża nagłówki i oddaje zapisaną treść.
-    pub fn confirm(&mut self, key: &str, request: &[(String, String)], headers: Headers, now: u64) -> Option<Raw> {
+    pub fn confirm(&mut self, key: &str, request: &[(String, String)], headers: Headers, now: u64, ahead: bool) -> Option<Raw> {
         let e = self.entry(key, request)?;
         // Opis treści dotyczy pustej odpowiedzi 304, a nie zapisanej.
         let own = |n: &str| ["content-length", "content-encoding", "transfer-encoding", "content-type"].iter().any(|o| n.eq_ignore_ascii_case(o));
         let headers: Headers = headers.into_iter().filter(|h| !own(&h.0)).collect();
         e.raw.headers.retain(|h| find(&headers, &h.0).is_none());
         e.raw.headers.extend(headers);
-        e.fresh = now + lifetime(e.raw.status, &e.raw.headers, now);
+        (e.fresh, e.once) = keep(lifetime(e.raw.status, &e.raw.headers, now), now, ahead);
         Some(e.raw.clone())
     }
 
-    pub fn store(&mut self, key: String, request: &[(String, String)], raw: &Raw, now: u64) {
+    pub fn store(&mut self, key: String, request: &[(String, String)], raw: &Raw, now: u64, ahead: bool) {
         self.remove(&key);
         let vary: Vec<String> = raw.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("vary")).flat_map(|h| h.1.split(',')).map(|v| v.trim().to_owned()).collect();
-        let life = lifetime(raw.status, &raw.headers, now);
-        let useful = life > 0 || find(&raw.headers, "etag").is_some() || find(&raw.headers, "last-modified").is_some();
+        let (fresh, once) = keep(lifetime(raw.status, &raw.headers, now), now, ahead);
+        let useful = fresh > now || find(&raw.headers, "etag").is_some() || find(&raw.headers, "last-modified").is_some();
         let size = size(raw);
-        if !matches!(raw.status, 200 | 301 | 308) || directive(&raw.headers, "no-store").is_some() || vary.iter().any(|v| v == "*") || !useful || size > MAX_BYTES / 4 {
+        if !matches!(raw.status, 200 | 301 | 308) || !once && directive(&raw.headers, "no-store").is_some() || vary.iter().any(|v| v == "*") || !useful || size > MAX_BYTES / 4 {
             return;
         }
         self.clock += 1;
         self.bytes += size;
         let vary = vary.into_iter().map(|n| (find(request, &n).map(str::to_owned), n)).map(|(v, n)| (n, v)).collect();
-        self.list.insert(key, Entry { raw: raw.clone(), vary, fresh: now + life, used: self.clock });
+        self.list.insert(key, Entry { raw: raw.clone(), vary, fresh, once, used: self.clock });
         while self.bytes > MAX_BYTES {
             let Some(oldest) = self.list.iter().min_by_key(|e| e.1.used).map(|e| e.0.clone()) else { break };
             self.remove(&oldest);
@@ -164,17 +180,21 @@ mod tests {
         let mut c = Cache::default();
         let raw = |h: &str, n: usize| Raw { status: 200, headers: headers(h), body: vec![0; n].into() };
         let pl = headers("Accept-Language: pl");
-        c.store("a".into(), &pl, &raw("Cache-Control: max-age=9\nVary: accept-language", 10), 0);
+        c.store("a".into(), &pl, &raw("Cache-Control: max-age=9\nVary: accept-language", 10), 0, false);
         assert!(matches!(c.find("a", &pl, false, 5), Some(Hit::Fresh(_))));
         assert!(matches!(c.find("a", &pl, true, 5), Some(Hit::Stale(_))));
         assert!(c.find("a", &headers("Accept-Language: en"), false, 5).is_none());
-        c.store("b".into(), &pl, &raw("Cache-Control: max-age=9, no-store", 10), 0);
-        c.store("c".into(), &pl, &raw("Cache-Control: max-age=9", MAX_BYTES / 2), 0);
+        c.store("b".into(), &pl, &raw("Cache-Control: max-age=9, no-store", 10), 0, false);
+        c.store("c".into(), &pl, &raw("Cache-Control: max-age=9", MAX_BYTES / 2), 0, false);
         assert_eq!(c.list.len(), 1);
         for i in 0..20 {
-            c.store(format!("d{i}"), &pl, &raw("Cache-Control: max-age=9", 1 << 20), 0);
+            c.store(format!("d{i}"), &pl, &raw("Cache-Control: max-age=9", 1 << 20), 0, false);
         }
         assert!(c.bytes <= MAX_BYTES && c.list.len() == 15 && c.list.contains_key("d19") && !c.list.contains_key("a"));
+        // What was fetched ahead of need serves one request, even against the server's wishes.
+        c.store("e".into(), &pl, &raw("Cache-Control: no-store", 10), 0, true);
+        assert!(matches!(c.find("e", &pl, false, 5), Some(Hit::Fresh(_))));
+        assert!(c.find("e", &pl, false, 5).is_none());
         (0..20).for_each(|i| c.remove(&format!("d{i}")));
         assert_eq!(c.bytes, 0);
     }

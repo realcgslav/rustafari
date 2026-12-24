@@ -10,14 +10,15 @@ use crate::{
     date,
     h2::{Again, Connection},
     site::site,
+    trace,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
@@ -53,15 +54,28 @@ pub struct Request {
     pub cors: bool,
     /// Pyta serwer także wtedy, gdy zapisana odpowiedź jest świeża.
     pub reload: bool,
-    /// Może poczekać, aż dotrą style i fonty. Tak zamawiamy obrazy.
-    pub late: bool,
+    pub rank: Rank,
+    /// Asked for before the page needs it, by `Client::prefetch`.
+    pub ahead: bool,
     /// Strony, w których ramkach leży ta, która zamawia, od najwyższej. Z obcych witryn odbierają jej ciasteczka.
     pub within: Arc<[Url]>,
 }
 
+/// The order in which a server should send the parts of a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Rank {
+    /// The first picture waits for it: a sheet or a blocking script.
+    #[default]
+    Now,
+    /// The rest of the page waits for it, for example a deferred script.
+    Soon,
+    /// Waits until everything else has at least been asked for. This is how we order images.
+    Late,
+}
+
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, reload: false, late: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
     }
 }
 
@@ -131,16 +145,36 @@ impl Response {
     }
 }
 
-/// Przyjmuje treść odpowiedzi zamiast pamięci, na przykład plik na dysku. Dostaje adres, status i nagłówki,
-/// a `None` oznacza zwykłą odpowiedź.
-pub type Choose<'a> = dyn FnMut(&Url, u16, &[(String, String)]) -> Option<Box<dyn Write>> + 'a;
+/// Where the unpacked content of a response goes while it arrives, instead of into `Response::body`.
+pub enum Sink {
+    /// A file: nothing stays in memory.
+    File(Box<dyn Write>),
+    /// A page that is read before it has arrived whole. The cache still gets it, packed as it came.
+    Page(Box<dyn Write>),
+}
+
+/// Picks a sink from the address, the status and the headers. `None` means an ordinary response.
+pub type Choose<'a> = dyn FnMut(&Url, u16, &[(String, String)]) -> Option<Sink> + 'a;
 
 /// Jedna odpowiedź i miejsce, do którego trafi jej treść.
 pub(crate) struct Out<'a, 'b> {
     url: Url,
     choose: &'a mut Choose<'b>,
     asked: bool,
-    sink: Option<Box<dyn Write>>,
+    sink: Option<Sink>,
+    /// The packed content of a page, for the cache.
+    packed: Vec<u8>,
+}
+
+/// Passes content on and keeps a copy.
+struct Tee<'a, R>(R, &'a mut Vec<u8>);
+
+impl<R: Read> Read for Tee<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
 }
 
 impl Out<'_, '_> {
@@ -159,10 +193,21 @@ impl Out<'_, '_> {
     }
 
     /// Przepisuje rozpakowaną treść do celu, porcja po porcji.
-    pub fn copy(&mut self, headers: &Headers, body: impl Read) -> io::Result<()> {
-        let Some(sink) = &mut self.sink else { return Ok(()) };
-        io::copy(&mut decoded(headers, body)?, sink)?;
-        sink.flush()
+    pub fn copy(&mut self, headers: &Headers, mut body: impl Read) -> io::Result<()> {
+        let pour = |mut body: &mut dyn Read, to: &mut Box<dyn Write>| {
+            io::copy(&mut decoded(headers, &mut body)?, to)?;
+            // Some decoders stop before the end of the content, and the connection needs all of it read.
+            io::copy(&mut body, &mut io::sink())?;
+            to.flush()
+        };
+        match &mut self.sink {
+            None => Ok(()),
+            Some(Sink::File(to)) => pour(&mut body, to),
+            Some(Sink::Page(to)) => {
+                self.packed.clear();
+                pour(&mut Tee(body, &mut self.packed), to)
+            }
+        }
     }
 }
 
@@ -209,6 +254,9 @@ pub struct Client {
     cookies: Mutex<Jar>,
     cache: Mutex<Cache>,
     budget: Arc<Budget>,
+    /// Responses being fetched ahead of need. A request for the same thing waits for them instead of asking twice.
+    ahead: Mutex<HashSet<String>>,
+    landed: Condvar,
     /// Woła się, gdy wiadomo już, że serwer ma HTTP/2.
     opened: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
@@ -251,7 +299,7 @@ impl Client {
             .with_no_client_auth();
         let plain = Arc::new(tls.clone());
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default(), budget: Arc::default(), opened: OnceLock::new() }
+        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default(), budget: Arc::default(), ahead: Mutex::default(), landed: Condvar::new(), opened: OnceLock::new() }
     }
 
     pub fn get(&self, url: &Url) -> io::Result<Response> {
@@ -261,6 +309,34 @@ impl Client {
     /// `f` działa po każdym nowym połączeniu HTTP/2. Liczy się pierwsze wywołanie.
     pub fn on_open(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.opened.set(Box::new(f));
+    }
+
+    /// Fetches into the cache something the page is about to ask for. What the server doesn't let us keep stays only
+    /// for a moment and for one use.
+    pub fn prefetch(&self, req: Request, cancel: &Cancel) {
+        self.ahead.lock().unwrap().insert(spot(&req));
+        let _ = self.send(Request { ahead: true, ..req.clone() }, cancel);
+        self.ahead.lock().unwrap().remove(&spot(&req));
+        self.landed.notify_all();
+    }
+
+    /// Waits for `prefetch` of the same thing, if one is running.
+    fn join(&self, req: &Request, cancel: &Cancel) -> io::Result<()> {
+        let mut ahead = self.ahead.lock().unwrap();
+        while !req.ahead && ahead.contains(&spot(req)) {
+            cancel.check()?;
+            ahead = self.landed.wait_timeout(ahead, Duration::from_millis(100)).unwrap().0;
+        }
+        Ok(())
+    }
+
+    /// Connects to a server the page is about to need.
+    pub fn preconnect(&self, url: &Url) {
+        let key = key(url);
+        let new = self.hosts.lock().unwrap().get(&key).is_none_or(|h| h.line.get().is_none() && h.busy == 0);
+        if key.2 && new && let Ok((Some(c), ..)) = self.line(&key, true) {
+            self.hosts.lock().unwrap().entry(key).or_default().idle.push(c);
+        }
     }
 
     /// Czy serwer przyjmuje wiele żądań na jednym połączeniu.
@@ -280,7 +356,7 @@ impl Client {
             return Err(bad("nieprawidłowe żądanie"));
         }
         for _ in 0..=MAX_REDIRECTS {
-            let mut out = Out { url: req.url.clone(), choose: &mut *choose, asked: false, sink: None };
+            let mut out = Out { url: req.url.clone(), choose: &mut *choose, asked: false, sink: None, packed: vec![] };
             let r = match req.url.scheme.as_str() {
                 "http" | "https" => self.budget.run(!req.reads(), cancel, |share| self.fetch(&req, cancel, share, &mut out))?,
                 "file" => {
@@ -395,6 +471,7 @@ impl Client {
 
     /// Jedno żądanie HTTP bez przekierowań: ciasteczka, pamięć podręczna, sieć.
     fn fetch(&self, req: &Request, cancel: &Cancel, share: &mut Share, out: &mut Out) -> io::Result<Response> {
+        let start = Instant::now();
         let mut headers = self.headers(req);
         let now = date::now();
         // Pamięć podręczna jest osobna dla każdej strony. Wspólna zdradzałaby, co otwierano gdzie indziej.
@@ -403,6 +480,7 @@ impl Client {
         let own = |h: &(String, String)| h.0.eq_ignore_ascii_case("range") || h.0.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("if-"));
         let cached = req.method == "GET" && !req.headers.iter().any(own);
         if cached {
+            self.join(req, cancel)?;
             let hit = self.cache.lock().unwrap().find(&key, &headers, req.reload, now);
             match hit {
                 Some(Hit::Fresh(raw)) => return finished(raw, share, out),
@@ -411,25 +489,31 @@ impl Client {
             }
         }
         let mut raw = self.request(req, &headers, cancel, share, out)?;
+        trace(Some(start), || format!("net {} {} B {}", raw.status, raw.body.len(), req.url));
         if req.access().is_some() {
             let mut jar = self.jar();
             for (_, v) in raw.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
                 jar.store(&req.url, v, false, now);
             }
         }
-        if out.used() {
-            return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: raw.body });
+        match out.sink {
+            Some(Sink::Page(_)) => raw.body = std::mem::take(&mut out.packed).into(),
+            Some(Sink::File(_)) => return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: raw.body }),
+            None => {}
         }
         if cached {
             let mut cache = self.cache.lock().unwrap();
             if raw.status == 304 {
-                raw = cache.confirm(&key, &headers, raw.headers, now).ok_or_else(|| bad("serwer potwierdził nieznaną odpowiedź"))?;
+                raw = cache.confirm(&key, &headers, raw.headers, now, req.ahead).ok_or_else(|| bad("serwer potwierdził nieznaną odpowiedź"))?;
             } else {
-                cache.store(key, &headers, &raw, now);
+                cache.store(key, &headers, &raw, now, req.ahead);
             }
         } else if !req.reads() {
             // Zmiana na serwerze unieważnia to, co zapisaliśmy.
             self.cache.lock().unwrap().remove(&key);
+        }
+        if out.used() {
+            return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: Arc::default() });
         }
         finished(raw, share, out)
     }
@@ -489,6 +573,7 @@ impl Client {
                 }
             });
             if fresh.is_some() {
+                trace(None, || format!("http/2 to {}", key.0));
                 self.opened.get().iter().for_each(|f| f());
                 return Ok((None, fresh, false));
             }
@@ -556,7 +641,10 @@ impl Client {
     fn connect(&self, (host, port, secure): &Key, config: &Arc<rustls::ClientConfig>) -> io::Result<(TcpStream, Option<rustls::ClientConnection>)> {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         let mut last = bad("nie znaleziono serwera");
-        for addr in (bare, *port).to_socket_addrs()? {
+        let start = Instant::now();
+        let found = (bare, *port).to_socket_addrs()?;
+        trace(Some(start), || format!("address of {bare}"));
+        for addr in found {
             let mut s = match TcpStream::connect_timeout(&addr, TIMEOUT / 4) {
                 Ok(s) => s,
                 Err(e) => {
@@ -564,6 +652,7 @@ impl Client {
                     continue;
                 }
             };
+            trace(Some(start), || format!("tcp to {addr}"));
             s.set_read_timeout(Some(TIMEOUT))?;
             s.set_write_timeout(Some(TIMEOUT))?;
             s.set_nodelay(true)?;
@@ -575,6 +664,7 @@ impl Client {
             while session.is_handshaking() {
                 session.complete_io(&mut s)?;
             }
+            trace(Some(start), || format!("tls to {bare}, {:?}, {:?}", session.protocol_version(), session.handshake_kind()));
             return Ok((s, Some(session)));
         }
         Err(last)
@@ -592,6 +682,11 @@ fn buffered(sock: TcpStream, tls: Option<rustls::ClientConnection>) -> io::Resul
 
 fn key(url: &Url) -> Key {
     (url.host.clone(), url.port_or_default(), url.scheme == "https")
+}
+
+/// What a response fetched ahead can stand in for.
+fn spot(req: &Request) -> String {
+    format!("{} {} {}", req.cors, req.from.as_ref().map(|f| site(f).1).unwrap_or_default(), Url { fragment: None, ..req.url.clone() })
 }
 
 /// Jedno żądanie HTTP/1.1. Oddaje też połączenie, jeśli wolno go użyć ponownie.
@@ -627,9 +722,9 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share,
     let mut keep = !matches!(left, Left::Close(_)) && !http10 && !get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
     let mut raw = Vec::new();
     if out.takes(status, &headers) {
-        out.copy(&headers, Incoming { c, left })?;
-        // Dekoder mógł nie doczytać końca treści.
-        keep = false;
+        let mut body = Incoming { c, left };
+        out.copy(&headers, &mut body)?;
+        keep &= matches!(body.left, Left::Length(0));
     } else {
         let whole = if let Left::Length(n) = left { Some(n) } else { None };
         let large = || bad("odpowiedź jest za duża");
@@ -978,6 +1073,39 @@ mod tests {
     }
 
     #[test]
+    fn a_page_read_on_arrival_and_things_fetched_ahead() {
+        let page = Url::parse("https://strona.pl/x").unwrap();
+        let (port, server) = serve(vec![answer("200 OK", "Cache-Control: max-age=60\r\n", "page"), answer("200 OK", "Cache-Control: no-store\r\n", "css"), answer("200 OK", "", "again")]);
+        let client = Client::default();
+        let read = std::sync::mpsc::channel();
+        struct Pass(std::sync::mpsc::Sender<Vec<u8>>);
+        impl Write for Pass {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.send(b.to_vec()).unwrap();
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        // The second time the page comes from the cache.
+        for _ in 0..2 {
+            let r = client.save(url(port, "/").into(), &Cancel::default(), &mut |_, _, _| Some(Sink::Page(Box::new(Pass(read.0.clone()))))).unwrap();
+            assert!(r.body.is_empty());
+            assert_eq!(read.1.try_iter().flatten().collect::<Vec<u8>>(), b"page");
+        }
+        let part = Request::part(url(port, "/a.css"), &page);
+        std::thread::scope(|t| {
+            client.ahead.lock().unwrap().insert(spot(&part));
+            let waits = t.spawn(|| client.send(part.clone(), &Cancel::default()).unwrap().body);
+            client.prefetch(part.clone(), &Cancel::default());
+            assert_eq!(waits.join().unwrap()[..], *b"css");
+        });
+        assert_eq!(client.send(part, &Cancel::default()).unwrap().body[..], *b"again");
+        server.join().unwrap();
+    }
+
+    #[test]
     fn saving_and_sending_a_file() {
         let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
         let short = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nabc";
@@ -991,7 +1119,7 @@ mod tests {
             let done = client.save(url(port, path).into(), &Cancel::default(), &mut |_, status, _| {
                 asked += 1;
                 assert_eq!(status, 200);
-                Some(Box::new(std::fs::File::create(&file).unwrap()))
+                Some(Sink::File(Box::new(std::fs::File::create(&file).unwrap())))
             });
             assert_eq!(asked, 1);
             done.map(|r| (r.body.len(), std::fs::read_to_string(&file).unwrap()))
@@ -1019,7 +1147,7 @@ mod tests {
         let raw = |e: &str, body: Vec<u8>| Raw { status: 200, headers: vec![("Content-Encoding".into(), e.into())], body: body.into() };
         let u = Url::parse("https://a.pl/").unwrap();
         let unpacked = |u: &Url, raw: Raw| {
-            let mut out = Out { url: u.clone(), choose: &mut |_, _, _| None, asked: false, sink: None };
+            let mut out = Out { url: u.clone(), choose: &mut |_, _, _| None, asked: false, sink: None, packed: vec![] };
             Arc::new(Budget::default()).run(true, &Cancel::default(), |s| finished(raw.clone(), s, &mut out))
         };
         assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body[..], *"Zażółć gęślą jaźń ".repeat(20).as_bytes());

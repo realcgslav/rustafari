@@ -15,7 +15,7 @@ use crate::{
 use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}};
 use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
-use rf_net::{Response, Url};
+use rf_net::{Response, Url, trace};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
 use rf_text::{Display, Fonts};
 use std::{
@@ -30,6 +30,8 @@ use std::{
 const FRAME: Duration = Duration::from_millis(16);
 /// Najdłuższe czekanie na odpowiedź i czas dla skryptów po wczytaniu, gdy strona działa bez okna.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How close to the window a lazy image starts loading, in pixels. Chrome uses the same distance on a fast connection.
+const NEAR: f32 = 1250.0;
 const SETTLE: Duration = Duration::from_secs(3);
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
@@ -71,6 +73,8 @@ pub struct Page {
     next_slot: u32,
     /// Obrazy po pełnym adresie. Brak wartości oznacza, że jeszcze nie przyszły albo się nie udały.
     images: HashMap<String, Option<Picture>>,
+    /// Images with `loading=lazy` that are still far from the window.
+    later: HashMap<String, Url>,
     /// Adresy obrazów z obcych serwerów, których pikseli skrypt nie może czytać.
     foreign: HashSet<String>,
     /// Czy od ostatniej klatki przyszedł jakiś obraz.
@@ -131,6 +135,8 @@ pub struct Page {
     pub blink: bool,
     /// Piksele ekranu na piksel CSS.
     pub ratio: f32,
+    /// Whether anyone has seen the page yet.
+    pub shown: bool,
     /// Przejścia i animacje.
     motion: rf_css::motion::Handle,
     clock: motion::Clock,
@@ -205,7 +211,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -305,9 +311,15 @@ impl Page {
 
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
         let Some(at) = self.slots.iter().position(|s| s.id == slot) else { return };
+        let start = Instant::now();
         let css = absolute_urls(css, base);
         let (wrap, scope, owner) = (&self.slots[at].wrap, self.slots[at].scope, self.slots[at].owner);
-        let sheet = Sheet::parse(if wrap.is_empty() { css } else { format!("{wrap}{css}{}", "}".repeat(wrap.matches('{').count())) });
+        let css = if wrap.is_empty() { css } else { format!("{wrap}{css}{}", "}".repeat(wrap.matches('{').count())) };
+        // A component repeats its sheet with every use, and pages link to the same file several times. One copy is enough,
+        // unless it has layers without a name: every copy makes new ones.
+        let same = self.slots.iter().filter_map(|s| s.sheet.as_ref()).find(|s| s.source() == css && !s.layers.iter().any(|l| l.contains('\0'))).cloned();
+        let sheet = same.unwrap_or_else(|| Rc::new(Sheet::parse(css)));
+        trace(Some(start), || format!("sheet {} B", sheet.source().len()));
         if let Some(l) = loader
             && self.slots.len() < 200
         {
@@ -318,10 +330,8 @@ impl Page {
                 }
             }
         }
-        // Ten sam komponent powtarza swój arkusz przy każdym użyciu. Wystarczy jeden egzemplarz.
-        let same = self.slots.iter().filter_map(|s| s.sheet.as_ref()).find(|s| scope != NodeId::ROOT && s.source() == sheet.source()).cloned();
         if let Some(s) = self.slots.iter_mut().find(|s| s.id == slot) {
-            s.sheet = Some(same.unwrap_or_else(|| Rc::new(sheet)));
+            s.sheet = Some(sheet);
         }
         self.cascade = None;
         self.dirty = true;
@@ -570,6 +580,7 @@ impl Page {
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         self.resize(viewport);
         self.relayout(viewport, fonts, loader);
+        loader.into_iter().for_each(|l| self.approach(l));
         self.tend(fonts, loader);
     }
 
@@ -586,7 +597,9 @@ impl Page {
         self.prepare();
         let marks = self.reveal.is_some() || self.behind();
         if self.behind() {
+            let start = Instant::now();
             self.recompute(viewport, fonts, loader);
+            trace(Some(start), || format!("layout, height {}", self.height()));
         }
         if marks {
             let fonts = &*self.own(fonts);
@@ -599,6 +612,37 @@ impl Page {
             self.remark();
             self.updated();
             self.place_kids();
+        }
+    }
+
+    /// Orders an image that the layout uses.
+    fn want(&mut self, key: String, url: Url, loader: &Loader) {
+        self.waiting += 1;
+        let cors = assumed_cors(&self.doc, self.assumed.get(&key));
+        self.push(loader, Job::Image(url, cors));
+        self.images.insert(key, None);
+    }
+
+    /// Orders the images with `loading=lazy` that the window is getting close to.
+    fn approach(&mut self, loader: &Loader) {
+        if self.later.is_empty() {
+            return;
+        }
+        let Some((tree, list)) = &self.view else { return };
+        let places: HashMap<NodeId, Id> = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect();
+        let near = |n: &NodeId| {
+            let Some(&id) = places.get(n) else { return false };
+            let (b, moved) = (&tree.boxes[id], list.clips[list.clip_of(id) as usize].total);
+            let gap = |from: f32, len: f32, size: f32| (from - size).max(-from - len);
+            // An image shown as its description has no place of its own.
+            matches!(b.kind, Kind::Inline | Kind::Break) || gap(b.x + moved.0 - self.scroll.0, b.w, self.size.0).max(gap(b.y + moved.1 - self.scroll.1, b.h, self.size.1)) < NEAR
+        };
+        let close = |key: &String| self.assumed.get(key).is_some_and(|a| a.keys().any(near));
+        let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| close(k)).collect();
+        for (key, url) in ready {
+            if !self.images.contains_key(&key) {
+                self.want(key, url, loader);
+            }
         }
     }
 
@@ -793,10 +837,11 @@ impl Page {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
             {
-                self.waiting += 1;
-                let cors = assumed_cors(&self.doc, self.assumed.get(&key));
-                self.push(l, Job::Image(u, cors));
-                self.images.insert(key, None);
+                if self.assumed.get(&key).is_some_and(|a| a.keys().all(|&n| self.lazy(n, "img"))) {
+                    self.later.insert(key, u);
+                } else {
+                    self.want(key, u, l);
+                }
             }
         }
         if let Some(l) = loader {

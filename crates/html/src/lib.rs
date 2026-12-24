@@ -5,6 +5,7 @@ mod tokenizer;
 mod tree;
 mod xml;
 
+pub use tokenizer::Tag;
 pub use tree::{Parser, update_selected_content};
 
 use rf_dom::Document;
@@ -22,6 +23,14 @@ pub fn page(input: &str, xml: bool) -> Document {
 /// To samo dla strony XHTML.
 pub fn parse_xml(input: &str) -> Document {
     finish(Parser::xml(input, false))
+}
+
+/// Reads a single start tag, for example `<img src=a.png>`.
+pub fn start_tag(input: &str) -> Option<Tag> {
+    match tokenizer::Tokenizer::new(input).next(false) {
+        tokenizer::Token::Start(t) => Some(t),
+        _ => None,
+    }
 }
 
 fn finish(mut p: Parser) -> Document {

@@ -1,8 +1,11 @@
 //! Pobieranie i dekodowanie w tle.
 
-use crate::download::{Download, is_attachment, is_shown};
+use crate::{
+    download::{Download, is_attachment, is_html, is_shown},
+    lookahead::{Ahead, Lookahead},
+};
 use image::{ImageDecoder, metadata::Orientation};
-use rf_net::{Cancel, Client, Request, Response, Url};
+use rf_net::{Cancel, Client, Rank, Request, Response, Sink, Url};
 use rf_render::{Photo, Pixels, shrink};
 use std::{
     collections::{HashMap, VecDeque},
@@ -84,8 +87,21 @@ pub enum Job {
     Font(Url, String),
     /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
     Fetch { id: u64, request: Request, urgent: bool },
+    /// Something the page will need in a moment.
+    Ahead(Ahead),
     /// Obraz i zmniejszenie, jak w `Photo::level`.
     Decode(Arc<Photo>, u32),
+}
+
+impl Job {
+    /// The address of an image, which waits for its turn behind sheets and fonts.
+    fn image(&self) -> Option<&Url> {
+        match self {
+            Job::Image(url, _) => Some(url),
+            Job::Ahead(Ahead::Fetch(r)) if r.rank == Rank::Late => Some(&r.url),
+            _ => None,
+        }
+    }
 }
 
 /// Praca razem z numerem nawigacji i adresem strony, która ją zamówiła.
@@ -145,7 +161,7 @@ impl Queue {
         // Wolne miejsce dostaje serwer, który ma ich najmniej. Dzięki temu powolny nie zajmie wszystkich.
         let mut best: Option<(usize, usize)> = None;
         for (i, h) in self.hosts.iter().enumerate() {
-            let Some(Task { job: Job::Image(url, _), .. }) = h.jobs.front() else { continue };
+            let Some(url) = h.jobs.front().and_then(|t| t.job.image()) else { continue };
             let free = h.active < PER_HOST || h.active < PER_MANY && many(url);
             if free && best.is_none_or(|b| h.active < b.0) {
                 best = Some((h.active, i));
@@ -173,15 +189,15 @@ impl Queue {
     }
 
     fn put(&mut self, task: Task) {
+        if let Some(url) = task.job.image() {
+            let origin = url.origin();
+            // The server used last is usually at the end.
+            return match self.hosts.iter_mut().rfind(|h| h.origin == origin) {
+                Some(h) => h.jobs.push_back(task),
+                None => self.hosts.push_back(Host { origin, active: 0, jobs: [task].into() }),
+            };
+        }
         match &task.job {
-            Job::Image(url, _) => {
-                let origin = url.origin();
-                // Ostatnio używany serwer jest zwykle na końcu.
-                match self.hosts.iter_mut().rfind(|h| h.origin == origin) {
-                    Some(h) => h.jobs.push_back(task),
-                    None => self.hosts.push_back(Host { origin, active: 0, jobs: [task].into() }),
-                }
-            }
             Job::Decode(..) => self.decode.push_front(task),
             // Na ten skrypt czeka parser strony.
             Job::Fetch { urgent: true, .. } => self.urgent.push_front(task),
@@ -233,6 +249,8 @@ const PER_HOST: usize = 6;
 const PER_MANY: usize = IMAGES - 8;
 /// Dekodowanie zajmuje procesor i pamięć na piksele, więc naraz idzie najwyżej tyle.
 const DECODERS: usize = 8;
+/// The longest page, unpacked.
+const MAX_PAGE: usize = 128 << 20;
 /// Po takim czasie bez pracy wątek się kończy i oddaje pamięć.
 const REST: Duration = Duration::from_secs(10);
 
@@ -248,6 +266,7 @@ impl Loader {
     }
 
     pub fn open(&self, page: u64, request: Request) {
+        rf_net::trace(None, || format!("open {}", request.url));
         self.push(page, &request.url.clone(), &Arc::default(), Job::Document(request, true));
     }
 
@@ -351,7 +370,7 @@ impl Shared {
             self.staff(&mut q);
             drop(q);
             let (page, cancel) = (task.page, task.cancel.clone());
-            let image = if let Job::Image(url, _) = &task.job { Some(url.origin()) } else { None };
+            let image = task.job.image().map(Url::origin);
             let decode = matches!(task.job, Job::Decode(..));
             let done = self.run(task);
             let closed = done.is_some_and(|done| !cancel.cancelled() && self.tx.send(Event { page, done }).is_err());
@@ -369,7 +388,7 @@ impl Shared {
     }
 
     /// Zaczyna zapis odpowiedzi do pliku i mówi o tym oknu.
-    fn divert(&self, page: u64, url: &Url, headers: &[(String, String)], dir: &Path, cancel: &Arc<Cancel>, nested: bool) -> (Arc<Download>, Box<dyn std::io::Write>) {
+    fn divert(&self, page: u64, url: &Url, headers: &[(String, String)], dir: &Path, cancel: &Arc<Cancel>, nested: bool) -> (Arc<Download>, Sink) {
         // Od teraz wyłącznik należy do pobrania, a nie do karty, która zaraz wróci do swojej strony.
         self.queue.lock().unwrap().pages.remove(&page);
         let d = Download::new(url.clone(), None, dir, cancel.clone());
@@ -381,25 +400,39 @@ impl Shared {
             let _ = self.tx.send(Event { page, done: Done::Document(Ok(r)) });
         }
         (self.wake)();
-        (d, sink)
+        (d, Sink::File(sink))
     }
 
     /// Wynik pracy albo nic, jeśli okno wie już wszystko.
-    fn run(&self, Task { page, from, within, job, cancel }: Task) -> Option<Done> {
+    fn run(self: &Arc<Self>, Task { page, from, within, job, cancel }: Task) -> Option<Done> {
         let part = |url: Url| Request { within: within.clone(), ..Request::part(url, &from) };
         let send = |r: Request| self.client.send(r, &cancel).ok().filter(|r| r.status < 400);
         Some(match job {
             Job::Document(request, saves) => {
                 let nested = !within.is_empty();
                 let mut made = None;
-                let r = self.client.save(request, &cancel, &mut |url, status, headers| {
-                    let dir = self.saves.get().filter(|_| saves && status < 400)?;
+                let text = Arc::<Mutex<Vec<u8>>>::default();
+                let again = Some(request.clone()).filter(|r| r.method == "GET");
+                let mut r = self.client.save(request, &cancel, &mut |url, status, headers| {
                     // Ramki pobierają tylko to, co serwer wprost każe zapisać.
                     let file = is_attachment(headers) || !nested && !is_shown(headers);
-                    let (d, sink) = file.then(|| self.divert(page, url, headers, dir, &cancel, nested))?;
-                    made = Some(d);
-                    Some(sink)
+                    if let Some(dir) = self.saves.get().filter(|_| saves && file && status < 400) {
+                        let (d, sink) = self.divert(page, url, headers, dir, &cancel, nested);
+                        made = Some(d);
+                        return Some(sink);
+                    }
+                    (url.is_http() && is_html(headers)).then(|| {
+                        let look = Lookahead::new(url.clone(), within.clone());
+                        Sink::Page(Box::new(Arrival { shared: self.clone(), page, cancel: cancel.clone(), look, text: text.clone() }))
+                    })
                 });
+                let text = std::mem::take(&mut *text.lock().unwrap());
+                match &mut r {
+                    Ok(r) if !text.is_empty() => r.body = text.into(),
+                    // The connection broke halfway through, so the page starts over, this time without looking ahead.
+                    Err(_) if !text.is_empty() && !cancel.cancelled() && let Some(request) = again => r = self.client.send(request, &cancel),
+                    _ => {}
+                }
                 let r = r.map_err(|e| e.to_string());
                 if let Some(d) = made {
                     d.finish(r.map(drop));
@@ -408,7 +441,7 @@ impl Shared {
                 Done::Document(r)
             }
             Job::Save(request, d) => {
-                let r = self.client.save(request, &cancel, &mut |url, status, headers| (status < 400).then(|| d.begin(url, headers)));
+                let r = self.client.save(request, &cancel, &mut |url, status, headers| (status < 400).then(|| Sink::File(d.begin(url, headers))));
                 d.finish(r.map_err(|e| e.to_string()).and_then(|r| if r.status < 400 { Ok(()) } else { Err(format!("the server answered with status {}", r.status)) }));
                 return None;
             }
@@ -424,15 +457,54 @@ impl Shared {
             Job::Fetch { id, request, .. } => Done::Fetch { id, reply: self.client.send(request, &cancel).map_err(|e| e.to_string()) },
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, cors) => {
-                let r = send(Request { late: true, cors, ..part(url.clone()) });
+                let r = send(Request { rank: Rank::Late, cors, ..part(url.clone()) });
                 let foreign = !cors && r.as_ref().is_some_and(|r| r.url.scheme != "data" && r.url.origin() != from.origin());
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
+            }
+            Job::Ahead(ahead) => {
+                match ahead {
+                    Ahead::Fetch(r) => self.client.prefetch(r, &cancel),
+                    Ahead::Connect(url) => self.client.preconnect(&url),
+                }
+                return None;
             }
             Job::Decode(photo, level) => {
                 photo.get(level);
                 Done::Decoded(photo)
             }
         })
+    }
+}
+
+/// Collects a page that is just arriving and orders the files it mentions.
+struct Arrival {
+    shared: Arc<Shared>,
+    page: u64,
+    cancel: Arc<Cancel>,
+    look: Lookahead,
+    text: Arc<Mutex<Vec<u8>>>,
+}
+
+impl std::io::Write for Arrival {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut text = self.text.lock().unwrap();
+        if text.len() + bytes.len() > MAX_PAGE {
+            return Err(std::io::Error::other("the page is too large"));
+        }
+        text.extend_from_slice(bytes);
+        let found = self.look.read(bytes);
+        if !found.is_empty() {
+            let mut q = self.shared.queue.lock().unwrap();
+            for ahead in found {
+                q.put(Task { page: self.page, from: self.look.page.clone(), within: Arc::default(), job: Job::Ahead(ahead), cancel: self.cancel.clone() });
+            }
+            self.shared.staff(&mut q);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    Client, Response, Url,
+    Client, Rank, Response, Sink, Url,
     budget::{Budget, FREE, LIMIT},
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -205,7 +205,7 @@ fn naglowki_ciasteczka_i_przekierowanie() {
     // Druga odpowiedź pochodzi z pamięci podręcznej.
     assert_eq!(text(client.get(&url(port, "/b"))), "abc");
     client.send(Request { from: Some(url(port, "/b")), headers: vec![("Connection".into(), "close".into()), ("X-A".into(), "b".into())], ..post(port, "treść") }, &Cancel::default()).unwrap();
-    client.send(Request { late: true, ..Request::part(url(port, "/obraz"), &url(port, "/b")) }, &Cancel::default()).unwrap();
+    client.send(Request { rank: Rank::Late, ..Request::part(url(port, "/obraz"), &url(port, "/b")) }, &Cancel::default()).unwrap();
     client.send(Request { method: "HEAD".into(), ..Request::part(url(port, "/styl"), &url(port, "/b")) }, &Cancel::default()).unwrap();
     drop(client);
     let seen: Vec<_> = rx.try_iter().collect();
@@ -287,8 +287,8 @@ fn zapis_prosto_do_celu() {
     });
     let c = client();
     let (tx, rx) = channel();
-    struct Sink(std::sync::mpsc::Sender<usize>);
-    impl Write for Sink {
+    struct Count(std::sync::mpsc::Sender<usize>);
+    impl Write for Count {
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
             assert!(b.iter().all(|b| *b == 7 || b.is_ascii_lowercase()));
             self.0.send(b.len()).unwrap();
@@ -298,7 +298,7 @@ fn zapis_prosto_do_celu() {
             Ok(())
         }
     }
-    let save = |path: &str| c.save(url(port, path).into(), &Cancel::default(), &mut |_, _, _| Some(Box::new(Sink(tx.clone()))));
+    let save = |path: &str| c.save(url(port, path).into(), &Cancel::default(), &mut |_, _, _| Some(Sink::File(Box::new(Count(tx.clone())))));
     assert!(save("/duze").unwrap().body.is_empty());
     assert_eq!(rx.try_iter().sum::<usize>(), 40 << 20);
     assert!(save("/zle").is_err());
@@ -411,15 +411,15 @@ fn pilne_przed_obrazami() {
     let c = client();
     assert_eq!(text(c.get(&url(port, "/start"))), "ok");
     std::thread::scope(|t| {
-        let get = |path: &'static str, late: bool| {
+        let get = |path: &'static str, rank: Rank| {
             let c = &c;
-            t.spawn(move || c.send(Request { late, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default()).unwrap());
+            t.spawn(move || c.send(Request { rank, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default()).unwrap());
             std::thread::sleep(Duration::from_millis(100));
         };
-        get("/pierwszy", true);
-        get("/obraz", true);
-        get("/obraz", true);
-        get("/styl", false);
+        get("/pierwszy", Rank::Late);
+        get("/obraz", Rank::Late);
+        get("/obraz", Rank::Late);
+        get("/styl", Rank::Now);
         go.send(()).unwrap();
     });
     assert_eq!(log.try_iter().collect::<Vec<_>>(), ["/start", "/pierwszy", "/styl", "/obraz", "/obraz"]);

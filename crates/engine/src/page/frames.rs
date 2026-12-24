@@ -917,8 +917,9 @@ impl Page {
         self.nook().is_some_and(|n| n.fixed.get())
     }
 
-    fn lazy(&self, n: NodeId) -> bool {
-        self.rules().scripts && self.doc.is_html(n, "iframe") && self.doc.attr(n, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"))
+    /// Whether an `iframe` or `img` may wait until the window gets close to it.
+    pub(super) fn lazy(&self, n: NodeId, tag: &str) -> bool {
+        self.rules().scripts && self.doc.is_html(n, tag) && self.doc.attr(n, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"))
     }
 
     /// Element trafił do dokumentu albo zmienił się jego atrybut. Zwraca, czy pusta strona jest gotowa od razu.
@@ -939,7 +940,7 @@ impl Page {
             return false;
         }
         if attr == Some("loading") {
-            if let Some(k) = known.filter(|k| k.lazy.get() && !self.lazy(n)) {
+            if let Some(k) = known.filter(|k| k.lazy.get() && !self.lazy(n, "iframe")) {
                 k.aside.set(false);
                 k.begin(&nest);
             }
@@ -978,7 +979,7 @@ impl Page {
         let heir = self.heir();
         let blank = matches!(source, Source::Blank);
         if let Some(k) = known {
-            k.aside.set(!blank && self.lazy(n));
+            k.aside.set(!blank && self.lazy(n, "iframe"));
             k.lazy.set(k.aside.get() && k.zone.get() == Zone::Far);
             // Zmiana adresu, zanim strona się wczyta, nie jest krokiem użytkownika.
             k.navigate(source, heir, self.loading());
@@ -998,7 +999,7 @@ impl Page {
         k.replace_page(page);
         k.rename(get("name").unwrap_or_default());
         k.told.set(blank);
-        k.aside.set(!blank && self.lazy(n));
+        k.aside.set(!blank && self.lazy(n, "iframe"));
         k.lazy.set(k.aside.get());
         k.fixed.set(self.fixes(n));
         nook.kids.borrow_mut().push((n, k.clone()));

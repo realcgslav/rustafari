@@ -8,6 +8,7 @@ use crate::{
     form,
     input::Act,
     loader::{Job, Loader},
+    lookahead::{self, Ahead},
 };
 use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
 use rf_dom::{Control, Document, NodeId, Ns};
@@ -53,6 +54,8 @@ pub(super) struct Live {
     wanted: HashMap<String, Vec<NodeId>>,
     /// Odnośniki `rel=preload`, którym już zgłosiliśmy `load`.
     preloaded: HashSet<NodeId>,
+    /// Whether the parser had finished when we last looked at the links.
+    parsed: bool,
     fetches: HashSet<u64>,
     refused: Vec<u64>,
     /// Pudełko każdego elementu. Powstaje przy pierwszym pytaniu po zmianie układu.
@@ -112,6 +115,7 @@ impl Live {
             pictures: HashMap::new(),
             wanted: HashMap::new(),
             preloaded: HashSet::new(),
+            parsed: false,
             fetches: HashSet::new(),
             refused: vec![],
             boxes: None,
@@ -467,15 +471,28 @@ impl Page {
         }
     }
 
-    /// Strony ładują style przez `rel=preload` z `onload`, które zmienia je w arkusz. Zgłaszamy je od razu, bez pobierania.
+    /// Pages load sheets through `rel=preload` with an `onload` that turns it into a sheet, so we report them at once.
+    /// Files from links in the HTML are already on their way. Those that a script added start here.
     fn preloads(&mut self) {
-        let doc = &self.doc;
-        let Some(l) = &mut self.live else { return };
+        let (doc, base, sender, within) = (&self.doc, self.base().clone(), self.sender(), self.within());
+        let mut wanted = Vec::new();
+        let Some(l) = self.live.as_mut() else { return };
+        let parsed = l.run.as_ref().is_some_and(|r| !r.is_parsing());
+        let scripted = std::mem::replace(&mut l.parsed, parsed);
         for n in doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "link")) {
-            if doc.attr(n, "rel").is_some_and(|r| r.eq_ignore_ascii_case("preload")) && l.preloaded.insert(n) {
+            let rel = doc.attr(n, "rel").unwrap_or_default();
+            if ["preload", "modulepreload"].iter().any(|r| rel.eq_ignore_ascii_case(r)) && l.preloaded.insert(n) {
                 l.notes.push(Note::Resource { node: n, ok: true });
+                if scripted
+                    && let Some((_, Some((href, cors, rank)))) = lookahead::link(|a| doc.attr(n, a))
+                    && let Some(url) = base.join(href.trim()).filter(Url::is_http)
+                {
+                    wanted.push(Request { cors, rank, within: within.clone(), ..Request::part(url, &sender) });
+                }
             }
         }
+        let loader = l.loader.clone();
+        wanted.into_iter().for_each(|r| self.push(&loader, Job::Ahead(Ahead::Fetch(r))));
     }
 
     /// Zapamiętuje style z ekranu, zanim zniknie układ. Skrypt mógł dopisać przejście razem ze zmianą wartości.
@@ -766,6 +783,7 @@ impl Page {
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }
+            "loading" if doc.is_html(n, "img") => self.stale.push(n),
             "slot" => self.stale.extend(doc.parent(n)),
             _ => {}
         }
@@ -1160,6 +1178,9 @@ impl Host for Stage {
         };
         let key = url.to_string();
         let cors = p.doc.attr(n, "crossorigin").is_some();
+        // The layout orders it when the window gets close.
+        let lazy = p.lazy(n, "img") && !p.images.contains_key(&key);
+        let Some(l) = &mut p.live else { return };
         // Obraz pobrany bez zgody serwera na czytanie trzeba poprosić o nią jeszcze raz.
         let again = cors && p.foreign.contains(&key);
         if let Some(size) = l.pictures.get(&key).filter(|_| !again) {
@@ -1167,6 +1188,9 @@ impl Host for Stage {
             return;
         }
         l.wanted.entry(key.clone()).or_default().push(n);
+        if lazy {
+            return;
+        }
         if again || !p.images.contains_key(&key) {
             p.images.entry(key).or_default();
             p.waiting += 1;
