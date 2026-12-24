@@ -1661,6 +1661,42 @@ The start costs 0.8 M instructions (3.5%) more. The program is 4.8 KB larger. An
 
 **What is left:** bar buttons can't be reached with Tab, only by shortcuts. Dark site icons are hard to see on the dark bar. A reopened tab loses its history and its place on the page. A dragged tab jumps between places instead of following the hand. The window still has square corners.
 
+## 96. The interface in use: tabs that hold still, a bar without a mouse, and what an hour of browsing found
+
+**Crowded tabs.** The wide active tab of section 95 was dropped for narrow tabs. While each tab has at least 160 px, the active one is the address. Below that the address gets a fixed place before the tabs, and all tabs stay equally wide, so switching moves nothing and a second click in the same place hits the same tab. Under 72 px only icons are left. When 24 px each is still too much, the bar shows a part of the tabs and the wheel scrolls it. The price: the layout changes once, when the 160 px limit is crossed.
+
+**Dragging.** The tab stays under the hand and the others glide aside. With `prefers-reduced-motion` they jump. Counted in the real window: no frames in 2 s at rest.
+
+**Closed and saved tabs** keep their history and place on the page. After a restart up to 10 steps each way are kept.
+
+**Site icons.** An icon is painted once on the bar's colour. If fewer than 20 of its 256 pixels stand out from it, it is shown with its lightness inverted and its hue kept. No disc behind the icons, and other icons are untouched.
+
+**Keyboard.** Tab from the page goes to the buttons, the address and back to the page. Arrows move between buttons, Enter presses, Escape returns. The name of the button appears under it.
+
+**Found by using it** in a real window on a hidden desktop: searching, results in background tabs, finding on a page, a PDF, a bookmark, coming back by part of a title, zoom, a form filled with the keyboard and not sent, gazeta.pl and wp.pl up to their consent windows.
+
+- Background tabs opened from one page lined up in reverse.
+- The first letters typed, or an address pasted, right after Ctrl+T were lost, because the field didn't exist before the first frame.
+- The address of a link stayed on the screen after the link scrolled away.
+- Redirect addresses crowded the suggestions, and a typed address without a title was suggested twice.
+- Selected text was red, like an error. It is blue now.
+- Date fields asked for `rrrr-mm-dd` and `gg:mm`. The hints are English now. The first attempt broke the calendar, because the code recognised it by the letter `r`; a test caught it.
+- The crashed page promised that the other tabs were fine when there were none.
+
+**Rounded borders.** Looking for the 0.8 M instructions that section 95 added to the start, removing one 1 px rounded border saved 5.6 M. Rows between round corners computed the coverage of every pixel inside the frame, where there is nothing to paint. Now that part is skipped. A page with six kinds of rounded borders gives identical files at scales 1, 1.5 and 2.
+
+**Measured** (release builds, headless, 1280x860, 7 runs three times, the machine shared with other work):
+
+| | Section 95 | Now |
+|---|---|---|
+| Empty start | 23.4 M instructions, 24.2–24.9 MB | 18.5 M, 24.6–24.9 MB |
+| The page with rounded borders, 600x600 | 22.3 M | 17.5 M |
+| Program | 28,661,512 B | 28,841,048 B |
+
+The start is now below the 22.6 M from before the new interface. The program grew by 180 KB (0.6%). WPT CSS: 24,466 tests, 81.2% passed as before. `font-display-change.html` failed, as it does at random under load, and `opacity-animation-ending-correctly-001.html` failed in the full run but passed 6 times out of 6 alone.
+
+**What is left:** the window has square corners. Bar buttons are reached as one group, so Tab doesn't stop at each of them. The Rust icon on the dark bar shows only its white R.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
