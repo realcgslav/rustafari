@@ -163,7 +163,7 @@ impl Host for Stub {
 fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
     let mut page = Page::new();
     let mut run = Runtime::new(Box::new(Stub(Page::new())), false);
-    run.open(&mut page, html);
+    run.open(&mut page, html, false);
     for _ in 0..2000 {
         let wait = run.work(&mut page, Duration::from_millis(50));
         if run.wants_frame() {

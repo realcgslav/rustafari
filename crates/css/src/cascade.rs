@@ -738,7 +738,7 @@ impl Cascade {
         });
         // Skrót `font` zeruje `line-height` podane przed nim.
         let mut shorthand = 0;
-        let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(d.name))).collect();
+        let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(&unescape(d.name)))).collect();
         let wide = decls.iter().any(|d| d.name.eq_ignore_ascii_case("all"));
         for step in Step::ALL {
             let em = if step <= Step::Font { parent.font_size } else { s.font_size };
@@ -748,8 +748,8 @@ impl Cascade {
             let mine = |i: usize| steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
             for (i, d) in decls.iter().enumerate().filter(|(i, _)| mine(*i)) {
                 let lower;
-                let name = if d.name.bytes().any(|b| b.is_ascii_uppercase()) {
-                    lower = d.name.to_ascii_lowercase();
+                let name = if d.name.bytes().any(|b| b.is_ascii_uppercase() || b == b'\\') {
+                    lower = unescape(d.name).to_ascii_lowercase();
                     &lower
                 } else {
                     d.name

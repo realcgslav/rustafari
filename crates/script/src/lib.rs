@@ -141,9 +141,9 @@ impl Runtime {
         self.dead
     }
 
-    /// Zaczyna stronę od źródła HTML. Dokument w `page` powinien być pusty.
-    pub fn open(&mut self, page: &mut dyn Any, html: &str) {
-        self.task(page, |vm| scripts::open(vm, html));
+    /// Zaczyna stronę od źródła HTML albo XHTML (`xml`). Dokument w `page` powinien być pusty.
+    pub fn open(&mut self, page: &mut dyn Any, html: &str, xml: bool) {
+        self.task(page, |vm| scripts::open(vm, html, xml));
     }
 
     /// Posuwa stronę naprzód: parsowanie, skrypty, zegary. Kończy po upływie `budget` i mówi, za ile trzeba wrócić.

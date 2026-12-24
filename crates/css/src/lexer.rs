@@ -144,6 +144,8 @@ impl<'a> Lexer<'a> {
             let more = self.take(|b| b != quote && b != b'\n' && b != b'\\');
             out.to_mut().push_str(&more);
         }
+        // Ukośnik na samym końcu arkusza nic nie znaczy.
+        self.pos += (self.at(0) == b'\\') as usize;
         self.pos += (self.at(0) == quote) as usize;
         out
     }
@@ -171,6 +173,11 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.take(is_name);
         &self.src[start..self.pos]
+    }
+
+    /// Czy `#nazwa` może być identyfikatorem w selektorze: `#1a` to tylko kolor. Pyta o tekst za krzyżykiem.
+    pub fn is_ident(text: &str) -> bool {
+        Lexer::new(text).starts_ident(0)
     }
 
     /// Przewija do końca bloku lub funkcji, której otwarcie właśnie przeczytano.
@@ -252,12 +259,20 @@ impl<'a> Iterator for Lexer<'a> {
                 if !name.eq_ignore_ascii_case("url") {
                     return Some(Token::Function(name));
                 }
-                self.skip_ws();
+                // W adresie nie ma komentarzy.
+                let blank = |l: &mut Self| l.pos += l.src[l.pos..].bytes().take_while(|b| is_ws(*b)).count();
+                blank(self);
                 let url = match self.at(0) {
                     q @ (b'"' | b'\'') => self.string(q),
-                    _ => self.take(|b| b != b')' && !is_ws(b)),
+                    _ => self.take(|b| !matches!(b, b')' | b'(' | b'"' | b'\'') && !is_ws(b)),
                 };
-                self.skip_ws();
+                blank(self);
+                if self.pos < self.src.len() && self.at(0) != b')' {
+                    // Zepsuty adres ciągnie się do nawiasu i unieważnia deklarację.
+                    self.take(|b| b != b')');
+                    self.pos = (self.pos + 1).min(self.src.len());
+                    return Some(Token::Delim('\u{FFFD}'));
+                }
                 self.pos += (self.at(0) == b')') as usize;
                 Token::Url(url)
             }

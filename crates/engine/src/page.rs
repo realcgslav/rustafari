@@ -137,9 +137,13 @@ impl Page {
         let Done::Document(r) = e.done else { return None };
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
         let trusted = r.is_ok();
+        let mut xml = false;
         let (url, html) = match r {
             Ok(r) => {
-                let kind = r.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
+                // Plik z dysku nie ma nagłówków, więc o typie mówi rozszerzenie.
+                let xhtml = r.url.scheme == "file" && [".xht", ".xhtml"].iter().any(|e| r.url.path.ends_with(e));
+                let kind = r.header("content-type").unwrap_or(if xhtml { "application/xhtml+xml" } else { "text/html" }).to_ascii_lowercase();
+                xml = kind.contains("xml");
                 let html = if kind.starts_with("image/") {
                     format!("<!doctype html><title>{0}</title><body style='margin:0;background:#1a1a1a;text-align:center'><img src='{0}' style='max-width:100%'>", escape(&r.url.to_string()))
                 } else if kind.contains("html") || kind.contains("xml") {
@@ -160,10 +164,10 @@ impl Page {
         };
         if trusted && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
-            page.start(&html, modified, loader);
+            page.start(&html, xml, modified, loader);
             return Some(page);
         }
-        Some(Page::new(url, rf_html::parse(&html), e.page).with_styles(Some(loader)))
+        Some(Page::new(url, if xml { rf_html::parse_xml(&html) } else { rf_html::parse(&html) }, e.page).with_styles(Some(loader)))
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {

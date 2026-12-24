@@ -84,7 +84,7 @@ fn console() -> bool {
 
 impl Page {
     /// Zaczyna wczytywać stronę ze skryptami. Dokument powstaje kawałkami w [`Page::work`].
-    pub(super) fn start(&mut self, html: &str, modified: Option<String>, loader: &Loader) {
+    pub(super) fn start(&mut self, html: &str, xml: bool, modified: Option<String>, loader: &Loader) {
         let live = Live {
             run: None,
             loader: loader.clone(),
@@ -114,7 +114,7 @@ impl Page {
         self.live = Some(Box::new(live));
         let stage = Stage(Page::new(self.url.clone(), Document::default(), 0));
         let mut run = Runtime::new(Box::new(stage), console());
-        run.open(self, html);
+        run.open(self, html, xml);
         self.live.as_mut().unwrap().run = Some(run);
     }
 

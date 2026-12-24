@@ -390,7 +390,7 @@ pub fn decode(r: &Response, html: bool) -> String {
         encoding_rs::Encoding::for_label(&v.as_bytes()[..end])
     };
     let head = String::from_utf8_lossy(&r.body[..r.body.len().min(1024)]).into_owned();
-    let found = r.header("content-type").and_then(label).or_else(|| html.then(|| label(&head)).flatten());
+    let found = r.header("content-type").and_then(label).or_else(|| if html { label(&head) } else { head.strip_prefix("@charset \"").and_then(|h| label(&format!("charset={}", h.split('"').next()?))) });
     let guess = || if std::str::from_utf8(&r.body).is_ok() { encoding_rs::UTF_8 } else { encoding_rs::WINDOWS_1252 };
     found.unwrap_or_else(guess).decode(&r.body).0.into_owned()
 }

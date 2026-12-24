@@ -316,6 +316,12 @@ fn combinator(t: &Token) -> Option<Comb> {
     })
 }
 
+/// Pseudoelementy, które rozumiemy tylko jako poprawny selektor.
+const PSEUDO_ELEMENTS: &[&str] = &[
+    "first-line", "selection", "target-text", "spelling-error", "grammar-error", "search-text", "highlight", "cue", "cue-region", "details-content", "checkmark", "picker", "picker-icon", "column",
+    "scroll-marker", "scroll-marker-group", "scroll-button", "interest-hint", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new",
+];
+
 /// Zwraca wiodący kombinator, selektor i informację, czy użyto `&`.
 fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<Comb>, Selector, bool)> {
     let mut l = Lexer::new(src);
@@ -343,6 +349,10 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 lead = Some(c);
             }
         }
+        // Za pseudoelementem mogą stać już tylko pseudoklasy.
+        if pseudo.is_some() && t != Token::Colon {
+            return None;
+        }
         let simples = &mut parts.last_mut()?.0;
         match t {
             Token::Ident(n) if simples.is_empty() => simples.push(Simple::Tag(n.into())),
@@ -352,7 +362,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 nested = true;
                 simples.push(parent.map_or(Simple::Root, |p| Simple::Is(p.clone())));
             }
-            Token::Hash(n) => simples.push(Simple::Id(n.into())),
+            Token::Hash(n) if Lexer::is_ident(l.src[..l.pos].rsplit('#').next()?) => simples.push(Simple::Id(n.into())),
             Token::Delim('.') => match l.next()? {
                 Token::Ident(n) => simples.push(Simple::Class(n.into())),
                 _ => return None,
@@ -391,9 +401,9 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
                         "first-letter" => Pseudo::FirstLetter,
                         "backdrop" => Pseudo::Backdrop,
-                        // Obce prefiksy unieważniają selektor, tak jak w Chrome.
-                        n if n.starts_with("-moz-") || n.starts_with("-ms-") => return None,
-                        _ => Pseudo::Other,
+                        // Nieznana nazwa unieważnia selektor, chyba że zaczyna się od `-webkit-`, jak w Chrome.
+                        n if n.starts_with("-webkit-") || PSEUDO_ELEMENTS.contains(&n) => Pseudo::Other,
+                        _ => return None,
                     });
                 } else {
                     nested |= args.is_some_and(|a| a.contains('&'));

@@ -65,6 +65,8 @@ pub struct Property {
 
 pub struct Sheet {
     src: String,
+    /// Czy były już reguły, po których `@import` nie działa.
+    begun: bool,
     pub rules: Vec<Rule>,
     conditions: Vec<Condition>,
     /// Pełne nazwy warstw w kolejności pojawienia się.
@@ -103,10 +105,11 @@ pub fn declarations(src: &str, base: usize) -> Vec<Decl> {
         let named = matches!(l.next(), Some(Token::Ident(_)));
         let name = start..l.pos;
         l.skip_ws();
-        let mut ok = named && l.next() == Some(Token::Colon);
-        if !named && src[start..].starts_with(';') {
+        let after = if named { l.next() } else { None };
+        if after == Some(Token::Semi) || !named && src[start..].starts_with(';') {
             continue;
         }
+        let mut ok = after == Some(Token::Colon);
         let from = l.pos;
         let (mut end, mut bang) = (src.len(), None);
         loop {
@@ -185,7 +188,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![], places: vec![] };
+            Sheet { src: String::new(), begun: false, rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], counters: vec![], feature_values: vec![], keyframes: vec![], places: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -252,6 +255,7 @@ impl Sheet {
             plain = l.pos;
             match at_rule {
                 Some(name) => {
+                    self.begun |= braces;
                     let prelude = start + 1 + name.len()..head_end;
                     self.at_rule(src, &name, prelude, braces.then_some(body), scope);
                 }
@@ -264,6 +268,7 @@ impl Sheet {
                         _ => selector::parse_list(&head, scope.parent.as_ref()),
                     };
                     if let Some(sel) = sel {
+                        self.begun = true;
                         let scope = Scope { parent: Some(sel.into()), ..scope.clone() };
                         if src[body.clone()].contains('{') {
                             self.block(src, body, &scope);
@@ -334,7 +339,7 @@ impl Sheet {
                     self.layer(name.trim(), scope.layer);
                 }
             }
-            ("import", None) => {
+            ("import", None) if !self.begun => {
                 let mut c = Cur::new(head, UNITS);
                 let Some(url) = c.url().or_else(|| c.string()) else { return };
                 // Warstwy ogłoszone przed importem muszą zachować swoją kolejność.
