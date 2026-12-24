@@ -40,7 +40,8 @@ Projekt powstaje na oczach ludzi: https://github.com/realcgslav/rustafari
 - Małe commity, gdy testy przechodzą, wypychane na bieżąco. Podpisuje je tylko tożsamość z lokalnego `git config`, bez dopisków.
 - README zawsze opisuje stan faktyczny: co działa, czego brakuje i zmierzone liczby, także słabe.
 - Agent w osobnym worktree commituje na swojej gałęzi. Scala i wypycha główna sesja.
-- Każdy worktree buduje w swoim katalogu: `CARGO_BUILD_BUILD_DIR="$(git rev-parse --show-toplevel)/target/build-dir" cargo ...`. Przy wspólnym katalogu worktree nadpisują sobie skompilowane crate'y.
+- Każdy worktree buduje w swoim `target/build-dir` (ustawia to `.cargo/config.toml`). W nowym worktree zacznij od `tools/zasiew.sh`: przejmie gotowe zależności z głównego katalogu.
+- Układ i testy WPT sprawdzaj na `--profile pomiar`. `--release` (LTO, kilka minut) tylko do końcowego pomiaru czasu i pamięci. Przy pracy równoległej dawaj `-j 6`.
 - Przed commitem sprawdź kod wyjścia samego `cargo`, a nie polecenia za potokiem.
 
 ## Decyzje użytkownika
