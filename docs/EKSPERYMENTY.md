@@ -557,7 +557,7 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 
 - **Pomysł:** układ nadal liczy tylko wiersze poziome. Kawałek strony o innym kierunku pisma dostaje style z zamienionymi osiami, układa się jak zwykle, a współrzędne wracają na ekran w jednym miejscu na końcu. Bloki, wiersze, flex, siatka i tabele nie mają więc osobnych wersji pionowych.
 - **Element pisany w poprzek otoczenia** to dwa pudełka: zewnętrzne ma ramki, marginesy i rozmiar w osiach otoczenia, a wewnętrzne układa treść w swoich.
-- **Wynik:** `css/css-writing-modes` 18,6% → 70,2% (Chrome 159: 96,6%, Firefox 162: 97,8%), `css/css-grid` 71,8% → 74,6% (52,7% i 51,1%), cały CSS 47,8% → 51,2%.
+- **Wynik:** `css/css-writing-modes` 18,6% → 70,2% (Chrome 159: 96,6%, Firefox 162: 97,8%), `css/css-grid` 71,0% → 74,6% (52,7% i 51,1%), cały CSS 47,8% → 51,2%.
 - **Dlaczego nie więcej:** 277 z 350 brakujących testów działu wymaga `direction: rtl`, w teście albo w stronie wzorcowej. Tekstu od prawej jeszcze tu nie ma.
 - **Koszt dla stron poziomych:** pamięć bez zmian (różnice do 0,3 MB, w obie strony). Instrukcji procesora jest o 0,7–1,1% więcej, a w tekście złożonym z samych krótkich elementów śródliniowych o 1,9%. Część początkowego narzutu w tekście (1,0% → 0,7%) brała się ze sprawdzania przy każdym znaku, czy należy do złożonych cyfr.
 - **Obalone założenie:** `inline-block` miał brać linię bazową z tabeli w środku. W Chrome tabela się nie liczy i pudełko stoi dolną krawędzią. Nasza wersja psuła 18 testów tabel z `position: relative`.
