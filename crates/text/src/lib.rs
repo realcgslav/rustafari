@@ -689,7 +689,7 @@ impl Fonts {
                 shaper.shape_with(|cluster| {
                     let at = start + cluster.source.start as usize;
                     // Odstęp złożony ze zwykłej spacji ma własną szerokość.
-                    let blank = text[at..].chars().next().filter(|&c| c > ' ' && map.map(c) == 0).and_then(|c| blank(c, |c| face.font().glyph_metrics(&[]).scale(size).advance_width(map.map(c)), size));
+                    let blank = text[at..].chars().next().filter(|&c| !c.is_ascii() && map.map(c) == 0).and_then(|c| blank(c, |c| face.font().glyph_metrics(&[]).scale(size).advance_width(map.map(c)), size));
                     if face.upright {
                         // Znaki łączące trzymają się litery, a dalej przesuwa się tylko cały klaster.
                         let m = face.font().glyph_metrics(&[]).scale(size);
@@ -708,9 +708,9 @@ impl Fonts {
                     }
                     // What isn't meant to be seen stays hidden, even if the font draws it.
                     // The box in place of an ideograph is as wide as the ideograph.
-                    let boxed = text[at..].starts_with(broad);
+                    let boxed = cluster.glyphs.iter().any(|g| g.id == 0) && text[at..].starts_with(broad);
                     let mut source = text[at..start + cluster.source.end as usize].chars();
-                    let hidden = source.next().is_some_and(|c| ignorable(c) && cluster.glyphs.iter().all(|g| g.id == map.map(c))) && source.next().is_none();
+                    let hidden = source.next().is_some_and(|c| !c.is_ascii() && ignorable(c) && cluster.glyphs.iter().all(|g| g.id == map.map(c))) && source.next().is_none();
                     for g in cluster.glyphs {
                         if hidden {
                             glyphs.push(Glyph { id: u16::MAX, x, y: beside, advance: 0.0, cluster: at as u32 });

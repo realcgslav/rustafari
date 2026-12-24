@@ -1117,12 +1117,17 @@ impl Style {
     }
 
     /// The style of a list marker without its own rules: all its digits are equally wide.
-    pub fn marker(&self) -> Style {
+    /// `last` is the style of the previous list item with its marker. What they share isn't copied again.
+    pub fn marker(&self, last: Option<(&Style, &Style)>) -> Style {
         let mut s = self.clone();
+        s.text_transform = TextTransform::NONE;
+        if let Some((_, marker)) = last.filter(|(own, _)| Rc::ptr_eq(&own.rare, &self.rare) && own.font_features == self.font_features) {
+            (s.rare, s.font_features) = (marker.rare.clone(), marker.font_features.clone());
+            return s;
+        }
         let own = self.font_features.iter().flat_map(|l| l.iter()).copied();
         s.font_features = list(std::iter::once((font::tag(b"tnum"), 1)).chain(own).collect());
         Rc::make_mut(&mut s.rare).unicode_bidi = UnicodeBidi::Isolate;
-        s.text_transform = TextTransform::NONE;
         s
     }
 

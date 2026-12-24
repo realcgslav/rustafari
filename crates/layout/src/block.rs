@@ -52,6 +52,8 @@ pub struct Layout<'a> {
     pub(crate) leans: HashMap<Id, Lean>,
     /// Szerokości liter bez zbliżenia do sąsiada: klucz to krój, rozmiar i numer glifu.
     pub(crate) letters: RefCell<FastMap<u64, f32>>,
+    /// Whether a letter and a space may be shaped apart, in texts of the style asked about last.
+    pub(crate) gaps: RefCell<(Rc<Style>, FastMap<(char, char), bool>)>,
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
@@ -147,7 +149,7 @@ pub(crate) fn packs(kind: &Kind) -> bool {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), leans: HashMap::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, clamp: None, memo: Memo::default() }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), leans: HashMap::new(), letters: RefCell::default(), gaps: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, clamp: None, memo: Memo::default() }
     }
 }
 

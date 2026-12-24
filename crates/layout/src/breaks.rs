@@ -340,12 +340,19 @@ pub fn allowed(text: &str, parts: &[(Range<usize>, &Style)]) -> Vec<bool> {
     let (mut before, mut last) = (' ', ' ');
     // Where the text of a language without spaces started.
     let mut solid: Option<usize> = None;
+    let special = |s: &Style| s.word_break != WordBreak::Normal || s.rare.line_break != LineBreak::Auto;
+    let plain = !parts.iter().any(|p| special(p.1));
     for (i, c) in text.char_indices() {
+        // Inside a plain word nothing changes from letter to letter.
+        if plain && [before, last, c].iter().all(char::is_ascii_lowercase) {
+            (before, last, left.char) = (last, c, c);
+            continue;
+        }
         let mut class = class_of(c);
         while styles.next_if(|p| p.0.end <= i).is_some() {}
         let mut known = ascii(before, last, c);
         if let Some(s) = styles.peek().filter(|p| p.0.start <= i).map(|p| p.1)
-            && (s.word_break != WordBreak::Normal || s.rare.line_break != LineBreak::Auto)
+            && special(s)
         {
             class = styled(c, class, left.class, s);
             // The table stays where the style changes nothing.

@@ -954,8 +954,11 @@ impl Builder<'_> {
             (_, Some(s)) => s,
             (Mark::Text(_), None) => {
                 // Items of a list usually share their style, so their markers do too.
-                let last = self.numbers.take().filter(|p| Rc::ptr_eq(&p.0, own));
-                self.numbers.insert(last.unwrap_or_else(|| (own.clone(), Rc::new(own.marker())))).1.clone()
+                let pair = match self.numbers.take() {
+                    Some(p) if Rc::ptr_eq(&p.0, own) => p,
+                    last => (own.clone(), Rc::new(own.marker(last.as_ref().map(|p| (&*p.0, &*p.1))))),
+                };
+                self.numbers.insert(pair).1.clone()
             }
             (_, None) => style,
         };

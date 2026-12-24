@@ -737,14 +737,21 @@ impl Layout<'_> {
 
     /// Whether texts that meet at a space may be shaped separately, because the font doesn't kern the space
     /// with the letter beside it. Shorter texts are more often shaped already.
-    fn apart(&self, before: &str, after: &str, style: &Style) -> bool {
+    fn apart(&self, before: &str, after: &str, style: &Rc<Style>) -> bool {
         let (Some(a), Some(b)) = (before.chars().next_back(), after.chars().next()) else { return true };
+        if a != ' ' && b != ' ' {
+            return false;
+        }
+        let (own, known) = &mut *self.gaps.borrow_mut();
+        if !Rc::ptr_eq(own, style) {
+            (*own, *known) = (style.clone(), Default::default());
+        }
         let width = |s: &str| self.fonts.width(s, &spec(style));
-        (a == ' ' || b == ' ') && {
+        *known.entry((a, b)).or_insert_with(|| {
             let pair = String::from_iter([a, b]);
             let (first, second) = pair.split_at(a.len_utf8());
             (width(&pair) - width(first) - width(second)).abs() < 0.001
-        }
+        })
     }
 
     /// O ile litera `c`, czyli glif numer `i`, jest szersza sama niż przed odstępem.
