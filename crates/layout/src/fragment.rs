@@ -9,13 +9,15 @@ use crate::{
     block::Layout,
     columns::{Flow, Strip},
     inline::Frag,
-    tree::{Id, Kind, Widget},
+    tree::{Id, Kind, Rule, Widget},
 };
 use rf_css::{
     Style,
     style::{Break, Clear, Overflow, Position, Size},
 };
 use std::collections::{HashMap, HashSet};
+
+type Rect = (f32, f32, f32, f32);
 
 pub(crate) const EPS: f32 = 0.01;
 
@@ -1227,7 +1229,7 @@ impl Layout<'_> {
                 let least = if to == 0 && !self.flow().violated { orphans.max(1) } else { 1 };
                 let until = if least > 1 && least + widows > n { n } else { to + least };
                 cur = self.next_fit(cur, lines[until - 1].0 + lines[until - 1].1 - lines[to].0)?;
-                (i, from, pieces, orig) = (to, to, pieces + 1, lines[to].0);
+                (i, from, pieces) = (to, to, pieces + 1);
                 pos = cur;
             }
             let (_, h) = lines[i];
@@ -1455,6 +1457,9 @@ impl Layout<'_> {
             self.tree.columns.extend((0..f.ports.len()).map(|p| f.outside(p).map_or(u32::MAX, |(up, at)| number(up, at.port))));
         }
         let (plan, empty): (Vec<_>, Vec<_>) = std::mem::take(&mut self.flows.plan).into_iter().partition(|e| !e.empty);
+        // Linie wspólnych krawędzi tabela podała dla wierszy ułożonych jeden pod drugim.
+        let cut = |e: &&Entry| e.split.as_ref().is_some_and(|s| s.pieces.len() > 1) && self.tree.boxes[e.id].kind == Kind::Table && self.tree.rules.contains_key(&e.id);
+        let tables: Vec<(Id, Vec<(Id, Rect)>)> = plan.iter().filter(cut).map(|e| (e.id, self.table_rows(e.id))).collect();
         for e in plan {
             self.tree.ports.insert(e.id, number(e.port.0, e.port.1));
             let b = &mut self.tree.boxes[e.id];
@@ -1481,6 +1486,61 @@ impl Layout<'_> {
                 self.tree.pieces.entry(e.id).or_insert_with(whole).push(Piece { x: e.rel.0, y: e.rel.1, w: b.w, h: 0.0, skip: (0.0, b.h), lines: (n, n), port });
             }
         }
+        tables.into_iter().for_each(|(id, rows)| self.move_rules(id, &rows));
+    }
+
+    /// Wiersze tabeli z miejscem względem niej.
+    fn table_rows(&self, id: Id) -> Vec<(Id, Rect)> {
+        let of = |id: Id, kind: Kind| self.tree.boxes[id].children.iter().copied().filter(move |&c| self.tree.boxes[c].kind == kind);
+        let place = |g: Id, r: Id| {
+            let (g, r) = (&self.tree.boxes[g], &self.tree.boxes[r]);
+            (g.x + r.x, g.y + r.y, r.w, r.h)
+        };
+        of(id, Kind::RowGroup).flat_map(|g| of(g, Kind::Row).map(move |r| (r, place(g, r)))).collect()
+    }
+
+    /// Przenosi linie przeciętej tabeli za wierszami, których krawędziami są. `rows` podaje miejsca wierszy sprzed cięcia.
+    fn move_rules(&mut self, id: Id, rows: &[(Id, Rect)]) {
+        let mut parts: Vec<(Rect, Vec<Rect>)> = Vec::new();
+        for (&(row, old), (_, new)) in rows.iter().zip(self.table_rows(id)) {
+            let whole = vec![new];
+            let pieces = self.tree.pieces.get(&row).map(|p| p.iter().map(|p| (new.0 + p.x, new.1 + p.y, p.w, p.h)).collect());
+            parts.push((old, pieces.unwrap_or(whole)));
+        }
+        parts.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
+        let mut out = Vec::new();
+        for r in self.tree.rules.remove(&id).unwrap_or_default() {
+            if r.horizontal {
+                // Krawędź leży między wierszami. Gdy rozdzieliło je cięcie, każdy zachowuje swoją połowę.
+                let y = r.y + r.h / 2.0;
+                let i = parts.partition_point(|p| p.0.1 <= y - 0.6);
+                let above = i.checked_sub(1).map(|i| &parts[i]).map(|(old, new)| (new[new.len() - 1], old)).map(|(p, old)| (p.0 - old.0, p.1 + p.3 - old.1 - old.3));
+                let below = parts.get(i).map(|(old, new)| (new[0].0 - old.0, new[0].1 - old.1));
+                match (above, below) {
+                    (Some(a), Some(b)) if (a.0 - b.0).abs() + (a.1 - b.1).abs() > 0.1 => {
+                        let half = r.h / 2.0;
+                        out.push(Rule { x: r.x + a.0, y: r.y + a.1, h: half, ..r.clone() });
+                        out.push(Rule { x: r.x + b.0, y: r.y + half + b.1, h: half, ..r });
+                    }
+                    (a, b) => {
+                        let (dx, dy) = b.or(a).unwrap_or_default();
+                        out.push(Rule { x: r.x + dx, y: r.y + dy, ..r });
+                    }
+                }
+                continue;
+            }
+            let covers = |old: &Rect| (r.y + r.h).min(old.1 + old.3) - r.y.max(old.1) > old.3 / 2.0;
+            let rows: Vec<_> = parts.iter().filter(|p| covers(&p.0)).collect();
+            for (i, (old, new)) in rows.iter().enumerate() {
+                for (k, p) in new.iter().enumerate() {
+                    // Na końcach linia wychodzi poza wiersz o połowę krawędzi poprzecznej.
+                    let top = if i == 0 && k == 0 { r.y - old.1 } else { 0.0 };
+                    let bottom = if i + 1 == rows.len() && k + 1 == new.len() { r.y + r.h - old.1 - old.3 } else { 0.0 };
+                    out.push(Rule { x: r.x + p.0 - old.0, y: p.1 + top, h: p.3 + bottom - top, ..r.clone() });
+                }
+            }
+        }
+        self.tree.rules.insert(id, out);
     }
 
     pub(crate) fn move_lines(&mut self, id: Id, by: &[(f32, f32)]) {

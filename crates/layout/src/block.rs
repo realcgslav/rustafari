@@ -11,8 +11,8 @@ use rf_css::{
     style::{Align, Clear, ContainerType, Display, Float, ListStyle, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
-use rf_dom::Document;
-use std::{collections::{HashMap, HashSet}, rc::Rc};
+use rf_dom::{Document, FastMap};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc};
 
 /// Szerokość elementów pływających stojących obok siebie, z lewej i z prawej.
 #[derive(Default)]
@@ -41,6 +41,8 @@ pub struct Layout<'a> {
     pub(crate) anchors: HashMap<Id, Anchor>,
     /// Elementy wyjęte z przepływu, dla których zapamiętane miejsce to prawa krawędź, bo leżą w piśmie od prawej.
     pub(crate) from_right: HashSet<Id>,
+    /// Szerokości liter bez zbliżenia do sąsiada: klucz to krój, rozmiar i numer glifu.
+    pub(crate) letters: RefCell<FastMap<u64, f32>>,
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
@@ -71,7 +73,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
     }
 }
 

@@ -483,8 +483,6 @@ impl Layout<'_> {
             };
             Slice { runs: runs.clone(), first: a as u32, count: (b - a) as u32 }
         };
-        // Szerokości ostatnich znaków przed odstępem, bez zbliżenia do niego.
-        let mut plain = [f32::NAN; 128];
         let mut from = 0;
         let mut first = true;
         for (end, newline) in cuts {
@@ -500,21 +498,13 @@ impl Layout<'_> {
                 let piece = slice(from, end);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
-                let mut space = if trailing > 0 && hangs { slice(end - trailing, end).width() } else { 0.0 };
-                if space > 0.0
-                    && let Some(&c) = src.as_bytes()[from..end - trailing].last().filter(|c| c.is_ascii_graphic())
-                {
+                let mut space = 0.0;
+                if trailing > 0 && hangs {
+                    let gap = slice(end - trailing, end);
                     // Na końcu wiersza znika także zbliżenie ostatniej litery do odstępu.
-                    let at = end - trailing - 1;
-                    let own = &mut plain[c as usize];
-                    if own.is_nan() {
-                        *own = self.fonts.width((c as char).encode_utf8(&mut [0; 4]), &spec(style)) + style.letter_spacing;
-                    }
-                    let kern = *own - slice(at, end - trailing).width();
-                    // Większa różnica to nie zbliżenie, tylko ligatura albo inny kształt litery.
-                    if kern.abs() < style.font_size / 5.0 {
-                        space -= kern;
-                    }
+                    let last = if rtl { gap.first + gap.count } else { gap.first.wrapping_sub(1) } as usize;
+                    let letter = clusters.get(last).filter(|&&c| c as usize + 1 == end - trailing && src.as_bytes()[c as usize].is_ascii_graphic());
+                    space = gap.width() - letter.map_or(0.0, |&c| self.kerned(&runs, last, src.as_bytes()[c as usize] as char, style));
                 }
                 // Kawałek za złożonymi cyframi może się zaczynać tam, gdzie wiersza łamać nie wolno.
                 let after = solid.iter().any(|s| s.end == from);
@@ -531,6 +521,22 @@ impl Layout<'_> {
                 first = false;
             }
         }
+    }
+
+    /// O ile litera `c`, czyli glif numer `i`, jest szersza sama niż przed odstępem.
+    fn kerned(&self, runs: &[Run], mut i: usize, c: char, style: &Style) -> f32 {
+        let run = runs.iter().find(|r| i < r.glyphs.len() || { i -= r.glyphs.len(); false });
+        let Some((face, g)) = run.map(|r| (&r.face, &r.glyphs[i])) else { return 0.0 };
+        let key = (face.id as u64) << 48 | (style.font_size.to_bits() as u64) << 16 | g.id as u64;
+        let known = self.letters.borrow().get(&key).copied();
+        let own = known.unwrap_or_else(|| {
+            let w = self.fonts.width(c.encode_utf8(&mut [0; 4]), &spec(style));
+            self.letters.borrow_mut().insert(key, w);
+            w
+        });
+        let kern = own + style.letter_spacing - g.advance;
+        // Większa różnica to nie zbliżenie, tylko ligatura albo inny kształt litery.
+        if kern.abs() < style.font_size / 5.0 { kern } else { 0.0 }
     }
 
     fn adjust_spacing(&self, style: &Style, src: &str, runs: &mut [Run]) {
