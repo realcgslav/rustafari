@@ -1014,7 +1014,8 @@ impl Layout<'_> {
             if line.h > 0.0 || !line.frags.is_empty() || forced {
                 if line.h == 0.0 && forced {
                     // Wysokość pustego wiersza daje element z `<br>`, a poza trybem zgodności co najmniej kontener.
-                    let owner = open.last().copied().unwrap_or(id);
+                    let closed = pending[line_start..end].iter().rev().map_while(|p| if let Piece::Close(b) = p { Some(*b) } else { None }).last();
+                    let owner = closed.or(open.last().copied()).unwrap_or(id);
                     let s = &self.tree.boxes[owner].style;
                     let m = self.fonts.metrics(&spec(s));
                     let own = s.line_height_px(m.line_height());
