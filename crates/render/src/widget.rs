@@ -89,7 +89,7 @@ impl Builder<'_> {
     fn corner(&mut self, clip: u32, (x, y): (f32, f32), (w, h): (f32, f32), t: f32, color: Color) {
         let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
         let end = self.list.items.len() + 2;
-        self.push(clip, Draw::Layer { end, opacity: 1.0, matrix: [cos, sin, -sin, cos, x, y], fixed: false, mask: None });
+        self.push(clip, Draw::Layer { end, opacity: 1.0, matrix: [cos, sin, -sin, cos, x, y], origin: (0.0, 0.0), fixed: false, mask: None });
         let outer = Rect::new(-w / 2.0, -h / 2.0, w, h).into();
         self.push(0, Draw::Border { outer, widths: [0.0, t, t, 0.0], colors: [color; 4], styles: [BorderStyle::Solid; 4] });
     }

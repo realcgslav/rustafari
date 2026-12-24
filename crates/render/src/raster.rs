@@ -488,7 +488,7 @@ impl Lower<'_> {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
                     }
                 }
-                Draw::Layer { end, opacity, matrix, fixed, mask } => {
+                Draw::Layer { end, opacity, matrix, origin, fixed, mask } => {
                     let base = if *fixed { self.screen } else { *m };
                     let full = mul(&base, matrix);
                     let simple = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[0] == full[3];
@@ -512,7 +512,16 @@ impl Lower<'_> {
                         } else if let Some(bounds) = union(&ops) {
                             add(bounds, OpKind::Layer { ops, opacity: *opacity, inverse: None, mask });
                         }
-                    } else if let Some(inverse) = invert(&mul(&full, &invert(&base).unwrap_or(IDENTITY))) {
+                    } else if let Some(inverse) = invert(&{
+                        // Grupa bez przekształcenia trafia na całe piksele, więc środek przekształcenia przesuwa się razem z nią.
+                        let part = |v: f32| v.round() - v;
+                        let (dx, dy) = (part(base[0] * origin.0 + base[4]), part(base[3] * origin.1 + base[5]));
+                        let turn = mul(&full, &invert(&base).unwrap_or(IDENTITY));
+                        let m = mul(&mul(&[1.0, 0.0, 0.0, 1.0, dx, dy], &turn), &[1.0, 0.0, 0.0, 1.0, -dx, -dy]);
+                        // Błąd zaokrągleń, np. sinusa 180°, rozmyłby krawędzie leżące dokładnie na granicy pikseli.
+                        let near = |v: f32, by: f32| if (v - v.round()).abs() < by { v.round() } else { v };
+                        std::array::from_fn(|i| near(m[i], if i < 4 { 1e-6 } else { 2e-3 }))
+                    }) {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
                         let source = zones.map(|z| if z.is_empty() { Rect::default() } else { map_bounds(&inverse, &z) });
                         let (ops, mask) = group(self, &base, &source);

@@ -48,7 +48,8 @@ pub enum Draw {
     /// Miejsce na kursor w polu tekstowym `Id`.
     Caret(Id),
     /// Grupa do elementu `end` (bez niego), malowana osobno.
-    Layer { end: usize, opacity: f32, matrix: Matrix, fixed: bool, mask: Option<LayerMask> },
+    /// `origin` to róg elementu, którego dotyczy przekształcenie.
+    Layer { end: usize, opacity: f32, matrix: Matrix, origin: (f32, f32), fixed: bool, mask: Option<LayerMask> },
 }
 
 /// Maska grupy: elementy listy od `start`, podzielone na warstwy od wierzchniej do spodniej.
@@ -473,7 +474,8 @@ impl<'a> Builder<'a> {
         let s = self.tree.boxes[id].style.clone();
         let layer = layered(&s) && id != self.tree.root;
         if layer {
-            let draw = Draw::Layer { end: 0, opacity: s.opacity, matrix: self.matrix(id), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), mask: None };
+            let area = self.area(id);
+            let draw = Draw::Layer { end: 0, opacity: s.opacity, matrix: css_transform(&s, &area).unwrap_or(IDENTITY), origin: (area.x0, area.y0), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), mask: None };
             self.push(self.slice(self.clip_of[id], self.only), draw);
             self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         }
@@ -929,10 +931,11 @@ impl<'a> Builder<'a> {
         self.push(clip, draw);
     }
 
-    fn matrix(&self, id: Id) -> Matrix {
+    /// Miejsce pudełka, a przy malowaniu kolumna po kolumnie jego części.
+    fn area(&self, id: Id) -> Rect {
         let b = &self.tree.boxes[id];
         let part = tree_pieces(self.tree, id).iter().find(|p| p.port == self.only);
-        css_transform(&b.style, &part.map_or(Rect::new(b.x, b.y, b.w, b.h), |p| part_of(b, p))).unwrap_or(IDENTITY)
+        part.map_or(Rect::new(b.x, b.y, b.w, b.h), |p| part_of(b, p))
     }
 }
 
