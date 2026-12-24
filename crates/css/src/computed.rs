@@ -463,6 +463,13 @@ impl Style {
                 (n, true) => format!("{n} auto"),
                 (n, false) => n.to_string(),
             },
+            "initial-letter" => match s.rare.initial_letter {
+                (0.0, _) => "normal".into(),
+                (n, Sink::Auto) => number(n),
+                (n, Sink::Drop) => format!("{} drop", number(n)),
+                (n, Sink::Raise) => format!("{} raise", number(n)),
+                (n, Sink::Lines(l)) => format!("{} {l}", number(n)),
+            },
             "continue" => word(Continue::TABLE, s.rare.carry),
             "block-ellipsis" => match s.rare.block_ellipsis.as_deref() {
                 None => "no-ellipsis".into(),

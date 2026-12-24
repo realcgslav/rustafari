@@ -788,6 +788,15 @@ impl Fonts {
         path.flatten().unwrap_or_default()
     }
 
+    /// Points which span the outline of a glyph, with the y axis upwards.
+    pub fn points(&self, face: &Face, glyph: u16, size: f32) -> Vec<[f32; 2]> {
+        let ends = self.outline(face, glyph, size).into_iter().filter_map(|c| match c {
+            Command::MoveTo(p) | Command::LineTo(p) | Command::QuadTo(_, p) | Command::CurveTo(_, _, p) => Some([p.x, p.y]),
+            Command::Close => None,
+        });
+        ends.collect()
+    }
+
     /// Obraz glifu. `ink` to kolor tekstu, potrzebny tylko krojom z `tinted`. `sub` to przesunięcie w poziomie o ułamek piksela, które wygładza odstępy.
     pub fn rasterize(&self, face: &Face, glyph: u16, size: f32, sub: f32, ink: [u8; 3]) -> Option<Bitmap> {
         /// Największy obraz jednego glifu w pikselach. Chroni pamięć przed fontem z olbrzymimi kształtami.

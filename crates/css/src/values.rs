@@ -47,7 +47,8 @@ impl Units {
     }
 }
 
-/// Jednostki zależne od kroju, w pikselach: wysokość `x`, szerokość `0`, wysokość wersalików, szerokość `水` i wysokość wiersza.
+/// Units which depend on the font, in pixels: the height of `x`, the width of `0`, the height of capitals, the width of `水`,
+/// the height of a line and the distance from its top to the baseline.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct FontUnits {
     pub ex: f32,
@@ -55,12 +56,13 @@ pub struct FontUnits {
     pub cap: f32,
     pub ic: f32,
     pub lh: f32,
+    pub base: f32,
 }
 
 impl FontUnits {
     /// Typowe proporcje, gdy kroju nie znamy.
     fn typical(em: f32) -> FontUnits {
-        FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em, lh: em * 1.2 }
+        FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em, lh: em * 1.2, base: em * 0.9 }
     }
 
     /// Czy w wartości jest liczba z taką jednostką. Pomyłka na „tak” kosztuje tylko zbędny pomiar.

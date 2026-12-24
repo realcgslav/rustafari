@@ -355,7 +355,7 @@ fn jednostki_z_fontu() {
     c.measure = Some(Rc::new(move |s: &Style| {
         let em = s.font_size;
         log.borrow_mut().push(em);
-        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em, lh: em * 1.5 }
+        FontUnits { ex: em * 0.4, ch: em * 0.6, cap: em * 0.75, ic: em, lh: em * 1.5, base: em }
     }));
     c.forget();
     let div = doc.parent(t).unwrap();
@@ -671,7 +671,7 @@ fn natywny_wyglad_kontrolki() {
 #[test]
 fn style_zostaja_miedzy_przeliczeniami() {
     let (_, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["div{--a:red}p{color:var(--a);width:2ch}"]);
-    c.measure = Some(Rc::new(|s: &Style| FontUnits { ex: 1.0, ch: s.font_size, cap: 1.0, ic: 1.0, lh: 1.0 }));
+    c.measure = Some(Rc::new(|s: &Style| FontUnits { ex: 1.0, ch: s.font_size, cap: 1.0, ic: 1.0, lh: 1.0, base: 1.0 }));
     let div = doc.parent(t).unwrap();
     let mut run = |c: &mut Cascade| {
         let parent = c.style(&doc, div, None, &State::default());

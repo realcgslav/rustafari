@@ -5,7 +5,7 @@ use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
     counter::Numbering,
-    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Gradient, Image, ListStyle, Position, Size, TextAlign, TextTransform, UnicodeBidi, WhiteSpace},
+    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Gradient, Image, ListStyle, Position, Sink, Size, TextAlign, TextTransform, UnicodeBidi, WhiteSpace},
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
@@ -1059,6 +1059,7 @@ impl Builder<'_> {
         let empty = !matches!(parent.white_space, WhiteSpace::Normal | WhiteSpace::Nowrap) && text[..text.len() - text.trim_start().len()].contains('\n');
         let end = if empty { 0 } else { letter_end(&text, dutch) };
         let Some(style) = self.cascade.pseudo(self.doc, n, Pseudo::FirstLetter, &parent, self.state).filter(|_| end > 0) else { return };
+        let style = self.initial_letter(style, &parent);
         let letter = self.text(node, &style, text[..end].trim_start());
         let mut new = list[..last].to_vec();
         self.container(None, style, vec![letter], &mut new);
@@ -1068,6 +1069,31 @@ impl Builder<'_> {
             Some(o) => self.boxes[o].children = new,
             None => *children = new,
         }
+    }
+
+    /// An initial letter is a float whose capitals reach from the top of the capitals in the first line to the baseline of the last one.
+    fn initial_letter(&self, style: Rc<Style>, parent: &Style) -> Rc<Style> {
+        let (size, sink) = style.rare.initial_letter;
+        let Some(measure) = self.cascade.measure.as_ref().filter(|_| size > 0.0 && style.float == Float::None && style.position == Position::Static) else { return style };
+        let (around, own) = (measure(parent), measure(&style));
+        let sink = match sink {
+            Sink::Auto | Sink::Drop => size.floor(),
+            Sink::Raise => 1.0,
+            Sink::Lines(n) => n as f32,
+        };
+        let above = (size - 1.0) * around.lh;
+        let lowered = (size - sink).max(0.0) * around.lh;
+        let mut s = (*style).clone();
+        s.font_size *= (above + around.cap) / own.cap;
+        (s.display, s.float) = (Display::Block, if parent.rtl { Float::Right } else { Float::Left });
+        s.rtl = parent.rtl;
+        let start = if s.rtl { &mut s.margin_right } else { &mut s.margin_left };
+        if let Size::Len(l) = start {
+            *l = l.clone().add(s.text_indent.clone());
+        }
+        s.text_indent = Len::ZERO;
+        Rc::make_mut(&mut s.rare).letter = [above + around.base, lowered + sink * around.lh, lowered];
+        s.into()
     }
 
     /// Tworzy pudełko o rodzaju wynikającym z `display` i porządkuje jego dzieci.

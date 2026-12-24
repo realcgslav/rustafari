@@ -72,7 +72,14 @@ impl Layout<'_> {
     }
 
     pub(crate) fn set_edges(&mut self, id: Id, base: f32) {
-        let (border, padding, margin) = self.edges(id, base);
+        let (border, padding, mut margin) = self.edges(id, base);
+        if let Some([_, top, _, bottom]) = self.initial_ink(id) {
+            let [baseline, least, lowered] = self.tree.boxes[id].style.rare.letter;
+            // The box stands at the first line, which the letter pushed down.
+            margin.top += baseline - top - lowered;
+            let tall = margin.top + border.v() + padding.v() + top + bottom;
+            margin.bottom += (least - lowered - tall).max(0.0);
+        }
         let b = &mut self.tree.boxes[id];
         (b.border, b.padding, b.margin) = (border, padding, margin);
     }

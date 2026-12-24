@@ -971,6 +971,11 @@ properties! { Rare, RARE
         content_visibility: Contain = Contain::NONE, "content-visibility";
         /// Ile wierszy zostawić (zero to bez ograniczenia) i czy uciąć treść, która nie mieści się w wysokości.
         max_lines: (u32, bool) = (0, true), "max-lines";
+        /// The height of an initial letter in lines, 0 for `normal`, and how many of them it sinks.
+        initial_letter: (f32, Sink) = (0.0, Sink::Auto), "initial-letter";
+        /// The box of an initial letter, in pixels: the baseline and the least height, both from the top of the first line,
+        /// and how far down the letter pushes that line.
+        letter: [f32; 3] = [0.0; 3], "-rf-letter";
         carry: Continue = Continue::Normal, "continue";
         text_trim: TextTrim = TextTrim::None, "text-box-trim";
         box_vertical: bool = false, "box-orient";
@@ -1017,7 +1022,7 @@ pub(crate) fn copy_moves(to: &mut Moves, from: &Moves, prefix: &str) {
 }
 
 /// Pola pomocnicze, które nie są właściwościami widocznymi dla strony.
-const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted", "-rf-position-options", "old-box", "-rf-indent-rule"];
+const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted", "-rf-position-options", "old-box", "-rf-indent-rule", "-rf-letter"];
 
 /// Właściwości, których według specyfikacji nie da się animować.
 const STILL: &[&str] = &["contain", "container-type", "container-name", "will-change", "direction", "writing-mode"];
@@ -1194,7 +1199,7 @@ impl Style {
             let r = &s.rare;
             let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), (r.position_anchor.clone(), r.item), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
             let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
-            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, (r.hyphens, r.hyphen.clone(), r.hyphen_limits, r.justify, r.indent_rule, r.autospace), (r.text_orientation, r.text_combine), r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, (r.hyphens, r.hyphen.clone(), r.hyphen_limits, r.justify, r.indent_rule, r.autospace), (r.text_orientation, r.text_combine), (r.contain, r.letter), r.emphasis.clone(), r.emphasis_position, r.ruby_under);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
         };
         s == *o && rare(self) == rare(o)
@@ -2374,6 +2379,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "text-box-trim" => set!(text_trim = kw!(TextTrim, c)),
         "text-box-edge" => set!(text_edge = text_edge(c)),
         "max-lines" => set!(max_lines = max_lines(c)),
+        "initial-letter" => set!(initial_letter = initial_letter(c)),
         "continue" => set!(carry = kw!(Continue, c)),
         "block-ellipsis" => set!(block_ellipsis = block_ellipsis(c)),
         "box-flex" => set!(box_flex = c.number().filter(|n| *n >= 0.0)),
@@ -3694,6 +3700,26 @@ fn text_edge(c: &mut Cur) -> Option<Option<(TextEdge, TextEdge)>> {
         (TextEdge::Alphabetic, _) | (_, Some(TextEdge::Cap | TextEdge::Ex)) => return None,
         (_, Some(s)) => (first, s),
     }))
+}
+
+/// How many lines an initial letter sinks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sink {
+    Auto,
+    Drop,
+    Raise,
+    Lines(u32),
+}
+
+fn initial_letter(c: &mut Cur) -> Option<(f32, Sink)> {
+    if c.keyword("normal") {
+        return Some((0.0, Sink::Auto));
+    }
+    let word = |c: &mut Cur| c.one_of(&[("drop", Sink::Drop), ("raise", Sink::Raise)]);
+    let first = word(c);
+    let size = c.number().filter(|n| *n >= 1.0)?;
+    let sink = first.or_else(|| word(c)).or_else(|| c.attempt(|c| c.integer().filter(|n| *n > 0)).map(|n| Sink::Lines(n as u32)));
+    Some((size, sink.unwrap_or(Sink::Auto)))
 }
 
 fn max_lines(c: &mut Cur) -> Option<(u32, bool)> {

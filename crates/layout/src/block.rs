@@ -158,6 +158,7 @@ struct FloatRect {
     top: f32,
     bottom: f32,
     side: Float,
+    letter: bool,
     /// Kształt, który omija tekst. Inne pudełka i tak trzymają się prostokąta.
     shape: Option<Contour>,
 }
@@ -179,6 +180,11 @@ impl FloatRect {
 }
 
 impl Floats {
+    /// The end of the lowest initial letter on the given side.
+    pub(crate) fn under_letters(&self, side: Float) -> f32 {
+        self.list.iter().filter(|f| f.letter && f.side == side).map(|f| f.bottom).fold(f32::MIN, f32::max)
+    }
+
     /// Miejsce dla pudełka, które nie może zachodzić na elementy pływające. Te bez szerokości nie zawadzają.
     /// Prawy brzeg leży przed lewym, gdy marginesy nie mieszczą się obok elementu pływającego.
     fn room(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
@@ -1091,7 +1097,10 @@ impl Layout<'_> {
     pub(crate) fn place_float(&mut self, id: Id, floats: &mut Floats, origin: (f32, f32), width: f32, top: f32) {
         let b = &self.tree.boxes[id];
         let (w, h, side) = (b.w + b.margin.h(), b.h + b.margin.v(), b.style.float);
-        let mut y = top.max(floats.clear(b.style.clear)).max(floats.list.iter().map(|f| f.top).fold(f32::MIN, f32::max));
+        let letter = b.style.rare.letter[1] > 0.0;
+        // Floats stand under an initial letter, and the letter beside earlier floats, always at the first line.
+        let least = if letter { f32::MIN } else { floats.list.iter().map(|f| f.top).fold(floats.under_letters(side), f32::max) };
+        let mut y = top.max(floats.clear(b.style.clear)).max(least);
         let (left, right) = loop {
             let band = floats.band(y, h, origin.0, origin.0 + width);
             // Za szeroki dla całego rodzica trafia obok, o ile po tej stronie nic mu nie zabiera miejsca.
@@ -1109,7 +1118,7 @@ impl Layout<'_> {
         if let Some(c) = &self.clamp {
             self.tree.trimmed.insert(id, c.owner);
         }
-        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side, shape });
+        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side, letter, shape });
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (x - origin.0 + b.margin.left, y - origin.1 + b.margin.top);
         if self.flows.inside && y > top {

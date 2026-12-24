@@ -276,16 +276,18 @@ pub fn spec(s: &Style) -> Spec<'_> {
     }
 }
 
-/// Wymiary, na których CSS opiera jednostki `ex`, `ch`, `cap`, `ic` i `lh`. Zastępcze proporcje są takie jak w Chromium.
+/// Wymiary, na których CSS opiera jednostki `ex`, `ch`, `cap`, `ic` i `lh`, oraz linia bazowa wiersza. Zastępcze proporcje są takie jak w Chromium.
 pub fn font_units(fonts: &Fonts, s: &Style) -> FontUnits {
     let (spec, em) = (spec(s), s.font_size);
     let m = fonts.metrics(&spec);
+    let lh = s.line_height_px(m.line_height());
     FontUnits {
         ex: if m.x_height > 0.0 { m.x_height } else { m.ascent * 0.56 },
         ch: fonts.advance('0', &spec).unwrap_or(em * 0.5),
         cap: if m.cap_height > 0.0 { m.cap_height } else { m.ascent },
         ic: fonts.advance('水', &spec).unwrap_or(em),
-        lh: s.line_height_px(m.line_height()),
+        lh,
+        base: leading(lh, &m).0,
     }
 }
 
@@ -771,6 +773,7 @@ impl Layout<'_> {
             return None;
         }
         let mut shift = 0.0;
+        let capitals = style.rare.variant_caps.is_some();
         // In right-to-left text the next letter stands on the left.
         let mut left = src.len();
         let mut all = runs.iter_mut().flat_map(|r| &mut r.glyphs).peekable();
@@ -782,8 +785,8 @@ impl Layout<'_> {
                 g.id = u16::MAX; // Znak sterujący nie ma rysunku.
                 // Szerokość tabulatora ustala `tabbed`, gdy wiadomo, w którym miejscu wiersza stoi.
                 -g.advance
-            } else if next == at {
-                // Marks stay with their letter.
+            } else if next == at && !(capitals && g.advance > 0.0 && all.peek().is_some_and(|n| n.advance > 0.0)) {
+                // Marks stay with their letter, but "ß" written in small capitals is two letters.
                 0.0
             } else {
                 let c = src[at..].chars().next().unwrap_or(' ');
@@ -963,7 +966,35 @@ impl Layout<'_> {
     }
 
     /// Najmniejsza i największa szerokość wierszy.
+    /// How far the drawing of an initial letter reaches to the left, up, right and down from its origin, in whole pixels.
+    /// It is the whole content of its box, as in Chromium.
+    pub(crate) fn initial_ink(&self, id: Id) -> Option<[f32; 4]> {
+        let b = &self.tree.boxes[id];
+        if b.style.rare.letter[1] == 0.0 {
+            return None;
+        }
+        let Kind::Text(text) = &self.tree.boxes[*b.children.first()?].kind else { return None };
+        let mut runs = Vec::new();
+        append(&mut runs, &self.phrase(text, &b.style, b.style.rtl), 0.0);
+        let mut ink = [f32::MAX, f32::MIN, f32::MIN, f32::MIN];
+        for (r, g) in runs.iter().flat_map(|r| r.glyphs.iter().map(move |g| (r, g))) {
+            for p in self.fonts.points(&r.face, g.id, b.style.font_size) {
+                let (x, y) = (g.x + p[0], p[1] - g.y);
+                ink = [ink[0].min(x), ink[1].max(y), ink[2].max(x), ink[3].max(-y)];
+            }
+        }
+        if ink[0] == f32::MAX {
+            return None;
+        }
+        // Rounding errors don't add a pixel.
+        let up = |v: f32| (v - 0.01).ceil();
+        Some([-up(-ink[0].max(0.0)), up(ink[1]), up(ink[2]), up(ink[3])])
+    }
+
     pub(crate) fn lines_intrinsic(&mut self, id: Id) -> (f32, f32) {
+        if let Some([left, _, right, _]) = self.initial_ink(id) {
+            return (right - left, right - left);
+        }
         let pieces = self.cached_pieces(id);
         let indent = self.tree.boxes[id].style.text_indent.resolve(0.0);
         let Some(lead) = self.lead_pieces.get(&id).cloned() else { return self.pieces_intrinsic(id, &pieces, indent) };
@@ -1083,7 +1114,11 @@ impl Layout<'_> {
         // Dopiski pierwszego wiersza mogą wejść w odstęp nad treścią.
         let mut room = self.flows.room;
         let mut open: Vec<Id> = Vec::new();
-        let (mut i, mut y) = (0, 0.0f32);
+        // A raised initial letter reaches above the first line.
+        let letter = pieces.list.iter().find_map(|p| if let Piece::Float(b) = p { Some(self.tree.boxes[*b].style.rare.letter).filter(|l| l[1] > 0.0) } else { None });
+        // The next paragraph with such a letter begins below the previous letter.
+        let above = letter.map_or(0.0, |_| (floats.under_letters(if style.rtl { rf_css::style::Float::Right } else { rf_css::style::Float::Left }) - origin.1).max(0.0));
+        let (mut i, mut y) = (0, letter.filter(|_| !self.trim).map_or(0.0, |l| l[2]) + above);
         let Pieces { list: mut pending, mut breaks, mut levels, .. } = Pieces::clone(lead.as_ref().unwrap_or(&pieces));
         let trim = std::mem::take(&mut self.trim);
         // Wysokość do punktu ucięcia. Dalsze wiersze wyznaczają już tylko położenie tego, co wyjęte z przepływu.
@@ -1110,7 +1145,7 @@ impl Layout<'_> {
             let start = (floats.len(), open.clone());
             let (mut left, mut right) = floats.wrap(origin.1 + y, tall, origin.0, origin.0 + width);
             let (hanging, each) = style.rare.indent_rule;
-            let indent = if (first || each && paragraph_start) != hanging { style.text_indent.resolve(width) } else { 0.0 };
+            let indent = if (first || each && paragraph_start) != hanging && !(first && letter.is_some()) { style.text_indent.resolve(width) } else { 0.0 };
             let mut x = indent;
             let line_start = i;
             let mut last_break: Option<usize> = None;
@@ -1478,6 +1513,13 @@ impl Layout<'_> {
             self.make_room(l, &style, &mut room);
         }
         self.flows.room = room.max(0.0);
+        if let Some([left, top, _, bottom]) = self.initial_ink(id) {
+            for l in &mut lines {
+                l.shift(&mut self.tree.boxes, -left, top - l.y - l.base);
+                (l.y, l.h, l.base) = (0.0, top + bottom, top);
+            }
+            y = top + bottom;
+        }
         let b = &mut self.tree.boxes[id];
         lines.shrink_to_fit();
         b.lines = lines;
