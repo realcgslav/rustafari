@@ -496,6 +496,8 @@ impl Layout<'_> {
             let mut below: Vec<Id> = Vec::new();
             // Do tego kawałka wiadomo już, że tekst się nie mieści.
             let mut stuck = 0;
+            // Odstęp na końcu ostatniego tekstu. Zniknie, jeśli wiersz skończy się na zamknięciach elementów.
+            let mut trailing = 0.0;
             while i < pending.len() {
                 if breaks[i] && content {
                     last_break = Some(i);
@@ -549,7 +551,11 @@ impl Layout<'_> {
                 };
                 let avail = right - left;
                 // Margines na błąd zaokrągleń, żeby tekst nie łamał się we własnej szerokości.
-                let over = x + w - space - avail - 0.01;
+                trailing = match pending[i] {
+                    Piece::Open(_) | Piece::Close(_) => trailing,
+                    _ => 0.0,
+                };
+                let over = x + w - space - trailing - avail - 0.01;
                 if over > 0.0 && i >= stuck {
                     // Rozstrzyga koniec całego niełamliwego fragmentu, bo ujemny margines oddaje miejsce.
                     let (rest, end) = self.unbroken(&pending, &breaks, i + 1, width);
@@ -586,6 +592,7 @@ impl Layout<'_> {
                     }
                 }
                 x += w;
+                trailing += space;
                 content |= matches!(pending[i], Piece::Text { .. } | Piece::Atomic(_));
                 i += 1;
             }

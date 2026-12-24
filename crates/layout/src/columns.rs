@@ -157,7 +157,8 @@ impl Layout<'_> {
             gap,
             row_gap: s.row_gap.as_ref().map_or(0.0, |g| g.resolve(height.unwrap_or(0.0))),
             whole: width,
-            height: height.filter(|_| s.height != Size::Auto || b.item || height.is_some()),
+            // Wysokość komórki to tylko minimum, które zna dopiero tabela.
+            height: height.filter(|_| !matches!(b.kind, Kind::Cell { .. })),
             max: max.max(min),
             row: r.column_height,
             wrap: r.column_wrap.unwrap_or(r.column_height.is_some()),
@@ -514,7 +515,7 @@ impl Layout<'_> {
     }
 
     /// Ustawia element na wszystkie kolumny i zaczyna pod nim nowy rząd.
-    pub(crate) fn span(&mut self, id: Id, cur: At, corner: (f32, f32)) -> Res<At> {
+    pub(crate) fn span(&mut self, id: Id, cur: At, corner: (f32, f32), forced: bool) -> Res<At> {
         let f = self.flows.cx.flow;
         let flow = &mut self.flows.list[f];
         if flow.trial == Trial::Fill && flow.rows.len() > flow.decided.len() {
@@ -525,7 +526,7 @@ impl Layout<'_> {
         flow.ports[cur.port].end = port.end.max(cur.y);
         flow.ports[cur.port].cut = Some(cur.y);
         // Pusty rząd nie zajmuje miejsca.
-        let empty = port.col == 0 && port.end <= 0.0 && cur.y <= 0.0;
+        let empty = port.col == 0 && port.end <= 0.0 && cur.y <= 0.0 && cur.port + 1 == flow.ports.len();
         if !empty && flow.rows.len() > flow.decided.len() && flow.trial.measures() {
             return Err(Halt { flow: f, why: Why::Row });
         }
@@ -535,7 +536,7 @@ impl Layout<'_> {
             flow.ports[cur.port].h = 0.0;
         }
         if !empty {
-            for col in port.col + 1..flow.strip.cols {
+            for col in flow.ports.last().unwrap().col + 1..flow.strip.cols {
                 let step = (flow.strip.width + flow.strip.gap) * if flow.strip.rtl { -1.0 } else { 1.0 };
                 let last = *flow.ports.last().unwrap();
                 flow.ports.push(Port { x: last.x + step, col, end: 0.0, cut: None, spare: true, ..last });
@@ -567,7 +568,8 @@ impl Layout<'_> {
             Some(o) => {
                 let (cx, x) = (o.cx.clone(), o.x);
                 let saved = std::mem::replace(&mut self.flows.cx, cx);
-                let at = self.settle_single(id, At { port: row.at.port, y: row.at.y + used }, above);
+                let at = At { y: row.at.y + used, ..row.at };
+                let at = if forced { self.next_port(at) } else { self.settle_single(id, at, above) };
                 let end = at.and_then(|at| self.place(id, at, x + m.left, corner, 0.0));
                 self.flows.cx = saved;
                 end?
@@ -575,6 +577,18 @@ impl Layout<'_> {
         };
         self.flows.list[f].margin = m.bottom;
         self.row(f, At { y: end.y + m.bottom, ..end })?;
+        Ok(At { port: self.flows.list[f].ports.len() - 1, y: 0.0 })
+    }
+
+    /// Zaczyna nowy rząd w następnej kolumnie kontenera wyżej. Bieżący jest jeszcze pusty.
+    pub(crate) fn skip_row(&mut self, cur: At) -> Res<At> {
+        let f = self.flows.cx.flow;
+        let flow = &self.flows.list[f];
+        let (row, Some(o)) = (flow.rows[flow.ports[cur.port].row], &flow.outer) else { return Ok(cur) };
+        let saved = std::mem::replace(&mut self.flows.cx, o.cx.clone());
+        let next = self.next_port(row.at);
+        self.flows.cx = saved;
+        self.row(f, next?)?;
         Ok(At { port: self.flows.list[f].ports.len() - 1, y: 0.0 })
     }
 

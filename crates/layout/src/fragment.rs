@@ -646,7 +646,8 @@ impl Layout<'_> {
         };
         if let Some(cut) = (start.port..done.at.port).rev().find(|&i| self.flow().ports[i].cut.is_some()) {
             // Element na całą szerokość zamknął rząd, więc dalszy ciąg jest już pod nim.
-            let next = (cut + 1..).find(|&p| !self.flow().ports[p].spare).unwrap();
+            let row = self.flow().ports[cut].row;
+            let next = self.flow().ports.iter().position(|p| p.row > row).unwrap();
             end = later(end, At { port: next, y: 0.0 });
         }
         let floats = std::mem::take(&mut self.flows.cx.floats);
@@ -761,6 +762,8 @@ impl Layout<'_> {
     fn blocks(&mut self, id: Id, mut cur: At, x: f32, corner: (f32, f32), oy: f32) -> Res<Done> {
         let mut orig = self.content_top(id);
         let (mut first, mut last, mut margin) = (true, Break::Auto, 0.0);
+        // Czy tuż przed nami stoi element na wszystkie kolumny.
+        let mut spanned = false;
         let legend = self.tree.legend(id);
         for c in self.stack(id) {
             let b = &self.tree.boxes[c];
@@ -795,15 +798,22 @@ impl Layout<'_> {
                 continue;
             }
             if self.spanner(c) {
-                cur = self.span(c, cur, corner)?;
+                let rare = &self.tree.boxes[c].style.rare;
+                let (between, after) = (join(last, rare.break_before), rare.break_after);
+                cur = self.span(c, cur, corner, forces(between) && !first)?;
                 self.flows.cx.best = None;
-                (orig, first, last, margin) = (cy + ch, false, Break::Auto, 0.0);
+                (orig, first, last, margin, spanned) = (cy + ch, false, after, 0.0, true);
                 continue;
             }
             // Marginesy dwóch elementów na wszystkie kolumny łączą się tylko wtedy, gdy nic ich nie rozdziela.
             let flow = self.flows.cx.flow;
             self.flows.list[flow].margin = 0.0;
             let p = self.probe(c);
+            let between = join(last, p.before);
+            if forces(between) && std::mem::take(&mut spanned) {
+                cur = self.skip_row(cur)?;
+                last = Break::Auto;
+            }
             let between = join(last, p.before);
             let mut gap = gap;
             if pushed && !(forces(between) && !first) {
@@ -1016,7 +1026,7 @@ impl Layout<'_> {
         // Nie może stać wyżej niż elementy pływające, które były przed nim.
         let at = saved.floats.iter().map(|f| f.1).fold(at, later);
         let mut start = At { y: at.y + m.top, ..at };
-        if p.head > self.room(start) + EPS && !(m.top <= EPS && self.stuck(at)) {
+        if p.head > self.room(start) + EPS && !self.stuck(at) {
             self.short(at.port, p.want - self.room(start));
             start = self.next_port(at)?;
         }
