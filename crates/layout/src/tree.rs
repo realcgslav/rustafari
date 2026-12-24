@@ -698,6 +698,17 @@ impl Builder<'_> {
         for c in self.boxes[id].children.clone() {
             let b = &self.boxes[c];
             let (own, node) = (b.style.clone(), b.node);
+            // Elementy z `display: contents` nie mają pudełek, ale ich style się dziedziczą.
+            let between: Vec<NodeId> = node.map_or(vec![], |n| self.doc.flat_ancestors(n).take_while(|&p| p != from.0).collect());
+            let mut inherited = lead.clone();
+            for &p in between.iter().rev() {
+                let s = self.cascade.style(self.doc, p, Some(&inherited), self.state);
+                if s.display != Display::Contents {
+                    break;
+                }
+                inherited = s;
+            }
+            let lead = &inherited;
             let (style, from) = match (&b.kind, node) {
                 (Kind::Text(_), _) => (lead.clone(), from),
                 (Kind::Inline | Kind::Break, Some(n)) => {

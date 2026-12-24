@@ -20,13 +20,15 @@ pub enum Pseudo {
 }
 
 impl Pseudo {
-    const NAMES: [(&'static str, Pseudo); 6] = [
+    const NAMES: [(&'static str, Pseudo); 8] = [
         ("::before", Pseudo::Before),
         ("::after", Pseudo::After),
         ("::marker", Pseudo::Marker),
         ("::placeholder", Pseudo::Placeholder),
         ("::file-selector-button", Pseudo::FileButton),
         ("::first-letter", Pseudo::FirstLetter),
+        ("::first-line", Pseudo::FirstLine),
+        ("::backdrop", Pseudo::Backdrop),
     ];
 
     pub fn css(self) -> &'static str {

@@ -257,6 +257,9 @@ fn contents(s: &Style, kind: &Kind) -> Style {
         let r = Rc::make_mut(&mut base.rare);
         (r.contain.size, r.contain_width, r.contain_height) = (true, s.rare.contain_width, s.rare.contain_height);
     }
+    if s.rare.old_box {
+        Rc::make_mut(&mut base.rare).old_box = true;
+    }
     if s.rare.text_trim != base.rare.text_trim {
         Rc::make_mut(&mut base.rare).text_trim = s.rare.text_trim;
     }

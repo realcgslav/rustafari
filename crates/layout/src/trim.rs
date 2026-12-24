@@ -64,6 +64,12 @@ impl Layout<'_> {
         line.base - self.line_edges(s).0
     }
 
+    /// Same białe znaki między blokami. Element śródliniowy bez tekstu już się do nich nie zalicza.
+    pub(crate) fn blank(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        b.node.is_none() && b.lines.is_empty() && b.h == 0.0 && !b.children.iter().any(|&c| self.tree.boxes[c].kind == Kind::Inline)
+    }
+
     /// Przycina ostatni wiersz pudełka. Zwraca, o ile zmalała wysokość jego treści.
     pub(crate) fn trim_end(&mut self, id: Id) -> f32 {
         let b = &self.tree.boxes[id];
@@ -77,8 +83,7 @@ impl Layout<'_> {
         }
         let flow = b.children.iter().rev().copied().filter(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped);
         // Pusty blok zatrzymuje przycinanie, ale nie robią tego same białe znaki między blokami.
-        let blank = |c: &Id| self.tree.boxes[*c].node.is_none() && self.tree.boxes[*c].lines.is_empty() && self.tree.boxes[*c].h == 0.0;
-        let Some(c) = flow.skip_while(blank).next() else { return 0.0 };
+        let Some(c) = flow.skip_while(|&c| self.blank(c)).next() else { return 0.0 };
         let b = &self.tree.boxes[c];
         if !matches!(b.kind, Kind::Block | Kind::Lines) || self.is_columns(c) || b.border.bottom + b.padding.bottom > 0.0 {
             return 0.0;

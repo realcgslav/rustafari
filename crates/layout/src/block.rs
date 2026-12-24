@@ -945,7 +945,7 @@ impl Layout<'_> {
             }
             let bottom = self.bottom_strut(c);
             if self.flat(c) {
-                trim &= self.tree.boxes[c].node.is_none();
+                trim &= self.blank(c);
                 held |= self.cleared.contains(&c);
                 if held {
                     y = top - strut.value();

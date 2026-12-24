@@ -453,6 +453,7 @@ impl Style {
                 Some(t) => format!("{t:?}"),
             },
             "-webkit-line-clamp" => if s.rare.max_lines.0 == 0 { "none".into() } else { s.rare.max_lines.0.to_string() },
+            "-webkit-box-flex" => number(s.rare.box_flex),
             "-webkit-box-orient" => kw(s.rare.box_vertical, "vertical", "horizontal"),
             "line-clamp" => {
                 let mut out = Vec::new();

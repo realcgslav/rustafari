@@ -1054,10 +1054,8 @@ impl Layout<'_> {
             }
             if cleared != Clear::None {
                 let below = floats.clear(cleared) - origin.1;
-                if below > y {
-                    y = below;
-                    self.broken = (id, below);
-                }
+                self.broken = (id, below);
+                y = y.max(below);
             }
             first = false;
         }

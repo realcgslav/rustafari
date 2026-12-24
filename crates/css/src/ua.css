@@ -31,6 +31,8 @@ nobr { white-space: nowrap }
 abbr[title] { text-decoration: underline dotted }
 :link { color: #0000ee; text-decoration: underline; cursor: pointer }
 :link:active { color: #ff0000 }
+/* W trakcie pisania widać cały tekst, a nie wielokropek. */
+input:focus, textarea:focus { text-overflow: clip !important }
 :focus-visible { outline: 2px solid #1f6feb }
 hr { color: gray; border: 1px inset #eee; margin: .5em auto; overflow: hidden }
 dd { margin-inline-start: 40px }

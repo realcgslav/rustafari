@@ -96,6 +96,11 @@ fn is_row(s: &Style) -> bool {
     matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
 }
 
+/// Wyrównanie elementu w poprzek. Dawny `-webkit-box` nie zna `align-self`.
+fn own_align(container: &Style, item: &Style) -> Align {
+    resolve_align(if container.rare.old_box { Align::Auto } else { item.align_self }, container.align_items)
+}
+
 impl Layout<'_> {
     /// Dzieci w kolejności `order`, bez wyjętych z przepływu.
     pub(crate) fn ordered(&self, id: Id) -> Vec<Id> {
@@ -113,7 +118,7 @@ impl Layout<'_> {
             .map(|c| {
                 let st = &self.tree.boxes[c].style;
                 let auto = auto_margins(st);
-                let fills = is_row(&s) && nowrap && st.height == Size::Auto && !auto[0] && !auto[2] && resolve_align(st.align_self, s.align_items) == Align::Stretch;
+                let fills = is_row(&s) && nowrap && st.height == Size::Auto && !auto[0] && !auto[2] && own_align(&s, st) == Align::Stretch;
                 let known = self.heights.base.filter(|_| fills).map(|h| h - self.edges(c, 0.0).2.v());
                 self.with_height(c, known, |l| l.outer_intrinsic(c))
             })
@@ -385,7 +390,7 @@ impl Layout<'_> {
         let margin = self.tree.boxes[c].margin;
         let [top, right, bottom, left] = auto_margins(&st);
         let auto = if row { [left, right, top, bottom] } else { [top, bottom, left, right] };
-        let align = match resolve_align(st.align_self, s.align_items) {
+        let align = match own_align(s, &st) {
             // Własny kierunek pisma elementu, który może biec przeciwnie do kierunku kontenera.
             a @ (Align::SelfStart | Align::SelfEnd) => {
                 let toward = |s: &Style| if s.rtl { -1.0 } else { 1.0 };
@@ -397,7 +402,9 @@ impl Layout<'_> {
             }
             a => a,
         };
-        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: st.flex_grow.min(1e30), shrink: st.flex_shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false };
+        // W dawnym `-webkit-box` elementy rosną i kurczą się tylko z `-webkit-box-flex`.
+        let (grow, shrink) = if s.rare.old_box { (st.rare.box_flex, st.rare.box_flex) } else { (st.flex_grow, st.flex_shrink) };
+        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: grow.min(1e30), shrink: shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false };
         let hidden = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
         // W kontenerze z jednym wierszem rozciągnięty element zna swój wymiar poprzeczny od razu.
         let fills = align == Align::Stretch && !auto[2] && !auto[3] && s.flex_wrap == FlexWrap::Nowrap;

@@ -550,6 +550,7 @@ macro_rules! properties {
             }
 
             /// Ten sam styl z wartościami, które się dziedziczą, wziętymi z `from`.
+            #[allow(unused_variables)]
             fn inheriting(&self, from: &$style) -> $style {
                 $style { $($if: from.$if.clone(),)* $($ef: $pass(&from.$ef),)* ..self.clone() }
             }
@@ -927,6 +928,9 @@ properties! { Rare, RARE
         carry: Continue = Continue::Normal, "continue";
         text_trim: TextTrim = TextTrim::None, "text-box-trim";
         box_vertical: bool = false, "box-orient";
+        box_flex: f32 = 0.0, "box-flex";
+        // Kontener ma dawne `-webkit-box`, więc jego elementy słuchają `-webkit-box-flex`.
+        old_box: bool = false, "old-box";
         contain_width: Hint = Hint::default(), "contain-intrinsic-width";
         contain_height: Hint = Hint::default(), "contain-intrinsic-height";
     }
@@ -967,7 +971,7 @@ pub(crate) fn copy_moves(to: &mut Moves, from: &Moves, prefix: &str) {
 }
 
 /// Pola pomocnicze, które nie są właściwościami widocznymi dla strony.
-const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted", "-rf-position-options"];
+const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted", "-rf-position-options", "old-box"];
 
 /// Właściwości, których według specyfikacji nie da się animować.
 const STILL: &[&str] = &["contain", "container-type", "container-name", "will-change", "direction", "writing-mode"];
@@ -2236,6 +2240,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "max-lines" => set!(max_lines = max_lines(c)),
         "continue" => set!(carry = kw!(Continue, c)),
         "block-ellipsis" => set!(block_ellipsis = block_ellipsis(c)),
+        "box-flex" => set!(box_flex = c.number().filter(|n| *n >= 0.0)),
         "box-orient" => set!(box_vertical = c.one_of(&[("horizontal", false), ("inline-axis", false), ("vertical", true), ("block-axis", true)])),
         "content-visibility" => {
             const HOLD: Contain = Contain { any: true, layout: true, paint: true, ..Contain::NONE };
