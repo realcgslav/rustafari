@@ -149,7 +149,7 @@ pub enum StrData {
 pub struct StrEntry {
     pub data: StrData,
     hash: u32,
-    /// Numer unikatu o tej treści; własny numer oznacza, że to on nim jest.
+    /// The interned string with this text; its own number means that this is the one.
     atom: u32,
 }
 
@@ -353,6 +353,16 @@ impl Heap {
         }
         StrId(self.chars[c as usize])
     }
+    /// Whether two strings are equal, if that is known without reading them: interned strings differ when their
+    /// numbers do.
+    #[inline(always)]
+    pub fn same_str_quick(&self, a: StrId, b: StrId) -> Option<bool> {
+        if a == b {
+            return Some(true);
+        }
+        let (x, y) = (self.strs[a.0].atom, self.strs[b.0].atom);
+        if x != NONE && y != NONE { Some(x == y) } else { None }
+    }
     pub fn str_len(&self, s: StrId) -> usize {
         match &self.strs[s.0].data {
             StrData::Flat(s) => s.len(),
@@ -509,6 +519,12 @@ impl Heap {
                 s
             }
         }
+    }
+    /// The key of a string that has already served as one, so it is interned and not a number.
+    pub fn known_key(&self, s: StrId) -> Option<PropKey> {
+        let (a, text) = (self.strs[s.0].atom, self.peek(s));
+        // Numbers are keys of their own, and an interned string may still look like one.
+        if a == NONE || text.len() > 0 && (48..58).contains(&text.at(0)) { None } else { Some(PropKey(a)) }
     }
     /// Klucz właściwości z napisu: indeks, gdy to kanoniczny zapis liczby.
     pub fn key_of(&mut self, s: StrId) -> PropKey {

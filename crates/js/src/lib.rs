@@ -205,7 +205,8 @@ impl Vm {
         let seed = Instant::now();
         let mut vm = Vm {
             heap: heap::Heap::new(),
-            stack: vec![Value::UNDEFINED; 1024],
+            stack: Vec::new(),
+            stack_end: 0,
             top: 0,
             frames: Vec::new(),
             cur: Vm::empty_frame(),

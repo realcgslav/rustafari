@@ -162,7 +162,10 @@ pub(crate) struct HandleSlab {
 /// Silnik JavaScript: sterta, realmy i stan wykonania. Zobacz opis w [`crate`].
 pub struct Vm {
     pub(crate) heap: Heap,
+    /// The registers of all frames, with a spare window at the end.
     pub(crate) stack: Vec<Value>,
+    /// `stack` without the spare window.
+    pub(crate) stack_end: usize,
     /// Pierwsze wolne miejsce stosu dla wywołań z Rusta.
     pub(crate) top: usize,
     pub(crate) frames: Vec<Frame>,
@@ -210,6 +213,9 @@ pub struct Vm {
 const FUEL: i32 = 5_000;
 pub(crate) const MAX_FRAMES: usize = 9_000;
 const MAX_STACK: usize = 1 << 20;
+/// What a 16-bit register number can reach. The fast loop sees a frame as an array of exactly this many values, so no
+/// register number needs a range check.
+pub(crate) const WINDOW: usize = 1 << 16;
 /// Znacznik w `Ic::shape`: zmienna leksykalna skryptu.
 pub(crate) const LEX: u32 = NONE - 1;
 
@@ -230,6 +236,16 @@ impl Vm {
         }
     }
 
+    /// Replaces the stack with one for `n` values. It starts as zeroed memory straight from the system, and `Value`
+    /// has the layout of `u64`, so mapping one to the other in place uses no memory for the spare window.
+    pub(crate) fn resize_stack(&mut self, n: usize) {
+        let used = self.stack_end.min(n);
+        let new = vec![0u64; n + WINDOW].into_iter().map(Value::from_bits).collect();
+        let old = std::mem::replace(&mut self.stack, new);
+        self.stack[..used].copy_from_slice(&old[..used]);
+        self.stack_end = n;
+    }
+
     // ----- wywołania -----
 
     /// Wywołuje funkcję. Wynik jest bezpieczny do końca bieżącej funkcji natywnej.
@@ -243,7 +259,7 @@ impl Vm {
         let v = self.invoke(at, args.len(), Value::obj(new_target))?;
         v.as_obj().ok_or_else(|| self.type_error("Constructor did not return an object"))
     }
-    fn push_call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult<usize> {
+    pub(crate) fn push_call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult<usize> {
         let at = self.top;
         self.reserve(at + 2 + args.len())?;
         self.stack[at] = f;
@@ -252,11 +268,11 @@ impl Vm {
         Ok(at)
     }
     pub(crate) fn reserve(&mut self, n: usize) -> JsResult<()> {
-        if n > self.stack.len() {
+        if n > self.stack_end {
             if n > MAX_STACK {
                 return Err(self.range_error("Maximum call stack size exceeded"));
             }
-            self.stack.resize((n * 2).clamp(1024, MAX_STACK), Value::UNDEFINED);
+            self.resize_stack((n * 2).clamp(1024, MAX_STACK));
         }
         Ok(())
     }
@@ -292,7 +308,7 @@ impl Vm {
             _ => return false,
         };
         let base = at + 2;
-        if self.frames.len() >= MAX_FRAMES || base + argc.max(code.nregs as usize) >= self.stack.len() {
+        if self.frames.len() >= MAX_FRAMES || base + argc.max(code.nregs as usize) >= self.stack_end {
             return false;
         }
         let this = self.stack[at + 1];
@@ -309,11 +325,15 @@ impl Vm {
     }
     /// Rozpoczyna wywołanie. `None`: weszliśmy w nową ramkę JS. `Some`: funkcja
     /// natywna już się wykonała.
-    fn enter(&mut self, at: usize, mut argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
-        let ctor = !nt.is_undefined();
-        if !ctor && self.enter_plain(at, argc, dst, flags) {
+    pub(crate) fn enter(&mut self, at: usize, argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
+        if nt.is_undefined() && self.enter_plain(at, argc, dst, flags) {
             return Ok(None);
         }
+        self.enter_other(at, argc, nt, dst, flags)
+    }
+    /// The same for what `enter_plain` refused.
+    pub(crate) fn enter_other(&mut self, at: usize, mut argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
+        let ctor = !nt.is_undefined();
         for _ in 0..1000 {
             let f = self.stack[at];
             let Some(fo) = f.as_obj() else { return Err(self.not_callable(f, ctor)) };
@@ -341,8 +361,8 @@ impl Vm {
                         if code.derived {
                             self.stack[at + 1] = Value::EMPTY;
                         } else {
-                            let proto = self.proto_from_ctor(nt, I::ObjectProto)?;
-                            let o = self.heap.new_obj(proto, Kind::Ordinary);
+                            let shape = self.instance_shape(&code, nt)?;
+                            let o = self.heap.new_obj_shaped(shape, Vec::new(), Kind::Ordinary);
                             self.stack[at + 1] = Value::obj(o);
                             if !fields.is_none() {
                                 let top = std::mem::replace(&mut self.top, base + argc);
@@ -410,9 +430,31 @@ impl Vm {
         }
         Err(self.range_error("Maximum call stack size exceeded"))
     }
+    /// The hidden class of a new instance. The constructor remembers the last one until the next collection.
+    #[inline]
+    fn instance_shape(&mut self, code: &Code, nt: Value) -> JsResult<u32> {
+        if let Some(f) = nt.as_obj()
+            && let ob = &self.heap.objs[f.0]
+            && matches!(ob.kind, Kind::Function(_))
+            && let Some((slot, _)) = self.heap.find(ob.shape, atoms::prototype)
+            && let Some(proto) = ob.slots[slot as usize].as_obj()
+        {
+            if let Some((gc, p, shape)) = code.instance.get()
+                && gc == self.heap.gc_count
+                && p == proto
+            {
+                return Ok(shape);
+            }
+            let shape = self.heap.root_shape(proto);
+            code.instance.set(Some((self.heap.gc_count, proto, shape)));
+            return Ok(shape);
+        }
+        let proto = self.proto_from_ctor(nt, I::ObjectProto)?;
+        Ok(self.heap.root_shape(proto))
+    }
     /// Realm, w którym ma działać funkcja natywna. Metoda węzła z innej ramki potrzebuje dokumentu tej ramki.
     #[inline]
-    fn native_realm(&self, n: &Native, at: usize) -> u16 {
+    pub(crate) fn native_realm(&self, n: &Native, at: usize) -> u16 {
         if !n.host || self.realms.len() == 1 {
             return n.realm;
         }
@@ -426,7 +468,7 @@ impl Vm {
             _ => None,
         }
     }
-    fn call_native(
+    pub(crate) fn call_native(
         &mut self,
         f: impl Fn(&mut Vm, Args) -> JsResult,
         realm: u16,
@@ -546,10 +588,12 @@ impl Vm {
                 Some(e) => e,
                 None => {
                     // A short function often finishes without the main loop and its long preparations.
-                    if let Pause::Done(v) = self.sprint(mark) {
-                        return Ok(v);
-                    }
-                    match self.exec(mark) {
+                    let r = match self.sprint(mark) {
+                        Pause::Done(v) => Ok(v),
+                        Pause::Threw(e) => Err(e),
+                        Pause::Stuck | Pause::Moved => self.exec(mark),
+                    };
+                    match r {
                         Ok(v) => return Ok(v),
                         Err(e) => e,
                     }
@@ -590,10 +634,8 @@ impl Vm {
     }
     /// Zdejmuje ramkę; `true`, gdy wynik należy do wołającego z Rusta.
     pub(crate) fn pop_frame(&mut self) -> bool {
-        let f = match self.frames.pop() {
-            Some(f) => std::mem::replace(&mut self.cur, f),
-            None => std::mem::replace(&mut self.cur, Self::empty_frame()),
-        };
+        let f = self.frames.pop().expect("under every running frame lies the one that was current before");
+        let f = std::mem::replace(&mut self.cur, f);
         self.last_dst = f.dst;
         self.realm = self.cur.realm as usize;
         self.top = self.cur.base + self.cur.code.nregs as usize;
@@ -639,7 +681,7 @@ impl Vm {
         } = self;
         let roots = |m: &mut Marker, h: &Heap| {
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
-            m.values(&stack[..top.min(stack.len())]);
+            m.values(&stack[..top]);
             for f in frames.iter().chain([&*cur]) {
                 f.code.trace(m, h);
                 m.obj(f.func);
@@ -715,9 +757,9 @@ impl Vm {
                 self.jobs.push_back(Job::Call { func: Value::obj(f), args: vec![Value::obj(r)] });
             }
         }
-        if self.stack.len() > 1 << 14 && self.stack.len() > self.top * 8 {
-            self.stack.truncate(self.top.max(1024) * 2);
-            self.stack.shrink_to_fit();
+        // Deep recursion is over, so its pages go back to the system.
+        if self.stack_end > 1 << 14 && self.stack_end > self.top * 8 {
+            self.resize_stack(self.top.max(1024) * 2);
         }
     }
 
@@ -774,6 +816,7 @@ impl Vm {
                         base = self.cur.base;
                     }
                     Pause::Done(v) => return Ok(v),
+                    Pause::Threw(e) => return Err(e),
                 }
                 pc = self.cur.pc as usize;
                 let op = code.ops[pc];
@@ -977,6 +1020,8 @@ impl Vm {
                     Op::Add { dst, a, b } => r!(dst) = self.add_slow(r!(a), r!(b))?,
                     Op::Sub { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Sub, r!(a), r!(b))?,
                     Op::Mul { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Mul, r!(a), r!(b))?,
+                    Op::MulI { dst, a, i } => r!(dst) = self.arith_slow(crate::ops::Bin::Mul, r!(a), Value::int(i as i32))?,
+                    Op::ModI { dst, a, i } => r!(dst) = self.arith_slow(crate::ops::Bin::Mod, r!(a), Value::int(i as i32))?,
                     Op::AddI { dst, a, i } => r!(dst) = self.add_slow(r!(a), Value::int(i as i32))?,
                     Op::SubI { dst, a, i } => r!(dst) = self.arith_slow(crate::ops::Bin::Sub, r!(a), Value::int(i as i32))?,
                     Op::Div { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Div, r!(a), r!(b))?,
@@ -988,16 +1033,36 @@ impl Vm {
                     Op::Shl { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Shl)?,
                     Op::Sar { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Sar)?,
                     Op::Shr { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Shr)?,
+                    Op::BitAndI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::And)?,
+                    Op::BitOrI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Or)?,
+                    Op::ShlI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Shl)?,
+                    Op::SarI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Sar)?,
+                    Op::ShrI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Shr)?,
                     Op::Cmp { op, dst, a, b } => r!(dst) = Value::bool(self.compare(op, r!(a), r!(b))?),
-                    Op::CmpJump { op, when, a, b } => {
-                        // Następna instrukcja to skok, który wykonujemy od razu.
-                        if self.compare(op, r!(a), r!(b))? == when {
-                            if let Op::Jump { to } = code.ops[pc] {
-                                pc = to as usize;
-                            }
-                        } else {
+                    Op::CmpJump { op, a, .. } | Op::CmpJumpI { op, a, .. } => {
+                        let b = match code.ops[pc - 1] {
+                            Op::CmpJump { b, .. } => r!(b),
+                            Op::CmpJumpI { i, .. } => Value::int(i as i32),
+                            _ => continue,
+                        };
+                        // The next operation is the jump to take.
+                        if !self.compare(op, r!(a), b)? {
                             pc += 1;
                         }
+                    }
+                    Op::New { base: b, .. } if !self.is_constructor(r!(b)) => return Err(self.not_callable(r!(b), true)),
+                    // The fast loop stops at a jump back or a call only when it is time for a safepoint.
+                    Op::Call { .. }
+                    | Op::New { .. }
+                    | Op::Jump { .. }
+                    | Op::JumpIf { .. }
+                    | Op::JumpIfNot { .. }
+                    | Op::JumpNullish { .. }
+                    | Op::JumpNotNullish { .. }
+                    | Op::JumpUndef { .. }
+                    | Op::JumpNotUndef { .. } => {
+                        self.safepoint()?;
+                        pc -= 1;
                     }
                     Op::InstanceOf { dst, a, b } => r!(dst) = Value::bool(self.instance_of(r!(a), r!(b))?),
                     Op::In { dst, a, b } => {
@@ -1028,35 +1093,6 @@ impl Vm {
                         r!(dst) = Value::str(acc);
                     }
 
-                    Op::LoopHead => {
-                        self.heap.temp.truncate(mark);
-                        self.heap.fuel -= 1;
-                        if self.heap.fuel < 0 {
-                            self.safepoint()?;
-                        }
-                    }
-
-                    Op::Call { dst, base: b, argc } => {
-                        let at = base + b as usize;
-                        let mut argc = argc as usize;
-                        // `f.call(x, ...)` bez pośrednictwa funkcji natywnej.
-                        if self.stack[at].as_obj() == Some(self.realms[self.realm].intr[I::FnCall as usize]) {
-                            self.stack[at] = self.stack[at + 1];
-                            if argc > 0 {
-                                self.stack.copy_within(at + 2..at + 2 + argc, at + 1);
-                                argc -= 1;
-                            } else {
-                                self.stack[at + 1] = Value::UNDEFINED;
-                            }
-                        }
-                        call!(at, argc, Value::UNDEFINED, dst);
-                    }
-                    Op::New { dst, base: b, argc } => {
-                        let at = base + b as usize;
-                        let f = self.stack[at];
-                        let nt = self.ctor_target(f)?;
-                        call!(at, argc as usize, nt, dst);
-                    }
                     Op::CallSpread { dst, base: b } => {
                         let at = base + b as usize;
                         let argc = self.unpack_args(at + 2)?;
@@ -1133,14 +1169,7 @@ impl Vm {
                     | Op::ObjLit { .. }
                     | Op::NewArray { .. }
                     | Op::Closure { .. }
-                    | Op::Not { .. }
-                    | Op::Jump { .. }
-                    | Op::JumpIf { .. }
-                    | Op::JumpIfNot { .. }
-                    | Op::JumpNullish { .. }
-                    | Op::JumpNotNullish { .. }
-                    | Op::JumpUndef { .. }
-                    | Op::JumpNotUndef { .. } => unreachable!("handled by `sprint`"),
+                    | Op::Not { .. } => unreachable!("handled by `sprint`"),
                     Op::Return { src } => {
                         let mut v = r!(src);
                         if self.cur.flags & F_CTOR != 0 && !v.is_object() {

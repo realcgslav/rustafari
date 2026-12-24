@@ -432,6 +432,7 @@ impl Compiler<'_> {
             is_async: f.func.is_async,
             is_gen: f.func.is_gen,
             plain: !matches!(f.func.kind, FnKind::Ctor | FnKind::DerivedCtor) && f.args_reg.is_none() && f.rest_reg.is_none(),
+            instance: Default::default(),
             is_eval: self.eval_vars,
             args_reg: f.args_reg,
             rest_reg: f.rest_reg,
@@ -1317,8 +1318,13 @@ impl Compiler<'_> {
     /// Omija dalszy kod, gdy rejestr `kind` nie ma wartości `v`.
     fn when_kind(&mut self, kind: R, tmp: R, v: i32) -> Label {
         let next = self.label();
-        self.emit(Op::LoadInt { dst: tmp, v });
-        self.emit(Op::CmpJump { op: Cond::StrictNe, when: true, a: kind, b: tmp });
+        match i16::try_from(v) {
+            Ok(i) => self.emit(Op::CmpJumpI { op: Cond::STRICT_NE, a: kind, i }),
+            Err(_) => {
+                self.emit(Op::LoadInt { dst: tmp, v });
+                self.emit(Op::CmpJump { op: Cond::STRICT_NE, a: kind, b: tmp })
+            }
+        };
         self.jump(next);
         next
     }
@@ -1394,7 +1400,6 @@ impl Compiler<'_> {
                 }
                 self.push_ctl(CtlKind::Target { brk: end, cont: Some(cont), plain: true });
                 self.bind(top);
-                self.emit(Op::LoopHead);
                 self.statement(body)?;
                 self.bind(cont);
                 self.cond_jump(test, top, true)?;
@@ -1590,7 +1595,6 @@ impl Compiler<'_> {
                 c.jump(check);
             }
             c.bind(top);
-            c.emit(Op::LoopHead);
             c.statement(body)?;
             c.bind(cont);
             if copies {
@@ -1650,7 +1654,6 @@ impl Compiler<'_> {
         self.push_ctl(CtlKind::Target { brk: end, cont: Some(head), plain: true });
         let val = self.tmp()?;
         self.bind(head);
-        self.emit(Op::LoopHead);
         self.at(right);
         match kind {
             LoopKind::In => {
@@ -1759,11 +1762,7 @@ impl Compiler<'_> {
                     default = l;
                     continue;
                 }
-                let s = c.fs.next;
-                let t = c.expr_any(test)?;
-                c.emit(Op::CmpJump { op: Cond::StrictEq, when: true, a: d, b: t });
-                c.jump(l);
-                c.fs.next = s;
+                c.compare_jump(Cond::STRICT_EQ, d, test, test, l)?;
             }
             c.jump(default);
             for (&(_, body), l) in cases.iter().zip(labels) {
@@ -2099,7 +2098,14 @@ impl Compiler<'_> {
                 | Op::Sar { dst, .. }
                 | Op::Shr { dst, .. }
                 | Op::AddI { dst, .. }
-                | Op::SubI { dst, .. },
+                | Op::SubI { dst, .. }
+                | Op::MulI { dst, .. }
+                | Op::ModI { dst, .. }
+                | Op::BitAndI { dst, .. }
+                | Op::BitOrI { dst, .. }
+                | Op::ShlI { dst, .. }
+                | Op::SarI { dst, .. }
+                | Op::ShrI { dst, .. },
             ) if *dst == from => {
                 *dst = to;
                 true
@@ -2371,14 +2377,14 @@ impl Compiler<'_> {
 
     fn cond_op(t: Tok) -> Option<Cond> {
         Some(match t {
-            Tok::Lt => Cond::Lt,
-            Tok::Le => Cond::Le,
-            Tok::Gt => Cond::Gt,
-            Tok::Ge => Cond::Ge,
-            Tok::Eq => Cond::Eq,
-            Tok::Ne => Cond::Ne,
-            Tok::StrictEq => Cond::StrictEq,
-            Tok::StrictNe => Cond::StrictNe,
+            Tok::Lt => Cond::LT,
+            Tok::Le => Cond::LE,
+            Tok::Gt => Cond::GT,
+            Tok::Ge => Cond::GE,
+            Tok::Eq => Cond::EQ,
+            Tok::Ne => Cond::NE,
+            Tok::StrictEq => Cond::STRICT_EQ,
+            Tok::StrictNe => Cond::STRICT_NE,
             _ => return None,
         })
     }
@@ -2402,10 +2408,7 @@ impl Compiler<'_> {
             }
             Node::Binary { op, l: a, r: b } if let Some(op) = Self::cond_op(op) => {
                 let a = self.operand(a, n)?;
-                let b = self.expr_any(b)?;
-                self.at(n);
-                self.emit(Op::CmpJump { op, when, a, b });
-                self.jump(l);
+                self.compare_jump(if when { op } else { op.negate() }, a, b, n, l)?;
             }
             _ => {
                 let c = self.expr_any(n)?;
@@ -2416,10 +2419,27 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Jumps to `l` when register `a` compares with `b` as asked. Errors point at `at`.
+    fn compare_jump(&mut self, op: Cond, a: R, b: NodeId, at: NodeId, l: Label) -> CResult {
+        let s = self.fs.next;
+        let op = match self.small_int(b) {
+            Some(i) => Op::CmpJumpI { op, a, i },
+            None => Op::CmpJump { op, a, b: self.expr_any(b)? },
+        };
+        self.at(at);
+        self.emit(op);
+        self.jump(l);
+        self.fs.next = s;
+        Ok(())
+    }
     fn small_int(&self, n: NodeId) -> Option<i16> {
         match self.ast.nodes[n as usize] {
             Node::Num(f) if f == f.trunc() && f.abs() < 30000.0 => Some(f as i16),
             Node::Paren(x) => self.small_int(x),
+            Node::Unary { op: Tok::Minus, arg } => match self.ast.nodes[arg as usize] {
+                Node::Num(f) if f != 0.0 => self.small_int(arg).map(|i| -i),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -2441,9 +2461,9 @@ impl Compiler<'_> {
                 None => self.operand(l, x)?,
             };
             let out = if chain.is_empty() { dst } else { tmp };
-            if let (Tok::Plus | Tok::Minus, Some(i)) = (op, self.small_int(r)) {
+            if let Some(op) = self.small_int(r).and_then(|i| bin_op_i(op, out, a, i)) {
                 self.at(x);
-                self.emit(if op == Tok::Plus { Op::AddI { dst: out, a, i } } else { Op::SubI { dst: out, a, i } });
+                self.emit(op);
             } else {
                 let b = self.expr_any(r)?;
                 self.at(x);
@@ -2721,21 +2741,12 @@ impl Compiler<'_> {
             Tok::OrAssign => Tok::BitOr,
             _ => Tok::BitXor,
         };
-        match (op, self.small_int(value)) {
-            (Tok::Plus, Some(i)) => {
-                self.at(target);
-                self.emit(Op::AddI { dst, a, i });
-            }
-            (Tok::Minus, Some(i)) => {
-                self.at(target);
-                self.emit(Op::SubI { dst, a, i });
-            }
-            _ => {
-                let v = self.expr_any(value)?;
-                self.at(target);
-                self.emit(bin_op(op, dst, a, v));
-            }
-        }
+        let op = match self.small_int(value).and_then(|i| bin_op_i(op, dst, a, i)) {
+            Some(op) => op,
+            None => bin_op(op, dst, a, self.expr_any(value)?),
+        };
+        self.at(target);
+        self.emit(op);
         Ok(())
     }
 
@@ -3073,7 +3084,6 @@ impl Compiler<'_> {
         self.undef(val);
         let (head, no_return, finish) = (self.label(), self.label(), self.label());
         self.bind(head);
-        self.emit(Op::LoopHead);
         self.emit(Op::Delegate { it, mode, val });
         self.jump(no_return);
         if is_async {
@@ -3382,6 +3392,21 @@ fn short_circuit(op: Tok, c: R) -> Op {
         _ => Op::JumpNotNullish { c, to: 0 },
     }
 }
+/// An operation with a small whole number on the right, if there is one of its own.
+fn bin_op_i(op: Tok, dst: R, a: R, i: i16) -> Option<Op> {
+    Some(match op {
+        Tok::Plus => Op::AddI { dst, a, i },
+        Tok::Minus => Op::SubI { dst, a, i },
+        Tok::Star => Op::MulI { dst, a, i },
+        Tok::Percent => Op::ModI { dst, a, i },
+        Tok::BitAnd => Op::BitAndI { dst, a, i },
+        Tok::BitOr => Op::BitOrI { dst, a, i },
+        Tok::Shl => Op::ShlI { dst, a, i },
+        Tok::Sar => Op::SarI { dst, a, i },
+        Tok::Shr => Op::ShrI { dst, a, i },
+        _ => return None,
+    })
+}
 fn bin_op(op: Tok, dst: R, a: R, b: R) -> Op {
     match op {
         Tok::Plus => Op::Add { dst, a, b },
@@ -3398,6 +3423,6 @@ fn bin_op(op: Tok, dst: R, a: R, b: R) -> Op {
         Tok::Shr => Op::Shr { dst, a, b },
         Tok::Instanceof => Op::InstanceOf { dst, a, b },
         Tok::In => Op::In { dst, a, b },
-        _ => Op::Cmp { op: Compiler::cond_op(op).unwrap_or(Cond::StrictEq), dst, a, b },
+        _ => Op::Cmp { op: Compiler::cond_op(op).unwrap_or(Cond::STRICT_EQ), dst, a, b },
     }
 }

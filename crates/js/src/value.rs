@@ -1,9 +1,8 @@
-//! Wartość JavaScriptu w 64 bitach.
+//! A JavaScript value in 64 bits.
 //!
-//! Liczby zmiennoprzecinkowe leżą wprost, a pozostałe typy w nieużywanej
-//! przestrzeni NaN. Obiekty, napisy, symbole i BigInt to 32-bitowe numery miejsc
-//! w stercie, więc wartość jest `Copy` i nie zawiera żadnego wskaźnika.
-//! Nieaktualny numer może wskazać inny obiekt, ale nigdy cudzą pamięć.
+//! Floating-point numbers are stored as they are, the other types in the unused space of NaN. Objects, strings,
+//! symbols and BigInts are 32-bit numbers of places in the heap, so a value is `Copy` and holds no pointer.
+//! A stale number may point at another object, but never at foreign memory.
 
 use std::fmt;
 
@@ -11,13 +10,14 @@ use std::fmt;
 pub struct Value(u64);
 
 const SHIFT: u32 = 48;
-const INT: u64 = 0xFFF9;
-const SPECIAL: u64 = 0xFFFA;
-const STR: u64 = 0xFFFB;
-const SYM: u64 = 0xFFFC;
-const BIG: u64 = 0xFFFD;
-const OBJ: u64 = 0xFFFE;
-const ACC: u64 = 0xFFFF;
+const SPECIAL: u64 = 0xFFF9;
+const STR: u64 = 0xFFFA;
+const SYM: u64 = 0xFFFB;
+const BIG: u64 = 0xFFFC;
+const OBJ: u64 = 0xFFFD;
+const ACC: u64 = 0xFFFE;
+/// All ones, so one comparison recognises an integer and `a & b` two of them.
+const INT: u64 = 0xFFFF;
 
 /// Numer obiektu w stercie.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -59,10 +59,15 @@ impl Value {
         }
         Value::double(f)
     }
+    /// The result of arithmetic on values. Unlike `num` it leaves whole numbers as floating point. A NaN needs no
+    /// care: the processor only passes on the harmless one it got or makes its own, which is harmless too.
+    #[inline(always)]
+    pub(crate) fn float(f: f64) -> Value {
+        Value(f.to_bits())
+    }
     #[inline(always)]
     fn double(f: f64) -> Value {
-        // Każdy NaN zapisujemy tak samo: obcy ładunek (np. z tablicy typowanej)
-        // mógłby udawać inny typ.
+        // Every NaN is written the same way: a foreign payload (say from a typed array) could pass for another type.
         if f.is_nan() { Value(0x7FF8 << SHIFT) } else { Value(f.to_bits()) }
     }
     #[inline(always)]
@@ -91,6 +96,10 @@ impl Value {
         Value(ACC << SHIFT | o.0 as u64)
     }
 
+    /// The bits must come from `bits` or be zero.
+    pub(crate) fn from_bits(x: u64) -> Value {
+        Value(x)
+    }
     pub(crate) fn bits(self) -> u64 {
         self.0
     }
@@ -100,15 +109,16 @@ impl Value {
     }
     #[inline(always)]
     pub fn is_double(self) -> bool {
-        self.0 < INT << SHIFT
+        self.0 < SPECIAL << SHIFT
     }
     #[inline(always)]
     pub fn is_int(self) -> bool {
-        self.tag() == INT
+        self.0 >= INT << SHIFT
     }
     #[inline(always)]
     pub fn is_number(self) -> bool {
-        self.0 < SPECIAL << SHIFT
+        // Integers wrap around to zero.
+        self.0.wrapping_add(1 << SHIFT) < STR << SHIFT
     }
     #[inline(always)]
     pub fn is_object(self) -> bool {
@@ -151,6 +161,16 @@ impl Value {
     #[inline(always)]
     pub fn as_int(self) -> Option<i32> {
         if self.is_int() { Some(self.0 as i32) } else { None }
+    }
+    /// Two integers at once, which is the most common operand pair.
+    #[inline(always)]
+    pub(crate) fn ints(self, o: Value) -> Option<(i32, i32)> {
+        if Value(self.0 & o.0).is_int() { Some((self.0 as i32, o.0 as i32)) } else { None }
+    }
+    /// Two numbers of any kind.
+    #[inline(always)]
+    pub(crate) fn nums(self, o: Value) -> Option<(f64, f64)> {
+        Some((self.as_num()?, o.as_num()?))
     }
     /// Wartość liczbowa bez konwersji innych typów.
     #[inline(always)]

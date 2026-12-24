@@ -455,13 +455,15 @@ fn hash_value(h: &Heap, k: Value) -> usize {
 }
 
 impl Table {
-    /// Klucz w postaci, w której równość to równość bitów (oprócz BigInt).
+    /// The key in a form in which equal means the same bits (except for BigInt).
     pub fn normalize(h: &mut Heap, k: Value) -> Value {
         if let Some(s) = k.as_str() {
             return Value::str(h.atom_of(s));
         }
         match k.as_num() {
             Some(0.0) => Value::ZERO,
+            // Arithmetic leaves whole numbers as floating point.
+            Some(f) if !k.is_int() => Value::num(f),
             _ => k,
         }
     }

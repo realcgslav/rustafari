@@ -8,6 +8,7 @@ use crate::heap::{Heap, Marker, NONE};
 use crate::parser::{Ctx, FnTable};
 use crate::string::JsStr;
 use crate::value::{ObjId, PropKey, Value};
+use std::cmp::Ordering;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
@@ -81,15 +82,22 @@ pub enum Op {
     Sub { dst: R, a: R, b: R },
     SubI { dst: R, a: R, i: i16 },
     Mul { dst: R, a: R, b: R },
+    MulI { dst: R, a: R, i: i16 },
     Div { dst: R, a: R, b: R },
     Mod { dst: R, a: R, b: R },
+    ModI { dst: R, a: R, i: i16 },
     Exp { dst: R, a: R, b: R },
     BitAnd { dst: R, a: R, b: R },
+    BitAndI { dst: R, a: R, i: i16 },
     BitOr { dst: R, a: R, b: R },
+    BitOrI { dst: R, a: R, i: i16 },
     BitXor { dst: R, a: R, b: R },
     Shl { dst: R, a: R, b: R },
+    ShlI { dst: R, a: R, i: i16 },
     Sar { dst: R, a: R, b: R },
+    SarI { dst: R, a: R, i: i16 },
     Shr { dst: R, a: R, b: R },
+    ShrI { dst: R, a: R, i: i16 },
     Cmp { op: Cond, dst: R, a: R, b: R },
     InstanceOf { dst: R, a: R, b: R },
     In { dst: R, a: R, b: R },
@@ -104,6 +112,7 @@ pub enum Op {
     /// Skleja `n` rejestrów zamienionych na napisy.
     Concat { dst: R, first: R, n: u16 },
 
+    /// A jump back is also the place where scripts can be interrupted and memory collected.
     Jump { to: u32 },
     JumpIf { c: R, to: u32 },
     JumpIfNot { c: R, to: u32 },
@@ -111,11 +120,9 @@ pub enum Op {
     JumpNotNullish { c: R, to: u32 },
     JumpUndef { c: R, to: u32 },
     JumpNotUndef { c: R, to: u32 },
-    /// Porównanie ze skokiem: gdy wynik równa się `when`, wykonuje następną
-    /// instrukcję (`Jump`), a w przeciwnym razie ją omija.
-    CmpJump { op: Cond, when: bool, a: R, b: R },
-    /// Początek obiegu pętli: miejsce na przerwanie skryptu i odśmiecanie.
-    LoopHead,
+    /// A comparison with a jump: when it holds, the next operation (`Jump`) runs, otherwise it is skipped.
+    CmpJump { op: Cond, a: R, b: R },
+    CmpJumpI { op: Cond, a: R, i: i16 },
 
     /// Rejestry od `base`: funkcja, `this`, argumenty.
     Call { dst: R, base: R, argc: u16 },
@@ -134,7 +141,6 @@ pub enum Op {
     /// Następna instrukcja to `Ext` z numerem miejsca w `Code::evals`.
     CallEval { dst: R, base: R, argc: u16 },
     Ext(u32),
-    Return { src: R },
     Throw { src: R },
 
     NewObject { dst: R },
@@ -201,6 +207,9 @@ pub enum Op {
     /// Wyjątek przy zwalnianiu: zastępuje stan `kind`/`val` bloku `finally`, a
     /// trwający już wyjątek trafia do środka SuppressedError.
     Suppress { err: R, kind: R, val: R },
+
+    /// The last one belongs to the short loop: its jump table then covers every operation, with no range check.
+    Return { src: R },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,30 +222,45 @@ pub enum Lit {
     Empty,
 }
 
+/// A comparison as the set of outcomes it accepts: less, equal, greater and unordered (or simply unequal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Cond {
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Eq,
-    Ne,
-    StrictEq,
-    StrictNe,
-}
+pub struct Cond(u8);
 
 impl Cond {
+    const EQUAL: u8 = 2;
+    const UNORDERED: u8 = 8;
+    const LOOSE_KIND: u8 = 16;
+    const STRICT_KIND: u8 = 32;
+    pub const LT: Cond = Cond(1);
+    pub const LE: Cond = Cond(1 | 2);
+    pub const GT: Cond = Cond(4);
+    pub const GE: Cond = Cond(4 | 2);
+    pub const EQ: Cond = Cond(Self::EQUAL | Self::LOOSE_KIND);
+    pub const NE: Cond = Self::EQ.negate();
+    pub const STRICT_EQ: Cond = Cond(Self::EQUAL | Self::STRICT_KIND);
+    pub const STRICT_NE: Cond = Self::STRICT_EQ.negate();
+
+    pub const fn negate(self) -> Cond {
+        Cond(self.0 ^ 15)
+    }
+    pub fn is_loose(self) -> bool {
+        self.0 & Self::LOOSE_KIND != 0
+    }
+    pub fn is_strict(self) -> bool {
+        self.0 & Self::STRICT_KIND != 0
+    }
     #[inline(always)]
-    pub fn holds<T: PartialOrd>(self, x: &T, y: &T) -> bool {
-        match self {
-            Cond::Lt => x < y,
-            Cond::Le => x <= y,
-            Cond::Gt => x > y,
-            Cond::Ge => x >= y,
-            Cond::Eq | Cond::StrictEq => x == y,
-            Cond::Ne | Cond::StrictNe => x != y,
-        }
+    pub fn ints(self, x: i32, y: i32) -> bool {
+        self.0 >> (x.cmp(&y) as i8 + 1) & 1 != 0
+    }
+    #[inline(always)]
+    pub fn ordered(self, o: Option<Ordering>) -> bool {
+        self.0 & o.map_or(Self::UNORDERED, |o| 1 << (o as i8 + 1)) != 0
+    }
+    /// The answer of `==` or `===` once it is known whether the values are equal.
+    #[inline(always)]
+    pub fn equal(self, same: bool) -> bool {
+        self.0 & if same { Self::EQUAL } else { Self::UNORDERED } != 0
     }
 }
 
@@ -353,6 +377,8 @@ pub struct Code {
     pub is_gen: bool,
     /// A function whose call only needs a frame: not a class, no `arguments` object and no rest parameter.
     pub plain: bool,
+    /// When constructing: the number of the last collection, the prototype and the hidden class of its instances.
+    pub instance: Cell<Option<(u32, ObjId, u32)>>,
     /// Program z `eval`: jego zmienne globalne można usuwać.
     pub is_eval: bool,
     /// Rejestr obiektu `arguments` i tablicy reszty parametrów.

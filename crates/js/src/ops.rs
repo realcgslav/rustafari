@@ -239,6 +239,8 @@ impl Vm {
         Value::str(self.heap.str_from(s))
     }
     pub fn to_key(&mut self, v: Value) -> JsResult<PropKey> {
+        // Arithmetic leaves whole numbers as floating point.
+        let v = if v.is_double() { Value::num(v.as_num().unwrap_or(0.0)) } else { v };
         if let Some(i) = v.as_int()
             && i >= 0
         {
@@ -402,22 +404,15 @@ impl Vm {
         Ok(Value::num(self.to_number(v)? + by as f64))
     }
     pub(crate) fn compare(&mut self, op: Cond, a: Value, b: Value) -> JsResult<bool> {
-        match op {
-            Cond::StrictEq => return Ok(self.strict_eq(a, b)),
-            Cond::StrictNe => return Ok(!self.strict_eq(a, b)),
-            Cond::Eq => return self.loose_eq(a, b),
-            Cond::Ne => return Ok(!self.loose_eq(a, b)?),
-            _ => {}
+        if op.is_strict() {
+            return Ok(op.equal(self.strict_eq(a, b)));
+        }
+        if op.is_loose() {
+            return Ok(op.equal(self.loose_eq(a, b)?));
         }
         let a = self.to_primitive(a, Hint::Number)?;
         let b = self.to_primitive(b, Hint::Number)?;
-        let ord = self.order(a, b)?;
-        Ok(match op {
-            Cond::Lt => ord == Some(Ordering::Less),
-            Cond::Le => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
-            Cond::Gt => ord == Some(Ordering::Greater),
-            _ => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
-        })
+        Ok(op.ordered(self.order(a, b)?))
     }
     fn order(&mut self, a: Value, b: Value) -> JsResult<Option<Ordering>> {
         if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
@@ -447,6 +442,9 @@ impl Vm {
             return true;
         }
         if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
+            if let Some(same) = self.heap.same_str_quick(x, y) {
+                return same;
+            }
             if self.heap.str_len(x) != self.heap.str_len(y) {
                 return false;
             }
