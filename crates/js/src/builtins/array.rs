@@ -40,6 +40,13 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
         ],
     );
+    vm.quicken(
+        c,
+        &[("isArray", |h, _, a| match a.first()?.as_obj().map(|o| &h.objs[o.0].kind) {
+            Some(Kind::Proxy(_)) => None,
+            k => Some(matches!(k, Some(Kind::Array(_) | Kind::SlowArray(_))).into()),
+        })],
+    );
     vm.methods(
         p,
         &[

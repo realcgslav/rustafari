@@ -187,9 +187,15 @@ pub struct Closure {
     pub realm: u16,
 }
 
+/// The usual case of a small built-in function: `this`, the arguments and the result. The interpreter's fast loop calls
+/// it without preparing a call, so it can neither throw nor run scripts nor collect memory. `None`: the case is not
+/// the usual one, nothing has changed and [`Native::f`] has to do the work.
+pub type Quick = fn(&mut Heap, Value, &[Value]) -> Option<Value>;
+
 #[derive(Clone, Copy)]
 pub struct Native {
     pub f: NativeFn,
+    pub quick: Option<Quick>,
     pub name: PropKey,
     pub len: u8,
     pub ctor: bool,

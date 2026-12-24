@@ -348,6 +348,9 @@ pub struct Heap {
     intern: Vec<u32>,
     interned: usize,
     chars: Vec<u32>,
+    /// Texts of whole numbers made lately, at the place that the lowest bits of the number point at. They keep nothing
+    /// alive: the end of every marking empties the table.
+    digits: Box<[(i32, u32); DIGITS]>,
     /// The journal of fresh values, see the description of the module.
     pub temp: Vec<Value>,
     /// Bytes allocated since the last collection, and the amount at which the next one should have finished.
@@ -372,6 +375,8 @@ pub struct Heap {
     pub gc_count: u32,
 }
 
+/// Places for texts of whole numbers.
+const DIGITS: usize = 256;
 /// The heap grows by at least that much between collections.
 const GC_MIN: usize = 4 << 20;
 /// A step of the collector comes after so many bytes allocated.
@@ -394,6 +399,7 @@ impl Heap {
             intern: vec![NONE; 4096],
             interned: 0,
             chars: vec![NONE; 256],
+            digits: Box::new([(0, NONE); DIGITS]),
             temp: Vec::new(),
             debt: 0,
             threshold: GC_MIN,
@@ -452,6 +458,23 @@ impl Heap {
         }
         self.charge(s.heap_bytes());
         self.new_str_entry(StrData::Flat(s))
+    }
+    /// The text of a whole number. The same few numbers tend to become keys and parts of texts over and over.
+    pub fn int_str(&mut self, i: i32) -> StrId {
+        if (0..10).contains(&i) {
+            return self.char_str(48 + i as u16);
+        }
+        let at = i as usize % DIGITS;
+        if let (n, s) = self.digits[at]
+            && n == i
+            && s != NONE
+        {
+            self.temp.push(Value::str(StrId(s)));
+            return StrId(s);
+        }
+        let s = self.str_from(crate::number::to_js(i as f64));
+        self.digits[at] = (i, s.0);
+        s
     }
     pub fn char_str(&mut self, c: u16) -> StrId {
         if c >= 256 {
@@ -1123,6 +1146,7 @@ impl Heap {
         let Marker { bytes, weak_maps, weak_refs, realms, .. } = m;
         self.gc_count += 1;
         self.live_bytes = bytes;
+        self.digits.fill((0, NONE));
         // Marks have served; what the collector itself changes from here on is no news to it.
         self.objs.watch = false;
         for map in weak_maps {

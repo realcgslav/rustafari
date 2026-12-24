@@ -32,6 +32,13 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
         ],
     );
+    vm.quicken(
+        p,
+        &[("hasOwnProperty", |h, this, a| {
+            let (ob, k) = (&h.objs[this.as_obj()?.0], h.known_key(a.first()?.as_str()?)?);
+            matches!(ob.kind, Kind::Ordinary).then(|| h.find(ob.shape, k).is_some().into())
+        })],
+    );
     let ts = vm.method(p, &("toString", 0, |vm, a| to_string(vm, a.this)));
     vm.set_intr(I::ObjectToString, ts);
     vm.getter(

@@ -544,7 +544,7 @@ impl Vm {
     fn host_fn(&mut self, name: &str, len: u8, prefix: u8, ctor: bool, f: Rc<object::HostCall>) -> ObjId {
         let name = self.heap.key(name);
         // The field `f` in `Native` is not used here.
-        let n = Native { f: builtins::nothing, name, len, ctor, prefix, realm: self.realm as u16, host: false };
+        let n = Native { f: builtins::nothing, quick: None, name, len, ctor, prefix, realm: self.realm as u16, host: false };
         let proto = self.intr(builtins::I::FunctionProto);
         let o = self.heap.new_obj(proto, Kind::HostFn(Box::new(HostFn { f, n })));
         self.heap.objs[o.0].flags |= Obj::LAZY;
