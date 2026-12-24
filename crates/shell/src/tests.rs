@@ -174,6 +174,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
                         "/locked" => LOCKED.into(),
                         "/places" => PLACES.into(),
+                        "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
                         "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
@@ -909,6 +910,22 @@ fn scripts_and_the_user_share_the_selection() {
     js(&mut d, "getSelection().removeAllRanges()");
     run(&mut d, "wait 100");
     assert_eq!(marks(&mut d), "");
+}
+
+/// `:target` shows a hidden part of the page, and the page goes there, whether a script takes part or not.
+#[test]
+fn the_target_of_a_link_is_styled() {
+    let (mut d, _, _) = open("/target");
+    let state = |d: &mut Driver| {
+        run(d, "wait 100");
+        let p = d.browser.page().unwrap();
+        (p.scroll_y(), p.height())
+    };
+    let (_, before) = state(&mut d);
+    run(&mut d, "click #go");
+    assert_eq!(state(&mut d), (3000.0, before + 5000.0));
+    let (mut d, _, _) = open("/target#part");
+    assert_eq!(state(&mut d).0, 3000.0);
 }
 
 /// Links from search results name the words to show. The page doesn't see that part of the address.

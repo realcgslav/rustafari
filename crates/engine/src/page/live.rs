@@ -520,6 +520,7 @@ impl Page {
         self.known.retain(|n, _| alive(n));
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
         (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
+        self.state.target = keep(self.state.target);
         self.reveal = keep(self.reveal);
         self.top = self.top.filter(|t| alive(&t.0));
         self.selection = self.selection.filter(|(a, b)| alive(&a.node) && alive(&b.node));

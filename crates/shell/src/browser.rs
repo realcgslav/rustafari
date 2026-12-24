@@ -919,7 +919,7 @@ impl Browser {
         let t = &mut self.tabs[i];
         let Some(p) = &mut t.page else { return };
         p.url = request.url.clone();
-        p.to_fragment();
+        p.head_for_fragment();
         p.jumped();
         let e = Entry { request, scroll: p.scroll_y(), doc: t.turn };
         t.history.truncate(t.at + 1);

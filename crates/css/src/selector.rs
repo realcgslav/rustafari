@@ -916,7 +916,7 @@ impl Simple {
 
     pub(crate) fn is_dynamic(&self) -> bool {
         match self {
-            Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown | Simple::Valid(_) => true,
+            Simple::Hover | Simple::Active | Simple::Target | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown | Simple::Valid(_) => true,
             Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(Selector::is_dynamic),
             Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
             _ => false,

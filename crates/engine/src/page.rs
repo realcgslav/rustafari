@@ -637,6 +637,11 @@ impl Page {
         // The place from the address may come with a later part of the page or from a script. Whoever scrolls first gives up on it.
         if self.heading.take() == Some(self.scroll) {
             self.to_fragment();
+            // The rules for `:target` may have shown or moved the place.
+            if self.behind() {
+                self.relayout(viewport, fonts, loader);
+                self.to_fragment();
+            }
             self.heading = self.scripts_loading().then_some(self.scroll);
         }
         self.tend(fonts, loader);
@@ -1050,12 +1055,34 @@ impl Page {
         std::iter::successors(Some(n), |&n| self.doc.parent(n)).find_map(|n| self.doc.attr(n, "id"))
     }
 
+    /// The element for `:target`. Its rules may show it, so its place is known only after another layout.
+    fn set_target(&mut self, n: Option<NodeId>) {
+        if self.state.target != n {
+            let touched: Vec<NodeId> = self.state.target.into_iter().chain(n).collect();
+            self.change(&touched, |p| p.state.target = n);
+            self.fresh();
+        }
+    }
+
+    /// Goes to the place named by the page's address, now and once more after the next layout.
+    pub fn head_for_fragment(&mut self) {
+        self.to_fragment();
+        self.heading = Some(self.scroll);
+    }
+
     /// Scrolls to the place named by the fragment of the page's address.
-    pub fn to_fragment(&mut self) {
+    pub(crate) fn to_fragment(&mut self) {
         self.marked.cited.clear();
-        let Some(f) = self.url.fragment.clone() else { return };
+        let Some(f) = self.url.fragment.clone() else { return self.set_target(None) };
         // The words to look for stand behind the name: `#name:~:text=words`.
         let (f, words) = f.split_once(":~:").map_or((&*f, None), |(f, w)| (f, Some(w)));
+        let decoded = String::from_utf8_lossy(&rf_net::percent_decode(f)).into_owned();
+        let named = |f: &str| {
+            let is = |n: &NodeId| self.doc.attr(*n, "id") == Some(f) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(f);
+            self.doc.descendants(NodeId::ROOT).find(is)
+        };
+        let target = named(f).or_else(|| named(&decoded)).filter(|_| !f.is_empty());
+        self.set_target(target);
         if let Some(p) = words.and_then(|w| self.cite(w)) {
             self.remark();
             self.repaint = true;
@@ -1069,12 +1096,7 @@ impl Page {
         if f.is_empty() && words.is_some() {
             return;
         }
-        let decoded = String::from_utf8_lossy(&rf_net::percent_decode(f)).into_owned();
-        let named = |f: &str| {
-            let is = |n: &NodeId| self.doc.attr(*n, "id") == Some(f) || self.doc.is_html(*n, "a") && self.doc.attr(*n, "name") == Some(f);
-            self.doc.descendants(NodeId::ROOT).find(is)
-        };
-        match named(f).or_else(|| named(&decoded)).filter(|_| !f.is_empty()) {
+        match target {
             Some(n) => self.bring_node(n, [Fit::Near(0.0), Fit::Start]),
             None if f.is_empty() || decoded.eq_ignore_ascii_case("top") => _ = self.scroll_to((self.scroll.0, 0.0)),
             None => {}
