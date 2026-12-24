@@ -972,6 +972,12 @@ mod tests {
             style::apply(&mut s, name, value, &cx).unwrap();
             assert_eq!(s.css(name).as_deref(), Some(want), "{name}");
         }
+        // The image may come later than the rest of the background.
+        let mut s = Style::default();
+        for (name, value) in [("background", "none no-repeat center"), ("background-image", "url(a.png)")] {
+            style::apply(&mut s, name, value, &cx).unwrap();
+        }
+        assert_eq!((s.css("background-repeat"), s.css("background-position")), (Some("no-repeat".into()), Some("50% 50%".into())));
         assert_eq!((number(1.0 / 3.0), number(1234.5678), number(-0.1)), ("0.333333".into(), "1234.57".into(), "-0.1".into()));
     }
 }
