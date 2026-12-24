@@ -237,7 +237,7 @@ impl Vm {
             tz: None,
             locale: "en-US".into(),
             gen_out: GenOut::Done,
-            kept: Vec::new(),
+            kept: Default::default(),
             pinned: Vec::new(),
             clean_protos: 0,
             gc_stress: false,

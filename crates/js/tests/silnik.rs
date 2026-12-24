@@ -222,6 +222,27 @@ fn uchwyty_i_pamiec() {
     assert!(many.envs <= one.envs + 16, "{one:?} {many:?}");
 }
 
+/// Objects read from a `WeakRef` live until the end of the job, but reading them again must cost nothing.
+#[test]
+fn reading_a_weak_reference_again_takes_no_memory() {
+    let mut vm = Vm::new();
+    vm.set_memory_limit(24 << 20);
+    let v = vm.eval("const r = new WeakRef({ n: 1 }), all = []; let s = 0; for (let i = 0; i < 3e6; i++) { s += r.deref().n; if (i % 8 === 0) all[i % 5000] = [i]; } s", "t.js").ok().expect("the limit of memory");
+    assert_eq!(v.as_num(), Some(3e6));
+    assert!(vm.stats().bytes < 16 << 20, "{} bytes", vm.stats().bytes);
+}
+
+/// The limit of memory counts what is alive, and not the garbage waiting for the collector.
+#[test]
+fn garbage_does_not_reach_the_limit_of_memory() {
+    let mut vm = Vm::new();
+    // An array counts twice in the estimate, by its contents and by its capacity.
+    vm.set_memory_limit(64 << 20);
+    let v = vm.eval("const held = new Array(3e6).fill(1.5); let n = 0; for (let i = 0; i < 200; i++) n += new Array(1e5).fill(i).length; n + held.length", "t.js");
+    assert_eq!(v.ok().expect("the limit of memory").as_num(), Some(23e6));
+    assert!(vm.eval("const more = []; while (true) more.push([1, 2, 3]);", "t.js").is_err());
+}
+
 /// Weak collections lose entries at the very end of a collection, which must not cost them their own mark.
 #[test]
 fn weak_collections_survive_their_dead_entries() {

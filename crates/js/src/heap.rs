@@ -1324,7 +1324,11 @@ impl Marker {
         h.chars.iter().filter(|&&c| c != NONE).for_each(|&c| self.str(c));
         std::mem::take(&mut self.late).into_iter().for_each(|v| self.value(v));
         std::mem::take(&mut self.late_shapes).into_iter().for_each(|s| self.shape(s, h));
+        // The stack is work, but it takes no memory of the heap.
+        let before = self.bytes;
         roots(self, h);
+        self.repeated += self.bytes - before;
+        self.bytes = before;
         loop {
             if !self.drain(h, limit) {
                 return false;

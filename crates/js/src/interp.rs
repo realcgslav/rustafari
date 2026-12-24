@@ -242,7 +242,7 @@ pub struct Vm {
     /// What the generator resumed last gave.
     pub(crate) gen_out: GenOut,
     /// Read with `WeakRef.deref()`: they live until the end of the job.
-    pub(crate) kept: Vec<Value>,
+    pub(crate) kept: FxMap<Value, ()>,
     /// Symbols of the keys of hidden fields of the host.
     pub(crate) pinned: Vec<(Box<str>, PropKey, crate::Handle)>,
     /// The `proto_epoch` at which the prototypes of arrays had no indices.
@@ -753,6 +753,10 @@ impl Vm {
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
         self.heap.fuel = if self.gc_stress { self.stress_gap() } else { FUEL };
         self.collect_if_due();
+        if self.heap.live_bytes + self.heap.debt > self.heap.limit {
+            // Before the script is stopped for its memory, it is known how much of that is garbage.
+            self.collect_garbage();
+        }
         self.check_limits()
     }
     /// The rest of a safepoint: time, memory and interruption.
@@ -834,7 +838,7 @@ impl Vm {
             }
             handles.borrow().vals.iter().for_each(|v| m.value(v.0));
             rejections.iter().for_each(|&o| m.obj(o));
-            m.values(kept);
+            kept.keys().for_each(|&v| m.value(v));
             for (s, &y) in symbols.iter() {
                 m.str(s.0);
                 m.str(y);
