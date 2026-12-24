@@ -105,6 +105,25 @@ fn cell_base(b: &Box, h: f32, cut: bool) -> f32 {
     b.baseline.unwrap_or(if cut { 0.0 } else { h - b.border.bottom - b.padding.bottom })
 }
 
+/// Rozdziela wolne miejsce między wiersze: najpierw do wysokości podanych w procentach, potem wierszom o wysokości z treści,
+/// a tym z podaną wysokością dopiero, gdy innych nie ma.
+fn stretch_rows(heights: &mut [f32], given: &[(bool, f32)], mut extra: f32, whole: f32) {
+    let missing: Vec<f32> = heights.iter().zip(given).map(|(h, g)| (g.1 * whole - h).max(0.0)).collect();
+    let sum: f32 = missing.iter().sum();
+    if sum > 0.0 {
+        let part = (extra / sum).min(1.0);
+        heights.iter_mut().zip(&missing).for_each(|(h, m)| *h += m * part);
+        extra -= sum * part;
+    }
+    let loose: Vec<bool> = heights.iter().zip(given).map(|(h, g)| *h > 0.0 && *g == (false, 0.0)).collect();
+    let all = !loose.contains(&true);
+    let sum: f32 = heights.iter().zip(&loose).filter(|h| all || *h.1).map(|h| h.0).sum();
+    let n = heights.len() as f32;
+    for (h, _) in heights.iter_mut().zip(&loose).filter(|h| all || *h.1) {
+        *h += extra * if sum > 0.0 { *h / sum } else { 1.0 / n };
+    }
+}
+
 impl Layout<'_> {
     fn table_grid(&mut self, id: Id) -> Grid {
         let s = self.tree.boxes[id].style.clone();
@@ -492,9 +511,15 @@ impl Layout<'_> {
         let gaps = 2.0 * g.edge.1 + g.gap.1 * (g.rows.len() - 1) as f32;
         let total: f32 = heights.iter().sum::<f32>() + gaps;
         if let Some(extra) = height.map(|h| h - total).filter(|e| *e > 0.0) {
-            let n = heights.len() as f32;
-            let sum: f32 = heights.iter().sum();
-            heights.iter_mut().for_each(|h| *h += extra * if sum > 0.0 { *h / sum } else { 1.0 / n });
+            // Wysokość wiersza: podana w pikselach, w procentach albo wynikająca z treści.
+            let mut given = vec![(false, 0.0f32); heights.len()];
+            let single = g.cells.iter().filter(|c| c.rows == 1).map(|c| (c.row, c.id));
+            for (row, id) in g.rows.iter().enumerate().map(|(i, r)| (i, r.0)).chain(single) {
+                if let Size::Len(l) = &self.tree.boxes[id].style.height {
+                    if l.has_percent() { given[row].1 = given[row].1.max(l.resolve(1.0)) } else { given[row].0 = true }
+                }
+            }
+            stretch_rows(&mut heights, &given, extra, total + extra - gaps);
         }
         heights.iter_mut().zip(&shut).filter(|r| *r.1).for_each(|r| *r.0 = 0.0);
         let row_w = widths.iter().sum::<f32>() + g.gap.0 * gone.iter().filter(|g| !**g).count().saturating_sub(1) as f32;
