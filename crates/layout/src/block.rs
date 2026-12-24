@@ -1,6 +1,7 @@
 //! Układ blokowy, elementy pływające, pozycjonowanie i wymiary wspólne dla wszystkich rodzajów układu.
 
 use crate::{
+    flex::distribute,
     inline::{Frag, Pieces, spec},
     tree::{Edges, Id, Kind, Tree, Widget, date_pattern},
 };
@@ -136,6 +137,11 @@ impl Strut {
 
 pub fn auto_margins(s: &Style) -> [bool; 4] {
     [&s.margin_top, &s.margin_right, &s.margin_bottom, &s.margin_left].map(|m| *m == Size::Auto)
+}
+
+/// O ile `align-content` przesuwa treść bloku lub komórki, gdy zostaje `free` pikseli.
+pub(crate) fn align_block(align: Align, free: f32) -> f32 {
+    distribute(if align == Align::FlowEnd { Align::End } else { align }, free, 1).0
 }
 
 impl Layout<'_> {
@@ -416,6 +422,7 @@ impl Layout<'_> {
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
             || matches!(b.widget, Widget::Fieldset | Widget::Legend)
+            || s.align_content != Align::Normal
             || s.rare.contain & (contain::LAYOUT | contain::PAINT) != 0
             || s.rare.column_span_all
             || self.is_columns(id)
@@ -503,6 +510,14 @@ impl Layout<'_> {
         let h = h.unwrap_or_else(|| if cell { auto } else { self.clamp_height(id, auto, base_h) });
         self.tree.boxes[id].h = h;
         self.center_control(id, content);
+        let align = self.tree.boxes[id].style.align_content;
+        if align != Align::Normal && matches!(kind, Kind::Lines | Kind::Block) && !self.is_columns(id) {
+            let dy = align_block(align, h - extra_v - content);
+            self.shift_lines(id, 0.0, dy);
+            if kind == Kind::Block {
+                self.tree.boxes[id].children.clone().into_iter().for_each(|c| self.tree.boxes[c].y += dy);
+            }
+        }
         self.tree.boxes[id].baseline = self.find_baseline(id);
     }
 

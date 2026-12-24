@@ -517,6 +517,19 @@ fn finish(s: &mut Style) {
     if s.float == Float::None && s.position == Position::Static && s.display == Display::None {
         s.clear = Clear::None;
     }
+    let holds = s.rare.contain | s.rare.content_visibility;
+    if holds != 0 {
+        // `contain` nie dotyczy pudełek wewnątrz wiersza ani części tabeli, a rozmiaru nie odcina też tabela.
+        const SIZES: u8 = contain::SIZE | contain::INLINE_SIZE | contain::SKIP;
+        let holds = match s.display {
+            Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup | Display::Contents => 0,
+            Display::Table | Display::InlineTable | Display::Cell => holds & !SIZES,
+            _ => holds,
+        };
+        if holds != s.rare.contain {
+            Rc::make_mut(&mut s.rare).contain = holds;
+        }
+    }
     // `visible` w jednej osi nie może sąsiadować z przewijaniem w drugiej.
     let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
     if scrolls(s.overflow_x) != scrolls(s.overflow_y) {

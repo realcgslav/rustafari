@@ -3,7 +3,7 @@
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
-    style::{BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
+    style::{BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace, contain},
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
@@ -448,7 +448,7 @@ impl Builder<'_> {
             return;
         }
         let marker = (style.display == Display::ListItem).then(|| self.marker(&style)).flatten();
-        let mut children = self.children_of(n, &style);
+        let mut children = if style.rare.contain & contain::SKIP != 0 { Vec::new() } else { self.children_of(n, &style) };
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
         }

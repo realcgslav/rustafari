@@ -248,6 +248,8 @@ pub mod contain {
     pub const INLINE_SIZE: u8 = 2;
     pub const LAYOUT: u8 = 4;
     pub const PAINT: u8 = 8;
+    /// Treść pominięta przez `content-visibility: hidden`.
+    pub const SKIP: u8 = 16;
 }
 
 pub type Vars = Rc<Layer>;
@@ -562,6 +564,8 @@ properties! { Rare, RARE
         decoration_clone: bool = false, "box-decoration-break";
         /// Maska z modułu `contain`.
         contain: u8 = 0, "contain";
+        /// Składniki `contain`, które wynikają z `content-visibility`.
+        content_visibility: u8 = 0, "content-visibility";
     }
     extra {}
 }
@@ -1303,6 +1307,10 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "break-inside" => set!(break_inside = kw!(Break, c).filter(|b| matches!(b, Break::Auto | Break::Avoid | Break::AvoidPage | Break::AvoidColumn))),
         "box-decoration-break" => set!(decoration_clone = c.one_of(&[("slice", false), ("clone", true)])),
         "contain" => set!(contain = containment(c)),
+        "content-visibility" => {
+            const HOLD: u8 = contain::LAYOUT | contain::PAINT;
+            set!(content_visibility = c.one_of(&[("visible", 0), ("auto", HOLD), ("hidden", HOLD | contain::SIZE | contain::SKIP)]))
+        }
         _ => return None,
     }
     Some(())

@@ -773,7 +773,15 @@ impl Layout<'_> {
             }
             let p = self.probe(c);
             let between = join(last, p.before);
-            let (mut at, broke) = if forces(between) && !first {
+            let mut gap = gap;
+            if pushed && !(forces(between) && !first) {
+                let at = self.below_floats(At { y: cur.y + gap, ..cur }, oy + cy);
+                if at.port != cur.port {
+                    self.flows.cx.best = None;
+                }
+                (cur, gap) = (at, 0.0);
+            }
+            let (at, _) = if forces(between) && !first {
                 self.flows.cx.best = None;
                 let mut at = self.next_port(cur)?;
                 let own = &self.tree.boxes[id];
@@ -795,9 +803,6 @@ impl Layout<'_> {
                     self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want), appeal)?
                 }
             };
-            if pushed && !broke {
-                at = self.below_floats(at, oy + cy);
-            }
             cur = self.place(c, at, x + cx, corner, oy + cy)?;
             (orig, first, last) = (cy + ch, false, p.after);
             margin = self.margin_below(c);
