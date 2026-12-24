@@ -1,11 +1,16 @@
-//! Uruchamia pliki JavaScript: `cargo run --release -p rf-js --example js -- plik.js`.
-//! Daje `console.log`, `print` i `performance.now`; `--stats` dopisuje pamięć,
-//! a samo `--start` mierzy koszt pustego realmu.
+//! Runs JavaScript files: `cargo run --release -p rf-js --example js -- file.js [-- arguments of the script]`.
+//! Gives scripts `console.log`, `performance.now` and the functions of the JavaScriptCore shell that JetStream
+//! needs. `--stats` adds memory, and `--start` alone measures the cost of an empty realm.
 
-use rf_js::{Value, Vm};
+use rf_js::{Args, Handle, JsResult, Value, Vm};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
-/// Pamięć procesu w kB: razem i część prywatna.
+/// Functions given to `setTimeout`, with the time when each is due.
+type Timers = Rc<RefCell<Vec<(f64, Handle)>>>;
+
+/// Memory of the process in kB: all of it and the private part.
 fn memory() -> (i64, i64) {
     let s = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
     let get = |name: &str| -> i64 {
@@ -14,14 +19,14 @@ fn memory() -> (i64, i64) {
     };
     (get("Rss:"), get("Private_"))
 }
-/// `--start`: czas utworzenia realmu i pamięć, jaką zajmuje.
+/// `--start`: how long a realm takes to create and how much memory it takes.
 fn startup() {
     let before = memory();
     let t = Instant::now();
     let first = Vm::new();
     let cold = t.elapsed();
     let after = memory();
-    println!("pierwszy: {cold:?}, prywatnie +{} kB, {:?}", after.1 - before.1, first.stats());
+    println!("first: {cold:?}, private +{} kB, {:?}", after.1 - before.1, first.stats());
     let mut times: Vec<_> = (0..200)
         .map(|_| {
             let t = Instant::now();
@@ -32,16 +37,90 @@ fn startup() {
         })
         .collect();
     times.sort();
-    println!("kolejne: mediana {:?}, najszybszy {:?}", times[100], times[0]);
+    println!("next: median {:?}, fastest {:?}", times[100], times[0]);
     let before = memory();
     let many: Vec<Vm> = (0..100).map(|_| Vm::new()).collect();
-    println!("100 maszyn: {} kB na sztukę", (memory().1 - before.1) / many.len() as i64);
+    println!("100 machines: {} kB each", (memory().1 - before.1) / many.len() as i64);
     let mut vm = Vm::new();
     let before = memory();
     for _ in 0..100 {
         vm.new_realm();
     }
-    println!("100 realmów w jednej maszynie: {} kB na sztukę", (memory().1 - before.1) / 100);
+    println!("100 realms in one machine: {} kB each", (memory().1 - before.1) / 100);
+}
+
+fn read(vm: &mut Vm, a: Args) -> JsResult {
+    let path = vm.to_text(a.at(vm, 0))?;
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return Err(vm.type_error(&format!("{path}: {e}"))),
+    };
+    let binary = a.at(vm, 1);
+    if !binary.is_undefined() && vm.to_text(binary)? == "binary" {
+        return Ok(vm.array_buffer(bytes).into());
+    }
+    Ok(vm.string(&*String::from_utf8_lossy(&bytes)))
+}
+/// Adds to the current realm what the engine itself doesn't have.
+fn install(vm: &mut Vm, start: Instant, timers: &Timers) {
+    let g = vm.global();
+    let console = vm.object();
+    vm.define_value(g, "console", console.into(), true);
+    let print = |vm: &mut Vm, a: Args| -> JsResult<String> {
+        let mut out = Vec::new();
+        for v in a.rest(vm, 0) {
+            out.push(vm.to_text(v)?);
+        }
+        Ok(out.join(" "))
+    };
+    for (o, name) in [(console, "log"), (g, "print")] {
+        vm.define_fn(o, name, 1, move |vm, a| {
+            println!("{}", print(vm, a)?);
+            Ok(Value::UNDEFINED)
+        });
+    }
+    for (o, name) in [(console, "error"), (g, "printErr")] {
+        vm.define_fn(o, name, 1, move |vm, a| {
+            eprintln!("{}", print(vm, a)?);
+            Ok(Value::UNDEFINED)
+        });
+    }
+    let perf = vm.object();
+    vm.define_value(g, "performance", perf.into(), true);
+    vm.define_fn(perf, "now", 0, move |_, _| Ok(Value::num(start.elapsed().as_secs_f64() * 1000.0)));
+    vm.define_fn(g, "read", 1, read);
+    vm.define_fn(g, "readFile", 1, read);
+    vm.define_fn(g, "load", 1, |vm, a| {
+        let path = vm.to_text(a.at(vm, 0))?;
+        let src = read(vm, a)?;
+        let src = vm.to_text(src)?;
+        vm.eval(&src, &path)
+    });
+    vm.define_fn(g, "loadString", 1, |vm, a| {
+        let src = vm.to_text(a.at(vm, 0))?;
+        vm.eval(&src, "loadString")
+    });
+    let own = timers.clone();
+    vm.define_fn(g, "setTimeout", 1, move |vm, a| {
+        let wait = vm.to_number(a.at(vm, 1))?;
+        let due = start.elapsed().as_secs_f64() * 1000.0 + wait.max(0.0);
+        let f = vm.handle(a.at(vm, 0));
+        let mut list = own.borrow_mut();
+        let at = list.partition_point(|t| t.0 <= due);
+        list.insert(at, (due, f));
+        Ok(Value::UNDEFINED)
+    });
+    // Runs a text in a new realm and returns its global object.
+    let timers = timers.clone();
+    vm.define_fn(g, "runString", 1, move |vm, a| {
+        let src = vm.to_text(a.at(vm, 0))?;
+        let r = vm.new_realm();
+        vm.in_realm(r, |vm| {
+            install(vm, start, &timers);
+            vm.eval(&src, "runString")?;
+            Ok(vm.global().into())
+        })
+    });
 }
 
 fn main() {
@@ -51,25 +130,15 @@ fn main() {
     let start = Instant::now();
     let mut vm = Vm::new();
     let ready = start.elapsed();
-    let g = vm.global();
-    let console = vm.object();
-    vm.define_value(g, "console", console.into(), true);
-    for (o, name) in [(console, "log"), (console, "error"), (g, "print")] {
-        vm.define_fn(o, name, 1, |vm, a| {
-            let mut out = Vec::new();
-            for v in a.rest(vm, 0) {
-                out.push(vm.to_text(v)?);
-            }
-            println!("{}", out.join(" "));
-            Ok(Value::UNDEFINED)
-        });
-    }
-    let perf = vm.object();
-    vm.define_value(g, "performance", perf.into(), true);
-    vm.define_fn(perf, "now", 0, move |_, _| Ok(Value::num(start.elapsed().as_secs_f64() * 1000.0)));
+    let timers = Timers::default();
+    install(&mut vm, start, &timers);
+    let own = std::env::args().skip(1).skip_while(|a| a != "--").skip(1);
+    let own = own.map(|a| vm.string(a.as_str())).collect();
+    let (g, own) = (vm.global(), vm.array(own));
+    vm.define_value(g, "arguments", own.into(), true);
     let mut stats = false;
     let mut code = 0;
-    for f in std::env::args().skip(1) {
+    for f in std::env::args().skip(1).take_while(|a| a != "--") {
         if f == "--stats" {
             stats = true;
             continue;
@@ -81,7 +150,12 @@ fn main() {
                 std::process::exit(2);
             }
         };
-        let r = vm.eval(&src, &f).and_then(|_| vm.run_microtasks());
+        let mut r = vm.eval(&src, &f).and_then(|_| vm.run_microtasks());
+        // Nothing else happens in this program, so timers run in their order without waiting for their time.
+        while r.is_ok() && !timers.borrow().is_empty() {
+            let f = timers.borrow_mut().remove(0).1.get(&vm);
+            r = vm.call_function(f, Value::UNDEFINED, &[]).and_then(|_| vm.run_microtasks());
+        }
         let mut errors: Vec<Value> = vm.take_errors().iter().map(|h| h.get(&vm)).collect();
         errors.extend(vm.take_rejections().iter().map(|r| r.1.get(&vm)));
         if let Err(e) = r {

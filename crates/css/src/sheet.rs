@@ -401,6 +401,16 @@ impl Sheet {
         }
     }
 
+    /// Whether the sheet has only rules, layers and `@keyframes`, and doesn't reach into components.
+    pub fn is_plain(&self) -> bool {
+        self.definitions.iter().all(|d| d.kind == Kind::Keyframes) && self.properties.is_empty() && self.imports.is_empty() && !["::part(", "::slotted(", ":host"].iter().any(|s| self.src.contains(s))
+    }
+
+    /// The names of all `@keyframes`.
+    pub fn motions(&self) -> Vec<&str> {
+        self.definitions.iter().filter(|d| d.kind == Kind::Keyframes).map(|d| d.head.of(&self.src).trim().trim_matches(['"', '\''])).collect()
+    }
+
     /// Czy warunki `@media` reguły są spełnione.
     pub fn applies(&self, rule: &Rule, viewport: (f32, f32)) -> bool {
         self.holds(rule.condition, viewport)

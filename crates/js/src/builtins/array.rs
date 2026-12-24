@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::heap::WEC;
+use crate::interp::Callback;
 use crate::props::DENSE_MAX;
 use crate::string::{MAX_LEN, StrBuf};
 use crate::value::StrId;
@@ -14,6 +15,13 @@ pub(crate) fn init(vm: &mut Vm) {
     let c = vm.ctor("Array", 1, construct, p);
     vm.set_intr(I::Array, c);
     vm.species_getter(c);
+    let species = vm.heap.find(vm.heap.objs[c.0].shape, atoms::sym_species).map(|(i, _)| vm.heap.objs[c.0].slots[i as usize]);
+    if let Some(a) = species.and_then(|v| v.as_accessor())
+        && let Kind::Accessor(g, _) = vm.heap.objs[a.0].kind
+        && let Some(g) = g.as_obj()
+    {
+        vm.set_intr(I::ArraySpecies, g);
+    }
     vm.methods(
         c,
         &[
@@ -106,7 +114,7 @@ pub(crate) fn init(vm: &mut Vm) {
                     v.reverse();
                     return Ok(vm.new_array(v).into());
                 }
-                // Gettery strony widzą kolejność od końca.
+                // Getters of the page see the order from the end.
                 copy_with(vm, n, |vm, i| {
                     let k = vm.num_key(n - 1.0 - i);
                     vm.get(o, k)
@@ -170,8 +178,7 @@ fn this_len(vm: &mut Vm, a: Args) -> JsResult<(ObjId, f64)> {
     let o = vm.to_object(a.this)?;
     Ok((o, vm.length_of(o)?))
 }
-/// Zwykła tablica zwarta, gdy prototypy nie mają elementów: wolno działać
-/// wprost na wektorze.
+/// An ordinary dense array, when the prototypes have no elements: working directly on the vector is allowed.
 fn dense(vm: &mut Vm, o: ObjId) -> bool {
     let ob = &vm.heap.objs[o.0];
     matches!(ob.kind, Kind::Array(_))
@@ -185,7 +192,7 @@ fn items(vm: &mut Vm, o: ObjId) -> Option<&mut Vec<Value>> {
         _ => None,
     }
 }
-/// Element zwartej tablicy bez pytania o prototypy.
+/// An element of a dense array without asking the prototypes.
 fn quick(vm: &mut Vm, o: ObjId, i: f64) -> Option<Value> {
     if let Kind::Array(a) = &vm.heap.objs[o.0].kind
         && let Some(&v) = a.get(i as usize)
@@ -203,7 +210,7 @@ fn get(vm: &mut Vm, o: ObjId, i: f64) -> JsResult {
     let k = vm.num_key(i);
     vm.get(o, k)
 }
-/// Element, o ile istnieje (dziury są pomijane).
+/// The element, if it exists (holes are skipped).
 fn get_if(vm: &mut Vm, o: ObjId, i: f64) -> JsResult<Option<Value>> {
     if let Some(v) = quick(vm, o, i) {
         return Ok(Some(v));
@@ -211,7 +218,7 @@ fn get_if(vm: &mut Vm, o: ObjId, i: f64) -> JsResult<Option<Value>> {
     let k = vm.num_key(i);
     if vm.has_property(o, k)? { vm.get(o, k).map(Some) } else { Ok(None) }
 }
-/// Przenosi element albo dziurę z `from` do `to`.
+/// Moves an element or a hole from `from` to `to`.
 fn move_item(vm: &mut Vm, o: ObjId, from: f64, to: f64) -> JsResult<()> {
     let v = get_if(vm, o, from)?;
     let to = vm.num_key(to);
@@ -225,6 +232,9 @@ fn set_len(vm: &mut Vm, o: ObjId, n: f64) -> JsResult<()> {
 }
 fn species_create(vm: &mut Vm, o: ObjId, len: f64) -> JsResult<ObjId> {
     if !vm.is_array(o.into())? {
+        return array_create(vm, len);
+    }
+    if ordinary_species(vm, o) {
         return array_create(vm, len);
     }
     let mut c = vm.get(o, atoms::constructor)?;
@@ -249,6 +259,20 @@ fn species_create(vm: &mut Vm, o: ObjId, len: f64) -> JsResult<ObjId> {
         Some(co) if vm.is_constructor(c) => vm.construct(co, &[Value::num(len)], co),
         _ => Err(vm.type_error("object.constructor[Symbol.species] is not a constructor")),
     }
+}
+/// Whether nobody has touched what decides about the class of a new array: `constructor` and `Symbol.species`.
+fn ordinary_species(vm: &Vm, o: ObjId) -> bool {
+    let r = &vm.realms[vm.realm];
+    let (p, c) = (r.intr[I::ArrayProto as usize], r.intr[I::Array as usize]);
+    if vm.heap.objs[o.0].shape != r.array_shape || !matches!(vm.heap.objs[o.0].kind, Kind::Array(_)) {
+        return false;
+    }
+    let (p, c) = (&vm.heap.objs[p.0], (c, &vm.heap.objs[c.0]));
+    vm.heap.find(p.shape, atoms::constructor).is_some_and(|(i, _)| p.slots[i as usize] == c.0.into())
+        && vm.heap.find(c.1.shape, atoms::sym_species).is_some_and(|(i, _)| {
+            let getter = c.1.slots[i as usize].as_accessor().map(|a| &vm.heap.objs[a.0].kind);
+            matches!(getter, Some(Kind::Accessor(g, _)) if g.as_obj() == Some(vm.intr(I::ArraySpecies)))
+        })
 }
 fn array_create(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
     if len > u32::MAX as f64 {
@@ -290,7 +314,7 @@ fn construct(vm: &mut Vm, a: Args) -> JsResult {
     }
     Ok(o.into())
 }
-/// Nowy obiekt dla `Array.from`/`of`: `this` może być dowolnym konstruktorem.
+/// The new object for `Array.from`/`of`: `this` can be any constructor.
 fn create_from(vm: &mut Vm, c: Value, args: &[Value]) -> JsResult<ObjId> {
     match c.as_obj() {
         Some(co) if vm.is_constructor(c) && co != vm.intr(I::Array) => vm.construct(co, args, co),
@@ -313,7 +337,7 @@ fn from(vm: &mut Vm, a: Args) -> JsResult {
     if let Some(m) = vm.get_method_v(src, atoms::sym_iterator)? {
         let o = create_from(vm, a.this, &[])?;
         let plain = dense(vm, o);
-        // Tablice przechodzimy bez tworzenia iteratora.
+        // Arrays are walked without creating an iterator.
         let mut it = if m == Value::obj(vm.intr(I::ArrayValues)) { vm.iter_open(src)? } else { vm.iter_from(src, m)? };
         let mut i = 0u32;
         while let Some(mut v) = vm.iter_next(&mut it)? {
@@ -354,8 +378,8 @@ fn from(vm: &mut Vm, a: Args) -> JsResult {
     Ok(o.into())
 }
 
-/// `Array.fromAsync` co chwilę czeka na wartości, więc najprościej zapisać ją
-/// jako funkcję asynchroniczną w JS. Kompiluje się przy pierwszym użyciu.
+/// `Array.fromAsync` waits for values every now and then, so the simplest way is to write it as an async function in
+/// JS. It is compiled at first use.
 const FROM_ASYNC: &str = "'use strict'; (fail, isCtor, define, wrap, asyncIt, syncIt) => async (C, items, mapfn, thisArg) => {
     const mapping = mapfn !== undefined;
     if (mapping && typeof mapfn !== 'function') fail(mapfn);
@@ -391,8 +415,7 @@ fn from_async(vm: &mut Vm, a: Args) -> JsResult {
         let helpers: [NativeFn; 4] = [
             |vm, a| Err(vm.not_callable(a.at(vm, 0), false)),
             |vm, a| Ok(vm.is_constructor(a.at(vm, 0)).into()),
-            // (obiekt) długość; (null, n) nowa tablica; (undefined, x) ToObject;
-            // (obiekt, i, x) zapis elementu.
+            // (object) length; (null, n) a new array; (undefined, x) ToObject; (object, i, x) writing an element.
             |vm, a| {
                 let (t, x) = (a.at(vm, 0), a.at(vm, 1));
                 let Some(o) = t.as_obj() else {
@@ -409,8 +432,8 @@ fn from_async(vm: &mut Vm, a: Args) -> JsResult {
                 vm.create_data_or_throw(o, k, a.at(vm, 2))?;
                 Ok(Value::UNDEFINED)
             },
-            // (funkcja, this) związanie; (obiekt, ma, ms) obiekt iterowalny z
-            // metodą odczytaną wcześniej, bo wolno o nią zapytać tylko raz.
+            // (function, this) binding; (object, ma, ms) an iterable object with a method read earlier, because it can
+            // be asked for only once.
             |vm, a| {
                 let (x, y) = (a.at(vm, 0), a.at(vm, 1));
                 let bound = |vm: &mut Vm, f: Value, this: Value| -> Value {
@@ -440,9 +463,9 @@ fn from_async(vm: &mut Vm, a: Args) -> JsResult {
         }
         args.extend([atoms::sym_async_iterator.sym(), atoms::sym_iterator.sym()]);
         f = vm.call(make, Value::UNDEFINED, &args)?;
-        // Gotowa funkcja zostaje przy metodzie na następne wywołania.
+        // The finished function stays with the method for later calls.
         if let Kind::Native(n) = vm.heap.objs[a.callee.0].kind {
-            vm.heap.objs[a.callee.0].kind = Kind::NativeWith(Box::new(NativeWith { n, data: vec![f] }));
+            vm.heap.objs[a.callee.0].kind = Kind::NativeWith(Box::new(NativeWith { n, data: vec![f].into() }));
         }
     }
     let args = [a.this, a.at(vm, 0), a.at(vm, 1), a.at(vm, 2)];
@@ -545,11 +568,12 @@ fn find(vm: &mut Vm, a: Args, last: bool, index: bool) -> JsResult {
     let (o, n) = this_len(vm, a)?;
     let (f, this) = (a.at(vm, 0), a.at(vm, 1));
     vm.need_callable(f)?;
+    let mut f = Callback::new(f, this);
     let mut i = 0.0;
     while i < n {
         let k = if last { n - 1.0 - i } else { i };
         let v = get(vm, o, k)?;
-        let r = vm.call(f, this, &[v, Value::num(k), o.into()])?;
+        let r = vm.call_back(&mut f, [v, Value::num(k), o.into()])?;
         if vm.truthy(r) {
             return Ok(if index { Value::num(k) } else { v });
         }
@@ -558,7 +582,7 @@ fn find(vm: &mut Vm, a: Args, last: bool, index: bool) -> JsResult {
     }
     Ok(if index { Value::int(-1) } else { Value::UNDEFINED })
 }
-/// Co zrobić z elementem i wynikiem wywołania; `Some` kończy pętlę.
+/// What to do with the element and the result of the call; `Some` ends the loop.
 type Then<'a> = &'a mut dyn FnMut(&mut Vm, f64, Value, Value) -> JsResult<Option<Value>>;
 
 fn each(
@@ -569,20 +593,21 @@ fn each(
     let (o, n) = this_len(vm, a)?;
     each_of(vm, a, o, n, &mut then)
 }
-/// Wywołuje funkcję dla kolejnych istniejących elementów.
+/// Calls the function for each existing element.
 fn each_of(vm: &mut Vm, a: Args, o: ObjId, n: f64, then: Then) -> JsResult<Option<Value>> {
     let (f, this) = (a.at(vm, 0), a.at(vm, 1));
     vm.need_callable(f)?;
+    let mut f = Callback::new(f, this);
     let mut i = 0.0;
     while i < n {
         let mark = vm.heap.temp.len();
         if let Some(v) = get_if(vm, o, i)? {
-            let r = vm.call(f, this, &[v, Value::num(i), o.into()])?;
+            let r = vm.call_back(&mut f, [v, Value::num(i), o.into()])?;
             if let Some(out) = then(vm, i, v, r)? {
                 return Ok(Some(out));
             }
         }
-        // Wartości z tego obiegu są już w wyniku albo niepotrzebne.
+        // Values of this turn are already in the result or not needed.
         vm.heap.temp.truncate(mark);
         i += 1.0;
         vm.tick()?;
@@ -596,8 +621,12 @@ fn filter(vm: &mut Vm, a: Args) -> JsResult {
     let mut k = 0.0;
     each_of(vm, a, o, n, &mut |vm, _, v, r| {
         if vm.truthy(r) {
-            let key = vm.num_key(k);
-            vm.create_data_or_throw(out, key, v)?;
+            if dense(vm, out) && items(vm, out).is_some_and(|x| x.len() == k as usize) {
+                vm.heap.array_push(out, v);
+            } else {
+                let key = vm.num_key(k);
+                vm.create_data_or_throw(out, key, v)?;
+            }
             k += 1.0;
         }
         Ok(None)
@@ -654,6 +683,19 @@ fn flatten(
     }
     Ok(())
 }
+/// The next place from `i` in an ordinary array that may hold `x`: skips elements surely different from it.
+fn skip_different(vm: &Vm, o: ObjId, i: f64, x: Value) -> f64 {
+    let Kind::Array(a) = &vm.heap.objs[o.0].kind else { return i };
+    let Some(rest) = a.get(i as usize..) else { return i };
+    let may_be = |v: &Value| match (v.as_num(), x.as_num()) {
+        (Some(v), Some(x)) => !(v < x || v > x),
+        _ => match (v.as_str(), x.as_str()) {
+            (Some(v), Some(x)) => vm.heap.same_str_quick(v, x) != Some(false),
+            _ => *v == x || v.is_empty() || v.as_big().is_some(),
+        },
+    };
+    i + rest.iter().position(may_be).unwrap_or(rest.len()) as f64
+}
 fn includes(vm: &mut Vm, a: Args) -> JsResult {
     let (o, n) = this_len(vm, a)?;
     if n == 0.0 {
@@ -661,7 +703,11 @@ fn includes(vm: &mut Vm, a: Args) -> JsResult {
     }
     let x = a.at(vm, 0);
     let mut i = vm.relative(a.at(vm, 1), n, 0.0)?;
-    while i < n {
+    loop {
+        i = skip_different(vm, o, i, x);
+        if i >= n {
+            break;
+        }
         let v = get(vm, o, i)?;
         if vm.same_value_zero(v, x) {
             return Ok(Value::TRUE);
@@ -678,7 +724,11 @@ fn index_of(vm: &mut Vm, a: Args) -> JsResult {
     }
     let x = a.at(vm, 0);
     let mut i = vm.relative(a.at(vm, 1), n, 0.0)?;
-    while i < n {
+    loop {
+        i = skip_different(vm, o, i, x);
+        if i >= n {
+            break;
+        }
         if let Some(v) = get_if(vm, o, i)?
             && vm.strict_eq(v, x)
         {
@@ -855,7 +905,7 @@ fn slice(vm: &mut Vm, a: Args) -> JsResult {
     set_len(vm, out, count)?;
     Ok(out.into())
 }
-/// Początek i liczba usuwanych elementów dla `splice` i `toSpliced`.
+/// The start and the number of removed elements for `splice` and `toSpliced`.
 fn splice_range(vm: &mut Vm, a: Args, n: f64) -> JsResult<(f64, f64)> {
     let from = vm.relative(a.at(vm, 0), n, 0.0)?;
     let del = match a.len() {
@@ -904,7 +954,7 @@ fn splice(vm: &mut Vm, a: Args) -> JsResult {
         let count = n - del - from;
         let mut i = 0.0;
         while i < count {
-            // Przy wstawianiu przesuwamy od końca, żeby nie nadpisać źródła.
+            // When inserting we move from the end, so as not to overwrite the source.
             let k = from + if add > del { count - 1.0 - i } else { i };
             move_item(vm, o, k + del, k + add)?;
             i += 1.0;
@@ -939,7 +989,7 @@ fn copy_of(vm: &mut Vm, o: ObjId, n: f64) -> JsResult<Vec<Value>> {
     }
     Ok(out)
 }
-/// Nowa tablica z elementami podanymi przez `f`.
+/// A new array with elements given by `f`.
 fn copy_with(vm: &mut Vm, n: f64, mut f: impl FnMut(&mut Vm, f64) -> JsResult) -> JsResult {
     let out = array_create(vm, n)?;
     vm.root(out.into());
@@ -988,13 +1038,14 @@ fn reduce(vm: &mut Vm, a: Args, right: bool) -> JsResult {
     let (o, n) = this_len(vm, a)?;
     let f = a.at(vm, 0);
     vm.need_callable(f)?;
+    let mut f = Callback::new(f, Value::UNDEFINED);
     let mut acc = (a.len() > 1).then(|| a.at(vm, 1));
     let mut i = 0.0;
     while i < n {
         let k = if right { n - 1.0 - i } else { i };
         if let Some(v) = get_if(vm, o, k)? {
             acc = Some(match acc {
-                Some(x) => vm.call(f, Value::UNDEFINED, &[x, v, Value::num(k), o.into()])?,
+                Some(x) => vm.call_back(&mut f, [x, v, Value::num(k), o.into()])?,
                 None => v,
             });
         }
@@ -1004,7 +1055,7 @@ fn reduce(vm: &mut Vm, a: Args, right: bool) -> JsResult {
     acc.ok_or_else(|| vm.type_error("Reduce of empty array with no initial value"))
 }
 pub(crate) fn join(vm: &mut Vm, o: ObjId, n: f64, sep: StrId, locale: Option<[Value; 2]>) -> JsResult {
-    // Tablica zawierająca samą siebie daje w tym miejscu pusty napis.
+    // An array that contains itself gives an empty string in that place.
     if vm.join_stack.contains(&o) {
         return Ok(Value::str(atoms::empty.str()));
     }
@@ -1095,7 +1146,7 @@ fn sort(vm: &mut Vm, a: Args) -> JsResult {
     }
     Ok(o.into())
 }
-/// Stabilne sortowanie; undefined idzie na koniec bez porównywania.
+/// A stable sort; undefined goes to the end without comparing.
 fn sort_values(vm: &mut Vm, v: &mut Vec<Value>, cmp: Value) -> JsResult<()> {
     let total = v.len();
     v.retain(|x| !x.is_undefined());
@@ -1114,14 +1165,14 @@ fn sort_values(vm: &mut Vm, v: &mut Vec<Value>, cmp: Value) -> JsResult<()> {
     v.resize(total, Value::UNDEFINED);
     Ok(())
 }
-/// Sortowanie przez scalanie: funkcja strony może rzucić wyjątek albo być
-/// niespójna, a wynik i tak zawiera te same elementy.
+/// Merge sort: a function of the page can throw or be inconsistent, and the result still has the same elements.
 pub(crate) fn merge_sort(vm: &mut Vm, mut v: Vec<Value>, f: Value) -> JsResult<Vec<Value>> {
     const RUN: usize = 8;
     let mark = vm.heap.temp.len();
-    let greater = |vm: &mut Vm, x: Value, y: Value| -> JsResult<bool> {
-        let r = vm.call(f, Value::UNDEFINED, &[x, y])?;
-        let r = vm.to_number(r)?;
+    let mut f = Callback::new(f, Value::UNDEFINED);
+    let mut greater = |vm: &mut Vm, x: Value, y: Value| -> JsResult<bool> {
+        let r = vm.call_back(&mut f, [x, y])?;
+        let r = if let Some(x) = r.as_num() { x } else { vm.to_number(r)? };
         vm.heap.temp.truncate(mark);
         vm.tick()?;
         Ok(r.partial_cmp(&0.0) == Some(Ordering::Greater))
@@ -1144,7 +1195,7 @@ pub(crate) fn merge_sort(vm: &mut Vm, mut v: Vec<Value>, f: Value) -> JsResult<V
         out.clear();
         for s in (0..n).step_by(2 * w) {
             let (mid, end) = ((s + w).min(n), (s + 2 * w).min(n));
-            // Serie już ułożone przepisujemy bez porównywania każdego elementu.
+            // Runs already in order are copied without comparing every element.
             if mid == end || !greater(vm, v[mid - 1], v[mid])? {
                 out.extend_from_slice(&v[s..end]);
                 continue;

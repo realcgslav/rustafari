@@ -1,8 +1,7 @@
-//! Maszyna wirtualna: ramki, wywołania i pętla interpretera.
+//! The virtual machine: frames, calls and the loop of the interpreter.
 //!
-//! Wywołanie funkcji JS z kodu JS nie zagnieżdża wywołań Rusta: rejestry nowej
-//! ramki zaczynają się tam, gdzie wołający położył argumenty. Rekurencja Rusta
-//! powstaje tylko przez funkcje natywne i ma limit adresu stosu.
+//! Calling a JS function from JS code does not nest Rust calls: the registers of the new frame begin where the caller
+//! put the arguments. Rust recursion comes only from native functions and is limited by the address of the stack.
 
 use crate::ast::FnKind;
 use crate::atoms;
@@ -23,24 +22,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// Argumenty wywołania funkcji natywnej. Same wartości leżą na stosie maszyny.
+/// Arguments of a call of a native function. The values themselves lie on the stack of the machine.
 #[derive(Clone, Copy)]
 pub struct Args {
     pub callee: ObjId,
     pub this: Value,
-    /// Funkcja, na której użyto `new`, albo undefined przy zwykłym wywołaniu.
+    /// The function that `new` was used on, or undefined for an ordinary call.
     pub new_target: Value,
     base: usize,
     argc: usize,
 }
 
 impl Args {
-    /// Te same argumenty dla innego obiektu.
+    /// The same arguments for another object.
     pub fn with_this(self, this: Value) -> Args {
         Args { this, ..self }
     }
 
-    /// Argument o numerze `i` albo undefined.
+    /// The argument number `i` or undefined.
     #[inline]
     pub fn at(&self, vm: &Vm, i: usize) -> Value {
         if i < self.argc { vm.stack[self.base + i] } else { Value::UNDEFINED }
@@ -51,7 +50,7 @@ impl Args {
     pub fn is_empty(&self) -> bool {
         self.argc == 0
     }
-    /// Kopia argumentów od `from`.
+    /// A copy of the arguments from `from`.
     pub fn rest(&self, vm: &Vm, from: usize) -> Vec<Value> {
         (from..self.argc).map(|i| self.at(vm, i)).collect()
     }
@@ -60,7 +59,7 @@ impl Args {
     }
 }
 
-/// Wynik ramki wraca do Rusta, a nie do kodu JS.
+/// The result of the frame goes back to Rust, not to JS code.
 pub(crate) const F_ENTRY: u8 = 1;
 pub(crate) const F_CTOR: u8 = 2;
 
@@ -75,15 +74,34 @@ pub(crate) struct Frame {
     pub dst: R,
     pub flags: u8,
     pub realm: u16,
-    /// Obiekt generatora albo wstrzymanej funkcji asynchronicznej.
+    /// The object of a generator or of a suspended async function.
     pub gen_obj: ObjId,
     pub new_target: Value,
+}
+
+/// A function for `Vm::call_back`, with its `this`.
+pub(crate) struct Callback {
+    f: Value,
+    this: Value,
+    state: Prepared,
+}
+enum Prepared {
+    /// Not called yet.
+    Unknown,
+    Ready { code: Rc<Code>, func: ObjId, env: u32, realm: u16, this: Value },
+    /// Every call has to go the ordinary way.
+    Never,
+}
+impl Callback {
+    pub fn new(f: Value, this: Value) -> Callback {
+        Callback { f, this, state: Prepared::Unknown }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GenOut {
     Yield,
-    /// Gotowy wynik iteratora wewnętrznego z `yield*`.
+    /// A finished result of the inner iterator from `yield*`.
     Raw,
     Done,
 }
@@ -101,21 +119,34 @@ pub(crate) struct Realm {
     pub object_shape: u32,
     pub array_shape: u32,
     pub function_shape: u32,
-    /// Klasa obiektów `{value, done}`.
+    /// The class of objects `{value, done}`.
     pub result_shape: u32,
-    /// Klasa nowych wyrażeń regularnych i pierwotne pola ich prototypu: gdy się
-    /// zgadzają, można pominąć wywołania, które mogłaby podmienić strona.
+    /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
+    /// page could replace can be skipped.
     pub regexp_shape: u32,
     pub regexp_slots: Vec<Value>,
-    /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
+    pub last_match: LastMatch,
+    /// Under this key old `Intl` constructors put the real object; created at the first need.
+    pub intl_symbol: Value,
+    /// The same host once as data and once as a participant of garbage collection.
     pub data: Option<Rc<dyn std::any::Any>>,
     pub host: Option<Rc<dyn crate::object::Embedder>>,
-    /// Czy realm żyje, nawet gdy nikt go nie wskazuje. Realm zamkniętej ramki żyje, póki ktoś trzyma coś z niego.
+    /// Whether the realm lives even when nobody points at it. The realm of a closed frame lives as long as somebody
+    /// holds something from it.
     pub pinned: bool,
 }
 
+/// What `RegExp.$1` and similar old properties tell about the last successful match.
+#[derive(Default)]
+pub(crate) struct LastMatch {
+    pub text: crate::string::JsStr,
+    pub caps: crate::regexp::Caps,
+    /// `RegExp.input`, which scripts can also set.
+    pub input: crate::string::JsStr,
+}
+
 impl Realm {
-    /// Miejsce po realmie, którego już nikt nie używa.
+    /// The place of a realm that nobody uses any more.
     fn dead() -> Realm {
         Realm {
             global: ObjId::NONE,
@@ -128,6 +159,8 @@ impl Realm {
             result_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
+            last_match: LastMatch::default(),
+            intl_symbol: Value::UNDEFINED,
             data: None,
             host: None,
             pinned: false,
@@ -142,6 +175,7 @@ impl Realm {
         self.lex.keys().for_each(|&k| m.key(k));
         self.lex_vals.iter().for_each(|v| m.value(v.value));
         m.values(&self.regexp_slots);
+        m.value(self.intl_symbol);
         for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
             m.shape(s, h);
         }
@@ -162,17 +196,28 @@ pub(crate) struct HandleSlab {
 /// Silnik JavaScript: sterta, realmy i stan wykonania. Zobacz opis w [`crate`].
 pub struct Vm {
     pub(crate) heap: Heap,
+    /// The registers of all frames, with a spare window at the end.
     pub(crate) stack: Vec<Value>,
-    /// Pierwsze wolne miejsce stosu dla wywołań z Rusta.
+    /// The hidden class whose prototypes were last seen to have nothing for `for-in`, with the number of the last
+    /// collection and the epoch of that.
+    pub(crate) bare_protos: (u32, u32, u32),
+    /// Where the methods that iterating an array depends on were found: the number of the last collection, the
+    /// hidden class and the place.
+    pub(crate) iter_places: [Cell<((u32, u32), u32)>; 2],
+    /// Working memory of regular expressions.
+    pub(crate) regex_room: crate::regexp::Room,
+    /// `stack` without the spare window.
+    pub(crate) stack_end: usize,
+    /// The first free place of the stack for calls from Rust.
     pub(crate) top: usize,
     pub(crate) frames: Vec<Frame>,
     pub(crate) cur: Frame,
-    /// Rejestr wołającego na wynik ostatnio zdjętej ramki.
+    /// The register of the caller for the result of the frame taken off last.
     pub(crate) last_dst: R,
     pub(crate) realm: usize,
-    /// Realm kodu, który wywołał bieżącą funkcję natywną.
+    /// The realm of the code that called the current native function.
     pub(crate) caller: usize,
-    /// Wyjątek gospodarza dla wartości, których nie da się skopiować.
+    /// The host's exception for values that can't be copied.
     pub(crate) refuse_clone: Option<fn(&mut Vm) -> Throw>,
     pub(crate) realms: Vec<Realm>,
     pub(crate) jobs: VecDeque<Job>,
@@ -188,19 +233,19 @@ pub struct Vm {
     pub(crate) weak: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) rejections: Vec<ObjId>,
     pub(crate) errors: Vec<crate::Handle>,
-    /// Tablice, które właśnie zamieniamy na napis.
+    /// Arrays that are being turned into strings right now.
     pub(crate) join_stack: Vec<ObjId>,
     pub(crate) symbols: FxMap<StrId, u32>,
     pub(crate) rng: u64,
     pub(crate) tz: Option<Rc<crate::tz::Zone>>,
     pub(crate) locale: String,
-    /// Co oddał ostatnio wznowiony generator.
+    /// What the generator resumed last gave.
     pub(crate) gen_out: GenOut,
-    /// Odczytane przez `WeakRef.deref()`: żyją do końca zadania.
+    /// Read with `WeakRef.deref()`: they live until the end of the job.
     pub(crate) kept: Vec<Value>,
-    /// Symbole kluczy ukrytych pól gospodarza.
+    /// Symbols of the keys of hidden fields of the host.
     pub(crate) pinned: Vec<(Box<str>, PropKey, crate::Handle)>,
-    /// `proto_epoch`, przy którym prototypy tablic nie miały indeksów.
+    /// The `proto_epoch` at which the prototypes of arrays had no indices.
     pub(crate) clean_protos: u32,
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
@@ -210,7 +255,10 @@ pub struct Vm {
 const FUEL: i32 = 5_000;
 pub(crate) const MAX_FRAMES: usize = 9_000;
 const MAX_STACK: usize = 1 << 20;
-/// Znacznik w `Ic::shape`: zmienna leksykalna skryptu.
+/// What a 16-bit register number can reach. The fast loop sees a frame as an array of exactly this many values, so no
+/// register number needs a range check.
+pub(crate) const WINDOW: usize = 1 << 16;
+/// A mark in `Ic::shape`: a lexical variable of a script.
 pub(crate) const LEX: u32 = NONE - 1;
 
 impl Vm {
@@ -230,20 +278,89 @@ impl Vm {
         }
     }
 
-    // ----- wywołania -----
+    /// Replaces the stack with one for `n` values. It starts as zeroed memory straight from the system, and `Value`
+    /// has the layout of `u64`, so mapping one to the other in place uses no memory for the spare window.
+    pub(crate) fn resize_stack(&mut self, n: usize) {
+        let used = self.stack_end.min(n);
+        let new = vec![0u64; n + WINDOW].into_iter().map(Value::from_bits).collect();
+        let old = std::mem::replace(&mut self.stack, new);
+        self.stack[..used].copy_from_slice(&old[..used]);
+        self.stack_end = n;
+    }
 
-    /// Wywołuje funkcję. Wynik jest bezpieczny do końca bieżącej funkcji natywnej.
+    // ----- calls -----
+
+    /// Calls a function. The result is safe until the end of the current native function.
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult {
         let at = self.push_call(f, this, args)?;
         self.invoke(at, args.len(), Value::UNDEFINED)
     }
-    /// Operator `new` z podanym `new.target`.
+    /// Calls a function that native code runs many times, e.g. for every element of an array. A plain script function
+    /// is checked once, and then a call is only a new frame.
+    pub(crate) fn call_back<const N: usize>(&mut self, c: &mut Callback, args: [Value; N]) -> JsResult {
+        if matches!(c.state, Prepared::Unknown) {
+            c.state = self.prepare(c.f, c.this);
+        }
+        let at = self.top;
+        let base = at + 2;
+        let ready = match &c.state {
+            Prepared::Ready { code, .. } => {
+                self.frames.len() < MAX_FRAMES && base + N.max(code.nregs as usize) < self.stack_end
+            }
+            _ => false,
+        };
+        let Prepared::Ready { code, func, env, realm, this } = &c.state else {
+            return self.call(c.f, c.this, &args);
+        };
+        if !ready {
+            return self.call(c.f, c.this, &args);
+        }
+        self.guard()?;
+        self.stack[at] = c.f;
+        self.stack[at + 1] = *this;
+        self.stack[base..base + N].copy_from_slice(&args);
+        let old = self.realm;
+        let frame = Frame {
+            code: code.clone(),
+            func: *func,
+            base,
+            pc: 0,
+            env: *env,
+            envs: 0,
+            dst: 0,
+            flags: F_ENTRY,
+            realm: *realm,
+            gen_obj: ObjId::NONE,
+            new_target: Value::UNDEFINED,
+        };
+        self.open_frame(frame, N);
+        let r = self.interpret();
+        self.top = at;
+        self.realm = old;
+        let (Ok(v) | Err(Throw(v))) = r;
+        self.heap.temp.push(v);
+        r
+    }
+    fn prepare(&mut self, f: Value, this: Value) -> Prepared {
+        let Some(func) = f.as_obj() else { return Prepared::Never };
+        let Kind::Function(c) = &self.heap.objs[func.0].kind else { return Prepared::Never };
+        let (tpl, env, realm) = (c.tpl.clone(), c.env, c.realm);
+        match self.code_of(&tpl) {
+            Ok(code) if code.plain && (code.strict || this.is_object() || this.is_nullish()) => {
+                let own = code.strict || this.is_object();
+                let this = if own { this } else { self.realms[realm as usize].global.into() };
+                Prepared::Ready { code, func, env, realm, this }
+            }
+            _ => Prepared::Never,
+        }
+    }
+    /// The operator `new` with the given `new.target`.
     pub fn construct(&mut self, f: ObjId, args: &[Value], new_target: ObjId) -> JsResult<ObjId> {
         let at = self.push_call(Value::obj(f), Value::EMPTY, args)?;
         let v = self.invoke(at, args.len(), Value::obj(new_target))?;
         v.as_obj().ok_or_else(|| self.type_error("Constructor did not return an object"))
     }
-    fn push_call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult<usize> {
+    pub(crate) fn push_call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult<usize> {
         let at = self.top;
         self.reserve(at + 2 + args.len())?;
         self.stack[at] = f;
@@ -252,11 +369,11 @@ impl Vm {
         Ok(at)
     }
     pub(crate) fn reserve(&mut self, n: usize) -> JsResult<()> {
-        if n > self.stack.len() {
+        if n > self.stack_end {
             if n > MAX_STACK {
                 return Err(self.range_error("Maximum call stack size exceeded"));
             }
-            self.stack.resize((n * 2).clamp(1024, MAX_STACK), Value::UNDEFINED);
+            self.resize_stack((n * 2).clamp(1024, MAX_STACK));
         }
         Ok(())
     }
@@ -266,7 +383,7 @@ impl Vm {
         }
         Ok(())
     }
-    /// Wywołuje to, co leży na stosie od `at`: funkcja, `this`, argumenty.
+    /// Calls what lies on the stack from `at`: the function, `this`, arguments.
     pub(crate) fn invoke(&mut self, at: usize, argc: usize, nt: Value) -> JsResult {
         self.guard()?;
         let (top, realm) = (self.top, self.realm);
@@ -292,7 +409,7 @@ impl Vm {
             _ => return false,
         };
         let base = at + 2;
-        if self.frames.len() >= MAX_FRAMES || base + argc.max(code.nregs as usize) >= self.stack.len() {
+        if self.frames.len() >= MAX_FRAMES || base + argc.max(code.nregs as usize) >= self.stack_end {
             return false;
         }
         let this = self.stack[at + 1];
@@ -307,13 +424,16 @@ impl Vm {
         self.open_frame(Frame { code, func, base, pc: 0, env, envs: 0, dst, flags, realm, gen_obj: ObjId::NONE, new_target }, argc);
         true
     }
-    /// Rozpoczyna wywołanie. `None`: weszliśmy w nową ramkę JS. `Some`: funkcja
-    /// natywna już się wykonała.
-    fn enter(&mut self, at: usize, mut argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
-        let ctor = !nt.is_undefined();
-        if !ctor && self.enter_plain(at, argc, dst, flags) {
+    /// Begins a call. `None`: we entered a new JS frame. `Some`: a native function has already run.
+    pub(crate) fn enter(&mut self, at: usize, argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
+        if nt.is_undefined() && self.enter_plain(at, argc, dst, flags) {
             return Ok(None);
         }
+        self.enter_other(at, argc, nt, dst, flags)
+    }
+    /// The same for what `enter_plain` refused.
+    pub(crate) fn enter_other(&mut self, at: usize, mut argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
+        let ctor = !nt.is_undefined();
         for _ in 0..1000 {
             let f = self.stack[at];
             let Some(fo) = f.as_obj() else { return Err(self.not_callable(f, ctor)) };
@@ -325,7 +445,7 @@ impl Vm {
                     }
                     if !ctor && tpl.is_class {
                         let name = self.key_text(tpl.name);
-                        // Błąd pochodzi z realmu klasy, a nie wywołującego.
+                        // The error comes from the realm of the class, not of the caller.
                         let old = std::mem::replace(&mut self.realm, realm as usize);
                         let e = self.type_error(&format!("Class constructor {name} cannot be invoked without 'new'"));
                         self.realm = old;
@@ -341,8 +461,8 @@ impl Vm {
                         if code.derived {
                             self.stack[at + 1] = Value::EMPTY;
                         } else {
-                            let proto = self.proto_from_ctor(nt, I::ObjectProto)?;
-                            let o = self.heap.new_obj(proto, Kind::Ordinary);
+                            let shape = self.instance_shape(&code, nt)?;
+                            let o = self.heap.new_obj_shaped(shape, Slots::None, Kind::Ordinary);
                             self.stack[at + 1] = Value::obj(o);
                             if !fields.is_none() {
                                 let top = std::mem::replace(&mut self.top, base + argc);
@@ -390,7 +510,7 @@ impl Vm {
                     self.stack[at] = Value::obj(target);
                     self.stack[at + 1] = this;
                     if ctor && nt == f {
-                        // `new.target` funkcji związanej to jej cel.
+                        // `new.target` of a bound function is its target.
                         return self.enter(at, argc, Value::obj(target), dst, flags);
                     }
                 }
@@ -410,15 +530,38 @@ impl Vm {
         }
         Err(self.range_error("Maximum call stack size exceeded"))
     }
-    /// Realm, w którym ma działać funkcja natywna. Metoda węzła z innej ramki potrzebuje dokumentu tej ramki.
+    /// The hidden class of a new instance. The constructor remembers the last one until the next collection.
     #[inline]
-    fn native_realm(&self, n: &Native, at: usize) -> u16 {
+    fn instance_shape(&mut self, code: &Code, nt: Value) -> JsResult<u32> {
+        if let Some(f) = nt.as_obj()
+            && let ob = &self.heap.objs[f.0]
+            && matches!(ob.kind, Kind::Function(_))
+            && let Some((slot, _)) = self.heap.find(ob.shape, atoms::prototype)
+            && let Some(proto) = ob.slots[slot as usize].as_obj()
+        {
+            if let Some((gc, p, shape)) = code.instance.get()
+                && gc == self.heap.gc_count
+                && p == proto
+            {
+                return Ok(shape);
+            }
+            let shape = self.heap.root_shape(proto);
+            code.instance.set(Some((self.heap.gc_count, proto, shape)));
+            return Ok(shape);
+        }
+        let proto = self.proto_from_ctor(nt, I::ObjectProto)?;
+        Ok(self.heap.root_shape(proto))
+    }
+    /// The realm in which a native function should work. A method of a node from another frame needs the document of
+    /// that frame.
+    #[inline]
+    pub(crate) fn native_realm(&self, n: &Native, at: usize) -> u16 {
         if !n.host || self.realms.len() == 1 {
             return n.realm;
         }
         self.stack[at + 1].as_obj().and_then(|o| self.home_realm(o)).map_or(n.realm, |r| r as u16)
     }
-    /// Realm obiektu gospodarza.
+    /// The realm of a host object.
     pub(crate) fn home_realm(&self, o: ObjId) -> Option<usize> {
         match &self.heap.objs[o.0].kind {
             Kind::Foreign(tag, _) => Some((tag >> 8) as usize),
@@ -426,7 +569,7 @@ impl Vm {
             _ => None,
         }
     }
-    fn call_native(
+    pub(crate) fn call_native(
         &mut self,
         f: impl Fn(&mut Vm, Args) -> JsResult,
         realm: u16,
@@ -465,8 +608,8 @@ impl Vm {
         realm: u16,
     ) {
         let np = code.nparams as usize;
-        // Obiekt `arguments` i reszta parametrów powstają, zanim zmienne lokalne
-        // zajmą miejsce nadmiarowych argumentów.
+        // The object `arguments` and the rest parameters are made before local variables take the place of excess
+        // arguments.
         let mut extra = [None, None];
         if code.args_reg.is_some() || code.rest_reg.is_some() {
             if let Some(r) = code.args_reg {
@@ -532,13 +675,13 @@ impl Vm {
         Ok(code)
     }
 
-    // ----- pętla główna -----
+    // ----- the main loop -----
 
-    /// Wykonuje bieżącą ramkę, aż wróci ta, od której zaczęło się wejście z Rusta.
+    /// Runs the current frame until the one returns with which the entry from Rust began.
     pub(crate) fn interpret(&mut self) -> JsResult {
         self.run_from(None)
     }
-    /// Jak `run`, ale zaczyna od rzucenia wyjątku w miejscu wstrzymania.
+    /// Like `run`, but begins with throwing an exception at the place of suspension.
     pub(crate) fn run_from(&mut self, mut pending: Option<Throw>) -> JsResult {
         let mark = self.heap.temp.len();
         loop {
@@ -546,16 +689,18 @@ impl Vm {
                 Some(e) => e,
                 None => {
                     // A short function often finishes without the main loop and its long preparations.
-                    if let Pause::Done(v) = self.sprint(mark) {
-                        return Ok(v);
-                    }
-                    match self.exec(mark) {
+                    let r = match self.sprint(mark) {
+                        Pause::Done(v) => Ok(v),
+                        Pause::Threw(e) => Err(e),
+                        Pause::Stuck | Pause::Moved => self.exec(mark),
+                    };
+                    match r {
                         Ok(v) => return Ok(v),
                         Err(e) => e,
                     }
                 }
             };
-            // Szukamy obsługi wyjątku w kolejnych ramkach.
+            // We look for a handler of the exception in successive frames.
             loop {
                 let pc = self.cur.pc.wrapping_sub(1);
                 let found = if e.0.is_empty() {
@@ -575,7 +720,7 @@ impl Vm {
                 let async_result = if e.0.is_empty() { self.abandon_gen() } else { self.frame_threw(e) };
                 let entry = self.pop_frame();
                 match async_result {
-                    // Funkcja asynchroniczna nie rzuca, tylko odrzuca obietnicę.
+                    // An async function does not throw, it rejects its promise.
                     Some(v) if entry => return Ok(v),
                     Some(v) => {
                         let dst = self.last_dst;
@@ -588,24 +733,21 @@ impl Vm {
             }
         }
     }
-    /// Zdejmuje ramkę; `true`, gdy wynik należy do wołającego z Rusta.
+    /// Takes a frame off; `true` when the result belongs to a caller from Rust.
     pub(crate) fn pop_frame(&mut self) -> bool {
-        let f = match self.frames.pop() {
-            Some(f) => std::mem::replace(&mut self.cur, f),
-            None => std::mem::replace(&mut self.cur, Self::empty_frame()),
-        };
+        let f = self.frames.pop().expect("under every running frame lies the one that was current before");
+        let f = std::mem::replace(&mut self.cur, f);
         self.last_dst = f.dst;
         self.realm = self.cur.realm as usize;
         self.top = self.cur.base + self.cur.code.nregs as usize;
         f.flags & F_ENTRY != 0
     }
-    /// Odstęp między odśmiecaniami próbnymi: gęsto na początku, potem coraz rzadziej,
-    /// żeby długie testy też się kończyły.
+    /// The distance between trial collections: dense at the beginning, then ever sparser, so that long tests also end.
     fn stress_gap(&mut self) -> i32 {
         self.gc_gap += 1;
         5 + (self.gc_gap / 100) as i32
     }
-    /// Punkt bezpieczny: odśmiecanie, limit czasu i przerwanie z zewnątrz.
+    /// A safepoint: garbage collection, the limit of time and interruption from outside.
     #[cold]
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
         self.heap.fuel = if self.gc_stress { self.stress_gap() } else { FUEL };
@@ -613,33 +755,38 @@ impl Vm {
         if h.debt > h.threshold || self.gc_stress {
             self.collect_garbage();
         }
+        self.check_limits()
+    }
+    /// The rest of a safepoint: time, memory and interruption.
+    pub(crate) fn check_limits(&mut self) -> JsResult<()> {
+        self.heap.fuel = self.heap.fuel.max(if self.gc_stress { 5 } else { FUEL });
         let late = self.deadline.is_some_and(|d| Instant::now() >= d);
         if late || self.interrupt.load(Ordering::Relaxed) || self.heap.live_bytes + self.heap.debt > self.heap.limit {
             return Err(Throw(Value::EMPTY));
         }
         Ok(())
     }
-    /// Wywoływane w pętlach funkcji natywnych, żeby dało się je przerwać.
+    /// Called in loops of native functions, so that they can be interrupted.
     #[inline]
     pub(crate) fn tick(&mut self) -> JsResult<()> {
         self.heap.fuel -= 1;
         if self.heap.fuel < 0 { self.safepoint() } else { Ok(()) }
     }
-    /// Odśmiecanie między zadaniami. Krótkie zadanie bez pętli i wywołań nie trafia na żaden punkt bezpieczny,
-    /// więc strona złożona z samych takich zadań nigdy nie oddałaby pamięci.
+    /// Collecting between jobs. A short job without loops and calls meets no safepoint, so a page made only of such
+    /// jobs would never give memory back.
     pub fn collect_if_due(&mut self) {
         if self.heap.debt > self.heap.threshold {
             self.collect_garbage();
         }
     }
-    /// Odśmiecanie na żądanie, np. gdy karta trafia w tło.
+    /// Collection on demand, for example when a tab goes to the background.
     pub fn collect_garbage(&mut self) {
         let Vm {
             heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, kept, ..
         } = self;
         let roots = |m: &mut Marker, h: &Heap| {
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
-            m.values(&stack[..top.min(stack.len())]);
+            m.values(&stack[..top]);
             for f in frames.iter().chain([&*cur]) {
                 f.code.trace(m, h);
                 m.obj(f.func);
@@ -715,9 +862,9 @@ impl Vm {
                 self.jobs.push_back(Job::Call { func: Value::obj(f), args: vec![Value::obj(r)] });
             }
         }
-        if self.stack.len() > 1 << 14 && self.stack.len() > self.top * 8 {
-            self.stack.truncate(self.top.max(1024) * 2);
-            self.stack.shrink_to_fit();
+        // Deep recursion is over, so its pages go back to the system.
+        if self.stack_end > 1 << 14 && self.stack_end > self.top * 8 {
+            self.resize_stack(self.top.max(1024) * 2);
         }
     }
 
@@ -731,7 +878,7 @@ impl Vm {
                     self.stack[base + $i as usize]
                 };
             }
-            // Wejście do funkcji: nowa ramka albo gotowy wynik funkcji natywnej.
+            // Entering a function: a new frame or the finished result of a native function.
             macro_rules! call {
                 ($at:expr, $argc:expr, $nt:expr, $dst:expr) => {{
                     self.heap.temp.truncate(mark);
@@ -745,7 +892,7 @@ impl Vm {
                     }
                 }};
             }
-            // Odczyt właściwości z pamięcią miejsca; getter dostaje zwykłą ramkę.
+            // Reading a property with the memory of the place; a getter gets an ordinary frame.
             macro_rules! get_prop {
                 ($dst:expr, $v:expr, $ic:expr) => {{
                     let x = self.heap.recall($v, $ic);
@@ -774,6 +921,7 @@ impl Vm {
                         base = self.cur.base;
                     }
                     Pause::Done(v) => return Ok(v),
+                    Pause::Threw(e) => return Err(e),
                 }
                 pc = self.cur.pc as usize;
                 let op = code.ops[pc];
@@ -804,12 +952,12 @@ impl Vm {
                     }
                     Op::PushWith { obj } => {
                         let o = self.to_object(r!(obj))?;
-                        self.cur.env = self.heap.new_env(self.cur.env, Box::new([Value::obj(o)]));
+                        self.cur.env = self.heap.new_env(self.cur.env, Slots::One([Value::obj(o)]));
                         self.cur.envs += 1;
                     }
                     Op::PushVarObj => {
                         let o = self.heap.new_obj(ObjId::NONE, Kind::VarObj);
-                        self.cur.env = self.heap.new_env(self.cur.env, Box::new([Value::obj(o)]));
+                        self.cur.env = self.heap.new_env(self.cur.env, Slots::One([Value::obj(o)]));
                         self.cur.envs += 1;
                     }
                     Op::WithHas { dst, depth, k } => {
@@ -977,6 +1125,8 @@ impl Vm {
                     Op::Add { dst, a, b } => r!(dst) = self.add_slow(r!(a), r!(b))?,
                     Op::Sub { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Sub, r!(a), r!(b))?,
                     Op::Mul { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Mul, r!(a), r!(b))?,
+                    Op::MulI { dst, a, i } => r!(dst) = self.arith_slow(crate::ops::Bin::Mul, r!(a), Value::int(i as i32))?,
+                    Op::ModI { dst, a, i } => r!(dst) = self.arith_slow(crate::ops::Bin::Mod, r!(a), Value::int(i as i32))?,
                     Op::AddI { dst, a, i } => r!(dst) = self.add_slow(r!(a), Value::int(i as i32))?,
                     Op::SubI { dst, a, i } => r!(dst) = self.arith_slow(crate::ops::Bin::Sub, r!(a), Value::int(i as i32))?,
                     Op::Div { dst, a, b } => r!(dst) = self.arith_slow(crate::ops::Bin::Div, r!(a), r!(b))?,
@@ -988,16 +1138,36 @@ impl Vm {
                     Op::Shl { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Shl)?,
                     Op::Sar { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Sar)?,
                     Op::Shr { dst, a, b } => r!(dst) = self.bit_op(r!(a), r!(b), crate::ops::Bit::Shr)?,
+                    Op::BitAndI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::And)?,
+                    Op::BitOrI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Or)?,
+                    Op::ShlI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Shl)?,
+                    Op::SarI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Sar)?,
+                    Op::ShrI { dst, a, i } => r!(dst) = self.bit_op(r!(a), Value::int(i as i32), crate::ops::Bit::Shr)?,
                     Op::Cmp { op, dst, a, b } => r!(dst) = Value::bool(self.compare(op, r!(a), r!(b))?),
-                    Op::CmpJump { op, when, a, b } => {
-                        // Następna instrukcja to skok, który wykonujemy od razu.
-                        if self.compare(op, r!(a), r!(b))? == when {
-                            if let Op::Jump { to } = code.ops[pc] {
-                                pc = to as usize;
-                            }
-                        } else {
+                    Op::CmpJump { op, a, .. } | Op::CmpJumpI { op, a, .. } => {
+                        let b = match code.ops[pc - 1] {
+                            Op::CmpJump { b, .. } => r!(b),
+                            Op::CmpJumpI { i, .. } => Value::int(i as i32),
+                            _ => continue,
+                        };
+                        // The next operation is the jump to take.
+                        if !self.compare(op, r!(a), b)? {
                             pc += 1;
                         }
+                    }
+                    Op::New { base: b, .. } if !self.is_constructor(r!(b)) => return Err(self.not_callable(r!(b), true)),
+                    // The fast loop stops at a jump back or a call only when it is time for a safepoint.
+                    Op::Call { .. }
+                    | Op::New { .. }
+                    | Op::Jump { .. }
+                    | Op::JumpIf { .. }
+                    | Op::JumpIfNot { .. }
+                    | Op::JumpNullish { .. }
+                    | Op::JumpNotNullish { .. }
+                    | Op::JumpUndef { .. }
+                    | Op::JumpNotUndef { .. } => {
+                        self.safepoint()?;
+                        pc -= 1;
                     }
                     Op::InstanceOf { dst, a, b } => r!(dst) = Value::bool(self.instance_of(r!(a), r!(b))?),
                     Op::In { dst, a, b } => {
@@ -1015,6 +1185,7 @@ impl Vm {
                     Op::Dec { dst, src } => r!(dst) = self.step(r!(src), -1)?,
                     Op::BitNot { dst, src } => r!(dst) = self.bit_not(r!(src))?,
                     Op::Typeof { dst, src } => r!(dst) = self.type_of(r!(src)).str().into(),
+                    Op::ToText { dst, src } => r!(dst) = Value::str(self.to_str(r!(src))?),
                     Op::Concat { dst, first, n } => {
                         let mut acc = atoms::empty.str();
                         for i in 0..n {
@@ -1028,35 +1199,6 @@ impl Vm {
                         r!(dst) = Value::str(acc);
                     }
 
-                    Op::LoopHead => {
-                        self.heap.temp.truncate(mark);
-                        self.heap.fuel -= 1;
-                        if self.heap.fuel < 0 {
-                            self.safepoint()?;
-                        }
-                    }
-
-                    Op::Call { dst, base: b, argc } => {
-                        let at = base + b as usize;
-                        let mut argc = argc as usize;
-                        // `f.call(x, ...)` bez pośrednictwa funkcji natywnej.
-                        if self.stack[at].as_obj() == Some(self.realms[self.realm].intr[I::FnCall as usize]) {
-                            self.stack[at] = self.stack[at + 1];
-                            if argc > 0 {
-                                self.stack.copy_within(at + 2..at + 2 + argc, at + 1);
-                                argc -= 1;
-                            } else {
-                                self.stack[at + 1] = Value::UNDEFINED;
-                            }
-                        }
-                        call!(at, argc, Value::UNDEFINED, dst);
-                    }
-                    Op::New { dst, base: b, argc } => {
-                        let at = base + b as usize;
-                        let f = self.stack[at];
-                        let nt = self.ctor_target(f)?;
-                        call!(at, argc as usize, nt, dst);
-                    }
                     Op::CallSpread { dst, base: b } => {
                         let at = base + b as usize;
                         let argc = self.unpack_args(at + 2)?;
@@ -1076,7 +1218,7 @@ impl Vm {
                     }
                     Op::SuperCallSpread { dst, base: b } => {
                         let at = base + b as usize;
-                        // Rodzica ustalamy przed argumentami, ale sprawdzamy po nich.
+                        // The parent is settled before the arguments, but checked after them.
                         let argc = self.unpack_args(at + 2)?;
                         let nt = self.super_target(at)?;
                         call!(at, argc, nt, dst);
@@ -1133,18 +1275,14 @@ impl Vm {
                     | Op::ObjLit { .. }
                     | Op::NewArray { .. }
                     | Op::Closure { .. }
-                    | Op::Not { .. }
-                    | Op::Jump { .. }
-                    | Op::JumpIf { .. }
-                    | Op::JumpIfNot { .. }
-                    | Op::JumpNullish { .. }
-                    | Op::JumpNotNullish { .. }
-                    | Op::JumpUndef { .. }
-                    | Op::JumpNotUndef { .. } => unreachable!("handled by `sprint`"),
+                    | Op::ArrayPush { .. }
+                    | Op::Not { .. } => unreachable!("handled by `sprint`"),
                     Op::Return { src } => {
                         let mut v = r!(src);
                         if self.cur.flags & F_CTOR != 0 && !v.is_object() {
                             if code.derived {
+                                // The error belongs to the realm of the caller.
+                                self.realm = self.frames.last().map_or(self.realm, |f| f.realm as usize);
                                 return Err(self.type_error("Derived constructors may only return object or undefined"));
                             }
                             v = self.stack[base - 1];
@@ -1161,11 +1299,6 @@ impl Vm {
                     }
                     Op::Throw { src } => return Err(Throw(r!(src))),
 
-                    Op::ArrayPush { arr, val } => {
-                        if let Some(o) = r!(arr).as_obj() {
-                            self.heap.array_push(o, r!(val));
-                        }
-                    }
                     Op::ArrayHole { arr } => {
                         if let Some(o) = r!(arr).as_obj() {
                             self.heap.array_push(o, Value::EMPTY);
@@ -1183,14 +1316,6 @@ impl Vm {
                         let (t, v) = (r!(obj), r!(val));
                         let ic = &code.ics[ic as usize];
                         if let Some(o) = t.as_obj() {
-                            let c = ic.get();
-                            let ob = &mut self.heap.objs[o.0];
-                            if ob.shape == c.shape && ob.flags & (Obj::IS_PROTO | Obj::LAZY) == 0 {
-                                ob.slots.push(v);
-                                ob.shape = c.next;
-                                self.heap.charge(8);
-                                continue;
-                            }
                             self.define_field_ic(o, v, ic)?;
                         }
                     }
@@ -1291,20 +1416,8 @@ impl Vm {
                     }
                     Op::IterNext { dst, it } => {
                         let at = base + it as usize;
-                        // Najczęstszy przypadek: zwykła tablica.
-                        if self.stack[at + 1].is_empty()
-                            && let (Some(o), Some(i)) = (self.stack[at].as_obj(), self.stack[at + 2].as_int())
-                            && let Kind::Array(a) = &self.heap.objs[o.0].kind
-                            && let Some(&v) = a.get(i as usize)
-                            && !v.is_empty()
-                        {
-                            r!(dst) = v;
-                            self.stack[at + 2] = Value::int(i + 1);
-                            pc += 1;
-                            continue;
-                        }
                         let mut i = Iter { it: self.stack[at], next: self.stack[at + 1], pos: self.stack[at + 2] };
-                        // Gdy `next` rzuci wyjątek, iterator uchodzi za skończony.
+                        // When `next` throws, the iterator counts as ended.
                         self.stack[at] = Value::UNDEFINED;
                         match self.iter_next(&mut i)? {
                             Some(v) => {
@@ -1349,7 +1462,7 @@ impl Vm {
                                 None => Ok(None),
                             });
                             match r {
-                                // Undefined znaczy brak metody, więc jej wynik zmieniamy na null.
+                                // Undefined means that there is no method, so its result is turned into null.
                                 Ok(Some(v)) => r!(dst) = if v.is_undefined() { Value::NULL } else { v },
                                 Ok(None) => {}
                                 Err(e) if !quiet || e.0.is_empty() => return Err(e),
@@ -1393,7 +1506,7 @@ impl Vm {
                         let v = r!(src);
                         self.suspend();
                         let v = self.yielded(v, matches!(op, Op::Yield { .. }))?;
-                        // Wznawia zawsze funkcja natywna, więc wracamy do niej.
+                        // It is always a native function that resumes, so we go back to it.
                         self.pop_frame();
                         return Ok(v);
                     }
@@ -1409,7 +1522,7 @@ impl Vm {
                     Op::Delegate { it, mode, val } => {
                         let at = base + it as usize;
                         if self.stack[at + 1].is_empty() {
-                            // Delegacja woła metody jawnie, więc potrzebuje prawdziwego iteratora.
+                            // Delegation calls methods openly, so it needs a real iterator.
                             if let Some(i) = self.stack[at + 2].as_int() {
                                 let state = IterState::Array { target: self.stack[at], pos: i as f64, kind: 1 };
                                 let p = self.intr(I::ArrayIteratorProto);
@@ -1469,21 +1582,21 @@ impl Vm {
             None => PropKey::NONE,
         }
     }
-    /// Rozkłada tablicę argumentów na stos od `at`.
+    /// Spreads the array of arguments on the stack from `at`.
     fn unpack_args(&mut self, at: usize) -> JsResult<usize> {
         let Some(o) = self.stack[at].as_obj() else { return Ok(0) };
         let Kind::Array(a) = &self.heap.objs[o.0].kind else { return Ok(0) };
         let args: Vec<Value> = a.iter().map(|v| v.or_undefined()).collect();
         self.reserve(at + args.len() + 1)?;
         self.stack[at..at + args.len()].copy_from_slice(&args);
-        // Wartości za rejestrami ramki też muszą przeżyć odśmiecanie.
+        // Values behind the registers of the frame have to survive a collection too.
         self.top = self.top.max(at + args.len());
         Ok(args.len())
     }
     fn ctor_target(&mut self, f: Value) -> JsResult {
         if self.is_constructor(f) { Ok(f) } else { Err(self.not_callable(f, true)) }
     }
-    /// Zamienia aktywną funkcję w `at` na konstruktor rodzica; zwraca new.target.
+    /// Turns the active function in `at` into the constructor of the parent; gives new.target.
     fn super_target(&mut self, at: usize) -> JsResult {
         let nt = self.stack[at + 1];
         let parent = match self.stack[at].as_obj() {
@@ -1499,7 +1612,7 @@ impl Vm {
         Ok(nt)
     }
     fn home_proto(&mut self) -> JsResult<Option<ObjId>> {
-        // Strzałki nie mają własnego obiektu macierzystego, dostają go przy tworzeniu.
+        // Arrows have no home object of their own, they get it when created.
         let home = match &self.heap.objs[self.cur.func.0].kind {
             Kind::Function(c) => c.home,
             _ => ObjId::NONE,
@@ -1515,7 +1628,7 @@ impl Vm {
         }
     }
     pub(crate) fn new_closure(&mut self, tpl: Rc<Template>) -> ObjId {
-        // Strzałka i `eval` widzą `super` funkcji, w której powstały.
+        // An arrow and `eval` see the `super` of the function in which they were made.
         let mut home = ObjId::NONE;
         let func = tpl.func;
         if func.kind == FnKind::Arrow
@@ -1537,7 +1650,7 @@ impl Vm {
                 self.heap.root_shape(p)
             }
         };
-        let o = self.heap.new_obj_shaped(shape, Vec::new(), Kind::Function(c));
+        let o = self.heap.new_obj_shaped(shape, Slots::None, Kind::Function(c));
         self.heap.objs[o.0].flags |= Obj::LAZY;
         o
     }
@@ -1647,7 +1760,7 @@ impl Vm {
         }
         Ok(())
     }
-    /// Zapowiada zmienne skryptu; przy konflikcie nic nie powstaje.
+    /// Announces the variables of a script; on a conflict nothing is created.
     fn declare_globals(&mut self, code: &Code) -> JsResult<()> {
         use crate::ast::DeclKind;
         let g = self.realms[self.realm].global;
@@ -1683,7 +1796,7 @@ impl Vm {
                 return Err(self.type_error(&format!("Cannot declare global '{k}'")));
             }
         }
-        // Zmienne z `eval` można później usunąć.
+        // Variables from `eval` can be deleted later.
         let is_eval = code.is_eval;
         for d in &code.globals {
             if d.kind.is_lexical() {
@@ -1707,7 +1820,7 @@ impl Vm {
         };
         self.define_or_throw(g, key, &d)
     }
-    /// Obiekt na zmienne z `eval` w najbliższej funkcji.
+    /// The object for variables from `eval` in the nearest function.
     fn declare_eval_var(&mut self, key: PropKey) {
         let mut e = self.cur.env;
         while e != NONE {
@@ -1723,7 +1836,7 @@ impl Vm {
             e = env.parent;
         }
     }
-    /// Czy obiekt `with` dostarcza nazwę (z uwzględnieniem `Symbol.unscopables`).
+    /// Whether the object of `with` provides the name (taking `Symbol.unscopables` into account).
     fn with_has(&mut self, v: Value, key: PropKey) -> JsResult<bool> {
         let Some(o) = v.as_obj() else { return Ok(false) };
         if !self.has_property(o, key)? {
@@ -1740,9 +1853,9 @@ impl Vm {
         Ok(true)
     }
 
-    // ----- dostęp do właściwości z pamięcią podręczną -----
+    // ----- access to properties with a cache -----
 
-    /// Wartość z zapamiętanego miejsca (może być akcesorem) albo EMPTY.
+    /// The value from the remembered place (can be an accessor) or EMPTY.
     fn get_prop_ic(&mut self, v: Value, ic: &Cell<Ic>) -> JsResult {
         let key = ic.get().key;
         let start = match v.as_obj() {
@@ -1774,8 +1887,8 @@ impl Vm {
         if self.heap.objs[start.0].flags & Obj::LAZY != 0 && is_fn_prop(key) {
             self.materialize(start);
         }
-        // Tablice typowane przechwytują tylko nazwy będące liczbami (`1`, `-0`,
-        // `Infinity`, `NaN`); żadna z nich nie zaczyna się małą literą.
+        // Typed arrays catch only names that are numbers (`1`, `-0`, `Infinity`, `NaN`); none of them begins with a
+        // small letter.
         let plain_name = |vm: &Vm| {
             matches!(vm.heap.objs[start.0].kind, Kind::Typed(_))
                 && key.as_index().is_none()
@@ -1785,7 +1898,7 @@ impl Vm {
         if self.is_exotic(start) && !typed {
             return self.get_from(start, key, v);
         }
-        // Szukamy sami, żeby zapamiętać miejsce.
+        // We search by ourselves, to remember the place.
         let shape = self.heap.objs[start.0].shape;
         let mut o = start;
         loop {
@@ -1807,7 +1920,7 @@ impl Vm {
                 }
                 return Ok(x);
             }
-            // Własne właściwości spoza klasy, np. długość tablicy.
+            // Own properties outside of the class, such as the length of an array.
             if key == atoms::length
                 && let Some(p) = self.own(o, key)
             {
@@ -1849,7 +1962,7 @@ impl Vm {
         if !self.set_on(o, key, v, t)? {
             return if strict { Err(self.readonly_error(t, key)) } else { Ok(()) };
         }
-        // Dodanie nowego pola: następny taki sam obiekt przejdzie wprost do nowej klasy.
+        // Adding a new field: the next object of the same kind goes straight to the new class.
         let ob = &self.heap.objs[o.0];
         if plain
             && ob.slots.len() == fields + 1
@@ -1881,13 +1994,15 @@ impl Vm {
         }
         Ok(())
     }
-    /// Sprawdza, czy prototypy tablic nie mają indeksów, i zapamiętuje wynik.
+    /// Checks whether the prototypes of arrays have no indices, and remembers the result.
+    #[inline(always)]
     pub(crate) fn protos_clean(&mut self) -> bool {
-        if self.clean_protos == self.heap.proto_epoch {
-            return true;
-        }
+        self.clean_protos == self.heap.proto_epoch || self.look_at_protos()
+    }
+    #[cold]
+    fn look_at_protos(&mut self) -> bool {
         for (r, i) in (0..self.realms.len()).flat_map(|r| [(r, I::ArrayProto), (r, I::ObjectProto)]) {
-            // Zwolniony realm nie ma już swoich obiektów.
+            // A released realm no longer has its objects.
             let Some(&o) = self.realms[r].intr.get(i as usize) else { continue };
             if matches!(&self.heap.objs[o.0].kind, Kind::Array(a) if !a.is_empty())
                 || self.heap.props(o).any(|(_, k, _)| k.as_index().is_some())
@@ -1955,7 +2070,7 @@ impl Vm {
         let shape = self.heap.objs[o.0].shape;
         let found = self.heap.find(shape, key);
         if kind >= 2 {
-            // Getter i setter tej samej nazwy dzielą jedno pole.
+            // A getter and a setter of the same name share one field.
             if let Some((slot, _)) = found
                 && let Some(a) = self.heap.objs[o.0].slots[slot as usize].as_accessor()
                 && let Kind::Accessor(g, s) = &mut self.heap.objs[a.0].kind
@@ -2006,6 +2121,9 @@ impl Vm {
         Ok(Value::obj(o))
     }
     fn for_in_keys(&mut self, o: ObjId) -> JsResult<Vec<PropKey>> {
+        if let Some(props) = self.heap.plain_fields(o) {
+            return Ok(props.iter().map(|p| p.0).collect());
+        }
         let mut keys = self.own_keys(o)?;
         keys.retain(|&k| !self.heap.is_symbol_key(k));
         Ok(keys)
@@ -2027,7 +2145,7 @@ impl Vm {
                 if let Some(s) = &mut st.seen {
                     s.insert(key, ());
                 }
-                // Klucz mógł zniknąć w trakcie pętli.
+                // The key could disappear during the loop.
                 let flags = if shape != NONE && self.heap.objs[obj.0].shape == shape && !self.heap.shapes[shape].dict {
                     self.heap.find(shape, key).map(|p| p.1)
                 } else {
@@ -2038,9 +2156,19 @@ impl Vm {
                 }
                 continue;
             }
-            // Dalej prototyp. Zbiór odwiedzonych nazw powstaje dopiero, gdy ten ma
-            // coś wyliczalnego, czyli prawie nigdy.
+            // Then the prototype. The set of visited names is made only when that one has something enumerable, which
+            // is almost never.
             let visited = std::mem::take(&mut st.keys);
+            let first = st.seen.is_none();
+            let shape = self.heap.objs[obj.0].shape;
+            let bare = (self.heap.gc_count, self.heap.proto_epoch, shape);
+            if self.bare_protos == bare {
+                if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind {
+                    st.obj = ObjId::NONE;
+                }
+                return Ok(None);
+            }
+            let mut ordinary = first && !self.heap.shapes[shape].dict && !self.is_exotic(obj);
             let mut p = self.get_proto(obj)?;
             let mut keys = Vec::new();
             while let Some(o) = p {
@@ -2048,14 +2176,20 @@ impl Vm {
                     keys = self.for_in_keys(o)?;
                     break;
                 }
-                // Niewyliczalne nazwy też przesłaniają dalsze prototypy.
-                let names: Vec<PropKey> = self.heap.props(o).map(|p| p.1).collect();
-                if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind
-                    && let Some(s) = &mut st.seen
-                {
-                    s.extend(names.into_iter().map(|k| (k, ())));
+                // Names that are not enumerable hide further prototypes as well.
+                if matches!(&self.heap.objs[it.0].kind, Kind::ForIn(st) if st.seen.is_some()) {
+                    let names: Vec<PropKey> = self.heap.props(o).map(|p| p.1).collect();
+                    if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind
+                        && let Some(s) = &mut st.seen
+                    {
+                        s.extend(names.into_iter().map(|k| (k, ())));
+                    }
                 }
+                ordinary &= matches!(self.heap.objs[o.0].kind, Kind::Ordinary);
                 p = self.get_proto(o)?;
+            }
+            if p.is_none() && ordinary {
+                self.bare_protos = bare;
             }
             let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind else { return Ok(None) };
             if p.is_some() {
@@ -2100,8 +2234,8 @@ pub(crate) fn lit(l: Lit) -> Value {
     }
 }
 
-/// Stan iteracji. `next` równe `EMPTY` oznacza, że krok wykonuje sam silnik:
-/// tablica (wtedy `pos` to indeks) albo iterator wbudowany.
+/// The state of an iteration. `next` equal to `EMPTY` means that the engine itself does the step: an array (then `pos`
+/// is the index) or a built-in iterator.
 #[derive(Clone, Copy)]
 pub(crate) struct Iter {
     pub it: Value,
@@ -2118,7 +2252,7 @@ impl Vm {
 }
 
 impl Vm {
-    /// Tablica części szablonu ze znacznikiem, zamrożona razem z `raw`.
+    /// The array of parts of a tagged template, frozen together with `raw`.
     fn template_object(&mut self, code: &Code, k: usize) -> JsResult {
         let t = &code.templates[k];
         if !t.object.get().is_empty() {

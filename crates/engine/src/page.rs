@@ -16,7 +16,7 @@ use crate::{
 use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}};
 use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
-use rf_net::{Response, Url};
+use rf_net::{Response, Url, trace};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
 use rf_script::Fit;
 use rf_text::{Display, Fonts};
@@ -32,6 +32,8 @@ use std::{
 const FRAME: Duration = Duration::from_millis(16);
 /// Najdłuższe czekanie na odpowiedź i czas dla skryptów po wczytaniu, gdy strona działa bez okna.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How close to the window a lazy image starts loading, in pixels. Chrome uses the same distance on a fast connection.
+const NEAR: f32 = 1250.0;
 const SETTLE: Duration = Duration::from_secs(3);
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
@@ -49,8 +51,9 @@ struct Slot {
 }
 
 impl Slot {
-    fn parse(&self, css: String) -> Sheet {
-        Sheet::parse(if self.wrap.is_empty() { css } else { format!("{}{css}{}", self.wrap, "}".repeat(self.wrap.matches('{').count())) })
+    /// The text of a sheet inside its blocks.
+    fn wrapped(&self, css: String) -> String {
+        if self.wrap.is_empty() { css } else { format!("{}{css}{}", self.wrap, "}".repeat(self.wrap.matches('{').count())) }
     }
 
     /// The sheet's text without the blocks around it.
@@ -96,6 +99,8 @@ pub struct Page {
     next_slot: u32,
     /// Obrazy po pełnym adresie. Brak wartości oznacza, że jeszcze nie przyszły albo się nie udały.
     images: HashMap<String, Option<Picture>>,
+    /// Images with `loading=lazy` that are still far from the window.
+    later: HashMap<String, Url>,
     /// Adresy obrazów z obcych serwerów, których pikseli skrypt nie może czytać.
     foreign: HashSet<String>,
     /// Czy od ostatniej klatki przyszedł jakiś obraz.
@@ -117,7 +122,10 @@ pub struct Page {
     /// Style elementów z poprzedniego przeliczenia. Tylko na stronach ze skryptami, bo inne rzadko się zmieniają.
     known: FastMap<NodeId, Known>,
     /// Czy trzeba przeliczyć układ.
+    /// The whole page has to be styled and laid out again.
     dirty: bool,
+    /// The whole page has to be laid out again, but the known styles still hold.
+    reflow: bool,
     /// Czy wystarczy odświeżyć listę malowania.
     repaint: bool,
     /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
@@ -128,6 +136,10 @@ pub struct Page {
     font_version: u32,
     pub(crate) restyle: Vec<NodeId>,
     pub(crate) stale: Vec<NodeId>,
+    /// Like `restyle` and `stale`, but the styles inside are known, except for those already removed from `known`.
+    soft: (Vec<NodeId>, Vec<NodeId>),
+    /// Elements whose insides have to be styled again.
+    forget: Vec<NodeId>,
     pub(crate) state: State,
     /// Rozmiar okna strony w pikselach CSS.
     pub(crate) size: (f32, f32),
@@ -159,6 +171,8 @@ pub struct Page {
     pub blink: bool,
     /// Piksele ekranu na piksel CSS.
     pub ratio: f32,
+    /// Whether anyone has seen the page yet.
+    pub shown: bool,
     /// Przejścia i animacje.
     motion: rf_css::motion::Handle,
     clock: motion::Clock,
@@ -234,7 +248,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -319,7 +333,7 @@ impl Page {
         }
         let base = self.base().clone();
         let mut old = std::mem::take(&mut self.slots);
-        let before: Vec<u32> = old.iter().map(|s| s.id).collect();
+        let before: Vec<u32> = old.iter().filter(|s| s.sheet.is_some()).map(|s| s.id).collect();
         let mut fresh = Vec::new();
         for f in found {
             let (mut keep, rest): (Vec<Slot>, _) = old.into_iter().partition(|s| s.owner == f.owner && s.scope == f.scope);
@@ -334,13 +348,14 @@ impl Page {
                 for s in &mut keep {
                     let text = s.text().map(str::to_owned);
                     s.wrap = format!("{}{}", f.wrap, s.wrap.strip_prefix(&*was).unwrap_or(&s.wrap));
-                    s.sheet = text.map(|t| Rc::new(s.parse(t)));
+                    s.sheet = text.map(|t| Rc::new(Sheet::parse(s.wrapped(t))));
                 }
                 (self.cascade, self.dirty) = (None, true);
             }
             self.slots.extend(keep);
         }
-        if !before.iter().copied().eq(self.slots.iter().map(|s| s.id)) {
+        // A new sheet counts only once it is there.
+        if !before.into_iter().eq(self.slots.iter().filter(|s| s.sheet.is_some()).map(|s| s.id)) {
             (self.cascade, self.dirty) = (None, true);
         }
         for (id, source) in fresh {
@@ -365,12 +380,18 @@ impl Page {
 
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
         let Some(at) = self.slots.iter().position(|s| s.id == slot) else { return };
+        let start = Instant::now();
         let css = absolute_urls(css, base);
         let slot = &self.slots[at];
         let (id, scope, owner, blocks, prints, outer) = (slot.id, slot.scope, slot.owner, slot.blocks, slot.prints(), slot.wrap.clone());
         // Inside a block `@import` means nothing, so the imports come from the bare text.
         let imports = if !outer.is_empty() && css.contains("@import") { Sheet::parse(css.clone()).imports } else { vec![] };
-        let sheet = slot.parse(css);
+        let css = slot.wrapped(css);
+        // A component repeats its sheet with every use, and pages link to the same file several times. One copy is enough,
+        // unless it has layers without a name: every copy makes new ones.
+        let same = self.slots.iter().filter_map(|s| s.sheet.as_ref()).find(|s| s.source() == css && !s.layers.iter().any(|l| l.contains('\0'))).cloned();
+        let sheet = same.unwrap_or_else(|| Rc::new(Sheet::parse(css)));
+        trace(Some(start), || format!("sheet {} B", sheet.source().len()));
         if let Some(l) = loader
             && self.slots.len() < 200
         {
@@ -381,14 +402,38 @@ impl Page {
                 }
             }
         }
-        // Ten sam komponent powtarza swój arkusz przy każdym użyciu. Wystarczy jeden egzemplarz.
-        let same = self.slots.iter().filter_map(|s| s.sheet.as_ref()).find(|s| scope != NodeId::ROOT && s.source() == sheet.source()).cloned();
         if let Some(s) = self.slots.iter_mut().find(|s| s.id == id) {
-            s.sheet = Some(same.unwrap_or_else(|| Rc::new(sheet)));
+            s.sheet = Some(sheet.clone());
         }
-        if !prints {
-            (self.cascade, self.dirty) = (None, true);
+        if prints {
+            return;
         }
+        self.forget_changed();
+        let old = self.cascade.take();
+        if let Some(old) = old
+            && self.view.is_some()
+            && !self.dirty
+            && scope == NodeId::ROOT
+            && let Some(rules) = Some(self.cascade(self.size)).and_then(|mut c| c.succeed(old, &sheet).then_some(c))
+        {
+            // Scripts keep adding sheets. Only the elements that such a sheet matches have to change.
+            self.cascade = Some(rules);
+            let motions = sheet.motions();
+            let mut changed: Vec<NodeId> = self.known.iter().filter(|(_, k)| k.runs(&motions)).map(|(&n, _)| n).collect();
+            changed.extend(Cascade::new(vec![sheet.clone()], self.size, self.doc.quirks).reached(&self.doc, &self.state));
+            changed.into_iter().for_each(|n| self.redo(n));
+        } else {
+            self.dirty = true;
+        }
+    }
+
+    /// All the sheets of the page.
+    fn cascade(&self, viewport: (f32, f32)) -> Cascade {
+        let sheets = |scope: NodeId| self.slots.iter().filter(|s| s.scope == scope).filter_map(|s| s.sheet.clone()).collect();
+        let mut c = Cascade::new(sheets(NodeId::ROOT), viewport, self.doc.quirks);
+        let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
+        shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
+        c
     }
 
     fn push(&self, loader: &Loader, job: Job) {
@@ -508,7 +553,7 @@ impl Page {
         }
         if let Done::FontsLate = e.done {
             let late = self.fonts.as_ref().is_some_and(|f| f.waiting());
-            self.dirty |= late;
+            self.reflow |= late;
             return late;
         }
         if let Done::Decoded(p) = &e.done {
@@ -543,7 +588,7 @@ impl Page {
             Done::Font { url, data } => {
                 if let Some(f) = &self.fonts {
                     f.loaded(&url, data);
-                    self.dirty = true;
+                    self.reflow = true;
                     self.note(rf_script::Note::Fonts);
                 }
             }
@@ -556,8 +601,14 @@ impl Page {
         if let Some(p) = &picture {
             // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
             let real = p.natural().ratio.unwrap_or(f32::NAN);
-            for (&n, _) in self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| !((*a / real - 1.0).abs() <= 0.02)) {
-                if n == NodeId::ROOT { self.dirty = true } else { self.stale.push(n) }
+            let wrong = self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| !((*a / real - 1.0).abs() <= 0.02));
+            for n in wrong.map(|(&n, _)| n).collect::<Vec<_>>() {
+                if n == NodeId::ROOT {
+                    self.drawings.clear();
+                    self.reflow = true;
+                } else {
+                    self.refill(n);
+                }
             }
             (self.repaint, self.arrived) = (true, true);
         }
@@ -616,8 +667,14 @@ impl Page {
         if before != after {
             let gone = before.iter().filter(|h| !after.contains(h));
             let new = after.iter().filter(|h| !before.contains(h));
-            self.restyle.extend(gone.chain(new).map(|h| h.1));
+            gone.chain(new).for_each(|h| self.redo(h.1));
         }
+    }
+
+    /// The style of `n` alone has to be computed again. What others inherit from it follows by itself.
+    fn redo(&mut self, n: NodeId) {
+        self.known.remove(&n);
+        self.soft.0.push(n);
     }
 
     /// Czy przed malowaniem trzeba coś przeliczyć, tu albo w widocznej ramce.
@@ -627,7 +684,7 @@ impl Page {
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
     fn behind(&self) -> bool {
-        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
+        self.dirty || self.reflow || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
     }
 
     /// Przelicza stronę i ramki, które widać.
@@ -644,6 +701,7 @@ impl Page {
             }
             self.heading = self.scripts_loading().then_some(self.scroll);
         }
+        loader.into_iter().for_each(|l| self.approach(l));
         self.tend(fonts, loader);
     }
 
@@ -656,11 +714,14 @@ impl Page {
             }
             (self.size, self.cascade, self.dirty) = (viewport, None, true);
         }
-        self.restyle.extend(self.motion.borrow_mut().take_touched().into_iter().filter(|&n| n != NodeId::ROOT));
+        let touched = self.motion.borrow_mut().take_touched();
+        touched.into_iter().filter(|&n| n != NodeId::ROOT).for_each(|n| self.redo(n));
         self.prepare();
         let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
+            let start = Instant::now();
             self.recompute(viewport, fonts, loader);
+            trace(Some(start), || format!("layout, height {}", self.height()));
         }
         if marks {
             let fonts = &*self.own(fonts);
@@ -676,6 +737,37 @@ impl Page {
         }
     }
 
+    /// Orders an image that the layout uses.
+    fn want(&mut self, key: String, url: Url, loader: &Loader) {
+        self.waiting += 1;
+        let cors = assumed_cors(&self.doc, self.assumed.get(&key));
+        self.push(loader, Job::Image(url, cors));
+        self.images.insert(key, None);
+    }
+
+    /// Orders the images with `loading=lazy` that the window is getting close to.
+    fn approach(&mut self, loader: &Loader) {
+        if self.later.is_empty() {
+            return;
+        }
+        let Some((tree, list)) = &self.view else { return };
+        let places: HashMap<NodeId, Id> = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect();
+        let near = |n: &NodeId| {
+            let Some(&id) = places.get(n) else { return false };
+            let (b, moved) = (&tree.boxes[id], list.clips[list.clip_of(id) as usize].total);
+            let gap = |from: f32, len: f32, size: f32| (from - size).max(-from - len);
+            // An image shown as its description has no place of its own.
+            matches!(b.kind, Kind::Inline | Kind::Break) || gap(b.x + moved.0 - self.scroll.0, b.w, self.size.0).max(gap(b.y + moved.1 - self.scroll.1, b.h, self.size.1)) < NEAR
+        };
+        let close = |key: &String| self.assumed.get(key).is_some_and(|a| a.keys().any(near));
+        let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| close(k)).collect();
+        for (key, url) in ready {
+            if !self.images.contains_key(&key) {
+                self.want(key, url, loader);
+            }
+        }
+    }
+
     fn own(&mut self, fonts: &Fonts) -> Rc<Fonts> {
         self.fonts.get_or_insert_with(|| Rc::new(fonts.for_page())).clone()
     }
@@ -686,38 +778,40 @@ impl Page {
             let picture = rf_svg::image(&source, fragment, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
             self.arrived(url, picture);
         }
+        self.stale.append(&mut self.soft.1);
         let own = self.own(fonts);
         if self.dirty {
             own.set_faces(fonts::faces(&self.slots.iter().filter_map(|s| s.sheet.clone()).collect::<Vec<_>>(), viewport));
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();
-        let old = self.view.take().filter(|_| !self.dirty);
+        let old = self.view.take().filter(|_| !self.dirty && !self.reflow);
         let whole = old.is_none();
-        self.motion.borrow_mut().begin(whole);
+        let measures = self.font_version != own.version();
+        self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut known = std::mem::take(&mut self.known);
-        if self.dirty || self.cascade.is_none() || self.font_version != own.version() {
-            known.clear();
+        if self.dirty || measures {
             drawings.clear();
+        }
+        if self.dirty || self.cascade.is_none() {
+            known.clear();
         } else {
-            within(&self.doc, self.restyle.iter().chain(&self.stale).copied().collect(), |n| drop(known.remove(&n)));
+            within(&self.doc, std::mem::take(&mut self.forget), |n| drop(known.remove(&n)));
         }
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
-            let sheets = |scope: NodeId| self.slots.iter().filter(|s| s.scope == scope).filter_map(|s| s.sheet.clone()).collect();
-            let mut c = Cascade::new(sheets(NodeId::ROOT), viewport, self.doc.quirks);
-            let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
-            shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
+            let mut c = self.cascade(viewport);
             c.containers = std::mem::take(&mut self.containers);
             c.motion = Some(self.motion.clone());
             let fonts = own.clone();
             c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
             c
         });
-        if std::mem::replace(&mut self.font_version, own.version()) != own.version() {
+        cascade.known = self.live.is_some().then_some(known);
+        self.font_version = own.version();
+        if measures {
             cascade.fonts_changed();
         }
-        cascade.known = self.live.is_some().then_some(known);
         let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;
         let image = |src: &str| -> Option<Picture> {
@@ -878,17 +972,19 @@ impl Page {
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;
-        (self.dirty, self.repaint) = (false, false);
+        (self.dirty, self.reflow, self.repaint) = (false, false, false);
         self.restyle.clear();
         self.stale.clear();
+        self.forget.clear();
         for (key, u) in wanted.into_inner() {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
             {
-                self.waiting += 1;
-                let cors = assumed_cors(&self.doc, self.assumed.get(&key));
-                self.push(l, Job::Image(u, cors));
-                self.images.insert(key, None);
+                if self.assumed.get(&key).is_some_and(|a| a.keys().all(|&n| self.lazy(n, "img"))) {
+                    self.later.insert(key, u);
+                } else {
+                    self.want(key, u, l);
+                }
             }
         }
         if let Some(l) = loader {
@@ -917,7 +1013,7 @@ impl Page {
                 }
                 None => {
                     fonts.loaded(&key, None);
-                    self.dirty = true;
+                    self.reflow = true;
                 }
             }
         }

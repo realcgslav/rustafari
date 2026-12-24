@@ -790,6 +790,31 @@ impl Selector {
         self.matches_from(0, doc, n, state, None)
     }
 
+    /// Whether the selector looks at a single element.
+    pub(crate) fn is_alone(&self) -> bool {
+        let alone = |s: &Simple| match s {
+            Simple::Not(l) | Simple::Is(l) => l.iter().all(Selector::is_alone),
+            Simple::Nth { of, .. } => of.is_none(),
+            _ => true,
+        };
+        self.parts.len() == 1 && self.parts[0].simples.iter().all(alone)
+    }
+
+    /// Whether the place of an element among its siblings can also decide about what is inside it, as in `:first-child b`.
+    pub(crate) fn places_inside(&self) -> bool {
+        let level = self.parts.iter().take_while(|p| matches!(p.comb, Comb::Next | Comb::Later)).count() + 1;
+        let placed = |s: &Simple| matches!(s, Simple::Nth { .. } | Simple::Empty);
+        let nested = |s: &Simple| matches!(s, Simple::Not(l) | Simple::Is(l) if l.iter().any(|s| s.parts.len() > 1 || s.parts[0].simples.iter().any(placed)));
+        let (near, far) = self.parts.split_at(level.min(self.parts.len()));
+        near.iter().any(|p| p.simples.iter().any(|s| matches!(s, Simple::Not(l) | Simple::Is(l) if l.iter().any(|s| s.parts.len() > 1))))
+            || far.iter().any(|p| matches!(p.comb, Comb::Next | Comb::Later) || p.simples.iter().any(|s| placed(s) || nested(s)))
+    }
+
+    /// Whether the selector could end at this element, judging by names alone.
+    pub(crate) fn may_end_at(&self, doc: &Document, n: NodeId) -> bool {
+        self.parts[0].simples.iter().filter(|s| matches!(s, Simple::Tag(_) | Simple::Id(_) | Simple::Class(_) | Simple::Attr { .. })).all(|s| s.matches(doc, n, &State::default()))
+    }
+
     /// `anchor` to element z `:has()`, do którego musi się odnosić skrajny lewy człon.
     fn matches_from(&self, i: usize, doc: &Document, n: NodeId, state: &State, anchor: Option<(Comb, NodeId)>) -> bool {
         let part = &self.parts[i];

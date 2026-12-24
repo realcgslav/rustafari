@@ -258,13 +258,13 @@ impl ApplicationHandler for App {
             a.follow(events);
         });
         // While scrolling, the screen sets the pace. The alarm is a spare, in case the system skips a frame.
-        let next = if self.browser.needs_draw() { Some(now + Duration::from_millis(16)) } else { self.browser.wake_at() };
+        let frame = self.browser.needs_draw().then(|| now + Duration::from_millis(16));
+        let next = frame.into_iter().chain(self.browser.wake_at()).min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
-    fn user_event(&mut self, events: &ActiveEventLoop, _: ()) {
-        self.guard(events, |a| a.browser.receive());
-    }
+    /// Something came from the network. Waking up is enough: `about_to_wait` takes care of it.
+    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {}
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         self.guard(events, |a| a.handle(events, event));

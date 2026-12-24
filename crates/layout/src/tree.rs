@@ -156,8 +156,9 @@ pub struct Box {
     pub(crate) intrinsic: Option<(f32, f32)>,
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
-    /// Element śródliniowy z blokiem w środku. Dla swojej treści nie jest obszarem odniesienia.
-    pub(crate) opened: bool,
+    /// An inline element with a block inside. It is no containing block for its content, and its style is that of an
+    /// anonymous block, so nothing may inherit from it.
+    pub opened: bool,
     /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
     pub merged: bool,
     /// Obejmuje tabelę i jej podpisy.

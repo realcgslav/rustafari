@@ -1,62 +1,62 @@
-//! Własny silnik JavaScript Rustafari.
+//! Rustafari's own JavaScript engine.
 //!
-//! Lekser i parser ECMAScript, kompilacja do bajtkodu, interpreter rejestrowy,
-//! sterta z odśmiecaniem, obiekty wbudowane i silnik wyrażeń regularnych. Bez
-//! zależności i bez `unsafe`.
+//! A lexer and parser of ECMAScript, compilation to bytecode, a register interpreter, a heap with garbage collection,
+//! built-in objects and an engine of regular expressions. Without dependencies and without `unsafe`.
 //!
-//! # Podstawy
+//! # Basics
 //!
 //! ```
 //! use rf_js::Vm;
 //! let mut vm = Vm::new();
-//! let v = vm.eval("[1, 2, 3].map(x => x * 2).join('-')", "przyklad.js").unwrap();
+//! let v = vm.eval("[1, 2, 3].map(x => x * 2).join('-')", "example.js").unwrap();
 //! assert_eq!(vm.to_text(v).unwrap(), "2-4-6");
 //! vm.run_microtasks().unwrap();
 //! ```
 //!
-//! # Wartości i ich życie
+//! # Values and their life
 //!
-//! [`Value`] i [`ObjId`] to numery miejsc na stercie: są `Copy` i nic nie
-//! pożyczają. Same nie chronią obiektu przed odśmieceniem. Zasady:
+//! [`Value`] and [`ObjId`] are numbers of places on the heap: they are `Copy` and borrow nothing. By themselves they
+//! don't protect an object from being collected. The rules:
 //!
-//! - W funkcji natywnej argumenty i wszystko, co zwrócił silnik, żyje do jej powrotu.
-//! - Poza nią wartości żyją do końca najbliższego [`Vm::scope`]. Każde zadanie
-//!   pętli zdarzeń warto owinąć w `scope`, inaczej dziennik wartości rośnie.
-//! - Na dłużej: [`Vm::handle`] daje uchwyt, który trzyma wartość do swojego
-//!   `Drop`, a [`Vm::weak_handle`] nie trzyma, tylko mówi, czy obiekt jeszcze żyje.
-//! - Uchwyt w danych obiektu JS może zamknąć cykl i dać wyciek. Wartości należące
-//!   do obiektu (np. nasłuchy węzła) trzymaj w jego ukrytych polach:
-//!   [`Vm::private_key`], [`Vm::set_hidden`], [`Vm::hidden`]. Te widzi odśmiecacz.
+//! - In a native function the arguments and everything that the engine gave live until it returns.
+//! - Outside of it values live until the end of the nearest [`Vm::scope`]. Every job of the event loop should be
+//!   wrapped in `scope`, otherwise the journal of values grows.
+//! - For longer: [`Vm::handle`] gives a handle that holds the value until its `Drop`, and [`Vm::weak_handle`] does
+//!   not hold it, it only tells whether the object is still alive.
+//! - A handle in the data of a JS object can close a cycle and make a leak. Keep values that belong to an object (such
+//!   as listeners of a node) in its hidden fields: [`Vm::private_key`], [`Vm::set_hidden`], [`Vm::hidden`]. The
+//!   collector sees those.
 //!
-//! # Funkcje i obiekty gospodarza
+//! # Functions and objects of the host
 //!
 //! ```
 //! use rf_js::Vm;
 //! let mut vm = Vm::new();
 //! let global = vm.global();
-//! vm.define_fn(global, "suma", 2, |vm, a| {
+//! vm.define_fn(global, "sum", 2, |vm, a| {
 //!     let (x, y) = (a.at(vm, 0), a.at(vm, 1));
 //!     Ok((vm.to_number(x)? + vm.to_number(y)?).into())
 //! });
-//! let v = vm.eval("suma(2, 3)", "t.js").unwrap();
+//! let v = vm.eval("sum(2, 3)", "t.js").unwrap();
 //! assert_eq!(v.as_num(), Some(5.0));
 //! ```
 //!
-//! [`Vm::define_accessor`] dodaje getter i setter, [`Vm::define_class`] konstruktor
-//! z prototypem. Obiekt z danymi Rusta tworzy [`Vm::new_host_object`]; jego
-//! [`HostClass`] obsługuje dostęp przez nazwę i indeks (`NodeList`, `dataset`).
+//! [`Vm::define_accessor`] adds a getter and a setter, [`Vm::define_class`] a constructor with a prototype. An object
+//! with Rust data is made by [`Vm::new_host_object`]; its [`HostClass`] handles access by name and index (`NodeList`,
+//! `dataset`).
 //!
-//! # Wykonanie
+//! # Running
 //!
-//! - [`Vm::eval`] uruchamia skrypt, [`Vm::call`] funkcję, [`Vm::run_microtasks`]
-//!   opróżnia kolejkę mikrozadań (po każdym zadaniu i wywołaniu zwrotnym).
-//! - [`Vm::set_deadline`] i [`Vm::interrupter`] przerywają skrypt, także w
-//!   nieskończonej pętli. Przerwanie to [`Throw`], dla którego
-//!   [`Throw::is_termination`] daje `true`; strona nie może go złapać.
-//! - [`Vm::describe`] zamienia wyjątek na komunikat, miejsce i stos.
-//! - [`Vm::take_rejections`] oddaje obietnice odrzucone bez obsługi, a
-//!   [`Vm::take_errors`] błędy z zadań bez obietnicy.
-//! - Moduły opisuje [`Vm::compile_module`], osobne ramki [`Vm::new_realm`].
+//! - [`Vm::eval`] runs a script, [`Vm::call`] a function, [`Vm::run_microtasks`] empties the queue of microtasks
+//!   (after
+//!   every job and callback).
+//! - [`Vm::set_deadline`] and [`Vm::interrupter`] interrupt a script, also in an endless loop. An interruption is a
+//!   [`Throw`] for which [`Throw::is_termination`] gives `true`; a page can't catch it.
+//! - [`Vm::describe`] turns an exception into a message, a place and a stack.
+//! - [`Vm::take_rejections`] gives promises rejected without handling, and [`Vm::take_errors`] errors from jobs
+//!   without
+//!   a promise.
+//! - Modules are described at [`Vm::compile_module`], separate frames at [`Vm::new_realm`].
 
 mod ast;
 mod atoms;
@@ -92,7 +92,7 @@ pub use object::{Embedder, HostClass, JsResult, NativeFn, Throw};
 pub use string::{JsStr, View};
 pub use value::{ObjId, PropKey, StrId, Value};
 
-use heap::{C, E, W, WC, WEC};
+use heap::{C, E, NONE, W, WC, WEC};
 use interp::{GenOut, HandleSlab};
 use object::{Closure, HostData, HostFn, Kind, Native, Obj, PState};
 use parser::{Ctx, Options, stack_addr};
@@ -105,12 +105,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-/// Trzyma wartość przy życiu do swojego `Drop`.
+/// Keeps the value alive until its `Drop`.
 pub struct Handle {
     slab: Rc<RefCell<HandleSlab>>,
     i: u32,
 }
-/// Wskazuje wartość, ale nie chroni jej przed odśmieceniem.
+/// Points at a value, but does not protect it from being collected.
 pub struct WeakHandle(Handle);
 
 impl Handle {
@@ -131,7 +131,7 @@ impl Handle {
     pub fn get(&self, _vm: &Vm) -> Value {
         self.slab.borrow().vals[self.i as usize].0
     }
-    /// Obiekt pod uchwytem, o ile to obiekt.
+    /// The object under the handle, if it is an object.
     pub fn obj(&self, vm: &Vm) -> Option<ObjId> {
         self.get(vm).as_obj()
     }
@@ -150,40 +150,40 @@ impl Drop for Handle {
     }
 }
 impl WeakHandle {
-    /// Obiekt albo `None`, gdy został już odśmiecony.
+    /// The object, or `None` when it was already collected.
     pub fn get(&self, vm: &Vm) -> Option<ObjId> {
         self.0.get(vm).as_obj()
     }
 }
 
-/// Czytelny opis wyjątku.
+/// A readable description of an exception.
 #[derive(Debug, Clone, Default)]
 pub struct ErrorInfo {
     /// Np. `TypeError: x is not a function`.
     pub message: String,
     pub file: String,
-    /// Wiersz i kolumna od 1; zero, gdy nieznane.
+    /// Line and column from 1; zero when unknown.
     pub line: u32,
     pub column: u32,
-    /// Pełny stos w formacie Chrome; pusty dla wartości, które nie są błędami.
+    /// The full stack in the format of Chrome; empty for values that are not errors.
     pub stack: String,
 }
 
-/// Numer realmu, czyli osobnego zestawu obiektów globalnych (np. ramka `iframe`).
-/// Wartość domyślna to pierwszy realm.
+/// The number of a realm, which is a separate set of global objects (such as the frame of an `iframe`). The default
+/// value is the first realm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct RealmId(usize);
 
 impl Throw {
-    /// Wyjątek z dowolnej wartości.
+    /// An exception from any value.
     pub fn new(v: Value) -> Throw {
         Throw(v)
     }
-    /// Skrypt przerwano (limit czasu, pamięci albo [`Vm::interrupter`]).
+    /// The script was interrupted (limit of time, of memory or [`Vm::interrupter`]).
     pub fn is_termination(&self) -> bool {
         self.0.is_empty()
     }
-    /// Rzucona wartość; undefined przy przerwaniu.
+    /// The thrown value; undefined for an interruption.
     pub fn value(&self) -> Value {
         self.0.or_undefined()
     }
@@ -195,17 +195,21 @@ impl Default for Vm {
     }
 }
 
-/// Domyślny budżet stosu Rusta. Główny wątek Windows ma tylko 1 MB.
+/// The default budget of the Rust stack. The main thread of Windows has only 1 MB.
 const STACK_BUDGET: usize = if cfg!(windows) { 600 << 10 } else { 1 << 20 };
 
 impl Vm {
-    /// Nowy silnik z jednym realmem.
+    /// A new engine with one realm.
     pub fn new() -> Vm {
         let slab = || Rc::new(RefCell::new(HandleSlab { vals: Vec::new(), free: Vec::new() }));
         let seed = Instant::now();
         let mut vm = Vm {
             heap: heap::Heap::new(),
-            stack: vec![Value::UNDEFINED; 1024],
+            stack: Vec::new(),
+            stack_end: 0,
+            regex_room: Default::default(),
+            bare_protos: (0, 0, NONE),
+            iter_places: [const { std::cell::Cell::new(((0, NONE), 0)) }; 2],
             top: 0,
             frames: Vec::new(),
             cur: Vm::empty_frame(),
@@ -240,7 +244,7 @@ impl Vm {
             gc_gap: 0,
             can_block: false,
         };
-        // Ziarno z losowego skrótu biblioteki standardowej i zegara.
+        // The seed comes from the random hash of the standard library and from the clock.
         use std::hash::{BuildHasher, Hasher};
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u128(seed.elapsed().as_nanos());
@@ -248,7 +252,7 @@ impl Vm {
         vm.new_realm();
         vm
     }
-    /// Dodaje realm z własnymi obiektami wbudowanymi.
+    /// Adds a realm with its own built-in objects.
     pub fn new_realm(&mut self) -> RealmId {
         let mark = self.heap.temp.len();
         let global = self.heap.new_obj(ObjId::NONE, Kind::Ordinary);
@@ -256,8 +260,8 @@ impl Vm {
         self.heap.temp.truncate(mark);
         RealmId(r)
     }
-    /// Nowy realm, którego obiektem globalnym staje się `window`. To, co było pod tym numerem, przenosi się pod
-    /// nowy razem ze swoim realmem, więc wszystkie dotychczasowe odwołania widzą odtąd nową stronę, jak `WindowProxy`.
+    /// A new realm whose global object becomes `window`. What was under this number moves to a new one together with
+    /// its realm, so all references made so far see the new page from now on, like `WindowProxy`.
     pub fn renew_realm(&mut self, window: ObjId) -> RealmId {
         self.vacate(window);
         let mark = self.heap.temp.len();
@@ -265,65 +269,65 @@ impl Vm {
         self.heap.temp.truncate(mark);
         RealmId(r)
     }
-    /// Przenosi zawartość obiektu pod nowy numer, a pod starym zostawia pusty obiekt.
+    /// Moves the content of an object to a new number and leaves an empty object under the old one.
     fn vacate(&mut self, o: ObjId) {
         let new = self.heap.new_obj(ObjId::NONE, Kind::Ordinary);
-        // Odtąd trzyma go już realm, a wpis na dzienniku zatrzymałby starą stronę na zawsze.
+        // From now on the realm holds it, and an entry in the journal would keep the old page forever.
         self.heap.temp.pop();
         self.heap.swap_objects(o, new);
         for r in self.realms.iter_mut().filter(|r| r.global == o) {
             r.global = new;
         }
     }
-    /// Podstawia pod numer `window` obiekt gospodarza bez prototypu, np. okno strony z innej witryny.
+    /// Puts a host object without a prototype under the number `window`, such as a window of a page from another site.
     pub fn replace_window(&mut self, window: ObjId, class: Rc<dyn HostClass>, data: Box<dyn Any>) {
         self.vacate(window);
         self.heap.objs[window.0].kind = Kind::Host(Box::new(HostData { class, data, realm: self.realm as u16 }));
         self.heap.make_dict(window);
     }
-    /// Odtąd realm żyje tylko tak długo, jak długo ktoś trzyma coś z niego.
+    /// From now on the realm lives only as long as somebody holds something from it.
     pub fn release_realm(&mut self, r: RealmId) {
         self.realms[r.0].pinned = false;
     }
     pub fn current_realm(&self) -> RealmId {
         RealmId(self.realm)
     }
-    /// Realm kodu, który wywołał działającą teraz funkcję natywną.
+    /// The realm of the code that called the native function running now.
     pub fn caller_realm(&self) -> RealmId {
         RealmId(self.caller)
     }
-    /// Realm najbliższego wywołującego, który nie działa w bieżącym realmie. Bez takiego: bieżący.
+    /// The realm of the nearest caller that does not run in the current realm. Without one: the current.
     pub fn outer_realm(&self) -> RealmId {
         let own = self.realm;
         let other = self.frames.iter().skip(1).chain([&self.cur]).rev().map(|f| f.realm as usize).find(|&r| r != own);
         RealmId(other.unwrap_or(own))
     }
-    /// Realm węzła albo innego obiektu gospodarza.
+    /// The realm of a node or another host object.
     pub fn realm_of(&self, v: Value) -> Option<RealmId> {
         self.home_realm(v.as_obj()?).map(RealmId)
     }
-    /// Realm, w którym powstała funkcja.
+    /// The realm in which the function was made.
     pub fn realm_of_function(&mut self, v: Value) -> Option<RealmId> {
         self.function_realm(v.as_obj()?).ok().map(RealmId)
     }
     pub fn realms_alive(&self) -> usize {
         self.realms.iter().filter(|r| !r.is_dead()).count()
     }
-    /// Wykonuje `f` w podanym realmie.
+    /// Runs `f` in the given realm.
     pub fn in_realm<T>(&mut self, r: RealmId, f: impl FnOnce(&mut Vm) -> T) -> T {
         let old = std::mem::replace(&mut self.realm, r.0);
         let out = f(self);
         self.realm = old;
         out
     }
-    /// Obiekt globalny bieżącego realmu.
+    /// The global object of the current realm.
     pub fn global(&self) -> ObjId {
         self.realms[self.realm].global
     }
 
-    // ----- życie wartości -----
+    // ----- the life of values -----
 
-    /// Wartości zwrócone przez silnik w trakcie `f` żyją do jego końca.
+    /// Values that the engine gives during `f` live until its end.
     pub fn scope<T>(&mut self, f: impl FnOnce(&mut Vm) -> T) -> T {
         let mark = self.heap.temp.len();
         let r = f(self);
@@ -339,7 +343,7 @@ impl Vm {
 
     // ----- uruchamianie -----
 
-    /// Wejście z kodu gospodarza: ustala limit stosu względem bieżącego miejsca.
+    /// An entry from the code of the host: sets the limit of the stack relative to the current place.
     pub(crate) fn enter_host<T>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T>) -> JsResult<T> {
         if self.entered == 0 {
             self.stack_limit = stack_addr().saturating_sub(self.stack_budget);
@@ -350,14 +354,13 @@ impl Vm {
         self.entered -= 1;
         r
     }
-    /// Uruchamia skrypt w bieżącym realmie i zwraca jego wartość końcową.
-    /// `name` (adres) trafia do komunikatów i stosów.
+    /// Runs a script in the current realm and gives its final value. `name` (an address) goes to messages and stacks.
     pub fn eval(&mut self, src: &str, name: &str) -> JsResult {
         let s = self.compile(src, name)?;
         self.run(&s)
     }
-    /// Sprawdza składnię skryptu i przygotowuje go do uruchomienia. Ciała funkcji
-    /// kompilują się dopiero przy pierwszym wywołaniu.
+    /// Checks the syntax of a script and prepares it for running. Bodies of functions are compiled only at the first
+    /// call.
     pub fn compile(&mut self, src: &str, name: &str) -> JsResult<Handle> {
         self.enter_host(|vm| {
             let opt = Options {
@@ -372,63 +375,61 @@ impl Vm {
             Ok(vm.handle(f))
         })
     }
-    /// Uruchamia skrypt z [`Vm::compile`].
+    /// Runs a script from [`Vm::compile`].
     pub fn run(&mut self, script: &Handle) -> JsResult {
         let (f, this) = (script.get(self), Value::obj(self.global()));
         self.call_function(f, this, &[])
     }
-    /// Wywołuje funkcję z kodu gospodarza (np. nasłuch zdarzenia).
+    /// Calls a function from the code of the host (such as a listener of an event).
     pub fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult {
         self.enter_host(|vm| vm.call(f, this, args))
     }
-    /// Skrypt działający po tej chwili zostanie przerwany.
+    /// A script that runs after this moment will be interrupted.
     pub fn set_deadline(&mut self, at: Option<Instant>) {
         self.deadline = at;
         self.heap.fuel = 0;
     }
-    /// Flaga, którą można ustawić z innego wątku, żeby przerwać skrypt.
-    /// Gospodarz sam ją potem gasi.
+    /// A flag that can be set from another thread to interrupt a script. The host itself puts it out afterwards.
     pub fn interrupter(&self) -> Arc<AtomicBool> {
         self.interrupt.clone()
     }
-    /// Limit pamięci sterty w bajtach (domyślnie 1 GB). Po przekroczeniu skrypt
-    /// jest przerywany.
+    /// The limit of memory of the heap in bytes (1 GB by default). A script that crosses it is interrupted.
     pub fn set_memory_limit(&mut self, bytes: usize) {
         self.heap.limit = bytes;
     }
-    /// Ile stosu Rusta mogą zająć zagnieżdżone wywołania (domyślnie ok. 1 MB).
+    /// How much of the Rust stack nested calls can take (about 1 MB by default).
     pub fn set_stack_budget(&mut self, bytes: usize) {
         self.stack_budget = bytes;
     }
     pub fn stats(&self) -> HeapStats {
         self.heap.stats()
     }
-    /// Odśmiecanie przy każdej okazji; tylko do testów silnika.
+    /// Collecting garbage at every occasion; only for testing the engine.
     #[doc(hidden)]
     pub fn set_gc_stress(&mut self, on: bool) {
         self.gc_stress = on;
     }
-    /// Pozwala na `Atomics.wait` (w wątku okna jest zabronione).
+    /// Allows `Atomics.wait` (forbidden in the thread of a window).
     pub fn set_can_block(&mut self, on: bool) {
         self.can_block = on;
     }
-    /// Ustawia strefę czasową z danych w formacie TZif. Bez tego silnik czyta
-    /// strefę systemu przy pierwszym użyciu. `false`, gdy dane są niepoprawne.
+    /// Sets the time zone from data in the TZif format. Without it the engine reads the zone of the system at first
+    /// use. `false` when the data are not correct.
     pub fn set_time_zone(&mut self, name: &str, tzif: &[u8]) -> bool {
         let z = tz::Zone::parse(name, tzif);
         let ok = z.is_some();
         self.tz = z.map(Rc::new).or(self.tz.take());
         ok
     }
-    /// Język domyślny dla `Intl` i metod `toLocale*String`, np. `pl-PL`.
+    /// The default language for `Intl` and the methods `toLocale*String`, such as `pl-PL`.
     pub fn set_locale(&mut self, tag: &str) {
         self.locale = tag.into();
     }
-    /// Obsługa `import()`.
+    /// Handling of `import()`.
     pub fn set_import_handler(&mut self, f: impl Fn(&mut Vm, ImportRequest) + 'static) {
         self.loader = Some(Rc::new(f));
     }
-    /// Uzupełnianie `import.meta`: obiekt i nazwa modułu.
+    /// Filling in `import.meta`: the object and the name of the module.
     pub fn set_import_meta_handler(&mut self, f: impl Fn(&mut Vm, ObjId, &str) + 'static) {
         self.import_meta = Some(Rc::new(f));
     }
@@ -440,16 +441,16 @@ impl Vm {
         !self.jobs.is_empty()
     }
 
-    // ----- błędy -----
+    // ----- errors -----
 
     pub(crate) fn report_error(&mut self, v: Value) {
         self.errors.push(self.handle(v));
     }
-    /// Wyjątki z zadań, których nikt nie mógł złapać.
+    /// Exceptions from jobs that nobody could catch.
     pub fn take_errors(&mut self) -> Vec<Handle> {
         std::mem::take(&mut self.errors)
     }
-    /// Obietnice odrzucone bez obsługi: obietnica i powód. Wywołuj po mikrozadaniach.
+    /// Promises rejected without handling: the promise and the reason. Call it after microtasks.
     pub fn take_rejections(&mut self) -> Vec<(Handle, Handle)> {
         let list = std::mem::take(&mut self.rejections);
         list.into_iter()
@@ -462,7 +463,7 @@ impl Vm {
             })
             .collect()
     }
-    /// Stan obietnicy: `None`, gdy czeka, `Ok` lub `Err` z wartością po rozstrzygnięciu.
+    /// The state of a promise: `None` when it waits, `Ok` or `Err` with the value once settled.
     pub fn promise_result(&mut self, p: ObjId) -> Option<Result<Value, Value>> {
         let d = self.promise_data(p)?;
         match d.state {
@@ -471,7 +472,7 @@ impl Vm {
             PState::Rejected => Some(Err(d.value)),
         }
     }
-    /// Komunikat, miejsce i stos wyjątku. Nie uruchamia kodu strony.
+    /// The message, place and stack of an exception. Does not run code of the page.
     pub fn describe(&mut self, e: Throw) -> ErrorInfo {
         if e.is_termination() {
             return ErrorInfo { message: "Script terminated".into(), ..ErrorInfo::default() };
@@ -486,7 +487,7 @@ impl Vm {
             }
             info.stack = self.stack_text(o);
         } else if let Some(s) = e.0.as_obj().and_then(|o| self.own(o, atoms::stack)).and_then(|p| p.v.as_str()) {
-            // `DOMException` nie jest wbudowanym błędem, ale też wie, skąd się wziął.
+            // `DOMException` is not a built-in error, but it also knows where it came from.
             info.stack = self.text(s);
         }
         info
@@ -505,49 +506,49 @@ impl Vm {
     pub fn array(&mut self, items: Vec<Value>) -> ObjId {
         self.new_array(items)
     }
-    /// Elementy obiektu iterowalnego (tablicy, `Set` itd.).
+    /// Elements of an iterable object (an array, a `Set` and so on).
     pub fn iterate(&mut self, v: Value) -> JsResult<Vec<Value>> {
         self.collect_iter(v)
     }
     pub fn is_function(&self, v: Value) -> bool {
         self.is_callable(v)
     }
-    /// Zmienia prototyp obiektu (np. przy budowie hierarchii DOM).
+    /// Changes the prototype of an object (for example when the hierarchy of the DOM is built).
     pub fn set_prototype(&mut self, o: ObjId, proto: Option<ObjId>) {
         self.heap.set_proto(o, proto.unwrap_or(ObjId::NONE));
     }
     pub fn prototype(&self, o: ObjId) -> Option<ObjId> {
         self.heap.proto_of(o).some()
     }
-    /// Prototyp dla obiektu tworzonego konstruktorem gospodarza: uwzględnia klasy
-    /// pochodne (`class X extends HTMLElement`).
+    /// The prototype for an object made with a constructor of the host: takes derived classes into account (`class X
+    /// extends HTMLElement`).
     pub fn proto_for(&mut self, a: &Args, default: ObjId) -> JsResult<ObjId> {
         match a.new_target.as_obj() {
             Some(f) => Ok(self.get(f, atoms::prototype)?.as_obj().unwrap_or(default)),
             None => Ok(default),
         }
     }
-    /// Funkcja gospodarza; domknięcie może przechwytywać dane Rusta.
+    /// A function of the host; the closure can capture Rust data.
     pub fn function(&mut self, name: &str, len: u8, f: impl Fn(&mut Vm, Args) -> JsResult + 'static) -> ObjId {
         self.host_fn(name, len, 0, false, Rc::new(f))
     }
     fn host_fn(&mut self, name: &str, len: u8, prefix: u8, ctor: bool, f: Rc<object::HostCall>) -> ObjId {
         let name = self.heap.key(name);
-        // Pole `f` w `Native` jest tu nieużywane.
+        // The field `f` in `Native` is not used here.
         let n = Native { f: builtins::nothing, name, len, ctor, prefix, realm: self.realm as u16, host: false };
         let proto = self.intr(builtins::I::FunctionProto);
         let o = self.heap.new_obj(proto, Kind::HostFn(Box::new(HostFn { f, n })));
         self.heap.objs[o.0].flags |= Obj::LAZY;
         o
     }
-    /// Dodaje metodę do obiektu (zwykle prototypu lub obiektu globalnego).
+    /// Adds a method to an object (usually a prototype or the global object).
     pub fn define_fn(&mut self, o: ObjId, name: &str, len: u8, f: impl Fn(&mut Vm, Args) -> JsResult + 'static) -> ObjId {
         let v = self.function(name, len, f);
-        // Metody interfejsów WebIDL są wyliczalne.
+        // Methods of WebIDL interfaces are enumerable.
         self.define_value(o, name, Value::obj(v), true);
         v
     }
-    /// Dodaje właściwość z getterem i opcjonalnym setterem.
+    /// Adds a property with a getter and an optional setter.
     pub fn define_accessor(
         &mut self,
         o: ObjId,
@@ -561,18 +562,18 @@ impl Vm {
         let d = Desc { get: Some(Value::obj(g)), set: s, flags: E | C, mask: E | C, ..Desc::default() };
         let _ = self.define(o, key, &d);
     }
-    /// Definiuje zwykłą właściwość; `enumerable` decyduje o widoczności w `for-in`.
+    /// Defines an ordinary property; `enumerable` decides whether `for-in` sees it.
     pub fn define_value(&mut self, o: ObjId, name: &str, v: Value, enumerable: bool) {
         let key = self.heap.key(name);
         let _ = self.define(o, key, &Desc::data(v, if enumerable { WEC } else { WC }));
     }
-    /// Stała, np. `Node.ELEMENT_NODE`.
+    /// A constant, such as `Node.ELEMENT_NODE`.
     pub fn define_const(&mut self, o: ObjId, name: &str, v: Value) {
         let key = self.heap.key(name);
         let _ = self.define(o, key, &Desc::data(v, E));
     }
-    /// Tworzy konstruktor z prototypem i zapisuje go w obiekcie globalnym.
-    /// Zwraca konstruktor i prototyp. `Args::is_new` mówi, czy użyto `new`.
+    /// Creates a constructor with a prototype and writes it to the global object. Gives the constructor and the
+    /// prototype. `Args::is_new` tells whether `new` was used.
     pub fn define_class(
         &mut self,
         name: &str,
@@ -595,17 +596,17 @@ impl Vm {
         self.define_value(g, name, Value::obj(ctor), false);
         (ctor, proto)
     }
-    /// Obiekt z danymi Rusta i zachowaniem klasy `class`.
+    /// An object with Rust data and the behaviour of the class `class`.
     pub fn new_host_object(&mut self, class: Rc<dyn HostClass>, proto: ObjId, data: Box<dyn Any>) -> ObjId {
         let exotic = class.exotic();
         let o = self.heap.new_obj(proto, Kind::Host(Box::new(HostData { class, data, realm: self.realm as u16 })));
         if exotic {
-            // Własna klasa pól, żeby pamięci podręczne nie pomyliły go ze zwykłym.
+            // A class of fields of its own, so that caches don't take it for an ordinary one.
             self.heap.make_dict(o);
         }
         o
     }
-    /// Dane obiektu gospodarza, o ile są typu `T`.
+    /// The data of a host object, if they are of the type `T`.
     pub fn host_data<T: 'static>(&self, v: impl Into<Value>) -> Option<&T> {
         match &self.heap.objs[v.into().as_obj()?.0].kind {
             Kind::Host(h) => h.data.downcast_ref(),
@@ -618,20 +619,20 @@ impl Vm {
             _ => None,
         }
     }
-    /// Klucz ukrytych pól: niewidoczny dla kodu strony.
+    /// A key of hidden fields: not visible for the code of a page.
     pub fn private_key(&mut self, name: &str) -> PropKey {
-        // Realmy jednego silnika mają wspólne klucze, bo ich obiekty się spotykają.
+        // Realms of one engine have common keys, because their objects meet.
         if let Some(k) = self.pinned.iter().find(|p| *p.0 == *name) {
             return k.1;
         }
         let desc = self.heap.str_from(name);
         let v = self.heap.new_symbol(Some(desc), true, false);
-        // Klucz trzyma gospodarz, więc symbol musi żyć zawsze.
+        // The host holds the key, so the symbol has to live always.
         let key = PropKey(v.as_sym().unwrap_or(0));
         self.pinned.push((name.into(), key, self.handle(v)));
         key
     }
-    /// Zapisuje wartość w ukrytym polu obiektu.
+    /// Writes a value to a hidden field of an object.
     pub fn set_hidden(&mut self, o: ObjId, key: PropKey, v: Value) {
         match self.heap.find(self.heap.objs[o.0].shape, key) {
             Some((slot, _)) => self.heap.objs[o.0].slots[slot as usize] = v,
@@ -644,16 +645,16 @@ impl Vm {
             None => Value::UNDEFINED,
         }
     }
-    /// Klucz symbolu `Symbol.iterator`, potrzebny obiektom iterowalnym gospodarza.
+    /// The key of the symbol `Symbol.iterator`, needed by iterable objects of the host.
     pub fn iterator_symbol() -> PropKey {
         atoms::sym_iterator
     }
-    /// Funkcja `Array.prototype.values`: iterator obiektów z `length` i indeksami.
+    /// The function `Array.prototype.values`: the iterator of objects with `length` and indices.
     pub fn array_values_fn(&self) -> Value {
         Value::obj(self.intr(builtins::I::ArrayValues))
     }
 
-    /// Bezpośrednie `eval` w funkcji strony.
+    /// A direct `eval` in a function of the page.
     pub(crate) fn direct_eval(&mut self, src: Value, site: &code::EvalSite, strict: bool) -> JsResult {
         let Some(s) = src.as_str() else { return Ok(src) };
         let bytes: Rc<[u8]> = self.heap.flat(s).to_wtf8().into();
@@ -676,7 +677,7 @@ impl Vm {
         let this = self.stack[self.cur.base - 1].or_undefined();
         self.call(Value::obj(f), this, &[])
     }
-    /// `eval` wywołany pośrednio działa w zakresie globalnym.
+    /// `eval` called indirectly works in the global scope.
     pub(crate) fn indirect_eval(&mut self, src: Value) -> JsResult {
         let Some(s) = src.as_str() else { return Ok(src) };
         let bytes: Rc<[u8]> = self.heap.flat(s).to_wtf8().into();

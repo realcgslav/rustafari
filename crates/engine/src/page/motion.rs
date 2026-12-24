@@ -81,7 +81,8 @@ impl Page {
         }
         let Some((tree, list)) = &mut self.view else { return };
         let (left, done) = rf_layout::swap(tree, &changes);
-        self.restyle.extend(left);
+        left.iter().for_each(|n| drop(self.known.remove(n)));
+        self.soft.0.extend(left);
         if done.is_empty() {
             return;
         }
@@ -297,6 +298,74 @@ mod tests {
             p.dirty = true;
             assert_eq!(p.eval("document.body.offsetHeight + ''").as_deref(), Ok(high), "{change}");
         }
+    }
+
+    /// The first picture waits for the sheets of the page, also when the parser has stopped at a script that is still on its way.
+    #[test]
+    fn nothing_to_show_without_sheets() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let html = "<!doctype html><link rel=stylesheet href='http://127.0.0.1:9/a.css'><body><p>text<script src='http://127.0.0.1:9/a.js'></script>";
+        let mut p = scripted(html, &loader);
+        for _ in 0..5 {
+            p.work(SIZE, &fonts);
+            assert!(!p.ready());
+        }
+        p.stop();
+        assert!(p.ready());
+    }
+
+    /// `load` comes at once also when a script has asked about the layout before the first picture, not when something else wakes the page.
+    #[test]
+    fn load_does_not_wait_for_a_wake_up() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        // The line break after the script counts: the parser adds it once the layout already exists.
+        let mut p = scripted("<!doctype html><style>p { color: red }</style><p>text</p><script>document.body.offsetTop</script>\n</html>", &loader);
+        while p.scripts_loading() {
+            assert!(p.work(SIZE, &fonts).is_some() || !p.scripts_loading(), "nothing would wake the page");
+        }
+    }
+
+    /// After any series of changes, the remembered styles must equal those computed from scratch.
+    #[test]
+    fn remembered_styles_under_random_changes() {
+        const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
+            p:last-child > * { border-top: 3px solid } .d:not(.a .d) { padding-right: 4px } :not(.b) > .a { margin-left: 5px } .a:not(:empty) .c { margin-top: 6px } [data-x] .b, .c[data-x='1'] { padding-bottom: 7px }
+            .d:has(.a) { width: 60px } p:has(+ .b) .c { height: 8px } :is(.a, .b) :is(.c, .d) { letter-spacing: 1px } .b::before { content: attr(data-x); width: 9px } .a .d::before { content: 'x'; width: 10px } .e .a { --v: 13px } .d { min-width: var(--v, 0px) }
+            #i .a .b { max-width: 77px } .c:empty { min-height: 14px } u + p, .e > u { height: 15px } @layer m { .d { opacity: .5 } } .c > .e { opacity: inherit; width: inherit } .a.b { display: flex; font-size: 20px } .b .d { max-width: 3em } .d:dir(rtl) + .c { word-spacing: 2px }";
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted(
+            &format!(
+                "<!doctype html><style>{CSS}</style><body><div id=i></div><script>
+                let seed = 7, all = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script');
+                const next = n => (seed = (seed * 1103515245 + 12345) % 2147483648) >> 8 ? seed % 9973 % n : 0, any = l => l[next(l.length)];
+                function change() {{
+                    const list = all(), n = any(list), m = any(list), c = any('abcde');
+                    const make = () => {{ const e = document.createElement(any(['p', 'p', 'u', 'div'])); e.className = any('abcde') + ' ' + any('abcde'); return e }};
+                    [() => n.classList.toggle(c), () => n.classList.toggle(c), () => n.append(make()), () => n.prepend(make()), () => n.append(make()), () => n.localName != 'body' && n.after(make()),
+                     () => !n.contains(m) && !m.contains(n) && m.append(n), () => list.length > 40 && n.id != 'i' && n.localName != 'body' && n.remove(), () => n.toggleAttribute('data-x'), () => n.setAttribute('data-x', next(2)),
+                     () => n.style.color = any(['', 'red']), () => n.append('t'), () => n.lastChild && n.lastChild.nodeType == 3 && n.lastChild.remove(), () => {{
+                        const s = document.createElement('style'); s.textContent = '.' + any('abcde') + ' .' + c + ' {{ text-indent: ' + next(30) + 'px }} ' + any(['', '@layer m {{ .' + c + ' {{ opacity: .7 }} }}', '@layer n {{ .' + c + ' {{ opacity: .8 }} }}']);
+                        document.querySelectorAll('style').length < 9 && any([document.head, document.body]).append(s) }},
+                     () => n.style.transform = any(['', 'translateX(4px)']), () => n.style.position = any(['', 'absolute', 'fixed', 'relative']), () => n.style.left = any(['', '9px']), () => n.dir = any(['', 'auto', 'rtl']),
+                     () => n.append('\u{5d0}')][next(19)]();
+                }}
+                const look = () => all().map((n, i) => {{ const s = getComputedStyle(n), b = getComputedStyle(n, '::before'), r = n.getBoundingClientRect();
+                    return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }}).join('\\n');
+                </script>"
+            ),
+            &loader,
+        );
+        p.run(SIZE, &fonts, &loader);
+        let mut kept = 0;
+        for round in 0..500 {
+            let got = p.eval("for (let i = next(4); i >= 0; i--) change(); document.body.offsetHeight; look()").unwrap();
+            kept += p.known.len();
+            (p.dirty, p.cascade) = (true, None);
+            let want = p.eval("document.body.offsetHeight; look()").unwrap();
+            let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
+            assert!(got == want, "round {round}: {bad:?}");
+        }
+        assert!(kept > 500 * 20, "{kept}");
     }
 
     #[test]

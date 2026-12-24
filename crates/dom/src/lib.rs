@@ -369,6 +369,10 @@ impl Document {
         self.ns(n) == Some(Ns::Html) && self.tag(n) == Some(tag)
     }
 
+    pub fn is_comment(&self, n: NodeId) -> bool {
+        matches!(self.data(n), NodeData::Comment(_) | NodeData::Pi(_))
+    }
+
     /// Treść węzła, który nie ma dzieci: tekstu, komentarza, instrukcji lub doctype.
     pub fn text(&self, n: NodeId) -> Option<&str> {
         match self.data(n) {

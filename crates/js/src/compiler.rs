@@ -1,8 +1,7 @@
-//! Kompilacja drzewa składni do bajtkodu.
+//! Compiling the syntax tree to bytecode.
 //!
-//! Zmienne nieprzechwycone leżą w rejestrach, a przechwycone w środowiskach na
-//! stercie. Funkcje wewnętrzne dostają tylko opis ([`Template`]); ich ciała
-//! kompilujemy przy pierwszym wywołaniu.
+//! Variables that are not captured lie in registers, captured ones in environments on the heap. Inner functions get
+//! only a description ([`Template`]); their bodies are compiled at the first call.
 
 use crate::ast::*;
 use crate::atoms;
@@ -18,7 +17,7 @@ use std::rc::Rc;
 enum Loc {
     Reg(R),
     Env(u16),
-    /// Nazwa wyrażenia funkcyjnego: wartość czytamy z ramki.
+    /// The name of a function expression: we read the value from the frame.
     Callee,
     Global,
 }
@@ -34,7 +33,7 @@ struct Bind {
 struct CScope {
     binds: Vec<Bind>,
     index: Option<FxMap<PropKey, u32>>,
-    /// Środowisko utworzone dla tego zakresu.
+    /// The environment created for this scope.
     info: Option<Rc<ScopeInfo>>,
     is_fn: bool,
     next_reg: u32,
@@ -73,7 +72,7 @@ enum Exit {
 }
 
 enum CtlKind {
-    /// Pętla, `switch` lub blok z etykietą; `cont` tylko dla pętli.
+    /// A loop, `switch` or a labelled block; `cont` only for loops.
     Target { brk: Label, cont: Option<Label>, plain: bool },
     Catch,
     Finally { kind: R, val: R, label: Label, exits: Vec<Exit> },
@@ -85,7 +84,7 @@ struct Ctl {
     labels: Vec<PropKey>,
     envs: u16,
     start: u32,
-    /// Kod wewnątrz regionu, który należy już do otoczenia (np. wyjście z pętli).
+    /// Code inside of the region that already belongs to the outside (such as leaving a loop).
     gaps: Vec<(u32, u32)>,
 }
 
@@ -121,9 +120,9 @@ struct FnState {
     args_reg: Option<R>,
     rest_reg: Option<R>,
     mapped: bool,
-    /// Trwa kompilacja wyrażeń w parametrach.
+    /// Expressions in parameters are being compiled.
     in_params: bool,
-    /// Miejsce ostatnio postawionej etykiety.
+    /// The place of the label put last.
     bound: u32,
     param_slots: Vec<u16>,
     module_scope: Option<Rc<ScopeInfo>>,
@@ -135,9 +134,9 @@ pub struct Compiler<'a> {
     ast: Ast,
     fs: FnState,
     stack_limit: usize,
-    /// Kod `eval`: zmienne sloppy trafiają do otoczenia.
+    /// Code of `eval`: sloppy variables go to the surroundings.
     eval_vars: bool,
-    /// Kod `eval` w wyrażeniu parametru: jego `var` nie może powtórzyć nazwy parametru.
+    /// Code of `eval` in an expression of a parameter: its `var` must not repeat the name of a parameter.
     in_params: bool,
 }
 
@@ -146,11 +145,11 @@ pub const VAL_THROW: i32 = -2;
 
 type CResult<T = ()> = PResult<T>;
 
-/// Kompiluje funkcję z jej opisu, parsując ponownie sam jej fragment.
+/// Compiles a function from its description, parsing again only its piece.
 pub fn compile_function(heap: &mut Heap, t: &Template, stack_limit: usize) -> CResult<Rc<Code>> {
     let src = t.script.src.clone();
     let p = Parser::function(&src, heap, &t.script.table, t.func, t.script.is_module, stack_limit)?;
-    // Rzeczy znane tylko z kontekstu, w którym funkcja stała.
+    // Things known only from the context in which the function stood.
     let func = Func { kind: t.func.kind, start: t.func.start, ..p.ast.funcs[p.root as usize] };
     let fs = FnState::new(func, t.ctx, t.scope.clone());
     let mut c = Compiler { heap, script: &t.script, ast: p.ast, fs, stack_limit, eval_vars: false, in_params: false };
@@ -158,16 +157,16 @@ pub fn compile_function(heap: &mut Heap, t: &Template, stack_limit: usize) -> CR
     Ok(Rc::new(c.finish()?))
 }
 
-/// Otoczenie, w którym kompilujemy program.
+/// The surroundings in which we compile a program.
 #[derive(Default)]
 pub struct Outer {
     pub scope: Option<Rc<ScopeInfo>>,
     pub ctx: Ctx,
-    /// Kod `eval`: `var` i funkcje trafiają do otaczającej funkcji.
+    /// Code of `eval`: `var` and functions go to the surrounding function.
     pub eval: bool,
 }
 
-/// Kompiluje program (skrypt, moduł, `eval`).
+/// Compiles a program (script, module, `eval`).
 pub fn compile_program(
     heap: &mut Heap,
     script: &Rc<Script>,
@@ -229,7 +228,7 @@ impl FnState {
             module_scope: None,
         }
     }
-    /// Czy na zewnątrz nie ma żadnej funkcji, czyli `var` z `eval` są globalne.
+    /// Whether there is no function outside, so that `var` from `eval` is global.
     fn outer_global(&self) -> bool {
         let mut i = self.outer.as_ref();
         while let Some(s) = i {
@@ -351,7 +350,7 @@ impl Compiler<'_> {
             }
         };
     }
-    /// Miejsce pamięci podręcznej dla nazwy, o ile nie jest indeksem.
+    /// The place in the cache for a name, unless it is an index.
     fn name_ic(&mut self, name: PropKey) -> Option<u16> {
         if name.as_index().is_some() { None } else { self.ic(name) }
     }
@@ -403,7 +402,7 @@ impl Compiler<'_> {
                 }
             }
         }
-        // Skok na skok prowadzimy od razu do celu.
+        // A jump to a jump leads straight to the target.
         for i in 0..f.ops.len() {
             if let Op::Jump { to } = f.ops[i]
                 && let Some(Op::Jump { to: next }) = f.ops.get(to as usize).copied()
@@ -432,6 +431,7 @@ impl Compiler<'_> {
             is_async: f.func.is_async,
             is_gen: f.func.is_gen,
             plain: !matches!(f.func.kind, FnKind::Ctor | FnKind::DerivedCtor) && f.args_reg.is_none() && f.rest_reg.is_none(),
+            instance: Default::default(),
             is_eval: self.eval_vars,
             args_reg: f.args_reg,
             rest_reg: f.rest_reg,
@@ -453,14 +453,14 @@ impl Compiler<'_> {
         self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: Some(info), is_fn: false, next_reg });
         self.fs.envs += 1;
     }
-    /// Otwiera zakresy `ids` jako jeden: przydziela rejestry i środowisko.
+    /// Opens the scopes `ids` as one: assigns registers and an environment.
     fn open(&mut self, ids: &[u32], is_fn: bool, global: bool) -> CResult {
         let next_reg = self.fs.next;
-        // Deklaracja z ciała (np. funkcja) stoi później, więc przesłania parametr.
+        // A declaration from the body (such as a function) stands later, so it hides the parameter.
         let decls: Vec<Decl> = ids.iter().flat_map(|&id| self.ast.scopes[id as usize].decls.iter().copied()).collect();
         let simple_params = is_fn && self.fs.func.simple;
         let is_param = |d: &Decl| d.kind == DeclKind::Param;
-        // W środowisku najpierw zmienne, które od początku mają wartość undefined.
+        // In an environment the variables that are undefined from the start go first.
         let starts_undef = |d: &Decl| matches!(d.kind, DeclKind::Var | DeclKind::Param) && !(is_param(d) && d.tdz);
         let force = self.fs.mapped && is_fn;
         let in_env = |d: &Decl| (d.captured || force && is_param(d)) && !(global && d.kind != DeclKind::Pseudo);
@@ -527,8 +527,8 @@ impl Compiler<'_> {
             self.fs.next = s.next_reg;
         }
     }
-    /// Znajduje zmienną; `only_fn` pomija zakresy bloków. Drugi wynik to
-    /// głębokości środowisk dynamicznych (`with`, zmienne z `eval`) po drodze.
+    /// Finds a variable; `only_fn` skips block scopes. The second result are the depths of dynamic environments
+    /// (`with`, variables from `eval`) on the way.
     fn lookup(&self, name: PropKey, only_fn: bool) -> (Res, Vec<u16>) {
         let mut depth = 0u16;
         let mut dynamic = Vec::new();
@@ -576,7 +576,7 @@ impl Compiler<'_> {
         }
         (Res::Global, dynamic)
     }
-    /// Rejestr z obiektem środowiska dynamicznego, które ma tę nazwę, albo undefined.
+    /// The register with the object of the dynamic environment that has this name, or undefined.
     fn dynamic_ref(&mut self, name: PropKey, dynamic: &[u16]) -> CResult<R> {
         let r = self.tmp()?;
         let done = self.label();
@@ -591,7 +591,7 @@ impl Compiler<'_> {
         self.bind(done);
         Ok(r)
     }
-    /// Wykonuje `dynamic`, gdy nazwa jest w obiekcie `o`, a w przeciwnym razie `fixed`.
+    /// Runs `dynamic` when the name is in the object `o`, and `fixed` otherwise.
     fn either(
         &mut self,
         o: R,
@@ -661,7 +661,7 @@ impl Compiler<'_> {
             },
         }
     }
-    /// Zapis do zmiennej. `init` oznacza inicjalizację deklaracji.
+    /// Writing to a variable. `init` means the initialisation of a declaration.
     fn store_res(&mut self, res: Res, name: PropKey, src: R, init: bool) {
         if !init {
             let kind = match res {
@@ -676,7 +676,7 @@ impl Compiler<'_> {
                 return;
             }
             if kind.is_const() {
-                // Najpierw błąd o braku inicjalizacji, potem o stałej.
+                // First the error about missing initialisation, then about the constant.
                 let s = self.fs.next;
                 if let Ok(t) = self.tmp() {
                     self.load_res(res, name, t, false);
@@ -728,7 +728,7 @@ impl Compiler<'_> {
         self.store_res(res, name, src, true);
         Ok(())
     }
-    /// Zwykłe przypisanie do nazwy, gdy wartość jest już policzona.
+    /// An ordinary assignment to a name when the value is already computed.
     fn assign_name(&mut self, name: PropKey, src: R) -> CResult {
         let (res, dynamic) = self.lookup(name, false);
         if dynamic.is_empty() {
@@ -741,7 +741,7 @@ impl Compiler<'_> {
         self.fs.next = s;
         Ok(())
     }
-    /// Rejestr zmiennej lokalnej, którą można czytać bez kopiowania.
+    /// The register of a local variable that can be read without copying.
     fn local_reg(&self, n: NodeId) -> Option<R> {
         match self.ast.nodes[n as usize] {
             Node::Ident(name) => match self.lookup(name, false) {
@@ -757,11 +757,11 @@ impl Compiler<'_> {
 
     fn program(&mut self) -> CResult {
         let f = self.fs.func;
-        // Rejestr 0 trzyma wartość końcową programu.
+        // Register 0 holds the final value of the program.
         let comp = self.tmp()?;
         self.fs.completion = Some(comp);
         if self.eval_vars && !f.strict {
-            // Zmienne `var` i funkcje trafiają na zewnątrz, reszta jest lokalna.
+            // Variables of `var` and functions go outside, the rest is local.
             let global = self.fs.outer_global();
             let mut inner = Vec::new();
             for d in std::mem::take(&mut self.ast.scopes[f.param_scope as usize].decls) {
@@ -799,7 +799,7 @@ impl Compiler<'_> {
         self.emit(Op::Return { src: comp });
         Ok(())
     }
-    /// Czy `var` z `eval` koliduje z `let` po drodze i czy zmienna już istnieje.
+    /// Whether `var` from `eval` collides with a `let` on the way and whether the variable already exists.
     fn eval_conflict(&self, name: PropKey) -> (bool, bool) {
         let mut info = self.fs.outer.as_ref();
         while let Some(i) = info {
@@ -821,17 +821,17 @@ impl Compiler<'_> {
         }
         (false, false)
     }
-    /// Zapisuje do środowiska `this` i podobne, gdy przechwyciły je domknięcia.
+    /// Writes `this` and the like to the environment when closures captured them.
     fn store_pseudo(&mut self) -> CResult {
         let Some(s) = self.fs.scopes.last() else { return Ok(()) };
         let own = |b: &&Bind| matches!(b.kind, DeclKind::Pseudo | DeclKind::FnName) && !matches!(b.loc, Loc::Callee);
         let mut binds: Vec<Bind> = s.binds.iter().filter(own).copied().collect();
-        // `arguments` pierwsze: jego rejestr jest zapełniony od wejścia, więc `this` nie może go użyć jako chwilowego.
+        // `arguments` goes first: its register is filled from the entry, so `this` can't use it as a temporary one.
         binds.sort_by_key(|b| b.name != atoms::arguments);
         for b in binds {
             if b.name == atoms::arguments && b.kind == DeclKind::Pseudo {
-                // Obiekt tworzy wejście do funkcji. Rejestr zostaje zajęty, bo
-                // późniejsza wartość pośrednia nie może go nadpisać.
+                // The object is created by the entry to the function. The register stays taken, because a later
+                // intermediate value must not overwrite it.
                 let dst = match b.loc {
                     Loc::Reg(r) => r,
                     _ => self.tmp()?,
@@ -880,7 +880,7 @@ impl Compiler<'_> {
             self.emit(Op::PushVarObj);
             self.push_dynamic(EnvKind::EvalVars);
         }
-        // Bez wyrażeń w parametrach ciało dzieli z nimi jeden zakres.
+        // Without expressions in parameters the body shares one scope with them.
         let merged = !f.param_exprs;
         if merged {
             self.open(&[f.param_scope, f.body_scope], true, false)?;
@@ -890,7 +890,8 @@ impl Compiler<'_> {
         if f.simple {
             self.place_params(&params);
         }
-        // Tablicę reszty tworzy wejście do funkcji, więc jej rejestr musi być zajęty przed pierwszą wartością pośrednią.
+        // The rest array is created by the entry to the function, so its register has to be taken before the first
+        // intermediate value.
         let mut rest = 0;
         if has_rest {
             rest = self.tmp()?;
@@ -935,7 +936,7 @@ impl Compiler<'_> {
         self.emit(Op::Return { src: r });
         Ok(())
     }
-    /// Proste parametry: przechwycone kopiujemy z rejestrów do środowiska.
+    /// Simple parameters: captured ones are copied from registers to the environment.
     fn place_params(&mut self, params: &[NodeId]) {
         let mut slots = vec![u16::MAX; params.len()];
         let name_of = |c: &Self, p: NodeId| match c.ast.nodes[p as usize] {
@@ -944,7 +945,7 @@ impl Compiler<'_> {
         };
         for (i, &p) in params.iter().enumerate() {
             let name = name_of(self, p);
-            // Przy powtórzonych nazwach wygrywa ostatni parametr.
+            // With repeated names the last parameter wins.
             if params[i + 1..].iter().any(|&q| name_of(self, q) == name) {
                 continue;
             }
@@ -960,8 +961,8 @@ impl Compiler<'_> {
             self.fs.param_slots = slots;
         }
     }
-    /// Osobne zmienne ciała, gdy parametry mają wyrażenia: `var` o nazwie
-    /// parametru zaczyna od jego wartości.
+    /// Separate variables of the body when the parameters have expressions: a `var` with the name of a parameter
+    /// begins with its value.
     fn open_body_vars(&mut self, scope: u32) -> CResult {
         let mut found = Vec::new();
         for d in self.ast.scopes[scope as usize].decls.clone() {
@@ -979,8 +980,8 @@ impl Compiler<'_> {
         }
         Ok(())
     }
-    /// Powiązanie `arguments[i]` z parametrem jest potrzebne tylko wtedy, gdy
-    /// ktoś mógłby je zauważyć. Zwykłe odczyty i `f.apply(x, arguments)` się obejdą.
+    /// Tying `arguments[i]` to a parameter is needed only when somebody could notice it. Ordinary reads and
+    /// `f.apply(x, arguments)` do without.
     fn needs_mapped_args(&self, f: &Func) -> bool {
         let params = &self.ast.scopes[f.param_scope as usize].decls;
         if f.has_eval || params.iter().any(|d| d.kind == DeclKind::Param && d.captured) {
@@ -1057,7 +1058,7 @@ impl Compiler<'_> {
         self.emit(Op::Closure { dst, f });
         Ok(())
     }
-    /// Deklaracje funkcji działają od początku swojego bloku.
+    /// Declarations of functions work from the beginning of their block.
     fn hoist_functions(&mut self, body: &[NodeId], top: bool) -> CResult {
         for &n in body {
             let mut n = n;
@@ -1095,7 +1096,7 @@ impl Compiler<'_> {
         }
         Ok(())
     }
-    /// Ukryta zmienna z listą zasobów `using` bieżącego bloku.
+    /// A hidden variable with the list of `using` resources of the current block.
     fn using_name(&mut self) -> PropKey {
         Parser::hidden_name(self.heap, "%using", PropKey::index(0))
     }
@@ -1108,7 +1109,7 @@ impl Compiler<'_> {
             self.emit(Op::AddResource { is_async: kind == DeclKind::AwaitUsing, list, val });
         }
     }
-    /// Uruchamia `body`, a na końcu zwalnia zasoby `using` zakresu.
+    /// Runs `body` and in the end releases the `using` resources of the scope.
     fn with_dispose(&mut self, scope: u32, body: impl FnOnce(&mut Self) -> CResult) -> CResult {
         let has = |k: DeclKind| scope != NONE && self.ast.scopes[scope as usize].decls.iter().any(|d| d.kind == k);
         let is_async = has(DeclKind::AwaitUsing);
@@ -1153,7 +1154,7 @@ impl Compiler<'_> {
         let start = self.pc();
         self.fs.ctl.push(Ctl { kind, labels, envs: self.fs.envs, start, gaps: Vec::new() });
     }
-    /// Kończy region chroniony: dodaje wpisy obsługi wyjątków z pominięciem luk.
+    /// Ends a protected region: adds entries of exception handling, leaving out the gaps.
     fn end_region(&mut self, reg: R) -> Option<Ctl> {
         let c = self.fs.ctl.pop()?;
         let end = self.pc();
@@ -1166,7 +1167,7 @@ impl Compiler<'_> {
         }
         Some(c)
     }
-    /// Wyjście z zagnieżdżonych konstrukcji: `break`, `continue`, `return`.
+    /// Leaving nested constructions: `break`, `continue`, `return`.
     fn exit(&mut self, e: Exit) -> CResult {
         let target = match e {
             Exit::Break(i) | Exit::Continue(i) => i as isize,
@@ -1184,7 +1185,7 @@ impl Compiler<'_> {
             match &mut self.fs.ctl[i].kind {
                 CtlKind::Iter { it, is_async } => {
                     let (it, is_async) = (*it, *is_async);
-                    // `continue` własnej pętli nie domyka jej iteratora.
+                    // `continue` of a loop itself does not close its iterator.
                     if matches!(e, Exit::Continue(t) if t + 1 == i) {
                         continue;
                     }
@@ -1273,7 +1274,7 @@ impl Compiler<'_> {
         self.fs.next = s;
         Ok(())
     }
-    /// `try { body } finally { fin }`; `fin` dostaje rejestry stanu i wartości.
+    /// `try { body } finally { fin }`; `fin` gets the registers of the state and the value.
     fn finally(
         &mut self,
         body: impl FnOnce(&mut Self) -> CResult,
@@ -1290,7 +1291,7 @@ impl Compiler<'_> {
         let Some(Ctl { kind: CtlKind::Finally { exits, .. }, .. }) = self.end_region(val) else { return Ok(()) };
         self.emit(Op::LoadInt { dst: kind, v: VAL_THROW });
         self.bind(label);
-        // Normalne zakończenie `finally` nie zmienia wartości programu.
+        // A normal end of `finally` does not change the value of the program.
         let mut saved = None;
         if let Some(c) = self.fs.completion {
             let t = self.tmp()?;
@@ -1314,11 +1315,16 @@ impl Compiler<'_> {
         self.fs.next = s;
         Ok(())
     }
-    /// Omija dalszy kod, gdy rejestr `kind` nie ma wartości `v`.
+    /// Skips the following code when the register `kind` does not have the value `v`.
     fn when_kind(&mut self, kind: R, tmp: R, v: i32) -> Label {
         let next = self.label();
-        self.emit(Op::LoadInt { dst: tmp, v });
-        self.emit(Op::CmpJump { op: Cond::StrictNe, when: true, a: kind, b: tmp });
+        match i16::try_from(v) {
+            Ok(i) => self.emit(Op::CmpJumpI { op: Cond::STRICT_NE, a: kind, i }),
+            Err(_) => {
+                self.emit(Op::LoadInt { dst: tmp, v });
+                self.emit(Op::CmpJump { op: Cond::STRICT_NE, a: kind, b: tmp })
+            }
+        };
         self.jump(next);
         next
     }
@@ -1331,7 +1337,7 @@ impl Compiler<'_> {
             Node::Empty => {}
             Node::Expr(e) => match self.fs.completion {
                 Some(c) => {
-                    // Wynik najpierw w rejestrze tymczasowym: wyjątek nie może go zmienić.
+                    // The result goes to a temporary register first: an exception must not change it.
                     let r = self.expr_any(e)?;
                     self.mov(c, r);
                 }
@@ -1394,7 +1400,6 @@ impl Compiler<'_> {
                 }
                 self.push_ctl(CtlKind::Target { brk: end, cont: Some(cont), plain: true });
                 self.bind(top);
-                self.emit(Op::LoopHead);
                 self.statement(body)?;
                 self.bind(cont);
                 self.cond_jump(test, top, true)?;
@@ -1477,7 +1482,7 @@ impl Compiler<'_> {
             self.undef(c);
         }
     }
-    /// Annex B: wykonanie deklaracji funkcji w bloku kopiuje ją do zmiennej funkcji.
+    /// Annex B: running a function declaration in a block copies it to the variable of the function.
     fn hoisted_copy(&mut self, func: u32) -> CResult {
         let name = self.ast.funcs[func as usize].name;
         let r = self.tmp()?;
@@ -1485,7 +1490,7 @@ impl Compiler<'_> {
         self.load_res(res, name, r, false);
         let (res, dynamic) = self.lookup(name, true);
         match (res, dynamic.last()) {
-            // Zmienna leży w obiekcie `eval` najbliższej funkcji.
+            // The variable lies in the `eval` object of the nearest function.
             (Res::Global, Some(&d)) => {
                 let o = self.dynamic_ref(name, &[d])?;
                 self.either(o, |c| c.dynamic_set(o, name, r), |c| c.store_res(res, name, r, false))
@@ -1520,7 +1525,7 @@ impl Compiler<'_> {
         }
         let (res, dynamic) = self.lookup(name, false);
         if kind == DeclKind::Var && !dynamic.is_empty() {
-            // Miejsce zapisu ustalamy przed policzeniem wartości.
+            // The place to write to is settled before the value is computed.
             let o = self.dynamic_ref(name, &dynamic)?;
             let r = self.tmp()?;
             self.named_expr(init, name, r)?;
@@ -1544,8 +1549,8 @@ impl Compiler<'_> {
         self.fs.next = s;
         Ok(())
     }
-    /// Czy wynik wyrażenia można od razu zapisać do zmiennej: zapis jest wtedy
-    /// ostatnią rzeczą, jaka się dzieje.
+    /// Whether the result of an expression can be written straight to the variable: the write is then the last thing
+    /// that happens.
     fn is_direct(&self, n: NodeId) -> bool {
         match self.ast.nodes[n as usize] {
             Node::Num(_)
@@ -1570,7 +1575,7 @@ impl Compiler<'_> {
     fn for_loop(&mut self, x: u32) -> CResult {
         let [init, test, update, body, scope] = self.extra(x);
         self.reset_completion();
-        // Etykiety należą do pętli, a nie do konstrukcji w jej inicjalizacji.
+        // Labels belong to the loop, not to a construction in its initialisation.
         let labels = std::mem::take(&mut self.fs.pending_labels);
         self.open_block(scope)?;
         self.with_dispose(scope, |c| {
@@ -1579,7 +1584,7 @@ impl Compiler<'_> {
             } else if init != 0 {
                 c.effect(init)?;
             }
-            // Każdy obieg ma własne kopie zmiennych, ale tylko gdy coś je przechwytuje.
+            // Every turn has its own copies of variables, but only when something captures them.
             let copies = c.fs.scopes.last().is_some_and(|s| s.info.is_some());
             if copies {
                 c.emit(Op::CopyEnv);
@@ -1592,7 +1597,6 @@ impl Compiler<'_> {
                 c.jump(check);
             }
             c.bind(top);
-            c.emit(Op::LoopHead);
             c.statement(body)?;
             c.bind(cont);
             if copies {
@@ -1624,14 +1628,14 @@ impl Compiler<'_> {
         let labels = std::mem::take(&mut self.fs.pending_labels);
         let it = self.regs(3)?;
         let is_async = kind == LoopKind::AwaitOf;
-        // `for (var a = 1 in obj)`: stara składnia z wartością początkową.
+        // `for (var a = 1 in obj)`: old syntax with an initial value.
         if let Node::Var { decls, kind: DeclKind::Var } = self.ast.nodes[left as usize] {
             let d = self.ast.items(decls)[0];
             if matches!(self.ast.nodes[d as usize], Node::Declarator { init, .. } if init != 0) {
                 self.declarator(d, DeclKind::Var)?;
             }
         }
-        // Prawa strona widzi zmienne pętli jako niezainicjalizowane.
+        // The right side sees the variables of the loop as not initialised.
         let tdz = self.ast.scopes[scope as usize].decls.iter().any(|d| d.tdz || d.captured);
         if tdz {
             self.open_block(scope)?;
@@ -1652,7 +1656,6 @@ impl Compiler<'_> {
         self.push_ctl(CtlKind::Target { brk: end, cont: Some(head), plain: true });
         let val = self.tmp()?;
         self.bind(head);
-        self.emit(Op::LoopHead);
         self.at(right);
         match kind {
             LoopKind::In => {
@@ -1742,8 +1745,7 @@ impl Compiler<'_> {
             })
             .collect();
         self.open_block(scope)?;
-        // `break` zdejmuje tylko środowiska powstałe wewnątrz, więc zakres
-        // zamykamy za etykietą końca.
+        // `break` takes off only the environments made inside, so the scope is closed behind the label of the end.
         let end = self.label();
         self.push_ctl(CtlKind::Target { brk: end, cont: None, plain: true });
         self.with_dispose(scope, |c| {
@@ -1761,11 +1763,7 @@ impl Compiler<'_> {
                     default = l;
                     continue;
                 }
-                let s = c.fs.next;
-                let t = c.expr_any(test)?;
-                c.emit(Op::CmpJump { op: Cond::StrictEq, when: true, a: d, b: t });
-                c.jump(l);
-                c.fs.next = s;
+                c.compare_jump(Cond::STRICT_EQ, d, test, test, l)?;
             }
             c.jump(default);
             for (&(_, body), l) in cases.iter().zip(labels) {
@@ -1818,7 +1816,7 @@ impl Compiler<'_> {
                         self.emit(Op::IterRest { dst: r, it });
                     } else {
                         self.emit(Op::IterNext { dst: r, it });
-                        // Po wyczerpaniu w `r` jest undefined i idziemy dalej.
+                        // After the end `r` holds undefined and we go on.
                         let l = self.label();
                         self.jump(l);
                         self.bind(l);
@@ -1853,7 +1851,7 @@ impl Compiler<'_> {
         self.emit(Op::RequireObj { src });
         let list = self.ast.items(items).to_vec();
         let has_rest = list.last().is_some_and(|&l| matches!(self.ast.nodes[l as usize], Node::Rest(_)));
-        // Klucze pominięte w reszcie muszą leżeć obok siebie.
+        // Keys left out of the rest have to lie next to each other.
         let keys = if has_rest { self.regs(items.len - 1)? } else { 0 };
         for (i, &x) in list.iter().enumerate() {
             let s = self.fs.next;
@@ -1918,7 +1916,7 @@ impl Compiler<'_> {
         self.bind(l);
         Ok(())
     }
-    /// Oblicza części celu (obiekt i klucz), zanim powstanie wartość.
+    /// Computes the parts of a target (object and key) before the value comes to be.
     fn target_ref(&mut self, n: NodeId, decl: Option<DeclKind>) -> CResult<Option<(R, R)>> {
         self.at(n);
         Ok(match self.ast.nodes[n as usize] {
@@ -1958,7 +1956,7 @@ impl Compiler<'_> {
                 if dynamic.is_empty() { None } else { Some((self.dynamic_ref(name, &dynamic)?, 0)) }
             }
             Node::Call { .. } => {
-                // Dozwolone w starym kodzie: `f() = 1` wywołuje `f` i dopiero rzuca błąd.
+                // Allowed in old code: `f() = 1` calls `f` and only then throws.
                 let r = self.tmp()?;
                 self.expr(n, r)?;
                 let k = self.constant(Value::UNDEFINED);
@@ -1993,7 +1991,7 @@ impl Compiler<'_> {
         };
         Ok(())
     }
-    /// Bieżąca wartość celu, którego części są już w rejestrach.
+    /// The current value of a target whose parts are already in registers.
     fn load_target(&mut self, n: NodeId, t: Option<(R, R)>, dst: R) -> CResult {
         self.at(n);
         match (self.ast.nodes[n as usize], t) {
@@ -2019,9 +2017,9 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    // ----- wyrażenia -----
+    // ----- expressions -----
 
-    /// Wynik w dowolnym rejestrze: zmienne lokalne czytamy bez kopiowania.
+    /// The result in any register: local variables are read without copying.
     fn expr_any(&mut self, n: NodeId) -> CResult<R> {
         if let Some(r) = self.local_reg(n) {
             return Ok(r);
@@ -2030,7 +2028,7 @@ impl Compiler<'_> {
         self.expr(n, r)?;
         Ok(r)
     }
-    /// Jak `expr_any`, ale odporne na to, że wyrażenie do węzła `until` zmieni zmienną.
+    /// Like `expr_any`, but safe when an expression up to the node `until` changes the variable.
     fn operand(&mut self, n: NodeId, until: NodeId) -> CResult<R> {
         if let Some(r) = self.local_reg(n)
             && !self.ast.writes_between(n, until)
@@ -2041,12 +2039,12 @@ impl Compiler<'_> {
         self.expr(n, r)?;
         Ok(r)
     }
-    /// Tylko skutki uboczne.
+    /// Only the side effects.
     fn effect(&mut self, n: NodeId) -> CResult {
         let s = self.fs.next;
         match self.ast.nodes[n as usize] {
             Node::Update { op, arg, .. } => {
-                // Wynik nieużywany, więc `x++` jest tańszym `++x`.
+                // The result is not used, so `x++` is a cheaper `++x`.
                 let r = self.unused_result(arg)?;
                 self.at(n);
                 self.update(op, true, arg, r)?;
@@ -2074,14 +2072,14 @@ impl Compiler<'_> {
         self.fs.next = s;
         Ok(())
     }
-    /// Miejsce na nieużywany wynik przypisania: sama zmienna, gdy leży w rejestrze.
+    /// A place for the unused result of an assignment: the variable itself when it lies in a register.
     fn unused_result(&mut self, target: NodeId) -> CResult<R> {
         match self.local_reg(target) {
             Some(r) => Ok(r),
             None => self.tmp(),
         }
     }
-    /// Każe ostatniemu działaniu pisać wprost do `to` zamiast do `from`.
+    /// Makes the last operation write straight to `to` instead of `from`.
     fn retarget(&mut self, from: R, to: R) -> bool {
         let pc = self.fs.ops.len() as u32;
         if self.fs.bound == pc {
@@ -2101,7 +2099,14 @@ impl Compiler<'_> {
                 | Op::Sar { dst, .. }
                 | Op::Shr { dst, .. }
                 | Op::AddI { dst, .. }
-                | Op::SubI { dst, .. },
+                | Op::SubI { dst, .. }
+                | Op::MulI { dst, .. }
+                | Op::ModI { dst, .. }
+                | Op::BitAndI { dst, .. }
+                | Op::BitOrI { dst, .. }
+                | Op::ShlI { dst, .. }
+                | Op::SarI { dst, .. }
+                | Op::ShrI { dst, .. },
             ) if *dst == from => {
                 *dst = to;
                 true
@@ -2109,7 +2114,7 @@ impl Compiler<'_> {
             _ => false,
         }
     }
-    /// Wyrażenie, które nada nazwę anonimowej funkcji lub klasie.
+    /// An expression that will give a name to an anonymous function or class.
     fn named_expr(&mut self, n: NodeId, name: PropKey, dst: R) -> CResult {
         match self.ast.nodes[n as usize] {
             Node::Function(f) => {
@@ -2128,15 +2133,15 @@ impl Compiler<'_> {
     fn this(&mut self, dst: R) {
         self.pseudo(atoms::this, dst);
     }
-    /// Where `this` and the like live. An ordinary function has its own; when nothing captures it, the parser makes
-    /// no variable for it, and then the one of an outer function must not be found.
-    fn lookup_pseudo(&self, name: PropKey) -> Res {
+    /// Where `this` or something like it lives. An ordinary function has its own; the parser doesn't make a variable
+    /// of it when nothing captures it, and then the one from outside must not be found.
+    fn pseudo_place(&self, name: PropKey) -> Res {
         let inherits = matches!(self.fs.func.kind, FnKind::Arrow | FnKind::Program);
         let own = inherits || self.fs.scopes.iter().any(|s| s.find(name).is_some());
         if own { self.lookup(name, false).0 } else { Res::Global }
     }
     fn pseudo(&mut self, name: PropKey, dst: R) {
-        match self.lookup_pseudo(name) {
+        match self.pseudo_place(name) {
             Res::Env(depth, slot, _) => self.emit(Op::LoadEnv { dst, depth, slot }),
             _ if name == atoms::this => self.emit(Op::LoadThis { dst }),
             _ if name == atoms::new_target => self.emit(Op::LoadNewTarget { dst }),
@@ -2207,8 +2212,7 @@ impl Compiler<'_> {
                     if i < count {
                         let e = self.ast.lists[(start + count + 1 + i) as usize];
                         self.expr(e, first + k)?;
-                        // Zamiana na napis dzieje się przed policzeniem następnego wyrażenia.
-                        self.emit(Op::Concat { dst: first + k, first: first + k, n: 1 });
+                        self.emit(Op::ToText { dst: first + k, src: first + k });
                         k += 1;
                     }
                 }
@@ -2263,8 +2267,8 @@ impl Compiler<'_> {
             }
             Node::SuperCall(args) => {
                 let spread = self.has_spread(args);
-                // Rejestry za argumentami przejmuje wywołana funkcja, więc te dwa
-                // muszą leżeć przed nimi.
+                // The registers behind the arguments are taken over by the called function, so these two have to lie
+                // before them.
                 let (active, r) = (self.tmp()?, self.tmp()?);
                 let base = self.regs(if spread { 3 } else { 2 + args.len })?;
                 self.pseudo(atoms::active_fn, base);
@@ -2277,7 +2281,7 @@ impl Compiler<'_> {
                 } else {
                     Op::SuperCall { dst: r, base, argc: args.len as u16 }
                 });
-                match self.lookup_pseudo(atoms::this) {
+                match self.pseudo_place(atoms::this) {
                     Res::Env(depth, slot, _) => self.emit(Op::BindThisEnv { src: r, depth, slot }),
                     _ => self.emit(Op::BindThis { src: r }),
                 };
@@ -2348,7 +2352,7 @@ impl Compiler<'_> {
         self.fs.next = s;
         Ok(())
     }
-    /// Czy rejestr należy do zmiennej: wtedy nie wolno zapisywać w nim wyników pośrednich.
+    /// Whether the register belongs to a variable: then intermediate results must not be written there.
     fn is_local(&self, r: R) -> bool {
         self.fs.scopes.iter().any(|s| s.binds.iter().any(|b| matches!(b.loc, Loc::Reg(x) if x == r)))
     }
@@ -2375,18 +2379,18 @@ impl Compiler<'_> {
 
     fn cond_op(t: Tok) -> Option<Cond> {
         Some(match t {
-            Tok::Lt => Cond::Lt,
-            Tok::Le => Cond::Le,
-            Tok::Gt => Cond::Gt,
-            Tok::Ge => Cond::Ge,
-            Tok::Eq => Cond::Eq,
-            Tok::Ne => Cond::Ne,
-            Tok::StrictEq => Cond::StrictEq,
-            Tok::StrictNe => Cond::StrictNe,
+            Tok::Lt => Cond::LT,
+            Tok::Le => Cond::LE,
+            Tok::Gt => Cond::GT,
+            Tok::Ge => Cond::GE,
+            Tok::Eq => Cond::EQ,
+            Tok::Ne => Cond::NE,
+            Tok::StrictEq => Cond::STRICT_EQ,
+            Tok::StrictNe => Cond::STRICT_NE,
             _ => return None,
         })
     }
-    /// Skacze do `l`, gdy prawdziwość wyrażenia równa się `when`.
+    /// Jumps to `l` when the truth of the expression equals `when`.
     fn cond_jump(&mut self, n: NodeId, l: Label, when: bool) -> CResult {
         self.guard()?;
         let s = self.fs.next;
@@ -2406,10 +2410,7 @@ impl Compiler<'_> {
             }
             Node::Binary { op, l: a, r: b } if let Some(op) = Self::cond_op(op) => {
                 let a = self.operand(a, n)?;
-                let b = self.expr_any(b)?;
-                self.at(n);
-                self.emit(Op::CmpJump { op, when, a, b });
-                self.jump(l);
+                self.compare_jump(if when { op } else { op.negate() }, a, b, n, l)?;
             }
             _ => {
                 let c = self.expr_any(n)?;
@@ -2420,15 +2421,32 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Jumps to `l` when register `a` compares with `b` as asked. Errors point at `at`.
+    fn compare_jump(&mut self, op: Cond, a: R, b: NodeId, at: NodeId, l: Label) -> CResult {
+        let s = self.fs.next;
+        let op = match self.small_int(b) {
+            Some(i) => Op::CmpJumpI { op, a, i },
+            None => Op::CmpJump { op, a, b: self.expr_any(b)? },
+        };
+        self.at(at);
+        self.emit(op);
+        self.jump(l);
+        self.fs.next = s;
+        Ok(())
+    }
     fn small_int(&self, n: NodeId) -> Option<i16> {
         match self.ast.nodes[n as usize] {
             Node::Num(f) if f == f.trunc() && f.abs() < 30000.0 => Some(f as i16),
             Node::Paren(x) => self.small_int(x),
+            Node::Unary { op: Tok::Minus, arg } => match self.ast.nodes[arg as usize] {
+                Node::Num(f) if f != 0.0 => self.small_int(arg).map(|i| -i),
+                _ => None,
+            },
             _ => None,
         }
     }
     fn binary(&mut self, n: NodeId, dst: R) -> CResult {
-        // Długie łańcuchy `a + b + c + ...` rosną w lewo; schodzimy po nich pętlą.
+        // Long chains `a + b + c + ...` grow to the left; we go down them in a loop.
         let mut chain = vec![n];
         while let Node::Binary { l, .. } = self.ast.nodes[chain[chain.len() - 1] as usize]
             && matches!(self.ast.nodes[l as usize], Node::Binary { op, .. } if !is_logical(op))
@@ -2445,9 +2463,9 @@ impl Compiler<'_> {
                 None => self.operand(l, x)?,
             };
             let out = if chain.is_empty() { dst } else { tmp };
-            if let (Tok::Plus | Tok::Minus, Some(i)) = (op, self.small_int(r)) {
+            if let Some(op) = self.small_int(r).and_then(|i| bin_op_i(op, out, a, i)) {
                 self.at(x);
-                self.emit(if op == Tok::Plus { Op::AddI { dst: out, a, i } } else { Op::SubI { dst: out, a, i } });
+                self.emit(op);
             } else {
                 let b = self.expr_any(r)?;
                 self.at(x);
@@ -2593,7 +2611,7 @@ impl Compiler<'_> {
     fn assign(&mut self, target: NodeId, value: NodeId, dst: R) -> CResult {
         if matches!(self.ast.nodes[target as usize], Node::ArrayPat(_) | Node::ObjectPat(_)) {
             let r = self.operand(value, value + 1)?;
-            // Wzorzec może nadpisać zmienną, z której czyta, więc pracujemy na kopii.
+            // A pattern can overwrite the variable it reads from, so we work on a copy.
             let src = self.tmp()?;
             self.mov(src, r);
             self.pattern(target, src, None)?;
@@ -2605,7 +2623,7 @@ impl Compiler<'_> {
             && let (res, dynamic) = self.lookup(name, false)
             && dynamic.is_empty()
         {
-            // Częsty przypadek: zmienna w rejestrze i wartość liczona wprost do niej.
+            // The common case: a variable in a register and a value computed straight into it.
             if let Res::Reg(r, k, false) = res
                 && !k.is_const()
                 && self.is_direct(value)
@@ -2620,7 +2638,7 @@ impl Compiler<'_> {
             );
             let mut had = None;
             if matches!(res, Res::Global) && self.fs.func.strict && !literal {
-                // W trybie ścisłym liczy się, czy nazwa istniała przed policzeniem wartości.
+                // In strict mode it matters whether the name existed before the value was computed.
                 let r = self.tmp()?;
                 let k = self.key_const(name);
                 self.emit(Op::HasGlobal { dst: r, k });
@@ -2647,7 +2665,7 @@ impl Compiler<'_> {
             self.mov(dst, r);
             return Ok(());
         }
-        // Cel musi być policzony przed wartością.
+        // The target has to be computed before the value.
         let t = match self.ast.nodes[target as usize] {
             Node::Member { obj, .. } => Some((self.operand(obj, value)?, 0)),
             Node::Index { obj, idx, .. } => {
@@ -2709,7 +2727,7 @@ impl Compiler<'_> {
     fn is_const(&self, name: PropKey) -> bool {
         matches!(self.lookup(name, false).0, Res::Reg(_, k, _) if k.is_const())
     }
-    /// Działanie z przypisania złożonego: `dst = a op value`.
+    /// The operation of a compound assignment: `dst = a op value`.
     fn arith(&mut self, op: Tok, dst: R, a: R, target: NodeId, value: NodeId) -> CResult {
         let op = match op {
             Tok::AddAssign => Tok::Plus,
@@ -2725,21 +2743,12 @@ impl Compiler<'_> {
             Tok::OrAssign => Tok::BitOr,
             _ => Tok::BitXor,
         };
-        match (op, self.small_int(value)) {
-            (Tok::Plus, Some(i)) => {
-                self.at(target);
-                self.emit(Op::AddI { dst, a, i });
-            }
-            (Tok::Minus, Some(i)) => {
-                self.at(target);
-                self.emit(Op::SubI { dst, a, i });
-            }
-            _ => {
-                let v = self.expr_any(value)?;
-                self.at(target);
-                self.emit(bin_op(op, dst, a, v));
-            }
-        }
+        let op = match self.small_int(value).and_then(|i| bin_op_i(op, dst, a, i)) {
+            Some(op) => op,
+            None => bin_op(op, dst, a, self.expr_any(value)?),
+        };
+        self.at(target);
+        self.emit(op);
         Ok(())
     }
 
@@ -2755,13 +2764,13 @@ impl Compiler<'_> {
         }
         Ok(())
     }
-    /// Funkcja do `base`, jej `this` do `base + 1`.
+    /// The function to `base`, its `this` to `base + 1`.
     fn callee(&mut self, n: NodeId, base: R) -> CResult {
         self.guard()?;
         self.at(n);
         let this = base + 1;
         match self.ast.nodes[n as usize] {
-            // `(a, b)()` traci `this`, ale `(a.b)()` już nie.
+            // `(a, b)()` loses `this`, but `(a.b)()` does not.
             Node::Paren(x)
                 if matches!(
                     self.ast.nodes[x as usize],
@@ -2818,12 +2827,12 @@ impl Compiler<'_> {
                     self.undef(this);
                     self.load_res(res, name, base, false);
                 } else {
-                    // Funkcja znaleziona w obiekcie `with` dostaje go jako `this`.
+                    // A function found in the object of `with` gets it as `this`.
                     let s = self.fs.next;
                     let o = self.dynamic_ref(name, &dynamic)?;
                     self.mov(this, o);
                     self.either(o, |c| c.dynamic_get(base, o, name), |c| c.load_res(res, name, base, false))?;
-                    // Zmienne z `eval` leżą w ukrytym obiekcie, którego nikt nie może zobaczyć.
+                    // Variables from `eval` lie in a hidden object that nobody may see.
                     self.emit(Op::HideVarObj { r: this });
                     self.fs.next = s;
                 }
@@ -2885,7 +2894,7 @@ impl Compiler<'_> {
     fn array(&mut self, items: List, dst: R) -> CResult {
         let arr = if self.is_local(dst) { self.tmp()? } else { dst };
         let list = self.ast.items(items).to_vec();
-        // Początek bez dziur i rozwinięć tworzymy jedną instrukcją.
+        // The beginning without holes and spreads is created with one instruction.
         let plain = |&&x: &&NodeId| !matches!(self.ast.nodes[x as usize], Node::Spread(_) | Node::Elision);
         let lead = list.iter().take_while(plain).count().min(32);
         let s = self.fs.next;
@@ -2916,7 +2925,7 @@ impl Compiler<'_> {
         self.mov(dst, arr);
         Ok(())
     }
-    /// Nazwa zwykłego pola literału, które może powstać razem z obiektem.
+    /// The name of an ordinary field of a literal that can be created together with the object.
     fn plain_field(&self, x: NodeId) -> Option<(PropKey, NodeId)> {
         let Node::Prop { kind: PropKind::Init, computed: false, shorthand, key, value } = self.ast.nodes[x as usize]
         else {
@@ -2928,7 +2937,7 @@ impl Compiler<'_> {
     fn object(&mut self, items: List, dst: R) -> CResult {
         let obj = if self.is_local(dst) { self.tmp()? } else { dst };
         let list = self.ast.items(items).to_vec();
-        // Początkowe zwykłe pola powstają od razu z gotową klasą obiektu.
+        // The first ordinary fields come at once, with a ready class of the object.
         let mut keys: Vec<PropKey> = Vec::new();
         for &x in list.iter().take(64) {
             match self.plain_field(x) {
@@ -2991,7 +3000,7 @@ impl Compiler<'_> {
         self.mov(dst, obj);
         Ok(())
     }
-    /// Anonimowa funkcja pod kluczem obliczanym dostaje nazwę dopiero w czasie działania.
+    /// An anonymous function under a computed key gets its name only at run time.
     fn name_from_key(&mut self, value: NodeId, func: R, key: R) {
         let anonymous = match self.ast.nodes[value as usize] {
             Node::Paren(x) => return self.name_from_key(x, func, key),
@@ -3077,7 +3086,6 @@ impl Compiler<'_> {
         self.undef(val);
         let (head, no_return, finish) = (self.label(), self.label(), self.label());
         self.bind(head);
-        self.emit(Op::LoopHead);
         self.emit(Op::Delegate { it, mode, val });
         self.jump(no_return);
         if is_async {
@@ -3091,7 +3099,7 @@ impl Compiler<'_> {
         }
         self.emit(Op::YieldRaw { src: val, mode, val });
         if is_async {
-            // Wartość z `return(x)` trzeba odczekać; odrzucenie zmienia krok w `throw`.
+            // The value from `return(x)` has to be awaited; a rejection turns the step into `throw`.
             let skip = self.when_kind(mode, r, 1);
             let start = self.pc();
             self.emit(Op::Await { dst: val, src: val });
@@ -3126,7 +3134,7 @@ impl Compiler<'_> {
         let proto = ctor + 1;
         let strict = std::mem::replace(&mut self.fs.func.strict, true);
         self.open_block(class.scope)?;
-        // Nazwy prywatne to świeże symbole przy każdym wykonaniu definicji.
+        // Private names are fresh symbols at every run of the definition.
         for d in self.ast.scopes[class.scope as usize].decls.clone() {
             if d.kind == DeclKind::Private && self.heap.peek(d.name.str()).at(0) == b'#' as u16 {
                 let t = self.tmp()?;
@@ -3179,7 +3187,7 @@ impl Compiler<'_> {
                 self.emit(Op::SetHome { func: r, home });
                 self.init_name(h, r, DeclKind::Private)?;
             } else if computed {
-                // Klucz pola liczymy raz, przy definicji klasy.
+                // The key of a field is computed once, at the definition of the class.
                 let h = Parser::hidden_name(self.heap, "%k", PropKey::index(keys));
                 keys += 1;
                 let r = self.tmp()?;
@@ -3215,7 +3223,7 @@ impl Compiler<'_> {
         let i = if class.ctor != u32::MAX {
             self.template(class.ctor, name)?
         } else {
-            // Domyślny konstruktor piszemy wprost w bajtkodzie.
+            // The default constructor is written straight in bytecode.
             let f = self.synthetic(kind, name);
             let code = self.nested(f, Ctx::default(), |c| {
                 let active = c.tmp()?;
@@ -3234,7 +3242,7 @@ impl Compiler<'_> {
             })?;
             self.pinned(f, code, Ctx::default())
         };
-        // `toString` klasy pokazuje całą klasę, a nie sam konstruktor.
+        // `toString` of a class shows the whole class, not just the constructor.
         if let Some(t) = Rc::get_mut(&mut self.fs.funcs[i as usize]) {
             t.func.start = class.start;
             t.func.end = class.end;
@@ -3257,7 +3265,7 @@ impl Compiler<'_> {
             ..self.fs.func
         }
     }
-    /// Dodaje funkcję, której kodu nie da się odtworzyć ze źródła.
+    /// Adds a function whose code can't be made again from the source.
     fn pinned(&mut self, f: Func, code: Code, ctx: Ctx) -> u32 {
         let mut t = Template::new(self.script.clone(), f, f.name, self.cur_info());
         *t.code.get_mut() = Some(Rc::new(code));
@@ -3266,12 +3274,12 @@ impl Compiler<'_> {
         self.fs.funcs.push(Rc::new(t));
         self.fs.funcs.len() as u32 - 1
     }
-    /// Funkcja, która na `this` zakłada pola (albo wykonuje część statyczną klasy).
+    /// A function that puts fields on `this` (or runs the static part of a class).
     fn fields_function(&mut self, members: &[NodeId], statics: bool, dst: R) -> CResult {
         let f = self.synthetic(FnKind::Fields, if statics { atoms::static_init } else { atoms::fields });
         let ctx = Ctx { strict: true, super_prop: true, new_target: true, no_args: true, ..Ctx::default() };
         let code = self.nested(f, ctx, |c| {
-            // Metody prywatne istnieją, zanim ruszy pierwsze pole.
+            // Private methods exist before the first field begins.
             for &m in members {
                 if let Node::ClassMember { kind, is_static, key, .. } = c.ast.nodes[m as usize]
                     && matches!(kind, PropKind::Method | PropKind::Get | PropKind::Set)
@@ -3378,13 +3386,28 @@ fn private_prefix(kind: PropKind) -> &'static str {
         _ => "%m",
     }
 }
-/// Skok, który pomija prawą stronę operatora logicznego.
+/// A jump that skips the right side of a logical operator.
 fn short_circuit(op: Tok, c: R) -> Op {
     match op {
         Tok::LogAnd => Op::JumpIfNot { c, to: 0 },
         Tok::LogOr => Op::JumpIf { c, to: 0 },
         _ => Op::JumpNotNullish { c, to: 0 },
     }
+}
+/// An operation with a small whole number on the right, if there is one of its own.
+fn bin_op_i(op: Tok, dst: R, a: R, i: i16) -> Option<Op> {
+    Some(match op {
+        Tok::Plus => Op::AddI { dst, a, i },
+        Tok::Minus => Op::SubI { dst, a, i },
+        Tok::Star => Op::MulI { dst, a, i },
+        Tok::Percent => Op::ModI { dst, a, i },
+        Tok::BitAnd => Op::BitAndI { dst, a, i },
+        Tok::BitOr => Op::BitOrI { dst, a, i },
+        Tok::Shl => Op::ShlI { dst, a, i },
+        Tok::Sar => Op::SarI { dst, a, i },
+        Tok::Shr => Op::ShrI { dst, a, i },
+        _ => return None,
+    })
 }
 fn bin_op(op: Tok, dst: R, a: R, b: R) -> Op {
     match op {
@@ -3402,6 +3425,6 @@ fn bin_op(op: Tok, dst: R, a: R, b: R) -> Op {
         Tok::Shr => Op::Shr { dst, a, b },
         Tok::Instanceof => Op::InstanceOf { dst, a, b },
         Tok::In => Op::In { dst, a, b },
-        _ => Op::Cmp { op: Compiler::cond_op(op).unwrap_or(Cond::StrictEq), dst, a, b },
+        _ => Op::Cmp { op: Compiler::cond_op(op).unwrap_or(Cond::STRICT_EQ), dst, a, b },
     }
 }

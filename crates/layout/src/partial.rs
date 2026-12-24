@@ -91,7 +91,7 @@ impl Tree {
             (Kind::Text(x), Kind::Text(y)) => a.node == b.node && (x == y || a.node.is_some() && collapses(a.style.white_space)),
             (x, y) => x == y,
         };
-        let moves = a.style.anchors() != b.style.anchors() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
+        let moves = holds(&a.style) != holds(&b.style) && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c) || self.boxes[c].style.rare.column_span_all);
         // Kolory wspólnych krawędzi rozstrzyga układ całej tabeli.
         let table = matches!(b.kind, Kind::Table | Kind::RowGroup | Kind::Row | Kind::Cell { .. } | Kind::Column { .. }) && b.style.border_collapse;
         let borders = |s: &Style| {
@@ -144,7 +144,7 @@ pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> (Vec<NodeId>, Vec<(u
     for (at, (c, ids)) in changes.iter().zip(found).enumerate() {
         let fits = |new: &Rc<Style>| {
             let held = || !ids.iter().any(|&i| tree.descendants(i).iter().any(|&d| tree.is_out_of_flow(d)));
-            let light = c.old.same_layout(new) && (c.old.anchors() == new.anchors() || held()) && !(new.border_collapse && c.old.color != new.color);
+            let light = c.old.same_layout(new) && (holds(&c.old) == holds(new) || held()) && !(new.border_collapse && c.old.color != new.color);
             // Zmianę dziedziczoną widzą tylko dzieci, a tekst ma ten sam styl co element.
             let leaf = || ids.iter().all(|&i| tree.boxes[i].children.iter().all(|c| ids.contains(c)));
             light && !tree.vertical && !ids.is_empty() && (c.old.passes_same(new) || leaf())
@@ -193,10 +193,17 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
         }
         let path: Vec<NodeId> = [n].into_iter().chain(u.doc.flat_ancestors(n)).collect();
         let Some(pair) = path.windows(2).find(|w| find(w[1]).is_some()) else { return Change::None };
-        let style = tree.boxes[find(pair[1]).unwrap()].style.clone();
+        let above = &tree.boxes[find(pair[1]).unwrap()];
+        if above.opened {
+            return Change::Layout(pair[1]);
+        }
+        let style = above.style.clone();
         let hidden = u.cascade.style(u.doc, pair[0], Some(&style), u.state).display == Display::None;
         return if hidden { Change::None } else { Change::Layout(pair[1]) };
     };
+    if tree.boxes[parent].opened {
+        return Change::Layout(u.doc.flat_parent(n).unwrap_or(n));
+    }
     let (kind, style, end) = (tree.boxes[parent].kind.clone(), tree.boxes[parent].style.clone(), tree.boxes.len());
     remember(tree, u, &tree.descendants(old));
     let new = subtree(tree, u.doc, u.cascade, u.state, u.natural, n, Some(&style));
@@ -244,7 +251,9 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     let chain: Vec<_> = chain.map(|i| (i, struts(&l, i, width_around(&l, i, &parents)))).collect();
     let mut done = false;
     for (id, before) in chain {
-        if boundary(&l, id) && (l.isolates(id) || plain(&l, id, &parents, &floats)) {
+        // Columns cut their content as a whole.
+        let cut = std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1).any(|p| l.is_columns(p));
+        if !cut && boundary(&l, id) && (l.isolates(id) || plain(&l, id, &parents, &floats)) {
             let size = l.tree.descendants(id).len();
             if size > budget {
                 break;
@@ -265,6 +274,11 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
     }
     *tree = l.tree;
     done
+}
+
+/// Which descendants out of the flow refer to an element with this style: absolute and fixed ones.
+fn holds(s: &Style) -> (bool, bool) {
+    (s.anchors(), s.anchors_fixed())
 }
 
 /// Czy wnętrze pudełka nie wpływa na otoczenie inaczej niż przez swój rozmiar.
@@ -327,7 +341,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         return false;
     }
     let owner = u.doc.flat_parent(n);
-    let Some(inherit) = up(id).find(|&p| l.tree.boxes[p].node == owner).map(|p| l.tree.boxes[p].style.clone()) else { return false };
+    let Some(inherit) = up(id).filter(|&p| l.tree.boxes[p].node == owner).last().filter(|&p| !l.tree.boxes[p].opened).map(|p| l.tree.boxes[p].style.clone()) else { return false };
     let Some(container) = up(id).find(|&p| l.tree.boxes[p].kind != Kind::Inline) else { return false };
     let around = width_around(l, id, parents);
     if b.style.grid_columns.subgrid || b.style.grid_rows.subgrid {
@@ -368,6 +382,9 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     }
     *start = l.tree.boxes.len();
     let Some(new) = subtree(&mut l.tree, u.doc, u.cascade, u.state, u.natural, n, Some(&inherit)) else { return false };
+    if l.tree.boxes[*start..].iter().any(|b| b.style.attached() || b.style.rare.anchor_name.is_some()) {
+        return false;
+    }
     // The old number may already be out of range or belong to a box inside the new fragment, and layout looks for parents.
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
         *c = new;
@@ -378,6 +395,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     l.merge_borders(*start);
     let b = &l.tree.boxes[new];
     if b.node != Some(n) || matches!(b.kind, Kind::Inline | Kind::Break) || absolute != l.tree.is_out_of_flow(new) {
+        return false;
+    }
+    if holds(&old.style) != holds(&style) {
+        // Something inside may refer to an element further up from now on, or stop doing so.
         return false;
     }
     if absolute && old.style.was_block != style.was_block {
@@ -395,7 +416,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         }
         l.set_edges(new, area.2);
         let b = &mut l.tree.boxes[new];
-        (b.x, b.y) = (old.x - b.margin.left, old.y - b.margin.top);
+        (b.x, b.y) = (old.x - old.margin.left, old.y - old.margin.top);
     } else {
         // Szerokość pola tekstowego i listy wynika z atrybutów, a nie ze stylu.
         let sized = matches!(old.widget, Widget::Field { .. } | Widget::Area { .. } | Widget::List { .. });
@@ -440,8 +461,8 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
     // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
-    l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
-    l.from_end = l.tree.boxes[up(id).find(|&p| l.tree.boxes[p].style.anchors()).unwrap_or(l.tree.root)].style.rtl;
+    l.fixed = up(id).find(|&p| refers(l, p, true)).map(|p| padding_box(&l.tree.boxes[p]));
+    l.from_end = l.tree.boxes[up(id).find(|&p| refers(l, p, false)).unwrap_or(l.tree.root)].style.rtl;
     l.finish_all(new, (0.0, 0.0), area);
     l.restore();
     let b = &l.tree.boxes[new];
@@ -462,13 +483,21 @@ fn padding_box(b: &Box) -> (f32, f32, f32, f32) {
     (b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v())
 }
 
+/// Whether an absolute or fixed element inside refers to this box. Transforms and filters do not work on inline boxes.
+fn refers(l: &Layout, id: Id, fixed: bool) -> bool {
+    let b = &l.tree.boxes[id];
+    match b.kind {
+        Kind::Inline => !fixed && b.style.position != Position::Static,
+        _ => b.style.anchors_fixed() || !fixed && b.style.anchors(),
+    }
+}
+
 /// Obszar, do którego odnoszą się `top` i `left` elementu o podanych przodkach.
 fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone, fixed: bool) -> (f32, f32, f32, f32) {
     let mut rest = up.clone();
     let positioned = up.find(|&p| {
         rest.next();
-        let s = &l.tree.boxes[p].style;
-        s.anchors() && !fixed || s.anchors_fixed()
+        refers(l, p, fixed)
     });
     let Some(p) = positioned else { return (0.0, 0.0, l.viewport.0, l.viewport.1) };
     let b = &l.tree.boxes[p];

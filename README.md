@@ -195,6 +195,20 @@ The goal is to beat Chrome and Firefox in public browser tests. Defeats are list
 
 *As of 24 December 2026, medians of 3 alternating runs (5 for the blank page), [`tools/porownanie.py`](tools/porownanie.py): no window, a fresh profile, scripts on in both. Flatpak's sandbox time is subtracted, and memory is the peak PSS of all processes. The two may not agree on when a page is finished. Part of our lead in memory comes from not having the separate processes that isolate pages from each other in Chromium.*
 
+What a person waits for is a different question from a finished screenshot, so there is a second measurement, on another computer, in browsers that already run, with an empty cache:
+
+| Milliseconds from the start | First picture: Rustafari | Chromium 159 | `load`: Rustafari | Chromium 159 |
+|---|---|---|---|---|
+| GitHub's home page | 783 | **760** | 1788 | **1349** |
+| Polish Wikipedia, "Polska" | 684 | **604** | 3146 | **1223** |
+| MDN, `display` | **243** | 460 | 1306 | **536** |
+| Hacker News | **833** | 1004 | **1016** | 1129 |
+| BBC | 285 | **280** | 1059 | **800** |
+
+**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** On Wikipedia most of that is laying out the whole article again seven or eight times, which is the next thing to fix.
+
+*24 December 2026, medians of 5 alternating runs on live sites, [`tools/milestones.py`](tools/milestones.py). Other work was running on the computer, so differences under about 15% mean nothing.*
+
 | Public test | Status |
 |---|---|
 | [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 89.8% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
@@ -210,7 +224,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 27.8 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 28.1 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |

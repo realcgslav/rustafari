@@ -59,6 +59,20 @@ const SPECIAL: &[&str] = &[
 const MATH_TEXT: &[&str] = &["mi", "mo", "mn", "ms", "mtext"];
 const SVG_HTML: &[&str] = &["foreignObject", "desc", "title"];
 
+/// What the parser has done to the document since someone last asked.
+#[derive(Default)]
+pub struct Growth {
+    /// Nodes that usually can't be seen: comments, white space and elements such as `<script>`.
+    pub hidden: Vec<NodeId>,
+    /// Whether there is anything else.
+    pub content: bool,
+    /// Whether what had already been there was moved or got new attributes.
+    pub disturbed: bool,
+}
+
+/// Elements that no browser shows unless a sheet insists.
+pub const HIDDEN: &[&str] = &["script", "style", "link", "meta", "template", "title", "base"];
+
 pub struct Parser {
     pub doc: Document,
     /// Rodzic wszystkiego, co powstaje: dokument, a dla fragmentu element `<html>`.
@@ -83,6 +97,7 @@ pub struct Parser {
     selects: Vec<NodeId>,
     context: Option<NodeId>,
     done: bool,
+    pub growth: Growth,
 }
 
 fn all_ws(s: &str) -> bool {
@@ -116,6 +131,7 @@ impl Parser {
             selects: Vec::new(),
             context: None,
             done: false,
+            growth: Growth::default(),
         }
     }
 
@@ -355,6 +371,12 @@ impl Parser {
     fn insert_node(&mut self, n: NodeId) {
         let (parent, before) = self.place(self.current());
         self.doc.insert_before(parent, n, before);
+        self.grew(n, self.doc.element_name(n).is_none() || HIDDEN.iter().any(|t| self.doc.is_html(n, t)));
+    }
+
+    fn grew(&mut self, n: NodeId, hidden: bool) {
+        // Everything will be laid out anyway once there is content.
+        if hidden && !self.growth.content { self.growth.hidden.push(n) } else { self.growth.content |= !hidden }
     }
 
     /// Wstawia element i otwiera go. Po przekroczeniu limitu nowy element zastępuje bieżący na stosie.
@@ -373,10 +395,14 @@ impl Parser {
         let (parent, before) = self.place(self.current());
         let prev = before.map_or(self.doc.last_child(parent), |b| self.doc.prev(b));
         match prev {
-            Some(p) if matches!(self.doc.data(p), rf_dom::NodeData::Text(_)) => self.doc.append_text(p, s),
+            Some(p) if matches!(self.doc.data(p), rf_dom::NodeData::Text(_)) => {
+                self.doc.append_text(p, s);
+                self.growth.content |= !self.growth.hidden.contains(&p) || !all_ws(s);
+            }
             _ => {
                 let n = self.doc.create_text(s);
                 self.doc.insert_before(parent, n, before);
+                self.grew(n, all_ws(s));
             }
         }
     }
@@ -429,6 +455,7 @@ impl Parser {
         for (name, value) in &tag.attrs {
             if self.doc.attr(n, name).is_none() {
                 self.doc.set_attr(n, name, value);
+                self.growth.disturbed = true;
             }
         }
     }
@@ -502,6 +529,7 @@ impl Parser {
                 self.formatting.remove(entry);
                 return;
             };
+            self.growth.disturbed = true;
             let block = self.open[block_pos];
             let ancestor = self.open[pos - 1];
             let mut bookmark = entry;
@@ -693,6 +721,7 @@ impl Parser {
         };
         let html = self.create(Ns::Html, &tag.clone().unwrap_or(Tag { name: "html".into(), ..Tag::default() }));
         self.doc.append(self.root, html);
+        self.growth.content = true;
         self.open.push(html);
         self.mode = Mode::BeforeHead;
         if tag.is_some() { None } else { Some(token) }
