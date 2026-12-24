@@ -4,6 +4,7 @@ use rf_net::{Client, Request, Response, Url};
 use rf_render::Pixels;
 use std::{
     collections::VecDeque,
+    rc::Rc,
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{Receiver, Sender, channel},
@@ -20,11 +21,13 @@ pub struct Event {
 pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
-    Sheet { slot: u32, url: Url, css: String },
+    Sheet { slot: u32, url: Url, css: String, ok: bool },
     /// `source` to plik obrazu, z którego karta w tle odtworzy piksele bez ponownego pobierania.
     Image { url: String, image: Option<Raw>, source: Arc<[u8]> },
     /// Font rozpakowany przez `decode_font`.
     Font { url: String, data: Option<Vec<u8>> },
+    /// Odpowiedź na żądanie skryptu.
+    Fetch { id: u64, reply: Result<Response, String> },
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
     FontsLate,
 }
@@ -51,6 +54,8 @@ pub enum Job {
     Image(Url),
     /// Adres i jego zapis z arkusza.
     Font(Url, String),
+    /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
+    Fetch { id: u64, request: Request, urgent: bool },
     Decode { url: String, source: Arc<[u8]> },
 }
 
@@ -92,10 +97,12 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
+/// Kopie dzielą wątki, ciasteczka i kolejkę wyników.
+#[derive(Clone)]
 pub struct Loader {
     shared: Arc<Shared>,
     tx: Sender<Event>,
-    pub events: Receiver<Event>,
+    pub events: Rc<Receiver<Event>>,
 }
 
 /// Wątki głównie czekają na sieć, a HTTP/2 przyjmuje wiele żądań naraz. Osiem zostaje zawsze dla stylów i fontów.
@@ -110,7 +117,7 @@ impl Loader {
     /// `wake` budzi pętlę okna, gdy coś jest gotowe.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, events) = channel();
-        Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), decoders: Mutex::new(DECODERS), decoded: Condvar::new(), wake: Box::new(wake) }), tx, events }
+        Loader { shared: Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), decoders: Mutex::new(DECODERS), decoded: Condvar::new(), wake: Box::new(wake) }), tx, events: Rc::new(events) }
     }
 
     pub fn open(&self, page: u64, request: Request) {
@@ -122,13 +129,32 @@ impl Loader {
         self.shared.queue.lock().unwrap().jobs.retain(|j| j.0 != page);
     }
 
+    /// Porzuca żądanie skryptu, o ile jeszcze nie wyszło.
+    pub(crate) fn abort(&self, page: u64, fetch: u64) {
+        self.shared.queue.lock().unwrap().jobs.retain(|j| j.0 != page || !matches!(j.2, Job::Fetch { id, .. } if id == fetch));
+    }
+
+    /// Klient HTTP z ciasteczkami wspólnymi dla wszystkich kart.
+    pub(crate) fn client(&self) -> &Client {
+        &self.shared.client
+    }
+
     /// `from` to adres strony, która zamawia.
     pub(crate) fn push(&self, page: u64, from: &Url, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
         // Style decydują o pierwszej klatce, więc wyprzedzają obrazy.
         let late = job.late();
+        let first = !late && !matches!(job, Job::Fetch { urgent: false, .. });
         let item = (page, from.clone(), job);
-        if late { q.jobs.push_back(item) } else { q.jobs.push_front(item) }
+        if first {
+            q.jobs.push_front(item);
+        } else if late {
+            q.jobs.push_back(item);
+        } else {
+            // Zwykłe żądania skryptów idą po kolei, za stylami, a przed obrazami.
+            let at = q.jobs.iter().position(|j| j.2.late()).unwrap_or(q.jobs.len());
+            q.jobs.insert(at, item);
+        }
         if q.idle < q.jobs.len() && q.threads < if late { LATE } else { THREADS } {
             q.threads += 1;
             let (shared, tx) = (self.shared.clone(), self.tx.clone());
@@ -175,8 +201,9 @@ fn work(s: &Shared, tx: &Sender<Event>) {
             Job::Sheet { slot, url } => {
                 let r = ok(&url);
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
-                Done::Sheet { slot, url: r.map_or(url, |r| r.url), css }
+                Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
+            Job::Fetch { id, request, .. } => Done::Fetch { id, reply: s.client.send(request).map_err(|e| e.to_string()) },
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url) => {
                 let r = send(Request { late: true, ..Request::part(url.clone(), &from) });

@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 /// Po takim czasie karta w tle oddaje układ i obrazy.
 const SLEEP: Duration = Duration::from_secs(30);
+/// Karta w tle uruchamia zegary skryptów najwyżej tak często, a uśpiona wcale.
+const REST: Duration = Duration::from_secs(1);
 const BLINK: Duration = Duration::from_millis(530);
 const ZOOMS: [f32; 15] = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
 
@@ -37,6 +39,12 @@ pub struct Tab {
     /// Od kiedy karta jest w tle. Uśpiona nie ma tu wartości.
     hidden: Option<Instant>,
     asleep: bool,
+    /// Kiedy skrypty strony chcą znów dostać czas.
+    due: Option<Instant>,
+    /// Koniec ostatniego przeliczenia obrazu i to, ile trwało.
+    drawn: (Instant, Duration),
+    /// Od kiedy strona jest wczytana.
+    loaded: Option<Instant>,
 }
 
 impl Tab {
@@ -128,6 +136,8 @@ pub struct Browser {
     list: Option<Overlay>,
     popup: Option<Popup>,
     note: Option<&'static str>,
+    /// Czy nowa karta z odnośnika ma zostać w tle.
+    aside: bool,
     frames: [Frame; 2],
     /// Czy obraz strony i paska jest nieaktualny.
     stale: [bool; 2],
@@ -172,6 +182,7 @@ impl Browser {
             list: None,
             popup: None,
             note: None,
+            aside: false,
             frames: [0; 2].map(|_| Frame { w: 0, h: 0, px: Vec::new() }),
             stale: [true; 2],
             mouse: (-1.0, -1.0),
@@ -220,7 +231,7 @@ impl Browser {
 
     fn new_tab(&mut self, request: Option<Request>, show: bool) {
         self.turn += 1;
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, hidden: Some(Instant::now()), asleep: false };
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, hidden: Some(Instant::now()), asleep: false, due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None };
         // Karta z odnośnika staje zaraz za tą, z której powstała.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
@@ -240,7 +251,7 @@ impl Browser {
         }
         self.at = to;
         let tab = &mut self.tabs[to];
-        tab.hidden = None;
+        (tab.hidden, tab.due) = (None, None);
         if std::mem::take(&mut tab.asleep)
             && let Some(p) = &mut tab.page
         {
@@ -260,6 +271,7 @@ impl Browser {
     fn close(&mut self, i: usize) {
         let tab = self.tabs.remove(i);
         self.loader.cancel(tab.turn);
+        rf_engine::forget_tab(tab.id);
         self.closed.extend(tab.page.map(|p| p.url));
         if self.tabs.is_empty() {
             self.quit = true;
@@ -294,13 +306,18 @@ impl Browser {
     }
 
     fn open_in(&mut self, i: usize, request: Request, by_page: bool) {
+        self.record(i, Entry { request, scroll: 0.0, doc: 0 });
+        self.load(i);
+        self.tabs[i].by_page = by_page;
+    }
+
+    /// Dopisuje wpis historii za bieżącym. Dalsze przepadają.
+    fn record(&mut self, i: usize, e: Entry) {
         self.remember(i);
         let t = &mut self.tabs[i];
         t.history.truncate(t.at + 1);
-        t.history.push(Entry { request, scroll: 0.0, doc: 0 });
+        t.history.push(e);
         t.at = t.history.len() - 1;
-        self.load(i);
-        self.tabs[i].by_page = by_page;
     }
 
     fn remember(&mut self, i: usize) {
@@ -332,29 +349,38 @@ impl Browser {
     }
 
     pub fn go(&mut self, step: isize) {
-        let i = self.at;
+        self.go_in(self.at, step);
+        self.set_focus(Focus::Page);
+    }
+
+    fn go_in(&mut self, i: usize, step: isize) {
         let Some(to) = self.tabs[i].at.checked_add_signed(step).filter(|&t| t < self.tabs[i].history.len()) else { return };
         self.remember(i);
         let t = &mut self.tabs[i];
         t.at = to;
         let e = &t.history[to];
         if let Some(p) = t.page.as_mut().filter(|_| e.doc == t.turn && t.pending.is_none()) {
-            // Ten sam dokument, inny fragment.
-            p.url = e.request.url.clone();
+            // Ten sam dokument, inny fragment albo wpis dodany przez skrypt.
+            if !p.step(step as i32) {
+                p.url = e.request.url.clone();
+            }
             p.scroll_to((0.0, e.scroll));
             self.stale = [true; 2];
         } else {
             self.load(i);
         }
-        self.set_focus(Focus::Page);
     }
 
     pub fn reload(&mut self) {
-        if !self.tab().history.is_empty() {
-            self.remember(self.at);
-            let t = &mut self.tabs[self.at];
+        self.reload_in(self.at);
+    }
+
+    fn reload_in(&mut self, i: usize) {
+        if !self.tabs[i].history.is_empty() {
+            self.remember(i);
+            let t = &mut self.tabs[i];
             t.history[t.at].request.reload = true;
-            self.load(self.at);
+            self.load(i);
         }
     }
 
@@ -391,27 +417,82 @@ impl Browser {
                     later => t.refresh = later.map(|(s, to)| (Instant::now() + Duration::from_secs_f32(s.min(86400.0)), to)),
                 }
                 if let Some(p) = &mut page {
+                    let past = t.history.len();
                     let e = &mut t.history[t.at];
                     e.request.url = p.url.clone();
+                    p.join_tab(t.id, past, e.request.from.as_ref());
                     p.scroll_to((0.0, e.scroll));
                 }
+                (t.due, t.loaded) = (None, None);
                 if std::mem::replace(&mut t.page, page).is_some() {
                     system::trim_memory();
                 }
             } else if let Some(p) = &mut t.page {
-                p.accept(e, &self.loader);
+                let changed = p.accept(e, &self.loader);
+                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, true);
+                t.due = Some(Instant::now());
+                continue;
             }
             self.stale[1] = true;
             self.stale[0] |= i == self.at;
         }
     }
 
-    /// Wykonuje to, o co poprosiła strona.
-    fn act(&mut self, act: Option<Act>, background: bool) {
-        self.note = None;
+    /// Rozmiar okna strony w jej pikselach.
+    fn view(&self, i: usize) -> (f32, f32) {
+        let zoom = self.tabs[i].zoom;
+        (self.size.0 / zoom, ((self.size.1 - self.top()) / zoom).max(1.0))
+    }
+
+    /// Daje czas skryptom kart i wykonuje to, o co poprosiły.
+    fn run_scripts(&mut self, now: Instant) {
+        for i in 0..self.tabs.len() {
+            let view = self.view(i);
+            let Some(t) = self.tabs.get_mut(i) else { return };
+            let front = i == self.at;
+            if t.asleep || !front && !t.loading() && t.due.is_none_or(|d| d > now) {
+                continue;
+            }
+            let Some(p) = &mut t.page else { continue };
+            let title = p.title.clone();
+            let loading = p.loading();
+            let wait = p.work(view, &self.fonts, &self.loader);
+            let wait = wait.map(|w| if front || p.scripts_loading() { w } else { w.max(REST) });
+            t.due = wait.map(|w| now + w);
+            if p.loading() {
+                t.loaded = None;
+            } else {
+                t.loaded.get_or_insert(now);
+            }
+            if front && p.outdated() {
+                // Strona w trakcie wczytywania zmienia się bez przerwy. Rysowanie nie może zabrać czasu skryptom.
+                let next = t.drawn.0 + t.drawn.1 * 4;
+                if !p.scripts_loading() || now >= next {
+                    self.stale[0] = true;
+                } else {
+                    t.due = Some(t.due.map_or(next, |d| d.min(next)));
+                }
+            }
+            self.stale[1] |= p.title != title || p.loading() != loading;
+            if let Some((s, to)) = p.refresh.take() {
+                t.refresh = Some((now + Duration::from_secs_f32(s.min(86400.0)), to));
+            }
+            let quiet = self.aside;
+            for act in p.acts() {
+                self.act(i, Some(act), quiet);
+            }
+        }
+        self.aside = false;
+    }
+
+    /// Wykonuje to, o co poprosiła strona w karcie `i`.
+    fn act(&mut self, i: usize, act: Option<Act>, background: bool) {
+        if i == self.at {
+            self.note = None;
+        }
         match act {
-            Some(Act::Go { mut request, tab }) => {
-                let Some(page) = &self.tabs[self.at].page else { return };
+            Some(Act::Go { mut request, tab, replace }) => {
+                let Some(page) = self.tabs.get(i).and_then(|t| t.page.as_ref()) else { return };
                 let (from, to) = (&page.url, &request.url);
                 // Strona z sieci nie może otwierać plików z dysku ani adresów, które udają inne strony.
                 if !(to.is_http() || to.scheme == "file" && from.scheme == "file") {
@@ -423,10 +504,37 @@ impl Browser {
                 if tab {
                     self.new_tab(Some(request), !background);
                 } else if request.method == "GET" && to.fragment.is_some() && bare(from) == bare(to) {
-                    self.jump(request);
+                    self.jump(i, request);
                 } else {
-                    self.open_in(self.at, request, true);
-                    self.set_focus(Focus::Page);
+                    if replace {
+                        let t = &mut self.tabs[i];
+                        t.history[t.at] = Entry { request, scroll: 0.0, doc: 0 };
+                        self.load(i);
+                        self.tabs[i].by_page = true;
+                    } else {
+                        self.open_in(i, request, true);
+                    }
+                    if i == self.at {
+                        self.set_focus(Focus::Page);
+                    }
+                }
+            }
+            Some(Act::Reload) => {
+                self.reload_in(i);
+                self.tabs[i].by_page = true;
+            }
+            Some(Act::Step(n)) => self.go_in(i, n as isize),
+            Some(Act::State { url, replace }) => {
+                let t = &mut self.tabs[i];
+                // Stara strona nie zmienia już historii, gdy czekamy na następną.
+                if t.pending.is_none() {
+                    if replace {
+                        t.history[t.at].request = url.into();
+                    } else {
+                        let e = Entry { request: url.into(), scroll: 0.0, doc: t.turn };
+                        self.record(i, e);
+                    }
+                    self.stale[1] = true;
                 }
             }
             Some(Act::List(n)) => self.open_list(n),
@@ -436,16 +544,17 @@ impl Browser {
     }
 
     /// Przejście do fragmentu tej samej strony.
-    fn jump(&mut self, request: Request) {
-        self.remember(self.at);
-        let t = &mut self.tabs[self.at];
+    fn jump(&mut self, i: usize, request: Request) {
+        self.remember(i);
+        let t = &mut self.tabs[i];
         let Some(p) = &mut t.page else { return };
         if let Some(y) = request.url.fragment.as_deref().and_then(|f| p.anchor(f)) {
             p.scroll_to((0.0, y));
         }
         p.url = request.url.clone();
+        let e = Entry { request, scroll: p.scroll_y(), doc: t.turn };
         t.history.truncate(t.at + 1);
-        t.history.push(Entry { request, scroll: p.scroll_y(), doc: t.turn });
+        t.history.push(e);
         t.at += 1;
         self.stale = [true; 2];
     }
@@ -762,7 +871,7 @@ impl Browser {
         let act = p.press(at, clicks, mods);
         self.mark(l);
         if l == Layer::Page {
-            self.act(act, false);
+            self.act(self.at, act, false);
         }
         self.typed = now;
     }
@@ -775,7 +884,10 @@ impl Browser {
         let id = node.and_then(|n| p.id_of(n)).map(str::to_owned);
         self.mark(l);
         match (l, id) {
-            (Layer::Page, _) => self.act(act, middle || mods.ctrl),
+            (Layer::Page, _) => {
+                self.aside = middle || mods.ctrl;
+                self.act(self.at, act, middle || mods.ctrl);
+            }
             (Layer::List, Some(id)) => {
                 if let Some(i) = id.strip_prefix('o').and_then(|i| i.parse().ok()) {
                     self.pick(i);
@@ -838,6 +950,16 @@ impl Browser {
             }
         }
         self.refresh_status();
+    }
+
+    /// Puszczenie klawisza. Interesuje tylko skrypty strony.
+    pub fn key_up(&mut self, key: &Key) {
+        let mods = self.mods;
+        if self.focus == Focus::Page
+            && let Some(p) = &mut self.tabs[self.at].page
+        {
+            p.key_up(key, mods);
+        }
     }
 
     /// Skróty przeglądarki. Mają pierwszeństwo, więc strona nie może ich przejąć.
@@ -972,7 +1094,10 @@ impl Browser {
             (None, Key::Tab) if !mods.ctrl => self.enter_field(),
             (None, Key::Escape) if self.find.is_some() => self.close_find(),
             (None, Key::Escape) if self.tab().loading() => self.stop(),
-            _ => self.act(act, mods.ctrl),
+            _ => {
+                self.aside = mods.ctrl;
+                self.act(self.at, act, mods.ctrl);
+            }
         }
     }
 
@@ -992,14 +1117,15 @@ impl Browser {
 
     /// Czy trzeba pokazać nową klatkę.
     pub fn needs_draw(&self) -> bool {
-        self.stale != [false; 2] || self.gliding() || self.pull() != 0.0
+        self.stale != [false; 2] || self.gliding() || self.pull() != 0.0 || self.page().is_some_and(|p| p.wants_frame() && p.ready())
     }
 
     /// Kiedy obudzić przeglądarkę, jeśli nic innego się nie wydarzy.
     pub fn wake_at(&self) -> Option<Instant> {
         let sleep = self.tabs.iter().filter(|t| !t.loading()).filter_map(|t| t.hidden).min().map(|h| h + SLEEP);
         let refresh = self.tabs.iter().filter_map(|t| t.refresh.as_ref()).map(|r| r.0).min();
-        [sleep, refresh, self.next_blink(Instant::now())].into_iter().flatten().min()
+        let scripts = self.tabs.iter().filter(|t| !t.asleep).filter_map(|t| t.due).min();
+        [sleep, refresh, scripts, self.next_blink(Instant::now())].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -1017,6 +1143,7 @@ impl Browser {
     /// Prace zależne od zegara.
     pub fn tick(&mut self, now: Instant) {
         self.sleep(now);
+        self.run_scripts(now);
         if let Some(i) = self.tabs.iter().position(|t| t.refresh.as_ref().is_some_and(|r| r.0 <= now)) {
             let (_, url) = self.tabs[i].refresh.take().unwrap();
             // Odświeżenie tej samej strony zachowuje miejsce, w którym czytamy.
@@ -1087,11 +1214,16 @@ impl Browser {
         let (w, h) = self.pixels();
         let k = self.scale;
         let top = ((self.top() * k).round() as usize).min(h);
+        self.run_scripts(now);
+        if let Some(p) = self.tabs[self.at].page.as_mut().filter(|p| p.wants_frame() && p.ready()) {
+            p.frame();
+            self.stale[0] |= p.outdated();
+        }
         if self.stale[1] {
             self.refresh_bar();
         }
         let zoom = self.tab().zoom;
-        let view = (self.size.0 / zoom, ((self.size.1 - self.top()) / zoom).max(1.0));
+        let view = self.view(self.at);
         let [body, bar] = &mut self.frames;
         if (body.w, body.h) != (w, h - top) {
             self.stale[0] = true;
@@ -1100,8 +1232,9 @@ impl Browser {
             (body.w, body.h) = (w, h - top);
             let t = &mut self.tabs[self.at];
             // Dopóki nowa strona nie ma stylów, zostaje poprzedni obraz.
-            if let Some(p) = t.page.as_mut().filter(|p| p.styled()) {
-                p.focused = self.focus == Focus::Page;
+            if let Some(p) = t.page.as_mut().filter(|p| p.ready()) {
+                let start = Instant::now();
+                (p.focused, p.ratio) = (self.focus == Focus::Page, k * zoom);
                 let first = p.height() == 0.0;
                 let moved = p.outdated();
                 p.update(view, &self.fonts, Some(&self.loader));
@@ -1113,6 +1246,7 @@ impl Browser {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body);
+                t.drawn = (Instant::now(), start.elapsed());
             } else if body.px.len() != body.w * body.h || t.page.is_none() && t.pending.is_none() {
                 body.px.clear();
                 body.px.resize(body.w * body.h, 0xFFFF_FFFF);
@@ -1156,7 +1290,15 @@ impl Browser {
 
     /// Czy bieżąca karta skończyła wczytywanie.
     pub fn idle(&self) -> bool {
-        !self.tab().loading()
+        let t = self.tab();
+        let busy = t.page.as_ref().is_some_and(Page::fetching) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
+        // Zegary i zapytania strony mogą nie mieć końca, więc czekamy na nie tylko chwilę.
+        !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
+    }
+
+    /// Uruchamia kod na bieżącej stronie.
+    pub fn eval(&mut self, code: &str) -> Result<String, String> {
+        self.page_mut().ok_or("nie ma strony")?.eval(code)
     }
 
     /// Usypia wszystkie karty w tle od razu.

@@ -1,5 +1,7 @@
 //! Jedna otwarta strona.
 
+mod live;
+
 use crate::{
     edit::Edit,
     find::Find,
@@ -17,10 +19,16 @@ use rf_text::{Display, Fonts};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const FRAME: Duration = Duration::from_millis(16);
+/// Najdłuższe czekanie na odpowiedź i czas dla skryptów po wczytaniu, gdy strona działa bez okna.
+const PATIENCE: Duration = Duration::from_secs(5);
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
 struct Slot {
@@ -29,6 +37,22 @@ struct Slot {
     media: String,
     /// Drzewo, w którym arkusz działa: dokument albo korzeń cienia.
     scope: NodeId,
+    /// Element arkusza i skrót jego źródła. Arkusze z `@import` mają te same co arkusz, który je włączył.
+    owner: (NodeId, u64),
+}
+
+/// Arkusz znaleziony w dokumencie: treść albo adres.
+struct Found {
+    scope: NodeId,
+    media: String,
+    owner: (NodeId, u64),
+    source: Result<String, Url>,
+}
+
+fn hash(v: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
 }
 
 /// Pobrany obraz. Piksele można porzucić i odtworzyć z pliku.
@@ -79,6 +103,8 @@ pub struct Page {
     pub(crate) glide: Option<Glide>,
     pub(crate) mouse: Option<(f32, f32)>,
     pub(crate) drag: Option<Drag>,
+    /// Które z kolei było ostatnie wciśnięcie przycisku.
+    pub(crate) clicks: u8,
     /// Tekst pola, w którym się pisze. Należy do elementu z fokusem.
     pub(crate) edit: Option<Edit>,
     /// Początek i koniec zaznaczenia tekstu strony.
@@ -94,17 +120,23 @@ pub struct Page {
     /// Czy strona ma fokus klawiatury i czy kursor jest w widocznej fazie mrugania.
     pub focused: bool,
     pub blink: bool,
+    /// Piksele ekranu na piksel CSS.
+    pub ratio: f32,
+    /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
+    live: Option<Box<live::Live>>,
 }
 
 impl Page {
     /// Strona z gotowego HTML, np. interfejs przeglądarki.
     pub fn from_html(url: Url, html: &str) -> Page {
-        Page::new(url, html, 0).with_styles(None)
+        Page::new(url, rf_html::parse(html), 0).with_styles(None)
     }
 
     /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
     pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
         let Done::Document(r) = e.done else { return None };
+        let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
+        let trusted = r.is_ok();
         let (url, html) = match r {
             Ok(r) => {
                 let kind = r.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
@@ -126,20 +158,30 @@ impl Page {
                 ),
             ),
         };
-        Some(Page::new(url, &html, e.page).with_styles(Some(loader)))
+        if trusted && rf_script::preload(&html) {
+            let mut page = Page::new(url, Document::default(), e.page);
+            page.start(&html, modified, loader);
+            return Some(page);
+        }
+        Some(Page::new(url, rf_html::parse(&html), e.page).with_styles(Some(loader)))
     }
 
-    fn new(url: Url, html: &str, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc: rf_html::parse(html), slots: vec![], next_slot: 0, images: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true }
+    fn new(url: Url, doc: Document, id: u64) -> Page {
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, live: None }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
+        self.read_head();
+        self.collect(loader);
+        self
+    }
+
+    /// Czyta z dokumentu tytuł, adres bazowy i przekierowanie.
+    fn read_head(&mut self) {
         let doc = &self.doc;
         let find = |tag: &str| doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, tag));
         self.title = find("title").map(|t| doc.text_content(t).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        if let Some(u) = find("base").and_then(|b| doc.attr(b, "href")).and_then(|h| self.url.join(h)).filter(Url::is_http) {
-            self.base = Some(u);
-        }
+        self.base = find("base").and_then(|b| doc.attr(b, "href")).and_then(|h| self.url.join(h)).filter(Url::is_http);
         self.refresh = doc
             .descendants(NodeId::ROOT)
             .filter(|&n| doc.is_html(n, "meta") && doc.attr(n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
@@ -149,38 +191,68 @@ impl Page {
                 let url = if target.is_empty() { self.url.clone() } else { self.resolve(target).filter(|u| u.scheme != "data")? };
                 Some((delay, url))
             });
+    }
+
+    /// Zbiera arkusze z dokumentu. Te, które już są, zostają na swoich miejscach w kaskadzie, a nowe się wczytują.
+    fn collect(&mut self, loader: Option<&Loader>) {
+        let doc = &self.doc;
         let mut found = Vec::new();
         for n in doc.all_descendants(NodeId::ROOT) {
+            let (style, link) = (doc.is_html(n, "style"), doc.is_html(n, "link"));
+            if !style && !link {
+                continue;
+            }
             let media = doc.attr(n, "media").unwrap_or_default().trim().to_owned();
-            if doc.is_html(n, "style") {
-                found.push((doc.scope(n), media, Ok(doc.text_content(n))));
-            } else if doc.is_html(n, "link")
-                && let Some(rel) = doc.attr(n, "rel").map(str::to_ascii_lowercase)
+            let mut add = |source: Result<String, Url>| {
+                let owner = (n, hash((&media, source.as_ref().map_err(Url::to_string))));
+                found.push(Found { scope: doc.scope(n), media: media.clone(), owner, source });
+            };
+            // Treść zmieniona przez skrypt ma pierwszeństwo przed tą z dokumentu.
+            if let Some(css) = self.live.as_ref().and_then(|l| l.texts.get(&n)) {
+                add(Ok(css.clone()));
+            } else if style {
+                add(Ok(doc.text_content(n)));
+            } else if let Some(rel) = doc.attr(n, "rel").map(str::to_ascii_lowercase)
                 && rel.split_ascii_whitespace().any(|r| r == "stylesheet")
                 && !rel.split_ascii_whitespace().any(|r| r == "alternate")
                 && doc.attr(n, "disabled").is_none()
                 && !media.eq_ignore_ascii_case("print")
                 && let Some(u) = doc.attr(n, "href").and_then(|h| self.resolve(h))
             {
-                found.push((doc.scope(n), media, Err(u)));
+                add(Err(u));
             }
         }
+        for (n, css) in self.live.iter().flat_map(|l| &l.adopted).filter(|a| doc.is_connected(a.0)) {
+            found.push(Found { scope: *n, media: String::new(), owner: (*n, hash(css)), source: Ok(css.clone()) });
+        }
         let base = self.base().clone();
-        for (scope, media, source) in found {
-            let at = self.slots.len();
-            let id = self.slot(at, scope, media);
+        let mut old = std::mem::take(&mut self.slots);
+        let before: Vec<u32> = old.iter().map(|s| s.id).collect();
+        let mut fresh = Vec::new();
+        for f in found {
+            let (keep, rest) = old.into_iter().partition(|s| s.owner == f.owner && s.scope == f.scope);
+            old = rest;
+            if Vec::is_empty(&keep) {
+                fresh.push((self.slot(self.slots.len(), f.scope, f.media, f.owner), f.source));
+            } else {
+                self.slots.extend::<Vec<Slot>>(keep);
+            }
+        }
+        if !before.iter().copied().eq(self.slots.iter().map(|s| s.id)) {
+            (self.cascade, self.dirty) = (None, true);
+        }
+        for (id, source) in fresh {
             match (source, loader) {
                 (Ok(css), _) => self.fill(id, &css, &base, loader),
                 (Err(url), Some(l)) => self.request(id, url, l),
                 _ => {}
             }
         }
-        self
     }
 
-    fn slot(&mut self, at: usize, scope: NodeId, media: String) -> u32 {
+    fn slot(&mut self, at: usize, scope: NodeId, media: String, owner: (NodeId, u64)) -> u32 {
         self.next_slot += 1;
-        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, media, scope });
+        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, media, scope, owner });
         self.next_slot
     }
 
@@ -192,14 +264,14 @@ impl Page {
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
         let Some(at) = self.slots.iter().position(|s| s.id == slot) else { return };
         let css = absolute_urls(css, base);
-        let (media, scope) = (&self.slots[at].media, self.slots[at].scope);
+        let (media, scope, owner) = (&self.slots[at].media, self.slots[at].scope, self.slots[at].owner);
         let sheet = Sheet::parse(if media.is_empty() || media.eq_ignore_ascii_case("all") { css } else { format!("@media {media} {{{css}}}") });
         if let Some(l) = loader
             && self.slots.len() < 200
         {
             for (i, (url, media)) in sheet.imports.iter().enumerate() {
                 if let Some(u) = base.join(url).filter(|u| self.allowed(u)) {
-                    let id = self.slot(at + i, scope, media.clone());
+                    let id = self.slot(at + i, scope, media.clone(), owner);
                     self.request(id, u, l);
                 }
             }
@@ -226,7 +298,7 @@ impl Page {
         self.base().join(href).filter(|u| self.allowed(u))
     }
 
-    /// Otwiera adres i czeka na całą stronę, najwyżej 5 s na każdą kolejną odpowiedź.
+    /// Otwiera adres i czeka na całą stronę.
     pub fn load(turn: u64, url: &Url, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) -> Option<Page> {
         loader.open(turn, url.clone().into());
         let next = || loader.events.recv_timeout(Duration::from_secs(5)).ok();
@@ -236,22 +308,51 @@ impl Page {
                 break Page::from_event(e, url, loader)?;
             }
         };
+        page.run(viewport, fonts, loader);
+        Some(page)
+    }
+
+    /// Prowadzi stronę bez okna, aż się wczyta i ucichnie. Na każdą odpowiedź czeka najwyżej 5 s.
+    pub fn run(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) {
+        let mut heard = Instant::now();
+        let mut loaded: Option<Instant> = None;
         loop {
             // Układ liczymy dopiero, gdy nic nie czeka w kolejce.
             while let Ok(e) = loader.events.try_recv() {
-                page.accept(e, loader);
+                self.accept(e, loader);
+                heard = Instant::now();
             }
-            if page.styled() {
-                page.update(viewport, fonts, Some(loader));
+            let mut wait = self.work(viewport, fonts, loader);
+            if self.wants_frame() && !self.scripts_loading() {
+                self.frame();
+                wait = Some(wait.unwrap_or(FRAME).min(FRAME));
             }
-            if !page.loading() {
-                return Some(page);
+            if self.styled() && self.live.as_ref().is_none_or(|_| !self.scripts_loading()) {
+                self.update(viewport, fonts, Some(loader));
             }
-            match next() {
-                Some(e) => page.accept(e, loader),
-                None => return Some(page),
-            };
+            if !self.loading() && loaded.is_none() {
+                loaded = Some(Instant::now());
+            }
+            // Zegary i animacje mogą działać bez końca, więc po wczytaniu strona ma na nie tylko chwilę.
+            let quiet = !self.fetching() && !self.pending() && wait.is_none_or(|w| w > 6 * FRAME);
+            let late = loaded.is_some_and(|t| t.elapsed() > if self.pending() { PATIENCE } else { SETTLE });
+            if loaded.is_some() && quiet && !self.loading() && !self.outdated() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
+                return;
+            }
+            if wait == Some(Duration::ZERO) {
+                continue;
+            }
+            let rest = PATIENCE.saturating_sub(heard.elapsed()).max(FRAME);
+            if let Ok(e) = loader.events.recv_timeout(wait.unwrap_or(rest).min(rest)) {
+                self.accept(e, loader);
+                heard = Instant::now();
+            }
         }
+    }
+
+    /// Czy strona sama prosi, żeby jeszcze poczekać. Umowa z testów WPT.
+    fn pending(&self) -> bool {
+        self.live.is_some() && self.doc.children(NodeId::ROOT).any(|n| self.doc.attr(n, "class").is_some_and(|c| c.split_ascii_whitespace().any(|c| c == "reftest-wait")))
     }
 
     pub fn document(&self) -> &Document {
@@ -286,6 +387,10 @@ impl Page {
         if e.page != self.id {
             return false;
         }
+        if let Done::Fetch { id, reply } = e.done {
+            self.deliver(id, reply);
+            return self.outdated();
+        }
         if let Done::FontsLate = e.done {
             let late = self.fonts.as_ref().is_some_and(|f| f.waiting());
             self.dirty |= late;
@@ -293,7 +398,10 @@ impl Page {
         }
         self.waiting = self.waiting.saturating_sub(1);
         match e.done {
-            Done::Sheet { slot, url, css } => self.fill(slot, &css, &url, Some(loader)),
+            Done::Sheet { slot, url, css, ok } => {
+                self.sheet_arrived(slot, ok);
+                self.fill(slot, &css, &url, Some(loader));
+            }
             Done::Image { url, image, source } => {
                 let image = match image {
                     Some(Raw::Pixels(p)) => Some(Picture::Pixels(p)),
@@ -312,7 +420,7 @@ impl Page {
                     self.dirty = true;
                 }
             }
-            Done::Document(_) | Done::FontsLate => return false,
+            Done::Document(_) | Done::FontsLate | Done::Fetch { .. } => return false,
         }
         true
     }
@@ -326,6 +434,7 @@ impl Page {
             }
             self.repaint = true;
         }
+        self.image_arrived(&url, asset.picture.as_ref());
         self.images.insert(url, asset);
     }
 
@@ -335,7 +444,7 @@ impl Page {
     }
 
     pub fn loading(&self) -> bool {
-        self.waiting > 0
+        self.waiting > 0 || self.scripts_loading()
     }
 
     /// Przestaje czekać na to, co jeszcze nie przyszło.
@@ -372,7 +481,7 @@ impl Page {
 
     /// Czy przed malowaniem trzeba coś przeliczyć.
     pub fn outdated(&self) -> bool {
-        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty()
+        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets)
     }
 
     /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
@@ -384,6 +493,7 @@ impl Page {
             }
             (self.size, self.cascade, self.dirty) = (viewport, None, true);
         }
+        self.prepare();
         let marks = self.reveal.is_some() || self.outdated();
         if self.outdated() {
             self.recompute(viewport, fonts, loader);
@@ -396,6 +506,7 @@ impl Page {
             }
             self.settle();
             self.remark();
+            self.updated();
         }
     }
 
@@ -591,6 +702,7 @@ impl Page {
         let moved = std::mem::replace(&mut self.scroll, to) != to;
         if moved {
             self.settle();
+            self.scrolled(None);
         }
         moved
     }

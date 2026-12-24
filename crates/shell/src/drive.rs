@@ -18,7 +18,7 @@ pub struct Driver {
 }
 
 const HELP: &str = "polecenia: open ADRES | wait | move CEL | click CEL | dblclick CEL | tripleclick CEL | middle CEL | drag X Y X Y | wheel DY [X Y]
-  | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | clipboard | sleep | mem | time N POLECENIE [; POLECENIE]
+  | type TEKST | key [Ctrl+][Shift+][Alt+]KLAWISZ | paste TEKST | size SZER WYS | shot plik.png | state | js KOD | clipboard | sleep | mem | time N POLECENIE [; POLECENIE]
 CEL to X Y w oknie albo #identyfikator elementu";
 
 pub fn run(args: &[String]) {
@@ -140,6 +140,7 @@ impl Driver {
             "type" => {
                 for c in rest.chars() {
                     self.browser.key(Key::Text(c.into()));
+                    self.browser.key_up(&Key::Text(c.into()));
                     self.draw();
                 }
             }
@@ -151,6 +152,7 @@ impl Driver {
             }
             "sleep" => self.browser.sleep_now(),
             "state" => out = self.browser.state(),
+            "js" => out = self.browser.eval(rest)?,
             "clipboard" => out = self.clipboard.clone(),
             "mem" => out = format!("PSS {} KB", system::memory().unwrap_or(0)),
             "time" => {
@@ -205,7 +207,8 @@ impl Driver {
             c => Key::Text(c.to_lowercase()),
         };
         self.browser.mods = mods;
-        self.browser.key(key);
+        self.browser.key(key.clone());
+        self.browser.key_up(&key);
         self.browser.mods = Mods::default();
         Ok(())
     }

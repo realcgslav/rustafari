@@ -9,6 +9,7 @@ use std::{
 };
 
 const PAGE: &str = include_str!("../testy/formularz.html");
+const SCRIPTS: &str = include_str!("../testy/skrypty.html");
 
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
@@ -45,6 +46,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     }
                     let html = match path.as_str() {
                         "/" => PAGE.into(),
+                        "/skrypty" => SCRIPTS.into(),
+                        "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
                         p => format!("<!doctype html><title>Wynik</title><p>{p}"),
                     };
@@ -229,4 +232,65 @@ fn pasek_adresu() {
     assert_eq!(url(&d), format!("{base}/dalej"));
     run(&mut d, "key Ctrl+l\ntype zapomniane\nkey Escape\nkey Ctrl+l\nkey Ctrl+c");
     assert_eq!(d.clipboard, format!("{base}/dalej"));
+}
+
+/// Wynik kodu na stronie. Lista `log` jest po odczytaniu pusta.
+fn js(d: &mut Driver, code: &str) -> String {
+    run(d, &format!("js {code}"))
+}
+
+#[test]
+fn skrypty_kolejnosc_i_uklad() {
+    let (mut d, _, _) = open("/skrypty");
+    assert_eq!(js(&mut d, "order.join()"), "głowa:loading:true,ciało:114:true,dcl,load");
+    assert_eq!(js(&mut d, "el('nowe').textContent"), format!("{} znaków", "<!doctype html><title>Wynik</title><p>/dane".len()));
+    assert_eq!(js(&mut d, "klatki"), "3");
+    let at = d.browser.locate("kolor").unwrap();
+    assert_eq!(d.pixel(at), 0xFF0000);
+    run(&mut d, "click #guzik");
+    assert_eq!(d.pixel(at), 0x008000);
+    assert_eq!(js(&mut d, "log.splice(0).join()"), "rozmiar 100,klik true 1,rozmiar 200");
+    // Układ policzony w środku skryptu widzi zmianę od razu.
+    assert_eq!(js(&mut d, "el('kolor').style.width = '30px'; el('kolor').getBoundingClientRect().width + getComputedStyle(el('kolor')).width + el('potem').offsetTop"), "44" .to_owned() + "30px64");
+    assert_eq!(js(&mut d, "el('potem').className = 'ukryty'; [el('potem').offsetWidth, el('potem').offsetParent, getComputedStyle(el('potem')).display, el('f').offsetTop].join()"), "0,,none,64");
+}
+
+#[test]
+fn skrypty_wejscie() {
+    let (mut d, base, seen) = open("/skrypty");
+    js(&mut d, "log.length = 0");
+    run(&mut d, "click #pole\ntype ab\nkey Backspace\nclick #ptak");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "focus |keydown a|input a|keydown b|input b|keydown Backspace|input a|change a|blur a");
+    run(&mut d, "click #stop\nclick #wyslij\nwait");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "stop|submit q=a&p=on");
+    assert_eq!(url(&d), format!("{base}/skrypty"));
+    run(&mut d, "wheel 50 #lista");
+    assert_eq!(js(&mut d, "log.splice(0).join('|') + el('lista').scrollTop"), "scroll 5050");
+    // Bez zatrzymania formularz wysyła się jak zwykle.
+    run(&mut d, "click #ptak\nclick #pole\nkey Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/wynik?q=a"));
+    assert!(seen.lock().unwrap().iter().all(|l| !l.contains("/dalej")));
+}
+
+#[test]
+fn skrypty_historia() {
+    let (mut d, base, _) = open("/skrypty");
+    js(&mut d, "log.length = 0");
+    run(&mut d, "click #dalej");
+    assert_eq!(url(&d), format!("{base}/stan?1"));
+    assert_eq!(js(&mut d, "history.length + JSON.stringify(history.state)"), "2{\"n\":1}");
+    run(&mut d, "key Alt+Left");
+    assert_eq!(url(&d), format!("{base}/skrypty"));
+    run(&mut d, "key Alt+Right");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "popstate null /skrypty|popstate {\"n\":1} /stan");
+    js(&mut d, "history.back()");
+    run(&mut d, "wait\nclick #wewnatrz\nwait");
+    assert_eq!(js(&mut d, "log.splice(0).join('|')"), "popstate null /skrypty|popstate null /skrypty|hash #cel");
+    assert!(d.browser.page().unwrap().scroll_y() > 1000.0);
+    assert_eq!(url(&d), format!("{base}/skrypty#cel"));
+    // Przejście w trakcie wczytywania zastępuje wpis, więc Wstecz nie wpada w pętlę.
+    run(&mut d, &format!("open {base}/odeslij\nwait"));
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "key Alt+Left\nwait");
+    assert_eq!(url(&d), format!("{base}/skrypty#cel"));
 }

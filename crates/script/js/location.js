@@ -109,7 +109,7 @@
   };
 
   // --- history ---
-  // Wpisy z `pushState` należą do tej strony. Przejścia między nimi nie wychodzą na zewnątrz.
+  // Wpisy z `pushState` należą do tej strony. Przeglądarka ma w historii ich odpowiedniki i to ona nas przesuwa.
   const entries = [{ url: $.pageURL(), state: null }];
   let at = 0;
   const bare = (u) => u.split('#')[0];
@@ -148,7 +148,7 @@
     }
     pushState(data, unused, url) { this.#change(data, url, false); }
     replaceState(data, unused, url) { this.#change(data, url, true); }
-    go(n = 0) { n |= 0; if (!n) $.reload(); else $.task(() => { if (!historyStep(n)) $.step(n < 0 ? n + at : n - (entries.length - 1 - at)); }); }
+    go(n = 0) { n |= 0; if (!n) $.reload(); else $.step(n); }
     back() { this.go(-1); }
     forward() { this.go(1); }
   }

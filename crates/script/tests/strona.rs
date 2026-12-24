@@ -120,7 +120,9 @@ impl Host for Stub {
         std::mem::take(&mut self.0.notes)
     }
     fn want_image(&mut self, _: NodeId) {}
-    fn follow(&mut self, _: NodeId) {}
+    fn follow(&mut self, _: NodeId) -> Option<Url> {
+        None
+    }
     fn reset(&mut self, _: NodeId) {}
     fn fetch(&mut self, f: Fetch) {
         self.0.fetches.push(f);
@@ -149,10 +151,10 @@ impl Host for Stub {
     fn history_len(&self) -> u32 {
         1
     }
-    fn styled(&self) -> bool {
+    fn styled(&mut self) -> bool {
         true
     }
-    fn settled(&self) -> bool {
+    fn settled(&mut self) -> bool {
         true
     }
 }
@@ -167,8 +169,11 @@ fn load(html: &str, files: &HashMap<&str, String>) -> (Runtime, Page) {
         if run.wants_frame() {
             run.frame(&mut page);
         }
+        let steps: Vec<i32> = page.travels.iter().filter_map(|t| if let Travel::Step(n) = t { Some(*n) } else { None }).collect();
+        page.travels.retain(|t| !matches!(t, Travel::Step(_)));
+        steps.iter().for_each(|&n| drop(run.step(&mut page, n)));
         let all = std::mem::take(&mut page.fetches);
-        let quiet = all.is_empty();
+        let quiet = all.is_empty() && steps.is_empty();
         // Odpowiedzi przychodzą w odwrotnej kolejności, żeby wykryć błędy szeregowania.
         for f in all.into_iter().rev() {
             let reply = match files.get(&*f.url.path) {

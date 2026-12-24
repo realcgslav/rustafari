@@ -4,13 +4,14 @@
 //!
 //! Przy najwyżej 20 testach obok raportu powstają obrazy: test, wzorzec i różnica.
 
+#[path = "wpt/server.rs"]
+mod server;
+
 use rf_engine::{Frame, Glyphs, Loader, Page};
 use rf_net::Url;
 use rf_text::Fonts;
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
@@ -37,7 +38,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, report, dirs @ ..] = &args[..] else { panic!("użycie: reftest KATALOG_WPT PLIK_Z_BŁĘDAMI KATALOGI...") };
     let root = PathBuf::from(root).canonicalize().expect("katalog WPT");
-    let port = serve(root.clone());
+    let port = server::serve(root.clone(), "");
     let mut tests = Vec::new();
     dirs.iter().for_each(|d| collect(&root.join(d), &root, &mut tests));
     tests.sort();
@@ -175,65 +176,4 @@ fn draw(url: &Url, (fonts, loader): &(Fonts, Loader), turn: &mut u64) -> Vec<u32
         p.paint(1.0, fonts, &mut Glyphs::default(), &mut frame);
     }
     frame.px
-}
-
-/// Serwer plików, bo testy używają adresów od korzenia, np. `/css/support/`.
-fn serve(root: PathBuf) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").expect("gniazdo");
-    let port = l.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            let root = root.clone();
-            std::thread::spawn(move || {
-                let mut r = BufReader::new(s);
-                let mut line = String::new();
-                while r.read_line(&mut line).is_ok_and(|n| n > 0) {
-                    let path = line.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap().trim_start_matches('/').replace("%20", " ");
-                    while line != "\r\n" && !line.is_empty() {
-                        line.clear();
-                        let _ = r.read_line(&mut line);
-                    }
-                    let file = root.join(path);
-                    // Odnośnik symboliczny lub `..` nie może wyprowadzić poza katalog testów.
-                    let body = file.canonicalize().ok().filter(|f| f.starts_with(&root)).and_then(|f| std::fs::read(f).ok());
-                    let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
-                    let mut body = body.unwrap_or_default();
-                    let kind = match file.extension().map(|e| e.to_string_lossy().into_owned()).as_deref() {
-                        Some("xht" | "xhtml") => {
-                            body = html(&String::from_utf8_lossy(&body)).into_bytes();
-                            "text/html; charset=utf-8"
-                        }
-                        Some("html" | "htm") => "text/html",
-                        Some("css") => "text/css",
-                        _ => "application/octet-stream",
-                    };
-                    // Jeden zapis: dwa małe kosztowałyby 40 ms czekania na potwierdzenie TCP.
-                    let mut answer = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
-                    answer.append(&mut body);
-                    if r.get_mut().write_all(&answer).is_err() {
-                        return;
-                    }
-                    line.clear();
-                }
-            });
-        }
-    });
-    port
-}
-
-/// Zapisuje XHTML tak, żeby parser HTML zbudował to samo drzewo.
-fn html(s: &str) -> String {
-    const VOID: [&str; 10] = ["area", "base", "br", "col", "hr", "img", "input", "link", "meta", "param"];
-    let s = s.replace("<![CDATA[", "").replace("]]>", "");
-    let mut out = String::with_capacity(s.len());
-    let mut rest = &s[..];
-    while let Some(i) = rest.find("/>") {
-        let (before, after) = rest.split_at(i);
-        out += before;
-        let open = before.rfind('<').map_or("", |j| &before[j + 1..]);
-        let name = open.split(|c: char| c.is_whitespace()).next().unwrap_or_default();
-        out += &if name.is_empty() || VOID.contains(&name) || !name.chars().all(|c| c.is_ascii_alphanumeric()) { "/>".into() } else { format!("></{name}>") };
-        rest = &after[2..];
-    }
-    out + rest
 }

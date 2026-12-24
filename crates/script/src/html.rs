@@ -389,7 +389,7 @@ fn offset_edge(vm: &mut Vm, a: &Args, axis: usize) -> R {
     let p = parent_box(vm, n);
     let mut h = w.host.borrow_mut();
     let own = h.metrics(n).map_or(0.0, |m| m.rect[axis]);
-    let from = p.filter(|&p| !h.doc().is_html(p, "body")).and_then(|p| h.metrics(p)).map_or(0.0, |m| m.rect[axis] + m.border[if axis == 0 { 3 } else { 0 }] - if axis == 0 { m.scroll.0 } else { m.scroll.1 });
+    let from = p.filter(|&p| !h.doc().is_html(p, "body")).and_then(|p| h.metrics(p)).map_or(0.0, |m| m.rect[axis] + m.border[if axis == 0 { 3 } else { 0 }]);
     Ok(Value::int((own - from).round() as i32))
 }
 fn offset_left(vm: &mut Vm, a: Args) -> R {
@@ -591,7 +591,11 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         if href.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:")) {
             return scripts::run_url(vm, &href[11..]);
         }
-        w.host.borrow_mut().follow(n);
+        let here = w.host.borrow_mut().follow(n);
+        if let Some(u) = here {
+            let (f, u) = (chunks::export(vm, "navigate")?, vm.string(u.to_string()));
+            vm.call(f, Value::UNDEFINED, &[u])?;
+        }
         return Ok(());
     }
     if w.doc(|d| d.is_html(n, "summary")) {

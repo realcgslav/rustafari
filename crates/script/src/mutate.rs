@@ -2,7 +2,7 @@
 
 use crate::{
     chunks, events,
-    host::Change,
+    host::{Change, Note},
     lists, scripts,
     world::{R, as_node, dom_err, top, world, wrap, wrap_opt},
 };
@@ -636,7 +636,8 @@ fn take(vm: &mut Vm, n: NodeId, tell: bool) -> R<()> {
     if gone(focus) {
         w.host.borrow_mut().set_focus(None);
         // Usunięcie elementu nie zgłasza utraty fokusu, tak jak w Chrome.
-        w.host.borrow_mut().notes();
+        let rest = w.host.borrow_mut().notes();
+        w.later.borrow_mut().extend(rest.into_iter().filter(|n| !matches!(n, Note::Focus { .. })));
     }
     if !w.reactions.borrow().custom.is_empty() {
         let nodes: Vec<NodeId> = w.doc(|d| std::iter::once(n).chain(d.all_descendants(n)).collect());

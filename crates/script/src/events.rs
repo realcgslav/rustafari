@@ -1009,6 +1009,10 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                     fire_simple(vm, target, "scrollend", n.is_none())?;
                 }
                 Note::Resource { node, ok } => crate::scripts::resource(vm, node, ok)?,
+                Note::Changed(n) => {
+                    let target = wrap(vm, n);
+                    fire_simple(vm, target, "change", true)?;
+                }
             }
         }
     }

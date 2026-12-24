@@ -22,7 +22,7 @@ pub enum Change<'a> {
 /// Wymiary pudełka elementu do `offset*`, `client*` i `scroll*`.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Metrics {
-    /// Prostokąt obramowania we współrzędnych dokumentu.
+    /// Prostokąt obramowania w układzie strony, bez przewinięć i przekształceń.
     pub rect: [f32; 4],
     /// Obramowanie: góra, prawo, dół, lewo.
     pub border: [f32; 4],
@@ -69,6 +69,8 @@ pub enum Note {
     Scroll(Option<NodeId>),
     /// Zasób elementu (obraz, arkusz) przyszedł albo się nie udał.
     Resource { node: NodeId, ok: bool },
+    /// Użytkownik skończył zmieniać pole.
+    Changed(NodeId),
 }
 
 /// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
@@ -122,8 +124,10 @@ pub trait Host {
 
     /// Zamawia obraz elementu `<img>`, którego może nie być w układzie.
     fn want_image(&mut self, n: NodeId);
-    /// Domyślne działanie klikniętego odnośnika i przycisku czyszczącego formularz.
-    fn follow(&mut self, link: NodeId);
+    /// Domyślne działanie klikniętego odnośnika. Zwraca adres, gdy prowadzi do miejsca na tej samej stronie:
+    /// taki wpis w historii należy do skryptów.
+    fn follow(&mut self, link: NodeId) -> Option<Url>;
+    /// Domyślne działanie przycisku czyszczącego formularz.
     fn reset(&mut self, form: NodeId);
 
     fn fetch(&mut self, f: Fetch);
@@ -138,7 +142,7 @@ pub trait Host {
     /// Długość historii karty.
     fn history_len(&self) -> u32;
     /// Czy arkusze przed bieżącym miejscem już są, więc wolno uruchomić skrypt.
-    fn styled(&self) -> bool;
+    fn styled(&mut self) -> bool;
     /// Czy obrazy, arkusze i fonty przyszły, więc można zgłosić `load`.
-    fn settled(&self) -> bool;
+    fn settled(&mut self) -> bool;
 }

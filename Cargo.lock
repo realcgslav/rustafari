@@ -1329,6 +1329,7 @@ dependencies = [
  "rf-layout",
  "rf-net",
  "rf-render",
+ "rf-script",
  "rf-svg",
  "rf-text",
 ]

@@ -159,7 +159,7 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
     if w.scripts.borrow().parser.is_some() {
         if w.scripts.borrow().blocking.is_some() {
             let ready = w.scripts.borrow().blocking.as_ref().is_some_and(|i| w.scripts.borrow().ready.contains_key(&i.id));
-            if !ready || !w.host.borrow().styled() {
+            if !ready || !w.host.borrow_mut().styled() {
                 return Ok(false);
             }
             let i = w.scripts.borrow_mut().blocking.take().unwrap();
@@ -192,7 +192,7 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
     }
     if !w.scripts.borrow().content_loaded {
         if !w.scripts.borrow().deferred.is_empty() {
-            if !w.host.borrow().styled() {
+            if !w.host.borrow_mut().styled() {
                 return Ok(false);
             }
             let Some(i) = next(&w, |s| &mut s.deferred) else { return Ok(false) };
@@ -209,7 +209,7 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
             let s = w.scripts.borrow();
             s.pending > 0 || !s.soon.is_empty() || !s.ordered.is_empty()
         };
-        if waits || !w.host.borrow().settled() {
+        if waits || !w.host.borrow_mut().settled() {
             return Ok(false);
         }
         ready(vm, "complete")?;
@@ -378,7 +378,7 @@ pub(crate) fn prepare(vm: &mut Vm, n: NodeId) -> R<()> {
         let name = w.host.borrow().url().to_string();
         w.scripts.borrow_mut().ready.insert(id, Source::Text { src: text, name });
         // Skrypt po arkuszu musi widzieć jego style.
-        if parsed && !w.host.borrow().styled() && w.scripts.borrow().parser.is_some() {
+        if parsed && !w.host.borrow_mut().styled() && w.scripts.borrow().parser.is_some() {
             w.scripts.borrow_mut().blocking = Some(item);
             return Ok(());
         }

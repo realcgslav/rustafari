@@ -1,0 +1,933 @@
+//! Strona ze skryptami: pośredniczy między [`Runtime`] a dokumentem, układem i siecią.
+//!
+//! Na czas zadania skryptu cała strona przenosi się do [`Stage`], więc skrypt widzi ją taką, jaka jest, a układ liczy się
+//! dopiero wtedy, gdy ktoś o niego zapyta po zmianie.
+
+use super::{Page, source};
+use crate::{
+    form,
+    input::Act,
+    loader::{Job, Loader},
+};
+use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
+use rf_dom::{Document, NodeId, Ns};
+use rf_layout::{Frag, Id, Kind};
+use rf_net::{Request, Url};
+use rf_render::{Picture, css_transform};
+use rf_script::{Change, Fetch, Host, Metrics, Note, Reply, Runtime, Travel};
+use rf_text::Fonts;
+use std::{
+    any::Any,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// Tyle czasu na raz dostają skrypty, zanim okno znów obsłuży wejście i obraz.
+const SLICE: Duration = Duration::from_millis(12);
+/// Tak długo po kliknięciu strona może otworzyć nową kartę.
+const GESTURE: Duration = Duration::from_secs(5);
+/// Przy większej liczbie zmienionych miejsc taniej ułożyć całą stronę.
+const SCATTERED: usize = 24;
+
+/// Stan, którego strona bez skryptów nie potrzebuje.
+pub(super) struct Live {
+    /// Na czas zadania środowisko jest poza stroną.
+    run: Option<Runtime>,
+    loader: Loader,
+    size: (f32, f32),
+    notes: Vec<Note>,
+    acts: Vec<Act>,
+    /// Czy trzeba na nowo zebrać arkusze, tytuł i adres bazowy.
+    pub sheets: bool,
+    /// Treść arkuszy zmieniona przez CSSOM.
+    pub texts: HashMap<NodeId, String>,
+    /// Arkusze z `adoptedStyleSheets` dokumentu i cieni.
+    pub adopted: Vec<(NodeId, String)>,
+    /// Rozmiary obrazów, które przyszły. Zero oznacza nieudane.
+    pictures: HashMap<String, (f32, f32)>,
+    /// Elementy `<img>` ustawione przez skrypt, które czekają na obraz.
+    wanted: HashMap<String, Vec<NodeId>>,
+    /// Odnośniki `rel=preload`, którym już zgłosiliśmy `load`.
+    preloaded: HashSet<NodeId>,
+    fetches: HashSet<u64>,
+    refused: Vec<u64>,
+    /// Pudełko każdego elementu. Powstaje przy pierwszym pytaniu po zmianie układu.
+    boxes: Option<HashMap<NodeId, Id>>,
+    moved: bool,
+    /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
+    gesture: Option<Instant>,
+    pub(super) apart: bool,
+    /// Pole z fokusem i jego wartość z chwili, gdy fokus dostało.
+    before: Option<(NodeId, String)>,
+    tab: u64,
+    past: u32,
+    referrer: String,
+    modified: Option<String>,
+}
+
+/// Miejsce, w którym strona leży w trakcie zadania. Poza nim trzyma pustą atrapę.
+struct Stage(Page);
+
+fn console() -> bool {
+    std::env::var_os("RUSTAFARI_KONSOLA").is_some()
+}
+
+impl Page {
+    /// Zaczyna wczytywać stronę ze skryptami. Dokument powstaje kawałkami w [`Page::work`].
+    pub(super) fn start(&mut self, html: &str, modified: Option<String>, loader: &Loader) {
+        let live = Live {
+            run: None,
+            loader: loader.clone(),
+            size: (0.0, 0.0),
+            notes: vec![],
+            acts: vec![],
+            sheets: false,
+            texts: HashMap::new(),
+            adopted: vec![],
+            pictures: HashMap::new(),
+            wanted: HashMap::new(),
+            preloaded: HashSet::new(),
+            fetches: HashSet::new(),
+            refused: vec![],
+            boxes: None,
+            moved: false,
+            gesture: None,
+            apart: false,
+            before: None,
+            tab: 0,
+            past: 1,
+            referrer: String::new(),
+            modified,
+        };
+        self.live = Some(Box::new(live));
+        let stage = Stage(Page::new(self.url.clone(), Document::default(), 0));
+        let mut run = Runtime::new(Box::new(stage), console());
+        run.open(self, html);
+        self.live.as_mut().unwrap().run = Some(run);
+    }
+
+    /// Miejsce strony w przeglądarce: numer karty, długość historii i adres, z którego tu przyszliśmy.
+    pub fn join_tab(&mut self, tab: u64, past: usize, from: Option<&Url>) {
+        let Some(l) = &mut self.live else { return };
+        (l.tab, l.past) = (tab, past as u32);
+        // Obcy serwer dowiaduje się tylko, z jakiej witryny przyszliśmy.
+        l.referrer = match from {
+            Some(f) if f.origin() == self.url.origin() => Url { fragment: None, ..f.clone() }.to_string(),
+            Some(f) if f.is_http() && !(f.scheme == "https" && self.url.scheme == "http") => f.origin() + "/",
+            _ => String::new(),
+        };
+    }
+
+    /// Wykonuje `f` na środowisku skryptów. `None`, gdy strona go nie ma, wyłączyła je albo właśnie trwa zadanie.
+    pub(crate) fn script<T>(&mut self, f: impl FnOnce(&mut Runtime, &mut Page) -> T) -> Option<T> {
+        let l = self.live.as_mut()?;
+        let mut run = l.run.take()?;
+        if std::mem::take(&mut l.moved) {
+            run.moved();
+        }
+        let out = (!run.is_dead()).then(|| f(&mut run, self));
+        self.live.as_mut()?.run = Some(run);
+        out
+    }
+
+    /// Czy zdarzenia trafiają najpierw do skryptów.
+    pub(crate) fn scripted(&self) -> bool {
+        self.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(|r| !r.is_dead())
+    }
+
+    /// Czy skrypty nie zgłosiły jeszcze `load`.
+    pub fn scripts_loading(&self) -> bool {
+        self.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(|r| !r.is_loaded())
+    }
+
+    /// Czy strona czeka jeszcze na odpowiedzi, o które prosiły skrypty.
+    pub fn fetching(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| !l.fetches.is_empty())
+    }
+
+    /// Czy jest co pokazać: są style, a strona wczytywana kawałkami ma już treść.
+    pub fn ready(&self) -> bool {
+        let content = || {
+            let body = self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.is_html(n, "body"));
+            body.is_some_and(|b| self.doc.first_child(b).is_some()) || !self.scripts_loading()
+        };
+        self.view.is_some() && self.live.is_some() || self.styled() && (self.live.is_none() || content())
+    }
+
+    /// Posuwa skrypty naprzód najwyżej o jeden kawałek czasu. Zwraca, za ile trzeba tu wrócić.
+    pub fn work(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: &Loader) -> Option<Duration> {
+        let l = self.live.as_mut()?;
+        let resized = std::mem::replace(&mut l.size, viewport);
+        self.own(fonts);
+        if resized != viewport && resized != (0.0, 0.0) {
+            self.script(|r, _| r.resized());
+        }
+        let end = Instant::now() + SLICE;
+        loop {
+            for id in std::mem::take(&mut self.live.as_mut()?.refused) {
+                self.deliver(id, Err("Failed to fetch".into()));
+            }
+            let quiet = self.live.as_ref()?.notes.is_empty();
+            let wait = self.script(|r, p| {
+                if !quiet {
+                    r.flush(p);
+                }
+                let wait = r.work(p, end.saturating_duration_since(Instant::now()));
+                // Obrazy poznajemy dopiero z układu, a `load` ma na nie poczekać.
+                (wait, !r.is_loaded() && !r.is_parsing() && !r.is_dead())
+            });
+            let Some((wait, unfinished)) = wait else {
+                self.live.as_mut()?.notes.clear();
+                return None;
+            };
+            if wait == Some(Duration::ZERO) || !(unfinished && self.styled() && self.outdated()) {
+                return if self.live.as_ref()?.refused.is_empty() { wait } else { Some(Duration::ZERO) };
+            }
+            self.update(viewport, fonts, Some(loader));
+            if Instant::now() >= end {
+                return Some(Duration::ZERO);
+            }
+        }
+    }
+
+    /// Czy przed malowaniem trzeba zawołać [`Page::frame`].
+    pub fn wants_frame(&self) -> bool {
+        self.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(Runtime::wants_frame)
+    }
+
+    /// Klatka animacji: `requestAnimationFrame` i obserwatory.
+    pub fn frame(&mut self) {
+        self.script(|r, p| {
+            if r.wants_frame() {
+                r.frame(p);
+            }
+        });
+    }
+
+    /// Przejścia i inne prośby skryptów do przeglądarki.
+    pub fn acts(&mut self) -> Vec<Act> {
+        self.live.as_mut().map(|l| std::mem::take(&mut l.acts)).unwrap_or_default()
+    }
+
+    /// Przejście w historii między wpisami, które zrobiła sama strona.
+    pub fn step(&mut self, by: i32) -> bool {
+        self.script(|r, p| r.step(p, by)).unwrap_or(false)
+    }
+
+    /// Uruchamia kod na stronie. Dla testów i narzędzi.
+    pub fn eval(&mut self, code: &str) -> Result<String, String> {
+        self.script(|r, p| r.eval(p, code)).unwrap_or(Err("strona nie ma skryptów".into()))
+    }
+
+    /// Komunikaty konsoli od ostatniego pytania.
+    pub fn console(&mut self) -> Vec<String> {
+        self.script(|r, _| r.take_log()).unwrap_or_default()
+    }
+
+    /// Bajty zajęte przez stertę skryptów.
+    pub fn heap(&self) -> usize {
+        self.live.as_ref().and_then(|l| l.run.as_ref()).map_or(0, Runtime::heap_bytes)
+    }
+
+    pub(super) fn deliver(&mut self, id: u64, reply: Reply) {
+        if let Some(l) = &mut self.live {
+            l.fetches.remove(&id);
+        }
+        self.script(|r, p| r.deliver(p, id, reply));
+    }
+
+    pub(crate) fn note(&mut self, n: Note) {
+        if let Some(l) = &mut self.live
+            && l.notes.last() != Some(&n)
+        {
+            l.notes.push(n);
+        }
+    }
+
+    /// Skrypty mają się dowiedzieć o przewinięciu, a obserwatory sprawdzić, co widać.
+    pub(crate) fn scrolled(&mut self, n: Option<NodeId>) {
+        self.look();
+        self.note(Note::Scroll(n));
+    }
+
+    /// Obserwatory mają sprawdzić, co się przesunęło.
+    fn look(&mut self) {
+        if let Some(l) = &mut self.live {
+            match &mut l.run {
+                Some(r) => r.moved(),
+                None => l.moved = true,
+            }
+        }
+    }
+
+    /// Zapamiętuje działanie użytkownika, po którym strona może otworzyć kartę.
+    pub(crate) fn gesture(&mut self, apart: bool) {
+        if let Some(l) = &mut self.live {
+            (l.gesture, l.apart) = (Some(Instant::now()), apart);
+        }
+    }
+
+    /// Pole traci fokus: jeśli użytkownik je zmienił, strona dostaje `change`.
+    pub(crate) fn focus_moved(&mut self, from: Option<NodeId>, to: Option<NodeId>) {
+        let Some(l) = &mut self.live else { return };
+        if let Some((n, old)) = l.before.take()
+            && self.doc.is_connected(n)
+            && *self.doc.value(n) != *old
+        {
+            l.notes.push(Note::Changed(n));
+        }
+        l.before = to.filter(|&n| self.doc.is_editable(n)).map(|n| (n, self.doc.value(n).into_owned()));
+        l.notes.push(Note::Focus { from, to });
+    }
+
+    /// Zmiana pola jest już zgłoszona, więc utrata fokusu jej nie powtórzy.
+    pub(crate) fn settle_field(&mut self, n: NodeId) {
+        let value = self.doc.value(n).into_owned();
+        if let Some(l) = &mut self.live
+            && l.before.as_ref().is_some_and(|b| b.0 == n && b.1 != value)
+        {
+            l.before = Some((n, value));
+            l.notes.push(Note::Changed(n));
+        }
+    }
+
+    // --- Zasoby ---
+
+    pub(super) fn sheet_arrived(&mut self, slot: u32, ok: bool) {
+        // Arkusze z `@import` mają tego samego właściciela, ale `load` należy się tylko głównemu, ostatniemu.
+        if self.live.is_none() {
+            return;
+        }
+        let Some(s) = self.slots.iter().find(|s| s.id == slot) else { return };
+        let owner = s.owner;
+        if self.slots.iter().rfind(|s| s.owner == owner).is_some_and(|s| s.id == slot) {
+            self.note(Note::Resource { node: owner.0, ok });
+        }
+    }
+
+    pub(super) fn image_arrived(&mut self, url: &str, picture: Option<&Picture>) {
+        let Some(l) = &mut self.live else { return };
+        let size = picture.map(|p| p.natural()).map(|n| (n.w.unwrap_or(300.0), n.h.unwrap_or(150.0)));
+        l.pictures.insert(url.to_owned(), size.unwrap_or_default());
+        let mut nodes = l.wanted.remove(url).unwrap_or_default();
+        nodes.extend(self.assumed.get(url).into_iter().flat_map(|a| a.keys()).filter(|&&n| self.doc.is_html(n, "img")));
+        nodes.sort_by_key(|n| n.index());
+        nodes.dedup();
+        for node in nodes {
+            self.note(Note::Resource { node, ok: size.is_some() });
+        }
+    }
+
+    // --- Układ ---
+
+    /// Doprowadza układ do stanu dokumentu. Bez zmian nie robi nic.
+    fn fresh(&mut self) {
+        let Some(l) = &self.live else { return };
+        let (size, loader) = (l.size, l.loader.clone());
+        if (self.outdated() || size != self.size || self.reveal.is_some())
+            && let Some(fonts) = self.fonts.clone()
+        {
+            self.update(size, &fonts, Some(&loader));
+        }
+    }
+
+    /// Porządkuje zmiany ze skryptów, zanim ruszy układ.
+    pub(super) fn prepare(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        if std::mem::take(&mut l.sheets) {
+            let loader = l.loader.clone();
+            self.read_head();
+            self.collect(Some(&loader));
+            self.preloads();
+        }
+        let ready = !self.dirty && self.view.is_some();
+        let (restyle, stale) = (std::mem::take(&mut self.restyle), std::mem::take(&mut self.stale));
+        if !ready {
+            // Cała strona i tak układa się od nowa.
+            self.dirty |= !restyle.is_empty() || !stale.is_empty();
+            return;
+        }
+        if restyle.is_empty() && stale.is_empty() {
+            return;
+        }
+        let mut restyle: HashSet<NodeId> = restyle.into_iter().filter(|&n| self.doc.is_connected(n)).collect();
+        let stale: HashSet<NodeId> = stale.into_iter().filter(|&n| self.doc.is_connected(n)).collect();
+        let boxes = self.boxes();
+        // Element bez pudełka jest ukryty albo `display: contents`. Rozstrzygną to jego style.
+        let (stale, hidden): (HashSet<NodeId>, HashSet<NodeId>) = stale.into_iter().partition(|n| boxes.contains_key(n));
+        restyle.extend(hidden);
+        let within = |n: NodeId, set: &HashSet<NodeId>| self.doc.flat_ancestors(n).any(|p| set.contains(&p));
+        self.stale = stale.iter().copied().filter(|&n| !within(n, &stale)).collect();
+        self.restyle = restyle.iter().copied().filter(|&n| !stale.contains(&n) && !within(n, &stale) && !within(n, &restyle)).collect();
+        if self.stale.len() + self.restyle.len() > SCATTERED {
+            self.dirty = true;
+            self.stale.clear();
+            self.restyle.clear();
+        }
+    }
+
+    /// Strony ładują style przez `rel=preload` z `onload`, które zmienia je w arkusz. Zgłaszamy je od razu, bez pobierania.
+    fn preloads(&mut self) {
+        let doc = &self.doc;
+        let Some(l) = &mut self.live else { return };
+        for n in doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "link")) {
+            if doc.attr(n, "rel").is_some_and(|r| r.eq_ignore_ascii_case("preload")) && l.preloaded.insert(n) {
+                l.notes.push(Note::Resource { node: n, ok: true });
+            }
+        }
+    }
+
+    /// Układ jest świeży: obserwatory mają co sprawdzić, a usunięte węzły można zwolnić.
+    pub(super) fn updated(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        l.boxes = None;
+        self.look();
+        if self.script(|r, p| r.tidy(p)) == Some(true) {
+            self.forget_nodes();
+        }
+    }
+
+    /// Zapomina o węzłach, których już nie ma, bo ich numery dostaną następne.
+    fn forget_nodes(&mut self) {
+        let gone = self.doc.vacant();
+        let alive = |n: &NodeId| !gone.contains(n);
+        let keep = |n: Option<NodeId>| n.filter(alive);
+        self.offsets.retain(|n, _| alive(n));
+        self.drawings.retain(|n, _| alive(n));
+        self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
+        (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
+        self.reveal = keep(self.reveal);
+        self.top = self.top.filter(|t| alive(&t.0));
+        self.selection = self.selection.filter(|(a, b)| alive(&a.node) && alive(&b.node));
+        self.glide = self.glide.filter(|g| g.target.as_ref().is_none_or(alive));
+        if self.state.focus.is_none() {
+            self.edit = None;
+        }
+        self.drag = self.drag.filter(|d| d.node().as_ref().is_none_or(alive));
+        let Some(l) = &mut self.live else { return };
+        l.texts.retain(|n, _| alive(n));
+        l.adopted.retain(|a| alive(&a.0));
+        l.wanted.values_mut().for_each(|v| v.retain(alive));
+        l.preloaded.retain(alive);
+        l.before = l.before.take().filter(|b| alive(&b.0));
+        l.boxes = None;
+    }
+
+    fn boxes(&mut self) -> &HashMap<NodeId, Id> {
+        let found = self.live.as_mut().and_then(|l| l.boxes.take());
+        let boxes = found.unwrap_or_else(|| {
+            let all = self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate());
+            all.filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect()
+        });
+        self.live.as_mut().expect("tylko strona ze skryptami").boxes.insert(boxes)
+    }
+
+    fn box_id(&mut self, n: NodeId) -> Option<Id> {
+        self.boxes().get(&n).copied()
+    }
+
+    /// Styl obliczony, także elementu ukrytego.
+    fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
+        if let Some(id) = self.box_id(n) {
+            return Some(self.view.as_ref()?.0.boxes[id].style.clone());
+        }
+        self.doc.element_name(n)?;
+        // Od najbliższego przodka z pudełkiem w dół.
+        let mut path = vec![n];
+        let mut top = None;
+        while let Some(p) = self.doc.flat_parent(*path.last()?).filter(|&p| self.doc.element_name(p).is_some()) {
+            if let Some(id) = self.box_id(p) {
+                top = Some(self.view.as_ref()?.0.boxes[id].style.clone());
+                break;
+            }
+            path.push(p);
+        }
+        let cascade = self.cascade.as_mut()?;
+        for n in path.into_iter().rev() {
+            top = Some(cascade.style(&self.doc, n, top.as_ref(), &self.state));
+        }
+        top
+    }
+
+    /// Wartość użyta zamiast obliczonej tam, gdzie każe tak CSSOM: rozmiary, marginesy i położenie w pikselach.
+    fn used(&mut self, n: NodeId, name: &str, style: &Style) -> Option<f32> {
+        let id = self.box_id(n)?;
+        let b = &self.view.as_ref()?.0.boxes[id];
+        if matches!(b.kind, Kind::Inline | Kind::Break) {
+            return None;
+        }
+        let inner = |v: f32, around: f32| if style.border_box { v } else { (v - around).max(0.0) };
+        Some(match name {
+            "width" | "inline-size" => inner(b.w, b.border.h() + b.padding.h()),
+            "height" | "block-size" => inner(b.h, b.border.v() + b.padding.v()),
+            "margin-top" => b.margin.top,
+            "margin-right" => b.margin.right,
+            "margin-bottom" => b.margin.bottom,
+            "margin-left" => b.margin.left,
+            "padding-top" => b.padding.top,
+            "padding-right" => b.padding.right,
+            "padding-bottom" => b.padding.bottom,
+            "padding-left" => b.padding.left,
+            _ => return None,
+        })
+    }
+
+    /// Prostokąty elementu w oknie, po przekształceniach i przewinięciach.
+    fn parts(&mut self, n: NodeId) -> Vec<[f32; 4]> {
+        let Some(id) = self.box_id(n) else { return vec![] };
+        let up: Vec<Id> = {
+            let path: Vec<NodeId> = [n].into_iter().chain(self.doc.flat_ancestors(n)).collect();
+            let boxes = self.boxes();
+            path.iter().filter_map(|n| boxes.get(n).copied()).collect()
+        };
+        let Some((tree, list)) = &self.view else { return vec![] };
+        let b = &tree.boxes[id];
+        let (rects, clip) = if matches!(b.kind, Kind::Inline | Kind::Break) {
+            let mut clip = None;
+            let mut out = Vec::new();
+            for (i, b) in tree.boxes.iter().enumerate() {
+                for f in b.lines.iter().flat_map(|l| &l.frags) {
+                    if let Frag::Box { owner, x, y, w, h, .. } = f
+                        && *owner == id
+                    {
+                        out.push([*x, *y, *w, *h]);
+                        clip = Some(list.clip_of(i));
+                    }
+                }
+            }
+            // Pusty element śródliniowy nie ma kawałka: bierzemy obrys tego, co w nim leży.
+            if out.is_empty()
+                && let Some((r, c)) = self.rect(n)
+            {
+                out.push([r.x0, r.y0, r.w(), r.h()]);
+                clip = Some(c);
+            }
+            (out, clip.unwrap_or(0))
+        } else {
+            (vec![[b.x, b.y, b.w, b.h]], list.clip_of(id))
+        };
+        let moves: Vec<_> = up
+            .iter()
+            .filter_map(|&i| {
+                let b = &tree.boxes[i];
+                css_transform(&b.style, &rf_render::Rect::new(b.x, b.y, b.w, b.h)).filter(|_| b.kind != Kind::Inline)
+            })
+            .collect();
+        let t = list.clips[clip as usize].total;
+        let (dx, dy) = (t.0 - self.scroll.0, t.1 - self.scroll.1);
+        rects
+            .into_iter()
+            .map(|r| {
+                let [x, y, w, h] = moves.iter().fold(r, |[x, y, w, h], m| {
+                    let at = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+                    let p = [at(x, y), at(x + w, y), at(x, y + h), at(x + w, y + h)];
+                    let min = p.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+                    let max = p.iter().fold((f32::MIN, f32::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+                    [min.0, min.1, max.0 - min.0, max.1 - min.1]
+                });
+                [x + dx, y + dy, w, h]
+            })
+            .collect()
+    }
+
+    /// Dolny prawy róg treści pudełka, które się nie przewija, względem wnętrza obramowania.
+    fn inside(&self, id: Id) -> (f32, f32) {
+        let Some((tree, _)) = &self.view else { return (0.0, 0.0) };
+        let b = &tree.boxes[id];
+        let (x, y) = (b.x + b.border.left, b.y + b.border.top);
+        let mut out = (b.w - b.border.h(), b.h - b.border.v());
+        let mut todo: Vec<Id> = b.children.clone();
+        for l in &b.lines {
+            out.1 = out.1.max(l.y + l.h - y);
+        }
+        while let Some(i) = todo.pop() {
+            let c = &tree.boxes[i];
+            if !matches!(c.kind, Kind::Text(_) | Kind::Inline | Kind::Break) {
+                out = (out.0.max(c.x + c.w - x), out.1.max(c.y + c.h - y));
+            }
+            for l in &c.lines {
+                out.1 = out.1.max(l.y + l.h - y);
+            }
+            if !c.style.overflow_hidden() {
+                todo.extend(&c.children);
+            }
+        }
+        out
+    }
+
+    fn image_key(&self, n: NodeId) -> Option<Url> {
+        self.resolve(source(&self.doc, n)?)
+    }
+
+    /// Zmiana atrybutu: przelicza tylko to, co może od niego zależeć.
+    fn attr_changed(&mut self, n: NodeId, name: &str, old: Option<&str>) {
+        if self.dirty {
+            return;
+        }
+        let Some(cascade) = &mut self.cascade else {
+            self.dirty = true;
+            return;
+        };
+        let doc = &self.doc;
+        match cascade.attr_reach(name, old, doc.attr(n, name)) {
+            None => {}
+            Some(Reach::Document) => self.dirty = true,
+            Some(Reach::Siblings) => self.restyle.push(doc.parent(n).unwrap_or(n)),
+            Some(_) => self.restyle.push(n),
+        }
+        match name {
+            _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
+            "style" | "dir" | "lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
+            | "cellpadding" | "cellspacing" => self.restyle.push(n),
+            "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
+                self.stale.push(n);
+            }
+            "slot" => self.stale.extend(doc.parent(n)),
+            _ => {}
+        }
+    }
+
+    fn set_field(&mut self, n: NodeId, f: impl FnOnce(&mut Document)) {
+        self.change(&[n], |p| f(&mut p.doc));
+        if self.doc.is_connected(n) {
+            self.stale.push(self.doc.ancestors(n).find(|&p| self.doc.is_html(p, "select")).unwrap_or(n));
+        }
+    }
+}
+
+impl Host for Stage {
+    fn swap(&mut self, page: &mut dyn Any) {
+        std::mem::swap(&mut self.0, page.downcast_mut().expect("strona silnika"));
+    }
+    fn doc(&self) -> &Document {
+        &self.0.doc
+    }
+    fn doc_mut(&mut self) -> &mut Document {
+        &mut self.0.doc
+    }
+
+    fn changed(&mut self, change: Change) {
+        let p = &mut self.0;
+        match change {
+            Change::Attr { node, name, old } => p.attr_changed(node, name, old),
+            Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
+            Change::Child { parent, node } if !p.dirty => {
+                if p.cascade.as_mut().is_none_or(|c| c.tree_reach(&p.doc, node)) {
+                    p.dirty = true;
+                } else {
+                    p.stale.push(p.doc.host(parent).unwrap_or(parent));
+                }
+            }
+            Change::Text(n) => p.stale.extend(p.doc.parent(n).map(|n| p.doc.host(n).unwrap_or(n))),
+            Change::Field(n) => p.stale.push(n),
+            Change::Child { .. } => {}
+            Change::Sheets => {
+                if let Some(l) = &mut p.live {
+                    l.sheets = true;
+                }
+            }
+        }
+    }
+
+    fn url(&self) -> &Url {
+        &self.0.url
+    }
+    fn base(&self) -> &Url {
+        self.0.base()
+    }
+    fn referrer(&self) -> String {
+        self.live().referrer.clone()
+    }
+
+    fn viewport(&self) -> (f32, f32) {
+        self.live().size
+    }
+    fn ratio(&self) -> f32 {
+        self.0.ratio
+    }
+    fn media(&self, query: &str) -> bool {
+        rf_css::sheet::media(query, self.live().size)
+    }
+    fn scroll(&self) -> (f32, f32) {
+        self.0.scroll
+    }
+    fn scroll_to(&mut self, target: Option<NodeId>, to: (f32, f32)) {
+        self.0.fresh();
+        self.0.glide = None;
+        self.0.scroll_target(target, to);
+    }
+    fn reveal(&mut self, n: NodeId) {
+        self.0.fresh();
+        if let Some(fonts) = self.0.fonts.clone() {
+            self.0.show(n, &fonts);
+            self.0.settle();
+        }
+    }
+    fn extent(&mut self) -> (f32, f32) {
+        self.0.fresh();
+        self.0.extent()
+    }
+
+    fn metrics(&mut self, n: NodeId) -> Option<Metrics> {
+        self.0.fresh();
+        let id = self.0.box_id(n)?;
+        let p = &self.0;
+        let b = &p.view.as_ref()?.0.boxes[id];
+        let sides = |e: &rf_layout::Edges| [e.top, e.right, e.bottom, e.left];
+        let inline = matches!(b.kind, Kind::Inline | Kind::Break);
+        let rect = if inline { p.rect(n).map_or([0.0; 4], |(r, _)| [r.x0, r.y0, r.w(), r.h()]) } else { [b.x, b.y, b.w, b.h] };
+        let content = match p.scroller_of(n) {
+            Some(_) => {
+                let room = p.room(Some(n));
+                (rect[2] - b.border.h() + room[0], rect[3] - b.border.v() + room[1])
+            }
+            None if inline => (0.0, 0.0),
+            None => p.inside(id),
+        };
+        Some(Metrics { rect, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline })
+    }
+
+    fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]> {
+        self.0.fresh();
+        self.0.parts(n)
+    }
+    fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
+        self.0.fresh();
+        self.0.node_at(at)
+    }
+
+    fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String> {
+        let p = &mut self.0;
+        p.fresh();
+        let mut style = p.style_of(n)?;
+        let which = match pseudo.trim_start_matches(':') {
+            "" => None,
+            "before" => Some(Pseudo::Before),
+            "after" => Some(Pseudo::After),
+            "marker" => Some(Pseudo::Marker),
+            "placeholder" => Some(Pseudo::Placeholder),
+            "first-letter" => Some(Pseudo::FirstLetter),
+            _ => Some(Pseudo::Other),
+        };
+        if let Some(which) = which {
+            let own = p.cascade.as_mut()?.pseudo(&p.doc, n, which, &style, &p.state);
+            style = own.unwrap_or_else(|| Rc::new(Style::anonymous(&style, Display::Inline)));
+        } else if let Some(v) = p.used(n, name, &style) {
+            return Some(rf_css::px(v));
+        } else if name == "display" && p.box_id(n).is_none() && style.display != Display::None {
+            // Ukryty przodek nie zmienia `display` elementu poza dziećmi elastycznych pudełek.
+            let parent = p.doc.flat_parent(n).filter(|&q| p.doc.element_name(q).is_some()).and_then(|q| p.style_of(q));
+            if parent.is_some_and(|s| matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)) {
+                style = Rc::new(Style { display: blockify(style.display), ..(*style).clone() });
+            }
+        }
+        style.css(name)
+    }
+
+    fn has_box(&mut self, n: NodeId) -> bool {
+        self.0.fresh();
+        self.0.box_id(n).is_some()
+    }
+    fn image(&self, n: NodeId) -> Option<(f32, f32)> {
+        self.live().pictures.get(&self.0.image_key(n)?.to_string()).copied()
+    }
+
+    fn set_sheet(&mut self, owner: NodeId, css: String) {
+        let l = self.live_mut();
+        l.texts.insert(owner, css);
+        l.sheets = true;
+    }
+    fn sheet(&self, owner: NodeId) -> Option<String> {
+        let p = &self.0;
+        if let Some(t) = self.live().texts.get(&owner) {
+            return Some(t.clone());
+        }
+        if p.doc.is_html(owner, "style") {
+            return Some(p.doc.text_content(owner));
+        }
+        let s = p.slots.iter().rfind(|s| s.owner.0 == owner)?;
+        let text = s.sheet.as_ref()?.source();
+        let head = format!("@media {} {{", s.media);
+        Some(text.strip_prefix(&head).and_then(|t| t.strip_suffix('}')).unwrap_or(text).to_owned())
+    }
+    fn adopt(&mut self, scope: NodeId, css: String) {
+        let l = self.live_mut();
+        match l.adopted.iter_mut().find(|a| a.0 == scope) {
+            Some(a) => a.1 = css,
+            None => l.adopted.push((scope, css)),
+        }
+        l.sheets = true;
+    }
+
+    fn state(&self) -> State {
+        self.0.state
+    }
+    fn focus(&self) -> Option<NodeId> {
+        self.0.state.focus
+    }
+    fn set_focus(&mut self, n: Option<NodeId>) {
+        let visible = n.is_some_and(|n| self.0.doc.is_editable(n)) || self.0.state.focus_visible;
+        self.0.set_focus(n, visible);
+    }
+    fn set_value(&mut self, n: NodeId, v: &str) {
+        let p = &mut self.0;
+        if *p.doc.value(n) == *v {
+            return;
+        }
+        p.set_field(n, |d| d.set_value(n, v.to_owned()));
+        if p.state.focus == Some(n) {
+            p.reset_edit();
+        }
+        // Wartość wpisana przez skrypt nie jest zmianą użytkownika.
+        if let Some(l) = p.live.as_mut().filter(|l| l.before.as_ref().is_some_and(|b| b.0 == n)) {
+            l.before = Some((n, v.to_owned()));
+        }
+    }
+    fn set_checked(&mut self, n: NodeId, on: bool) {
+        if self.0.doc.is_checked(n) != on {
+            self.0.set_field(n, |d| d.set_checked(n, on));
+        }
+    }
+    fn selection(&self, n: NodeId) -> (usize, usize) {
+        let e = self.0.edit.as_ref().filter(|_| self.0.state.focus == Some(n));
+        e.map_or((0, 0), |e| (e.range().start, e.range().end))
+    }
+    fn set_selection(&mut self, n: NodeId, from: usize, to: usize) {
+        let p = &mut self.0;
+        if p.state.focus == Some(n)
+            && let Some(e) = &mut p.edit
+        {
+            e.go(from, false);
+            e.go(to, true);
+            p.repaint = true;
+        }
+    }
+    fn notes(&mut self) -> Vec<Note> {
+        std::mem::take(&mut self.live_mut().notes)
+    }
+
+    fn want_image(&mut self, n: NodeId) {
+        let p = &mut self.0;
+        let url = p.image_key(n);
+        let empty = p.doc.attr(n, "src").is_none();
+        let Some(l) = &mut p.live else { return };
+        let Some(url) = url else {
+            if !empty {
+                l.notes.push(Note::Resource { node: n, ok: false });
+            }
+            return;
+        };
+        let key = url.to_string();
+        if let Some(size) = l.pictures.get(&key) {
+            l.notes.push(Note::Resource { node: n, ok: *size != (0.0, 0.0) });
+            return;
+        }
+        l.wanted.entry(key.clone()).or_default().push(n);
+        if !p.images.contains_key(&key) {
+            p.images.insert(key, Default::default());
+            p.waiting += 1;
+            l.loader.push(p.id, &p.url, Job::Image(url));
+        }
+    }
+
+    fn follow(&mut self, link: NodeId) -> Option<Url> {
+        let url = self.0.link(link)?;
+        let tab = self.live().apart || self.0.doc.attr(link, "target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+        let bare = |u: &Url| Url { fragment: None, ..u.clone() };
+        if !tab && url.fragment.is_some() && bare(&url) == bare(&self.0.url) {
+            return Some(url);
+        }
+        self.live_mut().acts.push(Act::go(url.into(), tab));
+        None
+    }
+    fn reset(&mut self, form: NodeId) {
+        self.0.reset(form);
+    }
+
+    fn fetch(&mut self, f: Fetch) {
+        let p = &mut self.0;
+        let allowed = p.allowed(&f.url);
+        let Some(l) = &mut p.live else { return };
+        l.fetches.insert(f.id);
+        if !allowed {
+            return l.refused.push(f.id);
+        }
+        let request = Request { method: f.method, headers: f.headers, body: f.body, cors: f.cors, ..Request::part(f.url, &p.url) };
+        l.loader.push(p.id, &p.url, Job::Fetch { id: f.id, request, urgent: f.urgent });
+    }
+    fn abort(&mut self, id: u64) {
+        let page = self.0.id;
+        let l = self.live_mut();
+        l.fetches.remove(&id);
+        l.loader.abort(page, id);
+    }
+
+    fn travel(&mut self, t: Travel) {
+        let act = match t {
+            Travel::Go { url, replace } => Act::Go { request: url.into(), tab: false, replace },
+            Travel::Reload => Act::Reload,
+            Travel::Step(n) => Act::Step(n),
+            Travel::State { url, replace, scroll } => {
+                self.0.url = url.clone();
+                if scroll {
+                    self.0.fresh();
+                    let at = self.0.url.fragment.as_deref().map_or(Some(0.0), |f| self.0.anchor(&String::from_utf8_lossy(&rf_net::percent_decode(f))));
+                    if let Some(y) = at {
+                        self.0.scroll_to((self.0.scroll.0, y));
+                    }
+                }
+                Act::State { url, replace }
+            }
+            Travel::Submit { form, button } => {
+                let p = &self.0;
+                let Some(request) = form::request(&p.doc, form, button, (0.0, 0.0), &p.url, p.base()) else { return };
+                let target = button.and_then(|b| p.doc.attr(b, "formtarget")).or_else(|| p.doc.attr(form, "target"));
+                Act::go(request, self.live().apart || target.is_some_and(|t| t.eq_ignore_ascii_case("_blank")))
+            }
+            Travel::Open(url) => {
+                // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
+                if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {
+                    return;
+                }
+                Act::go(url.into(), true)
+            }
+        };
+        self.live_mut().acts.push(act);
+    }
+
+    fn cookies(&self) -> String {
+        self.live().loader.client().cookies(&self.0.url)
+    }
+    fn set_cookie(&mut self, s: &str) {
+        self.live().loader.client().set_cookie(&self.0.url, s);
+    }
+    fn tab(&self) -> u64 {
+        self.live().tab
+    }
+    fn modified(&self) -> Option<String> {
+        self.live().modified.clone()
+    }
+    fn history_len(&self) -> u32 {
+        self.live().past
+    }
+
+    fn styled(&mut self) -> bool {
+        if self.live().sheets {
+            self.0.prepare();
+        }
+        self.0.styled()
+    }
+    fn settled(&mut self) -> bool {
+        self.0.waiting == 0 && !self.0.outdated()
+    }
+}
+
+impl Stage {
+    fn live(&self) -> &Live {
+        self.0.live.as_ref().expect("zadanie działa tylko na stronie ze skryptami")
+    }
+    fn live_mut(&mut self) -> &mut Live {
+        self.0.live.as_mut().expect("zadanie działa tylko na stronie ze skryptami")
+    }
+}
