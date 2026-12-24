@@ -1076,10 +1076,7 @@ impl Host for Stage {
         if p.doc.is_html(owner, "style") {
             return Some(p.doc.text_content(owner));
         }
-        let s = p.slots.iter().rfind(|s| s.owner.0 == owner)?;
-        let text = s.sheet.as_ref()?.source();
-        let closing = "}".repeat(s.wrap.matches('{').count());
-        Some(text.strip_prefix(&*s.wrap).and_then(|t| t.strip_suffix(&*closing)).unwrap_or(text).to_owned())
+        p.slots.iter().rfind(|s| s.owner.0 == owner)?.text().map(str::to_owned)
     }
     fn adopt(&mut self, scope: NodeId, css: String) {
         let l = self.live_mut();

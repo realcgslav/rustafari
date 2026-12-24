@@ -36,18 +36,41 @@ const SETTLE: Duration = Duration::from_secs(3);
 struct Slot {
     id: u32,
     sheet: Option<Rc<Sheet>>,
-    /// Nagłówki bloków, w których leży treść arkusza, np. `@media print{`.
+    /// The headers of the blocks around the sheet's text, such as `@media print{`.
     wrap: String,
-    /// Drzewo, w którym arkusz działa: dokument albo korzeń cienia.
+    /// Whether the page waits for it before it shows anything. A sheet for another medium doesn't hold the page back.
+    blocks: bool,
+    /// The tree in which the sheet works: the document or a shadow root.
     scope: NodeId,
-    /// Element arkusza i skrót jego źródła. Arkusze z `@import` mają te same co arkusz, który je włączył.
+    /// The sheet's element and a hash of its source. Imported sheets have the same as the sheet which imports them.
     owner: (NodeId, u64),
 }
+
+impl Slot {
+    fn parse(&self, css: String) -> Sheet {
+        Sheet::parse(if self.wrap.is_empty() { css } else { format!("{}{css}{}", self.wrap, "}".repeat(self.wrap.matches('{').count())) })
+    }
+
+    /// The sheet's text without the blocks around it.
+    fn text(&self) -> Option<&str> {
+        let text = self.sheet.as_ref()?.source();
+        let closing = self.wrap.matches('{').count();
+        Some(text.strip_prefix(&*self.wrap).and_then(|t| t.get(..t.len() - closing)).unwrap_or(text))
+    }
+
+    /// Pages use such sheets to load the rest of their styles without waiting: `media="print" onload="this.media='all'"`.
+    fn prints(&self) -> bool {
+        self.wrap.starts_with(PRINT)
+    }
+}
+
+const PRINT: &str = "@media print{";
 
 /// Arkusz znaleziony w dokumencie: treść albo adres.
 struct Found {
     scope: NodeId,
     wrap: String,
+    blocks: bool,
     owner: (NodeId, u64),
     source: Result<String, Url>,
 }
@@ -262,10 +285,12 @@ impl Page {
                 continue;
             }
             let media = doc.attr(n, "media").unwrap_or_default().trim();
-            let wrap = if media.is_empty() || media.eq_ignore_ascii_case("all") { String::new() } else { format!("@media {media}{{") };
+            let print = media.eq_ignore_ascii_case("print");
+            let wrap = if media.is_empty() || media.eq_ignore_ascii_case("all") { String::new() } else if print { PRINT.into() } else { format!("@media {media}{{") };
+            let blocks = wrap.is_empty() || !print && rf_css::sheet::media(media, self.port());
             let mut add = |source: Result<String, Url>| {
-                let owner = (n, hash((media, source.as_ref().map_err(Url::to_string))));
-                found.push(Found { scope: doc.scope(n), wrap: wrap.clone(), owner, source });
+                let owner = (n, hash(source.as_ref().map_err(Url::to_string)));
+                found.push(Found { scope: doc.scope(n), wrap: wrap.clone(), blocks, owner, source });
             };
             // Treść zmieniona przez skrypt ma pierwszeństwo przed tą z dokumentu.
             if let Some(css) = self.live.as_ref().and_then(|l| l.texts.get(&n)) {
@@ -276,27 +301,38 @@ impl Page {
                 && rel.split_ascii_whitespace().any(|r| r == "stylesheet")
                 && !rel.split_ascii_whitespace().any(|r| r == "alternate")
                 && doc.attr(n, "disabled").is_none()
-                && !media.eq_ignore_ascii_case("print")
+                // Without scripts nobody can put it to another use.
+                && (!print || self.live.is_some())
                 && let Some(u) = doc.attr(n, "href").and_then(|h| self.resolve(h))
             {
                 add(Err(u));
             }
         }
         for (n, css) in self.live.iter().flat_map(|l| &l.adopted).filter(|a| doc.is_connected(a.0)) {
-            found.push(Found { scope: *n, wrap: String::new(), owner: (*n, hash(css)), source: Ok(css.clone()) });
+            found.push(Found { scope: *n, wrap: String::new(), blocks: true, owner: (*n, hash(css)), source: Ok(css.clone()) });
         }
         let base = self.base().clone();
         let mut old = std::mem::take(&mut self.slots);
         let before: Vec<u32> = old.iter().map(|s| s.id).collect();
         let mut fresh = Vec::new();
         for f in found {
-            let (keep, rest) = old.into_iter().partition(|s| s.owner == f.owner && s.scope == f.scope);
+            let (mut keep, rest): (Vec<Slot>, _) = old.into_iter().partition(|s| s.owner == f.owner && s.scope == f.scope);
             old = rest;
-            if Vec::is_empty(&keep) {
-                fresh.push((self.slot(self.slots.len(), f.scope, f.wrap, f.owner), f.source));
-            } else {
-                self.slots.extend::<Vec<Slot>>(keep);
+            let Some(main) = keep.last() else {
+                fresh.push((self.slot(self.slots.len(), f.scope, f.wrap, f.blocks, f.owner), f.source));
+                continue;
+            };
+            if main.wrap != f.wrap {
+                // Only the `media` attribute is different, so nothing has to be loaded again.
+                let was = main.wrap.clone();
+                for s in &mut keep {
+                    let text = s.text().map(str::to_owned);
+                    s.wrap = format!("{}{}", f.wrap, s.wrap.strip_prefix(&*was).unwrap_or(&s.wrap));
+                    s.sheet = text.map(|t| Rc::new(s.parse(t)));
+                }
+                (self.cascade, self.dirty) = (None, true);
             }
+            self.slots.extend(keep);
         }
         if !before.iter().copied().eq(self.slots.iter().map(|s| s.id)) {
             (self.cascade, self.dirty) = (None, true);
@@ -310,9 +346,9 @@ impl Page {
         }
     }
 
-    fn slot(&mut self, at: usize, scope: NodeId, wrap: String, owner: (NodeId, u64)) -> u32 {
+    fn slot(&mut self, at: usize, scope: NodeId, wrap: String, blocks: bool, owner: (NodeId, u64)) -> u32 {
         self.next_slot += 1;
-        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, wrap, scope, owner });
+        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, wrap, blocks, scope, owner });
         self.next_slot
     }
 
@@ -324,25 +360,29 @@ impl Page {
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
         let Some(at) = self.slots.iter().position(|s| s.id == slot) else { return };
         let css = absolute_urls(css, base);
-        let (wrap, scope, owner) = (&self.slots[at].wrap, self.slots[at].scope, self.slots[at].owner);
-        let sheet = Sheet::parse(if wrap.is_empty() { css } else { format!("{wrap}{css}{}", "}".repeat(wrap.matches('{').count())) });
+        let slot = &self.slots[at];
+        let (id, scope, owner, blocks, prints, outer) = (slot.id, slot.scope, slot.owner, slot.blocks, slot.prints(), slot.wrap.clone());
+        // Inside a block `@import` means nothing, so the imports come from the bare text.
+        let imports = if !outer.is_empty() && css.contains("@import") { Sheet::parse(css.clone()).imports } else { vec![] };
+        let sheet = slot.parse(css);
         if let Some(l) = loader
             && self.slots.len() < 200
         {
-            for (i, (url, wrap)) in sheet.imports.iter().enumerate() {
+            for (i, (url, wrap)) in sheet.imports.iter().chain(&imports).enumerate() {
                 if let Some(u) = base.join(url).filter(|u| self.allowed(u)) {
-                    let id = self.slot(at + i, scope, wrap.clone(), owner);
+                    let id = self.slot(at + i, scope, format!("{outer}{wrap}"), blocks, owner);
                     self.request(id, u, l);
                 }
             }
         }
         // Ten sam komponent powtarza swój arkusz przy każdym użyciu. Wystarczy jeden egzemplarz.
         let same = self.slots.iter().filter_map(|s| s.sheet.as_ref()).find(|s| scope != NodeId::ROOT && s.source() == sheet.source()).cloned();
-        if let Some(s) = self.slots.iter_mut().find(|s| s.id == slot) {
+        if let Some(s) = self.slots.iter_mut().find(|s| s.id == id) {
             s.sheet = Some(same.unwrap_or_else(|| Rc::new(sheet)));
         }
-        self.cascade = None;
-        self.dirty = true;
+        if !prints {
+            (self.cascade, self.dirty) = (None, true);
+        }
     }
 
     fn push(&self, loader: &Loader, job: Job) {
@@ -521,7 +561,7 @@ impl Page {
 
     /// Czy są już wszystkie style, więc wolno pokazać stronę bez skoku wyglądu.
     pub fn styled(&self) -> bool {
-        self.slots.iter().all(|s| s.sheet.is_some())
+        self.slots.iter().all(|s| s.sheet.is_some() || !s.blocks)
     }
 
     pub fn loading(&self) -> bool {
@@ -895,13 +935,16 @@ impl Page {
     /// Najmniejsze i największe przesunięcie strony w poziomie i w pionie.
     pub(crate) fn window_room(&self) -> [(f32, f32); 2] {
         let Some((tree, list)) = self.view.as_ref().filter(|_| !self.fixed()) else { return [(0.0, 0.0); 2] };
-        let axis = |on: bool, back: bool, start: f32, far: f32| match (on, back) {
-            (false, _) => (0.0, 0.0),
-            (_, true) => (start.min(0.0), 0.0),
-            _ => (0.0, far.max(0.0)),
-        };
-        let x = axis(list.free[0], tree.back.0, list.start.0, list.width - self.size.0);
-        [if wide(x) { x } else { (0.0, 0.0) }, axis(list.free[1], tree.back.1, list.start.1, list.height - self.size.1)]
+        let axis = |back: bool, start: f32, far: f32| if back { (start.min(0.0), 0.0) } else { (0.0, far.max(0.0)) };
+        let x = axis(tree.back.0, list.start.0, list.width - self.size.0);
+        [if wide(x) { x } else { (0.0, 0.0) }, axis(tree.back.1, list.start.1, list.height - self.size.1)]
+    }
+
+    /// The part of `window_room` the reader may use. `overflow: hidden` holds the page where a script has put it.
+    pub(crate) fn reader_room(&self) -> [(f32, f32); 2] {
+        let (room, at) = (self.window_room(), [self.scroll.0, self.scroll.1]);
+        let free = self.view.as_ref().map_or([true; 2], |v| v.1.free);
+        [0, 1].map(|i| if free[i] { room[i] } else { (at[i], at[i]) })
     }
 
     /// Przewija stronę w dozwolonych granicach. Zwraca, czy się ruszyła.
@@ -933,7 +976,7 @@ impl Page {
 
     /// Suwaki okna: położenie w oknie strony dla osi poziomej i pionowej.
     pub(crate) fn bars(&self) -> [Option<Rect>; 2] {
-        let ([mut x, mut y], s) = (self.window_room(), self.size);
+        let ([mut x, mut y], s) = (self.reader_room(), self.size);
         if self.view.as_ref().is_some_and(|(t, _)| t.boxes[t.root].style.rare.scrollbar_none) {
             (x, y) = ((0.0, 0.0), (0.0, 0.0));
         }

@@ -927,7 +927,7 @@ impl Page {
 
     pub(crate) fn room(&self, target: Option<NodeId>) -> [(f32, f32); 2] {
         match target {
-            None => self.window_room(),
+            None => self.reader_room(),
             Some(n) => self.scroller_of(n).map_or([(0.0, 0.0); 2], |i| self.view.as_ref().unwrap().1.room(i)),
         }
     }
@@ -1002,7 +1002,7 @@ impl Page {
             return true;
         }
         let target = self.scroller_at(at, dx, dy);
-        let (dx, dy) = if target.is_none() && !wide(self.window_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
+        let (dx, dy) = if target.is_none() && !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
         self.glide.is_some()
     }
@@ -1042,8 +1042,9 @@ impl Page {
             return true;
         }
         let target = self.scroller_at(at, v.0, v.1);
-        let v = if target.is_none() && !wide(self.window_room()[1]) { self.along(v.0, v.1) } else { v };
-        let from = self.offset(target);
+        let v = if target.is_none() && !wide(self.reader_room()[1]) { self.along(v.0, v.1) } else { v };
+        let (from, room) = (self.offset(target), self.reader_room());
+        let v = if target.is_none() { (if wide(room[0]) { v.0 } else { 0.0 }, if wide(room[1]) { v.1 } else { 0.0 }) } else { v };
         // The end of the page doesn't shorten the distance, or the page would brake long before reaching it.
         self.glide = Some(Glide { target, to: (from.0 + v.0 * FLING, from.1 + v.1 * FLING), pace: FLING });
         true

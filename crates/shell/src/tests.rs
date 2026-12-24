@@ -47,6 +47,13 @@ function test() {
 }
 </script>";
 
+/// A page held by a dialog, whose other sheets were loaded as if for print and then switched on.
+const LOCKED: &str = "<!doctype html><html style='overflow:hidden'>
+<link rel=stylesheet href='data:text/css,@media all{p{width:50px}}' media=print onload='this.media=`all`'>
+<link rel=stylesheet href='data:text/css,p{height:50px}' media=print>
+<body style='margin:0;height:30000px'><p id=p style='margin:0'>
+<script>const shape = () => [p.offsetWidth, p.offsetHeight === 50, document.styleSheets.length].join()</script>";
+
 /// Strona z ramkami: ta sama witryna, obca (`localhost` zamiast 127.0.0.1), pusta, `srcdoc` i piaskownica.
 const FRAMES: &str = "<!doctype html><title>Ramki</title><body style='margin:0'>
 <iframe id=a name=ra src=/w-ramce style='border:0;position:absolute;left:0;top:0;width:300px;height:200px'></iframe>
@@ -153,6 +160,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
+                        "/locked" => LOCKED.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
@@ -853,6 +861,23 @@ fn the_bar_carries_the_window() {
     assert_eq!(std::mem::take(&mut d.window), [Want::Maximize]);
     run(&mut d, "click #quit");
     assert!(d.browser.quit);
+}
+
+/// `overflow: hidden` on the page stops the reader but not the scripts.
+#[test]
+fn a_locked_page_scrolls_only_by_script() {
+    let (mut d, _, _) = open("/locked");
+    assert_eq!(js(&mut d, "document.documentElement.scrollHeight"), "30000");
+    assert_eq!(js(&mut d, "scrollTo(0, 500); scrollY"), "500");
+    run(&mut d, "wheel 90 400 300\nflick 60 400 300\nkey End");
+    assert_eq!(js(&mut d, "scrollY"), "500");
+}
+
+#[test]
+fn a_sheet_for_print_can_be_switched_on() {
+    let (mut d, _, _) = open("/locked");
+    assert_eq!(js(&mut d, "shape()"), "50,false,2");
+    assert_eq!(js(&mut d, "document.querySelectorAll('link')[1].media = ''; shape()"), "50,true,2");
 }
 
 #[test]
