@@ -578,15 +578,16 @@ fn build(vm: &mut Vm, t: Thing, ports: &[(Value, Value)]) -> R {
     }
 }
 
-/// Lista `transfer` z drugiego argumentu: tablica albo `{ transfer }`.
-fn transfer(vm: &mut Vm, v: Value) -> R<Vec<Value>> {
-    let Some(o) = v.as_obj() else { return Ok(vec![]) };
+/// Przenoszone obiekty: tablica albo, gdzie wolno (`options`), także `{ transfer }`.
+fn transfer(vm: &mut Vm, v: Value, options: bool) -> R<Vec<Value>> {
     let k = vm.well_known("iterator");
-    let list = if !vm.get(o, k)?.is_undefined() {
-        v
-    } else {
-        let k = vm.key("transfer");
-        vm.get(o, k)?
+    let list = match v.as_obj().filter(|_| options) {
+        Some(o) if vm.get(o, k)?.is_undefined() => {
+            let k = vm.key("transfer");
+            vm.get(o, k)?
+        }
+        None if options => return Ok(vec![]),
+        _ => v,
     };
     if list.is_undefined() {
         return Ok(vec![]);
@@ -642,7 +643,7 @@ pub(crate) fn structured_clone(vm: &mut Vm, a: Args) -> R {
     vm.need_args(&a, 1, "structuredClone' on 'Window")?;
     let list = {
         let o = a.at(vm, 1);
-        transfer(vm, o)?
+        transfer(vm, o, true)?
     };
     let load = pack(vm, a.at(vm, 0), list)?;
     unpack(vm, load).map(|x| x.0)
@@ -679,9 +680,9 @@ pub(crate) fn post_message(vm: &mut Vm, a: Args) -> R {
         let list = if options {
             let k = vm.key("transfer");
             let v = vm.get(second.as_obj().unwrap(), k)?;
-            transfer(vm, v)?
+            transfer(vm, v, false)?
         } else {
-            transfer(vm, third)?
+            transfer(vm, third, false)?
         };
         let load = pack(vm, a.at(vm, 0), list)?;
         let target = match &to {
@@ -711,7 +712,8 @@ pub(crate) fn deliver(vm: &mut Vm, l: Letter) -> R<()> {
     if let Some(p) = port {
         let keys = Ports::of(vm);
         // Port mógł w międzyczasie wyjechać do innej strony albo jeszcze nie zacząć odbierać.
-        if !vm.hidden(p, keys.gone).is_undefined() || vm.hidden(p, keys.home).is_undefined() {
+        let channel = w.channels.borrow().iter().any(|c| c.1 == p.into());
+        if !vm.hidden(p, keys.gone).is_undefined() || vm.hidden(p, keys.home).is_undefined() && !channel {
             w.parked.borrow_mut().push(l);
             return Ok(());
         }
@@ -805,7 +807,7 @@ pub(crate) fn port_post(vm: &mut Vm, a: Args) -> R {
     let Some(p) = a.at(vm, 0).as_obj() else { return Ok(Value::UNDEFINED) };
     let list = {
         let v = a.at(vm, 2);
-        transfer(vm, v)?
+        transfer(vm, v, true)?
     };
     let k = Ports::of(vm);
     if list.contains(&p.into()) {

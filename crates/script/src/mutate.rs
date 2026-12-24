@@ -783,7 +783,7 @@ pub(crate) fn set_attr_full(vm: &mut Vm, n: NodeId, ns: Option<&str>, name: &str
     match (&*tag, name) {
         ("link", "href" | "rel" | "media" | "disabled" | "type") | ("style", "media" | "type") | ("base", "href") if page => w.changed(Change::Sheets),
         ("script", "src") if value.is_some() && w.doc(|d| d.is_connected(n)) => scripts::prepare(vm, n)?,
-        ("iframe" | "frame", "src" | "srcdoc" | "name" | "sandbox" | "loading") | ("object", "data" | "type" | "name") | ("embed", "src" | "type" | "name") if w.doc(|d| d.is_connected(n)) => frames::embed(vm, n, Some(name))?,
+        ("iframe" | "frame", "src" | "srcdoc" | "name" | "sandbox" | "loading" | "scrolling") | ("object", "data" | "type" | "name") | ("embed", "src" | "type" | "name") if w.doc(|d| d.is_connected(n)) => frames::embed(vm, n, Some(name))?,
         ("canvas", "width" | "height") => crate::canvas::resized(vm, n),
         ("img", "src" | "srcset" | "crossorigin") => scripts::image_changed(vm, n),
         _ => {}

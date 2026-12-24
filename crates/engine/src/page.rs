@@ -792,7 +792,7 @@ impl Page {
 
     /// Najmniejsze i największe przesunięcie strony w poziomie i w pionie.
     pub(crate) fn window_room(&self) -> [(f32, f32); 2] {
-        let Some((tree, list)) = &self.view else { return [(0.0, 0.0); 2] };
+        let Some((tree, list)) = self.view.as_ref().filter(|_| !self.fixed()) else { return [(0.0, 0.0); 2] };
         let axis = |on: bool, back: bool, start: f32, far: f32| match (on, back) {
             (false, _) => (0.0, 0.0),
             (_, true) => (start.min(0.0), 0.0),

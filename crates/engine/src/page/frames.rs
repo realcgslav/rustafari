@@ -150,6 +150,8 @@ pub(super) struct Nook {
     lazy: Cell<bool>,
     /// Czy `load` strony nadrzędnej nie czeka na tę ramkę.
     aside: Cell<bool>,
+    /// `scrolling=no`: strony w ramce nie da się przewinąć.
+    fixed: Cell<bool>,
     /// Czy ramka pokazuje jeszcze pustą stronę, z którą powstała.
     first: Cell<bool>,
     /// Numer strony, która jest w ramce, i tej, na którą czekamy.
@@ -300,6 +302,7 @@ impl Nook {
             told: Cell::new(false),
             lazy: Cell::new(false),
             aside: Cell::new(false),
+            fixed: Cell::new(false),
             first: Cell::new(true),
             shows: Cell::new(shows),
             turn: Cell::new(0),
@@ -881,6 +884,15 @@ impl Page {
         rf_script::own_source(&self.doc, n).is_some()
     }
 
+    fn fixes(&self, n: NodeId) -> bool {
+        self.doc.attr(n, "scrolling").is_some_and(|s| ["no", "off", "noscroll"].iter().any(|w| s.eq_ignore_ascii_case(w)))
+    }
+
+    /// Czy ramka, w której leży strona, zabrania ją przewijać.
+    pub(super) fn fixed(&self) -> bool {
+        self.nook().is_some_and(|n| n.fixed.get())
+    }
+
     fn lazy(&self, n: NodeId) -> bool {
         self.rules().scripts && self.doc.is_html(n, "iframe") && self.doc.attr(n, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"))
     }
@@ -893,6 +905,13 @@ impl Page {
         if let (Some("name" | "sandbox"), Some(k)) = (attr, &known) {
             k.rename(&get("name").unwrap_or_default());
             k.rules.set(self.rules().within(get("sandbox").as_deref()));
+            return false;
+        }
+        if attr == Some("scrolling") {
+            if let Some(k) = known {
+                k.fixed.set(self.fixes(n));
+                self.stale.push(n);
+            }
             return false;
         }
         if attr == Some("loading") {
@@ -956,6 +975,7 @@ impl Page {
         k.told.set(blank);
         k.aside.set(!blank && self.lazy(n));
         k.lazy.set(k.aside.get());
+        k.fixed.set(self.fixes(n));
         nook.kids.borrow_mut().push((n, k.clone()));
         nest.nooks.borrow_mut().push(Rc::downgrade(&k));
         if !blank {
