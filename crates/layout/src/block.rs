@@ -502,6 +502,15 @@ impl Layout<'_> {
             }
             h = Some(tall);
         }
+        // `min-height: min-content` and the like are known only now.
+        let limits = |s: &Style| matches!(s.height, Size::Len(_)) && [&s.min_height, &s.max_height].iter().any(|z| matches!(z, Size::MinContent | Size::MaxContent | Size::FitContent));
+        if let Some(own) = h.filter(|_| forced_h.is_none() && !cell && limits(&self.tree.boxes[id].style)) {
+            let tall = self.limit_height(id, self.specified_height(id, base_h).unwrap_or(own), base_h, Some(auto));
+            if split && tall != own {
+                return self.layout(id, base_w, base_h, w, Some(tall), None);
+            }
+            h = Some(tall);
+        }
         let h = match h {
             _ if cell && forced_h.is_none() => auto,
             Some(h) => h,
@@ -1423,13 +1432,40 @@ impl Layout<'_> {
         let table = self.tree.boxes[id].kind == Kind::Table;
         // Krawędzie rozciągają najpierw oś wierszy elementu, a drugą wyznaczają jego proporcje.
         let across = self.across(id);
+        // An element of the top layer has left its parent, so it stands at the start of the window.
+        let lifted = |n| ["data-rf-modal", "data-rf-popover-open"].iter().any(|a| self.doc.attr(n, a).is_some());
+        let lifted = (left.or(right).is_none() || top.or(bottom).is_none()) && self.tree.boxes[id].node.is_some_and(lifted);
+        let from_end = self.from_end;
+        let still = |b: &crate::tree::Box, leans: &HashMap<Id, Lean>, anchors: &HashMap<Id, Anchor>, (w, h): (f32, f32), margin: (f32, f32)| {
+            let whole = (w + margin.0, h + margin.1);
+            if lifted {
+                return (if from_end { cx + cw - whole.0 } else { cx }, cy);
+            }
+            let at = flow(anchors.get(&id), (b.x, b.y), (w, h), margin);
+            leans.get(&id).map_or(at, |l| {
+                (shift(l.part.0, at.0, l.room.0 - whole.0, whole.0, (cx, cw)), shift(l.part.1, at.1, l.room.1 - whole.1, whole.1, (cy, ch)))
+            })
+        };
+        // A box without edges has only the room between its static position and the edge of the containing block it grows towards.
+        let reach = |at: f32, part: f32, (from, room): (f32, f32)| {
+            let (before, after) = (at - from, from + room - at);
+            if part == 0.0 { after } else if part == 1.0 { before } else { 2.0 * before.min(after) }
+        };
+        let beside = {
+            let part = self.leans.get(&id).map(|l| l.part).or(self.anchors.get(&id).map(|a| a.align)).filter(|_| !lifted);
+            let part = part.map_or((if lifted && from_end { 1.0 } else { 0.0 }, 0.0), |p| (p.0.0, p.1.0));
+            let at = still(&self.tree.boxes[id], &self.leans, &self.anchors, (0.0, 0.0), (0.0, 0.0));
+            (reach(at.0, part.0, (cx, cw)), reach(at.1, part.1, (cy, ch)))
+        };
+        let deep = if top.or(bottom).is_none() { beside.1 } else { ch - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) };
         let tall = match (top, bottom) {
             (Some(t), Some(b)) if !replaced && !table && spots[1].is_none() && s.height == Size::Auto => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
-            _ if s.height == Size::Stretch => Some(self.clamp_height(id, ch - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - margin.v(), Some(ch))),
+            _ if s.height == Size::Stretch => Some(self.clamp_height(id, deep - margin.v(), Some(ch))),
             _ => None,
         };
         let tall = tall.filter(|_| s.aspect_ratio.is_none() || s.width == Size::Auto && (across || left.is_none() || right.is_none()));
-        let room = cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.h();
+        let wide = if left.or(right).is_none() { beside.0 } else { cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) };
+        let room = wide - margin.h();
         let fills = left.is_some() && right.is_some() && !table && spots[0].is_none();
         let w = self.within_height(Some(ch), |l| {
             l.with_height(id, tall, |l| {
@@ -1449,7 +1485,6 @@ impl Layout<'_> {
         self.layout(id, cw, Some(ch), w, h, None);
         let b = &mut self.tree.boxes[id];
         // Bez podanych krawędzi element zostaje tam, gdzie wypadłby w zwykłym przepływie.
-        let from_end = self.from_end;
         let place = |across: bool, start: Option<f32>, end: Option<f32>, origin: f32, area: f32, size: f32, m: (f32, f32), auto: (bool, bool), fallback: f32| match (start, end) {
             (Some(s), Some(e)) if auto.0 || auto.1 => {
                 let free = area - s - e - size - m.0 - m.1;
@@ -1464,15 +1499,8 @@ impl Layout<'_> {
         let edges = (left.unwrap_or(0.0), right.unwrap_or(0.0));
         // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
         let left = left.filter(|_| !(from_end && right.is_some() && (replaced || s.width != Size::Auto) && !auto[1] && !auto[3]));
-        let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
+        let flow = still(b, &self.leans, &self.anchors, (b.w, b.h), (margin.h(), margin.v()));
         let (whole_w, whole_h) = (b.w + margin.h(), b.h + margin.v());
-        // An element of the top layer has left its parent, so it stands at the start of the window.
-        let lifted = |n| ["data-rf-modal", "data-rf-popover-open"].iter().any(|a| self.doc.attr(n, a).is_some());
-        let lifted = (left.or(right).is_none() || top.or(bottom).is_none()) && b.node.is_some_and(lifted);
-        let flow = if lifted { (if from_end { cx + cw - whole_w } else { cx }, cy) } else { flow };
-        let flow = self.leans.get(&id).filter(|_| !lifted).map_or(flow, |l| {
-            (shift(l.part.0, flow.0, l.room.0 - whole_w, whole_w, (cx, cw)), shift(l.part.1, flow.1, l.room.1 - whole_h, whole_h, (cy, ch)))
-        });
         let (x_room, y_room) = ((cx + edges.0, cx + cw - edges.1), (cy + top.unwrap_or(0.0), cy + ch - bottom.unwrap_or(0.0)));
         let x = match spots[0] {
             Some(s) => s.place(whole_w, x_room, (bounds.0, bounds.0 + bounds.2)) + margin.left,
