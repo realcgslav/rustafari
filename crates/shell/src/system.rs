@@ -32,16 +32,21 @@ pub fn trim_memory() {
     }
 }
 
-/// Czy użytkownik wyłączył w systemie animacje. Zmienna `RUSTAFARI_BEZ_RUCHU` ma pierwszeństwo.
+/// Where programs keep the user's settings.
+#[cfg(target_os = "linux")]
+fn config() -> PathBuf {
+    path("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
+}
+
+/// Whether the user turned animations off in the system. `RUSTAFARI_REDUCED_MOTION` wins over the system.
 pub fn calm() -> bool {
-    if let Ok(v) = std::env::var("RUSTAFARI_BEZ_RUCHU") {
+    if let Ok(v) = std::env::var("RUSTAFARI_REDUCED_MOTION") {
         return v != "0";
     }
     #[cfg(target_os = "linux")]
     {
-        let home = std::env::var("HOME").map(|h| format!("{h}/.config"));
-        let dir = std::env::var("XDG_CONFIG_HOME").or(home).unwrap_or_default();
-        let has = |file: &str, off: &[&str]| std::fs::read_to_string(format!("{dir}/{file}")).is_ok_and(|s| s.lines().any(|l| off.contains(&&*l.replace(' ', ""))));
+        let dir = config();
+        let has = |file: &str, off: &[&str]| std::fs::read_to_string(dir.join(file)).is_ok_and(|s| s.lines().any(|l| off.contains(&&*l.replace(' ', ""))));
         let gtk = ["gtk-enable-animations=0", "gtk-enable-animations=false"];
         return has("kdeglobals", &["AnimationDurationFactor=0"]) || ["gtk-4.0", "gtk-3.0"].iter().any(|v| has(&format!("{v}/settings.ini"), &gtk));
     }
@@ -163,4 +168,21 @@ pub fn private_file() -> OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     o
+}
+
+/// Whether the user's system is set to dark colours. `RUSTAFARI_DARK` wins over the system.
+pub fn dark() -> bool {
+    if let Ok(v) = std::env::var("RUSTAFARI_DARK") {
+        return v != "0";
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = config();
+        // GNOME keeps settings in a binary file that holds only values different from the defaults, and rewrites it whole.
+        // The portal would give the same answer for the price of a D-Bus library.
+        let has = |file: &str, text: &[u8]| std::fs::read(dir.join(file)).is_ok_and(|b| b.windows(text.len()).any(|w| w == text));
+        return has("dconf/user", b"prefer-dark") || has("gtk-4.0/settings.ini", b"gtk-application-prefer-dark-theme=1") || has("gtk-4.0/settings.ini", b"gtk-application-prefer-dark-theme=true") || has("kdeglobals", b"ColorScheme=BreezeDark");
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }

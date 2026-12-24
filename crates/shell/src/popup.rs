@@ -141,7 +141,6 @@ impl Browser {
             _ => return false,
         };
         match to {
-            None if *key == Key::Up && p.is_hints() => self.point_at(None),
             None => {}
             to => self.point_at(to),
         }
@@ -286,7 +285,7 @@ impl Browser {
         let Some(p) = self.popup.as_ref().filter(|p| i < p.count) else { return };
         let at = p.at;
         match &p.kind {
-            Kind::Hints(list) if !list[i].marked => {
+            Kind::Hints(list) if i > 0 && !list[i].marked => {
                 let url = list[i].url.clone();
                 self.store.forget(&url);
                 self.refresh_hints();
@@ -333,9 +332,9 @@ impl Browser {
             return;
         }
         let spec = Spec { families: &["system-ui".into()], size: 14.0, weight: 600, italic: false, ..Spec::default() };
-        let wide = options.iter().map(|o| self.fonts.width(&o.label, &spec)).fold(0.0, f32::max) + 34.0;
+        let wide = options.iter().map(|o| self.fonts.width(&o.label, &spec)).fold(0.0, f32::max) + 42.0;
         let w = wide.max(r.w() * self.tab().zoom);
-        let rect = self.beside(r, w, (options.len() as f32 * ui::ROW + 2.0).min(420.0));
+        let rect = self.beside(r, w, (options.len() as f32 * ui::ROW + 10.0).min(420.0));
         let at = options.iter().position(|o| o.chosen).unwrap_or(0);
         let html = ui::list(&options);
         let count = options.len();
@@ -372,7 +371,10 @@ impl Browser {
         let Some(b) = self.field().filter(|_| self.focus == Focus::Field) else { return };
         let text = b.page.text_in("field");
         let rect = b.page.by_id("address").and_then(|n| b.page.window_rect(n)).map(|r| Rect { y0: r.y0 + b.rect.y0, y1: r.y1 + b.rect.y0, ..r });
-        let list = self.store.hints(&text);
+        // The first row says what Enter will do with the text: open an address or search.
+        let typed = ui::address(&text).map(|u| Hint { url: u.to_string(), title: text.trim().to_owned(), marked: false });
+        let search = typed.as_ref().is_some_and(|h| h.url.starts_with(ui::ENGINE));
+        let list: Vec<Hint> = typed.into_iter().chain(self.store.hints(&text)).collect();
         let (Some(r), false) = (rect, list.is_empty()) else {
             // The history stays in memory until the field is left, as it will be needed again in a moment.
             if self.popup.take().is_some() {
@@ -381,11 +383,22 @@ impl Browser {
             }
             return;
         };
-        let rows: Vec<Row> = list.iter().map(|h| Row { title: if h.title.is_empty() { short(&h.url) } else { &h.title }, side: short(&h.url), star: h.marked, ..Row::default() }).collect();
-        let h = (rows.len() as f32 * ui::LINE + 8.0).min(self.size.1 - r.y1);
+        let rows: Vec<Row> = list
+            .iter()
+            .enumerate()
+            .map(|(i, h)| Row {
+                title: if h.title.is_empty() { short(&h.url) } else { &h.title },
+                side: if i > 0 { short(&h.url) } else if search { "Search with DuckDuckGo" } else { "Open address" },
+                sign: if i > 0 { ui::PAST } else if search { ui::SEARCH } else { ui::GLOBE },
+                star: h.marked,
+                ..Row::default()
+            })
+            .collect();
+        let h = (rows.len() as f32 * ui::LINE + 12.0).min(self.size.1 - r.y1 - 14.0).max(ui::LINE);
         let html = ui::hints(&rows);
         let count = list.len();
-        self.show_popup(Kind::Hints(list), count, html, Rect::new(r.x0, r.y1 + 2.0, r.w(), h));
+        self.show_popup(Kind::Hints(list), count, html, Rect::new(r.x0, r.y1 + 6.0, r.w(), h));
+        self.point_at(Some(0));
     }
 
     // --- Panel ---
@@ -486,7 +499,7 @@ impl Browser {
         let html = ui::panel(&names, at, "Search", query, rows, empty, foot, armed);
         let (top, size) = (self.top(), self.size);
         let w = 440.0f32.min(size.0);
-        let rect = Rect::new((size.0 - w - 12.0).max(0.0), top, w, (size.1 - top - 12.0).clamp(1.0, 600.0));
+        let rect = Rect::new((size.0 - w - 8.0).max(0.0), top + 6.0, w, (size.1 - top - 22.0).clamp(1.0, 600.0));
         self.show_popup(kind, rows.len(), html, rect);
     }
 }

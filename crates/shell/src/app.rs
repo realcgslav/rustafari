@@ -3,7 +3,7 @@
 use crate::{
     browser::{Browser, Want},
     clipboard::Clipboard,
-    system::Dirs,
+    system::{self, Dirs},
     ui,
 };
 use rf_engine::{Cursor, Key, Loader, Mods};
@@ -48,6 +48,7 @@ pub fn run(start: Option<&str>) {
     let mut browser = Browser::new(Loader::new(move || {
         let _ = proxy.send_event(());
     }), Dirs::own());
+    browser.recolor(system::dark());
     if let Some(u) = start.and_then(ui::address) {
         browser.open(u.into());
     }
@@ -263,6 +264,8 @@ impl App {
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Occluded(on) => b.covered = on,
+            // The system's settings can only change while the user is somewhere else.
+            WindowEvent::Focused(true) => b.recolor(system::dark()),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();

@@ -59,6 +59,8 @@ pub struct Tab {
     loaded: Option<Instant>,
     /// Ile plików pobrała strona od ostatniego działania użytkownika.
     files: u32,
+    /// Address of the page's icon and the icon itself, once it is here.
+    icon: Option<(String, Option<String>)>,
 }
 
 impl Tab {
@@ -148,6 +150,10 @@ pub struct Browser {
     pub size: (f32, f32),
     scale: f32,
     pub bar: Option<Overlay>,
+    /// Width that tabs keep after one is closed with the mouse, so that the next cross comes under the pointer.
+    held: Option<f32>,
+    /// The tab being dragged to another place.
+    dragged: Option<u64>,
     /// What an empty tab shows: the logo and the address field, which moves here from the bar.
     start: Option<Overlay>,
     find: Option<Overlay>,
@@ -213,6 +219,43 @@ enum Layer {
     Page,
 }
 
+/// Lays a finished popup over the window with round corners and a soft shadow.
+fn float(out: &mut [u32], w: usize, f: &Frame, (x0, y0): (usize, usize), k: f32) {
+    let (reach, r) = ((20.0 * k) as i32, (ui::ROUND * k).min(f.h as f32 / 2.0));
+    let (half, middle) = ((f.w as f32 / 2.0, f.h as f32 / 2.0), (x0 as f32 + f.w as f32 / 2.0, y0 as f32 + f.h as f32 / 2.0));
+    // Distance from the outline of the popup, or of its shadow moved down by `drop`. It is negative inside.
+    let far = |x: i32, y: i32, drop: f32| {
+        let (dx, dy) = ((x as f32 + 0.5 - middle.0).abs() - half.0 + r, (y as f32 + 0.5 - middle.1 - drop).abs() - half.1 + r);
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
+    };
+    let mix = |a: u32, b: u32, t: f32| {
+        let t = (t * 256.0) as u32;
+        let part = |s: u32| ((a >> s & 255) * (256 - t) + (b >> s & 255) * t) >> 8 << s;
+        0xFF00_0000 | part(16) | part(8) | part(0)
+    };
+    let (dark, corner) = (if rf_css::sheet::dark() { 0.5 } else { 0.2 }, r.ceil() as i32);
+    let (left, top, right, bottom) = (x0 as i32, y0 as i32, (x0 + f.w) as i32, (y0 + f.h) as i32);
+    for y in (top - reach).max(0)..(bottom + reach).min((out.len() / w) as i32) {
+        let row = &mut out[y as usize * w..][..w];
+        let own = (top..bottom).contains(&y).then(|| &f.px[(y - top) as usize * f.w..][..f.w]);
+        // The part of the row without corners is copied whole.
+        let inset = if (top + corner..bottom - corner).contains(&y) { 0 } else { corner };
+        let solid = if own.is_some() && left + inset < right - inset { left + inset..right - inset } else { right + reach..right + reach };
+        if let Some(own) = own.filter(|_| solid.start < right) {
+            row[solid.start as usize..solid.end as usize].copy_from_slice(&own[inset as usize..f.w - inset as usize]);
+        }
+        for x in ((left - reach).max(0)..solid.start).chain(solid.end..right + reach).take_while(|&x| x < w as i32) {
+            let px = &mut row[x as usize];
+            let shade = (1.0 - far(x, y, 4.0 * k).max(0.0) / reach as f32).max(0.0);
+            *px = mix(*px, 0, dark * shade * shade);
+            let cover = (0.5 - far(x, y, 0.0)).clamp(0.0, 1.0);
+            if let Some(own) = own.filter(|_| cover > 0.0) {
+                *px = mix(*px, own[(x - left).clamp(0, f.w as i32 - 1) as usize], cover);
+            }
+        }
+    }
+}
+
 /// Whether nothing on the bar claims the point, so it belongs to the window.
 fn empty(id: Option<&str>) -> bool {
     matches!(id, None | Some("tabs" | "bar" | "address"))
@@ -233,6 +276,8 @@ impl Browser {
             size: (1280.0, 800.0),
             scale: 1.0,
             bar: None,
+            held: None,
+            dragged: None,
             start: None,
             find: None,
             found: (0, 0),
@@ -316,11 +361,21 @@ impl Browser {
         self.close_list();
     }
 
+    /// Follows the system's light or dark colours, here and on every page.
+    pub fn recolor(&mut self, dark: bool) {
+        if rf_css::sheet::DARK.swap(dark, std::sync::atomic::Ordering::Relaxed) == dark {
+            return;
+        }
+        let own = [&mut self.bar, &mut self.start, &mut self.find, &mut self.status, &mut self.list];
+        own.into_iter().flatten().map(|o| &mut o.page).chain(self.tabs.iter_mut().filter_map(|t| t.page.as_mut())).for_each(Page::recolor);
+        self.stale = [true; 2];
+    }
+
     // --- Karty ---
 
     pub fn new_tab(&mut self, request: Option<Request>, show: bool) {
-        self.turn += 1;
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0 };
+        (self.turn, self.held) = (self.turn + 1, None);
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: 1.0, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None };
         // Karta z odnośnika staje zaraz za tą, z której powstała.
         let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
         self.tabs.insert(at, tab);
@@ -608,6 +663,12 @@ impl Browser {
                 }
                 continue;
             }
+            if let Done::Icon(data) = e.done {
+                if let Some((_, icon)) = self.tabs.iter_mut().find(|t| t.page.as_ref().is_some_and(|p| p.id() == e.page)).and_then(|t| t.icon.as_mut()) {
+                    (*icon, self.stale[1]) = (data, true);
+                }
+                continue;
+            }
             // Strona dostaje też wyniki dla swoich ramek.
             let Some(i) = self.tabs.iter().position(|t| t.turn == e.page || t.pending.is_none() && t.page.as_ref().is_some_and(|p| p.holds(e.page))) else { continue };
             self.working = Some(i);
@@ -833,7 +894,7 @@ impl Browser {
 
     fn refresh_bar(&mut self) {
         let t = self.tab();
-        let titles: Vec<(u64, String)> = self.tabs.iter().map(|t| (t.id, t.title())).collect();
+        let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
         let url = t.url();
         let own = t.page.is_some() && Url::parse(&url).is_some_and(|u| u.is_http() || u.scheme == "file");
         let marked = own.then(|| self.store.marked(&url));
@@ -845,12 +906,21 @@ impl Browser {
             typing: self.focus == Focus::Field,
             back: t.at > 0,
             forward: t.at + 1 < t.history.len(),
-            loading: t.loading(),
+            // Steps rather than a moving bar: an idle wait must not cost a frame.
+            loading: t.loading().then(|| if t.pending.is_some() { 0.15 } else if t.page.as_ref().is_some_and(Page::ready) { 0.7 } else { 0.4 }),
             zoom: t.zoom,
             marked,
             files: (!self.files.is_empty()).then(|| self.portion()),
-            tabs: titles.iter().map(|(id, s)| (*id, s.as_str())).collect(),
+            tabs: self.tabs.iter().zip(&titles).map(|(t, title)| ui::Tab {
+                id: t.id,
+                title,
+                icon: t.icon.as_ref().and_then(|i| i.1.as_deref()),
+                host: t.page.as_ref().map(|p| p.url.host.trim_start_matches("www.").to_owned()).unwrap_or_default(),
+                loading: t.loading(),
+                blank: t.blank(),
+            }).collect(),
             at: self.at,
+            width: self.tab_width(),
         };
         let html = ui::bar(&look);
         let rect = Rect::new(0.0, 0.0, self.size.0, self.top());
@@ -865,6 +935,49 @@ impl Browser {
         }
         if let Some(b) = self.field_mut().filter(|b| typing && b.page.focus().is_none()) {
             b.page.focus_on("field");
+        }
+    }
+
+    fn tab_width(&self) -> f32 {
+        self.held.unwrap_or_else(|| ui::tab_width(self.tabs.len(), self.size.0))
+    }
+
+    /// Orders the icons of loaded pages. A single tab doesn't show its icon, so it doesn't pay for it.
+    fn order_icons(&mut self) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        for t in self.tabs.iter_mut().filter(|t| !t.loading()) {
+            let Some(p) = &t.page else { continue };
+            let Some(url) = p.icon() else {
+                t.icon = None;
+                continue;
+            };
+            let name = url.to_string();
+            if t.icon.as_ref().is_none_or(|i| i.0 != name) {
+                self.loader.icon(p.id(), &p.url, url);
+                // The old icon stays until the new one comes.
+                t.icon = Some((name, t.icon.take().and_then(|i| i.1)));
+            }
+        }
+    }
+
+    /// Closes a tab with the mouse.
+    fn close_here(&mut self, i: usize) {
+        let width = self.tab_width();
+        self.close(i);
+        self.held = Some(width);
+    }
+
+    /// Moves the dragged tab to the place under the mouse.
+    fn drag_tab(&mut self) {
+        let Some(from) = self.dragged.and_then(|id| self.tabs.iter().position(|t| t.id == id)) else { return };
+        let to = ((self.mouse.0 - 8.0) / (self.tab_width() + 4.0)).max(0.0) as usize;
+        let to = to.min(self.tabs.len() - 1);
+        if to != from {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            (self.at, self.stale[1]) = (to, true);
         }
     }
 
@@ -891,9 +1004,9 @@ impl Browser {
             "books" => self.toggle_panel(Section::Marks),
             _ => {
                 if let Some(i) = id.strip_prefix('x').and_then(|s| tab(s, self)) {
-                    self.close(i);
+                    self.close_here(i);
                 } else if let Some(i) = id.strip_prefix('t').and_then(|s| tab(s, self)) {
-                    if middle { self.close(i) } else if i != self.at { self.switch(i) }
+                    if middle { self.close_here(i) } else if i != self.at { self.switch(i) }
                 }
             }
         }
@@ -969,8 +1082,8 @@ impl Browser {
     }
 
     fn refresh_find(&mut self) {
-        let w = 380.0_f32.min(self.size.0);
-        let rect = Rect::new((self.size.0 - w - 24.0).max(0.0), self.top(), w, 46.0);
+        let w = 400.0_f32.min(self.size.0);
+        let rect = Rect::new((self.size.0 - w - 16.0).max(0.0), self.top() + 8.0, w, 46.0);
         Overlay::show(&mut self.find, ui::find(&self.query, self.found), rect);
         self.stale[0] = true;
     }
@@ -1028,6 +1141,10 @@ impl Browser {
             return self.moved((-1.0, -1.0));
         }
         self.mouse = to;
+        self.drag_tab();
+        if self.held.is_some() && !(0.0..ui::TABS).contains(&to.1) {
+            (self.held, self.stale[1]) = (None, true);
+        }
         let now = self.grabbed.unwrap_or_else(|| self.layer());
         for l in [Layer::Bar, Layer::Find, Layer::List, Layer::Page] {
             if let Some((p, at)) = self.target(l)
@@ -1051,14 +1168,14 @@ impl Browser {
         let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link);
         if let Some(text) = text {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
-            let w = (self.fonts.width(&text, &spec) + 22.0).min(size.0 * 0.6).ceil();
+            let w = (self.fonts.width(&text, &spec) + 25.0).min(size.0 * 0.6).ceil();
             let field = page.filter(|_| self.note.as_ref().is_some_and(|n| n.field)).and_then(Page::focus_rect);
             let (x, y) = match field {
-                Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - 26.0)),
+                Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - 28.0)),
                 // Napis ustępuje myszy na drugą stronę okna.
-                None => (if self.mouse.0 < w + 20.0 && self.mouse.1 > size.1 - 50.0 { size.0 - w } else { 0.0 }, size.1 - 26.0),
+                None => (if self.mouse.0 < w + 30.0 && self.mouse.1 > size.1 - 60.0 { size.0 - w - 8.0 } else { 8.0 }, size.1 - 36.0),
             };
-            Overlay::show(&mut self.status, ui::bubble(&text), Rect::new(x, y, w, 26.0));
+            Overlay::show(&mut self.status, ui::bubble(&text), Rect::new(x, y, w, 28.0));
         } else {
             self.status = None;
         }
@@ -1103,8 +1220,15 @@ impl Browser {
         if l == Layer::Bar {
             let id = p.node_at(at).and_then(|n| p.id_of(n));
             let (on_field, empty) = (id == Some("field"), empty(id));
+            let tab = id.and_then(|id| id.strip_prefix('t')).and_then(|id| id.parse::<u64>().ok());
             // While an address is being typed, dragging over it selects text.
             self.carried = (!(on_field && was_typing)).then_some(self.mouse);
+            if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == tab) {
+                (self.dragged, self.carried) = (tab, None);
+                if i != self.at {
+                    self.switch(i);
+                }
+            }
             if empty && clicks == 2 {
                 self.wants.push(Want::Maximize);
             }
@@ -1139,7 +1263,7 @@ impl Browser {
     }
 
     pub fn release(&mut self, middle: bool) {
-        self.carried = None;
+        (self.carried, self.dragged) = (None, None);
         let Some(l) = self.grabbed.take() else { return };
         let mods = self.mods;
         let Some((p, at)) = self.target(l) else { return };
@@ -1553,6 +1677,7 @@ impl Browser {
             self.stale[0] |= p.frame();
         }
         if self.stale[1] {
+            self.order_icons();
             self.refresh_bar();
         }
         let zoom = self.tab().zoom;
@@ -1636,9 +1761,7 @@ impl Browser {
                 continue;
             }
             o.page.paint(k, &self.fonts, &mut self.glyphs, &mut f, None);
-            for (y, row) in (y0..y1).zip(f.px.chunks_exact(f.w)) {
-                out[y * w + x0..y * w + x1].copy_from_slice(row);
-            }
+            float(out, w, &f, (x0, y0), k);
         }
         fresh
     }

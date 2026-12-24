@@ -7,7 +7,7 @@ use crate::{
     style::{self, Context, Style},
     values::{Cur, Units},
 };
-use std::{cell::OnceCell, ops::Range, rc::Rc, sync::OnceLock};
+use std::{cell::OnceCell, ops::Range, rc::Rc, sync::{OnceLock, atomic::{AtomicBool, Ordering}}};
 
 pub struct Decl {
     pub name: Span,
@@ -440,6 +440,13 @@ fn calm() -> bool {
     *KNOWN.get_or_init(|| CALM.get().is_some_and(|f| f()))
 }
 
+/// Whether the user's system is set to dark colours. The browser window sets this, and may change it at any time.
+pub static DARK: AtomicBool = AtomicBool::new(false);
+
+pub fn dark() -> bool {
+    DARK.load(Ordering::Relaxed)
+}
+
 pub(crate) const UNITS: Units = Units::new(16.0);
 
 /// Wyrażenie logiczne `not`, `and`, `or` z nawiasami. `leaf` ocenia pojedynczy człon.
@@ -587,6 +594,7 @@ fn media_feature(s: &str, parens: bool, (w, h): (f32, f32)) -> Option<bool> {
     let (_, all) = FEATURES.iter().find(|f| f.0 == name)?;
     let now = match name {
         "orientation" => if w > h { "landscape" } else { "portrait" },
+        "prefers-color-scheme" if dark() => "dark",
         "prefers-reduced-motion" if calm() => "reduce",
         "hover" | "any-hover" => "hover",
         "pointer" | "any-pointer" => "fine",

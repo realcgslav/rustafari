@@ -1,92 +1,154 @@
-//! Interfejs przeglądarki. To zwykłe strony HTML, które rysuje ten sam silnik.
+//! The browser's interface: ordinary HTML pages drawn by the same engine.
+//!
+//! One idea holds it together, taken from the logo: whatever is current is a lock, a solid ink pill. Red is kept for what
+//! is alive: the caret, loading, a running download, a bookmark. Something wrong is told by a sign and words, not by red alone.
 
 use rf_engine::{Page, escape, urlencode};
 use rf_net::{Url, date};
 
-/// Wysokość paska z adresem i paska kart.
+/// Height of the bar with the address and of the tab strip above it.
 pub const BAR: f32 = 48.0;
 pub const TABS: f32 = 38.0;
+/// Tabs are this wide, or narrower when they don't fit. Below `SLIM` there is only room for the icon.
+pub const TAB: f32 = 220.0;
+const SLIM: f32 = 76.0;
+/// What the tab strip needs besides the tabs.
+const STRIP: f32 = 104.0;
 
-const COLORS: &str = "* { box-sizing: border-box; user-select: none } body { margin: 0; font: 14px system-ui; color: #24221f; background: #fff }";
-
-/// Closes the window. It reaches into the corner, so a maximized window closes without aiming.
-const QUIT: &str = "<div id=quit><div><svg width=10 height=10 viewBox='0 0 10 10' fill=none stroke=currentColor stroke-width=1.5 stroke-linecap=round><path d='M1 1l8 8M9 1l-8 8'/></svg></div></div>";
+/// Colours and base styles of every interface page. All text pairs have a contrast of at least 4.5.
+const BASE: &str = "<!doctype html><style>
+:root { --ink: #161513; --paper: #f6f5f3; --card: #fff; --soft: #e8e5e0; --line: #dad6cf; --dim: #625d54; --off: #b9b4ab; --red: #ff3b2f; --alert: #c8261b }
+@media (prefers-color-scheme: dark) { :root { --ink: #f6f5f3; --paper: #1b1a18; --card: #262421; --soft: #35322e; --line: #45413c; --dim: #a9a49b; --off: #6b665e; --alert: #ff7468 } }
+* { box-sizing: border-box; user-select: none } body { margin: 0; font: 14px system-ui; color: var(--ink); background: var(--card) }
+svg { display: block; flex: none } input { user-select: auto; outline: none; color: var(--ink); caret-color: var(--red) }
+";
 
 const CSS: &str = "
-body { background: #f6f5f3 }
-#tabs { height: 38px; display: flex; align-items: flex-end; gap: 2px; padding: 0 12px; background: #e9e6e1 }
-.t { flex: 0 1 220px; min-width: 0; height: 32px; display: flex; align-items: center; gap: 4px; padding: 0 6px 0 12px; border-radius: 9px 9px 0 0; color: #5d5850 }
-.t:hover { background: #f0eeea }
-.t.on { background: #f6f5f3; color: #24221f }
-.name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px }
-.x { flex: none; width: 20px; height: 20px; border-radius: 6px; text-align: center; line-height: 19px; color: #8b867e }
-.x:hover { background: #dcd8d1; color: #24221f }
-#bar { height: 48px; display: flex; align-items: center; gap: 4px; padding: 0 12px; border-bottom: 1px solid #dcd9d4 }
+body { background: var(--paper) }
+#tabs { height: 38px; display: flex; align-items: center; gap: 4px; padding: 4px 8px 0 }
+.t { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 5px; border-radius: 15px; color: var(--dim); font-size: 13px }
+.t:hover { background: var(--soft); color: var(--ink) }
+.t.on { background: var(--ink); color: var(--paper) }
+.name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.i { flex: none; width: 20px; height: 20px; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; text-transform: uppercase; background: var(--soft); color: var(--ink) }
+.i.pic { border-radius: 5px; background: none } .on .i.pic { background: #fff } .i img { width: 16px; height: 16px }
+.slim { justify-content: center; padding: 0 } .slim .name { display: none }
+.x { flex: none; width: 20px; height: 20px; border-radius: 10px; display: flex; align-items: center; justify-content: center }
+.x:hover { background: var(--line) } .on .x:hover { background: var(--dim) }
+#bar { position: relative; height: 48px; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line) }
 #bar.blank { border-color: transparent }
-.b { flex: none; width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 18px }
-#quit { flex: none; align-self: stretch; width: 44px; margin: 0 -12px 0 auto; display: flex; align-items: center; justify-content: center; color: #5d5850 }
-#quit div { width: 28px; height: 28px; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: #e6e3de }
-#tabs #quit div { background: #dcd8d1 }
-#quit:hover div, #tabs #quit:hover div { background: #c0392b; color: #fff }
-.b:hover { background: #e6e3de }
-.b:active { background: #dcd8d1 }
-.b.off { color: #bdb8b0; background: none }
-#tabs .b { height: 28px; width: 28px; margin-bottom: 2px }
+.b { flex: none; width: 32px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center }
+.b:hover { background: var(--soft) } .b:active { background: var(--line) } .b.off { color: var(--off); background: none }
+#quit { flex: none; align-self: stretch; width: 44px; margin: 0 -8px 0 auto; display: flex; align-items: center; justify-content: center }
+#tabs #quit { margin-top: -4px }
+#quit div { width: 26px; height: 26px; border-radius: 13px; display: flex; align-items: center; justify-content: center; background: var(--soft) }
+#quit:hover div { background: var(--ink); color: var(--paper) }
 #address { flex: 1; min-width: 0; display: flex; position: relative; margin: 0 6px }
-#field { flex: 1; min-width: 0; height: 34px; border-radius: 10px; background: #fff; border: 1px solid #dcd9d4; padding: 0 12px; font: 14px system-ui; color: #24221f }
-.url { min-width: 0; overflow: hidden }
-.title { flex: 1 1 0; min-width: 0; padding-left: 24px; text-align: right; overflow: hidden; text-overflow: ellipsis; color: #8b867e; font-size: 13px }
-div#field { display: flex; padding-right: 36px; line-height: 32px; overflow: hidden; white-space: pre; cursor: text }
-input#field { border: 2px solid #1f7a4d; padding: 0 11px; outline: none; user-select: auto }
-#star { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center }
-#star:hover { background: #eceae6 }
+#field { flex: 1; min-width: 0; height: 34px; border-radius: 17px; background: var(--card); border: 1px solid var(--line); padding: 0 15px; font: 14px system-ui }
+div#field { display: flex; align-items: center; padding-right: 38px; overflow: hidden; white-space: pre; cursor: text }
+div#field:hover { border-color: var(--off) }
+input#field { border: 2px solid var(--ink); padding: 0 14px }
+.url { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.title { flex: 1 1 0; min-width: 0; padding-left: 24px; text-align: right; overflow: hidden; text-overflow: ellipsis; color: var(--dim); font-size: 13px }
+#open { flex: none; display: flex; align-items: center; gap: 5px; margin: 0 9px 0 -9px; padding: 0 9px 0 7px; height: 22px; border-radius: 11px; background: var(--soft); font-size: 12px }
+#star { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
+#star:hover { background: var(--soft) }
 #files { position: relative }
-#all { position: absolute; left: 6px; right: 6px; bottom: 2px; height: 3px; border-radius: 2px; background: #dcd8d1; overflow: hidden }
-#part { height: 3px; background: #1f7a4d }
-.dim { color: #8b867e }
-#zoom { flex: none; height: 26px; line-height: 26px; padding: 0 9px; border-radius: 8px; font-size: 12px; background: #e6e3de }
-#load { position: absolute; left: 0; bottom: 0; height: 2px; width: 35%; background: #1f7a4d }
+#all { position: absolute; left: 6px; right: 6px; bottom: 1px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden }
+#part { height: 3px; background: var(--red) }
+.dim { color: var(--dim) }
+#zoom { flex: none; height: 26px; line-height: 26px; padding: 0 10px; border-radius: 13px; font-size: 12px; background: var(--soft) }
+#load { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--red) }
 ";
+
+/// A drawing made of lines on a square of 16, in the colour of the text around it.
+fn icon(path: &str) -> String {
+    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill=none stroke=currentColor stroke-width=1.6 stroke-linecap=round stroke-linejoin=round><path d='{path}'/></svg>")
+}
+
+const BACK: &str = "M13 8H3.5M7.5 3.500L3 8l4.5 4.5";
+const FORWARD: &str = "M3 8h9.500M8.5 3.500L13 8l-4.5 4.5";
+const RELOAD: &str = "M13 8a5 5 0 1 1-1.6-3.700L13 5.800M13 2.500v3.300H9.7";
+const CROSS: &str = "M4 4l8 8M12 4l-8 8";
+const PLUS: &str = "M8 3v10M3 8h10";
+const MENU: &str = "M2.5 4.500h11M2.5 8h11M2.5 11.500h11";
+const DOWNLOAD: &str = "M8 2.500v7.500M4.7 7L8 10.3 11.3 7M3 13.500h10";
+const HIGHER: &str = "M8 13V3.500M4 7.200L8 3l4 4.2";
+const LOWER: &str = "M8 3v9.500M4 8.800L8 13l4-4.2";
+const WARNING: &str = "M8 2.300L14.2 13H1.800zM8 6.500v3M8 11.300v.1";
+pub const SEARCH: &str = "M11 11l3 3M7 12A5 5 0 1 1 7 2a5 5 0 0 1 0 10z";
+pub const GLOBE: &str = "M8 14A6 6 0 1 1 8 2a6 6 0 0 1 0 12zM2 8h12M8 2c-4 4-4 8 0 12M8 2c4 4 4 8 0 12";
+pub const PAST: &str = "M8 14A6 6 0 1 1 8 2a6 6 0 0 1 0 12zM8 4.800V8l2.3 1.5";
+
+/// The bookmark star, empty or full.
+fn star(on: bool) -> String {
+    let (fill, stroke) = if on { ("#ff3b2f", "#ff3b2f") } else { ("none", "currentColor") };
+    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill='{fill}' stroke='{stroke}' stroke-width=1.3 stroke-linejoin=round><path d='M8 1.6l1.95 4.1 4.45.6-3.25 3.1.8 4.45L8 11.7l-3.95 2.15.8-4.45L1.6 6.3l4.45-.6z'/></svg>")
+}
+
+/// The lion's nose stands in for a tab's icon while its page loads.
+const NOSE: &str = "<svg width=14 height=14 viewBox='0 0 14 14'><path fill=#ff3b2f stroke=#ff3b2f stroke-width=2 stroke-linejoin=round d='M2.5 4.200h9L7 10z'/></svg>";
+
+pub struct Tab<'a> {
+    pub id: u64,
+    pub title: &'a str,
+    /// The page's icon as a `data:` address.
+    pub icon: Option<&'a str>,
+    pub host: String,
+    pub loading: bool,
+    pub blank: bool,
+}
 
 pub struct Look<'a> {
     /// An empty tab: the address field is on the start page and there is nowhere to go back to.
     pub blank: bool,
     pub url: &'a str,
-    /// Czy pisze się w pasku adresu.
+    /// Whether the address is being typed.
     pub typing: bool,
     pub back: bool,
     pub forward: bool,
-    pub loading: bool,
+    /// How much of the page is here, from 0 to 1, while it loads.
+    pub loading: Option<f32>,
     pub zoom: f32,
-    /// Czy strona jest w zakładkach. Pusta karta nie ma gwiazdki.
+    /// Whether the page is bookmarked. An empty tab has no star.
     pub marked: Option<bool>,
-    /// Czy coś pobrano, a w trakcie pobierania jaka część już jest.
+    /// Whether anything was downloaded, and how far the running downloads are.
     pub files: Option<Option<f32>>,
-    /// Numery i tytuły kart oraz pozycja bieżącej.
-    pub tabs: Vec<(u64, &'a str)>,
+    pub tabs: Vec<Tab<'a>>,
     pub at: usize,
+    /// Width of one tab.
+    pub width: f32,
 }
 
-const MENU: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=currentColor stroke-width=1.6 stroke-linecap=round><path d='M3 5h12M3 9h12M3 13h12'/></svg>";
+/// Width of one of `n` tabs in a window this wide.
+pub fn tab_width(n: usize, window: f32) -> f32 {
+    ((window - STRIP) / n as f32 - 4.0).clamp(12.0, TAB).floor()
+}
 
-const FILES: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=currentColor stroke-width=1.6 stroke-linecap=round stroke-linejoin=round><path d='M9 3v8M5.5 7.8L9 11.3l3.5-3.5M3.5 14.5h11'/></svg>";
-
-/// Gwiazdka zakładki, pusta albo pełna.
-fn star(on: bool) -> String {
-    let (fill, stroke) = if on { ("#1f7a4d", "#1f7a4d") } else { ("none", "#8b867e") };
-    format!("<svg width=16 height=16 viewBox='0 0 16 16' fill='{fill}' stroke='{stroke}' stroke-width=1.3 stroke-linejoin=round><path d='M8 1.6l1.95 4.1 4.45.6-3.25 3.1.8 4.45L8 11.7l-3.95 2.15.8-4.45L1.6 6.3l4.45-.6z'/></svg>")
+fn tab(t: &Tab, on: bool, width: f32) -> String {
+    let sign = match t.icon {
+        _ if t.loading => format!("<div class=i>{NOSE}</div>"),
+        _ if t.blank => format!("<div class='i pic'>{}</div>", include_str!("../../../assets/logo/favicon.svg").replacen("<svg", "<svg width=20 height=20", 1)),
+        Some(src) => format!("<div class='i pic'><img src='{}'></div>", escape(src)),
+        None => format!("<div class=i>{}</div>", escape(&t.host.chars().chain(t.title.chars()).next().unwrap_or('·').to_string())),
+    };
+    let slim = width < SLIM;
+    // A narrow tab has no room for a cross that could be hit by accident; the middle button and Ctrl+W still close it.
+    let cross = if slim || width < 110.0 && !on { String::new() } else { format!("<div class=x id=x{}>{}</div>", t.id, icon(CROSS).replace("=16 ", "=12 ")) };
+    let class = format!("t{}{}", if on { " on" } else { "" }, if slim { " slim" } else { "" });
+    format!("<div class='{class}' id=t{} style='width: {width}px'>{sign}<div class=name>{}</div>{cross}</div>", t.id, escape(t.title))
 }
 
 pub fn bar(l: &Look) -> String {
-    let button = |id: &str, sign: &str, on: bool| format!("<div class='b{}' id={id}>{sign}</div>", if on { "" } else { " off" });
-    let plus = button("new", "+", true);
-    // Jedna karta nie potrzebuje paska kart, więc strona dostaje jego miejsce.
-    let tabs = if l.tabs.len() > 1 {
-        let tab = |(i, (id, title)): (usize, &(u64, &str))| {
-            let on = if i == l.at { " on" } else { "" };
-            format!("<div class='t{on}' id=t{id}><div class=name>{}</div><div class=x id=x{id}>×</div></div>", escape(title))
-        };
-        format!("<div id=tabs>{}{plus}{QUIT}</div>", l.tabs.iter().enumerate().map(tab).collect::<String>())
+    let button = |id: &str, sign: &str, on: bool| format!("<div class='b{}' id={id}>{}</div>", if on { "" } else { " off" }, icon(sign));
+    let plus = button("new", PLUS, true);
+    // Closes the window. It reaches into the corner, so a maximized window closes without aiming.
+    let quit = format!("<div id=quit><div>{}</div></div>", icon(CROSS).replace("1.6", "1.8"));
+    // A single tab needs no strip, so the page gets its place.
+    let strip = l.tabs.len() > 1;
+    let tabs = if strip {
+        let all: String = l.tabs.iter().enumerate().map(|(i, t)| tab(t, i == l.at, l.width)).collect();
+        format!("<div id=tabs>{all}{plus}{quit}</div>")
     } else {
         String::new()
     };
@@ -95,126 +157,141 @@ pub fn bar(l: &Look) -> String {
     } else if l.typing {
         format!("<input id=field value='{}'>", escape(l.url))
     } else {
-        // Poza edycją wyróżniamy nazwę serwera, bo to ona mówi, gdzie jesteśmy.
-        let host = Url::parse(l.url).filter(Url::is_http).map(|u| u.authority());
-        let text = match host.as_ref().and_then(|h| l.url.split_once(h.as_str()).map(|(a, b)| (a, h, b))) {
-            Some((a, h, b)) => format!("<span class=dim>{}</span>{}<span class=dim>{}</span>", escape(a), escape(h), escape(b)),
+        // The server's name stands out, because it says where we are.
+        let site = Url::parse(l.url).filter(Url::is_http);
+        let host = site.as_ref().map(Url::authority);
+        let text = match host.as_ref().and_then(|h| l.url.split_once("://")?.1.split_once(h.as_str()).map(|(_, b)| (h, b))) {
+            Some((h, b)) => format!("{}<span class=dim>{}</span>", escape(h), if b == "/" { String::new() } else { escape(b) }),
             None if l.url.is_empty() => "<span class=dim>Search or enter address</span>".into(),
             None => escape(l.url),
         };
+        let open = site.filter(|u| u.scheme == "http" && !local(&u.host)).map(|_| format!("<div id=open>{}Not secure</div>", icon(WARNING))).unwrap_or_default();
         let star = l.marked.map(|on| format!("<div id=star>{}</div>", star(on))).unwrap_or_default();
-        // With a single tab there is no tab strip, so the page's title gets the room the address leaves.
-        let title = match l.tabs[..] {
-            [(_, title)] if !l.url.is_empty() && title != l.url => format!("<div class=title>{}</div>", escape(title)),
+        // Without the tab strip the page's title gets the room the address leaves.
+        let title = match &l.tabs[..] {
+            [t] if !l.url.is_empty() && t.title != l.url => format!("<div class=title>{}</div>", escape(t.title)),
             _ => String::new(),
         };
-        format!("<div id=field><div class=url>{text}</div>{title}</div>{star}")
+        format!("<div id=field>{open}<div class=url>{text}</div>{title}</div>{star}")
     };
     let files = l.files.map(|part| {
         let done = part.map(|p| format!("<div id=all><div id=part style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default();
-        button("files", &format!("{FILES}{done}"), true)
+        format!("<div class=b id=files>{}{done}</div>", icon(DOWNLOAD))
     }).unwrap_or_default();
     format!(
-        "<!doctype html><style>{COLORS}{CSS}</style><body>{tabs}<div id=bar{}>{}<div id=address>{field}</div>{}{}{}{}</div>{}",
+        "{BASE}{CSS}</style><body>{tabs}<div id=bar{}>{}<div id=address>{field}</div>{}{files}{}{}{}{}</div>",
         if l.blank { " class=blank" } else { "" },
         if l.blank {
             String::new()
         } else {
-            button("back", "←", l.back) + &button("forward", "→", l.forward) + &button("reload", if l.loading { "×" } else { "↻" }, true)
+            button("back", BACK, l.back) + &button("forward", FORWARD, l.forward) + &button("reload", if l.loading.is_some() { CROSS } else { RELOAD }, true)
         },
         if l.zoom == 1.0 { String::new() } else { format!("<div id=zoom>{:.0}%</div>", l.zoom * 100.0) },
-        files + &button("books", MENU, true),
-        if l.tabs.len() > 1 { "" } else { &plus },
-        if l.tabs.len() > 1 { "" } else { QUIT },
-        if l.loading { "<div id=load></div>" } else { "" }
+        button("books", MENU, true),
+        if strip { "" } else { &plus },
+        if strip { "" } else { &quit },
+        l.loading.map(|p| format!("<div id=load style='width:{:.0}%'></div>", p * 100.0)).unwrap_or_default()
     )
 }
 
 /// The start page: the lion, and under it the address field shaped like one of its locks.
 pub fn start() -> String {
     format!(
-        "<!doctype html><style>{COLORS}
-        body {{ height: 100vh; background: #f6f5f3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: min(44px, 5vh) }}
-        svg {{ display: block; height: min(260px, 36vh); margin-top: -6vh }}
+        "{BASE}
+        body {{ height: 100vh; background: var(--paper); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: min(44px, 5vh) }}
+        svg {{ height: min(260px, 36vh); margin-top: -6vh }}
         #address {{ width: min(600px, 100% - 48px) }}
-        #field {{ display: block; width: 100%; height: 60px; border: 0; border-radius: 30px; padding: 0 28px; background: #161513; color: #f6f5f3; font: 20px system-ui; outline: none; user-select: auto; cursor: text }}
-        #field::placeholder {{ color: #a9a49b }}
+        #field {{ display: block; width: 100%; height: 60px; border: 0; border-radius: 30px; padding: 0 28px; background: var(--ink); color: var(--paper); font: 20px system-ui; cursor: text }}
+        #field::placeholder {{ color: #a9a49b }} @media (prefers-color-scheme: dark) {{ #field::placeholder {{ color: #625d54 }} }}
         </style><body>{}<div id=address><input id=field placeholder='Search or enter address'></div>",
-        include_str!("../../../assets/logo/mark.svg")
+        if rf_css::sheet::dark() { include_str!("../../../assets/logo/mark-dark.svg") } else { include_str!("../../../assets/logo/mark.svg") }
     )
 }
 
-/// Pasek szukania na stronie.
+/// The bar for finding text on the page.
 pub fn find(text: &str, (at, all): (usize, usize)) -> String {
-    let count = if text.is_empty() { String::new() } else if all == 0 { "brak".into() } else { format!("{at} z {all}") };
+    let count = if text.is_empty() { String::new() } else if all == 0 { "No matches".into() } else { format!("{at} of {all}") };
     format!(
-        "<!doctype html><style>{COLORS}
-        body {{ height: 46px; border: 1px solid #dcd9d4; border-top: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 8px }}
-        #query {{ flex: 1; min-width: 0; height: 30px; border: 1px solid #dcd9d4; border-radius: 8px; padding: 0 9px; font: 14px system-ui; outline: none; user-select: auto }}
-        #query:focus {{ border-color: #1f7a4d }}
-        #count {{ flex: none; width: 74px; text-align: right; padding-right: 6px; font-size: 12px; color: {} }}
-        .b {{ flex: none; width: 28px; height: 28px; border-radius: 7px; text-align: center; line-height: 27px }} .b:hover {{ background: #e6e3de }}
-        </style><body><input id=query value='{}'><div id=count>{count}</div><div class=b id=prev>↑</div><div class=b id=next>↓</div><div class=b id=close>×</div>",
-        if all == 0 { "#b3361e" } else { "#8b867e" },
-        escape(text)
+        "{BASE}{POPUP}
+        body {{ height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 6px }}
+        #query {{ flex: 1; min-width: 0 }} #count {{ flex: none; min-width: 72px; text-align: right; padding: 0 8px; font-size: 12px; color: {} }}
+        </style><body><input id=query placeholder='Find on this page' value='{}'><div id=count>{count}</div><div class=b id=prev>{}</div><div class=b id=next>{}</div><div class=b id=close>{}</div>",
+        if all == 0 { "var(--alert)" } else { "var(--dim)" },
+        escape(text),
+        icon(HIGHER),
+        icon(LOWER),
+        icon(CROSS)
     )
 }
 
-/// Krótki napis nad stroną: adres odnośnika albo komunikat.
+/// A short note over the page: the address of a link, or a message.
 pub fn bubble(text: &str) -> String {
-    format!("<!doctype html><style>{COLORS} body {{ height: 26px; line-height: 24px; padding: 0 9px; border: 1px solid #dcd9d4; background: #f6f5f3; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }}</style><body>{}", escape(text))
+    format!("{BASE} body {{ height: 28px; line-height: 28px; padding: 0 12px; background: var(--ink); color: var(--paper); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }}</style><body>{}", escape(text))
 }
 
-/// Wysokość pozycji rozwijanej listy.
+/// Corner radius of everything that floats over the page. The browser cuts the corners and casts the shadow.
+pub const ROUND: f32 = 14.0;
+
+/// What popups have in common.
+const POPUP: &str = "
+html { border: 1px solid var(--line); border-radius: 14px }
+button { display: flex; align-items: center; gap: 6px; font: 13px system-ui; border: 0; border-radius: 15px; background: none; color: var(--dim); height: 30px; padding: 0 13px }
+button:hover { background: var(--soft); color: var(--ink) } button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px }
+.b { flex: none; width: 30px; height: 30px; border-radius: 15px; display: flex; align-items: center; justify-content: center } .b:hover { background: var(--soft) }
+#query, #hex { height: 32px; border: 1px solid var(--line); border-radius: 16px; padding: 0 13px; font: 14px system-ui; background: var(--paper) } #query:focus, #hex:focus { border: 2px solid var(--ink); padding: 0 12px }
+";
+
+/// Height of a row of a drop-down list.
 pub const ROW: f32 = 28.0;
 
-/// Rozwinięta lista pola `<select>`.
+/// The open list of a `<select>`.
 pub fn list(items: &[rf_engine::Item]) -> String {
     let row = |(i, o): (usize, &rf_engine::Item)| {
         let class = if o.group { "g" } else if o.disabled { "d" } else if o.chosen { "on" } else { "" };
         format!("<div id=o{i} class='o {class}'>{}</div>", escape(&o.label))
     };
     format!(
-        "<!doctype html><style>{COLORS} html {{ border: 1px solid #c9c4bc }}
-        .o {{ height: 28px; line-height: 28px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }}
-        .o:hover {{ background: #eceae6 }} .o.on {{ background: #1f7a4d; color: #fff }}
-        .o.d {{ color: #a9a49b; background: none }} .o.g {{ font-weight: 600; background: none }}
+        "{BASE}{POPUP} body {{ padding: 4px }}
+        .o {{ height: 28px; line-height: 28px; padding: 0 12px; border-radius: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }}
+        .o:hover {{ background: var(--soft) }} .o.on {{ background: var(--ink); color: var(--paper) }}
+        .o.d {{ color: var(--off); background: none }} .o.g {{ color: var(--dim); font-weight: 600; background: none }}
         </style><body>{}",
         items.iter().enumerate().map(row).collect::<String>()
     )
 }
 
-/// Wiersz podpowiedzi albo panelu.
+/// A row of suggestions or of a panel.
 #[derive(Default)]
 pub struct Row<'a> {
-    /// Nagłówek nad wierszem.
+    /// A heading over the row.
     pub head: &'a str,
     pub title: &'a str,
     pub under: &'a str,
     pub side: &'a str,
-    /// Znak przed nazwą.
+    /// A drawing before the title.
     pub sign: &'a str,
     pub star: bool,
-    /// Postęp pobierania od 0 do 1.
+    /// Progress of a download, from 0 to 1.
     pub part: Option<f32>,
-    /// Czy wiersz da się usunąć.
+    /// Whether the row can be removed.
     pub close: bool,
 }
 
-/// Wysokość podpowiedzi.
-pub const LINE: f32 = 34.0;
+/// Height of a suggestion.
+pub const LINE: f32 = 36.0;
 
 const ROWS: &str = "
-.o { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border-radius: 8px }
-.o:hover { background: #f0eeea } .o.on { background: #dfeee6 }
+.o { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px; border-radius: 18px }
+.o > svg { color: var(--dim) } .o:hover { background: var(--soft) }
+.o.on { background: var(--ink); color: var(--paper) } .o.on .u, .o.on .v, .o.on .x, .o.on > svg { color: inherit }
 .main { flex: 1; min-width: 0 }
 .n, .u { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.u { font-size: 12px; color: #8b867e; line-height: 16px }
-.v { flex: none; font-size: 12px; color: #8b867e; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.x { flex: none; width: 24px; height: 24px; border-radius: 6px; text-align: center; line-height: 23px; color: #8b867e }
-.x:hover { background: #dcd8d1; color: #24221f }
-.p { height: 4px; margin: 4px 0 2px; border-radius: 2px; background: #e6e3de; overflow: hidden } .q { height: 4px; background: #1f7a4d }
-.h { padding: 12px 10px 4px; font-size: 12px; font-weight: 600; color: #5d5850 }
+.u { font-size: 12px; color: var(--dim); line-height: 16px }
+.v { flex: none; font-size: 12px; color: var(--dim); max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.x { flex: none; width: 24px; height: 24px; border-radius: 12px; display: flex; align-items: center; justify-content: center; color: var(--dim) }
+.x:hover { background: var(--line) } .on .x:hover { background: var(--dim) }
+.p { height: 4px; margin: 4px 0 2px; border-radius: 2px; background: var(--line); overflow: hidden } .q { height: 4px; background: var(--red) }
+.h { padding: 12px 12px 4px; font-size: 12px; font-weight: 600; color: var(--dim) }
 ";
 
 fn rows(list: &[Row]) -> String {
@@ -224,59 +301,57 @@ fn rows(list: &[Row]) -> String {
         let side = if r.side.is_empty() { String::new() } else { format!("<div class=v>{}</div>", escape(r.side)) };
         format!(
             "{head}<div class=o id=o{i}>{}<div class=main><div class=n>{}</div>{under}{}</div>{side}{}{}</div>",
-            r.sign,
+            if r.sign.is_empty() { String::new() } else { icon(r.sign) },
             escape(r.title),
             r.part.map(|p| format!("<div class=p><div class=q style='width:{:.0}%'></div></div>", p * 100.0)).unwrap_or_default(),
             if r.star { star(true) } else { String::new() },
-            if r.close { format!("<div class=x id=x{i}>×</div>") } else { String::new() }
+            if r.close { format!("<div class=x id=x{i}>{}</div>", icon(CROSS)) } else { String::new() }
         )
     };
     list.iter().enumerate().map(row).collect()
 }
 
-pub const UP: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#8b867e stroke-width=1.4 stroke-linecap=round stroke-linejoin=round><path d='M9 14.5V4M5 8l4-4 4 4'/></svg>";
-pub const FOLDER: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=#dfeee6 stroke=#1f7a4d stroke-width=1.3 stroke-linejoin=round><path d='M2 4.5h5l1.5 2H16v8H2z'/></svg>";
-pub const PAPER: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#8b867e stroke-width=1.3 stroke-linejoin=round><path d='M4 2h6.5L14 5.5V16H4zM10.5 2v3.5H14'/></svg>";
-pub const EMPTY: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#8b867e stroke-width=1.3><rect x=3 y=3 width=12 height=12 rx=3 /></svg>";
-pub const CHECKED: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none stroke=#fff stroke-width=1.8 stroke-linecap=round stroke-linejoin=round><rect x=2.5 y=2.5 width=13 height=13 rx=3 fill=#1f7a4d stroke=none /><path d='M5.8 9.2l2.2 2.2 4.3-4.6'/></svg>";
+pub const UP: &str = HIGHER;
+pub const FOLDER: &str = "M1.8 3.500h4.500l1.5 2h6.400v7.500H1.800z";
+pub const PAPER: &str = "M3.5 1.800h6L12.5 5v9.200h-9zM9.5 1.800V5h3";
+pub const EMPTY: &str = "M4.5 2.500h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z";
+pub const CHECKED: &str = "M4.5 2.500h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM5.2 8.200l2 2 3.7-4";
 
-const FIELD: &str = "html { border: 1px solid #c9c4bc } button { font: 13px system-ui; border: 0; border-radius: 8px; background: none; color: #5d5850; height: 28px; padding: 0 10px } button:hover { background: #eceae6 }";
-
-/// Kalendarz z gotowymi polami dni albo miesięcy.
+/// The calendar with ready fields for days or months.
 pub fn calendar(title: &str, columns: usize, grid: &str, now: &str) -> String {
     format!(
-        "<!doctype html><style>{COLORS}{FIELD}
+        "{BASE}{POPUP}
         body {{ padding: 8px }}
         #top {{ display: flex; align-items: center; height: 32px }} #title {{ flex: 1; text-align: center; font-weight: 600 }}
-        .b {{ width: 32px; height: 32px; border-radius: 8px; text-align: center; line-height: 30px; font-size: 17px }} .b:hover {{ background: #eceae6 }}
         #grid {{ display: grid; grid-template-columns: repeat({columns}, 1fr); height: 234px }}
-        .w {{ text-align: center; font-size: 12px; color: #8b867e; line-height: 30px }}
-        .c {{ display: flex; align-items: center; justify-content: center; border-radius: 8px; border: 2px solid transparent }}
-        .c:hover {{ background: #f0eeea }} .out {{ color: #a9a49b }} .now {{ color: #1f7a4d; font-weight: 600 }} .off {{ color: #d3cec6; background: none }}
-        .on {{ background: #1f7a4d; color: #fff }} .c.at {{ border-color: #1f7a4d }} .on.at {{ border-color: #155536 }}
+        .w {{ text-align: center; font-size: 12px; color: var(--dim); line-height: 30px }}
+        .c {{ display: flex; align-items: center; justify-content: center; border-radius: 17px; border: 2px solid transparent }}
+        .c:hover {{ background: var(--soft) }} .out {{ color: var(--dim) }} .now {{ color: var(--alert); font-weight: 600 }} .off {{ color: var(--off); background: none }}
+        .c.at {{ border-color: var(--ink) }} .c.on {{ background: var(--ink); color: var(--paper) }} .c.on.at {{ border-color: var(--dim) }}
         #foot {{ display: flex; justify-content: space-between; margin-top: 4px }}
-        </style><body><div id=top><div class=b id=prev>‹</div><div id=title>{title}</div><div class=b id=next>›</div></div>
-        <div id=grid>{grid}</div><div id=foot><button id=today>{now}</button><button id=clear>Clear</button></div>"
+        </style><body><div id=top><div class=b id=prev>{}</div><div id=title>{title}</div><div class=b id=next>{}</div></div>
+        <div id=grid>{grid}</div><div id=foot><button id=today>{now}</button><button id=clear>Clear</button></div>",
+        icon(BACK),
+        icon(FORWARD)
     )
 }
 
-pub const SWATCHES: [&str; 12] = ["#000000", "#5d5850", "#a9a49b", "#ffffff", "#c0392b", "#e67e22", "#f1c40f", "#1f7a4d", "#16a085", "#2471a3", "#6c3483", "#d5639b"];
+pub const SWATCHES: [&str; 12] = ["#000000", "#5d5850", "#a9a49b", "#ffffff", "#ff3b2f", "#e67e22", "#f1c40f", "#1f7a4d", "#16a085", "#2471a3", "#6c3483", "#d5639b"];
 
-/// Wybór koloru: barwa, nasycenie, jasność, zapis szesnastkowy i gotowe próbki.
+/// Picking a colour: hue, saturation, brightness, the hex code and ready swatches.
 pub fn colors(now: &str) -> String {
     let slider = |id: &str, name: &str, max: u32| format!("<label><span>{name}</span><input type=range id={id} max={max} value=0></label>");
     let swatches: String = SWATCHES.iter().enumerate().map(|(i, c)| format!("<div class=w id=w{i} style='background: {c}'></div>")).collect();
     format!(
-        "<!doctype html><style>{COLORS}{FIELD}
+        "{BASE}{POPUP}
         body {{ padding: 10px 12px }}
-        label {{ display: flex; align-items: center; height: 30px }} span {{ width: 76px; font-size: 13px; color: #5d5850 }}
-        input[type=range] {{ appearance: none; flex: 1; min-width: 0; margin: 0; height: 16px; border-radius: 8px; accent-color: #fff; outline: 1px solid #c9c4bc }}
-        input[type=range]:focus-visible {{ outline: 2px solid #1f7a4d; outline-offset: 1px }}
+        label {{ display: flex; align-items: center; height: 30px }} span {{ width: 76px; font-size: 13px; color: var(--dim) }}
+        input[type=range] {{ appearance: none; flex: 1; min-width: 0; margin: 0; height: 16px; border-radius: 8px; accent-color: #fff; outline: 1px solid var(--line) }}
+        input[type=range]:focus-visible {{ outline: 2px solid var(--ink); outline-offset: 1px }}
         #h {{ background: linear-gradient(to right, #f00, #ff0 16.7%, #0f0 33.3%, #0ff 50%, #00f 66.7%, #f0f 83.3%, #f00) }}
         #row {{ display: flex; align-items: center; gap: 8px; margin: 8px 0 }}
-        #now {{ width: 68px; height: 30px; border-radius: 8px; border: 1px solid #c9c4bc }}
-        #hex {{ flex: 1; min-width: 0; height: 30px; border: 1px solid #dcd9d4; border-radius: 8px; padding: 0 9px; font: 14px system-ui; outline: none; user-select: auto }} #hex:focus {{ border-color: #1f7a4d }}
-        #all {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px }} .w {{ height: 22px; border-radius: 6px; border: 1px solid #c9c4bc }} .w:hover {{ border-color: #24221f }}
+        #now {{ width: 68px; height: 32px; border-radius: 16px; border: 1px solid var(--line) }} #hex {{ flex: 1; min-width: 0 }}
+        #all {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px }} .w {{ height: 22px; border-radius: 11px; border: 1px solid var(--line) }} .w:hover {{ border-color: var(--ink) }}
         </style><body>{}{}{}<div id=row><div id=now></div><input id=hex value='{now}'></div><div id=all>{swatches}</div>",
         slider("h", "Hue", 360),
         slider("s", "Saturation", 100),
@@ -284,29 +359,27 @@ pub fn colors(now: &str) -> String {
     )
 }
 
-/// Podpowiedzi pod paskiem adresu.
+/// Suggestions under the address field.
 pub fn hints(list: &[Row]) -> String {
-    format!("<!doctype html><style>{COLORS}{ROWS} html {{ border: 1px solid #c9c4bc }} body {{ padding: 3px }}</style><body>{}", rows(list))
+    format!("{BASE}{POPUP}{ROWS} body {{ padding: 5px }} .o {{ padding: 0 10px }}</style><body>{}", rows(list))
 }
 
-/// Panel z częściami `names`. `foot` to przyciski na dole: identyfikator, napis i pytanie przed wykonaniem.
+/// A panel with sections `names`. `foot` holds the buttons at the bottom: an identifier, a label and a question to ask first.
 #[allow(clippy::too_many_arguments)]
 pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>) -> String {
     let tab = |(i, n): (usize, &&str)| format!("<button class='s{}' id=s{i}>{n}</button>", if i == at { " on" } else { "" });
-    let button = |(id, name, ask): &(&str, &str, &str)| if armed == Some(id) { format!("<button class='f sure' id={id}>{ask}</button>") } else { format!("<button class=f id={id}>{name}</button>") };
+    let button = |(id, name, ask): &(&str, &str, &str)| if armed == Some(id) { format!("<button class=sure id={id}>{}{ask}</button>", icon(WARNING)) } else { format!("<button id={id}>{name}</button>") };
     let body = if list.is_empty() { format!("<div id=none>{empty}</div>") } else { rows(list) };
     let foot: String = foot.iter().map(button).collect();
     format!(
-        "<!doctype html><style>{COLORS}{ROWS} html {{ border: 1px solid #c9c4bc }}
+        "{BASE}{POPUP}{ROWS}
         body {{ height: calc(100vh - 2px); display: flex; flex-direction: column }}
-        button {{ font: 13px system-ui; border: 0; border-radius: 8px; background: none; color: #5d5850; height: 30px; padding: 0 12px }}
-        button:hover {{ background: #eceae6 }} button:focus-visible {{ outline: 2px solid #1f7a4d; outline-offset: -2px }}
-        #names {{ flex: none; display: flex; gap: 4px; padding: 8px 8px 0 }} .s.on {{ background: #e6e3de; color: #24221f; font-weight: 600 }}
-        #query {{ flex: none; margin: 8px; height: 32px; border: 1px solid #dcd9d4; border-radius: 8px; padding: 0 10px; font: 14px system-ui; outline: none; user-select: auto }}
-        #query:focus {{ border-color: #1f7a4d }}
-        #rows {{ flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px }} .o {{ min-height: 46px }}
-        #none {{ padding: 24px 10px; color: #8b867e; line-height: 20px }}
-        #foot {{ flex: none; display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid #dcd9d4 }} .sure {{ background: #f6e4e1; color: #b3361e }} #ok {{ background: #1f7a4d; color: #fff }} #ok:hover {{ background: #18633e }}
+        #names {{ flex: none; display: flex; gap: 2px; padding: 10px 10px 0 }} .s.on {{ background: var(--ink); color: var(--paper) }}
+        #query {{ flex: none; margin: 10px }}
+        #rows {{ flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px }} .o {{ min-height: 46px; border-radius: 23px; padding: 0 16px }}
+        #none {{ padding: 24px 14px; color: var(--dim); line-height: 20px }}
+        #foot {{ flex: none; display: flex; gap: 2px; padding: 7px 10px; border-top: 1px solid var(--line) }}
+        .sure {{ background: none; color: var(--alert); outline: 2px solid var(--alert); outline-offset: -2px; font-weight: 600 }} #ok {{ background: var(--ink); color: var(--paper) }}
         </style><body><div id=names>{}</div><input id=query placeholder='{hint}' value='{}'><div id=rows>{body}</div>{}",
         names.iter().enumerate().map(tab).collect::<String>(),
         escape(query),
@@ -316,7 +389,7 @@ pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], e
 
 pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/// Nazwa dnia liczonego od początku 1970 roku.
+/// Name of a day counted from the start of 1970.
 pub fn day(day: i64, today: i64) -> String {
     let (y, m, d) = date::civil(day);
     match today - day {
@@ -326,7 +399,7 @@ pub fn day(day: i64, today: i64) -> String {
     }
 }
 
-/// Rozmiar pliku w jednostkach dziesiętnych.
+/// File size in decimal units.
 pub fn size(bytes: u64) -> String {
     let (mut v, mut unit) = (bytes as f64, "B");
     for next in ["kB", "MB", "GB", "TB"] {
@@ -342,20 +415,29 @@ pub fn size(bytes: u64) -> String {
 pub fn crashed(url: &Url) -> String {
     let url = escape(&url.to_string());
     format!(
-        "<!doctype html><title>This page crashed</title><style>{COLORS}
-        body {{ background: #f6f5f3; padding: 18vh 24px 0; text-align: center }} h1 {{ font-size: 22px; font-weight: 600; margin: 0 0 8px }}
-        p {{ margin: 0 auto 24px; max-width: 460px; line-height: 21px; color: #5d5850 }}
-        a {{ display: inline-block; padding: 0 18px; line-height: 36px; border-radius: 10px; background: #1f7a4d; color: #fff; text-decoration: none }}
-        </style><body><h1>This page crashed</h1><p>Rustafari hit a bug while showing it. Your other tabs are fine.</p><a id=again href='{url}'>Try again</a>"
+        "<!doctype html><title>This page crashed</title>{}
+        body {{ background: var(--paper); padding: 18vh 24px 0; text-align: center }} h1 {{ font-size: 24px; font-weight: 600; margin: 0 0 8px }}
+        p {{ margin: 0 auto 24px; max-width: 460px; line-height: 21px; color: var(--dim) }}
+        a {{ display: inline-block; padding: 0 22px; line-height: 40px; border-radius: 20px; background: var(--ink); color: var(--paper); text-decoration: none }}
+        </style><body><h1>This page crashed</h1><p>Rustafari hit a bug while showing it. Your other tabs are fine.</p><a id=again href='{url}'>Try again</a>",
+        BASE.trim_start_matches("<!doctype html>")
     )
 }
 
-/// Strona interfejsu z gotowego HTML.
-pub fn page(html: &str) -> Page {
-    Page::from_html(Url::parse("about:ui").expect("stały adres"), html)
+/// Whether the server is this very computer, so nobody can listen in.
+fn local(host: &str) -> bool {
+    host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback()) || host == "[::1]"
 }
 
-/// Zamienia wpisany tekst na adres albo wyszukiwanie.
+/// An interface page from ready HTML.
+pub fn page(html: &str) -> Page {
+    Page::from_html(Url::parse("about:ui").expect("a constant address"), html)
+}
+
+/// The search engine's address, up to the query.
+pub const ENGINE: &str = "https://html.duckduckgo.com/html/?q=";
+
+/// Turns typed text into an address or a search.
 pub fn address(s: &str) -> Option<Url> {
     let s = s.trim();
     if s.is_empty() {
@@ -373,7 +455,7 @@ pub fn address(s: &str) -> Option<Url> {
         let local = name == "localhost" || name.parse::<std::net::Ipv4Addr>().is_ok();
         return Url::parse(&format!("{}://{s}", if local { "http" } else { "https" }));
     }
-    let mut query = String::from("https://html.duckduckgo.com/html/?q=");
+    let mut query = String::from(ENGINE);
     urlencode(s, &mut query);
     Url::parse(&query)
 }
@@ -383,7 +465,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wpisany_tekst() {
+    fn typed_text() {
         for (text, want) in [
             ("example.com/a", "https://example.com/a"),
             ("localhost:3000", "http://localhost:3000/"),
