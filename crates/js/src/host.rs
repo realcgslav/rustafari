@@ -11,26 +11,46 @@ use std::rc::Rc;
 pub const INTERNAL: &str = "rustafari:";
 
 impl Vm {
-    /// Dane gospodarza dostępne w funkcjach natywnych i jego udział w odśmiecaniu.
+    /// Dane gospodarza dostępne w funkcjach natywnych bieżącego realmu i jego udział w odśmiecaniu.
     pub fn set_host<T: Embedder + 'static>(&mut self, host: Rc<T>) {
-        self.data = Some(host.clone());
-        self.host = Some(host);
+        let r = &mut self.realms[self.realm];
+        r.data = Some(host.clone());
+        r.host = Some(host);
+        let g = r.global;
+        self.heap.objs[g.0].flags |= Obj::GLOBAL;
     }
     /// Dane z [`Vm::set_host`]. Zły typ to błąd gospodarza, a nie strony.
     pub fn host<T: 'static>(&self) -> Rc<T> {
-        self.data.clone().and_then(|d| d.downcast().ok()).expect("brak danych gospodarza")
+        self.realms[self.realm].data.clone().and_then(|d| d.downcast().ok()).expect("brak danych gospodarza")
     }
 
-    /// Obiekt opisany tylko rodzajem i numerem, np. węzeł DOM.
+    /// Obiekt opisany tylko rodzajem (najwyżej 255) i numerem, np. węzeł DOM. Numer ma sens tylko w swoim realmie.
     pub fn new_foreign(&mut self, proto: ObjId, tag: u32, id: u32) -> ObjId {
-        self.heap.new_obj(proto, Kind::Foreign(tag, id))
+        self.heap.new_obj(proto, Kind::Foreign(tag | (self.realm as u32) << 8, id))
     }
     #[inline]
     pub fn foreign(&self, v: Value) -> Option<(u32, u32)> {
         match self.heap.objs[v.as_obj()?.0].kind {
-            Kind::Foreign(tag, id) => Some((tag, id)),
+            Kind::Foreign(tag, id) if (tag >> 8) as usize == self.realm => Some((tag & 0xFF, id)),
             _ => None,
         }
+    }
+    /// Przenosi obiekt do bieżącego realmu pod nowym numerem.
+    pub fn move_foreign(&mut self, o: ObjId, id: u32) {
+        let realm = self.realm;
+        match &mut self.heap.objs[o.0].kind {
+            Kind::Foreign(tag, old) => (*tag, *old) = (*tag & 0xFF | (realm as u32) << 8, id),
+            Kind::Host(h) => h.realm = realm as u16,
+            _ => {}
+        }
+    }
+    fn hosted(&mut self, f: ObjId) -> ObjId {
+        match &mut self.heap.objs[f.0].kind {
+            Kind::Native(n) => n.host = true,
+            Kind::NativeWith(n) => n.n.host = true,
+            _ => {}
+        }
+        f
     }
 
     /// Klucz symbolu wbudowanego, np. `iterator`.
@@ -40,12 +60,14 @@ impl Vm {
     }
     pub fn native_fn(&mut self, name: &str, len: u8, f: NativeFn) -> ObjId {
         let key = self.heap.key(name);
-        self.native(key, len, f, 0, false)
+        let f = self.native(key, len, f, 0, false);
+        self.hosted(f)
     }
     /// Funkcja z wartościami, które odczytuje [`Vm::captured`].
     pub fn native_fn_with(&mut self, name: &str, len: u8, f: NativeFn, data: Vec<Value>) -> ObjId {
         let key = self.heap.key(name);
-        self.native_with(f, key, len, data)
+        let f = self.native_with(f, key, len, data);
+        self.hosted(f)
     }
     /// Dodaje właściwość `key` do świeżego obiektu, np. prototypu interfejsu.
     pub fn add_value(&mut self, o: ObjId, key: PropKey, v: Value, enumerable: bool) {
@@ -55,6 +77,7 @@ impl Vm {
     pub fn add_method(&mut self, o: ObjId, name: &str, len: u8, f: NativeFn) {
         let key = self.heap.key(name);
         let f = self.native(key, len, f, 0, false);
+        self.hosted(f);
         self.add_value(o, key, f.into(), true);
     }
     pub fn add_accessor(&mut self, o: ObjId, name: &str, get: NativeFn, set: Option<NativeFn>) {
@@ -78,6 +101,9 @@ impl Vm {
         self.put_accessor(o, key, g.into(), s);
     }
     fn put_accessor(&mut self, o: ObjId, key: PropKey, get: Value, set: Value) {
+        for f in [get, set] {
+            f.as_obj().map(|f| self.hosted(f));
+        }
         let a = self.heap.new_obj(ObjId::NONE, Kind::Accessor(get, set));
         self.materialize(o);
         self.heap.add_prop(o, key, Value::accessor(a), ACC | E | C);

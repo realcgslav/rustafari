@@ -9,7 +9,7 @@
 
 use crate::atoms;
 use crate::bigint::BigInt;
-use crate::object::{Embedder, Kind, Obj};
+use crate::object::{Kind, Obj};
 use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
@@ -676,6 +676,15 @@ impl Heap {
     pub fn proto_of(&self, o: ObjId) -> ObjId {
         self.shapes[self.objs[o.0].shape].proto
     }
+    /// Zamienia zawartość dwóch obiektów. To, że któryś jest prototypem, wynika z numeru, a nie z zawartości.
+    pub fn swap_objects(&mut self, a: ObjId, b: ObjId) {
+        self.touch_proto(a);
+        self.touch_proto(b);
+        let [x, y] = [a, b].map(|o| std::mem::replace(&mut self.objs[o.0], Obj::dead()));
+        let proto = (x.flags | y.flags) & Obj::IS_PROTO;
+        self.objs[a.0] = Obj { flags: y.flags | proto, ..y };
+        self.objs[b.0] = Obj { flags: x.flags | proto, ..x };
+    }
     pub fn set_proto(&mut self, o: ObjId, proto: ObjId) {
         self.touch_proto(o);
         if !proto.is_none() {
@@ -778,7 +787,8 @@ impl Heap {
     // ----- odśmiecanie -----
 
     /// Zaznacza wszystko osiągalne z `roots`, potem usuwa resztę.
-    pub fn collect(&mut self, roots: impl FnOnce(&mut Marker, &Heap), host: Option<&dyn Embedder>) -> Vec<ObjId> {
+    /// `more` dokłada to, co wynika z już zaznaczonych rzeczy, i mówi, czy coś przybyło.
+    pub fn collect(&mut self, roots: impl FnOnce(&mut Marker, &Heap), mut more_roots: impl FnMut(&mut Marker, &Heap) -> bool) -> Vec<ObjId> {
         self.gc_count += 1;
         self.objs.clear_marks();
         self.strs.clear_marks();
@@ -796,6 +806,7 @@ impl Heap {
             bigs: std::mem::take(&mut self.bigs.marks),
             envs: std::mem::take(&mut self.envs.marks),
             shapes: std::mem::take(&mut self.shapes.marks),
+            realms: Vec::new(),
             bytes: 0,
         };
         for i in 0..(atoms::NAMES.len() + atoms::SYMBOLS.len()) as u32 {
@@ -823,7 +834,7 @@ impl Heap {
                     }
                 }
             }
-            more |= host.is_some_and(|h| h.trace(&mut m));
+            more |= more_roots(&mut m, self);
             if !more {
                 break;
             }
@@ -971,6 +982,8 @@ pub struct Marker {
     bigs: Vec<u64>,
     envs: Vec<u64>,
     shapes: Vec<u64>,
+    /// Realmy zaznaczonych funkcji i obiektów gospodarza.
+    pub(crate) realms: Vec<bool>,
     pub(crate) bytes: usize,
 }
 
@@ -985,6 +998,13 @@ fn set(bits: &mut [u64], i: u32) -> bool {
 const STR_TAG: u32 = 1 << 31;
 
 impl Marker {
+    #[inline]
+    pub(crate) fn realm(&mut self, r: usize) {
+        if r >= self.realms.len() {
+            self.realms.resize(r + 1, false);
+        }
+        self.realms[r] = true;
+    }
     pub fn value(&mut self, v: Value) {
         if let Some(o) = v.as_obj().or(v.as_accessor()) {
             self.obj(o);
