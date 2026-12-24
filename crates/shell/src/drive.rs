@@ -23,7 +23,7 @@ pub struct Driver {
 
 const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
   | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | swipe DX [X Y] | pinch DY [FRAMES] | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
-  | clipboard | sleep | mem | watch SECONDS | time N COMMAND [; COMMAND]
+  | clipboard | sleep | crash | mem | watch SECONDS | time N COMMAND [; COMMAND]
 TARGET is X Y in the window or #id of an element";
 
 pub fn run(args: &[String]) {
@@ -259,6 +259,7 @@ impl Driver {
                 self.browser.resize((w, h), 1.0);
             }
             "sleep" => self.browser.sleep_now(),
+            "crash" => _ = self.browser.crashed(),
             "state" => out = self.browser.state(),
             "js" => out = self.browser.eval(rest)?,
             "clipboard" => out = self.clipboard.clone(),

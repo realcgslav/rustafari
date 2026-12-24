@@ -66,6 +66,8 @@ pub struct Growth {
     pub hidden: Vec<NodeId>,
     /// Whether there is anything else.
     pub content: bool,
+    /// Parents of whatever was added, some of them many times.
+    pub places: Vec<NodeId>,
     /// Whether what had already been there was moved or got new attributes.
     pub disturbed: bool,
 }
@@ -371,12 +373,19 @@ impl Parser {
     fn insert_node(&mut self, n: NodeId) {
         let (parent, before) = self.place(self.current());
         self.doc.insert_before(parent, n, before);
-        self.grew(n, self.doc.element_name(n).is_none() || HIDDEN.iter().any(|t| self.doc.is_html(n, t)));
+        self.grew(parent, n, self.doc.element_name(n).is_none() || HIDDEN.iter().any(|t| self.doc.is_html(n, t)));
     }
 
-    fn grew(&mut self, n: NodeId, hidden: bool) {
+    fn grew(&mut self, parent: NodeId, n: NodeId, hidden: bool) {
+        self.filled(parent);
         // Everything will be laid out anyway once there is content.
         if hidden && !self.growth.content { self.growth.hidden.push(n) } else { self.growth.content |= !hidden }
+    }
+
+    fn filled(&mut self, parent: NodeId) {
+        if self.growth.places.last() != Some(&parent) {
+            self.growth.places.push(parent);
+        }
     }
 
     /// Wstawia element i otwiera go. Po przekroczeniu limitu nowy element zastępuje bieżący na stosie.
@@ -397,12 +406,13 @@ impl Parser {
         match prev {
             Some(p) if matches!(self.doc.data(p), rf_dom::NodeData::Text(_)) => {
                 self.doc.append_text(p, s);
+                self.filled(parent);
                 self.growth.content |= !self.growth.hidden.contains(&p) || !all_ws(s);
             }
             _ => {
                 let n = self.doc.create_text(s);
                 self.doc.insert_before(parent, n, before);
-                self.grew(n, all_ws(s));
+                self.grew(parent, n, all_ws(s));
             }
         }
     }
@@ -722,6 +732,7 @@ impl Parser {
         let html = self.create(Ns::Html, &tag.clone().unwrap_or(Tag { name: "html".into(), ..Tag::default() }));
         self.doc.append(self.root, html);
         self.growth.content = true;
+        self.filled(self.root);
         self.open.push(html);
         self.mode = Mode::BeforeHead;
         if tag.is_some() { None } else { Some(token) }

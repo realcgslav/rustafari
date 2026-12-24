@@ -17,7 +17,7 @@ use crate::{
 };
 use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}, selector::stir};
 use rf_dom::{Document, FastMap, NodeId, Ns};
-use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
+use rf_layout::{Changes, Frag, Id, Kind, Natural, Tree};
 use rf_net::{Response, Url, trace};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
 use rf_script::Fit;
@@ -865,19 +865,20 @@ impl Page {
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();
-        let old = self.view.take().filter(|_| !self.dirty && !self.reflow);
-        let whole = old.is_none();
         let measures = self.font_version != own.version();
+        let whole = self.view.is_none() || self.dirty || self.reflow;
+        let old = self.view.take().filter(|_| !measures);
         self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut known = std::mem::take(&mut self.known);
         if self.dirty || measures {
             drawings.clear();
         }
+        let deep = std::mem::take(&mut self.forget);
         if self.dirty || self.cascade.is_none() {
             known.clear();
         } else {
-            within(&self.doc, std::mem::take(&mut self.forget), |n| drop(known.remove(&n)));
+            within(&self.doc, deep.clone(), |n| drop(known.remove(&n)));
         }
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
             let mut c = self.cascade(viewport);
@@ -972,30 +973,21 @@ impl Page {
         let scrolled = |n: Option<NodeId>| n.map_or(window, |n| offsets.get(&n).copied().unwrap_or_default());
         // Zmiana wewnątrz rysunku dotyczy tylko jego sceny, bo jego części nie mają pudełek.
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
-        let restyled: Vec<NodeId> = self.restyle.iter().copied().filter(|&n| !drawn(n)).collect();
-        // The finished list stays as long as only colours change.
-        let (old, mut kept) = old.map_or((None, None), |(tree, list)| (Some(tree), Some(list).filter(|_| !self.repaint && self.stale.is_empty())));
-        let partial = old.and_then(|mut tree| {
-            let mut u = Update { doc, cascade: &mut cascade, state: &self.state, fonts: &own, natural: &natural, outline: &outline, painted: Vec::new() };
-            let mut stale = self.stale.clone();
-            if !restyled.is_empty() {
-                let changes = rf_layout::restyle(&mut tree, &mut u, &restyled);
-                stale.extend(changes.into_iter().filter_map(|c| if let Change::Layout(n) = c { Some(n) } else { None }));
-            }
+        let pick = |l: &[NodeId]| l.iter().copied().filter(|&n| !drawn(n)).collect::<HashSet<_>>();
+        let changes = Changes { nodes: pick(&[&self.restyle[..], &self.stale].concat()), deep: pick(&deep) };
+        let (old, mut kept) = old.unzip();
+        let still = !whole && changes.nodes.is_empty() && changes.deep.is_empty();
+        let mut tree = if still { old } else { rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old.map(|t| (t, Some(&changes).filter(|_| !whole)))) };
+        // The finished list stays as long as nothing but colours changes in the tree.
+        let painted = tree.as_mut().and_then(|t| if still { Some(vec![]) } else { t.painted.take() });
+        if let (Some(tree), Some(list)) = (&tree, &mut kept) {
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
-            if !stale.is_empty() || !u.painted.iter().all(drawn) || !kept.as_mut().is_some_and(|l| l.recolor(&tree, &own, &u.painted)) {
+            let light = painted.filter(|p| !self.repaint && p.iter().all(drawn));
+            if !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
                 kept = None;
             }
-            stale.sort_by_key(|n| n.index());
-            stale.dedup();
-            // Kilka zmian w jednym fragmencie załatwia pierwsze przeliczenie. Nowe pudełka leżą na końcu tablicy.
-            let fresh = tree.boxes.len();
-            stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
-        });
-        let partial_failed = partial.is_none();
-        kept = kept.filter(|_| !partial_failed);
-        let mut tree = partial.or_else(|| rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled));
+        }
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
         for _ in 0..4 {
             let found = tree.as_ref().map(rf_layout::containers).unwrap_or_default();
@@ -1008,13 +1000,12 @@ impl Page {
             }
             kept = None;
             cascade.forget();
-            within(doc, turned, |n| {
+            within(doc, turned.clone(), |n| {
                 cascade.known.iter_mut().for_each(|k| drop(k.remove(&n)));
                 drawings.remove(&n);
             });
-            // Stary układ oddaje pamięć, zanim powstanie nowy.
-            drop(tree.take());
-            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled);
+            let changes = Changes { deep: turned.into_iter().collect(), ..Changes::default() };
+            tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, tree.take().map(|t| (t, Some(&changes))));
         }
         // Wnętrza rysunków nie zapamiętujemy, bo zostają całe sceny.
         let known = cascade.known.take().unwrap_or_default();
@@ -1035,8 +1026,10 @@ impl Page {
                 }
             }
         }
-        let above: HashSet<NodeId> = if whole || partial_failed { HashSet::new() } else { self.restyle.iter().chain(&self.stale).copied().collect() };
-        self.motion.borrow_mut().finish(|n| whole || partial_failed || !doc.is_connected(n) || above.contains(&n) || doc.flat_ancestors(n).any(|p| above.contains(&p)));
+        // Elements that nobody asked about stayed as they were, or went away with something that changed.
+        let above = |n: NodeId| std::iter::once(n).chain(doc.flat_ancestors(n)).any(|p| changes.nodes.contains(&p) || changes.deep.contains(&p));
+        let boxed = std::cell::OnceCell::<HashSet<NodeId>>::new();
+        self.motion.borrow_mut().finish(|n| whole || !doc.is_connected(n) || above(n) && !boxed.get_or_init(|| tree.iter().flat_map(|t| &t.boxes).filter_map(|b| b.node).collect()).contains(&n));
         let settled = kept.is_some();
         let view = tree.map(|tree| {
             if let Some(list) = kept {

@@ -55,7 +55,7 @@ impl Pseudo {
     /// The background of marked text on pages that don't choose their own.
     pub fn back(self) -> Color {
         match self {
-            Pseudo::Selection => Color { r: 255, g: 59, b: 47, a: 90 },
+            Pseudo::Selection => Color { r: 51, g: 128, b: 235, a: 90 },
             Pseudo::TargetText => Color { r: 255, g: 214, b: 0, a: 150 },
             _ => Color { r: 0, g: 0, b: 0, a: 0 },
         }
