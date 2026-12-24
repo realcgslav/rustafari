@@ -1371,7 +1371,17 @@ impl<'a> Canvas<'a> {
                         if exact {
                             return pixels.data[(y as u32).min(pixels.h - 1) as usize * pixels.w as usize + (x as u32).min(pixels.w - 1) as usize];
                         }
-                        sample(&pixels.data, pixels.w as i32, pixels.h as i32, x * kx, y * ky, true)
+                        let (mut x, mut y) = (x * kx, y * ky);
+                        if tiling.near {
+                            (x, y) = (x.floor() + 0.5, y.floor() + 0.5);
+                        }
+                        if let Some(p) = &tiling.part {
+                            let (w, h) = (pixels.w as f32, pixels.h as f32);
+                            // Wycinek cieńszy od piksela ma kolor ze swojego środka.
+                            let keep = |v: f32, a: f32, b: f32| if b - a > 1.0 { v.clamp(a + 0.5, b - 0.5) } else { (a + b) / 2.0 };
+                            (x, y) = (keep(x, p.x0 * w, p.x1 * w), keep(y, p.y0 * h, p.y1 * h));
+                        }
+                        sample(&pixels.data, pixels.w as i32, pixels.h as i32, x, y, true)
                     };
                     self.fill(op, shape, color, None);
                 }

@@ -102,6 +102,7 @@ keywords! {
         Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", Always = "always", All = "all",
         Column = "column", Page = "page", Left = "left", Right = "right", Recto = "recto", Verso = "verso",
     }
+    Rendering { Auto = "auto", Smooth = "smooth", Best = "high-quality", Crisp = "crisp-edges", Pixelated = "pixelated", Speed = "optimizespeed", Quality = "optimizequality", Contrast = "-webkit-optimize-contrast" }
     ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" }
     Attach { Scroll = "scroll", Fixed = "fixed", Local = "local" }
     Repeat { Repeat = "repeat", No = "no-repeat", Space = "space", Round = "round" }
@@ -831,6 +832,7 @@ properties! { Rare, RARE
         emphasis: Emphasis = Emphasis::None, "text-emphasis-style";
         emphasis_color: Paint = Paint::Current, "text-emphasis-color";
         caret_color: Paint = Paint::Current, "caret-color";
+        rendering: Rendering = Rendering::Auto, "image-rendering";
         /// Pod tekstem zamiast nad nim, a w kolumnie z lewej zamiast z prawej. `None` to `auto`, zależne od języka.
         emphasis_position: Option<(bool, bool)> = Some((false, false)), "text-emphasis-position";
         ruby_under: bool = false, "ruby-position";
@@ -1984,6 +1986,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             set!(contain = Some(v))
         }
         "text-emphasis-style" => set!(emphasis = emphasis(c)),
+        "image-rendering" => set!(rendering = kw!(Rendering, c)),
         "caret-color" => set!(caret_color = color::parse(c).or_else(|| c.keyword("auto").then_some(Paint::Current))),
         "text-emphasis-color" => set!(emphasis_color = color::parse(c)),
         "text-emphasis" => {
@@ -3675,13 +3678,15 @@ fn quotes(c: &mut Cur) -> Option<Option<Rc<[(Rc<str>, Rc<str>)]>>> {
 fn clip_rect(c: &mut Cur) -> Option<[Option<f32>; 4]> {
     let (name, mut a) = c.function()?;
     let mut out = [None; 4];
+    let mut commas = 0;
     for (i, side) in out.iter_mut().enumerate() {
         if i > 0 {
-            a.comma(); // Starsza składnia nie ma przecinków.
+            commas += a.comma() as i32;
         }
         *side = if a.keyword("auto") { None } else { Some(a.px()?) };
     }
-    (name.eq_ignore_ascii_case("rect") && a.done()).then_some(out)
+    // Starsza składnia nie ma przecinków, ale mieszać ich nie wolno.
+    (name.eq_ignore_ascii_case("rect") && a.done() && matches!(commas, 0 | 3)).then_some(out)
 }
 
 /// Pary „nazwa liczba”. Brak liczby oznacza `default`.

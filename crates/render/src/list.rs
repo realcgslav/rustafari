@@ -13,7 +13,7 @@ use crate::{
 use rf_css::{
     Color, Len, Style,
     style::{
-        self, Attach, BgBox, BgSize, Blend, BorderImage, BorderStyle, Composite, Display, EdgeWidth, Emphasis, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position,
+        self, Attach, BgBox, BgSize, Blend, BorderImage, BorderStyle, Composite, Display, EdgeWidth, Emphasis, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position, Rendering,
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
     },
 };
@@ -88,9 +88,17 @@ pub struct Tiling {
     pub fixed: bool,
     /// Rozmiar, w którym układa się rysunek wektorowy, gdy kafelek go rozciąga.
     pub view: Option<(f32, f32)>,
+    /// Wycinek obrazu (ułamki szerokości i wysokości), spoza którego nie wolno mieszać kolorów.
+    pub part: Option<Rect>,
+    /// Powiększony obraz pokazuje kwadratowe piksele zamiast je rozmywać.
+    pub near: bool,
 }
 
 impl Tiling {
+    fn of(s: &Style) -> Tiling {
+        Tiling { near: matches!(s.rare.rendering, Rendering::Pixelated | Rendering::Crisp), ..Tiling::default() }
+    }
+
     pub(crate) fn scaled(self, m: &Matrix) -> Tiling {
         Tiling { gap: (self.gap.0 * m[0], self.gap.1 * m[3]), ..self }
     }
@@ -160,6 +168,7 @@ struct Tiles<'a> {
     repeat: &'a style::List<(Repeat, Repeat)>,
     /// Warstwy, które układają się względem okna.
     attach: &'a style::List<Attach>,
+    near: bool,
 }
 
 /// Wartość dla warstwy `i`. Za krótka lista zaczyna się od nowa.
@@ -492,7 +501,7 @@ impl<'a> Builder<'a> {
         };
         let clip = match s.clip.filter(|_| !plain && matches!(s.position, Position::Absolute | Position::Fixed)) {
             Some([t, r, bottom, l]) => {
-                let rect = Rect { x0: b.x + l.unwrap_or(-1e6), y0: b.y + t.unwrap_or(-1e6), x1: b.x + r.unwrap_or(1e6), y1: b.y + bottom.unwrap_or(1e6) };
+                let rect = Rect { x0: b.x + l.unwrap_or(0.0), y0: b.y + t.unwrap_or(0.0), x1: b.x + r.unwrap_or(b.w), y1: b.y + bottom.unwrap_or(b.h) };
                 self.list.clip(rect.into(), clip, Motion::None)
             }
             None => clip,
@@ -1462,7 +1471,7 @@ impl<'a> Builder<'a> {
                 let Some(picture) = (self.images)(u) else { return };
                 let (along, across) = if turn.swap { (*h, *w) } else { (*w, *h) };
                 let shape = Shape::from(Rect::from(turn.rect((at(along, 7.0), base - across, along, across))));
-                self.push(clip, Draw::Image { shape, tile: shape.rect, tiling: Tiling::default(), picture });
+                self.push(clip, Draw::Image { shape, tile: shape.rect, tiling: Tiling::of(&m.style), picture });
             }
         }
     }
@@ -1601,7 +1610,7 @@ impl<'a> Builder<'a> {
             if matches!(picture, Picture::Photo(_)) && !shape.rounded() {
                 shape.rect = shape.rect.and(&tile);
             }
-            self.push(clip, Draw::Image { shape, tile, tiling: Tiling::default(), picture });
+            self.push(clip, Draw::Image { shape, tile, tiling: Tiling::of(&style), picture });
         }
     }
 
@@ -1663,7 +1672,7 @@ impl<'a> Builder<'a> {
             let (clip, shape) = local(last, which).map_or((clip, area(which)), |(clip, rect)| (clip, rect.into()));
             self.inked(clip, which, owner, edge, |b, clip| b.push(clip, Draw::Fill(shape, color)));
         }
-        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach };
+        let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &r.bg_attach, near: Tiling::of(s).near };
         for (i, image) in images.iter().enumerate().rev() {
             let which = nth(&r.bg_clip, i).unwrap_or(BgBox::Border);
             let place = match nth(&r.bg_origin, i).unwrap_or(BgBox::Padding) {
@@ -1720,7 +1729,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Obraz rozpięty na ramce. `false`, gdy go nie ma i trzeba namalować zwykłą ramkę.
-    fn border_image(&mut self, v: &BorderImage, outer: Rect, border: &Edges, current: Color, clip: u32) -> bool {
+    fn border_image(&mut self, v: &BorderImage, outer: Rect, border: &Edges, s: &Style, clip: u32) -> bool {
+        let (current, look) = (s.color, Tiling::of(s));
         let picture = match &v.source {
             Image::None => return false,
             Image::Url(u) => match (self.images)(u) {
@@ -1792,7 +1802,8 @@ impl<'a> Builder<'a> {
                     for &(x, kx) in &xs {
                         let shape = Rect::new(area.x0 + x, area.y0 + y, s.0.1 * kx, s.1.1 * ky).and(&part).into();
                         let tile = Rect::new(area.x0 + x - s.0.0 * kx, area.y0 + y - s.1.0 * ky, iw * kx, ih * ky);
-                        let tiling = Tiling { view: Some((iw, ih)), ..Tiling::default() };
+                        let source = Rect::new(s.0.0 / iw, s.1.0 / ih, s.0.1 / iw, s.1.1 / ih);
+                        let tiling = Tiling { view: Some((iw, ih)), part: Some(source), ..look };
                         self.push(clip, match (&picture, &v.source) {
                             (None, Image::Gradient(g)) => Draw::Gradient { shape, tile, tiling, gradient: g.clone(), current },
                             (Some(p), _) => Draw::Image { shape, tile, tiling, picture: p.clone() },
@@ -1811,7 +1822,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let widths = [border.top, border.right, border.bottom, border.left];
-        let replaced = s.rare.border_image.as_ref().is_some_and(|v| self.border_image(v, outer.rect, &border, s.color, clip));
+        let replaced = s.rare.border_image.as_ref().is_some_and(|v| self.border_image(v, outer.rect, &border, s, clip));
         let colors = [s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color].map(|c| c.resolve(s.color));
         if !replaced && (0..4).any(|i| widths[i] > 0.0 && colors[i].a > 0) {
             let styles = [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style];
@@ -1829,7 +1840,7 @@ impl<'a> Builder<'a> {
     /// Dokłada na koniec listy warstwy maski elementu.
     fn paint_mask(&mut self, id: Id, s: &Style, cut: Option<Picture>) -> LayerMask {
         let r = &s.rare;
-        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None };
+        let tiles = Tiles { position: &r.mask_position, size: &r.mask_size, repeat: &r.mask_repeat, attach: &None, near: Tiling::of(s).near };
         let start = self.list.items.len();
         // Kształt przycinania to jeszcze jedna warstwa maski, wspólna część z resztą.
         let cut = cut.map(|picture| {
@@ -1915,7 +1926,7 @@ impl<'a> Builder<'a> {
         };
         let ((x, repeat_x, gap_x), (y, repeat_y, gap_y)) = (axis(rx, &px, w, aw), axis(ry, &py, h, ah));
         let tile = Rect::new(area.x0 + x, area.y0 + y, w, h);
-        let tiling = Tiling { repeat: (repeat_x, repeat_y), gap: (gap_x, gap_y), fixed, view: None };
+        let tiling = Tiling { repeat: (repeat_x, repeat_y), gap: (gap_x, gap_y), fixed, near: tiles.near, ..Tiling::default() };
         let draw = match (picture, image) {
             (Some(picture), _) => Draw::Image { shape, tile, tiling, picture },
             (None, Image::Gradient(g)) => Draw::Gradient { shape, tile, tiling, gradient: g.clone(), current },
