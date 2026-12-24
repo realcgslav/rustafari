@@ -355,6 +355,8 @@ impl Layout<'_> {
             let [first, last] = [from, to].map(|at| clusters.partition_point(|&c| (c as usize) < at) as u32);
             Slice { runs: runs.clone(), first, count: last - first }
         };
+        // Szerokości ostatnich znaków przed odstępem, bez zbliżenia do niego.
+        let mut plain = [f32::NAN; 128];
         let mut from = 0;
         let mut first = true;
         for (end, newline) in cuts {
@@ -362,7 +364,22 @@ impl Layout<'_> {
                 let piece = slice(from, end);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
-                let space = if trailing > 0 && hangs { slice(end - trailing, end).width() } else { 0.0 };
+                let mut space = if trailing > 0 && hangs { slice(end - trailing, end).width() } else { 0.0 };
+                if space > 0.0
+                    && let Some(&c) = src.as_bytes()[from..end - trailing].last().filter(|c| c.is_ascii_graphic())
+                {
+                    // Na końcu wiersza znika także zbliżenie ostatniej litery do odstępu.
+                    let at = end - trailing - 1;
+                    let own = &mut plain[c as usize];
+                    if own.is_nan() {
+                        *own = self.fonts.width((c as char).encode_utf8(&mut [0; 4]), &spec(style)) + style.letter_spacing;
+                    }
+                    let kern = *own - slice(at, end - trailing).width();
+                    // Większa różnica to nie zbliżenie, tylko ligatura albo inny kształt litery.
+                    if kern.abs() < style.font_size / 5.0 {
+                        space -= kern;
+                    }
+                }
                 out.breaks.push(if first { wrap && allowed[range.start] } else { true });
                 out.list.push(Piece::Text { owner, w: piece.width(), text: piece, space });
                 first = false;
@@ -813,7 +830,7 @@ impl Layout<'_> {
             && let Some(Frag::Text { w, runs, .. }) = frags.iter_mut().rfind(|f| matches!(f, Frag::Text { .. }))
         {
             for r in runs.iter_mut() {
-                r.glyphs.retain(|g| g.x < *w - 0.01);
+                r.glyphs.retain(|g| g.x + g.advance / 2.0 < *w);
             }
             runs.retain(|r| !r.glyphs.is_empty());
         }
