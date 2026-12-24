@@ -10,6 +10,7 @@ mod fragment;
 mod grid;
 mod inline;
 mod partial;
+mod size;
 mod table;
 mod tree;
 mod turn;

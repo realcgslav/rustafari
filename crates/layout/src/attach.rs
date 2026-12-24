@@ -462,7 +462,7 @@ impl Layout<'_> {
                 Align::Center => Some((0.5, None, false)),
                 Align::SafeCenter => Some((0.5, None, true)),
                 Align::End | Align::FlexEnd | Align::FlowEnd | Align::LastBaseline => at(true, start),
-                Align::SafeEnd => at(true, start).map(|v| (v.0, None, true)),
+                Align::SafeEnd | Align::SafeFlexEnd => at(true, start).map(|v| (v.0, None, true)),
                 Align::SelfStart => at(false, back(true, horizontal)),
                 Align::SelfEnd => at(true, back(true, horizontal)),
                 Align::Left if horizontal => at(false, false),

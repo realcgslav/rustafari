@@ -1110,6 +1110,12 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
             }
         }
     }
+    if matches!(tag, "img" | "canvas" | "video") || tag == "input" && doc.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")) {
+        let side = |a: &str| doc.attr(sized, a).and_then(dim).filter(|d| d.ends_with("px")).map(|d| d.trim_end_matches("px").to_owned());
+        if let (Some(w), Some(h)) = (side("width"), side("height")) {
+            add("aspect-ratio", &format!("auto {w} / {h}"));
+        }
+    }
     for (name, v) in doc.attrs(n) {
         match doc.names.str(name) {
             "width" | "height" if sized != n => {}
@@ -1139,7 +1145,7 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
                     add("background-color", &c);
                 }
             }
-            a @ ("width" | "height") if table || matches!(tag, "img" | "iframe" | "video" | "canvas" | "embed" | "object" | "hr" | "input") => {
+            a @ ("width" | "height") if table || matches!(tag, "img" | "iframe" | "video" | "embed" | "object" | "hr" | "input") => {
                 if let Some(d) = dim(v).filter(|d| !(table && d == "0px")) {
                     add(a, &d);
                 }

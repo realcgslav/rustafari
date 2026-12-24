@@ -179,7 +179,7 @@ impl Layout<'_> {
             if let Some(w) = ratio {
                 return w + l.edges(p.id, 0.0).2.h();
             }
-            let (min, max) = l.outer_intrinsic(p.id);
+            let (min, max) = l.within_height(row, |l| l.outer_intrinsic(p.id));
             if plan.room == Room::Min { min } else { max }
         });
         extent(&slots)

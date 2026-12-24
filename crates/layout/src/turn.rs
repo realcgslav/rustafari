@@ -8,11 +8,11 @@
 use crate::{
     block::Layout,
     inline::{Frag, spec},
-    tree::{Box, Edges, Id, Kind, Tree, Widget},
+    tree::{Box, Edges, Id, Kind, Natural, Tree, Widget},
 };
 use rf_css::{
     Len, Style,
-    style::{Align, Display, Float, GridLine, Overflow, Position, Size, TextOrientation, VAlign, WritingMode},
+    style::{Align, Display, Float, GridLine, Overflow, Position, Ratio, Size, TextOrientation, VAlign, WritingMode},
 };
 use rf_text::Stance;
 use std::{collections::HashMap, rc::Rc};
@@ -302,7 +302,11 @@ pub(crate) fn recast(s: &Style, mode: WritingMode) -> Style {
     (out.min_width, out.min_height) = (s.min_height.clone(), s.min_width.clone());
     (out.max_width, out.max_height) = (s.max_height.clone(), s.max_width.clone());
     (out.overflow_x, out.overflow_y) = (s.overflow_y, s.overflow_x);
-    out.aspect_ratio = s.aspect_ratio.map(|r| 1.0 / r);
+    out.aspect_ratio = s.aspect_ratio.map(|r| Ratio { size: (r.size.1, r.size.0), ..r });
+    if s.rare.contain_width != s.rare.contain_height {
+        let r = Rc::make_mut(&mut out.rare);
+        (r.contain_width, r.contain_height) = (s.rare.contain_height, s.rare.contain_width);
+    }
     out
 }
 
@@ -331,7 +335,7 @@ impl Layout<'_> {
         let b = &mut self.tree.boxes[id];
         b.style = new;
         if mode.vertical() {
-            b.natural = b.natural.map(|(w, h)| (h, w));
+            b.natural = b.natural.map(Natural::turned);
         }
         let (mut port, mut next) = (port, room);
         if b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
@@ -602,7 +606,7 @@ impl Layout<'_> {
         (b.x, b.y, b.w, b.h) = space.rect((b.x, b.y, b.w, b.h));
         (b.border, b.padding, b.margin) = (turn.edges(b.border), turn.edges(b.padding), turn.edges(b.margin));
         if turn.swap {
-            b.natural = b.natural.map(|(w, h)| (h, w));
+            b.natural = b.natural.map(Natural::turned);
         }
         let mode = b.style.writing_mode;
         let back = if mode.vertical() { rotation(mode).inverse() } else { Turn::default() };

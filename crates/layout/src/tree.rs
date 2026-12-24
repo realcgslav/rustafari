@@ -138,7 +138,7 @@ pub struct Box {
     pub marker: Option<std::boxed::Box<Marker>>,
     pub widget: Widget,
     /// Naturalny rozmiar treści: obrazu albo pola formularza.
-    pub natural: Option<(f32, f32)>,
+    pub natural: Option<Natural>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
@@ -275,6 +275,11 @@ pub struct Natural {
 }
 
 impl Natural {
+    /// To samo po zamianie osi.
+    pub(crate) fn turned(self) -> Natural {
+        Natural { w: self.h, h: self.w, ratio: self.ratio.map(|r| 1.0 / r) }
+    }
+
     pub fn fixed(w: f32, h: f32) -> Natural {
         Natural { w: Some(w), h: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) }
     }
@@ -458,19 +463,9 @@ impl Builder<'_> {
         Some((text, hint))
     }
 
-    /// Pudełko obrazu. Bez znanych wymiarów ma rozmiar `default`.
-    fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>, default: (f32, f32)) -> Id {
+    fn image(&mut self, node: Option<NodeId>, style: Rc<Style>, natural: Option<Natural>) -> Id {
         let id = self.push(node, style, Kind::Replaced, vec![]);
-        self.boxes[id].natural = Some(match natural {
-            // Znane są same proporcje: szerokość wynika z miejsca, a wysokość z niej.
-            Some(Natural { w: None, h: None, ratio: Some(r) }) => {
-                let style = Rc::make_mut(&mut self.boxes[id].style);
-                style.aspect_ratio = style.aspect_ratio.or(Some(r));
-                (0.0, 0.0)
-            }
-            Some(n) => n.within((300.0, 150.0)),
-            None => default,
-        });
+        self.boxes[id].natural = Some(natural.unwrap_or(Natural::fixed(0.0, 0.0)));
         id
     }
 
@@ -483,7 +478,7 @@ impl Builder<'_> {
             children.push(match m {
                 Mark::Image(u, _) => {
                     let own = Style { content: Some([Content::Url(u.clone())].into()), ..Style::anonymous(&style, Display::Inline) };
-                    self.image(None, Rc::new(own), (self.natural)(n, Some(&u)), (0.0, 0.0))
+                    self.image(None, Rc::new(own), (self.natural)(n, Some(&u)))
                 }
                 Mark::Text(t) => self.text(None, &style, &t),
                 Mark::Symbol(_) => continue,
@@ -549,13 +544,13 @@ impl Builder<'_> {
         let svg = d.ns(n) == Some(Ns::Svg);
         // Obraz z `content` zastępuje treść każdego elementu.
         if let (Some([Content::Url(u)]), false) = (style.content.clone().as_deref(), svg) {
-            out.push(self.image(Some(n), style, (self.natural)(n, Some(u)), (0.0, 0.0)));
+            out.push(self.image(Some(n), style, (self.natural)(n, Some(u))));
             return;
         }
         // `<object>`, którego nie umiemy pokazać, ma w środku treść zastępczą.
         let natural = if tag == "object" { (self.natural)(n, None) } else { None };
         if svg || matches!(tag, "img" | "video" | "canvas" | "iframe" | "embed") || natural.is_some() || d.control(n) == Some(Control::Image) {
-            let natural = natural.or_else(|| (self.natural)(n, None));
+            let natural = natural.or_else(|| if tag == "canvas" { None } else { (self.natural)(n, None) });
             let alt = d.attr(n, "alt").unwrap_or_default();
             if tag == "img" && natural.is_none() && !alt.is_empty() && matches!(style.width, Size::Auto) {
                 // Brak obrazu: pokazujemy tekst zastępczy.
@@ -563,7 +558,17 @@ impl Builder<'_> {
                 out.push(self.push(Some(n), with_display(&style, Display::Inline), Kind::Inline, vec![t]));
                 return;
             }
-            out.push(self.image(Some(n), style, natural, if matches!(tag, "img" | "input") { (0.0, 0.0) } else { (300.0, 150.0) }));
+            let natural = natural.or(match tag {
+                "img" | "input" => None,
+                "canvas" => {
+                    let side = |a, or| d.attr(n, a).and_then(|v| v.trim().parse::<u32>().ok()).map_or(or, |v| v as f32);
+                    Some(Natural::fixed(side("width", 300.0), side("height", 150.0)))
+                }
+                "video" => Some(Natural::fixed(300.0, 150.0)),
+                // Ramka ma domyślny rozmiar, ale nie ma proporcji.
+                _ => Some(Natural { w: Some(300.0), h: Some(150.0), ratio: None }),
+            });
+            out.push(self.image(Some(n), style, natural));
             return;
         }
         if style.display == Display::Contents {
@@ -764,7 +769,7 @@ impl Builder<'_> {
             Mark::Image(u, (w, h)) => {
                 let style = Style { content: Some([Content::Url(u)].into()), ..gap(7.0) };
                 let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
-                self.boxes[id].natural = Some((w, h));
+                self.boxes[id].natural = Some(Natural::fixed(w, h));
                 id
             }
             Mark::Symbol(k) => {
@@ -1032,7 +1037,8 @@ impl Builder<'_> {
                 continue;
             }
             let text = std::mem::take(&mut run);
-            if self.view(|t| text.iter().any(|&r| !t.is_blank_text(r))) {
+            // Same białe znaki nie tworzą elementu nawet przy `white-space: pre`.
+            if text.iter().any(|&r| !matches!(&self.boxes[r].kind, Kind::Text(t) if t.chars().all(|c| c.is_ascii_whitespace()))) {
                 out.push(self.anonymous(parent, Display::Block, Kind::Lines, text));
             }
             if let Some(c) = c {

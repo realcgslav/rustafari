@@ -2,7 +2,7 @@
 
 use crate::{
     block::{Layout, auto_margins},
-    tree::Id,
+    tree::{Id, Kind},
     turn::under_edge,
 };
 use std::rc::Rc;
@@ -27,38 +27,65 @@ struct Item {
     /// Automatyczne marginesy: początek i koniec osi głównej, początek i koniec poprzecznej.
     auto: [bool; 4],
     align: Align,
+    /// Rozciągnięty na całą ustaloną wysokość kontenera w wierszu.
+    stretched: bool,
+    /// Szerokość w kolumnie wynika z proporcji, więc zmienia się razem z wysokością.
+    loose: bool,
+    /// Wysokość z ostatniego układu, który nie zależał od wysokości kontenera, i to, czy coś jej w środku zabrakło.
+    measured: Option<f32>,
+    missed: bool,
     frozen: bool,
 }
 
+impl Item {
+    /// Czy stoi na linii bazowej, i to, czy na ostatniej.
+    fn on_baseline(&self) -> Option<bool> {
+        let aligned = matches!(self.align, Align::Baseline | Align::LastBaseline) && !self.auto[2] && !self.auto[3];
+        aligned.then_some(self.align == Align::LastBaseline)
+    }
+}
+
 /// Przesunięcie pierwszego elementu i dodatkowy odstęp dla wolnego miejsca `free`.
-pub fn distribute(align: Align, free: f32, count: usize) -> (f32, f32) {
+/// Przy `back` oś biegnie przeciwnie do pisma, a przesunięcie liczy się od jej początku.
+pub fn distribute(align: Align, free: f32, count: usize, back: bool) -> (f32, f32) {
     let n = count as f32;
+    let (align, safe) = align.unguarded();
     match align {
-        Align::SafeCenter => (free.max(0.0) / 2.0, 0.0),
-        Align::SafeEnd => (free.max(0.0), 0.0),
-        Align::End | Align::FlexEnd | Align::Right => (free, 0.0),
-        Align::Center => (free / 2.0, 0.0),
+        // Treść, która się nie mieści, wystaje za koniec, a nie przed początek.
+        _ if safe && free < 0.0 => (if back { free } else { 0.0 }, 0.0),
         Align::Between if count > 1 && free > 0.0 => (0.0, free / (n - 1.0)),
         Align::Around if free > 0.0 => (free / n / 2.0, free / n),
         Align::Evenly if free > 0.0 => (free / (n + 1.0), free / (n + 1.0)),
-        _ => (0.0, 0.0),
+        Align::Between | Align::Around | Align::Evenly => (0.0, 0.0),
+        a => (part(a, back) * free, 0.0),
     }
 }
 
-/// We flex `flow-start` i `flow-end` znaczą to samo co `flex-start` i `flex-end`.
-fn in_flow(a: Align) -> Align {
+/// Część wolnego miejsca przed elementem, liczona od początku osi. Przy `back` oś biegnie przeciwnie do pisma.
+fn part(a: Align, back: bool) -> f32 {
     match a {
-        Align::FlowStart => Align::FlexStart,
-        Align::FlowEnd => Align::FlexEnd,
-        Align::AnchorCenter => Align::Center,
-        a => a,
+        Align::Center | Align::AnchorCenter | Align::Around | Align::Evenly => 0.5,
+        Align::FlexEnd | Align::FlowEnd => 1.0,
+        Align::End | Align::SelfEnd | Align::Right | Align::LastBaseline => f32::from(u8::from(!back)),
+        Align::Start | Align::SelfStart | Align::Left => f32::from(u8::from(back)),
+        _ => 0.0,
     }
+}
+
+/// Część wolnego miejsca po lewej albo nad elementem i to samo, gdy miejsca brakuje.
+pub(crate) type Stand = (f32, f32);
+
+/// Miejsce elementu wyjętego z przepływu. `back`: oś biegnie przeciwnie do pisma, `mirrored`: pismo biegnie od prawej.
+pub(crate) fn stand(align: Align, back: bool, mirrored: bool) -> Stand {
+    let (a, safe) = align.unguarded();
+    let at = part(a, back);
+    let at = if back != mirrored { 1.0 - at } else { at };
+    (at, if safe { f32::from(u8::from(mirrored)) } else { at })
 }
 
 pub fn resolve_align(own: Align, parent: Align) -> Align {
-    match in_flow(if own == Align::Auto { parent } else { own }) {
+    match if own == Align::Auto { parent } else { own } {
         Align::Normal => Align::Stretch,
-        Align::LastBaseline => Align::Baseline,
         a => a,
     }
 }
@@ -77,14 +104,38 @@ impl Layout<'_> {
 
     pub(crate) fn flex_intrinsic(&mut self, id: Id) -> (f32, f32) {
         let s = self.tree.boxes[id].style.clone();
-        let sizes: Vec<_> = self.ordered(id).into_iter().map(|c| self.outer_intrinsic(c)).collect();
+        let nowrap = s.flex_wrap == FlexWrap::Nowrap;
+        let sizes: Vec<_> = self
+            .ordered(id)
+            .into_iter()
+            .map(|c| {
+                let st = &self.tree.boxes[c].style;
+                let auto = auto_margins(st);
+                let fills = is_row(&s) && nowrap && st.height == Size::Auto && !auto[0] && !auto[2] && resolve_align(st.align_self, s.align_items) == Align::Stretch;
+                let known = self.heights.base.filter(|_| fills).map(|h| h - self.edges(c, 0.0).2.v());
+                self.with_height(c, known, |l| l.outer_intrinsic(c))
+            })
+            .collect();
         let largest = |f: fn(&(f32, f32)) -> f32| sizes.iter().map(f).fold(0.0, f32::max);
         if !is_row(&s) {
             return (largest(|s| s.0), largest(|s| s.1));
         }
         let gaps = s.column_gap.as_ref().map_or(0.0, |g| g.resolve(0.0)) * sizes.len().saturating_sub(1) as f32;
-        let min = if s.flex_wrap == FlexWrap::Nowrap { sizes.iter().map(|s| s.0).sum::<f32>() + gaps } else { largest(|s| s.0) };
+        let min = if nowrap { sizes.iter().map(|s| s.0).sum::<f32>() + gaps } else { largest(|s| s.0) };
         (min, sizes.iter().map(|s| s.1).sum::<f32>() + gaps)
+    }
+
+    /// Linia bazowa elementu od górnej krawędzi jego marginesu.
+    fn item_base(&self, id: Id, s: &Style, last: bool) -> f32 {
+        let b = &self.tree.boxes[id];
+        let own = if last { self.last_line(id, false).or(b.baseline) } else { b.baseline };
+        b.margin.top + own.unwrap_or_else(|| under_edge(s, true, b.h))
+    }
+
+    /// Szerokość elementu kolumny, którą proporcje wyznaczają z jego ostatecznej wysokości.
+    fn loose_width(&mut self, id: Id, h: f32, base: f32) -> Option<f32> {
+        let w = if self.tree.boxes[id].kind == Kind::Replaced { self.ratio_width(id, h) } else { self.ratio_width_with_content(id, h) }?;
+        Some(self.limit_width(id, w, base))
     }
 
     pub(crate) fn layout_flex(&mut self, id: Id, width: f32, height: Option<f32>) -> f32 {
@@ -96,6 +147,7 @@ impl Layout<'_> {
         let gap = |l: &Option<rf_css::Len>, base: Option<f32>| l.as_ref().map_or(0.0, |l| l.resolve(base.unwrap_or(0.0)));
         let (main_gap, cross_gap) = if row { (gap(&s.column_gap, Some(width)), gap(&s.row_gap, height)) } else { (gap(&s.row_gap, height), gap(&s.column_gap, Some(width))) };
         let main_size = if row { Some(width) } else { height };
+        let outer = self.heights.outer;
 
         let mut items: Vec<Item> = Vec::new();
         for c in self.ordered(id) {
@@ -108,9 +160,11 @@ impl Layout<'_> {
         let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
         let mut start = 0;
         let mut used = 0.0;
+        // Bez ustalonej wysokości kolumna łamie się na `max-height`.
+        let limit = main_size.unwrap_or_else(|| self.clamp_height(id, f32::MAX, outer) - extra_v);
         for (i, it) in items.iter().enumerate() {
             let outer = it.base.clamp(it.min, it.max) + it.margin_main;
-            if s.flex_wrap != FlexWrap::Nowrap && i > start && main_size.is_some_and(|m| used + main_gap + outer > m + 0.01) {
+            if s.flex_wrap != FlexWrap::Nowrap && i > start && used + main_gap + outer > limit + 0.01 {
                 lines.push(start..i);
                 (start, used) = (i, 0.0);
             }
@@ -121,39 +175,62 @@ impl Layout<'_> {
         // Bez ustalonej wysokości kolumna ma wysokość treści, ale `min-height` nadal daje miejsce do podziału.
         let main_size = main_size.unwrap_or_else(|| {
             let longest = lines.iter().map(|l| content_main(&items[l.clone()], main_gap)).fold(0.0, f32::max);
-            self.clamp_height(id, longest + extra_v, None) - extra_v
+            self.clamp_height(id, longest + extra_v, outer) - extra_v
         });
 
         let mut line_cross: Vec<f32> = Vec::new();
-        let mut line_base: Vec<f32> = Vec::new();
+        let mut line_base = Vec::new();
         for l in &lines {
             let line = &mut items[l.clone()];
             resolve_flex(line, main_size, main_gap);
             // Linia bazowa może wypaść poza elementem, więc jedna z tych wartości bywa ujemna.
-            let (mut cross, mut above, mut below) = (0.0f32, f32::MIN, f32::MIN);
+            let mut cross = 0.0f32;
+            // Linia bazowa grupy z `baseline` i grupy z `last baseline`: ile miejsca nad nią i pod nią.
+            let mut bases = [(f32::MIN, f32::MIN); 2];
             for it in line.iter_mut() {
                 if row {
-                    self.layout_forced(it.id, width, height, it.main, None);
+                    let missed = self.heights.missed.replace(false);
+                    self.layout_forced(it.id, width, height, it.main, it.stretched.then_some(it.cross));
+                    it.missed = self.heights.missed.get();
+                    self.heights.missed.set(missed || it.missed);
                     it.cross = self.tree.boxes[it.id].h;
                 } else {
-                    self.layout_forced(it.id, width, Some(main_size), it.cross, Some(it.main));
+                    let w = if it.loose { self.loose_width(it.id, it.main, width).unwrap_or(it.cross) } else { it.cross };
+                    if it.measured.is_none_or(|h| (h - it.main).abs() > 0.01) || (w - it.cross).abs() > 0.01 {
+                        // Podział wysokości wynikającej z treści nie jest dla dzieci elementu ustaloną wysokością.
+                        self.heights.vague = Some(it.id).filter(|&c| height.is_none() && self.specified_height(c, None).is_none() && !(it.grow == 0.0 && it.shrink == 0.0 && self.basis(c, None, true).is_some()));
+                        self.layout_forced(it.id, width, height, w, Some(it.main));
+                    }
+                    it.cross = w;
                 }
-                if row && it.align == Align::Baseline {
-                    let b = &self.tree.boxes[it.id];
-                    let base = b.margin.top + b.baseline.unwrap_or_else(|| under_edge(&s, true, b.h));
-                    above = above.max(base);
-                    below = below.max(it.cross + it.margin_cross - base);
+                if let Some(last) = it.on_baseline().filter(|_| row) {
+                    let base = self.item_base(it.id, &s, last);
+                    let (above, below) = &mut bases[last as usize];
+                    (*above, *below) = (above.max(base), below.max(it.cross + it.margin_cross - base));
                 } else {
                     cross = cross.max(it.cross + it.margin_cross);
                 }
             }
-            line_cross.push(if above > f32::MIN { cross.max(above + below) } else { cross });
-            line_base.push(above);
+            line_cross.push(bases.iter().filter(|b| b.0 > f32::MIN).fold(cross, |c, b| c.max(b.0 + b.1)));
+            line_base.push(bases);
         }
 
         let definite_cross = if row { height } else { Some(width) };
         let total: f32 = line_cross.iter().sum::<f32>() + cross_gap * lines.len().saturating_sub(1) as f32;
-        let cross_size = definite_cross.unwrap_or_else(|| self.clamp_height(id, total + extra_v, None) - extra_v);
+        let cross_size = definite_cross.unwrap_or_else(|| self.clamp_height(id, total + extra_v, outer) - extra_v);
+        let backward = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+        let reverse = backward != (row && s.rtl);
+        let wrap_reverse = s.flex_wrap == FlexWrap::WrapReverse;
+        // W kolumnach pisma od prawej poprzeczna oś biegnie od prawej, więc liczymy ją jak zwykle i odbijamy.
+        let mirror = !row && s.rtl;
+        // `left` i `right` to strony wiersza, a w kolumnie strony ekranu. Gdy oś jest do nich prostopadła, znaczą `start`.
+        let along = if row { 1.0 } else { self.tree.turn(id).point((0.0, 1.0)).0 };
+        let from_left = (along > 0.0) != (row && s.rtl);
+        let justify = match s.justify_content {
+            Align::Left | Align::Right if along == 0.0 => Align::Start,
+            Align::Left | Align::Right => if (s.justify_content == Align::Left) == from_left { Align::Start } else { Align::End },
+            a => a,
+        };
         let (mut cross_at, mut cross_step) = (0.0, 0.0);
         if s.flex_wrap == FlexWrap::Nowrap {
             line_cross[0] = cross_size;
@@ -163,31 +240,21 @@ impl Layout<'_> {
                 let add = free.max(0.0) / lines.len() as f32;
                 line_cross.iter_mut().for_each(|l| *l += add);
             } else {
-                (cross_at, cross_step) = distribute(in_flow(s.align_content), free, lines.len());
+                (cross_at, cross_step) = distribute(s.align_content, free, lines.len(), wrap_reverse);
             }
         }
 
-        let reverse = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) != (row && s.rtl);
-        let wrap_reverse = s.flex_wrap == FlexWrap::WrapReverse;
-        // W kolumnach pisma od prawej poprzeczna oś biegnie od prawej, więc liczymy ją jak zwykle i odbijamy.
-        let mirror = !row && s.rtl;
         for (li, l) in lines.iter().enumerate() {
             let line = &mut items[l.clone()];
             let free = main_size - content_main_final(line, main_gap);
             let autos = line.iter().map(|i| i.auto[0] as usize + i.auto[1] as usize).sum::<usize>();
             let auto_share = if autos > 0 { free.max(0.0) / autos as f32 } else { 0.0 };
-            // `start` i `end` zależą od kierunku pisma, a nie od odwróconej osi.
-            let justify = match in_flow(s.justify_content) {
-                Align::Start | Align::Left if reverse => Align::FlexEnd,
-                Align::End | Align::Right if reverse => Align::FlexStart,
-                a => a,
-            };
-            let (mut at, step) = if autos > 0 { (0.0, 0.0) } else { distribute(justify, free, line.len()) };
+            let (mut at, step) = if autos > 0 { (0.0, 0.0) } else { distribute(justify, free, line.len(), backward) };
             for it in line.iter_mut() {
                 let stretch = it.align == Align::Stretch && !it.auto[2] && !it.auto[3];
                 if row && stretch && self.tree.boxes[it.id].style.height == Size::Auto {
                     let h = self.clamp_height(it.id, line_cross[li] - it.margin_cross, height);
-                    if (h - it.cross).abs() > 0.01 {
+                    if (h - it.cross).abs() > 0.01 || it.missed && !it.stretched {
                         self.layout_forced(it.id, width, height, it.main, Some(h));
                         it.cross = h;
                     }
@@ -195,10 +262,15 @@ impl Layout<'_> {
                 if !row && stretch && s.flex_wrap != FlexWrap::Nowrap && self.tree.boxes[it.id].style.width == Size::Auto {
                     let w = self.clamp_width(it.id, line_cross[li] - it.margin_cross, width);
                     if (w - it.cross).abs() > 0.01 {
-                        self.layout_forced(it.id, width, Some(main_size), w, Some(it.main));
+                        self.layout_forced(it.id, width, height, w, Some(it.main));
                         it.cross = w;
                     }
                 }
+                let on_base = it.on_baseline().filter(|_| row).map(|last| {
+                    let ((above, below), base) = (line_base[li][last as usize], self.item_base(it.id, &s, last));
+                    // Grupa trzyma się początku osi poprzecznej, a przy `last baseline` jej końca.
+                    if last != wrap_reverse { line_cross[li] - below - base } else { above - base }
+                });
                 let b = &self.tree.boxes[it.id];
                 let (m_main, m_cross) = if row { (b.margin.left, b.margin.top) } else { (b.margin.top, if mirror { b.margin.right } else { b.margin.left }) };
                 let free_cross = line_cross[li] - it.cross - it.margin_cross;
@@ -206,16 +278,10 @@ impl Layout<'_> {
                     (true, true) => free_cross.max(0.0) / 2.0,
                     (true, false) => free_cross.max(0.0),
                     (false, true) => 0.0,
-                    _ => match it.align {
-                        Align::Center => free_cross / 2.0,
-                        Align::SafeCenter => free_cross.max(0.0) / 2.0,
-                        Align::SafeEnd => free_cross.max(0.0),
-                        Align::End | Align::SelfEnd => free_cross,
-                        Align::FlexEnd if !wrap_reverse => free_cross,
-                        Align::FlexStart if wrap_reverse => free_cross,
-                        Align::Baseline if row => line_base[li] - m_cross - b.baseline.unwrap_or_else(|| under_edge(&s, true, b.h)),
-                        _ => 0.0,
-                    },
+                    _ => on_base.unwrap_or_else(|| {
+                        let at = stand(it.align, wrap_reverse, false);
+                        free_cross * if free_cross < 0.0 { at.1 } else { at.0 }
+                    }),
                 };
                 let lead = if it.auto[0] { auto_share } else { 0.0 };
                 let main = at + lead + m_main;
@@ -234,6 +300,16 @@ impl Layout<'_> {
             }
             cross_at += line_cross[li] + cross_gap + cross_step;
         }
+        let base = |l: &std::ops::Range<usize>, last: bool| {
+            let line = &items[l.clone()];
+            let edge = if last { line.last() } else { line.first() };
+            let it = line.iter().find(|i| row && i.on_baseline() == Some(last)).or(edge)?;
+            Some(self.tree.boxes[it.id].y - self.tree.boxes[it.id].margin.top + self.item_base(it.id, &s, last))
+        };
+        match base(&lines[0], false).zip(base(&lines[lines.len() - 1], true)) {
+            Some(v) => self.bases.insert(id, v),
+            None => self.bases.remove(&id),
+        };
         if self.flows.inside {
             self.note_bands(id, lines.iter().map(|l| items[l.clone()].iter().map(|i| i.id).collect()).collect(), row);
         }
@@ -241,69 +317,99 @@ impl Layout<'_> {
         // Wyjęte z przepływu ustawiamy tak, jakby były jedynym elementem kontenera.
         for c in self.tree.boxes[id].children.clone() {
             if self.tree.is_out_of_flow(c) {
-                let flipped = |a: Align, flip: bool| match a {
-                    Align::Normal | Align::Stretch | Align::FlexStart | Align::Between if flip => Align::End,
-                    Align::FlexEnd if flip => Align::Start,
-                    a => a,
-                };
-                let main = flipped(in_flow(s.justify_content), reverse);
-                let cross = flipped(resolve_align(self.tree.boxes[c].style.align_self, s.align_items), wrap_reverse != mirror);
+                let main = stand(justify, backward, row && s.rtl);
+                let cross = stand(resolve_align(self.tree.boxes[c].style.align_self, s.align_items), wrap_reverse, mirror);
                 self.anchor(id, c, Default::default(), (off_x, off_y, content_w, content_h), if row { (main, cross) } else { (cross, main) });
             }
         }
         content_h
     }
 
+    /// Element flex: podstawa, granice i wymiar poprzeczny, jeśli jest już znany.
     fn flex_item(&mut self, c: Id, s: &Style, row: bool, width: f32, height: Option<f32>) -> Item {
         let st = self.tree.boxes[c].style.clone();
         let margin = self.tree.boxes[c].margin;
         let [top, right, bottom, left] = auto_margins(&st);
         let auto = if row { [left, right, top, bottom] } else { [top, bottom, left, right] };
-        let align = resolve_align(st.align_self, s.align_items);
+        let align = match resolve_align(st.align_self, s.align_items) {
+            // W kolumnie nie ma wspólnej linii bazowej.
+            Align::Baseline if !row => Align::Start,
+            Align::LastBaseline if !row => Align::End,
+            a => a,
+        };
+        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: st.flex_grow.min(1e30), shrink: st.flex_shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false };
         let hidden = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
-        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: st.flex_grow, shrink: st.flex_shrink, auto, align, frozen: false };
-        let basis = |base: Option<f32>, extra: f32| match &st.flex_basis {
-            Size::Len(l) => l.resolve_opt(base).map(|v| if st.border_box { v.max(extra) } else { v + extra }),
-            _ => None,
-        };
-        let (extra_h, extra_v) = {
-            let b = &self.tree.boxes[c];
-            (b.border.h() + b.padding.h(), b.border.v() + b.padding.v())
-        };
+        // W kontenerze z jednym wierszem rozciągnięty element zna swój wymiar poprzeczny od razu.
+        let fills = align == Align::Stretch && !auto[2] && !auto[3] && s.flex_wrap == FlexWrap::Nowrap;
         if row {
             (item.margin_main, item.margin_cross) = (margin.h(), margin.v());
-            let specified = self.specified_width(c, width);
-            let ratio = self.width_from_ratio(c, height);
-            item.base = match basis(Some(width), extra_h) {
-                Some(b) => b,
-                None if st.flex_basis == Size::Auto && specified.is_some() => specified.unwrap(),
-                None => ratio.unwrap_or_else(|| self.max_content(c)),
-            };
-            item.min = if st.min_width == Size::Auto && !hidden(st.overflow_x) {
-                let content = self.min_content(c);
-                self.clamp_width(c, specified.map_or(content, |w| content.min(w)), width)
-            } else {
-                self.clamp_width(c, 0.0, width)
-            };
-            item.max = self.clamp_width(c, f32::MAX, width);
+            let room = width - margin.h();
+            let tall = height.filter(|_| fills && st.height == Size::Auto).map(|h| self.clamp_height(c, h - margin.v(), height));
+            item.stretched = tall.is_some();
+            item.cross = tall.unwrap_or(0.0);
+            self.with_height(c, tall, |l| {
+                let specified = match &st.width {
+                    Size::Len(_) | Size::Stretch => l.specified_width(c, width),
+                    _ => None,
+                };
+                let content = |l: &mut Self, z: &Size| match z {
+                    Size::MinContent => l.min_content(c),
+                    Size::FitContent => l.fit_content(c, room),
+                    _ if l.unsized_image(c) => room,
+                    _ => l.max_content(c),
+                };
+                item.base = match (l.basis(c, Some(width), false), &st.flex_basis) {
+                    (Some(b), _) => b,
+                    (None, Size::Auto) => specified.unwrap_or_else(|| content(l, &st.width)),
+                    (None, z) => content(l, z),
+                };
+                item.max = l.limit_width(c, f32::MAX, width);
+                item.min = l.limit_width(c, 0.0, width);
+                if st.min_width == Size::Auto && !hidden(st.overflow_x) {
+                    let least = l.min_content(c);
+                    item.min = item.min.max(specified.map_or(least, |w| least.min(w)).min(item.max));
+                }
+            });
         } else {
             (item.margin_main, item.margin_cross) = (margin.v(), margin.h());
             let avail = width - margin.h();
-            let stretch = align == Align::Stretch && !auto[2] && !auto[3] && s.flex_wrap == FlexWrap::Nowrap;
-            let w = self.specified_width(c, width).unwrap_or_else(|| if stretch { avail } else { self.fit_content(c, avail) });
-            item.cross = self.clamp_width(c, w, width);
-            let specified = self.specified_height(c, height);
-            let own = self.tree.boxes[c].style.clone();
-            if !matches!(own.flex_basis, Size::Auto | Size::Len(_)) && specified.is_some() {
-                // `flex-basis: content` pyta o wysokość treści, a nie o `height`.
-                self.tree.boxes[c].style = Rc::new(Style { height: Size::Auto, ..(*own).clone() });
-            }
-            self.layout_forced(c, width, height, item.cross, None);
-            self.tree.boxes[c].style = own;
-            let content = self.tree.boxes[c].h;
-            item.base = basis(height, extra_v).or(specified.filter(|_| st.flex_basis == Size::Auto)).unwrap_or(content);
-            item.min = if st.min_height == Size::Auto && !hidden(st.overflow_y) { content.min(specified.unwrap_or(f32::MAX)) } else { self.clamp_height(c, 0.0, height) };
+            let fills = fills && st.width == Size::Auto;
+            let replaced = self.tree.boxes[c].kind == Kind::Replaced;
+            let w = match self.specified_width(c, width) {
+                Some(w) => w,
+                None if fills => avail,
+                None => {
+                    // Bez rozciągania szerokość wynika przez proporcje z wysokości.
+                    item.loose = st.aspect_ratio.is_some() || replaced;
+                    self.fit_content(c, avail)
+                }
+            };
+            item.cross = if fills { self.limit_width(c, w, width) } else { self.clamp_width(c, w, width) };
+            let specified = match &st.height {
+                Size::Len(_) | Size::Stretch => self.specified_height(c, height),
+                _ => None,
+            };
+            let basis = self.basis(c, height, true).or(specified.filter(|_| st.flex_basis == Size::Auto));
+            let least = st.min_height == Size::Auto && !hidden(st.overflow_y);
             item.max = self.clamp_height(c, f32::MAX, height);
+            item.min = self.clamp_height(c, 0.0, height);
+            // Wysokość treści jest potrzebna jako podstawa albo jako najmniejszy rozmiar.
+            if basis.is_none() || least {
+                let own = self.tree.boxes[c].style.clone();
+                if own.height != Size::Auto {
+                    self.tree.boxes[c].style = Rc::new(Style { height: Size::Auto, ..(*own).clone() });
+                }
+                let missed = self.heights.missed.replace(false);
+                self.layout_forced(c, width, None, item.cross, None);
+                item.measured = (!self.heights.missed.get()).then_some(self.tree.boxes[c].h);
+                self.heights.missed.set(missed || self.heights.missed.get());
+                self.tree.boxes[c].style = own;
+            }
+            let content = self.tree.boxes[c].h;
+            item.base = basis.unwrap_or(content);
+            if least {
+                item.min = item.min.max(specified.map_or(content, |h| content.min(h)).min(item.max));
+            }
         }
         item.min = item.min.min(item.max);
         item

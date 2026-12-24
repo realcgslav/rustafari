@@ -1180,7 +1180,7 @@ impl Layout<'_> {
                     let outer = bx.h + bx.margin.v();
                     // Bez wierszy w środku linią bazową jest dolny margines.
                     let block = bx.style.display == Display::InlineBlock;
-                    let own = if block && matches!(bx.widget, Widget::None | Widget::Button) { self.last_line(*b).or(bx.baseline.filter(|_| bx.widget == Widget::Button)) } else { bx.baseline };
+                    let own = if block && matches!(bx.widget, Widget::None | Widget::Button) { self.last_line(*b, true).or(bx.baseline.filter(|_| bx.widget == Widget::Button)) } else { bx.baseline };
                     let base = own.filter(|_| !block || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| {
                         // Te kontrolki stoją na linii bazowej dolną krawędzią, a w kolumnie znaków stojących prosto środkiem.
                         let edge = matches!(bx.widget, Widget::Check { .. } | Widget::Range { .. } | Widget::Color(_));

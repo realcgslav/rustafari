@@ -9,7 +9,7 @@ mod tracks;
 
 use crate::{
     block::{Layout, Side, auto_margins},
-    flex::distribute,
+    flex::{distribute, stand},
     tree::{Edges, Id, Kind},
     turn::under_edge,
 };
@@ -54,7 +54,6 @@ pub(crate) struct Grids {
     roles: HashMap<Id, Role>,
     /// Dla elementów wyrównanych do wspólnej linii bazowej w danej osi: czy liczy się ona od końca obszaru i ile się odsuwają.
     shims: HashMap<(Id, usize), (bool, f32)>,
-    pub baselines: HashMap<Id, f32>,
     /// Obszary siatki dalszych potomków z `position: absolute`, od wewnętrznego rogu obramowania.
     pub areas: HashMap<Id, (Side, Side)>,
 }
@@ -204,7 +203,7 @@ fn area(t: &[(f32, f32)], (a, b): (usize, usize)) -> (f32, f32) {
 
 /// Ustawia ścieżki obok siebie i rozdziela wolne miejsce.
 fn positions(sizes: &[f32], gap: f32, align: Align, room: f32) -> Tracked {
-    let (mut at, step) = distribute(align, room - total(sizes, gap), sizes.len());
+    let (mut at, step) = distribute(align, room - total(sizes, gap), sizes.len(), false);
     sizes
         .iter()
         .map(|t| {
@@ -246,13 +245,7 @@ fn offset(free: f32, align: Align, margins: (bool, bool)) -> f32 {
         (true, true) => free.max(0.0) / 2.0,
         (true, false) => free.max(0.0),
         (false, true) => 0.0,
-        _ => match align {
-            Align::Center | Align::AnchorCenter => free / 2.0,
-            Align::SafeCenter => free.max(0.0) / 2.0,
-            Align::SafeEnd => free.max(0.0),
-            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right | Align::LastBaseline | Align::FlowEnd => free,
-            _ => 0.0,
-        },
+        _ => distribute(align, free, 1, false).0,
     }
 }
 
@@ -450,6 +443,10 @@ impl Layout<'_> {
 
     /// Szerokość elementu w obszarze o szerokości `area`. Krawędzie muszą być już ustawione.
     fn item_width(&mut self, id: Id, justify: Align, area: f32, row: Option<f32>) -> f32 {
+        self.within_height(row, |l| l.width_in_area(id, justify, area, row))
+    }
+
+    fn width_in_area(&mut self, id: Id, justify: Align, area: f32, row: Option<f32>) -> f32 {
         let st = self.tree.boxes[id].style.clone();
         let margin = self.tree.boxes[id].margin.h();
         if self.given(id, COL).is_some() {
@@ -483,7 +480,7 @@ impl Layout<'_> {
                 _ if plan.lanes != Some(ROW) => self.item_width(id, justify, width, None),
                 Room::Px(_) => self.item_width(id, Align::Start, width, None),
                 room => {
-                    let (min, max) = self.outer_intrinsic(id);
+                    let (min, max) = self.within_height(None, |l| l.outer_intrinsic(id));
                     let wide = if room == Room::Min { min } else { max };
                     wide - self.tree.boxes[id].margin.h()
                 }
@@ -494,24 +491,20 @@ impl Layout<'_> {
         b.h + b.margin.v()
     }
 
+    /// Czy element rozciągnięty na cały wiersz dostaje przez proporcje szerokość.
+    fn keeps_ratio(&self, id: Id, align: Align) -> bool {
+        let st = &self.tree.boxes[id].style;
+        let auto = auto_margins(st);
+        align == Align::Stretch && st.aspect_ratio.is_some() && st.height == Size::Auto && !auto[0] && !auto[2]
+    }
+
     /// Najmniejszy, minimalny i maksymalny wkład w szerokość kolumn.
-    fn width_parts(&mut self, id: Id, tracks: &[Track], base: Option<f32>, gap: f32, row: Option<f32>) -> (f32, f32, f32) {
+    fn width_parts(&mut self, id: Id, align: Align, tracks: &[Track], base: Option<f32>, gap: f32, row: Option<f32>) -> (f32, f32, f32) {
         let s = self.tree.boxes[id].style.clone();
-        // Procent wysokości w wierszu o stałej wysokości daje przez proporcje szerokość.
-        let ratio = match row {
-            Some(_) if s.width == Size::Auto => self.width_from_ratio(id, row),
-            // Szerokość w procentach kolumny nic jeszcze nie mówi, a wysokość `auto` wypełnia wiersz.
-            Some(h) if s.height == Size::Auto && matches!(&s.width, Size::Len(l) if l.has_percent()) && self.tree.boxes[id].kind != Kind::Replaced => {
-                self.ratio_width(id, h - self.edges(id, 0.0).2.v())
-            }
-            _ => None,
-        };
-        let image = row.filter(|_| self.tree.boxes[id].kind == Kind::Replaced && matches!(&s.height, Size::Len(l) if l.has_percent()));
-        if let Some(w) = ratio.or_else(|| image.map(|h| self.replaced_size(id, None, Some(h)).0)) {
-            let margin = self.edges(id, 0.0).2.h();
-            return (w + margin, w + margin, w + margin);
-        }
-        let (min, max) = self.outer_intrinsic(id);
+        // Szerokość w procentach kolumny nic jeszcze nie mówi, a wysokość `auto` wypełnia wiersz. Przez proporcje daje szerokość.
+        let fills = s.height == Size::Auto && matches!(&s.width, Size::Len(l) if l.has_percent()) && self.tree.boxes[id].kind != Kind::Replaced;
+        let known = row.filter(|_| fills || self.keeps_ratio(id, align)).map(|h| h - self.edges(id, 0.0).2.v());
+        let (min, max) = self.within_height(row, |l| l.with_height(id, known, |l| l.outer_intrinsic(id)));
         let depends = match &s.width {
             Size::Auto => true,
             Size::Len(l) => l.has_percent(),
@@ -549,7 +542,7 @@ impl Layout<'_> {
     fn own_part(&mut self, id: Id, grid: &Style, plan: &Plan, a: usize, width: f32, row: Option<f32>, tracks: &[Track], base: Option<f32>) -> Raw {
         let gap = plan.axes[a].gap;
         if a == COL {
-            let (least, min, max) = self.width_parts(id, tracks, base, gap, row);
+            let (least, min, max) = self.width_parts(id, pick(self.tree.boxes[id].style.align_self, grid.align_items), tracks, base, gap, row);
             let base = self.item_baseline(id, grid, COL, min);
             return Raw { part: Contribution { span: 0..tracks.len(), least, min, max }, id: Some((id, a, false)), base, loose: false };
         }
@@ -582,7 +575,7 @@ impl Layout<'_> {
         let line = if along == COL {
             None
         } else if last {
-            Some(self.last_baseline(inner))
+            Some(self.last_line(inner, false).unwrap_or(self.tree.boxes[inner].h))
         } else {
             self.tree.boxes[inner].baseline
         };
@@ -886,12 +879,10 @@ impl Layout<'_> {
 
     /// Obraz rozciąga się tylko przy jawnym `stretch`, a drugi wymiar wynika wtedy z jego proporcji.
     fn lay_replaced(&mut self, id: Id, w: f32, h: Option<f32>, (wide, tall): (bool, bool)) {
+        // Zmiana jednego wymiaru nie rusza drugiego, jeśli autor go podał.
         self.layout_atomic(id, w, h);
         let b = &self.tree.boxes[id];
         let (st, margin, auto) = (b.style.clone(), b.margin, auto_margins(&b.style));
-        let extra = (b.border.h() + b.padding.h(), b.border.v() + b.padding.v());
-        let (nw, nh) = b.natural.unwrap_or((0.0, 0.0));
-        let ratio = st.aspect_ratio.or((nw > 0.0 && nh > 0.0).then(|| nw / nh));
         let mut size = (b.w, b.h);
         let free = (st.width == Size::Auto, st.height == Size::Auto);
         let wide = wide && free.0 && !auto[1] && !auto[3];
@@ -902,12 +893,10 @@ impl Layout<'_> {
         if let (true, Some(h)) = (tall, h) {
             size.1 = self.clamp_height(id, h - margin.v(), Some(h));
         }
-        if let Some(r) = ratio {
-            if wide && !tall && free.1 {
-                size.1 = self.clamp_height(id, (size.0 - extra.0) / r + extra.1, h);
-            } else if tall && !wide && free.0 {
-                size.0 = self.clamp_width(id, (size.1 - extra.1) * r + extra.0, w);
-            }
+        if wide && !tall && free.1 {
+            size.1 = self.ratio_height(id, size.0).map_or(size.1, |v| self.clamp_height(id, v, h));
+        } else if tall && !wide && free.0 {
+            size.0 = self.ratio_width(id, size.1).map_or(size.0, |v| self.clamp_width(id, v, w));
         }
         if wide || tall {
             self.layout_forced(id, w, h, size.0, Some(size.1));
@@ -935,7 +924,8 @@ impl Layout<'_> {
         if self.tree.boxes[id].kind == Kind::Replaced {
             self.lay_replaced(id, w, Some(h), (justify == Align::Stretch, align == Align::Stretch));
         } else {
-            let own = self.item_width(id, justify, w, Some(h));
+            let known = Some(h - self.tree.boxes[id].margin.v()).filter(|_| self.keeps_ratio(id, align));
+            let own = self.with_height(id, known, |l| l.item_width(id, justify, w, Some(h)));
             let margin = self.tree.boxes[id].margin.v();
             let forced = if self.given(id, ROW).is_some() {
                 Some(h - margin)
@@ -955,14 +945,10 @@ impl Layout<'_> {
     fn anchor_absolute(&mut self, id: Id, plan: &Plan, tracks: [&[(f32, f32)]; 2], off: (f32, f32), size: (f32, f32)) {
         let s = self.tree.boxes[id].style.clone();
         // Przy odwróconym układaniu miejsce bez krawędzi jest po stronie, od której zaczynają się elementy.
-        let flip = |a: usize, align: Align| {
+        let place = |a: usize, align: Align| {
             let back = plan.lanes.is_some_and(|g| if g == a { s.grid_lanes.track_reverse } else { s.grid_lanes.fill_reverse });
             let back = back != (a == COL && s.rtl && !matches!(align, Align::Left | Align::Right));
-            match align {
-                Align::Normal | Align::Stretch if back => Align::End,
-                _ if back => lanes::mirrored(align),
-                _ => align,
-            }
+            stand(align, false, back)
         };
         let sides = |st: &Style| {
             let side = |a: usize| {
@@ -986,7 +972,7 @@ impl Layout<'_> {
                 continue;
             }
             let st = self.tree.boxes[c].style.clone();
-            let align = (flip(COL, pick(st.justify_self, s.justify_items)), flip(ROW, pick(st.align_self, s.align_items)));
+            let align = (place(COL, pick(st.justify_self, s.justify_items)), place(ROW, pick(st.align_self, s.align_items)));
             self.anchor(id, c, sides(&st), (off.0, off.1, size.0, size.1), align);
         }
         if !s.anchors() {
@@ -1018,39 +1004,45 @@ impl Layout<'_> {
         let s = &self.tree.boxes[id].style;
         let shared = |p: &&Placed| pick(self.tree.boxes[p.id].style.align_self, s.align_items) == Align::Baseline;
         let known = |p: &&Placed| self.tree.boxes[p.id].baseline.is_some();
-        let pick = row().find(shared).or_else(|| row().filter(known).min_by_key(|p| p.at[COL].0)).or_else(|| row().min_by_key(|p| p.at[COL].0));
+        let chosen = row().find(shared).or_else(|| row().filter(known).min_by_key(|p| p.at[COL].0)).or_else(|| row().min_by_key(|p| p.at[COL].0));
         let line = |p: &Placed| {
             let b = &self.tree.boxes[p.id];
             b.y + b.baseline.unwrap_or_else(|| under_edge(s, true, b.h))
         };
-        let base = if self.lanes_axis(id) == Some(COL) {
-            // Ścieżki są niezależne jak kolumny tekstu: liczy się najwyższa z linii ich pierwszych elementów.
-            let mut tops: HashMap<usize, &Placed> = HashMap::new();
-            for p in &plan.items {
-                for track in p.at[COL].0..p.at[COL].0 + p.at[COL].1 {
-                    tops.entry(track).or_insert(p);
-                }
+        let lanes = self.lanes_axis(id) == Some(COL);
+        // Ścieżki są niezależne jak kolumny tekstu: liczą się skrajne elementy każdej z nich, a najpierw te z tekstem.
+        let edges = |items: &mut dyn Iterator<Item = &'_ Placed>| {
+            let mut found: HashMap<usize, Id> = HashMap::new();
+            for p in items {
+                (p.at[COL].0..p.at[COL].0 + p.at[COL].1).for_each(|track| _ = found.entry(track).or_insert(p.id));
             }
-            tops.into_values().map(line).min_by(f32::total_cmp)
+            let some = found.values().any(|&i| self.tree.boxes[i].baseline.is_some());
+            found.retain(|_, &mut i| !some || self.tree.boxes[i].baseline.is_some());
+            found
+        };
+        let base = if lanes {
+            let first = edges(&mut plan.items.iter());
+            plan.items.iter().filter(|p| first.values().any(|&i| i == p.id)).map(line).min_by(f32::total_cmp)
         } else {
-            pick.map(line)
+            chosen.map(line)
         };
-        match base {
-            Some(v) => self.grids.baselines.insert(id, v),
-            None => self.grids.baselines.remove(&id),
+        // Ostatnia linia bazowa: elementy, które kończą się w ostatnim wierszu.
+        let end = |p: &Placed| p.at[ROW].0 + p.at[ROW].1;
+        let bottom = plan.items.iter().map(end).max();
+        let row = || plan.items.iter().filter(|p| Some(end(p)) == bottom);
+        let shared = |p: &&Placed| pick(self.tree.boxes[p.id].style.align_self, s.align_items) == Align::LastBaseline;
+        let line = |p: &Placed| self.tree.boxes[p.id].y + self.last_line(p.id, false).unwrap_or(self.tree.boxes[p.id].h);
+        let last = if lanes {
+            // Elementy ścieżki mogą na siebie zachodzić, więc jej najniższa linia nie musi należeć do ostatniego.
+            let last = edges(&mut plan.items.iter().rev());
+            plan.items.iter().filter(|p| last.contains_key(&p.at[COL].0)).map(line).max_by(f32::total_cmp)
+        } else {
+            row().find(shared).or_else(|| row().max_by_key(|p| p.at[COL].0)).map(line)
         };
-    }
-
-    /// Ostatnia linia bazowa pudełka względem jego góry.
-    fn last_baseline(&self, id: Id) -> f32 {
-        fn find(l: &Layout, id: Id) -> Option<f32> {
-            let b = &l.tree.boxes[id];
-            if let Some(line) = b.lines.last() {
-                return line.frags.iter().find_map(|f| if let crate::inline::Frag::Text { y, .. } = f { Some(*y) } else { None });
-            }
-            b.children.iter().rev().filter(|&&c| !l.tree.is_out_of_flow(c)).find_map(|&c| find(l, c).map(|v| v + l.tree.boxes[c].y))
-        }
-        find(self, id).unwrap_or(self.tree.boxes[id].h)
+        match base.zip(last) {
+            Some(v) => self.bases.insert(id, v),
+            None => self.bases.remove(&id),
+        };
     }
 }
 

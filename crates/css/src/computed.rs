@@ -85,7 +85,14 @@ fn size(s: &Size, auto: &str) -> String {
         Size::MinContent => "min-content".into(),
         Size::MaxContent => "max-content".into(),
         Size::FitContent => "fit-content".into(),
+        Size::Stretch => "stretch".into(),
+        Size::Content => "content".into(),
     }
+}
+
+fn hint(h: Hint) -> String {
+    let size = h.size.map_or("none".into(), px);
+    if h.auto { format!("auto {size}") } else { size }
 }
 
 fn word<T: PartialEq>(table: &[(&'static str, T)], v: T) -> String {
@@ -246,7 +253,10 @@ impl Style {
             "min-height" => size(&s.min_height, "auto"),
             "max-width" => size(&s.max_width, "none"),
             "max-height" => size(&s.max_height, "none"),
-            "aspect-ratio" => s.aspect_ratio.map_or("auto".into(), |r| number(r) + " / 1"),
+            "aspect-ratio" => s.aspect_ratio.map_or("auto".into(), |r| format!("{}{} / {}", if r.auto { "auto " } else { "" }, number(r.size.0), number(r.size.1))),
+            "contain-intrinsic-width" => hint(s.rare.contain_width),
+            "contain-intrinsic-height" => hint(s.rare.contain_height),
+            "contain-intrinsic-size" => pair(get("contain-intrinsic-width"), get("contain-intrinsic-height")),
             "top" => size(&s.top, "auto"),
             "right" => size(&s.right, "auto"),
             "bottom" => size(&s.bottom, "auto"),

@@ -61,7 +61,7 @@ keywords! {
         Normal = "normal", Auto = "auto", Stretch = "stretch", Start = "start", End = "end", Center = "center",
         FlexStart = "flex-start", FlexEnd = "flex-end", SelfStart = "self-start", SelfEnd = "self-end",
         Left = "left", Right = "right", Baseline = "baseline", LastBaseline = "-rf-last-baseline",
-        SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
+        SafeCenter = "-rf-safe-center", SafeEnd = "-rf-safe-end", SafeFlexStart = "-rf-safe-flex-start", SafeFlexEnd = "-rf-safe-flex-end", FlowStart = "flow-start", FlowEnd = "flow-end", Between = "space-between", Around = "space-around",
         Evenly = "space-evenly", AnchorCenter = "anchor-center",
     }
     // Linia pod, nad lub przez tekst.
@@ -119,6 +119,32 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// Całe miejsce w kontenerze, razem z marginesami.
+    Stretch,
+    /// Tylko w `flex-basis`: rozmiar treści niezależnie od `width` i `height`.
+    Content,
+}
+
+/// `contain-intrinsic-width` i `-height`: rozmiar treści, której rozmiar odcięto.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Hint {
+    pub auto: bool,
+    pub size: Option<f32>,
+}
+
+/// Proporcje z `aspect-ratio`. Z `auto` pierwszeństwo mają naturalne proporcje obrazu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ratio {
+    pub size: (f32, f32),
+    pub auto: bool,
+}
+
+impl Ratio {
+    /// Szerokość podzielona przez wysokość. Zero po którejś stronie wyłącza proporcje.
+    pub fn value(self) -> Option<f32> {
+        let (w, h) = self.size;
+        Some(w / h).filter(|r| w > 0.0 && h > 0.0 && r.is_finite() && *r > 0.0)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -543,7 +569,7 @@ properties! { Style, LONGHANDS
         min_height: Size = Size::Auto, "min-height";
         max_width: Size = Size::Auto, "max-width";
         max_height: Size = Size::Auto, "max-height";
-        aspect_ratio: Option<f32> = None, "aspect-ratio";
+        aspect_ratio: Option<Ratio> = None, "aspect-ratio";
         top: Size = Size::Auto, "top";
         right: Size = Size::Auto, "right";
         bottom: Size = Size::Auto, "bottom";
@@ -777,6 +803,8 @@ properties! { Rare, RARE
         contain: Contain = Contain::NONE, "contain";
         /// Składniki `contain`, które wynikają z `content-visibility`.
         content_visibility: Contain = Contain::NONE, "content-visibility";
+        contain_width: Hint = Hint::default(), "contain-intrinsic-width";
+        contain_height: Hint = Hint::default(), "contain-intrinsic-height";
         // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
         origin_z: f32 = 0.0, "transform-origin-z";
         lift: f32 = 0.0, "translate-z";
@@ -866,7 +894,7 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), r.position_anchor.clone(), r.position_area, r.position_visibility, r.try_order, r.options.clone());
+            let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), r.position_anchor.clone(), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
             let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text, shape)
@@ -890,6 +918,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("inset", &["top", "right", "bottom", "left"]),
     ("overflow", &["overflow-x", "overflow-y"]),
     ("gap", &["row-gap", "column-gap"]),
+    ("contain-intrinsic-size", &["contain-intrinsic-width", "contain-intrinsic-height"]),
     ("columns", &["column-width", "column-count", "column-height"]),
     ("column-rule", &["column-rule-width", "column-rule-style", "column-rule-color"]),
     ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
@@ -952,6 +981,8 @@ const ALIASES: &[(&str, &str)] = &[
 const SIZES: &[(&str, &str, &str)] = &[
     ("inline-size", "width", "height"),
     ("block-size", "height", "width"),
+    ("contain-intrinsic-inline-size", "contain-intrinsic-width", "contain-intrinsic-height"),
+    ("contain-intrinsic-block-size", "contain-intrinsic-height", "contain-intrinsic-width"),
     ("min-inline-size", "min-width", "min-height"),
     ("min-block-size", "min-height", "min-width"),
     ("max-inline-size", "max-width", "max-height"),
@@ -1283,9 +1314,10 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 let ratio = c.attempt(|c| {
                     let w = c.number()?;
                     let h = if c.delim('/') { c.number()? } else { 1.0 };
-                    (w > 0.0 && h > 0.0).then(|| w / h)
+                    (w >= 0.0 && h >= 0.0).then_some((w, h))
                 });
-                (auto || ratio.is_some()).then_some(ratio)
+                let auto = auto || c.keyword("auto");
+                (auto || ratio.is_some()).then(|| ratio.map(|size| Ratio { size, auto }))
             })
         }
         "top" => set!(top = size(c)),
@@ -1807,6 +1839,13 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "break-after" => set!(break_after = kw!(Break, c)),
         "break-inside" => set!(break_inside = kw!(Break, c).filter(|b| matches!(b, Break::Auto | Break::Avoid | Break::AvoidPage | Break::AvoidColumn))),
         "box-decoration-break" => set!(decoration_clone = c.one_of(&[("slice", false), ("clone", true)])),
+        "contain-intrinsic-width" => set!(contain_width = hint(c)),
+        "contain-intrinsic-height" => set!(contain_height = hint(c)),
+        "contain-intrinsic-size" => {
+            let v = pair(c, hint)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.contain_width, r.contain_height) = v;
+        }
         "content-visibility" => {
             const HOLD: Contain = Contain { any: true, layout: true, paint: true, ..Contain::NONE };
             set!(content_visibility = c.one_of(&[("visible", Contain::NONE), ("auto", HOLD), ("hidden", Contain { size: true, skip: true, ..HOLD })]))
@@ -1964,10 +2003,15 @@ fn positive_size(c: &mut Cur) -> Option<Size> {
         ("fit-content", Size::FitContent),
         ("-webkit-fit-content", Size::FitContent),
         ("-moz-fit-content", Size::FitContent),
-        ("stretch", Size::Len(Len::Linear { px: 0.0, pct: 1.0 })),
-        ("-webkit-fill-available", Size::Len(Len::Linear { px: 0.0, pct: 1.0 })),
+        ("stretch", Size::Stretch),
+        ("-webkit-fill-available", Size::Stretch),
     ])
     .or_else(|| positive(c).map(Size::Len))
+}
+
+fn hint(c: &mut Cur) -> Option<Hint> {
+    let auto = c.keyword("auto");
+    if c.keyword("none") { Some(Hint { auto, size: None }) } else { c.px().filter(|v| *v >= 0.0).map(|v| Hint { auto, size: Some(v) }) }
 }
 
 fn max_size(c: &mut Cur) -> Option<Size> {
@@ -1975,7 +2019,7 @@ fn max_size(c: &mut Cur) -> Option<Size> {
 }
 
 fn flex_basis(c: &mut Cur) -> Option<Size> {
-    if c.keyword("content") { Some(Size::MaxContent) } else { positive_size(c) }
+    if c.keyword("content") { Some(Size::Content) } else { positive_size(c) }
 }
 
 fn gap(c: &mut Cur) -> Option<Option<Len>> {
@@ -2753,12 +2797,27 @@ fn thickness(c: &mut Cur) -> Option<Thickness> {
     c.len().map(|l| Thickness::Px(l.resolve(em)))
 }
 
+impl Align {
+    /// Wyrównanie bez słowa `safe` i to, czy ono było.
+    pub fn unguarded(self) -> (Align, bool) {
+        match self {
+            Align::SafeCenter => (Align::Center, true),
+            Align::SafeEnd => (Align::End, true),
+            Align::SafeFlexStart => (Align::FlexStart, true),
+            Align::SafeFlexEnd => (Align::FlexEnd, true),
+            a => (a, false),
+        }
+    }
+}
+
 fn align(c: &mut Cur) -> Option<Align> {
     if c.keyword("safe") {
         // Element, który się nie mieści, wystaje za koniec, a nie przed początek.
         return Some(match kw!(Align, c)? {
             Align::Center => Align::SafeCenter,
-            Align::End | Align::FlexEnd | Align::SelfEnd | Align::Right => Align::SafeEnd,
+            Align::FlexStart => Align::SafeFlexStart,
+            Align::FlexEnd => Align::SafeFlexEnd,
+            Align::End | Align::SelfEnd | Align::Right => Align::SafeEnd,
             a => a,
         });
     }

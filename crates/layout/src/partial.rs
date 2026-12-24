@@ -9,7 +9,7 @@ use crate::{
 use rf_css::{
     Cascade, State, Style,
     cascade::blockify,
-    style::{Display, Position},
+    style::{Display, Position, Size},
 };
 use rf_dom::{Document, NodeId};
 use rf_text::Fonts;
@@ -282,10 +282,17 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         if !old.style.same_layout(&style) {
             return false;
         }
+        if kind == Kind::Flex && style.height != Size::Auto && style.min_height == Size::Auto {
+            // Najmniejszą wysokością elementu kolumny jest jego treść, choćby `height` było mniejsze.
+            return false;
+        }
+        if l.tree.boxes[new].kind == Kind::Replaced && (l.replaced_size(new, Some(around), None).0 - old.w).abs() > 0.05 {
+            return false;
+        }
         // Rozmiar pola formularza nie zależy od tego, co w nim wpisano.
         let control = u.doc.control(n).is_some_and(|_| !matches!(old.widget, Widget::None | Widget::Button));
         if let (Some(a), false) = (old.intrinsic, control) {
-            let b = l.intrinsic(new);
+            let b = l.content_widths(new);
             if (a.0 - b.0).abs() > 0.05 || (a.1 - b.1).abs() > 0.05 {
                 return false;
             }
