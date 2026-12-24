@@ -1086,7 +1086,7 @@ Szczyt pamięci bez istotnej zmiany (GitHub 76,7 → 77,1 MB).
 
 Zadanie: testy css/ z WPT, które przechodzą Chrome i Firefox, a my nie. Punkt wyjścia: `main` z punktu 78.
 
-**Wynik (WPT, cały css/, te same 24 469 testów):** 76,7% → **87,1%**. Chrome 159 ma 86,9%, Firefox 162 81,2%. To wyniki tych przeglądarek z wpt.fyi, a nie z naszego komputera. Wciąż są 1138 testów, które przechodzą obie, a my nie, i 3346, które przechodzimy my, a nie przechodzi co najmniej jedna z nich.
+**Wynik (WPT, cały css/, te same 24 469 testów):** 76,7% → **87,2%**. Chrome 159 ma 86,9%, Firefox 162 81,2%. To wyniki tych przeglądarek z wpt.fyi, a nie z naszego komputera. Wciąż jest 1128 testów, które przechodzą obie, a my nie, i 3347, które przechodzimy my, a nie przechodzi co najmniej jedna z nich.
 
 **Zmieniliśmy przy tym regułę liczenia.** Test zgodny z wzorcem, ale jednolity, był dotąd „pusty” i nie liczył się. Teraz pusty jest tylko obraz cały biały, a i on się liczy, gdy wzorcem jest `blank.html`. Zmiana dodaje 83 testy również `main` (76,3% → 76,7%), więc obie liczby wyżej są liczone tak samo.
 
@@ -1110,7 +1110,25 @@ Co się nie sprawdziło:
 
 **Testy WPT nie wystarczą.** Kiedy pozycjonowane elementy śródliniowe dostały własne miejsce w kolejności malowania, zniknęli ich pozycjonowani potomkowie, jeśli element miał też `z-index`, `opacity` albo `isolation`. Tak zbudowana jest niejedna rozwijana lista w menu. Liczba przechodzących testów nawet nie drgnęła, bo brakowało ich i w teście, i we wzorcu. Błąd wyszedł przy oglądaniu obrazu innego testu. Teraz pilnuje go `crates/render/tests/obraz.rs`.
 
-**Koszt:** @KOSZT@
+**WPT does not see everything either.** Comparing element rectangles with Chromium on about 40 live pages found bugs that no test covers: `flex-shrink` weighed the padding too, icon fonts lost their mandatory ligatures (`rlig`), block-level controls did not wrap their content, and floats dropped to the next row over differences below 1/64 px. react.dev went from 60.7% to 95.0% of elements in place, wp.pl from 83.5% to 98.8%.
+
+**Trial layouts (section 81) and the new features.** The memo key also holds what a parent passes besides sizes: an indefinite height, being inside a cell, being inside a shrink-to-fit container, and an item measured without its own `height`. The result also remembers whether a percentage height went unanswered. Each recalled result was compared with a fresh layout: 39,360 in the CSS tests and 324,750 on 46 saved pages, no differences. One case is still exponential: grids nested in grids with `align-items: last baseline` on every level, because it needs finished content twice.
+
+**Boxes from a failed partial layout** left their gap lines under numbers that new boxes then received. `Tree::forget` now clears everything stored about a box in one place.
+
+**Cost** (release build, `tools/licznik.py -n 5`, saved pages without scripts from the network, `main` → branch):
+
+| Page | Instructions | Peak memory |
+|---|---:|---:|
+| blank | 30 → 30 M | 20.0 → 20.9 MB |
+| Hacker News | 110 → 116 M (+5%) | 22.2 → 22.7 MB |
+| MDN | 296 → 318 M (+7%) | 28.8 → 30.2 MB |
+| Wikipedia | 875 → 929 M (+6%) | 43.0 → 44.6 MB |
+| GitHub | 1348 → 1394 M (+3%) | 47.3 → 48.5 MB |
+| The Guardian | 2093 → 2023 M (−3%) | 47.8 → 49.9 MB |
+| onet.pl | 1336 → 1401 M (+5%) | 66.4 → 67.6 MB |
+
+The program file grew from 24.3 to 25.3 MB. So this is a real price: up to 7% more work and 0.5–2.1 MB per page.
 
 ## Do zbadania
 
