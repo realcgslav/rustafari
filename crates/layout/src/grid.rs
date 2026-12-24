@@ -488,7 +488,7 @@ impl Layout<'_> {
                     wide - self.tree.boxes[id].margin.h()
                 }
             };
-            self.layout_forced(id, width, None, w, None);
+            self.measure_forced(id, width, None, w, None);
         }
         let b = &self.tree.boxes[id];
         b.h + b.margin.v()

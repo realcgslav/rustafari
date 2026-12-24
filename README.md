@@ -86,7 +86,7 @@ Tu porównujemy się wprost z publicznymi wynikami Chrome i Firefoksa z [wpt.fyi
 
 | Dział | Testy | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **Całość CSS** | 24 466 | **76,3%** | 86,9% | 81,2% |
+| **Całość CSS** | 24 466 | **76,4%** | 86,9% | 81,2% |
 | `CSS2` | 6308 | 93,1% | 97,9% | 97,7% |
 | `css-grid` | 1856 | **83,7%** | 52,7% | 51,1% |
 | `css-text` | 1585 | 66,2% | 80,4% | 75,6% |
@@ -174,7 +174,7 @@ Cel: wygrać z Chrome i Firefoksem w publicznych testach przeglądarek. Porażki
 
 | Publiczny test | Stan |
 |---|---|
-| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 87% naszego zestawu, 76,3% całości CSS |
+| [WPT](https://wpt.fyi), układ i CSS | przegrywamy: 87% naszego zestawu, 76,4% całości CSS |
 | [WPT](https://wpt.fyi), skrypty | podtesty: `dom` 95,5%, `html/dom` 99,0%, `css/selectors` 90,8%. Liczą się tylko podtesty, które się zgłosiły: 1066 z 1229 plików dobiegło do końca |
 | [test262](https://test262.fyi), język JavaScript | 44 296 z 54 111 (81,9%), a bez pominiętych 99,5%. Pominięte to głównie `Temporal`, którego nie mamy |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | działa bez zmian w kodzie, wszystkie 32 zestawy. Wynik 4,45 ± 0,36, mierzony bez okna. Z Chrome i Firefoksem jeszcze nieporównany |
