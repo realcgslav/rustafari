@@ -110,7 +110,7 @@ pub(crate) fn init(vm: &mut Vm) {
     );
     let root = vm.heap.root_shape(p);
     let shape = vm.heap.shape_add(root, atoms::last_index, W);
-    let slots = vm.heap.objs[p.0].slots.clone();
+    let slots = vm.heap.objs[p.0].slots.to_vec();
     let r = vm.realm;
     vm.realms[r].regexp_shape = shape;
     vm.realms[r].regexp_slots = slots;
@@ -299,7 +299,7 @@ impl Vm {
         let d = Kind::RegExp(Box::new(RegExpData { source, flags, prog, plain, realm }));
         if proto == self.intr(I::RegExpProto) {
             let shape = self.realms[self.realm].regexp_shape;
-            return self.heap.new_obj_shaped(shape, vec![Value::ZERO], d);
+            return self.heap.new_obj_shaped(shape, Slots::One([Value::ZERO]), d);
         }
         let o = self.heap.new_obj(proto, d);
         self.heap.add_prop(o, atoms::last_index, Value::ZERO, W);
@@ -334,7 +334,7 @@ impl Vm {
         let ob = &self.heap.objs[o.0];
         ob.shape == r.regexp_shape
             && ob.slots[0].is_int()
-            && self.heap.objs[r.intr[I::RegExpProto as usize].0].slots == r.regexp_slots
+            && self.heap.objs[r.intr[I::RegExpProto as usize].0].slots[..] == r.regexp_slots
     }
     fn run_program(&mut self, p: &Program, s: View, at: usize) -> JsResult<Option<Caps>> {
         let (deadline, interrupt) = (self.deadline, self.interrupt.clone());

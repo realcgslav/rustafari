@@ -1099,7 +1099,7 @@ impl Vm {
             && self.heap.props(from).all(|p| p.2 == WEC)
         {
             let (shape, slots) = (a.shape, a.slots.clone());
-            self.heap.charge(slots.len() * 8);
+            self.heap.charge(slots.heap_bytes());
             let b = &mut self.heap.objs[to.0];
             b.shape = shape;
             b.slots = slots;
@@ -1120,18 +1120,18 @@ impl Vm {
     }
     pub(crate) fn new_object(&mut self) -> ObjId {
         let shape = self.realms[self.realm].object_shape;
-        self.heap.new_obj_shaped(shape, Vec::new(), Kind::Ordinary)
+        self.heap.new_obj_shaped(shape, Slots::None, Kind::Ordinary)
     }
     pub(crate) fn new_array(&mut self, items: Vec<Value>) -> ObjId {
         self.new_array_in(items, self.realm)
     }
     pub(crate) fn new_array_in(&mut self, items: Vec<Value>, realm: usize) -> ObjId {
         let shape = self.realms[realm].array_shape;
-        self.heap.new_obj_shaped(shape, Vec::new(), Kind::Array(items))
+        self.heap.new_obj_shaped(shape, Slots::None, Kind::Array(items))
     }
     pub(crate) fn iter_result(&mut self, value: Value, done: bool) -> Value {
         let shape = self.realms[self.realm].result_shape;
-        let slots = vec![value, Value::bool(done)];
+        let slots = Slots::Two([value, Value::bool(done)]);
         Value::obj(self.heap.new_obj_shaped(shape, slots, Kind::Ordinary))
     }
     /// Prototyp nowego obiektu z `newTarget.prototype`; gdy to nie obiekt, domyślny

@@ -9,7 +9,7 @@
 
 use crate::atoms;
 use crate::bigint::BigInt;
-use crate::object::{Kind, Obj};
+use crate::object::{Kind, Obj, Slots};
 use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
@@ -50,30 +50,41 @@ pub struct Arena<T> {
     items: Vec<T>,
     used: Vec<u64>,
     marks: Vec<u64>,
-    free: Vec<u32>,
+    /// New entries take the lowest free places: this is the word of `used` being filled and its free bits.
+    /// Everything before it is taken, so no list of free places is needed.
+    word: usize,
+    avail: u64,
 }
 
 impl<T: Entry> Arena<T> {
     fn new() -> Self {
-        Arena { items: Vec::new(), used: Vec::new(), marks: Vec::new(), free: Vec::new() }
+        Arena { items: Vec::new(), used: Vec::new(), marks: Vec::new(), word: 0, avail: 0 }
     }
     #[inline]
     pub fn alloc(&mut self, v: T) -> u32 {
-        let i = match self.free.pop() {
-            Some(i) => {
-                self.items[i as usize] = v;
-                i
-            }
-            None => {
-                self.items.push(v);
-                if self.items.len() > self.used.len() * 64 {
-                    self.used.push(0);
-                }
-                (self.items.len() - 1) as u32
-            }
-        };
-        self.used[i as usize / 64] |= 1 << (i % 64);
-        i
+        while self.avail == 0 {
+            self.next_word();
+        }
+        let bit = self.avail & self.avail.wrapping_neg();
+        let i = self.word * 64 + self.avail.trailing_zeros() as usize;
+        self.avail ^= bit;
+        self.used[self.word] |= bit;
+        match self.items.get_mut(i) {
+            Some(x) => *x = v,
+            // Places are taken in order, so this one is right behind the last.
+            None => self.items.push(v),
+        }
+        i as u32
+    }
+    #[inline(never)]
+    fn next_word(&mut self) {
+        // Before the first allocation there is no word yet.
+        let next = if self.used.is_empty() { 0 } else { self.word + 1 };
+        self.word = (next..self.used.len()).find(|&w| self.used[w] != !0).unwrap_or(self.used.len());
+        if self.word == self.used.len() {
+            self.used.push(0);
+        }
+        self.avail = !self.used[self.word];
     }
     /// Zaznacza wpis; `true`, gdy zrobił to pierwszy raz w tym przebiegu.
     #[inline]
@@ -101,24 +112,22 @@ impl<T: Entry> Arena<T> {
                 let slot = &mut self.items[i as usize];
                 on_dead(i, slot);
                 *slot = T::dead();
-                self.free.push(i);
             }
         }
-        // Pusty ogon oddajemy, żeby arena mogła się skurczyć.
+        // The empty tail goes back, so that the arena can shrink.
         while let Some(&0) = self.used.last() {
             self.used.pop();
-            self.items.truncate(self.used.len() * 64);
         }
-        let n = self.items.len() as u32;
-        self.free.retain(|&i| i < n);
-        // Najniższe numery pierwsze: żywe dane zbierają się na początku.
-        self.free.sort_unstable_by(|a, b| b.cmp(a));
+        self.items.truncate(self.used.len() * 64);
+        // The search for free places starts again from the beginning.
+        self.word = 0;
+        self.avail = self.used.first().map_or(0, |u| !u);
         if self.items.capacity() > 2 * self.items.len() + 1024 {
             self.items.shrink_to(self.items.len() * 3 / 2);
         }
     }
     pub fn live(&self) -> usize {
-        self.items.len() - self.free.len()
+        self.used.iter().map(|w| w.count_ones() as usize).sum()
     }
     fn iter_used(&self) -> impl Iterator<Item = (u32, &T)> {
         self.items.iter().enumerate().filter(|(i, _)| self.used[i / 64] & 1 << (i % 64) != 0).map(|(i, t)| (i as u32, t))
@@ -767,8 +776,8 @@ impl Heap {
             // Zagęszczamy: usunięte wpisy znikają razem ze swoimi polami.
             let t = &mut self.tables[table];
             let slots = &mut self.objs[o.0].slots;
-            let mut keep = t.props.iter().map(|p| p.0 != PropKey::NONE).collect::<Vec<_>>().into_iter();
-            slots.retain(|_| keep.next().unwrap_or(true));
+            let kept = t.props.iter().zip(slots.iter()).filter(|(p, _)| p.0 != PropKey::NONE);
+            *slots = Slots::Many(kept.map(|(_, &v)| v).collect());
             t.props.retain(|p| p.0 != PropKey::NONE);
             t.reindex();
             s.len = t.props.len() as u32;
@@ -790,11 +799,11 @@ impl Heap {
     #[inline]
     pub fn new_obj(&mut self, proto: ObjId, kind: Kind) -> ObjId {
         let shape = self.root_shape(proto);
-        self.new_obj_shaped(shape, Vec::new(), kind)
+        self.new_obj_shaped(shape, Slots::None, kind)
     }
     #[inline]
-    pub fn new_obj_shaped(&mut self, shape: u32, slots: Vec<Value>, kind: Kind) -> ObjId {
-        self.charge(64 + slots.capacity() * 8 + kind.heap_bytes());
+    pub fn new_obj_shaped(&mut self, shape: u32, slots: Slots, kind: Kind) -> ObjId {
+        self.charge(64 + slots.heap_bytes() + kind.heap_bytes());
         let o = ObjId(self.objs.alloc(Obj { shape, flags: Obj::EXTENSIBLE, slots, kind }));
         self.temp.push(Value::obj(o));
         o
@@ -1126,9 +1135,9 @@ impl Marker {
                 continue;
             }
             let obj = &h.objs[o.0];
-            self.bytes += 64;
+            self.bytes += 64 + obj.slots.heap_bytes();
             self.shape(obj.shape, h);
-            self.values(&obj.slots);
+            obj.slots.iter().for_each(|&v| self.value(v));
             match &obj.kind {
                 Kind::WeakMap(d) => {
                     self.bytes += d.bytes();

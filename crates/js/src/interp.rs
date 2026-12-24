@@ -362,7 +362,7 @@ impl Vm {
                             self.stack[at + 1] = Value::EMPTY;
                         } else {
                             let shape = self.instance_shape(&code, nt)?;
-                            let o = self.heap.new_obj_shaped(shape, Vec::new(), Kind::Ordinary);
+                            let o = self.heap.new_obj_shaped(shape, Slots::None, Kind::Ordinary);
                             self.stack[at + 1] = Value::obj(o);
                             if !fields.is_none() {
                                 let top = std::mem::replace(&mut self.top, base + argc);
@@ -1566,7 +1566,7 @@ impl Vm {
                 self.heap.root_shape(p)
             }
         };
-        let o = self.heap.new_obj_shaped(shape, Vec::new(), Kind::Function(c));
+        let o = self.heap.new_obj_shaped(shape, Slots::None, Kind::Function(c));
         self.heap.objs[o.0].flags |= Obj::LAZY;
         o
     }

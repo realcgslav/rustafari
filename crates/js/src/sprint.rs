@@ -11,7 +11,7 @@ use crate::code::{Cond, Ic, Op, R};
 use crate::heap::{Heap, NONE, StrData, W, WEC};
 use crate::interp::{F_CTOR, Frame, LEX, Realm, Vm, WINDOW, lit};
 use crate::number::to_int32;
-use crate::object::{Kind, Obj, Throw};
+use crate::object::{Kind, Obj, Slots, Throw};
 use crate::value::{PropKey, Value};
 use std::cell::Cell;
 
@@ -204,7 +204,7 @@ impl Vm {
             }
             Op::NewObject { dst } => {
                 let shape = self.realms[self.realm].object_shape;
-                (dst, Value::obj(self.heap.new_obj_shaped(shape, Vec::new(), Kind::Ordinary)))
+                (dst, Value::obj(self.heap.new_obj_shaped(shape, Slots::None, Kind::Ordinary)))
             }
             Op::ObjLit { dst, first, lit } => {
                 let l = &self.cur.code.lits[lit as usize];
@@ -215,7 +215,7 @@ impl Vm {
                     }
                     l.shape.set(s);
                 }
-                let slots = self.stack[from(first)..][..l.keys.len()].to_vec();
+                let slots = Slots::from(&self.stack[from(first)..][..l.keys.len()]);
                 (dst, Value::obj(self.heap.new_obj_shaped(l.shape.get(), slots, Kind::Ordinary)))
             }
             Op::NewArray { dst, first, n } => {

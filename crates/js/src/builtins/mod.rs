@@ -72,7 +72,7 @@ impl Vm {
     pub(crate) fn native(&mut self, name: PropKey, len: u8, f: NativeFn, prefix: u8, ctor: bool) -> ObjId {
         let n = Native { f, name, len, ctor, prefix, realm: self.realm as u16, host: false };
         let shape = self.realms[self.realm].function_shape;
-        let o = self.heap.new_obj_shaped(shape, Vec::new(), Kind::Native(n));
+        let o = self.heap.new_obj_shaped(shape, Slots::None, Kind::Native(n));
         self.heap.objs[o.0].flags |= Obj::LAZY;
         o
     }

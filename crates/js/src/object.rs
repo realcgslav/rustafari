@@ -11,8 +11,72 @@ use std::rc::Rc;
 pub struct Obj {
     pub shape: u32,
     pub flags: u8,
-    pub slots: Vec<Value>,
+    pub slots: Slots,
     pub kind: Kind,
+}
+
+/// Values of the fields. One or two of them, the most common numbers, live in the object itself. That takes no more
+/// room than the vector would, and saves an allocation.
+#[derive(Clone)]
+pub enum Slots {
+    None,
+    One([Value; 1]),
+    Two([Value; 2]),
+    Many(Vec<Value>),
+}
+const _: () = assert!(size_of::<Slots>() == size_of::<Vec<Value>>() && size_of::<Obj>() == 64);
+
+impl Slots {
+    pub fn heap_bytes(&self) -> usize {
+        if let Slots::Many(v) = self { v.capacity() * 8 } else { 0 }
+    }
+    #[inline]
+    pub fn push(&mut self, v: Value) {
+        *self = match self {
+            Slots::Many(x) => return x.push(v),
+            Slots::None => Slots::One([v]),
+            Slots::One([a]) => Slots::Two([*a, v]),
+            Slots::Two([a, b]) => {
+                let mut x = Vec::with_capacity(4);
+                x.extend([*a, *b, v]);
+                Slots::Many(x)
+            }
+        }
+    }
+}
+impl From<&[Value]> for Slots {
+    #[inline]
+    fn from(v: &[Value]) -> Slots {
+        match *v {
+            [] => Slots::None,
+            [a] => Slots::One([a]),
+            [a, b] => Slots::Two([a, b]),
+            _ => Slots::Many(v.to_vec()),
+        }
+    }
+}
+impl std::ops::Deref for Slots {
+    type Target = [Value];
+    #[inline(always)]
+    fn deref(&self) -> &[Value] {
+        match self {
+            Slots::Many(v) => v,
+            Slots::Two(v) => v,
+            Slots::One(v) => v,
+            Slots::None => &[],
+        }
+    }
+}
+impl std::ops::DerefMut for Slots {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [Value] {
+        match self {
+            Slots::Many(v) => v,
+            Slots::Two(v) => v,
+            Slots::One(v) => v,
+            Slots::None => &mut [],
+        }
+    }
 }
 
 impl Obj {
@@ -29,7 +93,7 @@ impl Obj {
 
 impl Entry for Obj {
     fn dead() -> Self {
-        Obj { shape: 0, flags: 0, slots: Vec::new(), kind: Kind::Ordinary }
+        Obj { shape: 0, flags: 0, slots: Slots::None, kind: Kind::Ordinary }
     }
 }
 
