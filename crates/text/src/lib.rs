@@ -84,6 +84,9 @@ struct Range {
     italic: bool,
 }
 
+/// Funkcje fontu, które OpenType włącza zawsze, a `swash` tylko w pismach łączonych. Na nich stoją ikony Material Icons.
+const ALWAYS: [(Tag, u16); 2] = [(tag(b"rlig"), 1), (tag(b"rclt"), 1)];
+
 impl Face {
     /// `range` opisuje krój, a `spec` to, czego chce strona.
     fn open(data: Data, index: usize, spec: &Spec, range: Range, web: bool) -> Option<Face> {
@@ -294,7 +297,7 @@ fn advance_size(size: f32) -> f32 {
     (((size * 100.0).floor() / 100.0 * 64.0).floor() / 64.0).max(1e-3)
 }
 
-fn tag(name: &[u8; 4]) -> Tag {
+const fn tag(name: &[u8; 4]) -> Tag {
     swash::tag_from_bytes(name)
 }
 
@@ -656,7 +659,7 @@ impl Fonts {
             let beside = if aside { face.metrics(spec.size).map_or(0.0, |m| (m.ascent - m.descent) / 2.0) } else { 0.0 };
             let column: &[(Tag, u16)] = if face.upright { &[(tag(b"vert"), 1), (tag(b"kern"), 0)] } else { &[] };
             let done = face.guard(|| {
-                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
+                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(ALWAYS.iter().chain(&face.features).chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
