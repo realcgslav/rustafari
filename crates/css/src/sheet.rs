@@ -383,6 +383,17 @@ impl Sheet {
     }
 
     /// Czy warunki `@media` reguły są spełnione.
+    /// Whether the sheet has only rules, layers and `@keyframes`, and doesn't reach into components.
+    pub fn is_plain(&self) -> bool {
+        let named = [self.places.len(), self.counters.len(), self.properties.len(), self.font_faces.len(), self.feature_values.len(), self.imports.len()];
+        named == [0; 6] && !["::part(", "::slotted(", ":host"].iter().any(|s| self.src.contains(s))
+    }
+
+    /// The names of all `@keyframes`.
+    pub fn motions(&self) -> Vec<&str> {
+        self.keyframes.iter().map(|k| k.0.of(&self.src)).collect()
+    }
+
     pub fn applies(&self, rule: &Rule, viewport: (f32, f32)) -> bool {
         self.holds(rule.condition, viewport)
     }

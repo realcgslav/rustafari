@@ -22,7 +22,7 @@ use std::{
     rc::Rc,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Entry {
     /// Miejsce arkusza w jego zasięgu.
     sheet: u32,
@@ -114,6 +114,23 @@ pub struct Known {
     style: Rc<Style>,
     /// Pseudoelementy bez reguł albo bez treści, czyli takie, których nie widać.
     without: u16,
+    needs: Needs,
+}
+
+/// What a style depends on apart from the rules and the values it inherits.
+#[derive(Clone, Copy, Default)]
+struct Needs {
+    /// The measurements of a font.
+    font: bool,
+    /// The parent's values that aren't inherited on their own: the style says `inherit`.
+    parent: bool,
+}
+
+impl Known {
+    /// Whether the element is animated by any of these `@keyframes`.
+    pub fn runs(&self, names: &[&str]) -> bool {
+        self.style.rare.moves.as_ref().and_then(|m| m.animation_name.as_ref()).is_some_and(|l| l.iter().any(|n| n.as_deref().is_some_and(|n| names.contains(&n))))
+    }
 }
 
 type ShareKey = (Same, Vec<u64>, String, [u32; 2]);
@@ -181,10 +198,9 @@ pub struct Cascade {
     top: Rc<Style>,
     /// Style policzone dla tych samych reguł i tego samego rodzica. Zostają między przeliczeniami, więc element,
     /// którego nic nie dotknęło, dostaje ten sam obiekt.
-    /// Druga wartość mówi, czy styl zależy od wymiarów kroju.
-    shared: FastMap<ShareKey, (Rc<Style>, bool)>,
-    /// Czy liczony właśnie styl pytał o wymiary kroju.
-    measured: Cell<bool>,
+    shared: FastMap<ShareKey, (Rc<Style>, Needs)>,
+    /// What the style being computed has asked for so far.
+    needs: Cell<Needs>,
     /// Czy ostatni styl zależał od samego elementu, a nie tylko od reguł.
     private: Cell<bool>,
     /// Ile stylów może tu leżeć, zanim wyrzucimy te, których nikt już nie używa.
@@ -196,10 +212,21 @@ pub struct Cascade {
     names: Option<Names>,
 }
 
+/// A name in a selector: an identifier, a class, an attribute, a tag or the place among siblings.
+type Word = (u8, Box<str>);
+/// The place decides about the element itself.
+const PLACE: u8 = 4;
+/// The place decides about everything inside the element.
+const PLACE_INSIDE: u8 = 5;
+
 /// Zasięg zmiany klas, identyfikatorów, atrybutów i znaczników wymienionych w selektorach.
 #[derive(Default)]
 struct Names {
-    all: FastMap<(u8, Box<str>), Reach>,
+    all: FastMap<Word, Reach>,
+    /// Selectors in which a name decides about other elements than the one that has it. The sheet is given by its number.
+    beyond: FastMap<Word, Vec<Entry>>,
+    /// Names that changed, with the elements inside which the change matters.
+    changed: Vec<(NodeId, Word)>,
     /// Nazwy wymienione wewnątrz `:has()`.
     within: FastMap<(u8, Box<str>), ()>,
     /// Czy jakieś `:has()` zależy od samego układu drzewa.
@@ -337,7 +364,7 @@ impl Cascade {
             top: Rc::default(),
             keep: 0,
             shared: FastMap::default(),
-            measured: Cell::new(false),
+            needs: Cell::default(),
             private: Cell::new(false),
             known: None,
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
@@ -355,6 +382,34 @@ impl Cascade {
         let known = numbers.and_then(|n| self.scopes[DOCUMENT + 1..].iter().position(|s| s.sheets == n));
         let scope = known.map_or_else(|| self.scope(sheets), |i| DOCUMENT + 1 + i);
         self.shadows.insert(root, scope);
+    }
+
+    /// Takes over what a new sheet of the document didn't change, so that the known styles of elements it doesn't match
+    /// still hold. `false` means that they don't: the sheet brings more than rules or changes the order of layers.
+    pub fn succeed(&mut self, old: Cascade, new: &Rc<Sheet>) -> bool {
+        let ranks = |c: &Cascade| {
+            let s = &c.scopes[DOCUMENT];
+            let kept = s.sheets.iter().zip(&s.layer_rank).filter(|(n, _)| !Rc::ptr_eq(&c.sheets[**n as usize], new));
+            kept.flat_map(|(_, r)| r).copied().collect::<Vec<u32>>()
+        };
+        let mut pairs: Vec<(u32, u32)> = ranks(&old).into_iter().zip(ranks(self)).collect();
+        pairs.sort_unstable();
+        if !new.is_plain() || !pairs.is_sorted_by_key(|p| p.1) {
+            return false;
+        }
+        (self.root, self.top, self.containers, self.motion, self.measure) = (old.root, old.top, old.containers, old.motion, old.measure);
+        if let Some(names) = old.names {
+            self.names();
+            self.names.as_mut().unwrap().anchors.succeed(names.anchors);
+        }
+        true
+    }
+
+    /// Elements that a rule of the document's sheets fits, whatever its pseudo-element and container conditions.
+    pub fn reached(&self, doc: &Document, state: &State) -> Vec<NodeId> {
+        let scope = &self.scopes[DOCUMENT];
+        let fits = |n: NodeId, e: &Entry| self.sheets[scope.sheets[e.sheet as usize] as usize].rules[e.rule as usize].selectors[e.selector as usize].matches(doc, n, state);
+        doc.descendants(NodeId::ROOT).filter(|&n| doc.element_name(n).is_some() && scope.index.values().any(|i| i.candidates(doc, n).any(|e| fits(n, e)))).collect()
     }
 
     fn number(&self, sheet: &Rc<Sheet>) -> Option<u32> {
@@ -437,10 +492,19 @@ impl Cascade {
     fn names(&mut self) -> &Names {
         self.names.get_or_insert_with(|| {
             let mut out = Names::default();
-            for sheet in &self.sheets {
+            for (si, sheet) in self.sheets.iter().enumerate() {
                 out.attr_values |= sheet.source().contains("attr(");
-                for sel in sheet.rules.iter().flat_map(|r| r.selectors.iter()) {
+                let all = sheet.rules.iter().enumerate().flat_map(|(ri, r)| r.selectors.iter().enumerate().map(move |(i, s)| (Entry { sheet: si as u32, rule: ri as u32, selector: i as u32 }, s)));
+                for (entry, sel) in all {
                     out.anchors.note(sel);
+                    let alone = sel.is_alone();
+                    let place = if sel.places_inside() { PLACE_INSIDE } else { PLACE };
+                    let mut beyond = |key: Word| {
+                        let list = out.beyond.entry(key).or_default();
+                        if list.last() != Some(&entry) {
+                            list.push(entry);
+                        }
+                    };
                     sel.mentions(Reach::Descendants, &mut |m, reach| {
                         let key = match m {
                             Mention::Id(n) => (0, n.into()),
@@ -448,6 +512,9 @@ impl Cascade {
                             Mention::Attr(n) => (2, n.to_ascii_lowercase().into()),
                             Mention::Tag(n) => (3, n.to_ascii_lowercase().into()),
                             Mention::Place | Mention::Empty => {
+                                if reach != Reach::Anchor {
+                                    beyond((place, "".into()));
+                                }
                                 out.has_place |= reach == Reach::Anchor;
                                 if m == Mention::Empty && reach != Reach::Anchor {
                                     out.empty = out.empty.max(Some(reach));
@@ -459,6 +526,12 @@ impl Cascade {
                             out.within.insert(key, ());
                             return;
                         }
+                        if reach == Reach::Siblings {
+                            beyond((place, "".into()));
+                        }
+                        if !alone {
+                            beyond(key.clone());
+                        }
                         let r = out.all.entry(key).or_insert(reach);
                         *r = (*r).max(reach);
                     });
@@ -468,14 +541,53 @@ impl Cascade {
         })
     }
 
+    /// The children of `n` changed, so the ones that remain may have a different place.
+    pub fn moved(&mut self, n: NodeId) {
+        self.names();
+        self.names.as_mut().unwrap().changed.extend([(n, (PLACE, "".into())), (n, (PLACE_INSIDE, "".into()))]);
+    }
+
+    /// Elements that rules may fit differently after the changes noted so far, apart from the changed elements themselves.
+    pub fn settle(&mut self, doc: &Document) -> Vec<NodeId> {
+        let Some(names) = self.names.as_mut().filter(|n| !n.changed.is_empty()) else { return vec![] };
+        let changed: HashSet<(NodeId, Word)> = std::mem::take(&mut names.changed).into_iter().collect();
+        let names = &*names;
+        let sel = |e: &Entry| &self.sheets[e.sheet as usize].rules[e.rule as usize].selectors[e.selector as usize];
+        let mut out = Vec::new();
+        let mut test = |only_children: bool| {
+            let (roots, keys): (HashSet<NodeId>, HashSet<&Word>) = changed.iter().filter(|c| (c.1.0 == PLACE) == only_children).map(|c| (c.0, &c.1)).unzip();
+            let mut index = Index::default();
+            for e in keys.into_iter().filter_map(|k| names.beyond.get(k)).flatten() {
+                index.add(sel(e), *e);
+            }
+            let fits = |n: &NodeId| doc.element_name(*n).is_some() && index.candidates(doc, *n).any(|e| sel(e).may_end_at(doc, *n));
+            if only_children {
+                out.extend(roots.iter().flat_map(|&n| doc.children(n)).filter(fits));
+            } else {
+                let tops = roots.iter().filter(|&&n| !doc.flat_ancestors(n).any(|p| roots.contains(&p)));
+                out.extend(tops.flat_map(|&n| doc.all_descendants(n)).filter(fits));
+            }
+        };
+        test(true);
+        test(false);
+        out
+    }
+
     /// Jak daleko od elementu sięga zmiana atrybutu z `old` na `new`. `None`, gdy żaden selektor jej nie widzi.
     /// Druga wartość mówi, czy zmiana dotyczy wnętrza jakiegoś `:has()`; wtedy rozstrzygnie [`Cascade::anchors`].
-    pub fn attr_reach(&mut self, name: &str, old: Option<&str>, new: Option<&str>) -> (Option<Reach>, bool) {
-        let names = self.names();
-        let mut out = (names.attr_values.then_some(Reach::Descendants), false);
-        let mut see = |kind: u8, n: &str| {
-            let key = (kind, Box::from(n));
-            out = (out.0.max(names.all.get(&key).copied()), out.1 || names.within.contains_key(&key));
+    /// [`Cascade::settle`] tells which elements inside `n`, or inside its parent for `Reach::Siblings`, it concerns.
+    pub fn attr_reach(&mut self, doc: &Document, n: NodeId, name: &str, old: Option<&str>) -> (Option<Reach>, bool) {
+        let new = doc.attr(n, name);
+        self.names();
+        let names = self.names.as_mut().unwrap();
+        let mut out = (names.attr_values.then_some(Reach::Own), false);
+        let mut see = |kind: u8, v: &str| {
+            let key = (kind, Box::from(v));
+            let reach = names.all.get(&key).copied();
+            out = (out.0.max(reach), out.1 || names.within.contains_key(&key));
+            if names.beyond.contains_key(&key) {
+                names.changed.push((if reach == Some(Reach::Siblings) { doc.parent(n).unwrap_or(n) } else { n }, key));
+            }
         };
         see(2, name);
         match name {
@@ -558,7 +670,8 @@ impl Cascade {
     /// Wymiary fontów się zmieniły, a zależą od nich jednostki w rodzaju `ch`.
     pub fn fonts_changed(&mut self) {
         // Potomkom wystarczy nowy styl rodzica, bo jest częścią ich klucza.
-        self.shared.retain(|_, s| !s.1);
+        self.shared.retain(|_, s| !s.1.font);
+        self.known.iter_mut().for_each(|k| k.retain(|_, k| !k.needs.font));
     }
 
     /// Filtr przodków elementu. Przy przejściu w głąb drzewa kosztuje jeden krok.
@@ -711,6 +824,10 @@ impl Cascade {
         let parent = parent.unwrap_or(&self.root).clone();
         let still = |c: &Cascade, s: &Rc<Style>| c.motion.as_ref().is_none_or(|m| m.borrow_mut().rests(&(n, None), s));
         let bit = pseudo.map_or(0, |p| 1 << p as u8);
+        // A parent with a new style often passes on the same values, and a flexible box always has a style of its own.
+        if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| pseudo.is_none() && !Rc::ptr_eq(&k.parent, &parent) && !k.needs.parent && k.parent.passes_same(&parent)) {
+            k.parent = parent.clone();
+        }
         match self.known.as_ref().and_then(|k| k.get(&n)) {
             Some(k) if pseudo.is_none() && Rc::ptr_eq(&k.parent, &parent) && still(self, &k.style) => return Some(k.style.clone()),
             // Układ podaje tu styl dopasowany do rodzaju pudełka. Regułom wystarczą te same zmienne.
@@ -732,20 +849,20 @@ impl Cascade {
         let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
         let size = self.container_size(doc, n, pseudo);
         let key: ShareKey = (Same(parent.clone()), rules, own, [size.0.to_bits(), size.1.to_bits()]);
-        let known = self.shared.get(&key).filter(|_| !self.plain).map(|s| s.0.clone());
+        let known = self.shared.get(&key).filter(|_| !self.plain).cloned();
         let mut one = One { cascade: self, doc, n, pseudo, parent, state, matched, hints, inline, size };
-        let style = known.unwrap_or_else(|| {
-            one.cascade.measured.set(false);
+        let (style, needs) = known.unwrap_or_else(|| {
+            one.cascade.needs.set(Needs::default());
             one.cascade.private.set(false);
             let style = Rc::new(one.resolve(""));
+            let needs = one.cascade.needs.get();
             if !one.cascade.plain && !one.cascade.private.get() {
-                let measured = one.cascade.measured.get();
-                one.cascade.shared.insert(key, (style.clone(), measured));
+                one.cascade.shared.insert(key, (style.clone(), needs));
             }
-            style
+            (style, needs)
         });
         if pseudo.is_none() {
-            one.cascade.known.iter_mut().for_each(|k| drop(k.insert(n, Known { parent: one.parent.clone(), style: style.clone(), without: 0 })));
+            one.cascade.known.iter_mut().for_each(|k| drop(k.insert(n, Known { parent: one.parent.clone(), style: style.clone(), without: 0, needs })));
         } else if matches!(pseudo, Some(Pseudo::Before | Pseudo::After)) && style.rare.moves.is_none() && style.content.as_deref().is_none_or(|c| *c == [Content::None]) {
             one.cascade.lacks(n, &one.parent, bit);
         }
@@ -928,9 +1045,12 @@ impl Cascade {
                 if let (Some(measure), None) = (&self.measure, cx.units.font)
                     && value.as_deref().is_some_and(FontUnits::needed)
                 {
-                    self.measured.set(true);
+                    self.needs.set(Needs { font: true, ..self.needs.get() });
                     cx.units.font = Some(measure(if step <= Step::Font { parent } else { &s }));
                     cx.units.root_font = Some(measure(&self.top));
+                }
+                if value.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("inherit")) && !style::inherits(name) {
+                    self.needs.set(Needs { parent: true, ..self.needs.get() });
                 }
                 let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
                 let end = match value.as_deref().unwrap_or_default().trim() {

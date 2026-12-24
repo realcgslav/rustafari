@@ -96,7 +96,10 @@ pub struct Page {
     /// Style elementów z poprzedniego przeliczenia. Tylko na stronach ze skryptami, bo inne rzadko się zmieniają.
     known: FastMap<NodeId, Known>,
     /// Czy trzeba przeliczyć układ.
+    /// The whole page has to be styled and laid out again.
     dirty: bool,
+    /// The whole page has to be laid out again, but the known styles still hold.
+    reflow: bool,
     /// Czy wystarczy odświeżyć listę malowania.
     repaint: bool,
     /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
@@ -107,6 +110,10 @@ pub struct Page {
     font_version: u32,
     pub(crate) restyle: Vec<NodeId>,
     pub(crate) stale: Vec<NodeId>,
+    /// Like `restyle` and `stale`, but the styles inside are known, except for those already removed from `known`.
+    soft: (Vec<NodeId>, Vec<NodeId>),
+    /// Elements whose insides have to be styled again.
+    forget: Vec<NodeId>,
     pub(crate) state: State,
     /// Rozmiar okna strony w pikselach CSS.
     pub(crate) size: (f32, f32),
@@ -211,7 +218,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -293,7 +300,7 @@ impl Page {
         }
         let base = self.base().clone();
         let mut old = std::mem::take(&mut self.slots);
-        let before: Vec<u32> = old.iter().map(|s| s.id).collect();
+        let before: Vec<u32> = old.iter().filter(|s| s.sheet.is_some()).map(|s| s.id).collect();
         let mut fresh = Vec::new();
         for f in found {
             let (keep, rest) = old.into_iter().partition(|s| s.owner == f.owner && s.scope == f.scope);
@@ -304,7 +311,8 @@ impl Page {
                 self.slots.extend::<Vec<Slot>>(keep);
             }
         }
-        if !before.iter().copied().eq(self.slots.iter().map(|s| s.id)) {
+        // A new sheet counts only once it is there.
+        if !before.into_iter().eq(self.slots.iter().filter(|s| s.sheet.is_some()).map(|s| s.id)) {
             (self.cascade, self.dirty) = (None, true);
         }
         for (id, source) in fresh {
@@ -349,10 +357,34 @@ impl Page {
             }
         }
         if let Some(s) = self.slots.iter_mut().find(|s| s.id == slot) {
-            s.sheet = Some(sheet);
+            s.sheet = Some(sheet.clone());
         }
-        self.cascade = None;
-        self.dirty = true;
+        self.forget_changed();
+        let old = self.cascade.take();
+        if let Some(old) = old
+            && self.view.is_some()
+            && !self.dirty
+            && scope == NodeId::ROOT
+            && let Some(rules) = Some(self.cascade(self.size)).and_then(|mut c| c.succeed(old, &sheet).then_some(c))
+        {
+            // Scripts keep adding sheets. Only the elements that such a sheet matches have to change.
+            self.cascade = Some(rules);
+            let motions = sheet.motions();
+            let mut changed: Vec<NodeId> = self.known.iter().filter(|(_, k)| k.runs(&motions)).map(|(&n, _)| n).collect();
+            changed.extend(Cascade::new(vec![sheet.clone()], self.size, self.doc.quirks).reached(&self.doc, &self.state));
+            changed.into_iter().for_each(|n| self.redo(n));
+        } else {
+            self.dirty = true;
+        }
+    }
+
+    /// All the sheets of the page.
+    fn cascade(&self, viewport: (f32, f32)) -> Cascade {
+        let sheets = |scope: NodeId| self.slots.iter().filter(|s| s.scope == scope).filter_map(|s| s.sheet.clone()).collect();
+        let mut c = Cascade::new(sheets(NodeId::ROOT), viewport, self.doc.quirks);
+        let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
+        shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
+        c
     }
 
     fn push(&self, loader: &Loader, job: Job) {
@@ -472,7 +504,7 @@ impl Page {
         }
         if let Done::FontsLate = e.done {
             let late = self.fonts.as_ref().is_some_and(|f| f.waiting());
-            self.dirty |= late;
+            self.reflow |= late;
             return late;
         }
         if let Done::Decoded(p) = &e.done {
@@ -507,7 +539,7 @@ impl Page {
             Done::Font { url, data } => {
                 if let Some(f) = &self.fonts {
                     f.loaded(&url, data);
-                    self.dirty = true;
+                    self.reflow = true;
                     self.note(rf_script::Note::Fonts);
                 }
             }
@@ -520,8 +552,14 @@ impl Page {
         if let Some(p) = &picture {
             // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
             let real = p.natural().ratio.unwrap_or(f32::NAN);
-            for (&n, _) in self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| !((*a / real - 1.0).abs() <= 0.02)) {
-                if n == NodeId::ROOT { self.dirty = true } else { self.stale.push(n) }
+            let wrong = self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| !((*a / real - 1.0).abs() <= 0.02));
+            for n in wrong.map(|(&n, _)| n).collect::<Vec<_>>() {
+                if n == NodeId::ROOT {
+                    self.drawings.clear();
+                    self.reflow = true;
+                } else {
+                    self.refill(n);
+                }
             }
             (self.repaint, self.arrived) = (true, true);
         }
@@ -580,8 +618,14 @@ impl Page {
         if before != after {
             let gone = before.iter().filter(|h| !after.contains(h));
             let new = after.iter().filter(|h| !before.contains(h));
-            self.restyle.extend(gone.chain(new).map(|h| h.1));
+            gone.chain(new).for_each(|h| self.redo(h.1));
         }
+    }
+
+    /// The style of `n` alone has to be computed again. What others inherit from it follows by itself.
+    fn redo(&mut self, n: NodeId) {
+        self.known.remove(&n);
+        self.soft.0.push(n);
     }
 
     /// Czy przed malowaniem trzeba coś przeliczyć, tu albo w widocznej ramce.
@@ -591,7 +635,7 @@ impl Page {
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
     fn behind(&self) -> bool {
-        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
+        self.dirty || self.reflow || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
     }
 
     /// Przelicza stronę i ramki, które widać.
@@ -611,7 +655,8 @@ impl Page {
             }
             (self.size, self.cascade, self.dirty) = (viewport, None, true);
         }
-        self.restyle.extend(self.motion.borrow_mut().take_touched().into_iter().filter(|&n| n != NodeId::ROOT));
+        let touched = self.motion.borrow_mut().take_touched();
+        touched.into_iter().filter(|&n| n != NodeId::ROOT).for_each(|n| self.redo(n));
         self.prepare();
         let marks = self.reveal.is_some() || self.behind();
         if self.behind() {
@@ -674,38 +719,40 @@ impl Page {
             let picture = rf_svg::image(&source, fragment, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
             self.arrived(url, picture);
         }
+        self.stale.append(&mut self.soft.1);
         let own = self.own(fonts);
         if self.dirty {
             own.set_faces(fonts::faces(self.slots.iter().filter_map(|s| s.sheet.as_deref()), viewport));
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();
-        let old = self.view.take().filter(|_| !self.dirty);
+        let old = self.view.take().filter(|_| !self.dirty && !self.reflow);
         let whole = old.is_none();
-        self.motion.borrow_mut().begin(whole);
+        let measures = self.font_version != own.version();
+        self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut known = std::mem::take(&mut self.known);
-        if self.dirty || self.cascade.is_none() || self.font_version != own.version() {
-            known.clear();
+        if self.dirty || measures {
             drawings.clear();
+        }
+        if self.dirty || self.cascade.is_none() {
+            known.clear();
         } else {
-            within(&self.doc, self.restyle.iter().chain(&self.stale).copied().collect(), |n| drop(known.remove(&n)));
+            within(&self.doc, std::mem::take(&mut self.forget), |n| drop(known.remove(&n)));
         }
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
-            let sheets = |scope: NodeId| self.slots.iter().filter(|s| s.scope == scope).filter_map(|s| s.sheet.clone()).collect();
-            let mut c = Cascade::new(sheets(NodeId::ROOT), viewport, self.doc.quirks);
-            let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
-            shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
+            let mut c = self.cascade(viewport);
             c.containers = std::mem::take(&mut self.containers);
             c.motion = Some(self.motion.clone());
             let fonts = own.clone();
             c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
             c
         });
-        if std::mem::replace(&mut self.font_version, own.version()) != own.version() {
+        cascade.known = self.live.is_some().then_some(known);
+        self.font_version = own.version();
+        if measures {
             cascade.fonts_changed();
         }
-        cascade.known = self.live.is_some().then_some(known);
         let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;
         let image = |src: &str| -> Option<Picture> {
@@ -850,9 +897,10 @@ impl Page {
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;
-        (self.dirty, self.repaint) = (false, false);
+        (self.dirty, self.reflow, self.repaint) = (false, false, false);
         self.restyle.clear();
         self.stale.clear();
+        self.forget.clear();
         for (key, u) in wanted.into_inner() {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
@@ -890,7 +938,7 @@ impl Page {
                 }
                 None => {
                     fonts.loaded(&key, None);
-                    self.dirty = true;
+                    self.reflow = true;
                 }
             }
         }

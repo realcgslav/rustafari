@@ -607,7 +607,7 @@ macro_rules! properties {
             /// Czy dzieci dziedziczą po obu to samo.
             #[allow(unused_variables)]
             fn same_inherited(&self, o: &$style) -> bool {
-                true $(&& self.$if == o.$if)*
+                true $(&& self.$if == o.$if)* $(&& { let (a, b): ($et, $et) = ($pass(&self.$ef), $pass(&o.$ef)); a == b })*
             }
         }
     };

@@ -424,9 +424,30 @@ impl Page {
         }
     }
 
+    /// The content of `n` changed, though not the styles inside it.
+    pub(super) fn refill(&mut self, n: NodeId) {
+        let n = self.doc.host(n).unwrap_or(n);
+        self.known.remove(&n);
+        self.soft.1.push(n);
+    }
+
+    /// Forgets the styles that could be different after what scripts changed so far.
+    pub(super) fn forget_changed(&mut self) {
+        if let Some(c) = &mut self.cascade {
+            c.settle(&self.doc).iter().for_each(|n| drop(self.known.remove(n)));
+        }
+    }
+
+    /// Puts all the elements to compute again together, once it is clear which of them have to be forgotten with their insides.
+    fn gather(&mut self) {
+        self.forget.extend(self.restyle.iter().chain(&self.stale));
+        self.restyle.append(&mut self.soft.0);
+        self.stale.append(&mut self.soft.1);
+    }
+
     /// Porządkuje zmiany ze skryptów, zanim ruszy układ.
     pub(super) fn prepare(&mut self) {
-        let Some(l) = &mut self.live else { return };
+        let Some(l) = &mut self.live else { return self.gather() };
         let near = std::mem::take(&mut l.near);
         if std::mem::take(&mut l.sheets) {
             let loader = l.loader.clone();
@@ -445,6 +466,8 @@ impl Page {
                 }
             }
         }
+        self.forget_changed();
+        self.gather();
         let ready = !self.dirty && self.view.is_some();
         let (restyle, stale) = (std::mem::take(&mut self.restyle), std::mem::take(&mut self.stale));
         if !ready {
@@ -465,9 +488,7 @@ impl Page {
         self.stale = stale.iter().copied().filter(|&n| !within(n, &stale)).collect();
         self.restyle = restyle.iter().copied().filter(|&n| !stale.contains(&n) && !within(n, &stale) && !within(n, &restyle)).collect();
         if self.stale.len() + self.restyle.len() > SCATTERED {
-            self.dirty = true;
-            self.stale.clear();
-            self.restyle.clear();
+            self.reflow = true;
         }
     }
 
@@ -500,7 +521,7 @@ impl Page {
         let Some(l) = &mut self.live else { return };
         let mut m = self.motion.borrow_mut();
         l.asked.1.drain().for_each(|(n, s)| m.remember(n, &s, true));
-        for b in self.view.iter().filter(|_| self.dirty).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
+        for b in self.view.iter().filter(|_| self.dirty || self.reflow).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
             b.node.into_iter().for_each(|n| m.remember(n, &b.style, false));
         }
     }
@@ -764,21 +785,27 @@ impl Page {
             return;
         };
         let doc = &self.doc;
-        let (reach, has) = cascade.attr_reach(name, old, doc.attr(n, name));
+        let (reach, has) = cascade.attr_reach(doc, n, name, old);
         if let Some(l) = self.live.as_mut().filter(|_| has) {
             l.near.extend(doc.ancestors(n));
         }
         match reach {
             None => {}
             Some(Reach::Document) => self.dirty = true,
-            Some(Reach::Siblings) => self.restyle.push(doc.parent(n).unwrap_or(n)),
-            Some(_) => self.restyle.push(n),
+            Some(r) => {
+                self.known.remove(&n);
+                self.soft.0.push(doc.parent(n).filter(|&p| r == Reach::Siblings && p != NodeId::ROOT).unwrap_or(n));
+            }
         }
         match name {
             _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
             "width" | "height" if doc.is_html(n, "canvas") => self.stale.push(n),
             "size" if doc.control(n).is_some() => self.stale.push(n),
-            "style" | "dir" | "lang" | "xml:lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
+            "style" | "hidden" => {
+                self.known.remove(&n);
+                self.soft.0.push(n);
+            }
+            "dir" | "lang" | "xml:lang" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
@@ -877,18 +904,22 @@ impl Host for Stage {
         }
         match change {
             Change::Attr { node, name, old } => p.attr_changed(node, name, old),
-            Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
+            // A comment beside the root element, for example one after `</html>`, changes nothing.
+            Change::Child { parent, node } if parent == NodeId::ROOT => p.dirty |= p.doc.element_name(node).is_some(),
             Change::Child { parent, node } if !p.dirty || p.cascade.as_ref().is_some_and(|c| c.watching()) => {
                 let (far, has) = p.cascade.as_mut().map_or((true, false), |c| c.tree_reach(&p.doc, node));
                 if let Some(l) = p.live.as_mut().filter(|_| has) {
                     l.near.extend(std::iter::once(parent).chain(p.doc.ancestors(parent)));
                 }
                 p.dirty |= far;
+                // A moved element had other rules and ancestors in its old place.
+                p.forget.push(node);
                 if !p.dirty {
-                    p.stale.push(p.doc.host(parent).unwrap_or(parent));
+                    p.cascade.iter_mut().for_each(|c| c.moved(parent));
+                    p.refill(parent);
                 }
             }
-            Change::Text(n) => p.stale.extend(p.doc.parent(n).map(|n| p.doc.host(n).unwrap_or(n))),
+            Change::Text(n) => p.doc.parent(n).into_iter().for_each(|n| p.refill(n)),
             Change::Field(n) => p.stale.push(n),
             Change::Child { .. } => {}
             Change::Sheets => {

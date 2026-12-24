@@ -78,6 +78,13 @@ impl Anchors {
         }
     }
 
+    /// Keeps the results known to another cascade, if it watched the same selectors.
+    pub fn succeed(&mut self, old: Anchors) {
+        if self.list.len() == old.list.len() {
+            self.seen = old.seen;
+        }
+    }
+
     pub fn watching(&self) -> bool {
         !self.seen.is_empty()
     }
