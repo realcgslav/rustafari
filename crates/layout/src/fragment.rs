@@ -100,6 +100,8 @@ pub(crate) struct Probe {
     want: f32,
     /// W środku jest wymuszony podział, element na wszystkie kolumny albo osobny układ kolumn.
     special: bool,
+    /// Czy w środku jest element na wszystkie kolumny. Wysokość w pasku obejmuje wtedy także jego.
+    spans: bool,
     /// Ostatnie dobre miejsce podziału w środku, na wypadek gdyby pudełko trafiło do kolumny w całości.
     spot: Option<(Appeal, Spot)>,
     /// Nie da się przeciąć.
@@ -145,6 +147,8 @@ pub(crate) struct Cx {
     pub floats: Vec<(f32, At, At)>,
     /// Ostatnia kolumna przodka, który przycina treść w pionie. Dalej i tak nic nie widać, więc nie ma co tworzyć kolumn.
     pub last: Option<usize>,
+    /// Czy wolno wejść do kolumn, których zwykła treść nie użyła, bo rząd zamknął element na całą szerokość.
+    pub spare: bool,
     /// Początek pudełka, w którym jesteśmy, i jego lewa krawędź.
     pub owner: (At, f32),
 }
@@ -317,7 +321,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (h, style, kind) = (b.h, b.style.clone(), b.kind.clone());
         let r = &style.rare;
-        let mut p = Probe { reach: h, head: 0.0, least: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), spot: None, solid: self.solid(id), before: r.break_before, after: r.break_after };
+        let mut p = Probe { reach: h, head: 0.0, least: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), spans: false, spot: None, solid: self.solid(id), before: r.break_before, after: r.break_after };
         if p.solid {
             (p.head, p.least) = (h, h);
         } else if kind == Kind::Lines {
@@ -374,12 +378,17 @@ impl Layout<'_> {
                     continue;
                 }
                 if self.spanner(c) {
-                    (p.special, last) = (true, Some(Break::Auto));
+                    let own = &self.tree.boxes[c].style.rare;
+                    if last.is_none() {
+                        p.before = join(p.before, own.break_before);
+                    }
+                    (p.special, p.spans, last) = (true, true, Some(own.break_after));
                     continue;
                 }
                 let (q, y) = (self.probe(c), self.tree.boxes[c].y);
                 p.reach = p.reach.max(y + q.reach);
                 p.special |= q.special;
+                p.spans |= q.spans;
                 if self.tree.is_float(c) {
                     continue;
                 }
@@ -406,7 +415,7 @@ impl Layout<'_> {
         }
         p.want = if p.head > 0.0 { p.head } else { h };
         // Pudełko, które ma wysokość, nie zaczyna się na samym dole kolumny.
-        let least = h.min(0.1);
+        let least = if p.spans { 0.0 } else { h.min(0.1) };
         (p.head, p.least) = (p.head.max(least), p.least.max(least));
         self.flows.probes.insert(id, p);
         p
@@ -455,7 +464,8 @@ impl Layout<'_> {
         if at.port + 1 == self.flows.list[f].ports.len() {
             self.grow(f)?;
         }
-        Ok(At { port: at.port + 1, y: self.flows.cx.top })
+        let next = (at.port + 1..).find(|&p| self.flows.cx.spare || !self.flow().ports[p].spare).unwrap();
+        Ok(At { port: next, y: self.flows.cx.top })
     }
 
     /// Miejsce o `d` pikseli dalej, z pominięciem przerw między kolumnami.
@@ -636,7 +646,8 @@ impl Layout<'_> {
         };
         if let Some(cut) = (start.port..done.at.port).rev().find(|&i| self.flow().ports[i].cut.is_some()) {
             // Element na całą szerokość zamknął rząd, więc dalszy ciąg jest już pod nim.
-            end = later(end, At { port: cut + 1, y: 0.0 });
+            let next = (cut + 1..).find(|&p| !self.flow().ports[p].spare).unwrap();
+            end = later(end, At { port: next, y: 0.0 });
         }
         let floats = std::mem::take(&mut self.flows.cx.floats);
         // Dobre miejsca podziału w środku liczą się też dla tego, co stoi dalej, o ile są w tej samej kolumnie.
@@ -708,7 +719,7 @@ impl Layout<'_> {
         let f = self.flow();
         let (first, cx) = (&f.ports[start.port], &self.flows.cx);
         let mut out = Split { lines, ..Split::default() };
-        for i in start.port..=end.port {
+        for i in (start.port..=end.port).filter(|&i| cx.spare || !f.ports[i].spare) {
             let p = &f.ports[i];
             let y0 = if i == start.port { start.y } else { cx.top };
             let y1 = if i == end.port { end.y } else { p.cut.unwrap_or(p.h - cx.bottom) };
@@ -785,6 +796,7 @@ impl Layout<'_> {
             }
             if self.spanner(c) {
                 cur = self.span(c, cur, corner)?;
+                self.flows.cx.best = None;
                 (orig, first, last, margin) = (cy + ch, false, Break::Auto, 0.0);
                 continue;
             }
@@ -883,7 +895,7 @@ impl Layout<'_> {
         }
         let cx = &self.flows.cx;
         let height = |p: usize| self.flow().ports[p].cut.unwrap_or(self.flow().ports[p].h - cx.bottom);
-        height(from.port) - from.y + (from.port + 1..to.port).map(|p| height(p) - cx.top).sum::<f32>() + to.y - cx.top
+        height(from.port) - from.y + (from.port + 1..to.port).filter(|&p| !self.flow().ports[p].spare).map(|p| height(p) - cx.top).sum::<f32>() + to.y - cx.top
     }
 
     /// Miejsce o `d` pikseli dalej albo wcześniej w pudełku, które zaczyna się w `at`. Liczy się tylko wysokość jego części.
@@ -909,7 +921,7 @@ impl Layout<'_> {
         for job in jobs {
             while let Some(i) = self.flows.pending.iter().position(|p| self.holds(&job, p.id)) {
                 let p = self.flows.pending.remove(i);
-                self.flows.cx = Cx { last: job.last, ..Cx::of(job.flow) };
+                self.flows.cx = Cx { last: job.last, spare: true, ..Cx::of(job.flow) };
                 self.settle_one(&job, p)?;
                 // To, co leży w ułożonym elemencie, odnosi się najpierw do niego, a dopiero potem do przodków.
                 let inner = std::mem::take(&mut self.flows.jobs);

@@ -43,6 +43,8 @@ pub(crate) struct Port {
     pub end: f32,
     /// Miejsce, w którym kolumnę urwał element na całą szerokość.
     pub cut: Option<f32>,
+    /// Pusta kolumna za takim miejscem. Mogą do niej trafić tylko elementy pozycjonowane.
+    pub spare: bool,
 }
 
 /// Rząd kolumn: między elementami na całą szerokość albo w jednej kolumnie kontenera wyżej.
@@ -322,6 +324,16 @@ impl Layout<'_> {
                     h = (h + flow.short * (1 + step / 32) as f32).min(limit);
                 }
             }
+            // Podział kontenera w środku bywa wyższy, niż trzeba, bo próby podnoszą rząd skokami.
+            let flow = &self.flows.list[f];
+            let tight = flow.ports.iter().filter(|p| p.row == r).map(|p| p.end).fold(0.0, f32::max);
+            if matches!(flow.trial, Trial::Try(h) if tight > 0.0 && tight < h - EPS && h < flow.rows[r].limit - EPS) {
+                let h = flow.rows[r].h;
+                let again = self.pass(f, mark, Trial::Try(tight))?;
+                let flow = &self.flows.list[f];
+                let fits = !matches!(again, Err(Halt { why: Why::Full, .. })) && !flow.violated && flow.ports.iter().filter(|p| p.row == r && !p.spare).count() <= flow.strip.cols;
+                out = if fits { again } else { self.pass(f, mark, Trial::Try(h))? };
+            }
             let flow = &mut self.flows.list[f];
             flow.decided.push(flow.rows[r].h);
             if let Ok(done) = out {
@@ -410,7 +422,7 @@ impl Layout<'_> {
         flow.rows.push(Row { at, h, limit, left: (cell - limit).max(0.0), wraps: s.wrap || short && h >= limit - EPS });
         let x = corner.0 + if s.rtl { s.whole - s.width } else { 0.0 };
         // W kolumnie bez wysokości treść nie posuwałaby się naprzód.
-        flow.ports.push(Port { x, y: corner.1, h: h.max(1.0), row: r, col: 0, end: 0.0, cut: None });
+        flow.ports.push(Port { x, y: corner.1, h: h.max(1.0), row: r, col: 0, end: 0.0, cut: None, spare: false });
         Ok(())
     }
 
@@ -522,6 +534,13 @@ impl Layout<'_> {
             flow.rows[r].h = 0.0;
             flow.ports[cur.port].h = 0.0;
         }
+        if !empty {
+            for col in port.col + 1..flow.strip.cols {
+                let step = (flow.strip.width + flow.strip.gap) * if flow.strip.rtl { -1.0 } else { 1.0 };
+                let last = *flow.ports.last().unwrap();
+                flow.ports.push(Port { x: last.x + step, col, end: 0.0, cut: None, spare: true, ..last });
+            }
+        }
         let mut used = if empty { 0.0 } else { row.h };
         let m = self.tree.boxes[id].margin;
         let h = self.tree.boxes[id].h;
@@ -577,7 +596,7 @@ impl Layout<'_> {
         }
         let color = r.column_rule_color.resolve(s.color);
         let w = r.column_rule_width;
-        let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row).map(|p| {
+        let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row && (!p[1].spare || p[1].end > 0.0)).map(|p| {
             let left = p[0].x.min(p[1].x) + flow.strip.width + (flow.strip.gap - w) / 2.0;
             let row = &flow.rows[p[0].row];
             // Pod ostatnim rzędem kreski sięgają końca kontenera o ustalonej wysokości.
