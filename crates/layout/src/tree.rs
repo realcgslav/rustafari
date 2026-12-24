@@ -149,6 +149,8 @@ pub struct Box {
     pub(crate) opened: bool,
     /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
     pub merged: bool,
+    /// Obejmuje tabelę i jej podpisy.
+    pub(crate) captioned: bool,
     /// Leży za punktem ucięcia `line-clamp`, więc go nie widać.
     pub clamped: bool,
 }
@@ -181,6 +183,7 @@ impl Box {
             item: false,
             opened: false,
             merged: false,
+            captioned: false,
             clamped: false,
         }
     }
@@ -1016,6 +1019,7 @@ impl Builder<'_> {
         let display = if t.display == Display::InlineTable { Display::InlineBlock } else { Display::FlowRoot };
         let outer = Style {
             position: t.position, float: t.float, clear: t.clear, z_index: t.z_index,
+            align_self: t.align_self, justify_self: t.justify_self, order: t.order, flex_grow: t.flex_grow, flex_shrink: t.flex_shrink, flex_basis: t.flex_basis.clone(),
             top: t.top.clone(), right: t.right.clone(), bottom: t.bottom.clone(), left: t.left.clone(),
             margin_top: t.margin_top.clone(), margin_right: t.margin_right.clone(), margin_bottom: t.margin_bottom.clone(), margin_left: t.margin_left.clone(),
             width: if auto { Size::FitContent } else { t.width.clone() },
@@ -1027,19 +1031,21 @@ impl Builder<'_> {
         let inner = Style {
             display: Display::Table, position: Position::Static, float: Float::None,
             margin_top: zero.clone(), margin_right: zero.clone(), margin_bottom: zero.clone(), margin_left: zero,
-            width: if auto { Size::Auto } else { Size::Len(Len::pct(1.0)) },
+            width: if auto { Size::Auto } else { Size::Stretch },
             ..t
         };
         let table = self.push(node, Rc::new(inner), Kind::Table, rows);
-        let below = self.boxes[captions[0]].style.caption_bottom;
         for &c in &captions {
             // Podpis zawija się do szerokości tabeli, zamiast ją rozpychać.
             self.boxes[c].intrinsic = Some((0.0, 0.0));
             self.boxes[c].style = with_display(&self.boxes[c].style, Display::Block);
         }
-        let mut children = captions;
-        children.insert(if below { 0 } else { children.len() }, table);
-        self.push(node, Rc::new(outer), Kind::Block, children)
+        let (below, mut children): (Vec<Id>, Vec<Id>) = captions.into_iter().partition(|&c| self.boxes[c].style.caption_bottom);
+        children.push(table);
+        children.extend(below);
+        let id = self.push(node, Rc::new(outer), Kind::Block, children);
+        self.boxes[id].captioned = true;
+        id
     }
 
     fn view<T>(&mut self, f: impl FnOnce(&Tree) -> T) -> T {
@@ -1219,10 +1225,40 @@ impl Builder<'_> {
                 if b.kind == Kind::Inline {
                     b.kind = Kind::Lines;
                 }
+                self.unpart(c);
+                if self.boxes[c].captioned {
+                    // Kontener rozciąga i dzieli całe pudełko, a tabela je wypełnia.
+                    let table = self.boxes[c].children.iter().copied().find(|&t| self.boxes[t].kind == Kind::Table);
+                    let inner = &mut self.boxes[table.unwrap_or(c)].style;
+                    Rc::make_mut(inner).width = Size::Stretch;
+                    if self.boxes[c].style.width == Size::FitContent {
+                        Rc::make_mut(&mut self.boxes[c].style).width = Size::Auto;
+                    }
+                }
                 out.push(c);
             }
         }
         out
+    }
+
+    /// Wiersz albo grupa wierszy jako element flex lub grid przestaje być częścią tabeli, a z nią pudełka, które ją uzupełniały.
+    fn unpart(&mut self, id: Id) {
+        if !matches!(self.boxes[id].kind, Kind::Row | Kind::RowGroup) {
+            return;
+        }
+        self.boxes[id].kind = Kind::Block;
+        let kids = std::mem::take(&mut self.boxes[id].children);
+        for &k in &kids {
+            if self.boxes[k].node.is_none() && self.boxes[k].style.content.is_none() {
+                self.unpart(k);
+                if matches!(self.boxes[k].kind, Kind::Cell { .. }) {
+                    self.boxes[k].kind = Kind::Block;
+                }
+                self.boxes[k].style = with_display(&self.boxes[k].style, Display::Block);
+            }
+        }
+        let style = self.boxes[id].style.clone();
+        self.boxes[id].children = self.adopt_stray(&style, kids);
     }
 
     /// Uzupełnia brakujące poziomy tabeli, np. komórkę bez wiersza.

@@ -10,7 +10,7 @@ use crate::{
 };
 use rf_css::{
     Style,
-    style::{Align, Clear, ContainerType, Display, Float, ListStyle, Position, Size, TextAlign},
+    style::{Align, Clear, ContainerType, Display, FlexDirection, FlexWrap, Float, ListStyle, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
 use rf_dom::{Document, FastMap};
@@ -286,10 +286,10 @@ impl Layout<'_> {
         let cell = matches!(kind, Kind::Cell { .. });
         let mut h = forced_h.or_else(|| self.specified_height(id, base_h).filter(|_| !cell || self.cell_turn(id).is_none()));
         let mut grows = false;
-        let ratio = !matches!(kind, Kind::Replaced | Kind::Table) && self.tree.boxes[id].style.aspect_ratio.is_some_and(|r| r.value().is_some());
+        let ratio = !matches!(kind, Kind::Replaced | Kind::Cell { .. } | Kind::Row | Kind::RowGroup) && self.tree.boxes[id].style.aspect_ratio.is_some_and(|r| r.value().is_some());
         if h.is_none() && ratio {
             let s = &self.tree.boxes[id].style;
-            grows = s.min_height == Size::Auto && !s.scrolls();
+            grows = kind != Kind::Table && s.min_height == Size::Auto && !s.scrolls();
             h = self.ratio_height(id, w);
         }
         let mut h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
@@ -301,12 +301,30 @@ impl Layout<'_> {
         }
         let fixed = h.is_some();
         // Pudełko, które tylko grupuje treść, nie jest dla niej punktem odniesienia.
-        let inner_h = if self.see_through(id) && h.is_none() { base_h } else { h.map(|h| (h - extra_v).max(0.0)) };
-        let vague = self.heights.vague.take() == Some(id) && matches!(kind, Kind::Lines | Kind::Block) && !self.is_columns(id);
+        let page = self.old_page(id);
+        // Margines pierwszego dziecka wychodzi z pudełka i też zabiera miejsce w oknie.
+        let around = if page { self.top_strut(id, base_w).0.value() + self.tree.boxes[id].margin.bottom } else { 0.0 };
+        let inner_h = match h {
+            Some(h) => Some((h - extra_v).max(0.0)),
+            None if page => base_h.map(|h| (h - around - extra_v).max(0.0)),
+            None if self.see_through(id) || self.old_through(id) => base_h,
+            None => None,
+        };
+        // Najpierw widać, ile zajmuje sama treść, a dopiero potem dzieli się wysokość z proporcji.
+        let s = &self.tree.boxes[id].style;
+        // Kolumna, która się łamie, potrzebuje do tego wysokości od początku.
+        let folds = s.flex_wrap != FlexWrap::Nowrap && matches!(s.flex_direction, FlexDirection::Column | FlexDirection::ColumnReverse);
+        let split = grows && (kind == Kind::Grid || kind == Kind::Flex && !folds);
+        let inner_h = inner_h.filter(|_| !split);
+        // Siatka bez widocznej treści dzieli na wiersze rozmiar zastępczy.
+        let stub = self.tree.boxes[id].style.rare.contain;
+        let inner_h = inner_h.or_else(|| if stub.size && kind == Kind::Grid { self.tree.boxes[id].style.rare.contain_height.size } else { None });
+        let vague = self.heights.vague.take() == Some(id) && matches!(kind, Kind::Lines | Kind::Block | Kind::Flex) && !self.is_columns(id);
+        self.heights.shared = inner_h.filter(|_| vague && kind == Kind::Flex);
         let inner_h = inner_h.filter(|_| !vague);
         self.tree.boxes[id].w = w;
         if kind == Kind::Replaced {
-            self.tree.boxes[id].h = h.unwrap_or_else(|| self.scaled(id, Some(w), Some(base_w), base_h).1);
+            self.tree.boxes[id].h = if let Some(h) = forced_h { h } else { self.scaled(id, Some(w), Some(base_w), base_h).1 };
             return;
         }
         let isolated = outer.is_none() || self.isolates(id);
@@ -326,6 +344,8 @@ impl Layout<'_> {
         self.flows.room = padding.top + if outer.is_some() && border.top == 0.0 { self.flows.room } else { 0.0 };
         let packed = self.packed;
         self.packed |= packs(&kind);
+        let within = self.heights.cell;
+        self.heights.cell = cell || within && !fixed;
         let content = match kind {
             Kind::Flex => self.layout_flex(id, inner_w, inner_h),
             Kind::Grid => self.layout_grid(id, inner_w, inner_h),
@@ -369,12 +389,29 @@ impl Layout<'_> {
                 if let Some(m) = marker {
                     m.shift = if rtl { origin.0 + inner_w - right } else { left - origin.0 };
                 }
+                let content = match self.captioned(id).zip(forced_h) {
+                    // Podpisy zachowują swoją wysokość, a resztę bierze tabela.
+                    Some((t, h)) if h - extra_v > content + 0.01 => {
+                        let (more, b) = (h - extra_v - content, &self.tree.boxes[t]);
+                        let (y, at) = (b.y, (b.x, b.y));
+                        self.layout_forced(t, inner_w, None, self.tree.boxes[t].w, Some(self.tree.boxes[t].h + more));
+                        let kids = self.tree.boxes[id].children.clone();
+                        for c in kids.into_iter().filter(|&c| c != t) {
+                            let b = &mut self.tree.boxes[c];
+                            b.y += if b.y > y { more } else { 0.0 };
+                        }
+                        (self.tree.boxes[t].x, self.tree.boxes[t].y) = at;
+                        content + more
+                    }
+                    _ => content,
+                };
                 if isolated { content.max(own.bottom()) } else { content }
             }
             _ => 0.0,
         };
         (self.flows.span, self.flows.inside) = above;
         self.packed = packed;
+        self.heights.cell = within;
         self.heights.base = outside;
         if isolated {
             self.clamp = clamp;
@@ -398,10 +435,10 @@ impl Layout<'_> {
         // Tabela zawsze mieści swoje wiersze.
         let mut h = h.map(|h| if kind == Kind::Table || self.turned_table(id) { h.max(auto) } else { h });
         // Wysokość z proporcji nie może być mniejsza niż treść, chyba że autor na to pozwoli.
-        if grows && h.is_some_and(|h| auto > h + 0.01) {
-            let tall = self.clamp_height(id, auto, base_h);
+        if grows && let Some(own) = h {
+            let tall = if auto > own + 0.01 { self.clamp_height(id, auto, base_h) } else { own };
             // We flex i siatce od wysokości zależy położenie elementów.
-            if matches!(kind, Kind::Flex | Kind::Grid) && h.is_some_and(|h| tall > h + 0.01) {
+            if split {
                 return self.layout(id, base_w, base_h, w, Some(tall), None);
             }
             h = Some(tall);
@@ -411,7 +448,11 @@ impl Layout<'_> {
             Some(h) => h,
             None => {
                 let h = self.limit_height(id, auto, base_h, Some(auto));
-                if kind == Kind::Table { h.max(auto) } else { h }
+                match base_h.filter(|_| page) {
+                    Some(b) => h.max(b - around),
+                    None if kind == Kind::Table => h.max(auto),
+                    None => h,
+                }
             }
         };
         // Margines ostatniego dziecka wychodzi z pudełka tylko wtedy, gdy o wysokości zdecydowała treść.
@@ -796,15 +837,16 @@ impl Layout<'_> {
             let isolated = self.isolates(c);
             // Szerokość tych pudełek wynika z treści, a nie z wolnego miejsca.
             let table = matches!(self.tree.boxes[c].kind, Kind::Table | Kind::Turn(Turn { swap: true, .. }));
+            // Marginesy pudełka mogą zachodzić na element pływający, a ono samo nie. Tabelę treść może rozepchnąć ponad podaną szerokość.
+            let beside = isolated && !floats.list.is_empty();
             self.measure_turned(c, height);
             // Szerokość, która nie zależy od wolnego miejsca.
             let fixed = if self.tree.boxes[c].kind == Kind::Replaced {
                 Some(self.replaced_size(c, Some(width), height).0)
             } else {
-                self.specified_width(c, width).or_else(|| self.width_from_ratio(c, height)).map(|w| self.clamp_width(c, w, width))
+                let own = if beside && self.tree.boxes[c].style.width == Size::Stretch { None } else { self.specified_width(c, width) };
+                own.or_else(|| self.width_from_ratio(c, height)).map(|w| self.clamp_width(c, w, width))
             };
-            // Marginesy pudełka mogą zachodzić na element pływający, a ono samo nie. Tabelę treść może rozepchnąć ponad podaną szerokość.
-            let beside = isolated && !floats.list.is_empty();
             let least = if table && beside { self.min_content(c) } else { 0.0 };
             let need = fixed.unwrap_or_else(|| self.clamp_width(c, 0.0, width)).max(least);
             // Ujemny margines to najmniejsza szerokość pudełka z `width: auto`, a miejsce na nią liczy się w samym rodzicu.

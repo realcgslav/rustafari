@@ -103,7 +103,8 @@ impl Len {
 
     pub fn has_percent(&self) -> bool {
         match self {
-            Len::Linear { pct, .. } => *pct != 0.0,
+            // Ujemne zero to `0%`: bez podstawy procentów działa jak `auto`, a nie jak `0px`.
+            Len::Linear { pct, .. } => *pct != 0.0 || pct.is_sign_negative(),
             Len::Calc(_) => true,
         }
     }
@@ -123,14 +124,17 @@ impl Len {
 
     pub fn add(self, o: Len) -> Len {
         match (&self, &o) {
-            (Len::Linear { px: a, pct: b }, Len::Linear { px: c, pct: d }) => Len::Linear { px: a + c, pct: b + d },
+            (Len::Linear { px: a, pct: b }, Len::Linear { px: c, pct: d }) => {
+                let zero = b + d == 0.0 && (self.has_percent() || o.has_percent());
+                Len::Linear { px: a + c, pct: if zero { -0.0 } else { b + d } }
+            }
             _ => Len::Calc(Rc::new(Calc::Sum(self, o))),
         }
     }
 
     pub(crate) fn mul(self, k: f32) -> Len {
         match self {
-            Len::Linear { px, pct } => Len::Linear { px: px * k, pct: pct * k },
+            Len::Linear { px, pct } => Len::Linear { px: px * k, pct: if pct == 0.0 { pct } else { pct * k } },
             l => Len::Calc(Rc::new(Calc::Mul(l, k))),
         }
     }
@@ -388,7 +392,8 @@ impl<'a> Cur<'a> {
         let units = self.clone();
         if let Some(v) = self.accept(|t| match t {
             Token::Number(n) | Token::Real(n) => Some(Math::Num(n)),
-            Token::Percent(p) => Some(Math::Len(Len::pct(p / 100.0))),
+            // Zero procent bez podstawy działa inaczej niż zero pikseli, więc musi być widać, że to procent.
+            Token::Percent(p) => Some(Math::Len(Len::pct(if p == 0.0 { -0.0 } else { p / 100.0 }))),
             Token::Dim(n, u) => units.unit(n, &u).map(|v| Math::Len(Len::px(v))),
             _ => None,
         }) {

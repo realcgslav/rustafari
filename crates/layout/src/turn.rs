@@ -12,7 +12,7 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Align, Display, Float, GridLine, Overflow, Position, Ratio, Size, TextOrientation, VAlign, WritingMode},
+    style::{Align, Display, FlexDirection, FlexWrap, Float, GridLine, Overflow, Position, Ratio, Size, TextOrientation, VAlign, WritingMode},
 };
 use rf_text::Stance;
 use std::{collections::HashMap, rc::Rc};
@@ -146,6 +146,19 @@ pub fn grows_back(s: &Style) -> (bool, bool) {
     Turn::of(m).back_from(s.rtl && !upright)
 }
 
+/// Po której stronie pudełka jego własna treść wystaje poza początek przewijania.
+/// Odwrócone osie elastycznego kontenera odwracają też stronę, w którą można go przewinąć.
+pub fn scrolls_back(s: &Style) -> (bool, bool) {
+    let (x, y) = grows_back(s);
+    let flex = matches!(s.display, Display::Flex | Display::InlineFlex);
+    let main = flex && matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+    let cross = flex && s.flex_wrap == FlexWrap::WrapReverse;
+    let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
+    let (along, across) = if row { (main, cross) } else { (cross, main) };
+    let (flip_x, flip_y) = if s.writing_mode.vertical() { (across, along) } else { (along, across) };
+    (x != flip_x, y != flip_y)
+}
+
 impl Tree {
     /// Jak wiersze pudełka przechodzą na ekran. W piśmie poziomym nic nie zmienia.
     pub fn turn(&self, id: Id) -> Turn {
@@ -239,6 +252,10 @@ fn contents(s: &Style, kind: &Kind) -> Style {
     if s.rare.carry != rf_css::style::Continue::Normal {
         let r = Rc::make_mut(&mut base.rare);
         (r.max_lines, r.carry) = (s.rare.max_lines, s.rare.carry);
+    }
+    if s.rare.contain.size {
+        let r = Rc::make_mut(&mut base.rare);
+        (r.contain.size, r.contain_width, r.contain_height) = (true, s.rare.contain_width, s.rare.contain_height);
     }
     if s.rare.text_trim != base.rare.text_trim {
         Rc::make_mut(&mut base.rare).text_trim = s.rare.text_trim;

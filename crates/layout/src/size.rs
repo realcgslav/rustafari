@@ -9,6 +9,7 @@ use crate::{
     tree::{Edges, Id, Kind, Natural, Widget},
     turn::Turn,
 };
+use rf_dom::Quirks;
 use rf_css::{
     Len,
     style::{ContainerType, Display, Float, Size},
@@ -30,6 +31,10 @@ pub(crate) struct Heights {
     pub known: Option<(Id, f32)>,
     /// Pudełko o wysokości, która nie jest podstawą procentów, bo kontener wziął ją z treści.
     pub vague: Option<Id>,
+    /// Procenty wysokości nie wychodzą poza komórkę, w której leżymy.
+    pub cell: bool,
+    /// Wysokość takiego elementu, który sam jest elastycznym kontenerem i ma ją rozdzielić.
+    pub shared: Option<f32>,
     /// Miejsce na wiersze pudełka z `line-clamp`, które pisze w poprzek otoczenia.
     pub roof: Option<f32>,
     /// Czy coś zapytało o procent wysokości i czy zostało bez odpowiedzi.
@@ -100,6 +105,8 @@ impl Layout<'_> {
 
     /// Zamienia wartość `width` albo `height` (`tall`) na wymiar całego obramowania.
     pub(crate) fn border_size(&self, id: Id, size: &Size, base: Option<f32>, tall: bool) -> Option<f32> {
+        // Rozmiar podany tabeli z podpisem dotyczy jej samej, a nie pudełka, które obejmuje też podpis.
+        let id = if self.tree.boxes[id].item { self.captioned(id).unwrap_or(id) } else { id };
         let extra = if tall { self.extra(id).1 } else { self.extra(id).0 };
         let b = &self.tree.boxes[id];
         if tall && percent(size) {
@@ -116,6 +123,12 @@ impl Layout<'_> {
             _ => return None,
         };
         Some(if b.style.border_box { v.max(extra) } else { v.max(0.0) + extra })
+    }
+
+    /// Tabela w pudełku, które obejmuje też jej podpisy.
+    pub(crate) fn captioned(&self, id: Id) -> Option<Id> {
+        let b = &self.tree.boxes[id];
+        if b.captioned { b.children.iter().copied().find(|&t| self.tree.boxes[t].kind == Kind::Table) } else { None }
     }
 
     fn isolated_margins(&self, id: Id) -> bool {
@@ -204,6 +217,18 @@ impl Layout<'_> {
         matches!(b.kind, Kind::Block | Kind::Lines) && !b.item && (b.opened || b.node.is_none() && b.style.content.is_none())
     }
 
+    /// `<html>` i `<body>` strony bez doctype wypełniają okno, choć ich wysokość wynika z treści.
+    pub(crate) fn old_page(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        self.doc.quirks == Quirks::Full && b.kind == Kind::Block && !self.tree.is_out_of_flow(id) && !self.tree.is_float(id) && (id == self.tree.root || b.node.is_some_and(|n| self.doc.is_html(n, "body")))
+    }
+
+    /// Na stronie bez doctype procenty wysokości omijają bloki, których wysokość wynika z treści.
+    pub(crate) fn old_through(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        self.doc.quirks == Quirks::Full && matches!(b.kind, Kind::Block | Kind::Lines) && !b.item && !self.tree.is_out_of_flow(id) && !self.heights.cell
+    }
+
     /// Podstawa procentów wysokości dla dzieci mierzonego pudełka.
     fn inner_base(&self, id: Id) -> Option<f32> {
         if self.see_through(id) || self.tree.boxes[id].kind == Kind::Inline {
@@ -265,7 +290,7 @@ impl Layout<'_> {
     /// Szerokość ze znanej wysokości i `aspect-ratio`. Obrazy liczy osobno `replaced_size`.
     pub(crate) fn width_from_ratio(&mut self, id: Id, base_h: Option<f32>) -> Option<f32> {
         let b = &self.tree.boxes[id];
-        b.style.aspect_ratio.filter(|_| !matches!(b.kind, Kind::Replaced | Kind::Table))?;
+        b.style.aspect_ratio.filter(|_| !matches!(b.kind, Kind::Replaced | Kind::Table | Kind::Cell { .. }))?;
         let h = self.definite_height(id, base_h)?;
         self.ratio_width_with_content(id, h)
     }
@@ -300,7 +325,7 @@ impl Layout<'_> {
     /// Najmniejsza i największa szerokość obramowania z pominięciem `width`, ale z uwzględnieniem proporcji.
     pub(crate) fn intrinsic(&mut self, id: Id) -> (f32, f32) {
         let b = &self.tree.boxes[id];
-        if b.style.aspect_ratio.is_none() || matches!(b.kind, Kind::Replaced | Kind::Table) {
+        if b.style.aspect_ratio.is_none() || matches!(b.kind, Kind::Replaced | Kind::Table | Kind::Cell { .. }) {
             return self.content_widths(id);
         }
         if let Some(w) = self.width_from_ratio(id, self.heights.base) {
@@ -325,7 +350,8 @@ impl Layout<'_> {
     /// Najmniejsza i największa szerokość obramowania, która wynika z samej treści.
     pub(crate) fn content_widths(&mut self, id: Id) -> (f32, f32) {
         if self.tree.boxes[id].kind == Kind::Replaced {
-            let w = self.scaled(id, None, None, self.heights.base).0;
+            // Obraz, który ma tylko proporcje, bierze miejsce, a sam go nie wymaga.
+            let w = if self.tree.boxes[id].style.width == Size::Auto && self.unsized_image(id) { self.extra(id).0 } else { self.scaled(id, None, None, self.heights.base).0 };
             // Nie do odczytu, tylko dla układu częściowego: widać, że ktoś o to pytał.
             self.tree.boxes[id].intrinsic = Some((w, w));
             return (w, w);
@@ -450,14 +476,23 @@ impl Layout<'_> {
         }
         let limit = |this: &mut Self, z: &Size| match z {
             Size::MinContent => Some(this.intrinsic(id).0),
-            Size::MaxContent => Some(this.intrinsic(id).1),
+            Size::MaxContent | Size::FitContent => Some(this.intrinsic(id).1),
             z => fixed(this, z),
         };
         if let Some(m) = limit(self, &s.max_width) {
             (min, max) = (min.min(m), max.min(m));
         }
-        if let Some(m) = limit(self, &s.min_width) {
+        // Procent w najmniejszej szerokości liczy się tu od zera, a nie znosi jej całej.
+        let floor = match &s.min_width {
+            Size::Len(l) if l.has_percent() => Size::Len(Len::px(l.resolve(0.0))),
+            z => z.clone(),
+        };
+        if let Some(m) = limit(self, &floor) {
             (min, max) = (min.max(m), max.max(m));
+        }
+        if self.tree.boxes[id].kind == Kind::Table && s.table_fixed && percent(&s.width) {
+            // Stałe kolumny zajmą tyle miejsca, ile dostaną.
+            max = 1e6;
         }
         if self.tree.boxes[id].kind == Kind::Table && !(s.table_fixed && s.width != Size::Auto) {
             // Tabela nie da się ścisnąć poniżej treści, choćby miała podaną szerokość.
@@ -521,8 +556,11 @@ impl Layout<'_> {
         let h = self.definite_height(id, base_h);
         let clamp = |this: &Self, h: f32| this.clamp_height(id, h, base_h);
         match (w, h) {
-            (Some(w), Some(h)) => (w, h),
-            (Some(w), None) => (w, clamp(self, self.ratio_height(id, w).unwrap_or(nh))),
+            (Some(w), Some(h)) => (w, self.limit_height(id, h, base_h, self.ratio_height(id, w))),
+            (Some(w), None) => {
+                let tall = self.ratio_height(id, w).unwrap_or(nh);
+                (w, self.limit_height(id, tall, base_h, Some(tall)))
+            }
             (None, Some(h)) => (self.ratio_width(id, h).unwrap_or(nw), h),
             (None, None) => {
                 let Some(_) = self.ratio(id) else { return (nw, clamp(self, nh)) };

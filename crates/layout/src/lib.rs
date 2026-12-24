@@ -28,7 +28,7 @@ pub use contour::{OutlineOf, Outlined};
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
 pub use partial::{Change, Update, relayout, restyle};
 pub use tree::{ACCENT, Box, Edges, Id, Kind, Mark, Marker, Natural, NaturalOf, Rule, Tree, Widget};
-pub use turn::{Turn, grows_back};
+pub use turn::{Turn, grows_back, scrolls_back};
 
 use rf_css::{Cascade, Container, Containers, State, style::ContainerType};
 use rf_dom::Document;

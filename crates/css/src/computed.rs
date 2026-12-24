@@ -38,6 +38,7 @@ impl Color {
 
 fn len(l: &Len) -> String {
     match l {
+        Len::Linear { px: 0.0, pct } if *pct == 0.0 && pct.is_sign_negative() => "0%".into(),
         Len::Linear { px: v, pct: 0.0 } => px(*v),
         Len::Linear { px: 0.0, pct } => number(pct * 100.0) + "%",
         Len::Linear { px: v, pct } => format!("calc({}% {} {})", number(pct * 100.0), if *v < 0.0 { '-' } else { '+' }, px(v.abs())),

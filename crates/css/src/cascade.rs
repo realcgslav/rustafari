@@ -760,7 +760,9 @@ impl Cascade {
             let current = if step <= Step::Font { parent.color } else { s.color };
             let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, ..Units::new(em) };
             let mut cx = Context { units, parent, step: Some(step) };
-            let mine = |i: usize| steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
+            // Skrót `font` podaje też wysokość wiersza, a ta liczy się od ostatecznej wielkości pisma.
+            let again = Some(shorthand).filter(|&i| step == Step::Line && decls.get(i).is_some_and(|d| d.name.eq_ignore_ascii_case("font") && d.value.contains('/')));
+            let mine = |i: usize| again == Some(i) || steps[i] == Some(step) || wide && decls[i].name.eq_ignore_ascii_case("all");
             for (i, d) in decls.iter().enumerate().filter(|(i, _)| mine(*i)) {
                 let lower;
                 let name = if d.name.bytes().any(|b| b.is_ascii_uppercase() || b == b'\\') {

@@ -17,7 +17,7 @@ use rf_css::{
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
     },
 };
-use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Piece, Tree, Turn, Widget, grows_back, spec, symbol_size};
+use rf_layout::{Edges, Emphasized, Frag, Id, Kind, Mark, Piece, Tree, Turn, Widget, grows_back, scrolls_back, spec, symbol_size};
 use rf_text::{Fonts, Run, Spec, Stance};
 use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
@@ -387,7 +387,7 @@ impl<'a> Builder<'a> {
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
         if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page {
             let mut shape = self.shape(id, BgBox::Padding);
-            let (end, back) = ((shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom), grows_back(s));
+            let (end, back) = ((shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom), scrolls_back(s));
             if field {
                 // Tekst pola nie wchodzi na jego boczne dopełnienie, bo tam bywają ikony.
                 (shape.rect.x0, shape.rect.x1) = (shape.rect.x0 + b.padding.left, end.0);

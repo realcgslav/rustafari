@@ -4,7 +4,7 @@ use crate::{
     block::{Layout, auto_margins},
     gaps::{Gap, Gaps, Segment},
     tree::{Id, Kind},
-    turn::under_edge,
+    turn::{Turn, under_edge},
 };
 use std::rc::Rc;
 
@@ -127,9 +127,14 @@ impl Layout<'_> {
         (min, sizes.iter().map(|s| s.1).sum::<f32>() + gaps)
     }
 
-    /// Linia bazowa elementu od górnej krawędzi jego marginesu.
+    /// Linia bazowa elementu od początku jego marginesu w osi poprzecznej.
     fn item_base(&self, id: Id, s: &Style, last: bool) -> f32 {
         let b = &self.tree.boxes[id];
+        if !is_row(s) {
+            // W kolumnie wiersze biegną w poprzek niej, więc umowna linia bazowa leży na boku pudełka.
+            let side = under_edge(s, false, b.w);
+            return if s.rtl { b.margin.right + b.w - side } else { b.margin.left + side };
+        }
         let own = if last { self.last_line(id, false).or(b.baseline) } else { b.baseline };
         b.margin.top + own.unwrap_or_else(|| under_edge(s, true, b.h))
     }
@@ -148,12 +153,17 @@ impl Layout<'_> {
         let extra_v = border.v() + padding.v();
         let gap = |l: &Option<rf_css::Len>, base: Option<f32>| l.as_ref().map_or(0.0, |l| l.resolve(base.unwrap_or(0.0)));
         let (main_gap, cross_gap) = if row { (gap(&s.column_gap, Some(width)), gap(&s.row_gap, height)) } else { (gap(&s.row_gap, height), gap(&s.column_gap, Some(width))) };
-        let main_size = if row { Some(width) } else { height };
+        // Wysokość z podziału w kolumnie wyznacza miejsce, ale procenty dzieci się od niej nie liczą.
+        let tall = height.or(self.heights.shared.take());
+        let main_size = if row { Some(width) } else { tall };
         let outer = self.heights.outer;
 
         let mut items: Vec<Item> = Vec::new();
         for c in self.ordered(id) {
             self.set_edges(c, width);
+            if let Some(t) = self.captioned(c) {
+                self.set_edges(t, width);
+            }
             let item = self.flex_item(c, &s, row, width, height);
             items.push(item);
         }
@@ -200,12 +210,12 @@ impl Layout<'_> {
                     let w = if it.loose { self.loose_width(it.id, it.main, width).unwrap_or(it.cross) } else { it.cross };
                     if it.measured.is_none_or(|h| (h - it.main).abs() > 0.01) || (w - it.cross).abs() > 0.01 {
                         // Podział wysokości wynikającej z treści nie jest dla dzieci elementu ustaloną wysokością.
-                        self.heights.vague = Some(it.id).filter(|&c| height.is_none() && self.specified_height(c, None).is_none() && !(it.grow == 0.0 && it.shrink == 0.0 && self.basis(c, None, true).is_some()));
+                        self.heights.vague = Some(it.id).filter(|&c| height.is_none() && (self.specified_height(c, None).is_none() || self.tree.boxes[c].style.flex_basis != Size::Auto) && !(it.grow == 0.0 && it.shrink == 0.0 && self.basis(c, None, true).is_some()));
                         self.layout_forced(it.id, width, height, w, Some(it.main));
                     }
                     it.cross = w;
                 }
-                if let Some(last) = it.on_baseline().filter(|_| row) {
+                if let Some(last) = it.on_baseline() {
                     let base = self.item_base(it.id, &s, last);
                     let (above, below) = &mut bases[last as usize];
                     (*above, *below) = (above.max(base), below.max(it.cross + it.margin_cross - base));
@@ -217,7 +227,7 @@ impl Layout<'_> {
             line_base.push(bases);
         }
 
-        let definite_cross = if row { height } else { Some(width) };
+        let definite_cross = if row { tall } else { Some(width) };
         let total: f32 = line_cross.iter().sum::<f32>() + cross_gap * lines.len().saturating_sub(1) as f32;
         let cross_size = definite_cross.unwrap_or_else(|| self.clamp_height(id, total + extra_v, outer) - extra_v);
         let backward = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
@@ -270,10 +280,11 @@ impl Layout<'_> {
                         it.cross = w;
                     }
                 }
-                let on_base = it.on_baseline().filter(|_| row).map(|last| {
+                let on_base = it.on_baseline().map(|last| {
                     let ((above, below), base) = (line_base[li][last as usize], self.item_base(it.id, &s, last));
                     // Grupa trzyma się początku osi poprzecznej, a przy `last baseline` jej końca.
-                    if last != wrap_reverse { line_cross[li] - below - base } else { above - base }
+                    // W kolumnie pisma od prawej Chrome i Firefox nie odwracają jej razem z `wrap-reverse`.
+                    if last != (wrap_reverse && !mirror) { line_cross[li] - below - base } else { above - base }
                 });
                 let b = &self.tree.boxes[it.id];
                 let (m_main, m_cross) = if row { (b.margin.left, b.margin.top) } else { (b.margin.top, if mirror { b.margin.right } else { b.margin.left }) };
@@ -306,13 +317,15 @@ impl Layout<'_> {
             places.push((from, from + line_cross[li]));
             cross_at += line_cross[li] + cross_gap + cross_step;
         }
-        let base = |l: &std::ops::Range<usize>, last: bool| {
-            let line = &items[l.clone()];
-            let edge = if last { line.last() } else { line.first() };
+        // O linii bazowej decyduje skrajny na ekranie wiersz: element, który na niej stoi, a gdy go nie ma, skrajny element.
+        let base = |last: bool| {
+            let line = &items[lines[if wrap_reverse != last { lines.len() - 1 } else { 0 }].clone()];
+            let edge = if last != (backward && !row) { line.last() } else { line.first() };
             let it = line.iter().find(|i| row && i.on_baseline() == Some(last)).or(edge)?;
-            Some(self.tree.boxes[it.id].y - self.tree.boxes[it.id].margin.top + self.item_base(it.id, &s, last))
+            let b = &self.tree.boxes[it.id];
+            Some(b.y + if last { self.last_line(it.id, false).or(b.baseline) } else { b.baseline }.unwrap_or_else(|| under_edge(&s, true, b.h)))
         };
-        match base(&lines[0], false).zip(base(&lines[lines.len() - 1], true)) {
+        match base(false).zip(base(true)) {
             Some(v) => self.bases.insert(id, v),
             None => self.bases.remove(&id),
         };
@@ -373,9 +386,15 @@ impl Layout<'_> {
         let [top, right, bottom, left] = auto_margins(&st);
         let auto = if row { [left, right, top, bottom] } else { [top, bottom, left, right] };
         let align = match resolve_align(st.align_self, s.align_items) {
-            // W kolumnie nie ma wspólnej linii bazowej.
-            Align::Baseline if !row => Align::Start,
-            Align::LastBaseline if !row => Align::End,
+            // Własny kierunek pisma elementu, który może biec przeciwnie do kierunku kontenera.
+            a @ (Align::SelfStart | Align::SelfEnd) => {
+                let toward = |s: &Style| if s.rtl { -1.0 } else { 1.0 };
+                let axis = Turn::of(s.writing_mode).point(if row { (0.0, 1.0) } else { (toward(s), 0.0) });
+                let turn = Turn::of(st.writing_mode);
+                let (along, across) = (turn.point((toward(&st), 0.0)), turn.point((0.0, 1.0)));
+                let dot = |v: (f32, f32)| v.0 * axis.0 + v.1 * axis.1;
+                if (dot(along) + dot(across) > 0.0) == (a == Align::SelfStart) { Align::Start } else { Align::End }
+            }
             a => a,
         };
         let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, grow: st.flex_grow.min(1e30), shrink: st.flex_shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false };
@@ -393,11 +412,14 @@ impl Layout<'_> {
                     Size::Len(_) | Size::Stretch => l.specified_width(c, width),
                     _ => None,
                 };
+                // Dopełnienie z procentem bywa mniejsze od tego, z którym zmierzono treść.
+                let (b, p, _) = l.edges(c, 0.0);
+                let less = if matches!(l.tree.boxes[c].kind, Kind::Block | Kind::Lines) { (b.h() + p.h() - l.extra(c).0).max(0.0) } else { 0.0 };
                 let content = |l: &mut Self, z: &Size| match z {
-                    Size::MinContent => l.min_content(c),
+                    Size::MinContent => l.min_content(c) - less,
                     Size::FitContent => l.fit_content(c, room),
-                    _ if l.unsized_image(c) => room,
-                    _ => l.max_content(c),
+                    _ if l.unsized_image(c) => room.min(l.transferred(c, false).1),
+                    _ => l.max_content(c) - less,
                 };
                 item.base = match (l.basis(c, Some(width), false), &st.flex_basis) {
                     (Some(b), _) => b,
@@ -407,7 +429,7 @@ impl Layout<'_> {
                 item.max = l.limit_width(c, f32::MAX, width);
                 item.min = l.limit_width(c, 0.0, width);
                 if st.min_width == Size::Auto && !hidden(st.overflow_x) {
-                    let least = l.min_content(c);
+                    let least = l.min_content(c) - less;
                     item.min = item.min.max(specified.map_or(least, |w| least.min(w)).min(item.max));
                 }
             });
@@ -431,25 +453,40 @@ impl Layout<'_> {
                 _ => None,
             };
             let basis = self.basis(c, height, true).or(specified.filter(|_| st.flex_basis == Size::Auto));
-            let least = st.min_height == Size::Auto && !hidden(st.overflow_y);
+            let table = self.tree.boxes[c].kind == Kind::Table || self.tree.boxes[c].captioned;
+            // Wysokość wynikająca z treści jest też najmniejszą.
+            let content_min = matches!(st.min_height, Size::MinContent | Size::MaxContent | Size::FitContent);
+            let least = table || content_min || st.min_height == Size::Auto && !hidden(st.overflow_y);
             item.max = self.clamp_height(c, f32::MAX, height);
             item.min = self.clamp_height(c, 0.0, height);
             // Wysokość treści jest potrzebna jako podstawa albo jako najmniejszy rozmiar.
             if basis.is_none() || least {
                 let own = self.tree.boxes[c].style.clone();
-                if own.height != Size::Auto {
-                    self.tree.boxes[c].style = Rc::new(Style { height: Size::Auto, ..(*own).clone() });
+                // Granice obejmą dopiero wynik podziału.
+                let default = Style::default();
+                let bounded = own.min_height != default.min_height || own.max_height != default.max_height;
+                if own.height != Size::Auto || replaced && bounded {
+                    let mut free = Style { height: Size::Auto, ..(*own).clone() };
+                    if replaced {
+                        (free.min_height, free.max_height) = (default.min_height, default.max_height);
+                    }
+                    self.tree.boxes[c].style = Rc::new(free);
                 }
                 let missed = self.heights.missed.replace(false);
-                self.layout_forced(c, width, None, item.cross, None);
+                let w = if replaced && item.loose { let w = self.fit_content(c, avail); self.clamp_width(c, w, width) } else { item.cross };
+                self.layout_forced(c, width, None, w, None);
                 item.measured = (!self.heights.missed.get()).then_some(self.tree.boxes[c].h);
                 self.heights.missed.set(missed || self.heights.missed.get());
                 self.tree.boxes[c].style = own;
             }
             let content = self.tree.boxes[c].h;
-            item.base = basis.unwrap_or(content);
-            if least {
-                item.min = item.min.max(specified.map_or(content, |h| content.min(h)).min(item.max));
+            // Podpisy tabeli nie mieszczą się w wymiarze, który jej podano.
+            let captions = self.captioned(c).filter(|_| basis.is_some() && st.flex_basis != Size::Auto).map_or(0.0, |t| content - self.tree.boxes[t].h);
+            item.base = basis.map_or(content, |b| b + captions);
+            if table {
+                item.min = item.min.max(content);
+            } else if least {
+                item.min = item.min.max(specified.filter(|_| !content_min).map_or(content, |h| content.min(h)).min(item.max));
             }
         }
         item.min = item.min.min(item.max);

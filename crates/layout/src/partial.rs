@@ -11,7 +11,7 @@ use rf_css::{
     cascade::blockify,
     style::{Display, Position, Size},
 };
-use rf_dom::{Document, NodeId};
+use rf_dom::{Document, NodeId, Quirks};
 use rf_text::Fonts;
 use std::{collections::HashMap, rc::Rc};
 
@@ -315,6 +315,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
             }
         }
         l.layout_forced(new, around, None, old.w, control.then_some(old.h));
+        if u.doc.quirks == Quirks::Full && l.heights.missed.get() {
+            // Procenty wysokości mogą tam sięgać aż do okna.
+            return false;
+        }
         let b = &mut l.tree.boxes[new];
         // Wiersz ustawia pudełko z `overflow` według jego dolnej krawędzi.
         let loose = b.style.scrolls() && !matches!(kind, Kind::Flex | Kind::Grid);

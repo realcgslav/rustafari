@@ -1313,8 +1313,13 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 Some(())
             }) {}
             let (size, absolute) = font_size(c, cx.parent)?;
-            let lh = if c.delim('/') { line_height(c, size)? } else { LineHeight::Normal };
+            let em = if cx.step == Some(Step::Line) { s.font_size } else { size };
+            let lh = if c.delim('/') { line_height(c, em)? } else { LineHeight::Normal };
             let family = families(c)?;
+            if cx.step == Some(Step::Line) {
+                s.line_height = lh;
+                return Some(());
+            }
             // Reszta ustawień fontu wraca do wartości początkowych.
             let (initial, mut r) = (Rare::default(), (*s.rare).clone());
             expand("font", &mut |n| r.copy(n, &initial));
@@ -1614,7 +1619,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                     }
                     // `flex: 1` zeruje bazę, a `flex: auto` ustawia rozciąganie.
                     let (g, sh) = nums.unwrap_or((1.0, 1.0));
-                    Some((g, sh, basis.unwrap_or(Size::Len(Len::pct(0.0)))))
+                    Some((g, sh, basis.unwrap_or(Size::Len(Len::pct(-0.0)))))
                 }
             })
         }
