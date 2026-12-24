@@ -222,10 +222,10 @@ impl Runtime {
             if moves {
                 enter(vm, |vm| call_export(vm, "motionTick", &[]).map(drop))?;
             }
-            events::notes(vm)?;
             if moves && w.moving.take() {
                 call_export(vm, "motionEvents", &[])?;
             }
+            events::notes(vm)?;
             timers::run_frames(vm, now)?;
             if w.watching.get() && w.exports.borrow().contains_key("layoutTick") {
                 w.look.set(false);
@@ -380,6 +380,14 @@ impl Runtime {
 pub(crate) fn call_export(vm: &mut Vm, name: &str, args: &[Value]) -> R {
     let f = chunks::export(vm, name)?;
     vm.call(f, Value::UNDEFINED, args)
+}
+
+/// Zanim skrypt zapyta o style albo układ, strona dostaje reguły dopisane do arkuszy w tym zadaniu.
+pub(crate) fn save_sheets(vm: &mut Vm) -> R<()> {
+    if world(vm).unsaved.take() {
+        call_export(vm, "saveSheets", &[])?;
+    }
+    Ok(())
 }
 
 /// Funkcja natywna, która nic nie robi.

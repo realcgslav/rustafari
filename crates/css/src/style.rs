@@ -879,13 +879,13 @@ impl Style {
 
     /// Ustawia właściwość na stan pośredni albo `None`, gdy między wartościami nie ma nic pośredniego.
     pub(crate) fn between(&mut self, name: &str, a: &Style, b: &Style, t: f32) -> Option<()> {
-        let k = Mixer { from: a.color, to: b.color, name };
+        let k = Mixer { from: a.color, to: b.color, name, gather: false };
         if RARE.iter().any(|l| l.0 == name) { Rc::make_mut(&mut self.rare).mix(name, &a.rare, &b.rare, t, &k) } else { self.mix(name, a, b, t, &k) }
     }
 
-    /// Nakłada wartość `top` na tę, którą styl już ma.
-    pub(crate) fn add(&mut self, name: &str, top: &Style) -> Option<()> {
-        let k = Mixer { from: top.color, to: self.color, name };
+    /// Nakłada wartość `top` na tę, którą styl już ma. `gather` sumuje listy element po elemencie, zamiast je łączyć.
+    pub(crate) fn add(&mut self, name: &str, top: &Style, gather: bool) -> Option<()> {
+        let k = Mixer { from: top.color, to: self.color, name, gather };
         let under = self.clone();
         if RARE.iter().any(|l| l.0 == name) { Rc::make_mut(&mut self.rare).pile(name, &under.rare, &top.rare, &k) } else { self.pile(name, &under, top, &k) }
     }
@@ -1676,7 +1676,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             }
         }
         "list-style-image" => set!(list_image = image(c)),
-        "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { c.px().filter(|d| *d >= 0.0).map(Some) }),
+        "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { positive_px(c).map(Some) }),
         "perspective-origin" => set!(perspective_origin = position(c)),
         "transform-box" => set!(transform_box = kw!(TransformBox, c)),
         "transform-style" => set!(preserve = c.one_of(&[("flat", false), ("preserve-3d", true)])),
@@ -1869,8 +1869,8 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "orphans" => set!(orphans = whole(c)),
         "widows" => set!(widows = whole(c)),
         "column-count" => set!(column_count = column_count(c)),
-        "column-width" => set!(column_width = auto_or(c, |c| c.px().filter(|w| *w >= 0.0))),
-        "column-height" => set!(column_height = auto_or(c, |c| c.px().filter(|w| *w >= 0.0))),
+        "column-width" => set!(column_width = auto_or(c, positive_px)),
+        "column-height" => set!(column_height = auto_or(c, positive_px)),
         "column-wrap" => set!(column_wrap = c.one_of(&[("auto", None), ("nowrap", Some(false)), ("wrap", Some(true))])),
         "columns" => {
             let (mut width, mut count, mut height) = (None, None, None);
@@ -2050,8 +2050,17 @@ fn commas<'a, T>(c: &mut Cur<'a>, f: impl Fn(&mut Cur<'a>) -> Option<T>) -> Opti
     c.split_commas().into_iter().map(|mut p| f(&mut p).filter(|_| p.done())).collect::<Option<Vec<_>>>().map(list)
 }
 
+/// Długość nieujemna. Liczba poniżej zera jest błędem, a ujemny wynik `calc()` staje się zerem.
 fn positive(c: &mut Cur) -> Option<Len> {
-    c.attempt(|c| c.len().filter(|l| !matches!(l, Len::Linear { px, pct } if *px < 0.0 && *pct <= 0.0 || *px <= 0.0 && *pct < 0.0)))
+    let plain = c.rest().trim_start().starts_with('-');
+    c.attempt(|c| match c.len()? {
+        Len::Linear { px, pct } if px < 0.0 && pct <= 0.0 || px <= 0.0 && pct < 0.0 => (!plain).then_some(Len::ZERO),
+        l => Some(l),
+    })
+}
+
+fn positive_px(c: &mut Cur) -> Option<f32> {
+    c.attempt(|c| if let Len::Linear { px, pct: 0.0 } = positive(c)? { Some(px) } else { None })
 }
 
 fn size(c: &mut Cur) -> Option<Size> {
@@ -2089,7 +2098,7 @@ fn spacing(c: &mut Cur) -> Option<f32> {
 }
 
 fn line_width(c: &mut Cur) -> Option<f32> {
-    let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).or_else(|| c.px().filter(|w| *w >= 0.0))?;
+    let w = c.one_of(&[("thin", 1.0), ("medium", 3.0), ("thick", 5.0)]).or_else(|| positive_px(c))?;
     // Cienkie linie nie znikają: Chrome zaokrągla w dół, ale nie poniżej piksela.
     Some(if w > 0.0 && w < 1.0 { 1.0 } else { w.floor() })
 }

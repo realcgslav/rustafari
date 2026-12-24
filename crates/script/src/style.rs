@@ -191,11 +191,15 @@ fn tidy(name: &str, value: &str) -> String {
     {
         return c.css();
     }
+    // Kolor zapisujemy tak jak przeglądarki, ze spacjami po przecinkach.
+    if name.ends_with("color") && v.starts_with("rgb") && v.contains(',') && !v[4..].contains('(') {
+        return v.split(',').map(str::trim).collect::<Vec<_>>().join(", ");
+    }
     let word = !v.contains(['(', '"', '\'', ' ', ',', '/']);
     if v == "0" && (name == "top" || name == "left" || name == "right" || name == "bottom" || name.contains("width") || name.contains("height") || name.starts_with("margin") || name.starts_with("padding") || name.contains("gap") || name.contains("radius") || name == "font-size") && name != "line-height" {
         return "0px".into();
     }
-    let v = if word && !name.contains("name") && !name.contains("family") && !name.contains("area") && !name.starts_with("grid") { v.to_ascii_lowercase() } else { v.split_ascii_whitespace().collect::<Vec<_>>().join(" ") };
+    let v = if word && name != "animation" && !name.contains("name") && !name.contains("family") && !name.contains("area") && !name.starts_with("grid") { v.to_ascii_lowercase() } else { v.split_ascii_whitespace().collect::<Vec<_>>().join(" ") };
     if v.starts_with('.') { format!("0{v}") } else if v.starts_with("-.") { format!("-0{}", &v[1..]) } else { v }
 }
 
@@ -384,6 +388,7 @@ fn read(vm: &mut Vm, v: Value, name: &str) -> R<(String, bool)> {
         if !w.doc(|d| d.is_connected(n)) {
             return Ok(Default::default());
         }
+        crate::save_sheets(vm)?;
         let s = w.host.borrow_mut().css(n, &pseudo, name);
         return Ok((s.unwrap_or_default(), false));
     }

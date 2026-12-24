@@ -16,6 +16,8 @@ pub(crate) struct Mixer<'a> {
     pub from: Color,
     pub to: Color,
     pub name: &'a str,
+    /// `accumulate`: funkcje tego samego rodzaju sumują się, zamiast stać jedna za drugą.
+    pub gather: bool,
 }
 
 impl Mixer<'_> {
@@ -184,13 +186,27 @@ macro_rules! variants {
 
 variants! {
     LineHeight { Number(a b) Px(a b) }
-    VAlign { Len(a b) }
     BgSize { Size(a b, c d) }
     Radius { Len(a b) }
     EdgeWidth { Times(a b) Len(a b) }
     Track { Size(a b) Fr(a b) FitContent(a b) }
     Part { Track(a b) }
     Thickness { Px(a b) }
+}
+
+impl Mix for VAlign {
+    fn mix(&self, to: &VAlign, t: f32, k: &Mixer) -> Option<VAlign> {
+        // Linia bazowa to przesunięcie o zero.
+        let len = |v: &VAlign| match v {
+            VAlign::Baseline => Some(Len::ZERO),
+            VAlign::Len(l) => Some(l.clone()),
+            _ => None,
+        };
+        if self == to { Some(self.clone()) } else { len(self)?.mix(&len(to)?, t, k).map(VAlign::Len) }
+    }
+    fn pile(&self, under: &VAlign, k: &Mixer) -> Option<VAlign> {
+        if let (VAlign::Len(a), VAlign::Len(b)) = (self, under) { a.pile(b, k).map(VAlign::Len) } else { None }
+    }
 }
 
 impl Mix for Size {
@@ -248,7 +264,9 @@ impl<T: Mix> Mix for Option<T> {
     }
     fn pile(&self, under: &Option<T>, k: &Mixer) -> Option<Option<T>> {
         match (self, under) {
-            (None, _) => Some(under.clone()),
+            (None, None) => Some(None),
+            // `none` nic nie dodaje, ale `auto` i `normal` zastępują wartość.
+            (None, Some(b)) => b.neutral().map(|_| under.clone()),
             (Some(a), None) if a.neutral().is_some() => Some(self.clone()),
             (a, b) => a.as_ref()?.pile(b.as_ref()?, k).map(Some),
         }
@@ -267,8 +285,14 @@ impl<T: Mix> Mix for Rc<[T]> {
     }
 }
 
-fn chain<T: Clone>(a: &[T], b: &[T]) -> Option<Vec<T>> {
-    Some([a, b].concat())
+/// Lista `top` za listą `under`. Przy sumowaniu elementy łączą się parami, o ile każda para jest tego samego rodzaju.
+fn chain<T: Mix>(under: &[T], top: &[T], k: &Mixer) -> Option<Vec<T>> {
+    let pairs = || under.iter().zip(top).map(|(u, t)| t.pile(u, k)).collect::<Option<Vec<T>>>();
+    let Some(mut out) = k.gather.then(pairs).flatten() else { return Some([under, top].concat()) };
+    let n = out.len();
+    out.extend_from_slice(&under[n..]);
+    out.extend_from_slice(&top[n..]);
+    Some(out)
 }
 
 impl Mix for Shadow {
@@ -282,8 +306,13 @@ impl Mix for Shadow {
         let at = |l: &[Shadow], o: &[Shadow], i: usize| l.get(i).cloned().unwrap_or_else(|| none(o[i].inset));
         (0..a.len().max(b.len())).map(|i| at(a, b, i).mix(&at(b, a, i), t, k)).collect()
     }
-    fn join(under: &[Shadow], top: &[Shadow], _: &Mixer) -> Option<Vec<Shadow>> {
-        chain(under, top)
+    fn pile(&self, under: &Shadow, k: &Mixer) -> Option<Shadow> {
+        let sum = |a: f32, b: f32| a + b;
+        (self.inset == under.inset).then_some(())?;
+        Some(Shadow { x: sum(self.x, under.x), y: sum(self.y, under.y), blur: sum(self.blur, under.blur), spread: sum(self.spread, under.spread), color: self.color.pile(&under.color, k)?, inset: self.inset })
+    }
+    fn join(under: &[Shadow], top: &[Shadow], k: &Mixer) -> Option<Vec<Shadow>> {
+        chain(under, top, k)
     }
 }
 
@@ -312,8 +341,21 @@ impl Mix for Filter {
         let at = |l: &[Filter], o: &[Filter], i: usize| l.get(i).cloned().unwrap_or_else(|| still(&o[i]));
         (0..a.len().max(b.len())).map(|i| at(a, b, i).mix(&at(b, a, i), t, k)).collect()
     }
-    fn join(under: &[Filter], top: &[Filter], _: &Mixer) -> Option<Vec<Filter>> {
-        chain(under, top)
+    fn pile(&self, under: &Filter, k: &Mixer) -> Option<Filter> {
+        Some(match (self, under) {
+            (Filter::Tint(a, v), Filter::Tint(b, w)) if a == b => Filter::Tint(*a, match a {
+                Tint::HueRotate => v + w,
+                Tint::Brightness | Tint::Contrast | Tint::Saturate => (v + w - 1.0).max(0.0),
+                Tint::Opacity => (v + w - 1.0).clamp(0.0, 1.0),
+                _ => (v + w).clamp(0.0, 1.0),
+            }),
+            (Filter::Blur(a), Filter::Blur(b)) => Filter::Blur(a + b),
+            (Filter::Shadow(a), Filter::Shadow(b)) => Filter::Shadow(a.pile(b, k)?),
+            _ => return None,
+        })
+    }
+    fn join(under: &[Filter], top: &[Filter], k: &Mixer) -> Option<Vec<Filter>> {
+        chain(under, top, k)
     }
 }
 
@@ -327,13 +369,14 @@ impl Mix for Transform {
     fn lists(a: &[Transform], b: &[Transform], t: f32, _: &Mixer) -> Option<Vec<Transform>> {
         Some(space::lists(a, b, t))
     }
-    fn join(under: &[Transform], top: &[Transform], _: &Mixer) -> Option<Vec<Transform>> {
-        chain(under, top)
+    fn join(under: &[Transform], top: &[Transform], k: &Mixer) -> Option<Vec<Transform>> {
+        chain(under, top, k)
     }
-    fn pile(&self, under: &Transform, _: &Mixer) -> Option<Transform> {
+    fn pile(&self, under: &Transform, k: &Mixer) -> Option<Transform> {
         Some(match (under, self) {
             (Transform::Translate(a, b, c), Transform::Translate(x, y, z)) => Transform::Translate(a.clone().add(x.clone()), b.clone().add(y.clone()), c + z),
-            (Transform::Scale(a), Transform::Scale(b)) => Transform::Scale(std::array::from_fn(|i| a[i] * b[i])),
+            (Transform::Scale(a), Transform::Scale(b)) => Transform::Scale(std::array::from_fn(|i| if k.gather { a[i] + b[i] - 1.0 } else { a[i] * b[i] })),
+            (Transform::Skew(a, b), Transform::Skew(x, y)) if k.gather => Transform::Skew(a + x, b + y),
             (Transform::Rotate(a, p), Transform::Rotate(b, q)) if a == b => Transform::Rotate(*a, p + q),
             _ => return None,
         })

@@ -529,12 +529,18 @@ impl Page {
             }
         }
         let mut style: Option<Rc<Style>> = None;
+        // W ukrytej części strony nic się nie rusza.
+        let motion = cascade.motion.clone();
         for n in path.into_iter().rev() {
+            if style.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) {
+                cascade.motion = None;
+            }
             let known = l.asked.1.get(&n).cloned();
             let s = known.unwrap_or_else(|| cascade.style(&self.doc, n, style.as_ref(), &self.state));
             l.asked.1.insert(n, s.clone());
             style = Some(s);
         }
+        cascade.motion = motion;
         style
     }
 
@@ -705,6 +711,16 @@ impl Host for Stage {
 
     fn changed(&mut self, change: Change) {
         let p = &mut self.0;
+        if let Change::Child { node, .. } = change
+            && !p.motion.borrow().is_empty()
+            && !p.doc.is_connected(node)
+        {
+            let mut m = p.motion.borrow_mut();
+            for n in std::iter::once(node).chain(p.doc.all_descendants(node)) {
+                m.leave(n);
+                p.live.iter_mut().for_each(|l| drop(l.asked.1.remove(&n)));
+            }
+        }
         // Nowa treść w dokumencie unieważnia reguły dopisane wcześniej do arkusza przez skrypt.
         if let Some(l) = p.live.as_mut().filter(|l| !l.texts.is_empty()) {
             let owner = match &change {
@@ -825,7 +841,11 @@ impl Host for Stage {
             _ => Some(Pseudo::Other),
         };
         if let Some(which) = which {
-            let own = p.cascade.as_mut()?.pseudo(&p.doc, n, which, &style, &p.state);
+            let c = p.cascade.as_mut()?;
+            let motion = c.motion.clone();
+            c.motion = motion.clone().filter(|_| style.display != Display::None);
+            let own = c.pseudo(&p.doc, n, which, &style, &p.state);
+            c.motion = motion;
             style = own.unwrap_or_else(|| Rc::new(Style::anonymous(&style, Display::Inline)));
         } else if let Some(v) = p.used(n, name, &style).filter(|_| !now) {
             return Some(rf_css::px(v));

@@ -353,21 +353,9 @@ impl Motion {
     pub fn finish(&mut self, gone: impl Fn(NodeId) -> bool) {
         self.before = FastMap::default();
         self.entries.values_mut().for_each(|e| e.last = None);
-        let (pass, now) = (self.pass, self.now);
+        let pass = self.pass;
         let lost: Vec<Place> = self.entries.iter().filter(|(p, e)| e.seen != pass && gone(p.0)).map(|(p, _)| *p).collect();
-        for place in lost {
-            let Some(mut e) = self.entries.remove(&place) else { continue };
-            let Some(mut run) = e.run.take() else { continue };
-            run.effects.retain(|f| {
-                self.cancel(place, f, now);
-                matches!(f.kind, Kind::Script)
-            });
-            // Animacja ze skryptu trwa także wtedy, gdy elementu nie widać.
-            if !run.effects.is_empty() {
-                run.at = None;
-                self.entries.insert(place, Entry { seen: pass, run: Some(run), ..Entry::default() });
-            }
-        }
+        lost.into_iter().for_each(|p| self.end(p));
     }
 
     /// Zapomina element, którego już nie ma.
@@ -375,6 +363,32 @@ impl Motion {
         if !self.entries.is_empty() {
             self.entries.retain(|p, _| p.0 != n);
         }
+    }
+
+    /// Element wypadł ze strony. Jego ruch ustaje, nawet jeśli zaraz wróci w inne miejsce.
+    pub fn leave(&mut self, n: NodeId) {
+        self.before.remove(&n);
+        let places: Vec<Place> = self.entries.keys().filter(|p| p.0 == n).copied().collect();
+        for place in places {
+            self.end(place);
+        }
+    }
+
+    /// Kończy ruch elementu, którego nie widać. Animacja ze skryptu trwa dalej.
+    fn end(&mut self, place: Place) {
+        let Some(mut run) = self.entries.remove(&place).and_then(|e| e.run) else { return };
+        run.effects.retain(|f| {
+            self.cancel(place, f, self.now);
+            matches!(f.kind, Kind::Script)
+        });
+        if !run.effects.is_empty() {
+            run.at = None;
+            self.entries.insert(place, Entry { seen: self.pass, run: Some(run), ..Entry::default() });
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     fn tell(&mut self, kind: &'static str, place: Place, f: &Effect, elapsed: f64, at: f64) {
@@ -473,28 +487,33 @@ impl Motion {
         let moves = base.rare.moves.clone();
         let eases = moves.as_ref().is_some_and(|m| m.eases());
         if eases && prev.is_none() && shown(&base) {
-            prev = src.starting();
-        }
-        if let Some(prev) = prev.filter(|p| !Rc::ptr_eq(p, &base)) {
-            self.transitions(doc, place, &prev, &base, parent, &mut run, src);
-        } else if !eases {
-            self.drop_transitions(place, &mut run, |_| false);
+            prev = src.starting().filter(shown);
         }
         let mut fresh = !Rc::ptr_eq(&run.parent, parent) && run.parent != *parent || last.is_none_or(|b| !Rc::ptr_eq(&b, &base) && b != base);
         self.animations(place, &base, &mut run, src, &mut fresh);
+        for f in run.effects.iter_mut().filter(|f| fresh || f.track.is_none()) {
+            f.track = (!matches!(f.kind, Kind::Transition { .. })).then(|| track(f, &base, src));
+        }
+        // Bez ustawień przejść nowe nie ruszą, ale trwające biegną dalej, dopóki nie zmieni się ich cel.
+        let runs = run.effects.iter().any(|f| matches!(f.kind, Kind::Transition { .. }));
+        if let Some(prev) = prev.filter(|p| (eases || runs) && !Rc::ptr_eq(p, &base)) {
+            self.transitions(doc, place, &prev, &base, parent, &mut run, src);
+        }
         run.parent = parent.clone();
         e.base = Some(base.clone());
         let mut out = base.clone();
         if !run.effects.is_empty() {
-            for f in run.effects.iter_mut().filter(|f| fresh || f.track.is_none()) {
-                f.track = (!matches!(f.kind, Kind::Transition { .. })).then(|| track(f, &base, src));
-            }
             let extra = texts(&run.effects, &base, now, src);
             let under = if extra.is_empty() { base.clone() } else { Rc::new(src.with(&extra)) };
             out = sample(&mut run.effects, &under, now);
-            if !shown(&out) {
+            // Element ukryty przez sam ruch, np. animacją `display`, dalej się rusza.
+            if !shown(&out) && !run.effects.iter().any(|f| (f.is("display") || f.drawn_over("display", now)) && !matches!(f.kind, Kind::Script)) {
+                // Ruch elementu, którego nie widać, ustaje, a ten, który miał się teraz zacząć, nie zaszedł wcale.
+                let first = self.first_id;
+                self.events.retain(|v| v.id <= first || v.kind != "transitionrun");
                 let gone: Vec<Effect> = run.effects.extract_if(.., |f| !matches!(f.kind, Kind::Script)).collect();
-                gone.iter().for_each(|f| self.cancel(place, f, now));
+                gone.iter().filter(|f| f.id <= first).for_each(|f| self.cancel(place, f, now));
+                out = sample(&mut run.effects, &under, now);
             }
         }
         (run.shown, run.at) = (out.clone(), Some(now));
@@ -516,9 +535,9 @@ impl Motion {
         let now = self.now;
         // Właściwości z ustawieniami ostatniego pasującego wpisu na liście.
         let mut wanted: Vec<(Rc<str>, usize)> = Vec::new();
-        if let Some(m) = &base.rare.moves {
+        {
             let all: Rc<str> = "all".into();
-            let list = m.transition_property.as_deref().unwrap_or(std::slice::from_ref(&all));
+            let list = base.rare.moves.as_ref().and_then(|m| m.transition_property.as_deref()).unwrap_or(std::slice::from_ref(&all));
             for (i, name) in list.iter().enumerate().filter(|(_, n)| &***n != "none") {
                 let mut put = |n: Rc<str>| {
                     wanted.retain(|w| w.0 != n);
@@ -544,7 +563,9 @@ impl Motion {
                 Some(o) => matches!(&run.effects[o].kind, Kind::Transition { to, .. } if same(&name, to, base)),
                 None => same(&name, prev, base),
             };
-            if kept {
+            // Właściwość, którą rusza animacja, zmienia się pod nią bez przejścia.
+            let covered = || old.is_none() && run.effects.iter().any(|f| f.drawn_over(&name, now));
+            if kept || covered() {
                 continue;
             }
             let from = if old.is_some() {
@@ -556,7 +577,7 @@ impl Motion {
             } else {
                 prev.clone()
             };
-            let (duration, delay, easing, discrete) = base.rare.moves.as_ref().unwrap().transition(i);
+            let (duration, delay, easing, discrete) = base.rare.moves.as_ref().map_or((0.0, 0.0, Easing::EASE, false), |m| m.transition(i));
             let (mut duration, mut delay) = (ms(duration), ms(delay));
             let (mut origin, mut part) = (from.clone(), 1.0);
             if let Some(o) = old {
@@ -596,7 +617,9 @@ impl Motion {
         let has = |f: &Effect| matches!(f.kind, Kind::Css { .. });
         let mut old: Vec<Effect> = run.effects.extract_if(.., |f| has(f)).collect();
         let mut new: Vec<Effect> = Vec::new();
-        let moves = base.rare.moves.as_deref().filter(|m| m.animation_name.is_some() && base.display != Display::None);
+        // Na ukrytym elemencie animacja nie ruszy, ale ta, która sama go pokazuje, biegnie do końca.
+        let hidden = base.display == Display::None;
+        let moves = base.rare.moves.as_deref().filter(|m| m.animation_name.is_some() && (!hidden || old.iter().any(|f| f.drawn_over("display", now))));
         for (m, names) in moves.iter().filter_map(|m| Some((m, m.animation_name.as_ref()?))) {
             // Przy powtórzonej nazwie zostaje przy swoim ta animacja, która jest dalej na liście.
             for (at, name) in names.iter().enumerate().rev().filter_map(|(i, n)| Some((i, n.clone()?))) {
@@ -618,6 +641,9 @@ impl Motion {
                 let paused = nth(&m.animation_paused, at, false);
                 let easing = nth(&m.animation_easing, at, Easing::EASE);
                 let found = old.iter().rposition(|f| matches!(&f.kind, Kind::Css { name: n, .. } if *n == name));
+                if hidden && found.is_none() {
+                    continue;
+                }
                 let mut f = match found {
                     Some(i) => old.remove(i),
                     None => Effect::new(self.fresh_id(), Kind::Css { name: name.clone(), body: "".into(), at }, timing.clone(), Rc::new([]), paused),
@@ -812,10 +838,44 @@ impl Motion {
         out.into_iter().map(|(p, f)| (*p, f.id)).collect()
     }
 
+    /// Zdejmuje efekty, które leżą na efekcie `id`. Oddaje je [`Motion::lower`].
+    pub fn lift(&mut self, id: u32) -> Option<(Place, Vec<Effect>)> {
+        let place = self.effect(id)?.0;
+        let run = self.entries.get_mut(&place)?.run.as_mut()?;
+        let at = run.effects.iter().position(|f| f.id == id)?;
+        let over = run.effects.split_off(at + 1);
+        self.touch(place);
+        Some((place, over))
+    }
+
+    pub fn lower(&mut self, place: Place, over: Vec<Effect>) {
+        if let Some(run) = self.entries.get_mut(&place).and_then(|e| e.run.as_mut()) {
+            run.effects.extend(over);
+        }
+        self.touch(place);
+    }
+
+    fn touch(&mut self, place: Place) {
+        self.version += 1;
+        self.touched.push(place.0);
+    }
+
+    /// Nazwy właściwości, które zmienia efekt, bez skrótów.
+    pub fn names(&self, id: u32) -> Vec<Rc<str>> {
+        self.effect(id).map_or(Vec::new(), |(_, f)| f.names())
+    }
+
+    /// Bieżące wartości właściwości, które zmienia efekt.
+    pub fn values(&self, id: u32) -> Vec<(Rc<str>, String)> {
+        let Some((place, f)) = self.effect(id) else { return Vec::new() };
+        let Some(s) = self.entries.get(&place).and_then(|e| e.run.as_ref()).map(|r| r.shown.clone()) else { return Vec::new() };
+        f.names().into_iter().map(|n| (n.clone(), text(&s, &n))).collect()
+    }
+
     /// Klatki kluczowe z wartościami obliczonymi.
     pub fn frames(&self, id: u32) -> Vec<Shown> {
         let Some((place, f)) = self.effect(id) else { return Vec::new() };
-        let get = |s: &Style, n: &Rc<str>| if n.starts_with("--") { s.var(n).map(|v| v.to_string()) } else { s.css(n) }.unwrap_or_default();
+        let get = |s: &Style, n: &Rc<str>| text(s, n);
         let base = self.entries.get(&place).and_then(|e| e.base.clone()).unwrap_or_default();
         let Some(t) = &f.track else {
             let Kind::Transition { name, from, to, .. } = &f.kind else { return Vec::new() };
@@ -855,6 +915,10 @@ impl Motion {
     }
 }
 
+fn text(s: &Style, name: &str) -> String {
+    if name.starts_with("--") { s.var(name).map(|v| v.to_string()) } else { s.css(name) }.unwrap_or_default()
+}
+
 /// Klatka kluczowa dla skryptów.
 pub struct Shown {
     pub offset: f64,
@@ -870,6 +934,11 @@ impl Effect {
             Kind::Transition { name, .. } => textual(name),
             _ => self.track.as_ref().is_none_or(|t| t.names.iter().any(|n| textual(&n.0))),
         }
+    }
+
+    /// Czy animacja zasłania teraz wartość tej właściwości.
+    fn drawn_over(&self, name: &str, now: f64) -> bool {
+        self.track.as_ref().is_some_and(|t| t.names.iter().any(|n| *n.0 == *name)) && self.moment(now).progress.is_some()
     }
 
     /// Nazwy właściwości, które efekt zmienia.
@@ -1015,7 +1084,7 @@ fn sample(effects: &mut [Effect], base: &Rc<Style>, now: f64) -> Rc<Style> {
             let side = |i: Option<usize>| {
                 let mut s = under.clone();
                 if let Some(f) = i.map(|i| &t.frames[i])
-                    && (f.stacking == Stacking::Replace || s.add(name, &f.style).is_none())
+                    && (f.stacking == Stacking::Replace || s.add(name, &f.style, f.stacking == Stacking::Accumulate).is_none())
                 {
                     s.take(name, &f.style);
                     s.color = f.style.color;
@@ -1142,7 +1211,7 @@ fn mix_text(syntax: &str, a: &str, b: &str, t: f32) -> Option<String> {
                 (Typed::Angle(a), Typed::Angle(b)) => number(f(*a, *b)) + "deg",
                 (Typed::Time(a), Typed::Time(b)) => number(f(*a, *b)) + "s",
                 (Typed::Color(Paint::Color(a)), Typed::Color(Paint::Color(b))) => {
-                    let k = crate::mix::Mixer { from: *a, to: *b, name: "" };
+                    let k = crate::mix::Mixer { from: *a, to: *b, name: "", gather: false };
                     crate::mix::Mix::mix(a, b, t, &k)?.css()
                 }
                 (Typed::Steps(a), Typed::Steps(b)) => crate::computed::matrix(&space::lists(a, b, t)),

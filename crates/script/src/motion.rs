@@ -21,6 +21,12 @@ fn motion(vm: &Vm) -> Handle {
     world(vm).host.borrow().motion()
 }
 
+fn flush(vm: &mut Vm) -> R<()> {
+    crate::save_sheets(vm)?;
+    world(vm).host.borrow_mut().flush();
+    Ok(())
+}
+
 fn num(vm: &mut Vm, a: &Args, i: usize) -> R<f64> {
     let v = a.at(vm, i);
     vm.to_number(v)
@@ -184,7 +190,7 @@ fn list(vm: &mut Vm, a: Args) -> R {
     let deep = vm.truthy(deep);
     let wanted = pseudo(&arg_text(vm, &a, 2, "animate")?);
     let Some(n) = as_node(vm, a.at(vm, 0)) else { return Ok(vm.array(vec![]).into()) };
-    w.host.borrow_mut().flush();
+    flush(vm)?;
     let found = {
         let host = w.host.borrow();
         let (doc, m) = (host.doc(), host.motion());
@@ -251,7 +257,7 @@ fn script_name(css: &str) -> String {
 /// `$.motionFrames(id)`: klatki kluczowe, każda jako `[położenie, funkcja czasu, nakładanie, [nazwa, wartość], ...]`.
 fn frames(vm: &mut Vm, a: Args) -> R {
     let id = id(vm, &a)?;
-    world(vm).host.borrow_mut().flush();
+    flush(vm)?;
     let all = motion(vm).borrow().frames(id);
     let mut out = Vec::new();
     for f in all {
@@ -265,11 +271,54 @@ fn frames(vm: &mut Vm, a: Args) -> R {
     Ok(vm.array(out).into())
 }
 
+/// `$.motionCommit(id)`: pary nazwa i wartość, jakie daje animacja razem z tym, co leży pod nią.
+fn commit(vm: &mut Vm, a: Args) -> R {
+    let id = id(vm, &a)?;
+    let m = motion(vm);
+    let over = m.borrow_mut().lift(id);
+    // Ostatnia chwila animacji też się liczy, chociaż bez wypełnienia już jej nie widać.
+    let fill = |to: FillMode| {
+        let mut was = to;
+        let now = m.borrow().now;
+        m.borrow_mut().change(id, true, |f| {
+            let t = f.clock.time(now).unwrap_or(-1.0) - f.timing.delay;
+            if (0.0..=f.timing.active()).contains(&t) {
+                was = std::mem::replace(&mut f.timing.fill, to);
+            }
+        });
+        was
+    };
+    let was = fill(FillMode::Both);
+    flush(vm)?;
+    let values = m.borrow().values(id);
+    fill(was);
+    if let Some((place, over)) = over {
+        m.borrow_mut().lower(place, over);
+    }
+    let mut out = Vec::new();
+    for (n, v) in values {
+        let pair = vec![vm.string(&*n), vm.string(&*v)];
+        out.push(vm.array(pair).into());
+    }
+    Ok(vm.array(out).into())
+}
+
+/// `$.motionNames(id)`: właściwości, które zmienia animacja, bez skrótów.
+fn names(vm: &mut Vm, a: Args) -> R {
+    let id = id(vm, &a)?;
+    let names = motion(vm).borrow().names(id);
+    let list = names.into_iter().map(|n| vm.string(&*n)).collect();
+    Ok(vm.array(list).into())
+}
+
 /// `$.easing(tekst)`: zapis kanoniczny albo `null`.
 fn easing(vm: &mut Vm, a: Args) -> R {
     let s = arg_text(vm, &a, 0, "animate")?;
     Ok(Easing::read(&s).map_or(Value::NULL, |e| vm.string(&*e.css())))
 }
+
+/// Właściwości, których nie da się animować.
+const FIXED: [&str; 7] = ["contain", "direction", "text-combine-upright", "text-orientation", "unicode-bidi", "will-change", "writing-mode"];
 
 /// `$.motionProperty(nazwa z JS)`: nazwa CSS właściwości, którą można animować, i liczba jej składowych. Inaczej `null`.
 fn property(vm: &mut Vm, a: Args) -> R {
@@ -278,7 +327,7 @@ fn property(vm: &mut Vm, a: Args) -> R {
         s if s.starts_with("--") => Some(s.to_owned()),
         "cssOffset" => Some("offset".to_owned()),
         "float" | "offset" => None,
-        s => style::css_name(s).filter(|n| style::camel(n) == s && !["animation", "transition"].iter().any(|p| n.starts_with(p))),
+        s => style::css_name(s).filter(|n| style::camel(n) == s && !FIXED.contains(&n.as_str()) && !["animation", "transition"].iter().any(|p| n.starts_with(p))),
     };
     let Some(name) = name else { return Ok(Value::NULL) };
     let parts = rf_css::style::parts(&name).len();
@@ -301,7 +350,7 @@ fn ask(vm: &mut Vm, _: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("motionId", 0, fresh), ("motionTime", 0, time), ("motionPut", 0, put), ("motionClock", 0, clock_of), ("motionEnded", 0, ended), ("motionTiming", 0, set_timing), ("motionKeys", 0, set_keys),
     ("motionDrop", 0, drop_effect), ("motionAt", 0, moment), ("motionList", 0, list), ("motionInfo", 0, info), ("motionFrames", 0, frames), ("motionProperty", 0, property), ("motionValue", 0, value),
-    ("motionAsk", 0, ask), ("easing", 0, easing),
+    ("motionAsk", 0, ask), ("motionCommit", 0, commit), ("motionNames", 0, names), ("easing", 0, easing),
 ];
 
 pub(crate) fn animate(vm: &mut Vm, a: Args) -> R {
@@ -311,7 +360,7 @@ pub(crate) fn animate(vm: &mut Vm, a: Args) -> R {
 /// `getAnimations` elementu, dokumentu i cienia.
 pub(crate) fn get_all(vm: &mut Vm, a: Args) -> R {
     // Bez ruchu nie ma po co wczytywać całego interfejsu.
-    world(vm).host.borrow_mut().flush();
+    flush(vm)?;
     if motion(vm).borrow().is_still() {
         return Ok(vm.array(vec![]).into());
     }

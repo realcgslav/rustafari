@@ -60,6 +60,11 @@ fn size(s: &Size, auto: &str) -> String {
     }
 }
 
+/// Dwie części skrótu. Druga znika, gdy ma wartość początkową.
+fn brief(a: String, b: String, start: &str) -> String {
+    if b == start { a } else { format!("{a} {b}") }
+}
+
 fn word<T: PartialEq>(table: &[(&'static str, T)], v: T) -> String {
     table.iter().find(|t| t.1 == v).map_or("", |t| t.0).into()
 }
@@ -309,7 +314,7 @@ impl Style {
             "line-clamp" | "-webkit-line-clamp" => if s.line_clamp == 0 { "none".into() } else { s.line_clamp.to_string() },
             "flex-direction" => word(FlexDirection::TABLE, s.flex_direction),
             "flex-wrap" => word(FlexWrap::TABLE, s.flex_wrap),
-            "flex-flow" => format!("{} {}", get("flex-direction"), get("flex-wrap")),
+            "flex-flow" => brief(get("flex-direction"), get("flex-wrap"), "nowrap"),
             "flex-grow" => number(s.flex_grow),
             "flex-shrink" => number(s.flex_shrink),
             // `flex: 1` daje bazę zero, którą Chrome zapisuje jako procent.
@@ -341,7 +346,10 @@ impl Style {
             "grid-column-end" => line(&s.grid_column_end),
             "column-count" => s.rare.column_count.map_or("auto".into(), |n| n.to_string()),
             "column-width" => s.rare.column_width.map_or("auto".into(), px),
-            "columns" => format!("{} {}", get("column-width"), get("column-count")),
+            "columns" => match (get("column-width"), get("column-count")) {
+                (w, n) if w == "auto" => n,
+                (w, n) => brief(w, n, "auto"),
+            },
             "column-fill" => kw(s.rare.column_fill_auto, "auto", "balance"),
             "column-span" => kw(s.rare.column_span_all, "all", "none"),
             "column-rule-width" => width(s.rare.column_rule_width, s.rare.column_rule_style),

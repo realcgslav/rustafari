@@ -48,7 +48,7 @@ Notification Image Audio Option",
         "cssom.js",
         "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
 FontFace FontFaceSet",
-        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts"
+        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts saveSheets"
     ),
     chunk!(
         "forms.js",

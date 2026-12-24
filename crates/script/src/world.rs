@@ -134,6 +134,8 @@ pub struct World {
     pub(crate) look: Cell<bool>,
     /// Zdarzenia Web Animations czekają na klatkę.
     pub(crate) moving: Cell<bool>,
+    /// Arkusze zmienione przez CSSOM czekają na złożenie.
+    pub(crate) unsaved: Cell<bool>,
     pub(crate) resized: Cell<bool>,
     /// Właściwości okna, które już powstały.
     pub(crate) made: RefCell<HashSet<PropKey>>,
@@ -190,6 +192,7 @@ impl World {
             watching: Cell::new(false),
             look: Cell::new(false),
             moving: Cell::new(false),
+            unsaved: Cell::new(false),
             resized: Cell::new(false),
             made: RefCell::default(),
             gesture: Cell::new(false),

@@ -98,9 +98,10 @@
         if (k !== null && k !== undefined && typeof k !== 'object') bad('Keyframes must be objects, or null or undefined.');
         const f = { offset: null, easing: 'linear', composite: 'auto', values: [] };
         if (k) {
-          if (k.composite !== undefined) f.composite = compositeOf(k.composite);
-          if (k.easing !== undefined) f.easing = `${k.easing}`;
-          f.offset = offsetOf(k.offset);
+          const { composite, easing, offset } = k;
+          if (composite !== undefined) f.composite = compositeOf(composite);
+          if (easing !== undefined) f.easing = `${easing}`;
+          f.offset = offsetOf(offset);
           for (const [js, css, parts] of properties(k)) f.values.push([js, css, parts, `${k[js]}`]);
         }
         out.push(f);
@@ -112,9 +113,8 @@
         last = f.offset;
       }
     } else {
-      const composite = o.composite === undefined ? [] : items(o.composite).map(compositeOf);
-      const easing = o.easing === undefined ? [] : items(o.easing).map((v) => `${v}`);
-      const offsets = o.offset === undefined ? [] : items(o.offset).map(offsetOf);
+      const some = (v) => v === undefined ? [] : items(v);
+      const composite = some(o.composite).map(compositeOf), easing = some(o.easing).map((v) => `${v}`), offsets = some(o.offset).map(offsetOf);
       const at = new Map();
       for (const [js, css, parts] of properties(o)) {
         const list = items(o[js]).map((v) => `${v}`);
@@ -188,12 +188,13 @@
     return e;
   };
   const unpack = (i) => ({ delay: i[5], endDelay: i[6], duration: i[7], iterations: i[8], iterationStart: i[9], direction: i[10], fill: i[11], easing: i[12] });
+  const pseudos = /^::(before|after|marker|backdrop|placeholder|selection|file-selector-button|first-letter|first-line|details-content|target-text|spelling-error|grammar-error|search-text|cue|checkmark|picker-icon|picker\([^()]+\)|highlight\([^()]+\)|scroll-marker|scroll-marker-group|scroll-button\([^()]+\)|column|view-transition|view-transition-(group|image-pair|old|new)\([^()]+\))$/i;
   const pseudoOf = (v) => {
     if (v === null || v === undefined) return null;
     v = `${v}`;
-    if (/^:(before|after|first-letter|first-line)$/.test(v)) v = `:${v}`;
-    if (!/^::[a-z-]+(\([^()]*\))?$/i.test(v)) throw err(`Failed to construct 'KeyframeEffect': '${v}' is not a valid pseudo-element.`, 'SyntaxError');
-    return v;
+    if (/^:(before|after|first-letter|first-line)$/i.test(v)) v = `:${v}`;
+    if (!pseudos.test(v)) throw err(`Failed to construct 'KeyframeEffect': '${v}' is not a valid pseudo-element.`, 'SyntaxError');
+    return v.replace(/^[^(]+/, (n) => n.toLowerCase());
   };
   const element = (v) => {
     if (v === null || v === undefined) return null;
@@ -262,7 +263,7 @@
   const currentTime = (a) => {
     if (a.hold !== null) return a.hold;
     const t = now(a);
-    return t === null || a.start === null ? null : (t - a.start) * a.rate;
+    return t === null || a.start === null ? null : (t - a.start) * a.rate + 0;
   };
   const target = (a) => a.next ?? a.rate;
   const stateOf = (a) => {
@@ -299,6 +300,10 @@
     return a;
   };
   const clockOf = (a) => [a.start === null ? null : a.start + origin(a.line), a.hold, a.rate, a.wait, a.next, a.mine];
+  const put = (a) => {
+    const e = a.effect;
+    $.motionPut(a.id, e?.target ?? null, e?.pseudo ?? '', ...clockOf(a), ...flat(e?.timing ?? START), e?.composite ?? 'replace', ...plain(e?.frames ?? []));
+  };
   /** Oddaje animację silnikowi. Skończona i bezczynna nie jest mu potrzebna. */
   const store = (a) => {
     const e = a.effect, state = stateOf(a);
@@ -316,7 +321,7 @@
     } else {
       a.known = true;
       all.set(a.id, a);
-      $.motionPut(a.id, e?.target ?? null, e?.pseudo ?? '', ...clockOf(a), ...flat(e?.timing ?? START), e?.composite ?? 'replace', ...plain(e?.frames ?? []));
+      put(a);
     }
   };
   /** Zmienił się efekt albo jego element, więc silnik musi dostać animację od nowa. */
@@ -334,14 +339,14 @@
     store(a);
   };
   const rate = (a) => { if (a.next !== null) { a.rate = a.next; a.next = null; } };
-  const queue = (a, kind, time, at) => { events.push([a, kind, time, at]); $.motionAsk(); };
+  const queue = (a, kind, time, at) => { events.push([a, kind, time, at, now(a)]); $.motionAsk(); };
   /** Procedura „update an animation's finished state”. */
   const settle = (a, seek, sync) => {
     const end = endOf(a.effect), t = now(a);
     const free = seek ? currentTime(a) : a.start !== null && t !== null ? (t - a.start) * a.rate : a.hold;
     if (free !== null && a.start !== null && !a.wait) {
       if (a.rate > 0 && free >= end) a.hold = seek ? free : a.prev === null ? end : Math.max(a.prev, end);
-      else if (a.rate < 0 && free <= 0) a.hold = seek ? free : a.prev === null ? 0 : Math.min(a.prev, 0);
+      else if (a.rate < 0 && free <= 0) a.hold = seek ? free : a.prev === null ? 0 : Math.min(a.prev, 0) + 0;
       else if (a.rate !== 0) {
         if (seek && a.hold !== null && t !== null) a.start = t - a.hold / a.rate;
         a.hold = null;
@@ -379,6 +384,21 @@
     }
     a.hold = a.start = a.prev = null;
     a.telling = false;
+  };
+  const seek = (a, v) => {
+    const t = now(a);
+    if (a.hold !== null || a.start === null || t === null || a.rate === 0) a.hold = v; else a.start = t - v / a.rate;
+    if (t === null) a.start = null;
+    a.prev = null;
+    if (a.wait === 2) {
+      a.hold = v;
+      rate(a);
+      a.start = null;
+      a.wait = 0;
+      a.ready.resolve(a.self);
+    }
+    settle(a, true, false);
+    store(a);
   };
   const play = (a, rewind) => {
     const paused = a.wait === 2, r = target(a), end = endOf(a.effect), t = currentTime(a);
@@ -461,20 +481,7 @@
         if (currentTime(a) !== null) throw new TypeError("Failed to set the 'currentTime' property on 'Animation': currentTime may not be changed from resolved to unresolved.");
         return;
       }
-      v = number(v, 'currentTime');
-      const t = now(a);
-      if (a.hold !== null || a.start === null || t === null || a.rate === 0) a.hold = v; else a.start = t - v / a.rate;
-      if (t === null) a.start = null;
-      a.prev = null;
-      if (a.wait === 2) {
-        a.hold = v;
-        rate(a);
-        a.start = null;
-        a.wait = 0;
-        a.ready.resolve(this);
-      }
-      settle(a, true, false);
-      store(a);
+      seek(a, number(v, 'currentTime'));
     }
     get playbackRate() { return pull(this.#a).rate; }
     set playbackRate(v) {
@@ -483,7 +490,7 @@
       a.next = null;
       const t = currentTime(a);
       a.rate = v;
-      if (t !== null) this.currentTime = t; else store(a);
+      if (t !== null) seek(a, t); else store(a);
     }
     get playState() { return stateOf(pull(this.#a)); }
     get pending() { return pull(this.#a).wait !== 0; }
@@ -538,7 +545,7 @@
       const a = pull(this.#a), old = a.next;
       if (now(a) === null) throw err("Failed to execute 'reverse' on 'Animation': Cannot reverse an animation with no active timeline", 'InvalidStateError');
       a.mine = true;
-      a.next = -target(a);
+      a.next = 0 - target(a);
       try { play(a, true); } catch (e) { a.next = old; throw e; }
       store(a);
     }
@@ -564,16 +571,16 @@
       const a = pull(this.#a), e = a.effect, el = e?.target;
       if (e?.pseudo) throw err("Failed to execute 'commitStyles' on 'Animation': Animation targets a pseudo-element", 'NoModificationAllowedError');
       if (!el?.style) throw err("Failed to execute 'commitStyles' on 'Animation': Animation has no target element", 'NoModificationAllowedError');
-      if (!el.isConnected || !el.getClientRects().length && getComputedStyle(el).display === 'none') throw err("Failed to execute 'commitStyles' on 'Animation': Target element is not rendered.", 'InvalidStateError');
-      const removed = a.replace === 'removed';
-      if (removed) { a.replace = 'active'; store(a); }
-      const names = new Set((e.frames ?? read(e)).flatMap((f) => f.values.map((v) => v[1]))), style = getComputedStyle(el);
-      const values = [...names].map((n) => [n, style.getPropertyValue(n)]);
-      if (removed) { a.replace = 'removed'; store(a); }
+      let box = el;
+      while (box && getComputedStyle(box).display === 'contents') box = box.assignedSlot ?? box.parentElement ?? box.getRootNode().host;
+      if (!el.isConnected || !$.sizes(box)) throw err("Failed to execute 'commitStyles' on 'Animation': Target element is not rendered.", 'InvalidStateError');
+      // Zdjętą albo skończoną animację silnik zna tylko na czas pytania.
+      if (!a.known) put(a);
+      const values = $.motionCommit(a.id);
+      if (!a.known) $.motionDrop(a.id);
       for (const [n, v] of values) el.style.setProperty(n, v);
     }
   }
-  const inner = Animation.of;
   delete Animation.of;
   $.handlers(Animation.prototype, 'finish cancel remove');
   const make = (o) => {
@@ -627,21 +634,24 @@
 
   /** Animacja, którą w całości zakrywają późniejsze i też skończone, nie jest już potrzebna. */
   const replaceable = () => {
-    const done = [...all.values()].filter((a) => !a.css && a.replace === 'active' && a.effect?.target && a.finished.done && stateOf(a) === 'finished');
+    const done = [...all.values()].filter((a) => !a.css && a.replace === 'active' && a.effect?.target && stateOf(a) === 'finished');
     if (done.length < 2) return;
-    const covered = new Map();
+    const covered = new Map(), removed = [];
     for (const a of done.sort((x, y) => y.id - x.id)) {
       const e = a.effect, key = e.target;
       if (!covered.has(key)) covered.set(key, new Map());
       const own = covered.get(key), place = e.pseudo ?? '';
       if (!own.has(place)) own.set(place, new Set());
-      const names = e.frames.flatMap((f) => f.values.map((v) => v[1]));
+      const names = $.motionNames(a.id);
       if (names.length && names.every((n) => own.get(place).has(n))) {
-        a.replace = 'removed';
-        store(a);
-        queue(a, 'remove', currentTime(a), now(a));
+        removed.unshift(a);
       }
       names.forEach((n) => own.get(place).add(n));
+    }
+    for (const a of removed) {
+      a.replace = 'removed';
+      queue(a, 'remove', currentTime(a), now(a));
+      store(a);
     }
   };
   /** Przed każdą klatką: rusza czekające animacje, kończy te, które dobiegły końca, i rozsyła zdarzenia. */
@@ -656,9 +666,10 @@
     replaceable();
   };
   const motionEvents = () => {
-    const list = events.splice(0).map((e, i) => [...e, i]);
-    list.sort((x, y) => (x[3] ?? -Infinity) - (y[3] ?? -Infinity) || x[4] - y[4]);
-    for (const [a, kind, time] of list) $.fire(a.self, 'AnimationPlaybackEvent', kind, { currentTime: time, timelineTime: now(a) });
+    const rank = (a) => (a.self instanceof CSSTransition ? 0 : a.self instanceof CSSAnimation ? 1 : 2) * 1e10 + a.id;
+    const list = events.splice(0);
+    list.sort((x, y) => (x[3] ?? -Infinity) - (y[3] ?? -Infinity) || rank(x[0]) - rank(y[0]));
+    for (const [a, kind, currentTime, , timelineTime] of list) $.fire(a.self, 'AnimationPlaybackEvent', kind, { currentTime, timelineTime });
   };
 
   $.brand(AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition);
