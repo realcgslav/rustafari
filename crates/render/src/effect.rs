@@ -131,7 +131,7 @@ pub fn extent(filters: &[Effect], m: &Matrix, content: Option<Rect>) -> Option<R
 }
 
 /// How many times smaller the image has to be so that the filters touch at most `room` pixels of `bounds`.
-/// Other engines clamp the radius or drop the filter here, which changes the look much more than a coarser grid.
+/// A smaller radius would change the look. A coarser grid only softens details, and under a big blur there are none.
 /// `None` when no scale helps.
 pub fn coarse(filters: &[Effect], bounds: &Rect, room: f32) -> Option<f32> {
     let units: f32 = filters.iter().map(|f| if let Effect::Graph(p) = f { p.graph.units() } else { 1.0 }).sum();

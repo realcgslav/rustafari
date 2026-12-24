@@ -1121,6 +1121,43 @@ What we change: live pages are part of the check before a build goes out, not on
 
 We tested the real window on a hidden desktop (`mutter --headless`) with simulated input: rolling took 77 and 124 frames in two runs and then no frames at all, and moving, resizing, maximizing and closing from the corner of the screen all worked.
 
+## 84. SVG filters, masks and clipping on HTML elements, and filters with a bounded cost
+
+`filter: url(#id)`, `<mask>` and `<clipPath>` now work on ordinary elements, and `backdrop-filter` works inside transformed groups. All of it runs on the existing rasterizer, with no new dependencies. A page keeps its SVG builder alive while the display list is built, so a filter from the document becomes a short program of steps on 16-bit pixels.
+
+| WPT, image tests | before | after | Chrome 159 | Firefox 162 |
+|---|---:|---:|---:|---:|
+| `css/filter-effects` | 55.5% | **88.0%** | 91.0% | 82.4% |
+| `css/css-masking` | 65.4% | **85.4%** | 88.8% | 89.7% |
+| all of `css/` | 76.4% | **77.5%** | 86.9% | 81.2% |
+
+265 tests gained, 1 lost: `reference-filter-geometry-004`. Chrome and Firefox fail it too, and it contradicts `filter-region-*-child`, which both pass. Script tests in the two sections: 6564 → 6778 of 9424, no file got worse.
+
+**A page could take gigabytes with one line of CSS.** The image being filtered reaches three radii beyond the window, and nothing limited it. `blur(5000px)` on a 9000 px element, which worked this way before SVG filters too:
+
+| 1280 × 800 | before | after |
+|---|---:|---:|
+| `blur(5000px)` | 7361 MB, 516 G instructions | 44 MB, 2.8 G |
+| `drop-shadow(0 0 3000px)` | 4160 MB, 214 G | 60 MB, 2.9 G |
+| SVG blur, offset and dilation by 3000 | 1637 MB, 82 G | 107 MB, 4.2 G |
+| 6 nested `blur(900px)` | killed at the 12 GB limit | 123 MB, 33 G |
+| 64 × 64 convolution of the whole window | 47 MB, 493 G | 19 MB, 8.6 G |
+
+(The two SVG rows compare with the first version of this work, because `main` skipped SVG filters.)
+
+**Solution:** one filtered image may have at most four windows of pixels, fewer when the filter has many steps or a big kernel. A bigger one is drawn on a coarser grid and stretched, using the path that already existed for rotated groups. The radius stays right. The grid starts at the corner of the element, so scrolling doesn't make it shimmer.
+
+**The price:** when a filter leaves sharp content, e.g. a shadow with a radius of hundreds of pixels under a window-sized element, that content gets softer.
+
+**Two mistakes on the way:**
+
+- The limit first applied to perspective too, and two 3D tests went blurry: the near end of a plane is big on the screen even when the whole plane is huge. Groups in perspective have a separate fixed limit (32 million pixels, about 130 MB in the test).
+- The filter's reach was capped in pixels of the grid, so a coarser grid asked for relatively more. Memory stayed at 1.1 GB until the cap went away.
+
+**Cost of ordinary pages:** images of MDN, Wikipedia and Hacker News are identical to the byte, instructions from −3% to 0%. A nearly empty page: +2%. Allocated memory +4 KB, up to 1 MB more of the program file mapped. The program grew by 0.42 MB (1.7%).
+
+**Still limited per element, not per page:** a hundred big filters still add up.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
