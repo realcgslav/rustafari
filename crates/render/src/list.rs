@@ -260,8 +260,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
     }
     // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
     let color = |id: Id| tree.boxes[id].style.bg_color.resolve(tree.boxes[id].style.color);
-    let body = tree.boxes[root].children.iter().copied().find(|&c| tree.boxes[c].node.is_some());
-    let source = [root].into_iter().chain(body).find(|&i| color(i).a > 0 || tree.boxes[i].style.rare.bg_image.iter().flat_map(|l| l.iter()).any(|v| *v != Image::None));
+    let source = [root].into_iter().chain(tree.body()).find(|&i| color(i).a > 0 || tree.boxes[i].style.rare.bg_image.iter().flat_map(|l| l.iter()).any(|v| *v != Image::None));
     if let Some(id) = source {
         b.list.background = Some(color(id)).filter(|c| c.a > 0).unwrap_or(b.list.background);
         b.canvas = Some(id);
@@ -1273,7 +1272,19 @@ impl<'a> Builder<'a> {
         if let Some(l) = legend {
             shape.rect.y0 += ((l.h + l.margin.v() - b.border.top) / 2.0).max(0.0);
         }
-        self.decorate(&style, shape, [b.border, b.padding], clip, self.canvas == Some(id), None, (id, None));
+        // Tło strony leży pod wszystkim, więc także tło wzięte z `<body>` maluje korzeń.
+        if let Some(c) = self.canvas.filter(|_| id == self.tree.root) {
+            let mut s = Style { box_shadow: None, ..(*self.tree.boxes[c].style).clone() };
+            Rc::make_mut(&mut s.rare).bg_clip = None;
+            self.decorate(&s, shape, [b.border, b.padding], clip, true, None, (id, None));
+        }
+        if self.canvas == Some(id) {
+            let mut s = Style { bg_color: rf_css::color::Paint::Color(Color::TRANSPARENT), ..(*style).clone() };
+            Rc::make_mut(&mut s.rare).bg_image = None;
+            self.decorate(&s, shape, [b.border, b.padding], clip, false, None, (id, None));
+        } else {
+            self.decorate(&style, shape, [b.border, b.padding], clip, false, None, (id, None));
+        }
         // Wspólne krawędzie maluje raz cała tabela.
         let border = if b.merged { Edges::default() } else { b.border };
         if let Some(l) = legend {

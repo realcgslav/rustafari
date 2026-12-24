@@ -711,6 +711,8 @@ properties! { Style, LONGHANDS
         native: bool = false, "appearance";
     }
     extra {
+        // `visibility: collapse`: wiersz albo kolumna tabeli bez miejsca.
+        folded: bool = |v: &bool| *v;
         vars: Vars = Rc::clone;
         // Zmienne, które przez `@property` nie są dziedziczone.
         own_vars: Option<Vars> = |_| None;
@@ -1357,7 +1359,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         }
         "word-break" => set!(word_break = kw!(WordBreak, c)),
         "overflow-wrap" => set!(overflow_wrap = kw!(OverflowWrap, c)),
-        "visibility" => set!(visible = c.one_of(&[("visible", true), ("hidden", false), ("collapse", false)])),
+        "visibility" => set!(visible, folded = c.one_of(&[("visible", (true, false)), ("hidden", (false, false)), ("collapse", (false, true))])),
         "cursor" => {
             let last = c.split_commas().pop()?;
             *c = last;

@@ -292,9 +292,13 @@ impl Layout<'_> {
             // Podana szerokość to cel, a nie minimum: ciasna tabela zwęża kolumnę do treści.
             let least = self.border_size(c.id, &s.min_width, None, false).unwrap_or(0.0);
             let given = matches!(&s.width, Size::Len(l) if !l.has_percent());
+            // `calc()` z procentem i długością działa jak `auto`.
+            let mixed = matches!(&s.width, Size::Len(l) if l.has_percent() && l.resolve(0.0) != 0.0);
             let (min, max) = (if given { content.max(least) } else { min.max(content) }, max.max(content));
             let span = &mut cols[c.col..c.col + c.cols];
-            if let Size::Len(l) = &s.width {
+            if let Size::Len(l) = &s.width
+                && !mixed
+            {
                 if l.has_percent() {
                     let have: f32 = span.iter().map(|c| c.pct).sum();
                     let add = (l.resolve(1.0) - have).max(0.0) / span.len() as f32;
@@ -440,16 +444,12 @@ impl Layout<'_> {
             return 0.0;
         }
         let widths = self.column_widths(id, &g, width);
+        // Zwinięte wiersze i kolumny oddają miejsce razem z odstępem, ale reszta tabeli układa się jak z nimi.
+        let folded = |l: &Self, id: Id| l.tree.boxes[id].style.folded;
+        let gone: Vec<bool> = (0..g.cols).map(|i| g.columns.iter().any(|c| (c.1..c.2).contains(&i) && folded(self, c.0))).collect();
+        let shut: Vec<bool> = g.rows.iter().map(|(r, _)| folded(self, *r)).collect();
         let (border, padding) = (self.tree.boxes[id].border, self.tree.boxes[id].padding);
         let (off_x, off_y) = (border.left + padding.left + g.edge.0, border.top + padding.top + g.edge.1);
-        let col_at: Vec<f32> = widths
-            .iter()
-            .scan(0.0, |at, w| {
-                let x = *at;
-                *at += w + g.gap.0;
-                Some(x)
-            })
-            .collect();
         let mut heights: Vec<f32> = g.rows.iter().map(|(r, _)| self.specified_height(*r, None).unwrap_or(0.0)).collect();
         let mut above = vec![0.0f32; g.rows.len()];
         let mut content = Vec::new();
@@ -470,6 +470,18 @@ impl Layout<'_> {
                 heights[c.row + c.rows - 1] += ((h + shift).max(least) - have).max(0.0);
             }
         }
+        let lost: f32 = widths.iter().zip(&gone).filter(|c| *c.1).map(|c| c.0 + g.gap.0).sum();
+        let widths: Vec<f32> = widths.iter().zip(&gone).map(|(w, g)| if *g { 0.0 } else { *w }).collect();
+        if lost > 0.0 {
+            self.tree.boxes[id].w -= lost;
+        }
+        let col_at: Vec<f32> = (0..g.cols)
+            .scan(0.0, |at, i| {
+                let x = *at;
+                *at += widths[i] + if gone[i] { 0.0 } else { g.gap.0 };
+                Some(x)
+            })
+            .collect();
         let gaps = 2.0 * g.edge.1 + g.gap.1 * (g.rows.len() - 1) as f32;
         let total: f32 = heights.iter().sum::<f32>() + gaps;
         if let Some(extra) = height.map(|h| h - total).filter(|e| *e > 0.0) {
@@ -477,7 +489,8 @@ impl Layout<'_> {
             let sum: f32 = heights.iter().sum();
             heights.iter_mut().for_each(|h| *h += extra * if sum > 0.0 { *h / sum } else { 1.0 / n });
         }
-        let row_w = widths.iter().sum::<f32>() + g.gap.0 * g.cols.saturating_sub(1) as f32;
+        heights.iter_mut().zip(&shut).filter(|r| *r.1).for_each(|r| *r.0 = 0.0);
+        let row_w = widths.iter().sum::<f32>() + g.gap.0 * gone.iter().filter(|g| !**g).count().saturating_sub(1) as f32;
         // Pismo od prawej układa kolumny od prawej.
         let rtl = self.tree.boxes[id].style.rtl;
         let mut y = off_y;
@@ -493,7 +506,7 @@ impl Layout<'_> {
             }
             let b = &mut self.tree.boxes[*r];
             (b.x, b.y, b.w, b.h) = (0.0, y - group_y, row_w, heights[i]);
-            y += heights[i] + g.gap.1;
+            y += heights[i] + if shut[i] { 0.0 } else { g.gap.1 };
         }
         if self.tree.boxes[id].merged {
             let xs: Vec<f32> = col_at.iter().map(|x| off_x + x).chain([off_x + row_w]).collect();
@@ -520,7 +533,14 @@ impl Layout<'_> {
             (b.w, b.h) = (w, y - g.gap.1 - off_y);
         }
         for (c, natural) in g.cells.iter().zip(content) {
-            let h = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * (c.rows - 1) as f32;
+            let open = shut[c.row..c.row + c.rows].iter().filter(|s| !**s).count();
+            let h = heights[c.row..c.row + c.rows].iter().sum::<f32>() + g.gap.1 * open.saturating_sub(1) as f32;
+            let unseen = open == 0 || gone[c.col..c.col + c.cols].iter().all(|g| *g);
+            self.tree.boxes[c.id].clamped = unseen;
+            if unseen {
+                (self.tree.boxes[c.id].h, self.tree.boxes[c.id].w) = (0.0, 0.0);
+                continue;
+            }
             let percent = self.tree.boxes[c.id].children.iter().any(|&k| matches!(&self.tree.boxes[k].style.height, Size::Len(l) if l.has_percent()));
             if percent {
                 // Dziecko z `height: 100%` liczy się od ostatecznej wysokości komórki.
@@ -542,7 +562,11 @@ impl Layout<'_> {
             for k in kids.into_iter().filter(|_| !turned) {
                 self.tree.boxes[k].y += dy;
             }
+            let narrow = across(c.col, c.col + c.cols).1;
             let b = &mut self.tree.boxes[c.id];
+            if lost > 0.0 {
+                b.w = narrow;
+            }
             let x = if rtl { row_w - col_at[c.col] - b.w } else { col_at[c.col] };
             (b.x, b.y, b.h) = (x, 0.0, h);
             b.baseline = b.baseline.map(|v| v + dy);

@@ -222,7 +222,7 @@ impl Style {
             "line-break" => word(LineBreak::TABLE, s.rare.line_break),
             "overflow-wrap" | "word-wrap" => word(OverflowWrap::TABLE, s.overflow_wrap),
             "tab-size" => if s.rare.tab_size.1 { px(s.rare.tab_size.0) } else { number(s.rare.tab_size.0) },
-            "visibility" => kw(s.visible, "visible", "hidden"),
+            "visibility" => kw(s.visible, "visible", if s.folded { "collapse" } else { "hidden" }),
             "cursor" => word(Cursor::TABLE, s.cursor),
             "pointer-events" => kw(s.pointer_events, "auto", "none"),
             "user-select" | "-webkit-user-select" => kw(s.selectable, "auto", "none"),

@@ -328,6 +328,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     }
     // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
     l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
+    l.from_end = up(id).find(|&p| l.tree.boxes[p].style.anchors()).is_some_and(|p| l.tree.boxes[p].style.rtl);
     l.finish_all(new, (0.0, 0.0), area);
     l.restore();
     let b = &l.tree.boxes[new];

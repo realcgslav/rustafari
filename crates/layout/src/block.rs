@@ -70,6 +70,8 @@ pub struct Layout<'a> {
     pub(crate) trim: bool,
     /// Pudełko z wierszami, w którym `<br>` ominął elementy pływające, i dokąd sięgnął.
     pub(crate) broken: (Id, f32),
+    /// Czy obszar odniesienia dla `position: absolute` pisze od prawej.
+    pub(crate) from_end: bool,
     /// Pudełka odsunięte przez `clear` pod element pływający: ich marginesy nie łączą się z tym, co wyżej.
     cleared: HashSet<Id>,
     /// Pierwsze pudełka, które nie zmieściły się obok elementu pływającego albo zeszły pod niego przez `clear`.
@@ -99,7 +101,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
     }
 }
 
@@ -1000,7 +1002,10 @@ impl Layout<'_> {
         let positioned = s.anchors();
         let own = (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
         let cb = if positioned { own } else { cb };
-        let fixed = self.fixed;
+        let (fixed, from_end) = (self.fixed, self.from_end);
+        if positioned {
+            self.from_end = s.rtl;
+        }
         if s.anchors_fixed() {
             self.fixed = Some(own);
         }
@@ -1022,7 +1027,7 @@ impl Layout<'_> {
                 self.finish(c, (x, y), cb, positioned);
             }
         }
-        (self.fixed, self.around) = (fixed, outer);
+        (self.fixed, self.around, self.from_end) = (fixed, outer, from_end);
         if let Some(space) = self.space {
             self.settle(id, space);
         }
@@ -1107,7 +1112,9 @@ impl Layout<'_> {
                     _ if b.item => true,
                     _ => self.tree.is_out_of_flow(id) && matches!((&s.top, &s.bottom), (Size::Len(_), Size::Len(_))),
                 };
-                (b.w - b.border.h() - b.padding.h(), known.then(|| b.h - b.border.v() - b.padding.v()))
+                // Tabela rośnie ponad podaną wysokość, ale procenty liczą się od podanej.
+                let tall = self.specified_height(id, outer.1).filter(|_| b.kind == Kind::Table).unwrap_or(b.h);
+                (b.w - b.border.h() - b.padding.h(), known.then(|| tall - b.border.v() - b.padding.v()))
             }
         }
     }
@@ -1196,10 +1203,13 @@ impl Layout<'_> {
         self.layout(id, cw, Some(ch), w, h, None);
         let b = &mut self.tree.boxes[id];
         // Bez podanych krawędzi element zostaje tam, gdzie wypadłby w zwykłym przepływie.
-        let place = |start: Option<f32>, end: Option<f32>, origin: f32, area: f32, size: f32, m: (f32, f32), auto: (bool, bool), fallback: f32| match (start, end) {
+        let from_end = self.from_end;
+        let place = |across: bool, start: Option<f32>, end: Option<f32>, origin: f32, area: f32, size: f32, m: (f32, f32), auto: (bool, bool), fallback: f32| match (start, end) {
             (Some(s), Some(e)) if auto.0 || auto.1 => {
                 let free = area - s - e - size - m.0 - m.1;
-                origin + s + m.0 + if auto.0 && auto.1 { free / 2.0 } else if auto.0 { free } else { 0.0 }
+                // Za duży element zaczyna się tam, gdzie pismo, a nie wystaje w obie strony.
+                let half = if free >= 0.0 || !across { free / 2.0 } else if from_end { free } else { 0.0 };
+                origin + s + m.0 + if auto.0 && auto.1 { half } else if auto.0 { free } else { 0.0 }
             }
             (Some(s), _) => origin + s + m.0,
             (None, Some(e)) => origin + area - e - size - m.1,
@@ -1207,18 +1217,18 @@ impl Layout<'_> {
         };
         let edges = (left.unwrap_or(0.0), right.unwrap_or(0.0));
         // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
-        let left = left.filter(|_| !(s.rtl && right.is_some() && s.width != Size::Auto && !auto[1] && !auto[3]));
+        let left = left.filter(|_| !(from_end && right.is_some() && (replaced || s.width != Size::Auto) && !auto[1] && !auto[3]));
         let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
         let flow = (flow.0 - if self.from_right.contains(&id) { b.w + margin.h() } else { 0.0 }, flow.1);
         let (whole_w, whole_h) = (b.w + margin.h(), b.h + margin.v());
         let (x_room, y_room) = ((cx + edges.0, cx + cw - edges.1), (cy + top.unwrap_or(0.0), cy + ch - bottom.unwrap_or(0.0)));
         let x = match spots[0] {
             Some(s) => s.place(whole_w, x_room, (bounds.0, bounds.0 + bounds.2)) + margin.left,
-            None => place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0),
+            None => place(true, left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0),
         };
         let y = match spots[1] {
             Some(s) => s.place(whole_h, y_room, (bounds.1, bounds.1 + bounds.3)) + margin.top,
-            None => place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1),
+            None => place(false, top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1),
         };
         (b.x, b.y) = (x, y);
         let holds = |at: f32, size: f32, room: (f32, f32)| at >= room.0 - 0.05 && at + size <= room.1 + 0.05;

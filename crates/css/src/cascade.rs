@@ -963,7 +963,9 @@ impl Style {
 
     /// Czy treść jest przycinana do pudełka.
     pub fn overflow_hidden(&self) -> bool {
-        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+        // Części tabeli poza komórką niczego nie przycinają.
+        let part = matches!(self.display, Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Row | Display::Column | Display::ColumnGroup);
+        (self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible) && !part
     }
 
     /// Czy pudełko da się przewinąć, choćby tylko skryptem. `clip` samo przycina.

@@ -255,11 +255,25 @@ impl Tree {
         matches!(self.boxes[id].style.position, Position::Absolute | Position::Fixed) && !matches!(self.boxes[id].kind, Kind::Text(_) | Kind::Break)
     }
 
+    /// Pudełko `<body>`, jeśli jego tło i `overflow` mogą przejść na całą stronę.
+    pub fn body(&self) -> Option<Id> {
+        let mut at = &self.boxes[self.root];
+        if at.style.rare.contain.any {
+            return None;
+        }
+        // Śródliniowe `<body>` leży w anonimowym pudełku wierszy.
+        loop {
+            let c = at.children.iter().copied().find(|&c| self.boxes[c].node.is_some() || !self.boxes[c].children.is_empty())?;
+            at = &self.boxes[c];
+            if at.node.is_some() {
+                return (!at.style.rare.contain.any).then_some(c);
+            }
+        }
+    }
+
     /// Pudełko, którego `overflow` dotyczy okna: `<html>`, a gdy ten go nie ustawia, `<body>`.
     pub fn page(&self) -> Id {
-        let root = &self.boxes[self.root];
-        let body = root.children.iter().copied().find(|&c| self.boxes[c].node.is_some() && !self.boxes[c].style.rare.contain.any && !root.style.rare.contain.any);
-        [self.root].into_iter().chain(body).find(|&i| self.boxes[i].style.overflow_hidden()).unwrap_or(self.root)
+        [self.root].into_iter().chain(self.body()).find(|&i| self.boxes[i].style.overflow_hidden()).unwrap_or(self.root)
     }
 
     /// Legenda, która przerywa górną ramkę zestawu pól.
