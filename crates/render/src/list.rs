@@ -440,7 +440,7 @@ impl List {
             if ids.contains(id) {
                 let b = &tree.boxes[*id];
                 let rect = Rect::new(b.x, b.y, b.w, b.h);
-                let new = css_transform(&b.style, &rect).map_or(Plane::IDENTITY, Plane::from);
+                let new = css_transform(b, &rect).map_or(Plane::IDENTITY, Plane::from);
                 if !b.style.rare.lifted.0 && *matrix != new {
                     // Element, który wyznacza albo zmieni rozmiar strony, wymaga policzenia go od nowa.
                     let (old, now) = (matrix.bounds(&rect), new.bounds(&rect));
@@ -496,8 +496,8 @@ fn layered(s: &Style) -> bool {
 }
 
 /// Przekształcenie, które przesuwa treść strony. Trwająca animacja się nie liczy, bo jej klatki nie układają strony od nowa.
-fn moved_by(s: &Style, b: &Rect) -> Option<Plane> {
-    css_transform(s, b).filter(|_| !s.rare.lifted.0).map(Plane::from)
+fn moved_by(b: &rf_layout::Box, area: &Rect) -> Option<Plane> {
+    css_transform(b, area).filter(|_| !b.style.rare.lifted.0).map(Plane::from)
 }
 
 /// Czy dzieci elementu zostają we wspólnej przestrzeni. Efekty na całym elemencie ją spłaszczają.
@@ -613,7 +613,7 @@ impl<'a> Builder<'a> {
         self.clip_of[id] = if plain || !pieces.is_empty() { clip } else { self.slice(clip, port) };
         if s.position != Position::Fixed && !b.clamped && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline) {
             let rect = Rect::new(b.x, b.y, b.w, b.h);
-            let plane = moved_by(s, &rect);
+            let plane = moved_by(b, &rect);
             let seen = |r: Rect| plane.as_ref().map_or(r, |p| p.bounds(&r));
             if pieces.is_empty() {
                 self.extend(clip, seen(rect));
@@ -645,7 +645,7 @@ impl<'a> Builder<'a> {
         let mut inner = if layer { 0 } else { clip };
         if layer {
             let fixed = !plain && s.position == Position::Fixed && !self.held;
-            self.nest.push(Nest { clip, plane: moved_by(s, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
+            self.nest.push(Nest { clip, plane: moved_by(b, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
         }
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
         if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
@@ -1056,7 +1056,7 @@ impl<'a> Builder<'a> {
             let s = &self.tree.boxes[c].style;
             let own = (layered(s) || s.position != Position::Static).then(|| self.shape(c, BgBox::Border).rect);
             let all = own.into_iter().chain(self.descendants(c)).reduce(|a, b| a.or(&b))?;
-            Some(css_transform(s, &self.area(c)).map_or(all, |m| Plane::from(m).bounds(&all)))
+            Some(css_transform(&self.tree.boxes[c], &self.area(c)).map_or(all, |m| Plane::from(m).bounds(&all)))
         };
         self.tree.boxes[id].children.iter().filter(|&&c| self.tree.boxes[c].style.position != Position::Fixed).filter_map(one).reduce(|a, b| a.or(&b))
     }
@@ -2091,7 +2091,7 @@ impl<'a> Builder<'a> {
     fn plane(&self, id: Id) -> Option<Plane> {
         let b = &self.tree.boxes[id];
         if !self.deep {
-            return Some(css_transform(&b.style, &self.area(id)).map_or(Plane::IDENTITY, Plane::from));
+            return Some(css_transform(b, &self.area(id)).map_or(Plane::IDENTITY, Plane::from));
         }
         let own = self.space(id);
         if b.style.rare.hide_back && space::is_back(&own) {
@@ -2120,7 +2120,7 @@ impl<'a> Builder<'a> {
             (&self.tree.boxes[id].style, self.area(id))
         };
         let (s, r) = at(id);
-        let mut out = space::space(s, &r);
+        let mut out = space::space(s, &space::reference(&self.tree.boxes[id], &r));
         if let Some(p) = self.element_above(id) {
             let (s, r) = at(p);
             if let Some(eye) = space::perspective(s, &r) {

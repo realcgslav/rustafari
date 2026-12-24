@@ -1270,7 +1270,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
 ];
 
 /// Nazwy zastępcze, głównie historyczne.
-const ALIASES: &[(&str, &str)] = &[
+pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("font-width", "font-stretch"),
     ("word-wrap", "overflow-wrap"),
     ("page-break-before", "break-before"),

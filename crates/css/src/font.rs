@@ -248,6 +248,21 @@ pub fn family<T: From<String>>(c: &mut Cur) -> Option<T> {
     (!words.is_empty() && c.done()).then(|| words.join(" ").into())
 }
 
+/// The words of one property from `VARIANTS` that turn on these features.
+pub(crate) fn words(property: &str, features: &[Feature]) -> String {
+    let all = VARIANTS.iter().find(|v| v.0 == property).map_or(&[][..], |v| v.1);
+    let on = |k: &&Keyword| k.2.iter().all(|f| features.contains(&(tag(f.0), f.1)));
+    let words: Vec<&Keyword> = all.iter().filter(on).collect();
+    // `all-small-caps` also has the features of `small-caps`.
+    let hidden = |k: &Keyword| words.iter().any(|o| o.1 == k.1 && o.2.len() > k.2.len());
+    let words: Vec<&str> = words.iter().filter(|k| !hidden(k)).map(|k| k.0).collect();
+    if words.is_empty() { "normal".into() } else { words.join(" ") }
+}
+
+pub(crate) fn tag_name(t: Tag) -> String {
+    t.to_be_bytes().iter().map(|&b| b as char).collect()
+}
+
 fn no_ligatures() -> Vec<Feature> {
     [b"liga", b"clig", b"dlig", b"hlig", b"calt"].map(|t| (tag(t), 0)).into()
 }

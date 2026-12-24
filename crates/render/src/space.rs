@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{
     space::all,
-    style::{Style, Transform},
+    style::{Style, Transform, TransformBox},
 };
 pub use rf_css::space::{Space, product};
 
@@ -135,9 +135,22 @@ fn volume(s: &Space) -> f32 {
         + pair(0, 1, 1, 2) * pair(2, 3, 0, 3) - pair(0, 1, 1, 3) * pair(2, 3, 0, 2) + pair(0, 1, 2, 3) * pair(2, 3, 0, 1)
 }
 
-/// Przekształcenie z CSS na płaszczyźnie dla elementu o podanym pudełku.
-pub fn css_transform(s: &Style, b: &Rect) -> Option<Matrix> {
-    s.transformed().then(|| about(origin(s, b).unwrap_or(b.center()), &flat(s, b)))
+/// The part of a box from which `transform-box` measures. `area` is its border box.
+pub fn reference(b: &rf_layout::Box, area: &Rect) -> Rect {
+    if !matches!(b.style.rare.transform_box, TransformBox::Content | TransformBox::Fill) {
+        return *area;
+    }
+    let (e, p) = (&b.border, &b.padding);
+    Rect::new(area.x0 + e.left + p.left, area.y0 + e.top + p.top, area.w() - e.left - e.right - p.left - p.right, area.h() - e.top - e.bottom - p.top - p.bottom)
+}
+
+/// CSS transform of a box in the plane of the page. `area` is its border box.
+pub fn css_transform(b: &rf_layout::Box, area: &Rect) -> Option<Matrix> {
+    let s = &b.style;
+    s.transformed().then(|| {
+        let r = reference(b, area);
+        about(origin(s, &r).unwrap_or(r.center()), &flat(s, &r))
+    })
 }
 
 /// Przekształcenie `m` wokół punktu.
