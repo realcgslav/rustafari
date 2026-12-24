@@ -73,6 +73,8 @@ pub struct Agent {
     /// Realmy stron, które odeszły w trakcie zadania. Zwalnia je jego koniec.
     left: RefCell<Vec<rf_js::RealmId>>,
     console: bool,
+    /// The longest pause for the garbage collector so far.
+    pause: Cell<Duration>,
 }
 
 impl Agent {
@@ -82,7 +84,7 @@ impl Agent {
         vm.set_memory_limit(MEMORY);
         vm.set_clone_error(frames::clone_error);
         scripts::setup(&mut vm);
-        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), serial: Cell::new(0), left: RefCell::default(), console })
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), serial: Cell::new(0), left: RefCell::default(), console, pause: Cell::default() })
     }
 
     /// Zakłada środowisko strony. Strona dostaje je przez [`Host::set_runtime`].
@@ -186,6 +188,10 @@ impl Runtime {
         // Póki strona leży na swoim miejscu, bo odśmiecanie pyta dokument, które węzły jeszcze żyją.
         if out.is_ok() {
             vm.collect_if_due();
+        }
+        let pause = vm.longest_pause();
+        if pause > agent.pause.replace(pause) {
+            rf_net::trace(None, || format!("collector stopped scripts for {pause:?}"));
         }
         match out {
             Ok(r) => Some(r),
@@ -399,8 +405,8 @@ impl Runtime {
         }
     }
 
-    /// Zwalnia węzły, których nie widzi ani dokument, ani skrypt. Wołamy tylko, gdy układ jest aktualny i nie trwa parsowanie.
-    /// Zwraca, czy cokolwiek zniknęło.
+    /// Frees nodes that neither the document nor a script can see. To be called only when the layout is up to date and
+    /// nothing is being parsed. Tells whether anything is gone.
     pub fn tidy(&self) -> bool {
         let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) else { return false };
         let Ok(mut vm) = agent.vm.try_borrow_mut() else { return false };
@@ -413,7 +419,17 @@ impl Runtime {
         if used < swept * 3 / 2 + 2000 {
             return false;
         }
-        vm.collect_garbage();
+        // Only a finished collection tells which nodes scripts still use. It takes steps between frames, so the nodes go
+        // away during one of the next calls.
+        let done = vm.collections();
+        if w.asked.get().is_none_or(|asked| asked == done) {
+            w.asked.set(Some(done));
+            vm.collect_step();
+            if vm.collections() == done {
+                return false;
+            }
+        }
+        w.asked.set(None);
         let pins = w.pins();
         let gone = w.edit(|d| d.sweep(pins.into_iter()));
         if gone > 0 {
