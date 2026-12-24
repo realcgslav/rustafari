@@ -867,3 +867,17 @@ fn a_flick_keeps_the_page_rolling() {
     run(&mut d, "flick -600 400 300");
     assert_eq!(y(&d), 0.0);
 }
+
+#[test]
+fn a_crash_costs_only_its_own_page() {
+    let (mut d, base, _) = open("/dalej");
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/"));
+    assert!(d.browser.crashed());
+    run(&mut d, "wait");
+    assert_eq!((d.browser.page().unwrap().title.as_str(), url(&d)), ("This page crashed", format!("{base}/")));
+    run(&mut d, "click #again\nwait");
+    assert_ne!(d.browser.page().unwrap().title, "This page crashed");
+    run(&mut d, "key Ctrl+1\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    assert!(d.browser.crashed() && d.browser.crashed() && !d.browser.crashed(), "a fault that keeps coming back ends the program");
+}

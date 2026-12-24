@@ -9,6 +9,7 @@ use crate::{
 use rf_engine::{Cursor, Key, Loader, Mods};
 use std::{
     num::NonZeroU32,
+    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -84,6 +85,13 @@ impl App {
         }
         // Schowek Waylanda musi widzieć zdarzenia okna, zanim ktoś skopiuje tekst, ale może poczekać na pierwszą klatkę.
         self.clipboard.get_or_insert_with(|| Clipboard::new(window));
+    }
+
+    /// Does part of the work so that a bug in the engine costs one page and not the whole browser.
+    fn guard(&mut self, events: &ActiveEventLoop, f: impl FnOnce(&mut App)) {
+        if catch_unwind(AssertUnwindSafe(|| f(self))).is_err() && !self.browser.crashed() {
+            events.exit();
+        }
     }
 
     fn resized(&mut self) {
@@ -226,18 +234,26 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let now = Instant::now();
-        self.browser.tick(now);
-        self.follow(events);
+        self.guard(events, |a| {
+            a.browser.tick(now);
+            a.follow(events);
+        });
         // Podczas przewijania klatki wyznacza ekran. Budzik jest zapasem, gdyby system pominął którąś.
         let next = if self.browser.needs_draw() { Some(now + Duration::from_millis(16)) } else { self.browser.wake_at() };
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
-        self.browser.receive();
+    fn user_event(&mut self, events: &ActiveEventLoop, _: ()) {
+        self.guard(events, |a| a.browser.receive());
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.guard(events, |a| a.handle(events, event));
+    }
+}
+
+impl App {
+    fn handle(&mut self, events: &ActiveEventLoop, event: WindowEvent) {
         let b = &mut self.browser;
         match event {
             WindowEvent::CloseRequested => {

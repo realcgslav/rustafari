@@ -175,6 +175,10 @@ pub struct Browser {
     pub last: Option<(Instant, (f32, f32), u8)>,
     /// Kto dostał wciśnięcie przycisku myszy, ten dostanie też puszczenie.
     grabbed: Option<Layer>,
+    /// The tab whose page is running now, if it may be another one than the visible one.
+    working: Option<usize>,
+    /// Recent crashes, so that a fault outside the page doesn't repeat forever.
+    crashes: Vec<Instant>,
     /// Where the bar was pressed. Moving from there carries the whole window.
     carried: Option<(f32, f32)>,
     touchpad: Touchpad,
@@ -243,6 +247,8 @@ impl Browser {
             mods: Mods::default(),
             last: None,
             grabbed: None,
+            working: None,
+            crashes: vec![],
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
@@ -545,6 +551,29 @@ impl Browser {
         false
     }
 
+    /// The engine hit a bug and stopped halfway. Only the page that caused it is lost: it may be in any state, so it goes away whole.
+    /// Returns false when the fault keeps coming back and carrying on makes no sense.
+    pub fn crashed(&mut self) -> bool {
+        let now = Instant::now();
+        self.crashes.retain(|c| now - *c < Duration::from_secs(5));
+        self.crashes.push(now);
+        let i = self.working.take().filter(|&i| i < self.tabs.len()).unwrap_or(self.at);
+        self.turn += 1;
+        let t = &mut self.tabs[i];
+        self.loader.cancel(t.turn);
+        (t.turn, t.pending, t.refresh, t.due) = (self.turn, None, None, None);
+        if let Some(url) = t.history.get(t.at).map(|e| e.request.url.clone()) {
+            let page = Page::from_html(url.clone(), &ui::crashed(&url));
+            let old = t.page.replace(page);
+            // Cleaning up a broken page may fail too.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(old)));
+        }
+        (self.popup, self.list, self.find, self.bar, self.status) = (None, None, None, None, None);
+        (self.grabbed, self.carried, self.focus) = (None, None, Focus::Page);
+        self.stale = [true; 2];
+        self.crashes.len() < 4
+    }
+
     /// Przyjmuje wyniki pracy w tle.
     pub fn receive(&mut self) {
         while let Ok(e) = self.loader.events.try_recv() {
@@ -558,6 +587,7 @@ impl Browser {
             }
             // Strona dostaje też wyniki dla swoich ramek.
             let Some(i) = self.tabs.iter().position(|t| t.turn == e.page || t.pending.is_none() && t.page.as_ref().is_some_and(|p| p.holds(e.page))) else { continue };
+            self.working = Some(i);
             let t = &mut self.tabs[i];
             if let Some(url) = t.pending.take() {
                 let good = matches!(&e.done, Done::Document(Ok(r)) if r.status < 400);
@@ -600,6 +630,7 @@ impl Browser {
             self.stale[1] = true;
             self.stale[0] |= i == self.at;
         }
+        self.working = None;
         self.drop_orphan();
     }
 
@@ -611,7 +642,13 @@ impl Browser {
 
     /// Daje czas skryptom kart i wykonuje to, o co poprosiły.
     fn run_scripts(&mut self, now: Instant) {
+        self.run_all(now);
+        self.working = None;
+    }
+
+    fn run_all(&mut self, now: Instant) {
         for i in 0..self.tabs.len() {
+            self.working = Some(i);
             let view = self.view(i);
             let Some(t) = self.tabs.get_mut(i) else { return };
             let front = i == self.at;

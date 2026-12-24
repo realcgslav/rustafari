@@ -316,6 +316,18 @@ pub fn size(bytes: u64) -> String {
     if unit == "B" || v >= 99.95 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") }
 }
 
+/// Takes the place of a page that crashed.
+pub fn crashed(url: &Url) -> String {
+    let url = escape(&url.to_string());
+    format!(
+        "<!doctype html><title>This page crashed</title><style>{COLORS}
+        body {{ background: #f6f5f3; padding: 18vh 24px 0; text-align: center }} h1 {{ font-size: 22px; font-weight: 600; margin: 0 0 8px }}
+        p {{ margin: 0 auto 24px; max-width: 460px; line-height: 21px; color: #5d5850 }}
+        a {{ display: inline-block; padding: 0 18px; line-height: 36px; border-radius: 10px; background: #1f7a4d; color: #fff; text-decoration: none }}
+        </style><body><h1>This page crashed</h1><p>Rustafari hit a bug while showing it. Your other tabs are fine.</p><a id=again href='{url}'>Try again</a>"
+    )
+}
+
 /// Strona interfejsu z gotowego HTML.
 pub fn page(html: &str) -> Page {
     Page::from_html(Url::parse("about:ui").expect("stały adres"), html)
