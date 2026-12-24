@@ -249,6 +249,12 @@ impl Layout<'_> {
         let (border, padding, _) = self.edges(id, 0.0);
         let extra = border.h() + padding.h();
         let control = self.control_size(id).map(|c| c.0).filter(|w| *w > 0.0);
+        // Elementy na wszystkie kolumny nie mnożą się przez ich liczbę.
+        let columns = self.is_columns(id);
+        let above = self.flows.spanning;
+        if columns || self.isolates(id) || self.tree.boxes[id].style.holds_fixed() {
+            self.flows.spanning = columns.then_some((0.0, 0.0));
+        }
         let (min, max) = match self.tree.boxes[id].kind.clone() {
             Kind::Replaced => {
                 let w = self.replaced_size(id, None, None).0 - extra;
@@ -273,6 +279,12 @@ impl Layout<'_> {
                         continue;
                     }
                     let (a, b) = self.outer_intrinsic(c);
+                    if self.tree.boxes[c].style.rare.column_span_all
+                        && let Some(s) = &mut self.flows.spanning
+                    {
+                        *s = (s.0.max(a), s.1.max(b));
+                        continue;
+                    }
                     min = min.max(a);
                     if self.tree.is_float(c) {
                         max = max.max(floats.add(&self.tree.boxes[c].style, b));
@@ -284,10 +296,17 @@ impl Layout<'_> {
                 (min, max)
             }
         };
+        let spanning = self.flows.spanning.unwrap_or_default();
+        if columns || self.flows.spanning.is_none() {
+            self.flows.spanning = above;
+        }
         let contain = self.tree.boxes[id].style.rare.contain;
         let (min, max) = match () {
             _ if contain & (contain::SIZE | contain::INLINE_SIZE) != 0 && self.tree.boxes[id].kind != Kind::Replaced => (0.0, 0.0),
-            _ if self.is_columns(id) => self.columns_intrinsic(id, (min, max)),
+            _ if columns => {
+                let (min, max) = self.columns_intrinsic(id, (min, max));
+                (min.max(spanning.0), max.max(spanning.1))
+            }
             _ => (min, max),
         };
         let r = (min + extra, max.max(min) + extra);
@@ -423,7 +442,7 @@ impl Layout<'_> {
         let mut own = Floats::default();
         // Element na wszystkie kolumny musi leżeć w tym samym kontekście co kontener, a całego pudełka nikt nie potnie.
         let above = (self.flows.span, self.flows.inside);
-        if isolated {
+        if isolated || self.tree.boxes[id].style.holds_fixed() {
             self.flows.span = None;
         }
         self.flows.inside &= !self.solid(id);
@@ -578,7 +597,7 @@ impl Layout<'_> {
             return own;
         }
         match self.first_in_flow(id) {
-            Some(c) if self.tree.boxes[c].style.clear == Clear::None => own.join(self.top_strut(c, base)),
+            Some(c) if self.tree.boxes[c].style.clear == Clear::None && !self.spanner(c) => own.join(self.top_strut(c, base)),
             _ => own,
         }
     }
@@ -603,7 +622,7 @@ impl Layout<'_> {
             return own;
         }
         let last = b.children.iter().rev().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-        last.map_or(own, |c| own.join(self.bottom_strut(c)))
+        last.filter(|&c| !self.spanner(c)).map_or(own, |c| own.join(self.bottom_strut(c)))
     }
 
     /// Układa dzieci blokowe jedno pod drugim. Zwraca wysokość treści.

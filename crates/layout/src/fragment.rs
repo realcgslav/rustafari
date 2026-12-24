@@ -162,6 +162,8 @@ pub(crate) struct Flows {
     pub inside: bool,
     /// Szerokość dla `column-span: all`.
     pub span: Option<f32>,
+    /// Najmniejsza i największa szerokość takich elementów, zbierana przy mierzeniu kontenera.
+    pub spanning: Option<(f32, f32)>,
     pub strips: HashMap<Id, Strip>,
     /// Położenie, jakie pudełko miałoby bez elementów pływających, które zepchnęły je niżej.
     pub pushed: HashMap<Id, f32>,
@@ -261,6 +263,11 @@ impl Layout<'_> {
     /// Element na wszystkie kolumny bieżącego paska.
     pub(crate) fn spans(&self, id: Id) -> bool {
         self.tree.boxes[id].style.rare.column_span_all && self.flows.span.is_some() && !self.tree.is_float(id) && !self.tree.is_out_of_flow(id)
+    }
+
+    /// Element na wszystkie kolumny, w trakcie układania paska albo już po nim.
+    pub(crate) fn spanner(&self, id: Id) -> bool {
+        self.spans(id) || self.tree.boxes[id].style.rare.column_span_all && self.flows.spanners.contains(&id)
     }
 
     /// Dzieci układane jedno pod drugim, od góry.
@@ -429,6 +436,11 @@ impl Layout<'_> {
         at.y <= self.flows.cx.top + EPS
     }
 
+    /// Czy na niższej kolumnie nic nie zyskamy: ta zaczyna się dopiero tutaj i żadna dalsza nie będzie wyższa.
+    fn stuck(&self, at: At) -> bool {
+        self.at_top(at) && !self.squeezed(self.flows.cx.flow, at.port)
+    }
+
     /// Góra następnej kolumny.
     pub(crate) fn next_port(&mut self, at: At) -> Res<At> {
         let f = self.flows.cx.flow;
@@ -485,7 +497,7 @@ impl Layout<'_> {
     fn gate(&mut self, spot: Spot, cur: At, gap: f32, (need, want): (f32, f32), appeal: Appeal) -> Res<(At, bool)> {
         let appeal = if self.flows.cx.avoid && appeal > Appeal::Avoid { Appeal::Avoid } else { appeal };
         let pos = At { y: cur.y + gap, ..cur };
-        let stuck = self.at_top(cur) && gap <= EPS;
+        let stuck = gap <= EPS && self.stuck(cur);
         if !stuck && self.flows.spots.contains(&spot) {
             self.flows.cx.best = None;
             return Ok((self.next_port(cur)?, true));
@@ -604,8 +616,19 @@ impl Layout<'_> {
                 let most = self.advance(start, most.max(0.0))?;
                 end = if end > most { most } else { end };
             }
+            if let Size::Len(l) = &style.min_height
+                && !l.has_percent()
+            {
+                let least = l.resolve(0.0) - if style.border_box { before + after } else { 0.0 };
+                let least = self.advance(start, least.max(0.0))?;
+                end = later(end, least);
+            }
             end
         };
+        if let Some(cut) = (start.port..done.at.port).rev().find(|&i| self.flow().ports[i].cut.is_some()) {
+            // Element na całą szerokość zamknął rząd, więc dalszy ciąg jest już pod nim.
+            end = later(end, At { port: cut + 1, y: 0.0 });
+        }
         let floats = std::mem::take(&mut self.flows.cx.floats);
         // Dobre miejsca podziału w środku liczą się też dla tego, co stoi dalej, o ile są w tej samej kolumnie.
         let best = match () {
@@ -743,7 +766,7 @@ impl Layout<'_> {
                 orig = orig.max(cy + ch + self.tree.boxes[c].margin.bottom);
                 continue;
             }
-            if self.tree.boxes[c].style.rare.column_span_all && self.flows.spanners.contains(&c) {
+            if self.spanner(c) {
                 cur = self.span(c, cur, corner)?;
                 (orig, first, last, margin) = (cy + ch, false, Break::Auto, 0.0);
                 continue;
@@ -766,7 +789,7 @@ impl Layout<'_> {
                     Appeal::Perfect
                 };
                 // Przeniesienie samego pierwszego dziecka zostawiłoby pustego rodzica, więc niepodzielne raczej wystaje.
-                if appeal == Appeal::Last && p.solid && !self.at_top(cur) {
+                if appeal == Appeal::Last && p.solid && !self.stuck(cur) {
                     (At { y: cur.y + gap, ..cur }, false)
                 } else {
                     self.gate((c, WHOLE), cur, gap, (if appeal == Appeal::Perfect { p.head } else { p.least }, p.want), appeal)?
@@ -903,7 +926,7 @@ impl Layout<'_> {
         let (x, y) = (b.x, b.y);
         let mut at = self.seek(start, y)?;
         let q = self.probe(p.id);
-        if q.solid && q.head > self.room(at) + EPS && !self.at_top(at) {
+        if q.solid && q.head > self.room(at) + EPS && !self.stuck(at) {
             self.short(at.port, q.want - self.room(at));
             at = self.next_port(at)?;
         }
@@ -927,12 +950,16 @@ impl Layout<'_> {
         // Nie może stać wyżej niż elementy pływające, które były przed nim.
         let at = saved.floats.iter().map(|f| f.1).fold(at, later);
         let mut start = At { y: at.y + m.top, ..at };
-        if p.head > self.room(start) + EPS && !(self.at_top(at) && m.top <= EPS) {
+        if p.head > self.room(start) + EPS && !(m.top <= EPS && self.stuck(at)) {
             self.short(at.port, p.want - self.room(start));
             start = self.next_port(at)?;
         }
         let top = At { y: start.y - if start.port == at.port { m.top } else { 0.0 }, ..start };
         let mut end = self.place(id, start, x, corner, oy)?;
+        if p.solid {
+            let f = &mut self.flows.list[saved.flow];
+            f.tallest = f.tallest.max(at.y.min(0.0) + m.v() + self.tree.boxes[id].h);
+        }
         end.y += m.bottom.min(self.room(end).max(0.0)).max(m.bottom.min(0.0));
         self.used(end);
         self.flows.cx = saved;
@@ -980,7 +1007,7 @@ impl Layout<'_> {
             if y - orig > EPS && i > 0 {
                 pos = self.below_floats(cur, oy + y);
             }
-            let stuck = self.at_top(cur) && pos.y - cur.y <= EPS;
+            let stuck = pos.y - cur.y <= EPS && self.stuck(cur);
             let chosen = i > from && self.flows.spots.contains(&(id, i));
             if !stuck && (chosen || h > self.room(pos) + EPS) {
                 let mut to = i;

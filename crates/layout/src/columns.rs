@@ -140,10 +140,11 @@ impl Layout<'_> {
             (None, n) => n.unwrap_or(1),
         };
         let extra = b.border.v() + b.padding.v();
-        let max = match &s.max_height {
+        let limit = |z: &Size, none: f32| match z {
             Size::Len(l) if !l.has_percent() => (l.resolve(0.0) - if s.border_box { extra } else { 0.0 }).max(0.0),
-            _ => f32::INFINITY,
+            _ => none,
         };
+        let (min, max) = (limit(&s.min_height, 0.0), limit(&s.max_height, f32::INFINITY));
         Strip {
             cols,
             width: ((width - gap * (cols - 1) as f32) / cols as f32).max(0.0),
@@ -151,7 +152,7 @@ impl Layout<'_> {
             row_gap: s.row_gap.resolve(height.unwrap_or(0.0)),
             whole: width,
             height: height.filter(|_| s.height != Size::Auto || b.item || height.is_some()),
-            max,
+            max: max.max(min),
             row: r.column_height,
             wrap: r.column_wrap.unwrap_or(r.column_height.is_some()),
             fill: r.column_fill_auto,
@@ -398,6 +399,11 @@ impl Layout<'_> {
         Ok(())
     }
 
+    /// Czy w którejś z dalszych kolumn będzie więcej miejsca, bo tę skrócił koniec kolumny kontenera wyżej.
+    pub(crate) fn squeezed(&self, f: usize, port: usize) -> bool {
+        self.flows.list[f].cramped(port).is_some_and(|(cx, at)| cx.last != Some(at.port) && (at.y > cx.top + EPS || self.squeezed(cx.flow, at.port)))
+    }
+
     /// Dokłada następną kolumnę.
     pub(crate) fn grow(&mut self, f: usize) -> Res<()> {
         let flow = &mut self.flows.list[f];
@@ -489,6 +495,7 @@ impl Layout<'_> {
         }
         let port = flow.ports[cur.port];
         let mut row = *flow.rows.last().unwrap();
+        flow.ports[cur.port].end = port.end.max(cur.y);
         flow.ports[cur.port].cut = Some(cur.y);
         // Pusty rząd nie zajmuje miejsca.
         let empty = port.col == 0 && port.end <= 0.0 && cur.y <= 0.0;
@@ -557,7 +564,10 @@ impl Layout<'_> {
         let w = r.column_rule_width;
         let rules = flow.ports.windows(2).filter(|p| p[0].row == p[1].row).map(|p| {
             let left = p[0].x.min(p[1].x) + flow.strip.width + (flow.strip.gap - w) / 2.0;
-            Rule { x: left - flow.corner.0, y: p[0].y - flow.corner.1, w, h: flow.rows[p[0].row].h, horizontal: false, style: r.column_rule_style, color }
+            let row = &flow.rows[p[0].row];
+            // Pod ostatnim rzędem kreski sięgają końca kontenera o ustalonej wysokości.
+            let h = if p[0].row + 1 == flow.rows.len() && flow.strip.height.is_some() && row.limit.is_finite() { row.limit } else { row.h };
+            Rule { x: left - flow.corner.0, y: p[0].y - flow.corner.1, w, h, horizontal: false, style: r.column_rule_style, color }
         });
         let rules: Vec<Rule> = rules.collect();
         if !rules.is_empty() {
@@ -609,6 +619,12 @@ impl Flow {
     /// Miejsce w ciągu wyżej, od którego zaczyna się rząd danej kolumny.
     pub(crate) fn outside(&self, port: usize) -> Option<(usize, At)> {
         self.outer.as_ref().map(|o| (o.cx.flow, self.rows[self.ports[port].row].at))
+    }
+
+    /// Czy kolumnę skrócił brak miejsca w kontenerze wyżej, który w następnej kolumnie będzie miał go więcej.
+    fn cramped(&self, port: usize) -> Option<(&Cx, At)> {
+        let row = &self.rows[self.ports[port].row];
+        self.outer.as_ref().filter(|_| row.wraps && row.h >= row.limit - EPS).map(|o| (&o.cx, row.at))
     }
 
     /// Najmniejsza wysokość rzędu, od której warto zacząć: treść między wymuszonymi podziałami rozdzielona po równo.
