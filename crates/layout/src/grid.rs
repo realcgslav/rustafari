@@ -294,7 +294,7 @@ fn in_lanes(s: &Style, a: Align) -> Align {
 }
 
 /// Wyrównanie elementu wzdłuż wierszy. `self-start` liczy się od jego własnego kierunku pisma.
-fn justified(own: &Style, grid: &Style) -> Align {
+pub(crate) fn justified(own: &Style, grid: &Style) -> Align {
     match pick(own.justify_self, grid.justify_items) {
         Align::SelfStart if own.rtl != grid.rtl => Align::End,
         Align::SelfEnd if own.rtl != grid.rtl => Align::Start,

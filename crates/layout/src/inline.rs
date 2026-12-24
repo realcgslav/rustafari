@@ -442,6 +442,8 @@ impl Layout<'_> {
                 // Koniec akapitu ma jego poziom.
                 rights = text.split_inclusive('\n').map(|p| bidi::levels(&format!("{}\n", p.trim_end_matches('\n')), None).last().is_some_and(|l| l % 2 == 1)).collect();
             }
+            // What stands behind the text belongs to the paragraph.
+            levels[text.len()] = if plain { rights.last().copied().unwrap_or(rtl) } else { rtl } as u8;
         }
         let spaced = parts.iter().any(|p| p.1.rare.autospace != (false, false)).then(|| {
             // Letters standing upright in a column get no gaps.
@@ -531,22 +533,21 @@ impl Layout<'_> {
                 }
                 Ev::Piece(p, (wrap, loose), own) => {
                     out.breaks.push(if wrap && allowed[at] { Gap::Free } else { loose });
-                    out.list.push(p);
                     if !levels.is_empty() {
-                        out.levels.push(levels[at]);
+                        // A box out of the flow runs like the text on both its sides, or else like the paragraph.
+                        let before = text[..at].char_indices().next_back().map(|c| levels[c.0]);
+                        let split = matches!(p, Piece::Absolute(_)) && before != Some(levels[at]);
+                        out.levels.push(levels[if split { text.len() } else { at }]);
                     }
+                    out.list.push(p);
                     at += own.len();
                 }
             }
         }
         // Możliwość złamania przed treścią elementu przenosimy przed jego otwarcie, żeby `<a>` nie został pusty.
         for i in (1..out.list.len()).rev() {
-            // A box out of the flow right behind the opening changes nothing.
-            if out.breaks[i] > Gap::Closed {
-                let to = out.list[..i].iter().rposition(|p| !matches!(p, Piece::Absolute(_))).filter(|&k| matches!(out.list[k], Piece::Open(_)));
-                if let Some(k) = to {
-                    out.breaks.swap(i, k);
-                }
+            if out.breaks[i] > Gap::Closed && matches!(out.list[i - 1], Piece::Open(_)) {
+                out.breaks.swap(i, i - 1);
             }
         }
         out
@@ -587,7 +588,8 @@ impl Layout<'_> {
                 c => c,
             };
             // A space at the start of a line collapses too.
-            *after_space = c == '\n' || *after_space && c == '\u{200B}';
+            // Spaces on both sides of `<wbr>`, which is a text of this one character, collapse as if it wasn't there.
+            *after_space = c == '\n' || *after_space && src == "\u{200B}";
             out.push(c);
         }
         if style.text_transform != TextTransform::NONE {
@@ -1180,13 +1182,30 @@ impl Layout<'_> {
                         continue;
                     }
                     Piece::Absolute(b) => {
-                        if style.rtl {
-                            self.from_right.insert(*b);
-                        }
+                        // Without any text the box stands in its parent as among blocks.
+                        let alone = pieces.list.iter().all(|p| matches!(p, Piece::Absolute(_) | Piece::Float(_)));
+                        let was_block = self.tree.boxes[*b].style.was_block;
+                        let room = match (alone, was_block) {
+                            (true, block) => block.then_some((width, 0.0)),
+                            _ => {
+                                let mut closed = 0;
+                                let holder = pending[..i].iter().rev().find_map(|p| match p {
+                                    Piece::Close(_) => { closed += 1; None }
+                                    Piece::Open(_) if closed > 0 => { closed -= 1; None }
+                                    Piece::Open(b) => Some(*b),
+                                    _ => None,
+                                });
+                                let s = &self.tree.boxes[holder.unwrap_or(id)].style;
+                                Some((0.0, s.line_height_px(self.fonts.metrics(&spec(s)).line_height())))
+                            }
+                        };
+                        // Among letters written from the left it begins where it stands in the line.
+                        let mirrored = style.rtl && (was_block || levels.get(i).is_none_or(|l| l % 2 == 1));
+                        let aligned = self.lean(id, *b, room, mirrored);
                         let own = &mut self.tree.boxes[*b];
                         (own.x, own.y) = (if style.rtl { right - origin.0 - x } else { left - origin.0 + x }, y);
-                        if own.style.was_block {
-                            own.x = if style.rtl { width } else { 0.0 };
+                        if was_block {
+                            own.x = if style.rtl && !(alone && aligned) { width } else { 0.0 };
                             if content {
                                 below.push(*b);
                             }
@@ -1626,13 +1645,15 @@ impl Layout<'_> {
                     open.pop();
                 }
                 Piece::Text { .. } | Piece::Atomic(_) => leaves.push(Leaf { piece: Some(p.clone()), level, boxes: open.clone() }),
+                // Its static position is a place in the line.
+                Piece::Absolute(b) if !self.tree.boxes[*b].style.was_block => leaves.push(Leaf { piece: Some(p.clone()), level, boxes: open.clone() }),
                 Piece::Float(_) | Piece::Absolute(_) | Piece::Break(_) => {}
             }
         }
         // Spaces at the end of the line stand at its end, whatever the direction of the text before them. Collapsible ones vanish.
         let mut hanging: Vec<usize> = Vec::new();
         let mut end = leaves.len();
-        while let Some(i) = leaves[..end].iter().rposition(|l| l.piece.is_some()) {
+        while let Some(i) = leaves[..end].iter().rposition(|l| l.piece.as_ref().is_some_and(|p| !matches!(p, Piece::Absolute(_)))) {
             end = i;
             let leaf = &mut leaves[i];
             let Some(Piece::Text { owner, text, w, space, .. }) = &mut leaf.piece else { break };
@@ -1939,7 +1960,7 @@ impl Layout<'_> {
                     x += w;
                 }
                 // Bez podanych krawędzi element wyjęty z wiersza stoi tam, gdzie stałaby jego treść.
-                Piece::Absolute(b) if !lb.rtl && !self.tree.boxes[*b].style.was_block => pins.push((*b, x)),
+                Piece::Absolute(b) if !self.tree.boxes[*b].style.was_block => pins.push((*b, x)),
                 Piece::Float(_) | Piece::Absolute(_) | Piece::Break(_) => {}
             }
         }
@@ -2020,7 +2041,8 @@ impl Layout<'_> {
         } else if !has_content {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
             let dx = aligned(content_end).1;
-            pins.into_iter().for_each(|(b, x)| self.tree.boxes[b].x = x + dx);
+            // In text running from the right the boxes already stand at its start.
+            pins.into_iter().filter(|_| !lb.rtl).for_each(|(b, x)| self.tree.boxes[b].x = x + dx);
             return Line { y: lb.y, h: 0.0, base: 0.0, frags: Vec::new() };
         }
         if backed && let Frag::Box { x, y, w, h, .. } = &mut frags[0] {
