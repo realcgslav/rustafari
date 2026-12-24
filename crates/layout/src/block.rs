@@ -545,7 +545,10 @@ impl Layout<'_> {
                 self.tree.boxes[id].children.clone().into_iter().for_each(|c| self.tree.boxes[c].y += dy);
             }
         }
-        self.tree.boxes[id].baseline = self.find_baseline(id);
+        let baseline = self.find_baseline(id);
+        let b = &mut self.tree.boxes[id];
+        // Scrolled away content doesn't take the baseline out of the box.
+        b.baseline = if b.style.scrolls() { baseline.map(|v| v.clamp(0.0, b.h.max(0.0))) } else { baseline };
     }
 
     /// Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
@@ -669,7 +672,13 @@ impl Layout<'_> {
             Kind::Table => None,
             Kind::Block | Kind::Lines => {
                 let flow = b.children.iter().rev().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-                flow.map(|&c| (c, self.last_line(c, inline))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
+                let line = |c: Id| {
+                    let b = &self.tree.boxes[c];
+                    // A block with its own scrolling counts as one piece, down to its margin.
+                    let piece = inline && matches!(b.kind, Kind::Block | Kind::Lines) && b.style.scrolls();
+                    if piece { Some(b.h + b.margin.bottom) } else { self.last_line(c, inline) }
+                };
+                flow.map(|&c| (c, line(c))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
             }
             _ => b.baseline,
         }
@@ -930,13 +939,19 @@ impl Layout<'_> {
             // Marginesy pudełka mogą zachodzić na element pływający, a ono samo nie. Tabelę treść może rozepchnąć ponad podaną szerokość.
             let beside = isolated && !floats.list.is_empty();
             self.measure_turned(c, height);
+            // `justify-self` also aligns blocks. Such a block hugs its content, unless it is to be stretched.
+            let justify = match self.tree.boxes[c].node {
+                Some(_) => crate::grid::justified(&self.tree.boxes[c].style, &self.tree.boxes[id].style),
+                None => Align::Normal,
+            };
+            let placed = !matches!(justify, Align::Auto | Align::Normal | Align::Stretch);
             // Szerokość, która nie zależy od wolnego miejsca.
             let fixed = if self.tree.boxes[c].kind == Kind::Replaced {
                 Some(self.replaced_size(c, Some(width), height).0)
             } else {
                 let own = if beside && self.tree.boxes[c].style.width == Size::Stretch { None } else { self.specified_width(c, width) };
                 // Kontrolka z `width: auto` obejmuje swoją treść także jako blok.
-                let hugs = self.squeezes(c) && self.tree.boxes[c].style.width == Size::Auto;
+                let hugs = (placed || self.squeezes(c) && justify != Align::Stretch) && self.tree.boxes[c].style.width == Size::Auto;
                 own.or_else(|| self.width_from_ratio(c, height)).or_else(|| hugs.then(|| self.fit_content(c, width - margin.h()))).map(|w| self.clamp_width(c, w, width))
             };
             let least = if table && beside { self.min_content(c) } else { 0.0 };
@@ -996,6 +1011,7 @@ impl Layout<'_> {
                     + match (auto[3], auto[1]) {
                         (true, true) => free.max(0.0) / 2.0,
                         (true, false) => free.max(0.0),
+                        (false, false) if placed => crate::flex::shift(crate::flex::stand(justify, rtl, false), 0.0, free, w, (-left, width)),
                         (false, false) if center && free > 0.0 => free / 2.0,
                         (false, false) if rtl => free,
                         _ => 0.0,

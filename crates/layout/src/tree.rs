@@ -1232,6 +1232,8 @@ impl Builder<'_> {
         let children = flat;
         let mut whole = Style {
             position: s.position, z_index: s.z_index, opacity: s.opacity,
+            // `justify-items` of the container concerns its own children, not blocks inside an inline element.
+            justify_self: rf_css::style::Align::Normal,
             top: s.top.clone(), right: s.right.clone(), bottom: s.bottom.clone(), left: s.left.clone(),
             decoration_line: s.decoration_line, decoration_color: s.decoration_color, decoration_style: s.decoration_style, decoration_thickness: s.decoration_thickness,
             ..Style::anonymous(s, Display::Block)
