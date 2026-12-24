@@ -21,7 +21,7 @@ pub struct Driver {
     pub window: Vec<Want>,
 }
 
-const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
+const HELP: &str = "commands: open ADDRESS | visit ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
   | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | swipe DX [X Y] | pinch DY [FRAMES] | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
   | clipboard | sleep | crash | mem | watch SECONDS | time N COMMAND [; COMMAND]
 TARGET is X Y in the window or #id of an element";
@@ -166,9 +166,13 @@ impl Driver {
         let mut out = String::new();
         match cmd {
             "" | "#" => {}
-            "open" => {
+            // `visit` goes on also when something on the page never finishes loading.
+            "open" | "visit" => {
                 self.browser.open(ui::address(rest, self.browser.engine()).ok_or("bad address")?.into());
-                self.wait()?;
+                match self.wait() {
+                    Err(e) if cmd == "visit" => out = e,
+                    r => r?,
+                }
             }
             "wait" => self.wait()?,
             "move" => self.browser.moved(self.target(&words)?),
