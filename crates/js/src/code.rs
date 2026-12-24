@@ -329,6 +329,8 @@ pub struct ScopeInfo {
     pub vars: Vec<VarInfo>,
     /// The environment belongs to the function in which `eval` declares its `var`.
     pub is_fn: bool,
+    /// The last collection that saw it. Thousands of functions can share one scope with thousands of names.
+    pub marked: Cell<u32>,
 }
 
 pub struct EvalSite {
@@ -465,7 +467,9 @@ impl Code {
 
 pub fn trace_scope(s: &Option<Rc<ScopeInfo>>, m: &mut Marker) {
     let mut s = s.as_ref();
-    while let Some(i) = s {
+    while let Some(i) = s
+        && i.marked.replace(m.gc_id) != m.gc_id
+    {
         i.vars.iter().for_each(|v| m.key(v.name));
         s = i.parent.as_ref();
     }
