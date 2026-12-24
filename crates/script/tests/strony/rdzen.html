@@ -79,6 +79,8 @@ check('szablon', [$('#tpl').content.firstChild.textContent, $('#tpl').childNodes
 check('nazwany element', [window.box === box, typeof nieznane], [true, 'undefined']);
 check('typeof', [typeof fetch, typeof document.all, 'localStorage' in window, window.hasOwnProperty('setTimeout')], ['function', 'undefined', true, true]);
 check('svg', [document.createElementNS('http://www.w3.org/2000/svg', 'path').tagName, document.createElement('PATH').tagName], ['path', 'PATH']);
+check('hasOwnProperty of names made on demand', ['clearInterval', 'Headers', 'crypto', 'form1', 'box', 'noSuchName'].map((n) => window.hasOwnProperty(n)), [true, true, true, false, false, false]);
+check('hasOwnProperty after use', [typeof clearInterval, window.hasOwnProperty('clearInterval'), Object.prototype.hasOwnProperty.call(window, 'Headers'), Object.hasOwn(window, 'crypto')], ['function', true, true, true]);
 throws('zła nazwa', () => document.createElement('<x>'), 'InvalidCharacterError');
 check('własne pole', (box.moje = { a: 1 }, document.getElementById('box').moje.a), 1);
 const range = document.createRange();

@@ -15,7 +15,7 @@ use crate::{
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     borrow::Cow,
     collections::HashSet,
     hash::{Hash, Hasher},
@@ -141,21 +141,20 @@ impl Known {
     }
 }
 
-type ShareKey = (Same, Vec<u64>, String, [u32; 2]);
+type ShareKey = (Same<Style>, Vec<u64>, String, [u32; 2]);
 
-/// Styl porównywany po adresie. Trzyma go przy życiu, więc adres nie trafi do innego stylu.
-#[derive(Clone)]
-struct Same(Rc<Style>);
+/// Compared by the address. Keeps the object alive, so the address won't go to another one.
+struct Same<T>(Rc<T>);
 
-impl PartialEq for Same {
-    fn eq(&self, o: &Same) -> bool {
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, o: &Same<T>) -> bool {
         Rc::ptr_eq(&self.0, &o.0)
     }
 }
 
-impl Eq for Same {}
+impl<T> Eq for Same<T> {}
 
-impl Hash for Same {
+impl<T> Hash for Same<T> {
     fn hash<H: Hasher>(&self, h: &mut H) {
         h.write_usize(Rc::as_ptr(&self.0) as usize);
     }
@@ -209,6 +208,9 @@ pub struct Cascade {
     /// Style policzone dla tych samych reguł i tego samego rodzica. Zostają między przeliczeniami, więc element,
     /// którego nic nie dotknęło, dostaje ten sam obiekt.
     shared: FastMap<ShareKey, (Rc<Style>, Needs)>,
+    /// Variables set by the same declarations of sheets under the same variables of the parent. Pages like to set
+    /// dozens of them on every element. The addresses of the names stand for the declarations.
+    layers: RefCell<FastMap<(Same<Layer>, Vec<usize>), (Vars, Option<Vars>)>>,
     /// What the style being computed has asked for so far.
     needs: Cell<Needs>,
     /// Czy ostatni styl zależał od samego elementu, a nie tylko od reguł.
@@ -262,6 +264,8 @@ struct Matched<'a> {
     value: &'a str,
     /// Ile deklaracji pochodzi ze słabszych warstw. Do nich cofa `revert-layer`.
     from: usize,
+    /// Comes from a sheet, whose text stays in place as long as the cascade does.
+    lasting: bool,
 }
 
 /// Jeden element razem z tym, co na niego działa. Ruch prosi o jego style w innych warunkach.
@@ -377,6 +381,7 @@ impl Cascade {
             top: Rc::default(),
             keep: 0,
             shared: FastMap::default(),
+            layers: RefCell::default(),
             needs: Cell::default(),
             private: Cell::new(false),
             known: None,
@@ -709,6 +714,7 @@ impl Cascade {
         if self.shared.len() > self.keep {
             self.shared.retain(|_, s| Rc::strong_count(&s.0) > 1);
             self.shared.shrink_to_fit();
+            self.layers.take();
             self.keep = 2 * self.shared.len() + 64;
         }
     }
@@ -859,12 +865,12 @@ impl Cascade {
         style
     }
 
-    /// Styl `::before` i podobnych. `None`, gdy żadna reguła ich nie dotyczy.
     /// Whether any rule is about this pseudo-element. Most pages don't use most of them.
     pub fn knows(&self, pseudo: Pseudo) -> bool {
         self.scopes.iter().any(|s| [Via::Own, Via::Host, Via::Slotted, Via::Part].iter().any(|&v| s.index.contains_key(&(v, Some(pseudo)))))
     }
 
+    /// The style of `::before` and the like. `None` when no rule is about them.
     pub fn pseudo(&mut self, doc: &Document, n: NodeId, pseudo: Pseudo, own: &Rc<Style>, state: &State) -> Option<Rc<Style>> {
         if self.knows(pseudo) { self.compute(doc, n, Some(pseudo), Some(own), state) } else { None }
     }
@@ -946,12 +952,12 @@ impl Cascade {
         let mut decls: Vec<Matched> = Vec::new();
         // `layer` rozróżnia warstwy, a `from` to początek bieżącej warstwy na liście.
         let (mut layer, mut from) = (None, 0);
-        let mut push = |src: &'a str, ds: &[sheet::Decl], important: bool, next: Option<(Origin, u32)>| {
+        let mut push = |src: &'a str, ds: &[sheet::Decl], important: bool, next: Option<(Origin, u32)>, lasting: bool| {
             if layer != Some((next, important)) {
                 (layer, from) = (Some((next, important)), decls.len());
             }
             let new = ds.iter().filter(|d| d.important == important && (!line || on_line(d.name.of(src))));
-            decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from }));
+            decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from, lasting }));
             decls.len()
         };
         let rule = |m: &Hit| {
@@ -961,23 +967,23 @@ impl Cascade {
         let (browser, author) = matched.split_at(matched.partition_point(|m| m.origin == Origin::Browser));
         let mut own = 0;
         for (src, ds, layer) in browser.iter().map(rule) {
-            own = push(src, ds, false, layer);
+            own = push(src, ds, false, layer, true);
         }
-        push(hints, &hint_decls, false, Some((Origin::Browser, 0)));
+        push(hints, &hint_decls, false, Some((Origin::Browser, 0)), false);
         for (src, ds, layer) in author.iter().map(rule) {
-            push(src, ds, false, layer);
+            push(src, ds, false, layer, true);
         }
         // Miejsca zapasowe wygrywają ze zwykłymi regułami, ale przegrywają z ruchem.
-        let normal = push(inline, &inline_decls, false, None);
-        push(extra, &extra_decls, false, Some((Origin::Outside, u32::MAX)));
+        let normal = push(inline, &inline_decls, false, None, false);
+        push(extra, &extra_decls, false, Some((Origin::Outside, u32::MAX)), false);
         let mut important: Vec<_> = author.iter().collect();
         important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
         for (src, ds, layer) in important.into_iter().map(rule) {
-            push(src, ds, true, layer);
+            push(src, ds, true, layer, true);
         }
-        push(inline, &inline_decls, true, None);
+        push(inline, &inline_decls, true, None, false);
         for (src, ds, layer) in browser.iter().map(rule) {
-            push(src, ds, true, layer);
+            push(src, ds, true, layer, true);
         }
         let mut s = self.apply_all(&decls, own, parent, container, here);
         if s.rare.try_fallbacks.is_some() && matches!(s.position, Position::Absolute | Position::Fixed) {
@@ -995,7 +1001,7 @@ impl Cascade {
                     let body = self.sheets.iter().rev().find_map(|s| s.definition(Kind::PositionTry, name, self.viewport))?;
                     let extra = sheet::declarations(body, 0);
                     let mut all = decls.to_vec();
-                    splice(&mut all, normal, extra.iter().filter(|d| !d.important).map(|d| Matched { name: d.name.of(body), value: d.value.of(body), from: normal }).collect());
+                    splice(&mut all, normal, extra.iter().filter(|d| !d.important).map(|d| Matched { name: d.name.of(body), value: d.value.of(body), from: normal, lasting: true }).collect());
                     apply(&all)
                 }
                 _ => s.clone(),
@@ -1010,11 +1016,22 @@ impl Cascade {
         s.rare.try_fallbacks.iter().flat_map(|l| l.iter()).filter_map(one).collect()
     }
 
-    /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
-    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here) -> Style {
-        let mut s = Style::inherit(parent);
+    /// The variables of an element: those that its children inherit and those that they don't.
+    fn variables(&self, decls: &[Matched], own: usize, parent: &Style, here: Here) -> (Vars, Option<Vars>) {
+        let mut out = (parent.vars.clone(), None);
+        let set: Vec<&Matched> = decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2).collect();
+        if set.is_empty() {
+            return out;
+        }
+        // What `revert` goes back to depends on the other declarations too.
+        let common = set.iter().all(|d| d.lasting && !d.value.get(..6).is_some_and(|v| v.eq_ignore_ascii_case("revert")));
+        let key = common.then(|| (Same(parent.vars.clone()), set.iter().map(|d| d.name.as_ptr() as usize).collect()));
+        if let Some(known) = key.as_ref().and_then(|k| self.layers.borrow().get(k).cloned()) {
+            return known;
+        }
+        let private = self.private.replace(false);
         let mut custom: FastMap<Cow<str>, &str> = FastMap::default();
-        for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
+        for d in set {
             let mut found = Some(d);
             while let Some(d) = found {
                 let end = match d.value {
@@ -1041,11 +1058,20 @@ impl Cascade {
                     shared.push((name.into(), value.or_else(|| self.root.vars.get(name).cloned())));
                 }
             }
-            s.vars = Layer::extend(&parent.vars, shared.into_iter());
-            if own.iter().any(|v| v.1.is_some()) {
-                s.own_vars = Some(Layer::extend(&Vars::default(), own.into_iter()));
-            }
+            let unshared = own.iter().any(|v| v.1.is_some()).then(|| Layer::extend(&Vars::default(), own.into_iter()));
+            out = (Layer::extend(&parent.vars, shared.into_iter()), unshared);
         }
+        if let Some(key) = key.filter(|_| !self.private.get()) {
+            self.layers.borrow_mut().insert(key, out.clone());
+        }
+        self.private.set(self.private.get() || private);
+        out
+    }
+
+    /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
+    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here) -> Style {
+        let mut s = Style::inherit(parent);
+        (s.vars, s.own_vars) = self.variables(decls, own, parent, here);
         // `revert` cofa właściwość do arkusza przeglądarki, a `revert-layer` do słabszych warstw.
         // Taki stan liczymy tylko wtedy, gdy jest potrzebny.
         let mut bases: Vec<(usize, Style)> = Vec::new();

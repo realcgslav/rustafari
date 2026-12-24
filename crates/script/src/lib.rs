@@ -111,6 +111,11 @@ impl Agent {
         self.windows.borrow_mut().retain(|k, _| k.0 != frame);
     }
 
+    /// For tests: a step of the garbage collector at every opportunity, so that a value nobody holds is really gone.
+    pub fn set_gc_stress(&self, on: bool) {
+        self.vm.borrow_mut().set_gc_stress(on);
+    }
+
     /// Czy właśnie działa jakiś skrypt.
     pub fn is_busy(&self) -> bool {
         self.vm.try_borrow_mut().is_err()

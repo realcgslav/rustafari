@@ -472,14 +472,6 @@ impl Layout<'_> {
         turn
     }
 
-    /// Przygotowuje przeliczany kawałek strony, który leży w piśmie poziomym. Zwraca jego styl sprzed zamiany osi.
-    pub(crate) fn turn_part(&mut self, id: Id) -> Rc<Style> {
-        self.tree.split(id, WritingMode::Horizontal);
-        let style = self.tree.boxes[id].style.clone();
-        self.recast(id, WritingMode::Horizontal, self.viewport, self.viewport);
-        style
-    }
-
     /// Długość wiersza w elemencie, który pisze w poprzek otoczenia i nie ma podanej wysokości: tyle, ile zajmuje treść,
     /// ale nie więcej niż `room`, czyli miejsce w kontenerze.
     fn turned_line(&mut self, id: Id, room: f32, base_h: Option<f32>) -> f32 {
@@ -582,7 +574,7 @@ impl Layout<'_> {
         self.lay_inner(id, line, None);
         let b = &self.tree.boxes[id];
         let w = self.tree.boxes[inner].h + b.border.h() + b.padding.h();
-        self.tree.boxes[id].intrinsic = Some((w, w));
+        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some((w, w)), self.packed);
         (w, w)
     }
 

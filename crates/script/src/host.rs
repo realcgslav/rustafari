@@ -14,8 +14,8 @@ pub enum Change<'a> {
     Attr { node: NodeId, name: &'a str, old: Option<&'a str> },
     /// Do `parent` doszło poddrzewo albo z niego zniknęło (wtedy `node` nie ma już rodzica).
     Child { parent: NodeId, node: NodeId },
-    /// The parser added content in some places, but what had been there before is as it was.
-    Grown,
+    /// The parser added content inside these nodes, but what had been there before is as it was.
+    Grown(&'a [NodeId]),
     /// Treść węzła tekstowego.
     Text(NodeId),
     /// Stan pola: wartość albo zaznaczenie.
@@ -234,6 +234,8 @@ pub trait Host {
     fn metrics(&mut self, n: NodeId) -> Option<Metrics>;
     /// Prostokąty elementu w oknie strony: x, y, szerokość, wysokość.
     fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]>;
+    /// Whether the box of the element cuts what sticks out of it.
+    fn cuts(&mut self, n: NodeId) -> bool;
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId>;
     /// Wartość obliczona. `pseudo` to np. `::before`.
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;

@@ -230,6 +230,9 @@ impl Layout<'_> {
                         // Podział wysokości wynikającej z treści nie jest dla dzieci elementu ustaloną wysokością.
                         self.heights.vague = Some(it.id).filter(|&c| height.is_none() && (self.specified_height(c, None).is_none() || self.tree.boxes[c].style.flex_basis != Size::Auto) && !(it.grow == 0.0 && it.shrink == 0.0 && self.basis(c, None, true).is_some()));
                         self.layout_forced(it.id, width, height, w, Some(it.main));
+                    } else if !it.laid {
+                        let loose = self.specified_height(it.id, height).is_none();
+                        self.own_height(it.id, width, |_| w, loose, true);
                     }
                     it.cross = w;
                 }
@@ -345,8 +348,8 @@ impl Layout<'_> {
             Some(b.y + if last { self.last_line(it.id, false).or(b.baseline) } else { b.baseline }.unwrap_or_else(|| under_edge(&s, true, b.h)))
         };
         match base(false).zip(base(true)) {
-            Some(v) => self.bases.insert(id, v),
-            None => self.bases.remove(&id),
+            Some((a, b)) => self.tree.notes.bases.insert(id, (Some(a), Some(b))),
+            None => self.tree.notes.bases.remove(&id),
         };
         if s.rare.ruled() {
             let gaps = self.flex_gaps(id, &items, &lines, &places, if row { (main_size, cross_size) } else { (cross_size, main_size) });
@@ -484,24 +487,11 @@ impl Layout<'_> {
             item.min = self.clamp_height(c, 0.0, height);
             // Wysokość treści jest potrzebna jako podstawa albo jako najmniejszy rozmiar.
             if basis.is_none() || least {
-                let own = self.tree.boxes[c].style.clone();
-                // Granice obejmą dopiero wynik podziału.
-                let default = Style::default();
-                let bounded = own.min_height != default.min_height || own.max_height != default.max_height;
-                let scaled = specified.is_none() && own.aspect_ratio.is_some();
-                if own.height != Size::Auto && !scaled || replaced && bounded {
-                    let mut free = Style { height: Size::Auto, ..(*own).clone() };
-                    if replaced {
-                        (free.min_height, free.max_height) = (default.min_height, default.max_height);
-                    }
-                    self.tree.boxes[c].style = Rc::new(free);
-                }
                 let missed = self.heights.missed.replace(false);
-                let w = if replaced && item.loose { let w = self.fit_content(c, avail); self.clamp_width(c, w, width) } else { item.cross };
-                let laid = self.measure_forced(c, width, None, w, None);
-                item.measured = (laid && !self.heights.missed.get()).then_some(self.tree.boxes[c].h);
+                let w = |l: &mut Self| if replaced && item.loose { let w = l.fit_content(c, avail); l.clamp_width(c, w, width) } else { item.cross };
+                item.laid = self.own_height(c, width, w, specified.is_none(), false);
+                item.measured = (!self.heights.missed.get()).then_some(self.tree.boxes[c].h);
                 self.heights.missed.set(missed || self.heights.missed.get());
-                self.tree.boxes[c].style = own;
             }
             let content = self.tree.boxes[c].h;
             // Podpisy tabeli nie mieszczą się w wymiarze, który jej podano.
@@ -515,6 +505,28 @@ impl Layout<'_> {
         }
         item.min = item.min.min(item.max);
         item
+    }
+
+    /// Lays out an item of a column as tall as its content. `w` gives its width, which may follow from that height.
+    /// `loose` tells that no `height` applies to it.
+    fn own_height(&mut self, c: Id, width: f32, w: impl FnOnce(&mut Self) -> f32, loose: bool, inside: bool) -> bool {
+        let own = self.tree.boxes[c].style.clone();
+        let replaced = self.tree.boxes[c].kind == Kind::Replaced;
+        // Granice obejmą dopiero wynik podziału.
+        let default = Style::default();
+        let bounded = own.min_height != default.min_height || own.max_height != default.max_height;
+        let scaled = loose && own.aspect_ratio.is_some();
+        if own.height != Size::Auto && !scaled || replaced && bounded {
+            let mut free = Style { height: Size::Auto, ..(*own).clone() };
+            if replaced {
+                (free.min_height, free.max_height) = (default.min_height, default.max_height);
+            }
+            self.tree.boxes[c].style = Rc::new(free);
+        }
+        let w = w(self);
+        let laid = self.recall(c, width, None, w, None, inside);
+        self.tree.boxes[c].style = own;
+        laid
     }
 }
 

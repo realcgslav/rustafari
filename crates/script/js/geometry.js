@@ -113,19 +113,10 @@
     });
     return [p[0], p[1] ?? p[0], p[2] ?? p[0], p[3] ?? p[1] ?? p[0]];
   };
-  // Prostokąt, którym pudełko przycina zawartość. Wspólny dla wszystkich obserwatorów jednej klatki.
-  let clips = new Map();
-  const clip = (p) => {
-    let b = clips.get(p);
-    if (b === undefined) {
-      const s = getComputedStyle(p);
-      b = s.overflowX === 'visible' && s.overflowY === 'visible' ? null : $.rect(p);
-      clips.set(p, b);
-    }
-    return b;
-  };
   class IntersectionObserver {
-    #callback; #root; #margin; #limits; #targets = new Map(); #queue = [];
+    #callback; #root; #margin; #limits; #queue = [];
+    // How many limits each target has crossed.
+    #targets = new Map();
     constructor(callback, o = {}) {
       if (typeof callback !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.");
       this.#callback = callback;
@@ -147,42 +138,27 @@
     unobserve(el) { this.#targets.delete(el); if (!this.#targets.size) { views.delete(this); watch(); } }
     disconnect() { this.#targets.clear(); this.#queue = []; views.delete(this); watch(); }
     takeRecords() { return this.#queue.splice(0); }
-    static check(io) {
-      if (!io.#targets.size) return;
-      const page = !io.#root || io.#root.nodeType === 9;
-      const base = page ? [0, 0, window.innerWidth, window.innerHeight] : $.rect(io.#root) || [0, 0, 0, 0];
-      const m = io.#margin.map(([v, p], i) => p ? v * base[i % 2 ? 2 : 3] / 100 : v);
-      const root = [base[0] - m[3], base[1] - m[0], base[0] + base[2] + m[1], base[1] + base[3] + m[2]];
-      const time = $.now();
-      for (const [el, old] of io.#targets) {
-        const r = $.rect(el) || [0, 0, 0, 0];
-        let c = [r[0], r[1], r[0] + r[2], r[1] + r[3]], hit = $.rect(el) !== null;
-        // Po drodze przycinają przewijane pudełka.
-        for (let p = el.parentElement; hit && p && p !== io.#root && p !== document.documentElement && p !== document.body; p = p.parentElement) {
-          const b = clip(p);
-          if (b) c = [Math.max(c[0], b[0]), Math.max(c[1], b[1]), Math.min(c[2], b[0] + b[2]), Math.min(c[3], b[1] + b[3])];
+    static check() {
+      const all = [...views], time = $.now();
+      const asked = all.map((io) => [io.#root?.nodeType === 9 ? null : io.#root, io.#margin.flat(), io.#limits, [...io.#targets.keys()], [...io.#targets.values()]]);
+      // What every observer sees is worked out before the first of them can change the page.
+      $.overlaps([innerWidth, innerHeight], asked).forEach(([root, ...found], i) => {
+        const io = all[i], targets = asked[i][3], rect = (a) => new DOMRectReadOnly(...a);
+        for (const [k, level, ratio, box, seen] of found) {
+          io.#targets.set(targets[k], level);
+          io.#queue.push(new IntersectionObserverEntry({
+            time, target: targets[k], isIntersecting: level > 0 && ratio >= io.#limits[0], intersectionRatio: ratio, boundingClientRect: rect(box),
+            intersectionRect: rect(seen), rootBounds: rect(root)
+          }));
         }
-        c = [Math.max(c[0], root[0]), Math.max(c[1], root[1]), Math.min(c[2], root[2]), Math.min(c[3], root[3])];
-        hit = hit && c[2] >= c[0] && c[3] >= c[1] && (page || io.#root.contains(el));
-        const area = r[2] * r[3];
-        const ratio = !hit ? 0 : area ? Math.min(1, (c[2] - c[0]) * (c[3] - c[1]) / area) : 1;
-        const over = io.#limits.findIndex((l) => l > ratio);
-        const level = hit ? 1 + (over < 0 ? io.#limits.length : over) : 0;
-        if (level === old) continue;
-        io.#targets.set(el, level);
-        const rect = (a) => new DOMRectReadOnly(...a);
-        io.#queue.push(new IntersectionObserverEntry({
-          time, target: el, isIntersecting: hit && ratio >= io.#limits[0], intersectionRatio: ratio, boundingClientRect: rect(r),
-          intersectionRect: hit ? rect([c[0], c[1], c[2] - c[0], c[3] - c[1]]) : rect([]), rootBounds: rect([root[0], root[1], root[2] - root[0], root[3] - root[1]])
-        }));
-      }
-      if (io.#queue.length) {
+      });
+      for (const io of all) {
         const list = io.#queue.splice(0);
-        try { io.#callback.call(io, list, io); } catch (e) { $.report(e); }
+        if (list.length) try { io.#callback.call(io, list, io); } catch (e) { $.report(e); }
       }
     }
   }
-  const checkView = IntersectionObserver.check;
+  const checkViews = IntersectionObserver.check;
   delete IntersectionObserver.check;
 
   // --- ResizeObserver ---
@@ -227,9 +203,7 @@
   // Zmiana rozmiaru w odpowiedzi na zmianę rozmiaru mogłaby się nie skończyć, więc powtarzamy najwyżej kilka razy.
   const layoutTick = () => {
     for (let i = 0, again = true; again && i < 4; i++) again = [...sizes].map(checkSize).includes(true);
-    clips = new Map();
-    for (const io of [...views]) checkView(io);
-    clips = new Map();
+    if (views.size) checkViews();
   };
 
   $.brand(DOMRectReadOnly, DOMRect, DOMRectList, DOMPointReadOnly, DOMPoint, DOMMatrixReadOnly, DOMMatrix, IntersectionObserver, IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry, ResizeObserverSize);

@@ -20,7 +20,7 @@ fn whole(html: &str) -> (rf_dom::Document, Tree) {
     let css: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(css, (800.0, 600.0), doc.quirks);
     let natural = |n: NodeId, url: Option<&str>| (url.is_some() || doc.is_html(n, "img")).then_some(Natural::fixed(200.0, 100.0));
-    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural, &|_, _, _| None, &|_| (0.0, 0.0))).unwrap();
+    let tree = FONTS.with(|f| layout(&doc, &mut cascade, &State::default(), f, &natural, &|_, _, _| None, &|_| (0.0, 0.0), None)).unwrap();
     (doc, tree)
 }
 
@@ -771,4 +771,12 @@ fn wiersz_pola_tekstowego_nie_nizszy_niz_normal() {
     let field = |lh: &str| format!("<input id=a style='display:block;font:16px Arial;padding:0;border:0;width:100px;line-height:{lh}'>");
     check(&field("1"), &[("a", [0., 0., 100., 18.])]);
     check(&field("3"), &[("a", [0., 0., 100., 48.])]);
+}
+
+#[test]
+fn a_least_width_of_fit_content_does_not_push_a_flexible_column() {
+    // Pictures that follow the column can shrink, so only `max-content` holds the column at their natural 200 px.
+    let grid = |least: &str| format!("<div style='display:grid;grid-template-columns:1fr 1fr 1fr;width:300px'><div id=a style='min-width:{least}'><img style='width:100%;display:block'></div><div id=b></div></div>");
+    check(&grid("fit-content"), &[("a", [0., 0., 100., 50.]), ("b", [100., 0., 100., 50.])]);
+    check(&grid("max-content"), &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])]);
 }

@@ -10,8 +10,8 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::Display};
-use rf_dom::{Control, Document, NodeId, Ns};
+use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::{Display, Overflow}};
+use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
@@ -29,8 +29,6 @@ use std::{
 pub(super) const SLICE: Duration = Duration::from_millis(12);
 /// Tak długo po kliknięciu strona może otworzyć nową kartę.
 const GESTURE: Duration = Duration::from_secs(5);
-/// Przy większej liczbie zmienionych miejsc taniej ułożyć całą stronę.
-const SCATTERED: usize = 24;
 
 /// Stan, którego strona bez skryptów nie potrzebuje.
 pub(super) struct Live {
@@ -60,7 +58,7 @@ pub(super) struct Live {
     fetches: HashSet<u64>,
     refused: Vec<u64>,
     /// Pudełko każdego elementu. Powstaje przy pierwszym pytaniu po zmianie układu.
-    boxes: Option<HashMap<NodeId, Id>>,
+    boxes: Option<FastMap<NodeId, Id>>,
     /// Rodzice zmienionych węzłów, których zmianę może widzieć `:has()`, i przodkowie tych rodziców z chwili zmiany.
     near: HashSet<NodeId>,
     /// Style policzone bez układu oraz wersje drzewa i ruchu, dla których są ważne.
@@ -517,14 +515,8 @@ impl Page {
         // Element bez pudełka jest ukryty albo `display: contents`. Rozstrzygną to jego style.
         let (stale, hidden): (HashSet<NodeId>, HashSet<NodeId>) = stale.into_iter().partition(|n| boxes.contains_key(n));
         restyle.extend(hidden);
-        let boxed: HashSet<NodeId> = restyle.iter().copied().filter(|n| boxes.contains_key(n)).collect();
-        let within = |n: NodeId, set: &HashSet<NodeId>| self.doc.flat_ancestors(n).any(|p| set.contains(&p));
-        self.stale = stale.iter().copied().filter(|&n| !within(n, &stale)).collect();
-        self.restyle = restyle.iter().copied().filter(|&n| !stale.contains(&n) && !within(n, &stale) && !within(n, &restyle)).collect();
-        // Most elements without a box are hidden, and it takes just their style to tell.
-        if self.stale.len() + self.restyle.iter().filter(|n| boxed.contains(n)).count() > SCATTERED {
-            self.reflow = true;
-        }
+        restyle.retain(|n| !stale.contains(n));
+        (self.stale, self.restyle) = (stale.into_iter().collect(), restyle.into_iter().collect());
     }
 
     /// Pages load sheets through `rel=preload` with an `onload` that turns it into a sheet, so we report them at once.
@@ -623,7 +615,7 @@ impl Page {
         l.boxes = None;
     }
 
-    fn boxes(&mut self) -> &HashMap<NodeId, Id> {
+    fn boxes(&mut self) -> &FastMap<NodeId, Id> {
         let found = self.live.as_mut().and_then(|l| l.boxes.take());
         let boxes = found.unwrap_or_else(|| {
             let all = self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate());
@@ -955,11 +947,15 @@ impl Host for Stage {
         }
         // Sam element i jego wnętrze układają się od nowa i bez tego.
         let filled = match change {
-            Change::Child { parent, .. } => Some(parent),
-            Change::Text(n) => p.doc.parent(n),
-            _ => None,
+            Change::Child { parent, .. } => vec![parent],
+            Change::Text(n) => p.doc.parent(n).into_iter().collect(),
+            Change::Grown(places) => places.to_vec(),
+            _ => vec![],
         };
-        if let Some(n) = filled.filter(|_| !p.dirty) {
+        for n in filled {
+            if p.dirty || n == NodeId::ROOT {
+                break;
+            }
             p.lean(n);
             match p.cascade.as_mut().and_then(|c| c.empty_reach()) {
                 Some(Reach::Siblings) => p.restyle.push(p.doc.parent(n).filter(|&q| q != NodeId::ROOT).unwrap_or(n)),
@@ -976,17 +972,18 @@ impl Host for Stage {
             }
             Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
             Change::Child { node, .. } if p.doc.is_comment(node) => {}
-            Change::Grown => {
-                p.reflow = true;
+            Change::Grown(places) => {
+                p.dirty |= places.contains(&NodeId::ROOT);
                 if let Some(c) = &mut p.cascade {
-                    c.moved(NodeId::ROOT);
+                    places.iter().for_each(|&n| c.moved(n));
                     if !c.watching() {
                         // Without the earlier results of `:has()` any element could have a new one.
                         p.dirty |= c.has_anchors();
                     } else if let Some(l) = &mut p.live {
-                        l.near.extend(p.doc.all_descendants(NodeId::ROOT));
+                        l.near.extend(places.iter().flat_map(|&n| std::iter::once(n).chain(p.doc.ancestors(n))));
                     }
                 }
+                places.iter().filter(|&&n| n != NodeId::ROOT).for_each(|&n| p.refill(n));
             }
             Change::Child { parent, node } if !p.dirty || p.cascade.as_ref().is_some_and(|c| c.watching()) => {
                 let (far, has) = p.cascade.as_mut().map_or((true, false), |c| c.tree_reach(&p.doc, node));
@@ -1092,6 +1089,12 @@ impl Host for Stage {
     fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]> {
         self.0.fresh();
         self.0.parts(n)
+    }
+    fn cuts(&mut self, n: NodeId) -> bool {
+        self.0.fresh();
+        let Some(id) = self.0.box_id(n) else { return false };
+        let s = &self.0.view.as_ref().unwrap().0.boxes[id].style;
+        (s.overflow_x, s.overflow_y) != (Overflow::Visible, Overflow::Visible)
     }
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
         self.0.fresh();
