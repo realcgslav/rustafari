@@ -1,7 +1,7 @@
 //! Interfejsy napisane w JavaScripcie. Plik wczytuje się przy pierwszym użyciu czegokolwiek z niego.
 
 use crate::{
-    motion, window,
+    media, motion, window,
     world::{R, world},
 };
 use rf_js::{Args, INTERNAL, Value, Vm};
@@ -22,6 +22,11 @@ macro_rules! chunk {
 }
 
 static CHUNKS: &[Chunk] = &[
+    chunk!(
+        "media.js",
+        "TimeRanges MediaError TextTrack TextTrackList",
+        "mediaRanges mediaError mediaTracks mediaAddTrack mediaPlay mediaEvent mediaQuality requestFullscreen exitFullscreen"
+    ),
     chunk!("core.js", "DOMException AbortController AbortSignal MutationRecord MutationObserver customElements CustomElementRegistry ElementInternals", "attachInternals parseJSON"),
     chunk!(
         "geometry.js",
@@ -55,7 +60,7 @@ FontFace FontFaceSet",
         "forms.js",
         "ValidityState",
         "validity validationMessage willValidate checkValidity reportValidity setCustomValidity valueAsNumber setValueAsNumber valueAsDate setValueAsDate stepUp stepDown dataList showDialog showModal closeDialog returnValue \
-setReturnValue showPopover hidePopover togglePopover invokeTarget mediaPlay mediaState canPlayType progressPosition decodeImage"
+setReturnValue showPopover hidePopover togglePopover invokeTarget progressPosition decodeImage"
     ),
 ];
 
@@ -104,7 +109,7 @@ pub(crate) fn forward(vm: &mut Vm, a: Args, name: &str) -> R {
 /// Obiekt `$`: to, czego pliki JS nie zrobią same.
 fn primitives(vm: &mut Vm) -> Value {
     let o = vm.object();
-    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES) {
+    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(media::PRIMITIVES) {
         vm.add_method(o, name, len, f);
     }
     let f = vm.native_fn("use", 1, |vm, a| {

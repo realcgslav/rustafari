@@ -132,11 +132,12 @@ impl Page {
             ("detail", Field::Num(clicks as f64)),
         ];
         // Kliknięcie rozsyłamy zawsze, bo nawet bez nasłuchów wykonuje działanie elementu.
-        self.script(|r| r.dispatch(Some(n), "PointerEvent", "click", (true, true, true), &fields));
+        let go = self.script(|r| r.dispatch(Some(n), "PointerEvent", "click", (true, true, true), &fields)) == Some(true);
         if clicks == 2 {
             self.mouse(Some(n), "dblclick", at, mods, &[("detail", Field::Num(2.0))]);
         }
-        Some(Some(Act::Done))
+        let film = if go { self.film_clicked(n, clicks) } else { None };
+        Some(film.or(Some(Act::Done)))
     }
 
     /// Kółko myszy. `false`, gdy strona przewija sama.

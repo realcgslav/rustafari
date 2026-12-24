@@ -1029,6 +1029,7 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                     let target = wrap(vm, n);
                     fire_simple(vm, target, "change", true)?;
                 }
+                Note::Media { node, event } => crate::media::happened(vm, node, event)?,
                 Note::Motion(e) => moved(vm, &e)?,
             }
         }
