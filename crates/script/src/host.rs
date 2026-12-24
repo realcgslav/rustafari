@@ -24,6 +24,8 @@ pub enum Change<'a> {
 pub struct Metrics {
     /// Prostokąt obramowania w układzie strony, bez przewinięć i przekształceń.
     pub rect: [f32; 4],
+    /// Bieżące przesunięcie elementu z `position: sticky`.
+    pub stuck: (f32, f32),
     /// Obramowanie: góra, prawo, dół, lewo.
     pub border: [f32; 4],
     pub padding: [f32; 4],

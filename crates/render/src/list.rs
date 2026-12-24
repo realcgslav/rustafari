@@ -12,9 +12,8 @@ use crate::{
 };
 use rf_css::{
     Color, Len, Style,
-    figure::data,
     style::{
-        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, ClipPath, Composite, Display, EdgeWidth, Emphasis, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position,
+        self, BgBox, BgSize, Blend, BorderImage, BorderStyle, Composite, Display, EdgeWidth, Emphasis, Filter, Float, Gradient, Image, ObjectFit, Overflow, Position,
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, UnderlineAt, decoration,
     },
 };
@@ -146,6 +145,8 @@ pub struct List {
     /// Lewy górny róg treści. Bywa ujemny w piśmie, które biegnie od prawej albo w górę.
     pub start: (f32, f32),
     pub(crate) targets: Vec<Target>,
+    /// Elementy i teksty leżące w przyklejonych elementach śródliniowych i ich obszary.
+    pub stuck: HashMap<Id, u32>,
 }
 
 /// Rozmieszczenie obrazów tła albo maski, po jednej wartości na warstwę.
@@ -181,6 +182,24 @@ pub struct Cast {
     pub blur: f32,
 }
 
+/// Grupa w czasie przechodzenia przez jej treść.
+struct Nest {
+    /// Przycinanie wokół grupy.
+    clip: u32,
+    plane: Option<Plane>,
+    /// Stoi w oknie, niezależnie od przewinięcia strony.
+    fixed: bool,
+    /// Jej treść nie powiększa niczego na zewnątrz.
+    shut: bool,
+}
+
+/// Zakresy wierszy z kawałkami elementu śródliniowego i prostokąt, w którym się mieszczą.
+#[derive(Default)]
+struct Span {
+    rows: Vec<(Id, usize, usize)>,
+    rect: Option<Rect>,
+}
+
 pub(crate) struct Builder<'a> {
     pub(crate) tree: &'a Tree,
     fonts: &'a Fonts,
@@ -211,9 +230,8 @@ pub(crate) struct Builder<'a> {
     sliced: HashMap<u32, Slices>,
     /// Czy któryś z przodków jest obszarem odniesienia dla `position: fixed`, i elementy, których to dotyczy.
     held: bool,
-    /// Grupy, w których leży element, od zewnętrznej: przycinanie wokół niej i jej przekształcenie.
-    /// `None` to grupa stojąca w oknie albo z `contain: layout`: jej treść nie powiększa niczego na zewnątrz.
-    nest: Vec<Option<(u32, Option<Plane>)>>,
+    /// Grupy, w których leży element, od zewnętrznej.
+    nest: Vec<Nest>,
     anchored: Vec<Id>,
     /// Kolumna każdego pudełka. Puste na stronie bez kolumn.
     ports: Vec<u32>,
@@ -229,6 +247,10 @@ pub(crate) struct Builder<'a> {
     above: Vec<Id>,
     /// Element śródliniowy malowany jako osobna grupa, do którego należy pudełko.
     group: HashMap<Id, Id>,
+    /// Wiersze i obrys pozycjonowanych elementów śródliniowych. Maluje się je razem z innymi pozycjonowanymi, poza kolejnością wierszy.
+    spans: HashMap<Id, Span>,
+    /// Czy element leży w śródliniowym z `position: sticky`.
+    glued: bool,
     /// Grupa, w której leży grupa śródliniowa.
     outer: HashMap<Id, Option<Id>>,
 }
@@ -242,7 +264,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, cli
         images,
         replaced,
         clips,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, bound: false, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
         clip_of: vec![0; n],
         within: HashMap::new(),
         decorated: vec![None; n],
@@ -265,6 +287,8 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, cli
         room: None,
         above: Vec::new(),
         group: HashMap::new(),
+        spans: spans(tree),
+        glued: false,
         outer: HashMap::new(),
     };
     b.deep = tree.boxes.iter().any(|b| b.node.is_some() && space::deep(&b.style));
@@ -291,7 +315,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, cli
     b.page = tree.page();
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
     b.list.free = [free(tree.boxes[b.page].style.overflow_x), free(tree.boxes[b.page].style.overflow_y)];
-    b.prepare(root, (0, 0, 0), None, false, (Rect::default(), root), NONE);
+    b.prepare(root, (0, 0, 0), None, false, (Rect::default(), root, 0), NONE);
     b.hold_anchors();
     b.context(root);
     b.list.items.shrink_to_fit();
@@ -393,9 +417,46 @@ fn masked(s: &Style) -> bool {
     })
 }
 
+/// Miejsce pozycjonowanych elementów śródliniowych w wierszach.
+fn spans(tree: &Tree) -> HashMap<Id, Span> {
+    let moved = |id: Id| tree.boxes[id].kind == Kind::Inline && matches!(tree.boxes[id].style.position, Position::Relative | Position::Sticky);
+    let mut out: HashMap<Id, Span> = (0..tree.boxes.len()).filter(|&i| moved(i)).map(|i| (i, Span::default())).collect();
+    if out.is_empty() {
+        return out;
+    }
+    let parents = tree.parents();
+    for (id, b) in tree.boxes.iter().enumerate() {
+        let turn = tree.turn(id);
+        for (li, l) in b.lines.iter().enumerate() {
+            for f in &l.frags {
+                let (owner, r) = match f {
+                    Frag::Box { owner, x, y, w, h, .. } => (*owner, (*x, *y, *w, *h)),
+                    Frag::Text { owner, x, w, .. } => (*owner, (*x, l.y, *w, l.h)),
+                    Frag::Atomic(owner) => (*owner, (0.0, 0.0, 0.0, 0.0)),
+                };
+                let mut at = if let Frag::Atomic(_) = f { parents[owner] } else { owner };
+                while matches!(tree.boxes[at].kind, Kind::Inline | Kind::Text(_)) && parents[at] != at {
+                    if let Some(s) = out.get_mut(&at) {
+                        match s.rows.last_mut().filter(|r| r.0 == id) {
+                            Some(r) => r.2 = li,
+                            None => s.rows.push((id, li, li)),
+                        }
+                        if at == owner {
+                            let r = Rect::from(turn.rect(r));
+                            s.rect = Some(s.rect.map_or(r, |a| a.or(&r)));
+                        }
+                    }
+                    at = parents[at];
+                }
+            }
+        }
+    }
+    out
+}
+
 impl<'a> Builder<'a> {
     /// Jedno przejście, które wyznacza przycinanie, podkreślenia i pudełka malowane osobno.
-    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: (Rect, Id), port: u32) {
+    fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: (Rect, Id, u32), port: u32) {
         let b = &self.tree.boxes[id];
         let s = &b.style;
         let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
@@ -408,10 +469,11 @@ impl<'a> Builder<'a> {
         // Poddrzewo bez własnej kolumny leży w całości w kolumnie przodka, więc przycinanie jest już znane.
         let flow = if plain || own.is_some() { flow } else { self.slice(flow, port) };
         let clip = match s.position {
+            Position::Sticky if self.spans.contains_key(&id) => self.sticky(id, flow, area),
             _ if plain => flow,
             Position::Fixed => fixed,
             Position::Absolute => abs,
-            Position::Sticky => self.sticky(id, flow, area.0, area.1),
+            Position::Sticky => self.sticky(id, flow, area),
             _ => flow,
         };
         let clip = if self.tree.unseen.contains(&id) { self.list.clip(Rect::NONE.into(), clip, Motion::None) } else { clip };
@@ -459,14 +521,25 @@ impl<'a> Builder<'a> {
             self.level[id] = Some(s.z_index.unwrap_or(0));
         }
         let layer = if plain { b.kind == Kind::Inline && grouped(s) } else { self.layer(id) };
-        if plain && layer {
+        // Pozycjonowany element śródliniowy wychodzi z kolejności wierszy, o ile nie leży w grupie z własnym efektem.
+        let free = |b: &Self| std::iter::successors(b.group.get(&id).copied(), |g| b.outer.get(g).copied().flatten()).all(|g| b.spans.contains_key(&g) && !grouped(&b.tree.boxes[g].style));
+        let apart = self.spans.contains_key(&id) && free(self);
+        if apart {
+            self.level[id] = Some(s.z_index.unwrap_or(0));
+        }
+        let glued = self.glued;
+        self.glued = plain && (glued || apart && s.position == Position::Sticky);
+        if self.glued {
+            self.list.stuck.insert(id, clip);
+        }
+        if plain && (layer || apart) {
             let outer = self.group.insert(id, id);
             self.outer.insert(id, outer);
         }
         let mut inner = if layer { 0 } else { clip };
         if layer {
-            let loose = !plain && (s.position == Position::Fixed && !self.held || s.rare.contain.layout);
-            self.nest.push((!loose).then(|| (clip, moved_by(s, &Rect::new(b.x, b.y, b.w, b.h)))));
+            let fixed = !plain && s.position == Position::Fixed && !self.held;
+            self.nest.push(Nest { clip, plane: moved_by(s, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
         }
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
         if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
@@ -565,7 +638,7 @@ impl<'a> Builder<'a> {
         }
         let holds = !plain && s.anchors_fixed();
         let abs = match () {
-            _ if positioned && !plain || holds => inner,
+            _ if positioned && !matches!(b.kind, Kind::Text(_) | Kind::Break) || holds => inner,
             // Grupa nie jest blokiem zawierającym, więc jej własne przycinanie tu nie sięga.
             _ if layer => 0,
             _ => abs,
@@ -587,7 +660,7 @@ impl<'a> Builder<'a> {
         self.decorated[id] = deco;
         let item = matches!(b.kind, Kind::Flex | Kind::Grid);
         // Dla komórek tabeli obszarem odniesienia jest cała tabela, a pudełka bez własnego elementu się nie liczą.
-        let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) || b.node.is_none() && s.content.is_none() { area } else { (self.shape(id, BgBox::Content).rect, id) };
+        let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) || b.node.is_none() && s.content.is_none() { area } else { (self.shape(id, BgBox::Content).rect, id, inner) };
         for &c in &self.tree.boxes[id].children {
             if plain && let Some(&g) = self.group.get(&id) {
                 self.group.insert(c, g);
@@ -597,7 +670,7 @@ impl<'a> Builder<'a> {
             own.0 |= below.0 || self.level[c].is_some();
             own.1 |= below.1 || self.tree.is_float(c);
         }
-        self.held = held;
+        (self.held, self.glued) = (held, glued);
         if layer {
             self.nest.pop();
         }
@@ -611,14 +684,17 @@ impl<'a> Builder<'a> {
             if i == 0 {
                 break;
             }
-            let Some((outer, plane)) = &self.nest[i - 1] else { return };
-            if let Some(p) = plane {
+            let g = &self.nest[i - 1];
+            if g.shut {
+                return;
+            }
+            if let Some(p) = &g.plane {
                 if r.x0 > r.x1 || r.y0 > r.y1 {
                     return;
                 }
                 r = p.bounds(&r);
             }
-            clip = *outer;
+            clip = g.clip;
         }
         self.list.widen(&r);
     }
@@ -651,14 +727,26 @@ impl<'a> Builder<'a> {
     }
 
     /// Element z `position: sticky` dostaje własne przesunięcie, które zależy od przewinięcia.
-    fn sticky(&mut self, id: Id, flow: u32, area: Rect, holder: Id) -> u32 {
+    fn sticky(&mut self, id: Id, flow: u32, (area, holder, base): (Rect, Id, u32)) -> u32 {
         let b = &self.tree.boxes[id];
         let s = &b.style;
-        let port = self.list.scroller(flow);
+        let mut port = self.list.scroller(flow);
+        // Przewijany obszar może leżeć na zewnątrz grupy, a te zaczynają liczyć przesunięcia od zera.
+        let mut via = Vec::new();
+        let mut nest = self.nest.iter().rev();
+        while port == 0 && let Some(g) = nest.next() {
+            if g.fixed {
+                break;
+            }
+            via.push(g.clip);
+            port = self.list.scroller(g.clip);
+        }
+        let pinned = port == 0 && self.nest.iter().any(|g| g.fixed);
         let size = if port == 0 { (0.0, 0.0) } else { (self.list.clips[port as usize].shape.rect.w(), self.list.clips[port as usize].shape.rect.h()) };
         let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
         let inset = [get(&s.top, size.1), get(&s.right, size.0), get(&s.bottom, size.1), get(&s.left, size.0)];
-        let m = &b.margin;
+        let span = self.spans.get(&id);
+        let m = &if span.is_some() { Edges::default() } else { b.margin };
         // Wprost w przewijanym pudełku element może iść aż do końca jego treści.
         let whole = match &self.list.clips[port as usize].motion {
             Motion::Scroll(p) if p.id == holder => {
@@ -668,7 +756,7 @@ impl<'a> Builder<'a> {
             _ => None,
         };
         let area = area.grow([-m.top, -m.right, -m.bottom, -m.left]);
-        self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: Rect::new(b.x, b.y, b.w, b.h), area, inset, port, whole })))
+        self.list.clip(Rect::ALL.into(), flow, Motion::Sticky(Box::new(Sticky { rect: span.and_then(|s| s.rect).unwrap_or(Rect::new(b.x, b.y, b.w, b.h)), area, inset, port, base, via, pinned, whole })))
     }
 
     /// Kolumna i te, w których leży jej kontener.
@@ -887,7 +975,16 @@ impl<'a> Builder<'a> {
 
     fn stacked(&mut self, id: Id) {
         let s = &self.tree.boxes[id].style;
-        if s.z_index.is_some() || self.layered(id) { self.context(id) } else { self.atomic(id) }
+        if let Some(rows) = self.spans.get(&id).map(|s| s.rows.clone()) {
+            self.floats(id);
+            for (b, ..) in rows {
+                self.cluster(b, id);
+            }
+        } else if s.z_index.is_some() || self.layered(id) {
+            self.context(id)
+        } else {
+            self.atomic(id)
+        }
     }
 
     fn atomic(&mut self, id: Id) {
@@ -1019,7 +1116,9 @@ impl<'a> Builder<'a> {
         let turn = tree.turn(id);
         // Krawędzie ekranu, na których wiersz się zaczyna i kończy.
         let (start, stop) = (turn.side(3), turn.side(1));
-        for (li, l) in b.lines.iter().enumerate() {
+        let known = group.and_then(|g| self.spans.get(&g)?.rows.iter().find(|r| r.0 == id));
+        let (from, to) = known.map_or((0, b.lines.len()), |r| (r.1, r.2 + 1));
+        for (li, l) in b.lines.iter().enumerate().take(to).skip(from) {
             if !self.shown(self.port_of(id, li)) {
                 continue;
             }
@@ -1030,7 +1129,7 @@ impl<'a> Builder<'a> {
                     // Grupa zagnieżdżona głębiej czeka na swoją grupę nadrzędną.
                     let above = |g: Id| self.outer.get(&g).copied().flatten();
                     let direct = std::iter::successors(own, |&g| above(g)).find(|&g| above(g) == group);
-                    inner.extend(direct.filter(|g| !inner.contains(g)));
+                    inner.extend(direct.filter(|g| self.level[*g].is_none() && !inner.contains(g)));
                     continue;
                 }
                 match f {
@@ -1048,7 +1147,7 @@ impl<'a> Builder<'a> {
                         let width = |w: f32, i: usize| if on[i] { w } else { 0.0 };
                         let edges = Edges { top: width(s.border_top_width, 0), right: width(s.border_right_width, 1), bottom: width(s.border_bottom_width, 2), left: width(s.border_left_width, 3) };
                         // Tło układa się na całym elemencie, jakby jego kawałki z kolejnych wierszy leżały obok siebie.
-                        let clip = if group == Some(*owner) { 0 } else { self.clip_of[*owner] };
+                        let clip = if group == Some(*owner) && grouped(&tree.boxes[*owner].style) { 0 } else { self.clip_of[*owner] };
                         let clip = self.within.get(owner).copied().filter(|_| *owner == id).unwrap_or(clip);
                         let whole = (s.rare.bg_image.is_some() && !(*first && *last)).then(|| {
                             let parts = b.lines.iter().enumerate().flat_map(|(i, l)| l.frags.iter().map(move |f| (i, f)));
@@ -1065,29 +1164,41 @@ impl<'a> Builder<'a> {
             }
         }
         for g in inner {
-            let s = tree.boxes[g].style.clone();
-            let start = self.list.items.len();
-            let mut area: Option<Rect> = None;
-            for f in b.lines.iter().flat_map(|l| &l.frags) {
-                if let Frag::Box { owner, x, y, w, h, .. } = f && *owner == g {
-                    let r = Rect::from(turn.rect((*x, *y, *w, *h)));
-                    area = Some(area.map_or(r, |a| a.or(&r)));
-                }
-            }
-            let border = [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width];
-            let padding = [&s.padding_top, &s.padding_right, &s.padding_bottom, &s.padding_left].map(|l| l.resolve(0.0));
-            // O ile pudełko z `clip-path` jest mniejsze od obszaru z ramką.
-            let less = |which| match which {
-                BgBox::Border => [0.0; 4],
-                BgBox::Half => border.map(|v| -v / 2.0),
-                BgBox::Padding => border.map(|v| -v),
-                BgBox::Content | BgBox::Text => std::array::from_fn(|i| -border[i] - padding[i]),
-            };
-            let clip = area.and_then(|a| clip_path(&s, |which| Shape::from(a).grow(less(which))));
-            self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { clip, ..effects(&s) }.into() });
-            self.lines(id, Some(g));
-            self.close(start, None);
+            self.cluster(id, g);
         }
+    }
+
+    /// Kawałki elementu śródliniowego `g` w wierszach pudełka `id`.
+    fn cluster(&mut self, id: Id, g: Id) {
+        let tree = self.tree;
+        let (b, turn, s) = (&tree.boxes[id], tree.turn(id), tree.boxes[g].style.clone());
+        if self.list.stuck.contains_key(&g) {
+            self.list.targets.push(Target::Lines { id: id as u32, clip: self.clip_of[g] });
+        }
+        if !grouped(&s) {
+            return self.lines(id, Some(g));
+        }
+        let start = self.list.items.len();
+        let mut area: Option<Rect> = None;
+        for f in b.lines.iter().flat_map(|l| &l.frags) {
+            if let Frag::Box { owner, x, y, w, h, .. } = f && *owner == g {
+                let r = Rect::from(turn.rect((*x, *y, *w, *h)));
+                area = Some(area.map_or(r, |a| a.or(&r)));
+            }
+        }
+        let border = [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width];
+        let padding = [&s.padding_top, &s.padding_right, &s.padding_bottom, &s.padding_left].map(|l| l.resolve(0.0));
+        // O ile pudełko z `clip-path` jest mniejsze od obszaru z ramką.
+        let less = |which| match which {
+            BgBox::Border => [0.0; 4],
+            BgBox::Half => border.map(|v| -v / 2.0),
+            BgBox::Padding => border.map(|v| -v),
+            BgBox::Content | BgBox::Text => std::array::from_fn(|i| -border[i] - padding[i]),
+        };
+        let clip = area.and_then(|a| clip_path(&s, |which| Shape::from(a).grow(less(which))));
+        self.push(self.clip_of[g], Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { clip, ..effects(&s) }.into() });
+        self.lines(id, Some(g));
+        self.close(start, None);
     }
 
     /// Kończy grupę zaczętą w `start`.

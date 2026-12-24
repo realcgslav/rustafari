@@ -392,7 +392,7 @@ impl Page {
             _ => None,
         });
         let (r, c) = found.reduce(|(a, c), (b, _)| (Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }, c))?;
-        Some((r, list.clip_of(c)))
+        Some((r, list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(c))))
     }
 
     /// Prostokąt elementu w oknie strony, z uwzględnieniem przewinięcia.

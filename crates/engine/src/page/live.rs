@@ -599,7 +599,7 @@ impl Page {
                     {
                         let (x, y, w, h) = tree.turn(i).rect((*x, *y, *w, *h));
                         out.push([x, y, w, h]);
-                        clip = Some(list.clip_of(i));
+                        clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(i)));
                     }
                 }
             }
@@ -811,7 +811,8 @@ impl Host for Stage {
         self.0.fresh();
         let id = self.0.box_id(n)?;
         let p = &self.0;
-        let b = &p.view.as_ref()?.0.boxes[id];
+        let (tree, list) = p.view.as_ref()?;
+        let b = &tree.boxes[id];
         let sides = |e: &rf_layout::Edges| [e.top, e.right, e.bottom, e.left];
         let inline = matches!(b.kind, Kind::Inline | Kind::Break);
         let rect = if inline { p.rect(n).map_or([0.0; 4], |(r, _)| [r.x0, r.y0, r.w(), r.h()]) } else { [b.x, b.y, b.w, b.h] };
@@ -823,7 +824,8 @@ impl Host for Stage {
             None if inline => (0.0, 0.0),
             None => p.inside(id),
         };
-        Some(Metrics { rect, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline })
+        let stuck = if b.style.position == rf_css::style::Position::Sticky { list.glue(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(id))) } else { (0.0, 0.0) };
+        Some(Metrics { rect, stuck, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline })
     }
 
     fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]> {

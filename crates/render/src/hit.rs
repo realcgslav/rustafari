@@ -64,6 +64,9 @@ impl List {
                         Frag::Box { owner, x, y, w, h, .. } => Rect::new(*x, *y, *w, *h).holds(across).then_some(*owner),
                         Frag::Atomic(_) => None,
                     });
+                    // Kawałki w przyklejonym elemencie śródliniowym mają osobne wpisy, przesunięte razem z nim.
+                    let own = self.stuck.values().any(|c| *c == clip);
+                    let found = found.filter(|o| self.stuck.get(o).map_or(!own, |c| *c == clip));
                     let shown = |o: &Id| tree.boxes[*o].seen() && tree.boxes[*o].style.pointer_events;
                     if let Some(owner) = found.filter(shown).last()
                         && self.uncovered(clip, p)
