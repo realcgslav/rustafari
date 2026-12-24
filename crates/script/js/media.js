@@ -47,11 +47,22 @@
   $.brand(TimeRanges, MediaError, TextTrack, TextTrackList);
 
   const tracks = new WeakMap(), errors = new WeakMap();
-  const mediaTracks = (el) => { let t = tracks.get(el); if (!t) tracks.set(el, t = new TextTrackList($)); return t; };
+  // The track of a `<track>` belongs to its element, the others to their film.
+  const mediaTrackOf = (el) => { let t = tracks.get(el); if (!t) { tracks.set(el, t = new TextTrack($, el.kind, el.label, el.srclang)); t.mode = 'disabled'; } return t; };
+  const added = new WeakMap();
+  const mediaTracks = (el) => {
+    let list = tracks.get(el);
+    if (!list) { tracks.set(el, list = new TextTrackList($)); added.set(el, []); }
+    const now = [...[...el.children].filter((c) => c.localName === 'track').map(mediaTrackOf), ...added.get(el)];
+    for (let i = list.length; i-- > now.length;) delete list[i];
+    now.forEach((value, i) => Object.defineProperty(list, i, { value, configurable: true, enumerable: true }));
+    return list;
+  };
   const mediaAddTrack = (el, kind, label = '', language = '') => {
     if (!['subtitles', 'captions', 'descriptions', 'chapters', 'metadata'].includes(`${kind}`)) throw new TypeError(`Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '${kind}' is not a valid enum value of type TextTrackKind.`);
-    const list = mediaTracks(el), t = new TextTrack($, `${kind}`, `${label}`, `${language}`);
-    Object.defineProperty(list, list.length, { value: t, configurable: true, enumerable: true });
+    const t = new TextTrack($, `${kind}`, `${label}`, `${language}`);
+    mediaTracks(el);
+    added.get(el).push(t);
     return t;
   };
   const mediaError = (el, code, message) => {
@@ -103,7 +114,7 @@
   };
 
   return {
-    TimeRanges, MediaError, TextTrack, TextTrackList, mediaRanges: (list) => new TimeRanges($, list), mediaError, mediaTracks, mediaAddTrack, mediaPlay, mediaEvent, requestFullscreen, exitFullscreen,
+    TimeRanges, MediaError, TextTrack, TextTrackList, mediaRanges: (list) => new TimeRanges($, list), mediaError, mediaTracks, mediaTrackOf, mediaAddTrack, mediaPlay, mediaEvent, requestFullscreen, exitFullscreen,
     mediaQuality: (all, late) => ({ creationTime: performance.now(), totalVideoFrames: all, droppedVideoFrames: late, corruptedVideoFrames: 0 })
   };
 })

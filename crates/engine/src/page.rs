@@ -669,7 +669,7 @@ impl Page {
     }
 
     pub fn loading(&self) -> bool {
-        self.waiting > 0 || self.scripts_loading() || !self.kids_done()
+        self.waiting > 0 || self.scripts_loading() || !self.kids_done() || self.films_awaited()
     }
 
     /// Numer nawigacji, z której powstała strona.

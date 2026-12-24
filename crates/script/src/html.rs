@@ -1699,7 +1699,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface { name: "HTMLMarqueeElement", tags: "marquee", reflect: "behavior bgColor direction height width hspace=n vspace=n scrollAmount=n:6 scrollDelay=n:85 trueSpeed=b", ..HTML },
     Iface { name: "HTMLPictureElement", tags: "picture", ..HTML },
     Iface { name: "HTMLSourceElement", tags: "source", reflect: "src=u type srcset sizes media width=n height=n", ..HTML },
-    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", ..HTML },
+    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", attrs: &[crate::media::TRACK], ..HTML },
     Iface { name: "HTMLMapElement", tags: "map", reflect: "name", ..HTML },
     Iface { name: "HTMLParamElement", tags: "param", reflect: "name value type valueType:valuetype", ..HTML },
     Iface { name: "HTMLObjectElement", methods: &[GET_SVG], tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None)]], ..HTML },

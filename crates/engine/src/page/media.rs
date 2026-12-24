@@ -68,6 +68,8 @@ struct Reel {
     choosing: bool,
     /// `loadstart` has been told.
     started: bool,
+    /// The page was still loading when the film came, so its `load` waits for the first picture.
+    awaited: bool,
     /// With `preload=none` nothing is fetched until somebody plays it.
     held: bool,
     network: u8,
@@ -113,6 +115,7 @@ impl Reel {
             tried: HashSet::new(),
             choosing: false,
             started: false,
+            awaited: false,
             held: false,
             network: EMPTY,
             error: None,
@@ -171,6 +174,10 @@ impl Reel {
             Some(l) if now >= l.0 && now - l.1 < 2.0 * self.speed.max(1.0) => l.1 = l.1.max(now),
             _ => self.played.push((now, now)),
         }
+    }
+
+    fn opening(&self) -> bool {
+        self.choosing || self.player.is_some() && self.last.ready < Ready::Now && self.last.failure.is_none()
     }
 
     fn has_sound(&self) -> bool {
@@ -258,7 +265,8 @@ pub(super) fn can_play(kind: &str) -> &'static str {
 impl Page {
     fn reel(&mut self, n: NodeId) -> &mut Reel {
         let muted = self.doc.attr(n, "muted").is_some();
-        self.media.get_or_insert_default().reels.entry(n).or_insert_with(|| Reel::new(muted))
+        let awaited = self.view.is_none() || self.loading();
+        self.media.get_or_insert_default().reels.entry(n).or_insert_with(|| Reel { awaited, ..Reel::new(muted) })
     }
 
     fn known_reel(&mut self, n: NodeId) -> Option<&mut Reel> {
@@ -315,7 +323,7 @@ impl Page {
         let shown = r.last.content.is_some();
         let old = std::mem::replace(r, Reel::new(false));
         let r = self.reel(n);
-        (r.muted, r.volume) = (old.muted, old.volume);
+        (r.muted, r.volume, r.awaited) = (old.muted, old.volume, old.awaited);
         r.show.controls = old.show.controls;
         (r.drawn, r.until, r.hover) = (old.drawn, old.until, old.hover);
         (r.painted, r.seen) = (old.painted, old.seen);
@@ -862,7 +870,20 @@ impl Page {
 
     /// After a new layout the controls may have another size.
     pub(super) fn films_laid(&mut self) {
-        self.films().into_iter().for_each(|n| self.see(n));
+        for n in self.films() {
+            self.see(n);
+            // The first picture is made before anybody has painted the film, so it needn't be made again for that.
+            if !self.known_reel(n).is_some_and(|r| r.player.is_some() && !r.seen && r.last.shown == 0) {
+                continue;
+            }
+            let (Some((_, area)), Some((x, y))) = (self.hole(n), self.corner(n)) else { continue };
+            if x < self.size.0 && x + area.w() > 0.0 && y < self.size.1 && y + area.h() > 0.0 {
+                let size = ((area.w() * self.ratio) as u32, (area.h() * self.ratio) as u32);
+                let r = self.reel(n);
+                r.seen = true;
+                r.player.iter().for_each(|p| p.set_size(size));
+            }
+        }
     }
 
     /// The part of the controls of the film `n` under the point `at`, if they are shown.
@@ -1064,7 +1085,13 @@ impl Page {
 
     /// Whether some film is still on its way to its first picture.
     pub(super) fn films_opening(&self) -> bool {
-        self.media.iter().flat_map(|m| m.reels.values()).any(|r| r.choosing || r.player.is_some() && r.last.ready < Ready::Now && r.last.failure.is_none())
+        let blank = |r: &Reel| r.seen && r.last.shown == 0 && r.last.failure.is_none() && r.last.content.as_ref().is_some_and(|c| c.video);
+        self.media.iter().flat_map(|m| m.reels.values()).any(|r| r.opening() || blank(r))
+    }
+
+    /// Whether `load` still waits for a film.
+    pub(super) fn films_awaited(&self) -> bool {
+        self.media.iter().flat_map(|m| m.reels.values()).any(|r| r.awaited && !r.held && r.opening())
     }
 }
 

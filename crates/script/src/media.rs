@@ -173,6 +173,12 @@ fn play(vm: &mut Vm, a: Args) -> R {
 fn tracks(vm: &mut Vm, a: Args) -> R {
     chunks::forward(vm, a, "mediaTracks")
 }
+fn track_of(vm: &mut Vm, a: Args) -> R {
+    chunks::forward(vm, a, "mediaTrackOf")
+}
+fn zero(_: &mut Vm, _: Args) -> R {
+    Ok(Value::int(0))
+}
 fn add_track(vm: &mut Vm, a: Args) -> R {
     chunks::forward(vm, a, "mediaAddTrack")
 }
@@ -188,6 +194,8 @@ pub(crate) const MEDIA: &[Attr] = &[
     ("buffered", buffered, None), ("played", played, None), ("seekable", seekable, None), ("textTracks", tracks, None), ("srcObject", null, Some(nothing)), ("currentSrc", current_src, None),
 ];
 pub(crate) const MEDIA_METHODS: &[Method] = &[("play", 0, play), ("pause", 0, pause), ("load", 0, load), ("canPlayType", 1, can_play), ("addTextTrack", 1, add_track)];
+/// Subtitles aren't fetched yet, which is what 0 says.
+pub(crate) const TRACK: &[Attr] = &[("track", track_of, None), ("readyState", zero, None)];
 pub(crate) const VIDEO: &[Attr] = &[("videoWidth", width, None), ("videoHeight", height, None)];
 pub(crate) const VIDEO_METHODS: &[Method] = &[("getVideoPlaybackQuality", 0, quality)];
 

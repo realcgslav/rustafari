@@ -1507,7 +1507,7 @@ impl Host for Stage {
         self.0.styled()
     }
     fn settled(&mut self) -> bool {
-        self.0.loaded() || self.0.waiting == 0 && !self.0.behind() && self.0.kids_done()
+        self.0.loaded() || self.0.waiting == 0 && !self.0.behind() && self.0.kids_done() && !self.0.films_awaited()
     }
 }
 

@@ -120,8 +120,9 @@ fn a_film_plays_from_start_to_end() {
     if !able() {
         return;
     }
-    let mut d = open(page!("<video id=v muted src=a.mp4 width=320></video><script>hear(v)</script>"));
+    let mut d = open(page!("<video id=v muted src=a.mp4 width=320></video><script>hear(v); onload = () => window.had = v.readyState</script>"));
     until(&mut d, "v.readyState == 4");
+    assert_eq!(run(&mut d, "js had >= 2"), "true", "the page is loaded when its films have a picture");
     assert_eq!(run(&mut d, "js log.splice(0).join()"), "loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough");
     assert_eq!(run(&mut d, "js [v.duration, v.videoWidth, v.videoHeight, v.paused, v.currentTime, v.networkState, v.buffered.length, v.seekable.end(0), v.offsetHeight, v.error].join()"), "2,160,90,true,0,1,1,2,180,");
     run(&mut d, "js tell(v.play()), v.paused");
@@ -179,6 +180,8 @@ fn files_come_from_many_places() {
     assert_eq!(run(&mut d, "js tell(b.play()), 0\nwatch 0.1\njs log.join()"), "loadstart,error,NotSupportedError");
     let can = "js ['video/mp4', 'video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/webm; codecs=\"vp9, opus\"', 'audio/mpeg', 'audio/ogg; codecs=vorbis', 'video/x-nothing', 'video/webm; codecs=\"theora\"', ''].map((t) => a.canPlayType(t)).join()";
     assert_eq!(run(&mut d, can), "maybe,probably,probably,probably,probably,,,");
+    let tracks = "js a.append(Object.assign(document.createElement('track'), { kind: 'captions', label: 'Polish', srclang: 'pl' })), a.addTextTrack('metadata'), [a.textTracks.length, a.textTracks[0].label, a.textTracks[0].mode, a.textTracks[1].kind].join()";
+    assert_eq!(run(&mut d, tracks), "2,Polish,disabled,metadata");
     assert_eq!(run(&mut d, "js try { a.volume = 2 } catch (e) { e.name }"), "IndexSizeError");
     assert_eq!(run(&mut d, "js try { a.buffered.start(9) } catch (e) { e.name }"), "IndexSizeError");
 }
