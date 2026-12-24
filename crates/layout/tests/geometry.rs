@@ -691,3 +691,21 @@ fn elementy_plywajace_jeden_pod_drugim_mimo_ulamkow() {
     let y = 14.4 + 40. * 37.16;
     check(&html, &[("a", [0., y, 50., 33.16])]);
 }
+
+#[test]
+fn siatka_po_tresci_nie_rozpycha_sie_elementem_z_min_width() {
+    // Ścieżka `auto` bierze najmniejszy wkład elementu, a ten przy `min-width: 0` albo `overflow: hidden` jest zerowy. Jak w Chrome.
+    let long = "<div style='width:900px'></div>";
+    let html = format!(
+        "<div style='display:grid;grid-template-columns:1fr 100px;width:600px'><div id=a style='display:grid;grid-template-columns:repeat(2,50%)'><div id=b style='min-width:0'>{long}</div><div style='overflow:hidden'>{long}</div></div></div>"
+    );
+    check(&html, &[("a", [0., 0., 500., 0.]), ("b", [0., 0., 250., 0.])]);
+}
+
+#[test]
+fn kontrolka_blokowa_obejmuje_tresc() {
+    check(
+        "<div style='width:400px'><button id=a style='display:block;padding:0;border:0'><div style='width:30px;height:10px'></div></button><button id=b style='display:flex;padding:0;border:0;width:100%'></button></div>",
+        &[("a", [0., 0., 30., 10.]), ("b", [0., 10., 400., 0.])],
+    );
+}

@@ -602,7 +602,8 @@ impl Layout<'_> {
             Size::Auto => {
                 let spanned = Spanned::new(tracks, base, gap);
                 let scrolls = !matches!(s.overflow_x, Overflow::Visible | Overflow::Clip);
-                if spanned.automatic && !scrolls { (min - margin.h()).min(spanned.cap.map_or(f32::INFINITY, |c| c - margin.h())).max(extra) } else { extra }
+                // Siatka mierzona po treści ma ją pomieścić także pod elementem, który obejmuje ścieżkę `fr`.
+                if (spanned.automatic || base.is_none()) && !scrolls { (min - margin.h()).min(spanned.cap.map_or(f32::INFINITY, |c| c - margin.h())).max(extra) } else { extra }
             }
             _ => min - margin.h(),
         };
