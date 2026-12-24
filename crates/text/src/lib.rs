@@ -187,6 +187,14 @@ impl Face {
         })
     }
 
+    /// Wysokość litery w jednostkach fontu, zmierzona na jej kształcie.
+    fn tall(&self, letter: char) -> Option<f32> {
+        use skrifa::{FontRef, MetadataProvider, instance::Size};
+        let font = FontRef::from_index((*self.data).as_ref(), self.index as u32).ok()?;
+        let place = font.axes().location(self.axes.iter().map(|a| (skrifa::Tag::from_be_bytes(a.0.to_be_bytes()), a.1)));
+        Some(font.glyph_metrics(Size::unscaled(), &place).bounds(font.charmap().map(letter)?)?.y_max)
+    }
+
     pub fn metrics(&self, size: f32) -> Option<Metrics> {
         let units = (*self.units.get_or_init(|| {
             self.guard(|| {
@@ -199,6 +207,12 @@ impl Face {
                     m.cap_height += d.cap_height;
                     m.underline_offset += d.underline_offset;
                     m.stroke_size += d.underline_size;
+                }
+                // Starsze fonty nie podają tych wysokości. Chrome mierzy wtedy litery.
+                for (v, letter) in [(&mut m.x_height, 'x'), (&mut m.cap_height, 'H')] {
+                    if *v <= 0.0 {
+                        *v = self.tall(letter).unwrap_or(0.0);
+                    }
                 }
                 m
             })
