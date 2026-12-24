@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><style>body{margin:8px;font:16px/1.3 "Liberation Sans"} .g{display:flex;flex-wrap:wrap;gap:8px} .g>*{width:120px;height:60px;box-sizing:border-box} .c{container-type:inline-size;border:1px solid #999;margin:4px}.box{background:#fcc;padding:2px}@container (min-width:300px){.box{background:#cfc}}@container card (width>400px){.box{background:#ccf}}@container (width < 150px){.box{font-size:10px}}
+@supports (display:grid) and (not (display:foo)){.s1{color:green}}@supports selector(:has(a)){.s2{color:green}}@supports (-moz-appearance:none){.s3{color:red}}@supports not (container-type:inline-size){.s4{color:red}}@supports (color:oklch(0 0 0)) {.s5{color:green}}@supports (width:1foo){.s6{color:red}}@supports (backdrop-filter:blur(1px)){.s7{color:green}}@supports font-tech(color-COLRv1){.s8{color:green}}
+@layer a,b;@layer b{.l1{color:green}}@layer a{#l1{color:red}}@layer a{.l2{color:green!important}}@layer b{.l2{color:red!important}}
+.n{color:red;&.x{color:green}.y &{background:#cfc}> b{color:blue}@media (min-width:1px){text-decoration:underline}&:hover{color:red}}
+@scope (.sc) to (.lim){p{color:green}}@property --p{syntax:"<color>";inherits:false;initial-value:green}.pr{color:var(--p)}@property --len{syntax:"<length>";inherits:true;initial-value:10px}.pr2{padding-left:var(--len);background:#eee}
+.h:has(> img){color:green}.h2:has(+ .h3){color:green}.nth :nth-child(2 of .q){color:green}
+.at{width:attr(data-w px,50px);background:#cff}@container style(--th:dark){.st{background:#333;color:#fff}}.cq{width:50cqw;background:#ffc}.lh{height:2lh;background:#fcf;line-height:20px}
+@media (400px<=width<=1000px){.m1{color:green}}@media not all and (min-width:5000px){.m2{color:green}}@media (width>=100px) and ((height>=100px) or (color)){.m3{color:green}}
+@layer base{.im{color:red}}@import url(x.css);.if{color:if(style(--th:dark):red;else:green)}</style>
+<div style="font-size:14px">
+<div class=c><div class=box>wide or narrow</div></div><div class=c style="width:120px"><div class=box>small</div></div>
+<div class=c style="container-name:card;width:200px"><div class=box>card</div></div></div>
+<div class=c style="width:500px;container:card/inline-size"><div class=box>card 500 <span class=cq style="display:block">50cqw</span></div></div>
+<div class=c style="width:500px"><div class=box>outer 500<div class=c style="width:140px"><div class=box>inner</div></div></div></div>
+<div style="--th:dark"><div class=st>style query</div></div>
+<div style="display:flex;flex-wrap:wrap;gap:10px;font-size:14px">
+<b class=s1>s1</b><b class=s2>s2</b><b class=s3>s3</b><b class=s4>s4</b><b class=s5>s5</b><b class=s6>s6</b><b class=s7>s7</b><b class=s8>s8</b><b class=l1 id=l1>l1</b><b class=l2>l2</b>
+<span class="n x">nx</span><div class=y><span class=n>n <b>b</b></span></div><div class=sc><p>sc</p><div class=lim><p>lim</p></div></div><b class=pr>pr</b><b class=pr2>pr2</b><b class=h>h<img></b><b class=h2>h2</b><b class=h3>h3</b>
+<div class=nth><i class=q>1</i><i>2</i><i class=q>3</i></div><div class=at data-w=90>attr</div><div class=lh>lh</div><b class=m1>m1</b><b class=m2>m2</b><b class=m3>m3</b><b class=if>if</b></div>

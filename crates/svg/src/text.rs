@@ -7,8 +7,8 @@ use rf_css::{
 };
 use rf_dom::{NodeData, NodeId};
 use rf_layout::spec;
-use rf_render::{IDENTITY, Node, Path, apply};
-use rf_text::{Command, Run};
+use rf_render::{IDENTITY, Node, Path};
+use rf_text::Run;
 use std::rc::Rc;
 
 /// Fragment tekstu jednego elementu, ułożony od `x`.
@@ -64,7 +64,7 @@ impl Builder<'_> {
             let y = p.y + p.style.rare.baseline * p.style.font_size;
             for r in &p.runs {
                 for g in r.glyphs.iter().filter(|g| g.id != u16::MAX) {
-                    outline(&self.fonts.outline(&r.face, g.id, p.style.font_size), (p.x + g.x, y + g.y), &mut path);
+                    path.glyph(&self.fonts.outline(&r.face, g.id, p.style.font_size), (p.x + g.x, y + g.y));
                 }
             }
             let m = self.fonts.metrics(&spec(&p.style));
@@ -151,19 +151,5 @@ impl Builder<'_> {
         width += extra;
         pen.pieces.push(Piece { style: style.clone(), runs, x: pen.x, y: pen.y, width, lines });
         pen.x += width;
-    }
-}
-
-/// Kontur glifu z osią y w górę dopisany do ścieżki.
-fn outline(commands: &[Command], (x, y): (f32, f32), out: &mut Path) {
-    let at = |p: rf_text::Vector| apply(&[1.0, 0.0, 0.0, -1.0, x, y], (p.x, p.y));
-    for c in commands {
-        match *c {
-            Command::MoveTo(p) => out.move_to(at(p)),
-            Command::LineTo(p) => out.line_to(at(p)),
-            Command::QuadTo(c, p) => out.quad_to(at(c), at(p)),
-            Command::CurveTo(a, b, p) => out.cubic_to(at(a), at(b), at(p)),
-            Command::Close => out.close(),
-        }
     }
 }

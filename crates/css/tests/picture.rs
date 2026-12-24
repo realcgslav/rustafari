@@ -50,3 +50,10 @@ fn picture_wybiera_source() {
     check("<picture><source srcset=w type=image/avif><source srcset='v' type='image/webp'><img src=a></picture>", 1.0, "v", 1.0);
     check("<picture><img src=a><source srcset=w></picture>", 1.0, "a", 1.0);
 }
+
+#[test]
+fn inne_elementy_z_obrazem() {
+    let doc = rf_html::parse("<video id=t poster=a.png></video><object id=u data=b.swf type=application/x-shockwave-flash></object>");
+    let of = |id: &str| choose(&doc, doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id)).unwrap(), (800.0, 600.0), 1.0).map(|c| c.url.to_owned());
+    assert_eq!((of("t").as_deref(), of("u")), (Some("a.png"), None));
+}

@@ -162,7 +162,7 @@ impl Tree {
     pub(crate) fn principal(&self, body: impl Fn(&Box) -> bool) -> (WritingMode, bool) {
         let root = &self.boxes[self.root];
         // Odizolowany element zachowuje swój kierunek dla siebie.
-        let open = |b: &&Box| b.style.rare.contain == 0;
+        let open = |b: &&Box| !b.style.rare.contain.any;
         let body = root.children.iter().map(|&c| &self.boxes[c]).find(|b| body(b));
         let source = body.filter(open).filter(|_| open(&root)).unwrap_or(root);
         (source.style.writing_mode, source.style.rtl)
@@ -372,8 +372,8 @@ impl Layout<'_> {
     fn align_self(&mut self, parent: Id, id: Id, turn: Turn) {
         let (s, p) = (&self.tree.boxes[id].style, &self.tree.boxes[parent].style);
         let find = |own: Align, items: Align, horizontal: bool| {
-            // Wzdłuż wierszy elementu decyduje też `direction`.
-            let back = turn.flips(horizontal) != (s.rtl && turn.swap != horizontal);
+            // Wzdłuż wierszy elementu i kontenera decyduje też `direction`.
+            let back = turn.flips(horizontal) != ((s.rtl && turn.swap != horizontal) != (p.rtl && horizontal));
             match if own == Align::Auto { items } else { own } {
                 Align::SelfStart => Some(if back { Align::End } else { Align::Start }),
                 Align::SelfEnd => Some(if back { Align::Start } else { Align::End }),
@@ -582,7 +582,8 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let inner = b.children[0];
         let (x, y) = (b.x + b.border.left + b.padding.left, b.y + b.border.top + b.padding.top);
-        let local = Space::filling(turn, (x, y, b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v()));
+        let (w, h) = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
+        let local = Space::filling(turn, (x, y, w, h));
         let (outer, fixed, around) = (self.space, self.fixed, self.around);
         self.space = Some(outer.map_or(local, |o| local.then(o)));
         let own = &self.tree.boxes[inner];
@@ -610,6 +611,9 @@ impl Layout<'_> {
         let flipped = rows.turn.flip_y;
         for l in &mut b.lines {
             l.y = rows.rect((0.0, l.y, 0.0, l.h)).1;
+            if flipped {
+                l.base = l.h - l.base;
+            }
             for f in &mut l.frags {
                 match f {
                     Frag::Text { x, y, .. } => (*x, *y) = rows.point((*x, *y)),

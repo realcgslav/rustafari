@@ -1,47 +1,57 @@
 //! Czytanie wartości CSS: kursor po tokenach, długości i `calc()`.
 
-use crate::lexer::{Lexer, Token};
+use crate::{
+    color::Color,
+    lexer::{Lexer, Token},
+};
 use std::{borrow::Cow, rc::Rc};
 
-/// Dane potrzebne do zamiany jednostek względnych na piksele.
+/// Dane potrzebne do zamiany wartości względnych na końcowe.
 #[derive(Clone, Copy, Debug)]
 pub struct Units {
     pub em: f32,
     pub rem: f32,
     /// Szerokość i wysokość okna w pikselach CSS.
     pub viewport: (f32, f32),
+    /// Rozmiar najbliższego kontenera, od którego liczą się `cqw` i `cqh`.
+    pub container: (f32, f32),
     /// Czy wiersze elementu są pionowe: wtedy `vi` mierzy wysokość okna, a `vb` szerokość.
     pub vertical: bool,
     /// Wymiary kroju elementu i kroju korzenia. `None`, gdy wartość ich nie używa albo nie ma skąd ich wziąć.
     pub font: Option<FontUnits>,
     pub root_font: Option<FontUnits>,
+    /// Kolor tekstu, czyli `currentColor`.
+    pub current: Color,
+    /// Czy element używa ciemnego wariantu kolorów (`color-scheme: dark`).
+    pub dark: bool,
 }
 
 impl Units {
     pub const fn new(em: f32) -> Units {
-        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, font: None, root_font: None }
+        Units { em, rem: 16.0, viewport: (0.0, 0.0), vertical: false, container: (0.0, 0.0), font: None, root_font: None, current: Color::BLACK, dark: false }
     }
 }
 
-/// Jednostki zależne od kroju, w pikselach: wysokość `x`, szerokość `0`, wysokość wersalików i szerokość `水`.
+/// Jednostki zależne od kroju, w pikselach: wysokość `x`, szerokość `0`, wysokość wersalików, szerokość `水` i wysokość wiersza.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct FontUnits {
     pub ex: f32,
     pub ch: f32,
     pub cap: f32,
     pub ic: f32,
+    pub lh: f32,
 }
 
 impl FontUnits {
     /// Typowe proporcje, gdy kroju nie znamy.
     fn typical(em: f32) -> FontUnits {
-        FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em }
+        FontUnits { ex: em * 0.5, ch: em * 0.5, cap: em * 0.7, ic: em, lh: em * 1.2 }
     }
 
     /// Czy w wartości jest liczba z taką jednostką. Pomyłka na „tak” kosztuje tylko zbędny pomiar.
     pub(crate) fn needed(value: &str) -> bool {
         let b = value.as_bytes();
-        let unit = |b: &[u8]| ["ex", "ch", "cap", "ic"].iter().any(|u| b.get(..u.len()).is_some_and(|b| b.eq_ignore_ascii_case(u.as_bytes())));
+        let unit = |b: &[u8]| ["ex", "ch", "cap", "ic", "lh"].iter().any(|u| b.get(..u.len()).is_some_and(|b| b.eq_ignore_ascii_case(u.as_bytes())));
         b.windows(3).enumerate().any(|(i, w)| {
             (w[0].is_ascii_digit() || w[0] == b'.') && (unit(&b[i + 1..]) || w[1].eq_ignore_ascii_case(&b'r') && unit(&b[i + 2..]))
         })
@@ -101,6 +111,11 @@ impl Len {
             Some(b) => Some(self.resolve(b)),
             None => (!self.has_percent()).then(|| self.resolve(0.0)),
         }
+    }
+
+    /// Ta sama odległość liczona od przeciwległej krawędzi.
+    pub fn from_end(self) -> Len {
+        Len::pct(1.0).add(self.mul(-1.0))
     }
 
     pub fn add(self, o: Len) -> Len {
@@ -259,6 +274,7 @@ impl<'a> Cur<'a> {
     fn unit(&self, n: f32, unit: &str) -> Option<f32> {
         let u = &self.units;
         let (vw, vh) = (u.viewport.0 / 100.0, u.viewport.1 / 100.0);
+        let (cw, ch) = (u.container.0 / 100.0, u.container.1 / 100.0);
         let own = || u.font.unwrap_or_else(|| FontUnits::typical(u.em));
         let root = || u.root_font.unwrap_or_else(|| FontUnits::typical(u.rem));
         Some(n * match unit.to_ascii_lowercase().as_str() {
@@ -273,11 +289,18 @@ impl<'a> Cur<'a> {
             "rch" => root().ch,
             "rcap" => root().cap,
             "ric" => root().ic,
-            "lh" | "rlh" => u.em * 1.2,
-            "vw" | "svw" | "lvw" | "dvw" | "cqw" => vw,
-            "vh" | "svh" | "lvh" | "dvh" | "cqh" => vh,
-            "vi" | "svi" | "lvi" | "dvi" | "cqi" => if u.vertical { vh } else { vw },
-            "vb" | "svb" | "lvb" | "dvb" | "cqb" => if u.vertical { vw } else { vh },
+            "lh" => own().lh,
+            "rlh" => root().lh,
+            "vw" | "svw" | "lvw" | "dvw" => vw,
+            "vh" | "svh" | "lvh" | "dvh" => vh,
+            "vi" | "svi" | "lvi" | "dvi" => if u.vertical { vh } else { vw },
+            "vb" | "svb" | "lvb" | "dvb" => if u.vertical { vw } else { vh },
+            "cqw" => cw,
+            "cqh" => ch,
+            "cqi" => if u.vertical { ch } else { cw },
+            "cqb" => if u.vertical { cw } else { ch },
+            "cqmin" => cw.min(ch),
+            "cqmax" => cw.max(ch),
             "vmin" => vw.min(vh),
             "vmax" => vw.max(vh),
             "pt" => 96.0 / 72.0,
@@ -312,6 +335,19 @@ impl<'a> Cur<'a> {
             return Some(0.0);
         }
         self.percent().map(|p| p * scale).or_else(|| self.number())
+    }
+
+    /// Gęstość ekranu lub obrazu w punktach na piksel CSS.
+    pub fn resolution(&mut self) -> Option<f32> {
+        self.accept(|t| match t {
+            Token::Dim(n, u) => Some(n * match u.to_ascii_lowercase().as_str() {
+                "x" | "dppx" => 1.0,
+                "dpi" => 1.0 / 96.0,
+                "dpcm" => 2.54 / 96.0,
+                _ => return None,
+            }),
+            _ => None,
+        })
     }
 
     /// Kąt w stopniach.
@@ -488,7 +524,7 @@ mod tests {
     use crate::color::{self, Color, Paint};
 
     fn cur(s: &str) -> Cur<'_> {
-        Cur::new(s, Units { viewport: (1000.0, 500.0), ..Units::new(20.0) })
+        Cur::new(s, Units { viewport: (1000.0, 500.0), container: (200.0, 100.0), ..Units::new(20.0) })
     }
 
     #[test]
@@ -536,8 +572,27 @@ mod tests {
             ("currentColor", Some(Paint::Current)),
             ("#12345", None),
             ("rgb(1,2)", None),
+            ("rgb(from #369 b g r / 50%)", rgba(153, 102, 51, 128)),
+            ("hsl(from red calc(h + 120) s l)", rgba(0, 255, 0, 255)),
+            ("oklch(from red l c h / alpha)", rgba(255, 0, 0, 255)),
+            ("color-mix(in hsl, red, lime)", rgba(255, 255, 0, 255)),
+            ("color-mix(in hsl longer hue, red, lime)", rgba(0, 0, 255, 255)),
+            // Szary nie ma odcienia, więc bierze go od czerwonego.
+            ("color-mix(in hsl, #808080, red)", rgba(191, 64, 64, 255)),
+            ("color-mix(in srgb, currentColor, white)", rgba(128, 128, 128, 255)),
+            ("color-mix(in srgb, red 20%, blue 20%)", rgba(128, 0, 128, 102)),
+            ("light-dark(red, blue)", rgba(255, 0, 0, 255)),
+            ("rgb(none 128 255)", rgba(0, 128, 255, 255)),
         ] {
             assert_eq!(color::parse(&mut cur(s)), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn przestrzenie_barw_tam_i_z_powrotem() {
+        for space in ["srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "xyz-d50", "xyz", "lab", "lch", "oklab", "oklch", "hsl", "hwb"] {
+            let c = color::parse(&mut cur(&format!("color-mix(in {space}, #369 100%, red)")));
+            assert_eq!(c, Some(Paint::Color(Color::rgb(0x33, 0x66, 0x99))), "{space}");
         }
     }
 }

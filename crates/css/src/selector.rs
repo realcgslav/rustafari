@@ -49,7 +49,8 @@ pub enum Simple {
     Not(Rc<[Selector]>),
     Is(Rc<[Selector]>),
     Has(Box<[(Comb, Selector)]>),
-    Nth { a: i32, b: i32, last: bool, of_type: bool },
+    /// `of` ogranicza liczone rodzeństwo do pasującego do selektorów.
+    Nth { a: i32, b: i32, last: bool, of_type: bool, of: Option<Rc<[Selector]>> },
     Root,
     Empty,
     Link,
@@ -66,6 +67,10 @@ pub enum Simple {
     Host { list: Rc<[Selector]>, context: bool },
     Part(Box<[Box<str>]>),
     HasSlotted,
+    /// `:lang()` z listą zakresów językowych.
+    Lang(Box<[Box<str>]>),
+    /// `:dir()`, prawda oznacza pismo od prawej.
+    Dir(bool),
     Never,
 }
 
@@ -233,9 +238,18 @@ pub fn parse_list(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Vec<Sele
     split(src).into_iter().map(|s| parse_one(s, parent)).collect()
 }
 
-/// Jak `parse_list`, ale pomija błędne pozycje (`:is()` i `:where()`).
+/// Argument pseudoklasy. `&` ma tu zwykłe znaczenie, ale jego brak nie dodaje elementu nadrzędnego.
+fn parse_inner(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Vec<Selector>> {
+    split(src).into_iter().map(|s| parse_argument(s, parent)).collect()
+}
+
+fn parse_argument(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Selector> {
+    parse_relative(src.trim(), parent).filter(|s| s.0.is_none()).map(|s| s.1)
+}
+
+/// Jak `parse_inner`, ale pomija błędne pozycje (`:is()` i `:where()`).
 fn parse_forgiving(src: &str, parent: Option<&Rc<[Selector]>>) -> Rc<[Selector]> {
-    split(src).into_iter().filter_map(|s| parse_one(s, parent)).collect()
+    split(src).into_iter().filter_map(|s| parse_argument(s, parent)).filter(|s| s.pseudo.is_none()).collect()
 }
 
 fn split(src: &str) -> Vec<&str> {
@@ -352,7 +366,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                     parts.push(if name == "part" {
                         (vec![Simple::Part(args.split_ascii_whitespace().map(Into::into).collect())], Comb::Host)
                     } else {
-                        (vec![Simple::Is(parse_list(args, parent)?.into())], Comb::Slot)
+                        (vec![Simple::Is(parse_inner(args, parent)?.into())], Comb::Slot)
                     });
                 } else if double || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
                     pseudo = Some(match name.as_str() {
@@ -395,7 +409,16 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
 fn attribute(src: &str) -> Option<Simple> {
     let mut l = Lexer::new(src);
     l.skip_ws();
-    let Token::Ident(name) = l.next()? else { return None };
+    let mut t = l.next()?;
+    // Przestrzeń nazw przed kreską pomijamy: atrybuty HTML jej nie mają.
+    let mut rest = l.clone();
+    if t == Token::Delim('|') {
+        t = l.next()?;
+    } else if rest.next() == Some(Token::Delim('|')) && matches!(rest.next(), Some(Token::Ident(_))) {
+        l.next();
+        t = l.next()?;
+    }
+    let Token::Ident(name) = t else { return None };
     l.skip_ws();
     let name: Box<str> = name.to_ascii_lowercase().into();
     let op = match l.next() {
@@ -427,7 +450,13 @@ fn attribute(src: &str) -> Option<Simple> {
 }
 
 fn nth(args: &str) -> Option<(i32, i32)> {
-    let s: String = args.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    let mut s = args.trim().to_ascii_lowercase();
+    // Odstęp może stać tylko przy znaku po `n`: `2n + 1`.
+    if let Some((a, b)) = s.split_once('n') {
+        let b = b.trim();
+        let rest = b.strip_prefix(['+', '-']).map_or(b.into(), |r| format!("{}{}", &b[..1], r.trim_start()));
+        s = format!("{a}n{rest}");
+    }
     match s.as_str() {
         "odd" => return Some((2, 1)),
         "even" => return Some((2, 0)),
@@ -444,7 +473,7 @@ fn nth(args: &str) -> Option<(i32, i32)> {
 }
 
 fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>) -> Option<Simple> {
-    let index = |a, b, last, of_type| Some(Simple::Nth { a, b, last, of_type });
+    let index = |a, b, last, of_type| Some(Simple::Nth { a, b, last, of_type, of: None });
     let Some(args) = args else {
         return match name {
             "root" | "scope" => Some(Simple::Root),
@@ -468,17 +497,20 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "placeholder-shown" => Some(Simple::PlaceholderShown),
             "has-slotted" => Some(Simple::HasSlotted),
             "defined" => Some(Simple::Is(Rc::new([]))),
+            "open" => alias("details[open], dialog[open]"),
+            "required" => alias("input[required], select[required], textarea[required]"),
+            "optional" => alias("input:not([required]), select:not([required]), textarea:not([required])"),
+            "read-write" => alias(EDITABLE),
+            "read-only" => Some(Simple::Not(parse_list(EDITABLE, None)?.into())),
             // Poprawne pseudoklasy stanów, w których strona nigdy u nas nie jest.
             "visited" | "target" | "fullscreen" | "modal" | "popover-open" | "invalid" | "user-invalid" | "autofill"
-            | "-webkit-autofill" | "indeterminate" | "open" | "picture-in-picture" | "paused" | "playing" => Some(Simple::Never),
-            "valid" | "user-valid" | "optional" | "read-write" | "read-only" | "required" | "in-range" | "out-of-range" | "default" => {
-                Some(if name == "required" { exists("required") } else { Simple::Never })
-            }
+            | "-webkit-autofill" | "indeterminate" | "picture-in-picture" | "paused" | "playing" => Some(Simple::Never),
+            "valid" | "user-valid" | "in-range" | "out-of-range" | "default" => Some(Simple::Never),
             _ => None,
         };
     };
     Some(match name {
-        "not" => Simple::Not(parse_list(args, parent)?.into()),
+        "not" => Simple::Not(parse_inner(args, parent)?.into()),
         "is" | "-webkit-any" | "matches" => non_empty(parse_forgiving(args, parent)),
         // `:where()` ma zerową wagę: rozpoznajemy ją po wyzerowanych selektorach.
         "where" => non_empty(parse_forgiving(args, parent).iter().map(|s| Selector { specificity: 0, ..s.clone() }).collect()),
@@ -489,17 +521,69 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
                 .collect::<Option<_>>()?,
         ),
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+            let of_type = name.ends_with("type");
+            let mut l = Lexer::new(args);
+            let split = loop {
+                let at = l.pos;
+                match l.next() {
+                    Some(Token::Ident(w)) if w.eq_ignore_ascii_case("of") => break Some((&args[..at], &args[l.pos..])),
+                    Some(_) => {}
+                    None => break None,
+                }
+            };
+            let (args, of) = match split.filter(|_| !of_type) {
+                Some((args, list)) => (args, Some(parse_inner(list, parent)?.into())),
+                None => (args, None),
+            };
             let (a, b) = nth(args)?;
-            Simple::Nth { a, b, last: name.contains("last"), of_type: name.ends_with("type") }
+            Simple::Nth { a, b, last: name.contains("last"), of_type, of }
         }
-        "lang" => Simple::Attr { name: "lang".into(), op: AttrOp::Dash, value: args.trim().trim_matches(['"', '\'']).into(), ignore_case: true },
+        "lang" => {
+            let one = |s: &str| {
+                let mut l = Lexer::new(s);
+                l.skip_ws();
+                let (Token::Ident(range) | Token::Str(range)) = l.next()? else { return None };
+                l.skip_ws();
+                l.next().is_none().then(|| range.to_ascii_lowercase().into())
+            };
+            Simple::Lang(split(args).into_iter().map(one).collect::<Option<_>>()?)
+        }
         "dir" => {
-            if args.trim().eq_ignore_ascii_case("ltr") { Simple::Is(Rc::new([])) } else { Simple::Attr { name: "dir".into(), op: AttrOp::Equals, value: "rtl".into(), ignore_case: true } }
+            let rtl = args.trim().eq_ignore_ascii_case("rtl");
+            if rtl || args.trim().eq_ignore_ascii_case("ltr") { Simple::Dir(rtl) } else { Simple::Never }
         }
-        "host" | "host-context" => Simple::Host { list: parse_list(args, parent)?.into(), context: name != "host" },
+        "host" | "host-context" => Simple::Host { list: parse_inner(args, parent)?.into(), context: name != "host" },
         "state" => Simple::Never,
         _ => return None,
     })
+}
+
+/// Czy element ma pismo od prawej według atrybutów `dir` i, przy `auto`, treści.
+pub(crate) fn rtl(doc: &Document, n: NodeId) -> bool {
+    for m in std::iter::once(n).chain(doc.flat_ancestors(n)) {
+        let dir = doc.attr(m, "dir").map(str::to_ascii_lowercase);
+        match dir.as_deref() {
+            Some("rtl") => return true,
+            Some("ltr") => return false,
+            Some("auto") => return strong(doc, m, true).unwrap_or(false),
+            _ if doc.is_html(m, "bdi") => return strong(doc, m, true).unwrap_or(false),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Kierunek pierwszej litery w elemencie. Pomija fragmenty, które mają własny kierunek.
+fn strong(doc: &Document, n: NodeId, top: bool) -> Option<bool> {
+    if let Some(t) = doc.text(n) {
+        return t.chars().find(|c| c.is_alphabetic()).map(|c| {
+            matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
+        });
+    }
+    if !top && (doc.attr(n, "dir").is_some() || ["bdi", "script", "style", "textarea"].iter().any(|t| doc.is_html(n, t))) {
+        return None;
+    }
+    doc.children(n).find_map(|c| strong(doc, c, false))
 }
 
 /// Pusta lista w `:is()` nie pasuje do niczego, a pusty `Is` oznacza u nas selektor uniwersalny.
@@ -507,22 +591,48 @@ fn non_empty(list: Rc<[Selector]>) -> Simple {
     if list.is_empty() { Simple::Never } else { Simple::Is(list) }
 }
 
-fn exists(name: &str) -> Simple {
-    Simple::Attr { name: name.into(), op: AttrOp::Exists, value: "".into(), ignore_case: false }
+const EDITABLE: &str = "input:not([readonly], :disabled, [type=checkbox], [type=radio], [type=range], [type=color], [type=file], \
+    [type=hidden], [type=submit], [type=reset], [type=button], [type=image]), textarea:not([readonly], :disabled), [contenteditable]:not([contenteditable=false])";
+
+/// Pseudoklasa zapisana innym selektorem, z wagą jednej klasy.
+fn alias(list: &str) -> Option<Simple> {
+    Some(Simple::Is(parse_list(list, None)?.into_iter().map(|s| Selector { specificity: CLASS, ..s }).collect()))
+}
+
+/// Czy język `tag` mieści się w zakresie z `:lang()`. Człony zakresu muszą wystąpić w tej samej kolejności,
+/// a pomijać wolno tylko te, które nie są jednoliterowe (RFC 4647, filtrowanie rozszerzone).
+fn in_range(tag: &str, range: &str) -> bool {
+    let (mut tag, mut range) = (tag.split('-'), range.split('-'));
+    let (Some(t), Some(r)) = (tag.next(), range.next()) else { return false };
+    if r != "*" && r != t {
+        return false;
+    }
+    range.filter(|r| *r != "*").all(|r| {
+        for t in tag.by_ref() {
+            if t == r {
+                return true;
+            }
+            if t.len() == 1 {
+                return false;
+            }
+        }
+        false
+    })
 }
 
 fn both_ends(of_type: bool) -> Selector {
-    let end = |last| Simple::Nth { a: 0, b: 1, last, of_type };
+    let end = |last| Simple::Nth { a: 0, b: 1, last, of_type, of: None };
     Selector::new([Part { simples: [end(false), end(true)].into(), comb: Comb::Descendant }].into(), CLASS, None)
 }
 
 fn specificity(s: &Simple) -> u32 {
-    let max = |l: &[Selector]| l.iter().map(|s| s.specificity).max().unwrap_or(0);
+    let max = |l: &[Selector]| l.iter().filter(|s| s.pseudo.is_none()).map(|s| s.specificity).max().unwrap_or(0);
     match s {
         Simple::Tag(_) => 1,
         Simple::Id(_) => ID,
         Simple::Not(l) | Simple::Is(l) => max(l),
         Simple::Has(l) => l.iter().map(|s| s.1.specificity).max().unwrap_or(0),
+        Simple::Nth { of: Some(l), .. } => CLASS + max(l),
         Simple::Host { list, .. } => CLASS + max(list),
         Simple::Part(_) => 0,
         _ => CLASS,
@@ -664,7 +774,8 @@ impl Simple {
                 doc.attr(n, name).is_some_and(|v| attr_matches(v, *op, value, *ignore_case))
             }
             Simple::Not(l) => !l.iter().any(|s| s.matches(doc, n, state)),
-            Simple::Is(l) => l.is_empty() || l.iter().any(|s| s.matches(doc, n, state)),
+            // Pseudoelement nie jest elementem, więc `&` z reguły `::before` do niczego nie pasuje.
+            Simple::Is(l) => l.is_empty() || l.iter().any(|s| s.pseudo.is_none() && s.matches(doc, n, state)),
             Simple::Has(l) => l.iter().any(|(comb, s)| {
                 let ok = |m: NodeId| doc.element_name(m).is_some() && s.matches_from(0, doc, m, state, Some((*comb, n)));
                 // Przy kilku członach szukany element może leżeć głębiej niż ten, do którego odnosi się łącznik.
@@ -678,13 +789,17 @@ impl Simple {
                     _ => doc.descendants(n).any(ok),
                 }
             }),
-            Simple::Nth { a, b, last, of_type } => {
+            Simple::Nth { a, b, last, of_type, of } => {
+                let counts = |m: NodeId| of.as_ref().is_none_or(|l| l.iter().any(|s| s.matches(doc, m, state)));
+                if !counts(n) {
+                    return false;
+                }
                 let step = if *last { next_element } else { prev_element };
                 let name = doc.element_name(n);
                 // Dla `:first-child` i podobnych nie ma po co liczyć całego rodzeństwa.
                 let limit = if *a == 0 { (*b).max(0) as usize } else { usize::MAX };
                 let count = std::iter::successors(step(doc, n), |&m| step(doc, m))
-                    .filter(|&m| !of_type || doc.element_name(m) == name)
+                    .filter(|&m| (!of_type || doc.element_name(m) == name && doc.ns(m) == doc.ns(n)) && counts(m))
                     .take(limit)
                     .count() as i32
                     + 1;
@@ -712,6 +827,12 @@ impl Simple {
                 !names.is_empty() && names.iter().all(|p| own.split_ascii_whitespace().any(|o| o == &**p))
             }
             Simple::HasSlotted => doc.is_filled(n),
+            Simple::Lang(ranges) => {
+                let lang = std::iter::once(n).chain(doc.flat_ancestors(n)).find_map(|m| doc.attr(m, "xml:lang").or_else(|| doc.attr(m, "lang")));
+                let lang = lang.unwrap_or_default().to_ascii_lowercase();
+                ranges.iter().any(|r| if r.is_empty() { lang.is_empty() } else { in_range(&lang, r) })
+            }
+            Simple::Dir(right) => rtl(doc, n) == *right,
             Simple::Never => false,
         }
     }

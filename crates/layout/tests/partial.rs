@@ -45,7 +45,7 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
     let doc = rf_html::parse(&format!("<!doctype html><body>{body}"));
     let css = format!("body{{margin:0;font:10px/20px Arial}} {css}");
     let cascade = || Cascade::new(vec![Rc::new(Sheet::parse(css.clone()))], (800.0, 600.0), doc.quirks);
-    let natural = |_: NodeId| None;
+    let natural = |_: NodeId, _: Option<&str>| None;
     let (x, off) = (by_id(&doc, "x"), State::default());
     let on = State { hover: Some(x), ..off };
     FONTS.with(|fonts| {

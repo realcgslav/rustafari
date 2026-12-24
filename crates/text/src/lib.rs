@@ -21,7 +21,7 @@ use std::{
 use swash::{
     CacheKey, FontRef, Tag,
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
-    shape::ShapeContext,
+    shape::{Direction, ShapeContext},
     text::{
         Codepoint, Script,
         cluster::{CharCluster, Parser, Token},
@@ -250,6 +250,19 @@ fn tinted(colr: &[u8]) -> bool {
     layers().and_then(|(at, n)| colr.get(at..)?.chunks_exact(4).take(n).find(|l| l[2..] == [0xFF, 0xFF])).is_some()
 }
 
+/// Odwraca kolejność klastrów fragmentu, który kończy się w `end`. Litera i jej znaki trzymają się razem.
+fn backwards(glyphs: &[Glyph], mut end: f32) -> Vec<Glyph> {
+    let width = |g: &[Glyph]| g.iter().map(|g| g.advance).sum::<f32>();
+    let mut pen = end - width(glyphs);
+    let mut out = Vec::with_capacity(glyphs.len());
+    for part in glyphs.chunk_by(|a, b| a.cluster == b.cluster).rev() {
+        end -= width(part);
+        out.extend(part.iter().map(|g| Glyph { x: g.x + pen - end, ..*g }));
+        pen += width(part);
+    }
+    out
+}
+
 /// Jak znaki stoją w wierszu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Stance {
@@ -282,6 +295,8 @@ pub struct Spec<'a> {
     pub optical: bool,
     /// Czy wolno dorobić pogrubienie, pochylenie i kapitaliki, gdy font ich nie ma.
     pub synthesis: [bool; 3],
+    /// Czy pismo biegnie od prawej. Glify wychodzą i tak od lewej do prawej, więc numery klastrów maleją.
+    pub rtl: bool,
     pub stance: Stance,
 }
 
@@ -299,6 +314,7 @@ impl Default for Spec<'_> {
             caps: &[],
             optical: true,
             synthesis: [true; 3],
+            rtl: false,
             stance: Stance::Along,
         }
     }
@@ -552,6 +568,7 @@ impl Fonts {
         let mut runs = Vec::with_capacity(spans.len());
         let mut x = 0.0;
         for i in 0..spans.len() {
+            let i = if spec.rtl { spans.len() - 1 - i } else { i };
             let (start, face, script) = &spans[i];
             let end = spans.get(i + 1).map_or(text.len(), |s| s.0);
             let script = if *script == Script::Common { Script::Latin } else { *script };
@@ -562,10 +579,13 @@ impl Fonts {
             let beside = if aside { face.metrics(spec.size).map_or(0.0, |m| (m.ascent - m.descent) / 2.0) } else { 0.0 };
             let column: &[(Tag, u16)] = if face.upright { &[(tag(b"vert"), 1), (tag(b"kern"), 0)] } else { &[] };
             let done = face.guard(|| {
-                let mut shaper = sys.shape.builder(face.font()).script(script).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
+                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
+                // Tabulator nie ma glifu, a układ i tak nada mu własną szerokość.
+                let chars = chars.map(|(i, c)| (i, if c == '\t' { ' ' } else { c }));
+                let chars = chars.map(|(i, c)| (i, if spec.rtl { c.mirror().unwrap_or(c) } else { c }));
                 let chars = chars.flat_map(|(i, c)| {
                     let upper = face.capitals.then(|| c.to_uppercase());
                     let same = upper.is_none().then_some(c);
@@ -607,6 +627,9 @@ impl Fonts {
             if done.is_none() {
                 sys.shape = ShapeContext::new();
                 return None;
+            }
+            if spec.rtl {
+                glyphs = backwards(&glyphs, x);
             }
             runs.push(Run { face: face.clone(), glyphs });
         }
@@ -679,8 +702,8 @@ impl Fonts {
         let img = face.draw(|| {
             let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
             let outline = scaler.scale_color_outline(glyph).or_else(|| scaler.scale_outline(glyph));
-            if let Some(rect) = outline.as_ref().filter(|o| !o.is_color() && !face.fake_italic && !face.fake_bold).and_then(|o| block(o, size)) {
-                return Some(Ok(rect));
+            if let Some([x0, y0, x1, y1]) = outline.as_ref().filter(|o| !o.is_color() && !face.fake_italic && !face.fake_bold).and_then(|o| block(o, size)) {
+                return Some(Ok([x0 * face.narrow, y0, x1 * face.narrow, y1]));
             }
             if let Some(b) = outline.map(|o| o.bounds())
                 && !(b.width() * b.height() < MAX_AREA)

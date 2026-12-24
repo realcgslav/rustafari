@@ -141,7 +141,7 @@ impl Layout<'_> {
         let stack = Lines::single();
         let axis = |l: Lines| Axis::new(l, 0, gap, None, [(0, 0)].into_iter());
         let axes = if a == COL { [axis(lines), axis(stack)] } else { [axis(stack), axis(lines)] };
-        let mut plan = Plan { items, axes, lanes: Some(a), room: size[COL].map_or(Room::Max, Room::Px) };
+        let mut plan = Plan { items, axes, lanes: Some(a), rtl: s.rtl, room: size[COL].map_or(Room::Max, Room::Px) };
         plan.axes[a].collapsed.fill(false);
         plan.axes[a].tracks.clone_from(&plan.axes[a].lines.tracks);
         let sizes = self.sizes(id, &plan, a, &[(0.0, size[COL].unwrap_or(0.0))], Room::Max);
@@ -228,7 +228,8 @@ impl Layout<'_> {
             let auto = auto_margins(&st);
             let (mut justify, mut align) = (pick(st.justify_self, s.justify_items), pick(st.align_self, s.align_items));
             if g == ROW { align = in_lanes(&s, align) } else { justify = in_lanes(&s, justify) }
-            let (along, margins) = if g == ROW { (justify, (auto[3], auto[1])) } else { (align, (auto[0], auto[2])) };
+            let (justify, sides) = before_mirror(s.rtl, justify, &auto);
+            let (along, margins) = if g == ROW { (justify, sides) } else { (align, (auto[0], auto[2])) };
             let (from, span) = area(tracks, p.at[g]);
             // W osi układania element rozciąga się na wolne miejsce tylko na wyraźne życzenie.
             let length = if g == ROW { &st.width } else { &st.height };
@@ -247,12 +248,13 @@ impl Layout<'_> {
             let ((justify, dx), (align, dy)) = (self.on_baseline(p.id, COL, justify), self.on_baseline(p.id, ROW, align));
             let b = &mut self.tree.boxes[p.id];
             let (x, y) = if g == COL {
-                (from + offset(span - b.w - b.margin.h(), justify, (auto[3], auto[1])) + dx, start)
+                (from + offset(span - b.w - b.margin.h(), justify, sides) + dx, start)
             } else {
                 (start, from + offset(span - b.h - b.margin.v(), align, (auto[0], auto[2])) + dy)
             };
             (b.x, b.y) = (off.0 + x + b.margin.left, off.1 + y + b.margin.top);
         }
+        self.mirror(id, plan, off.0, width);
         let stack = [(0.0, room)];
         let both: [&[(f32, f32)]; 2] = if g == COL { [&cols, &stack] } else { [&stack, &rows] };
         self.anchor_absolute(id, plan, both, off, (width, content_h));

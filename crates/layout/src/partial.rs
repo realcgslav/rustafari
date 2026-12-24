@@ -86,7 +86,7 @@ impl Tree {
             (Kind::Text(x), Kind::Text(y)) => a.node == b.node && (x == y || a.node.is_some() && collapses(a.style.white_space)),
             (x, y) => x == y,
         };
-        let moves = a.style.holds_fixed() != b.style.holds_fixed() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
+        let moves = a.style.anchors() != b.style.anchors() && self.descendants(old).iter().any(|&c| self.is_out_of_flow(c));
         // Kolory wspólnych krawędzi rozstrzyga układ całej tabeli.
         let table = matches!(b.kind, Kind::Table | Kind::RowGroup | Kind::Row | Kind::Cell { .. } | Kind::Column { .. }) && b.style.border_collapse;
         let borders = |s: &Style| {
@@ -300,7 +300,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
     // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
-    l.fixed = up(id).find(|&p| l.tree.boxes[p].style.holds_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
+    l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
     l.finish(new, (0.0, 0.0), area, false);
     l.restore();
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
@@ -326,7 +326,7 @@ fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone, fixed:
     let positioned = up.find(|&p| {
         rest.next();
         let s = &l.tree.boxes[p].style;
-        s.position != Position::Static && !fixed || s.holds_fixed()
+        s.anchors() && !fixed || s.anchors_fixed()
     });
     let Some(p) = positioned else { return (0.0, 0.0, l.viewport.0, l.viewport.1) };
     let b = &l.tree.boxes[p];

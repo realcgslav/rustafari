@@ -566,6 +566,70 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Linie bazowe siatki** wyrównują się teraz w obu osiach. Element, którego bloki biegną przeciwnie, trafia do grupy przeciwnej krawędzi.
 - **Czego brakuje:** kierunku od prawej do lewej, `text-emphasis`, `text-underline-position` i ponownego liczenia kolumn siatki, gdy wysokość wierszy zmieni szerokość elementu w poprzek.
 
+## 56. CSS poza układem: kolory, tło, filtry, przekształcenia i tekst
+
+- **Pomiar przed i po:** te same testy WPT, ta sama reguła (zgodność co do piksela), main bez tej gałęzi i z nią. Bez testów, które wymagają skryptów.
+
+| Dział | Przed | Po | Z ilu |
+|---|---|---|---|
+| `compositing` | 2 | 38 | 52 |
+| `css-backgrounds` | 360 | 407 | 492 |
+| `css-cascade` | 18 | 28 | 41 |
+| `css-color` | 177 | 274 | 309 |
+| `css-images` | 176 | 354 | 443 |
+| `css-nesting` | 6 | 10 | 12 |
+| `css-pseudo` | 42 | 64 | 117 |
+| `css-text` | 789 | 870 | 1487 |
+| `css-text-decor` | 99 | 115 | 311 |
+| `css-transforms` | 433 | 617 | 717 |
+| `css-ui` | 75 | 76 | 117 |
+| `css-variables` | 142 | 175 | 181 |
+| `css-writing-modes` | 218 | 319 | 1132 |
+| `filter-effects` | 155 | 167 | 353 |
+| `selectors` | 52 | 105 | 120 |
+| **Razem** | **2744** | **3619** | **5884** |
+
+- **Zestaw z README:** 6516 → 6686 z 7696. Z całym gridem i fontami: 7634 → 7812. Trzy testy odpadły. W `block-in-inline-001` Chromium rysuje ten sam czerwony pasek, `content-counter-004` porównuje literę z kształtem, a `replaced-intrinsic-002` jest prawdziwą stratą.
+- **Całość CSS** (24 466 testów wspólnych z wpt.fyi): 47,8% → 52,8%. Chrome ma 86,9%, a Firefox 81,2%.
+- **Straty poza tymi działami:** 23 testy, które przechodziły na main, teraz nie przechodzą. Większość przechodziła przypadkiem, bo test i wzorzec były tak samo źle narysowane: na przykład `clip-path: path()` już działa, a wzorzec używa `clip-path: url()`, którego nie mamy. Prawdziwe braki to położenie wyjściowe elementów `absolute` w piśmie od prawej (2 testy) i procentowe przesunięcie bloku w elemencie wiersza (1 test).
+- **Czego nie zmierzyliśmy:** `css-conditional` nie ma w naszej kopii WPT.
+- **Porównanie z Chromium:** WPT sprawdza silnik sam ze sobą, więc nie widzi błędu wspólnego dla testu i wzorca. Nowe narzędzie `obok` rysuje strony z `tools/wyglad` w obu silnikach i liczy różne piksele. Gradienty: 67 819 → 0, filtry: 174 842 → 3423, mieszanie: 86 650 → 1855, tło: 54 396 → 5667, przycinanie: 101 686 → 10 016, dekoracje: 14 130 → 5130. Najgorzej jest z `::first-line` (32 960, nie mamy go wcale) i przekształceniami (66 694 → 24 653, reszta to `zoom` i `offset-path`).
+- **Przekształcenia 3D na procesorze:** płaski element obrócony w przestrzeni to rzut opisany macierzą 3×3, więc wystarczy podzielić współrzędne przez głębokość przy próbkowaniu. Pełnych macierzy 4×4 używają tylko strony, które mają trzeci wymiar. **Pułapka:** płaszczyzna widziana prawie z boku sięga nieskończenie daleko i zamówiła gigabajty pamięci, dlatego jej źródło jest przycięte.
+- **Omijanie liter przez podkreślenie:** zamiast liczyć przecięcia konturów, patrzymy na gotowe obrazki glifów w wysokości linii.
+- **Tekst dwukierunkowy:** własny algorytm Unicode zamiast kolejnej zależności. Na 400 000 losowych tekstów wynik jest identyczny z `unicode-bidi`. Strona bez takich znaków w ogóle go nie uruchamia.
+- **Kontenery (`@container`):** ich rozmiar znamy dopiero po ułożeniu, więc strona z nimi układa się co najmniej dwa razy. Strona bez nich nie płaci nic. Stary układ zwalniamy przed budową nowego, żeby w pamięci nie było dwóch.
+- **Animacje bez ruchu:** element z `animation-fill-mode: forwards` od razu dostaje ostatnią klatkę. Bez tego treść wjeżdżająca z `opacity: 0` była niewidoczna.
+- **Próbkowanie obróconych grup:** waga pikseli była ucinana, a nie zaokrąglana, więc brzeg obróconego prostokąta różnił się o jeden odcień.
+- **Koło barw w gradiencie:** przejście przez odcienie dzielimy co 5°, żeby trafić w załamania. Sztywne 20 odcinków dawało błąd do 58 na 255.
+
+**Koszt zwykłej strony** (mediana z 7 prób na przemian, profil `pomiar`, szczyt RSS): Wikipedia „Polska” 83,8 → 85,3 MB, MDN 28,0 → 29,2 MB, Hacker News 21,1 → 22,2 MB, pusta strona 16,8 → 17,8 MB. Stały 1 MB to głównie większy program. Najkrótszy czas procesora: 829 → 866 ms, 306 → 351 ms, 84 → 84 ms i 16 → 18 ms. Komputer był w tym czasie obciążony, a mediany różnią się między seriami bardziej niż obie wersje.
+
+- **Co pomiar wykrył:** pierwsza wersja miała na Wikipedii o 5 MB więcej, choć style zajmowały mniej niż przedtem. Powód: osiem ikon menu przyszło naraz i to samo menu przeliczało się osiem razy, za każdym razem zostawiając stare pudełka. Teraz robi to pierwsza z nich.
+- **Rzadkie właściwości** leżą we wspólnym obiekcie. Na Wikipedii ma on 81 egzemplarzy na 42 000 pudełek, a sam `Style` zmalał z 1328 do 1240 bajtów.
+
+**Czego brakuje najbardziej:** `text-emphasis` (ok. 100), `::first-line`, filtrów SVG przez `url()`, `zoom`, `offset-path`, `@counter-style` i prawdziwego ruchu w animacjach.
+
+### Po scaleniu z pismem pionowym
+
+- **Wynik wobec main:** całość CSS 51,2% → 56,9%, `css-writing-modes` 70,2% → 91,4% (Chrome 96,6%, Firefox 97,8%). Naprawione testy: 1497, zepsute: 103.
+- **Kierunek od prawej nie potrzebuje osobnej ścieżki dla pionu.** Układ liczy wiersze poziome, więc wystarczy odbić je w osi wiersza, zanim `turn.rs` obróci całość. Poprawki wymagały tylko miejsca, w których stykają się dwa kierunki: podsiatki, linie bazowe siatki i `align-self` elementu pisanego w poprzek.
+- **Siatka od prawej** liczy się do końca od lewej, a odbija ją jeden krok na końcu. O tym, czy podsiatka biegnie przeciwnie niż rodzic, decyduje więc porównanie obu kierunków i obrotu (`opposed`).
+- **Zepsute testy** najczęściej przechodziły dlatego, że main nie rysował badanej właściwości ani w teście, ani we wzorcu. Teraz widać, czego jej brakuje. Najwięcej jest filtrów (32), w tym 20 testów animacji zatrzymanej w pół drogi: my rysujemy klatkę skrajną, a nie pośrednią. Dalej są `image-orientation: none`, `text-decoration-inset`, `clip-path` na elemencie śródliniowym oraz tło `fixed` w przekształconym pudełku.
+- **Usterki do poprawienia w następnej kolejności:** `text-justify: none`, `hyphenate-character`, miękki łącznik na końcu `<span>`, `calc()` w rozdzielczości `image-set()`, `var(1px)` w `@supports` i procentowe przesunięcie bloku w elemencie śródliniowym.
+- **Reszta działu:** 28 z ok. 60 brakujących testów osadza inną stronę w `<object>` albo `<iframe>`, czego nie obsługujemy.
+- **Różnica względem Chrome:** przy `text-orientation: upright` z `direction: rtl` wiersz zaczyna się u nas na górze, tak jak każe specyfikacja. Chrome zaczyna go na dole.
+- **Koszt względem main:** pamięć bez zmian (różnice do 0,6 MB, w obie strony). Czas procesora różni się mniej niż sam pomiar między próbami, więc przewagi żadnej wersji nie da się wykazać.
+
+- **Pułapka przy scalaniu:** w akapicie z choćby jednym `<bdi>` litery przestały się zbliżać przez granicę elementu, np. w `<a>Prusy</a>,`. Testy WPT tego nie wykryły. Pokazało to dopiero porównanie położeń z Chromium: Wikipedia spadła z 98,9% do 98,3%, a po poprawce wróciła do 98,9%.
+
+## 57. Style numeracji zapisane jako CSS
+
+- **Pomysł:** gotowe style (`lower-roman`, `hebrew`, `hiragana`) to zwykłe reguły `@counter-style` w pliku CSS. Czyta je ten sam kod, który czyta reguły ze stron. W programie zostały tylko zapisy chińskie, japońskie, koreańskie i etiopski, bo ich reguła nie opisze.
+- **Lekkość:** 55 podstawowych stylów wczytujemy dopiero przy pierwszym użyciu. Kolejne 154, z dokumentu W3C „Ready-made Counter Styles”, dopiero gdy strona poda nieznaną nazwę. Zwykła lista numerowana nie czyta żadnego. Program rośnie o ok. 40 kB samych tabel.
+- **Wynik:** `css/css-counter-styles` 11,1% → 87,0% (Chrome 159: 64,3%, Firefox 162: 61,9%). To drugi dział, w którym wygrywamy z oboma. Cały CSS 56,9% → 58,2%.
+- **Zastrzeżenie:** całą przewagę daje jeden katalog, 134 testy stylów z dokumentu W3C: my 133, Chrome 7, Firefox 0. W pozostałych 289 testach przegrywamy: my 235, Chrome 265, Firefox 262. Brakuje nam tam głównie testów ze skryptami.
+- **Czego brakuje:** obrazów jako znaków, stylów z arkuszy Shadow DOM i kolejności warstw `@layer` dla `@counter-style`.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

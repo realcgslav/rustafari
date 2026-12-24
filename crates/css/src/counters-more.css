@@ -1,0 +1,156 @@
+/* This software or document includes material copied from or derived from Ready-made Counter Styles, https://www.w3.org/TR/predefined-counter-styles/. Copyright © 2025 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
+   Zmiany: zwięzły zapis, bez stylów z counters.css. Pełna treść licencji: docs/licencje/W3C.txt */
+@counter-style adlam { system: numeric; symbols: "𞥐" "𞥑" "𞥒" "𞥓" "𞥔" "𞥕" "𞥖" "𞥗" "𞥘" "𞥙" }
+@counter-style arabic-abjad { system: fixed; symbols: "ا" "ب" "ج" "د" "ه‍" "و" "ز" "ح" "ط" "ي" "ك" "ل" "م" "ن" "س" "ع" "ف" "ص" "ق" "ر" "ش" "ت" "ث" "خ" "ذ" "ض" "ظ" "غ" }
+@counter-style kashmiri { system: alphabetic; symbols: "ا" "آ" "ب" "پ" "ت" "ٹ" "ث" "ج" "چ" "ح" "خ" "د" "ڈ" "ذ" "ر" "ڑ" "ز" "ژ" "س" "ش" "ص" "ض" "ط" "ظ" "ع" "غ" "ف" "ق" "ک" "گ" "ل" "م" "ن" "ں" "و" "ہ" "ھ" "ء" "ی" "ے" "ۄ" "ؠ"; suffix: ") " }
+@counter-style maghrebi-abjad { system: fixed; symbols: "ا" "ب" "ج" "د" "ه‍" "و" "ز" "ح" "ط" "ي" "ك" "ل" "م" "ن" "ض" "ع" "ف" "ص" "ق" "ر" "س" "ت" "ث" "خ" "ذ" "ظ" "غ" "ش" }
+@counter-style persian-abjad { system: fixed; symbols: "ا" "ب" "ج" "د" "ه‍" "و" "ز" "ح" "ط" "ی" "ک" "ل" "م" "ن" "س" "ع" "ف" "ص" "ق" "ر" "ش" "ت" "ث" "خ" "ذ" "ض" "ظ" "غ" }
+@counter-style persian-alphabetic { system: fixed; symbols: "ا" "ب" "پ" "ت" "ث" "ج" "چ" "ح" "خ" "د" "ذ" "ر" "ز" "ژ" "س" "ش" "ص" "ض" "ط" "ظ" "ع" "غ" "ف" "ق" "ک" "گ" "ل" "م" "ن" "و" "ه‍" "ی" }
+@counter-style urdu { system: numeric; symbols: "۰" "۱" "۲" "۳" "۴" "۵" "۶" "۷" "۸" "۹"; suffix: "۔" }
+@counter-style urdu-alphabetic { system: fixed; symbols: "ا" "ب" "پ" "ت" "ٹ" "ث" "ج" "چ" "ح" "خ" "د" "ڈ" "ذ" "ر" "ڑ" "ز" "ژ" "س" "ش" "ص" "ض" "ط" "ظ" "ع" "غ" "ف" "ق" "ک" "گ" "ل" "م" "ن" "ں" "و" "ہ" "ھ" "ء" "ی" }
+@counter-style urdu-abjad { system: fixed; symbols: "ا" "ب" "ج" "د" "ہ" "و" "ز" "ح" "ط" "ی" "ک" "ل" "م" "ن" "س" "ع" "ف" "ص" "ق" "ر" "ش" "ت" "ث" "خ" "ذ" "ض" "ظ" "غ" }
+@counter-style balinese { system: numeric; symbols: "᭐" "᭑" "᭒" "᭓" "᭔" "᭕" "᭖" "᭗" "᭘" "᭙" }
+@counter-style bamum { system: numeric; symbols: "ꛯ" "ꛦ" "ꛧ" "ꛨ" "ꛩ" "ꛪ" "ꛫ" "ꛬ" "ꛭ" "ꛮ" }
+@counter-style bangla { system: alphabetic; symbols: "ক" "খ" "গ" "ঘ" "ঙ" "চ" "ছ" "জ" "ঝ" "ঞ" "ট" "ঠ" "ড" "ড়" "ঢ" "ঢ়" "ণ" "ত" "ৎ" "থ" "দ" "ধ" "ন" "প" "ফ" "ব" "ভ" "ম" "য" "য়" "র" "ল" "শ" "ষ" "স" "হ"; suffix: ") " }
+@counter-style zhuyin { system: alphabetic; symbols: "ㄅ" "ㄆ" "ㄇ" "ㄈ" "ㄉ" "ㄊ" "ㄋ" "ㄌ" "ㄍ" "ㄎ" "ㄏ" "ㄐ" "ㄑ" "ㄒ" "ㄓ" "ㄔ" "ㄕ" "ㄖ" "ㄗ" "ㄘ" "ㄙ" "ㄚ" "ㄛ" "ㄜ" "ㄝ" "ㄞ" "ㄟ" "ㄠ" "ㄡ" "ㄢ" "ㄣ" "ㄤ" "ㄥ" "ㄦ" "ㄧ" "ㄨ" "ㄩ"; suffix: "、" }
+@counter-style lower-belorussian { system: alphabetic; symbols: "а" "б" "в" "г" "д" "е" "ё" "ж" "з" "і" "й" "к" "л" "м" "н" "о" "п" "р" "с" "т" "у" "ў" "ф" "х" "ц" "ч" "ш" "ы" "ь" "э" "ю" "я"; suffix: ") " }
+@counter-style upper-belorussian { system: alphabetic; symbols: "А" "Б" "В" "Г" "Д" "Е" "Ё" "Ж" "З" "І" "Й" "К" "Л" "М" "Н" "О" "П" "Р" "С" "Т" "У" "Ў" "Ф" "Х" "Ц" "Ч" "Ш" "Ы" "Ь" "Э" "Ю" "Я" }
+@counter-style lower-bulgarian { system: alphabetic; symbols: "а" "б" "в" "г" "д" "е" "ж" "з" "и" "й" "к" "л" "м" "н" "о" "п" "р" "с" "т" "у" "ф" "х" "ц" "ч" "ш" "щ" "ъ" "ь" "ю" "я"; suffix: ") " }
+@counter-style upper-bulgarian { system: alphabetic; symbols: "А" "Б" "В" "Г" "Д" "Е" "Ж" "З" "И" "Й" "К" "Л" "М" "Н" "О" "П" "Р" "С" "Т" "У" "Ф" "Х" "Ц" "Ч" "Ш" "Щ" "Ъ" "Ь" "Ю" "Я" }
+@counter-style lower-macedonian { system: alphabetic; symbols: "а" "б" "в" "г" "д" "ѓ" "е" "ж" "з" "ѕ" "и" "ј" "к" "л" "љ" "м" "н" "њ" "о" "п" "р" "с" "т" "ќ" "у" "ф" "х" "ц" "ч" "џ" "ш"; suffix: ") " }
+@counter-style upper-macedonian { system: alphabetic; symbols: "А" "Б" "В" "Г" "Д" "Ѓ" "Е" "Ж" "З" "Ѕ" "И" "Ј" "К" "Л" "Љ" "М" "Н" "Њ" "О" "П" "Р" "С" "Т" "Ќ" "У" "Ф" "Х" "Ц" "Ч" "Џ" "Ш" }
+@counter-style lower-russian { system: alphabetic; symbols: "а" "б" "в" "г" "д" "е" "ж" "з" "и" "к" "л" "м" "н" "о" "п" "р" "с" "т" "у" "ф" "х" "ц" "ч" "ш" "щ" "э" "ю" "я"; suffix: ") " }
+@counter-style upper-russian { system: alphabetic; symbols: "А" "Б" "В" "Г" "Д" "Е" "Ж" "З" "И" "К" "Л" "М" "Н" "О" "П" "Р" "С" "Т" "У" "Ф" "Х" "Ц" "Ч" "Ш" "Щ" "Э" "Ю" "Я" }
+@counter-style lower-russian-full { system: alphabetic; symbols: "а" "б" "в" "г" "д" "е" "ё" "ж" "з" "и" "й" "к" "л" "м" "н" "о" "п" "р" "с" "т" "у" "ф" "х" "ц" "ч" "ш" "щ" "ъ" "ы" "ь" "э" "ю" "я"; suffix: ") " }
+@counter-style upper-russian-full { system: alphabetic; symbols: "А" "Б" "В" "Г" "Д" "Е" "Ё" "Ж" "З" "И" "Й" "К" "Л" "М" "Н" "О" "П" "Р" "С" "Т" "У" "Ф" "Х" "Ц" "Ч" "Ш" "Щ" "Ъ" "Ы" "Ь" "Э" "Ю" "Я" }
+@counter-style lower-serbian { system: alphabetic; symbols: "а" "б" "в" "г" "д" "ђ" "е" "ж" "з" "и" "ј" "к" "л" "љ" "м" "н" "њ" "о" "п" "р" "с" "т" "ћ" "у" "ф" "х" "ц" "ч" "џ" "ш"; suffix: ") " }
+@counter-style upper-serbian { system: alphabetic; symbols: "А" "Б" "В" "Г" "Д" "Ђ" "Е" "Ж" "З" "И" "Ј" "К" "Л" "Љ" "М" "Н" "Њ" "О" "П" "Р" "С" "Т" "Ћ" "У" "Ф" "Х" "Ц" "Ч" "Џ" "Ш" }
+@counter-style lower-ukrainian { system: alphabetic; symbols: "а" "б" "в" "г" "д" "е" "є" "ж" "з" "и" "і" "к" "л" "м" "н" "о" "п" "р" "с" "т" "у" "ф" "х" "ц" "ч" "ш" "ю" "я"; suffix: ") " }
+@counter-style upper-ukrainian { system: alphabetic; symbols: "А" "Б" "В" "Г" "Д" "Е" "Є" "Ж" "З" "И" "І" "К" "Л" "М" "Н" "О" "П" "Р" "С" "Т" "У" "Ф" "Х" "Ц" "Ч" "Ш" "Ю" "Я" }
+@counter-style lower-ukrainian-full { system: alphabetic; symbols: "а" "б" "в" "г" "ґ" "д" "е" "є" "ж" "з" "и" "і" "ї" "й" "к" "л" "м" "н" "о" "п" "р" "с" "т" "у" "ф" "х" "ц" "ч" "ш" "щ" "ь" "ю" "я"; suffix: ") " }
+@counter-style upper-ukrainian-full { system: alphabetic; symbols: "А" "Б" "В" "Г" "Ґ" "Д" "Е" "Є" "Ж" "З" "И" "І" "Ї" "Й" "К" "Л" "М" "Н" "О" "П" "Р" "С" "Т" "У" "Ф" "Х" "Ц" "Ч" "Ш" "Щ" "Ь" "Ю" "Я" }
+@counter-style bodo { system: alphabetic; symbols: "क" "ख" "ग" "घ" "ङ" "च" "छ" "ज" "झ" "ञ" "ट" "ठ" "ड" "ढ" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "ब" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह"; suffix: ") " }
+@counter-style dogri { system: alphabetic; symbols: "क" "ख" "ग" "घ" "ङ" "च" "छ" "ज" "झ" "ञ" "ट" "ठ" "ड" "ढ" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "ब" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह"; suffix: ") " }
+@counter-style hindi { system: alphabetic; symbols: "क" "ख" "ग" "घ" "ङ" "च" "छ" "ज" "झ" "ञ" "ट" "ठ" "ड" "ढ" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "ब" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह" }
+@counter-style konkani { system: alphabetic; symbols: "क" "ख" "ग" "घ" "ङ" "च" "छ" "ज" "झ" "ञ" "ट" "ठ" "ड" "ढ" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "ब" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह" "ळ"; suffix: ") " }
+@counter-style maithili { system: alphabetic; symbols: "क" "ख" "ग" "घ" "ङ" "च" "छ" "ज" "झ" "ञ" "ट" "ठ" "ड" "ढ" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "ब" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह"; suffix: ") " }
+@counter-style marathi { system: alphabetic; symbols: "क" "ख" "ग" "घ" "ङ" "च" "छ" "ज" "झ" "ञ" "ट" "ठ" "ड" "ढ" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "ब" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह" "ळ"; suffix: ") " }
+@counter-style sanskrit { system: alphabetic; symbols: "क" "ख" "ग" "घ" "ङ" "च" "छ" "ज" "झ" "ञ" "ट" "ठ" "ड" "ढ" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "ब" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह"; suffix: ") " }
+@counter-style sindhi { system: alphabetic; symbols: "क" "ख" "ख़" "ग" "ॻ" "ग़" "घ" "ङ" "च" "छ" "ज" "ॼ" "ज़" "झ" "ञ" "ट" "ठ" "ड" "ॾ" "ड़" "ढ" "ढ़" "ण" "त" "थ" "द" "ध" "न" "प" "फ" "फ़" "ब" "ॿ" "भ" "म" "य" "र" "ल" "व" "श" "ष" "स" "ह"; suffix: ") " }
+@counter-style afar { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ረ" "ሰ" "በ" "ተ" "ነ" "አ" "ከ" "ወ" "ዐ" "የ" "ደ" "ዸ" "ገ" "ጸ" "ፈ"; suffix: "፦" }
+@counter-style agaw { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "ቐ" "በ" "ቨ" "ተ" "ቸ" "ነ" "ኘ" "ጀ" "ገ" "ጘ" "ጠ" "ጨ" "ጰ" "ጸ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style ari { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "በ" "ቨ" "ተ" "ቸ" "ነ" "ጀ" "ገ" "ጨ" "ፀ" "ፐ"; suffix: "፦" }
+@counter-style blin { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ሰ" "ሸ" "ረ" "ቀ" "ቐ" "በ" "ተ" "ነ" "ጀ" "ገ" "ጘ" "ጠ" "ጨ" "ፈ" "ቸ" "ኘ" "ጸ" "ጰ" "ፐ"; suffix: "፦" }
+@counter-style dizi { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ኘ" "ጀ" "ገ" "ጠ" "ጨ" "ጸ" "ፀ" "ፈ"; suffix: "፦" }
+@counter-style ethiopic-halehame { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ሠ" "ረ" "ሰ" "ቀ" "በ" "ተ" "ኀ" "ነ" "አ" "ከ" "ወ" "ዐ" "ዘ" "የ" "ደ" "ገ" "ጠ" "ጰ" "ጸ" "ፀ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style ethiopic-halehame-am { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ሠ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ኀ" "ነ" "ኘ" "አ" "ከ" "ኸ" "ወ" "ዐ" "ዘ" "ዠ" "የ" "ደ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፀ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style ethiopic-halehame-ti-er { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "ቐ" "በ" "ተ" "ቸ" "ነ" "ኘ" "አ" "ከ" "ኸ" "ወ" "ዐ" "ዘ" "ዠ" "የ" "ደ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style ethiopic-halehame-ti-et { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ሠ" "ረ" "ሰ" "ሸ" "ቀ" "ቐ" "በ" "ተ" "ቸ" "ኀ" "ነ" "ኘ" "አ" "ከ" "ኸ" "ወ" "ዐ" "ዘ" "ዠ" "የ" "ደ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፀ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style gedeo { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style gumuz { system: alphabetic; symbols: "ሀ" "ሐ" "ለ" "ሐ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ቨ" "ተ" "ቸ" "ነ" "ኘ" "ገ" "ጨ" "ጰ" "ፀ" "ፐ"; suffix: "፦" }
+@counter-style hadiyya { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style harari { system: alphabetic; symbols: "ሐ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ኘ" "ጀ" "ገ" "ጠ" "ጨ" "ፈ"; suffix: "፦" }
+@counter-style kaffa { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ሠ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ኀ" "ነ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style kebena { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style kembata { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ቨ" "ተ" "ቸ" "ነ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ፈ"; suffix: "፦" }
+@counter-style konso { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ኘ" "ጀ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style kunama { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "በ" "ተ" "ቸ" "ነ" "ኘ" "ጀ" "ገ"; suffix: "፦" }
+@counter-style meen { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ኀ" "ነ" "ኘ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ፐ" "ፀ"; suffix: "፦" }
+@counter-style oromo { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ኘ" "አ" "ከ" "ወ" "የ" "ደ" "ዸ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፈ"; suffix: "፦" }
+@counter-style saho { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ረ" "ሰ" "ቀ" "በ" "ተ" "ነ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፈ"; suffix: "፦" }
+@counter-style sidama { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ኘ" "አ" "ከ" "ወ" "የ" "ደ" "ዸ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፈ"; suffix: "፦" }
+@counter-style silti { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ኘ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ፈ"; suffix: "፦" }
+@counter-style tigre { system: alphabetic; symbols: "ሀ" "ለ" "ሐ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "አ" "ከ" "ወ" "ዐ" "ዘ" "የ" "ደ" "ጀ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style wolaita { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ተ" "ቸ" "ነ" "ኘ" "ሰ" "ገ" "ጠ" "ጨ" "ጰ" "ጸ" "ፀ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style yemsa { system: alphabetic; symbols: "ሀ" "ለ" "መ" "ረ" "ሰ" "ሸ" "ቀ" "በ" "ቨ" "ተ" "ቸ" "ነ" "ኘ" "ጀ" "ገ" "ጘ" "ጠ" "ጨ" "ጰ" "ፈ" "ፐ"; suffix: "፦" }
+@counter-style greek-lower-modern { system: additive; range: 1 999; additive-symbols: 900 "ϡ", 800 "ω", 700 "ψ", 600 "χ", 500 "φ", 400 "υ", 300 "τ", 200 "σ", 100 "ρ", 90 "ϟ", 80 "π", 70 "ο", 60 "ξ", 50 "ν", 40 "μ", 30 "λ", 20 "κ", 10 "ι", 9 "θ", 8 "η", 7 "ζ", 6 "στ", 5 "ε", 4 "δ", 3 "γ", 2 "β", 1 "α" }
+@counter-style greek-upper-modern { system: additive; range: 1 999; additive-symbols: 900 "Ϡ", 800 "Ω", 700 "Ψ", 600 "Χ", 500 "Φ", 400 "Υ", 300 "Τ", 200 "Σ", 100 "Ρ", 90 "Ϟ", 80 "Π", 70 "Ο", 60 "Ξ", 50 "Ν", 40 "Μ", 30 "Λ", 20 "Κ", 10 "Ι", 9 "Θ", 8 "Η", 7 "Ζ", 6 "ΣΤ", 5 "Ε", 4 "Δ", 3 "Γ", 2 "Β", 1 "Α" }
+@counter-style greek-lower-ancient { system: additive; range: 1 999; additive-symbols: 900 "ϡ", 800 "ω", 700 "ψ", 600 "χ", 500 "φ", 400 "υ", 300 "τ", 200 "σ", 100 "ρ", 90 "ϟ", 80 "π", 70 "ο", 60 "ξ", 50 "ν", 40 "μ", 30 "λ", 20 "κ", 10 "ι", 9 "θ", 8 "η", 7 "ζ", 6 "ϛ", 5 "ε", 4 "δ", 3 "γ", 2 "β", 1 "α" }
+@counter-style greek-upper-ancient { system: additive; range: 1 999; additive-symbols: 900 "Ϡ", 800 "Ω", 700 "Ψ", 600 "Χ", 500 "Φ", 400 "Υ", 300 "Τ", 200 "Σ", 100 "Ρ", 90 "Ϟ", 80 "Π", 70 "Ο", 60 "Ξ", 50 "Ν", 40 "Μ", 30 "Λ", 20 "Κ", 10 "Ι", 9 "Θ", 8 "Η", 7 "Ζ", 6 "Ϛ", 5 "Ε", 4 "Δ", 3 "Γ", 2 "Β", 1 "Α" }
+@counter-style gujarati-alpha { system: alphabetic; symbols: "ક" "ખ" "ગ" "ઘ" "ઙ" "ચ" "છ" "જ" "ઝ" "ઞ" "ટ" "ઠ" "ડ" "ઢ" "ણ" "ત" "થ" "દ" "ધ" "ન" "પ" "ફ" "બ" "ભ" "મ" "ય" "ર" "લ" "વ" "શ" "ષ" "સ" "હ" "ળ"; prefix: "( "; suffix: " ) " }
+@counter-style punjabi { system: alphabetic; symbols: "ੳ" "ਅ" "ੲ" "ਸ" "ਹ" "ਕ" "ਖ" "ਗ" "ਘ" "ਙ" "ਚ" "ਛ" "ਜ" "ਝ" "ਞ" "ਟ" "ਠ" "ਡ" "ਢ" "ਣ" "ਤ" "ਥ" "ਦ" "ਧ" "ਨ" "ਪ" "ਫ" "ਬ" "ਭ" "ਮ" "ਯ" "ਰ" "ਲ" "ਵ" "ੜ"; suffix: ") " }
+@counter-style hanifi-rohingya { system: numeric; symbols: "𐴰" "𐴱" "𐴲" "𐴳" "𐴴" "𐴵" "𐴶" "𐴷" "𐴸" "𐴹" }
+@counter-style circled-ideograph { system: fixed; symbols: "㊀" "㊁" "㊂" "㊃" "㊄" "㊅" "㊆" "㊇" "㊈" "㊉"; suffix: " " }
+@counter-style parenthesized-ideograph { system: fixed; symbols: "㈠" "㈡" "㈢" "㈣" "㈤" "㈥" "㈦" "㈧" "㈨" "㈩"; suffix: " " }
+@counter-style cjk-tally-mark { system: additive; additive-symbols: 5 "𝍶", 4 "𝍵", 3 "𝍴", 2 "𝍳", 1 "𝍲"; suffix: " " }
+@counter-style cjk-stem-branch { system: cyclic; symbols: "甲子" "乙丑" "丙寅" "丁卯" "戊辰" "己巳" "庚午" "辛未" "壬申" "癸酉" "甲戌" "乙亥" "丙子" "丁丑" "戊寅" "己卯" "庚辰" "辛巳" "壬午" "癸未" "甲申" "乙酉" "丙戌" "丁亥" "戊子" "己丑" "庚寅" "辛卯" "壬辰" "癸巳" "甲午" "乙未" "丙申" "丁酉" "戊戌" "己亥" "庚子" "辛丑" "壬寅" "癸卯" "甲辰" "乙巳" "丙午" "丁未" "戊申" "己酉" "庚戌" "辛亥" "壬子" "癸丑" "甲寅" "乙卯" "丙辰" "丁巳" "戊午" "己未" "庚申" "辛酉" "壬戌" "癸亥"; suffix: "、" }
+@counter-style circled-katakana { system: fixed; symbols: "㋐" "㋑" "㋒" "㋓" "㋔" "㋕" "㋖" "㋗" "㋘" "㋙" "㋚" "㋛" "㋜" "㋝" "㋞" "㋟" "㋠" "㋡" "㋢" "㋣" "㋤" "㋥" "㋦" "㋧" "㋨" "㋩" "㋪" "㋫" "㋬" "㋭" "㋮" "㋯" "㋰" "㋱" "㋲" "㋳" "㋴" "㋵" "㋶" "㋷" "㋸" "㋹" "㋺" "㋻" "㋼" "㋽" "㋾"; suffix: " " }
+@counter-style javanese { system: numeric; symbols: "꧐" "꧑" "꧒" "꧓" "꧔" "꧕" "꧖" "꧗" "꧘" "꧙" }
+@counter-style kannada-alpha { system: alphabetic; symbols: "ಅ" "ಆ" "ಇ" "ಈ" "ಉ" "ಊ" "ಋ" "ಎ" "ಏ" "ಐ" "ಒ" "ಓ" "ಔ" "ಕ" "ಖ" "ಗ" "ಘ" "ಙ"; suffix: ") " }
+@counter-style kayah-li { system: numeric; symbols: "꤁" "꤂" "꤃" "꤄" "꤅" "꤆" "꤇" "꤈" "꤉" "꤀" }
+@counter-style khmer-consonant { system: alphabetic; symbols: "ក" "ខ" "គ" "ឃ" "ង" "ច" "ឆ" "ជ" "ឈ" "ញ" "ដ" "ឋ" "ឌ" "ឍ" "ណ" "ត" "ថ" "ទ" "ធ" "ន" "ប" "ផ" "ព" "ភ" "ម" "យ" "រ" "ល" "វ" "ស" "ហ" "ឡ" "អ" }
+@counter-style circled-korean-consonant { system: fixed; symbols: "㉠" "㉡" "㉢" "㉣" "㉤" "㉥" "㉦" "㉧" "㉨" "㉩" "㉪" "㉫" "㉬" "㉭"; suffix: " " }
+@counter-style circled-korean-syllable { system: fixed; symbols: "㉮" "㉯" "㉰" "㉱" "㉲" "㉳" "㉴" "㉵" "㉶" "㉷" "㉸" "㉹" "㉺" "㉻"; suffix: " " }
+@counter-style hangul { system: alphabetic; symbols: "가" "나" "다" "라" "마" "바" "사" "아" "자" "차" "카" "타" "파" "하" }
+@counter-style hangul-consonant { system: alphabetic; symbols: "ㄱ" "ㄴ" "ㄷ" "ㄹ" "ㅁ" "ㅂ" "ㅅ" "ㅇ" "ㅈ" "ㅊ" "ㅋ" "ㅌ" "ㅍ" "ㅎ" }
+@counter-style korean-consonant { system: alphabetic; symbols: "ㄱ" "ㄴ" "ㄷ" "ㄹ" "ㅁ" "ㅂ" "ㅅ" "ㅇ" "ㅈ" "ㅊ" "ㅋ" "ㅌ" "ㅍ" "ㅎ" }
+@counter-style korean-syllable { system: alphabetic; symbols: "가" "나" "다" "라" "마" "바" "사" "아" "자" "차" "카" "타" "파" "하" }
+@counter-style parenthesized-hangul-consonant { system: fixed; symbols: "㈀" "㈁" "㈂" "㈃" "㈄" "㈅" "㈆" "㈇" "㈈" "㈉" "㈊" "㈋" "㈌" "㈍"; suffix: " " }
+@counter-style parenthesized-hangul-syllable { system: fixed; symbols: "㈎" "㈏" "㈐" "㈑" "㈒" "㈓" "㈔" "㈕" "㈖" "㈗" "㈘" "㈙" "㈚"; suffix: " " }
+@counter-style lanna-hora { system: numeric; symbols: "᪀" "᪁" "᪂" "᪃" "᪄" "᪅" "᪆" "᪇" "᪈" "᪉" }
+@counter-style lanna-tham { system: numeric; symbols: "᪐" "᪑" "᪒" "᪓" "᪔" "᪕" "᪖" "᪗" "᪘" "᪙" }
+@counter-style fullwidth-lower-alpha { system: alphabetic; symbols: "ａ" "ｂ" "ｃ" "ｄ" "ｅ" "ｆ" "ｇ" "ｈ" "ｉ" "ｊ" "ｋ" "ｌ" "ｍ" "ｎ" "ｏ" "ｐ" "ｑ" "ｒ" "ｓ" "ｔ" "ｕ" "ｖ" "ｗ" "ｘ" "ｙ" "ｚ"; suffix: "．" }
+@counter-style fullwidth-upper-alpha { system: alphabetic; symbols: "Ａ" "Ｂ" "Ｃ" "Ｄ" "Ｅ" "Ｆ" "Ｇ" "Ｈ" "Ｉ" "Ｊ" "Ｋ" "Ｌ" "Ｍ" "Ｎ" "Ｏ" "Ｐ" "Ｑ" "Ｒ" "Ｓ" "Ｔ" "Ｕ" "Ｖ" "Ｗ" "Ｘ" "Ｙ" "Ｚ"; suffix: "．" }
+@counter-style lower-alpha-symbolic { system: symbolic; symbols: "a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l" "m" "n" "o" "p" "q" "r" "s" "t" "u" "v" "w" "x" "y" "z" }
+@counter-style upper-alpha-symbolic { system: symbolic; symbols: "A" "B" "C" "D" "E" "F" "G" "H" "I" "J" "K" "L" "M" "N" "O" "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z" }
+@counter-style lower-oromo-qubee { system: alphabetic; symbols: "a" "aa" "b" "c" "d" "e" "ee" "f" "g" "h" "i" "ii" "j" "k" "l" "m" "n" "o" "oo" "p" "q" "r" "s" "t" "u" "uu" "v" "w" "x" "y" "z" "ch" "dh" "kh" "ny" "ph" "sh" }
+@counter-style upper-oromo-qubee { system: alphabetic; symbols: "A" "AA" "B" "C" "D" "E" "EE" "F" "G" "H" "I" "II" "J" "K" "L" "M" "N" "O" "OO" "P" "Q" "R" "S" "T" "U" "UU" "V" "W" "X" "Y" "Z" "CH" "DH" "KH" "NY" "PH" "SH" }
+@counter-style parenthesized-lower-latin { system: fixed; symbols: "⒜" "⒝" "⒞" "⒟" "⒠" "⒡" "⒢" "⒣" "⒤" "⒥" "⒦" "⒧" "⒨" "⒩" "⒪" "⒫" "⒬" "⒭" "⒮" "⒯" "⒰" "⒱" "⒲" "⒳" "⒴" "⒵"; suffix: " " }
+@counter-style lepcha { system: numeric; symbols: "᱀" "᱁" "᱂" "᱃" "᱄" "᱅" "᱆" "᱇" "᱈" "᱉" }
+@counter-style limbu { system: numeric; symbols: "᥆" "᥇" "᥈" "᥉" "᥊" "᥋" "᥌" "᥍" "᥎" "᥏" }
+@counter-style malayalam-alpha { system: alphabetic; symbols: "ക" "ൿ" "ഖ" "ഗ" "ഘ" "ങ" "ച" "ഛ" "ജ" "ഝ" "ഞ" "ട" "ഠ" "ഡ" "ഢ" "ണ" "ൺ" "ത" "ഥ" "ദ" "ധ" "ന" "ൻ" "പ" "ഫ" "ബ" "ഭ" "മ" "യ" "ര" "ർ" "ല" "ൽ" "വ" "ശ" "ഷ" "സ" "ഹ" "ള" "ൾ" "ഴ" "റ"; prefix: "("; suffix: ") " }
+@counter-style meetei { system: numeric; symbols: "꯰" "꯱" "꯲" "꯳" "꯴" "꯵" "꯶" "꯷" "꯸" "꯹"; suffix: ") " }
+@counter-style manipuri { system: alphabetic; symbols: "ꯀ" "ꯁ" "ꯂ" "ꯃ" "ꯄ" "ꯅ" "ꯆ" "ꯇ" "ꯈ" "ꯉ" "ꯊ" "ꯋ" "ꯌ" "ꯍ" "ꯎ" "ꯏ" "ꯐ" "ꯑ" "ꯒ" "ꯓ" "ꯔ" "ꯕ" "ꯖ" "ꯗ" "ꯘ" "ꯙ" "ꯚ" }
+@counter-style mro { system: numeric; symbols: "𖩠" "𖩡" "𖩢" "𖩣" "𖩤" "𖩥" "𖩦" "𖩧" "𖩨" "𖩩" }
+@counter-style shan { system: numeric; symbols: "႐" "႑" "႒" "႓" "႔" "႕" "႖" "႗" "႘" "႙"; prefix: "("; suffix: ") " }
+@counter-style nko-cardinal { system: numeric; symbols: "߁" "߂" "߃" "߄" "߅" "߆" "߇" "߈" "߉" "߀"; suffix: " - " }
+@counter-style nag-mundari { system: numeric; symbols: "𞓰" "𞓱" "𞓲" "𞓳" "𞓴" "𞓵" "𞓶" "𞓷" "𞓸" "𞓹" }
+@counter-style newa { system: numeric; symbols: "𑑐" "𑑑" "𑑒" "𑑓" "𑑔" "𑑕" "𑑖" "𑑗" "𑑘" "𑑙" }
+@counter-style ol-chiki { system: numeric; symbols: "᱐" "᱑" "᱒" "᱓" "᱔" "᱕" "᱖" "᱗" "᱘" "᱙"; suffix: ". " }
+@counter-style santali { system: alphabetic; symbols: "ᱚ" "ᱛ" "ᱜ" "ᱝ" "ᱞ" "ᱟ" "ᱠ" "ᱡ" "ᱢ" "ᱣ" "ᱤ" "ᱥ" "ᱦ" "ᱧ" "ᱨ" "ᱩ" "ᱪ" "ᱫ" "ᱬ" "ᱭ" "ᱮ" "ᱯ" "ᱰ" "ᱱ" "ᱲ" "ᱳ" "ᱴ" "ᱵ" "ᱶ" "ᱷ"; prefix: "("; suffix: ") " }
+@counter-style odia { system: alphabetic; symbols: "କ" "ଖ" "ଗ" "ଘ" "ଙ" "ଚ" "ଛ" "ଜ" "ଝ" "ଞ" "ଟ" "ଠ" "ଡ" "ଡ଼" "ଢ" "ଢ଼" "ଣ" "ତ" "ଥ" "ଦ" "ଧ" "ନ" "ପ" "ଫ" "ବ" "ଭ" "ମ" "ଯ" "ୟ" "ର" "ଲ" "ଳ" "ୱ" "ଶ" "ଷ" "ସ" "ହ"; prefix: "("; suffix: ") " }
+@counter-style sundanese { system: numeric; symbols: "᮰" "᮱" "᮲" "᮳" "᮴" "᮵" "᮶" "᮷" "᮸" "᮹" }
+@counter-style tai-lue { system: numeric; symbols: "᧐" "᧑" "᧒" "᧓" "᧔" "᧕" "᧖" "᧗" "᧘" "᧙" }
+@counter-style ancient-tamil { system: additive; range: 1 9999; additive-symbols: 9000 "௯௲", 8000 "௮௲", 7000 "௭௲", 6000 "௬௲", 5000 "௫௲", 4000 "௪௲", 3000 "௩௲", 2000 "௨௲", 1000 "௲", 900 "௯௱", 800 "௮௱", 700 "௭௱", 600 "௬௱", 500 "௫௱", 400 "௪௱", 300 "௩௱", 200 "௨௱", 100 "௱", 90 "௯௰", 80 "௮௰", 70 "௭௰", 60 "௬௰", 50 "௫௰", 40 "௪௰", 30 "௩௰", 20 "௨௰", 10 "௰", 9 "௯", 8 "௮", 7 "௭", 6 "௬", 5 "௫", 4 "௪", 3 "௩", 2 "௨", 1 "௧" }
+@counter-style telugu-alpha { system: alphabetic; symbols: "క" "ఖ" "గ" "ఘ" "ఙ" "చ" "ౘ" "ఛ" "జ" "ఝ" "ఞ" "ట" "ఠ" "డ" "ఢ" "ణ" "త" "థ" "ద" "ధ" "న" "ప" "ఫ" "బ" "భ" "మ" "య" "ర" "ఱ" "ల" "ళ" "ఴ" "వ" "శ" "ష" "స" "హ"; suffix: ") " }
+@counter-style thai-alpha { system: alphabetic; symbols: "ก" "ข" "ค" "ง" "จ" "ฉ" "ช" "ซ" "ฌ" "ญ" "ฎ" "ฏ" "ฐ" "ฑ" "ฒ" "ณ" "ด" "ต" "ถ" "ท" "ธ" "น" "บ" "ป" "ผ" "ฝ" "พ" "ฟ" "ภ" "ม" "ย" "ร" "ล" "ว" "ศ" "ษ" "ส" "ห" "ฬ" "อ" "ฮ" }
+@counter-style warang-citi { system: numeric; symbols: "𑣠" "𑣡" "𑣢" "𑣣" "𑣤" "𑣥" "𑣦" "𑣧" "𑣨" "𑣩" }
+@counter-style binary { system: numeric; symbols: "0" "1" }
+@counter-style tally-mark { system: additive; additive-symbols: 5 "𝍸", 1 "𝍷"; suffix: " " }
+@counter-style circled-decimal { system: fixed 0; symbols: "⓪" "①" "②" "③" "④" "⑤" "⑥" "⑦" "⑧" "⑨" "⑩" "⑪" "⑫" "⑬" "⑭" "⑮" "⑯" "⑰" "⑱" "⑲" "⑳" "㉑" "㉒" "㉓" "㉔" "㉕" "㉖" "㉗" "㉘" "㉙" "㉚" "㉛" "㉜" "㉝" "㉞" "㉟" "㊱" "㊲" "㊳" "㊴" "㊵" "㊶" "㊷" "㊸" "㊹" "㊺" "㊻" "㊼" "㊽" "㊾" "㊿"; suffix: " " }
+@counter-style circled-lower-latin { system: fixed; symbols: "ⓐ" "ⓑ" "ⓒ" "ⓓ" "ⓔ" "ⓕ" "ⓖ" "ⓗ" "ⓘ" "ⓙ" "ⓚ" "ⓛ" "ⓜ" "ⓝ" "ⓞ" "ⓟ" "ⓠ" "ⓡ" "ⓢ" "ⓣ" "ⓤ" "ⓥ" "ⓦ" "ⓧ" "ⓨ" "ⓩ"; suffix: " " }
+@counter-style circled-upper-latin { system: fixed; symbols: "Ⓐ" "Ⓑ" "Ⓒ" "Ⓓ" "Ⓔ" "Ⓕ" "Ⓖ" "Ⓗ" "Ⓘ" "Ⓙ" "Ⓚ" "Ⓛ" "Ⓜ" "Ⓝ" "Ⓞ" "Ⓟ" "Ⓠ" "Ⓡ" "Ⓢ" "Ⓣ" "Ⓤ" "Ⓥ" "Ⓦ" "Ⓧ" "Ⓨ" "Ⓩ"; suffix: " " }
+@counter-style dotted-decimal { system: fixed; symbols: "⒈" "⒉" "⒊" "⒋" "⒌" "⒍" "⒎" "⒏" "⒐" "⒑" "⒒" "⒓" "⒔" "⒕" "⒖" "⒗" "⒘" "⒙" "⒚" "⒛"; suffix: " " }
+@counter-style double-circled-decimal { system: fixed; symbols: "⓵" "⓶" "⓷" "⓸" "⓹" "⓺" "⓻" "⓼" "⓽" "⓾"; suffix: " " }
+@counter-style filled-circled-decimal { system: fixed; symbols: "❶" "❷" "❸" "❹" "❺" "❻" "❼" "❽" "❾" "❿" "⓫" "⓬" "⓭" "⓮" "⓯" "⓰" "⓱" "⓲" "⓳" "⓴"; suffix: " " }
+@counter-style fullwidth-decimal { system: numeric; symbols: "０" "１" "２" "３" "４" "５" "６" "７" "８" "９"; suffix: "．" }
+@counter-style fullwidth-lower-roman { system: fixed; symbols: "ⅰ" "ⅱ" "ⅲ" "ⅳ" "ⅴ" "ⅵ" "ⅶ" "ⅷ" "ⅸ" "ⅹ" "ⅺ" "ⅻ"; suffix: " " }
+@counter-style fullwidth-upper-roman { system: fixed; symbols: "Ⅰ" "Ⅱ" "Ⅲ" "Ⅳ" "Ⅴ" "Ⅵ" "Ⅶ" "Ⅷ" "Ⅸ" "Ⅹ" "Ⅺ" "Ⅻ"; suffix: " " }
+@counter-style lower-hexadecimal { system: numeric; symbols: "0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "c" "d" "e" "f" }
+@counter-style new-base-60 { system: numeric; symbols: "0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "A" "B" "C" "D" "E" "F" "G" "H" "J" "K" "L" "M" "N" "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z" "_" "a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "m" "n" "o" "p" "q" "r" "s" "t" "u" "v" "w" "x" "y" "z" }
+@counter-style octal { system: numeric; symbols: "0" "1" "2" "3" "4" "5" "6" "7" }
+@counter-style parenthesized-decimal { system: fixed; symbols: "⑴" "⑵" "⑶" "⑷" "⑸" "⑹" "⑺" "⑻" "⑼" "⑽" "⑾" "⑿" "⒀" "⒁" "⒂" "⒃" "⒄" "⒅" "⒆" "⒇"; suffix: " " }
+@counter-style simple-lower-roman { system: additive; range: 1 4999; additive-symbols: 1000 "m", 500 "d", 100 "c", 50 "l", 10 "x", 5 "v", 1 "i" }
+@counter-style simple-upper-roman { system: additive; range: 1 4999; additive-symbols: 1000 "M", 500 "D", 100 "C", 50 "L", 10 "X", 5 "V", 1 "I" }
+@counter-style super-decimal { system: numeric; symbols: "⁰" "¹" "²" "³" "⁴" "⁵" "⁶" "⁷" "⁸" "⁹" }
+@counter-style upper-hexadecimal { system: numeric; symbols: "0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "A" "B" "C" "D" "E" "F" }
+@counter-style myanmar-section { system: extends myanmar; prefix: ""; suffix: "။ " }
+@counter-style kashmiri-dbl-paren { system: extends kashmiri; prefix: "("; suffix: ") " }
+@counter-style bangla-dbl-paren { system: extends bangla; prefix: "("; suffix: ") " }
+@counter-style bodo-dbl-paren { system: extends bodo; prefix: "("; suffix: ") " }
+@counter-style dogri-dbl-paren { system: extends dogri; prefix: "("; suffix: ") " }
+@counter-style konkani-dbl-paren { system: extends konkani; prefix: "("; suffix: ") " }
+@counter-style maithili-dbl-paren { system: extends maithili; prefix: "("; suffix: ") " }
+@counter-style marathi-dbl-paren { system: extends marathi; prefix: "("; suffix: ") " }
+@counter-style sanskrit-dbl-paren { system: extends sanskrit; prefix: "("; suffix: ") " }
+@counter-style sindhi-dbl-paren { system: extends sindhi; prefix: "("; suffix: ") " }
+@counter-style gujarati-alpha-paren { system: extends gujarati-alpha; prefix: ""; suffix: ") " }
+@counter-style gujarati-alpha-period { system: extends gujarati-alpha; prefix: ""; suffix: ". " }
+@counter-style punjabi-dbl-paren { system: extends punjabi; prefix: "("; suffix: ") " }
+@counter-style kannada-alpha-dbl-paren { system: extends kannada-alpha; prefix: "("; suffix: ") " }
+@counter-style ol-chiki-space { system: extends ol-chiki; prefix: ""; suffix: " " }
+@counter-style ol-chiki-dbl-paren { system: extends ol-chiki; prefix: "("; suffix: ") " }
+@counter-style santali-paren { system: extends santali; prefix: ""; suffix: ") " }
+@counter-style santali-oblique { system: extends santali; prefix: ""; suffix: "/ " }
+@counter-style santali-dbl-paren { system: extends santali; prefix: "("; suffix: ") " }
+@counter-style telugu-alpha-dbl-paren { system: extends telugu-alpha; prefix: "("; suffix: ") " }

@@ -1,7 +1,7 @@
 //! Wypełnienia, obrysy, gradienty, wzory, przycinanie i maski.
 
 use crate::{Builder, Cx, clip_to, fit, is, number, percent_base, view_box};
-use rf_css::{Color, Paint, Style, style};
+use rf_css::{Color, Paint, Style, style, style::ClipPath};
 use rf_dom::NodeId;
 use rf_render::{Fill, IDENTITY, Matrix, Node, Path, Picture, Ramp, RampKind, Rect, Scene, Spread, Stroke, invert, mul};
 use std::{rc::Rc, sync::Arc};
@@ -16,7 +16,7 @@ fn faded(c: Color, opacity: f32) -> Color {
 }
 
 /// Prostokąt otaczający węzły w układzie, do którego prowadzi `back`. Obrysu nie wlicza, jak każe specyfikacja.
-fn bounds(nodes: &[Node], back: &Matrix) -> Option<Rect> {
+pub fn bounds(nodes: &[Node], back: &Matrix) -> Option<Rect> {
     let one = |n: &Node| match n {
         Node::Path { path, matrix, .. } => path.bounds(&mul(back, matrix)),
         Node::Image { size, matrix, .. } => Path::rect(0.0, 0.0, size.0, size.1, 0.0, 0.0).bounds(&mul(back, matrix)),
@@ -230,7 +230,7 @@ impl<'a> Builder<'a> {
         }
         let mask = r.mask_image.iter().flat_map(|l| l.iter()).find_map(|i| if let style::Image::Url(u) = i { u.strip_prefix('#') } else { None });
         // Odwołanie donikąd nic nie zmienia, za to pusty `<clipPath>` ukrywa wszystko.
-        let clip = r.clip_path.as_ref().and_then(|id| self.target(id, "clipPath"));
+        let clip = r.clip_path.as_ref().and_then(|c| if let ClipPath::Url(id) = &**c { self.target(id, "clipPath") } else { None });
         let mask = mask.filter(|_| !cx.clip).and_then(|id| self.target(id, "mask"));
         if clip.is_some() || mask.is_some() {
             let area = invert(&cx.matrix).and_then(|m| bounds(&nodes, &m)).unwrap_or_default();

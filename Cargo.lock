@@ -1370,6 +1370,7 @@ name = "rf-render"
 version = "0.1.0"
 dependencies = [
  "rf-css",
+ "rf-html",
  "rf-layout",
  "rf-text",
 ]

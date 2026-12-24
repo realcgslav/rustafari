@@ -129,7 +129,6 @@ impl Layout<'_> {
     /// Czy treść pudełka układa się w kolumnach.
     pub(crate) fn is_columns(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
-        let r = &b.style.rare;
         b.style.multicol() && matches!(b.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
     }
 

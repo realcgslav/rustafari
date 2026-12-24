@@ -8,11 +8,11 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Align, Clear, Display, Float, Position, Size, TextAlign, contain},
+    style::{Align, Clear, ContainerType, Display, Float, ListStyle, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
 use rf_dom::Document;
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::{HashMap, HashSet}, rc::Rc};
 
 /// Szerokość elementów pływających stojących obok siebie, z lewej i z prawej.
 #[derive(Default)]
@@ -39,6 +39,8 @@ pub struct Layout<'a> {
     pub(crate) pieces: HashMap<Id, Rc<Pieces>>,
     pub(crate) doc: &'a Document,
     pub(crate) anchors: HashMap<Id, Anchor>,
+    /// Elementy wyjęte z przepływu, dla których zapamiętane miejsce to prawa krawędź, bo leżą w piśmie od prawej.
+    pub(crate) from_right: HashSet<Id>,
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
@@ -69,7 +71,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default() }
     }
 }
 
@@ -142,7 +144,12 @@ impl Strut {
     }
 }
 
-pub fn auto_margins(s: &Style) -> [bool; 4] {
+/// Bok punktora, tak jak liczy go Chrome.
+pub fn symbol_size(k: ListStyle, font: f32, ascent: f32) -> f32 {
+    if matches!(k, ListStyle::Open | ListStyle::Closed) { 0.66 * font } else { (((ascent * 2.0 / 3.0).floor() + 1.0) / 2.0).floor() }
+}
+
+pub(crate) fn auto_margins(s: &Style) -> [bool; 4] {
     [&s.margin_top, &s.margin_right, &s.margin_bottom, &s.margin_left].map(|m| *m == Size::Auto)
 }
 
@@ -280,7 +287,7 @@ impl Layout<'_> {
         // Elementy na wszystkie kolumny nie mnożą się przez ich liczbę.
         let columns = self.is_columns(id);
         let above = self.flows.spanning;
-        if columns || self.isolates(id) || self.tree.boxes[id].style.holds_fixed() {
+        if columns || self.isolates(id) || self.tree.boxes[id].style.anchors_fixed() {
             self.flows.spanning = columns.then_some((0.0, 0.0));
         }
         let (min, max) = match self.tree.boxes[id].kind.clone() {
@@ -288,6 +295,8 @@ impl Layout<'_> {
                 let w = self.replaced_size(id, None, None).0 - extra;
                 (w, w)
             }
+            // Rozmiar kontenera nie może zależeć od treści, bo treść zależy od niego.
+            _ if self.tree.boxes[id].style.rare.container_type != ContainerType::Normal => (0.0, 0.0),
             _ if control.is_some() => (control.unwrap(), control.unwrap()),
             Kind::Lines if self.tree.boxes[id].widget == Widget::Select => {
                 let w = self.select_width(id);
@@ -327,7 +336,7 @@ impl Layout<'_> {
         }
         let contain = self.tree.boxes[id].style.rare.contain;
         let (min, max) = match () {
-            _ if contain & (contain::SIZE | contain::INLINE_SIZE) != 0 && self.tree.boxes[id].kind != Kind::Replaced => (0.0, 0.0),
+            _ if (contain.size || contain.inline) && self.tree.boxes[id].kind != Kind::Replaced => (0.0, 0.0),
             _ if columns => {
                 let (min, max) = self.columns_intrinsic(id, (min, max));
                 (min.max(spanning.0), max.max(spanning.1))
@@ -391,7 +400,13 @@ impl Layout<'_> {
         self.set_edges(id, base_w.unwrap_or(0.0));
         let b = &self.tree.boxes[id];
         let (ew, eh) = (b.border.h() + b.padding.h(), b.border.v() + b.padding.v());
-        let (nw, nh) = b.natural.unwrap_or((0.0, 0.0));
+        let (nw, nh) = match b.widget {
+            Widget::Symbol(k) => {
+                let m = self.fonts.metrics(&spec(&b.style));
+                (symbol_size(k, b.style.font_size, m.ascent), m.ascent)
+            }
+            _ => b.natural.unwrap_or((0.0, 0.0)),
+        };
         let ratio = b.style.aspect_ratio.or((nw > 0.0 && nh > 0.0).then(|| nw / nh));
         let s = b.style.clone();
         let inner_w = |this: &Self, z: &Size| this.border_size(id, z, base_w, ew).map(|v| v - ew);
@@ -439,9 +454,11 @@ impl Layout<'_> {
             || s.float != Float::None
             || matches!(s.position, Position::Absolute | Position::Fixed)
             || matches!(s.display, Display::FlowRoot | Display::InlineBlock)
+            || s.rare.container_type != ContainerType::Normal
             || matches!(b.widget, Widget::Fieldset | Widget::Legend)
             || s.align_content != Align::Normal
-            || s.rare.contain & (contain::LAYOUT | contain::PAINT) != 0
+            || s.rare.contain.layout
+            || s.rare.contain.paint
             || s.rare.column_span_all
             || self.is_columns(id)
             || id == self.tree.root
@@ -482,7 +499,7 @@ impl Layout<'_> {
         let mut own = Floats::default();
         // Element na wszystkie kolumny musi leżeć w tym samym kontekście co kontener, a całego pudełka nikt nie potnie.
         let above = (self.flows.span, self.flows.inside);
-        if isolated || self.tree.boxes[id].style.holds_fixed() {
+        if isolated || self.tree.boxes[id].style.anchors_fixed() {
             self.flows.span = None;
         }
         self.flows.inside &= !self.solid(id);
@@ -501,6 +518,8 @@ impl Layout<'_> {
                     Some((f, (x, y))) if !isolated => (f, (x + border.left + padding.left, y + border.top + padding.top)),
                     _ => (&mut own, (0.0, 0.0)),
                 };
+                // Znacznik ustępuje elementom pływającym sprzed punktu listy, ale nie tym z jego treści.
+                let (left, right) = floats.band(origin.1, 1.0, origin.0, origin.0 + inner_w);
                 let content = if self.is_columns(id) {
                     self.layout_columns(id, inner_w, inner_h)
                 } else if kind == Kind::Lines {
@@ -510,12 +529,16 @@ impl Layout<'_> {
                 } else {
                     self.layout_blocks(id, inner_w, inner_h, floats, origin)
                 };
+                let (rtl, marker) = (self.tree.boxes[id].style.rtl, &mut self.tree.boxes[id].marker);
+                if let Some(m) = marker {
+                    m.shift = if rtl { origin.0 + inner_w - right } else { left - origin.0 };
+                }
                 if isolated { content.max(own.bottom()) } else { content }
             }
             _ => 0.0,
         };
         (self.flows.span, self.flows.inside) = above;
-        let content = if self.tree.boxes[id].style.rare.contain & contain::SIZE != 0 { 0.0 } else { content };
+        let content = if self.tree.boxes[id].style.rare.contain.size { 0.0 } else { content };
         // Punktor zajmuje wiersz także obok pustej treści.
         let marked = |b: &crate::tree::Box| b.marker.is_some() && b.lines.is_empty() && b.children.iter().all(|&c| self.tree.is_out_of_flow(c));
         let content = if content == 0.0 && marked(&self.tree.boxes[id]) {
@@ -525,6 +548,7 @@ impl Layout<'_> {
             content
         };
         // Wysokość pola wielowierszowego i listy nie zależy od treści: nadmiar się przewija.
+        let content = if self.tree.boxes[id].style.rare.container_type == ContainerType::Size { 0.0 } else { content };
         let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
         // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela. Tu liczą się od niej procenty.
         let cell = matches!(kind, Kind::Cell { .. });
@@ -644,7 +668,7 @@ impl Layout<'_> {
     /// Linia bazowa ostatniego wiersza: na niej stoi `inline-block`.
     pub(crate) fn last_line(&self, id: Id) -> Option<f32> {
         let b = &self.tree.boxes[id];
-        if b.style.rare.contain & contain::LAYOUT != 0 {
+        if b.style.rare.contain.layout {
             return None;
         }
         if let Some(l) = b.lines.last() {
@@ -676,7 +700,7 @@ impl Layout<'_> {
 
     fn find_baseline(&self, id: Id) -> Option<f32> {
         let b = &self.tree.boxes[id];
-        if b.style.rare.contain & contain::LAYOUT != 0 {
+        if b.style.rare.contain.layout {
             return None;
         }
         if self.is_columns(id) {
@@ -749,7 +773,7 @@ impl Layout<'_> {
         if border.top + padding.top > 0.0 || self.isolates(id) || self.tree.boxes[id].kind != Kind::Block {
             return own;
         }
-        let spanner = |c: Id| self.spanner(c) && !self.tree.boxes[id].style.holds_fixed();
+        let spanner = |c: Id| self.spanner(c) && !self.tree.boxes[id].style.anchors_fixed();
         match self.first_in_flow(id) {
             Some(c) if self.tree.boxes[c].style.clear == Clear::None && !spanner(c) => own.join(self.top_strut(c, base)),
             _ => own,
@@ -776,7 +800,7 @@ impl Layout<'_> {
             return own;
         }
         let last = b.children.iter().rev().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-        last.filter(|&c| !self.spanner(c) || b.style.holds_fixed()).map_or(own, |c| own.join(self.bottom_strut(c)))
+        last.filter(|&c| !self.spanner(c) || b.style.anchors_fixed()).map_or(own, |c| own.join(self.bottom_strut(c)))
     }
 
     /// Układa dzieci blokowe jedno pod drugim. Zwraca wysokość treści.
@@ -784,7 +808,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let (off_x, off_y) = (b.border.left + b.padding.left, b.border.top + b.padding.top);
         let top_collapses = off_y == 0.0 && !self.isolates(id) && b.kind == Kind::Block;
-        let center = b.style.text_align == TextAlign::WebkitCenter;
+        let (center, rtl) = (b.style.text_align == TextAlign::WebkitCenter, b.style.rtl);
         let mut y = 0.0f32;
         let mut pending = Strut::default();
         let mut first = true;
@@ -810,7 +834,10 @@ impl Layout<'_> {
             }
             if self.tree.is_out_of_flow(c) {
                 let b = &mut self.tree.boxes[c];
-                (b.x, b.y) = (off_x, off_y + y + pending.value());
+                (b.x, b.y) = (off_x + if rtl { width } else { 0.0 }, off_y + y + pending.value());
+                if rtl {
+                    self.from_right.insert(c);
+                }
                 continue;
             }
             if self.tree.is_float(c) {
@@ -878,6 +905,7 @@ impl Layout<'_> {
                     (true, true) => free.max(0.0) / 2.0,
                     (true, false) => free.max(0.0),
                     (false, false) if center && free > 0.0 => margin.left + free / 2.0,
+                    (false, false) if rtl => margin.left + free,
                     _ => margin.left,
                 };
             self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
@@ -992,11 +1020,11 @@ impl Layout<'_> {
         }
         let b = &mut self.tree.boxes[id];
         b.lines = lines;
-        let positioned = s.position != Position::Static || s.holds_fixed();
+        let positioned = s.anchors();
         let own = (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
         let cb = if positioned { own } else { cb };
         let fixed = self.fixed;
-        if s.holds_fixed() {
+        if s.anchors_fixed() {
             self.fixed = Some(own);
         }
         if b.kind == Kind::Lines {
@@ -1087,6 +1115,7 @@ impl Layout<'_> {
                 let s = &b.style;
                 let known = match &s.height {
                     Size::Len(l) => !l.has_percent() || outer.1.is_some(),
+                    _ if b.item => true,
                     _ => self.tree.is_out_of_flow(id) && matches!((&s.top, &s.bottom), (Size::Len(_), Size::Len(_))),
                 };
                 (b.w - b.border.h() - b.padding.h(), known.then(|| b.h - b.border.v() - b.padding.v()))
@@ -1100,12 +1129,11 @@ impl Layout<'_> {
         if s.position != Position::Relative {
             return (0.0, 0.0);
         }
-        let get = |z: &Size, base: Option<f32>| match z {
-            Size::Len(l) if base.is_some() || !l.has_percent() => Some(l.resolve(base.unwrap_or(0.0))),
-            _ => None,
-        };
+        let get = |z: &Size, base: Option<f32>| if let Size::Len(l) = z { l.resolve_opt(base) } else { None };
         let axis = |start, end, base| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
-        (axis(&s.left, &s.right, Some(w)), axis(&s.top, &s.bottom, h))
+        // Gdy podano obie krawędzie, wygrywa ta, od której zaczyna się pismo.
+        let x = if s.rtl { -axis(&s.right, &s.left, Some(w)) } else { axis(&s.left, &s.right, Some(w)) };
+        (x, axis(&s.top, &s.bottom, h))
     }
 
     /// Element śródliniowy pudełka `container`, który jest obszarem odniesienia dla `target`.
@@ -1184,7 +1212,10 @@ impl Layout<'_> {
             (None, Some(e)) => origin + area - e - size - m.1,
             (None, None) => fallback + m.0,
         };
+        // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
+        let left = left.filter(|_| !(s.rtl && right.is_some() && s.width != Size::Auto && !auto[1] && !auto[3]));
         let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
+        let flow = (flow.0 - if self.from_right.contains(&id) { b.w + margin.h() } else { 0.0 }, flow.1);
         let x = place(left, right, cx, cw, b.w, (margin.left, margin.right), (auto[3], auto[1]), flow.0);
         let y = place(top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1);
         (b.x, b.y) = (x, y);

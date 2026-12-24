@@ -1,5 +1,7 @@
 //! Malowanie: układ strony → lista poleceń w pikselach CSS → piksele ekranu.
 
+mod data;
+mod effect;
 mod hit;
 mod list;
 mod path;
@@ -8,10 +10,13 @@ mod raster;
 mod scene;
 mod scroll;
 mod shape;
+mod space;
 mod widget;
 
+pub use data::{Numbers, path_data, points};
 pub use hit::Hit;
-pub use list::{IDENTITY, Item, List, Matrix, build, css_transform, mul};
+pub use list::{Effects, IDENTITY, Item, List, Matrix, build, mul};
+pub use space::{about, flat, origin};
 pub use path::{Path, Point, Stroke, apply};
 pub use photo::{Decode, Photo, shrink};
 pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Seen, Spread, View, invert, render};

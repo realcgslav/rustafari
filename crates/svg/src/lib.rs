@@ -9,11 +9,11 @@ mod text;
 use number::{length, points};
 use rf_css::{
     Cascade, Sheet, State, Style,
-    style::{Display, Overflow},
+    style::{Display, Fill, Overflow, TransformBox},
 };
 use rf_dom::{Document, Name, NodeId, Ns, Quirks};
 use rf_layout::Natural;
-use rf_render::{Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, apply, css_transform, mul};
+use rf_render::{Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, apply, flat, mul, origin};
 use rf_text::Fonts;
 use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -144,9 +144,9 @@ pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
     let style = cascade.style(&doc, svg, None, &state);
     let mut scene = Builder::new(&doc, &mut cascade, &state, fonts, &local).scene(svg, &style, size);
     if scene.view.is_none() {
-        // Bez `viewBox` skaluje się cały obszar rysunku.
+        // Bez `viewBox` obraz rozciąga się jak zwykłe piksele, bez zachowania proporcji.
         scene.view = Some(Rect::new(0.0, 0.0, size.0, size.1)).filter(|v| !v.is_empty());
-        scene.fit.align = scene.fit.align.filter(|_| natural.ratio.is_some());
+        scene.fit.align = None;
     }
     scene.overflow = false;
     Some(scene)
@@ -272,20 +272,45 @@ impl<'a> Builder<'a> {
     }
 
     fn render(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx, out: &mut Vec<Node>) {
-        let own = css_transform(style, &Rect::new(0.0, 0.0, cx.size.0, cx.size.1)).or_else(|| self.attr(n, "transform").map(number::transform));
+        let own = self.own_transform(n, tag, style, cx);
         let cx = &Cx { matrix: own.map_or(cx.matrix, |m| mul(&cx.matrix, &m)), ..*cx };
         if !cx.matrix.iter().all(|v| v.is_finite()) {
             return;
         }
         let mut nodes = Vec::new();
+        self.content(n, tag, style, cx, &mut nodes);
+        self.effects(style, cx, nodes, out);
+    }
+
+    /// Przekształcenie z CSS albo z atrybutu. Punkt odniesienia to początek układu, o ile autor nie podał innego.
+    fn own_transform(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx) -> Option<Matrix> {
+        let attr = self.attr(n, "transform");
+        if !style.transformed() && attr.is_none() {
+            return None;
+        }
+        let mut area = Rect::new(0.0, 0.0, cx.size.0, cx.size.1);
+        if style.rare.transform_box != TransformBox::View {
+            let mut nodes = Vec::new();
+            self.content(n, tag, style, &Cx { matrix: IDENTITY, ..*cx }, &mut nodes);
+            let round = match style.rare.transform_box {
+                TransformBox::Stroke | TransformBox::Border if style.rare.stroke != Fill::None => style.rare.stroke_width.resolve(0.0) / 2.0,
+                _ => 0.0,
+            };
+            area = paint::bounds(&nodes, &IDENTITY).unwrap_or_default().grow([round; 4]);
+        }
+        let m = if style.transformed() { flat(style, &area) } else { number::transform(attr?) };
+        Some(about(origin(style, &area).unwrap_or((area.x0, area.y0)), &m))
+    }
+
+    fn content(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx, nodes: &mut Vec<Node>) {
         match tag {
-            "g" | "a" => self.children(n, style, cx, &mut nodes),
+            "g" | "a" => self.children(n, style, cx, nodes),
             "switch" => {
                 // Pierwszy wariant, który umiemy pokazać. Warianty językowe pomijamy.
                 let doc = self.doc;
                 let usable = |&c: &NodeId| doc.ns(c) == Some(Ns::Svg) && doc.tag(c) != Some("foreignObject") && doc.attr(c, "systemLanguage").is_none();
                 if let Some(c) = doc.children(n).find(usable) {
-                    self.element(c, style, cx, &mut nodes);
+                    self.element(c, style, cx, nodes);
                 }
             }
             "svg" | "use" => {
@@ -293,13 +318,13 @@ impl<'a> Builder<'a> {
                 let at = (get("x", 0).unwrap_or(0.0), get("y", 1).unwrap_or(0.0));
                 let (w, h) = (get("width", 0), get("height", 1));
                 if tag == "svg" {
-                    self.viewport(n, style, at, (w.unwrap_or(cx.size.0), h.unwrap_or(cx.size.1)), cx, &mut nodes);
+                    self.viewport(n, style, at, (w.unwrap_or(cx.size.0), h.unwrap_or(cx.size.1)), cx, nodes);
                 } else if let Some(t) = self.linked(n) {
-                    self.guarded(t, |this| this.reuse(t, style, at, (w, h), cx, &mut nodes));
+                    self.guarded(t, |this| this.reuse(t, style, at, (w, h), cx, nodes));
                 }
             }
-            "text" => self.text(n, style, cx, &mut nodes),
-            "image" => self.image(n, style, cx, &mut nodes),
+            "text" => self.text(n, style, cx, nodes),
+            "image" => self.image(n, style, cx, nodes),
             _ => {
                 if let Some(path) = self.shape(n, tag, style, cx) {
                     let mut above = Vec::new();
@@ -307,12 +332,11 @@ impl<'a> Builder<'a> {
                         self.markers(&path, style, cx, &mut above);
                     }
                     let total = self.attr(n, "pathLength").and_then(|v| v.trim().parse().ok());
-                    self.paint(path, style, cx, total, &mut nodes);
+                    self.paint(path, style, cx, total, nodes);
                     nodes.extend(above);
                 }
             }
         }
-        self.effects(style, cx, nodes, out);
     }
 
     /// Treść `<use>`: symbol dostaje własny obszar, a inne elementy tylko przesunięcie.

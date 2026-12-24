@@ -13,7 +13,7 @@ use crate::{
 };
 use rf_css::{
     Style,
-    style::{Break, Clear, Overflow, Position, Size, contain},
+    style::{Break, Clear, Overflow, Position, Size},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -279,7 +279,7 @@ impl Layout<'_> {
         let s = &b.style;
         matches!(b.kind, Kind::Replaced | Kind::Turn(_))
             || matches!(s.overflow_y, Overflow::Auto | Overflow::Scroll | Overflow::Hidden)
-            || s.rare.contain & contain::SIZE != 0
+            || s.rare.contain.size
             || !matches!(b.widget, Widget::None | Widget::Fieldset | Widget::Legend)
             || self.tree.is_inline_level(id)
     }
@@ -665,7 +665,7 @@ impl Layout<'_> {
             self.flows.cx.ending = self.flows.cx.ending.or(Some((end.port, before, after)));
             ending = Some(end);
         }
-        let clips = style.overflow_y != Overflow::Visible || style.rare.contain & contain::PAINT != 0;
+        let clips = style.overflow_y != Overflow::Visible || style.rare.contain.paint;
         let (outer_last, jobs, seen) = (self.flows.cx.last, self.flows.jobs.len(), self.flow().ports.len());
         if clips && matches!(style.height, Size::Len(_)) && !matches!(kind, Kind::Cell { .. } | Kind::Row) {
             self.flows.cx.last = Some(self.advance(start, h - before - after)?.port);
@@ -772,7 +772,7 @@ impl Layout<'_> {
                 split.h += p.h;
             }
         }
-        if style.position != Position::Static || style.holds_fixed() {
+        if style.anchors() {
             let at = At { y: at.y + border.top, ..at };
             self.flows.jobs.push(Job { id, flow, at, x: x + border.left, w: self.tree.boxes[id].w - border.h(), h: split.h - border.v(), last });
         }
@@ -974,7 +974,7 @@ impl Layout<'_> {
 
     /// Zapamiętuje elementy z wnętrza niepodzielnego pudełka, których obszar odniesienia leży poza nim.
     fn escape(&mut self, id: Id, at: At, x: f32, corner: (f32, f32)) {
-        let holds = |s: &Style| (s.position != Position::Static || s.holds_fixed(), s.holds_fixed());
+        let holds = |s: &Style| (s.anchors(), s.anchors_fixed());
         let mut stack = vec![(id, (0.0, 0.0), holds(&self.tree.boxes[id].style))];
         while let Some((b, (dx, dy), (abs, fixed))) = stack.pop() {
             for i in 0..self.tree.boxes[b].children.len() {
@@ -1070,7 +1070,7 @@ impl Layout<'_> {
     /// Czy pudełko jest obszarem odniesienia dla elementu.
     fn holds(&self, job: &Job, id: Id) -> bool {
         let style = &self.tree.boxes[job.id].style;
-        (self.tree.boxes[id].style.position == Position::Absolute || style.holds_fixed()) && id != job.id && self.tree.descendants(job.id).contains(&id)
+        (self.tree.boxes[id].style.position == Position::Absolute || style.anchors_fixed()) && id != job.id && self.tree.descendants(job.id).contains(&id)
     }
 
     /// Suma przesunięć `position: relative` na drodze od pudełka `top` do elementu `fixed`. Element `absolute` takich nie ma,

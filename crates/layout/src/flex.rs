@@ -168,6 +168,8 @@ impl Layout<'_> {
 
         let reverse = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) != (row && s.rtl);
         let wrap_reverse = s.flex_wrap == FlexWrap::WrapReverse;
+        // W kolumnach pisma od prawej poprzeczna oś biegnie od prawej, więc liczymy ją jak zwykle i odbijamy.
+        let mirror = !row && s.rtl;
         for (li, l) in lines.iter().enumerate() {
             let line = &mut items[l.clone()];
             let free = main_size - content_main_final(line, main_gap);
@@ -197,9 +199,9 @@ impl Layout<'_> {
                     }
                 }
                 let b = &self.tree.boxes[it.id];
-                let (m_main, m_cross) = if row { (b.margin.left, b.margin.top) } else { (b.margin.top, b.margin.left) };
+                let (m_main, m_cross) = if row { (b.margin.left, b.margin.top) } else { (b.margin.top, if mirror { b.margin.right } else { b.margin.left }) };
                 let free_cross = line_cross[li] - it.cross - it.margin_cross;
-                let cross = match (it.auto[2], it.auto[3]) {
+                let cross = match if mirror { (it.auto[3], it.auto[2]) } else { (it.auto[2], it.auto[3]) } {
                     (true, true) => free_cross.max(0.0) / 2.0,
                     (true, false) => free_cross.max(0.0),
                     (false, true) => 0.0,
@@ -225,6 +227,7 @@ impl Layout<'_> {
                 };
                 let line_at = if wrap_reverse { cross_size - cross_at - line_cross[li] } else { cross_at };
                 let cross = line_at + cross + m_cross;
+                let cross = if mirror { cross_size - cross - it.cross } else { cross };
                 let b = &mut self.tree.boxes[it.id];
                 (b.x, b.y) = if row { (off_x + main, off_y + cross) } else { (off_x + cross, off_y + main) };
             }
@@ -243,7 +246,7 @@ impl Layout<'_> {
                     a => a,
                 };
                 let main = flipped(in_flow(s.justify_content), reverse);
-                let cross = flipped(resolve_align(self.tree.boxes[c].style.align_self, s.align_items), wrap_reverse);
+                let cross = flipped(resolve_align(self.tree.boxes[c].style.align_self, s.align_items), wrap_reverse != mirror);
                 self.anchor(id, c, Default::default(), (off_x, off_y, content_w, content_h), if row { (main, cross) } else { (cross, main) });
             }
         }
