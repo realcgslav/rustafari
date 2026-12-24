@@ -7,13 +7,14 @@
 
 use crate::{
     block::Layout,
-    inline::Frag,
+    inline::{Frag, spec},
     tree::{Box, Edges, Id, Kind, Tree, Widget},
 };
 use rf_css::{
     Len, Style,
-    style::{Display, Float, GridLine, Overflow, Position, Size, TextOrientation, VAlign, WritingMode},
+    style::{Align, Display, Float, GridLine, Overflow, Position, Size, TextOrientation, VAlign, WritingMode},
 };
+use rf_text::Stance;
 use std::{collections::HashMap, rc::Rc};
 
 /// Zamiana osi, a po niej odbicia.
@@ -29,6 +30,11 @@ impl Turn {
     pub(crate) fn of(m: WritingMode) -> Turn {
         let (flip_x, flip_y) = (matches!(m, WritingMode::VerticalRl | WritingMode::SidewaysRl), m == WritingMode::SidewaysLr);
         Turn { swap: m.vertical(), flip_x, flip_y }
+    }
+
+    /// Czy oś pozioma albo pionowa otoczenia biegnie w środku w przeciwną stronę.
+    pub(crate) fn flips(self, horizontal: bool) -> bool {
+        if horizontal { self.flip_x } else { self.flip_y }
     }
 
     /// Najpierw `self`, a potem `next`.
@@ -123,6 +129,16 @@ fn rotation(m: WritingMode) -> Turn {
     Turn::of(if m == WritingMode::SidewaysLr { m } else { WritingMode::VerticalRl })
 }
 
+/// Umowna linia bazowa pudełka bez wierszy, które stoi w kontenerze o stylu `s`: dolna krawędź liter kontenera albo oś jego kolumny.
+/// `across` mówi, czy chodzi o oś w poprzek wierszy, a `size` to rozmiar pudełka w tej osi.
+pub(crate) fn under_edge(s: &Style, across: bool, size: f32) -> f32 {
+    match (s.writing_mode, across) {
+        _ if spec(s).stance != Stance::Along => size / 2.0,
+        (WritingMode::VerticalLr, true) | (WritingMode::Horizontal | WritingMode::SidewaysLr, false) => 0.0,
+        _ => size,
+    }
+}
+
 /// Po której stronie pudełka przybywa treści, która się w nim nie mieści: czy w lewo i czy w górę.
 pub fn grows_back(s: &Style) -> (bool, bool) {
     let m = s.writing_mode;
@@ -207,6 +223,7 @@ impl Tree {
 fn contents(s: &Style, kind: &Kind) -> Style {
     let display = match kind {
         Kind::Flex => Display::Flex,
+        Kind::Grid if matches!(s.display, Display::GridLanes | Display::InlineGridLanes) => Display::GridLanes,
         Kind::Grid => Display::Grid,
         _ => Display::FlowRoot,
     };
@@ -217,7 +234,7 @@ fn contents(s: &Style, kind: &Kind) -> Style {
         ($($f:ident)*) => { Style { $($f: s.$f.clone(),)* overflow_x: if cut { Overflow::Clip } else { Overflow::Visible }, overflow_y: Overflow::Visible, ..base } };
     }
     keep!(ellipsis line_clamp flex_direction flex_wrap justify_content justify_items align_content align_items row_gap column_gap
-        grid_columns grid_rows grid_areas grid_auto_columns grid_auto_rows grid_flow)
+        grid_columns grid_rows grid_areas grid_auto_columns grid_auto_rows grid_flow grid_lanes fit_tolerance lanes_dense)
 }
 
 /// Tabela sama maluje swoje ramki, bo mogą być wspólne z komórkami. Zewnętrzne pudełko przejmuje tylko położenie i rozmiar.
@@ -236,7 +253,7 @@ fn table(s: &Style) -> (Style, Style) {
         width = Size::Auto, height = Size::Auto, min_width = Size::Auto, min_height = Size::Auto, max_width = Size::Auto, max_height = Size::Auto,
         flex_grow = 0.0, flex_shrink = 1.0, flex_basis = Size::Auto,
         grid_row_start = GridLine::Auto, grid_row_end = GridLine::Auto, grid_column_start = GridLine::Auto, grid_column_end = GridLine::Auto,
-        align_self = rf_css::style::Align::Auto, justify_self = rf_css::style::Align::Auto, vertical_align = rf_css::style::VAlign::Baseline
+        align_self = Align::Auto, justify_self = Align::Auto, vertical_align = rf_css::style::VAlign::Baseline
     );
     outer.border_box = true;
     if !s.border_box {
@@ -292,6 +309,8 @@ pub(crate) struct Recast {
     done: HashMap<(*const Style, WritingMode), Rc<Style>>,
     /// Miejsce wzdłuż wiersza dla elementu, który pisze w poprzek otoczenia, gdy otoczenie nie ma ustalonej wysokości.
     room: HashMap<Id, f32>,
+    /// Pudełko zewnętrzne każdej siatki, która pisze inaczej niż otoczenie.
+    outer: HashMap<Id, (Id, Turn)>,
     /// Ostatnie zlecenie dla wnętrza: długość wiersza i narzucona wysokość.
     laid: HashMap<Id, (f32, Option<f32>)>,
     /// Wnętrze elementu z `position`, które jest właśnie kończone. Obszary siatki odnoszą się wtedy do tego elementu.
@@ -327,13 +346,40 @@ impl Layout<'_> {
         if let Kind::Turn(t) = b.kind {
             let inner = b.children[0];
             inside = self.tree.boxes[inner].style.writing_mode;
+            if self.tree.boxes[inner].kind == Kind::Grid {
+                self.turned.outer.insert(inner, (id, t));
+            }
             if t.swap {
                 self.turned.room.insert(id, if inside.vertical() { room.1 } else { room.0 });
             }
         }
         self.turned.original.push((id, style));
         for i in 0..self.tree.boxes[id].children.len() {
-            self.recast(self.tree.boxes[id].children[i], inside, port, next);
+            let c = self.tree.boxes[id].children[i];
+            self.recast(c, inside, port, next);
+            if let Kind::Turn(t) = self.tree.boxes[c].kind {
+                self.align_self(id, c, t);
+            }
+        }
+    }
+
+    /// `self-start` i `self-end` liczą się od kierunku pisma elementu, a kontener zna tylko swój.
+    fn align_self(&mut self, parent: Id, id: Id, turn: Turn) {
+        let (s, p) = (&self.tree.boxes[id].style, &self.tree.boxes[parent].style);
+        let find = |own: Align, items: Align, horizontal: bool| {
+            // Wzdłuż wierszy elementu decyduje też `direction`.
+            let back = turn.flips(horizontal) != (s.rtl && turn.swap != horizontal);
+            match if own == Align::Auto { items } else { own } {
+                Align::SelfStart => Some(if back { Align::End } else { Align::Start }),
+                Align::SelfEnd => Some(if back { Align::Start } else { Align::End }),
+                _ => None,
+            }
+        };
+        let (justify, align) = (find(s.justify_self, p.justify_items, true), find(s.align_self, p.align_items, false));
+        if justify.is_some() || align.is_some() {
+            let mut new = (**s).clone();
+            (new.justify_self, new.align_self) = (justify.unwrap_or(s.justify_self), align.unwrap_or(s.align_self));
+            self.tree.boxes[id].style = Rc::new(new);
         }
     }
 
@@ -397,6 +443,15 @@ impl Layout<'_> {
         self.clamp_height(id, line + extra, Some(room)) - extra
     }
 
+    /// Najmniejsza i największa długość wierszy w pudełku wewnętrznym. Ograniczenia zapisane są w zewnętrznym.
+    pub(crate) fn turned_limits(&self, inner: Id, along: bool) -> Option<(f32, f32)> {
+        let &(id, turn) = self.turned.outer.get(&inner)?;
+        let b = &self.tree.boxes[id];
+        let room = Some(self.turned_room(id, None));
+        let limit = |v: f32| self.clamp_height(id, v, room) - b.border.v() - b.padding.v();
+        (turn.swap && along).then(|| (limit(0.0), limit(f32::INFINITY)))
+    }
+
     /// Podstawa procentów wysokości i miejsce na wiersze. Gdy kontener nie ma ustalonej wysokości, zastępuje ją okno.
     pub(crate) fn turned_room(&self, id: Id, base_h: Option<f32>) -> f32 {
         base_h.or_else(|| self.turned.room.get(&id).copied()).unwrap_or(self.viewport.1)
@@ -413,6 +468,13 @@ impl Layout<'_> {
         if self.turned.laid.insert(inner, (line, height)) != Some((line, height)) {
             self.layout_forced(inner, line, None, line, height);
         }
+    }
+
+    /// Wnętrze elementu dostało inne ścieżki siatki, więc poprzedni wynik jest nieaktualny.
+    pub(crate) fn forget_turned(&mut self, id: Id) {
+        let inner = self.tree.boxes[id].children[0];
+        self.turned.laid.remove(&inner);
+        (self.tree.boxes[id].intrinsic, self.tree.boxes[inner].intrinsic) = (None, None);
     }
 
     /// Układa treść elementu `Kind::Turn` w podanym miejscu i zwraca jej wysokość w osiach otoczenia.

@@ -3,13 +3,13 @@
 use crate::{
     inline::{Frag, Pieces, spec},
     tree::{Edges, Id, Kind, Tree, Widget, date_pattern},
-    turn::{Recast, Space, Turn},
+    turn::{Recast, Space, Turn, under_edge},
 };
 use rf_css::{
     Len, Style,
     style::{Align, Clear, Display, Float, Position, Size, TextAlign},
 };
-use rf_text::{Fonts, Stance};
+use rf_text::Fonts;
 use rf_dom::Document;
 use std::{collections::HashMap, rc::Rc};
 
@@ -584,12 +584,8 @@ impl Layout<'_> {
             return self.turned_baseline(b, t, self.tree.boxes[b.children[0]].baseline);
         }
         let mut flow = b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-        // Element flex bez tekstu ma umowną linię bazową na swojej dolnej krawędzi.
-        let bottom = |c: Id| self.tree.boxes[c].y + self.tree.boxes[c].h;
         if b.kind == Kind::Flex {
-            let upright = spec(&b.style).stance != Stance::Along;
-            let edge = |c: Id| bottom(c) - if upright { self.tree.boxes[c].h / 2.0 } else { 0.0 };
-            return flow.next().map(|&c| self.tree.boxes[c].baseline.map_or(edge(c), |v| v + self.tree.boxes[c].y));
+            return flow.next().map(|&c| &self.tree.boxes[c]).map(|c| c.y + c.baseline.unwrap_or_else(|| under_edge(&b.style, true, c.h)));
         }
         if b.kind == Kind::Table {
             return self.table_baseline(id);

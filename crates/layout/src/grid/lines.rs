@@ -66,8 +66,8 @@ impl Lines {
     }
 
     /// Podsiatka o `count` ścieżkach. `parent` to linie rodzica i numer tej, od której się zaczyna.
-    /// Bez rodzica zna tylko własne nazwy.
-    pub fn sub(spec: &Tracks, areas: Vec<(Name, usize, usize)>, count: usize, parent: Option<(&Lines, i32)>) -> Lines {
+    /// Bez rodzica zna tylko własne nazwy. `back` mówi, że biegnie w przeciwną stronę niż rodzic.
+    pub fn sub(spec: &Tracks, areas: Vec<(Name, usize, usize)>, count: usize, parent: Option<(&Lines, i32)>, back: bool) -> Lines {
         let fixed = spec.parts.iter().filter(is_names).count();
         let mut names = Vec::new();
         let mut line = 0;
@@ -85,9 +85,12 @@ impl Lines {
         }
         let mut areas = areas;
         if let Some((lines, from)) = parent {
-            let own = |i: usize| usize::try_from(i as i32 - from).ok();
+            let turned = |i: usize| if back { count - i } else { i };
+            let own = |i: usize| usize::try_from(i as i32 - from).ok().filter(|i| *i <= count).map(turned);
             names.extend(lines.names.iter().filter_map(|(n, i)| Some((n.clone(), own(*i)?))));
-            areas.extend(lines.areas.iter().filter_map(|(n, a, b)| Some((n.clone(), own(*a).unwrap_or(0), own(*b).filter(|b| *b > 0)?))));
+            let edge = |i: usize| turned((i as i32 - from).clamp(0, count as i32) as usize);
+            let inside = lines.areas.iter().map(|(n, a, b)| (n.clone(), edge(*a).min(edge(*b)), edge(*a).max(edge(*b))));
+            areas.extend(inside.filter(|a| a.1 < a.2));
         }
         names.retain(|n| n.1 <= count);
         areas.retain(|a| a.1 < count);
