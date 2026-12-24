@@ -943,10 +943,10 @@ impl Host for Stage {
                 p.reflow = true;
                 if let Some(c) = &mut p.cascade {
                     c.moved(NodeId::ROOT);
-                    let anchors = c.has_anchors();
-                    // Without the earlier results of `:has()` any element could have a new one.
-                    p.dirty |= anchors && !c.watching();
-                    if let Some(l) = p.live.as_mut().filter(|_| anchors) {
+                    if !c.watching() {
+                        // Without the earlier results of `:has()` any element could have a new one.
+                        p.dirty |= c.has_anchors();
+                    } else if let Some(l) = &mut p.live {
                         l.near.extend(p.doc.all_descendants(NodeId::ROOT));
                     }
                 }
