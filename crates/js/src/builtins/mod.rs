@@ -11,6 +11,7 @@ pub(crate) mod globals;
 pub(crate) mod intl;
 pub(crate) mod iterator;
 pub(crate) mod json;
+pub(crate) mod locale;
 pub(crate) mod number;
 pub(crate) mod object;
 pub(crate) mod promise;
@@ -47,7 +48,7 @@ intrinsics! {
     I8 U8 U8C I16 U16 I32 U32 F16 F32 F64 I64 U64
     Array ArraySpecies ArrayValues ArrayIterNext MapIterNext SetIterNext StringIterNext HelperNext GeneratorNext
     CollatorProto NumberFormatProto DateTimeFormatProto PluralRulesProto RelativeTimeFormatProto ListFormatProto
-    SegmenterProto LocaleProto
+    SegmenterProto SegmentsProto SegmentIteratorProto LocaleProto
     FnCall FnHasInstance Eval ThrowTypeError RegistryCleanup RegExpExec ObjectToString
     DisposableStackProto AsyncDisposableStackProto
 }
@@ -199,6 +200,7 @@ pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
         regexp_shape: object_shape,
         regexp_slots: Vec::new(),
         last_match: Default::default(),
+        intl_symbol: Value::UNDEFINED,
         data: None,
         host: None,
         pinned: true,

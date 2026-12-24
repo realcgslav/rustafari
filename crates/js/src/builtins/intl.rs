@@ -1,10 +1,11 @@
-//! Podstawy `Intl`.
+//! The basics of `Intl`.
 //!
-//! Zamiast pełnych danych CLDR (dziesiątki MB) jest jedna mała tabela dla
-//! sześciu języków. Nieobsługiwany język daje, zgodnie ze specyfikacją, język
-//! domyślny. Każdy format powstaje jako lista części; tekst to ich złączenie.
+//! Instead of the whole CLDR data (tens of MB) there is one small table for six languages. A language that is not
+//! there gives the default one, as the specification says. Every format makes a list of parts; the text is these
+//! joined.
 
 use super::date::{Parts, parts};
+use super::locale::{self, Table, Tag};
 use super::*;
 use crate::heap::WEC;
 use crate::string::{JsStr, View};
@@ -15,7 +16,7 @@ use std::rc::Rc;
 pub struct IntlData {
     kind: IntlKind,
     locale: String,
-    /// Funkcja związana, którą oddaje getter `format` albo `compare`.
+    /// The bound function that the getter `format` or `compare` gives; for segments their text.
     bound: Value,
 }
 enum IntlKind {
@@ -26,6 +27,9 @@ enum IntlKind {
     Relative { style: u8, auto: bool, fmt: Box<NumberFormat> },
     List { kind: u8, style: u8 },
     Segmenter(u8),
+    /// Segments of the text in `bound`, and an iterator over them with its place.
+    Segments(u8),
+    SegmentIterator(u8, usize),
     Locale(Tag),
 }
 impl IntlData {
@@ -35,25 +39,28 @@ impl IntlData {
 }
 
 type Part = (&'static str, String);
+/// A part with what it comes from: the unit, or an end of a range.
+type Tagged = (Part, &'static str);
 
 struct Lang {
     code: &'static str,
     dec: &'static str,
     group: &'static str,
-    /// Od ilu cyfr w najwyższej grupie zaczyna się grupowanie.
+    /// How many digits the highest group needs for grouping to begin.
     min_group: usize,
-    /// Znak waluty po liczbie; to samo dotyczy odstępu przed `%`.
+    /// The sign of a currency behind the number; the same goes for the space before `%`.
     after: bool,
     months: &'static str,
     alone: &'static str,
     short: &'static str,
     days: &'static str,
     days_short: &'static str,
-    /// Wzory dat: d dzień, m miesiąc, y rok. Kolejno: cyframi, słownie.
+    /// Patterns of dates: d day, m month, y year. First in digits, then in words.
     numeric: &'static str,
-    pad: bool,
+    /// What gets a zero in dates written with digits: 0 nothing, 1 the month, 2 also the day.
+    pad: u8,
     long: &'static str,
-    /// Co stoi po nazwie dnia tygodnia oraz między datą a godziną.
+    /// What stands behind the name of a weekday, and between a date and a time.
     weekday: &'static str,
     time: &'static str,
     time_long: &'static str,
@@ -66,13 +73,13 @@ const LANGS: [Lang; 7] = [
     Lang {
         code: "en", dec: ".", group: ",", min_group: 1, after: false, months: EN_M, alone: EN_M, short: EN_S,
         days: "Sunday Monday Tuesday Wednesday Thursday Friday Saturday", days_short: "Sun Mon Tue Wed Thu Fri Sat",
-        numeric: "m/d/y", pad: false, long: "m d, y", weekday: ", ", time: ", ", time_long: " at ", and: "and", or: "or",
+        numeric: "m/d/y", pad: 0, long: "m d, y", weekday: ", ", time: ", ", time_long: " at ", and: "and", or: "or",
     },
     Lang {
         code: "en-GB", dec: ".", group: ",", min_group: 1, after: false, months: EN_M, alone: EN_M,
         short: "Jan Feb Mar Apr May Jun Jul Aug Sept Oct Nov Dec",
         days: "Sunday Monday Tuesday Wednesday Thursday Friday Saturday", days_short: "Sun Mon Tue Wed Thu Fri Sat",
-        numeric: "d/m/y", pad: true, long: "d m y", weekday: " ", time: ", ", time_long: " at ", and: "and", or: "or",
+        numeric: "d/m/y", pad: 2, long: "d m y", weekday: " ", time: ", ", time_long: " at ", and: "and", or: "or",
     },
     Lang {
         code: "pl", dec: ",", group: "\u{a0}", min_group: 2, after: true,
@@ -80,7 +87,7 @@ const LANGS: [Lang; 7] = [
         alone: "styczeń luty marzec kwiecień maj czerwiec lipiec sierpień wrzesień październik listopad grudzień",
         short: "sty lut mar kwi maj cze lip sie wrz paź lis gru",
         days: "niedziela poniedziałek wtorek środa czwartek piątek sobota", days_short: "niedz. pon. wt. śr. czw. pt. sob.",
-        numeric: "d.m.y", pad: true, long: "d m y", weekday: ", ", time: ", ", time_long: " o ", and: "i", or: "lub",
+        numeric: "d.m.y", pad: 1, long: "d m y", weekday: ", ", time: ", ", time_long: " ", and: "i", or: "lub",
     },
     Lang {
         code: "de", dec: ",", group: ".", min_group: 1, after: true,
@@ -88,7 +95,7 @@ const LANGS: [Lang; 7] = [
         alone: "Januar Februar März April Mai Juni Juli August September Oktober November Dezember",
         short: "Jan. Feb. März Apr. Mai Juni Juli Aug. Sept. Okt. Nov. Dez.",
         days: "Sonntag Montag Dienstag Mittwoch Donnerstag Freitag Samstag", days_short: "So Mo Di Mi Do Fr Sa",
-        numeric: "d.m.y", pad: false, long: "d. m y", weekday: ", ", time: ", ", time_long: " um ", and: "und", or: "oder",
+        numeric: "d.m.y", pad: 0, long: "d. m y", weekday: ", ", time: ", ", time_long: " um ", and: "und", or: "oder",
     },
     Lang {
         code: "fr", dec: ",", group: "\u{202f}", min_group: 1, after: true,
@@ -96,7 +103,7 @@ const LANGS: [Lang; 7] = [
         alone: "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
         short: "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.",
         days: "dimanche lundi mardi mercredi jeudi vendredi samedi", days_short: "dim. lun. mar. mer. jeu. ven. sam.",
-        numeric: "d/m/y", pad: true, long: "d m y", weekday: " ", time: " ", time_long: " à ", and: "et", or: "ou",
+        numeric: "d/m/y", pad: 2, long: "d m y", weekday: " ", time: " ", time_long: " à ", and: "et", or: "ou",
     },
     Lang {
         code: "es", dec: ",", group: ".", min_group: 2, after: true,
@@ -104,15 +111,15 @@ const LANGS: [Lang; 7] = [
         alone: "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
         short: "ene feb mar abr may jun jul ago sept oct nov dic",
         days: "domingo lunes martes miércoles jueves viernes sábado", days_short: "dom lun mar mié jue vie sáb",
-        numeric: "d/m/y", pad: false, long: "d de m de y", weekday: ", ", time: ", ", time_long: ", ", and: "y", or: "o",
+        numeric: "d/m/y", pad: 0, long: "d de m de y", weekday: ", ", time: ", ", time_long: ", ", and: "y", or: "o",
     },
     Lang {
-        code: "it", dec: ",", group: ".", min_group: 1, after: true,
+        code: "it", dec: ",", group: ".", min_group: 2, after: true,
         months: "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
         alone: "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
         short: "gen feb mar apr mag giu lug ago set ott nov dic",
         days: "domenica lunedì martedì mercoledì giovedì venerdì sabato", days_short: "dom lun mar mer gio ven sab",
-        numeric: "d/m/y", pad: false, long: "d m y", weekday: " ", time: ", ", time_long: " alle ore ", and: "e", or: "o",
+        numeric: "d/m/y", pad: 2, long: "d m y", weekday: " ", time: ", ", time_long: " alle ore ", and: "e", or: "o",
     },
 ];
 fn word(list: &str, i: i64) -> String {
@@ -126,143 +133,42 @@ fn lang(locale: &str) -> &'static Lang {
     LANGS.iter().find(|x| x.code == l).unwrap_or(&LANGS[0])
 }
 
-// ----- znaczniki języków -----
+// ----- languages -----
 
-#[derive(Clone, Default)]
-struct Tag {
-    lang: String,
-    script: String,
-    region: String,
-    variants: Vec<String>,
-    /// Rozszerzenia: `-u-` osobno, bo zmienia działanie.
-    ext: Vec<String>,
-    keys: Vec<(String, String)>,
-}
-impl Tag {
-    fn parse(s: &str) -> Option<Tag> {
-        let alpha = |p: &str, a: usize, b: usize| (a..=b).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_alphabetic());
-        let alnum = |p: &str, a: usize, b: usize| (a..=b).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_alphanumeric());
-        let low = s.to_ascii_lowercase();
-        let mut it = low.split('-').peekable();
-        let first = it.next()?;
-        if !alpha(first, 2, 3) && !alpha(first, 5, 8) {
-            return None;
-        }
-        let mut t = Tag { lang: first.into(), ..Default::default() };
-        if let Some(p) = it.next_if(|p| alpha(p, 4, 4)) {
-            t.script = p[..1].to_ascii_uppercase() + &p[1..];
-        }
-        if let Some(p) = it.next_if(|p| alpha(p, 2, 2) || p.len() == 3 && p.bytes().all(|c| c.is_ascii_digit())) {
-            t.region = p.to_ascii_uppercase();
-        }
-        while let Some(p) = it.next_if(|p| alnum(p, 5, 8) || alnum(p, 4, 4) && p.as_bytes()[0].is_ascii_digit()) {
-            if t.variants.iter().any(|v| v == p) {
-                return None;
-            }
-            t.variants.push(p.into());
-        }
-        t.variants.sort();
-        let mut seen = String::new();
-        while let Some(p) = it.next() {
-            if !alnum(p, 1, 1) || seen.contains(p) {
-                return None;
-            }
-            seen += p;
-            let min = if p == "x" { 1 } else { 2 };
-            let mut sub = Vec::new();
-            while let Some(q) = it.next_if(|q| alnum(q, min, 8)) {
-                sub.push(q);
-            }
-            if sub.is_empty() {
-                return None;
-            }
-            if p != "u" {
-                t.ext.push(format!("{p}-{}", sub.join("-")));
-                if p == "x" && it.peek().is_some() {
-                    return None;
-                }
-                continue;
-            }
-            for q in sub {
-                if q.len() == 2 {
-                    if !t.keys.iter().any(|k| k.0 == q) {
-                        t.keys.push((q.into(), String::new()));
-                    }
-                } else if let Some(k) = t.keys.last_mut() {
-                    if !k.1.is_empty() {
-                        k.1.push('-');
-                    }
-                    k.1 += q;
-                }
-            }
-            t.keys.iter_mut().filter(|k| matches!(k.1.as_str(), "true" | "yes")).for_each(|k| k.1.clear());
-            t.keys.sort();
-        }
-        t.ext.sort_by_key(|e| (e.starts_with("x-"), e.clone()));
-        Some(t)
-    }
-    fn base(&self) -> String {
-        let mut s = self.lang.clone();
-        for p in [&self.script, &self.region].into_iter().chain(&self.variants).filter(|p| !p.is_empty()) {
-            s.push('-');
-            s += p;
-        }
-        s
-    }
-    fn full(&self) -> String {
-        let mut ext = self.ext.clone();
-        if !self.keys.is_empty() {
-            let keys = self.keys.iter().map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{k}-{v}") });
-            ext.push(format!("u-{}", keys.collect::<Vec<_>>().join("-")));
-            ext.sort_by_key(|e| (e.starts_with("x-"), e.clone()));
-        }
-        ext.into_iter().fold(self.base(), |s, e| s + "-" + &e)
-    }
-    fn key(&self, k: &str) -> Option<&str> {
-        self.keys.iter().find(|x| x.0 == k).map(|x| x.1.as_str())
-    }
-}
 fn requested(vm: &mut Vm, v: Value) -> JsResult<Vec<Tag>> {
     if v.is_undefined() {
         return Ok(Vec::new());
     }
-    let list = if v.is_string() || locale_of(vm, v).is_some() {
-        vec![v]
-    } else {
-        let o = vm.to_object(v)?;
-        let n = vm.length_of(o)?;
-        let mut out = Vec::new();
-        let mut i = 0.0;
-        while i < n {
-            let k = vm.num_key(i);
-            if vm.has_property(o, k)? {
-                out.push(vm.get(o, k)?);
-            }
-            i += 1.0;
-            vm.tick()?;
-        }
-        out
-    };
+    if v.is_string() || locale_of(vm, v).is_some() {
+        return Ok(vec![read_tag(vm, v)?]);
+    }
+    let o = vm.to_object(v)?;
+    let n = vm.length_of(o)?;
     let mut out: Vec<Tag> = Vec::new();
-    for v in list {
-        if !v.is_string() && !v.is_object() {
-            return Err(vm.type_error("Language ID should be string or object."));
-        }
-        let t = match locale_of(vm, v) {
-            Some(t) => t,
-            None => {
-                let s = vm.to_text(v)?;
-                match Tag::parse(&s) {
-                    Some(t) => t,
-                    None => return Err(vm.range_error(&format!("Incorrect locale information provided: {s}"))),
-                }
+    let mut i = 0.0;
+    while i < n {
+        let k = vm.num_key(i);
+        if vm.has_property(o, k)? {
+            let v = vm.get(o, k)?;
+            let t = read_tag(vm, v)?;
+            if !out.contains(&t) {
+                out.push(t);
             }
-        };
-        if !out.iter().any(|x| x.full() == t.full()) {
-            out.push(t);
         }
+        i += 1.0;
+        vm.tick()?;
     }
     Ok(out)
+}
+fn read_tag(vm: &mut Vm, v: Value) -> JsResult<Tag> {
+    if !v.is_string() && !v.is_object() {
+        return Err(vm.type_error("Language ID should be string or object."));
+    }
+    if let Some(t) = locale_of(vm, v) {
+        return Ok(t);
+    }
+    let s = vm.to_text(v)?;
+    Tag::parse(&s).ok_or_else(|| vm.range_error(&format!("Incorrect locale information provided: {s}")))
 }
 fn locale_of(vm: &Vm, v: Value) -> Option<Tag> {
     match &vm.heap.objs[v.as_obj()?.0].kind {
@@ -276,24 +182,78 @@ fn locale_of(vm: &Vm, v: Value) -> Option<Tag> {
 fn supported(t: &Tag) -> bool {
     LANGS.iter().any(|l| l.code == t.lang)
 }
-/// Pierwszy obsługiwany język z listy albo domyślny.
-fn resolve(vm: &mut Vm, v: Value) -> JsResult<Tag> {
+/// The first supported language of the list or the default one, with these of its extension keys that matter.
+fn resolve(vm: &mut Vm, v: Value, keys: &[&str]) -> JsResult<Tag> {
     let list = requested(vm, v)?;
     let mut t = list.into_iter().find(supported).or_else(|| Tag::parse(&vm.locale)).unwrap_or_default();
-    t.ext.clear();
-    t.variants.clear();
+    t.keep_only(keys);
     Ok(t)
+}
+/// Picks a value from the option and the extension of the tag. The key stays in the tag only when its value counts.
+fn settle(t: &mut Tag, key: &str, option: Option<String>, known: impl Fn(&str) -> bool) -> Option<String> {
+    let asked = t.key(key).map(|v| if v.is_empty() { "true".to_string() } else { v.into() }).filter(|v| known(v));
+    let option = option.filter(|v| known(v));
+    if asked.is_none() || option.is_some() && option != asked {
+        t.keys.retain(|k| k.0 != key);
+    }
+    option.or(asked)
+}
+/// An option that has to look like a value of an extension key.
+fn type_opt(vm: &mut Vm, o: Option<ObjId>, name: &str) -> JsResult<Option<String>> {
+    match text_opt(vm, o, name)? {
+        Some(s) if !locale::is_type(&s) => Err(vm.range_error(&format!("Invalid {name} : {s}"))),
+        s => Ok(s.map(|s| s.to_ascii_lowercase())),
+    }
+}
+fn matcher(vm: &mut Vm, o: Option<ObjId>) -> JsResult<()> {
+    choice(vm, o, "localeMatcher", &["lookup", "best fit"]).map(|_| ())
+}
+
+// ----- digits -----
+
+/// A system of digits: its name and zero.
+type Digits = (&'static str, char);
+const LATIN: Digits = ("latn", '0');
+fn digits_named(name: &str) -> Option<Digits> {
+    let (n, zero) = locale::entries(Table::Digits).find(|d| d.0 == name)?;
+    Some((n, zero.chars().next()?))
+}
+fn digits_opt(vm: &mut Vm, o: Option<ObjId>, t: &mut Tag) -> JsResult<Digits> {
+    let option = type_opt(vm, o, "numberingSystem")?;
+    let name = settle(t, "nu", option, |n| digits_named(n).is_some());
+    Ok(name.and_then(|n| digits_named(&n)).unwrap_or(LATIN))
+}
+/// Writes the digits of the text with the ones of the system.
+fn with_digits(s: &mut String, d: Digits) {
+    if d == LATIN || !s.bytes().any(|c| c.is_ascii_digit()) {
+        return;
+    }
+    let one = |c: char| match c.to_digit(10) {
+        // The only system whose digits don't stand next to each other.
+        Some(n) if d.0 == "hanidec" => "〇一二三四五六七八九".chars().nth(n as usize).unwrap_or(c),
+        Some(n) => char::from_u32(d.1 as u32 + n).unwrap_or(c),
+        None => c,
+    };
+    *s = s.chars().map(one).collect();
+}
+/// The separators that go with Arabic digits.
+fn separators(l: &Lang, d: Digits) -> (&'static str, &'static str) {
+    if d.0.starts_with("arab") { ("٫", "٬") } else { (l.dec, l.group) }
 }
 pub(crate) fn requested_language(vm: &mut Vm, v: Value) -> JsResult<String> {
     Ok(requested(vm, v)?.into_iter().next().map(|t| t.lang).unwrap_or_default())
 }
 
-// ----- opcje -----
+// ----- options -----
 
+/// Options of the newer constructors, which don't turn other values into objects.
+fn strict_options(vm: &mut Vm, v: Value) -> JsResult<Option<ObjId>> {
+    if v.is_undefined() || v.is_object() { Ok(v.as_obj()) } else { Err(vm.type_error("Options must be an object")) }
+}
 fn options(vm: &mut Vm, v: Value) -> JsResult<Option<ObjId>> {
     if v.is_undefined() { Ok(None) } else { Ok(Some(vm.to_object(v)?)) }
 }
-/// Numer wartości na liście dozwolonych; `None`, gdy opcji nie podano.
+/// The number of a value on the list of allowed ones; `None` when the option was not given.
 fn choice(vm: &mut Vm, o: Option<ObjId>, name: &str, of: &[&str]) -> JsResult<Option<u8>> {
     let Some(s) = text_opt(vm, o, name)? else { return Ok(None) };
     match of.iter().position(|x| *x == s) {
@@ -316,6 +276,9 @@ fn bool_opt(vm: &mut Vm, o: Option<ObjId>, name: &str) -> JsResult<Option<bool>>
 }
 fn num_opt(vm: &mut Vm, o: Option<ObjId>, name: &str, min: f64, max: f64) -> JsResult<Option<usize>> {
     let v = raw_opt(vm, o, name)?;
+    in_range(vm, v, name, min, max)
+}
+fn in_range(vm: &mut Vm, v: Value, name: &str, min: f64, max: f64) -> JsResult<Option<usize>> {
     if v.is_undefined() {
         return Ok(None);
     }
@@ -325,14 +288,16 @@ fn num_opt(vm: &mut Vm, o: Option<ObjId>, name: &str, min: f64, max: f64) -> JsR
     }
     Ok(Some(f as usize))
 }
-/// Obiekt z wynikami `resolvedOptions()`.
+/// The object that `resolvedOptions()` gives.
 fn described(vm: &mut Vm, list: Vec<(&str, Option<String>)>) -> Value {
     let o = vm.new_object();
     for (k, v) in list {
         if let Some(v) = v {
             let k = vm.key(k);
-            // Liczby i wartości logiczne mają zapis nie do pomylenia z tekstem.
+            // Numbers, booleans and lists are marked, no text begins this way.
+            let list = v.strip_prefix('[').map(|l| l.split(' ').map(|s| vm.string(s)).collect());
             let v = match v.strip_prefix('#') {
+                _ if let Some(l) = list => vm.new_array(l).into(),
                 Some("true") => Value::TRUE,
                 Some("false") => Value::FALSE,
                 Some(n) => Value::num(n.parse().unwrap_or(0.0)),
@@ -349,15 +314,18 @@ fn some(s: impl Into<String>) -> Option<String> {
 fn joined(p: Vec<Part>) -> String {
     p.into_iter().map(|x| x.1).collect()
 }
-fn to_parts(vm: &mut Vm, p: Vec<Part>, unit: Option<&str>) -> Value {
+fn to_parts(vm: &mut Vm, p: Vec<Part>) -> Value {
+    tagged_parts(vm, "", p.into_iter().map(|p| (p, "")).collect())
+}
+/// Parts with one more property, left out where it is empty.
+fn tagged_parts(vm: &mut Vm, name: &str, p: Vec<Tagged>) -> Value {
     let mut out = Vec::new();
-    for (t, s) in p {
-        let literal = t == "literal";
+    for ((t, s), tag) in p {
         let (kt, kv) = (vm.key("type"), atoms::value);
         let (t, s) = (vm.string(t), vm.string(s));
         let o = vm.object_with(&[(kt, t), (kv, s)]);
-        if let Some(u) = unit.filter(|_| !literal) {
-            let (k, u) = (vm.key("unit"), vm.string(u));
+        if !tag.is_empty() {
+            let (k, u) = (vm.key(name), vm.string(tag));
             vm.heap.add_prop(o, k, u, WEC);
         }
         out.push(o.into());
@@ -365,9 +333,9 @@ fn to_parts(vm: &mut Vm, p: Vec<Part>, unit: Option<&str>) -> Value {
     vm.new_array(out).into()
 }
 
-// ----- liczby -----
+// ----- numbers -----
 
-/// Liczba dziesiętna: 0.cyfry * 10^exp.
+/// A decimal number: 0.digits * 10^exp.
 #[derive(Clone)]
 struct Dec {
     neg: bool,
@@ -386,6 +354,21 @@ impl Dec {
         let t = s.trim_start_matches('-');
         Dec { neg: t.len() != s.len(), digits: t.bytes().map(|c| c - 48).collect(), exp: t.len() as i32 }.trim()
     }
+    /// Product with a small number.
+    fn times(mut self, k: u32) -> Dec {
+        let mut carry = 0;
+        for d in self.digits.iter_mut().rev() {
+            carry += *d as u32 * k;
+            *d = (carry % 10) as u8;
+            carry /= 10;
+        }
+        while carry > 0 {
+            self.digits.insert(0, (carry % 10) as u8);
+            self.exp += 1;
+            carry /= 10;
+        }
+        self.trim()
+    }
     fn trim(mut self) -> Dec {
         while self.digits.last() == Some(&0) {
             self.digits.pop();
@@ -398,7 +381,7 @@ impl Dec {
     fn is_zero(&self) -> bool {
         self.digits.is_empty()
     }
-    /// Zostawia `n` pierwszych cyfr i zaokrągla według trybu.
+    /// Keeps the first `n` digits and rounds in the given mode.
     fn keep(mut self, n: i32, mode: u8) -> Dec {
         if n >= self.digits.len() as i32 {
             return self;
@@ -442,7 +425,7 @@ impl Dec {
         let e = self.exp;
         self.keep(e + n, mode)
     }
-    /// Cyfry całkowite i ułamkowe.
+    /// The digits before and after the point.
     fn split(&self) -> (String, String) {
         let at = |i: i32| usize::try_from(i).ok().and_then(|i| self.digits.get(i)).map_or('0', |d| (d + 48) as char);
         let int = if self.exp <= 0 || self.is_zero() { "0".into() } else { (0..self.exp).map(at).collect() };
@@ -451,12 +434,60 @@ impl Dec {
         (int, if self.exp < 0 && !self.is_zero() { (self.exp..len).map(at).collect() } else { frac })
     }
 }
+/// A number to write, as exact as it was given.
+#[derive(Clone)]
+struct Amount {
+    dec: Dec,
+    nan: bool,
+    infinite: bool,
+}
+impl Amount {
+    fn new(f: f64) -> Amount {
+        let dec = Dec::from_f64(if f.is_finite() { f } else { 1f64.copysign(f) });
+        Amount { dec, nan: f.is_nan(), infinite: f.is_infinite() }
+    }
+    fn exact(dec: Dec) -> Amount {
+        Amount { dec, nan: false, infinite: false }
+    }
+    /// Reads what a script gave. Text can have more digits than a number holds.
+    fn read(vm: &mut Vm, v: Value) -> JsResult<Amount> {
+        let v = vm.to_primitive(v, crate::ops::Hint::Number)?;
+        if let Some(b) = v.as_big() {
+            return Ok(Amount::exact(Dec::from_text(&vm.heap.bigs[b].to_string_radix(10))));
+        }
+        let f = vm.to_number(v)?;
+        if !v.is_string() || f.is_nan() {
+            return Ok(Amount::new(f));
+        }
+        let s = vm.to_text(v)?;
+        let s = s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        let (m, e) = s.split_once(['e', 'E']).unwrap_or((s, "0"));
+        let digits = m.trim_start_matches(['+', '-']);
+        let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+        let plain = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+        // Other notations and numbers out of all proportion go through `f64`.
+        match e.parse::<i32>() {
+            Ok(e) if e.abs() <= 400 && f.is_finite() && plain(int) && plain(frac) => {
+                let mut d = Dec::from_text(&format!("{int}{frac}"));
+                if !d.is_zero() {
+                    d.exp += e - frac.len() as i32;
+                }
+                d.neg = m.starts_with('-');
+                Ok(Amount::exact(d))
+            }
+            _ => Ok(Amount::new(f)),
+        }
+    }
+}
 const MODES: [&str; 9] =
     ["ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven"];
 
 #[derive(Clone)]
 struct NumberFormat {
     lang: &'static Lang,
+    digits: Digits,
+    /// Groups of two digits above a thousand, as in India.
+    pairs: bool,
     style: u8,
     currency: String,
     currency_display: u8,
@@ -464,19 +495,22 @@ struct NumberFormat {
     unit: String,
     unit_display: u8,
     min_int: usize,
-    min_frac: usize,
-    max_frac: usize,
+    /// The least and greatest number of digits: of the fraction and significant. When both are given,
+    /// `priority` decides: 0 auto, 1 more precise, 2 less.
+    frac: Option<(usize, usize)>,
     sig: Option<(usize, usize)>,
-    /// 0 bez, 1 auto, 2 zawsze, 3 min2.
+    priority: u8,
+    increment: u32,
+    /// 0 none, 1 auto, 2 always, 3 min2.
     group: u8,
     notation: u8,
     long: bool,
     sign: u8,
     mode: u8,
-    /// Zaokrąglenie zapisu skróconego: do 2 cyfr znaczących poniżej 100.
-    compact_auto: bool,
     strip: bool,
 }
+const PRIORITIES: [&str; 3] = ["auto", "morePrecision", "lessPrecision"];
+const INCREMENTS: [usize; 15] = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
 const STYLES: [&str; 4] = ["decimal", "percent", "currency", "unit"];
 const NOTATIONS: [&str; 4] = ["standard", "scientific", "engineering", "compact"];
 const SIGNS: [&str; 5] = ["auto", "never", "always", "exceptZero", "negative"];
@@ -529,7 +563,7 @@ fn currency_text(l: &Lang, c: &str, display: u8) -> String {
     s.into()
 }
 fn unit_text(l: &Lang, unit: &str, display: u8, one: bool) -> (String, bool) {
-    // Drugi wynik: czy przed jednostką stoi odstęp.
+    // The second result: whether a space stands before the unit.
     let short = match unit {
         "celsius" => return (if display == 2 && l.code.starts_with("en") { if one { "degree Celsius" } else { "degrees Celsius" }.into() } else { "°C".into() }, display == 2 || l.after),
         "fahrenheit" => return ("°F".into(), l.after),
@@ -578,16 +612,21 @@ fn unit_text(l: &Lang, unit: &str, display: u8, one: bool) -> (String, bool) {
         return (if (a.as_str(), b.as_str()) == ("mi", "h") { "mph".into() } else { format!("{a}/{b}") }, sp);
     }
     if display == 2 && l.code.starts_with("en") {
+        if let Some((a, b)) = unit.split_once("-per-") {
+            return (format!("{} per {b}", unit_text(l, a, display, one).0), true);
+        }
         return (if one { unit.into() } else { format!("{unit}s") }, true);
     }
     let s = if display == 1 && l.code.starts_with("en") { short.trim_end_matches("ec").trim_end_matches('r') } else { short };
-    (s.into(), display != 1)
+    (s.into(), display != 1 || matches!(l.code, "de" | "pl"))
 }
 
 impl NumberFormat {
-    fn plain(lang: &'static Lang, min_frac: usize, max_frac: usize) -> NumberFormat {
+    fn plain(t: &Tag) -> NumberFormat {
         NumberFormat {
-            lang,
+            lang: lang(&t.base()),
+            digits: LATIN,
+            pairs: t.region == "IN",
             style: 0,
             currency: String::new(),
             currency_display: 0,
@@ -595,24 +634,25 @@ impl NumberFormat {
             unit: String::new(),
             unit_display: 0,
             min_int: 1,
-            min_frac,
-            max_frac,
+            frac: Some((0, 3)),
             sig: None,
+            priority: 0,
+            increment: 1,
             group: 1,
             notation: 0,
             long: false,
             sign: 0,
             mode: 6,
-            compact_auto: false,
             strip: false,
         }
     }
-    fn new(vm: &mut Vm, lang: &'static Lang, o: Option<ObjId>) -> JsResult<NumberFormat> {
-        let mut f = NumberFormat::plain(lang, 0, 3);
+    fn new(vm: &mut Vm, t: &mut Tag, o: Option<ObjId>) -> JsResult<NumberFormat> {
+        let mut f = NumberFormat::plain(t);
+        matcher(vm, o)?;
+        f.digits = digits_opt(vm, o, t)?;
         if o.is_none() {
             return Ok(f);
         }
-        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
         f.style = choice(vm, o, "style", &STYLES)?.unwrap_or(0);
         if let Some(c) = text_opt(vm, o, "currency")? {
             if c.len() != 3 || !c.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -640,7 +680,7 @@ impl NumberFormat {
             1 => (0, 0),
             _ => (0, if f.notation == 3 { 0 } else { 3 }),
         };
-        f.digits(vm, o, min, max)?;
+        f.rounding(vm, o, min, max)?;
         f.long = choice(vm, o, "compactDisplay", &["short", "long"])? == Some(1);
         let g = raw_opt(vm, o, "useGrouping")?;
         f.group = if g.is_undefined() {
@@ -661,49 +701,95 @@ impl NumberFormat {
         f.sign = choice(vm, o, "signDisplay", &SIGNS)?.unwrap_or(0);
         Ok(f)
     }
-    fn digits(&mut self, vm: &mut Vm, o: Option<ObjId>, min: usize, max: usize) -> JsResult<()> {
+    /// Reads how many digits to write. `min` and `max` are the usual digits of the fraction.
+    fn rounding(&mut self, vm: &mut Vm, o: Option<ObjId>, min: usize, max: usize) -> JsResult<()> {
         self.min_int = num_opt(vm, o, "minimumIntegerDigits", 1.0, 21.0)?.unwrap_or(1);
-        let a = num_opt(vm, o, "minimumFractionDigits", 0.0, 100.0)?;
-        let b = num_opt(vm, o, "maximumFractionDigits", 0.0, 100.0)?;
-        let c = num_opt(vm, o, "minimumSignificantDigits", 1.0, 21.0)?;
-        let d = num_opt(vm, o, "maximumSignificantDigits", 1.0, 21.0)?;
-        if let Some(m) = choice(vm, o, "roundingMode", &MODES)? {
-            self.mode = m;
+        const NAMES: [&str; 4] =
+            ["minimumFractionDigits", "maximumFractionDigits", "minimumSignificantDigits", "maximumSignificantDigits"];
+        let mut given = [Value::UNDEFINED; 4];
+        for (v, name) in given.iter_mut().zip(NAMES) {
+            *v = raw_opt(vm, o, name)?;
         }
+        let increment = num_opt(vm, o, "roundingIncrement", 1.0, 5000.0)?.unwrap_or(1);
+        if !INCREMENTS.contains(&increment) {
+            return Err(vm.range_error("roundingIncrement value is out of range."));
+        }
+        self.increment = increment as u32;
+        self.mode = choice(vm, o, "roundingMode", &MODES)?.unwrap_or(6);
+        self.priority = choice(vm, o, "roundingPriority", &PRIORITIES)?.unwrap_or(0);
         self.strip = choice(vm, o, "trailingZeroDisplay", &["auto", "stripIfInteger"])? == Some(1);
-        if c.is_some() || d.is_some() {
-            let lo = c.unwrap_or(1);
-            let hi = d.unwrap_or(21);
-            if lo > hi {
-                return Err(vm.range_error("maximumSignificantDigits value is out of range."));
-            }
+
+        let max = if increment == 1 { max } else { min };
+        let has = |i: usize| !given[i].is_undefined() || !given[i + 1].is_undefined();
+        let auto = self.priority == 0;
+        let compact = self.notation == 3 && !has(0);
+        let need_sig = !auto || has(2);
+        let need_frac = !auto || !need_sig && !compact;
+        self.sig = None;
+        self.frac = None;
+        if need_sig {
+            let lo = in_range(vm, given[2], NAMES[2], 1.0, 21.0)?.unwrap_or(1);
+            let hi = in_range(vm, given[3], NAMES[3], lo as f64, 21.0)?.unwrap_or(21);
             self.sig = Some((lo, hi));
         }
-        self.compact_auto = self.notation == 3 && self.sig.is_none() && a.is_none() && b.is_none();
-        self.max_frac = b.unwrap_or(max.max(a.unwrap_or(0)));
-        self.min_frac = a.unwrap_or(min.min(self.max_frac));
-        if self.min_frac > self.max_frac {
-            return Err(vm.range_error("maximumFractionDigits value is out of range."));
+        if need_frac {
+            let a = in_range(vm, given[0], NAMES[0], 0.0, 100.0)?;
+            let b = in_range(vm, given[1], NAMES[1], 0.0, 100.0)?;
+            let hi = b.unwrap_or(max.max(a.unwrap_or(0)));
+            let lo = a.unwrap_or(min.min(hi));
+            if lo > hi {
+                return Err(vm.range_error("maximumFractionDigits value is out of range."));
+            }
+            self.frac = Some((lo, hi));
+        }
+        if !need_sig && !need_frac {
+            (self.frac, self.sig, self.priority) = (Some((0, 0)), Some((1, 2)), 1);
+        }
+        if increment != 1 {
+            match (self.sig, self.frac) {
+                (None, Some((lo, hi))) if lo == hi => {}
+                (None, _) => return Err(vm.range_error("maximumFractionDigits not equal to minimumFractionDigits")),
+                _ => return Err(vm.type_error("roundingIncrement value is invalid.")),
+            }
         }
         Ok(())
     }
-    fn round(&self, d: Dec) -> Dec {
-        if self.compact_auto && d.exp < 2 {
-            return d.keep(2, self.mode);
-        }
-        match self.sig {
-            Some((_, hi)) => d.keep(hi as i32, self.mode),
-            None => d.round_frac(self.max_frac as i32, self.mode),
+    /// Rounds; gives also the least numbers of digits to write: of the fraction and significant.
+    fn rounded(&self, d: Dec) -> (Dec, usize, usize) {
+        let by_frac = |d: Dec, (lo, hi): (usize, usize)| {
+            // Every step divides 10,000, so dividing by it is multiplying.
+            let d = match self.increment {
+                1 => d.round_frac(hi as i32, self.mode),
+                step => {
+                    let mut q = d.times(10_000 / step);
+                    q.exp -= 4;
+                    q.round_frac(hi as i32, self.mode).times(step)
+                }
+            };
+            (d, lo, 0)
+        };
+        match (self.frac, self.sig) {
+            (Some(f), None) => by_frac(d, f),
+            (f, Some((lo, hi))) => {
+                let s = d.clone().keep(hi as i32, self.mode);
+                match f {
+                    // Which of the two rounds at a further place?
+                    Some(f) if (f.1 as i32 > hi as i32 - s.exp) == (self.priority == 1) => by_frac(d, f),
+                    _ => (s, 0, lo),
+                }
+            }
+            (None, None) => (d, 0, 0),
         }
     }
-    /// Cyfry po zaokrągleniu, z dopełnieniem zerami.
-    fn text(&self, d: &Dec) -> (String, String) {
+    fn round(&self, d: Dec) -> Dec {
+        self.rounded(d).0
+    }
+    /// The digits after rounding, filled up with zeros.
+    fn text(&self, d: Dec) -> (String, String) {
+        let (d, frac_min, sig_min) = self.rounded(d);
         let (int, mut frac) = d.split();
-        let want = match self.sig {
-            Some((lo, _)) if d.is_zero() => lo - 1,
-            Some((lo, _)) => (lo as i32 - d.exp).max(0) as usize,
-            None => self.min_frac,
-        };
+        let e = if d.is_zero() { 1 } else { d.exp };
+        let want = frac_min.max((sig_min as i32 - e).max(0) as usize);
         while frac.len() < want {
             frac.push('0');
         }
@@ -712,13 +798,17 @@ impl NumberFormat {
         }
         (format!("{int:0>w$}", w = self.min_int), frac)
     }
-    fn parts(&self, vm: &Vm, v: Value) -> Vec<Part> {
+    /// The power of a thousand that the short notation counts in.
+    fn thousands(&self, d: &Dec) -> i32 {
+        let k = ((d.exp - 1) / 3).clamp(0, 4);
+        let mut x = d.clone();
+        x.exp -= 3 * k;
+        if self.round(x).exp > 3 && k < 4 { k + 1 } else { k }
+    }
+    fn parts(&self, v: &Amount) -> Vec<Part> {
         let l = self.lang;
-        let mut d = match v.as_big() {
-            Some(b) => Dec::from_text(&vm.heap.bigs[b].to_string_radix(10)),
-            None => Dec::from_f64(v.as_num().unwrap_or(0.0)),
-        };
-        let f = v.as_num().unwrap_or(0.0);
+        let mut d = v.dec.clone();
+        let (dec, group) = separators(l, self.digits);
         let mut out: Vec<Part> = Vec::new();
         let mut exp = None;
         let mut suffix = "";
@@ -726,9 +816,9 @@ impl NumberFormat {
             d.exp += 2;
         }
         let mut one = false;
-        if f.is_nan() {
+        if v.nan {
             out.push(("nan", "NaN".into()));
-        } else if f.is_infinite() {
+        } else if v.infinite {
             out.push(("infinity", "∞".into()));
         } else {
             match self.notation {
@@ -747,23 +837,29 @@ impl NumberFormat {
                     exp = Some(e);
                 }
                 3 if !d.is_zero() => {
+                    // Forms for the plural categories: `one/other` or `one/few/many/other`.
                     let names: &[&str] = match (l.code, self.long) {
                         ("en" | "en-GB", false) => &["", "K", "M", "B", "T"],
                         ("en" | "en-GB", true) => &["", " thousand", " million", " billion", " trillion"],
                         ("pl", false) => &["", "\u{a0}tys.", "\u{a0}mln", "\u{a0}mld", "\u{a0}bln"],
-                        ("pl", true) => &["", " tysiąca", " miliona", " miliarda", " biliona"],
+                        ("pl", true) => &[
+                            "",
+                            " tysiąc/ tysiące/ tysięcy/ tysiąca",
+                            " milion/ miliony/ milionów/ miliona",
+                            " miliard/ miliardy/ miliardów/ miliarda",
+                            " bilion/ biliony/ bilionów/ biliona",
+                        ],
+                        ("de", true) => &["", " Tausend", " Million/ Millionen", " Milliarde/ Milliarden", " Billion/ Billionen"],
+                        ("fr", true) => &["", " millier/ mille", " million/ millions", " milliard/ milliards", " billion/ billions"],
+                        ("es", true) => &["", " mil", " millón/ millones", " mil millones", " billón/ billones"],
+                        ("it", true) => &["", " mila", " milione/ milioni", " miliardo/ miliardi", " mila miliardi"],
                         ("de", false) => &["", "", "\u{a0}Mio.", "\u{a0}Mrd.", "\u{a0}Bio."],
                         ("fr", false) => &["", "\u{a0}k", "\u{a0}M", "\u{a0}Md", "\u{a0}Bn"],
                         ("es", false) => &["", "\u{a0}mil", "\u{a0}M", "000\u{a0}M", "\u{a0}B"],
                         ("it", false) => &["", "", "\u{a0}Mln", "\u{a0}Mrd", "\u{a0}Bln"],
                         _ => &["", " k", " M", " G", " T"],
                     };
-                    let mut k = ((d.exp - 1) / 3).clamp(0, 4);
-                    let mut x = d.clone();
-                    x.exp -= 3 * k;
-                    if self.round(x).exp > 3 && k < 4 {
-                        k += 1;
-                    }
+                    let mut k = self.thousands(&d);
                     if names[k as usize].is_empty() {
                         k = 0;
                     }
@@ -772,8 +868,16 @@ impl NumberFormat {
                 }
                 _ => {}
             }
-            let d = self.round(d.clone());
-            let (int, frac) = self.text(&d);
+            let (int, frac) = self.text(d.clone());
+            if let Some((first, rest)) = suffix.split_once('/') {
+                let forms: Vec<&str> = rest.split('/').collect();
+                suffix = match self.category(&int, &frac, false) {
+                    "one" => first,
+                    "few" => forms[0],
+                    "many" if forms.len() > 1 => forms[1],
+                    _ => forms[forms.len() - 1],
+                };
+            }
             one = int == "1" && frac.is_empty();
             let min = match self.group {
                 0 => usize::MAX,
@@ -784,15 +888,17 @@ impl NumberFormat {
             if int.len() < min {
                 out.push(("integer", int));
             } else {
-                let first = (int.len() - 1) % 3 + 1;
+                let last = int.len() - 3;
+                let size = if self.pairs { 2 } else { 3 };
+                let first = (last - 1) % size + 1;
                 out.push(("integer", int[..first].into()));
-                for i in (first..int.len()).step_by(3) {
-                    out.push(("group", l.group.into()));
-                    out.push(("integer", int[i..i + 3].into()));
+                for i in (first..last).step_by(size).chain([last]) {
+                    out.push(("group", group.into()));
+                    out.push(("integer", int[i..if i == last { i + 3 } else { i + size }].into()));
                 }
             }
             if !frac.is_empty() {
-                out.push(("decimal", l.dec.into()));
+                out.push(("decimal", dec.into()));
                 out.push(("fraction", frac));
             }
             if let Some(e) = exp {
@@ -810,20 +916,21 @@ impl NumberFormat {
                 out.push(("compact", t.into()));
             }
         }
-        // Po zaokrągleniu do zera znak zależy od trybu.
-        let zero = !f.is_nan() && !f.is_infinite() && self.round(d.clone()).is_zero();
-        let neg = d.neg && !f.is_nan();
+        // The sign of a number rounded to zero depends on the mode.
+        out.iter_mut().for_each(|p| with_digits(&mut p.1, self.digits));
+        let zero = !v.nan && !v.infinite && self.round(d.clone()).is_zero();
+        let neg = d.neg && !v.nan;
         let sign = match self.sign {
             0 => if neg { "-" } else { "" },
             1 => "",
             2 => if neg { "-" } else { "+" },
-            3 => if zero || f.is_nan() { "" } else if neg { "-" } else { "+" },
+            3 => if zero || v.nan { "" } else if neg { "-" } else { "+" },
             _ => if neg && !zero { "-" } else { "" },
         };
         let before = !l.after;
         match self.style {
             1 => {
-                if l.after && l.code != "it" {
+                if l.after && !matches!(l.code, "it" | "pl") {
                     out.push(("literal", "\u{a0}".into()));
                 }
                 out.push(("percentSign", "%".into()));
@@ -846,9 +953,15 @@ impl NumberFormat {
             3 => {
                 let (u, space) = unit_text(l, &self.unit, self.unit_display, one);
                 if space {
-                    out.push(("literal", if l.after { "\u{a0}" } else { " " }.into()));
+                    let s = match (l.code, self.unit_display) {
+                        _ if self.unit == "percent" => "\u{a0}",
+                        ("fr", 2) => "\u{a0}",
+                        ("fr", _) => "\u{202f}",
+                        _ => " ",
+                    };
+                    out.push(("literal", s.into()));
                 }
-                out.push((if self.unit == "percent" { "percentSign" } else { "unit" }, u));
+                out.push(("unit", u));
             }
             _ => {}
         }
@@ -864,9 +977,10 @@ impl NumberFormat {
         let n = |x: usize| Some(format!("#{x}"));
         let cur = self.style == 2;
         let unit = self.style == 3;
+        let (frac, sig) = (self.frac, self.sig);
         vec![
             ("locale", Some(locale)),
-            ("numberingSystem", some("latn")),
+            ("numberingSystem", some(self.digits.0)),
             ("style", some(STYLES[self.style as usize])),
             ("currency", cur.then(|| self.currency.clone())),
             ("currencyDisplay", cur.then(|| DISPLAYS[self.currency_display as usize].into())),
@@ -874,26 +988,38 @@ impl NumberFormat {
             ("unit", unit.then(|| self.unit.clone())),
             ("unitDisplay", unit.then(|| WIDTHS[self.unit_display as usize].into())),
             ("minimumIntegerDigits", n(self.min_int)),
-            ("minimumFractionDigits", if self.sig.is_none() { n(self.min_frac) } else { None }),
-            ("maximumFractionDigits", if self.sig.is_none() { n(self.max_frac) } else { None }),
-            ("minimumSignificantDigits", self.sig.and_then(|s| n(s.0))),
-            ("maximumSignificantDigits", self.sig.and_then(|s| n(s.1))),
+            ("minimumFractionDigits", frac.and_then(|s| n(s.0))),
+            ("maximumFractionDigits", frac.and_then(|s| n(s.1))),
+            ("minimumSignificantDigits", sig.and_then(|s| n(s.0))),
+            ("maximumSignificantDigits", sig.and_then(|s| n(s.1))),
             ("useGrouping", some(["#false", "auto", "always", "min2"][self.group as usize])),
             ("notation", some(NOTATIONS[self.notation as usize])),
             ("compactDisplay", (self.notation == 3).then(|| if self.long { "long" } else { "short" }.into())),
             ("signDisplay", some(SIGNS[self.sign as usize])),
-            ("roundingIncrement", n(1)),
+            ("roundingIncrement", n(self.increment as usize)),
             ("roundingMode", some(MODES[self.mode as usize])),
-            ("roundingPriority", some("auto")),
+            ("roundingPriority", some(PRIORITIES[self.priority as usize])),
             ("trailingZeroDisplay", some(if self.strip { "stripIfInteger" } else { "auto" })),
         ]
     }
-    /// Kategoria liczby mnogiej.
-    fn plural(&self, f: f64, ordinal: bool) -> &'static str {
-        if !f.is_finite() {
+    /// The plural category.
+    fn plural(&self, v: &Amount, ordinal: bool) -> &'static str {
+        if v.nan || v.infinite {
             return "other";
         }
-        let (int, frac) = self.text(&self.round(Dec::from_f64(f)));
+        let mut d = v.dec.clone();
+        // Some languages have a separate form for whole millions, also in the short notation.
+        let millions = self.notation == 3 && !d.is_zero() && self.thousands(&d) >= 2;
+        if self.notation == 3 && !d.is_zero() {
+            d.exp -= 3 * self.thousands(&d);
+        }
+        if millions && matches!(&self.lang.code[..2], "es" | "fr" | "it") && !ordinal {
+            return "many";
+        }
+        let (int, frac) = self.text(d);
+        self.category(&int, &frac, ordinal)
+    }
+    fn category(&self, int: &str, frac: &str, ordinal: bool) -> &'static str {
         let v = frac.len();
         let tail = |k: usize| int[int.len().saturating_sub(k)..].parse::<u32>().unwrap_or(0);
         let (n10, n100) = (tail(1), tail(2));
@@ -906,7 +1032,7 @@ impl NumberFormat {
                 _ => "other",
             },
             ("fr", true) if is("1") => "one",
-            ("it", true) if ["8", "11", "80", "800"].contains(&int.as_str()) => "many",
+            ("it", true) if ["8", "11", "80", "800"].contains(&int) => "many",
             (_, true) => "other",
             ("pl", _) if v > 0 => "other",
             ("pl", _) => match (n10, n100) {
@@ -923,14 +1049,14 @@ impl NumberFormat {
     }
 }
 pub(crate) fn format_number(vm: &mut Vm, v: Value, locales: Value, opts: Value) -> JsResult {
-    let t = resolve(vm, locales)?;
+    let mut t = resolve(vm, locales, &["nu"])?;
     let o = options(vm, opts)?;
-    let f = NumberFormat::new(vm, lang(&t.base()), o)?;
-    let s = joined(f.parts(vm, v));
-    Ok(vm.string(s))
+    let f = NumberFormat::new(vm, &mut t, o)?;
+    let v = Amount::read(vm, v)?;
+    text(vm, f.parts(&v))
 }
 
-// ----- daty -----
+// ----- dates -----
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Need {
@@ -940,11 +1066,14 @@ pub(crate) enum Need {
 }
 struct DateFormat {
     lang: &'static Lang,
+    digits: Digits,
+    /// The calendar `iso8601`: the year first.
+    iso: bool,
     zone: Rc<Zone>,
     h12: bool,
-    /// Godzina 0 zapisywana jako 24 albo 12-godzinna od 0.
+    /// Index into `CYCLES`.
     cycle: u8,
-    /// Style (1 full, 2 long, 3 medium, 4 short), 0 gdy podano pola.
+    /// Styles (1 full, 2 long, 3 medium, 4 short), 0 when fields were given.
     date_style: u8,
     time_style: u8,
     weekday: u8,
@@ -962,17 +1091,25 @@ struct DateFormat {
 const TEXT: [&str; 3] = ["narrow", "short", "long"];
 const DIGITS: [&str; 2] = ["2-digit", "numeric"];
 const MONTH: [&str; 5] = ["2-digit", "numeric", "narrow", "short", "long"];
+const CALENDARS: [&str; 2] = ["gregory", "iso8601"];
 const DATE_STYLES: [&str; 4] = ["full", "long", "medium", "short"];
 const CYCLES: [&str; 4] = ["h11", "h12", "h23", "h24"];
 const ZONES: [&str; 6] = ["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"];
 
 impl DateFormat {
-    fn new(vm: &mut Vm, t: &Tag, o: Option<ObjId>, need: Need, default: Need) -> JsResult<DateFormat> {
+    fn new(vm: &mut Vm, t: &mut Tag, o: Option<ObjId>, need: Need, default: Need) -> JsResult<DateFormat> {
         let lang = lang(&t.base());
-        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
+        matcher(vm, o)?;
+        let calendar = type_opt(vm, o, "calendar")?;
+        let iso = settle(t, "ca", calendar, |c| CALENDARS.contains(&c)).as_deref() == Some("iso8601");
+        let digits = digits_opt(vm, o, t)?;
         let h12 = bool_opt(vm, o, "hour12")?;
-        let hc = choice(vm, o, "hourCycle", &CYCLES)?;
-        let hc = hc.or_else(|| CYCLES.iter().position(|c| Some(*c) == t.key("hc")).map(|i| i as u8));
+        let hc = choice(vm, o, "hourCycle", &CYCLES)?.map(|i| CYCLES[i as usize].to_string());
+        if h12.is_some() {
+            t.keys.retain(|k| k.0 != "hc");
+        }
+        let hc = settle(t, "hc", hc, |c| CYCLES.contains(&c));
+        let hc = hc.and_then(|h| CYCLES.iter().position(|c| *c == h)).map(|i| i as u8);
         let zone = match text_opt(vm, o, "timeZone")? {
             None => vm.zone(),
             Some(z) => match time_zone(&z) {
@@ -982,6 +1119,8 @@ impl DateFormat {
         };
         let mut f = DateFormat {
             lang,
+            digits,
+            iso,
             zone,
             h12: false,
             cycle: 0,
@@ -1019,6 +1158,7 @@ impl DateFormat {
         f.second = get(vm, "second", &DIGITS)?;
         f.frac = num_opt(vm, o, "fractionalSecondDigits", 1.0, 3.0)?.unwrap_or(0) as u8;
         f.zone_name = get(vm, "timeZoneName", &ZONES)?;
+        choice(vm, o, "formatMatcher", &["basic", "best fit"])?;
         f.date_style = get(vm, "dateStyle", &DATE_STYLES)?;
         f.time_style = get(vm, "timeStyle", &DATE_STYLES)?;
         let date = f.weekday | f.year | f.month | f.day != 0;
@@ -1046,12 +1186,58 @@ impl DateFormat {
         Ok(f)
     }
     fn parts(&self, t: f64) -> Vec<Part> {
+        let (date, clock) = self.halves(t);
+        self.glue(date, clock)
+    }
+    /// The date and the time of day.
+    fn halves(&self, t: f64) -> (Vec<Part>, Vec<Part>) {
         let p = parts(t + self.zone.offset(t));
-        let mut out = self.date(&p);
-        let clock = self.clock(&p, t);
+        let (mut date, mut clock) = (self.date(&p), self.clock(&p, t));
+        date.iter_mut().chain(&mut clock).for_each(|p| with_digits(&mut p.1, self.digits));
+        (date, clock)
+    }
+    /// Two dates, without repeating what they have in common: `Jan 3 – 5, 2019`.
+    fn range(&self, a: f64, b: f64) -> Vec<Tagged> {
+        let ((date1, clock1), (date2, clock2)) = (self.halves(a), self.halves(b));
+        let (mut a, mut b) = (self.glue(date1.clone(), clock1.clone()), self.glue(date2.clone(), clock2.clone()));
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        if a == b {
+            before = std::mem::take(&mut a);
+            b.clear();
+        } else if date1 == date2 && !date1.is_empty() {
+            // One day: the date and what stands behind it is common.
+            before = a.drain(..a.len() - clock1.len()).collect();
+            b.drain(..before.len());
+        } else if clock1.is_empty() && date1.iter().any(|p| p.0 == "month" && !p.1.starts_with(char::is_numeric)) {
+            let value = |p: &[Part], name: &str| p.iter().find(|x| x.0 == name).map(|x| x.1.clone());
+            let year = value(&a, "year") == value(&b, "year");
+            let month = year && value(&a, "month") == value(&b, "month");
+            let common = |x: &Part, y: &Part| x == y && match x.0 {
+                "literal" => true,
+                "year" | "era" => year,
+                "month" => month,
+                _ => false,
+            };
+            while let (Some(x), Some(y)) = (a.last(), b.last()) && common(x, y) {
+                after.extend(a.pop());
+                b.pop();
+            }
+            after.reverse();
+            let n = a.iter().zip(&b).take_while(|(x, y)| common(x, y)).count();
+            before = a.drain(..n).collect();
+            b.drain(..n);
+        }
+        between(before, a, b, after)
+    }
+    fn glue(&self, mut out: Vec<Part>, clock: Vec<Part>) -> Vec<Part> {
         if !out.is_empty() && !clock.is_empty() {
-            let long = matches!(self.date_style, 1 | 2);
-            out.push(("literal", if long { self.lang.time_long } else { self.lang.time }.into()));
+            let long = matches!(self.date_style, 1 | 2) || self.month == 5;
+            let glue = match self.lang.time {
+                _ if long => self.lang.time_long,
+                " " if self.date_style == 3 || self.month > 2 => ", ",
+                usual => usual,
+            };
+            out.push(("literal", glue.into()));
         }
         out.extend(clock);
         out
@@ -1061,9 +1247,12 @@ impl DateFormat {
         let (mut weekday, mut year, mut month, mut day) = (self.weekday, self.year, self.month, self.day);
         if self.date_style != 0 {
             weekday = if self.date_style == 1 { 3 } else { 0 };
-            year = if self.date_style == 4 && l.code == "en" { 1 } else { 2 };
+            year = if self.date_style == 4 && matches!(l.code, "en" | "de" | "es" | "it") { 1 } else { 2 };
             month = [5, 5, 4, 2][self.date_style as usize - 1];
             day = 2;
+            if l.code == "de" && self.date_style > 2 {
+                (month, day) = (1, 1);
+            }
         }
         let mut out: Vec<Part> = Vec::new();
         if weekday != 0 {
@@ -1075,25 +1264,31 @@ impl DateFormat {
             if year | month | day == 0 {
                 return out;
             }
-            out.push(("literal", if month < 3 { ", " } else { l.weekday }.into()));
+            // A short German name ends with a dot in front of a date.
+            if l.code == "de" && weekday == 2 {
+                out[0].1.push('.');
+            }
+            let full = l.code == "en-GB" && month == 5 && year != 0;
+            out.push(("literal", if full { ", " } else { l.weekday }.into()));
         }
         if year | month | day == 0 {
             return out;
         }
         let text = month > 2;
-        // Rok przed naszą erą liczy się od 1.
+        // Years before Christ count from 1.
         let y = if self.era != 0 && p.y <= 0 { 1 - p.y } else { p.y };
+        let pad = if self.iso { 2 } else { l.pad };
         let two = |x: i64, pad: bool| if pad { format!("{x:02}") } else { x.to_string() };
         let field = |c: char| -> Option<Part> {
             match c {
-                'd' if day != 0 => Some(("day", two(p.d, day == 1 || !text && l.pad && month != 0))),
+                'd' if day != 0 => Some(("day", two(p.d, day == 1 || !text && pad == 2 && month != 0))),
                 'm' if month != 0 => Some((
                     "month",
                     match month {
                         5 => word(if day == 0 { l.alone } else { l.months }, p.mo),
                         4 => word(l.short, p.mo),
                         3 => word(l.alone, p.mo).chars().take(1).collect::<String>().to_uppercase(),
-                        m => two(p.mo + 1, m == 1 || l.pad && (day | year != 0)),
+                        m => two(p.mo + 1, m == 1 || pad > 0 && (day | year != 0)),
                     },
                 )),
                 'y' if year != 0 => Some(("year", if year == 1 { two(y.rem_euclid(100), true) } else { y.to_string() })),
@@ -1102,12 +1297,18 @@ impl DateFormat {
         };
         let mut lit = String::new();
         let mut first = true;
-        let pattern = if text { l.long } else { l.numeric };
-        let pattern = pattern.replace("de", "\u{1}\u{2}");
+        let pattern = match (self.iso, text) {
+            (false, true) => l.long,
+            (false, false) => l.numeric,
+            (true, true) => "y m d",
+            (true, false) => "y-m-d",
+        };
+        // Spanish joins only the full names of months with `de`.
+        let pattern = if l.code == "es" && month == 4 { "d m y" } else { pattern }.replace("de", "\u{1}\u{2}");
         for c in pattern.chars() {
             if "dmy".contains(c) {
                 let Some(x) = field(c) else {
-                    // Z opuszczonym polem znika odstęp przed nim, ale nie po.
+                    // The space before a left out field disappears, but not the one behind it.
                     if first {
                         lit.clear();
                     }
@@ -1115,7 +1316,7 @@ impl DateFormat {
                 };
                 if !first {
                     let s = if day == 0 && text { if l.code == "es" { " de ".into() } else { " ".into() } } else { lit.replace('\u{1}', "d").replace('\u{2}', "e") };
-                    let s = if day == 0 && l.code == "de" && !text { ".".into() } else { s };
+                    let s = if day == 0 && l.code == "de" && !text { "/".into() } else { s };
                     out.push(("literal", s));
                 }
                 lit.clear();
@@ -1124,6 +1325,9 @@ impl DateFormat {
             } else {
                 lit.push(c);
             }
+        }
+        if l.code == "de" && !text && year == 0 && day != 0 && month != 0 {
+            out.push(("literal", ".".into()));
         }
         if self.era != 0 {
             out.push(("literal", " ".into()));
@@ -1159,7 +1363,7 @@ impl DateFormat {
                 2 => p.h,
                 _ => if p.h == 0 { 24 } else { p.h },
             };
-            out.push(("hour", if hour == 1 || !self.h12 { format!("{h:02}") } else { h.to_string() }));
+            out.push(("hour", if hour == 1 || !self.h12 && self.lang.code != "es" { format!("{h:02}") } else { h.to_string() }));
         }
         if minute != 0 {
             sep(&mut out, ":");
@@ -1172,12 +1376,22 @@ impl DateFormat {
             out.push(("second", if alone { p.s.to_string() } else { format!("{:02}", p.s) }));
         }
         if self.frac != 0 {
-            sep(&mut out, self.lang.dec);
+            sep(&mut out, separators(self.lang, self.digits).0);
             out.push(("fractionalSecond", format!("{:03}", p.ms)[..self.frac as usize].into()));
         }
-        if hour != 0 && self.h12 {
-            sep(&mut out, "\u{202f}");
-            out.push(("dayPeriod", if p.h < 12 { "AM" } else { "PM" }.into()));
+        let lone = self.period != 0 && out.is_empty();
+        if hour != 0 && self.h12 || lone {
+            let en = self.lang.code.starts_with("en");
+            let name = match p.h {
+                _ if self.period == 0 || !en => if p.h < 12 { "AM" } else { "PM" },
+                12 if minute == 0 || p.mi == 0 => if self.period == 1 { "n" } else { "noon" },
+                6..12 => "in the morning",
+                12..18 => "in the afternoon",
+                18..21 => "in the evening",
+                _ => "at night",
+            };
+            sep(&mut out, if self.period != 0 && en { " " } else { "\u{202f}" });
+            out.push(("dayPeriod", name.into()));
         }
         if zone != 0 {
             sep(&mut out, " ");
@@ -1204,8 +1418,8 @@ impl DateFormat {
         let clock = self.hour != 0 || self.time_style != 0;
         vec![
             ("locale", Some(locale)),
-            ("calendar", some("gregory")),
-            ("numberingSystem", some("latn")),
+            ("calendar", some(CALENDARS[self.iso as usize])),
+            ("numberingSystem", some(self.digits.0)),
             ("timeZone", some(self.zone.name.clone())),
             ("hourCycle", clock.then(|| CYCLES[self.cycle as usize].into())),
             ("hour12", clock.then(|| format!("#{}", self.h12))),
@@ -1226,8 +1440,8 @@ impl DateFormat {
     }
 }
 fn time_zone(s: &str) -> Option<Zone> {
-    if ["UTC", "GMT", "Etc/UTC", "Etc/GMT"].iter().any(|x| x.eq_ignore_ascii_case(s)) {
-        return Some(Zone::utc());
+    if let Some(name) = ["UTC", "GMT", "Etc/UTC", "Etc/GMT"].iter().find(|x| x.eq_ignore_ascii_case(s)) {
+        return Some(Zone::fixed(name.to_string(), 0));
     }
     if let Some(r) = s.strip_prefix(['+', '-']) {
         let d: Vec<u8> = r.bytes().filter(|c| *c != b':').collect();
@@ -1244,15 +1458,13 @@ fn time_zone(s: &str) -> Option<Zone> {
         let sign = if t < 0 { '-' } else { '+' };
         return Some(Zone::fixed(format!("{sign}{h:02}:{m:02}"), t));
     }
-    // Nazwy nie rozróżniają wielkości liter, a pliki tak.
-    let title = |w: &str| w.get(..1).map(|a| a.to_ascii_uppercase() + &w[1..].to_ascii_lowercase()).unwrap_or_default();
-    let fixed = s.split('/').map(|p| p.split('_').map(title).collect::<Vec<_>>().join("_")).collect::<Vec<_>>().join("/");
-    Zone::load(s).or_else(|| Zone::load(&fixed))
+    // The case of letters matters for files, but not for names.
+    Zone::load(s).or_else(|| Zone::load(crate::tz::names(true).iter().find(|n| n.eq_ignore_ascii_case(s))?))
 }
 pub(crate) fn format_date(vm: &mut Vm, t: f64, locales: Value, opts: Value, need: Need) -> JsResult {
-    let tag = resolve(vm, locales)?;
+    let mut tag = resolve(vm, locales, &["ca", "hc", "nu"])?;
     let o = options(vm, opts)?;
-    let f = DateFormat::new(vm, &tag, o, need, need)?;
+    let f = DateFormat::new(vm, &mut tag, o, need, need)?;
     if t.is_nan() {
         return Ok(vm.string("Invalid Date"));
     }
@@ -1260,23 +1472,28 @@ pub(crate) fn format_date(vm: &mut Vm, t: f64, locales: Value, opts: Value, need
     Ok(vm.string(s))
 }
 
-// ----- porównywanie napisów -----
+// ----- comparing text -----
 
 #[derive(Clone)]
 pub(crate) struct Collator {
     polish: bool,
+    /// `ä` counts as `ae`, as in German phone books.
+    phonebook: bool,
+    collation: &'static str,
     numeric: bool,
     /// 0 base, 1 accent, 2 case, 3 variant.
     sensitivity: u8,
     ignore_punctuation: bool,
-    upper_first: bool,
+    /// Index into `CASE_FIRST`.
+    case_first: u8,
     search: bool,
 }
+const CASE_FIRST: [&str; 3] = ["upper", "lower", "false"];
 const SENSITIVITY: [&str; 4] = ["base", "accent", "case", "variant"];
-/// Kolejność znaków przestankowych przed cyframi i literami.
+/// The order of punctuation, which goes before digits and letters.
 const PUNCT: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
 
-/// Waga podstawowa, akcent i wielkość litery.
+/// Primary weight, accent and case.
 type Weight = (u32, u32, u8);
 impl Collator {
     fn weights(&self, v: View) -> Vec<Weight> {
@@ -1292,11 +1509,13 @@ impl Collator {
         let mut base = 0;
         for c in v.code_points() {
             if (0x300..0x370).contains(&c) {
-                // W polskim ogonek, kreska i kropka tworzą osobne litery.
+                // In Polish the ogonek, the stroke and the dot make separate letters.
                 let own = self.polish
                     && matches!((base, c), (97 | 101, 0x328) | (99 | 110 | 111 | 115 | 122, 0x301) | (122, 0x307));
                 if let Some(w) = out.last_mut() {
-                    if own {
+                    if self.phonebook && c == 0x308 && matches!(base, 97 | 111 | 117) {
+                        out.push(((0x2000 + 101) * 8, 1, 0));
+                    } else if own {
                         w.0 += if c == 0x307 { 2 } else { 1 };
                     } else {
                         w.1 = w.1 * 64 + c - 0x2FF;
@@ -1310,6 +1529,7 @@ impl Collator {
             base = low as u32;
             let (key, accent) = match low {
                 c if c < ' ' && !c.is_whitespace() => continue,
+                c if c.is_whitespace() && self.ignore_punctuation => continue,
                 c if c.is_whitespace() => (1 << 8, 0),
                 'ł' => ((0x2000 + 108) * 8 + if self.polish { 1 } else { 0 }, if self.polish { 0 } else { 1 }),
                 'ß' => {
@@ -1343,7 +1563,7 @@ impl Collator {
         }
         if self.sensitivity >= 2 {
             let c = x.iter().map(|w| w.2).cmp(y.iter().map(|w| w.2));
-            r = r.then(if self.upper_first { c.reverse() } else { c });
+            r = r.then(if self.case_first == 0 { c.reverse() } else { c });
         }
         r
     }
@@ -1380,23 +1600,36 @@ impl Collator {
         (x.len() - i).cmp(&(y.len() - j))
     }
 }
-fn new_collator(vm: &mut Vm, t: &Tag, opts: Value) -> JsResult<Collator> {
+fn new_collator(vm: &mut Vm, t: &mut Tag, opts: Value) -> JsResult<Collator> {
     let o = options(vm, opts)?;
     let search = choice(vm, o, "usage", &["sort", "search"])? == Some(1);
-    choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
-    let numeric = bool_opt(vm, o, "numeric")?.unwrap_or(t.key("kn").is_some_and(|v| v != "false"));
-    let first = choice(vm, o, "caseFirst", &["upper", "lower", "false"])?;
+    matcher(vm, o)?;
+    let collation = type_opt(vm, o, "collation")?;
+    let numeric = bool_opt(vm, o, "numeric")?.map(|b| b.to_string());
+    let first = choice(vm, o, "caseFirst", &CASE_FIRST)?.map(|i| CASE_FIRST[i as usize].to_string());
+    let german = t.lang == "de";
+    let phonebook = settle(t, "co", collation, |c| german && c == "phonebk").is_some();
+    let numeric = settle(t, "kn", numeric, |v| v == "true" || v == "false").as_deref() == Some("true");
+    let first = settle(t, "kf", first, |v| CASE_FIRST.contains(&v));
     let sensitivity = choice(vm, o, "sensitivity", &SENSITIVITY)?.unwrap_or(3);
     let ignore_punctuation = bool_opt(vm, o, "ignorePunctuation")?.unwrap_or(false);
-    let upper_first = first.map_or(t.key("kf") == Some("upper"), |f| f == 0);
-    Ok(Collator { polish: t.lang == "pl", numeric, sensitivity, ignore_punctuation, upper_first, search })
+    Ok(Collator {
+        polish: t.lang == "pl",
+        phonebook: phonebook || german && search,
+        collation: if phonebook { "phonebk" } else { "default" },
+        numeric,
+        sensitivity,
+        ignore_punctuation,
+        case_first: first.and_then(|f| CASE_FIRST.iter().position(|c| *c == f)).unwrap_or(2) as u8,
+        search,
+    })
 }
 pub(crate) fn collator(vm: &mut Vm, locales: Value, opts: Value) -> JsResult<Collator> {
-    let t = resolve(vm, locales)?;
-    new_collator(vm, &t, opts)
+    let mut t = resolve(vm, locales, &["co", "kf", "kn"])?;
+    new_collator(vm, &mut t, opts)
 }
 
-// ----- podział tekstu -----
+// ----- segments of text -----
 
 fn is_mark(c: u32) -> bool {
     use std::sync::OnceLock;
@@ -1407,7 +1640,7 @@ fn is_mark(c: u32) -> bool {
             || (0xE0020..=0xE007F).contains(&c)
             || M.get_or_init(|| crate::unicode::property("M", None)).is_some_and(|r| crate::unicode::contains(r, c)))
 }
-/// Koniec segmentu zaczynającego się w `i`.
+/// The end of the segment that begins at `i`.
 fn segment_end(v: View, i: usize, kind: u8) -> usize {
     if kind == 0 {
         return grapheme_end(v, i);
@@ -1441,7 +1674,7 @@ fn segment_end(v: View, i: usize, kind: u8) -> usize {
     while j < v.len() {
         let c = ch(j);
         let n = v.code_point(j).1;
-        // Kropka lub apostrof wewnątrz słowa nie dzielą go.
+        // A dot or an apostrophe inside of a word does not divide it.
         let inner = "'’.,:".contains(c) && j > i && j + n < v.len() && {
             let (a, b) = (ch(j - 1), ch(j + n));
             if a.is_ascii_digit() { b.is_ascii_digit() && c != ':' } else { a.is_alphabetic() && b.is_alphabetic() && c != ',' }
@@ -1491,10 +1724,10 @@ fn segment_data(vm: &mut Vm, input: Value, s: &JsStr, i: usize, kind: u8) -> (Va
     (o.into(), end)
 }
 
-// ----- czas względny i listy -----
+// ----- relative time and lists -----
 
 const REL_UNITS: [&str; 8] = ["second", "minute", "hour", "day", "week", "month", "quarter", "year"];
-/// Formy polskie: 1 (biernik), 2–4, 5+, ułamek.
+/// Polish forms: 1 (accusative), 2–4, 5+, fraction.
 const REL_PL: [&str; 8] = [
     "sekundę sekundy sekund sekundy",
     "minutę minuty minut minuty",
@@ -1510,7 +1743,7 @@ const REL_FR: [&str; 8] = ["seconde secondes", "minute minutes", "heure heures",
 const REL_ES: [&str; 8] = ["segundo segundos", "minuto minutos", "hora horas", "día días", "semana semanas", "mes meses", "trimestre trimestres", "año años"];
 const REL_IT: [&str; 8] = ["secondo secondi", "minuto minuti", "ora ore", "giorno giorni", "settimana settimane", "mese mesi", "trimestre trimestri", "anno anni"];
 
-fn relative(vm: &Vm, f: &NumberFormat, v: f64, unit: usize, auto: bool, style: u8) -> Vec<Part> {
+fn relative(f: &NumberFormat, v: f64, unit: usize, auto: bool, style: u8) -> Vec<Part> {
     let l = &f.lang.code[..2];
     if auto {
         let day = |a: [&'static str; 3]| (unit == 3 && v.abs() <= 1.0 && v == v.trunc()).then(|| a[(v + 1.0) as usize]);
@@ -1547,10 +1780,22 @@ fn relative(vm: &Vm, f: &NumberFormat, v: f64, unit: usize, auto: bool, style: u
         }
     }
     let past = v.is_sign_negative();
-    let cat = f.plural(v.abs(), false);
+    let v = Amount::new(v.abs());
+    let cat = f.plural(&v, false);
     let one = cat == "one";
     let form = |t: &str| word(t, !one as i64);
     let name = match l {
+        "pl" if style != 2 && unit != 3 && unit != 7 => match (unit, style, one) {
+            (0, 1, _) => "s",
+            (0, ..) => "sek.",
+            (1, ..) => "min",
+            (2, 1, _) => "g.",
+            (2, ..) => "godz.",
+            (4, _, true) => "tydz.",
+            (4, ..) => "tyg.",
+            (5, ..) => "mies.",
+            _ => "kw.",
+        }.into(),
         "pl" => word(REL_PL[unit], match cat { "one" => 0, "few" => 1, "many" => 2, _ => 3 }),
         "de" => form(REL_DE[unit]),
         "fr" => form(REL_FR[unit]),
@@ -1576,7 +1821,7 @@ fn relative(vm: &Vm, f: &NumberFormat, v: f64, unit: usize, auto: bool, style: u
     if !before.is_empty() {
         out.push(("literal", before.into()));
     }
-    out.extend(f.parts(vm, Value::num(v.abs())));
+    out.extend(f.parts(&v));
     out.push(("literal", format!(" {name}{after}")));
     out
 }
@@ -1586,7 +1831,7 @@ fn list_parts(l: &Lang, kind: u8, style: u8, items: Vec<String>) -> Vec<Part> {
     let word = if kind == 1 { l.or } else { l.and };
     let last = match (kind, style) {
         (2, 1) => " ".into(),
-        (2, _) if l.code == "es" => " y ".into(),
+        (2, _) if l.code == "es" && (n == 2 || style == 2) => " y ".into(),
         (2, _) => ", ".into(),
         (0, 1) if en => ", ".into(),
         (0, 0) if en => if n > 2 { ", & ".into() } else { " & ".into() },
@@ -1604,42 +1849,12 @@ fn list_parts(l: &Lang, kind: u8, style: u8, items: Vec<String>) -> Vec<Part> {
     out
 }
 
-// ----- obiekt Intl -----
+// ----- the object Intl -----
 
 fn data(vm: &Vm, v: Value) -> Option<&IntlData> {
     match &vm.heap.objs[v.as_obj()?.0].kind {
         Kind::Intl(d) => Some(d),
         _ => None,
-    }
-}
-/// Najczęstsze pismo i region języka, z danych CLDR „likely subtags”.
-fn likely(lang: &str) -> (&'static str, &'static str) {
-    const LATIN: &str = "en-US pl-PL de-DE fr-FR es-ES it-IT pt-BR nl-NL cs-CZ sk-SK hu-HU ro-RO sv-SE da-DK nb-NO no-NO nn-NO fi-FI is-IS et-EE lv-LV lt-LT sl-SI hr-HR bs-BA sq-AL tr-TR az-AZ vi-VN id-ID ms-MY fil-PH sw-TZ af-ZA ca-ES eu-ES gl-ES ga-IE cy-GB mt-MT";
-    match lang {
-        "ru" => ("Cyrl", "RU"),
-        "uk" => ("Cyrl", "UA"),
-        "be" => ("Cyrl", "BY"),
-        "bg" => ("Cyrl", "BG"),
-        "sr" => ("Cyrl", "RS"),
-        "mk" => ("Cyrl", "MK"),
-        "kk" => ("Cyrl", "KZ"),
-        "el" => ("Grek", "GR"),
-        "he" => ("Hebr", "IL"),
-        "ar" => ("Arab", "EG"),
-        "fa" => ("Arab", "IR"),
-        "ur" => ("Arab", "PK"),
-        "hi" => ("Deva", "IN"),
-        "mr" => ("Deva", "IN"),
-        "bn" => ("Beng", "BD"),
-        "ta" => ("Taml", "IN"),
-        "te" => ("Telu", "IN"),
-        "th" => ("Thai", "TH"),
-        "zh" => ("Hans", "CN"),
-        "ja" => ("Jpan", "JP"),
-        "ko" => ("Kore", "KR"),
-        "ka" => ("Geor", "GE"),
-        "hy" => ("Armn", "AM"),
-        _ => LATIN.split(' ').filter_map(|p| p.split_once('-')).find(|p| p.0 == lang).map_or(("", ""), |p| ("Latn", p.1)),
     }
 }
 fn make(vm: &mut Vm, a: Args, i: I, locale: String, kind: IntlKind) -> JsResult {
@@ -1648,7 +1863,12 @@ fn make(vm: &mut Vm, a: Args, i: I, locale: String, kind: IntlKind) -> JsResult 
     let d = IntlData { kind, locale, bound: Value::EMPTY };
     Ok(vm.heap.new_obj(p, Kind::Intl(Box::new(d))).into())
 }
-/// Getter oddający funkcję związaną z obiektem, zawsze tę samą.
+/// An object that works on a text, without a constructor of its own.
+fn over_text(vm: &mut Vm, i: I, kind: IntlKind, text: Value) -> Value {
+    let p = vm.intr(i);
+    vm.heap.new_obj(p, Kind::Intl(Box::new(IntlData { kind, locale: String::new(), bound: text }))).into()
+}
+/// A getter that gives a function bound to the object, always the same one.
 fn bound(vm: &mut Vm, a: Args, len: u8, f: NativeFn) -> JsResult {
     let Some(d) = data(vm, a.this) else { return Err(vm.incompatible("Intl getter", a.this)) };
     if !d.bound.is_empty() {
@@ -1662,39 +1882,116 @@ fn bound(vm: &mut Vm, a: Args, len: u8, f: NativeFn) -> JsResult {
     }
     Ok(b)
 }
-fn numeric_arg(vm: &mut Vm, v: Value) -> JsResult {
-    let v = vm.to_primitive(v, crate::ops::Hint::Number)?;
-    if v.is_bigint() { Ok(v) } else { Ok(Value::num(vm.to_number(v)?)) }
+/// Older constructors called without `new` on an object that already inherits from them put the new one inside of it.
+fn make_or_wrap(vm: &mut Vm, a: Args, i: I, locale: String, kind: IntlKind) -> JsResult {
+    let new = make(vm, a, i, locale, kind)?;
+    let Some(o) = a.this.as_obj().filter(|_| !a.is_new()) else { return Ok(new) };
+    if !vm.ordinary_has_instance(a.callee.into(), a.this)? {
+        return Ok(new);
+    }
+    let k = fallback_symbol(vm);
+    vm.define_or_throw(o, k, &crate::props::Desc::data(new, 0))?;
+    Ok(a.this)
+}
+fn fallback_symbol(vm: &mut Vm) -> PropKey {
+    let r = vm.realm;
+    if vm.realms[r].intl_symbol.is_undefined() {
+        let text = vm.heap.str_from("IntlLegacyConstructedSymbol");
+        let s = vm.heap.new_symbol(Some(text), false, false);
+        vm.realms[r].intl_symbol = s;
+    }
+    PropKey(vm.realms[r].intl_symbol.as_sym().unwrap_or(0))
+}
+/// The object of the class `i` that `this` is or carries inside.
+fn unwrapped(vm: &mut Vm, this: Value, i: I) -> JsResult {
+    let Some(o) = this.as_obj().filter(|_| data(vm, this).is_none()) else { return Ok(this) };
+    let proto = vm.intr(i);
+    let mut p = vm.get_proto(o)?;
+    while let Some(q) = p.filter(|q| *q != proto) {
+        p = vm.get_proto(q)?;
+    }
+    if p.is_none() {
+        return Ok(this);
+    }
+    let k = fallback_symbol(vm);
+    vm.get(o, k)
 }
 fn number_parts(vm: &mut Vm, this: Value, v: Value) -> JsResult<Vec<Part>> {
-    let v = numeric_arg(vm, v)?;
+    let v = Amount::read(vm, v)?;
     match data(vm, this).map(|d| &d.kind) {
-        Some(IntlKind::Number(f)) => Ok(f.parts(vm, v)),
+        Some(IntlKind::Number(f)) => Ok(f.parts(&v)),
         _ => Err(vm.incompatible("Intl.NumberFormat method", this)),
     }
+}
+/// Both ends of a range, which have to be given.
+fn ends(vm: &mut Vm, a: Args) -> JsResult<(Value, Value)> {
+    let (x, y) = (a.at(vm, 0), a.at(vm, 1));
+    if x.is_undefined() || y.is_undefined() { Err(vm.type_error("Range start and end must be given")) } else { Ok((x, y)) }
+}
+fn amounts(vm: &mut Vm, a: Args) -> JsResult<(Amount, Amount)> {
+    let (x, y) = ends(vm, a)?;
+    let (x, y) = (Amount::read(vm, x)?, Amount::read(vm, y)?);
+    if x.nan || y.nan { Err(vm.range_error("Range start and end can't be NaN")) } else { Ok((x, y)) }
+}
+fn number_range(vm: &mut Vm, a: Args) -> JsResult<Vec<Tagged>> {
+    if !matches!(data(vm, a.this).map(|d| &d.kind), Some(IntlKind::Number(_))) {
+        return Err(vm.incompatible("Intl.NumberFormat method", a.this));
+    }
+    let (x, y) = amounts(vm, a)?;
+    let Some(IntlKind::Number(f)) = data(vm, a.this).map(|d| &d.kind) else { return Ok(Vec::new()) };
+    let (mut x, y) = (f.parts(&x), f.parts(&y));
+    if x == y {
+        x.insert(0, ("approximatelySign", "~".into()));
+        return Ok(between(x, Vec::new(), Vec::new(), Vec::new()));
+    }
+    let mut out = between(Vec::new(), x, y, Vec::new());
+    // Nothing but digits: the dash needs no spaces.
+    if out.iter().all(|p| matches!(p.0.0, "integer" | "group" | "decimal" | "fraction" | "literal")) {
+        out.iter_mut().filter(|p| p.1 == "shared").for_each(|p| p.0.1 = "–".into());
+    }
+    Ok(out)
 }
 fn date_arg(vm: &mut Vm, v: Value) -> JsResult<f64> {
     let t = if v.is_undefined() { super::date::now() } else { super::date::time_clip(vm.to_number(v)?) };
     if t.is_nan() { Err(vm.range_error("Invalid time value")) } else { Ok(t) }
 }
-fn date_parts(vm: &mut Vm, this: Value, v: Value) -> JsResult<Vec<Part>> {
-    if !matches!(data(vm, this).map(|d| &d.kind), Some(IntlKind::Date(_))) {
-        return Err(vm.incompatible("Intl.DateTimeFormat method", this));
+fn need_date(vm: &mut Vm, this: Value) -> JsResult<()> {
+    match data(vm, this).map(|d| &d.kind) {
+        Some(IntlKind::Date(_)) => Ok(()),
+        _ => Err(vm.incompatible("Intl.DateTimeFormat method", this)),
     }
+}
+fn date_parts(vm: &mut Vm, this: Value, v: Value) -> JsResult<Vec<Part>> {
+    need_date(vm, this)?;
     let t = date_arg(vm, v)?;
     match data(vm, this).map(|d| &d.kind) {
         Some(IntlKind::Date(f)) => Ok(f.parts(t)),
         _ => Ok(Vec::new()),
     }
 }
-fn range(a: Vec<Part>, b: Vec<Part>) -> Vec<Part> {
-    if a == b {
-        return a;
+fn date_range(vm: &mut Vm, a: Args) -> JsResult<Vec<Tagged>> {
+    need_date(vm, a.this)?;
+    let (x, y) = ends(vm, a)?;
+    let (x, y) = (vm.to_number(x)?, vm.to_number(y)?);
+    let (x, y) = (date_arg(vm, Value::num(x))?, date_arg(vm, Value::num(y))?);
+    match data(vm, a.this).map(|d| &d.kind) {
+        Some(IntlKind::Date(f)) => Ok(f.range(x, y)),
+        _ => Ok(Vec::new()),
     }
-    let mut out = a;
-    out.push(("literal", " – ".into()));
-    out.extend(b);
-    out
+}
+/// A range from its pieces: the common beginning, both ends and the common rest.
+fn between(before: Vec<Part>, a: Vec<Part>, b: Vec<Part>, after: Vec<Part>) -> Vec<Tagged> {
+    let dash = if a.is_empty() && b.is_empty() { None } else { Some(("literal", " – ".to_string())) };
+    let tag = |p: Vec<Part>, t: &'static str| p.into_iter().map(move |p| (p, t));
+    tag(before, "shared")
+        .chain(tag(a, "startRange"))
+        .chain(dash.map(|d| (d, "shared")))
+        .chain(tag(b, "endRange"))
+        .chain(tag(after, "shared"))
+        .collect()
+}
+fn plain_text(vm: &mut Vm, p: Vec<Tagged>) -> JsResult {
+    text(vm, p.into_iter().map(|p| p.0).collect())
 }
 fn text(vm: &mut Vm, p: Vec<Part>) -> JsResult {
     let s = joined(p);
@@ -1703,7 +2000,7 @@ fn text(vm: &mut Vm, p: Vec<Part>) -> JsResult {
 fn supported_locales(vm: &mut Vm, a: Args) -> JsResult {
     let list = requested(vm, a.at(vm, 0))?;
     let o = options(vm, a.at(vm, 1))?;
-    choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
+    matcher(vm, o)?;
     let out = list.iter().filter(|t| supported(t)).map(|t| vm.string(t.full())).collect();
     Ok(vm.new_array(out).into())
 }
@@ -1745,20 +2042,50 @@ fn relative_of(vm: &mut Vm, a: Args) -> JsResult<(Vec<Part>, usize)> {
         return Err(vm.range_error(&format!("Invalid unit argument for format() '{u}'")));
     };
     match data(vm, a.this).map(|d| &d.kind) {
-        Some(IntlKind::Relative { style, auto, fmt }) => Ok((relative(vm, fmt, v, i, *auto, *style), i)),
+        Some(IntlKind::Relative { style, auto, fmt }) => Ok((relative(fmt, v, i, *auto, *style), i)),
         _ => Ok((Vec::new(), i)),
     }
 }
-fn plural_of(vm: &mut Vm, a: Args, v: Value) -> JsResult<&'static str> {
-    let f = vm.to_number(v)?;
+fn plural_of(vm: &mut Vm, a: Args, v: &Amount) -> JsResult<&'static str> {
     match data(vm, a.this).map(|d| &d.kind) {
-        Some(IntlKind::Plural { ordinal, fmt }) => Ok(fmt.plural(f, *ordinal)),
+        Some(IntlKind::Plural { ordinal, fmt }) => Ok(fmt.plural(v, *ordinal)),
         _ => Err(vm.incompatible("Intl.PluralRules method", a.this)),
     }
 }
-fn resolved(vm: &mut Vm, a: Args) -> JsResult {
+/// The forms that a language has, in the order of CLDR.
+fn plural_categories(lang: &str, ordinal: bool) -> &'static str {
+    match (&lang[..2], ordinal) {
+        ("en", true) => "one two few other",
+        ("fr", true) => "one other",
+        ("it", true) => "many other",
+        (_, true) => "other",
+        ("pl", _) => "one few many other",
+        ("es" | "fr" | "it", _) => "one many other",
+        _ => "one other",
+    }
+}
+fn resolved(vm: &mut Vm, mut a: Args) -> JsResult {
+    for i in [I::NumberFormatProto, I::DateTimeFormatProto] {
+        a.this = unwrapped(vm, a.this, i)?;
+    }
     let Some(d) = data(vm, a.this) else { return Err(vm.incompatible("resolvedOptions", a.this)) };
     let loc = d.locale.clone();
+    if let IntlKind::Plural { ordinal, fmt } = &d.kind {
+        let names = plural_categories(fmt.lang.code, *ordinal);
+        let mut v = fmt.describe(loc);
+        v.insert(1, ("type", some(if *ordinal { "ordinal" } else { "cardinal" })));
+        if let Some(i) = v.iter().position(|x| x.0 == "notation") {
+            let (notation, compact) = (v.remove(i), v.remove(i));
+            v.splice(2..2, [notation, compact]);
+        }
+        let own = |n: &str| {
+            matches!(n, "locale" | "type" | "notation" | "compactDisplay" | "trailingZeroDisplay") || n.ends_with("Digits") || n.starts_with("rounding")
+        };
+        v.retain(|x| own(x.0));
+        let at = v.iter().position(|x| x.0 == "roundingIncrement").unwrap_or(v.len());
+        v.insert(at, ("pluralCategories", Some(format!("[{names}"))));
+        return Ok(described(vm, v));
+    }
     let list = match &d.kind {
         IntlKind::Number(f) => f.describe(loc),
         IntlKind::Date(f) => f.describe(loc),
@@ -1767,20 +2094,15 @@ fn resolved(vm: &mut Vm, a: Args) -> JsResult {
             ("usage", some(if c.search { "search" } else { "sort" })),
             ("sensitivity", some(SENSITIVITY[c.sensitivity as usize])),
             ("ignorePunctuation", Some(format!("#{}", c.ignore_punctuation))),
-            ("collation", some("default")),
+            ("collation", some(c.collation)),
             ("numeric", Some(format!("#{}", c.numeric))),
-            ("caseFirst", some(if c.upper_first { "upper" } else { "false" })),
+            ("caseFirst", some(CASE_FIRST[c.case_first as usize])),
         ],
-        IntlKind::Plural { ordinal, fmt } => {
-            let mut v = vec![("locale", Some(loc)), ("type", some(if *ordinal { "ordinal" } else { "cardinal" }))];
-            v.extend(fmt.describe(String::new()).into_iter().filter(|x| x.0.ends_with("Digits") || x.0.starts_with("rounding")));
-            v
-        }
-        IntlKind::Relative { style, auto, .. } => vec![
+        IntlKind::Relative { style, auto, fmt } => vec![
             ("locale", Some(loc)),
             ("style", some(WIDTHS[*style as usize])),
             ("numeric", some(if *auto { "auto" } else { "always" })),
-            ("numberingSystem", some("latn")),
+            ("numberingSystem", some(fmt.digits.0)),
         ],
         IntlKind::List { kind, style } => vec![
             ("locale", Some(loc)),
@@ -1790,7 +2112,7 @@ fn resolved(vm: &mut Vm, a: Args) -> JsResult {
         IntlKind::Segmenter(k) => {
             vec![("locale", Some(loc)), ("granularity", some(["grapheme", "word", "sentence"][*k as usize]))]
         }
-        IntlKind::Locale(_) => return Err(vm.incompatible("resolvedOptions", a.this)),
+        _ => return Err(vm.incompatible("resolvedOptions", a.this)),
     };
     Ok(described(vm, list))
 }
@@ -1819,12 +2141,16 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("supportedValuesOf", 1, |vm, a| {
                 let k = vm.to_text(a.at(vm, 0))?;
+                let zones;
                 let list: Vec<&str> = match k.as_str() {
-                    "calendar" => vec!["gregory"],
-                    "collation" => vec!["default"],
+                    "calendar" => CALENDARS.to_vec(),
+                    "collation" => vec!["phonebk"],
                     "currency" => vec!["CHF", "CZK", "EUR", "GBP", "JPY", "PLN", "UAH", "USD"],
-                    "numberingSystem" => vec!["latn"],
-                    "timeZone" => vec!["Europe/London", "Europe/Paris", "Europe/Warsaw", "UTC"],
+                    "numberingSystem" => locale::entries(Table::Digits).map(|d| d.0).collect(),
+                    "timeZone" => {
+                        zones = crate::tz::names(false);
+                        zones.iter().map(String::as_str).collect()
+                    }
                     "unit" => UNITS.split_ascii_whitespace().collect(),
                     _ => return Err(vm.range_error(&format!("Invalid key : {k}"))),
                 };
@@ -1834,9 +2160,9 @@ pub(crate) fn init(vm: &mut Vm) {
         ],
     );
     let p = class(vm, intl, "Collator", I::CollatorProto, 0, |vm, a| {
-        let t = resolve(vm, a.at(vm, 0))?;
-        let c = new_collator(vm, &t, a.at(vm, 1))?;
-        make(vm, a, I::CollatorProto, t.base(), IntlKind::Collator(c))
+        let mut t = resolve(vm, a.at(vm, 0), &["co", "kf", "kn"])?;
+        let c = new_collator(vm, &mut t, a.at(vm, 1))?;
+        make(vm, a, I::CollatorProto, t.full(), IntlKind::Collator(c))
     });
     vm.getters(p, &[("compare", |vm, a| {
         bound(vm, a, 2, |vm, a| {
@@ -1850,12 +2176,13 @@ pub(crate) fn init(vm: &mut Vm) {
     })]);
 
     let p = class(vm, intl, "NumberFormat", I::NumberFormatProto, 0, |vm, a| {
-        let t = resolve(vm, a.at(vm, 0))?;
+        let mut t = resolve(vm, a.at(vm, 0), &["nu"])?;
         let o = options(vm, a.at(vm, 1))?;
-        let f = NumberFormat::new(vm, lang(&t.base()), o)?;
-        make(vm, a, I::NumberFormatProto, t.base(), IntlKind::Number(Box::new(f)))
+        let f = NumberFormat::new(vm, &mut t, o)?;
+        make_or_wrap(vm, a, I::NumberFormatProto, t.full(), IntlKind::Number(Box::new(f)))
     });
-    vm.getters(p, &[("format", |vm, a| {
+    vm.getters(p, &[("format", |vm, mut a| {
+        a.this = unwrapped(vm, a.this, I::NumberFormatProto)?;
         bound(vm, a, 1, |vm, a| {
             let this = vm.captured(a.callee, 0);
             let p = number_parts(vm, this, a.at(vm, 0))?;
@@ -1867,26 +2194,27 @@ pub(crate) fn init(vm: &mut Vm) {
         &[
             ("formatToParts", 1, |vm, a| {
                 let p = number_parts(vm, a.this, a.at(vm, 0))?;
-                Ok(to_parts(vm, p, None))
+                Ok(to_parts(vm, p))
             }),
             ("formatRange", 2, |vm, a| {
-                let (x, y) = (number_parts(vm, a.this, a.at(vm, 0))?, number_parts(vm, a.this, a.at(vm, 1))?);
-                text(vm, range(x, y))
+                let p = number_range(vm, a)?;
+                plain_text(vm, p)
             }),
             ("formatRangeToParts", 2, |vm, a| {
-                let (x, y) = (number_parts(vm, a.this, a.at(vm, 0))?, number_parts(vm, a.this, a.at(vm, 1))?);
-                Ok(to_parts(vm, range(x, y), None))
+                let p = number_range(vm, a)?;
+                Ok(tagged_parts(vm, "source", p))
             }),
         ],
     );
 
     let p = class(vm, intl, "DateTimeFormat", I::DateTimeFormatProto, 0, |vm, a| {
-        let t = resolve(vm, a.at(vm, 0))?;
+        let mut t = resolve(vm, a.at(vm, 0), &["ca", "hc", "nu"])?;
         let o = options(vm, a.at(vm, 1))?;
-        let f = DateFormat::new(vm, &t, o, Need::Any, Need::Date)?;
-        make(vm, a, I::DateTimeFormatProto, t.base(), IntlKind::Date(Box::new(f)))
+        let f = DateFormat::new(vm, &mut t, o, Need::Any, Need::Date)?;
+        make_or_wrap(vm, a, I::DateTimeFormatProto, t.full(), IntlKind::Date(Box::new(f)))
     });
-    vm.getters(p, &[("format", |vm, a| {
+    vm.getters(p, &[("format", |vm, mut a| {
+        a.this = unwrapped(vm, a.this, I::DateTimeFormatProto)?;
         bound(vm, a, 1, |vm, a| {
             let this = vm.captured(a.callee, 0);
             let p = date_parts(vm, this, a.at(vm, 0))?;
@@ -1898,39 +2226,44 @@ pub(crate) fn init(vm: &mut Vm) {
         &[
             ("formatToParts", 1, |vm, a| {
                 let p = date_parts(vm, a.this, a.at(vm, 0))?;
-                Ok(to_parts(vm, p, None))
+                Ok(to_parts(vm, p))
             }),
             ("formatRange", 2, |vm, a| {
-                let (x, y) = (date_parts(vm, a.this, a.at(vm, 0))?, date_parts(vm, a.this, a.at(vm, 1))?);
-                text(vm, range(x, y))
+                let p = date_range(vm, a)?;
+                plain_text(vm, p)
             }),
             ("formatRangeToParts", 2, |vm, a| {
-                let (x, y) = (date_parts(vm, a.this, a.at(vm, 0))?, date_parts(vm, a.this, a.at(vm, 1))?);
-                Ok(to_parts(vm, range(x, y), None))
+                let p = date_range(vm, a)?;
+                Ok(tagged_parts(vm, "source", p))
             }),
         ],
     );
 
     let p = class(vm, intl, "PluralRules", I::PluralRulesProto, 0, |vm, a| {
         vm.need_new(&a, "Intl.PluralRules")?;
-        let t = resolve(vm, a.at(vm, 0))?;
+        let t = resolve(vm, a.at(vm, 0), &[])?;
         let o = options(vm, a.at(vm, 1))?;
-        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
+        matcher(vm, o)?;
         let ordinal = choice(vm, o, "type", &["cardinal", "ordinal"])? == Some(1);
-        let mut f = NumberFormat::plain(lang(&t.base()), 0, 3);
-        f.digits(vm, o, 0, 3)?;
+        let mut f = NumberFormat::plain(&t);
+        f.notation = choice(vm, o, "notation", &NOTATIONS)?.unwrap_or(0);
+        f.long = choice(vm, o, "compactDisplay", &["short", "long"])? == Some(1);
+        f.rounding(vm, o, 0, if f.notation == 3 { 0 } else { 3 })?;
         make(vm, a, I::PluralRulesProto, t.base(), IntlKind::Plural { ordinal, fmt: Box::new(f) })
     });
     vm.methods(
         p,
         &[
             ("select", 1, |vm, a| {
-                let s = plural_of(vm, a, a.at(vm, 0))?;
+                plural_of(vm, a, &Amount::new(0.0))?;
+                let v = Amount::read(vm, a.at(vm, 0))?;
+                let s = plural_of(vm, a, &v)?;
                 Ok(vm.string(s))
             }),
             ("selectRange", 2, |vm, a| {
-                plural_of(vm, a, a.at(vm, 0))?;
-                let s = plural_of(vm, a, a.at(vm, 1))?;
+                plural_of(vm, a, &Amount::new(0.0))?;
+                let (_, y) = amounts(vm, a)?;
+                let s = plural_of(vm, a, &y)?;
                 Ok(vm.string(s))
             }),
         ],
@@ -1938,13 +2271,14 @@ pub(crate) fn init(vm: &mut Vm) {
 
     let p = class(vm, intl, "RelativeTimeFormat", I::RelativeTimeFormatProto, 0, |vm, a| {
         vm.need_new(&a, "Intl.RelativeTimeFormat")?;
-        let t = resolve(vm, a.at(vm, 0))?;
+        let mut t = resolve(vm, a.at(vm, 0), &["nu"])?;
         let o = options(vm, a.at(vm, 1))?;
-        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
+        matcher(vm, o)?;
+        let digits = digits_opt(vm, o, &mut t)?;
         let style = choice(vm, o, "style", &WIDTHS)?.unwrap_or(2);
         let auto = choice(vm, o, "numeric", &["always", "auto"])? == Some(1);
-        let fmt = Box::new(NumberFormat::plain(lang(&t.base()), 0, 3));
-        make(vm, a, I::RelativeTimeFormatProto, t.base(), IntlKind::Relative { style, auto, fmt })
+        let fmt = Box::new(NumberFormat { digits, ..NumberFormat::plain(&t) });
+        make(vm, a, I::RelativeTimeFormatProto, t.full(), IntlKind::Relative { style, auto, fmt })
     });
     vm.methods(
         p,
@@ -1955,16 +2289,18 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("formatToParts", 2, |vm, a| {
                 let (p, u) = relative_of(vm, a)?;
-                Ok(to_parts(vm, p, Some(REL_UNITS[u])))
+                let of = |p: Part| (REL_UNITS[u], p);
+                let p = p.into_iter().map(of).map(|(u, p)| if p.0 == "literal" { (p, "") } else { (p, u) }).collect();
+                Ok(tagged_parts(vm, "unit", p))
             }),
         ],
     );
 
     let p = class(vm, intl, "ListFormat", I::ListFormatProto, 0, |vm, a| {
         vm.need_new(&a, "Intl.ListFormat")?;
-        let t = resolve(vm, a.at(vm, 0))?;
-        let o = options(vm, a.at(vm, 1))?;
-        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
+        let t = resolve(vm, a.at(vm, 0), &[])?;
+        let o = strict_options(vm, a.at(vm, 1))?;
+        matcher(vm, o)?;
         let kind = choice(vm, o, "type", &["conjunction", "disjunction", "unit"])?.unwrap_or(0);
         let style = choice(vm, o, "style", &WIDTHS)?.unwrap_or(2);
         make(vm, a, I::ListFormatProto, t.base(), IntlKind::List { kind, style })
@@ -1978,16 +2314,16 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("formatToParts", 1, |vm, a| {
                 let p = list_of(vm, a)?;
-                Ok(to_parts(vm, p, None))
+                Ok(to_parts(vm, p))
             }),
         ],
     );
 
     let p = class(vm, intl, "Segmenter", I::SegmenterProto, 0, |vm, a| {
         vm.need_new(&a, "Intl.Segmenter")?;
-        let t = resolve(vm, a.at(vm, 0))?;
-        let o = options(vm, a.at(vm, 1))?;
-        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
+        let t = resolve(vm, a.at(vm, 0), &[])?;
+        let o = strict_options(vm, a.at(vm, 1))?;
+        matcher(vm, o)?;
         let k = choice(vm, o, "granularity", &["grapheme", "word", "sentence"])?.unwrap_or(0);
         make(vm, a, I::SegmenterProto, t.base(), IntlKind::Segmenter(k))
     });
@@ -1995,51 +2331,58 @@ pub(crate) fn init(vm: &mut Vm) {
         let Some(IntlData { kind: IntlKind::Segmenter(k), .. }) = data(vm, a.this) else {
             return Err(vm.incompatible("Intl.Segmenter.prototype.segment", a.this));
         };
-        let k = *k;
+        let kind = IntlKind::Segments(*k);
         let s = vm.to_str(a.at(vm, 0))?;
-        let o = vm.new_object();
-        let list = vec![s.into(), Value::int(k as i32)];
-        let containing: Value = vm.native_with(|vm, a| {
-            let (input, k) = (vm.captured(a.callee, 0), vm.captured(a.callee, 1).as_int().unwrap_or(0) as u8);
-            let n = vm.to_integer(a.at(vm, 0))?;
-            let s = vm.to_js(input)?;
-            if n < 0.0 || n >= s.len() as f64 {
-                return Ok(Value::UNDEFINED);
-            }
-            let mut i = 0;
-            loop {
-                let end = segment_end(s.view(), i, k);
-                if end > n as usize {
-                    return Ok(segment_data(vm, input, &s, i, k).0);
-                }
-                i = end;
-                vm.tick()?;
-            }
-        }, atoms::empty, 1, list.clone()).into();
-        let key = vm.key("containing");
-        vm.heap.add_prop(o, key, containing, WC);
-        // Iterator jako zwykły obiekt z `next` i pozycją w przechwyconych wartościach.
-        let iter: Value = vm.native_with(|vm, a| {
-            let list = vec![vm.captured(a.callee, 0), vm.captured(a.callee, 1), Value::ZERO];
-            let next: Value = vm.native_with(|vm, a| {
-                let input = vm.captured(a.callee, 0);
-                let k = vm.captured(a.callee, 1).as_int().unwrap_or(0) as u8;
-                let i = vm.captured(a.callee, 2).as_int().unwrap_or(0) as usize;
+        Ok(over_text(vm, I::SegmentsProto, kind, s.into()))
+    }));
+    let p = vm.proto(I::SegmentsProto, I::ObjectProto);
+    vm.methods(
+        p,
+        &[
+            ("containing", 1, |vm, a| {
+                let Some(&IntlData { kind: IntlKind::Segments(k), bound: input, .. }) = data(vm, a.this) else {
+                    return Err(vm.incompatible("%SegmentsPrototype%.containing", a.this));
+                };
+                let n = vm.to_integer(a.at(vm, 0))?;
                 let s = vm.to_js(input)?;
-                if i >= s.len() {
-                    return Ok(vm.iter_result(Value::UNDEFINED, true));
+                if n < 0.0 || n >= s.len() as f64 {
+                    return Ok(Value::UNDEFINED);
                 }
-                let (v, end) = segment_data(vm, input, &s, i, k);
-                vm.set_captured(a.callee, 2, Value::int(end as i32));
-                Ok(vm.iter_result(v, false))
-            }, atoms::next, 0, list).into();
-            let p = vm.intr(I::IteratorProto);
-            let it = vm.heap.new_obj(p, Kind::Ordinary);
-            vm.heap.add_prop(it, atoms::next, next, WC);
-            Ok(it.into())
-        }, atoms::empty, 0, list).into();
-        vm.heap.add_prop(o, atoms::sym_iterator, iter, WC);
-        Ok(o.into())
+                let mut i = 0;
+                loop {
+                    let end = segment_end(s.view(), i, k);
+                    if end > n as usize {
+                        return Ok(segment_data(vm, input, &s, i, k).0);
+                    }
+                    i = end;
+                    vm.tick()?;
+                }
+            }),
+            ("@@iterator", 0, |vm, a| {
+                let Some(&IntlData { kind: IntlKind::Segments(k), bound: input, .. }) = data(vm, a.this) else {
+                    return Err(vm.incompatible("%SegmentsPrototype%[Symbol.iterator]", a.this));
+                };
+                Ok(over_text(vm, I::SegmentIteratorProto, IntlKind::SegmentIterator(k, 0), input))
+            }),
+        ],
+    );
+    let p = vm.proto(I::SegmentIteratorProto, I::IteratorProto);
+    vm.tag(p, "Segmenter String Iterator");
+    vm.method(p, &("next", 0, |vm, a| {
+        let Some(&IntlData { kind: IntlKind::SegmentIterator(k, i), bound: input, .. }) = data(vm, a.this) else {
+            return Err(vm.incompatible("%SegmentIteratorPrototype%.next", a.this));
+        };
+        let s = vm.to_js(input)?;
+        if i >= s.len() {
+            return Ok(vm.iter_result(Value::UNDEFINED, true));
+        }
+        let (v, end) = segment_data(vm, input, &s, i, k);
+        if let Some(o) = a.this.as_obj()
+            && let Kind::Intl(d) = &mut vm.heap.objs[o.0].kind
+        {
+            d.kind = IntlKind::SegmentIterator(k, end);
+        }
+        Ok(vm.iter_result(v, false))
     }));
 
     let p = class(vm, intl, "Locale", I::LocaleProto, 1, |vm, a| {
@@ -2048,36 +2391,41 @@ pub(crate) fn init(vm: &mut Vm) {
         if !v.is_string() && !v.is_object() {
             return Err(vm.type_error("First argument to Intl.Locale constructor can't be empty or missing"));
         }
-        let mut t = match locale_of(vm, v) {
-            Some(t) => t,
-            None => {
-                let s = vm.to_text(v)?;
-                match Tag::parse(&s) {
-                    Some(t) => t,
-                    None => return Err(vm.range_error("Incorrect locale information provided")),
-                }
-            }
-        };
+        let mut t = read_tag(vm, v)?;
         let o = options(vm, a.at(vm, 1))?;
-        choice(vm, o, "localeMatcher", &["lookup", "best fit"])?;
-        for (name, slot) in [("language", &mut t.lang), ("script", &mut t.script), ("region", &mut t.region)] {
-            if let Some(s) = text_opt(vm, o, name)? {
-                *slot = s;
+        let bad = |vm: &mut Vm, name: &str| vm.range_error(&format!("Incorrect locale information provided: {name}"));
+        let parts: [(&str, fn(&str) -> bool); 3] =
+            [("language", locale::is_language), ("script", locale::is_script), ("region", locale::is_region)];
+        for (i, (name, ok)) in parts.into_iter().enumerate() {
+            match text_opt(vm, o, name)? {
+                Some(s) if !ok(&s) => return Err(bad(vm, name)),
+                Some(s) => match i {
+                    0 => t.lang = s.to_ascii_lowercase(),
+                    1 => t.script = locale::title(&s),
+                    _ => t.region = s.to_ascii_uppercase(),
+                },
+                None => {}
             }
         }
-        for (name, key) in [("calendar", "ca"), ("collation", "co"), ("hourCycle", "hc"), ("caseFirst", "kf"), ("numeric", "kn"), ("numberingSystem", "nu")] {
-            if let Some(s) = text_opt(vm, o, name)? {
-                t.keys.retain(|k| k.0 != key);
-                t.keys.push((key.into(), s));
+        if let Some(s) = text_opt(vm, o, "variants")? {
+            t.variants = locale::variants(&s).ok_or_else(|| bad(vm, "variants"))?;
+        }
+        t.replace_old();
+        let mut keys = [("ca", None), ("co", None), ("hc", None), ("kf", None), ("kn", None), ("nu", None)];
+        keys[0].1 = type_opt(vm, o, "calendar")?;
+        keys[1].1 = type_opt(vm, o, "collation")?;
+        keys[2].1 = choice(vm, o, "hourCycle", &CYCLES)?.map(|i| CYCLES[i as usize].into());
+        keys[3].1 = choice(vm, o, "caseFirst", &CASE_FIRST)?.map(|i| CASE_FIRST[i as usize].into());
+        keys[4].1 = bool_opt(vm, o, "numeric")?.map(|b| b.to_string());
+        keys[5].1 = type_opt(vm, o, "numberingSystem")?;
+        for (k, v) in keys {
+            if let Some(v) = v {
+                t.set_key(k, &v);
             }
         }
-        // Ponowny odczyt sprawdza i porządkuje wartości z opcji.
-        match Tag::parse(&t.full()) {
-            Some(t) => make(vm, a, I::LocaleProto, t.full(), IntlKind::Locale(t)),
-            None => Err(vm.range_error("Incorrect locale information provided")),
-        }
+        make(vm, a, I::LocaleProto, t.full(), IntlKind::Locale(t))
     });
-    /// Nowy `Locale` po zmianie języka, pisma albo regionu.
+    /// A new `Locale` with the language, script or region changed.
     fn other(vm: &mut Vm, a: Args, f: fn(&mut Tag)) -> JsResult {
         let Some(mut t) = locale_of(vm, a.this) else { return Err(vm.incompatible("Intl.Locale method", a.this)) };
         f(&mut t);
@@ -2085,9 +2433,12 @@ pub(crate) fn init(vm: &mut Vm) {
         let full = t.full();
         Ok(vm.heap.new_obj(proto, Kind::Intl(Box::new(IntlData { kind: IntlKind::Locale(t), locale: full, bound: Value::EMPTY }))).into())
     }
+    fn given(s: &str) -> Option<String> {
+        (!s.is_empty()).then(|| s.into())
+    }
     fn field(vm: &mut Vm, a: Args, f: fn(&Tag) -> Option<String>) -> JsResult {
         match locale_of(vm, a.this) {
-            Some(t) => Ok(f(&t).filter(|s| !s.is_empty()).map_or(Value::UNDEFINED, |s| vm.string(s))),
+            Some(t) => Ok(f(&t).map_or(Value::UNDEFINED, |s| vm.string(s))),
             None => Err(vm.incompatible("Intl.Locale getter", a.this)),
         }
     }
@@ -2096,8 +2447,9 @@ pub(crate) fn init(vm: &mut Vm) {
         &[
             ("baseName", |vm, a| field(vm, a, |t| Some(t.base()))),
             ("language", |vm, a| field(vm, a, |t| Some(t.lang.clone()))),
-            ("script", |vm, a| field(vm, a, |t| Some(t.script.clone()))),
-            ("region", |vm, a| field(vm, a, |t| Some(t.region.clone()))),
+            ("script", |vm, a| field(vm, a, |t| given(&t.script))),
+            ("region", |vm, a| field(vm, a, |t| given(&t.region))),
+            ("variants", |vm, a| field(vm, a, |t| given(&t.variants.join("-")))),
             ("calendar", |vm, a| field(vm, a, |t| t.key("ca").map(String::from))),
             ("collation", |vm, a| field(vm, a, |t| t.key("co").map(String::from))),
             ("hourCycle", |vm, a| field(vm, a, |t| t.key("hc").map(String::from))),
@@ -2110,21 +2462,6 @@ pub(crate) fn init(vm: &mut Vm) {
         ],
     );
     vm.method(p, &("toString", 0, |vm, a| field(vm, a, |t| Some(t.full()))));
-    vm.method(p, &("maximize", 0, |vm, a| other(vm, a, |t| {
-        let (script, region) = likely(&t.lang);
-        for (slot, v) in [(&mut t.script, script), (&mut t.region, region)] {
-            if slot.is_empty() {
-                *slot = v.into();
-            }
-        }
-    })));
-    vm.method(p, &("minimize", 0, |vm, a| other(vm, a, |t| {
-        let (script, region) = likely(&t.lang);
-        if t.script == script {
-            t.script.clear();
-        }
-        if t.region == region {
-            t.region.clear();
-        }
-    })));
+    vm.method(p, &("maximize", 0, |vm, a| other(vm, a, Tag::maximize)));
+    vm.method(p, &("minimize", 0, |vm, a| other(vm, a, Tag::minimize)));
 }

@@ -127,6 +127,8 @@ pub(crate) struct Realm {
     pub regexp_shape: u32,
     pub regexp_slots: Vec<Value>,
     pub last_match: LastMatch,
+    /// Under this key old `Intl` constructors put the real object; created at the first need.
+    pub intl_symbol: Value,
     /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
     pub data: Option<Rc<dyn std::any::Any>>,
     pub host: Option<Rc<dyn crate::object::Embedder>>,
@@ -158,6 +160,7 @@ impl Realm {
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
             last_match: LastMatch::default(),
+            intl_symbol: Value::UNDEFINED,
             data: None,
             host: None,
             pinned: false,
@@ -172,6 +175,7 @@ impl Realm {
         self.lex.keys().for_each(|&k| m.key(k));
         self.lex_vals.iter().for_each(|v| m.value(v.value));
         m.values(&self.regexp_slots);
+        m.value(self.intl_symbol);
         for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
             m.shape(s, h);
         }
@@ -1278,6 +1282,8 @@ impl Vm {
                         let mut v = r!(src);
                         if self.cur.flags & F_CTOR != 0 && !v.is_object() {
                             if code.derived {
+                                // The error belongs to the realm of the caller.
+                                self.realm = self.frames.last().map_or(self.realm, |f| f.realm as usize);
                                 return Err(self.type_error("Derived constructors may only return object or undefined"));
                             }
                             v = self.stack[base - 1];

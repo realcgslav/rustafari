@@ -403,18 +403,52 @@ pub(crate) fn upper(s: &JsStr) -> JsStr {
     }
     by_chars(s.view(), str::to_uppercase)
 }
+/// Case in the languages that `SpecialCasing.txt` singles out: Turkish and Azeri have `i` with and without a dot,
+/// Lithuanian keeps the dot under other marks.
+fn special_case(t: &str, lang: &str, up: bool) -> String {
+    const DOT: char = '\u{307}';
+    let class = |c: char| crate::unicode::combining_class(c as u32);
+    let soft = |c: char| match c as u32 {
+        0x69 | 0x6A | 0x12F | 0x249 | 0x268 | 0x29D | 0x2B2 | 0x3F3 | 0x456 | 0x458 | 0x1D62 | 0x1D96 | 0x1DA4 | 0x1DA8
+        | 0x1E2D | 0x1ECB | 0x2071 | 0x2148 | 0x2149 | 0x2C7C => true,
+        // Mathematical alphabets of 52 letters.
+        c => (0x1D422..0x1D694).contains(&c) && (c - 0x1D422) % 52 < 2,
+    };
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    // The letter that marks which don't stand above it belong to.
+    let mut letter = ' ';
+    for (i, &c) in chars.iter().enumerate() {
+        // The first of the following marks that stands above or is no mark.
+        let next = chars[i + 1..].iter().copied().find(|&c| matches!(class(c), 0 | 230)).unwrap_or(' ');
+        let changed = match (lang, up, c) {
+            ("lt", true, DOT) if soft(letter) => "",
+            ("lt", false, 'I') if class(next) != 0 => "i\u{307}",
+            ("lt", false, 'J') if class(next) != 0 => "j\u{307}",
+            ("lt", false, '\u{12E}') if class(next) != 0 => "\u{12F}\u{307}",
+            ("lt", false, 'Ì') => "i\u{307}\u{300}",
+            ("lt", false, 'Í') => "i\u{307}\u{301}",
+            ("lt", false, 'Ĩ') => "i\u{307}\u{303}",
+            ("lt", ..) => "\0",
+            (_, true, 'i') => "İ",
+            (_, false, 'İ') => "i",
+            (_, false, 'I') => if next == DOT { "i" } else { "ı" },
+            (_, false, DOT) if letter == 'I' => "",
+            _ => "\0",
+        };
+        // Everything else goes through the usual conversion in one piece, for the Greek final sigma.
+        if changed == "\0" { out.push(c) } else { out.push_str(changed) }
+        if matches!(class(c), 0 | 230) {
+            letter = c;
+        }
+    }
+    if up { out.to_uppercase() } else { out.to_lowercase() }
+}
 fn locale_case(vm: &mut Vm, a: Args, up: bool) -> JsResult {
     let s = this(vm, a, if up { "toLocaleUpperCase" } else { "toLocaleLowerCase" })?;
     let lang = intl::requested_language(vm, a.at(vm, 0))?;
-    // Turecki i azerski rozróżniają i z kropką i bez.
-    if matches!(lang.as_str(), "tr" | "az") {
-        let r = by_chars(s.view(), |t| {
-            if up {
-                t.replace('i', "\u{130}").to_uppercase()
-            } else {
-                t.replace("I\u{307}", "i").replace('\u{130}', "i").replace('I', "\u{131}").to_lowercase()
-            }
-        });
+    if matches!(lang.as_str(), "tr" | "az" | "lt") {
+        let r = by_chars(s.view(), |t| special_case(t, &lang, up));
         return Ok(vm.string(r));
     }
     Ok(vm.string(if up { upper(&s) } else { lower(&s) }))

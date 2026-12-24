@@ -197,6 +197,11 @@ fn compose_pair(n: &Norm, a: u32, b: u32) -> Option<u32> {
     n.comp.get(&(a, b)).copied()
 }
 
+/// Canonical combining class: 0 for anything but a mark, 230 for the ones above a letter.
+pub fn combining_class(c: u32) -> u8 {
+    norm().ccc.get(&c).copied().unwrap_or(0)
+}
+
 /// Normalizacja NFC/NFD/NFKC/NFKD.
 pub fn normalize(s: View, compose: bool, compat: bool) -> Vec<u16> {
     let n = norm();
