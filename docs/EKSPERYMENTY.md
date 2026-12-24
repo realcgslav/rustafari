@@ -443,6 +443,113 @@ Pomiar: `crates/js/benches/mikro.js`, ten sam rdzeń, na zmianę, najlepszy z 15
 - **Przy okazji:** `:has(> li > details)` sprawdzało tylko dzieci elementu, a szukany element leży tam głębiej. Psuło to cały pasek boczny MDN.
 - **Błąd pomiaru:** `tools/geometria.py` podawało stronę spod lokalnego adresu, więc obie przeglądarki słusznie odrzucały fonty bez zgody CORS i rysowały zapasowe, każda inne. Teraz lokalny serwer pośredniczy w pobieraniu plików i strona widzi je pod własnym adresem.
 
+## 50. Skrypty na tym samym wątku co układ (2026-12-24)
+
+- **Pytanie:** czy skrypt strony ma działać na osobnym wątku i pytać silnik o układ komunikatami.
+- **Pomiar:** `getAttribute`, `offsetWidth` i `getComputedStyle` kosztują w miejscu 1,7–2,1 µs razem z wywołaniem z JavaScriptu. Samo wysłanie komunikatu do drugiego wątku i odebranie odpowiedzi trwa 4,4 µs. Zapis stylu z odczytem układu to 31 µs, z odczytem stylu 15 µs.
+- **Decyzja:** ten sam wątek. Zadanie ma limit 5 s i 512 MB sterty, a po trzech przerwaniach skrypty strony są wyłączane.
+- **Koszt:** długie zadanie zatrzymuje okno, w najgorszym razie na 5 s. Osobny wątek dla całej karty (skrypt razem z układem) nadal jest możliwy, bo nie dzieliłby tych dwóch rzeczy.
+
+## 51. Ile kosztują skrypty na stronie
+
+Mediany czasu procesora i największej pamięci procesu przy `--shot`, wersje na przemian, maszyna obciążona innymi zadaniami (10–16). „Przed” nie uruchamia skryptów wcale, więc różnica na stronach z sieci to praca, której wcześniej nie było.
+
+| Strona | CPU przed | CPU po | RAM przed | RAM po |
+|---|---:|---:|---:|---:|
+| pusta | 9 ms | 9 ms | 16 MB | 17 MB |
+| 2500 bloków bez skryptu | 88 ms | 91 ms | 49 MB | 50 MB |
+| pusta z jednym skryptem | 13 ms | 14 ms | 16 MB | 20 MB |
+| 2500 bloków z jednym skryptem | 108 ms | 109 ms | 48 MB | 54 MB |
+| news.ycombinator.com | 51 ms | 46 ms | 21 MB | 25 MB |
+| pl.wikipedia.org | 374 ms | 1478 ms | 39 MB | 53 MB |
+| developer.mozilla.org | 80 ms | 207 ms | 24 MB | 40 MB |
+| react.dev | 950 ms | 1897 ms | 63 MB | 87 MB |
+| duckduckgo.com | 59 ms | 1055 ms | 20 MB | 69 MB |
+| github.com | 2228 ms | 11482 ms | 253 MB | 340 MB |
+| bbc.com | 3042 ms | 7527 ms | 248 MB | 285 MB |
+
+- Strona bez skryptów nie tworzy maszyny JavaScript. Dodatkowy 1 MB to większy plik programu (20,3 zamiast 15,3 MB).
+- DuckDuckGo bez skryptów oddawało uproszczoną wersję strony, więc tam porównujemy dwie różne strony.
+- **Pozostaje:** GitHub. Większość czasu to pełny układ strony wymuszany przez odczyty z biblioteki, a w nim kopiowanie map własnych właściwości CSS w każdym stylu.
+
+## 52. Dokładne unieważnianie `:has()`
+
+- **Problem:** jedno `:has()` w arkuszu kazało układać całą stronę po każdej zmianie drzewa. Na GitHubie 32 z 35 przeliczeń było pełnych.
+- **Pomysł:** pamiętać wynik każdego `:has()` na przodkach zmienionych miejsc i przeliczać style tylko tam, gdzie wynik się odwrócił. Zagnieżdżone reguły CSS rozkładają się na osobne człony, więc działa to także dla nich. Nie działa tylko dla `:host(:has())`; wtedy strona układa się cała jak dawniej.
+- **Test:** losowe zmiany drzewa, po których układ częściowy musi być co do piksela taki sam jak policzony od zera. Pierwsza wersja testu nie wykrywała celowo wstawionego błędu, bo pudełka bez stałego rozmiaru i tak przeliczały się aż do korzenia. Poprawiona go wykrywa.
+- **Wynik:** negatywny dla całkowitego czasu GitHuba: 8,9–14,8 s przed i 5,2–14,4 s po, a wahania obciążenia są większe niż różnica. Zostaje, bo usuwa przyczynę, ale o czasie decydują tam inne wymuszenia pełnego układu.
+- **Przy okazji:** `getComputedStyle` po zmianie drzewa liczy samą kaskadę od korzenia do elementu. Układ rusza tylko dla właściwości, które naprawdę od niego zależą.
+
+## 53. Trzy ukryte koszty, które pokazał Speedometer
+
+- `document.cokolwiek` przeglądało całe drzewo w poszukiwaniu elementu o tej nazwie. Teraz pyta wspólny indeks `id` i `name`.
+- Zwalnianie usuniętych węzłów wyjmowało numery z początku listy, więc kosztowało kwadratowo.
+- `focus()` wymuszał układ tylko po to, żeby sprawdzić, czy element ma pudełko. Teraz ufa ostatniemu układowi. **Kompromis:** element ukryty w tym samym zadaniu może jeszcze dostać fokus.
+- Wszystkie trzy razem, pojedyncze przebiegi: Redux 1219 → 663 ms, Redux-Complex 2834 → 919 ms, jQuery 2609 → 1570 ms.
+
+## 54. Krótkie zadania nie oddawały pamięci
+
+- **Objaw:** Speedometer kończył się brakiem pamięci przy limicie 12 GB. Bezczynna strona odpytywana w kółko rosła o ok. 270 MB na sekundę.
+- **Przyczyna:** odśmiecanie rusza w punktach bezpiecznych, czyli przy pętlach i wywołaniach. Zadanie bez nich nigdy na taki punkt nie trafiało, a limit 512 MB sprawdzany jest w tym samym miejscu.
+- **Poprawka:** sprawdzenie po każdym zadaniu. Ta sama strona stoi na 72 MB. Cztery zestawy Speedometera na przemian ze zmianą i bez niej nie pokazały różnicy.
+
+## 55. Zgodność z WPT i Speedometer 3.1
+
+Przykład `testharness` uruchamia testy z prawdziwym `testharness.js`, rewizja 38815ba227.
+
+| Katalog | Pliki dokończone | Podtesty | Zaliczone |
+|---|---:|---:|---:|
+| dom | 605 z 701 | 47126 z 49358 | 95,5% |
+| html/dom | 215 z 227 | 62010 z 62684 | 98,9% |
+| css/selectors | 247 z 301 | 4454 z 5011 | 88,9% |
+| domparsing | 68 z 98 | 316 z 2764 | 11,4% |
+
+- Procent dotyczy podtestów, które się zgłosiły. Plik przerwany w połowie zaniża ich liczbę, więc obok trzeba czytać liczbę dokończonych plików.
+- `domparsing` to głównie nowe API: strumieniowe wstawianie HTML i Sanitizer. Tych nie mamy.
+- Najwięcej brakuje przez `iframe`, XPath, samotne surogaty (DOM trzyma UTF-8) i sterowanie myszą z testdriver.
+- Testy układu: 6689 zaliczonych, przed zmianami 6688 w tych samych katalogach. Żaden zaliczony test nie przestał przechodzić.
+
+Speedometer 3.1 z lokalnej kopii, bez `iframe`: każdy zestaw jest osobną stroną, a kroki i pomiar pochodzą z niezmienionego `benchmark-runner.mjs`. **To nie jest oficjalny wynik i nie wolno go porównywać z Chrome.**
+
+| Zestaw | Przebieg 1 | Przebieg 2 |
+|---|---:|---:|
+| TodoMVC-JavaScript-ES5 | 142 ms | 195 ms |
+| TodoMVC-JavaScript-ES5-Complex-DOM | 503 ms | 872 ms |
+| TodoMVC-JavaScript-ES6-Webpack | 147 ms | 191 ms |
+| TodoMVC-JavaScript-ES6-Webpack-Complex-DOM | 475 ms | 903 ms |
+| TodoMVC-WebComponents | 78 ms | 150 ms |
+| TodoMVC-WebComponents-Complex-DOM | 350 ms | 732 ms |
+| TodoMVC-React | 349 ms | 588 ms |
+| TodoMVC-React-Complex-DOM | 544 ms | 1335 ms |
+| TodoMVC-React-Redux | 405 ms | 799 ms |
+| TodoMVC-React-Redux-Complex-DOM | 493 ms | 1449 ms |
+| TodoMVC-Backbone | 129 ms | 260 ms |
+| TodoMVC-Backbone-Complex-DOM | 565 ms | 967 ms |
+| TodoMVC-Angular | 341 ms | 512 ms |
+| TodoMVC-Angular-Complex-DOM | 586 ms | 1331 ms |
+| TodoMVC-Vue | 113 ms | 261 ms |
+| TodoMVC-Vue-Complex-DOM | 526 ms | 593 ms |
+| TodoMVC-jQuery | 1162 ms | 1433 ms |
+| TodoMVC-jQuery-Complex-DOM | 2107 ms | 1130 ms |
+| TodoMVC-Preact | 48 ms | 38 ms |
+| TodoMVC-Preact-Complex-DOM | 168 ms | 173 ms |
+| TodoMVC-Svelte | 32 ms | 32 ms |
+| TodoMVC-Svelte-Complex-DOM | 154 ms | 139 ms |
+| TodoMVC-Lit | 51 ms | 48 ms |
+| TodoMVC-Lit-Complex-DOM | 264 ms | 230 ms |
+| NewsSite-Next | 628 ms | 610 ms |
+| NewsSite-Nuxt | 554 ms | 1095 ms |
+| Editor-CodeMirror | 101 ms | 263 ms |
+| Editor-TipTap | 498 ms | 1267 ms |
+| Charts-observable-plot | 206 ms | 475 ms |
+| Charts-chartjs | 60 ms | 113 ms |
+| **Średnia geometryczna 30 z 32** | **253 ms** | **388 ms** |
+
+Każda liczba to średnia z trzech powtórzeń. Przebieg 1 jest sprzed poprawki z punktu 54, przebieg 2 po niej; różnica wynika z obciążenia maszyny, bo porównanie na przemian jej nie potwierdziło.
+
+- Dwa zestawy nie działają: React-Stockcharts-SVG i Perf-Dashboard. Pierwszy zatrzymuje się na braku `canvas`. Charts-chartjs przechodzi, ale rysuje na `canvas`, którego nie ma, więc jego czas nic nie znaczy.
+- Wyniki mocno zależą od obciążenia: ten sam program dał raz 498 ms, a raz 4670 ms dla Editor-TipTap.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
