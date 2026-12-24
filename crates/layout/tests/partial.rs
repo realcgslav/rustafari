@@ -119,6 +119,41 @@ fn uklad_fragmentu() {
     assert!(hover(&format!("{table} td:hover{{font-size:20px}}"), html).1);
 }
 
+/// Zwykły blok, który nie zmienia rozmiaru, też układa się sam. Marginesy i elementy pływające sięgają poza niego.
+#[test]
+fn uklad_zwyklego_bloku() {
+    let alone = |css: &str, body: &str| hover(css, body).1;
+    let base = "p,h1{margin:10px 0} b{letter-spacing:0} #x:hover b{letter-spacing:1px}";
+    assert!(alone(base, "<div><h1>e</h1><p id=x>a <b>bcd</b> e</p><p>f</p></div>"));
+    assert!(alone(&format!("{base} section{{padding:3px 5%}}"), "<main><section><div id=x><p>a <b>bcd</b></p><p>c</p></div></section><p>f</p></main>"));
+    // Margines dziecka wychodzi na zewnątrz bloku i rozpycha sąsiadów.
+    assert!(!alone(&format!("{base} #x:hover p{{margin-top:40px}}"), "<p>e</p><div id=x><p>a</p></div><p>f</p>"));
+    assert!(!alone(&format!("{base} #x:hover p{{margin-bottom:40px}}"), "<p>e</p><div id=x><p>a</p></div><p>f</p>"));
+    // Tekst opływa obrazek spoza bloku.
+    let floating = "i{float:left;width:60px;height:70px} #x{width:200px} #x:hover b{letter-spacing:1px}";
+    assert!(!alone(floating, "<div><i></i><p id=x>aaa bbb <b>ccc ddd</b> eee fff ggg hhh iii jjj</p></div>"));
+    assert!(alone(floating, "<div><i></i></div><div style='clear:left'><p id=x>aaa <b>ccc</b></p></div>"));
+    // Element pływający, który pojawia się w środku, wystaje poza blok.
+    assert!(!alone("#x:hover b{float:left;height:90px}", "<div id=x>aaa <b>ccc</b></div><p>ddd eee"));
+    for (css, body) in [
+        ("#x{height:50%} #x:hover b{font-size:12px}", "<div style='height:200px'><div id=x>a <b>b</b></div></div><p>c"),
+        ("#x:hover b{display:none}", "<p>e</p><div id=x><b>a</b></div><p>f</p>"),
+        ("#x:hover b{position:relative;top:5px}", "<div style='position:relative;left:9px'><div id=x>a <b>b</b></div></div>"),
+        ("#x{margin:0 auto;width:90px} #x:hover b{letter-spacing:1px}", "<div dir=rtl><div id=x>a <b>b</b></div></div>"),
+        ("#x:hover b{letter-spacing:1px}", "<center><div id=x style='width:90px'>a <b>b</b></div></center>"),
+        ("#x:hover u{clear:left} u{display:block}", "<div style='float:left;width:9px;height:50px'></div><p>a</p><div id=x><u>b</u></div>"),
+        ("b{overflow:hidden;display:block;height:20px;margin-top:40px} #x:hover b{margin-top:0}", "<p>a</p><div id=x><b>b</b></div><p>c"),
+        ("table{border-collapse:collapse} td{border:2px solid} #x:hover b{letter-spacing:1px}", "<div><table><tr><td id=x>a <b>b</b><td>c</table></div>"),
+        ("#x{position:absolute;top:5px;left:9px} #x:hover{top:auto}", "<p>a</p><div style='margin:20px'><p>c</p><b id=x>b</b></div>"),
+        ("#x{position:absolute;top:5px;left:9px} #x:hover{left:auto}", "<p>a</p><div style='margin:20px'><p>c</p><b id=x>b</b></div>"),
+        ("#x{position:absolute} #x:hover{padding:9px}", "<div dir=rtl style='margin:20px'><p>c</p><b id=x>b</b></div>"),
+        ("li:hover b{letter-spacing:1px}", "<ol><li>a<li id=x>b <b>c</b><li>d</ol>"),
+        ("main{columns:2;height:60px} #x:hover b{letter-spacing:1px}", "<main><p>a</p><div id=x>b <b>c</b></div><p>d</p><p>e</main>"),
+    ] {
+        hover(css, body);
+    }
+}
+
 /// Element nie mieści się w starym rozmiarze, więc przeliczanie idzie wyżej, a numery pudełek dostają nowi właściciele.
 #[test]
 fn nieudana_proba_nie_zostawia_sladu() {

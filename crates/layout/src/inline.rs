@@ -850,30 +850,31 @@ impl Layout<'_> {
                         i = b;
                         break;
                     }
-                    if !content && (left > origin.0 || right < origin.0 + width) {
-                        // Obok elementów pływających jest za ciasno: schodzimy niżej.
+                    let cut = |force| {
+                        let Piece::Text { owner, text, .. } = &pending[i] else { return None };
+                        let s = &self.tree.boxes[*owner].style;
+                        let splits = wraps(s.white_space) && (s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord);
+                        let rtl = levels.get(i).is_some_and(|l| l % 2 == 1);
+                        splits.then(|| text.split(avail - x, force, rtl))?.map(|p| (*owner, p))
+                    };
+                    let part = cut(false);
+                    if !content && part.is_none() && (left > origin.0 || right < origin.0 + width) {
+                        // Obok elementów pływających nie zmieści się nawet kawałek słowa: schodzimy niżej.
                         if let Some(next) = floats.next_edge(origin.1 + y) {
                             y = next - origin.1;
                             (left, right) = floats.band(origin.1 + y, min_line, origin.0, origin.0 + width);
                             continue;
                         }
                     }
-                    if let Piece::Text { owner, text, .. } = &pending[i] {
-                        let s = &self.tree.boxes[*owner].style;
-                        let split = s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord;
-                        if split && wraps(s.white_space)
-                            && let Some((a, b)) = text.split(avail - x, !content, levels.get(i).is_some_and(|l| l % 2 == 1))
-                        {
-                            let owner = *owner;
-                            pending[i] = Piece::Text { owner, w: a.width(), text: a, space: 0.0, hyphen: 0.0 };
-                            pending.insert(i + 1, Piece::Text { owner, w: b.width(), text: b, space, hyphen: 0.0 });
-                            breaks.insert(i + 1, true);
-                            if !levels.is_empty() {
-                                levels.insert(i + 1, levels[i]);
-                            }
-                            i += 1;
-                            break;
+                    if let Some((owner, (a, b))) = part.or_else(|| cut(!content)) {
+                        pending[i] = Piece::Text { owner, w: a.width(), text: a, space: 0.0, hyphen: 0.0 };
+                        pending.insert(i + 1, Piece::Text { owner, w: b.width(), text: b, space, hyphen: 0.0 });
+                        breaks.insert(i + 1, true);
+                        if !levels.is_empty() {
+                            levels.insert(i + 1, levels[i]);
                         }
+                        i += 1;
+                        break;
                     }
                 }
                 x += w;

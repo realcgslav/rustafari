@@ -128,8 +128,8 @@ impl Floats {
 }
 
 /// Łączące się marginesy: największy dodatni i najmniejszy ujemny.
-#[derive(Clone, Copy, Default, Debug)]
-struct Strut {
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct Strut {
     pos: f32,
     neg: f32,
 }
@@ -169,7 +169,8 @@ impl Layout<'_> {
         }
         let s = &b.style;
         let border = if b.merged {
-            self.merged[&id]
+            // Pudełko ułożone wcześniej ma już rozstrzygniętą krawędź u siebie.
+            self.merged.get(&id).copied().unwrap_or(b.border)
         } else {
             Edges { top: s.border_top_width, right: s.border_right_width, bottom: s.border_bottom_width, left: s.border_left_width }
         };
@@ -765,7 +766,7 @@ impl Layout<'_> {
     }
 
     /// Margines górny pudełka połączony z marginesem pierwszego dziecka.
-    fn top_strut(&self, id: Id, base: f32) -> Strut {
+    pub(crate) fn top_strut(&self, id: Id, base: f32) -> Strut {
         let (border, padding, margin) = self.edges(id, base);
         let own = Strut::of(margin.top);
         if border.top + padding.top > 0.0 || self.isolates(id) || self.tree.boxes[id].kind != Kind::Block {
@@ -791,7 +792,7 @@ impl Layout<'_> {
         self.tree.boxes[id].children.iter().copied().find(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c))
     }
 
-    fn bottom_strut(&self, id: Id) -> Strut {
+    pub(crate) fn bottom_strut(&self, id: Id) -> Strut {
         let b = &self.tree.boxes[id];
         let own = Strut::of(b.margin.bottom);
         if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || b.style.height != Size::Auto {
