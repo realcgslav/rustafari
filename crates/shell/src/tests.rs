@@ -540,7 +540,7 @@ fn the_reader_scrolls_while_a_script_runs() {
     assert_eq!(shown.get().0, 500.0);
     assert_ne!(shown.get().1, before, "and the reader one that moves");
     assert_eq!(js(&mut d, "[scrollY, b.getBoundingClientRect().y].join()"), "500,-500", "afterwards both see the same");
-    // What the reader has scrolled is added to the place the script chose, as in Chrome.
+    // What the reader has scrolled is added to the place the script chose.
     during(&mut d, "long(30); scrollTo(0, 70)", |b| b.wheel(0.0, 300.0, true));
     assert_eq!(js(&mut d, "scrollY"), "370");
 }

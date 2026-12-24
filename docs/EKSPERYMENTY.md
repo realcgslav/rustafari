@@ -1697,6 +1697,51 @@ The start is now below the 22.6 M from before the new interface. The program gre
 
 **What is left:** the window has square corners. Bar buttons are reached as one group, so Tab doesn't stop at each of them. The Rust icon on the dark bar shows only its white R.
 
+## 97. News portals: the reader never waits for a script
+
+**The question.** wp.pl and gazeta.pl stuttered so much that they couldn't be read. Earlier checks had the consent window open, which locks the page. Here the page behind it is scrolled, with all its scripts, frames and timers. On gazeta.pl everything was refused ("Nie wyrażam zgody"). wp.pl offers no refusal without paying, so there a local script takes the dialog and its scroll lock away. The same was done on the three control pages.
+
+**The measure.** `roll` waits for the browser before it moves the fingers again, so it hides exactly this problem. The new `ride DY SECONDS` moves them 60 times a second from another thread, whatever the browser is doing, and says how long each movement waited to be seen.
+
+**The cause.** On gazeta.pl single script tasks take 0.6 to 3.8 s, and everything shares one thread, so nobody could scroll in that time. On wp.pl most of the time went to painting: headlines have `text-shadow: 0 1px 4px`, and every shadow was blurred anew in every frame.
+
+**What was done.**
+
+- *Serving the reader in the middle of a script.* Chrome scrolls on another thread, with its own copy of the page's picture. A copy of that kind would cost us an estimated 9 MB and get fixed elements wrong until the next real frame. Our engine stops a script every 5000 calls and jumps to look at its limits, so now it also asks whether input is waiting. If so, the finished layout is moved and painted, and the bar, tabs, menus and shortcuts work. The script sees a page that stands still. What the reader scrolled is added when it ends, also to a place the script itself scrolled to. Clicks and keys meant for the page wait for the end of the script and keep their order.
+- *The window has a thread of its own*, which only passes events on.
+- *A blurred text shadow is kept between frames* as a ready picture, for as long as it is visible.
+- *Drawing runs no scripts.* They have their turn before the frame.
+
+**Live pages**, 1280x860, 15 px 60 times a second for 12 s, base and new build in turns, two rounds, both numbers given. The computer was shared and loaded, so compare within a round. The wait is from the movement to the frame that shows it.
+
+| | Median wait before | Now | Worst 5% before | Now | Median between frames before | Now |
+|---|---|---|---|---|---|---|
+| wp.pl | 209, 70 ms | 30, 14 ms | 884, 166 ms | 99, 29 ms | 110, 42 ms | 20, 17 ms |
+| gazeta.pl | 286, 618 ms | 19, 33 ms | 836, 1579 ms | 69, 118 ms | 92, 253 ms | 17, 20 ms |
+| onet.pl | 17, 37 ms | 12, 19 ms | 59, 183 ms | 32, 40 ms | 17, 21 ms | 17, 17 ms |
+| interia.pl | 995, 417 ms | 53, 56 ms | 1981, 859 ms | 201, 174 ms | 523, 270 ms | 26, 33 ms |
+| bbc.com | 20, 28 ms | 13, 21 ms | 264, 184 ms | 37, 1454 ms | 17, 18 ms | 17, 17 ms |
+
+The 1454 ms on bbc.com come from one frame that took 2 s after the page itself was painted. The trace doesn't say where the time went, and it didn't come back in three more runs (46 to 58 ms).
+
+**The price.** In the real window 2 MB more memory (23.7 to 25.7 MB in an empty tab) and one more thread. The time to the first frame differs less than between two measurements. The headless start takes as many instructions as before, 18.5 M. wp.pl at rest still takes most of a core because of its snow: 81% at 38 frames a second before, 87% at 50 now.
+
+**A page that blocks its thread for 1.5 s again and again**, in the real window on a hidden desktop, scrolled for 4 s: 4 frames 1519 ms apart before, 240 frames 17 ms apart now.
+
+**Found on the way.**
+
+- `getBoundingClientRect` of `position: fixed` elements was off by the scroll of the page, and that of elements in a layer inside a scrolled box by the scroll of the box.
+- The processor use shown by `watch` left out painting threads that had already ended, so it was up to twice too low.
+
+**What went wrong on the way,** each caught by a test or a trace:
+
+- Taking the scripts out of drawing also took out the place where a clicked link was followed. A test hung.
+- A key pressed on the page no longer asked for a new frame, so a selection showed one frame late.
+- With two threads the window drew up to 1.8 frames for each one the screen asked for, because the frame's own scripts asked for the next one before this one was drawn.
+- `ride` first counted a movement at the end of the scripts, although frames in the middle had already shown it. That gave waits of 2.4 s that nobody saw.
+
+**What is left.** Layout, a step of the garbage collector, parsing and long native calls such as `querySelectorAll` can't be interrupted, and they make up the worst waits. While a script runs, the keyboard doesn't scroll and the page isn't told about the wheel. A canvas that covers the window behind everything, like the snow on wp.pl, still repaints the whole window in every frame.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
