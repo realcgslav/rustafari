@@ -164,8 +164,7 @@ impl Layout<'_> {
         Grid { rows, cells, cols, columns, gap, edge: gap }
     }
 
-    /// Rozstrzyga wspólne krawędzie wszystkich tabel z `border-collapse`. Nie zależą one od rozmiarów.
-    /// Rozstrzyga wspólne krawędzie tabel, których pudełka leżą w tablicy od `from`.
+    /// Rozstrzyga wspólne krawędzie tabel, których pudełka leżą w tablicy od `from`. Nie zależą one od rozmiarów.
     pub(crate) fn merge_borders(&mut self, from: Id) {
         for id in from..self.tree.boxes.len() {
             if self.tree.boxes[id].kind == Kind::Table && self.tree.boxes[id].style.border_collapse {
@@ -270,6 +269,9 @@ impl Layout<'_> {
                 }
             }
         }
+        // Na skrzyżowaniu szersza krawędź leży nad węższą.
+        let width = |r: &Rule| if r.horizontal { r.h } else { r.w };
+        out.sort_by(|a, b| width(a).total_cmp(&width(b)));
         self.tree.rules.insert(id, out);
     }
 
@@ -283,12 +285,13 @@ impl Layout<'_> {
                 }
             }
         }
+        g.cells.iter().for_each(|c| cols[c.col].own = true);
         let mut order: Vec<&Cell> = g.cells.iter().collect();
         order.sort_by_key(|c| c.cols);
         for c in order {
             let s = self.tree.boxes[c.id].style.clone();
             let (min, max) = self.outer_intrinsic(c.id);
-            let content = self.min_content(c.id);
+            let content = self.min_content(c.id).min(self.border_size(c.id, &s.max_width, None, false).unwrap_or(f32::INFINITY));
             // Podana szerokość to cel, a nie minimum: ciasna tabela zwęża kolumnę do treści.
             let least = self.border_size(c.id, &s.min_width, None, false).unwrap_or(0.0);
             let given = matches!(&s.width, Size::Len(l) if !l.has_percent());
@@ -307,7 +310,6 @@ impl Layout<'_> {
                     span[0].fixed = true;
                 }
             }
-            span[0].own |= c.cols == 1;
             let gaps = g.gap.0 * (c.cols - 1) as f32;
             let any_own = span.iter().any(|c| c.own);
             for (want, field) in [(min, 0), (max, 1)] {
@@ -359,6 +361,9 @@ impl Layout<'_> {
         let max = cols.iter().map(|c| c.max).sum::<f32>();
         // Kolumna procentowa rozciąga tabelę tak, by jej treść się zmieściła.
         let wide = cols.iter().filter(|c| c.pct > 0.0).map(|c| c.max / c.pct.min(1.0)).fold(max, f32::max);
+        // Reszta kolumn ma dostać to, czego nie zajęły procentowe. Gdy zajęły wszystko, tabela chce być jak najszersza.
+        let (percent, rest) = cols.iter().fold((0.0, 0.0), |a, c| if c.pct > 0.0 { (a.0 + c.pct, a.1) } else { (a.0, a.1 + c.max) });
+        let wide = if percent > 0.0 && rest > 0.0 && !self.packed { wide.max(rest / (1.0 - percent).max(1e-4)).min(1e6) } else { wide };
         ((cols.iter().map(|c| c.min).sum::<f32>() + gaps).max(0.0), (wide + gaps).max(0.0))
     }
 
@@ -453,9 +458,11 @@ impl Layout<'_> {
         let mut heights: Vec<f32> = g.rows.iter().map(|(r, _)| self.specified_height(*r, None).unwrap_or(0.0)).collect();
         let mut above = vec![0.0f32; g.rows.len()];
         let mut content = Vec::new();
+        let across = widths.iter().sum::<f32>() + g.gap.0 * g.cols.saturating_sub(1) as f32;
         for c in &g.cells {
             let w = widths[c.col..c.col + c.cols].iter().sum::<f32>() + g.gap.0 * (c.cols - 1) as f32;
-            self.layout_forced(c.id, w, None, w, None);
+            // Procent dopełnienia liczy się od szerokości wszystkich kolumn.
+            self.layout_forced(c.id, across, None, w, None);
             content.push(self.tree.boxes[c.id].h);
             if self.tree.boxes[c.id].style.vertical_align == VAlign::Baseline {
                 above[c.row] = above[c.row].max(cell_base(&self.tree.boxes[c.id], self.tree.boxes[c.id].h, self.flows.inside));
@@ -519,16 +526,16 @@ impl Layout<'_> {
                 rules.iter_mut().for_each(|r| r.x = 2.0 * off_x + row_w - r.x - r.w);
             }
         }
-        let across = |from: usize, to: usize| {
+        let place = |from: usize, to: usize| {
             let w = col_at[to - 1] + widths[to - 1] - col_at[from];
             (off_x + if rtl { row_w - col_at[from] - w } else { col_at[from] }, w)
         };
         for &(c, from, to) in g.columns.iter().filter(|c| c.1 < c.2) {
             // Kolumna leży w swojej grupie, więc jej położenie liczymy względem niej.
-            let base = g.columns.iter().find(|p| self.tree.boxes[p.0].children.contains(&c)).map(|p| (across(p.1, p.2).0, off_y));
+            let base = g.columns.iter().find(|p| self.tree.boxes[p.0].children.contains(&c)).map(|p| (place(p.1, p.2).0, off_y));
             let base = base.unwrap_or_default();
             let b = &mut self.tree.boxes[c];
-            let (x, w) = across(from, to);
+            let (x, w) = place(from, to);
             (b.x, b.y) = (x - base.0, off_y - base.1);
             (b.w, b.h) = (w, y - g.gap.1 - off_y);
         }
@@ -541,11 +548,14 @@ impl Layout<'_> {
                 (self.tree.boxes[c.id].h, self.tree.boxes[c.id].w) = (0.0, 0.0);
                 continue;
             }
-            let percent = self.tree.boxes[c.id].children.iter().any(|&k| matches!(&self.tree.boxes[k].style.height, Size::Len(l) if l.has_percent()));
+            // Procent wysokości liczy się od komórki, jeśli wysokość podano jej, wierszowi albo tabeli.
+            let firm = |l: &Self, id: Id| l.specified_height(id, None).is_some();
+            let firm = height.is_some() || firm(self, c.id) || (c.row..c.row + c.rows).any(|r| firm(self, g.rows[r].0));
+            let percent = firm && self.tree.boxes[c.id].children.iter().any(|&k| matches!(&self.tree.boxes[k].style.height, Size::Len(l) if l.has_percent()));
             if percent {
                 // Dziecko z `height: 100%` liczy się od ostatecznej wysokości komórki.
                 let w = self.tree.boxes[c.id].w;
-                self.layout_forced(c.id, w, None, w, Some(h));
+                self.layout_forced(c.id, across, None, w, Some(h));
             }
             let b = &self.tree.boxes[c.id];
             let dy = match b.style.vertical_align {
@@ -557,12 +567,13 @@ impl Layout<'_> {
                 _ => 0.0,
             }
             .max(0.0);
-            let kids = self.tree.boxes[c.id].children.clone();
+            let empty = natural <= b.border.v() + b.padding.v() && b.style.vertical_align == VAlign::Baseline;
+            let kids = if empty { Vec::new() } else { b.children.clone() };
             let turned = self.align_turned(c.id, h);
             for k in kids.into_iter().filter(|_| !turned) {
                 self.tree.boxes[k].y += dy;
             }
-            let narrow = across(c.col, c.col + c.cols).1;
+            let narrow = place(c.col, c.col + c.cols).1;
             let b = &mut self.tree.boxes[c.id];
             if lost > 0.0 {
                 b.w = narrow;

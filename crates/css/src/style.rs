@@ -1330,6 +1330,12 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "line-height" => set!(line_height = line_height(c, s.font_size)),
         "letter-spacing" => set!(letter_spacing = spacing(c)),
         "word-spacing" => set!(word_spacing = spacing(c)),
+        // Nagłówek tabeli jest wyśrodkowany tylko wtedy, gdy nic nie ustawiło wyrównania wyżej.
+        "text-align" if c.keyword("-internal-th") => {
+            if s.text_align == TextAlign::Start {
+                s.text_align = TextAlign::Center;
+            }
+        }
         "text-align" => set!(text_align = kw!(TextAlign, c)),
         "text-transform" => set!(text_transform = kw!(TextTransform, c)),
         "text-indent" => set!(text_indent = c.len()),

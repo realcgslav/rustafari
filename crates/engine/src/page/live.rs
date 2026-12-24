@@ -635,7 +635,7 @@ impl Page {
             _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
             "style" | "dir" | "lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
-            "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
+            "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }
             "slot" => self.stale.extend(doc.parent(n)),

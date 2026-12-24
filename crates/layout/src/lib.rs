@@ -57,7 +57,12 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     l.around = (viewport.0, Some(viewport.1));
     l.set_edges(root, viewport.0);
     let margin = l.tree.boxes[root].margin;
-    let w = l.specified_width(root, viewport.0).unwrap_or(viewport.0 - margin.h());
+    let room = viewport.0 - margin.h();
+    let w = match l.specified_width(root, viewport.0) {
+        Some(w) => w,
+        None if l.tree.boxes[root].kind == tree::Kind::Table => l.fit_content(root, room),
+        None => room,
+    };
     let w = l.clamp_width(root, w, viewport.0);
     l.layout_forced(root, viewport.0, Some(viewport.1), w, None);
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);

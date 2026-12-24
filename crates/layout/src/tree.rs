@@ -958,7 +958,7 @@ impl Builder<'_> {
             Display::Row => Kind::Row,
             Display::Column | Display::ColumnGroup => Kind::Column { span: span("span") },
             Display::Cell => {
-                Kind::Cell { colspan: span("colspan"), rowspan: span("rowspan") }
+                Kind::Cell { colspan: span("colspan"), rowspan: if node.and_then(|n| self.doc.attr(n, "rowspan")).is_some_and(|v| v.trim() == "0") { usize::MAX } else { span("rowspan") } }
             }
             Display::Inline | Display::Ruby => Kind::Inline,
             _ => Kind::Block,

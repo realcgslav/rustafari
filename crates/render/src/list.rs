@@ -1263,6 +1263,36 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Komórki, w których widać tło części tabeli. `None`, gdy razem i tak ją wypełniają albo nie ma czego malować.
+    fn under_cells(&self, id: Id, s: &Style) -> Option<Vec<Id>> {
+        let b = &self.tree.boxes[id];
+        if !matches!(b.kind, Kind::Row | Kind::RowGroup | Kind::Column { .. }) || s.box_shadow.is_some() || s.bg_color.resolve(s.color).a == 0 && s.rare.bg_image.is_none() {
+            return None;
+        }
+        let tree = self.tree;
+        let kids = |ids: Vec<Id>| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
+        let mut cells = match b.kind {
+            Kind::Row => b.children.clone(),
+            Kind::RowGroup => kids(b.children.clone()),
+            _ => {
+                let has = |t: &rf_layout::Box| t.kind == Kind::Table && t.children.iter().any(|&c| c == id || tree.boxes[c].children.contains(&id));
+                let table = tree.boxes.iter().find(|t| has(t))?;
+                // Komórka należy do kolumny, w której się zaczyna.
+                let mode = table.style.writing_mode;
+                let back = table.style.rtl != (mode == style::WritingMode::SidewaysLr);
+                let along = |c: &rf_layout::Box| if mode.vertical() { (c.y, c.h) } else { (c.x, c.w) };
+                let from = |(at, size): (f32, f32)| if back { at + size - 0.5 } else { at + 0.5 };
+                let (start, size) = along(b);
+                kids(kids(table.children.clone())).into_iter().filter(|&c| (start..start + size).contains(&from(along(&tree.boxes[c])))).collect()
+            }
+        };
+        cells.retain(|&c| matches!(tree.boxes[c].kind, Kind::Cell { .. }) && !tree.boxes[c].clamped);
+        let inside = |c: &rf_layout::Box| c.x >= b.x - 0.1 && c.y >= b.y - 0.1 && c.x + c.w <= b.x + b.w + 0.1 && c.y + c.h <= b.y + b.h + 0.1;
+        let area: f32 = cells.iter().map(|&c| tree.boxes[c].w * tree.boxes[c].h).sum();
+        let full = cells.iter().all(|&c| inside(&tree.boxes[c])) && area >= b.w * b.h * 0.999;
+        (!full).then_some(cells)
+    }
+
     /// Maluje pudełko, jakby zajmowało `rect`.
     fn paint_part(&mut self, id: Id, clip: u32, rect: Rect) {
         let b = &self.tree.boxes[id];
@@ -1282,6 +1312,12 @@ impl<'a> Builder<'a> {
             let mut s = Style { bg_color: rf_css::color::Paint::Color(Color::TRANSPARENT), ..(*style).clone() };
             Rc::make_mut(&mut s.rare).bg_image = None;
             self.decorate(&s, shape, [b.border, b.padding], clip, false, None, (id, None));
+        } else if let Some(cells) = self.under_cells(id, &style) {
+            // Tło części tabeli widać tylko w jej komórkach, ale układa się na niej całej.
+            for c in cells {
+                let part = self.shape(c, BgBox::Border).rect;
+                self.decorate(&style, part.into(), Default::default(), clip, false, Some(shape.rect), (id, None));
+            }
         } else {
             self.decorate(&style, shape, [b.border, b.padding], clip, false, None, (id, None));
         }

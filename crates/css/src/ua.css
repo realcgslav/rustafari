@@ -53,8 +53,20 @@ tbody { display: table-row-group; vertical-align: middle }
 tfoot { display: table-footer-group; vertical-align: middle }
 tr { display: table-row; vertical-align: inherit }
 table > tr { vertical-align: middle }
+table[rules] { border-collapse: collapse }
+table:is([rules=none i], [rules=groups i], [rules=rows i], [rules=cols i], [rules=all i]) { border-style: hidden }
+table[frame] { border: 1px hidden }
+table:is([frame=above i], [frame=hsides i], [frame=box i], [frame=border i]) { border-top-style: outset }
+table:is([frame=below i], [frame=hsides i], [frame=box i], [frame=border i]) { border-bottom-style: outset }
+table:is([frame=lhs i], [frame=vsides i], [frame=box i], [frame=border i]) { border-left-style: outset }
+table:is([frame=rhs i], [frame=vsides i], [frame=box i], [frame=border i]) { border-right-style: outset }
+table[rules=groups i] > colgroup { border-inline: 1px solid }
+table[rules=groups i] > :is(thead, tbody, tfoot) { border-block: 1px solid }
+table[rules=rows i] tr { border-block: 1px solid }
 td, th { display: table-cell; padding: 1px; vertical-align: inherit }
-th { text-align: center }
+th { text-align: -internal-th }
+table[rules=cols i] :is(td, th) { border-inline: 1px solid }
+table[rules=all i] :is(td, th) { border: 1px solid }
 fieldset { margin-inline: 2px; border: 2px groove #efefef; min-width: min-content; padding: .35em .75em .625em }
 legend { padding-inline: 2px }
 img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }

@@ -337,7 +337,10 @@ impl Layout<'_> {
             return i;
         }
         let asked = self.heights.asked.replace(false);
+        let packed = self.packed;
+        self.packed |= crate::block::packs(&self.tree.boxes[id].kind);
         let r = self.within_height(base, |l| l.measure_contents(id));
+        self.packed = packed;
         if self.heights.asked.get() {
             // Obraz odnosi się do kontenera, a nie do siebie.
             self.heights.measured.insert(id, base);
@@ -455,6 +458,11 @@ impl Layout<'_> {
         }
         if let Some(m) = limit(self, &s.min_width) {
             (min, max) = (min.max(m), max.max(m));
+        }
+        if self.tree.boxes[id].kind == Kind::Table && !(s.table_fixed && s.width != Size::Auto) {
+            // Tabela nie da się ścisnąć poniżej treści, choćby miała podaną szerokość.
+            let least = self.intrinsic(id).0;
+            (min, max) = (min.max(least), max.max(least));
         }
         let margin = self.tree.boxes[id].margin.h();
         (min + margin, max + margin)

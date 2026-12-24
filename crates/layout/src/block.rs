@@ -72,6 +72,8 @@ pub struct Layout<'a> {
     pub(crate) broken: (Id, f32),
     /// Czy obszar odniesienia dla `position: absolute` pisze od prawej.
     pub(crate) from_end: bool,
+    /// Układamy albo mierzymy wnętrze elastycznego kontenera, siatki lub komórki, więc tabela w środku nie rozpycha się ponad treść.
+    pub(crate) packed: bool,
     /// Pudełka odsunięte przez `clear` pod element pływający: ich marginesy nie łączą się z tym, co wyżej.
     cleared: HashSet<Id>,
     /// Pierwsze pudełka, które nie zmieściły się obok elementu pływającego albo zeszły pod niego przez `clear`.
@@ -99,9 +101,14 @@ pub(crate) struct Anchor {
     align: (Stand, Stand),
 }
 
+/// W takim pudełku szerokość treści nie może rosnąć bez końca przez procenty kolumn.
+pub(crate) fn packs(kind: &Kind) -> bool {
+    matches!(kind, Kind::Flex | Kind::Grid | Kind::Cell { .. })
+}
+
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, closed: HashSet::new(), clamp: None }
     }
 }
 
@@ -317,6 +324,8 @@ impl Layout<'_> {
         let trims = self.trims(id);
         self.trim = trims.0 || trim && border.top + padding.top == 0.0 && matches!(kind, Kind::Lines | Kind::Block);
         self.flows.room = padding.top + if outer.is_some() && border.top == 0.0 { self.flows.room } else { 0.0 };
+        let packed = self.packed;
+        self.packed |= packs(&kind);
         let content = match kind {
             Kind::Flex => self.layout_flex(id, inner_w, inner_h),
             Kind::Grid => self.layout_grid(id, inner_w, inner_h),
@@ -365,6 +374,7 @@ impl Layout<'_> {
             _ => 0.0,
         };
         (self.flows.span, self.flows.inside) = above;
+        self.packed = packed;
         self.heights.base = outside;
         if isolated {
             self.clamp = clamp;
@@ -399,7 +409,10 @@ impl Layout<'_> {
         let h = match h {
             _ if cell && forced_h.is_none() => auto,
             Some(h) => h,
-            None => self.limit_height(id, auto, base_h, Some(auto)),
+            None => {
+                let h = self.limit_height(id, auto, base_h, Some(auto));
+                if kind == Kind::Table { h.max(auto) } else { h }
+            }
         };
         // Margines ostatniego dziecka wychodzi z pudełka tylko wtedy, gdy o wysokości zdecydowała treść.
         if fixed || (h - auto).abs() > 0.01 {

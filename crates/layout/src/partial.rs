@@ -287,6 +287,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     if b.node != Some(n) || matches!(b.kind, Kind::Inline | Kind::Break) || absolute != l.tree.is_out_of_flow(new) {
         return false;
     }
+    if absolute && old.style.was_block != style.was_block {
+        // Bez podanych krawędzi zależy od tego położenie, a zna je dopiero układ rodzica.
+        return false;
+    }
     if absolute {
         l.set_edges(new, area.2);
         let b = &mut l.tree.boxes[new];
