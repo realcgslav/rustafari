@@ -195,7 +195,7 @@ pub(crate) fn nodes(vm: &mut Vm, o: ObjId) -> Vec<NodeId> {
 }
 
 fn this_list(vm: &mut Vm, a: &Args) -> R<ObjId> {
-    a.this.as_obj().filter(|&o| vm.host_data::<List>(o).is_some()).ok_or_else(|| vm.type_error("Illegal invocation"))
+    a.this.as_obj().or_else(|| a.this.as_ghost()).filter(|&o| vm.host_data::<List>(o).is_some()).ok_or_else(|| vm.type_error("Illegal invocation"))
 }
 
 fn length(vm: &mut Vm, a: Args) -> R {

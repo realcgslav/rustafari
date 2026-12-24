@@ -217,6 +217,12 @@ collections! {
     all_scripts "scripts" => |d, n| d.is_html(n, "script");
     anchors "anchors" => |d, n| d.is_html(n, "a") && d.attr(n, "name").is_some();
     embeds "embeds" => |d, n| d.is_html(n, "embed");
+    every "all" => |d, n| d.element_name(n).is_some();
+}
+/// Libraries compare values with `document.all`, so it has to be there and different from `undefined`.
+fn all(vm: &mut Vm, a: Args) -> R {
+    let list = every(vm, a)?;
+    Ok(list.as_obj().map_or(list, Value::ghost))
 }
 
 pub(crate) const ATTRS: &[Attr] = &[
@@ -225,7 +231,7 @@ pub(crate) const ATTRS: &[Attr] = &[
     ("charset", charset, None), ("inputEncoding", charset, None), ("contentType", content_type, None), ("compatMode", compat_mode, None), ("doctype", doctype, None), ("implementation", implementation, None),
     ("defaultView", default_view, None), ("currentScript", current_script, None), ("hidden", hidden, None), ("visibilityState", visibility, None), ("scrollingElement", scrolling_element, None),
     ("lastModified", last_modified, None), ("designMode", design_mode, Some(skip)), ("dir", dir, Some(set_dir)), ("fonts", fonts, None), ("timeline", timeline, None), ("forms", forms, None), ("images", images, None),
-    ("links", links, None), ("scripts", all_scripts, None), ("anchors", anchors, None), ("embeds", embeds, None), ("plugins", embeds, None), ("fullscreenEnabled", hidden, None),
+    ("links", links, None), ("scripts", all_scripts, None), ("anchors", anchors, None), ("embeds", embeds, None), ("all", all, None), ("plugins", embeds, None), ("fullscreenEnabled", hidden, None),
 ];
 
 // --- Tworzenie węzłów ---

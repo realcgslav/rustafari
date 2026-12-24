@@ -50,7 +50,7 @@ impl Vm {
         self.heap.truthy(v)
     }
     pub(crate) fn to_primitive(&mut self, v: Value, hint: Hint) -> JsResult {
-        let Some(o) = v.as_obj() else { return Ok(v) };
+        let Some(o) = v.as_obj().or_else(|| v.as_ghost()) else { return Ok(v) };
         if let Some(f) = self.get_method(o, atoms::sym_to_primitive)? {
             let h = match hint {
                 Hint::Default => atoms::default,
@@ -270,7 +270,7 @@ impl Vm {
         self.heap.key(name)
     }
     pub fn to_object(&mut self, v: Value) -> JsResult<ObjId> {
-        if let Some(o) = v.as_obj() {
+        if let Some(o) = v.as_obj().or_else(|| v.as_ghost()) {
             return Ok(o);
         }
         match self.proto_of_primitive(v) {
@@ -473,7 +473,7 @@ impl Vm {
             return Ok(x == 0 || self.strict_eq(a, b));
         }
         if x == 0 || y == 0 {
-            return Ok(false);
+            return Ok(a.as_ghost().or(b.as_ghost()).is_some());
         }
         if x == 6 || y == 6 {
             let (a, b) = if x == 6 { (self.to_primitive(a, Hint::Default)?, b) } else { (a, self.to_primitive(b, Hint::Default)?) };
@@ -548,7 +548,7 @@ impl Vm {
             atoms::string
         } else if v.is_number() {
             atoms::number
-        } else if v.is_undefined() {
+        } else if v.is_undefined() || v.as_ghost().is_some() {
             atoms::undefined
         } else if v.is_null() {
             atoms::object
