@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{
     Len, Style,
-    style::{Align, Clear, ContainerType, Display, Float, Position, Size, TextAlign},
+    style::{Align, Clear, ContainerType, Display, Float, ListStyle, Position, Size, TextAlign},
 };
 use rf_text::Fonts;
 use rf_dom::{Control, Document};
@@ -138,6 +138,11 @@ impl Strut {
 pub(crate) fn content_size(b: &crate::tree::Box) -> (f32, Option<f32>) {
     let known = b.style.height != Size::Auto || b.style.position == Position::Absolute || b.style.position == Position::Fixed;
     (b.w - b.border.h() - b.padding.h(), known.then(|| b.h - b.border.v() - b.padding.v()))
+}
+
+/// Bok punktora, tak jak liczy go Chrome.
+pub fn symbol_size(k: ListStyle, font: f32, ascent: f32) -> f32 {
+    if matches!(k, ListStyle::Open | ListStyle::Closed) { 0.66 * font } else { (((ascent * 2.0 / 3.0).floor() + 1.0) / 2.0).floor() }
 }
 
 pub(crate) fn auto_margins(s: &Style) -> [bool; 4] {
@@ -350,7 +355,13 @@ impl Layout<'_> {
         self.set_edges(id, base_w.unwrap_or(0.0));
         let b = &self.tree.boxes[id];
         let (ew, eh) = (b.border.h() + b.padding.h(), b.border.v() + b.padding.v());
-        let (nw, nh) = b.natural.unwrap_or((0.0, 0.0));
+        let (nw, nh) = match b.widget {
+            Widget::Symbol(k) => {
+                let m = self.fonts.metrics(&spec(&b.style));
+                (symbol_size(k, b.style.font_size, m.ascent), m.ascent)
+            }
+            _ => b.natural.unwrap_or((0.0, 0.0)),
+        };
         let ratio = b.style.aspect_ratio.or((nw > 0.0 && nh > 0.0).then(|| nw / nh));
         let s = b.style.clone();
         let inner_w = |this: &Self, z: &Size| this.border_size(id, z, base_w, ew).map(|v| v - ew);
@@ -443,6 +454,11 @@ impl Layout<'_> {
                 } else {
                     self.layout_blocks(id, inner_w, inner_h, floats, origin)
                 };
+                let (rtl, marker) = (self.tree.boxes[id].style.rtl, &mut self.tree.boxes[id].marker);
+                if let Some(m) = marker {
+                    let (left, right) = floats.band(origin.1, 1.0, origin.0, origin.0 + inner_w);
+                    m.shift = if rtl { origin.0 + inner_w - right } else { left - origin.0 };
+                }
                 if isolated { content.max(own.bottom()) } else { content }
             }
             _ => 0.0,

@@ -76,6 +76,8 @@ pub struct Sheet {
     font_faces: Vec<(Span, Option<u32>)>,
     /// Rodziny i ciała reguł `@font-feature-values`.
     feature_values: Vec<(Span, Span)>,
+    /// Nazwy, ciała i warunki reguł `@keyframes`.
+    keyframes: Vec<(Span, Span, Option<u32>)>,
 }
 
 #[derive(Clone, Default)]
@@ -179,7 +181,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], feature_values: vec![] };
+            Sheet { src: String::new(), rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], font_faces: vec![], feature_values: vec![], keyframes: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -353,6 +355,7 @@ impl Sheet {
                 self.imports.push((url.into_owned(), wrap));
             }
             ("font-feature-values", Some(body)) => self.feature_values.push((Span::new(prelude), Span::new(body))),
+            ("keyframes" | "-webkit-keyframes", Some(body)) => self.keyframes.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
             _ => {}
         }
@@ -375,6 +378,12 @@ impl Sheet {
     /// Ciała obowiązujących reguł `@font-face`.
     pub fn font_faces(&self, viewport: (f32, f32)) -> impl Iterator<Item = &str> {
         self.font_faces.iter().filter(move |f| self.holds(f.1, viewport)).map(|f| f.0.of(&self.src))
+    }
+
+    /// Ciało ostatniej obowiązującej reguły `@keyframes` o tej nazwie.
+    pub(crate) fn keyframes(&self, name: &str, viewport: (f32, f32)) -> Option<&str> {
+        let named = |s: Span| s.of(&self.src).trim().trim_matches(['"', '\'']) == name;
+        self.keyframes.iter().rfind(|k| named(k.0) && self.holds(k.2, viewport)).map(|k| k.1.of(&self.src))
     }
 
     pub(crate) fn feature_values(&self) -> impl Iterator<Item = font::Named> {

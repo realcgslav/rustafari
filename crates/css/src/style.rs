@@ -51,6 +51,7 @@ keywords! {
         DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha", UpperAlpha = "upper-alpha",
         LowerLatin = "lower-latin", UpperLatin = "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
         LowerGreek = "lower-greek", Armenian = "armenian", Georgian = "georgian",
+        Open = "disclosure-open", Closed = "disclosure-closed",
     }
     ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" }
     FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" }
@@ -288,6 +289,8 @@ pub enum Content {
     Url(Rc<str>),
     /// Nazwa licznika i postać liczby. Z separatorem wypisuje wszystkie poziomy zagnieżdżenia.
     Counter(Rc<str>, Option<Rc<str>>, ListStyle),
+    /// `none`: pseudoelement nie powstaje, a punkt listy nie ma znacznika.
+    None,
     OpenQuote,
     CloseQuote,
     /// Zmienia poziom cytatu bez wypisywania znaku.
@@ -380,7 +383,6 @@ properties! { Style, LONGHANDS
         accent: Option<Color> = None, "accent-color";
         list_style_type: ListStyle = ListStyle::Disc, "list-style-type";
         list_inside: bool = false, "list-style-position";
-        list_image: Image = Image::None, "list-style-image";
         border_collapse: bool = false, "border-collapse";
         border_spacing: (f32, f32) = (0.0, 0.0), "border-spacing";
         caption_bottom: bool = false, "caption-side";
@@ -551,6 +553,9 @@ properties! { Rare, RARE
         underline_offset: Option<f32> = None, "text-underline-offset";
         underline_under: bool = false, "text-underline-position";
         skip_ink: bool = true, "text-decoration-skip-ink";
+        list_image: Image = Image::None, "list-style-image";
+        /// Znacznik podany wprost: `list-style-type: "→ "`.
+        list_text: Option<Rc<str>> = None, "list-style-text";
     }
     reset {
         bg_image: List<Image> = None, "background-image";
@@ -710,6 +715,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
     ("container", &["container-name", "container-type"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
+    ("list-style-type", &["list-style-type", "list-style-text"]),
     ("translate", &["translate", "translate-z"]),
     ("rotate", &["rotate", "rotate-axis"]),
     ("transform-origin", &["transform-origin", "transform-origin-z"]),
@@ -959,24 +965,39 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         "user-select" => set!(selectable = c.ident().map(|i| i != "none")),
         "accent-color" => set!(accent = if c.keyword("auto") { Some(None) } else { color::parse(c).map(|p| Some(p.resolve(s.color))) }),
         "appearance" => set!(native = c.ident().map(|i| i != "none")),
-        "list-style-type" => set!(list_style_type = list_type(c)),
+        "list-style-type" => {
+            let (kind, text) = list_type(c)?;
+            s.list_style_type = kind;
+            if s.rare.list_text != text {
+                Rc::make_mut(&mut s.rare).list_text = text;
+            }
+        }
         "list-style-position" => set!(list_inside = c.one_of(&[("inside", true), ("outside", false)])),
-        "list-style-image" => set!(list_image = image(c)),
         "list-style" => {
-            let (mut kind, mut inside, mut img, mut none) = (None, false, Image::None, false);
+            let (mut kind, mut inside, mut img, mut none) = (None, false, Image::None, 0);
             while !c.done() {
                 if c.keyword("none") {
-                    none = true;
+                    none += 1;
                 } else if let Some(i) = c.one_of(&[("inside", true), ("outside", false)]) {
                     inside = i;
-                } else if let Some(i) = image(c) {
+                } else if let Some(i) = image(c).filter(|_| img == Image::None) {
                     img = i;
-                } else {
+                } else if kind.is_none() {
                     kind = Some(list_type(c)?);
+                } else {
+                    return None;
                 }
             }
-            s.list_style_type = kind.unwrap_or(if none { ListStyle::None } else { ListStyle::Disc });
-            (s.list_inside, s.list_image) = (inside, img);
+            // `none` dotyczy znacznika i obrazu, o ile nie podano ich osobno.
+            if none + kind.is_some() as i32 + (img != Image::None) as i32 > 2 {
+                return None;
+            }
+            let (kind, text) = kind.unwrap_or((if none > 0 { ListStyle::None } else { ListStyle::Disc }, None));
+            (s.list_style_type, s.list_inside) = (kind, inside);
+            if s.rare.list_text != text || s.rare.list_image != img {
+                let r = Rc::make_mut(&mut s.rare);
+                (r.list_text, r.list_image) = (text, img);
+            }
         }
         "border-collapse" => set!(border_collapse = c.one_of(&[("collapse", true), ("separate", false)])),
         "border-spacing" => set!(border_spacing = pair(c, |c| c.px())),
@@ -1270,6 +1291,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         return c.done().then_some(());
     }
     match name {
+        "list-style-image" => set!(list_image = image(c)),
         "perspective" => set!(perspective = if c.keyword("none") { Some(None) } else { c.px().filter(|d| *d >= 0.0).map(Some) }),
         "perspective-origin" => set!(perspective_origin = position(c)),
         "transform-style" => set!(preserve = c.one_of(&[("flat", false), ("preserve-3d", true)])),
@@ -1704,8 +1726,12 @@ fn line_height(c: &mut Cur, em: f32) -> Option<LineHeight> {
     positive(c).map(|l| LineHeight::Px(l.resolve(em)))
 }
 
-fn list_type(c: &mut Cur) -> Option<ListStyle> {
-    kw!(ListStyle, c).or_else(|| c.string().map(|_| ListStyle::None)).or_else(|| c.ident().map(|_| ListStyle::Decimal))
+/// Rodzaj znacznika i jego tekst, gdy podano go wprost.
+fn list_type(c: &mut Cur) -> Option<(ListStyle, Option<Rc<str>>)> {
+    if let Some(s) = c.string() {
+        return Some((ListStyle::None, Some(s.into())));
+    }
+    kw!(ListStyle, c).or_else(|| c.ident().map(|_| ListStyle::Decimal)).map(|k| (k, None))
 }
 
 fn shadows(c: &mut Cur) -> Option<List<Shadow>> {
@@ -2517,8 +2543,11 @@ fn counters(c: &mut Cur, default: i32) -> Option<List<(Rc<str>, i32)>> {
 }
 
 fn content(c: &mut Cur) -> Option<List<Content>> {
-    if c.keyword("none") || c.keyword("normal") {
+    if c.keyword("normal") {
         return Some(None);
+    }
+    if c.keyword("none") {
+        return Some(Some([Content::None].into()));
     }
     let mut out = Vec::new();
     while !c.done() {

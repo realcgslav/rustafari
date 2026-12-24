@@ -16,7 +16,7 @@ use rf_css::{
         LineStyle, Repeat, Shadow, Size, Spread, Thickness, decoration,
     },
 };
-use rf_layout::{Edges, Frag, Id, Kind, Tree, Widget, spec};
+use rf_layout::{Edges, Frag, Id, Kind, Mark, Tree, Widget, spec, symbol_size};
 use rf_text::{Fonts, Run, Spec};
 use std::{collections::HashMap, rc::Rc};
 
@@ -51,8 +51,9 @@ pub enum Draw {
     /// Tekst z układu: pudełko z wierszami, numer wiersza i części. Cień ma przesunięcie i rozmycie.
     Text { owner: Id, line: u32, frag: u32, color: Color, dx: f32, dy: f32, blur: f32 },
     /// Linia pod, nad lub przez część wiersza. `y` to jej góra, a `down` mówi, w którą stronę rośnie linia podwójna.
-    Line { owner: Id, line: u32, frag: u32, y: f32, thick: f32, style: LineStyle, color: Color, down: f32, skip: bool },
-    /// Obrys ścieżki o podanej grubości.
+    /// `exact` to grubość podana przez autora. Domyślną linii ciągłej zaokrąglamy w dół.
+    Line { owner: Id, line: u32, frag: u32, y: f32, thick: f32, style: LineStyle, color: Color, down: f32, skip: bool, exact: bool },
+    /// Obrys ścieżki o podanej grubości. Zero oznacza wypełnienie.
     Path { path: Path, color: Color, width: f32 },
     Glyphs { x: f32, y: f32, size: f32, color: Color, runs: Vec<Run> },
     /// Miejsce na kursor w polu tekstowym `Id`.
@@ -839,8 +840,9 @@ impl Builder<'_> {
         ] {
             if s.decoration_line & mask & bit != 0 {
                 let color = s.decoration_color.resolve(s.color);
+                let exact = s.decoration_thickness != Thickness::Auto;
                 let skip = r.skip_ink && bit != decoration::LINE_THROUGH;
-                self.push(clip, Draw::Line { owner, line: line as u32, frag: frag as u32, y, thick, style: s.decoration_style, color, down, skip });
+                self.push(clip, Draw::Line { owner, line: line as u32, frag: frag as u32, y, thick, style: s.decoration_style, color, down, skip, exact });
             }
         }
     }
@@ -848,13 +850,33 @@ impl Builder<'_> {
     fn paint_marker(&mut self, id: Id) {
         let b = &self.tree.boxes[id];
         let (Some(m), true) = (&b.marker, b.style.visible) else { return };
-        let sp = Spec { rtl: b.style.rtl, ..spec(&b.style) };
-        let runs = self.fonts.shape(m, &sp);
-        let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
+        let (rtl, clip) = (b.style.rtl, self.clip_of[id]);
+        let sp = Spec { rtl, ..spec(&m.style) };
         let metrics = self.fonts.metrics(&sp);
-        let x = if sp.rtl { b.x + b.w - b.border.right - b.padding.right } else { b.x + b.border.left + b.padding.left - w };
         let base = b.baseline.unwrap_or(metrics.ascent) + b.y;
-        self.push(self.clip_of[id], Draw::Glyphs { x, y: base, size: b.style.font_size, color: b.style.color, runs });
+        // Krawędź treści i lewa strona znacznika o szerokości `w`, który stoi w odległości `gap`.
+        // Przy bloku na początku punktu Chrome liczy odległość od ramki, a nie od treści.
+        let block = b.kind == Kind::Block && b.children.first().is_some_and(|&c| self.tree.boxes[c].node.is_some());
+        let (left, right) = if block { (0.0, 0.0) } else { (b.border.left + b.padding.left, b.border.right + b.padding.right) };
+        let edge = if rtl { b.x + b.w - right - m.shift } else { b.x + left + m.shift };
+        let at = |w: f32, gap: f32| if rtl { edge + gap } else { edge - w - gap };
+        match &m.mark {
+            Mark::Text(t) => {
+                let runs = self.fonts.shape(t, &sp);
+                let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
+                self.push(clip, Draw::Glyphs { x: at(w, 0.0), y: base, size: m.style.font_size, color: m.style.color, runs });
+            }
+            Mark::Symbol(k) => {
+                let size = symbol_size(*k, m.style.font_size, metrics.ascent);
+                let gap = (metrics.ascent * 2.0 / 3.0).floor() + 7.0 - size;
+                self.symbol(*k, (at(size, gap), base), metrics.ascent, clip, &m.style);
+            }
+            Mark::Image(u, (w, h)) => {
+                let Some(picture) = (self.images)(u) else { return };
+                let shape = Shape::from(Rect::new(at(*w, 7.0), base - h, *w, *h));
+                self.push(clip, Draw::Image { shape, tile: shape.rect, tiling: Tiling::default(), picture });
+            }
+        }
     }
 
     fn paint_box(&mut self, id: Id, clip: u32) {

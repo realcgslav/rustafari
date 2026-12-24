@@ -32,7 +32,7 @@ abbr[title] { text-decoration: underline dotted }
 :link { color: #0000ee; text-decoration: underline; cursor: pointer }
 :link:active { color: #ff0000 }
 :focus-visible { outline: 2px solid #1f6feb }
-hr { color: gray; border: 1px inset; margin: .5em auto; overflow: hidden }
+hr { color: gray; border: 1px inset #eee; margin: .5em auto; overflow: hidden }
 dd { margin-inline-start: 40px }
 ol, ul, menu, dir { padding-inline-start: 40px }
 [dir], bdi, output { unicode-bidi: isolate }
@@ -42,7 +42,8 @@ ol { list-style-type: decimal }
 :is(ol, ul, menu, dir) ul { list-style-type: circle }
 :is(ol, ul, menu, dir) :is(ol, ul, menu, dir) ul { list-style-type: square }
 li { display: list-item }
-summary { display: list-item; list-style: inside; cursor: default }
+summary { display: list-item; list-style: inside disclosure-closed; cursor: default }
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0 }
 caption { display: table-caption; text-align: center }
 colgroup { display: table-column-group }

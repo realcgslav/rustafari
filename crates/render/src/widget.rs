@@ -2,11 +2,12 @@
 
 use crate::{
     list::{Builder, Draw},
+    path::Path,
     scroll::Motion,
     shape::{Rect, Shape},
 };
-use rf_css::{Color, Style, style::BorderStyle};
-use rf_layout::{ACCENT, Widget};
+use rf_css::{Color, Style, style::{BorderStyle, ListStyle}};
+use rf_layout::{ACCENT, Widget, symbol_size};
 
 /// Kolor wyłączonego zaznaczenia.
 const OFF: Color = Color::rgb(0xD1, 0xD1, 0xD1);
@@ -17,11 +18,42 @@ fn round(rect: Rect, r: f32) -> Shape {
 }
 
 impl Builder<'_> {
+    /// Punktor listy, którego lewa krawędź leży w `x`, a tekst obok ma linię bazową `base`.
+    pub(crate) fn symbol(&mut self, k: ListStyle, (x, base): (f32, f32), ascent: f32, clip: u32, s: &Style) {
+        let size = symbol_size(k, s.font_size, ascent);
+        if matches!(k, ListStyle::Open | ListStyle::Closed) {
+            let at = |(u, v): (f32, f32)| (x + u * size, base - size + v * size);
+            let corners = match (k, s.rtl) {
+                (ListStyle::Open, _) => [(0.0, 0.07), (1.0, 0.07), (0.5, 0.93)],
+                (_, false) => [(0.07, 0.0), (0.93, 0.5), (0.07, 1.0)],
+                (_, true) => [(0.93, 0.0), (0.07, 0.5), (0.93, 1.0)],
+            };
+            let mut path = Path::default();
+            path.move_to(at(corners[0]));
+            corners[1..].iter().for_each(|&c| path.line_to(at(c)));
+            path.close();
+            return self.push(clip, Draw::Path { path, color: s.color, width: 0.0 });
+        }
+        let top = base - ascent + (1.5 * (ascent - (ascent * 2.0 / 3.0).floor())).floor();
+        let rect = Rect::new(x, top, size, size);
+        match k {
+            ListStyle::Disc => self.push(clip, Draw::Fill(round(rect, size / 2.0), s.color)),
+            ListStyle::Circle => {
+                let outer = round(rect, size / 2.0);
+                self.push(clip, Draw::Border { outer, widths: [1.0; 4], colors: [s.color; 4], styles: [BorderStyle::Solid; 4] });
+            }
+            _ => self.push(clip, Draw::Fill(rect.into(), s.color)),
+        }
+    }
+
     pub(crate) fn paint_widget(&mut self, widget: Widget, shape: Shape, clip: u32, s: &Style) {
+        let r = shape.rect;
+        if let Widget::Symbol(k) = widget {
+            return self.symbol(k, (r.x0, r.y1), r.h(), clip, s);
+        }
         if !s.native {
             return;
         }
-        let r = shape.rect;
         let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
         let accent = |off: bool| if off { OFF } else { s.accent.unwrap_or(ACCENT) };
         match widget {

@@ -1,6 +1,7 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    animation,
     color::Color,
     font,
     lexer::{Lexer, Token},
@@ -485,7 +486,7 @@ impl Cascade {
         for (src, ds, layer) in author.iter().map(rule) {
             push(src, ds, false, layer);
         }
-        push(inline, &inline_decls, false, None);
+        let normal = push(inline, &inline_decls, false, None);
         let mut important: Vec<_> = author.iter().collect();
         important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
         for (src, ds, layer) in important.into_iter().map(rule) {
@@ -495,6 +496,27 @@ impl Cascade {
         for (src, ds, layer) in browser.iter().map(rule) {
             push(src, ds, true, layer);
         }
+        let s = self.apply_all(&decls, own, parent, container, quirks);
+        if !decls.iter().any(|d| animation::animated(d.name)) {
+            return s;
+        }
+        // Końcowa klatka wygrywa ze zwykłymi regułami, ale nie z `!important`.
+        let value = |d: &Matched| (d.name.to_owned(), substitute(d.value, &mut |n| s.var(n).cloned(), 0).unwrap_or_default());
+        let settings: Vec<_> = decls.iter().filter(|d| animation::animated(d.name)).map(value).collect();
+        let mut frames = Vec::new();
+        for (name, which) in animation::endings(settings.iter().map(|(n, v)| (&**n, v.clone()))) {
+            let Some(body) = self.sheets.iter().rev().find_map(|s| s.keyframes(&name, self.viewport)) else { continue };
+            for range in animation::frame(body, which) {
+                let text = &body[range];
+                let new = sheet::declarations(text, 0).into_iter().filter(|d| !d.important && !animation::animated(d.name.of(text)));
+                frames.extend(new.map(|d| Matched { name: d.name.of(text), value: d.value.of(text), from: normal }));
+            }
+        }
+        if frames.is_empty() {
+            return s;
+        }
+        decls[normal..].iter_mut().filter(|d| d.from >= normal).for_each(|d| d.from += frames.len());
+        decls.splice(normal..normal, frames);
         self.apply_all(&decls, own, parent, container, quirks)
     }
 
@@ -908,6 +930,20 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
                 let k = k.map(|k| if v.trim().starts_with(['+', '-']) { 3 + k } else { k }.clamp(1, 7));
                 if let Some(k) = k {
                     add("font-size", ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"][k as usize - 1]);
+                }
+            }
+            "size" if tag == "hr" => match v.trim().parse::<f32>() {
+                Ok(n) if n > 1.0 => add("height", &format!("{}px", n - 2.0)),
+                Ok(_) => add("border-bottom-width", "0"),
+                Err(_) => {}
+            },
+            // Linia w jednym kolorze: bez cieniowania krawędzi.
+            a @ ("color" | "noshade") if tag == "hr" => {
+                if a == "color" || doc.attr(n, "color").is_none() {
+                    let c = if a == "color" { color(v) } else { "gray".into() };
+                    add("border-style", "solid");
+                    add("border-color", &c);
+                    add("background-color", &c);
                 }
             }
             a @ ("width" | "height") if table || matches!(tag, "img" | "iframe" | "video" | "canvas" | "embed" | "object" | "hr" | "input") => {

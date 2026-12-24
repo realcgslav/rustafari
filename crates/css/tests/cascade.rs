@@ -566,3 +566,29 @@ fn wybor_z_image_set() {
     assert_eq!(url("image-set('a' 0.5x, 'b' 192dpi)"), "b");
     assert_eq!(url("image-set('a' type('image/avif'), 'b' type('image/png'))"), "b");
 }
+
+#[test]
+fn koniec_animacji() {
+    let see = |css: &str| {
+        let frames = "@keyframes on { 0% { opacity: 0 } 50% { opacity: .2 } 100% { opacity: 1; color: lime } } #t { opacity: .5; color: red }";
+        let s = style("<p id=t>x", &format!("{frames} :root {{ --a: on 1s forwards }} #t {{ {css} }}"));
+        (s.opacity, s.color == LIME)
+    };
+    assert_eq!(see("animation: on 1s"), (0.5, false));
+    for css in ["animation: on 1s ease-in .2s both", "animation: var(--a)", "animation-name: on; animation-fill-mode: forwards", "-webkit-animation: 1s on forwards"] {
+        assert_eq!(see(css), (1.0, true), "{css}");
+    }
+    assert_eq!(see("animation: on 1s reverse forwards"), (0.0, false));
+    assert_eq!(see("animation: on 1s 2 alternate forwards"), (0.0, false));
+    assert_eq!(see("animation: on 1s infinite both"), (0.5, false));
+    assert_eq!(see("animation: on linear both; animation-timeline: scroll()"), (0.0, false));
+    assert_eq!(see("animation: on 1s forwards; opacity: .7 !important"), (0.7, true));
+    assert_eq!(see("animation: none 1s forwards"), (0.5, false));
+}
+
+#[test]
+fn znaczniki_list() {
+    let s = style("<ul><li id=t>x", "ul { list-style: '→ ' inside } li { color: red }");
+    assert_eq!((s.rare.list_text.as_deref(), s.list_inside), (Some("→ "), true));
+    assert_eq!(style("<ul><li id=t>x", "ul { list-style: '→ ' } li { list-style-type: square }").rare.list_text, None);
+}

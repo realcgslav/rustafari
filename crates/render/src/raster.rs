@@ -507,13 +507,14 @@ impl Lower<'_> {
                 }
                 Draw::Path { path, color, width } => {
                     let mut edges = Edges::new(clip);
-                    edges.stroke(path, &pen(*width), m);
+                    if *width > 0.0 { edges.stroke(path, &pen(*width), m) } else { edges.fill(path, m) }
                     add(edges.bounds, OpKind::Path { edges: edges.list, even_odd: false, crisp: false, ink: Ink::Flat(pack(*color)) });
                 }
-                Draw::Line { owner, line, frag, y, thick, style, color, down, skip } => {
+                Draw::Line { owner, line, frag, y, thick, style, color, down, skip, exact } => {
                     let Frag::Text { x, y: base, w, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
                     let (x0, x1) = ((x * m[0] + m[4]).round(), ((x + w) * m[0] + m[4]).round());
-                    let (top, thick) = ((y * m[3] + m[5]).round(), (thick * m[0]).round().max(1.0));
+                    let thick = thick * m[0];
+                    let (top, thick) = ((y * m[3] + m[5]).round(), if *exact || !matches!(style, LineStyle::Solid | LineStyle::Double) { thick.round() } else { thick.floor() }.max(1.0));
                     let reach = if matches!(style, LineStyle::Double | LineStyle::Wavy) { thick * 3.0 + 1.0 } else { 0.0 };
                     if x1 <= x0 || top - reach > clip.y1 || top + thick + reach < clip.y0 {
                         continue;

@@ -3,7 +3,7 @@
 use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
-    style::{Blend, BorderStyle, Content, Display, Float, ListStyle, Position, Size, WhiteSpace},
+    style::{Blend, BorderStyle, Content, Display, Float, Image, ListStyle, Position, Size, WhiteSpace},
 };
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use std::{collections::HashMap, rc::Rc};
@@ -60,6 +60,36 @@ pub enum Widget {
     /// Zestaw pól, którego górną ramkę przerywa `Legend`.
     Fieldset,
     Legend,
+    /// Punktor w treści (`list-style-position: inside`).
+    Symbol(ListStyle),
+}
+
+/// Znacznik punktu listy z własnym stylem (`::marker`).
+#[derive(Clone, Debug)]
+pub struct Marker {
+    pub style: Rc<Style>,
+    pub mark: Mark,
+    /// O ile elementy pływające odsuwają pierwszy wiersz.
+    pub shift: f32,
+}
+
+impl PartialEq for Marker {
+    /// Przesunięcie wynika z układu, więc nie rozróżnia znaczników.
+    fn eq(&self, o: &Marker) -> bool {
+        self.mark == o.mark && self.style == o.style
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mark {
+    Text(Rc<str>),
+    /// Punktor rysowany jako kształt, a nie litera.
+    Symbol(ListStyle),
+    Image(Rc<str>, (f32, f32)),
+}
+
+fn is_symbol(k: ListStyle) -> bool {
+    matches!(k, ListStyle::Disc | ListStyle::Circle | ListStyle::Square | ListStyle::Open | ListStyle::Closed)
 }
 
 /// Krawędzie w kolejności: góra, prawo, dół, lewo.
@@ -98,7 +128,7 @@ pub struct Box {
     /// Linia bazowa pierwszego wiersza względem góry pudełka.
     pub baseline: Option<f32>,
     /// Punktor lub numer poza treścią `<li>`.
-    pub marker: Option<Rc<str>>,
+    pub marker: Option<Marker>,
     pub widget: Widget,
     /// Naturalny rozmiar treści: obrazu albo pola formularza.
     pub natural: Option<(f32, f32)>,
@@ -399,21 +429,37 @@ impl Builder<'_> {
 
     fn pseudo(&mut self, n: NodeId, which: Pseudo, own: &Rc<Style>, out: &mut Vec<Id>) {
         let Some(style) = self.cascade.pseudo(self.doc, n, which, own, self.state) else { return };
-        let Some(content) = style.content.clone().filter(|_| style.display != Display::None) else { return };
+        let Some(content) = style.content.clone().filter(|c| style.display != Display::None && **c != [Content::None]) else { return };
         self.count(None, &style);
-        let mut text = String::new();
         let mut children = Vec::new();
+        for m in self.generated(n, &style, &content) {
+            children.push(match m {
+                Mark::Image(u, _) => {
+                    let own = Style { content: Some([Content::Url(u.clone())].into()), ..Style::anonymous(&style, Display::Inline) };
+                    self.image(None, Rc::new(own), (self.natural)(n, Some(&u)), (0.0, 0.0))
+                }
+                Mark::Text(t) => self.text(None, &style, &t),
+                Mark::Symbol(_) => continue,
+            });
+        }
+        self.container(None, style, children, out);
+    }
+
+    /// Wartość `content`: teksty z policzonymi licznikami i cudzysłowami oraz obrazy między nimi.
+    fn generated(&mut self, n: NodeId, style: &Style, content: &[Content]) -> Vec<Mark> {
+        let mut text = String::new();
+        let mut out = Vec::new();
         for c in content.iter() {
             match c {
                 Content::Text(t) => text += t,
                 Content::Attr(a) => text += self.doc.attr(n, a).unwrap_or_default(),
                 Content::OpenQuote => {
-                    text += &self.quote(n, &style, true);
+                    text += &self.quote(n, style, true);
                     self.quotes += 1;
                 }
                 Content::CloseQuote if self.quotes > 0 => {
                     self.quotes -= 1;
-                    text += &self.quote(n, &style, false);
+                    text += &self.quote(n, style, false);
                 }
                 Content::CloseQuote => {}
                 Content::SkipQuote { open } => self.quotes = if *open { self.quotes + 1 } else { self.quotes.saturating_sub(1) },
@@ -427,17 +473,17 @@ impl Builder<'_> {
                 }
                 Content::Url(u) => {
                     if !text.is_empty() {
-                        children.push(self.text(None, &style, &std::mem::take(&mut text)));
+                        out.push(Mark::Text(std::mem::take(&mut text).into()));
                     }
-                    let own = Style { content: Some([c.clone()].into()), ..Style::anonymous(&style, Display::Inline) };
-                    children.push(self.image(None, Rc::new(own), (self.natural)(n, Some(u)), (0.0, 0.0)));
+                    out.push(Mark::Image(u.clone(), (0.0, 0.0)));
                 }
+                Content::None => {}
             }
         }
         if !text.is_empty() {
-            children.push(self.text(None, &style, &text));
+            out.push(Mark::Text(text.into()));
         }
-        self.container(None, style, children, out);
+        out
     }
 
     fn element(&mut self, n: NodeId, style: Rc<Style>, out: &mut Vec<Id>) {
@@ -477,7 +523,7 @@ impl Builder<'_> {
             out.extend(children);
             return;
         }
-        let marker = (style.display == Display::ListItem).then(|| self.marker(&style)).flatten();
+        let marker = if style.display == Display::ListItem { self.marker(n, &style) } else { None };
         let mut children = self.children_of(n, &style);
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
@@ -487,7 +533,7 @@ impl Builder<'_> {
         let Some(&id) = out.get(first) else { return };
         match marker {
             Some(m) if style.list_inside => {
-                let t = self.text(None, &style, &m);
+                let t = self.marker_box(m);
                 match self.boxes[id].kind {
                     Kind::Lines => self.boxes[id].children.insert(0, t),
                     _ => {
@@ -584,7 +630,7 @@ impl Builder<'_> {
         let own = |l: &rf_css::style::List<(Rc<str>, i32)>| l.iter().flat_map(|l| l.iter()).any(|c| c.0 == item);
         s.counter_reset.iter().flat_map(|l| l.iter()).for_each(|(name, v)| reset(self, name, *v));
         if s.display == Display::ListItem && !own(&s.counter_increment) {
-            let numbered = !matches!(s.list_style_type, ListStyle::None | ListStyle::Disc | ListStyle::Circle | ListStyle::Square);
+            let numbered = s.list_style_type != ListStyle::None && !is_symbol(s.list_style_type);
             self.outside |= numbered && !self.counters.iter().any(|c| c.name == item);
             let step = if n.and_then(|n| d.parent(n)).is_some_and(reversed) { -1 } else { 1 };
             change(self, &item, &|v| v + step);
@@ -612,13 +658,57 @@ impl Builder<'_> {
         pairs[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].into()
     }
 
-    fn marker(&self, style: &Style) -> Option<Rc<str>> {
-        let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
-        Some(match style.list_style_type {
-            ListStyle::None => return None,
-            k @ (ListStyle::Disc | ListStyle::Circle | ListStyle::Square) => format!("{} ", numeral(k, value)).into(),
-            k => format!("{}. ", numeral(k, value)).into(),
-        })
+    fn marker(&mut self, n: NodeId, own: &Rc<Style>) -> Option<Marker> {
+        let style = self.cascade.pseudo(self.doc, n, Pseudo::Marker, own, self.state).unwrap_or(own.clone());
+        let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((300.0, 150.0))));
+        let kind = own.list_style_type;
+        let mark = if let Some(content) = style.content.clone().filter(|_| !Rc::ptr_eq(&style, own)) {
+            if *content == [Content::None] {
+                return None;
+            }
+            let parts = self.generated(n, &style, &content);
+            match &parts[..] {
+                [Mark::Image(u, _)] => image(self, u)?,
+                parts => Mark::Text(parts.iter().filter_map(|p| if let Mark::Text(t) = p { Some(&**t) } else { None }).collect::<String>().into()),
+            }
+        } else if let Some(m) = if let Image::Url(u) = &own.rare.list_image { image(self, &(&**u).into()) } else { None } {
+            m
+        } else if let Some(t) = &own.rare.list_text {
+            Mark::Text(t.clone())
+        } else if is_symbol(kind) {
+            Mark::Symbol(kind)
+        } else if kind == ListStyle::None {
+            return None;
+        } else {
+            let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
+            Mark::Text(format!("{}. ", numeral(kind, value)).into())
+        };
+        Some(Marker { style, mark, shift: 0.0 })
+    }
+
+    /// Znacznik stojący w treści, przed pierwszym słowem.
+    fn marker_box(&mut self, m: Marker) -> Id {
+        let gap = |px: f32| {
+            let (mut s, gap) = (Style::anonymous(&m.style, Display::Inline), Size::Len(Len::px(px)));
+            if s.rtl { s.margin_left = gap } else { s.margin_right = gap }
+            s
+        };
+        let em = m.style.font_size;
+        match m.mark {
+            Mark::Text(t) => self.text(None, &m.style, &t),
+            Mark::Image(u, (w, h)) => {
+                let style = Style { content: Some([Content::Url(u)].into()), ..gap(7.0) };
+                let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
+                self.boxes[id].natural = Some((w, h));
+                id
+            }
+            Mark::Symbol(k) => {
+                let style = gap(if matches!(k, ListStyle::Open | ListStyle::Closed) { 0.4 * em } else { em + 1.0 });
+                let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
+                self.boxes[id].widget = Widget::Symbol(k);
+                id
+            }
+        }
     }
 
     /// Wydziela `::first-letter` z pierwszego tekstu bloku razem z sąsiednią interpunkcją.
@@ -1003,6 +1093,8 @@ fn numeral(style: ListStyle, n: i32) -> String {
         ListStyle::Disc => "•".into(),
         ListStyle::Circle => "◦".into(),
         ListStyle::Square => "▪".into(),
+        ListStyle::Open => "▾".into(),
+        ListStyle::Closed => "▸".into(),
         ListStyle::DecimalLeadingZero => if n < 0 { format!("-{:02}", -(n as i64)) } else { format!("{n:02}") },
         ListStyle::LowerAlpha | ListStyle::LowerLatin if n > 0 => latin(b'a'),
         ListStyle::UpperAlpha | ListStyle::UpperLatin if n > 0 => latin(b'A'),

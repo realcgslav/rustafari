@@ -1,8 +1,8 @@
 //! Położenia pudełek dla małych stron. Wartości wyliczone ze specyfikacji, okno 800x600.
 
-use rf_css::{Cascade, Sheet, State};
+use rf_css::{Cascade, Sheet, State, style::ListStyle};
 use rf_dom::NodeId;
-use rf_layout::{Frag, Kind, Natural, Tree, layout};
+use rf_layout::{Frag, Kind, Mark, Natural, Tree, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -336,6 +336,16 @@ fn blok_w_elemencie_srodliniowym() {
     assert_eq!(parts.len(), 2);
     assert_eq!((parts[0].0, parts[1].0), (0.0, 0.0));
     assert!(parts[0].1 > parts[1].1 + 5.0, "lewe dopełnienie ma tylko pierwsza część: {parts:?}");
+}
+
+#[test]
+fn znaczniki_list() {
+    let marks = |html: &str| page(html).1.boxes.iter().filter_map(|b| b.marker.clone()).map(|m| (m.mark, m.shift)).collect::<Vec<_>>();
+    let text = |s: &str| (Mark::Text(s.into()), 0.0);
+    assert_eq!(marks("<style>.a::marker{content:'-' counter(list-item)}.b::marker{content:none}</style><ol><li class=a><li>x<li class=b></ol>"), [text("-1"), text("2. ")]);
+    assert_eq!(marks("<ul style='list-style-type:\"→ \"'><li>x</ul>"), [text("→ ")]);
+    // Obok elementu pływającego punktor przesuwa się razem z wierszem.
+    assert_eq!(marks("<div style='float:left;width:60px;height:10px'></div><ul><li>x</ul>"), [(Mark::Symbol(ListStyle::Disc), 20.0)]);
 }
 
 #[test]
