@@ -685,6 +685,19 @@ fn flatten(
     }
     Ok(())
 }
+/// The next place from `i` in an ordinary array that may hold `x`: skips elements surely different from it.
+fn skip_different(vm: &Vm, o: ObjId, i: f64, x: Value) -> f64 {
+    let Kind::Array(a) = &vm.heap.objs[o.0].kind else { return i };
+    let Some(rest) = a.get(i as usize..) else { return i };
+    let may_be = |v: &Value| match (v.as_num(), x.as_num()) {
+        (Some(v), Some(x)) => !(v < x || v > x),
+        _ => match (v.as_str(), x.as_str()) {
+            (Some(v), Some(x)) => vm.heap.same_str_quick(v, x) != Some(false),
+            _ => *v == x || v.is_empty() || v.as_big().is_some(),
+        },
+    };
+    i + rest.iter().position(may_be).unwrap_or(rest.len()) as f64
+}
 fn includes(vm: &mut Vm, a: Args) -> JsResult {
     let (o, n) = this_len(vm, a)?;
     if n == 0.0 {
@@ -692,7 +705,11 @@ fn includes(vm: &mut Vm, a: Args) -> JsResult {
     }
     let x = a.at(vm, 0);
     let mut i = vm.relative(a.at(vm, 1), n, 0.0)?;
-    while i < n {
+    loop {
+        i = skip_different(vm, o, i, x);
+        if i >= n {
+            break;
+        }
         let v = get(vm, o, i)?;
         if vm.same_value_zero(v, x) {
             return Ok(Value::TRUE);
@@ -709,7 +726,11 @@ fn index_of(vm: &mut Vm, a: Args) -> JsResult {
     }
     let x = a.at(vm, 0);
     let mut i = vm.relative(a.at(vm, 1), n, 0.0)?;
-    while i < n {
+    loop {
+        i = skip_different(vm, o, i, x);
+        if i >= n {
+            break;
+        }
         if let Some(v) = get_if(vm, o, i)?
             && vm.strict_eq(v, x)
         {

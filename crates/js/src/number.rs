@@ -342,6 +342,13 @@ pub fn parse_float(s: View) -> f64 {
     }
 }
 pub fn parse_int(s: View, radix: i32) -> f64 {
+    // Most often: a few digits, perhaps with a unit behind them.
+    if let (View::L(t), 0 | 10) = (s, radix) {
+        let n = t.iter().take_while(|c| c.is_ascii_digit()).count();
+        if (1..=15).contains(&n) && !(n == 1 && radix == 0 && matches!(t.get(1), Some(b'x' | b'X'))) {
+            return t[..n].iter().fold(0, |v, c| v * 10 + (c - b'0') as u64) as f64;
+        }
+    }
     let (a, b) = trim(s, true, false);
     let t = ascii(s.slice(a, b));
     let mut t = &t[..];
