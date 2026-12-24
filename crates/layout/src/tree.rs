@@ -7,6 +7,7 @@ use rf_css::{
     counter::Numbering,
     style::{Blend, BorderStyle, Content, Display, Float, Image, ListStyle, Position, Size, UnicodeBidi, WhiteSpace},
 };
+use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use std::{collections::HashMap, rc::Rc};
 
@@ -142,6 +143,8 @@ pub struct Box {
     pub(crate) intrinsic: Option<(f32, f32)>,
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
+    /// Element śródliniowy z blokiem w środku. Dla swojej treści nie jest obszarem odniesienia.
+    pub(crate) opened: bool,
     /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
     pub merged: bool,
 }
@@ -168,6 +171,7 @@ impl Box {
             natural: None,
             intrinsic: None,
             item: false,
+            opened: false,
             merged: false,
         }
     }
@@ -191,6 +195,11 @@ pub struct Tree {
     /// Linie tabel z `border-collapse`.
     pub rules: HashMap<Id, Vec<Rule>>,
     pub root: Id,
+    /// Części pudełek przeciętych między kolumny. `x` i `y` takiego pudełka to róg pierwszej części, a `h` ich łączna wysokość.
+    pub pieces: HashMap<Id, Vec<Piece>>,
+    /// Numer kolumny pudełek z układu wielokolumnowego i dla każdej kolumny numer kolumny, w której leży jej kontener.
+    pub ports: HashMap<Id, u32>,
+    pub columns: Vec<u32>,
     /// Rozmiar okna, dla którego powstał układ.
     pub viewport: (f32, f32),
     /// Pudełka odcięte od drzewa po przeliczeniu jego fragmentów.
@@ -553,7 +562,7 @@ impl Builder<'_> {
             return;
         }
         let marker = if style.display == Display::ListItem { self.marker(n, &style) } else { None };
-        let mut children = self.children_of(n, &style);
+        let mut children = if style.rare.contain.skip { Vec::new() } else { self.children_of(n, &style) };
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
         }
@@ -953,6 +962,7 @@ impl Builder<'_> {
         // Kontener powstaje po częściach, bo elementowi odpowiada jego ostatnie pudełko.
         let id = self.push(node, Rc::new(whole), Kind::Block, out);
         self.split.push(id);
+        self.boxes[id].opened = true;
         self.wrap_inline(id);
         id
     }

@@ -2,7 +2,9 @@
 
 mod bidi;
 mod block;
+mod columns;
 mod flex;
+mod fragment;
 mod grid;
 mod inline;
 mod partial;
@@ -10,6 +12,7 @@ mod table;
 mod tree;
 mod turn;
 
+pub use fragment::Piece;
 pub use block::symbol_size;
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};
 pub use partial::{Change, Update, relayout, restyle};
@@ -38,7 +41,7 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let root = l.tree.root;
     // W piśmie pionowym strona układa się w oknie z zamienionymi osiami.
     let viewport = if turn.swap { (viewport.1, viewport.0) } else { viewport };
-    l.content = (viewport.0, Some(viewport.1));
+    l.around = (viewport.0, Some(viewport.1));
     l.set_edges(root, viewport.0);
     let margin = l.tree.boxes[root].margin;
     let w = l.specified_width(root, viewport.0).unwrap_or(viewport.0 - margin.h());

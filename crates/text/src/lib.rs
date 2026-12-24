@@ -702,6 +702,9 @@ impl Fonts {
         let img = face.draw(|| {
             let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
             let outline = scaler.scale_color_outline(glyph).or_else(|| scaler.scale_outline(glyph));
+            if let Some([x0, y0, x1, y1]) = outline.as_ref().filter(|o| !o.is_color() && !face.fake_italic && !face.fake_bold).and_then(|o| block(o, size)) {
+                return Some(Ok([x0 * face.narrow, y0, x1 * face.narrow, y1]));
+            }
             if let Some(b) = outline.map(|o| o.bounds())
                 && !(b.width() * b.height() < MAX_AREA)
             {
@@ -716,16 +719,38 @@ impl Fonts {
                 let slant = if face.fake_italic { slant() } else { Transform::IDENTITY };
                 render.transform(Some(slant.then(&Transform::scale(face.narrow, 1.0))));
             }
-            render.render(&mut scaler, glyph)
+            render.render(&mut scaler, glyph).map(Err)
         });
         let Some(img) = img else {
             sys.scale = ScaleContext::new();
             return None;
         };
-        let img = img?;
+        let img = match img? {
+            Ok([x0, y0, x1, y1]) => return Some(solid([x0 + sub, y0, x1 + sub, y1])),
+            Err(img) => img,
+        };
         let p = img.placement;
         Some(Bitmap { left: p.left, top: p.top, width: p.width, height: p.height, color: img.content == Content::Color, data: img.data })
     }
+}
+
+/// Znak, który jest pełnym klockiem szerokości pisma, np. `█` albo litera fontu Ahem. Góra i dół trafiają na całe piksele,
+/// żeby klocki w sąsiednich wierszach stykały się bez szwu, tak jak po hintingu w Chrome.
+fn block(outline: &swash::scale::outline::Outline, size: f32) -> Option<[f32; 4]> {
+    let points = outline.points();
+    let b = outline.bounds();
+    let corner = |p: &swash::zeno::Point| (p.x == b.min.x || p.x == b.max.x) && (p.y == b.min.y || p.y == b.max.y);
+    let whole = b.width() >= size * 0.9 && b.height() >= size * 0.15 && b.width() < 4096.0 && b.height() < 4096.0;
+    (whole && matches!(points.len(), 4 | 5) && points.iter().all(corner) && outline.verbs().iter().all(|v| !matches!(v, swash::zeno::Verb::QuadTo | swash::zeno::Verb::CurveTo)))
+        .then(|| [b.min.x, b.min.y.round(), b.max.x, b.max.y.round()])
+}
+
+/// Obraz prostokąta o całkowitej górze i dole, z osią y w górę.
+fn solid([x0, y0, x1, y1]: [f32; 4]) -> Bitmap {
+    let (left, right) = (x0.floor(), x1.ceil());
+    let row: Vec<u8> = (left as i32..right as i32).map(|x| ((x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    let height = (y1 - y0).max(1.0) as usize;
+    Bitmap { left: left as i32, top: y1 as i32, width: row.len() as u32, height: height as u32, color: false, data: row.repeat(height) }
 }
 
 /// Pochylenie dorabiane krojom bez kursywy.

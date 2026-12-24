@@ -12,6 +12,8 @@ pub enum Token<'a> {
     Str(Cow<'a, str>),
     Url(Cow<'a, str>),
     Number(f32),
+    /// Liczba zapisana z kropką albo wykładnikiem. Nie pasuje tam, gdzie ma stać całkowita.
+    Real(f32),
     Percent(f32),
     Dim(f32, Cow<'a, str>),
     Delim(char),
@@ -219,12 +221,16 @@ impl<'a> Iterator for Lexer<'a> {
                 Token::At(self.take(is_name))
             }
             _ if self.starts_number() => {
+                let start = self.pos;
                 let n = self.number();
+                let real = self.src[start..self.pos].contains(['.', 'e', 'E']);
                 if self.at(0) == b'%' {
                     self.pos += 1;
                     Token::Percent(n)
                 } else if self.starts_ident(0) {
                     Token::Dim(n, self.take(is_name))
+                } else if real {
+                    Token::Real(n)
                 } else {
                     Token::Number(n)
                 }

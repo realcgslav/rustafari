@@ -227,7 +227,12 @@ fn contents(s: &Style, kind: &Kind) -> Style {
         Kind::Grid => Display::Grid,
         _ => Display::FlowRoot,
     };
-    let base = Style::anonymous(s, display);
+    let mut base = Style::anonymous(s, display);
+    if s.multicol() {
+        let (r, own) = (Rc::make_mut(&mut base.rare), &s.rare);
+        (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto) = (own.column_count, own.column_width, own.column_height, own.column_wrap, own.column_fill_auto);
+        (r.column_rule_width, r.column_rule_style, r.column_rule_color) = (own.column_rule_width, own.column_rule_style, own.column_rule_color);
+    }
     // Wielokropek i skracanie wierszy działają tylko w pudełku, które przycina treść.
     let cut = s.overflow_hidden() && (s.ellipsis || s.line_clamp > 0);
     macro_rules! keep {
@@ -579,15 +584,14 @@ impl Layout<'_> {
         let (x, y) = (b.x + b.border.left + b.padding.left, b.y + b.border.top + b.padding.top);
         let (w, h) = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
         let local = Space::filling(turn, (x, y, w, h));
-        let outer = self.space;
+        let (outer, fixed, around) = (self.space, self.fixed, self.around);
         self.space = Some(outer.map_or(local, |o| local.then(o)));
+        let own = &self.tree.boxes[inner];
+        self.around = (own.w, Some(own.h));
+        self.fixed = fixed.map(|f| local.inverse().rect(f));
         self.turned.inner = positioned.then_some(inner);
-        if turn.swap {
-            // Podstawa procentów przesunięcia, w osiach wnętrza.
-            self.content = (h, Some(w));
-        }
         self.finish(inner, (0.0, 0.0), local.inverse().rect(cb), false);
-        self.space = outer;
+        (self.space, self.fixed, self.around) = (outer, fixed, around);
     }
 
     /// Przenosi gotowe pudełko z jego obszaru na ekran. Wiersze zostają przed obrotem opisanym przy `rotation`.
@@ -616,6 +620,14 @@ impl Layout<'_> {
                     Frag::Box { x, y, w, h, .. } => (*x, *y, *w, *h) = rows.rect((*x, *y, *w, *h)),
                     Frag::Atomic(_) => {}
                 }
+            }
+        }
+        if let Some(pieces) = self.tree.pieces.get_mut(&id) {
+            let corner = Space::filling(turn, (0.0, 0.0, b.w, b.h));
+            for p in pieces {
+                let whole = corner.rect((p.x - p.skip.0, p.y - p.skip.1, logical.0, logical.1));
+                (p.x, p.y, p.w, p.h) = corner.rect((p.x, p.y, p.w, p.h));
+                p.skip = (p.x - whole.0, p.y - whole.1);
             }
         }
         if flipped {

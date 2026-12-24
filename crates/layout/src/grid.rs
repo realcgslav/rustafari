@@ -987,7 +987,7 @@ impl Layout<'_> {
             }
             let st = self.tree.boxes[c].style.clone();
             let align = (flip(COL, pick(st.justify_self, s.justify_items)), flip(ROW, pick(st.align_self, s.align_items)));
-            self.anchor(c, sides(&st), (off.0, off.1, size.0, size.1), align);
+            self.anchor(id, c, sides(&st), (off.0, off.1, size.0, size.1), align);
         }
         if !s.anchors() {
             return;
@@ -1019,10 +1019,22 @@ impl Layout<'_> {
         let shared = |p: &&Placed| pick(self.tree.boxes[p.id].style.align_self, s.align_items) == Align::Baseline;
         let known = |p: &&Placed| self.tree.boxes[p.id].baseline.is_some();
         let pick = row().find(shared).or_else(|| row().filter(known).min_by_key(|p| p.at[COL].0)).or_else(|| row().min_by_key(|p| p.at[COL].0));
-        let base = pick.map(|p| {
+        let line = |p: &Placed| {
             let b = &self.tree.boxes[p.id];
             b.y + b.baseline.unwrap_or_else(|| under_edge(s, true, b.h))
-        });
+        };
+        let base = if self.lanes_axis(id) == Some(COL) {
+            // Ścieżki są niezależne jak kolumny tekstu: liczy się najwyższa z linii ich pierwszych elementów.
+            let mut tops: HashMap<usize, &Placed> = HashMap::new();
+            for p in &plan.items {
+                for track in p.at[COL].0..p.at[COL].0 + p.at[COL].1 {
+                    tops.entry(track).or_insert(p);
+                }
+            }
+            tops.into_values().map(line).min_by(f32::total_cmp)
+        } else {
+            pick.map(line)
+        };
         match base {
             Some(v) => self.grids.baselines.insert(id, v),
             None => self.grids.baselines.remove(&id),

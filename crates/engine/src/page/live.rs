@@ -538,7 +538,8 @@ impl Page {
                     if let Frag::Box { owner, x, y, w, h, .. } = f
                         && *owner == id
                     {
-                        out.push([*x, *y, *w, *h]);
+                        let (x, y, w, h) = tree.turn(i).rect((*x, *y, *w, *h));
+                        out.push([x, y, w, h]);
                         clip = Some(list.clip_of(i));
                     }
                 }
@@ -552,7 +553,9 @@ impl Page {
             }
             (out, clip.unwrap_or(0))
         } else {
-            (vec![[b.x, b.y, b.w, b.h]], list.clip_of(id))
+            // Pudełko przecięte między kolumny ma osobny prostokąt w każdej.
+            let whole = || vec![[b.x, b.y, b.w, b.h]];
+            (tree.pieces.get(&id).map_or_else(whole, |p| p.iter().map(|p| [b.x + p.x, b.y + p.y, p.w, p.h]).collect()), list.clip_of(id))
         };
         let moves: Vec<_> = up
             .iter()

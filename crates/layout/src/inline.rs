@@ -31,6 +31,22 @@ impl std::fmt::Debug for Line {
     }
 }
 
+impl Line {
+    /// Przesuwa wiersz razem z elementami, które w nim stoją.
+    pub(crate) fn shift(&mut self, boxes: &mut [crate::tree::Box], dx: f32, dy: f32) {
+        self.y += dy;
+        for f in &mut self.frags {
+            match f {
+                Frag::Text { x, y, .. } | Frag::Box { x, y, .. } => (*x, *y) = (*x + dx, *y + dy),
+                Frag::Atomic(a) => {
+                    let a = &mut boxes[*a];
+                    (a.x, a.y) = (a.x + dx, a.y + dy);
+                }
+            }
+        }
+    }
+}
+
 /// Część wiersza. Współrzędne względem kontenera, na końcu względem strony.
 #[derive(Clone)]
 pub enum Frag {
@@ -482,7 +498,14 @@ impl Layout<'_> {
                 let piece = slice(from, end);
                 let trailing = src[from..end].len() - src[from..end].trim_end_matches([' ', '\t']).len();
                 let hangs = collapses(style.white_space) || style.white_space == WhiteSpace::PreWrap;
-                let space = if trailing > 0 && hangs { slice(end - trailing, end).width() } else { 0.0 };
+                let mut space = 0.0;
+                if trailing > 0 && hangs {
+                    let gap = slice(end - trailing, end);
+                    // Na końcu wiersza znika także zbliżenie ostatniej litery do odstępu.
+                    let last = if rtl { gap.first + gap.count } else { gap.first.wrapping_sub(1) } as usize;
+                    let letter = clusters.get(last).filter(|&&c| c as usize + 1 == end - trailing && src.as_bytes()[c as usize].is_ascii_graphic());
+                    space = gap.width() - letter.map_or(0.0, |&c| self.kerned(&runs, last, src.as_bytes()[c as usize] as char, style));
+                }
                 // Kawałek za złożonymi cyframi może się zaczynać tam, gdzie wiersza łamać nie wolno.
                 let after = solid.iter().any(|s| s.end == from);
                 out.breaks.push(if first { wrap && allowed[range.start] } else { !after || can_wrap && allowed[range.start + from] });
@@ -498,6 +521,22 @@ impl Layout<'_> {
                 first = false;
             }
         }
+    }
+
+    /// O ile litera `c`, czyli glif numer `i`, jest szersza sama niż przed odstępem.
+    fn kerned(&self, runs: &[Run], mut i: usize, c: char, style: &Style) -> f32 {
+        let run = runs.iter().find(|r| i < r.glyphs.len() || { i -= r.glyphs.len(); false });
+        let Some((face, g)) = run.map(|r| (&r.face, &r.glyphs[i])) else { return 0.0 };
+        let key = (face.id as u64) << 48 | (style.font_size.to_bits() as u64) << 16 | g.id as u64;
+        let known = self.letters.borrow().get(&key).copied();
+        let own = known.unwrap_or_else(|| {
+            let w = self.fonts.width(c.encode_utf8(&mut [0; 4]), &spec(style));
+            self.letters.borrow_mut().insert(key, w);
+            w
+        });
+        let kern = own + style.letter_spacing - g.advance;
+        // Większa różnica to nie zbliżenie, tylko ligatura albo inny kształt litery.
+        if kern.abs() < style.font_size / 5.0 { kern } else { 0.0 }
     }
 
     fn adjust_spacing(&self, style: &Style, src: &str, runs: &mut [Run]) {
@@ -620,10 +659,12 @@ impl Layout<'_> {
             let mut last_break: Option<usize> = None;
             let mut content = false;
             let mut forced = false;
-            // Spacja, która zniknie, jeśli wiersz się na niej skończy.
-            let mut tail = 0.0;
+            // Blokowe elementy pozycjonowane, które wypadły za treścią wiersza.
+            let mut below: Vec<Id> = Vec::new();
             // Do tego kawałka wiadomo już, że tekst się nie mieści.
             let mut stuck = 0;
+            // Odstęp na końcu ostatniego tekstu. Zniknie, jeśli wiersz skończy się na zamknięciach elementów.
+            let mut trailing = 0.0;
             while i < pending.len() {
                 let room = |hyphen: f32| hyphen == 0.0 || x + hyphen <= right - left + 0.01;
                 if breaks[i] && content && !matches!(pending[i - 1], Piece::Text { hyphen, .. } if !room(hyphen)) {
@@ -641,7 +682,7 @@ impl Layout<'_> {
                         // Element pływający trafia obok bieżącego wiersza, jeśli się zmieści, a inaczej pod niego.
                         // Liczy się też dalszy tekst, którego nie da się od wiersza oderwać.
                         let end = x + self.unbroken(&pending, &breaks, i + 1, width).0;
-                        let end = if end <= x { x - tail } else { end };
+                        let end = if end <= x { x - trailing } else { end };
                         if end > right - left + 0.01
                             && let Some(b) = last_break.filter(|&b| b < i)
                         {
@@ -663,8 +704,14 @@ impl Layout<'_> {
                         if style.rtl {
                             self.from_right.insert(*b);
                         }
-                        let b = &mut self.tree.boxes[*b];
-                        (b.x, b.y) = (if style.rtl { right - origin.0 - x } else { left - origin.0 + x }, y);
+                        let own = &mut self.tree.boxes[*b];
+                        (own.x, own.y) = (if style.rtl { right - origin.0 - x } else { left - origin.0 + x }, y);
+                        if own.style.was_block {
+                            own.x = if style.rtl { width } else { 0.0 };
+                            if content {
+                                below.push(*b);
+                            }
+                        }
                         i += 1;
                         continue;
                     }
@@ -676,7 +723,11 @@ impl Layout<'_> {
                 };
                 let avail = if lines.len() >= narrow { limit.min(right - left) } else { right - left };
                 // Margines na błąd zaokrągleń, żeby tekst nie łamał się we własnej szerokości.
-                let over = x + w - space - avail - 0.01;
+                trailing = match pending[i] {
+                    Piece::Open(_) | Piece::Close(_) => trailing,
+                    _ => 0.0,
+                };
+                let over = x + w - space - trailing - avail - 0.01;
                 if over > 0.0 && i >= stuck {
                     // Rozstrzyga koniec całego niełamliwego fragmentu, bo ujemny margines oddaje miejsce.
                     let (rest, end) = self.unbroken(&pending, &breaks, i + 1, width);
@@ -716,7 +767,7 @@ impl Layout<'_> {
                     }
                 }
                 x += w;
-                tail = space;
+                trailing += space;
                 content |= matches!(pending[i], Piece::Text { .. } | Piece::Atomic(_));
                 i += 1;
             }
@@ -736,22 +787,28 @@ impl Layout<'_> {
             let clamped = lines.len() + 1 == clamp && end < pending.len();
             let last = end >= pending.len() || forced;
             let lb = LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped, rtl, bare: Vec::new() };
-            let line = if levels.is_empty() {
+            let mut line = if levels.is_empty() {
                 self.finish_line(id, &pending[line_start..end], &mut open, lb, width)
             } else {
                 let (shown, bare) = self.visual(&pending[line_start..end], &levels[line_start..end], &mut open);
                 self.finish_line(id, &shown, &mut Vec::new(), LineBox { bare, ..lb }, width)
             };
             if line.h > 0.0 || !line.frags.is_empty() || forced {
-                y += if line.h == 0.0 && forced {
+                if line.h == 0.0 && forced {
                     // Wysokość pustego wiersza daje element z `<br>`, a poza trybem zgodności co najmniej kontener.
-                    let own = open.last().map(|&o| &self.tree.boxes[o].style).map(|s| s.line_height_px(self.fonts.metrics(&spec(s)).line_height()));
-                    own.map_or(min_line, |h| if self.doc.quirks == Quirks::No { h.max(min_line) } else { h })
-                } else {
-                    line.h
-                };
+                    let owner = open.last().copied().unwrap_or(id);
+                    let s = &self.tree.boxes[owner].style;
+                    let m = self.fonts.metrics(&spec(s));
+                    let own = s.line_height_px(m.line_height());
+                    line.h = if owner == id || self.doc.quirks == Quirks::No { own.max(min_line) } else { own };
+                    // Pusty tekst trzyma linię bazową wiersza.
+                    let base = m.ascent + ((own - m.ascent - m.descent) / 2.0).floor();
+                    line.frags = vec![Frag::Text { owner, x: left - origin.0, y: y + base, w: 0.0, runs: Vec::new() }];
+                }
+                y += line.h;
                 lines.push(line);
             }
+            below.into_iter().for_each(|b| self.tree.boxes[b].y = y);
             first = false;
         }
         let b = &mut self.tree.boxes[id];
@@ -1124,7 +1181,7 @@ impl Layout<'_> {
             && let Some(Frag::Text { w, runs, .. }) = frags.iter_mut().rfind(|f| matches!(f, Frag::Text { .. }))
         {
             for r in runs.iter_mut() {
-                r.glyphs.retain(|g| g.x < *w - 0.01);
+                r.glyphs.retain(|g| g.x + g.advance / 2.0 < *w);
             }
             runs.retain(|r| !r.glyphs.is_empty());
         }

@@ -80,6 +80,11 @@ keywords! {
     TextAnchor { Start = "start", Middle = "middle", End = "end" }
     // Jak warstwa maski łączy się z warstwami pod nią.
     Composite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" }
+    // Podział między kolumny i strony. `region` traktujemy jak nieznane słowo.
+    Break {
+        Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", Always = "always", All = "all",
+        Column = "column", Page = "page", Left = "left", Right = "right", Recto = "recto", Verso = "verso",
+    }
     ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" }
     Repeat { Repeat = "repeat", No = "no-repeat", Space = "space", Round = "round" }
     Spread { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" }
@@ -251,16 +256,32 @@ pub enum BgSize {
     Size(Size, Size),
 }
 
-/// Izolacja z `contain`: czy jest jakakolwiek i czy dotyczy układu albo malowania wnętrza.
+/// Izolacja z `contain`: czy jest jakakolwiek i czego dotyczy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contain {
     pub any: bool,
     pub layout: bool,
     pub paint: bool,
+    pub size: bool,
+    pub inline: bool,
+    /// Treść pominięta przez `content-visibility: hidden`.
+    pub skip: bool,
 }
 
 impl Contain {
-    pub const NONE: Contain = Contain { any: false, layout: false, paint: false };
+    pub const NONE: Contain = Contain { any: false, layout: false, paint: false, size: false, inline: false, skip: false };
+
+    /// Obie izolacje naraz.
+    pub fn with(self, o: Contain) -> Contain {
+        Contain {
+            any: self.any || o.any,
+            layout: self.layout || o.layout,
+            paint: self.paint || o.paint,
+            size: self.size || o.size,
+            inline: self.inline || o.inline,
+            skip: self.skip || o.skip,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -543,6 +564,10 @@ properties! { Style, LONGHANDS
         /// Brak wartości to `normal`.
         row_gap: Option<Len> = None, "row-gap";
         column_gap: Option<Len> = None, "column-gap";
+        /// Czy element pozycjonowany był blokowy, zanim `position` go przekształciło. Wtedy bez `top` stoi pod wierszem.
+        was_block: bool = false, "was-block";
+        /// Czy to główny element dokumentu. Jego `filter` nie zatrzymuje elementów `fixed`.
+        top_element: bool = false, "top-element";
         grid_columns: Rc<Tracks> = Rc::default(), "grid-template-columns";
         grid_rows: Rc<Tracks> = Rc::default(), "grid-template-rows";
         grid_areas: List<Vec<Box<str>>> = None, "grid-template-areas";
@@ -621,6 +646,8 @@ properties! { Rare, RARE
         feature_settings: List<Feature> = None, "font-feature-settings";
         variation_settings: List<(Tag, f32)> = None, "font-variation-settings";
         optical_sizing: bool = true, "font-optical-sizing";
+        orphans: u16 = 2, "orphans";
+        widows: u16 = 2, "widows";
         synthesis: [bool; 3] = [true; 3], "font-synthesis";
         /// Kolor liter, gdy ma być inny niż `color`.
         text_fill: Option<Paint> = None, "text-fill-color";
@@ -672,6 +699,20 @@ properties! { Rare, RARE
         mask_origin: List<BgBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
         mask_luminance: Option<bool> = None, "mask-mode";
+        column_count: Option<u16> = None, "column-count";
+        column_width: Option<f32> = None, "column-width";
+        column_height: Option<f32> = None, "column-height";
+        column_wrap: Option<bool> = None, "column-wrap";
+        /// Czy kolumny zapełniają się po kolei, zamiast wyrównywać wysokość.
+        column_fill_auto: bool = false, "column-fill";
+        column_span_all: bool = false, "column-span";
+        column_rule_width: f32 = 3.0, "column-rule-width";
+        column_rule_style: BorderStyle = BorderStyle::None, "column-rule-style";
+        column_rule_color: Paint = Paint::Current, "column-rule-color";
+        break_before: Break = Break::Auto, "break-before";
+        break_after: Break = Break::Auto, "break-after";
+        break_inside: Break = Break::Auto, "break-inside";
+        decoration_clone: bool = false, "box-decoration-break";
         unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, "unicode-bidi";
         container_type: ContainerType = ContainerType::Normal, "container-type";
         container_name: List<Box<str>> = None, "container-name";
@@ -684,6 +725,8 @@ properties! { Rare, RARE
         /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
         will: (bool, bool) = (false, false), "will-change";
         contain: Contain = Contain::NONE, "contain";
+        /// Składniki `contain`, które wynikają z `content-visibility`.
+        content_visibility: Contain = Contain::NONE, "content-visibility";
         // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
         origin_z: f32 = 0.0, "transform-origin-z";
         lift: f32 = 0.0, "translate-z";
@@ -723,7 +766,7 @@ impl Style {
     /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
     pub fn anchors_fixed(&self) -> bool {
         let r = &self.rare;
-        self.transformed() || r.filter.is_some() || r.backdrop.is_some() || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.layout || r.contain.paint
+        self.transformed() || !self.top_element && (r.filter.is_some() || r.backdrop.is_some()) || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.layout || r.contain.paint
     }
 
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
@@ -761,6 +804,15 @@ impl Style {
             decoration_line decoration_color decoration_style decoration_thickness
             transform translate rotate scale transform_origin object_fit object_position
         );
+        let split = |s: &Style| {
+            let r = &s.rare;
+            let columns = (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto, r.column_span_all);
+            let rule = (r.column_rule_width, r.column_rule_style, r.column_rule_color.resolve(s.color));
+            (columns, rule, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain)
+        };
+        if !Rc::ptr_eq(&self.rare, &o.rare) && split(self) != split(o) || self.rare.column_rule_style != BorderStyle::None && self.color != o.color {
+            return false;
+        }
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
@@ -786,6 +838,8 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("inset", &["top", "right", "bottom", "left"]),
     ("overflow", &["overflow-x", "overflow-y"]),
     ("gap", &["row-gap", "column-gap"]),
+    ("columns", &["column-width", "column-count", "column-height"]),
+    ("column-rule", &["column-rule-width", "column-rule-style", "column-rule-color"]),
     ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
     ("border-style", &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"]),
     ("border-color", &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
@@ -830,6 +884,12 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
 const ALIASES: &[(&str, &str)] = &[
     ("font-width", "font-stretch"),
     ("word-wrap", "overflow-wrap"),
+    ("page-break-before", "break-before"),
+    ("page-break-after", "break-after"),
+    ("page-break-inside", "break-inside"),
+    ("column-break-before", "break-before"),
+    ("column-break-after", "break-after"),
+    ("column-break-inside", "break-inside"),
     ("grid-gap", "gap"),
     ("grid-row-gap", "row-gap"),
     ("grid-column-gap", "column-gap"),
@@ -945,6 +1005,12 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
         return None;
     }
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
+    // Dawne `always` oznaczało podział tego, od czego wzięło nazwę.
+    let value = match name {
+        "page-break-before" | "page-break-after" if value.trim().eq_ignore_ascii_case("always") => "page",
+        "column-break-before" | "column-break-after" if value.trim().eq_ignore_ascii_case("always") => "column",
+        _ => value,
+    };
     let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     let name = physical(name, s).unwrap_or(name);
     // `margin-inline-start` to `margin-left` i tak dalej.
@@ -1474,10 +1540,13 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             while !c.done() {
                 match c.ident()?.to_ascii_lowercase().as_str() {
                     "none" => continue,
-                    "strict" | "content" => (v.layout, v.paint) = (true, true),
+                    "strict" => (v.layout, v.paint, v.size) = (true, true, true),
+                    "content" => (v.layout, v.paint) = (true, true),
                     "layout" => v.layout = true,
                     "paint" => v.paint = true,
-                    "size" | "inline-size" | "style" => {}
+                    "size" => v.size = true,
+                    "inline-size" => v.inline = true,
+                    "style" => {}
                     _ => return None,
                 }
                 v.any = true;
@@ -1625,9 +1694,69 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             (r.mask_image, r.mask_position, r.mask_size, r.mask_repeat) = (list(v.images), list(v.positions), list(v.sizes), list(v.repeats));
             (r.mask_origin, r.mask_clip, r.mask_composite, r.mask_luminance) = (list(v.origins), list(v.clips), list(v.composites), v.luminance);
         }
+        "orphans" => set!(orphans = whole(c)),
+        "widows" => set!(widows = whole(c)),
+        "column-count" => set!(column_count = column_count(c)),
+        "column-width" => set!(column_width = auto_or(c, |c| c.px().filter(|w| *w >= 0.0))),
+        "column-height" => set!(column_height = auto_or(c, |c| c.px().filter(|w| *w >= 0.0))),
+        "column-wrap" => set!(column_wrap = c.one_of(&[("auto", None), ("nowrap", Some(false)), ("wrap", Some(true))])),
+        "columns" => {
+            let (mut width, mut count, mut height) = (None, None, None);
+            // Każde `auto` może dotyczyć szerokości albo liczby, więc niczego nie przesądza.
+            for _ in 0..2 {
+                if c.keyword("auto") {
+                    continue;
+                }
+                match column_count(c) {
+                    Some(n) if count.is_none() => count = n,
+                    None if width.is_none() && !c.done() && !c.clone().delim('/') => width = Some(c.px().filter(|w| *w >= 0.0)?),
+                    None => {}
+                    _ => return None,
+                }
+            }
+            if c.delim('/') {
+                height = auto_or(c, |c| c.px().filter(|w| *w >= 0.0))?;
+            }
+            if !c.done() {
+                return None;
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            (r.column_width, r.column_count, r.column_height) = (width, count, height);
+        }
+        "column-fill" => set!(column_fill_auto = c.one_of(&[("balance", false), ("balance-all", false), ("auto", true)])),
+        "column-span" => set!(column_span_all = c.one_of(&[("none", false), ("all", true)])),
+        "column-rule-width" => set!(column_rule_width = line_width(c)),
+        "column-rule-style" => set!(column_rule_style = kw!(BorderStyle, c)),
+        "column-rule-color" => set!(column_rule_color = color::parse(c)),
+        "column-rule" => {
+            let v = line(c)?;
+            let r = Rc::make_mut(&mut s.rare);
+            (r.column_rule_width, r.column_rule_style, r.column_rule_color) = v;
+        }
+        "break-before" => set!(break_before = kw!(Break, c)),
+        "break-after" => set!(break_after = kw!(Break, c)),
+        "break-inside" => set!(break_inside = kw!(Break, c).filter(|b| matches!(b, Break::Auto | Break::Avoid | Break::AvoidPage | Break::AvoidColumn))),
+        "box-decoration-break" => set!(decoration_clone = c.one_of(&[("slice", false), ("clone", true)])),
+        "content-visibility" => {
+            const HOLD: Contain = Contain { any: true, layout: true, paint: true, ..Contain::NONE };
+            set!(content_visibility = c.one_of(&[("visible", Contain::NONE), ("auto", HOLD), ("hidden", Contain { size: true, skip: true, ..HOLD })]))
+        }
         _ => return None,
     }
     Some(())
+}
+
+/// Dodatnia liczba całkowita.
+fn whole(c: &mut Cur) -> Option<u16> {
+    c.integer().filter(|n| *n >= 1).map(|n| n.min(u16::MAX as i32) as u16)
+}
+
+fn auto_or<'a, T>(c: &mut Cur<'a>, f: impl FnOnce(&mut Cur<'a>) -> Option<T>) -> Option<Option<T>> {
+    if c.keyword("auto") { Some(None) } else { f(c).map(Some) }
+}
+
+fn column_count(c: &mut Cur) -> Option<Option<u16>> {
+    auto_or(c, |c| c.attempt(whole))
 }
 
 /// Nazwy rozdzielone odstępami albo `none`.

@@ -746,6 +746,30 @@ Narzędzie `reftest` pomijało testy z `<script>` i liczyło je jako porażki. T
 - Skrypty odsłoniły starą usterkę układu częściowego: po nieudanej próbie zostawały zapamiętane dane o pudełkach, których numery dostawały nowe. Strona gubiła elementy, a DuckDuckGo przerywało program. Każda próba zaczyna teraz z czystym stanem.
 - Najwięcej spóźnionych testów czeka na `getAnimations()`, którego nie mamy.
 
+## 65. Kolumny jako cięcie gotowego paska
+
+- **Pomysł:** treść układa się raz, w jednym wysokim pasku o szerokości kolumny. Potem osobny krok (`fragment.rs`) przechodzi po gotowych pudełkach i rozdziela je między kolumny. Bloki, wiersze, flex, siatka i tabele nie wiedzą, że ktoś je potnie, więc reguły podziału (`break-*`, `orphans`, `widows`, `box-decoration-break`) są w jednym miejscu.
+- **Wyrównywanie wysokości** powtarza samo cięcie, bez ponownego układania tekstu. Kolumny zagnieżdżone i pionowe korzystają z tego samego kroku.
+- **Wynik wobec main** (Chrome 159, Firefox 162):
+
+| Dział | main | teraz | Chrome | Firefox |
+|---|---|---|---|---|
+| `css-multicol` | 15,0% | 83,3% | 97,9% | 81,9% |
+| `css-break` | 11,9% | 81,6% | 85,4% | 50,2% |
+| cały CSS | 58,2% | 64,3% | 86,9% | 81,2% |
+
+  Naprawione testy: 1498, zepsute: 5.
+- **Po scaleniu ze skryptami:** cały CSS 65,3% → **71,8%**, `css-multicol` 96,2%, `css-break` 83,9%. Naprawione 1607, zepsute 14. Poza pięcioma opisanymi niżej są to `content-visibility` z oknami dialogowymi i przejściami (brak prawdziwej najwyższej warstwy), `overflow-clip-margin`, którego nie obsługujemy, i tekst dopisany skryptem do przepełnionego bloku z `align-content`. `filter` na `<html>` zatrzymywał elementy `fixed`; to jest już naprawione.
+- **Zepsute testy:** `multicol-fill-balance-031` i `with-custom-layout-on-same-element` przechodziły bez działających kolumn. `repeated-section/background-001` wymaga powtarzania nagłówka tabeli w każdej kolumnie, `align-content-block-overflow-000` słowa `unsafe`, a w `out-of-flow-in-multicolumn-095` element pozycjonowany ma u nas złą wysokość (150 px zamiast 200).
+- **Lekkość:** pudełko pamięta swoje części tylko wtedy, gdy cięcie naprawdę je rozdzieliło. Strona bez kolumn niczego nie zapisuje.
+- **Koszt na stronach bez kolumn:** 0,6–1,4% więcej instrukcji procesora, pamięć bez zmian. Około połowy narzutu w tekście to poprawka zbliżenia ostatniej litery do odstępu. Pozostałych źródeł nie rozdzieliliśmy.
+- **Koszt samych kolumn:** 3000 akapitów w trzech kolumnach to 6,7% więcej instrukcji i 3,8 MB więcej niż w main, który kolumny pomijał. Strona „Polska” z Wikipedii ma przypisy w kolumnach i kosztuje o 6,5% więcej. Po wyłączeniu jej kolumn zostaje 0,6%.
+- **Pułapka w pomiarze:** pierwsza wersja tej poprawki zbliżenia układała litery od nowa w każdym fragmencie tekstu i kosztowała 5% instrukcji układu. Czas w milisekundach tego nie rozstrzygał, a liczba instrukcji tak. Teraz szerokość litery pamiętamy dla kroju, rozmiaru i glifu.
+- **Pełne klocki** (`█`, litery fontu Ahem) mają teraz górę i dół na całych pikselach, tak jak w Chrome. Bez tego między wierszami prześwitywały szwy. Dało to 85 testów, także poza kolumnami.
+- **Przekształcona grupa** ma róg elementu na całych pikselach i rysuje się w skali celu, więc powiększony tekst jest ostry. Próba skalowania grup tylko pochylonych psuła testy, dlatego pochylenie nie liczy się jako powiększenie.
+- **Wspólne krawędzie tabeli** idą za wierszami do ich kolumn. Gdy cięcie wypada między wierszami, każdy zachowuje połowę krawędzi.
+- **Czego brakuje:** powtarzania nagłówków tabel, tła wierszy i sekcji tabeli liczonego osobno dla każdej kolumny, podziału `<fieldset>`, `box-decoration-break` w elementach śródliniowych i dokładnego podziału zagnieżdżonych rzędów flex. Przy zaznaczaniu myszą pustego miejsca pod krótszą kolumną wygrywa wiersz na tej samej wysokości z kolumny obok.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

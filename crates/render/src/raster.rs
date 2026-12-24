@@ -356,7 +356,12 @@ impl Ramp {
             RampKind::Conic(cx, cy, from, ..) => RampKind::Conic(cx, cy, from, first, span),
             k => k,
         };
-        Ramp { kind, spread: if g.repeating { Spread::Repeat } else { Spread::Pad }, table: table(&stops) }
+        let mut table = table(&stops);
+        if g.repeating {
+            // Powtarzany odcinek nie ma miejsca „przed pierwszym punktem”.
+            table[0] = table[1];
+        }
+        Ramp { kind, spread: if g.repeating { Spread::Repeat } else { Spread::Pad }, table }
     }
 
     fn at(&self, x: f32, y: f32) -> u32 {
@@ -638,7 +643,7 @@ impl Lower<'_> {
                         add(bounds, OpKind::Glyphs(g, pack(*color)));
                     }
                 }
-                Draw::Layer { end, matrix, fixed, fx } => {
+                Draw::Layer { end, matrix, origin, fixed, fx } => {
                     let base = if *fixed { self.screen } else { *m };
                     let full = mul(&base, &matrix.m);
                     let simple = matrix.flat() && full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[0] == full[3];
@@ -699,14 +704,13 @@ impl Lower<'_> {
                             Content::Ops(ops) if opacity >= 1.0 && rounded.is_empty() && mask.is_none() && blend == Blend::Normal && !blended(&ops) => out.extend(ops),
                             content => add(bounds, OpKind::Layer { content, opacity, inverse: None, mask, blend }),
                         }
-                    } else if let Some(flat) = invert(&base)
-                        && let forward = Plane::from(base).after(matrix).after(&flat.into())
+                    } else if let Some((flat, forward)) = flattened(&base, matrix, &full, *origin)
                         && let Some(inverse) = forward.invert()
                     {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
                         // Płaszczyzna widziana prawie z boku sięga nieskończenie daleko, a tam i tak nic nie widać.
                         let source = zones.map(|z| if z.is_empty() { Rect::default() } else { inverse.bounds(&z).and(&z.grow([z.w().max(z.h()) * 4.0; 4])) });
-                        if let Some((content, mask, bounds)) = group(self, &base, &source) {
+                        if let Some((content, mask, bounds)) = group(self, &flat, &source) {
                             add(forward.bounds(&bounds), OpKind::Layer { content, opacity, inverse: Some(inverse), mask, blend });
                         }
                     }
@@ -927,6 +931,32 @@ fn union(ops: &[Op]) -> Option<Rect> {
 }
 
 /// Przenosi kształt na ekran i wyrównuje krawędzie do pikseli, żeby były ostre.
+/// Układ, w którym maluje się grupę bez obrotu, i przejście z niego na ekran. Grupa ma skalę celu,
+/// żeby powiększony tekst i krawędzie zostały ostre. `origin` to róg elementu.
+fn flattened(base: &Matrix, matrix: &Plane, full: &Matrix, origin: (f32, f32)) -> Option<(Matrix, Plane)> {
+    if !matrix.flat() {
+        return Some((*base, Plane::from(*base).after(matrix).after(&invert(base)?.into())));
+    }
+    let turn = mul(full, &invert(base)?);
+    // Samo pochylenie nie jest powiększeniem, stąd mniejsza z długości wiersza i kolumny.
+    let (a, b) = (turn[0].hypot(turn[1]).min(turn[0].hypot(turn[2])), turn[2].hypot(turn[3]).min(turn[1].hypot(turn[3])));
+    // Przy bardzo nierównej skali grupa byłaby wielokrotnie większa niż jej obraz. Pełna krotność nie rusza krawędzi z całych pikseli.
+    let k = a.max(b).min(a.min(b) * 4.0);
+    let k = if k < 1.2 { 1.0 } else { k.ceil() };
+    let flat = mul(&[k, 0.0, 0.0, k, 0.0, 0.0], base);
+    // Zarówno w grupie, jak i na ekranie róg elementu trafia na całe piksele, a reszta przesuwa się razem z nim.
+    let part = |m: &Matrix| {
+        let (x, y) = (m[0] * origin.0 + m[4], m[3] * origin.1 + m[5]);
+        (x.round() - x, y.round() - y)
+    };
+    let (screen, group) = (part(base), part(&flat));
+    let m = mul(&mul(&[1.0, 0.0, 0.0, 1.0, screen.0, screen.1], &mul(full, &invert(&flat)?)), &[1.0, 0.0, 0.0, 1.0, -group.0, -group.1]);
+    // Błąd zaokrągleń, np. sinusa 180°, rozmyłby krawędzie leżące dokładnie na granicy pikseli.
+    let near = |v: f32, by: f32| if (v - v.round()).abs() < by { v.round() } else { v };
+    let m: Matrix = std::array::from_fn(|i| near(m[i], if i < 4 { 1e-6 } else { 2e-3 }));
+    Some((flat, m.into()))
+}
+
 fn snap(s: &Shape, m: &Matrix) -> Shape {
     let r = &s.rect;
     let edge = |a: f32, b: f32, k: f32, t: f32| {

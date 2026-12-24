@@ -130,3 +130,29 @@ fn podkreslenie_w_ramce() {
     assert!(line(css).is_some());
     assert_eq!(line(css), line(&css.replace("padding: 20px 0", "")));
 }
+
+/// Dwie kolumny po 40 pikseli z odstępem 20, wysokie na 30.
+const COLUMNS: &str = "main { columns: 2; column-gap: 20px; column-rule: 4px solid #00f; column-fill: auto; height: 30px; width: 100px }";
+
+#[test]
+fn pudelko_przeciete_miedzy_kolumny() {
+    let css = format!("{COLUMNS} div {{ height: 50px; background: #f00 }}");
+    let at = [(20, 29), (20, 31), (50, 15), (80, 19), (80, 21)];
+    assert_eq!(pixels("<main><div>", &css, 0.0, &at), [0xFF0000, 0xFFFFFF, 0x0000FF, 0xFF0000, 0xFFFFFF]);
+    // Obrót w pionie działa na każdą część osobno, więc obie zostają w swoich kolumnach.
+    let css = format!("{css} div {{ transform: scaleY(-1) }}");
+    assert_eq!(pixels("<main><div>", &css, 0.0, &at), [0xFF0000, 0xFFFFFF, 0x0000FF, 0xFF0000, 0xFFFFFF]);
+}
+
+#[test]
+fn mysz_trafia_w_kolumne() {
+    let doc = rf_html::parse("<!doctype html><main><div></div><p>");
+    let sheet = Rc::new(Sheet::parse(format!("body, p {{ margin: 0 }} {COLUMNS} div {{ height: 50px }} p {{ height: 5px }}")));
+    let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
+    let fonts = rf_text::Fonts::system();
+    let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None).unwrap();
+    let mut list = build(&tree, &fonts, &|_| None, &|_| None);
+    list.settle(&rf_render::Rect::new(0.0, 0.0, W as f32, W as f32));
+    let tag = |x: f32, y: f32| list.hit(&tree, (x, y), (0.0, 0.0)).and_then(|h| tree.boxes[h.id].node).and_then(|n| doc.tag(n));
+    assert_eq!([tag(20.0, 25.0), tag(80.0, 10.0), tag(80.0, 22.0), tag(50.0, 10.0)], [Some("div"), Some("div"), Some("p"), Some("main")]);
+}

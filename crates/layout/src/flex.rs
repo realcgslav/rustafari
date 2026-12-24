@@ -5,6 +5,8 @@ use crate::{
     tree::Id,
     turn::under_edge,
 };
+use std::rc::Rc;
+
 use rf_css::{
     Style,
     style::{Align, FlexDirection, FlexWrap, Overflow, Size},
@@ -189,6 +191,13 @@ impl Layout<'_> {
                         it.cross = h;
                     }
                 }
+                if !row && stretch && s.flex_wrap != FlexWrap::Nowrap && self.tree.boxes[it.id].style.width == Size::Auto {
+                    let w = self.clamp_width(it.id, line_cross[li] - it.margin_cross, width);
+                    if (w - it.cross).abs() > 0.01 {
+                        self.layout_forced(it.id, width, Some(main_size), w, Some(it.main));
+                        it.cross = w;
+                    }
+                }
                 let b = &self.tree.boxes[it.id];
                 let (m_main, m_cross) = if row { (b.margin.left, b.margin.top) } else { (b.margin.top, if mirror { b.margin.right } else { b.margin.left }) };
                 let free_cross = line_cross[li] - it.cross - it.margin_cross;
@@ -224,6 +233,9 @@ impl Layout<'_> {
             }
             cross_at += line_cross[li] + cross_gap + cross_step;
         }
+        if self.flows.inside {
+            self.note_bands(id, lines.iter().map(|l| items[l.clone()].iter().map(|i| i.id).collect()).collect(), row);
+        }
         let (content_w, content_h) = if row { (main_size, cross_size) } else { (cross_size, main_size) };
         // Wyjęte z przepływu ustawiamy tak, jakby były jedynym elementem kontenera.
         for c in self.tree.boxes[id].children.clone() {
@@ -235,7 +247,7 @@ impl Layout<'_> {
                 };
                 let main = flipped(in_flow(s.justify_content), reverse);
                 let cross = flipped(resolve_align(self.tree.boxes[c].style.align_self, s.align_items), wrap_reverse != mirror);
-                self.anchor(c, Default::default(), (off_x, off_y, content_w, content_h), if row { (main, cross) } else { (cross, main) });
+                self.anchor(id, c, Default::default(), (off_x, off_y, content_w, content_h), if row { (main, cross) } else { (cross, main) });
             }
         }
         content_h
@@ -280,9 +292,15 @@ impl Layout<'_> {
             let w = self.specified_width(c, width).unwrap_or_else(|| if stretch { avail } else { self.fit_content(c, avail) });
             item.cross = self.clamp_width(c, w, width);
             let specified = self.specified_height(c, height);
+            let own = self.tree.boxes[c].style.clone();
+            if !matches!(own.flex_basis, Size::Auto | Size::Len(_)) && specified.is_some() {
+                // `flex-basis: content` pyta o wysokość treści, a nie o `height`.
+                self.tree.boxes[c].style = Rc::new(Style { height: Size::Auto, ..(*own).clone() });
+            }
             self.layout_forced(c, width, height, item.cross, None);
+            self.tree.boxes[c].style = own;
             let content = self.tree.boxes[c].h;
-            item.base = basis(height, extra_v).or(specified).unwrap_or(content);
+            item.base = basis(height, extra_v).or(specified.filter(|_| st.flex_basis == Size::Auto)).unwrap_or(content);
             item.min = if st.min_height == Size::Auto && !hidden(st.overflow_y) { content.min(specified.unwrap_or(f32::MAX)) } else { self.clamp_height(c, 0.0, height) };
             item.max = self.clamp_height(c, f32::MAX, height);
         }

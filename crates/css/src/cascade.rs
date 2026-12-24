@@ -696,6 +696,7 @@ impl Cascade {
         let mut bases: Vec<(usize, Style)> = Vec::new();
         // Ciemna strona bez podanego koloru ma jasny tekst.
         let top = std::ptr::eq(parent, &*self.root);
+        s.top_element = top;
         // Własne tło lub ramka wyłączają natywny wygląd kontrolki, ale nie zmieniają jej rozmiaru.
         // Arkusz przeglądarki podaje osobno wartości dla obu wyglądów.
         let styled = decls[own..].iter().any(|d| {
@@ -823,14 +824,23 @@ fn finish(s: &mut Style) {
         s.float = Float::None;
     }
     if s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed) {
+        s.was_block = blockify(s.display) == s.display;
         s.display = blockify(s.display);
     }
     if s.float == Float::None && s.position == Position::Static && s.display == Display::None {
         s.clear = Clear::None;
     }
-    // Odcięcie wnętrza nie dotyczy tekstu w wierszu ani wnętrza tabeli poza komórkami.
-    if s.rare.contain.any && matches!(s.display, Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup) {
-        Rc::make_mut(&mut s.rare).contain = Contain::NONE;
+    // Odcięcie wnętrza nie dotyczy tekstu w wierszu ani wnętrza tabeli poza komórkami, a rozmiaru nie odcina też sama tabela.
+    let hold = s.rare.contain.with(s.rare.content_visibility);
+    if hold.any {
+        let hold = match s.display {
+            Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup | Display::Contents => Contain::NONE,
+            Display::Table | Display::InlineTable | Display::Cell => Contain { size: false, inline: false, skip: false, ..hold },
+            _ => hold,
+        };
+        if hold != s.rare.contain {
+            Rc::make_mut(&mut s.rare).contain = hold;
+        }
     }
     // `visible` w jednej osi nie może sąsiadować z przewijaniem w drugiej.
     let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
@@ -864,6 +874,11 @@ impl Style {
         let mut s = Style { display, ..Style::inherit(parent) };
         finish(&mut s);
         s
+    }
+
+    /// Czy styl dzieli treść na kolumny.
+    pub fn multicol(&self) -> bool {
+        self.rare.column_count.is_some() || self.rare.column_width.is_some() || self.rare.column_height.is_some()
     }
 
     /// Wartość zmiennej `--nazwa`.

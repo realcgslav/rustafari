@@ -1,7 +1,7 @@
 //! Zmiany bez układania całej strony: podmiana stylów w miejscu i przeliczanie najmniejszego wystarczającego poddrzewa.
 
 use crate::{
-    block::{Layout, content_size},
+    block::Layout,
     inline::Frag,
     tree::{Box, Id, Kind, NaturalOf, Tree, Widget, collapses, subtree},
 };
@@ -53,7 +53,7 @@ impl Tree {
         out
     }
 
-    fn descendants(&self, id: Id) -> Vec<Id> {
+    pub(crate) fn descendants(&self, id: Id) -> Vec<Id> {
         let mut out = vec![id];
         let mut i = 0;
         while i < out.len() {
@@ -199,7 +199,8 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
 /// Czy wnętrze pudełka nie wpływa na otoczenie inaczej niż przez swój rozmiar.
 fn boundary(l: &Layout, id: Id) -> bool {
     let b = &l.tree.boxes[id];
-    b.node.is_some() && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
+    // Przeciętego pudełka nie da się podmienić bez ponownego dzielenia całej treści kolumn.
+    b.node.is_some() && !l.tree.pieces.contains_key(&id) && !b.style.rare.column_span_all && !matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline | Kind::Row | Kind::RowGroup | Kind::Cell { .. }) && l.isolates(id)
 }
 
 /// `start` to miejsce, od którego leżą w tablicy pudełka nowego fragmentu.
@@ -228,7 +229,8 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         // Położenie w takim kontenerze wyznacza jego układ, a nie sam element.
         return false;
     }
-    let area = containing_block(l, up(id));
+    let fixed = b.style.position == Position::Fixed;
+    let area = containing_block(l, up(id), fixed);
 
     // Kawałek przeliczany raz za razem, np. pole, w którym się pisze, leży na końcu tablicy i nie zostawia śmieci.
     let own = l.tree.descendants(id);
@@ -241,7 +243,11 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
         return false;
     }
     let first = *own.iter().min().unwrap();
-    own.iter().for_each(|i| drop(l.tree.rules.remove(i)));
+    own.iter().for_each(|i| {
+        l.tree.rules.remove(i);
+        l.tree.pieces.remove(i);
+        l.tree.ports.remove(i);
+    });
     let tail = first + own.len() == l.tree.boxes.len();
     if tail && !up(id).any(|p| p >= first) {
         l.tree.boxes.truncate(first);
@@ -288,13 +294,15 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
             return false;
         }
         (b.margin, b.intrinsic) = (old.margin, old.intrinsic);
-        if let Some(p) = std::iter::successors(Some(parents[id]), |&p| (p != l.tree.root).then(|| parents[p])).find(|&p| l.tree.boxes[p].node.is_some()) {
-            l.content = content_size(&l.tree.boxes[p]);
-        }
-        let shift = l.relative_shift(new);
+        let chain: Vec<Id> = up(id).collect();
+        let base = chain.windows(2).rev().fold((l.viewport.0, Some(l.viewport.1)), |base, w| l.relative_base(w[1], w[0], base));
+        l.around = chain.first().map_or(base, |&p| l.relative_base(p, new, base));
+        let shift = l.relative_shift(new, l.around);
         let b = &mut l.tree.boxes[new];
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
+    // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
+    l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
     l.finish(new, (0.0, 0.0), area, false);
     l.restore();
     for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
@@ -310,18 +318,22 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     true
 }
 
+fn padding_box(b: &Box) -> (f32, f32, f32, f32) {
+    (b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v())
+}
+
 /// Obszar, do którego odnoszą się `top` i `left` elementu o podanych przodkach.
-fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone) -> (f32, f32, f32, f32) {
+fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone, fixed: bool) -> (f32, f32, f32, f32) {
     let mut rest = up.clone();
     let positioned = up.find(|&p| {
         rest.next();
         let s = &l.tree.boxes[p].style;
-        s.anchors()
+        s.anchors() && !fixed || s.anchors_fixed()
     });
     let Some(p) = positioned else { return (0.0, 0.0, l.viewport.0, l.viewport.1) };
     let b = &l.tree.boxes[p];
     if b.kind != Kind::Inline {
-        return (b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
+        return padding_box(b);
     }
     let lines = rest.find(|&p| l.tree.boxes[p].kind == Kind::Lines).map(|c| &l.tree.boxes[c].lines);
     let found = lines.into_iter().flatten().flat_map(|l| &l.frags).find_map(|f| match f {

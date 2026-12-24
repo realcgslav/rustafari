@@ -1,13 +1,13 @@
 //! Układ tabel.
 
 use crate::{
-    block::Layout,
+    block::{Layout, align_block},
     tree::{Id, Kind},
 };
 use crate::tree::{Edges, Rule};
 use rf_css::{
     Color, Paint, Style,
-    style::{BorderStyle, Display, Size, VAlign},
+    style::{Align, BorderStyle, Display, Size, VAlign},
 };
 use std::rc::Rc;
 
@@ -497,6 +497,7 @@ impl Layout<'_> {
             let b = &self.tree.boxes[c.id];
             let dy = match b.style.vertical_align {
                 _ if percent => 0.0,
+                _ if b.style.align_content != Align::Normal => align_block(b.style.align_content, h - natural),
                 VAlign::Middle => (h - natural) / 2.0,
                 VAlign::Bottom => h - natural,
                 VAlign::Baseline => above[c.row] - b.baseline.unwrap_or(0.0),
