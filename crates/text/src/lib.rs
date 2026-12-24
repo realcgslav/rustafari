@@ -294,6 +294,12 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    /// Linią bazową kolumny ze znakami stojącymi prosto jest jej środek.
+    pub fn standing_in(self, stance: Stance) -> Metrics {
+        let half = (self.ascent + self.descent) / 2.0;
+        if stance == Stance::Along { self } else { Metrics { ascent: half, descent: half, ..self } }
+    }
+
     /// Wysokość linii dla `line-height: normal`.
     pub fn line_height(&self) -> f32 {
         self.ascent + self.descent + self.line_gap
@@ -425,12 +431,7 @@ impl Fonts {
         let m = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).and_then(|f| f.metrics(spec.size));
         let s = spec.size;
         let m = m.unwrap_or(Metrics { ascent: s * 0.8, descent: s * 0.2, line_gap: 0.0, x_height: s * 0.5, cap_height: s * 0.7, underline_offset: -s * 0.1, underline_size: s * 0.05 });
-        if spec.stance == Stance::Along {
-            return m;
-        }
-        // Linią bazową kolumny jest jej środek.
-        let half = (m.ascent + m.descent) / 2.0;
-        Metrics { ascent: half, descent: half, ..m }
+        m.standing_in(spec.stance)
     }
 
     /// Szerokość znaku w podstawowym kroju. `None`, gdy krój go nie ma.

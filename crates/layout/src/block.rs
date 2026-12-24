@@ -264,10 +264,7 @@ impl Layout<'_> {
             }
             _ if control.is_some() => (control.unwrap(), control.unwrap()),
             Kind::Lines if self.tree.boxes[id].widget == Widget::Select => {
-                // Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
-                let (b, doc, fonts) = (&self.tree.boxes[id], self.doc, self.fonts);
-                let widths = b.node.into_iter().flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(&b.style)));
-                let w = widths.fold(0.0, f32::max).ceil() + if b.style.native { 12.0 } else { 0.0 };
+                let w = self.select_width(id);
                 (w, w)
             }
             Kind::Lines => self.lines_intrinsic(id),
@@ -466,10 +463,19 @@ impl Layout<'_> {
         self.tree.boxes[id].baseline = self.find_baseline(id);
     }
 
+    /// Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
+    pub(crate) fn select_width(&self, id: Id) -> f32 {
+        let (b, doc, fonts) = (&self.tree.boxes[id], self.doc, self.fonts);
+        // Element, który pisze inaczej niż otoczenie, ma swój kierunek pisma dopiero w środku.
+        let style = b.children.first().filter(|_| matches!(b.kind, Kind::Turn(_))).map_or(&b.style, |&c| &self.tree.boxes[c].style);
+        let widths = b.node.into_iter().flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(style)));
+        widths.fold(0.0, f32::max).ceil() + if b.style.native { 12.0 } else { 0.0 }
+    }
+
     /// Szerokość i wysokość treści kontrolki. Zero znaczy, że zwykły układ policzy ją lepiej.
     fn control_size(&self, id: Id) -> Option<(f32, f32)> {
         let b = &self.tree.boxes[id];
-        if matches!(b.widget, Widget::None | Widget::Select | Widget::Fieldset | Widget::Legend) {
+        if matches!(b.widget, Widget::None | Widget::Button | Widget::Select | Widget::Fieldset | Widget::Legend) || matches!(b.kind, Kind::Turn(_)) {
             return None;
         }
         let spec = spec(&b.style);
@@ -500,10 +506,9 @@ impl Layout<'_> {
     /// Przycisk i pole tekstowe trzymają treść w pionie pośrodku.
     fn center_control(&mut self, id: Id, content: f32) {
         let b = &self.tree.boxes[id];
-        let input = matches!(b.widget, Widget::Field { .. } | Widget::File);
-        let button = b.node.is_some_and(|n| matches!(self.doc.control(n), Some(Control::Submit | Control::Reset | Control::Button | Control::Select)));
+        let centered = matches!(b.widget, Widget::Field { .. } | Widget::File | Widget::Button | Widget::Select);
         let free = b.h - b.border.v() - b.padding.v() - content;
-        if (input || button) && free > 0.0 && b.kind == Kind::Lines {
+        if centered && free > 0.0 && b.kind == Kind::Lines {
             self.shift_lines(id, 0.0, free / 2.0);
         }
     }

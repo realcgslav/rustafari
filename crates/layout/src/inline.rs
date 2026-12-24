@@ -724,6 +724,7 @@ impl Layout<'_> {
                     if s.line_height == LineHeight::Normal {
                         // Zwykła wysokość wiersza mieści każdy użyty krój, także zapasowy, na przykład emoji.
                         for m in runs.iter().filter_map(|r| r.face.metrics(s.font_size)) {
+                            let m = m.standing_in(spec(s).stance);
                             grow(&mut extents[part], leading(m.line_height(), &m), shift);
                         }
                     }
@@ -752,8 +753,12 @@ impl Layout<'_> {
                     let outer = bx.h + bx.margin.v();
                     // Bez wierszy w środku linią bazową jest dolny margines.
                     let block = bx.style.display == Display::InlineBlock;
-                    let own = if block && bx.widget == Widget::None { self.last_baseline(*b).or(bx.baseline) } else { bx.baseline };
-                    let base = own.filter(|_| !block || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| over(&bx.margin) + if flipped { bx.h - v } else { v });
+                    let own = if block && matches!(bx.widget, Widget::None | Widget::Button) { self.last_baseline(*b).or(bx.baseline) } else { bx.baseline };
+                    let base = own.filter(|_| !block || !bx.style.overflow_hidden()).map_or(if centered { outer / 2.0 } else { outer }, |v| {
+                        // Te kontrolki stoją na linii bazowej dolną krawędzią, a w kolumnie znaków stojących prosto środkiem.
+                        let edge = matches!(bx.widget, Widget::Check { .. } | Widget::Range { .. } | Widget::Color(_));
+                        over(&bx.margin) + if edge && centered { bx.h / 2.0 } else if edge || !flipped { v } else { bx.h - v }
+                    });
                     let parent_style = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                     let pm = self.fonts.metrics(&spec(parent_style));
                     let va = bx.style.vertical_align.clone();

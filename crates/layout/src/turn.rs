@@ -8,7 +8,7 @@
 use crate::{
     block::Layout,
     inline::Frag,
-    tree::{Box, Edges, Id, Kind, Tree},
+    tree::{Box, Edges, Id, Kind, Tree, Widget},
 };
 use rf_css::{
     Len, Style,
@@ -144,7 +144,8 @@ impl Tree {
                     let children = std::mem::take(&mut self.boxes[id].children);
                     let marker = self.boxes[id].marker.take();
                     let inner = self.add(style, kind, children);
-                    self.boxes[inner].marker = marker;
+                    // Kontrolkę maluje pudełko zewnętrzne, ale jej wymiary liczą się wzdłuż własnych wierszy.
+                    (self.boxes[inner].marker, self.boxes[inner].widget) = (marker, if self.boxes[id].widget == Widget::Select { Widget::Button } else { self.boxes[id].widget });
                     self.boxes[id].children = vec![inner];
                     return self.split(inner, own);
                 }
@@ -365,7 +366,7 @@ impl Layout<'_> {
         let (inner, extra, margin) = (b.children[0], b.border.v() + b.padding.v(), b.margin.v());
         let get = |z: &Size| if let Size::Len(l) = z { l.resolve(room) } else { 0.0 };
         let inset = if self.tree.is_out_of_flow(id) { get(&b.style.top) + get(&b.style.bottom) } else { 0.0 };
-        let line = self.fit_content(inner, (room - inset - margin - extra).max(0.0));
+        let line = if b.widget == Widget::Select { self.select_width(id) } else { self.fit_content(inner, (room - inset - margin - extra).max(0.0)) };
         self.clamp_height(id, line + extra, Some(room)) - extra
     }
 

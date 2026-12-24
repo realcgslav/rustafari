@@ -195,7 +195,7 @@ impl Builder<'_> {
         }
         let layer = !plain && layered(s);
         let mut inner = if layer { 0 } else { clip };
-        let field = matches!(b.widget, Widget::Field { .. });
+        let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
         if !plain && (s.overflow_hidden() || field) && id != self.page {
             let mut shape = self.shape(id, BgBox::Padding);
             let end = (shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom);
@@ -587,7 +587,10 @@ impl Builder<'_> {
         } else {
             self.frame(&style, shape, border, clip);
         }
-        self.paint_widget(b.widget, shape, clip, &style);
+        // Wnętrze kontrolki, która pisze inaczej niż otoczenie, zna jej rodzaj tylko ze względu na wymiary.
+        if b.node.is_some() {
+            self.paint_widget(b.widget, shape, clip, &style);
+        }
         if b.kind == Kind::Replaced
             && let Some(picture) = (self.replaced)(id)
         {

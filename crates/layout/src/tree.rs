@@ -51,6 +51,8 @@ pub enum Widget {
     /// Przycisk i opis wybranego pliku.
     File,
     Check { round: bool, on: bool, off: bool },
+    /// Trzyma treść pośrodku. Rysuje go zwykły CSS.
+    Button,
     /// Lista rozwijana ze strzałką.
     Select,
     /// Lista, która pokazuje kilka pozycji naraz.
@@ -530,6 +532,7 @@ impl Builder<'_> {
                 Widget::Range { at: part(value, range), off: d.is_disabled(n) }
             }
             Control::Color => Widget::Color(hex(d.value(n).trim()).unwrap_or(Color::BLACK)),
+            Control::Submit | Control::Reset | Control::Button => Widget::Button,
             _ => Widget::None,
         }
     }
