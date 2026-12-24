@@ -604,16 +604,17 @@ impl Page {
 
     /// Styl obliczony, także elementu ukrytego.
     fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
-        if let Some(id) = self.box_id(n) {
-            return Some(self.view.as_ref()?.0.boxes[id].style.clone());
+        let own = |p: &mut Self, n: NodeId| p.box_id(n).map(|id| &p.view.as_ref().unwrap().0.boxes[id]).filter(|b| !b.opened).map(|b| b.style.clone());
+        if let Some(s) = own(self, n) {
+            return Some(s);
         }
         self.doc.element_name(n)?;
         // Od najbliższego przodka z pudełkiem w dół.
         let mut path = vec![n];
         let mut top = None;
         while let Some(p) = self.doc.flat_parent(*path.last()?).filter(|&p| self.doc.element_name(p).is_some()) {
-            if let Some(id) = self.box_id(p) {
-                top = Some(self.view.as_ref()?.0.boxes[id].style.clone());
+            top = own(self, p);
+            if top.is_some() {
                 break;
             }
             path.push(p);
@@ -785,6 +786,16 @@ impl Page {
     }
 
     /// Zmiana atrybutu: przelicza tylko to, co może od niego zależeć.
+    /// With `dir=auto` on `n` or above it, the text inside decides about the direction.
+    fn lean(&mut self, n: NodeId) {
+        let auto = std::iter::once(n).chain(self.doc.ancestors(n)).find(|&m| self.doc.is_html(m, "bdi") || self.doc.attr(m, "dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")));
+        if let Some(m) = auto
+            && self.known.get(&m).is_none_or(|k| k.turned(&self.doc, m))
+        {
+            self.attr_changed(m, "dir", None);
+        }
+    }
+
     fn attr_changed(&mut self, n: NodeId, name: &str, old: Option<&str>) {
         // Przed pełnym układem ważne jest już tylko to, czego wynik zapamiętało `:has()`.
         if self.dirty && !self.cascade.as_ref().is_some_and(|c| c.watching()) {
@@ -907,13 +918,7 @@ impl Host for Stage {
             _ => None,
         };
         if let Some(n) = filled.filter(|_| !p.dirty) {
-            // With `dir=auto` the text decides about the direction.
-            let auto = std::iter::once(n).chain(p.doc.ancestors(n)).find(|&m| p.doc.is_html(m, "bdi") || p.doc.attr(m, "dir").is_some_and(|d| d.eq_ignore_ascii_case("auto")));
-            if let Some(m) = auto
-                && p.known.get(&m).is_none_or(|k| k.turned(&p.doc, m))
-            {
-                p.attr_changed(m, "dir", None);
-            }
+            p.lean(n);
             match p.cascade.as_mut().and_then(|c| c.empty_reach()) {
                 Some(Reach::Siblings) => p.restyle.push(p.doc.parent(n).filter(|&q| q != NodeId::ROOT).unwrap_or(n)),
                 Some(Reach::Document) => p.dirty = true,
@@ -921,7 +926,12 @@ impl Host for Stage {
             }
         }
         match change {
-            Change::Attr { node, name, old } => p.attr_changed(node, name, old),
+            Change::Attr { node, name, old } => {
+                p.attr_changed(node, name, old);
+                if name == "dir" && !p.dirty {
+                    p.doc.parent(node).into_iter().for_each(|n| p.lean(n));
+                }
+            }
             Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,
             Change::Child { node, .. } if p.doc.is_comment(node) => {}
             Change::Grown => {

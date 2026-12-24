@@ -187,10 +187,17 @@ fn restyle_one(tree: &mut Tree, u: &mut Update, n: NodeId, find: &dyn Fn(NodeId)
         }
         let path: Vec<NodeId> = [n].into_iter().chain(u.doc.flat_ancestors(n)).collect();
         let Some(pair) = path.windows(2).find(|w| find(w[1]).is_some()) else { return Change::None };
-        let style = tree.boxes[find(pair[1]).unwrap()].style.clone();
+        let above = &tree.boxes[find(pair[1]).unwrap()];
+        if above.opened {
+            return Change::Layout(pair[1]);
+        }
+        let style = above.style.clone();
         let hidden = u.cascade.style(u.doc, pair[0], Some(&style), u.state).display == Display::None;
         return if hidden { Change::None } else { Change::Layout(pair[1]) };
     };
+    if tree.boxes[parent].opened {
+        return Change::Layout(u.doc.flat_parent(n).unwrap_or(n));
+    }
     let (kind, style, end) = (tree.boxes[parent].kind.clone(), tree.boxes[parent].style.clone(), tree.boxes.len());
     remember(tree, u, &tree.descendants(old));
     let new = subtree(tree, u.doc, u.cascade, u.state, u.natural, n, Some(&style));
@@ -328,7 +335,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         return false;
     }
     let owner = u.doc.flat_parent(n);
-    let Some(inherit) = up(id).find(|&p| l.tree.boxes[p].node == owner).map(|p| l.tree.boxes[p].style.clone()) else { return false };
+    let Some(inherit) = up(id).filter(|&p| l.tree.boxes[p].node == owner).last().filter(|&p| !l.tree.boxes[p].opened).map(|p| l.tree.boxes[p].style.clone()) else { return false };
     let Some(container) = up(id).find(|&p| l.tree.boxes[p].kind != Kind::Inline) else { return false };
     let around = width_around(l, id, parents);
     if b.style.grid_columns.subgrid || b.style.grid_rows.subgrid {
@@ -403,7 +410,7 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         }
         l.set_edges(new, area.2);
         let b = &mut l.tree.boxes[new];
-        (b.x, b.y) = (old.x - b.margin.left, old.y - b.margin.top);
+        (b.x, b.y) = (old.x - old.margin.left, old.y - old.margin.top);
     } else {
         // Szerokość pola tekstowego i listy wynika z atrybutów, a nie ze stylu.
         let sized = matches!(old.widget, Widget::Field { .. } | Widget::Area { .. } | Widget::List { .. });
@@ -448,8 +455,8 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
         (b.x, b.y) = (old.x - shift.0, old.y - shift.1);
     }
     // Elementy `fixed` w środku odnoszą się do tego samego przodka co przedtem.
-    l.fixed = up(id).find(|&p| l.tree.boxes[p].style.anchors_fixed()).map(|p| padding_box(&l.tree.boxes[p]));
-    l.from_end = l.tree.boxes[up(id).find(|&p| l.tree.boxes[p].style.anchors()).unwrap_or(l.tree.root)].style.rtl;
+    l.fixed = up(id).find(|&p| refers(l, p, true)).map(|p| padding_box(&l.tree.boxes[p]));
+    l.from_end = l.tree.boxes[up(id).find(|&p| refers(l, p, false)).unwrap_or(l.tree.root)].style.rtl;
     l.finish_all(new, (0.0, 0.0), area);
     l.restore();
     let b = &l.tree.boxes[new];
@@ -470,13 +477,21 @@ fn padding_box(b: &Box) -> (f32, f32, f32, f32) {
     (b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v())
 }
 
+/// Whether an absolute or fixed element inside refers to this box. Transforms and filters do not work on inline boxes.
+fn refers(l: &Layout, id: Id, fixed: bool) -> bool {
+    let b = &l.tree.boxes[id];
+    match b.kind {
+        Kind::Inline => !fixed && b.style.position != Position::Static,
+        _ => b.style.anchors_fixed() || !fixed && b.style.anchors(),
+    }
+}
+
 /// Obszar, do którego odnoszą się `top` i `left` elementu o podanych przodkach.
 fn containing_block(l: &Layout, mut up: impl Iterator<Item = Id> + Clone, fixed: bool) -> (f32, f32, f32, f32) {
     let mut rest = up.clone();
     let positioned = up.find(|&p| {
         rest.next();
-        let s = &l.tree.boxes[p].style;
-        s.anchors() && !fixed || s.anchors_fixed()
+        refers(l, p, fixed)
     });
     let Some(p) = positioned else { return (0.0, 0.0, l.viewport.0, l.viewport.1) };
     let b = &l.tree.boxes[p];

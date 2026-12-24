@@ -278,7 +278,7 @@ mod tests {
         );
         p.run(SIZE, &fonts, &loader);
         let mut kept = 0;
-        for round in 0..150 {
+        for round in 0..500 {
             let got = p.eval("for (let i = next(4); i >= 0; i--) change(); document.body.offsetHeight; look()").unwrap();
             kept += p.known.len();
             (p.dirty, p.cascade) = (true, None);
@@ -286,7 +286,7 @@ mod tests {
             let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
             assert!(got == want, "round {round}: {bad:?}");
         }
-        assert!(kept > 150 * 20, "{kept}");
+        assert!(kept > 500 * 20, "{kept}");
     }
 
     #[test]
