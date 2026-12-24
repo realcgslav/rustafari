@@ -153,11 +153,11 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
-- **Window:** tabs, an address bar with search and suggestions, bookmarks (Ctrl+D, Ctrl+Shift+O), history (Ctrl+H), downloads straight to disk (Ctrl+J), find in page, zoom, full screen (F11). A new tab is the logo with the address field under it. Tabs have site icons and move by dragging. Right-click menus show the shortcuts. On a touchpad, two fingers sideways go back and forward, and Ctrl with two fingers zooms, sharp at every step. Settings (Ctrl+,) hold the search engine, what opens at the start (the last tabs too), colours, default zoom, the downloads folder and deleting history or site data. The interface and pages that support it follow the system's dark mode. There is no separate title bar: the browser's own bar moves the window and a double click maximizes it. The interface is an HTML page drawn by the same engine.
+- **Window:** one 44 px line in which the active tab is also the address: it shows the site, and a click opens the full address. The field searches, suggests, completes known sites and has "Paste and go". There are bookmarks (Ctrl+D, Ctrl+Shift+O), history (Ctrl+H), downloads straight to disk (Ctrl+J) that open with a click if their type is harmless, find in page, zoom, full screen (F11). A new tab is the logo with the address field under it. Tabs have site icons and move by dragging. Right-click menus show the shortcuts. On a touchpad, two fingers sideways go back and forward, and Ctrl with two fingers zooms, sharp at every step. Settings (Ctrl+,) hold the search engine, what opens at the start (the last tabs too), colours, default zoom, the downloads folder and deleting history or site data. The interface and pages that support it follow the system's dark mode. There is no separate title bar: the browser's own bar moves the window and a double click maximizes it. The interface is an HTML page drawn by the same engine.
 - **Your data** stays in `~/.local/share/rustafari`, unencrypted but readable only by you. The environment variables `RUSTAFARI_DATA` and `RUSTAFARI_DOWNLOADS` change the folders.
 - **Crashes:** a bug in the engine closes only the page that caused it. Running out of stack is the exception and still ends the whole program.
 
-![The start page: a lion built from dreadlocks above the address field](docs/start.png)
+![The start page: a small lion built from dreadlocks above a light address field](docs/start.png)
 
 ## What is still missing
 
@@ -227,7 +227,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 28.7 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 23 million instructions, 26 MB peak memory; the program is 28.7 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
