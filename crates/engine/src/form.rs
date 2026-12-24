@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn typy_plikow() {
+    fn file_types() {
         assert!(accepts("", "x") && accepts("image/*", "a.PNG") && accepts(".PDF, text/plain", "a.b.pdf") && accepts("text/plain", "a.txt") && accepts("*/*", "x"));
         assert!(!accepts("image/*", "a.pdf") && !accepts("image/*", "png") && !accepts(".pdf", "pdf"));
     }

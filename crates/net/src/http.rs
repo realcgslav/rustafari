@@ -978,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn zapis_i_wysylanie_pliku() {
+    fn saving_and_sending_a_file() {
         let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
         let short = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nabc";
         let (port, server) = serve(vec![answer("302 x", "Location: /b\r\n", "nie to"), chunked.into(), answer("200 OK", "Cache-Control: max-age=60\r\nConnection: close\r\n", "zapas"), answer("200 OK", "Connection: close\r\n", "ok"), short.into()]);

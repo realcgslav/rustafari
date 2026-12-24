@@ -725,7 +725,7 @@ impl Connection {
                     drop(s);
                     saved = Some(out.copy(&headers, Incoming { c: self, id, ready: &ready, cancel, now: vec![], at: 0 }));
                     s = self.lock();
-                    s.reset(id, code::CANCEL, Fail::bad("nie udało się zapisać odpowiedzi"));
+                    s.reset(id, code::CANCEL, Fail::bad("could not save the response"));
                     break;
                 }
                 continue;
@@ -736,7 +736,7 @@ impl Connection {
                 let read = body.read_exact(&mut chunk);
                 s = self.lock();
                 if read.is_err() {
-                    s.reset(id, code::CANCEL, Fail::bad("nie udało się odczytać wysyłanego pliku"));
+                    s.reset(id, code::CANCEL, Fail::bad("could not read the file being sent"));
                     break;
                 }
                 continue;
@@ -785,7 +785,7 @@ impl Connection {
             // Powód z sieci jest dokładniejszy niż błąd dekodera, który nie dostał reszty danych.
             return Err(match st.end {
                 Some(Err(f)) if f.kind != ErrorKind::InvalidData => f,
-                _ => Fail::new(Again::Never, e.kind(), "nie udało się zapisać odpowiedzi"),
+                _ => Fail::new(Again::Never, e.kind(), "could not save the response"),
             });
         }
         match (st.end, st.head) {

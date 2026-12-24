@@ -161,15 +161,16 @@ impl Jar {
 
     /// Wczytuje plik, jeśli jeszcze tego nie zrobiono.
     pub fn open(&mut self) -> &mut Jar {
-        if let Some(text) = self.file.take().and_then(|f| std::fs::read_to_string(f).ok()) {
-            self.load(&text, date::now());
+        if let Some(text) = self.file.take().and_then(|f| std::fs::read(f).ok()) {
+            // One damaged byte must not sign the user out of everything.
+            self.load(&String::from_utf8_lossy(&text), date::now());
         }
         self
     }
 
-    /// Wczytuje ciasteczka z pliku. Uszkodzone wiersze pomija.
+    /// Loads cookies from a file. Skips damaged lines.
     pub fn load(&mut self, text: &str, now: u64) {
-        let mut list: Vec<Cookie> = text.lines().filter_map(Cookie::from_line).filter(|c| c.expires.is_some_and(|e| e > now)).collect();
+        let mut list: Vec<Cookie> = text.lines().filter(|l| !l.contains('\u{FFFD}')).filter_map(Cookie::from_line).filter(|c| c.expires.is_some_and(|e| e > now)).collect();
         list.sort_by_key(|c| c.created);
         for mut c in list {
             self.clock += 1;
@@ -438,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn plik() {
+    fn file() {
         let u = url("https://a.pl/");
         let now = date::now();
         let mut jar = Jar::default();

@@ -1,5 +1,5 @@
-//! Okienka nad stroną: lista pola `<select>`, podpowiedzi adresu i panel z zakładkami i historią.
-//! Naraz otwarte jest najwyżej jedno.
+//! Popups above the page: the `<select>` list, address suggestions and the panel with bookmarks and history.
+//! At most one is open at a time.
 
 use crate::{
     browser::{Browser, Focus, Overlay, Want},
@@ -13,7 +13,7 @@ use rf_net::{Url, date};
 use rf_text::Spec;
 use std::sync::Arc;
 
-/// Tyle wierszy pokazuje panel. Dalsze znajduje się szukaniem.
+/// How many rows the panel shows. Searching finds the rest.
 const ROWS: usize = 300;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -23,7 +23,7 @@ pub enum Section {
     Files,
 }
 
-pub const SECTIONS: [(Section, &str); 3] = [(Section::Marks, "Zakładki"), (Section::History, "Historia"), (Section::Files, "Pobrane")];
+pub const SECTIONS: [(Section, &str); 3] = [(Section::Marks, "Bookmarks"), (Section::History, "History"), (Section::Files, "Downloads")];
 
 pub enum Kind {
     Select(Vec<Item>),
@@ -37,16 +37,16 @@ pub enum Kind {
 
 pub struct Popup {
     pub kind: Kind,
-    /// Pole, które wypełnia okienko, i strona, na której leży. Panel i podpowiedzi nie mają żadnego.
+    /// The field the popup fills in and the page it is on. The panel and the suggestions have none.
     pub field: NodeId,
     page: u64,
-    /// Pozycja wskazana klawiaturą i liczba wszystkich.
+    /// The row picked with the keyboard, and the number of rows.
     pub at: Option<usize>,
     count: usize,
 }
 
 impl Popup {
-    /// Czy okienko ma własne pole, w którym się pisze.
+    /// Whether the popup has a field of its own to type in.
     pub fn types(&self) -> bool {
         matches!(self.kind, Kind::Panel { .. } | Kind::Files(_) | Kind::Colors(_) | Kind::Chooser(_))
     }
@@ -63,7 +63,7 @@ impl Popup {
         matches!(self.kind, Kind::Hints(_))
     }
 
-    /// Czy da się wskazać pozycję `i`.
+    /// Whether row `i` can be picked.
     fn free(&self, i: usize) -> bool {
         i < self.count && !matches!(&self.kind, Kind::Select(options) if options[i].disabled)
     }
@@ -76,7 +76,7 @@ impl Browser {
         self.stale[0] = true;
     }
 
-    /// Pokazuje okienko, które wypełnia pole bieżącej strony.
+    /// Shows a popup that fills in a field of the current page.
     pub fn show_field(&mut self, field: NodeId, kind: Kind, count: usize, html: String, rect: Rect) {
         self.show_popup(kind, count, html, rect);
         let page = self.page().map_or(0, |p| p.keyboard());
@@ -85,7 +85,7 @@ impl Browser {
         }
     }
 
-    /// Daje pole z okienka, o ile strona, która je otworzyła, nadal ma klawiaturę.
+    /// Hands over the popup's field, as long as the page that opened it still has the keyboard.
     pub fn for_field(&mut self, f: impl FnOnce(&mut Page, NodeId)) {
         let Some((field, page)) = self.popup.as_ref().map(|p| (p.field, p.page)) else { return };
         if let Some(p) = self.page_mut().filter(|p| p.keyboard() == page) {
@@ -93,7 +93,7 @@ impl Browser {
         }
     }
 
-    /// Zamyka okienko pola, którego strona już zniknęła.
+    /// Closes the popup of a field whose page is gone.
     pub fn drop_orphan(&mut self) {
         let page = self.page().map_or(0, |p| p.keyboard());
         if self.popup.as_ref().is_some_and(|p| p.page != 0 && p.page != page) {
@@ -102,7 +102,7 @@ impl Browser {
     }
 
     pub fn close_list(&mut self) {
-        // Kolor widać na stronie od razu, a zamknięcie okienka go zatwierdza.
+        // The page shows the colour right away; closing the popup confirms it.
         if let Some(now) = self.popup.as_ref().and_then(|p| if let Kind::Colors(c) = &p.kind { c.changed() } else { None }) {
             self.answer(&now, true);
         }
@@ -125,7 +125,7 @@ impl Browser {
         self.stale[0] = true;
     }
 
-    /// Klawisz, który przenosi wskazanie po pozycjach.
+    /// A key that moves the pick between rows.
     fn step_key(&mut self, key: &Key) -> bool {
         let Some(p) = &self.popup else { return false };
         let (next, n) = (p.at.map_or(0, |a| a + 1), p.count);
@@ -148,7 +148,7 @@ impl Browser {
         true
     }
 
-    /// Klawisz przy otwartym okienku. `false` oznacza, że ma go dostać ktoś inny.
+    /// A key pressed while a popup is open. `false` means it belongs to someone else.
     pub fn popup_key(&mut self, key: &Key) -> bool {
         let Some(p) = &self.popup else { return false };
         match p.kind {
@@ -183,7 +183,7 @@ impl Browser {
                     (Some(id), _) if id != "query" => self.popup_click(&id, false),
                     _ if self.chooser_enter() => {}
                     (_, Some(i)) => self.choose_row(i, self.mods.ctrl, !self.mods.ctrl),
-                    // Enter bez wskazania bierze jedyny wynik.
+                    // Enter without a pick takes the only result.
                     _ if count == 1 => self.choose_row(0, self.mods.ctrl, !self.mods.ctrl),
                     _ => {}
                 }
@@ -199,7 +199,7 @@ impl Browser {
         true
     }
 
-    /// Kliknięcie elementu okienka.
+    /// A click on an element of the popup.
     pub fn popup_click(&mut self, id: &str, middle: bool) {
         match self.popup.as_ref().map(|p| &p.kind) {
             Some(Kind::Calendar(_)) => return self.calendar_click(id),
@@ -219,21 +219,29 @@ impl Browser {
             return self.open_panel(*s);
         }
         let Some(Popup { kind: Kind::Panel { armed, .. }, .. }) = &mut self.popup else { return };
-        // Nieodwracalne działanie wymaga drugiego kliknięcia.
+        // Something irreversible needs a second click.
         if armed.as_deref() != Some(id) {
             *armed = Some(id.to_owned());
         } else {
             *armed = None;
             match id {
-                "wipe" => self.store.wipe_history(),
-                "cookies" => self.loader.client().wipe_cookies(),
+                "wipe" => {
+                    self.store.wipe_history();
+                    self.forget_closed();
+                }
+                "cookies" => {
+                    self.loader.client().wipe_cookies();
+                    // Sites keep sign-in data in localStorage as well.
+                    rf_engine::forget_sites();
+                    self.store.save_now();
+                }
                 _ => {}
             }
         }
         self.refresh_panel();
     }
 
-    /// Pole okienka mogło się zmienić.
+    /// The popup's field may have changed.
     pub fn typed_popup(&mut self) {
         self.stale[0] = true;
         match self.popup.as_ref().map(|p| &p.kind) {
@@ -242,7 +250,7 @@ impl Browser {
         }
     }
 
-    /// Wybiera pozycję: w bieżącej karcie albo w nowej, na wierzchu lub w tle.
+    /// Takes a row: in this tab or in a new one, in front or in the background.
     fn choose_row(&mut self, i: usize, apart: bool, show: bool) {
         let url = match self.popup.as_ref().filter(|p| p.free(i)).map(|p| &p.kind) {
             Some(Kind::Select(options)) => {
@@ -254,10 +262,10 @@ impl Browser {
             Some(Kind::Hints(list)) => &list[i].url,
             Some(Kind::Panel { sites, .. }) => &sites[i].url,
             Some(Kind::Files(list)) => {
-                // Plików nie otwieramy: pobrany program mógłby się wtedy uruchomić.
+                // We never open files: a downloaded program could run that way.
                 if let Some(p) = list[i].path() {
                     self.wants.push(Want::Copy(p.to_string_lossy().into_owned()));
-                    self.say("Skopiowano ścieżkę do pliku".into());
+                    self.say("File path copied".into());
                 }
                 return;
             }
@@ -273,7 +281,7 @@ impl Browser {
         }
     }
 
-    /// Usuwa pozycję z historii albo z zakładek.
+    /// Removes a row from the history or the bookmarks.
     fn remove(&mut self, i: usize) {
         let Some(p) = self.popup.as_ref().filter(|p| i < p.count) else { return };
         let at = p.at;
@@ -291,14 +299,14 @@ impl Browser {
             }
             Kind::Files(list) => {
                 let d = list[i].clone();
-                // Trwające pobieranie najpierw się przerywa, a dopiero następne kliknięcie zabiera je z listy.
+                // The first click cancels a running download, the next one takes it off the list.
                 if d.is_running() { d.cancel() } else { self.files.retain(|f| !Arc::ptr_eq(f, &d)) }
                 self.stale[1] = true;
                 self.refresh_panel();
             }
             _ => return,
         }
-        // Wskazanie zostaje w tym samym miejscu, żeby dało się usunąć kilka pozycji z rzędu.
+        // The pick stays in place, so several rows can be removed one after another.
         if let Some(at) = at
             && let Some(p) = self.popup.as_ref().filter(|p| p.count > 0)
         {
@@ -306,9 +314,9 @@ impl Browser {
         }
     }
 
-    // --- Lista pola `<select>` ---
+    // --- The `<select>` list ---
 
-    /// Miejsce okienka o tym rozmiarze pod polem strony, a gdy się tam nie mieści, to nad nim. Nie zasłania paska przeglądarki.
+    /// Where a popup of this size goes: below the page's field, or above it when there is no room. Never over the browser's bar.
     pub fn beside(&self, r: Rect, w: f32, h: f32) -> Rect {
         let (top, zoom, size) = (self.top(), self.tab().zoom, self.size);
         let r = Rect { x0: r.x0 * zoom, x1: r.x1 * zoom, y0: r.y0 * zoom + top, y1: r.y1 * zoom + top };
@@ -357,16 +365,16 @@ impl Browser {
         }
     }
 
-    // --- Podpowiedzi adresu ---
+    // --- Address suggestions ---
 
-    /// Pokazuje strony pasujące do tekstu w pasku adresu.
+    /// Shows pages matching the text in the address bar.
     pub fn refresh_hints(&mut self) {
         let Some(b) = self.bar.as_ref().filter(|_| self.focus == Focus::Field) else { return };
         let text = b.page.text_in("field");
         let rect = b.page.by_id("address").and_then(|n| b.page.window_rect(n));
         let list = self.store.hints(&text);
         let (Some(r), false) = (rect, list.is_empty()) else {
-            // Historia zostaje w pamięci do wyjścia z pola, bo zaraz przyda się znowu.
+            // The history stays in memory until the field is left, as it will be needed again in a moment.
             if self.popup.take().is_some() {
                 self.list = None;
                 self.stale[0] = true;
@@ -382,7 +390,7 @@ impl Browser {
 
     // --- Panel ---
 
-    /// Otwiera panel na wybranej części, a otwarty już na niej zamyka.
+    /// Opens the panel on the given section, or closes it when it is already there.
     pub fn toggle_panel(&mut self, to: Section) {
         let now = match self.popup.as_ref().map(|p| &p.kind) {
             Some(Kind::Panel { section, .. }) => Some(*section),
@@ -428,9 +436,9 @@ impl Browser {
             let files: Vec<_> = self.files.iter().filter(|d| words.iter().all(|w| d.name().to_lowercase().contains(w))).cloned().collect();
             let lines: Vec<_> = files.iter().map(|d| describe(d)).collect();
             let rows: Vec<Row> = lines.iter().map(|(title, under, part)| Row { title, under, part: *part, close: true, ..Row::default() }).collect();
-            let empty = if words.is_empty() { "Od uruchomienia programu nic nie pobrano." } else { "Nic nie pasuje." };
+            let empty = if words.is_empty() { "Nothing downloaded since the browser started." } else { "No matches." };
             self.show_panel(section, &query, &rows, empty, &[], None, Kind::Files(files.clone()));
-            // Lista odświeża się w trakcie pobierania, więc wskazanie musi zostać.
+            // The list refreshes during a download, so the pick has to stay.
             return self.point_at(at.filter(|&i| i < files.len()));
         }
         let sites: Vec<Site> = match section {
@@ -459,13 +467,13 @@ impl Browser {
             .map(|(s, (head, time))| Row { head, title: if s.title.is_empty() { short(&s.url) } else { &s.title }, under: short(&s.url), side: time, close: true, ..Row::default() })
             .collect();
         let empty = match (section, words.is_empty()) {
-            (_, false) => "Nic nie pasuje.",
-            (Section::Marks, _) => "Nie ma jeszcze zakładek. Dodaje je gwiazdka w pasku adresu albo Ctrl+D.",
-            _ => "Historia jest pusta.",
+            (_, false) => "No matches.",
+            (Section::Marks, _) => "No bookmarks yet. Add one with the star in the address bar or Ctrl+D.",
+            _ => "History is empty.",
         };
         let foot: &[(&str, &str, &str)] = match section {
             Section::Marks => &[],
-            _ => &[("wipe", "Wyczyść historię", "Usunąć całą historię?"), ("cookies", "Usuń ciasteczka", "Wylogować ze wszystkich stron?")],
+            _ => &[("wipe", "Clear history", "Delete all history?"), ("cookies", "Delete cookies and site data", "Sign out of every site?")],
         };
         let kind = Kind::Panel { section, sites: sites.clone(), armed: armed.clone() };
         self.show_panel(section, &query, &rows, empty, foot, armed.as_deref(), kind);
@@ -475,7 +483,7 @@ impl Browser {
     fn show_panel(&mut self, section: Section, query: &str, rows: &[Row], empty: &str, foot: &[(&str, &str, &str)], armed: Option<&str>, kind: Kind) {
         let names: Vec<&str> = SECTIONS.iter().map(|s| s.1).collect();
         let at = SECTIONS.iter().position(|s| s.0 == section).unwrap_or(0);
-        let html = ui::panel(&names, at, "Szukaj", query, rows, empty, foot, armed);
+        let html = ui::panel(&names, at, "Search", query, rows, empty, foot, armed);
         let (top, size) = (self.top(), self.size);
         let w = 440.0f32.min(size.0);
         let rect = Rect::new((size.0 - w - 12.0).max(0.0), top, w, (size.1 - top - 12.0).clamp(1.0, 600.0));
@@ -483,17 +491,17 @@ impl Browser {
     }
 }
 
-/// Nazwa pobranego pliku, jego stan słowami i postęp.
+/// Name of a downloaded file, its state in words and its progress.
 fn describe(d: &Download) -> (String, String, Option<f32>) {
     let host = d.url.host.clone();
     let from = if host.is_empty() { String::new() } else { format!(" · {host}") };
     let (got, total) = d.progress();
     let (text, part) = match (d.state(), total) {
-        (State::Running, Some(t)) => (format!("{} z {}", ui::size(got), ui::size(t)), Some(got as f32 / t.max(1) as f32)),
+        (State::Running, Some(t)) => (format!("{} of {}", ui::size(got), ui::size(t)), Some(got as f32 / t.max(1) as f32)),
         (State::Running, None) => (ui::size(got), Some(0.35)),
         (State::Done, _) => (ui::size(got), None),
-        (State::Cancelled, _) => ("Przerwane".into(), None),
-        (State::Failed(e), _) => (format!("Nie udało się: {e}"), None),
+        (State::Cancelled, _) => ("Cancelled".into(), None),
+        (State::Failed(e), _) => (format!("Failed: {e}"), None),
     };
     (d.name(), text + &from, part.map(|p| p.min(1.0)))
 }

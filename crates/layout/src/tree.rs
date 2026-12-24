@@ -388,7 +388,7 @@ impl Builder<'_> {
         if self.doc.control(n) == Some(Control::File)
             && let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FileButton, style, self.state).filter(|s| s.display != Display::None)
         {
-            let label = self.text(None, &s, if self.doc.attr(n, "multiple").is_some() { "Wybierz pliki" } else { "Wybierz plik" });
+            let label = self.text(None, &s, if self.doc.attr(n, "multiple").is_some() { "Choose files" } else { "Wybierz plik" });
             self.container(None, s, vec![label], &mut out);
         }
         if let Some(v) = self.control_text(n) {
@@ -440,7 +440,7 @@ impl Builder<'_> {
             Control::File => match d.files(n) {
                 [] => "Nie wybrano pliku".into(),
                 [one] => one.name.clone(),
-                many => format!("Wybrane pliki: {}", many.len()),
+                many => format!("{} files", many.len()),
             },
             Control::Select if d.is_listbox(n) => return None,
             Control::Select => d.selected(n).map(|o| d.label(o)).unwrap_or_default(),

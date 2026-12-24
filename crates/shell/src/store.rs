@@ -1,7 +1,7 @@
-//! Dane użytkownika na dysku: ciasteczka, historia odwiedzin i zakładki.
+//! User data on disk: cookies, browsing history and bookmarks.
 //!
-//! Każdy plik to lista wierszy z polami po tabulatorze. Kilka okien dzieli te same pliki, więc każde nanosi na nie
-//! tylko własne zmiany, pod wspólną blokadą. Zapisuje wątek w tle.
+//! Every file is a list of lines with tab-separated fields. Several windows share the same files, so each one applies
+//! only its own changes, under a common lock. A background thread does the writing.
 
 use crate::system;
 use rf_net::{Changes, Client, Url, date, record};
@@ -15,23 +15,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Tyle czekamy od pierwszej zmiany, żeby zapisać kilka naraz.
+/// How long to wait after the first change, so that several are saved at once.
 const DELAY: Duration = Duration::from_secs(5);
-/// Tyle stron pamięta historia. Starsze znikają.
+/// How many pages the history remembers. Older ones are dropped.
 const MOST: usize = 10_000;
 
-const COOKIES: &str = "ciasteczka";
-const HISTORY: &str = "historia";
-const MARKS: &str = "zakladki";
+const COOKIES: &str = "cookies";
+const HISTORY: &str = "history";
+const MARKS: &str = "bookmarks";
 
-/// Strona z historii albo zakładka.
+/// A page from the history, or a bookmark.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Site {
     pub url: String,
     pub title: String,
-    /// Kiedy ostatnio ją otwarto albo kiedy powstała zakładka, w sekundach.
+    /// When it was last opened, or when the bookmark was made, in seconds.
     pub time: u64,
-    /// Liczba odwiedzin.
+    /// Number of visits.
     pub count: u32,
 }
 
@@ -46,7 +46,7 @@ impl Site {
     }
 }
 
-/// Łączy wpisy o tym samym adresie, podane od najstarszego. W wyniku najnowsze są pierwsze.
+/// Merges entries with the same address, given oldest first. The result is newest first.
 fn merged(all: Vec<Site>) -> Vec<Site> {
     let (mut list, mut at): (Vec<Site>, HashMap<String, usize>) = Default::default();
     for s in all.into_iter().rev() {
@@ -73,36 +73,38 @@ fn read(path: &Path) -> io::Result<String> {
     match std::fs::read(path) {
         Ok(b) => Ok(String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        // Pliku, którego nie da się odczytać, nie wolno zastąpić pustym.
+        // A file that cannot be read must not be replaced with an empty one.
         Err(e) => Err(e),
     }
 }
 
-/// Zastępuje plik nową treścią. Przerwanie w dowolnej chwili zostawia starą albo nową całość.
+/// Replaces a file. An interruption at any moment leaves either the old or the new content, whole.
 fn update(path: &Path, f: impl FnOnce(&str) -> String) -> io::Result<()> {
     let old = read(path)?;
     let new = f(&old);
+    let temp = path.with_extension("new");
     if new == old {
+        // An interrupted save may have left data here that the user has deleted since.
+        let _ = std::fs::remove_file(&temp);
         return Ok(());
     }
-    let temp = path.with_extension("nowe");
     let mut file = system::private_file().write(true).truncate(true).open(&temp)?;
     file.write_all(new.as_bytes())?;
     file.sync_all()?;
     std::fs::rename(&temp, path)
 }
 
-/// Zmiany, które czekają na zapis.
+/// Changes waiting to be saved.
 #[derive(Default)]
 struct Todo {
     cookies: Option<Changes>,
-    /// Adresy usunięte z historii. Zapis robi to przed dopisaniem nowych odwiedzin.
+    /// Addresses removed from the history. They are dropped before new visits are appended.
     gone: Vec<String>,
     wiped: bool,
-    /// Historia urosła i trzeba ją złożyć od nowa.
+    /// The history has grown and has to be rebuilt.
     compact: bool,
     visits: Vec<Site>,
-    /// Adres i zakładka, a `None` oznacza jej usunięcie.
+    /// An address and its bookmark; `None` removes it.
     marks: Vec<(String, Option<Site>)>,
 }
 
@@ -122,7 +124,7 @@ impl Todo {
         self.gone.clear();
     }
 
-    /// Dokłada zmiany, które powstały po tych.
+    /// Adds changes made after these.
     fn join(&mut self, later: Todo) {
         if later.wiped {
             self.wipe();
@@ -139,8 +141,8 @@ impl Todo {
 
     fn write(&self, dir: &Path) -> io::Result<()> {
         system::private_dir(dir)?;
-        let lock = system::private_file().write(true).truncate(false).open(dir.join("blokada"))?;
-        // Niektóre dyski sieciowe nie mają blokad. Wtedy zapis i tak jest bezpieczny, tylko dwa okna mogą się wyprzedzić.
+        let lock = system::private_file().write(true).truncate(false).open(dir.join("lock"))?;
+        // Some network drives have no locks. Saving is still safe then, two windows may only overtake each other.
         let _ = lock.lock();
         if let Some(c) = &self.cookies {
             update(&dir.join(COOKIES), |old| c.apply(old))?;
@@ -155,7 +157,7 @@ impl Todo {
             })?;
         }
         if !self.visits.is_empty() {
-            // Dopisanie wiersza kosztuje tyle samo przy każdej długości historii. Ucięty wiersz pomija odczyt.
+            // Appending a line costs the same however long the history is. Reading skips a truncated line.
             let mut f = system::private_file().append(true).open(&history)?;
             let text: String = self.visits.iter().map(Site::line).collect();
             f.write_all(format!("{}{text}", if ends_whole(&history) { "" } else { "\n" }).as_bytes())?;
@@ -171,7 +173,7 @@ impl Todo {
     }
 }
 
-/// Czy ostatni wiersz pliku jest pełny.
+/// Whether the last line of the file is complete.
 fn ends_whole(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let mut last = [b'\n'];
@@ -192,15 +194,15 @@ fn change(all: &mut Vec<Site>, by: &[(String, Option<Site>)]) {
 
 #[derive(Default)]
 pub struct Store {
-    /// Bez katalogu wszystko działa tylko do zamknięcia programu.
+    /// Without a directory everything lasts only until the program exits.
     dir: Option<PathBuf>,
     todo: Arc<Mutex<Todo>>,
-    /// Kiedy zapisać czekające zmiany.
+    /// When to save the waiting changes.
     due: Option<Instant>,
     worker: Option<JoinHandle<()>>,
-    /// Zakładki od najstarszej, od pierwszego pytania o nie.
+    /// Bookmarks, oldest first, from the first time they are asked for.
     marks: Option<Vec<Site>>,
-    /// Historia na czas pisania w pasku adresu i przeglądania.
+    /// The history, only while someone types in the address bar or browses it.
     past: Option<Vec<Site>>,
 }
 
@@ -222,19 +224,19 @@ impl Store {
         text.lines().filter_map(Site::from_line).collect()
     }
 
-    // --- Historia ---
+    // --- History ---
 
     pub fn visit(&mut self, url: &Url, title: &str) {
         self.add(url, title, 1);
     }
 
-    /// Strona podała tytuł dopiero po wczytaniu.
+    /// The page set its title only after loading.
     pub fn titled(&mut self, url: &Url, title: &str) {
         self.add(url, title, 0);
     }
 
     fn add(&mut self, url: &Url, title: &str, count: u32) {
-        // Reszta to treść wpisana w adres albo strony samej przeglądarki.
+        // The rest is content typed into the address, or the browser's own pages.
         if !(url.is_http() || url.scheme == "file") {
             return;
         }
@@ -245,17 +247,17 @@ impl Store {
             None => t.visits.push(Site { url, title: title.to_owned(), time: date::now(), count }),
         });
         if self.dir.is_none() {
-            // Bez dysku lista nie może rosnąć bez końca.
+            // Without a disk the list must not grow forever.
             let mut t = self.todo.lock().unwrap();
             let over = t.visits.len().saturating_sub(MOST);
             t.visits.drain(..over);
         }
     }
 
-    /// Strony od ostatnio odwiedzonej.
+    /// Pages, most recently visited first.
     pub fn past(&mut self) -> &[Site] {
         if self.past.is_none() {
-            // Trwający zapis mógł już zabrać zmiany, a jeszcze ich nie dopisać.
+            // A running save may have taken the changes without having written them yet.
             self.join_worker();
             let mut all = self.sites(HISTORY);
             let lines = all.len();
@@ -274,7 +276,7 @@ impl Store {
         self.past.as_deref().unwrap_or_default()
     }
 
-    /// Zwalnia historię z pamięci.
+    /// Frees the history from memory.
     pub fn rest(&mut self) {
         self.past = None;
     }
@@ -282,21 +284,23 @@ impl Store {
     pub fn forget(&mut self, url: &str) {
         self.past.iter_mut().for_each(|p| p.retain(|s| s.url != url));
         self.change(|t| t.forget(url));
+        self.save_now();
     }
 
     pub fn wipe_history(&mut self) {
         self.past = None;
         self.change(Todo::wipe);
+        self.save_now();
     }
 
-    /// Podpowiedzi do tekstu wpisanego w pasku adresu.
+    /// Suggestions for the text typed in the address bar.
     pub fn hints(&mut self, text: &str) -> Vec<Hint> {
         self.past();
         self.marks();
         hints(text, self.marks.as_deref().unwrap_or_default(), self.past.as_deref().unwrap_or_default(), date::now())
     }
 
-    // --- Zakładki ---
+    // --- Bookmarks ---
 
     pub fn marks(&mut self) -> &[Site] {
         if self.marks.is_none() {
@@ -305,7 +309,7 @@ impl Store {
         self.marks.as_deref().unwrap_or_default()
     }
 
-    /// Czyta zakładki od nowa, bo mogło je zmienić inne okno.
+    /// Reads the bookmarks again, as another window may have changed them.
     pub fn refresh_marks(&mut self) {
         if self.dir.is_some() {
             self.join_worker();
@@ -319,24 +323,28 @@ impl Store {
         self.marks().iter().any(|m| m.url == url)
     }
 
-    /// Dodaje albo usuwa zakładkę.
+    /// Adds or removes a bookmark.
     pub fn mark(&mut self, url: &str, title: Option<&str>) {
         let new = title.map(|t| Site { url: url.to_owned(), title: t.to_owned(), time: date::now(), count: 0 });
         self.marks();
         let one = (url.to_owned(), new);
         self.marks.iter_mut().for_each(|m| change(m, std::slice::from_ref(&one)));
         self.change(|t| t.marks.push(one));
-        // Zakładka to świadoma decyzja, więc nie czeka na inne zmiany.
-        self.due = Some(Instant::now());
+        self.save_now();
     }
 
-    // --- Zapis ---
+    // --- Saving ---
+
+    /// The user's own decisions do not wait: a deleted page must not come back after a crash.
+    pub fn save_now(&mut self) {
+        self.due = Some(Instant::now());
+    }
 
     pub fn wake_at(&self) -> Option<Instant> {
         self.due.filter(|_| self.dir.is_some())
     }
 
-    /// Zapisuje w tle to, co czeka wystarczająco długo.
+    /// Saves in the background whatever has waited long enough.
     pub fn tick(&mut self, now: Instant, client: &Client) {
         let Some(dir) = self.dir.clone() else { return };
         if self.due.is_none() && client.cookies_changed() {
@@ -348,7 +356,7 @@ impl Store {
         self.due = None;
         self.gather(client);
         let todo = self.todo.clone();
-        self.worker = std::thread::Builder::new().name("zapis".into()).spawn(move || save(&todo, &dir)).ok();
+        self.worker = std::thread::Builder::new().name("save".into()).spawn(move || save(&todo, &dir)).ok();
     }
 
     fn gather(&self, client: &Client) {
@@ -362,7 +370,7 @@ impl Store {
         }
     }
 
-    /// Zapisuje wszystko od razu, na przykład przed końcem programu.
+    /// Saves everything at once, for example before the program exits.
     pub fn finish(&mut self, client: &Client) {
         let Some(dir) = self.dir.clone() else { return };
         self.join_worker();
@@ -378,15 +386,15 @@ fn save(todo: &Mutex<Todo>, dir: &Path) {
         return;
     }
     if let Err(e) = mine.write(dir) {
-        eprintln!("nie udało się zapisać danych w {}: {e}", dir.display());
-        // Zmiany zostają i pójdą z następnym zapisem.
+        eprintln!("could not save data in {}: {e}", dir.display());
+        // The changes stay and go out with the next save.
         let mut now = todo.lock().unwrap();
         let later = std::mem::replace(&mut *now, mine);
         now.join(later);
     }
 }
 
-/// Podpowiedź w pasku adresu.
+/// A suggestion in the address bar.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Hint {
     pub url: String,
@@ -394,13 +402,13 @@ pub struct Hint {
     pub marked: bool,
 }
 
-/// Adres bez tego, czego nikt nie wpisuje.
+/// The address without the parts nobody types.
 pub fn short(url: &str) -> &str {
     let s = url.split_once("://").map_or(url, |p| p.1);
     s.strip_prefix("www.").unwrap_or(s)
 }
 
-/// Strony pasujące do wpisanego tekstu, od najlepszej.
+/// Pages matching the typed text, best first.
 fn hints(text: &str, marks: &[Site], past: &[Site], now: u64) -> Vec<Hint> {
     let typed = text.trim().to_lowercase();
     let whole = short(&typed);
@@ -422,7 +430,7 @@ fn hints(text: &str, marks: &[Site], past: &[Site], now: u64) -> Vec<Hint> {
                 _ => return None,
             };
         }
-        // Strona główna serwera jest zwykle lepsza niż przypadkowa podstrona.
+        // A server's front page is usually better than a random page below it.
         fit += if url.trim_end_matches('/') == host { 1.0 } else { 0.0 };
         let days = now.saturating_sub(s.time) as f32 / 86_400.0;
         Some(fit * (1.0 + (1.0 + s.count as f32).ln()) * (0.4 + 1.0 / (1.0 + days / 14.0)))
@@ -461,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn dwa_okna_na_jednym_pliku() {
+    fn two_windows_share_a_file() {
         let (d, client) = (dir("okna"), Client::default());
         let mut a = Store::new(Some(d.clone()), &client);
         let mut b = Store::new(Some(d.clone()), &client);
@@ -484,7 +492,7 @@ mod tests {
         let mut c = Store::new(Some(d.clone()), &client);
         assert_eq!(urls(c.past()), ["https://a.pl/"]);
         assert_eq!(urls(c.marks()), ["https://b.pl/"]);
-        // Ucięty wiersz nie psuje następnych.
+        // A truncated line does not break the ones after it.
         std::fs::write(d.join(HISTORY), "https://a.pl/\tA\t1\t1\nhttps://uc").unwrap();
         c.visit(&at("https://c.pl/"), "C");
         c.finish(&client);
@@ -508,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn nieudany_zapis_nie_gubi_zmian() {
+    fn failed_save_keeps_changes() {
         let (d, client) = (dir("blad"), Client::default());
         std::fs::create_dir_all(d.join(HISTORY)).unwrap();
         let mut s = Store::new(Some(d.clone()), &client);
@@ -522,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn duza_historia() {
+    fn large_history() {
         let (d, client) = (dir("duza"), Client::default());
         std::fs::create_dir_all(&d).unwrap();
         let line = |i: usize| Site { url: format!("https://serwer{}.pl/strona/{i}", i % 500), title: format!("Tytuł strony numer {i}"), time: 1_000_000 + i as u64, count: 1 }.line();
@@ -535,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn podpowiedzi() {
+    fn suggestions() {
         let now = 1_000_000_000;
         let site = |url: &str, title: &str, days: u64, count: u32| Site { url: url.into(), title: title.into(), time: now - days * 86_400, count };
         let past = [

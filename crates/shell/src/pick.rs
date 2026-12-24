@@ -1,6 +1,6 @@
-//! Okienka, w których wypełnia się pola strony: kalendarz, wybór koloru i wybór plików.
+//! Popups that fill in a page's fields: the calendar, the colour picker and the file picker.
 //!
-//! Strona dostaje tylko to, co użytkownik tu wybierze. O katalogach i plikach, które widać na liście, nic nie wie.
+//! The page gets only what the user picks here. It learns nothing about the folders and files on the list.
 
 use crate::{
     browser::Browser,
@@ -12,10 +12,10 @@ use rf_engine::{Ask, Key, NodeId, Rect, accepts};
 use rf_net::date;
 use std::path::{Path, PathBuf};
 
-/// Tyle plików pokazuje lista. Dalsze znajduje się szukaniem.
+/// How many files the list shows. Searching finds the rest.
 const ROWS: usize = 300;
 
-// --- Kalendarz ---
+// --- Calendar ---
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Unit {
@@ -24,11 +24,11 @@ enum Unit {
     Month,
 }
 
-/// Dni liczymy od początku 1970 roku. Tydzień to jego poniedziałek, a miesiąc to jego pierwszy dzień.
+/// Days are counted from the start of 1970. A week is its Monday and a month is its first day.
 #[derive(Clone, Debug)]
 pub struct Calendar {
     unit: Unit,
-    /// Godzina, którą trzeba zachować w polu `datetime-local`.
+    /// The time of day to keep in a `datetime-local` field.
     time: Option<String>,
     chosen: Option<i64>,
     at: i64,
@@ -75,13 +75,13 @@ impl Unit {
     }
 }
 
-/// Rok i numer tygodnia według ISO 8601: decyduje o nich czwartek.
+/// ISO 8601 year and week number: Thursday decides.
 fn week(monday: i64) -> (i64, i64) {
     let year = date::civil(monday + 3).0;
     (year, (monday + 3 - date::days(year, 1, 1)) / 7 + 1)
 }
 
-/// Przesuwa o miesiące, a dzień skraca do długości nowego miesiąca.
+/// Moves by months and shortens the day to the length of the new month.
 fn months(day: i64, by: i64) -> i64 {
     let (y, m, d) = date::civil(day);
     let all = y * 12 + m - 1 + by;
@@ -124,14 +124,13 @@ impl Calendar {
         (self.min..=self.max).contains(&day)
     }
 
-    /// Przenosi wskazanie i zatrzymuje je na granicy.
+    /// Moves the pick and stops it at the limits.
     fn go(&mut self, to: i64) {
         self.at = self.unit.start(to).min(self.max).max(self.min);
     }
 
     fn html(&self) -> String {
-        const SHORT: [&str; 12] = ["sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"];
-        const LONG: [&str; 12] = ["styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec", "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"];
+        const SHORT: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let (year, month, _) = date::civil(self.at);
         let now = self.unit.start(today());
         let class = |day: i64, out: bool| {
@@ -148,7 +147,7 @@ impl Calendar {
             let first = date::days(year, month, 1);
             let start = Unit::Week.start(first);
             let weeks = self.unit == Unit::Week;
-            let mut out: String = ["pn", "wt", "śr", "cz", "pt", "so", "nd"].iter().map(|d| format!("<div class=w>{d}</div>")).collect();
+            let mut out: String = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().map(|d| format!("<div class=w>{d}</div>")).collect();
             if weeks {
                 out = format!("<div class=w></div>{out}");
             }
@@ -160,18 +159,23 @@ impl Calendar {
                 let unit = self.unit.start(day);
                 out += &format!("<div class='c {}' id=d{day}>{d}</div>", class(unit, m != month));
             }
-            (format!("{} {year}", LONG[month as usize - 1]), out)
+            (format!("{} {year}", ui::MONTHS[month as usize - 1]), out)
         };
         let columns = match self.unit {
             Unit::Month => 3,
             Unit::Week => 8,
             Unit::Day => 7,
         };
-        ui::calendar(&title, columns, &grid)
+        let now = match self.unit {
+            Unit::Day => "Today",
+            Unit::Week => "This week",
+            Unit::Month => "This month",
+        };
+        ui::calendar(&title, columns, &grid, now)
     }
 }
 
-// --- Kolory ---
+// --- Colours ---
 
 #[derive(Clone, Debug)]
 pub struct Colors {
@@ -180,7 +184,7 @@ pub struct Colors {
 }
 
 impl Colors {
-    /// Nowy kolor, jeśli jest inny niż przy otwarciu.
+    /// The new colour, if it differs from the one at opening.
     pub fn changed(&self) -> Option<String> {
         (self.now != self.before).then(|| self.now.clone())
     }
@@ -200,7 +204,7 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// Barwa w stopniach, nasycenie i jasność w procentach.
+/// Hue in degrees, saturation and brightness in percent.
 fn hsv(c: [u8; 3]) -> [f32; 3] {
     let [r, g, b] = c.map(|v| v as f32 / 255.0);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
@@ -221,7 +225,7 @@ fn rgb([h, s, v]: [f32; 3]) -> [u8; 3] {
     })
 }
 
-// --- Pliki ---
+// --- Files ---
 
 struct Entry {
     path: PathBuf,
@@ -231,14 +235,14 @@ struct Entry {
 
 pub struct Chooser {
     dir: PathBuf,
-    /// Zawartość katalogu, najpierw katalogi.
+    /// Contents of the folder, folders first.
     all: Vec<Entry>,
-    /// Pozycje na ekranie: katalog wyżej to `None`.
+    /// Rows on the screen; `None` is the parent folder.
     shown: Vec<Option<usize>>,
     error: Option<String>,
     accept: String,
     many: bool,
-    /// Czy pokazać też pliki, których strona nie chce.
+    /// Whether to show files the page does not want as well.
     any: bool,
     picked: Vec<PathBuf>,
 }
@@ -247,7 +251,7 @@ impl Chooser {
     fn enter(&mut self, dir: PathBuf) {
         let read = |dir: &Path| -> std::io::Result<Vec<Entry>> {
             let entry = |e: std::fs::DirEntry| {
-                // Dowiązanie prowadzi do pliku albo katalogu, a gniazd i urządzeń nie da się wysłać.
+                // A link leads to a file or a folder; sockets and devices cannot be sent.
                 let kind = e.file_type().ok().filter(|k| !k.is_symlink()).or_else(|| Some(std::fs::metadata(e.path()).ok()?.file_type()))?;
                 (kind.is_dir() || kind.is_file()).then(|| Entry { name: e.file_name().to_string_lossy().into_owned(), path: e.path(), dir: kind.is_dir() })
             };
@@ -257,12 +261,12 @@ impl Chooser {
         };
         (self.all, self.error) = match read(&dir) {
             Ok(all) => (all, None),
-            Err(_) => (vec![], Some("Nie można odczytać tego katalogu.".into())),
+            Err(_) => (vec![], Some("This folder can't be read.".into())),
         };
         self.dir = dir;
     }
 
-    /// Ustala, co widać po wpisaniu `query`. Ukryte pliki pokazuje dopiero kropka na początku.
+    /// Works out what is visible for `query`. Only a leading dot shows hidden files.
     fn filter(&mut self, query: &str) {
         let query = query.trim().to_lowercase();
         let query = if is_path(&query) { "" } else { &query };
@@ -280,12 +284,12 @@ fn is_path(s: &str) -> bool {
 }
 
 impl Browser {
-    /// Otwiera okienko pola, o które poprosiła bieżąca strona.
+    /// Opens the popup of the field the current page asked for.
     pub fn open_field(&mut self, field: NodeId) {
         let Some(p) = self.page() else { return };
         let (Some(ask), rect) = (p.ask(field), p.place_of(field)) else { return };
         self.close_list();
-        // Ukryte pole pliku i tak działa: strony klikają je ze skryptu własnego przycisku.
+        // A hidden file field works too: pages click it from the script of their own button.
         let rect = rect.unwrap_or_default();
         match ask {
             Ask::List(options) => self.open_list(field, options, rect),
@@ -314,7 +318,7 @@ impl Browser {
         }
     }
 
-    // --- Kalendarz ---
+    // --- Calendar ---
 
     fn show_calendar(&mut self, field: NodeId, c: Calendar) {
         let r = self.page().and_then(|p| p.place_of(field)).unwrap_or_default();
@@ -323,7 +327,7 @@ impl Browser {
         self.show_field(field, Kind::Calendar(c), 0, html, rect);
     }
 
-    /// Klawisz przy otwartym kalendarzu. Pisanie idzie dalej do pola, a kalendarz się zamyka.
+    /// A key pressed with the calendar open. Typing goes on to the field and closes the calendar.
     pub fn calendar_key(&mut self, key: &Key) -> bool {
         let Some(Popup { field, kind: Kind::Calendar(c), .. }) = &self.popup else { return false };
         let (field, mut c) = (*field, c.clone());
@@ -390,12 +394,12 @@ impl Browser {
         }
     }
 
-    // --- Kolory ---
+    // --- Colours ---
 
     pub fn colors_key(&mut self, key: &Key) {
         match key {
             Key::Escape => {
-                // Rezygnacja przywraca poprzedni kolor.
+                // Giving up restores the previous colour.
                 if let Some(Popup { kind: Kind::Colors(c), .. }) = &mut self.popup {
                     let old = c.before.clone();
                     c.now = old.clone();
@@ -423,7 +427,7 @@ impl Browser {
         }
     }
 
-    /// Suwak albo pole z zapisem koloru mogły się zmienić.
+    /// A slider or the hex field may have changed.
     pub fn colors_changed(&mut self) {
         let Some(l) = &self.list else { return };
         self.stale[0] = true;
@@ -438,7 +442,7 @@ impl Browser {
         }
     }
 
-    /// Pokazuje kolor w okienku i na stronie. Okienka nie budujemy od nowa, bo ktoś może właśnie ciągnąć suwak.
+    /// Shows the colour in the popup and on the page. The popup is not rebuilt, as someone may be dragging a slider.
     fn paint_colors(&mut self, [h, s, v]: [f32; 3]) {
         let text = hex(rgb([h, s, v]));
         let (Some(l), Some(Popup { kind: Kind::Colors(c), .. })) = (&mut self.list, &mut self.popup) else { return };
@@ -459,7 +463,7 @@ impl Browser {
         self.stale[0] = true;
     }
 
-    // --- Pliki ---
+    // --- Files ---
 
     fn show_chooser(&mut self, field: NodeId, mut c: Chooser, at: Option<usize>) {
         let query = self.list.as_ref().map(|l| l.page.text_in("query")).unwrap_or_default();
@@ -480,35 +484,35 @@ impl Browser {
                     Some(_) if c.many => ui::EMPTY,
                     Some(_) => ui::PAPER,
                 };
-                Row { head: if i == 0 { &path } else { "" }, title: entry.map_or("Katalog wyżej", |e| &e.name), side: size, sign, ..Row::default() }
+                Row { head: if i == 0 { &path } else { "" }, title: entry.map_or("Parent folder", |e| &e.name), side: size, sign, ..Row::default() }
             })
             .collect();
-        let ready = format!("Wybierz ({})", c.picked.len());
+        let ready = format!("Choose ({})", c.picked.len());
         let mut foot = vec![];
         if c.many {
             foot.push(("ok", &*ready, ""));
         }
-        foot.push(("cancel", "Anuluj", ""));
+        foot.push(("cancel", "Cancel", ""));
         if !c.accept.is_empty() {
-            foot.push(("any", if c.any { "Tylko pasujące pliki" } else { "Wszystkie pliki" }, ""));
+            foot.push(("any", if c.any { "Matching files only" } else { "All files" }, ""));
         }
-        let empty = c.error.clone().unwrap_or_else(|| "Nic nie pasuje.".into());
+        let empty = c.error.clone().unwrap_or_else(|| "No matches.".into());
         let place = self.places().iter().position(|p| p.1 == c.dir).unwrap_or(usize::MAX);
         let names: Vec<&str> = self.places().iter().map(|p| p.0).collect();
-        let html = ui::panel(&names, place, "Szukaj albo wpisz ścieżkę", &query, &rows, &empty, &foot, None);
+        let html = ui::panel(&names, place, "Search or type a path", &query, &rows, &empty, &foot, None);
         let (top, size, count) = (self.top(), self.size, rows.len());
         let (w, h) = (620.0f32.min(size.0 - 24.0), (size.1 - top - 24.0).clamp(1.0, 520.0));
         self.show_field(field, Kind::Chooser(c), count, html, Rect::new(((size.0 - w) / 2.0).max(0.0), top + 12.0, w, h));
         self.point_at(at.filter(|&i| i < count));
     }
 
-    /// Miejsca, od których można zacząć szukanie pliku.
+    /// Places to start looking for a file from.
     fn places(&self) -> Vec<(&'static str, PathBuf)> {
-        let own = [("Katalog domowy", Some(self.dirs.home.clone())), ("Pobrane", self.dirs.downloads.clone())];
+        let own = [("Home", Some(self.dirs.home.clone())), ("Downloads", self.dirs.downloads.clone())];
         own.into_iter().filter_map(|(n, p)| Some((n, p?))).collect()
     }
 
-    /// Wyjmuje stan okienka, żeby pokazać je jeszcze raz.
+    /// Takes the popup's state out, to show it again.
     fn take_chooser(&mut self) -> Option<(NodeId, Chooser, Option<usize>)> {
         match self.popup.take() {
             Some(Popup { field, kind: Kind::Chooser(c), at, .. }) => Some((field, c, at)),
@@ -528,7 +532,7 @@ impl Browser {
     fn enter_dir(&mut self, dir: PathBuf) {
         let Some((field, mut c, _)) = self.take_chooser() else { return };
         c.enter(dir);
-        // Nowy katalog zaczyna się od pustego szukania.
+        // A new folder starts with an empty search.
         self.list = None;
         self.show_chooser(field, c, None);
         if let Some(l) = &mut self.list {
@@ -557,7 +561,7 @@ impl Browser {
         self.refresh_chooser();
     }
 
-    /// Enter w polu szukania: przejście pod wpisaną ścieżkę albo zatwierdzenie wybranych plików.
+    /// Enter in the search field: goes to the typed path or confirms the chosen files.
     pub fn chooser_enter(&mut self) -> bool {
         let Some(Popup { kind: Kind::Chooser(c), at, .. }) = &self.popup else { return false };
         let query = self.list.as_ref().map(|l| l.page.text_in("query")).unwrap_or_default();
@@ -566,10 +570,13 @@ impl Browser {
             let path = query.strip_prefix('~').map_or_else(|| PathBuf::from(query), |rest| self.dirs.home.join(rest.trim_start_matches('/')));
             if path.is_dir() {
                 self.enter_dir(path);
-            } else if path.is_file() {
-                self.attach(vec![path]);
+            } else if let Some(dir) = path.parent().filter(|_| path.is_file()) {
+                // The file is only pointed at. Otherwise a page could open this popup under someone's hands
+                // and have them type a path without knowing it, as it once worked in other browsers.
+                self.enter_dir(dir.to_owned());
+                self.point_at_file(&path);
             } else {
-                self.say("Nie ma takiego pliku".into());
+                self.say("No such file".into());
             }
             return true;
         }
@@ -578,6 +585,16 @@ impl Browser {
             self.chooser_click("ok");
         }
         ready
+    }
+
+    /// Searches for the file by name and points at it.
+    fn point_at_file(&mut self, path: &Path) {
+        let Some((name, l)) = path.file_name().zip(self.list.as_mut()) else { return };
+        l.page.paste(&name.to_string_lossy());
+        self.refresh_chooser();
+        let Some(Popup { kind: Kind::Chooser(c), .. }) = &self.popup else { return };
+        let at = c.shown.iter().position(|e| e.is_some_and(|e| c.all[e].path == path));
+        self.point_at(at);
     }
 
     pub fn chooser_click(&mut self, id: &str) {
@@ -607,9 +624,9 @@ impl Browser {
         self.close_list();
     }
 
-    // --- Wspólne ---
+    // --- Shared ---
 
-    /// Oddaje wartość polu, o ile strona, która o nią prosiła, nadal tu jest.
+    /// Gives the field its value, as long as the page that asked is still here.
     pub fn answer(&mut self, text: &str, done: bool) {
         self.for_field(|p, n| p.answer(n, text, done));
     }
@@ -620,7 +637,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn daty() {
+    fn dates() {
         for (unit, text) in [(Unit::Day, "2024-02-29"), (Unit::Month, "2025-12"), (Unit::Week, "2026-W53"), (Unit::Week, "2025-W01"), (Unit::Week, "2020-W53")] {
             assert_eq!(unit.write(unit.parse(text).unwrap()), text);
         }
@@ -635,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn kolory() {
+    fn colours() {
         for c in ["#000000", "#ffffff", "#1f7a4d", "#ff0000", "#0000ff", "#c0ffee", "#808080"] {
             assert_eq!(hex(rgb(hsv(parse_color(c).unwrap()))), c);
         }

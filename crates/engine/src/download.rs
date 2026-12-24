@@ -1,7 +1,7 @@
-//! Zapis plików z sieci do katalogu pobrań.
+//! Saving files from the network to the download folder.
 //!
-//! Treść idzie porcjami prosto na dysk, do pliku z końcówką `.part`, który dostaje właściwą nazwę dopiero na końcu.
-//! Gotowego pliku przeglądarka nie otwiera ani nie uruchamia.
+//! The content goes to disk piece by piece, into a `.part` file that gets its real name only at the end.
+//! The browser never opens or runs a finished file.
 
 use rf_net::{Cancel, Url, percent_decode};
 use std::{
@@ -23,17 +23,17 @@ pub enum State {
 }
 
 struct Inner {
-    /// Nazwa, o którą prosi strona albo serwer, już oczyszczona.
+    /// The name asked for by the page or the server, already cleaned.
     name: String,
     dir: PathBuf,
     part: Option<PathBuf>,
-    /// Gotowy plik.
+    /// The finished file.
     path: Option<PathBuf>,
     total: Option<u64>,
     state: State,
 }
 
-/// Jedno pobranie. Wątek sieci je prowadzi, a okno tylko na nie patrzy i może je przerwać.
+/// One download. A network thread runs it; the window only watches and can cancel it.
 pub struct Download {
     pub url: Url,
     got: AtomicU64,
@@ -48,7 +48,7 @@ fn find<'a>(headers: &'a Headers, name: &str) -> Option<&'a str> {
 }
 
 impl Download {
-    /// `name` to nazwa z atrybutu `download`. Serwer może podać inną.
+    /// `name` comes from the `download` attribute. The server may give another.
     pub(crate) fn new(url: Url, name: Option<&str>, dir: &Path, cancel: Arc<Cancel>) -> Arc<Download> {
         let inner = Inner { name: name.map(clean).unwrap_or_default(), dir: dir.to_owned(), part: None, path: None, total: None, state: State::Running };
         Arc::new(Download { url, got: AtomicU64::new(0), cancel, inner: Mutex::new(inner) })
@@ -62,7 +62,7 @@ impl Download {
         self.state() == State::Running
     }
 
-    /// Nazwa do pokazania.
+    /// The name to show.
     pub fn name(&self) -> String {
         let i = self.inner.lock().unwrap();
         let own = i.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -73,7 +73,7 @@ impl Download {
         self.inner.lock().unwrap().path.clone()
     }
 
-    /// Ile bajtów już jest i ile ma być razem, jeśli serwer to podał.
+    /// How many bytes there are, and how many there will be if the server said so.
     pub fn progress(&self) -> (u64, Option<u64>) {
         (self.got.load(Ordering::Relaxed), self.inner.lock().unwrap().total)
     }
@@ -82,13 +82,13 @@ impl Download {
         self.cancel.cancel();
     }
 
-    /// Zakłada plik tymczasowy, gdy znane są nagłówki. Błąd wróci przy pierwszym zapisie.
+    /// Creates the temporary file once the headers are known. An error comes back on the first write.
     pub(crate) fn begin(self: &Arc<Self>, url: &Url, headers: &Headers) -> Box<dyn Write> {
         let mut i = self.inner.lock().unwrap();
         let told = find(headers, "content-disposition").and_then(told_name).map(|n| clean(&n)).filter(|n| !n.is_empty());
         let name = told.unwrap_or_else(|| if i.name.is_empty() { name_in(url) } else { std::mem::take(&mut i.name) });
         i.name = with_extension(name, find(headers, "content-type").unwrap_or_default());
-        // Długość dotyczy treści przed rozpakowaniem.
+        // The length is that of the content before unpacking.
         let packed = find(headers, "content-encoding").is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"));
         i.total = find(headers, "content-length").filter(|_| !packed).and_then(|l| l.trim().parse().ok());
         let made = std::fs::create_dir_all(&i.dir).and_then(|_| free(&i.dir, &i.name, ".part"));
@@ -100,13 +100,13 @@ impl Download {
         Box::new(Meter { file: file.map_err(Some), to: self.clone() })
     }
 
-    /// Kończy pobranie: nadaje plikowi nazwę albo po nim sprząta.
+    /// Ends the download: gives the file its name or cleans up after it.
     pub(crate) fn finish(&self, result: Result<(), String>) {
         let mut i = self.inner.lock().unwrap();
         let part = i.part.take();
         let done = result.and_then(|_| {
-            let part = part.as_ref().ok_or("nie ma czego zapisać")?;
-            // Pusty plik zajmuje wolną nazwę, żeby nikt inny jej nie wziął, zanim zastąpi go właściwy.
+            let part = part.as_ref().ok_or("nothing to save")?;
+            // An empty file claims the free name, so nobody else takes it before the real one replaces it.
             let (_, path) = free(&i.dir, &i.name, "").map_err(|e| e.to_string())?;
             std::fs::rename(part, &path).map_err(|e| {
                 let _ = std::fs::remove_file(&path);
@@ -123,7 +123,7 @@ impl Download {
                 part.iter().for_each(|p| drop(std::fs::remove_file(p)));
                 match &i.state {
                     _ if self.cancel.cancelled() => State::Cancelled,
-                    // Błąd dysku mówi więcej niż przerwane przez niego połączenie.
+                    // A disk error says more than the connection it broke.
                     State::Failed(own) => State::Failed(own.clone()),
                     _ => State::Failed(e),
                 }
@@ -131,7 +131,7 @@ impl Download {
         };
     }
 
-    /// Zapisuje treść, którą strona ma już u siebie.
+    /// Saves content the page already has.
     pub(crate) fn store(self: &Arc<Self>, kind: &str, data: &[u8]) {
         let mut out = self.begin(&self.url, &[("content-type".into(), kind.into()), ("content-length".into(), data.len().to_string())]);
         let done = out.write_all(data).map_err(|e| e.to_string());
@@ -140,7 +140,7 @@ impl Download {
     }
 }
 
-/// Plik, który liczy zapisane bajty.
+/// A file that counts the bytes written.
 struct Meter {
     file: Result<File, Option<io::Error>>,
     to: Arc<Download>,
@@ -163,13 +163,13 @@ impl Write for Meter {
     fn flush(&mut self) -> io::Result<()> {
         match &mut self.file {
             Ok(f) => f.flush(),
-            // Pusta odpowiedź nic nie zapisuje, więc błąd wychodzi dopiero tutaj.
+            // An empty response writes nothing, so the error only comes out here.
             Err(_) => self.write(&[]).map(drop),
         }
     }
 }
 
-/// Tworzy plik o pierwszej wolnej nazwie: `a.txt`, `a (1).txt` i tak dalej. Istniejącego nigdy nie rusza.
+/// Creates a file under the first free name: `a.txt`, `a (1).txt` and so on. Never touches an existing one.
 fn free(dir: &Path, name: &str, end: &str) -> io::Result<(File, PathBuf)> {
     let (stem, extension) = split(name);
     for n in 0..10_000 {
@@ -187,7 +187,7 @@ fn free(dir: &Path, name: &str, end: &str) -> io::Result<(File, PathBuf)> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// Dzieli nazwę na początek i rozszerzenie z kropką. `.tar.gz` to jedno rozszerzenie.
+/// Splits a name into its start and the extension with the dot. `.tar.gz` is one extension.
 fn split(name: &str) -> (&str, &str) {
     let Some(mut i) = name.rfind('.').filter(|&i| i > 0 && name.len() - i <= 16) else { return (name, "") };
     if name[..i].ends_with(".tar") && i > 4 {
@@ -196,14 +196,14 @@ fn split(name: &str) -> (&str, &str) {
     name.split_at(i)
 }
 
-/// Bezpieczna nazwa pliku: bez ścieżki, znaków sterujących i tych, których nie przyjmie Windows. Może wyjść pusta.
+/// A safe file name: no path, no control characters and nothing Windows refuses. May come out empty.
 fn clean(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).find(|p| !p.trim().is_empty()).unwrap_or_default();
-    // Znaki zmieniające kierunek pisma i niewidoczne mogą ukryć prawdziwe rozszerzenie.
+    // Invisible characters and ones that change the writing direction can hide the real extension.
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFFD}');
     let plain: String = last.chars().filter(|&c| !hidden(c)).map(|c| if "<>:\"|?*".contains(c) { '_' } else { c }).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Kropka na początku ukryłaby plik, a na końcu przeszkadza na Windows.
+    // A leading dot would hide the file; a trailing one gets in the way on Windows.
     let plain = plain.trim_matches(|c: char| c == '.' || c == ' ');
     let (stem, extension) = split(plain);
     let first = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
@@ -215,12 +215,12 @@ fn clean(name: &str) -> String {
     format!("{}{}{extension}", if device { "_" } else { "" }, stem[..end].trim_end())
 }
 
-/// Nazwa z adresu.
+/// The name taken from the address.
 fn name_in(url: &Url) -> String {
     let path = if url.is_http() || url.scheme == "file" { url.path.split(['?', '#']).next().unwrap_or_default() } else { "" };
     let last = path.rsplit('/').next().unwrap_or_default();
     let name = clean(&String::from_utf8_lossy(&percent_decode(last)));
-    if name.is_empty() { "pobrany plik".into() } else { name }
+    if name.is_empty() { "download".into() } else { name }
 }
 
 fn with_extension(name: String, kind: &str) -> String {
@@ -231,7 +231,7 @@ fn with_extension(name: String, kind: &str) -> String {
     KINDS.iter().find(|k| k.1 == kind).map_or(name.clone(), |k| format!("{name}.{}", k.0))
 }
 
-/// Rozszerzenia i typy plików. Pierwsze rozszerzenie danego typu dostaje plik bez własnego.
+/// File extensions and types. A file without an extension gets the first one of its type.
 const KINDS: &[(&str, &str)] = &[
     ("pdf", "application/pdf"), ("zip", "application/zip"), ("json", "application/json"), ("xml", "text/xml"), ("gz", "application/gzip"),
     ("html", "text/html"), ("htm", "text/html"), ("txt", "text/plain"), ("csv", "text/csv"), ("css", "text/css"), ("js", "text/javascript"), ("md", "text/markdown"),
@@ -245,23 +245,23 @@ const KINDS: &[(&str, &str)] = &[
     ("odt", "application/vnd.oasis.opendocument.text"), ("ods", "application/vnd.oasis.opendocument.spreadsheet"), ("rtf", "application/rtf"), ("epub", "application/epub+zip"),
 ];
 
-/// Typ pliku według rozszerzenia nazwy, a nieznany pusty.
+/// Type of a file by its extension; empty when unknown.
 pub(crate) fn kind_of(name: &str) -> &'static str {
     let own = name.rsplit_once('.').map(|n| n.1.to_ascii_lowercase()).unwrap_or_default();
     KINDS.iter().find(|k| k.0 == own).map_or("", |k| k.1)
 }
 
-/// Typ bez parametrów, małymi literami.
+/// The type without parameters, in lower case.
 fn essence(kind: &str) -> String {
     kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
 }
 
-/// Czy serwer każe zapisać odpowiedź zamiast ją pokazać.
+/// Whether the server wants the response saved rather than shown.
 pub(crate) fn is_attachment(headers: &Headers) -> bool {
     find(headers, "content-disposition").is_some_and(|d| essence(d) == "attachment")
 }
 
-/// Czy potrafimy pokazać treść tego typu w karcie.
+/// Whether we can show content of this type in a tab.
 pub(crate) fn is_shown(headers: &Headers) -> bool {
     let kind = essence(find(headers, "content-type").unwrap_or_default());
     match kind.split_once('/') {
@@ -271,7 +271,7 @@ pub(crate) fn is_shown(headers: &Headers) -> bool {
     }
 }
 
-/// Nazwa z nagłówka `Content-Disposition` według RFC 6266. `filename*` jest ważniejsze.
+/// The name from `Content-Disposition` as in RFC 6266. `filename*` matters more.
 fn told_name(header: &str) -> Option<String> {
     let mut rest = header.split_once(';')?.1;
     let (mut plain, mut coded) = (None, None);
@@ -289,7 +289,7 @@ fn told_name(header: &str) -> Option<String> {
                         rest = &quoted[i + 1..];
                         break;
                     }
-                    // Ukośnik przed zwykłym znakiem to najpewniej ścieżka z Windows, a nie zapis specjalny.
+                    // A backslash before an ordinary character is most likely a Windows path, not an escape.
                     '\\' if quoted[i + 1..].starts_with(['"', '\\']) => value.extend(chars.next().map(|c| c.1)),
                     c => value.push(c),
                 }
@@ -304,11 +304,11 @@ fn told_name(header: &str) -> Option<String> {
             _ => {}
         }
     }
-    // Część serwerów koduje zwykłą nazwę jak adres. Chrome ją rozkodowuje.
+    // Some servers encode the plain name like an address. Chrome decodes it.
     coded.or_else(|| plain.map(|p| String::from_utf8(percent_decode(&p)).unwrap_or(p)))
 }
 
-/// Zapis `UTF-8'pl'%C5%BC.txt` z RFC 8187.
+/// The `UTF-8'pl'%C5%BC.txt` form from RFC 8187.
 fn extended(value: &str) -> Option<String> {
     let mut parts = value.splitn(3, '\'');
     let (charset, _, text) = (parts.next()?, parts.next()?, parts.next()?);
@@ -321,7 +321,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bezpieczne_nazwy() {
+    fn safe_names() {
         for (from, to) in [
             ("raport.pdf", "raport.pdf"),
             ("../../.bashrc", "bashrc"),
@@ -345,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn nazwa_z_naglowka() {
+    fn name_from_header() {
         for (header, name) in [
             ("attachment; filename=\"a b.txt\"", Some("a b.txt")),
             ("attachment; filename=a.txt; size=3", Some("a.txt")),
@@ -364,13 +364,13 @@ mod tests {
         let url = |s: &str| Url::parse(s).unwrap();
         assert_eq!(name_in(&url("https://a.pl/x/raport%20roczny.pdf?v=1/2")), "raport roczny.pdf");
         assert_eq!(name_in(&url("https://a.pl/x/..%2F..%2Fetc")), "etc");
-        assert_eq!(name_in(&url("https://a.pl/")), "pobrany plik");
+        assert_eq!(name_in(&url("https://a.pl/")), "download");
         assert_eq!(with_extension("plik".into(), "application/pdf; x=1"), "plik.pdf");
         assert_eq!(with_extension("plik.bin".into(), "application/pdf"), "plik.bin");
     }
 
     #[test]
-    fn co_da_sie_pokazac() {
+    fn what_can_be_shown() {
         let shown = |k: &str| is_shown(&[("Content-Type".into(), k.into())]);
         for k in ["", "text/html; charset=utf-8", "text/x-cokolwiek", "application/xhtml+xml", "application/json", "image/PNG", "image/svg+xml"] {
             assert!(shown(k), "{k}");
@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn istniejace_pliki_zostaja() {
+    fn existing_files_stay() {
         let dir = std::env::temp_dir().join(format!("rustafari-pobrane-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let save = |name: &str, data: &str| {
@@ -394,7 +394,7 @@ mod tests {
         };
         assert_eq!([save("a.tar.gz", "1"), save("a.tar.gz", "2"), save("../a", "3")], ["a.tar.gz", "a (1).tar.gz", "a.txt"]);
         assert_eq!(std::fs::read_to_string(dir.join("a.tar.gz")).unwrap(), "1");
-        // Przerwane pobranie nic po sobie nie zostawia.
+        // A cancelled download leaves nothing behind.
         let d = Download::new(Url::parse("blob:x").unwrap(), Some("b"), &dir, Arc::default());
         d.begin(&d.url, &[]).write_all(b"x").unwrap();
         assert!(dir.join("b.part").exists());
@@ -402,7 +402,7 @@ mod tests {
         d.finish(Err("przerwane".into()));
         assert_eq!((d.state(), std::fs::read_dir(&dir).unwrap().count()), (State::Cancelled, 3));
         std::fs::remove_dir_all(&dir).unwrap();
-        // Katalog, którego nie da się utworzyć, daje zrozumiały błąd.
+        // A folder that cannot be created gives a clear error.
         std::fs::write(&dir, "").unwrap();
         let d = Download::new(Url::parse("blob:x").unwrap(), Some("b"), &dir, Arc::default());
         d.store("", b"");

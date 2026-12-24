@@ -296,7 +296,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn suwak_trzyma_sie_kroku() {
+    fn slider_keeps_to_its_step() {
         let of = |attrs: &[(&str, &str)]| {
             let mut d = Document::new();
             let n = d.create_element("input");

@@ -1,6 +1,6 @@
-//! Lista w pliku tekstowym: jeden wpis w wierszu, pola rozdzielone tabulatorem.
+//! A list in a text file: one entry per line, fields separated by tabs.
 
-/// Składa wiersz bez znaku końca.
+/// Builds a line without its end mark.
 pub fn line(fields: &[&str]) -> String {
     let mut out = String::new();
     for (i, f) in fields.iter().enumerate() {
@@ -20,7 +20,7 @@ pub fn line(fields: &[&str]) -> String {
     out
 }
 
-/// Rozkłada wiersz na pola.
+/// Splits a line into fields.
 pub fn fields(line: &str) -> Vec<String> {
     let field = |f: &str| {
         let mut out = String::with_capacity(f.len());
@@ -45,7 +45,7 @@ pub fn fields(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tam_i_z_powrotem() {
+    fn round_trip() {
         let all = ["", "a\tb", "c\\t\\", "żółw\r\n", ""];
         let line = super::line(&all);
         assert!(!line.contains('\n'));

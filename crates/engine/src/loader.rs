@@ -409,7 +409,7 @@ impl Shared {
             }
             Job::Save(request, d) => {
                 let r = self.client.save(request, &cancel, &mut |url, status, headers| (status < 400).then(|| d.begin(url, headers)));
-                d.finish(r.map_err(|e| e.to_string()).and_then(|r| if r.status < 400 { Ok(()) } else { Err(format!("serwer odpowiedział kodem {}", r.status)) }));
+                d.finish(r.map_err(|e| e.to_string()).and_then(|r| if r.status < 400 { Ok(()) } else { Err(format!("the server answered with status {}", r.status)) }));
                 return None;
             }
             Job::Store(d, kind, data) => {

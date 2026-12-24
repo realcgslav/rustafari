@@ -589,7 +589,7 @@ fn ruch_w_ramce_i_na_plotnie() {
 }
 
 #[test]
-fn dane_zostaja_po_zamknieciu() {
+fn data_survives_closing() {
     let ((base, _), place) = (server(), Place::new("dane"));
     let cookie = |d: &Driver| d.browser.loader.client().cookies(&rf_net::Url::parse(&base).unwrap());
     let mut d = place.driver();
@@ -621,14 +621,33 @@ fn dane_zostaja_po_zamknieciu() {
     assert!(d.browser.locate("o0").is_none());
     run(&mut d, "key Escape");
     assert_eq!(cookie(&d), "");
-    d.browser.finish();
-    for f in ["ciasteczka", "historia", "zakladki"] {
-        assert_eq!(std::fs::read_to_string(place.0.join("dane").join(f)).unwrap(), "", "{f}");
+    // Deleting reaches the disk at once, and files are private. A damaged file costs only its damaged lines.
+    let data = place.0.join("dane");
+    let start = std::time::Instant::now();
+    while std::fs::metadata(data.join("history")).unwrap().len() + std::fs::metadata(data.join("cookies")).unwrap().len() > 0 {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        d.browser.tick(std::time::Instant::now());
+        std::thread::sleep(Duration::from_millis(5));
     }
+    run(&mut d, &format!("open {base}/ciastka"));
+    d.browser.finish();
+    #[cfg(unix)]
+    for (name, mode) in [("", 0o700), ("history", 0o600), ("cookies", 0o600), ("bookmarks", 0o600)] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(data.join(name)).unwrap().permissions().mode() & 0o777, mode, "{name}");
+    }
+    for name in ["history", "cookies", "bookmarks"] {
+        let old = std::fs::read(data.join(name)).unwrap();
+        std::fs::write(data.join(name), [b"\xff\x00garbage\t\t\n", &old[..], b"\xfe\ttorn"].concat()).unwrap();
+    }
+    let mut d = place.driver();
+    assert_eq!(cookie(&d), "trwale=1");
+    run(&mut d, "key Ctrl+h");
+    assert!(d.browser.locate("o0").is_some() && d.browser.locate("o1").is_none());
 }
 
 #[test]
-fn pobieranie_plikow() {
+fn downloading_files() {
     let ((base, _), place) = (server(), Place::new("pliki"));
     let files = || {
         let mut l: Vec<String> = std::fs::read_dir(place.0.join("pobrane")).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect();
@@ -662,7 +681,7 @@ fn pobieranie_plikow() {
 }
 
 #[test]
-fn przerwane_pobieranie_i_naduzycia() {
+fn cancelled_downloads_and_abuse() {
     let ((base, _), place) = (server(), Place::new("przerwane"));
     let count = || std::fs::read_dir(place.0.join("pobrane")).unwrap().count();
     let until = |d: &mut Driver, done: &dyn Fn(&Driver) -> bool| {
@@ -707,7 +726,7 @@ fn przerwane_pobieranie_i_naduzycia() {
 }
 
 #[test]
-fn ramka_obcej_witryny_nie_dostaje_ciasteczek() {
+fn third_party_frame_gets_no_cookies() {
     let ((base, log), place) = (server(), Place::new("ramka"));
     let other = base.replace("127.0.0.1", "localhost");
     let mut d = place.driver();
@@ -717,7 +736,7 @@ fn ramka_obcej_witryny_nie_dostaje_ciasteczek() {
 }
 
 #[test]
-fn wysylanie_plikow() {
+fn sending_files() {
     let ((base, log), place) = (server(), Place::new("wysylanie"));
     let home = place.0.join("dom");
     std::fs::create_dir_all(home.join("teksty")).unwrap();
@@ -765,12 +784,14 @@ fn wysylanie_plikow() {
     run(&mut d, "js tajny.value = ''; 1");
     assert_eq!(js(&mut d, "tajny.files.length"), "0");
     // Wpisana ścieżka i rezygnacja.
-    run(&mut d, &format!("click #plik\ntype {}\nkey Enter\nclick #plik\nkey Escape", home.join("teksty/c.png").display()));
+    run(&mut d, &format!("click #plik\ntype {}\nkey Enter", home.join("teksty/c.png").display()));
+    assert_eq!(js(&mut d, "plik.files.length"), "0", "a typed path only points at the file");
+    run(&mut d, "key Enter\nclick #plik\nkey Escape");
     assert_eq!(js(&mut d, "plik.files[0].type"), "image/png");
 }
 
 #[test]
-fn kalendarz_suwak_i_kolor() {
+fn calendar_slider_and_colour() {
     let ((base, _), place) = (server(), Place::new("pola"));
     let mut d = place.driver();
     run(&mut d, &format!("open {base}/pola-js"));

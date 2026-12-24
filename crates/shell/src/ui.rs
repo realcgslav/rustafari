@@ -206,7 +206,7 @@ pub const CHECKED: &str = "<svg width=18 height=18 viewBox='0 0 18 18' fill=none
 const FIELD: &str = "html { border: 1px solid #c9c4bc } button { font: 13px system-ui; border: 0; border-radius: 8px; background: none; color: #5d5850; height: 28px; padding: 0 10px } button:hover { background: #eceae6 }";
 
 /// Kalendarz z gotowymi polami dni albo miesięcy.
-pub fn calendar(title: &str, columns: usize, grid: &str) -> String {
+pub fn calendar(title: &str, columns: usize, grid: &str, now: &str) -> String {
     format!(
         "<!doctype html><style>{COLORS}{FIELD}
         body {{ padding: 8px }}
@@ -219,7 +219,7 @@ pub fn calendar(title: &str, columns: usize, grid: &str) -> String {
         .on {{ background: #1f7a4d; color: #fff }} .c.at {{ border-color: #1f7a4d }} .on.at {{ border-color: #155536 }}
         #foot {{ display: flex; justify-content: space-between; margin-top: 4px }}
         </style><body><div id=top><div class=b id=prev>‹</div><div id=title>{title}</div><div class=b id=next>›</div></div>
-        <div id=grid>{grid}</div><div id=foot><button id=today>Dzisiaj</button><button id=clear>Wyczyść</button></div>"
+        <div id=grid>{grid}</div><div id=foot><button id=today>{now}</button><button id=clear>Clear</button></div>"
     )
 }
 
@@ -241,9 +241,9 @@ pub fn colors(now: &str) -> String {
         #hex {{ flex: 1; min-width: 0; height: 30px; border: 1px solid #dcd9d4; border-radius: 8px; padding: 0 9px; font: 14px system-ui; outline: none; user-select: auto }} #hex:focus {{ border-color: #1f7a4d }}
         #all {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px }} .w {{ height: 22px; border-radius: 6px; border: 1px solid #c9c4bc }} .w:hover {{ border-color: #24221f }}
         </style><body>{}{}{}<div id=row><div id=now></div><input id=hex value='{now}'></div><div id=all>{swatches}</div>",
-        slider("h", "Barwa", 360),
-        slider("s", "Nasycenie", 100),
-        slider("v", "Jasność", 100)
+        slider("h", "Hue", 360),
+        slider("s", "Saturation", 100),
+        slider("v", "Brightness", 100)
     )
 }
 
@@ -277,13 +277,14 @@ pub fn panel(names: &[&str], at: usize, hint: &str, query: &str, list: &[Row], e
     )
 }
 
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
 /// Nazwa dnia liczonego od początku 1970 roku.
 pub fn day(day: i64, today: i64) -> String {
-    const MONTHS: [&str; 12] = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
     let (y, m, d) = date::civil(day);
     match today - day {
-        0 => "Dzisiaj".into(),
-        1 => "Wczoraj".into(),
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
         _ => format!("{d} {} {y}", MONTHS[m as usize - 1]),
     }
 }
@@ -297,7 +298,7 @@ pub fn size(bytes: u64) -> String {
         }
         (v, unit) = (v / 1000.0, next);
     }
-    if unit == "B" || v >= 99.95 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}").replace('.', ",") }
+    if unit == "B" || v >= 99.95 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") }
 }
 
 /// Strona interfejsu z gotowego HTML.

@@ -448,10 +448,10 @@ impl Browser {
             t.files += 1;
             if t.files > FILES {
                 d.cancel();
-                return self.say("Strona próbuje pobrać za dużo plików".into());
+                return self.say("This page is trying to download too many files".into());
             }
         }
-        self.say(format!("Pobieranie: {}", d.name()));
+        self.say(format!("Downloading {}", d.name()));
         self.files.insert(0, d);
         self.saving = Some((Instant::now(), self.running() + 1));
         self.refresh_panel();
@@ -472,8 +472,8 @@ impl Browser {
         if running < before {
             // Najświeższy z tych, które się skończyły, bo o nim użytkownik jeszcze nie wie.
             let text = self.files.iter().find_map(|d| match d.state() {
-                State::Done => Some(format!("Pobrano: {}", d.name())),
-                State::Failed(e) => Some(format!("Nie udało się pobrać {}: {e}", d.name())),
+                State::Done => Some(format!("Downloaded {}", d.name())),
+                State::Failed(e) => Some(format!("Couldn't download {}: {e}", d.name())),
                 _ => None,
             });
             text.into_iter().for_each(|t| self.say(t));
@@ -521,7 +521,7 @@ impl Browser {
         if self.running() == 0 || std::mem::replace(&mut self.warned, true) {
             return true;
         }
-        self.say("Trwa pobieranie. Zamknij jeszcze raz, żeby je przerwać.".into());
+        self.say("A download is running. Close again to cancel it.".into());
         false
     }
 
@@ -825,7 +825,7 @@ impl Browser {
         self.store.mark(&url, on.then_some(&title));
         self.refresh_panel();
         self.stale[1] = true;
-        self.say(if on { "Dodano do zakładek" } else { "Usunięto z zakładek" }.into());
+        self.say(if on { "Bookmark added" } else { "Bookmark removed" }.into());
     }
 
     // --- Powiększenie i szukanie ---
@@ -1487,6 +1487,11 @@ impl Browser {
             }
         }
         fresh
+    }
+
+    /// Closed tabs are a part of the history too.
+    pub fn forget_closed(&mut self) {
+        self.closed.clear();
     }
 
     /// Zapisuje dane użytkownika przed końcem programu.

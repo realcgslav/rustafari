@@ -62,27 +62,27 @@ pub fn cpu() -> Option<f32> {
     Some(tasks.flatten().filter_map(spent).sum::<u64>() as f32 / 1e9)
 }
 
-/// Katalogi, z których korzysta przeglądarka. Bez katalogu danych niczego nie zapisuje, a bez katalogu pobrań nie pobiera plików.
+/// Folders the browser uses. Without a data folder it saves nothing, and without a download folder it downloads nothing.
 #[derive(Clone, Default, Debug)]
 pub struct Dirs {
     pub data: Option<PathBuf>,
     pub downloads: Option<PathBuf>,
-    /// Od niego zaczyna się wybór pliku do wysłania.
+    /// Choosing a file to send starts here.
     pub home: PathBuf,
 }
 
-/// Niepusta zmienna środowiskowa ze ścieżką bezwzględną. Inne według specyfikacji XDG trzeba pominąć.
+/// A non-empty environment variable with an absolute path. The XDG specification says to ignore others.
 fn path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 impl Dirs {
-    /// Tylko katalogi wskazane przez `RUSTAFARI_DANE` i `RUSTAFARI_POBRANE`, żeby testy nie ruszały danych użytkownika.
+    /// Only the folders given by `RUSTAFARI_DATA` and `RUSTAFARI_DOWNLOADS`, so that tests never touch the user's data.
     pub fn given() -> Dirs {
-        Dirs { data: path("RUSTAFARI_DANE"), downloads: path("RUSTAFARI_POBRANE"), home: home() }
+        Dirs { data: path("RUSTAFARI_DATA"), downloads: path("RUSTAFARI_DOWNLOADS"), home: home() }
     }
 
-    /// Katalogi użytkownika.
+    /// The user's folders.
     pub fn own() -> Dirs {
         let given = Dirs::given();
         Dirs { data: given.data.or_else(data), downloads: given.downloads.or_else(downloads), home: given.home }
@@ -114,7 +114,7 @@ fn downloads() -> Option<PathBuf> {
     {
         let home = path("HOME")?;
         let text = std::fs::read_to_string(path("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("user-dirs.dirs")).unwrap_or_default();
-        // Wiersz wygląda tak: XDG_DOWNLOAD_DIR="$HOME/Pobrane"
+        // The line looks like this: XDG_DOWNLOAD_DIR="$HOME/Downloads"
         let own = text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim_matches('"'));
         let own = own.map(|v| v.strip_prefix("$HOME").map_or_else(|| PathBuf::from(v), |rest| home.join(rest.trim_start_matches('/'))));
         own.filter(|p| p.is_absolute()).or_else(|| Some(home.join("Downloads")))
@@ -123,11 +123,11 @@ fn downloads() -> Option<PathBuf> {
     Some(home().join("Downloads"))
 }
 
-/// O ile sekund czas miejscowy wyprzedza uniwersalny w chwili `at`.
+/// By how many seconds local time is ahead of universal time at `at`.
 pub fn time_offset(at: i64) -> i64 {
     #[cfg(target_os = "linux")]
     {
-        /// Początek `struct tm`, taki sam w glibc i musl, z zapasem na resztę.
+        /// The start of `struct tm`, the same in glibc and musl, with room for the rest.
         #[repr(C)]
         struct Tm {
             fields: [i32; 9],
@@ -138,7 +138,7 @@ pub fn time_offset(at: i64) -> i64 {
             fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
         }
         let mut out = Tm { fields: [0; 9], offset: 0, rest: [0; 4] };
-        // SAFETY: `time_t` ma 64 bity na systemach 64-bitowych, a wynik trafia do bufora większego niż `struct tm`.
+        // SAFETY: `time_t` is 64-bit on 64-bit systems, and the result goes into a buffer larger than `struct tm`.
         if cfg!(target_pointer_width = "64") && !unsafe { localtime_r(&at, &mut out) }.is_null() {
             return out.offset as i64;
         }
@@ -147,7 +147,7 @@ pub fn time_offset(at: i64) -> i64 {
     0
 }
 
-/// Tworzy katalog, do którego ma dostęp tylko właściciel.
+/// Creates a folder only its owner can use.
 pub fn private_dir(dir: &Path) -> io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -156,7 +156,7 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
     b.create(dir)
 }
 
-/// Opcje otwarcia pliku, który po utworzeniu czyta tylko właściciel.
+/// Options for opening a file that only its owner can read once created.
 pub fn private_file() -> OpenOptions {
     let mut o = OpenOptions::new();
     o.create(true);
