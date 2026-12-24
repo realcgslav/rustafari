@@ -962,12 +962,12 @@ impl Page {
         let (old, mut kept) = old.unzip();
         let still = !whole && changes.nodes.is_empty() && changes.deep.is_empty();
         let mut tree = if still { old } else { rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old.map(|t| (t, Some(&changes).filter(|_| !whole)))) };
-        // The finished list stays as long as only colours change.
+        // The finished list stays as long as nothing but colours changes in the tree.
         let painted = tree.as_mut().and_then(|t| if still { Some(vec![]) } else { t.painted.take() });
         if let (Some(tree), Some(list)) = (&tree, &mut kept) {
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
-            let light = painted.filter(|p| !self.repaint && self.stale.is_empty() && p.iter().all(drawn));
+            let light = painted.filter(|p| !self.repaint && p.iter().all(drawn));
             if !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
                 kept = None;
             }

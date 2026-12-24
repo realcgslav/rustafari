@@ -232,7 +232,7 @@ impl Layout<'_> {
                         self.layout_forced(it.id, width, height, w, Some(it.main));
                     } else if !it.laid {
                         let loose = self.specified_height(it.id, height).is_none();
-                        self.own_height(it.id, width, w, loose, true);
+                        self.own_height(it.id, width, |_| w, loose, true);
                     }
                     it.cross = w;
                 }
@@ -488,7 +488,7 @@ impl Layout<'_> {
             // Wysokość treści jest potrzebna jako podstawa albo jako najmniejszy rozmiar.
             if basis.is_none() || least {
                 let missed = self.heights.missed.replace(false);
-                let w = if replaced && item.loose { let w = self.fit_content(c, avail); self.clamp_width(c, w, width) } else { item.cross };
+                let w = |l: &mut Self| if replaced && item.loose { let w = l.fit_content(c, avail); l.clamp_width(c, w, width) } else { item.cross };
                 item.laid = self.own_height(c, width, w, specified.is_none(), false);
                 item.measured = (!self.heights.missed.get()).then_some(self.tree.boxes[c].h);
                 self.heights.missed.set(missed || self.heights.missed.get());
@@ -507,8 +507,9 @@ impl Layout<'_> {
         item
     }
 
-    /// Lays out an item of a column as tall as its content. `loose` tells that no `height` applies to it.
-    fn own_height(&mut self, c: Id, width: f32, w: f32, loose: bool, inside: bool) -> bool {
+    /// Lays out an item of a column as tall as its content. `w` gives its width, which may follow from that height.
+    /// `loose` tells that no `height` applies to it.
+    fn own_height(&mut self, c: Id, width: f32, w: impl FnOnce(&mut Self) -> f32, loose: bool, inside: bool) -> bool {
         let own = self.tree.boxes[c].style.clone();
         let replaced = self.tree.boxes[c].kind == Kind::Replaced;
         // Granice obejmą dopiero wynik podziału.
@@ -522,6 +523,7 @@ impl Layout<'_> {
             }
             self.tree.boxes[c].style = Rc::new(free);
         }
+        let w = w(self);
         let laid = self.recall(c, width, None, w, None, inside);
         self.tree.boxes[c].style = own;
         laid

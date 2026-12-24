@@ -577,7 +577,7 @@ impl Builder<'_> {
         self.vertical |= style.writing_mode.vertical();
         self.odd.elusive |= crate::reuse::elusive(&style);
         self.odd.spans |= style.rare.column_span_all;
-        self.annotated |= kind == Kind::Ruby || style.rare.emphasis != Emphasis::None;
+        self.annotated |= kind == Kind::Ruby || style.display == Display::Ruby || style.rare.emphasis != Emphasis::None;
         self.boxes.push(Box::new(node, style, kind, children));
         self.boxes.len() - 1
     }

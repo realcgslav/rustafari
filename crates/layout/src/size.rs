@@ -364,7 +364,10 @@ impl Layout<'_> {
             let w = if self.tree.boxes[id].style.width == Size::Auto && self.unsized_image(id) { self.extra(id).0 } else { self.scaled(id, None, None, self.heights.base).0 };
             return (w, w);
         }
+        // The height that the box itself takes a percentage of decides too, through proportions of what is inside.
+        let asked = self.heights.asked.replace(false);
         let base = self.inner_base(id);
+        let own = self.heights.asked.replace(asked || self.heights.asked.get());
         if let Some(i) = self.tree.boxes[id].intrinsic
             && self.tree.boxes[id].packed == self.packed
             && self.tree.notes.measured.get(&id).is_none_or(|b| *b == base)
@@ -378,7 +381,7 @@ impl Layout<'_> {
         self.packed |= crate::block::packs(&self.tree.boxes[id].kind);
         let r = self.within_height(base, |l| l.measure_contents(id));
         self.packed = packed;
-        if self.heights.asked.get() {
+        if own || self.heights.asked.get() {
             // Obraz odnosi się do kontenera, a nie do siebie.
             self.tree.notes.measured.insert(id, base);
         }

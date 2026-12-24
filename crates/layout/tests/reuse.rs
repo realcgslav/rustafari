@@ -34,6 +34,9 @@ const RULES: &[&str] = &[
     "columns: 2", "columns: 3; height: 80px", "columns: 2; column-rule: 1px solid; position: relative", "column-span: all", "break-inside: avoid", "break-before: column",
     "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden", "max-lines: 3; continue: collapse", "container-type: inline-size", "container-type: size; height: 90px",
     "anchor-name: --a", "position: absolute; position-anchor: --a; top: anchor(bottom); left: anchor(left)", "position: absolute; position-anchor: --a; position-area: right; position-visibility: anchors-visible",
+    "position: absolute; position-anchor: --a; bottom: anchor(top); min-height: 200px; position-try-fallbacks: --less", "position: absolute; position-anchor: --a; top: anchor(bottom); height: 90px; position-try-fallbacks: flip-block, --less",
+    // Sizes that depend on each other.
+    "display: flex; height: 100%", "height: 90px; width: min-content", "height: 60px; width: fit-content", "aspect-ratio: 1", "flex: 1 0 auto; min-height: 50px", "min-width: fit-content",
     // Lists and numbers.
     "display: list-item; list-style: decimal", "display: list-item; list-style: inside disc", "counter-increment: n", "counter-reset: n", "display: list-item; margin-left: 30px", "align-content: center; height: 80px",
 ];
@@ -161,7 +164,7 @@ struct Look {
 
 impl Look {
     fn layout(&self, doc: &Document, old: Option<(Tree, Option<&Changes>)>, containers: &mut rf_css::Containers) -> Option<Tree> {
-        const CSS: &str = "body { margin: 8px; font: 10px/15px Arial } .one::before { content: 'before '; display: block } .two::after { content: counter(n) ' ' open-quote; float: right } .three { counter-reset: n 4 }
+        const CSS: &str = "@position-try --less { min-height: 20px; height: 20px } body { margin: 8px; font: 10px/15px Arial } .one::before { content: 'before '; display: block } .two::after { content: counter(n) ' ' open-quote; float: right } .three { counter-reset: n 4 }
             .l::first-letter { initial-letter: 2 } .f::first-letter { font-size: 25px; float: left } @container (width > 150px) { b, p { padding: 4px; font-size: 13px } } @container (height > 60px) { i { display: block } }";
         let mut c = Cascade::new(vec![Rc::new(Sheet::parse(CSS.to_owned()))], self.size, doc.quirks);
         c.measure = Some(Rc::new(|s| FONTS.with(|f| rf_layout::font_units(f, s))));

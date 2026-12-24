@@ -327,6 +327,12 @@ impl Layout<'_> {
             l.tree.boxes[id].style = if l.tree.vertical { Rc::new(recast(&p.style, mode)) } else { p.style.clone() };
             let b = &mut l.tree.boxes[id];
             (b.intrinsic, b.x, b.y) = (None, start.0, start.1);
+            if plans.len() > 1 {
+                // What is known about the box belongs to another of its styles.
+                b.key = 0;
+                l.tree.notes.sizes.retain(|k, _| k.0 != id);
+                l.tree.notes.lasts.retain(|k, _| k.0 != id);
+            }
             let [x, y] = p.spots;
             let spots = inverse.spots([x, y]);
             l.layout_absolute(id, inverse.rect(p.area), inverse.rect(p.bounds), spots, flow)
