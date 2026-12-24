@@ -36,6 +36,18 @@ fn filtry() {
     assert!(p[0] != 0xFFFFFF && p[0] != 0xFF0000 && p[1] == 0xFF0000 && p[2] == 0xFFFFFF, "{p:x?}");
 }
 
+/// Without a limit each of these would need gigabytes of memory.
+#[test]
+fn huge_filters_use_a_coarser_grid() {
+    let css = |f: &str| format!("div {{ width: 9000px; height: 9000px; margin-left: 50px; background: #f00; filter: {f} }}");
+    for f in ["blur(9000px)", "drop-shadow(0 0 9000px #00f)", "blur(1e30px)"] {
+        pixels(BOX, &css(f), 0.0, &[(50, 50)]);
+    }
+    // The source under a huge shadow stays in its place.
+    let p = pixels(BOX, &css("drop-shadow(0 0 4000px #00f)"), 0.0, &[(95, 50)]);
+    assert_eq!(p, [0xFF0000]);
+}
+
 #[test]
 fn filtr_tla_dziala_na_to_co_pod_spodem() {
     let css = "body { background: #f00 } div { position: absolute; top: 10px; left: 10px; width: 20px; height: 20px; backdrop-filter: invert(1) }";

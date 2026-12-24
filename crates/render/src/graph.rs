@@ -282,13 +282,22 @@ impl Graph {
                 Kind::Displace { scale, .. } => (scale * sx.max(sy)).abs() / 2.0 + 1.0,
                 Kind::Light(_) => 1.0,
                 // Kafelek może leżeć daleko od miejsca, w którym się powtarza.
-                Kind::Tile => 4096.0,
+                Kind::Tile => 4096.0 * sx.max(sy),
                 _ => 0.0,
             };
             let before = s.inputs.iter().map(|i| if let Input::Step(i) = i { far[*i] } else { 0.0 }).fold(0.0, f32::max);
-            far.push((own + before).min(4096.0));
+            far.push(own + before);
         }
         far.last().copied().unwrap_or(0.0)
+    }
+
+    /// Work and live memory per pixel, counted in ordinary steps.
+    pub fn units(&self) -> f32 {
+        let one = |s: &Step| {
+            let taps = if let Kind::Convolve(k) = &s.kind { k.values.iter().filter(|v| **v != 0.0).count() } else { 0 };
+            1.0 + s.inputs.len() as f32 + taps as f32 / 4.0
+        };
+        self.steps.iter().map(one).sum()
     }
 
     /// Wykonuje filtr na obrazie elementu. Wynik zajmuje ten sam obszar. `images` to obrazy dla [`Kind::Image`].
@@ -410,7 +419,7 @@ impl Graph {
             Kind::Offset(x, y) => {
                 let (dx, dy) = ((x * sx).round() as i32, (y * sy).round() as i32);
                 let mut f = Arc::unwrap_or_clone(inputs.remove(0));
-                (f.x, f.y) = (f.x + dx, f.y + dy);
+                (f.x, f.y) = (f.x.saturating_add(dx), f.y.saturating_add(dy));
                 cut(f)
             }
             Kind::Morphology { x, y, dilate } => {
@@ -482,6 +491,9 @@ fn spread(row: &mut [u64], r: usize, most: bool) {
 impl Kernel {
     fn apply(&self, input: &Deep, area: &Rect) -> Deep {
         let (w, h) = (input.w as i32, input.h as i32);
+        // Every pixel is read once per kernel cell, so it is unpacked only once.
+        let data: Vec<Rgba> = input.data.iter().map(|px| if self.keep_alpha { bare(px.light()) } else { px.light() }).collect();
+        let turned: Vec<f32> = self.values.iter().rev().copied().collect();
         let at = |x: i32, y: i32| {
             let (x, y) = (x - input.x, y - input.y);
             let (x, y) = match self.border {
@@ -490,8 +502,7 @@ impl Kernel {
                 Border::Duplicate => (x.clamp(0, w - 1), y.clamp(0, h - 1)),
                 Border::Wrap => (x.rem_euclid(w), y.rem_euclid(h)),
             };
-            let c = input.data[(y * w + x) as usize].light();
-            if self.keep_alpha { bare(c) } else { c }
+            data[(y * w + x) as usize]
         };
         if input.data.is_empty() {
             return Deep::empty(area);
@@ -499,9 +510,18 @@ impl Kernel {
         Deep::make(area, |x, y| {
             let mut sum = [self.bias; 4];
             // Jądro jest obrócone o pół obrotu, jak w definicji splotu.
-            for (i, k) in self.values.iter().rev().enumerate().filter(|k| *k.1 != 0.0) {
-                let c = at(x + (i % self.size.0) as i32 - self.target.0 as i32, y + (i / self.size.0) as i32 - self.target.1 as i32);
-                (0..4).for_each(|j| sum[j] += c[j] * k);
+            let (x0, y0) = (x - self.target.0 as i32, y - self.target.1 as i32);
+            let (left, right) = (x0 - input.x, x0 - input.x + self.size.0 as i32);
+            for (row, weights) in turned.chunks(self.size.0).enumerate() {
+                let y = y0 + row as i32;
+                let mut add = |c: &Rgba, k: f32| (0..4).for_each(|j| sum[j] += c[j] * k);
+                if left >= 0 && right <= w && (0..h).contains(&(y - input.y)) {
+                    // Away from the edges the row can be read straight through.
+                    let start = ((y - input.y) * w) as usize;
+                    data[start + left as usize..start + right as usize].iter().zip(weights).for_each(|(c, k)| add(c, *k));
+                } else {
+                    weights.iter().enumerate().for_each(|(i, k)| add(&at(x0 + i as i32, y), *k));
+                }
             }
             if self.keep_alpha {
                 return laden([sum[0], sum[1], sum[2], input.at(x, y).light()[3]]);

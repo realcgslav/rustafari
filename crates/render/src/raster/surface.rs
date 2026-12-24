@@ -382,7 +382,7 @@ pub fn trace(s: &Rc<Scene>, (w, h): (u32, u32), size: (f32, f32)) -> Arc<Pixels>
     let mut out = Vec::new();
     let fit = mul(&[w as f32 / size.0, 0.0, 0.0, h as f32 / size.1, 0.0, 0.0], &s.matrix(size.0, size.1));
     let all = Rect::new(0.0, 0.0, w as f32, h as f32);
-    scene(s, &fit, &all, &all, &mut out);
+    scene(s, &fit, &all, &all, room(all.w() * all.h()), &mut out);
     let mut data = vec![0; w as usize * h as usize];
     bands(&out, &[], (0, 0), w as usize, &mut data);
     Arc::new(Pixels { w, h, data })

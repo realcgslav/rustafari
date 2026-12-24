@@ -130,6 +130,15 @@ pub fn extent(filters: &[Effect], m: &Matrix, content: Option<Rect>) -> Option<R
     })
 }
 
+/// How many times smaller the image has to be so that the filters touch at most `room` pixels of `bounds`.
+/// Other engines clamp the radius or drop the filter here, which changes the look much more than a coarser grid.
+/// `None` when no scale helps.
+pub fn coarse(filters: &[Effect], bounds: &Rect, room: f32) -> Option<f32> {
+    let units: f32 = filters.iter().map(|f| if let Effect::Graph(p) = f { p.graph.units() } else { 1.0 }).sum();
+    let k = (bounds.w().max(0.0) * bounds.h().max(0.0) * (units / 16.0).max(1.0) / room).sqrt();
+    k.is_finite().then_some(k.max(1.0))
+}
+
 /// Dzieli wiersze między wątki. Mały obraz przerabia od razu.
 pub fn rows<P: Pixel>(data: &mut [P], w: usize, f: impl Fn(usize, &mut [P]) + Sync) {
     let threads = if data.len() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
@@ -173,6 +182,8 @@ fn blur_row<P: Pixel>(row: &mut [P], sigma: f32, edge: Edge) {
         }
         return;
     }
+    // A wider window would overflow the sums.
+    let sigma = sigma.min(16000.0);
     let d = (sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as i32;
     // Przy parzystej szerokości okna dwa przejścia są przesunięte w przeciwne strony, a trzecie jest szersze o jeden.
     let windows = if d % 2 == 1 { [(d / 2, d / 2); 3] } else { [(d / 2, d / 2 - 1), (d / 2 - 1, d / 2), (d / 2, d / 2)] };
@@ -180,7 +191,9 @@ fn blur_row<P: Pixel>(row: &mut [P], sigma: f32, edge: Edge) {
         let src = row.to_vec();
         let size = (before + after + 1) as u32;
         let mut sum = [0u32; 4];
-        for i in -before..=after {
+        // Nothing lies outside a cleared image, so a huge window costs no more than the row.
+        let (from, to) = if edge == Edge::Clear { (0, after.min(n - 1)) } else { (-before, after) };
+        for i in from..=to {
             let c = at(&src, i);
             (0..4).for_each(|j| sum[j] += c[j]);
         }

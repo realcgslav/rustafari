@@ -150,11 +150,19 @@ pub fn image(source: &str, fragment: Option<&str>, fonts: &Fonts, images: Images
         doc.detach(c);
     }
     doc.append(NodeId::ROOT, svg);
+    let target = fragment.and_then(|f| doc.descendants(svg).find(|&n| doc.attr_named(n, Name::ID) == Some(f)));
+    if let Some(v) = target.filter(|&n| is(&doc, n, "view")) {
+        // The attributes of a `<view>` replace those of the root.
+        for name in ["viewBox", "preserveAspectRatio"] {
+            if let Some(value) = doc.attr(v, name).map(str::to_owned) {
+                doc.set_attr(svg, name, &value);
+            }
+        }
+    }
     let natural = natural(&doc, svg);
     let size = natural.within((300.0, 150.0));
     let sheets = doc.descendants(svg).filter(|&n| is(&doc, n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
     let mut cascade = Cascade::new(sheets, size, doc.quirks);
-    let target = fragment.and_then(|f| doc.descendants(svg).find(|&n| doc.attr_named(n, Name::ID) == Some(f)));
     let state = State { target, ..State::default() };
     let local = |url: &str| if url.trim_start().starts_with("data:") { images(url) } else { None };
     let style = cascade.style(&doc, svg, None, &state);
@@ -164,9 +172,6 @@ pub fn image(source: &str, fragment: Option<&str>, fonts: &Fonts, images: Images
     let effects = effects(&style.rare.filter, style.color, |u, tainted| builder.program_for(u, &area, size, tainted));
     if let Some(matrix) = invert(&scene.matrix(size.0, size.1)).filter(|_| !effects.is_empty()) {
         scene.nodes = vec![Node::Filter { nodes: std::mem::take(&mut scene.nodes), effects, matrix }];
-    }
-    if let Some(v) = target.filter(|&n| is(&doc, n, "view")) {
-        (scene.view, scene.fit) = (view_box(&doc, v).or(scene.view), fit(&doc, v));
     }
     if scene.view.is_none() {
         // Bez `viewBox` obraz rozciąga się jak zwykłe piksele, bez zachowania proporcji.

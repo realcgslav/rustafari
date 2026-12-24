@@ -519,7 +519,22 @@ struct Lower<'a> {
     area: f32,
     frame: u64,
     part: Part,
+    /// The limit from [`room`] for the group being drawn.
+    room: f32,
+    /// Only the bounds of the commands matter now, so no pixels are produced.
+    probe: bool,
 }
+
+/// The most pixels a single filtered image may have on a target of `area` pixels. Filters that need more work on a coarser grid.
+fn room(area: f32) -> f32 {
+    (area * 4.0).max(1e6)
+}
+
+/// The limit for groups seen in perspective and everything inside them.
+const DEEP: f32 = 32e6;
+
+/// Larger text shadows are too faint to see and would only take memory.
+const FAINT: f32 = 256.0;
 
 /// Filtry SVG nie działają na ramki z obcych stron, bo czas ich liczenia zdradza kolory. Taką grupę dzielimy na dwie.
 #[derive(Clone, Copy, PartialEq)]
@@ -685,7 +700,7 @@ impl Lower<'_> {
                         }
                     }
                     let size = self.tree.boxes[*owner].style.font_size;
-                    let sigma = blur * m[0] / 2.0;
+                    let sigma = (blur * m[0] / 2.0).min(FAINT);
                     let far = [(sigma * 3.0).ceil(); 4];
                     let Some((bounds, g)) = self.text(runs, (x + dx, y + dy), turn, size, *color, m, &clip.grow(far)) else { continue };
                     let ink = OpKind::Glyphs(g, pack(*color));
@@ -723,7 +738,7 @@ impl Lower<'_> {
                 Draw::Line { owner, line, frag, span, whole, y, thick, style, color, down, skip, exact, cast } => {
                     let Frag::Text { x, y: base, runs, .. } = &self.tree.boxes[*owner].lines[*line as usize].frags[*frag as usize] else { continue };
                     // Linię liczymy w pikselach, ale przed obrotem wiersza, a na końcu przenosi ją na ekran `to`.
-                    let sigma = cast.blur * m[0] / 2.0;
+                    let sigma = (cast.blur * m[0] / 2.0).min(FAINT);
                     let far = [(sigma * 3.0).ceil(); 4];
                     let (turn, screen) = (self.tree.turn(*owner), &clip.grow(far));
                     let (back, to) = (turn.inverse(), matrix(turn));
@@ -892,14 +907,17 @@ impl Lower<'_> {
                         }
                         // Tło elementu z `backdrop-filter` nie sięga poza grupę z efektami. Zwykła grupa go nie ogranicza.
                         let bounded = forward.is_some() || fx.bounded || mask.is_some() || opacity < 1.0 || blend != Blend::Normal || blended(&ops);
+                        if this.probe {
+                            return Some((Content::Ops(ops), mask, bounds));
+                        }
                         let content = if let Some((shape, filters)) = behind {
                             let seen = shape.rect.and(&visible.grow([effect::reach(filters, &own); 4]));
-                            let behind = ready(filters, &own, &seen);
-                            Content::Over(Over { ops, shape, behind, effects: ready(filter, &own, &bounds), area: bounds, seen, forward }.into())
+                            let behind = ready(filters, &own, &seen, this.room());
+                            Content::Over(Over { ops, shape, behind, effects: ready(filter, &own, &bounds, this.room()), area: bounds, seen, forward }.into())
                         } else if !filter.is_empty() || bounded && ops.iter().any(waits) {
                             // Filtry potrzebują sąsiednich pikseli, więc grupa powstaje w całości.
                             let mut flat = this.flatten(&ops, &bounds);
-                            flat.filter(&ready(filter, &own, &bounds), Edge::Clear);
+                            flat.filter(&ready(filter, &own, &bounds, this.room()), Edge::Clear);
                             if let Some(above) = above {
                                 lay(&above, &this.glyphs.list, (flat.x, flat.y), flat.w, &mut flat.data);
                             }
@@ -912,23 +930,71 @@ impl Lower<'_> {
                         }
                         Some((content, mask, bounds))
                     };
-                    if simple {
-                        let Some((content, mask, bounds)) = group(self, &full, &zones, None) else { continue };
-                        match content {
-                            Content::Ops(mut ops) if opacity >= 1.0 && mask.is_none() && blend == Blend::Normal && !blended(&ops) && !(fx.bounded && ops.iter().any(waits)) && (rounded.is_empty() || ops.iter().any(waits)) => {
-                                ops.iter_mut().for_each(|o| o.rounded.extend(rounded.iter().cloned()));
-                                out.extend(ops);
-                            }
-                            content => add(bounds, OpKind::Layer { content, opacity, inverse: None, mask, blend: Mix::Blend(blend) }),
+                    // How much coarser the filters have to work. `bounds` is what the group covers, when it is known.
+                    let scale = |this: &Self, m: &Matrix, visible: &Rect, bounds: Option<Rect>, forward: Option<Plane>| -> Option<f32> {
+                        let room = this.room();
+                        let own = cornered(m, *origin);
+                        let near = |list: &[Effect]| visible.grow([effect::reach(list, &own); 4]);
+                        let mut k: f32 = 1.0;
+                        if !fx.filter.is_empty() {
+                            k = effect::coarse(&fx.filter, &bounds.unwrap_or_else(|| near(&fx.filter)), room)?;
                         }
+                        // Without a turn only the pixels of the screen are read.
+                        if let Some((shape, list)) = fx.backdrop.as_ref().filter(|_| forward.is_some()) {
+                            k = k.max(effect::coarse(list, &snap(shape, m).rect.and(&near(list)), room)?);
+                        }
+                        Some(k)
+                    };
+                    let bounded = |this: &mut Self, m: &Matrix, zones: &Zones, forward: Option<Plane>| -> Option<(Content, Option<Mask>, Rect, Option<Plane>)> {
+                        let mut to = (*m, *zones, forward);
+                        if !this.probe && scale(this, m, &zones[0], None, forward)? > 1.0 {
+                            // The visible area alone is too big, but the group may still be small.
+                            let seen = this.seen.len();
+                            this.probe = true;
+                            let found = group(this, m, zones, forward);
+                            this.probe = false;
+                            this.seen.truncate(seen);
+                            let k = scale(this, m, &zones[0], Some(found?.2), forward)?;
+                            if k > 1.0 {
+                                // The grid starts at the corner of the element, so scrolling does not make it shimmer.
+                                let [.., x, y] = cornered(m, *origin);
+                                let small = [1.0 / k, 0.0, 0.0, 1.0 / k, -x / k, -y / k];
+                                let big = Plane::from([k, 0.0, 0.0, k, x, y]);
+                                to = (mul(&small, m), zones.map(|z| if z.is_empty() { z } else { map_bounds(&small, &z) }), Some(forward.unwrap_or(Plane::IDENTITY).after(&big)));
+                            }
+                        }
+                        group(this, &to.0, &to.1, to.2).map(|(content, mask, bounds)| (content, mask, bounds, to.2))
+                    };
+                    let found = if simple {
+                        bounded(self, &full, &zones, None)
                     } else if let Some((flat, forward)) = flattened(&base, matrix, &full, *origin)
                         && let Some(inverse) = forward.invert()
                     {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
                         // Płaszczyzna widziana prawie z boku sięga nieskończenie daleko, a tam i tak nic nie widać.
                         let source = zones.map(|z| if z.is_empty() { Rect::default() } else { inverse.bounds(&z).and(&z.grow([z.w().max(z.h()) * 4.0; 4])) });
-                        if let Some((content, mask, bounds)) = group(self, &flat, &source, Some(forward)) {
-                            add(forward.bounds(&bounds), OpKind::Layer { content, opacity, inverse: Some(inverse), mask, blend: Mix::Blend(blend) });
+                        // Perspective packs a big plane into a few pixels while its near end stays large, so it needs a finer grid.
+                        let room = self.room;
+                        if !forward.flat() {
+                            self.room = room.max(DEEP);
+                        }
+                        let found = bounded(self, &flat, &source, Some(forward));
+                        self.room = room;
+                        found
+                    } else {
+                        continue;
+                    };
+                    let Some((content, mask, bounds, forward)) = found else { continue };
+                    if let Some(forward) = forward {
+                        let Some(inverse) = forward.invert() else { continue };
+                        add(forward.bounds(&bounds), OpKind::Layer { content, opacity, inverse: Some(inverse), mask, blend: Mix::Blend(blend) });
+                    } else {
+                        match content {
+                            Content::Ops(mut ops) if opacity >= 1.0 && mask.is_none() && blend == Blend::Normal && !blended(&ops) && !(fx.bounded && ops.iter().any(waits)) && (rounded.is_empty() || ops.iter().any(waits)) => {
+                                ops.iter_mut().for_each(|o| o.rounded.extend(rounded.iter().cloned()));
+                                out.extend(ops);
+                            }
+                            content => add(bounds, OpKind::Layer { content, opacity, inverse: None, mask, blend: Mix::Blend(blend) }),
                         }
                     }
                 }
@@ -951,7 +1017,7 @@ impl Lower<'_> {
             let k = m[0];
             let screen = [k, 0.0, 0.0, k, tile.x0, tile.y0];
             let page = [k, 0.0, 0.0, k, tile.x0 - (p.view.scroll.0 * k).round(), tile.y0 - (p.view.scroll.1 * k).round()];
-            let mut own = Lower { list: p.list, tree: p.tree, fonts: p.fonts, glyphs: self.glyphs, seen: std::mem::take(&mut self.seen), screen, view: p.view, area: self.area, frame: key, part };
+            let mut own = Lower { list: p.list, tree: p.tree, fonts: p.fonts, glyphs: self.glyphs, seen: std::mem::take(&mut self.seen), screen, view: p.view, area: self.area, frame: key, part, room: self.room, probe: self.probe };
             let mut ops = Vec::new();
             let fill = |r: Rect, color: u32| Op { clip: zones[0], rounded: vec![], bounds: r, kind: OpKind::Fill(r.into(), color) };
             // Ramka bez własnego tła jest przezroczysta.
@@ -968,9 +1034,13 @@ impl Lower<'_> {
         out
     }
 
+    fn room(&self) -> f32 {
+        if self.probe { 0.0 } else { self.room }
+    }
+
     /// Maluje polecenia do osobnego obrazu obszaru `bounds`.
     fn flatten(&self, ops: &[Op], bounds: &Rect) -> Flat {
-        let mut flat = Flat::empty(bounds);
+        let mut flat = Flat::empty(&if self.probe { Rect::default() } else { *bounds });
         paint(ops, &self.glyphs.list, 0, (flat.x, flat.y), flat.w, &mut flat.data);
         flat
     }
@@ -1014,8 +1084,11 @@ impl Lower<'_> {
         let place = |x: f32, y: f32| mul(&[ratio(w, size.0), 0.0, 0.0, ratio(h, size.1), x, y], &s.matrix(size.0, size.1));
         let mut out = Vec::new();
         if s.overflow {
-            nodes(&s.nodes, &place(tile.x0, tile.y0), area, &mut out);
+            nodes(&s.nodes, &place(tile.x0, tile.y0), area, self.room(), &mut out);
             return out;
+        }
+        if self.probe {
+            return vec![Op { clip: *area, rounded: vec![], bounds: if repeat == (false, false) { *tile } else { *area }, kind: OpKind::Fill((*tile).into(), 0) }];
         }
         let count = |repeat: bool, from: f32, to: f32, start: f32, size: f32| {
             if repeat { ((from - start) / size).floor() as i32..((to - start) / size).ceil() as i32 } else { 0..1 }
@@ -1031,7 +1104,7 @@ impl Lower<'_> {
                 d.used = true;
                 d.pixels.clone()
             } else {
-                scene(s, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &Rect::new(0.0, 0.0, w, h), &mut out);
+                scene(s, &place(0.0, 0.0), &Rect::new(0.0, 0.0, w, h), &Rect::new(0.0, 0.0, w, h), self.room(), &mut out);
                 let mut data = vec![0; pw as usize * ph as usize];
                 paint(&out, &self.glyphs.list, 0, (0, 0), pw as usize, &mut data);
                 let pixels = Arc::new(Pixels { w: pw, h: ph, data });
@@ -1043,7 +1116,7 @@ impl Lower<'_> {
         }
         for (x, y) in ys.flat_map(|y| xs.clone().map(move |x| (x, y))) {
             let own = Rect::new(tile.x0 + x as f32 * step.0, tile.y0 + y as f32 * step.1, w, h);
-            scene(s, &place(own.x0, own.y0), &own, area, &mut out);
+            scene(s, &place(own.x0, own.y0), &own, area, self.room(), &mut out);
         }
         out
     }
@@ -1106,16 +1179,17 @@ impl Lower<'_> {
 }
 
 /// Rysunek z tłem w prostokącie `own`.
-fn scene(s: &Scene, m: &Matrix, own: &Rect, area: &Rect, out: &mut Vec<Op>) {
+fn scene(s: &Scene, m: &Matrix, own: &Rect, area: &Rect, room: f32, out: &mut Vec<Op>) {
     let clip = own.and(area);
     if let Some(c) = s.back.filter(|_| !clip.is_empty()) {
         out.push(Op { clip, rounded: vec![], bounds: *own, kind: OpKind::Fill((*own).into(), pack(c)) });
     }
-    nodes(&s.nodes, m, &clip, out);
+    nodes(&s.nodes, m, &clip, room, out);
 }
 
-/// Zamienia rysunek wektorowy na polecenia.
-fn nodes(list: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
+/// Zamienia rysunek wektorowy na polecenia. `room` is the limit from [`room`], zero when only
+/// the bounds matter.
+fn nodes(list: &[Node], m: &Matrix, clip: &Rect, room: f32, out: &mut Vec<Op>) {
     if clip.is_empty() {
         return;
     }
@@ -1153,7 +1227,7 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
                 let photo = match picture {
                     Picture::Photo(p) => p,
                     Picture::Scene(s) => {
-                        nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), out);
+                        nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), room, out);
                         continue;
                     }
                     Picture::Frame(_) | Picture::Canvas(_) => continue,
@@ -1175,26 +1249,52 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
                 let full = mul(m, matrix);
                 // Miary filtrów są w układzie elementu, więc obróconą grupę filtrujemy przed obrotem.
                 let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
-                let own = if straight { full } else { [full[0].hypot(full[1]), 0.0, 0.0, full[2].hypot(full[3]), 0.0, 0.0] };
-                let Some(turn) = invert(&own).map(|back| mul(&full, &back)) else { continue };
-                let Some(inverse) = invert(&turn) else { continue };
-                let (inner, area) = if straight { (*m, *clip) } else { (mul(&inverse, m), map_bounds(&inverse, clip)) };
-                let area = area.grow([effect::reach(effects, &own); 4]);
-                let mut ops = Vec::new();
-                nodes(list, &inner, &area, &mut ops);
-                let Some(bounds) = effect::extent(effects, &own, union(&ops)).map(|b| b.and(&area)).filter(|b| !b.is_empty()) else { continue };
-                let mut flat = painted(&ops, &bounds);
-                flat.filter(&ready(effects, &own, &bounds), Edge::Clear);
-                let (place, inverse) = if straight { (bounds, None) } else { (map_bounds(&turn, &bounds), Some(inverse.into())) };
-                add(place, OpKind::Layer { content: Content::Flat(flat), opacity: 1.0, inverse, mask: None, blend: Mix::Blend(Blend::Normal) });
+                let plain = if straight { full } else { [full[0].hypot(full[1]), 0.0, 0.0, full[2].hypot(full[3]), 0.0, 0.0] };
+                // Matrices of the element and of its way to the screen, then the space and the area to draw in, on a grid `k` times coarser.
+                let grid = |k: f32| {
+                    let own = if k > 1.0 { [plain[0] / k, 0.0, 0.0, plain[3] / k, 0.0, 0.0] } else { plain };
+                    let turn = mul(&full, &invert(&own)?);
+                    let inverse = if straight && k <= 1.0 { None } else { Some(invert(&turn)?) };
+                    let (inner, area) = inverse.map_or((*m, *clip), |i| (mul(&i, m), map_bounds(&i, clip)));
+                    Some((own, turn, inverse, inner, area.grow([effect::reach(effects, &own); 4])))
+                };
+                let draw = |own: &Matrix, inner: &Matrix, area: &Rect, room: f32| {
+                    let mut ops = Vec::new();
+                    nodes(list, inner, area, room, &mut ops);
+                    let bounds = effect::extent(effects, own, union(&ops)).map(|b| b.and(area)).filter(|b| !b.is_empty())?;
+                    Some((ops, bounds))
+                };
+                let result = || {
+                    let mut at = grid(1.0)?;
+                    if room > 0.0 && effect::coarse(effects, &at.4, room)? > 1.0 {
+                        let k = effect::coarse(effects, &draw(&at.0, &at.3, &at.4, 0.0)?.1, room)?;
+                        if k > 1.0 {
+                            at = grid(k)?;
+                        }
+                    }
+                    let (own, turn, inverse, inner, area) = at;
+                    let (ops, bounds) = draw(&own, &inner, &area, room)?;
+                    let content = if room > 0.0 {
+                        let mut flat = painted(&ops, &bounds);
+                        flat.filter(&ready(effects, &own, &bounds, room), Edge::Clear);
+                        Content::Flat(flat)
+                    } else {
+                        Content::Ops(ops)
+                    };
+                    let place = if inverse.is_some() { map_bounds(&turn, &bounds) } else { bounds };
+                    Some((place, OpKind::Layer { content, opacity: 1.0, inverse: inverse.map(Plane::from), mask: None, blend: Mix::Blend(Blend::Normal) }))
+                };
+                if let Some((place, kind)) = result() {
+                    add(place, kind);
+                }
             }
             Node::Group { nodes: list, opacity, mask } => {
                 let mut ops = Vec::new();
-                nodes(list, m, clip, &mut ops);
+                nodes(list, m, clip, room, &mut ops);
                 let Some(bounds) = union(&ops) else { continue };
                 let mask = mask.as_ref().and_then(|(list, luminance)| {
                     let mut ops = Vec::new();
-                    nodes(list, m, clip, &mut ops);
+                    nodes(list, m, clip, room, &mut ops);
                     (!covers(&ops, &bounds.and(clip))).then(|| Mask { layers: vec![(ops, Composite::Add, *luminance)] })
                 });
                 if *opacity >= 1.0 && mask.is_none() {
@@ -1220,10 +1320,10 @@ fn cornered(m: &Matrix, (x, y): (f32, f32)) -> Matrix {
 }
 
 /// Filtry gotowe do wykonania w obszarze `area`. `m` to przejście z układu elementu na ekran.
-fn ready(effects: &[Effect], m: &Matrix, area: &Rect) -> Vec<Ready> {
+fn ready(effects: &[Effect], m: &Matrix, area: &Rect, room: f32) -> Vec<Ready> {
     let picture = |list: &Vec<Node>| {
         let mut ops = Vec::new();
-        nodes(list, m, area, &mut ops);
+        nodes(list, m, area, room, &mut ops);
         painted(&ops, &union(&ops).unwrap_or_default())
     };
     let one = |e: &Effect| match e {
@@ -1733,7 +1833,7 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let mut now = match last {
         Some(mut last) if key.is_some() && last.key == key => {
             // Ruszyły się tylko grupy, więc reszta poleceń zostaje z poprzedniej klatki.
-            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All };
+            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All, room: room(area), probe: false };
             let mut shift = 0;
             for (items, range) in &mut last.groups {
                 *range = range.start.strict_add_signed(shift)..range.end.strict_add_signed(shift);
@@ -1754,7 +1854,7 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
         }
         last => {
             glyphs.scenes.iter_mut().for_each(|d| d.used = false);
-            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All };
+            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All, room: room(area), probe: false };
             let (mut ops, mut groups, mut done) = (Vec::new(), Vec::new(), 0);
             while let Some((at, end)) = list.group_after(done) {
                 ops.extend(lower.lower(done..at, &page, &zones));

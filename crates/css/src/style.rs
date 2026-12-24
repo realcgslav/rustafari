@@ -2175,7 +2175,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
                 com = v;
             } else if let Some(v) = kw!(RefBox, c).filter(|b| *b != RefBox::Margin) {
                 boxes.push(v);
-            } else if c.keyword("no-clip") {
+            } else if !open && c.keyword("no-clip") {
                 open = true;
             } else if let Some(v) = mask_mode(c) {
                 mode = v;
@@ -2185,6 +2185,10 @@ fn mask(c: &mut Cur) -> Option<Mask> {
                     size = Some(bg_size(c)?);
                 }
             }
+        }
+        // One box for the origin and one for the clip.
+        if boxes.len() + open as usize > 2 {
+            return None;
         }
         m.images.push(img);
         m.positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
