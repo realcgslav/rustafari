@@ -24,6 +24,8 @@ const REST: Duration = Duration::from_secs(1);
 const SLICE: Duration = Duration::from_millis(12);
 /// How long after the last movement of the page the mouse counts as resting on it.
 const STILL: Duration = Duration::from_millis(80);
+/// How long the fingers may rest before a zoomed page is laid out.
+const PAUSE: Duration = Duration::from_millis(250);
 const BLINK: Duration = Duration::from_millis(530);
 /// Tak często odświeża się postęp pobierania.
 const STEP: Duration = Duration::from_millis(250);
@@ -208,8 +210,8 @@ pub struct Browser {
     slid: bool,
     /// When what lies under the still mouse is looked up again. While the page moves under it, nothing lights up.
     rest: Option<Instant>,
-    /// Zooming with the touchpad that hasn't added up to a step yet.
-    stretch: f32,
+    /// When a page zoomed with the touchpad gets its new layout, if the fingers don't move before.
+    pinched: Option<Instant>,
     swipe: Swipe,
     /// The arrow shown during a swipe.
     arrow: Option<Overlay>,
@@ -342,7 +344,7 @@ impl Browser {
             touchpad: Touchpad::default(),
             slid: false,
             rest: None,
-            stretch: 1.0,
+            pinched: None,
             swipe: Swipe::Unknown(0.0, 0.0),
             arrow: None,
             typed: Instant::now(),
@@ -453,6 +455,7 @@ impl Browser {
 
     /// Zamyka wszystko, co należało do widoku opuszczanej strony.
     fn leave(&mut self) {
+        self.unpinch();
         self.close_list();
         self.close_find();
         self.note = None;
@@ -1001,7 +1004,7 @@ impl Browser {
             forward: t.at + 1 < t.history.len(),
             // Steps rather than a moving bar: an idle wait must not cost a frame.
             loading: t.loading().then(|| if t.pending.is_some() { 0.15 } else if t.page.as_ref().is_some_and(Page::ready) { 0.7 } else { 0.4 }),
-            zoom: t.zoom,
+            zoom: self.zoomed(),
             marked,
             files: (!self.files.is_empty()).then(|| self.portion()),
             tabs: self.tabs.iter().zip(&titles).map(|(t, title)| ui::Tab {
@@ -1152,20 +1155,58 @@ impl Browser {
         }
     }
 
-    /// Follows fingers that zoom the page. The page is laid out again for every step, so the steps are small but not endless.
+    /// A step of the zoom that leaves what is under the mouse where it was.
+    fn zoom_at_mouse(&mut self, step: i32) {
+        let (from, y) = (self.tab().zoom, self.mouse.1 - self.top());
+        let x = self.mouse.0;
+        self.zoom(step);
+        let to = self.tab().zoom;
+        if from != to && let Some(p) = self.page_mut() {
+            p.hold((x / from, y / from), y / to);
+        }
+    }
+
+    /// Follows fingers that zoom the page. Until they pause, the finished layout is painted bigger or smaller, always from
+    /// the letters themselves, so it stays sharp. Laying a long page out again for every step would take half a second each.
     fn stretch(&mut self, dy: f32) {
-        if self.tab().blank() {
+        if self.tab().blank() || self.layer() != Layer::Page || !self.page().is_some_and(Page::ready) {
             return;
         }
-        self.stretch *= (-dy / 250.0).exp();
-        let exact = (self.tab().zoom * self.stretch).clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]);
-        let to = (exact * 20.0).round() / 20.0;
-        if (to - self.tab().zoom).abs() > 0.01 {
-            self.close_list();
-            self.stretch = exact / to;
-            self.tab_mut().zoom = to;
-            self.stale = [true; 2];
+        self.close_list();
+        let (zoom, at) = (self.tab().zoom, (self.mouse.0, self.mouse.1 - self.top()));
+        let Some(p) = self.page_mut() else { return };
+        let (k, at) = p.loupe.unwrap_or((1.0, (at.0 / zoom, at.1 / zoom)));
+        p.loupe = Some(((k * (-dy / 250.0).exp()).clamp(ZOOMS[0] / zoom, ZOOMS[ZOOMS.len() - 1] / zoom), at));
+        self.pinched = Some(Instant::now() + PAUSE);
+        self.stale = [true; 2];
+    }
+
+    /// The zoom to show: also in the middle of a gesture.
+    fn zoomed(&self) -> f32 {
+        let k = self.page().and_then(|p| p.loupe).map_or(1.0, |l| l.0);
+        let exact = self.tab().zoom * k;
+        // The natural size is easy to come back to.
+        if (exact - 1.0).abs() < 0.03 { 1.0 } else { (exact * 100.0).round() / 100.0 }
+    }
+
+    /// The fingers have stopped zooming: the page is laid out for its new size.
+    fn unpinch(&mut self) {
+        if self.pinched.take().is_none() {
+            return;
         }
+        let to = self.zoomed();
+        let from = self.tab().zoom;
+        let Some(p) = self.page_mut() else { return };
+        let Some((_, over)) = p.magnified() else { return };
+        if let Some((_, at)) = p.loupe.take()
+            && to != from
+        {
+            p.hold(over, at.1 * from / to);
+        }
+        self.tab_mut().zoom = to;
+        // Letters of all the sizes on the way.
+        self.glyphs = Glyphs::default();
+        self.stale = [true; 2];
     }
 
     fn open_find(&mut self) {
@@ -1302,6 +1343,7 @@ impl Browser {
 
     /// Wciśnięcie lewego lub środkowego przycisku.
     pub fn press(&mut self, middle: bool) {
+        self.unpinch();
         self.rested();
         let now = Instant::now();
         let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 5.0 && (a.1 - b.1).abs() < 5.0;
@@ -1439,8 +1481,9 @@ impl Browser {
     /// Kółko albo gładzik. `smooth` oznacza ruch, który sam jest już płynny.
     pub fn wheel(&mut self, dx: f32, dy: f32, smooth: bool) {
         if self.mods.ctrl {
-            return if smooth { self.stretch(dy) } else if dy != 0.0 { self.zoom(if dy < 0.0 { 1 } else { -1 }) };
+            return if smooth { self.stretch(dy) } else if dy != 0.0 { self.zoom_at_mouse(if dy < 0.0 { 1 } else { -1 }) };
         }
+        self.unpinch();
         let l = self.layer();
         if l == Layer::Page {
             self.close_list();
@@ -1504,7 +1547,7 @@ impl Browser {
 
     /// Fingers left the touchpad: the page rolls on if they were moving.
     pub fn lift(&mut self, now: Instant) {
-        self.stretch = 1.0;
+        self.unpinch();
         if let Swipe::Go(x) = std::mem::replace(&mut self.swipe, Swipe::Unknown(0.0, 0.0)) {
             self.arrow = None;
             self.stale[0] = true;
@@ -1543,6 +1586,7 @@ impl Browser {
     // --- Klawiatura ---
 
     pub fn key(&mut self, key: Key) {
+        self.unpinch();
         self.typed = Instant::now();
         self.note = None;
         if !(self.mods.ctrl && key == Key::Text("w".into())) {
@@ -1764,7 +1808,7 @@ impl Browser {
         let now = Instant::now();
         // Karta w tle nie rusza obrazem, więc budzi nas tylko ta, którą widać.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.pinched].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -1797,6 +1841,9 @@ impl Browser {
             system::trim_memory();
         }
         self.run_scripts(now);
+        if self.pinched.is_some_and(|p| p <= now) {
+            self.unpinch();
+        }
         if self.rest.is_some_and(|r| r <= now) {
             self.rested();
         }

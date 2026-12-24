@@ -30,6 +30,17 @@ use std::{
 const FRAME: Duration = Duration::from_millis(16);
 /// Najdłuższe czekanie na odpowiedź i czas dla skryptów po wczytaniu, gdy strona działa bez okna.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// What keeps its place in the window through a new layout.
+struct Hold {
+    node: NodeId,
+    /// The place in a text, for a page whose lines break differently afterwards.
+    text: Option<Pos>,
+    /// Which part of the height of the line or of the element is held.
+    part: f32,
+    /// The height in the window it ends up at.
+    y: f32,
+}
+
 /// How close to the window a lazy image starts loading, in pixels. Chrome uses the same distance on a fast connection.
 const NEAR: f32 = 1250.0;
 /// How many frames of movement at the current speed are added to that: half a second.
@@ -141,8 +152,10 @@ pub struct Page {
     pub(crate) marks: Vec<Mark>,
     /// Co po przeliczeniu układu trzeba mieć w oknie.
     pub(crate) reveal: Option<NodeId>,
-    /// Element, który po zmianie układu ma wrócić na górę okna, i jaka jego część jest już przewinięta.
-    top: Option<(NodeId, f32)>,
+    /// What keeps its place in the window when the layout changes.
+    top: Option<Hold>,
+    /// A zoom that follows fingers: how much bigger the finished layout is painted, and the point of the window that stays in place.
+    pub loupe: Option<(f32, (f32, f32))>,
     /// Ruch kursora o tyle wierszy i czy rozciąga zaznaczenie.
     pub(crate) vertical: Option<(isize, bool)>,
     /// Czy strona ma fokus klawiatury i czy kursor jest w widocznej fazie mrugania.
@@ -226,7 +239,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -619,12 +632,30 @@ impl Page {
         (self.cascade, self.dirty) = (None, true);
     }
 
-    /// Po zmianie szerokości przewija do elementu, który był na górze okna.
+    /// After a change of width the page scrolls to what was at the top of the window, unless something else is being held.
     fn keep_place(&mut self) {
-        if self.scroll.1 > 0.0 {
-            let at = |n: NodeId| self.rect(n).map(|(r, _)| (n, (self.scroll.1 - r.y0) / r.h().max(1.0)));
+        if self.scroll.1 > 0.0 && self.top.is_none() {
+            let at = |n: NodeId| self.rect(n).map(|(r, _)| Hold { node: n, text: None, part: (self.scroll.1 - r.y0) / r.h().max(1.0), y: 0.0 });
             self.top = self.node_at((self.size.0 / 2.0, 4.0)).and_then(at);
         }
+    }
+
+    /// What lies at `at` in the window will lie at the height `y` after the next layout: the same word, or the same part of an element.
+    pub fn hold(&mut self, at: (f32, f32), y: f32) {
+        let line = at.1 + self.scroll.1;
+        let hold = |node, text, (top, tall): (f32, f32)| Hold { node, text, part: (line - top) / tall.max(1.0), y };
+        let word = self.pos_at(at).and_then(|p| self.row_of(p).filter(|r| (r.0 - 4.0..r.0 + r.1 + 4.0).contains(&line)).map(|r| hold(p.node, Some(p), r)));
+        self.top = word.or_else(|| self.node_at(at).and_then(|n| self.rect(n).map(|(r, _)| hold(n, None, (r.y0, r.h())))));
+    }
+
+    /// Where the page would be scrolled for the picture under the loupe, and the point of the window the fingers are really over.
+    /// The picture stops at the top and the bottom of the page, so nothing has to jump back when the page is laid out again.
+    pub fn magnified(&self) -> Option<((f32, f32), (f32, f32))> {
+        let (k, p) = self.loupe?;
+        let y = self.window_room()[1];
+        let low = (self.height() - self.size.1 / k).max(y.0);
+        let to = (self.scroll.0 + p.0 - p.0 / k, (self.scroll.1 + p.1 - p.1 / k).clamp(y.0, low));
+        Some((to, (to.0 + p.0 / k - self.scroll.0, to.1 + p.1 / k - self.scroll.1)))
     }
 
     /// Changes the state of the kind `on` of the elements `touched` and remembers only those whose rules changed with it.
@@ -983,8 +1014,10 @@ impl Page {
             self.lighten();
         }
         self.scroll_to(self.scroll);
-        if let Some(y) = self.top.take().and_then(|(n, part)| self.rect(n).map(|(r, _)| r.y0 + part * r.h())) {
-            self.scroll_to((self.scroll.0, y));
+        if let Some(h) = self.top.take()
+            && let Some((y, tall)) = h.text.and_then(|p| self.row_of(p)).or_else(|| self.rect(h.node).map(|(r, _)| (r.y0, r.h())))
+        {
+            self.scroll_to((self.scroll.0, y + h.part * tall - h.y));
         }
     }
 
@@ -1109,7 +1142,11 @@ impl Page {
         // W trakcie wczytywania obrazy pojawiają się, gdy są gotowe. Potem klatka ma być zawsze pełna.
         let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
         let moving = caret.is_some() || self.moves_in().is_some();
-        let seen = self.draw(View { scroll: self.scroll, scale, marks: &self.marks, caret, whole, bars: self.bars(), moving, inner: None }, fonts, glyphs, frame);
+        let (scroll, scale, bars) = match (self.magnified(), self.loupe) {
+            (Some((to, _)), Some((k, _))) => (to, scale * k, [None; 2]),
+            _ => (self.scroll, scale, self.bars()),
+        };
+        let seen = self.draw(View { scroll, scale, marks: &self.marks, caret, whole, bars, moving, inner: None }, fonts, glyphs, frame);
         self.decode(&seen, 0, loader);
         self.decode_kids(&seen, loader);
     }

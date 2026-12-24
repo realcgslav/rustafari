@@ -22,7 +22,7 @@ pub struct Driver {
 }
 
 const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
-  | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | swipe DX [X Y] | pinch DY | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
+  | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | swipe DX [X Y] | pinch DY [FRAMES] | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
   | clipboard | sleep | mem | watch SECONDS | time N COMMAND [; COMMAND]
 TARGET is X Y in the window or #id of an element";
 
@@ -116,7 +116,8 @@ impl Driver {
         format!("{:.0} frames/s, {:.0} wake-ups/s, {:.2}% of a core", frames as f32 / time, wakes as f32 / time, spent / time * 100.0)
     }
 
-    /// Scrolls by `dy` in every frame, 60 times a second like a window, and says how long the frames took and how often a picture was missing.
+    /// Moves the fingers by `dy` in every frame, 60 times a second like a window, and says how long the frames took and how often
+    /// a picture was missing.
     fn roll(&mut self, dy: f32, frames: usize) -> String {
         let (mut times, mut empty) = (Vec::new(), 0);
         for _ in 0..frames {
@@ -194,6 +195,13 @@ impl Driver {
             }
             "pinch" => {
                 self.browser.mods.ctrl = true;
+                if let Some(n) = words.get(1).and_then(|n| n.parse::<usize>().ok()) {
+                    // The fingers stay down, so the page is still between two layouts.
+                    let whole: f32 = words[0].parse().map_err(|_| "bad DY")?;
+                    out = self.roll(whole / n.max(1) as f32, n.max(1));
+                    self.browser.mods.ctrl = false;
+                    return Ok(out);
+                }
                 for _ in 0..10 {
                     self.browser.slide((0.0, words.first().and_then(|w| w.parse::<f32>().ok()).ok_or("bad DY")? / 10.0), Instant::now());
                 }

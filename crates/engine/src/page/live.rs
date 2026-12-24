@@ -568,7 +568,7 @@ impl Page {
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
         (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
         self.reveal = keep(self.reveal);
-        self.top = self.top.filter(|t| alive(&t.0));
+        self.top = self.top.take().filter(|t| alive(&t.node) && t.text.is_none_or(|p| alive(&p.node)));
         self.selection = self.selection.filter(|(a, b)| alive(&a.node) && alive(&b.node));
         self.glide = self.glide.filter(|g| g.target.as_ref().is_none_or(alive));
         if self.state.focus.is_none() {

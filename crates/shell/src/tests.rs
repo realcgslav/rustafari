@@ -978,6 +978,27 @@ fn fingers_go_back_and_zoom() {
 }
 
 #[test]
+fn zooming_holds_what_is_under_the_fingers() {
+    let (mut d, _, _) = open("/dalej");
+    let rows: String = (0..60).map(|i| format!("<p id=r{i}>Row {i} {}", "with words that wrap in a narrow window ".repeat(5))).collect();
+    run(&mut d, &format!("open data:text/html,<!doctype html><body>{rows}\nwheel 700 400 300\nwait"));
+    let row = (0..60).map(|i| format!("r{i}")).find(|r| d.browser.locate(r).is_some_and(|at| (at.1 - 300.0).abs() < 30.0)).unwrap();
+    let at = d.browser.locate(&row).unwrap();
+    let height = d.browser.page().unwrap().height();
+    run(&mut d, &format!("move {} {}\npinch -60 6", at.0, at.1));
+    assert_eq!((d.browser.tab().zoom, d.browser.page().unwrap().height()), (1.0, height), "the layout waits for the fingers");
+    assert!(d.browser.wake_at().is_some());
+    for dy in ["0", "150", "-70"] {
+        run(&mut d, &format!("pinch {dy}"));
+        let now = d.browser.locate(&row).unwrap();
+        // The middle of a paragraph with another number of lines is not exactly the middle of the line that is held.
+        assert!((now.1 - at.1).abs() < 25.0, "pinch {dy}: {at:?} is now at {now:?}, zoom {}", d.browser.tab().zoom);
+    }
+    run(&mut d, "pinch 500");
+    assert_eq!(d.browser.tab().zoom, 0.3);
+}
+
+#[test]
 fn a_page_that_fails_offers_a_way_out() {
     let (mut d, base, _) = open("/dalej");
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
