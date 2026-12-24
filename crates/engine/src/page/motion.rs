@@ -207,30 +207,32 @@ mod tests {
     #[test]
     fn recolored_list() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-        let mut p = scripted(
-            "<!doctype html><style>div, td { border: 1px solid; background: #eee } .r { color: red } .g { background: #0a0 } .b { border-color: blue } .n { background: none } .s { box-shadow: 0 0 5px } .w { width: 90px }
-                #f::first-line { color: green } .r #i { color: blue } .r path { fill: red }</style>
-                <div id=a>some <a href=x>link</a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
-                <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>",
-            &loader,
-        );
-        p.run(SIZE, &fonts, &loader);
-        let mut kept = 0;
-        for id in ["a", "i", "l", "t", "r", "f", "o", "v", "z", "document.body"] {
-            for class in ["r", "g", "b", "r g b", "n", "n r", "s", "s r", "w", ""] {
-                p.eval(&format!("{id}.className = '{class}'")).unwrap();
-                let before = p.view.as_ref().unwrap().1.items.as_ptr();
-                p.update(SIZE, &fonts, None);
-                kept += (p.view.as_ref().unwrap().1.items.as_ptr() == before) as usize;
-                let quick = whole(&mut p, &fonts, false);
-                assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
+        // The style of a first line is only known to a fresh tree, so a page which has one never keeps its list.
+        for (lead, least) in [("", 30), ("#f::first-line { color: green }", 0)] {
+            let mut p = scripted(
+                &format!("<!doctype html><style>div, td {{ border: 1px solid; background: #eee }} .r {{ color: red }} .g {{ background: #0a0 }} .b {{ border-color: blue }} .n {{ background: none }} .s {{ box-shadow: 0 0 5px }} .w {{ width: 90px }}
+                    {lead} .r #i {{ color: blue }} .r path {{ fill: red }}</style>
+                    <div id=a>some <a href=x>link</a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
+                    <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>"),
+                &loader,
+            );
+            p.run(SIZE, &fonts, &loader);
+            let mut kept = 0;
+            for id in ["a", "i", "l", "t", "r", "f", "o", "v", "z", "document.body"] {
+                for class in ["r", "g", "b", "r g b", "n", "n r", "s", "s r", "w", ""] {
+                    p.eval(&format!("{id}.className = '{class}'")).unwrap();
+                    p.update(SIZE, &fonts, None);
+                    kept += (p.view.as_ref().unwrap().1.stamp > 0) as usize;
+                    let quick = whole(&mut p, &fonts, false);
+                    assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
+                }
             }
+            p.eval("c.checked = true").unwrap();
+            p.update(SIZE, &fonts, None);
+            let quick = whole(&mut p, &fonts, false);
+            assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
+            assert!(kept >= least, "{kept} lists kept");
         }
-        p.eval("c.checked = true").unwrap();
-        p.update(SIZE, &fonts, None);
-        let quick = whole(&mut p, &fonts, false);
-        assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
-        assert!(kept > 20, "{kept}");
     }
 
     #[test]

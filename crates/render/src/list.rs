@@ -154,7 +154,8 @@ pub struct List {
     pub(crate) issue: u64,
     /// Grupy zmienione przez `retouch` i numer ostatniej zmiany każdej z nich.
     touched: Vec<(usize, u64)>,
-    pub(crate) stamp: u64,
+    /// How many times the finished list was changed in place.
+    pub stamp: u64,
     /// Rozmiar przewijanej treści.
     pub width: f32,
     pub height: f32,
