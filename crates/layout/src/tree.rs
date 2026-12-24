@@ -1144,7 +1144,13 @@ impl Builder<'_> {
             // Same białe znaki między blokami nie tworzą wiersza.
             let inline = self.view(|t| run.iter().any(|&r| t.is_inline_level(r) && !t.is_blank_text(r) && !t.is_out_of_flow(r)));
             if inline {
-                out.push(self.anonymous(&style, Display::Block, Kind::Lines, std::mem::take(&mut run)));
+                // Wcięcie dostaje tylko pierwszy wiersz całego bloku.
+                let later = self.view(|t| out.iter().any(|&o| t.in_flow_block(o)));
+                let line = self.anonymous(&style, Display::Block, Kind::Lines, std::mem::take(&mut run));
+                if later && style.text_indent != Len::ZERO {
+                    Rc::make_mut(&mut self.boxes[line].style).text_indent = Len::ZERO;
+                }
+                out.push(line);
             } else {
                 let kept = self.view(|t| run.drain(..).filter(|&r| !t.is_blank_text(r)).collect::<Vec<_>>());
                 out.extend(kept);

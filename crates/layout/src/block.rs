@@ -68,6 +68,8 @@ pub struct Layout<'a> {
     pub(crate) bases: HashMap<Id, (f32, f32)>,
     /// Czy pierwszy wiersz następnego pudełka ma stracić odstęp nad tekstem (`text-box-trim`).
     pub(crate) trim: bool,
+    /// Pudełko z wierszami, w którym `<br>` ominął elementy pływające, i dokąd sięgnął.
+    pub(crate) cleared: (Id, f32),
     /// `line-clamp` kontekstu, którego treść właśnie powstaje.
     pub(crate) clamp: Option<crate::clamp::Clamp>,
 }
@@ -88,7 +90,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, clamp: None }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, cleared: (Id::MAX, 0.0), clamp: None }
     }
 }
 
@@ -166,7 +168,7 @@ impl Floats {
         self.list.iter().map(|f| f.bottom).filter(|b| *b > y).reduce(f32::min)
     }
 
-    fn clear(&self, clear: Clear) -> f32 {
+    pub(crate) fn clear(&self, clear: Clear) -> f32 {
         self.list
             .iter()
             .filter(|f| match clear {
@@ -742,6 +744,7 @@ impl Layout<'_> {
             let empty = b.h == 0.0 && !isolated && b.lines.is_empty() && !cleared;
             if empty {
                 // Puste pudełko: jego marginesy łączą się ze sobą i z sąsiadami.
+                trim &= b.node.is_none();
                 pending = strut.join(bottom);
                 if !(first && top_collapses) {
                     first = false;

@@ -69,8 +69,11 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         if let Some(l) = b.lines.last() {
             let less = l.h - l.base - self.line_edges(&b.style).1;
+            let end = l.y + l.h - less;
             self.tree.boxes[id].lines.last_mut().unwrap().h -= less;
-            return less;
+            // `<br>`, który omija elementy pływające, trzyma dół treści.
+            let floor = if self.cleared.0 == id { self.cleared.1 } else { f32::MIN };
+            return end + less - end.max(floor).min(end + less);
         }
         let flow = b.children.iter().rev().copied().filter(|&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped);
         // Pusty blok zatrzymuje przycinanie, ale nie robią tego same białe znaki między blokami.

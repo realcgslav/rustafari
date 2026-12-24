@@ -8,7 +8,7 @@ use crate::{
 };
 use rf_css::{
     FontUnits, Style,
-    style::{Display, Emphasis, LineBreak, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle, WritingMode},
+    style::{Clear, Display, Emphasis, LineBreak, LineHeight, OverflowWrap, TextAlign, TextOrientation, TextTransform, UnicodeBidi, VAlign, WhiteSpace, WordBreak, WrapStyle, WritingMode},
 };
 use rf_dom::Quirks;
 use rf_text::{Face, Fonts, Glyph, Metrics, Run, Spec, Stance};
@@ -73,7 +73,8 @@ enum Piece {
     Atomic(Id),
     Float(Id),
     Absolute(Id),
-    Break,
+    /// Twardy koniec wiersza i strona, z której następny omija elementy pływające.
+    Break(Clear),
 }
 
 /// Kolejne glify ze wspólnej listy całego pudełka tekstu. Dzięki temu słowa nie mają własnych kopii.
@@ -277,7 +278,7 @@ impl Layout<'_> {
                 Kind::Break => {
                     text.push('\n');
                     after_space = true;
-                    events.push(Ev::Piece(Piece::Break, false, "\n"));
+                    events.push(Ev::Piece(Piece::Break(b.style.clear), false, "\n"));
                 }
                 Kind::Inline => {
                     events.push(Ev::Piece(Piece::Open(c), false, controls(&b.style).0));
@@ -563,7 +564,7 @@ impl Layout<'_> {
             from = end;
             if newline {
                 out.breaks.push(false);
-                out.list.push(Piece::Break);
+                out.list.push(Piece::Break(Clear::None));
                 from += 1;
                 first = false;
             }
@@ -690,7 +691,7 @@ impl Layout<'_> {
         let pieces = self.cached_pieces(id);
         let Some(lead) = self.lead_pieces.get(&id).cloned() else { return self.pieces_intrinsic(&pieces) };
         // Do pierwszego wiersza trafia przynajmniej pierwsze słowo, a najwyżej wszystko przed pierwszym twardym końcem.
-        let rest = |list: &[Piece]| list.iter().position(|p| matches!(p, Piece::Break)).map_or(list.len(), |i| i + 1);
+        let rest = |list: &[Piece]| list.iter().position(|p| matches!(p, Piece::Break(_))).map_or(list.len(), |i| i + 1);
         let word = lead.breaks.iter().enumerate().position(|(i, b)| *b && lead.list[..i].iter().any(|p| matches!(p, Piece::Text { .. } | Piece::Atomic(_))));
         let word = word.unwrap_or(lead.list.len());
         self.swap_lead(id);
@@ -742,7 +743,7 @@ impl Layout<'_> {
                     continue;
                 }
                 Piece::Absolute(_) => continue,
-                Piece::Break => {
+                Piece::Break(_) => {
                     max = max.max(line - space);
                     min = min.max(word);
                     (line, word, space, hanging) = (0.0, 0.0, 0.0, 0.0);
@@ -817,6 +818,7 @@ impl Layout<'_> {
             let mut last_break: Option<usize> = None;
             let mut content = false;
             let mut forced = false;
+            let mut cleared = Clear::None;
             let mut broken = false;
             // Blokowe elementy pozycjonowane, które wypadły za treścią wiersza.
             let mut below: Vec<Id> = Vec::new();
@@ -889,7 +891,8 @@ impl Layout<'_> {
                         i += 1;
                         continue;
                     }
-                    Piece::Break => {
+                    Piece::Break(side) => {
+                        cleared = *side;
                         i += 1;
                         forced = true;
                         break;
@@ -1047,6 +1050,13 @@ impl Layout<'_> {
             for (_, b) in late.into_iter().filter(|l| l.0 < end) {
                 self.place_float(b, floats, origin, width, origin.1 + y);
             }
+            if cleared != Clear::None {
+                let below = floats.clear(cleared) - origin.1;
+                if below > y {
+                    y = below;
+                    self.cleared = (id, below);
+                }
+            }
             first = false;
         }
         if lead.is_some() {
@@ -1099,7 +1109,7 @@ impl Layout<'_> {
                     (b.w + b.margin.h(), 0.0, can)
                 }
                 Piece::Absolute(_) => (0.0, 0.0, can),
-                Piece::Float(_) | Piece::Break => return NONE,
+                Piece::Float(_) | Piece::Break(_) => return NONE,
             });
         }
         // Początki wierszy o szerokości `avail`, zwężonej od wiersza `from`. Nic, gdy jakieś słowo się nie mieści.
@@ -1168,7 +1178,7 @@ impl Layout<'_> {
                 Piece::Text { w, space, .. } => (sum, trailing) = (sum + w, *space),
                 p @ (Piece::Open(_) | Piece::Close(_)) => sum += self.side(p, width),
                 Piece::Float(_) | Piece::Absolute(_) => {}
-                Piece::Atomic(_) | Piece::Break => break,
+                Piece::Atomic(_) | Piece::Break(_) => break,
             }
             i += 1;
         }
@@ -1219,7 +1229,7 @@ impl Layout<'_> {
                     open.pop();
                 }
                 Piece::Text { .. } | Piece::Atomic(_) => leaves.push(Leaf { piece: Some(p.clone()), level, boxes: open.clone() }),
-                Piece::Float(_) | Piece::Absolute(_) | Piece::Break => {}
+                Piece::Float(_) | Piece::Absolute(_) | Piece::Break(_) => {}
             }
         }
         // Spacja kończąca wiersz znika, zanim kolejność się odwróci.
@@ -1476,7 +1486,7 @@ impl Layout<'_> {
                     shifts.push((s, own));
                     x += w;
                 }
-                Piece::Float(_) | Piece::Absolute(_) | Piece::Break => {}
+                Piece::Float(_) | Piece::Absolute(_) | Piece::Break(_) => {}
             }
         }
         let content_end = x - hung;
@@ -1571,7 +1581,7 @@ impl Layout<'_> {
             }
         }
         if let Some(text) = cut {
-            self.ellipsize(&mut frags, text, (lb.left, lb.left + lb.avail), lb.rtl, id, baseline);
+            self.ellipsize(&mut frags, text, (lb.left, lb.left + lb.avail), lb.rtl, (id, led), baseline);
         }
         if flipped {
             let sum = 2.0 * lb.y + up + down;
@@ -1663,8 +1673,9 @@ impl Layout<'_> {
     }
 
     /// Usuwa z końca wiersza to, przy czym nie zmieści się tekst z `text-overflow`, i dostawia ten tekst.
-    fn ellipsize(&mut self, frags: &mut Vec<Frag>, text: &str, (left, right): (f32, f32), rtl: bool, id: Id, baseline: f32) {
-        let mark = self.phrase(text, &self.tree.boxes[id].style.clone(), rtl);
+    fn ellipsize(&mut self, frags: &mut Vec<Frag>, text: &str, (left, right): (f32, f32), rtl: bool, (id, lead): (Id, bool), baseline: f32) {
+        let s = if lead { self.tree.leads[&id][0].1.clone() } else { self.tree.boxes[id].style.clone() };
+        let mark = self.phrase(text, &s, rtl);
         let w = mark.width();
         // Położenia liczymy od początku wiersza w kierunku pisma. Pierwszy znak zostaje zawsze.
         let along = |a: f32, b: f32| if rtl { (right - b, right - a) } else { (a - left, b - left) };
