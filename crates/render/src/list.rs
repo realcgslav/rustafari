@@ -1455,9 +1455,15 @@ impl<'a> Builder<'a> {
         let at = |w: f32, gap: f32| if rtl { edge + gap } else { edge - w - gap };
         match &m.mark {
             Mark::Text(t) => {
-                let runs = self.fonts.shape(t, &sp);
-                let w: f32 = runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum();
-                self.push(clip, Draw::Glyphs { x: at(w, 0.0), y: base, size: m.style.font_size, color: m.style.color, runs, turn });
+                let parts: Vec<_> = rf_layout::bidi::pieces(t, rtl).into_iter().map(|(t, rtl)| self.fonts.shape(t, &Spec { rtl, ..sp.clone() })).collect();
+                let long = |runs: &[Run]| runs.iter().flat_map(|r| &r.glyphs).map(|g| g.advance).sum::<f32>();
+                let mut x = at(parts.iter().map(|p| long(p)).sum(), 0.0);
+                let color = m.style.rare.text_fill.map_or(m.style.color, |c| c.resolve(m.style.color));
+                for runs in parts {
+                    let w = long(&runs);
+                    self.push(clip, Draw::Glyphs { x, y: base, size: m.style.font_size, color, runs, turn });
+                    x += w;
+                }
             }
             Mark::Symbol(k) => {
                 // W kolumnie punktor leży na boku tak jak łacińskie litery.
@@ -1466,6 +1472,11 @@ impl<'a> Builder<'a> {
                 let size = symbol_size(*k, m.style.font_size, along.ascent);
                 let gap = (along.ascent * 2.0 / 3.0).floor() + 7.0 - size;
                 self.symbol(*k, (at(size, gap), base), turn, along.ascent, clip, &m.style);
+            }
+            Mark::Gradient(g) => {
+                let size = b.style.font_size;
+                let shape = Shape::from(Rect::from(turn.rect((at(size, 7.0), base - size, size, size))));
+                self.push(clip, Draw::Gradient { shape, tile: shape.rect, tiling: Tiling::default(), gradient: g.clone(), current: m.style.color });
             }
             Mark::Image(u, (w, h)) => {
                 let Some(picture) = (self.images)(u) else { return };

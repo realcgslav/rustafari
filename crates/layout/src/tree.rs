@@ -5,7 +5,7 @@ use rf_css::{
     Cascade, Color, Len, Pseudo, State, Style,
     cascade::blockify,
     counter::Numbering,
-    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Image, ListStyle, Position, Size, TextAlign, TextTransform, UnicodeBidi, WhiteSpace},
+    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Gradient, Image, ListStyle, Position, Size, TextAlign, TextTransform, UnicodeBidi, WhiteSpace},
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
@@ -95,6 +95,8 @@ pub enum Mark {
     /// Punktor rysowany jako kształt, a nie litera.
     Symbol(ListStyle),
     Image(Rc<str>, (f32, f32)),
+    /// Kwadrat o boku równym rozmiarowi pisma punktu listy.
+    Gradient(Rc<Gradient>),
 }
 
 fn is_symbol(k: ListStyle) -> bool {
@@ -542,6 +544,7 @@ impl Builder<'_> {
         let Some(style) = self.cascade.pseudo(self.doc, n, which, own, self.state) else { return };
         let Some(content) = style.content.clone().filter(|c| style.display != Display::None && **c != [Content::None]) else { return };
         self.count(None, &style);
+        let marker = if style.is_item() { self.marker(n, &style, if which == Pseudo::Before { Pseudo::BeforeMarker } else { Pseudo::AfterMarker }) } else { None };
         let mut children = Vec::new();
         for m in self.generated(n, &style, &content) {
             children.push(match m {
@@ -550,10 +553,14 @@ impl Builder<'_> {
                     self.image(None, Rc::new(own), (self.natural)(n, Some(&u)))
                 }
                 Mark::Text(t) => self.text(None, &style, &t),
-                Mark::Symbol(_) => continue,
+                Mark::Symbol(_) | Mark::Gradient(_) => continue,
             });
         }
-        self.container(None, style, children, out);
+        let first = out.len();
+        self.container(None, style.clone(), children, out);
+        if let (Some(m), Some(&id)) = (marker, out.get(first)) {
+            self.mark(id, Some(m), &style);
+        }
     }
 
     /// Wartość `content`: teksty z policzonymi licznikami i cudzysłowami oraz obrazy między nimi.
@@ -652,7 +659,7 @@ impl Builder<'_> {
             out.extend(children);
             return;
         }
-        let marker = if style.display == Display::ListItem { self.marker(n, &style) } else { None };
+        let marker = if style.is_item() { self.marker(n, &style, Pseudo::Marker) } else { None };
         let inline = matches!(style.display, Display::Inline | Display::Ruby | Display::RubyText);
         let mut children = if style.rare.contain.skip && !inline { Vec::new() } else { self.children_of(n, &style) };
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
@@ -668,22 +675,28 @@ impl Builder<'_> {
         let first = out.len();
         self.container(Some(n), style.clone(), children, out);
         let Some(&id) = out.get(first) else { return };
+        self.mark(id, marker, &style);
+        self.boxes[id].widget = self.widget(n, tag);
+        if self.cascade.pseudo(d, n, Pseudo::FirstLine, &style, self.state).is_some() {
+            self.lead(id, n);
+        }
+    }
+
+    /// Daje znacznik gotowemu pudełku punktu listy.
+    fn mark(&mut self, id: Id, marker: Option<Marker>, style: &Rc<Style>) {
         match marker {
-            Some(m) if style.list_inside => {
-                let t = self.marker_box(m, &style);
+            // Punkt w środku wiersza nie ma miejsca obok siebie.
+            Some(m) if style.list_inside || style.display == Display::Inline => {
+                let t = self.marker_box(m, style);
                 match self.boxes[id].kind {
-                    Kind::Lines => self.boxes[id].children.insert(0, t),
+                    Kind::Lines | Kind::Inline => self.boxes[id].children.insert(0, t),
                     _ => {
-                        let line = self.anonymous(&style, Display::Block, Kind::Lines, vec![t]);
+                        let line = self.anonymous(style, Display::Block, Kind::Lines, vec![t]);
                         self.boxes[id].children.insert(0, line);
                     }
                 }
             }
             m => self.boxes[id].marker = m.map(std::boxed::Box::new),
-        }
-        self.boxes[id].widget = self.widget(n, tag);
-        if self.cascade.pseudo(d, n, Pseudo::FirstLine, &style, self.state).is_some() {
-            self.lead(id, n);
         }
     }
 
@@ -845,13 +858,13 @@ impl Builder<'_> {
         }
         let own = |l: &rf_css::style::List<(Rc<str>, i32)>| l.iter().flat_map(|l| l.iter()).any(|c| c.0 == item);
         s.counter_reset.iter().flat_map(|l| l.iter()).for_each(|(name, v)| reset(self, name, *v));
-        if s.display == Display::ListItem && !own(&s.counter_increment) {
+        if s.is_item() && !own(&s.counter_increment) {
             let numbered = s.list_style_type != ListStyle::None && !is_symbol(s.list_style_type);
             self.outside |= numbered && !self.counters.iter().any(|c| c.name == item);
             let step = if n.and_then(|n| d.parent(n)).is_some_and(reversed) { -1 } else { 1 };
             change(self, &item, &|v| v + step);
         }
-        s.counter_increment.iter().flat_map(|l| l.iter()).for_each(|(name, by)| change(self, name, &|v| v.saturating_add(*by)));
+        s.counter_increment.iter().flat_map(|l| l.iter()).for_each(|(name, by)| change(self, name, &|v| v.checked_add(*by).unwrap_or(v)));
         if let (true, Some(v)) = (tag == "li", number("value")) {
             change(self, &item, &|_| v);
         }
@@ -868,8 +881,8 @@ impl Builder<'_> {
         pairs(lang)[if self.quotes == 0 { 0 } else { 2 } + if open { 0 } else { 1 }].to_string().into()
     }
 
-    fn marker(&mut self, n: NodeId, own: &Rc<Style>) -> Option<Marker> {
-        let style = self.cascade.pseudo(self.doc, n, Pseudo::Marker, own, self.state).unwrap_or(own.clone());
+    fn marker(&mut self, n: NodeId, own: &Rc<Style>, which: Pseudo) -> Option<Marker> {
+        let style = self.cascade.pseudo(self.doc, n, which, own, self.state).unwrap_or(own.clone());
         let image = |b: &Self, u: &Rc<str>| (b.natural)(n, Some(u)).map(|p| Mark::Image(u.clone(), p.within((own.font_size, own.font_size))));
         let kind = own.list_style_type;
         let mark = if let Some(content) = style.content.clone().filter(|_| !Rc::ptr_eq(&style, own)) {
@@ -883,6 +896,8 @@ impl Builder<'_> {
             }
         } else if let Some(m) = if let Image::Url(u) = &own.rare.list_image { image(self, &(&**u).into()) } else { None } {
             m
+        } else if let Image::Gradient(g) = &own.rare.list_image {
+            Mark::Gradient(g.clone())
         } else if let Some(Numbering::Text(t)) = &own.rare.numbering {
             Mark::Text(t.clone())
         } else if is_symbol(kind) {
@@ -933,6 +948,12 @@ impl Builder<'_> {
                 let id = self.push(None, Rc::new(style), Kind::Replaced, vec![]);
                 self.boxes[id].natural = Some(Natural::fixed(w, h));
                 id
+            }
+            Mark::Gradient(g) => {
+                let side = Size::Len(Len::px(own.font_size));
+                let mut style = Style { display: Display::InlineBlock, width: side.clone(), height: side, ..gap(7.0) };
+                Rc::make_mut(&mut style.rare).bg_image = Some([Image::Gradient(g)].into());
+                self.push(None, Rc::new(style), Kind::Block, vec![])
             }
             Mark::Symbol(k) => {
                 let style = gap(if matches!(k, ListStyle::Open | ListStyle::Closed) { 0.4 * em } else { em + 1.0 });

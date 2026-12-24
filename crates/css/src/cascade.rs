@@ -723,7 +723,7 @@ impl Cascade {
         let (hints, inline) = match pseudo {
             None if selector::is_html(doc, n) => (hints(doc, n, self.viewport), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
             None => (svg_hints(doc, n), doc.attr_named(n, Name::STYLE).unwrap_or_default()),
-            Some(Pseudo::Marker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
+            Some(Pseudo::Marker | Pseudo::BeforeMarker | Pseudo::AfterMarker) => ("unicode-bidi:isolate;text-transform:none;font-variant-numeric:tabular-nums".into(), ""),
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };

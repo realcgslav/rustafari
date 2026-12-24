@@ -304,6 +304,20 @@ fn sequence(chars: &[char], original: &[C], class: &[C], seq: &[usize], level: u
     }
 }
 
+/// Tekst jednego wiersza pocięty na kawałki od lewej do prawej, każdy z kierunkiem (`true` to od prawej).
+pub fn pieces(text: &str, rtl: bool) -> Vec<(&str, bool)> {
+    let levels = levels(text, Some(rtl as u8));
+    let (mut parts, mut start) = (Vec::new(), 0);
+    let ends = text.char_indices().map(|c| c.0).skip(1).chain([text.len()]);
+    for (i, end) in ends.enumerate().take(levels.len()) {
+        if levels.get(i + 1) != Some(&levels[i]) {
+            parts.push((levels[i], &text[start..end]));
+            start = end;
+        }
+    }
+    visual(&parts.iter().map(|p| p.0).collect::<Vec<_>>()).into_iter().map(|i| (parts[i].1, parts[i].0 % 2 == 1)).collect()
+}
+
 /// L2: kolejność na ekranie elementów o podanych poziomach.
 pub fn visual(levels: &[u8]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..levels.len()).collect();

@@ -250,6 +250,12 @@ impl Style {
             "border-spacing" => pair(px(s.border_spacing.0), px(s.border_spacing.1)),
             "caption-side" => kw(s.caption_bottom, "bottom", "top"),
             "direction" => kw(s.rtl, "rtl", "ltr"),
+            "display" if s.rare.item => match s.display {
+                Display::Inline => "inline list-item",
+                Display::InlineBlock => "inline flow-root list-item",
+                Display::FlowRoot => "flow-root list-item",
+                _ => "list-item",
+            }.into(),
             "display" => word(Display::TABLE, s.display),
             "position" => word(Position::TABLE, s.position),
             "float" => word(Float::TABLE, s.float),

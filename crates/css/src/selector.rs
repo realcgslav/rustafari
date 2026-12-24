@@ -15,6 +15,9 @@ pub enum Pseudo {
     Backdrop,
     FirstLetter,
     FirstLine,
+    /// Znaczniki, gdy samo `::before` albo `::after` jest punktem listy.
+    BeforeMarker,
+    AfterMarker,
     /// Rozpoznany, ale jeszcze nieobsługiwany pseudoelement.
     Other,
 }
@@ -425,7 +428,11 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                     pseudo = Some(match name.as_str() {
                         "before" => Pseudo::Before,
                         "after" => Pseudo::After,
-                        "marker" => Pseudo::Marker,
+                        "marker" => match pseudo {
+                            Some(Pseudo::Before) => Pseudo::BeforeMarker,
+                            Some(Pseudo::After) => Pseudo::AfterMarker,
+                            _ => Pseudo::Marker,
+                        },
                         "placeholder" => Pseudo::Placeholder,
                         "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
                         "first-letter" => Pseudo::FirstLetter,

@@ -2,7 +2,7 @@
 
 mod attach;
 mod annotation;
-mod bidi;
+pub mod bidi;
 mod block;
 mod breaks;
 mod clamp;

@@ -877,6 +877,8 @@ properties! { Rare, RARE
         mask_size: List<BgSize> = None, "mask-size";
         mask_repeat: List<(Repeat, Repeat)> = None, "mask-repeat";
         mask_clip: List<BgBox> = None, "mask-clip";
+        // Punkt listy, którego `display` nie jest samym `list-item`.
+        item: bool = false, "display-item";
         mask_origin: List<BgBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
         mask_luminance: Option<bool> = None, "mask-mode";
@@ -1007,6 +1009,11 @@ impl Rare {
 }
 
 impl Style {
+    /// Czy element jest punktem listy ze znacznikiem.
+    pub fn is_item(&self) -> bool {
+        self.display == Display::ListItem || self.rare.item
+    }
+
     fn moves(&mut self) -> &mut Moves {
         Rc::make_mut(Rc::make_mut(&mut self.rare).moves.get_or_insert_default())
     }
@@ -1130,7 +1137,7 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), r.position_anchor.clone(), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
+            let attached = (r.anchor_name.clone(), r.anchor_scope.clone(), (r.position_anchor.clone(), r.item), r.position_area, r.position_visibility, r.try_order, r.options.clone(), r.contain_width, r.contain_height);
             let shape = (r.shape_outside.clone(), r.shape_margin.clone(), r.shape_threshold, attached);
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain, r.emphasis.clone(), r.emphasis_position, r.ruby_under);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text, shape)
@@ -1607,7 +1614,11 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             ])
         })),
         "display" => {
-            set!(display = c.attempt(two_word_display).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
+            let item = c.attempt(item_display);
+            if s.rare.item != item.is_some() {
+                Rc::make_mut(&mut s.rare).item = item.is_some();
+            }
+            set!(display = item.or_else(|| c.attempt(two_word_display)).or_else(|| kw!(Display, c)).or_else(|| c.one_of(&[("box", Display::FlowRoot), ("inline-box", Display::InlineBlock), ("run-in", Display::Block)])))
         }
         "position" => set!(position = kw!(Position, c)),
         "float" => set!(float = kw!(Float, c).or_else(|| c.one_of(&[("inline-start", if s.rtl { Float::Right } else { Float::Left }), ("inline-end", if s.rtl { Float::Left } else { Float::Right })]))),
@@ -3019,7 +3030,9 @@ fn image(c: &mut Cur) -> Option<Image> {
             "light-dark" => {
                 let mut two = a.split_commas().into_iter().map(|mut c| image(&mut c).filter(|_| c.done()));
                 let (light, dark) = (two.next()??, two.next()??);
-                return two.next().is_none().then_some(if a.units.dark { dark } else { light });
+                let one = if a.units.dark { dark } else { light };
+                // `none` jest tu przezroczystym obrazem, a nie jego brakiem.
+                return two.next().is_none().then_some(if one == Image::None { plain(Paint::Color(Color::TRANSPARENT)) } else { one });
             }
             _ => {}
         }
@@ -3544,6 +3557,25 @@ fn one_line(c: &mut Cur) -> Option<String> {
     Some(out)
 }
 
+/// Punkt listy, który nie jest zwykłym blokiem: `inline list-item`, `flow-root list-item` i oba naraz.
+fn item_display(c: &mut Cur) -> Option<Display> {
+    let (mut item, mut inline, mut root, mut words) = (false, false, false, 0);
+    while !c.done() {
+        match c.one_of(&[("list-item", 0), ("inline", 1), ("flow-root", 2), ("block", 3), ("flow", 3)])? {
+            0 => item = true,
+            1 => inline = true,
+            2 => root = true,
+            _ => {}
+        }
+        words += 1;
+    }
+    (item && (2..4).contains(&words) && (inline || root)).then_some(match (inline, root) {
+        (true, true) => Display::InlineBlock,
+        (true, false) => Display::Inline,
+        _ => Display::FlowRoot,
+    })
+}
+
 /// `inline grid`, `block flow-root` i podobne zapisy z dwóch słów.
 fn two_word_display(c: &mut Cur) -> Option<Display> {
     let (mut inline, mut inner, mut item, mut words) = (false, None, false, 0);
@@ -3564,7 +3596,7 @@ fn two_word_display(c: &mut Cur) -> Option<Display> {
         return inner.filter(|&d| d == Display::Block);
     }
     Some(match (inner.unwrap_or(Display::Block), inline) {
-        _ if item => Display::ListItem,
+        _ if item => return inner.is_none_or(|d| d == Display::Block).then_some(Display::ListItem),
         (Display::Block, true) => Display::Inline,
         (Display::FlowRoot, true) => Display::InlineBlock,
         (Display::Table, true) => Display::InlineTable,
@@ -3729,7 +3761,7 @@ fn content(c: &mut Cur) -> Option<List<Content>> {
         } else {
             let (name, mut a) = c.function()?;
             let name = name.to_ascii_lowercase();
-            let arg: Rc<str> = a.ident()?.into();
+            let arg: Rc<str> = a.ident().filter(|n| name == "attr" || !["inherit", "initial", "unset", "revert", "revert-layer", "default", "none"].iter().any(|w| n.eq_ignore_ascii_case(w)))?.into();
             let separator = if name == "counters" { Some(a.comma().then(|| a.string())??.into()) } else { None };
             let style = if name == "attr" || !a.comma() {
                 Numbering::Name("decimal".into())
