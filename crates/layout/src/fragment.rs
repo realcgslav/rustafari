@@ -1347,7 +1347,8 @@ impl Layout<'_> {
                     let at = self.next_port(cur)?;
                     (self.advance(at, band.margin.unwrap_or(0.0))?, false)
                 } else {
-                    let appeal = if first {
+                    // Przed marginesem pierwszego elementu kolumny flexa też wolno dzielić.
+                    let appeal = if first && !(band.margin.is_some() && band.y - orig > EPS) {
                         Appeal::Last
                     } else if avoids(between) {
                         Appeal::Avoid
