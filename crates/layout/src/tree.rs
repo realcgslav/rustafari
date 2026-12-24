@@ -403,7 +403,13 @@ impl Builder<'_> {
             if v.1 {
                 let placeholder = self.cascade.pseudo(self.doc, n, Pseudo::Placeholder, style, self.state);
                 let id = *out.last().unwrap();
-                self.boxes[id].style = placeholder.unwrap_or(style.clone());
+                let mut hint = placeholder.unwrap_or(style.clone());
+                if hint.opacity < 1.0 {
+                    // Podpowiedź to sam tekst bez własnego pudełka, więc przezroczystość niesie jego kolor.
+                    let s = Rc::make_mut(&mut hint);
+                    s.color.a = (f32::from(s.color.a) * s.opacity).round() as u8;
+                }
+                self.boxes[id].style = hint;
             }
         } else {
             let doc = self.doc;

@@ -1028,6 +1028,14 @@ Najwolniejsze: `TodoMVC-jQuery` 577 ms, `React-Stockcharts-SVG` 468 ms, `NewsSit
 
 **Po drodze:** ustawienie `iframe.src` na ten sam adres z `#` nie wczytuje strony od nowa, tylko przewija. Tak mówi specyfikacja, a skutek jest taki, że pojedynczy zestaw uruchomiony kilka razy z rzędu działa na jednym dokumencie. Wycieku nie było więc widać, dopóki zestawy się nie przeplatały.
 
+## 79. Usterki z żywych stron: trzy podejrzenia, dwa błędy
+
+- **GitHub, dwie podpowiedzi naraz w polu e-mail:** błąd nasz. `::placeholder` nie znał `opacity`. Podpowiedź to sam tekst bez własnego pudełka, więc przezroczystość niesie jego kolor.
+- **Wikipedia, akapit 230 px za nisko:** błąd nasz. Przy `overflow-wrap: break-word` słowo ma wypełnić szczelinę między obrazkami, jeśli mieści się w niej choć jeden znak. Schodziliśmy z całym słowem pod obrazki. Teraz zgadza się z Chromium także w przypadkach granicznych.
+- **BBC, pusty pas u góry:** nie błąd. Strona sama daje mu `height: 278px` na reklamę.
+
+Testy CSS: 1 naprawiony, 0 zepsutych. Testy skryptowe bez zmian. 28,7% elementów Wikipedii „na miejscu” to suma ułamków piksela na 94 tys. pikseli wysokości, a nie jeden duży błąd. `tools/geometria.py` nie dolicza `transform`, więc przesunięte nim elementy zgłasza fałszywie.
+
 ## Do zbadania
 
 - `@font-face` w warstwach (`@layer`): wygrywa ostatni zapis, a powinna kolejność warstw. Test `layer-cssom-order-reverse` przechodził dotąd przypadkiem, bo fonty się nie wczytywały.
