@@ -1061,6 +1061,10 @@ impl Marker {
             e = env.parent;
         }
     }
+    /// Czy od ostatniego przejrzenia przybyły zaznaczone wartości.
+    pub fn has_new(&self) -> bool {
+        !self.todo.is_empty()
+    }
     pub fn is_live(&self, v: Value) -> bool {
         let has = |bits: &[u64], i: u32| bits.get(i as usize / 64).is_some_and(|w| w & 1 << (i % 64) != 0);
         match (v.as_obj(), v.as_sym(), v.as_str(), v.as_big()) {

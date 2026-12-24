@@ -19,7 +19,7 @@ pub use list::{Effects, IDENTITY, Item, List, Matrix, build, mul};
 pub use space::{about, css_transform, flat, origin};
 pub use path::{Path, Point, Stroke, apply};
 pub use photo::{Decode, Photo, shrink};
-pub use raster::{Frame, Glyphs, Mark, Ramp, RampKind, Seen, Spread, View, invert, render};
+pub use raster::{Frame, Glyphs, Inner, Inside, Mark, Ramp, RampKind, Seen, Spread, View, invert, render};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};
 pub use scroll::{Clip, Motion, Scroll, thumb, wide};
 pub use shape::{Rect, Shape};

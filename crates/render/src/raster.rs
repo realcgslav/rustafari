@@ -23,7 +23,7 @@ use std::{
 };
 
 /// Widoczny fragment strony i to, co zmienia się bez zmiany listy poleceń.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct View<'a> {
     pub scroll: (f32, f32),
     /// Piksele ekranu na piksel CSS.
@@ -34,6 +34,20 @@ pub struct View<'a> {
     pub caret: Option<(Id, Rect)>,
     /// Czy obrazy, których pikseli jeszcze nie ma, rozkodować na miejscu. Inaczej ta klatka je pomija.
     pub whole: bool,
+    /// Oddaje stronę z ramki o podanym numerze.
+    pub inner: Option<Inside<'a>>,
+}
+
+pub type Inside<'a> = &'a dyn Fn(u64, &mut dyn FnMut(Inner));
+
+/// Strona osadzona w innej. Maluje się tym samym przebiegiem, więc nie potrzebuje własnego obrazu.
+pub struct Inner<'a> {
+    pub list: &'a List,
+    pub tree: &'a Tree,
+    pub fonts: &'a Fonts,
+    pub view: View<'a>,
+    /// Suwaki okna ramki w jej pikselach CSS.
+    pub bars: [Option<Rect>; 2],
 }
 
 /// Obraz w oknie albo w pobliżu.
@@ -43,6 +57,8 @@ pub struct Seen {
     pub level: u32,
     /// Odległość w wielkościach okna: zero to okno, a największa to `ZONES - 1`.
     pub zone: usize,
+    /// Ramka, do której należy obraz. Zero to strona główna.
+    pub frame: u64,
 }
 
 /// Obszary, w których szukamy obrazów: okno i dwa coraz większe wokół niego.
@@ -87,6 +103,8 @@ struct Drawn {
 const HEAVY: usize = 1500;
 
 const BAND: usize = 64;
+/// Suwak: półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
+const BAR: u32 = 0x8040_4040;
 
 // --- Piksele ---
 
@@ -397,6 +415,7 @@ struct Lower<'a> {
     view: View<'a>,
     /// Liczba pikseli ekranu.
     area: f32,
+    frame: u64,
 }
 
 fn moved(m: &Matrix, (x, y): (f32, f32)) -> Matrix {
@@ -493,7 +512,7 @@ impl Lower<'_> {
                         Picture::Photo(p) if !tile.is_empty() => {
                             let Some(zone) = zones.iter().position(|z| !shape.rect.and(z).is_empty()) else { continue };
                             let level = p.level(tile.w(), tile.h());
-                            self.seen.push(Seen { photo: p.clone(), level, zone });
+                            self.seen.push(Seen { photo: p.clone(), level, zone, frame: self.frame });
                             let texture = if self.view.whole { Some(Texture::Photo(p.clone(), level)) } else { p.find(level).or_else(|| p.any()).map(Texture::Ready) };
                             if let Some(texture) = texture {
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture });
@@ -504,6 +523,19 @@ impl Lower<'_> {
                             for op in &mut ops {
                                 op.rounded = rounded.clone();
                                 op.rounded.extend(Some(shape).filter(Shape::rounded));
+                            }
+                            out.extend(ops);
+                        }
+                        Picture::Frame(key) if !tile.is_empty() => {
+                            let (ops, bare) = self.inside(*key, &tile, m, &zones.map(|z| z.and(&shape.rect)));
+                            let mut ops = if bare && let Some(bounds) = union(&ops) {
+                                // Mieszanie kolorów w ramce nie sięga strony, w której leży.
+                                vec![Op { clip, rounded: vec![], bounds, kind: OpKind::Layer { content: Content::Ops(ops), opacity: 1.0, inverse: None, mask: None, blend: Blend::Normal } }]
+                            } else {
+                                ops
+                            };
+                            for op in &mut ops {
+                                op.rounded.extend(rounded.iter().chain(Some(&shape).filter(|s| s.rounded())));
                             }
                             out.extend(ops);
                         }
@@ -720,6 +752,31 @@ impl Lower<'_> {
         out
     }
 
+    /// Strona z ramki `key` w prostokącie `tile`. Zwraca też, czy jej kolory mieszają się tylko między sobą.
+    fn inside(&mut self, key: u64, tile: &Rect, m: &Matrix, zones: &Zones) -> (Vec<Op>, bool) {
+        let mut out = (Vec::new(), false);
+        let Some(inner) = self.view.inner else { return out };
+        inner(key, &mut |p| {
+            let k = m[0];
+            let screen = [k, 0.0, 0.0, k, tile.x0, tile.y0];
+            let page = [k, 0.0, 0.0, k, tile.x0 - (p.view.scroll.0 * k).round(), tile.y0 - (p.view.scroll.1 * k).round()];
+            let mut own = Lower { list: p.list, tree: p.tree, fonts: p.fonts, glyphs: self.glyphs, seen: std::mem::take(&mut self.seen), screen, view: p.view, area: self.area, frame: key };
+            let mut ops = Vec::new();
+            let fill = |r: Rect, color: u32| Op { clip: zones[0], rounded: vec![], bounds: r, kind: OpKind::Fill(r.into(), color) };
+            // Ramka bez własnego tła jest przezroczysta.
+            if p.list.backed && !tile.and(&zones[0]).is_empty() {
+                ops.push(fill(*tile, pack(p.list.background)));
+            }
+            ops.extend(own.lower(0..p.list.items.len(), &page, zones));
+            self.seen = own.seen;
+            for r in p.bars.into_iter().flatten() {
+                ops.push(fill(snap(&r.into(), &screen).rect, BAR));
+            }
+            out = (ops, p.list.bare);
+        });
+        out
+    }
+
     /// Maluje polecenia do osobnego obrazu obszaru `bounds`.
     fn flatten(&self, ops: &[Op], bounds: &Rect) -> Flat {
         let mut flat = Flat::empty(bounds);
@@ -822,6 +879,7 @@ impl Lower<'_> {
                             self.nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), out);
                             continue;
                         }
+                        Picture::Frame(_) => continue,
                     };
                     let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
                     let (sx, sy) = (full[0].hypot(full[1]), full[2].hypot(full[3]));
@@ -1369,7 +1427,7 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let visible = Rect::new(0.0, 0.0, frame.w as f32, frame.h as f32);
     let area = visible.w() * visible.h();
     glyphs.scenes.iter_mut().for_each(|d| d.used = false);
-    let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area };
+    let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0 };
     let ops = lower.lower(0..list.items.len(), &page, &std::array::from_fn(|i| around(&visible, i as f32)));
     let seen = lower.seen;
     glyphs.scenes.retain(|d| d.used);

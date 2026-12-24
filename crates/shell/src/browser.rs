@@ -400,7 +400,8 @@ impl Browser {
     /// Przyjmuje wyniki pracy w tle.
     pub fn receive(&mut self) {
         while let Ok(e) = self.loader.events.try_recv() {
-            let Some(i) = self.tabs.iter().position(|t| t.turn == e.page) else { continue };
+            // Strona dostaje też wyniki dla swoich ramek.
+            let Some(i) = self.tabs.iter().position(|t| t.turn == e.page || t.pending.is_none() && t.page.as_ref().is_some_and(|p| p.holds(e.page))) else { continue };
             let t = &mut self.tabs[i];
             if let Some(url) = t.pending.take() {
                 let mut page = Page::from_event(e, &url, &self.loader);
@@ -457,7 +458,7 @@ impl Browser {
             let Some(p) = &mut t.page else { continue };
             let title = p.title.clone();
             let loading = p.loading();
-            let wait = p.work(view, &self.fonts, &self.loader);
+            let wait = p.work(view, &self.fonts);
             let wait = wait.map(|w| if front || p.scripts_loading() { w } else { w.max(REST) });
             t.due = wait.map(|w| now + w);
             if p.loading() {
@@ -494,13 +495,14 @@ impl Browser {
         match act {
             Some(Act::Go { mut request, tab, replace }) => {
                 let Some(page) = self.tabs.get(i).and_then(|t| t.page.as_ref()) else { return };
-                let (from, to) = (&page.url, &request.url);
+                // Przejście mogła zacząć ramka, a wtedy liczy się jej adres.
+                let from = request.from.get_or_insert_with(|| page.url.clone()).clone();
+                let to = &request.url;
                 // Strona z sieci nie może otwierać plików z dysku ani adresów, które udają inne strony.
                 if !(to.is_http() || to.scheme == "file" && from.scheme == "file") {
                     return;
                 }
-                request.from = Some(from.clone());
-                let (from, to) = (&page.url, &request.url);
+                let from = &page.url;
                 let bare = |u: &Url| Url { fragment: None, ..u.clone() };
                 if tab {
                     self.new_tab(Some(request), !background);
@@ -553,6 +555,7 @@ impl Browser {
             p.scroll_to((0.0, y));
         }
         p.url = request.url.clone();
+        p.jumped();
         let e = Entry { request, scroll: p.scroll_y(), doc: t.turn };
         t.history.truncate(t.at + 1);
         t.history.push(e);
@@ -689,7 +692,7 @@ impl Browser {
     fn open_list(&mut self, select: NodeId) {
         let (top, zoom, size) = (self.top(), self.tab().zoom, self.size);
         let Some(p) = self.page() else { return };
-        let (options, Some(r)) = (p.list(select), p.window_rect(select)) else { return };
+        let (options, Some(r)) = p.popup(select) else { return };
         if options.is_empty() {
             return;
         }
@@ -729,7 +732,7 @@ impl Browser {
         let (select, option) = (p.select, p.options[i].node);
         self.close_list();
         if let Some(page) = self.page_mut() {
-            page.choose(select, option);
+            page.pick(select, option);
         }
     }
 
@@ -813,7 +816,7 @@ impl Browser {
         if let Some(text) = text {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
             let w = (self.fonts.width(&text, &spec) + 22.0).min(size.0 * 0.6).ceil();
-            let field = page.filter(|_| self.note.is_some()).and_then(|p| p.window_rect(p.focus()?.0));
+            let field = page.filter(|_| self.note.is_some()).and_then(Page::focus_rect);
             let (x, y) = match field {
                 Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - 26.0)),
                 // Napis ustępuje myszy na drugą stronę okna.
@@ -1135,7 +1138,7 @@ impl Browser {
             Focus::Find => self.find.as_ref().map(|o| &o.page),
             Focus::Page => self.page(),
         };
-        let typing = page.and_then(Page::focus).is_some_and(|f| f.1.is_some());
+        let typing = page.is_some_and(Page::typing);
         let n = (now - self.typed).as_millis() / BLINK.as_millis() + 1;
         // Po dziesięciu sekundach kursor świeci stale, żeby bezczynne okno nie budziło procesora.
         (typing && n <= 20).then(|| self.typed + BLINK * n as u32)
@@ -1173,7 +1176,7 @@ impl Browser {
         } && p.blink != on
         {
             p.blink = on;
-            self.stale[usize::from(bar)] |= p.focus().is_some_and(|f| f.1.is_some());
+            self.stale[usize::from(bar)] |= p.typing();
         }
     }
 

@@ -81,6 +81,7 @@ mod tz;
 mod unicode;
 mod value;
 
+pub use builtins::clone::Packed;
 pub use code::ErrKind;
 pub use heap::{HeapStats, Marker};
 pub use host::INTERNAL;
@@ -209,6 +210,8 @@ impl Vm {
             cur: Vm::empty_frame(),
             last_dst: 0,
             realm: 0,
+            caller: 0,
+            refuse_clone: None,
             realms: Vec::new(),
             jobs: VecDeque::new(),
             modules: Vec::new(),
@@ -281,6 +284,10 @@ impl Vm {
     }
     pub fn current_realm(&self) -> RealmId {
         RealmId(self.realm)
+    }
+    /// Realm kodu, który wywołał działającą teraz funkcję natywną.
+    pub fn caller_realm(&self) -> RealmId {
+        RealmId(self.caller)
     }
     /// Realm węzła albo innego obiektu gospodarza.
     pub fn realm_of(&self, v: Value) -> Option<RealmId> {

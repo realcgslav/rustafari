@@ -1,46 +1,8 @@
-// Drobne interfejsy okna: navigator, performance, crypto, matchMedia, wiadomości i kopiowanie struktur.
+// Drobne interfejsy okna: navigator, performance, crypto, matchMedia, wiadomości.
 (function ($, window) {
   'use strict';
   const only = (key) => { if (key !== $) throw new TypeError('Illegal constructor'); };
   const err = (msg, name) => new ($.use('DOMException'))(msg, name);
-
-  // --- structuredClone ---
-  const structuredClone = (value, options) => {
-    const seen = new Map(), moved = new Set(options?.transfer || []);
-    const fail = (v) => { throw err(`Failed to execute 'structuredClone' on 'Window': ${typeof v === 'function' ? v : Object.prototype.toString.call(v)} could not be cloned.`, 'DataCloneError'); };
-    const copy = (v) => {
-      if (typeof v === 'symbol' || typeof v === 'function') fail(v);
-      if (typeof v !== 'object' || v === null) return v;
-      if (seen.has(v)) return seen.get(v);
-      if (moved.has(v) && v instanceof MessagePort) return v;
-      const kind = Object.prototype.toString.call(v).slice(8, -1);
-      const keep = (o) => { seen.set(v, o); return o; };
-      const fill = (o) => { for (const k of Object.keys(v)) o[k] = copy(v[k]); return o; };
-      if (Array.isArray(v)) { const o = keep([]); o.length = v.length; return fill(o); }
-      if (ArrayBuffer.isView(v)) {
-        const buf = copy(v.buffer);
-        return keep(v instanceof DataView ? new DataView(buf, v.byteOffset, v.byteLength) : new v.constructor(buf, v.byteOffset, v.length));
-      }
-      if (v instanceof ArrayBuffer) return keep(moved.has(v) && v.transfer ? v.transfer() : v.slice(0));
-      if (v instanceof Date) return keep(new Date(+v));
-      if (v instanceof RegExp) return keep(new RegExp(v.source, v.flags));
-      if (v instanceof Map) { const o = keep(new Map()); for (const [k, x] of [...v]) o.set(copy(k), copy(x)); return o; }
-      if (v instanceof Set) { const o = keep(new Set()); for (const x of [...v]) o.add(copy(x)); return o; }
-      if (v instanceof Error) {
-        const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[v.name] || Error;
-        const o = keep(Object.create(C.prototype));
-        for (const k of ['message', 'stack', 'cause']) if (Object.hasOwn(v, k)) Object.defineProperty(o, k, { value: k === 'cause' ? copy(v[k]) : `${v[k]}`, writable: true, configurable: true });
-        return o;
-      }
-      if (v instanceof Boolean || v instanceof Number || v instanceof String || v instanceof BigInt) return keep(Object(v.valueOf()));
-      if (kind === 'Blob' || kind === 'File' || kind === 'FileList') return v;
-      if (v instanceof $.use('DOMRectReadOnly')) return keep(new v.constructor(v.x, v.y, v.width, v.height));
-      if (v instanceof $.use('DOMException')) return keep(err(v.message, v.name));
-      if ($.isNode(v) || v === window || kind !== 'Object' && kind !== 'Arguments' || v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet) fail(v);
-      return fill(keep({}));
-    };
-    return copy(value);
-  };
 
   // --- navigator ---
   // Ten sam opis co w nagłówku HTTP.
@@ -310,30 +272,16 @@
   };
 
   // --- Wiadomości ---
-  const send = (target, data, o) => $.task(() => $.fire(target, 'MessageEvent', 'message', { data, ports: [], ...o }));
-  const postMessage = (data, a, b) => {
-    const target = typeof a === 'object' && a !== null ? a.targetOrigin ?? '/' : a ?? '/', transfer = typeof a === 'object' && a !== null && !Array.isArray(a) ? a.transfer : b;
-    const d = structuredClone(data, { transfer });
-    if (target !== '*' && target !== '/') {
-      const u = $.url(`${target}`, null);
-      if (!u) throw err(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${target}' in a call to 'postMessage'.`, 'SyntaxError');
-      if (u[1] !== window.origin) return;
-    }
-    send(window, d, { origin: window.origin, source: window, ports: (transfer || []).filter((p) => p instanceof MessagePort) });
-  };
+  // Dane kopiuje i rozsyła silnik, bo odbiorcą może być strona z innego serwera.
   class MessagePort extends EventTarget {
-    #other = null; #on = false; #queue = []; #handler = null;
+    #handler = null;
     constructor(key) { only(key); super(); }
-    static join(a, b) { a.#other = b; b.#other = a; }
     postMessage(data, o) {
-      const to = this.#other;
-      if (!to) return;
-      const transfer = Array.isArray(o) ? o : o?.transfer;
-      const m = [structuredClone(data, { transfer }), { ports: (transfer || []).filter((p) => p instanceof MessagePort) }];
-      if (to.#on) send(to, ...m); else to.#queue.push(m);
+      if (!arguments.length) throw new TypeError("Failed to execute 'postMessage' on 'MessagePort': 1 argument required, but only 0 present.");
+      $.portPost(this, data, o);
     }
-    start() { this.#on = true; for (const m of this.#queue.splice(0)) send(this, ...m); }
-    close() { if (this.#other) this.#other.#other = null; this.#other = null; }
+    start() { $.portStart(this); }
+    close() { $.portClose(this); }
     get onmessage() { return this.#handler; }
     set onmessage(f) {
       if (this.#handler) this.removeEventListener('message', this.#handler);
@@ -342,25 +290,27 @@
       this.start();
     }
   }
-  const { join } = MessagePort;
-  delete MessagePort.join;
+  const newPort = () => { const p = new MessagePort($); $.joinPorts(p); return p; };
   $.handlers(MessagePort.prototype, 'messageerror close');
   class MessageChannel {
     #a = new MessagePort($); #b = new MessagePort($);
-    constructor() { join(this.#a, this.#b); }
+    constructor() { $.joinPorts(this.#a, this.#b); }
     get port1() { return this.#a; }
     get port2() { return this.#b; }
   }
-  const channels = new Set();
   class BroadcastChannel extends EventTarget {
     #name;
-    constructor(name) { super(); this.#name = `${name}`; channels.add(this); }
+    constructor(name) {
+      if (!arguments.length) throw new TypeError("Failed to construct 'BroadcastChannel': 1 argument required, but only 0 present.");
+      super();
+      this.#name = `${name}`;
+      $.channel(this, this.#name);
+    }
     get name() { return this.#name; }
     postMessage(data) {
-      if (!channels.has(this)) throw err("Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed", 'InvalidStateError');
-      for (const c of channels) if (c !== this && c.name === this.#name) send(c, structuredClone(data), { origin: window.origin });
+      if (!$.broadcast(this, data)) throw err("Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed", 'InvalidStateError');
     }
-    close() { channels.delete(this); }
+    close() { $.channel(this); }
   }
   $.handlers(BroadcastChannel.prototype, 'message messageerror');
 
@@ -430,8 +380,8 @@
   const navigator = new Navigator($);
   return {
     navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, crypto: new Crypto($), Crypto,
-    SubtleCrypto, matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, postMessage, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport, structuredClone,
+    SubtleCrypto, matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
     reportError: (e) => $.report(e), external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar, Notification, Image, Audio, Option,
-    mediaTick, lastModified, timeline: { get currentTime() { return $.now(); } }, animate
+    newPort, mediaTick, lastModified, timeline: { get currentTime() { return $.now(); } }, animate
   };
 })

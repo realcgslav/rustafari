@@ -43,6 +43,26 @@ function test() {
 }
 </script>";
 
+/// Strona z ramkami: ta sama witryna, obca (`localhost` zamiast 127.0.0.1), pusta, `srcdoc` i piaskownica.
+const FRAMES: &str = "<!doctype html><title>Ramki</title><body style='margin:0'>
+<iframe id=a name=ra src=/w-ramce style='border:0;position:absolute;left:0;top:0;width:300px;height:200px'></iframe>
+<iframe id=b style='position:absolute;left:300px;top:0;width:300px;height:200px'></iframe>
+<iframe id=c></iframe>
+<iframe id=d srcdoc='<!doctype html><p id=p>srcdoc<script>parent.postMessage([location.href, document.baseURI, origin, parent.document.title], `*`)</script>'></iframe>
+<iframe id=e sandbox=allow-scripts srcdoc='<script>let s; try { s = parent.document.title } catch (e) { s = e.name } parent.postMessage([origin, s], `*`)</script>'></iframe>
+<iframe id=f sandbox srcdoc='<script>parent.postMessage(`zakazane`, `*`)</script>'></iframe>
+<script>
+const log = [], loads = [];
+addEventListener('message', (e) => log.push([Array.from(frames).indexOf(e.source), e.origin, e.data]));
+document.querySelectorAll('iframe').forEach((f) => f.addEventListener('load', () => loads.push(f.id)));
+const pusta = c.contentDocument.readyState + c.contentDocument.URL + (c.contentDocument.body !== null);
+b.src = location.href.replace('127.0.0.1', 'localhost').replace('ramki', 'w-ramce');
+</script>";
+const INNER: &str = "<!doctype html><title>Wewnątrz</title><body style='margin:0;background:#0000ff'><p id=p style='margin:0;height:900px'><input id=pole style='position:absolute;left:10px;top:10px;width:100px'>
+<script>var stan = 7, klik = 0; onclick = (e) => { klik = [e.clientX, e.clientY].join(); };
+parent.postMessage([top === parent, self !== top, frameElement && frameElement.id, document.referrer.length > 0, document.cookie], '*');
+onmessage = (e) => e.source.postMessage('echo ' + e.data.a, '*');</script>";
+
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -85,6 +105,11 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/" => PAGE.into(),
                         "/skrypty" => SCRIPTS.into(),
                         "/has" => HAS.into(),
+                        "/ramki" => FRAMES.into(),
+                        "/w-ramce" => INNER.into(),
+                        "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
+                        "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
+                        "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
                         p => format!("<!doctype html><title>Wynik</title><p>{p}").into(),
@@ -374,4 +399,57 @@ fn skrypty_historia() {
     assert_eq!(url(&d), format!("{base}/dalej"));
     run(&mut d, "key Alt+Left\nwait");
     assert_eq!(url(&d), format!("{base}/skrypty#cel"));
+}
+
+#[test]
+fn ramki_i_skrypty() {
+    let (mut d, _, _) = open("/ramki");
+    let mut js = |code: &str| d.run(&format!("js {code}")).unwrap();
+    assert_eq!(js("pusta"), "completeabout:blanktrue");
+    assert_eq!(js("[...loads].sort().join('')"), "abdef", "pusta ramka zgłasza `load`, zanim strona zdąży go słuchać");
+    assert_eq!(js("document.readyState + frames.length + (frames.ra === a.contentWindow) + (window[0] === ra)"), "complete6truetrue");
+    assert_eq!(js("a.contentWindow.stan + a.contentDocument.title + a.contentWindow.innerWidth"), "7Wewnątrz300");
+    assert_eq!(js("a.contentWindow.frameElement === a && a.contentWindow.parent === window && a.contentDocument.defaultView === a.contentWindow"), "true");
+    // Obca witryna: tylko to, na co pozwala specyfikacja.
+    assert_eq!(js("b.contentDocument"), "null");
+    assert_eq!(js("try { b.contentWindow.stan } catch (e) { e.name + (e instanceof DOMException) }"), "SecurityErrortrue");
+    assert_eq!(js("try { b.contentWindow.location.href } catch (e) { e.name }"), "SecurityError");
+    assert_eq!(js("b.contentWindow.length + '' + (b.contentWindow.parent === window) + (b.contentWindow.top === top)"), "0truetrue");
+    let mail = |d: &mut Driver, i: usize| d.run(&format!("js JSON.stringify(log.find((l) => l[0] === {i})?.slice(1))")).unwrap();
+    assert!(mail(&mut d, 0).ends_with(",[true,true,\"a\",true,\"\"]]"), "{}", mail(&mut d, 0));
+    let foreign = mail(&mut d, 1);
+    assert!(foreign.starts_with("[\"http://localhost:") && foreign.ends_with("[true,true,null,true,\"\"]]"), "{foreign}");
+    let doc = mail(&mut d, 3);
+    assert!(doc.contains("about:srcdoc\",\"http://127.0.0.1:") && doc.contains("/ramki\",\"http://127.0.0.1:") && doc.ends_with("\"Ramki\"]]"), "{doc}");
+    assert_eq!(mail(&mut d, 4), "[\"null\",[\"null\",\"SecurityError\"]]");
+    assert_eq!(mail(&mut d, 5), "undefined", "sandbox bez allow-scripts nie uruchamia skryptów");
+    run(&mut d, "js log.length = 0; b.contentWindow.postMessage({ a: 1 }, '*'); a.contentWindow.postMessage({ a: 2 }, 'http://zly.pl')\nwait\nwait");
+    assert_eq!(run(&mut d, "js log.map((l) => l[2]).join()"), "echo 1");
+    // Usunięta ramka znika razem z oknem.
+    assert_eq!(run(&mut d, "js const el = a, w = a.contentWindow; el.remove(); [frames.length, w.closed, w.parent, el.contentWindow].join()"), "5,true,,");
+}
+
+#[test]
+fn ramka_dostaje_mysz_i_klawisze() {
+    let (mut d, base, _) = open("/ramki");
+    let top = d.browser.top();
+    run(&mut d, &format!("click 60 {}\ntype abc", top + 20.0));
+    assert_eq!(run(&mut d, "js a.contentDocument.getElementById('pole').value + a.contentWindow.klik + document.activeElement.id"), "abc60,20a");
+    assert_eq!(d.pixel((200.0, top + 150.0)), 0x0000FF);
+    // Kółko przewija ramkę, a nie stronę.
+    run(&mut d, &format!("wheel 200 200 {}", top + 100.0));
+    assert_eq!(run(&mut d, "js a.contentWindow.scrollY + ',' + scrollY"), "200,0");
+    // Odnośnik zmienia tylko ramkę, a wstecz cofa tylko ją.
+    let (mut d, _, _) = { let mut d = d; run(&mut d, &format!("open {base}/statyczna")); (d, (), ()) };
+    assert_eq!(d.pixel((100.0, top + 100.0)), 0xFF0000);
+    run(&mut d, &format!("wheel 300 100 {}", top + 100.0));
+    assert_eq!(d.pixel((200.0, top + 100.0)), 0x0000FF);
+    run(&mut d, &format!("click 70 {}\nwait", top + 60.0 + 25.0));
+    assert_eq!(d.pixel((100.0, top + 100.0)), 0x00FF00);
+    assert_eq!(url(&d), format!("{base}/statyczna"));
+    run(&mut d, "key Alt+Left\nwait");
+    assert_eq!(url(&d), format!("{base}/statyczna"));
+    assert_eq!(d.pixel((100.0, top + 100.0)), 0xFF0000);
+    run(&mut d, "key Alt+Right\nwait");
+    assert_eq!(d.pixel((100.0, top + 100.0)), 0x00FF00);
 }

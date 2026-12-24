@@ -76,6 +76,8 @@ pub enum Job {
 struct Task {
     page: u64,
     from: Url,
+    /// Strony, w których ta jest osadzona.
+    within: Arc<[Url]>,
     job: Job,
     cancel: Arc<Cancel>,
 }
@@ -228,7 +230,7 @@ impl Loader {
     }
 
     pub fn open(&self, page: u64, request: Request) {
-        self.push(page, &request.url.clone(), Job::Document(request));
+        self.push(page, &request.url.clone(), &Arc::default(), Job::Document(request));
     }
 
     /// Porzuca prace strony: czekające znikają, a trwające pobrania się przerywają. Ich wyniki już nie przyjdą.
@@ -250,11 +252,11 @@ impl Loader {
         &self.shared.client
     }
 
-    /// `from` to adres strony, która zamawia.
-    pub(crate) fn push(&self, page: u64, from: &Url, job: Job) {
+    /// `from` to adres strony, która zamawia, a `within` stron, w których jest osadzona.
+    pub(crate) fn push(&self, page: u64, from: &Url, within: &Arc<[Url]>, job: Job) {
         let mut q = self.shared.queue.lock().unwrap();
         let cancel = q.pages.entry(page).or_default().clone();
-        q.put(Task { page, from: from.clone(), job, cancel });
+        q.put(Task { page, from: from.clone(), within: within.clone(), job, cancel });
         self.shared.staff(&mut q);
     }
 
@@ -327,19 +329,20 @@ impl Shared {
         }
     }
 
-    fn run(&self, Task { from, job, cancel, .. }: Task) -> Done {
+    fn run(&self, Task { from, within, job, cancel, .. }: Task) -> Done {
+        let part = |url: Url| Request { within: within.clone(), ..Request::part(url, &from) };
         let send = |r: Request| self.client.send(r, &cancel).ok().filter(|r| r.status < 400);
         match job {
             Job::Document(request) => Done::Document(self.client.send(request, &cancel).map_err(|e| e.to_string())),
             Job::Sheet { slot, url } => {
-                let r = send(Request::part(url.clone(), &from));
+                let r = send(part(url.clone()));
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
             Job::Fetch { id, request, .. } => Done::Fetch { id, reply: self.client.send(request, &cancel).map_err(|e| e.to_string()) },
-            Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..Request::part(url, &from) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
+            Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url) => {
-                let r = send(Request { late: true, ..Request::part(url.clone(), &from) });
+                let r = send(Request { late: true, ..part(url.clone()) });
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string() }
             }
             Job::Decode(photo, level) => {
@@ -406,7 +409,7 @@ mod tests {
 
     fn task(page: u64, url: &str) -> Task {
         let url = Url::parse(url).unwrap();
-        Task { page, from: url.clone(), job: Job::Image(url), cancel: Arc::default() }
+        Task { page, from: url.clone(), within: Arc::default(), job: Job::Image(url), cancel: Arc::default() }
     }
 
     #[test]
@@ -431,7 +434,7 @@ mod tests {
         assert_eq!(q.pick(many).and_then(|p| q.take(p)).unwrap().from.host, "trzeci.pl");
         // Style nie czekają na obrazy, a po zamknięciu strony nic po niej nie zostaje.
         let url = Url::parse("https://stary.pl/a.css").unwrap();
-        q.put(Task { page: 1, from: url.clone(), job: Job::Sheet { slot: 0, url }, cancel: Arc::default() });
+        q.put(Task { page: 1, from: url.clone(), within: Arc::default(), job: Job::Sheet { slot: 0, url }, cancel: Arc::default() });
         assert!(matches!(q.pick(many), Some(Pick::Urgent)));
         q.forget(1);
         assert!(q.pick(many).is_none() && q.urgent.is_empty() && q.hosts.iter().all(|h| h.jobs.is_empty()));
@@ -465,8 +468,8 @@ mod tests {
         let (slow, fast) = (serve(Duration::from_secs(60)), serve(Duration::from_millis(5)));
         let loader = Loader::new(|| {});
         let start = Instant::now();
-        (0..100).for_each(|i| loader.push(1, &slow, Job::Image(slow.join(&format!("/{i}")).unwrap())));
-        (0..60).for_each(|i| loader.push(2, &fast, Job::Image(fast.join(&format!("/{i}")).unwrap())));
+        (0..100).for_each(|i| loader.push(1, &slow, &Arc::default(), Job::Image(slow.join(&format!("/{i}")).unwrap())));
+        (0..60).for_each(|i| loader.push(2, &fast, &Arc::default(), Job::Image(fast.join(&format!("/{i}")).unwrap())));
         for _ in 0..60 {
             let e = loader.events.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(e.page == 2 && matches!(e.done, Done::Image { image: Some(_), .. }));

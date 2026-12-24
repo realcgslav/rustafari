@@ -53,11 +53,13 @@ pub struct Request {
     pub reload: bool,
     /// Może poczekać, aż dotrą style i fonty. Tak zamawiamy obrazy.
     pub late: bool,
+    /// Strony, w których ramkach leży ta, która zamawia, od najwyższej. Z obcych witryn odbierają jej ciasteczka.
+    pub within: Arc<[Url]>,
 }
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: vec![], from: None, navigation: true, cors: false, reload: false, late: false }
+        Request { url, method: "GET".into(), headers: vec![], body: vec![], from: None, navigation: true, cors: false, reload: false, late: false, within: Arc::default() }
     }
 }
 
@@ -91,6 +93,9 @@ impl Request {
 
     /// Czy wolno wysłać i przyjąć ciasteczka. Ciasteczka stron trzecich są zablokowane.
     fn access(&self) -> Option<Access> {
+        if self.within.iter().any(|w| site(w) != site(&self.url)) {
+            return None;
+        }
         match &self.from {
             Some(f) if site(f) != site(&self.url) => match self.navigation {
                 false => None,
@@ -186,6 +191,11 @@ impl Drop for Client {
     }
 }
 
+/// Pochodzenie w nagłówku `Origin`. Plik z dysku i strona w piaskownicy nie mają własnego.
+fn sender(from: &Url) -> String {
+    if from.is_http() { from.origin() } else { "null".into() }
+}
+
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
@@ -232,7 +242,7 @@ impl Client {
             };
             if req.cors && req.url.is_http() && req.crosses() {
                 let allowed = r.header("access-control-allow-origin").map(str::trim);
-                if allowed != Some("*") && allowed != req.from.as_ref().map(Url::origin).as_deref() {
+                if allowed != Some("*") && allowed != req.from.as_ref().map(sender).as_deref() {
                     return Err(bad("serwer nie zgadza się na użycie przez tę stronę"));
                 }
             }
@@ -283,6 +293,8 @@ impl Client {
             if !req.reads() || req.cors && req.crosses() {
                 add("Origin", f.origin());
             }
+        } else if req.from.is_some() && (!req.reads() || req.cors) {
+            add("Origin", "null".into());
         }
         if let Some(access) = req.access()
             && let Some(c) = self.cookies.lock().unwrap().read(&req.url, access, false, date::now())
@@ -297,7 +309,7 @@ impl Client {
         let mut headers = self.headers(req);
         let now = date::now();
         // Pamięć podręczna jest osobna dla każdej strony. Wspólna zdradzałaby, co otwierano gdzie indziej.
-        let page = req.from.as_ref().filter(|_| !req.navigation).unwrap_or(&req.url);
+        let page = req.within.first().or(req.from.as_ref().filter(|_| !req.navigation)).unwrap_or(&req.url);
         let key = format!("{} {}", site(page).1, Url { fragment: None, ..req.url.clone() });
         let own = |h: &(String, String)| h.0.eq_ignore_ascii_case("range") || h.0.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("if-"));
         let cached = req.method == "GET" && !req.headers.iter().any(own);

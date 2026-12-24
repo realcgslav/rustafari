@@ -288,6 +288,12 @@ impl Vm {
             Err(e) => Err(self.error(ErrKind::Syntax, &e)),
         }
     }
+    /// Wyrażenie o tym samym źródle, zerowym `lastIndex` i prototypie bieżącego realmu.
+    pub(crate) fn regexp_copy(&mut self, source: StrId, flags: u16) -> JsResult<ObjId> {
+        let prog = self.compile_regexp(source, flags)?;
+        let proto = self.intr(I::RegExpProto);
+        Ok(self.new_regexp(proto, source, flags, prog, true))
+    }
     fn new_regexp(&mut self, proto: ObjId, source: StrId, flags: u16, prog: Rc<Program>, plain: bool) -> ObjId {
         let realm = self.realm as u16;
         let d = Kind::RegExp(Box::new(RegExpData { source, flags, prog, plain, realm }));

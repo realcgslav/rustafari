@@ -1,5 +1,6 @@
 //! Jedna otwarta strona.
 
+mod frames;
 mod live;
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
 use rf_css::{Cascade, Container, Containers, Sheet, State, style::Content};
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
-use rf_net::Url;
+use rf_net::{Response, Url};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
 use rf_text::{Display, Fonts};
 use std::{
@@ -124,20 +125,23 @@ pub struct Page {
     pub ratio: f32,
     /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
     live: Option<Box<live::Live>>,
+    /// Miejsce strony w drzewie ramek. Nie ma go strona bez skryptów i bez ramek.
+    frames: Option<Box<frames::Frames>>,
 }
 
-impl Page {
-    /// Strona z gotowego HTML, np. interfejs przeglądarki.
-    pub fn from_html(url: Url, html: &str) -> Page {
-        Page::new(url, rf_html::parse(html), 0).with_styles(None)
-    }
+/// Dokument z sieci gotowy do pokazania.
+struct Read {
+    url: Url,
+    html: String,
+    /// Czy treść pochodzi z serwera, a nie z komunikatu o błędzie.
+    trusted: bool,
+    modified: Option<String>,
+}
 
-    /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
-    pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
-        let Done::Document(r) = e.done else { return None };
+impl Read {
+    fn from(r: Result<Response, String>, wanted: &Url) -> Read {
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
-        let trusted = r.is_ok();
-        let (url, html) = match r {
+        match r {
             Ok(r) => {
                 let kind = r.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
                 let html = if kind.starts_with("image/") {
@@ -147,33 +151,48 @@ impl Page {
                 } else {
                     format!("<!doctype html><pre style='white-space:pre-wrap'>{}", escape(&decode(&r, false)))
                 };
-                (r.url, html)
+                Read { url: r.url, html, trusted: true, modified }
             }
-            Err(err) => (
-                wanted.clone(),
-                format!(
-                    "<!doctype html><title>Nie można otworzyć strony</title><body style='font:16px/1.5 system-ui;max-width:560px;margin:15vh auto;color:#333'><h1 style='font-size:24px'>Nie można otworzyć strony</h1><p>{}<p style='color:#777'>{}",
-                    escape(&wanted.to_string()),
-                    escape(&err)
-                ),
-            ),
-        };
+            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, modified },
+        }
+    }
+}
+
+impl Page {
+    /// Strona z gotowego HTML, np. interfejs przeglądarki.
+    pub fn from_html(url: Url, html: &str) -> Page {
+        let mut page = Page::new(url, rf_html::parse(html), 0);
+        page.read_head();
+        page.collect(None);
+        page
+    }
+
+    /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
+    pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
+        let Done::Document(r) = e.done else { return None };
+        let Read { url, html, trusted, modified } = Read::from(r, wanted);
         if trusted && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
-            page.start(&html, modified, loader);
+            page.rooted(loader);
+            page.start(&html, live::Live::new(loader, String::new(), modified));
             return Some(page);
         }
-        Some(Page::new(url, rf_html::parse(&html), e.page).with_styles(Some(loader)))
+        let mut page = Page::new(url, rf_html::parse(&html), e.page);
+        page.settle_in(loader);
+        Some(page)
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, live: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, live: None, frames: None }
     }
 
-    fn with_styles(mut self, loader: Option<&Loader>) -> Page {
-        self.read_head();
-        self.collect(loader);
-        self
+    /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
+    fn empty() -> Page {
+        Page::new(Url { scheme: "about".into(), host: String::new(), port: None, path: String::new(), fragment: None }, Document::default(), u64::MAX)
+    }
+
+    fn hollow(&self) -> bool {
+        self.id == u64::MAX
     }
 
     /// Czyta z dokumentu tytuł, adres bazowy i przekierowanie.
@@ -181,7 +200,7 @@ impl Page {
         let doc = &self.doc;
         let find = |tag: &str| doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, tag));
         self.title = find("title").map(|t| doc.text_content(t).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        self.base = find("base").and_then(|b| doc.attr(b, "href")).and_then(|h| self.url.join(h)).filter(Url::is_http);
+        self.base = find("base").and_then(|b| doc.attr(b, "href")).and_then(|h| self.fallback().join(h)).filter(Url::is_http);
         self.refresh = doc
             .descendants(NodeId::ROOT)
             .filter(|&n| doc.is_html(n, "meta") && doc.attr(n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
@@ -259,7 +278,7 @@ impl Page {
 
     fn request(&mut self, slot: u32, url: Url, loader: &Loader) {
         self.waiting += 1;
-        loader.push(self.id, &self.url, Job::Sheet { slot, url });
+        self.push(loader, Job::Sheet { slot, url });
     }
 
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
@@ -286,13 +305,17 @@ impl Page {
         self.dirty = true;
     }
 
+    fn push(&self, loader: &Loader, job: Job) {
+        loader.push(self.id, &self.sender(), &self.within(), job);
+    }
+
     pub(crate) fn base(&self) -> &Url {
-        self.base.as_ref().unwrap_or(&self.url)
+        self.base.as_ref().unwrap_or_else(|| self.fallback())
     }
 
     /// Strona z sieci nie może czytać plików z dysku.
     fn allowed(&self, u: &Url) -> bool {
-        u.is_http() || u.scheme == "data" || u.scheme == "file" && self.url.scheme == "file"
+        u.is_http() || u.scheme == "data" || u.scheme == "file" && self.site().scheme == "file"
     }
 
     fn resolve(&self, href: &str) -> Option<Url> {
@@ -324,7 +347,7 @@ impl Page {
                 self.accept(e, loader);
                 heard = Instant::now();
             }
-            let mut wait = self.work(viewport, fonts, loader);
+            let mut wait = self.work(viewport, fonts);
             if self.wants_frame() && !self.scripts_loading() {
                 self.frame();
                 wait = Some(wait.unwrap_or(FRAME).min(FRAME));
@@ -383,7 +406,7 @@ impl Page {
     /// Przyjmuje wynik z tła. Zwraca, czy strona się zmieniła.
     pub fn accept(&mut self, e: Event, loader: &Loader) -> bool {
         if e.page != self.id {
-            return false;
+            return self.pass(e, loader);
         }
         if let Done::Fetch { id, reply } = e.done {
             self.deliver(id, reply);
@@ -448,7 +471,7 @@ impl Page {
     }
 
     pub fn loading(&self) -> bool {
-        self.waiting > 0 || self.scripts_loading()
+        self.waiting > 0 || self.scripts_loading() || !self.kids_done()
     }
 
     /// Numer nawigacji, z której powstała strona.
@@ -497,13 +520,25 @@ impl Page {
         }
     }
 
-    /// Czy przed malowaniem trzeba coś przeliczyć.
+    /// Czy przed malowaniem trzeba coś przeliczyć, tu albo w widocznej ramce.
     pub fn outdated(&self) -> bool {
+        self.behind() || self.any_kid(Page::behind)
+    }
+
+    /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
+    fn behind(&self) -> bool {
         self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets)
     }
 
-    /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
+    /// Przelicza stronę i ramki, które widać.
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
+        self.resize(viewport);
+        self.relayout(viewport, fonts, loader);
+        self.tend(fonts, loader);
+    }
+
+    /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
+    fn relayout(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         if viewport != self.size {
             // Zmiana szerokości okna też nie może zgubić miejsca, w którym się czyta.
             if viewport.0 != self.size.0 && self.view.is_some() {
@@ -512,8 +547,8 @@ impl Page {
             (self.size, self.cascade, self.dirty) = (viewport, None, true);
         }
         self.prepare();
-        let marks = self.reveal.is_some() || self.outdated();
-        if self.outdated() {
+        let marks = self.reveal.is_some() || self.behind();
+        if self.behind() {
             self.recompute(viewport, fonts, loader);
         }
         if marks {
@@ -525,6 +560,7 @@ impl Page {
             self.settle();
             self.remark();
             self.updated();
+            self.place_kids();
         }
     }
 
@@ -581,6 +617,9 @@ impl Page {
             }
             if doc.ns(n) == Some(Ns::Svg) {
                 return Some(rf_svg::natural(doc, n));
+            }
+            if self.frame_key(n).is_some() {
+                return Some(Natural::default());
             }
             note(n, 0.0);
             let choice = source(n);
@@ -658,7 +697,8 @@ impl Page {
                     return image(u);
                 }
                 let n = tree.boxes[id].node?;
-                drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(|| of_node(n))
+                let frame = || self.frame_key(n).map(Picture::Frame);
+                drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| of_node(n))
             };
             let mut list = rf_render::build(&tree, &own, &image, &replaced);
             for i in 0..list.clips.len() {
@@ -682,7 +722,7 @@ impl Page {
             {
                 self.images.insert(key, None);
                 self.waiting += 1;
-                l.push(self.id, &self.url, Job::Image(u));
+                self.push(l, Job::Image(u));
             }
         }
         if let Some(l) = loader {
@@ -707,7 +747,7 @@ impl Page {
             match Url::parse(&key).filter(|u| self.allowed(u)) {
                 Some(u) => {
                     self.waiting += 1;
-                    loader.push(self.id, &self.url, Job::Font(u, key.to_string()));
+                    self.push(loader, Job::Font(u, key.to_string()));
                 }
                 None => {
                     fonts.loaded(&key, None);
@@ -723,6 +763,7 @@ impl Page {
         self.drawings = HashMap::new();
         self.photos().for_each(|p| p.trim(None));
         self.marks = Vec::new();
+        self.sleep_kids();
     }
 
     /// Ile bajtów zajmują rozkodowane obrazy.
@@ -786,15 +827,16 @@ impl Page {
 
     /// Rysuje okno strony. Obrazy z okolicy okna dekoduje na zapas `loader`, a bez niego strona powstaje od razu cała.
     pub fn paint(&mut self, scale: f32, fonts: &Fonts, glyphs: &mut Glyphs, frame: &mut Frame, loader: Option<&Loader>) {
-        let Some((tree, list)) = &self.view else {
+        if self.view.is_none() {
             frame.px.clear();
             return frame.px.resize(frame.w * frame.h, 0xFFFF_FFFF);
-        };
+        }
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         // W trakcie wczytywania obrazy pojawiają się, gdy są gotowe. Potem klatka ma być zawsze pełna.
         let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
-        let seen = rf_render::render(list, tree, fonts, glyphs, View { scroll: self.scroll, scale, marks: &self.marks, caret, whole }, frame);
-        self.decode(&seen, loader);
+        let seen = self.draw(View { scroll: self.scroll, scale, marks: &self.marks, caret, whole, inner: None }, fonts, glyphs, frame);
+        self.decode(&seen, 0, loader);
+        self.decode_kids(&seen, loader);
         for r in self.bars().into_iter().flatten() {
             let px = |v: f32, max: usize| ((v * scale).round().max(0.0) as usize).min(max);
             for y in px(r.y0, frame.h)..px(r.y1, frame.h) {
@@ -807,18 +849,19 @@ impl Page {
     }
 
     /// Zamawia piksele obrazów w oknie i tuż obok, a porzuca te daleko od niego.
-    fn decode(&mut self, seen: &[Seen], loader: Option<&Loader>) {
+    fn decode(&mut self, seen: &[Seen], key: u64, loader: Option<&Loader>) {
         let mut levels: HashMap<*const Photo, u32> = HashMap::new();
-        for s in seen {
+        let seen = || seen.iter().filter(|s| s.frame == key);
+        for s in seen() {
             levels.entry(Arc::as_ptr(&s.photo)).and_modify(|l| *l = s.level.min(*l)).or_insert(s.level);
         }
         self.photos().for_each(|p| p.trim(levels.get(&Arc::as_ptr(p)).copied()));
         let Some(loader) = loader else { return };
-        for s in seen.iter().filter(|s| s.zone < 2 && s.photo.find(s.level).is_none()) {
-            let shown = self.decoding.entry(Arc::as_ptr(&s.photo)).or_insert_with(|| {
-                loader.push(self.id, &self.url, Job::Decode(s.photo.clone(), s.level));
-                false
-            });
+        for s in seen().filter(|s| s.zone < 2 && s.photo.find(s.level).is_none()) {
+            if !self.decoding.contains_key(&Arc::as_ptr(&s.photo)) {
+                self.push(loader, Job::Decode(s.photo.clone(), s.level));
+            }
+            let shown = self.decoding.entry(Arc::as_ptr(&s.photo)).or_insert(false);
             if s.zone == 0 && !std::mem::replace(shown, true) {
                 self.waiting += 1;
             }

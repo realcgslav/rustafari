@@ -176,7 +176,7 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
 
 /// Czy adres należy do innego serwera niż strona.
 fn is_cross(w: &World, u: &Url) -> bool {
-    u.scheme != "data" && u.origin() != w.host.borrow().url().origin()
+    u.scheme != "data" && *u.origin() != *w.host.borrow().origin()
 }
 
 /// `$.abort(id)`.

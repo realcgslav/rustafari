@@ -13,6 +13,7 @@ mod url;
 
 pub use cancel::Cancel;
 pub use http::{Client, Request, Response, agent, percent_decode};
+pub use site::site;
 pub use url::Url;
 
 /// Losowe bajty z systemu, dobre do kluczy.

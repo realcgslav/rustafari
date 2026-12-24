@@ -19,6 +19,10 @@ impl Vm {
         let g = r.global;
         self.heap.objs[g.0].flags |= Obj::GLOBAL;
     }
+    /// Czy obiekt jest zwykłym `ArrayBuffer`, który można przenieść.
+    pub fn is_buffer(&self, o: ObjId) -> bool {
+        matches!(&self.heap.objs[o.0].kind, Kind::Buffer(b) if !b.shared && !b.detached)
+    }
     /// Dane z [`Vm::set_host`]. Zły typ to błąd gospodarza, a nie strony.
     pub fn host<T: 'static>(&self) -> Rc<T> {
         self.realms[self.realm].data.clone().and_then(|d| d.downcast().ok()).expect("brak danych gospodarza")

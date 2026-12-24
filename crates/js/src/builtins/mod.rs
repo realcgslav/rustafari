@@ -1,6 +1,7 @@
 //! Obiekty wbudowane i budowa realmu.
 
 pub(crate) mod array;
+pub(crate) mod clone;
 pub(crate) mod collections;
 pub(crate) mod date;
 mod dispose;

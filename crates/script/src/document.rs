@@ -1,11 +1,11 @@
 //! `Document`, `DOMImplementation` i wspólna część dokumentu i cienia.
 
 use crate::{
-    chunks, element, events,
+    chunks, element, events, frames,
     iface::{self, Attr, Method},
     lists::{self, Query},
     mutate, node, scripts,
-    world::{R, World, arg_node, arg_opt, arg_text, as_node, dom_err, part, this_node, world, wrap, wrap_as, wrap_opt},
+    world::{R, World, arg_node, arg_opt, arg_taken, arg_text, as_node, dom_err, part, this_node, world, wrap, wrap_as, wrap_opt},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns, Quirks};
 use rf_html::Parser;
@@ -401,7 +401,16 @@ pub(crate) fn get_selection(vm: &mut Vm, _: Args) -> R {
 
 fn import_node(vm: &mut Vm, a: Args) -> R {
     let doc = this_node(vm, &a)?;
-    let n = arg_node(vm, &a, 0, "importNode' on 'Document")?;
+    let v = a.at(vm, 0);
+    if as_node(vm, v).is_none() && frames::is_node(vm, v) {
+        // Kopia powstaje na stronie węzła, a dopiero ona przechodzi tutaj.
+        let c = frames::at_node(vm, v, |vm| import_node_here(vm, &a, NodeId::ROOT))?;
+        return Ok(frames::take_in(vm, c)?.map_or(Value::NULL, |n| wrap(vm, n)));
+    }
+    import_node_here(vm, &a, doc)
+}
+fn import_node_here(vm: &mut Vm, a: &Args, doc: NodeId) -> R {
+    let n = arg_node(vm, a, 0, "importNode' on 'Document")?;
     let w = world(vm);
     if w.doc(|d| d.data(n) == NodeData::Document || d.host(n).is_some()) {
         return Err(dom_err(vm, "NotSupportedError", "The node provided is a document or a shadow root, which may not be imported."));
@@ -413,7 +422,7 @@ fn import_node(vm: &mut Vm, a: Args) -> R {
 }
 fn adopt_node(vm: &mut Vm, a: Args) -> R {
     let doc = this_node(vm, &a)?;
-    let n = arg_node(vm, &a, 0, "adoptNode' on 'Document")?;
+    let n = arg_taken(vm, &a, 0, "adoptNode' on 'Document")?;
     let w = world(vm);
     if w.doc(|d| d.data(n) == NodeData::Document) {
         return Err(dom_err(vm, "NotSupportedError", "The node provided is of type '#document', which may not be adopted."));

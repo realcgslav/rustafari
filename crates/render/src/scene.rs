@@ -22,6 +22,8 @@ pub struct Pixels {
 pub enum Picture {
     Photo(Arc<Photo>),
     Scene(Rc<Scene>),
+    /// Strona osadzona w ramce o tym numerze.
+    Frame(u64),
 }
 
 impl Picture {
@@ -29,6 +31,7 @@ impl Picture {
         match self {
             Picture::Photo(p) => Natural::fixed(p.w as f32, p.h as f32),
             Picture::Scene(s) => s.natural,
+            Picture::Frame(_) => Natural::default(),
         }
     }
 }

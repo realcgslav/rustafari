@@ -240,8 +240,18 @@ pub(crate) fn finish_quietly(w: &World) {
         w.scripts.borrow_mut().parser = None;
         w.changed(Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT });
         w.changed(Change::Sheets);
+        let hosts: Vec<NodeId> = w.doc(|d| d.all_descendants(NodeId::ROOT).filter(|&n| crate::is_host(d, n)).collect());
+        hosts.into_iter().filter(|&n| w.host.borrow().child(n).is_none()).for_each(|n| _ = w.host.borrow_mut().embed(n, None));
     }
     w.ready.set("complete");
+}
+
+/// Strona wczytała się, zanim ktokolwiek zapytał o jej okno: skryptów nie miała, a zdarzenia końca może mieć jeszcze przed sobą.
+pub(crate) fn adopt_loaded(w: &World) {
+    let settled = w.host.borrow_mut().settled();
+    w.framed.set(true);
+    w.scripts.borrow_mut().content_loaded = true;
+    w.ready.set(if settled { "complete" } else { "interactive" });
 }
 
 // --- document.write ---
@@ -350,7 +360,7 @@ fn has_handler(b: &[u8]) -> bool {
 /// Skrypt trafił do dokumentu albo dostał treść. Uruchamia go lub ustawia w kolejce.
 pub(crate) fn prepare(vm: &mut Vm, n: NodeId) -> R<()> {
     let w = world(vm);
-    if w.scripts.borrow().started.contains(&n) {
+    if w.scripts.borrow().started.contains(&n) || !w.host.borrow().scripting() {
         return Ok(());
     }
     let parsed = w.scripts.borrow().parsed.contains(&n);

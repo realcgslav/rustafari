@@ -1,7 +1,7 @@
 //! Obiekt `window`. Właściwości powstają dopiero, gdy skrypt o nie zapyta, więc strona płaci tylko za to, czego używa.
 
 use crate::{
-    chunks, document, element, events, iface, net, nothing, storage, style, timers, url,
+    chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url,
     host::Travel,
     iface::{Attr, Method},
     mutate, serialize,
@@ -28,13 +28,19 @@ impl HostClass for Names {
         false
     }
     fn get(&self, vm: &mut Vm, _: ObjId, key: PropKey) -> R<Option<Value>> {
-        if vm.is_symbol(key) || key.as_index().is_some() {
+        if vm.is_symbol(key) {
             return Ok(None);
+        }
+        if key.as_index().is_some() {
+            return Ok(frames::nested(vm, key));
         }
         let name = vm.key_text(key);
         if make(vm, key, &name)? {
             let g = vm.global();
             return vm.get(g, key).map(Some);
+        }
+        if let Some(f) = frames::nested(vm, key) {
+            return Ok(Some(f));
         }
         let n = document::window_named(&world(vm), &name);
         Ok(n.map(|n| wrap(vm, n)))
@@ -135,16 +141,15 @@ fn null(_: &mut Vm, _: Args) -> R {
 fn secure(vm: &mut Vm, _: Args) -> R {
     let w = world(vm);
     let h = w.host.borrow();
-    let u = h.url();
+    let u = h.site();
     Ok((u.scheme == "https" || u.scheme == "file" || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")).into())
 }
 fn origin(vm: &mut Vm, _: Args) -> R {
     let s = {
         let w = world(vm);
-        let h = w.host.borrow();
-        if h.url().is_http() { h.url().origin() } else { "null".into() }
+        w.host.borrow().origin()
     };
-    Ok(vm.string(s))
+    Ok(vm.string(frames::shown(&s)))
 }
 fn local_storage(vm: &mut Vm, _: Args) -> R {
     let g = vm.global().into();
@@ -167,11 +172,15 @@ fn text(vm: &mut Vm, name: &str, set: Option<Value>) -> R {
     Ok(old)
 }
 fn name(vm: &mut Vm, _: Args) -> R {
+    if let Some(s) = frames::name(vm) {
+        return Ok(vm.string(s));
+    }
     text(vm, "name", None)
 }
 fn set_name(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
-    text(vm, "name", Some(v)).map(|_| Value::UNDEFINED)
+    let s = vm.to_text(v)?;
+    if frames::rename(vm, &s) { Ok(Value::UNDEFINED) } else { text(vm, "name", Some(v)).map(|_| Value::UNDEFINED) }
 }
 fn status(vm: &mut Vm, _: Args) -> R {
     text(vm, "status", None)
@@ -183,18 +192,12 @@ fn set_status(vm: &mut Vm, a: Args) -> R {
 fn location(vm: &mut Vm, _: Args) -> R {
     chunks::export(vm, "location")
 }
-fn set_location(vm: &mut Vm, a: Args) -> R {
-    let l = chunks::export(vm, "location")?.as_obj().unwrap();
-    let k = vm.key("href");
-    vm.set(l, k, a.at(vm, 0))?;
-    Ok(Value::UNDEFINED)
-}
 
 const ATTRS: &[Attr] = &[
-    ("window", window, None), ("self", window, None), ("frames", window, None), ("top", window, None), ("parent", window, None), ("document", the_document, None), ("location", location, Some(set_location)),
+    ("window", window, None), ("self", window, None), ("frames", window, None), ("top", frames::top, None), ("parent", frames::parent, None), ("document", the_document, None), ("location", location, Some(frames::set_location)),
     ("event", event, None), ("innerWidth", width, None), ("innerHeight", height, None), ("outerWidth", width, None), ("outerHeight", height, None), ("scrollX", scroll_x, None), ("scrollY", scroll_y, None),
     ("pageXOffset", scroll_x, None), ("pageYOffset", scroll_y, None), ("screenX", zero, None), ("screenY", zero, None), ("screenLeft", zero, None), ("screenTop", zero, None), ("devicePixelRatio", ratio, None),
-    ("length", zero, None), ("closed", no, None), ("opener", null, None), ("frameElement", null, None), ("isSecureContext", secure, None), ("crossOriginIsolated", no, None), ("origin", origin, None),
+    ("length", frames::length, None), ("closed", frames::closed, None), ("opener", null, None), ("frameElement", frames::frame_element, None), ("isSecureContext", secure, None), ("crossOriginIsolated", no, None), ("origin", origin, None),
     ("localStorage", local_storage, None), ("sessionStorage", session_storage, None), ("name", name, Some(set_name)), ("status", status, Some(set_status)),
 ];
 
@@ -241,11 +244,14 @@ fn open(vm: &mut Vm, a: Args) -> R {
     let target = if target.is_undefined() { String::new() } else { vm.to_text(target)? };
     let w = world(vm);
     let u = w.host.borrow().base().join(&s).filter(|_| !s.is_empty());
-    if let Some(u) = u.filter(|u| u.is_http()) {
-        if matches!(&*target, "_self" | "_top" | "_parent") {
-            w.host.borrow_mut().travel(Travel::Go { url: u, replace: false });
-            return Ok(vm.global().into());
+    let mine = w.host.borrow().frame();
+    if let Some(f) = mine.filter(|_| !target.is_empty() && target != "_blank").and_then(|f| crate::find_frame(f, &target)) {
+        if let Some(u) = u {
+            f.go(u, false, &w.host);
         }
+        return Ok(frames::window_of(vm, &f));
+    }
+    if let Some(u) = u.filter(|u| u.is_http()) {
         if w.gesture.get() {
             w.host.borrow_mut().travel(Travel::Open(u));
         }
@@ -260,8 +266,8 @@ const METHODS: &[Method] = &[
     ("setTimeout", 1, timers::set_timeout), ("setInterval", 1, timers::set_interval), ("clearTimeout", 0, timers::clear), ("clearInterval", 0, timers::clear), ("requestAnimationFrame", 1, timers::request_frame),
     ("cancelAnimationFrame", 1, timers::cancel_frame), ("webkitRequestAnimationFrame", 1, timers::request_frame), ("webkitCancelAnimationFrame", 1, timers::cancel_frame), ("queueMicrotask", 1, microtask),
     ("getComputedStyle", 1, style::get_computed), ("scroll", 0, scroll_to), ("scrollTo", 0, scroll_to), ("scrollBy", 0, scroll_by), ("alert", 0, alert), ("confirm", 0, confirm), ("prompt", 0, prompt), ("open", 0, open),
-    ("close", 0, stop), ("stop", 0, stop), ("focus", 0, stop), ("blur", 0, stop), ("print", 0, stop), ("moveTo", 0, stop), ("moveBy", 0, stop), ("resizeTo", 0, stop), ("resizeBy", 0, stop),
-    ("getSelection", 0, document::get_selection), ("atob", 1, atob), ("btoa", 1, btoa), ("captureEvents", 0, nothing), ("releaseEvents", 0, nothing),
+    ("close", 0, stop), ("stop", 0, stop), ("focus", 0, frames::focus), ("blur", 0, stop), ("print", 0, stop), ("moveTo", 0, stop), ("moveBy", 0, stop), ("resizeTo", 0, stop), ("resizeBy", 0, stop),
+    ("postMessage", 1, frames::post_message), ("structuredClone", 1, frames::structured_clone), ("getSelection", 0, document::get_selection), ("atob", 1, atob), ("btoa", 1, btoa), ("captureEvents", 0, nothing), ("releaseEvents", 0, nothing),
 ];
 
 fn atob(vm: &mut Vm, a: Args) -> R {
@@ -427,7 +433,8 @@ fn encoding(vm: &mut Vm, a: Args) -> R {
     Ok(crate::world::opt_text(vm, e))
 }
 fn is_node(vm: &mut Vm, a: Args) -> R {
-    Ok(as_node(vm, a.at(vm, 0)).is_some().into())
+    let v = a.at(vm, 0);
+    Ok(frames::is_node(vm, v).into())
 }
 /// Prostokąt obrysu elementu w oknie albo `null`, gdy nie ma go na ekranie.
 fn rect(vm: &mut Vm, a: Args) -> R {
@@ -513,5 +520,6 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
-    ("live", 0, live), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
+    ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),
+    ("clone", 0, frames::structured_clone), ("live", 0, live), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
 ];

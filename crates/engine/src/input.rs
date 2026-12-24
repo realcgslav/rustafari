@@ -58,13 +58,6 @@ pub enum Act {
     Note(&'static str),
 }
 
-impl Act {
-    /// Przejście, które zostawia wpis w historii.
-    pub(crate) fn go(request: Request, tab: bool) -> Act {
-        Act::Go { request, tab, replace: false }
-    }
-}
-
 /// Pozycja rozwijanej listy.
 pub struct Item {
     pub node: NodeId,
@@ -116,7 +109,7 @@ fn axis(p: (f32, f32), i: usize) -> f32 {
 impl Page {
     // --- Wskaźnik ---
 
-    fn hit(&self, at: (f32, f32)) -> Option<Hit> {
+    pub(crate) fn hit(&self, at: (f32, f32)) -> Option<Hit> {
         let (tree, list) = self.view.as_ref()?;
         list.hit(tree, at, self.scroll)
     }
@@ -162,6 +155,9 @@ impl Page {
 
     /// Ruch myszy. Zwraca, czy trzeba odświeżyć obraz.
     pub fn moved(&mut self, at: Option<(f32, f32)>) -> bool {
+        if let Some(changed) = self.move_kids(at) {
+            return changed;
+        }
         let new = std::mem::replace(&mut self.mouse, at) != at;
         if let (Some(drag), Some(at)) = (self.drag, at) {
             let old = self.state.hover;
@@ -175,6 +171,13 @@ impl Page {
         self.set_hover(at.and_then(|p| self.node_at(p)));
         self.tell_move(old, new);
         self.outdated()
+    }
+
+    /// Mysz jest nad ramką w elemencie `n`. Jej ruchy nie dochodzą do strony.
+    pub(crate) fn hover_kid(&mut self, n: NodeId) {
+        let old = self.state.hover;
+        self.set_hover(Some(n));
+        self.tell_move(old, false);
     }
 
     /// Sprawdza jeszcze raz, co leży pod nieruchomą myszą.
@@ -226,6 +229,9 @@ impl Page {
     /// Wciśnięcie lewego przycisku. `clicks` to liczba szybkich kliknięć w tym samym miejscu.
     pub fn press(&mut self, at: (f32, f32), clicks: u8, mods: Mods) -> Option<Act> {
         self.glide = None;
+        if let Some(act) = self.press_kid(at, |p, at| p.press(at, clicks, mods)) {
+            return act;
+        }
         if let Some(bar) = self.bar_at(at) {
             let (start, long) = if bar.axis == 0 { (bar.thumb.x0, bar.thumb.w()) } else { (bar.thumb.y0, bar.thumb.h()) };
             let grab = axis(at, bar.axis) - start;
@@ -280,6 +286,9 @@ impl Page {
 
     /// Puszczenie lewego lub środkowego przycisku. Kliknięcie liczy się, gdy wciśnięto go nad tym samym elementem.
     pub fn release(&mut self, at: (f32, f32), mods: Mods, middle: bool) -> (Option<NodeId>, Option<Act>) {
+        if let Some(act) = self.release_kid(at, mods, middle) {
+            return (None, act);
+        }
         let up = self.node_at(at);
         self.tell_release(up, at, mods, middle);
         let pressed = self.state.active.filter(|&n| self.doc.is_connected(n));
@@ -298,6 +307,9 @@ impl Page {
 
     /// Wciśnięcie środkowego przycisku nie przenosi fokusu ani nie zaznacza tekstu.
     pub fn press_middle(&mut self, at: (f32, f32)) {
+        if self.press_kid(at, |p, at| p.press_middle(at)).is_some() {
+            return;
+        }
         self.set_active(self.node_at(at));
         self.tell_press(self.state.active, at, 1, Mods::default(), true);
     }
@@ -307,8 +319,8 @@ impl Page {
         for n in [n].into_iter().chain(self.doc.flat_ancestors(n)).collect::<Vec<_>>() {
             if self.anchor_of(n) == Some(n) {
                 let url = self.link(n)?;
-                let tab = tab || self.doc.attr(n, "target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
-                return Some(Act::go(url.into(), tab));
+                let target = self.doc.attr(n, "target").map(str::to_owned);
+                return Some(self.leave_for(url.into(), target.as_deref(), tab, false));
             }
             if let Some(kind) = self.doc.control(n) {
                 if self.doc.is_disabled(n) {
@@ -354,6 +366,9 @@ impl Page {
     /// Kształt wskaźnika nad ostatnim położeniem myszy.
     pub fn cursor(&self) -> Cursor {
         let Some(at) = self.mouse else { return Cursor::Default };
+        if let Some(c) = self.cursor_kid() {
+            return c;
+        }
         if self.bar_at(at).is_some() {
             return Cursor::Default;
         }
@@ -368,7 +383,7 @@ impl Page {
 
     /// Adres odnośnika pod myszą.
     pub fn hovered_link(&self) -> Option<Url> {
-        self.link(self.state.hover?)
+        self.over_peek(Page::hovered_link).unwrap_or_else(|| self.link(self.state.hover?))
     }
 
     // --- Fokus ---
@@ -378,7 +393,7 @@ impl Page {
         if let Some(kind) = d.control(n) {
             return kind != Control::Hidden && !d.is_disabled(n);
         }
-        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary")
+        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary") || self.can_enter(n)
     }
 
     pub(crate) fn set_focus(&mut self, n: Option<NodeId>, visible: bool) {
@@ -408,7 +423,7 @@ impl Page {
     }
 
     /// Przenosi fokus do następnego lub poprzedniego elementu. Zwraca `false` za ostatnim.
-    fn tab(&mut self, back: bool) -> bool {
+    pub(crate) fn tab(&mut self, back: bool) -> bool {
         let boxes: std::collections::HashSet<NodeId> = self.view.iter().flat_map(|v| &v.0.boxes).filter(|b| b.style.visible).filter_map(|b| b.node).collect();
         let index = |n: NodeId| self.doc.attr(n, "tabindex").and_then(|t| t.trim().parse::<i32>().ok()).unwrap_or(0);
         // Z grupy przycisków opcji fokus dostaje tylko zaznaczony.
@@ -429,6 +444,9 @@ impl Page {
             e.select_all();
         }
         self.reveal = next;
+        if let Some(n) = next {
+            self.tab_into(n, back);
+        }
         next.is_some()
     }
 
@@ -494,9 +512,13 @@ impl Page {
             self.reveal = Some(n);
                 return Some(Act::Note("Wypełnij to pole, żeby wysłać formularz."));
         }
+        if !self.forms() {
+            return Some(Act::Done);
+        }
         let request = form::request(&self.doc, form, button, at, &self.url, self.base())?;
         let target = button.and_then(|b| self.doc.attr(b, "formtarget")).or_else(|| self.doc.attr(form, "target"));
-        Some(Act::go(request, tab || target.is_some_and(|t| t.eq_ignore_ascii_case("_blank"))))
+        let target = target.map(str::to_owned);
+        Some(self.leave_for(request, target.as_deref(), tab, false))
     }
 
     /// Enter w polu wysyła formularz tak, jakby naciśnięto jego pierwszy przycisk.
@@ -538,11 +560,17 @@ impl Page {
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
+        if let Some(done) = self.in_focus(|p| p.paste(text)) {
+            return done;
+        }
         self.write("insertFromPaste", text, |e| e.insert(text))
     }
 
     /// Usuwa zaznaczony tekst pola po wycięciu do schowka.
     pub fn cut(&mut self) {
+        if self.in_focus(Page::cut).is_some() {
+            return;
+        }
         self.write("deleteByCut", "", |e| !e.range().is_empty() && e.delete(Step::Left));
     }
 
@@ -550,10 +578,17 @@ impl Page {
 
     /// `None` oznacza, że strona nie używa tego klawisza.
     pub fn key(&mut self, key: &Key, mods: Mods) -> Option<Act> {
-        self.gesture(false);
-        let printed = matches!(key, Key::Enter) || matches!(key, Key::Text(_)) && !mods.ctrl && !mods.alt;
-        if !self.tell_key("keydown", key, mods) || printed && !self.tell_key("keypress", key, mods) {
-            return Some(Act::Done);
+        // Klawisz, którego nie użyła ramka z fokusem, przewija jeszcze stronę wokół niej.
+        if let Some(act) = self.key_kid(key, mods) {
+            if act.is_some() {
+                return act;
+            }
+        } else {
+            self.gesture(false);
+            let printed = matches!(key, Key::Enter) || matches!(key, Key::Text(_)) && !mods.ctrl && !mods.alt;
+            if !self.tell_key("keydown", key, mods) || printed && !self.tell_key("keypress", key, mods) {
+                return Some(Act::Done);
+            }
         }
         if let Some(act) = self.key_in_control(key, mods) {
             return Some(act);
@@ -582,6 +617,19 @@ impl Page {
                 self.remark();
             }
             _ if mods.alt => return None,
+            _ if self.scroll_key(key, mods, page) => {
+                if self.unused() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        Some(Act::Done)
+    }
+
+    /// Klawisze, które przewijają stronę.
+    fn scroll_key(&mut self, key: &Key, mods: Mods, page: f32) -> bool {
+        match key {
             Key::Down => self.glide_by(None, 0.0, 60.0),
             Key::Up => self.glide_by(None, 0.0, -60.0),
             Key::Left => self.glide_by(None, -60.0, 0.0),
@@ -591,9 +639,9 @@ impl Page {
             Key::PageUp => self.glide_along(-page),
             Key::Home => self.glide_along(-1e9),
             Key::End => self.glide_along(1e9),
-            _ => return None,
+            _ => return false,
         }
-        Some(Act::Done)
+        true
     }
 
     fn key_in_control(&mut self, key: &Key, mods: Mods) -> Option<Act> {
@@ -759,6 +807,10 @@ impl Page {
         moved
     }
 
+    pub(crate) fn on_bar(&self, at: (f32, f32)) -> bool {
+        self.bar_at(at).is_some()
+    }
+
     /// Suwak pod wskaźnikiem. Pudełko zakryte innym elementem nie oddaje swojego.
     fn bar_at(&self, at: (f32, f32)) -> Option<Bar> {
         let (tree, list) = self.view.as_ref()?;
@@ -804,9 +856,10 @@ impl Page {
     }
 
     /// Kółko myszy przewija najgłębsze pudełko pod wskaźnikiem, które ma jeszcze dokąd się przewinąć.
-    pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) {
-        if self.tell_wheel(at, dx, dy) {
-            return;
+    /// Zwraca, czy ruch na coś się przydał. Resztę dostaje strona wokół ramki.
+    pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
+        if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy) {
+            return true;
         }
         let mut clip = self.hit(at).map_or(0, |h| {
             // Puste miejsce w przewijanym pudełku należy do niego, a nie do obszaru, w którym ono leży.
@@ -831,6 +884,7 @@ impl Page {
         }
         let (dx, dy) = if target.is_none() && !wide(self.window_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
+        self.glide.is_some()
     }
 
     /// Strona pisana pionowo ciągnie się w bok, więc ruch „w dół” prowadzi tam, gdzie przybywa jej treści.
@@ -854,6 +908,9 @@ impl Page {
     /// Przewija od razu, bez płynnego dojazdu, np. za gestem gładzika.
     pub fn scroll_now(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
         self.glide = None;
+        if self.wheel_kid(at, |p, at| p.scroll_now(at, dx, dy)) {
+            return true;
+        }
         self.wheel(at, dx, dy);
         self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to)) && {
             self.moved(self.mouse);
@@ -862,11 +919,16 @@ impl Page {
     }
 
     pub fn gliding(&self) -> bool {
-        self.glide.is_some()
+        self.glide.is_some() || self.any_kid(|p| p.glide.is_some())
     }
 
     /// Kolejna klatka płynnego przewijania po `dt` sekundach.
     pub fn tick(&mut self, dt: f32) {
+        self.each_kid(|p| p.glide_on(dt));
+        self.glide_on(dt);
+    }
+
+    fn glide_on(&mut self, dt: f32) {
         let Some(g) = self.glide else { return };
         let from = self.offset(g.target);
         let k = 1.0 - (-dt / 0.05).exp();
@@ -910,11 +972,16 @@ impl Page {
 
     /// Czy trwa zaznaczanie tekstu strony myszą.
     pub fn selecting(&self) -> bool {
-        self.drag == Some(Drag::Page)
+        self.drag == Some(Drag::Page) || self.focus_peek(Page::selecting).unwrap_or(false)
     }
 
     pub fn blur(&mut self) {
         self.set_focus(None, false);
+    }
+
+    /// Czy pisze się teraz w polu, więc widać kursor.
+    pub fn typing(&self) -> bool {
+        self.focus_peek(Page::typing).unwrap_or(self.edit.is_some())
     }
 
     /// Element z fokusem i wpisywana w nim treść, do odczytu w testach i w interfejsie.

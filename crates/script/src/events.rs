@@ -238,6 +238,9 @@ fn ready(vm: &mut Vm, o: ObjId, kind: PropKey, name: &str) -> R<()> {
             id
         }
     };
+    if !w.host.borrow().scripting() {
+        return Ok(());
+    }
     let args = if name == "error" && o == vm.global() { "event, source, lineno, colno, error" } else { "event" };
     let src = format!("(function($d,$f,$e){{with($d)with($f)with($e)return function on{name}({args}){{\n{body}\n}}}})");
     let at = w.host.borrow().url().to_string();

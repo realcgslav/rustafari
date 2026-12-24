@@ -1,7 +1,7 @@
 //! `HTMLElement` i interfejsy poszczególnych elementów, w tym pola formularzy i skutki kliknięcia.
 
 use crate::{
-    chunks, element, events,
+    chunks, element, events, frames,
     host::Travel,
     iface::{self, Attr, BASE, Iface, Method},
     lists::{self, Query},
@@ -20,6 +20,9 @@ macro_rules! forward {
 fn text_of(vm: &mut Vm, n: NodeId, attr: &str) -> String {
     world(vm).doc(|d| d.attr(n, attr).unwrap_or_default().to_owned())
 }
+
+/// Metoda elementów, w których może leżeć inna strona.
+const GET_SVG: &[Method] = &[("getSVGDocument", 0, frames::content_document)];
 
 // --- Konstruktor ---
 
@@ -1681,16 +1684,17 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", ..HTML },
     Iface { name: "HTMLMapElement", tags: "map", reflect: "name", ..HTML },
     Iface { name: "HTMLParamElement", tags: "param", reflect: "name value type valueType:valuetype", ..HTML },
-    Iface { name: "HTMLObjectElement", tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
-    Iface { name: "HTMLEmbedElement", tags: "embed", reflect: "src=u type width height name align", ..HTML },
+    Iface { name: "HTMLObjectElement", methods: &[GET_SVG], tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None)]], ..HTML },
+    Iface { name: "HTMLEmbedElement", methods: &[GET_SVG], tags: "embed", reflect: "src=u type width height name align", ..HTML },
     Iface {
         name: "HTMLIFrameElement",
+        methods: &[GET_SVG],
         tags: "iframe",
         reflect: "src=u srcdoc name allow allowFullscreen:allowfullscreen=b width height referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url loading=e:lazy,eager,^eager,!eager align frameBorder:frameborder scrolling longDesc=u marginHeight=z marginWidth=z",
-        attrs: &[&[("contentDocument", null, None), ("contentWindow", null, None), ("sandbox", sandbox, None)]],
+        attrs: &[&[("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None), ("sandbox", sandbox, None)]],
         ..HTML
     },
-    Iface { name: "HTMLFrameElement", tags: "frame", reflect: "src=u name scrolling frameBorder longDesc=u noResize=b marginHeight=z marginWidth=z", attrs: &[&[("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
+    Iface { name: "HTMLFrameElement", tags: "frame", reflect: "src=u name scrolling frameBorder longDesc=u noResize=b marginHeight=z marginWidth=z", attrs: &[&[("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None)]], ..HTML },
     Iface {
         name: "HTMLAnchorElement",
         tags: "a",

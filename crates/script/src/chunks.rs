@@ -33,11 +33,11 @@ static CHUNKS: &[Chunk] = &[
     chunk!(
         "window.js",
         "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure crypto Crypto SubtleCrypto matchMedia MediaQueryList \
-requestIdleCallback cancelIdleCallback postMessage MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport structuredClone reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
+requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
 Notification Image Audio Option",
-        "mediaTick lastModified timeline animate"
+        "newPort mediaTick lastModified timeline animate"
     ),
-    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData"),
+    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobOf"),
     chunk!("range.js", "Range StaticRange Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",

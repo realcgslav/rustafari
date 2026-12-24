@@ -122,6 +122,8 @@ pub struct List {
     pub background: Color,
     /// Czy strona używa `mix-blend-mode`, a sama nie ma koloru tła.
     pub(crate) bare: bool,
+    /// Czy kolor tła podała sama strona.
+    pub(crate) backed: bool,
     /// Rozmiar przewijanej treści.
     pub width: f32,
     pub height: f32,
@@ -209,7 +211,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         fonts,
         images,
         replaced,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, backed: false, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new() },
         clip_of: vec![0; n],
         decorated: vec![None; n],
         outer_line: HashMap::new(),
@@ -251,7 +253,8 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         b.list.background = Some(color(id)).filter(|c| c.a > 0).unwrap_or(b.list.background);
         b.canvas = Some(id);
     }
-    b.list.bare = b.blends && source.is_none_or(|id| color(id).a == 0);
+    b.list.backed = source.is_some_and(|id| color(id).a > 0);
+    b.list.bare = b.blends && !b.list.backed;
     // `overflow` strony pochodzi z `<html>`, a gdy ten go nie ustawia, z `<body>`.
     b.page = [root].into_iter().chain(body).find(|&i| tree.boxes[i].style.overflow_hidden()).unwrap_or(root);
     let free = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);

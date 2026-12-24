@@ -169,6 +169,10 @@ pub struct Vm {
     /// Rejestr wołającego na wynik ostatnio zdjętej ramki.
     pub(crate) last_dst: R,
     pub(crate) realm: usize,
+    /// Realm kodu, który wywołał bieżącą funkcję natywną.
+    pub(crate) caller: usize,
+    /// Wyjątek gospodarza dla wartości, których nie da się skopiować.
+    pub(crate) refuse_clone: Option<fn(&mut Vm) -> Throw>,
     pub(crate) realms: Vec<Realm>,
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) modules: Vec<Module>,
@@ -433,8 +437,10 @@ impl Vm {
         let (top, old_realm, mark) = (self.top, self.realm, self.heap.temp.len());
         self.top = at + 2 + argc;
         self.realm = realm as usize;
+        let caller = std::mem::replace(&mut self.caller, old_realm);
         let this = self.stack[at + 1];
         let r = f(self, Args { callee, this, new_target, base: at + 2, argc });
+        self.caller = caller;
         self.top = top;
         self.realm = old_realm;
         self.heap.temp.truncate(mark);

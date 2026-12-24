@@ -82,6 +82,8 @@
     stream() { return stream(this.#data); }
   }
   const { bytes: blobBytes, of: bytesBlob } = Blob;
+  // Kopia z innej strony. Plik ma nazwę i czas zmiany.
+  const blobOf = (b, type, name, lastModified) => name === null ? bytesBlob(b, type) : new File([b], name, { type, lastModified });
   delete Blob.bytes;
   delete Blob.of;
   class File extends Blob {
@@ -523,5 +525,5 @@
   }
   $.brand(TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
   const files = new FileList();
-  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles: (el) => el.type === 'file' ? files : null, formData: (f, s) => new FormData(f, s) };
+  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles: (el) => el.type === 'file' ? files : null, formData: (f, s) => new FormData(f, s), blobBytes, blobOf };
 })

@@ -1,6 +1,9 @@
 //! Zegary, klatki i kolejka zadań.
 
-use crate::world::{R, world};
+use crate::{
+    frames::{self, Letter},
+    world::{R, world},
+};
 use rf_js::{Args, Value, Vm};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -28,7 +31,12 @@ pub(crate) struct Timers {
     frames: Vec<(u32, Value)>,
     /// Klatki zamawiane w trakcie obsługi bieżącej.
     running: Vec<(u32, Value)>,
-    tasks: VecDeque<(Value, Vec<Value>)>,
+    tasks: VecDeque<Task>,
+}
+
+enum Task {
+    Call(Value, Vec<Value>),
+    Mail(Letter),
 }
 
 /// Więcej zegarów naraz nie potrzebuje żadna strona.
@@ -37,8 +45,8 @@ const MOST: usize = 100_000;
 impl Timers {
     pub fn values(&self) -> Vec<Value> {
         let timers = self.list.values().flat_map(|t| std::iter::once(t.f).chain(t.args.iter().copied()));
-        let tasks = self.tasks.iter().flat_map(|t| std::iter::once(t.0).chain(t.1.iter().copied()));
-        timers.chain(tasks).chain(self.frames.iter().chain(&self.running).map(|f| f.1)).collect()
+        let tasks = self.tasks.iter().filter_map(|t| if let Task::Call(f, args) = t { Some((f, args)) } else { None });
+        timers.chain(tasks.flat_map(|t| std::iter::once(*t.0).chain(t.1.iter().copied()))).chain(self.frames.iter().chain(&self.running).map(|f| f.1)).collect()
     }
     fn id(&mut self) -> u32 {
         self.last = self.last % (i32::MAX as u32 - 1) + 1;
@@ -53,7 +61,23 @@ impl Timers {
         !self.frames.is_empty()
     }
     pub fn queue(&mut self, f: Value, args: Vec<Value>) {
-        self.tasks.push_back((f, args));
+        self.tasks.push_back(Task::Call(f, args));
+    }
+    pub fn mail(&mut self, l: Letter) {
+        self.tasks.push_back(Task::Mail(l));
+    }
+    /// Zaległe wiadomości wracają przed resztę.
+    pub fn mail_first(&mut self, list: Vec<Letter>) {
+        list.into_iter().rev().for_each(|l| self.tasks.push_front(Task::Mail(l)));
+    }
+    /// Zabiera wiadomości do portu, który przechodzi na inną stronę.
+    pub fn take_mail(&mut self, port: Value) -> Vec<Letter> {
+        let (mine, rest): (Vec<Task>, Vec<Task>) = std::mem::take(&mut self.tasks).into_iter().partition(|t| matches!(t, Task::Mail(l) if l.to == Some(port)));
+        self.tasks = rest.into();
+        mine.into_iter().filter_map(|t| if let Task::Mail(l) = t { Some(l) } else { None }).collect()
+    }
+    pub fn letters(&self) -> impl Iterator<Item = &Letter> {
+        self.tasks.iter().filter_map(|t| if let Task::Mail(l) = t { Some(l) } else { None })
     }
     /// Za ile trzeba tu wrócić.
     pub fn wait(&self, now: f64) -> Option<Duration> {
@@ -132,9 +156,10 @@ pub(crate) fn task(vm: &mut Vm, a: Args) -> R {
 pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
     let w = world(vm);
     let next = w.timers.borrow_mut().tasks.pop_front();
-    if let Some((f, args)) = next {
-        crate::enter(vm, |vm| vm.call(f, Value::UNDEFINED, &args).map(drop))?;
-        return Ok(true);
+    match next {
+        Some(Task::Call(f, args)) => return crate::enter(vm, |vm| vm.call(f, Value::UNDEFINED, &args).map(drop)).map(|_| true),
+        Some(Task::Mail(l)) => return frames::deliver(vm, l).map(|_| true),
+        None => {}
     }
     let now = w.now();
     let (f, args) = {
