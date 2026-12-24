@@ -1,15 +1,14 @@
-//! Napisy JavaScriptu: ciągi jednostek UTF-16, trzymane jako Latin-1, gdy się da.
+//! JavaScript strings: sequences of UTF-16 units, held as Latin-1 when possible.
 
 use std::fmt;
 use std::rc::Rc;
 
-/// Najdłuższy napis Latin-1 trzymany bez osobnej alokacji.
+/// The longest Latin-1 string held without an allocation of its own.
 pub const INLINE: usize = 22;
-/// Granica długości napisu, jak w Chrome (2^29-24).
+/// The limit of the length of a string, as in Chrome (2^29-24).
 pub const MAX_LEN: usize = (1 << 29) - 24;
 
-/// Niezmienny napis. Klonowanie jest tanie.
-/// Niezmiennik: `Wide` zawiera co najmniej jeden znak spoza Latin-1.
+/// A string that does not change. Cloning is cheap. Invariant: `Wide` has at least one character outside of Latin-1.
 #[derive(Clone)]
 pub enum JsStr {
     Inline { len: u8, buf: [u8; INLINE] },
@@ -111,7 +110,7 @@ impl JsStr {
     pub fn to_vec16(&self) -> Vec<u16> {
         self.view().iter().collect()
     }
-    /// Pamięć poza samym wpisem.
+    /// Memory besides the entry itself.
     pub fn heap_bytes(&self) -> usize {
         match self {
             JsStr::Inline { .. } => 0,
@@ -160,7 +159,7 @@ impl<'a> View<'a> {
     pub fn iter(self) -> impl DoubleEndedIterator<Item = u16> + ExactSizeIterator + 'a {
         (0..self.len()).map(move |i| self.at(i))
     }
-    /// Znak Unicode od pozycji `i` i liczba zajętych jednostek.
+    /// The Unicode character from the position `i` and the number of units it takes.
     pub fn code_point(self, i: usize) -> (u32, usize) {
         let a = self.at(i) as u32;
         if (0xD800..0xDC00).contains(&a) && i + 1 < self.len() {
@@ -181,7 +180,7 @@ impl<'a> View<'a> {
             })
         })
     }
-    /// Skrót niezależny od sposobu zapisu.
+    /// A hash that does not depend on the way of storing.
     pub fn hash(self) -> u32 {
         match self {
             View::L(b) => hash_units(b.iter().map(|&c| c as u16)),
@@ -204,7 +203,7 @@ impl<'a> View<'a> {
     pub fn eq_ascii(self, s: &str) -> bool {
         self.eq(View::L(s.as_bytes()))
     }
-    /// Pierwsze wystąpienie `n` od pozycji `from`.
+    /// The first place of `n` from the position `from`.
     pub fn find(self, n: View, from: usize) -> Option<usize> {
         let (hl, nl) = (self.len(), n.len());
         if from + nl > hl {
@@ -214,7 +213,7 @@ impl<'a> View<'a> {
             return Some(from);
         }
         if let (View::L(h), View::L(n)) = (self, n) {
-            // Szukamy pierwszego bajtu, a resztę porównujemy blokiem.
+            // We look for the first byte, and compare the rest as a block.
             let mut i = from;
             while i + nl <= hl {
                 let k = h[i..=hl - nl].iter().position(|&c| c == n[0])?;
@@ -235,7 +234,7 @@ impl<'a> View<'a> {
         }
         (0..=from.min(self.len() - n.len())).rev().find(|&i| self.slice(i, i + n.len()).eq(n))
     }
-    /// Pojedyncze połówki par zastępczych stają się U+FFFD.
+    /// Lone halves of surrogate pairs become U+FFFD.
     pub fn to_utf8(self) -> String {
         if let View::L(b) = self
             && b.is_ascii()
@@ -244,7 +243,7 @@ impl<'a> View<'a> {
         }
         self.code_points().map(|c| char::from_u32(c).unwrap_or('\u{FFFD}')).collect()
     }
-    /// UTF-8 z zakodowanymi wprost połówkami par (WTF-8). Tym lekser czyta źródła.
+    /// UTF-8 with halves of pairs encoded directly (WTF-8). The lexer reads sources with it.
     pub fn to_wtf8(self) -> Vec<u8> {
         if let View::L(b) = self
             && b.is_ascii()
@@ -385,7 +384,7 @@ impl StrBuf {
     }
 }
 
-/// Białe znaki i końce wierszy według ECMAScript.
+/// White space and ends of lines by ECMAScript.
 pub fn is_space(c: u32) -> bool {
     matches!(c, 9..=13 | 32 | 0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF)
 }

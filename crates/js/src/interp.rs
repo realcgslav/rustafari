@@ -1,8 +1,7 @@
-//! Maszyna wirtualna: ramki, wywołania i pętla interpretera.
+//! The virtual machine: frames, calls and the loop of the interpreter.
 //!
-//! Wywołanie funkcji JS z kodu JS nie zagnieżdża wywołań Rusta: rejestry nowej
-//! ramki zaczynają się tam, gdzie wołający położył argumenty. Rekurencja Rusta
-//! powstaje tylko przez funkcje natywne i ma limit adresu stosu.
+//! Calling a JS function from JS code does not nest Rust calls: the registers of the new frame begin where the caller
+//! put the arguments. Rust recursion comes only from native functions and is limited by the address of the stack.
 
 use crate::ast::FnKind;
 use crate::atoms;
@@ -23,24 +22,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// Argumenty wywołania funkcji natywnej. Same wartości leżą na stosie maszyny.
+/// Arguments of a call of a native function. The values themselves lie on the stack of the machine.
 #[derive(Clone, Copy)]
 pub struct Args {
     pub callee: ObjId,
     pub this: Value,
-    /// Funkcja, na której użyto `new`, albo undefined przy zwykłym wywołaniu.
+    /// The function that `new` was used on, or undefined for an ordinary call.
     pub new_target: Value,
     base: usize,
     argc: usize,
 }
 
 impl Args {
-    /// Te same argumenty dla innego obiektu.
+    /// The same arguments for another object.
     pub fn with_this(self, this: Value) -> Args {
         Args { this, ..self }
     }
 
-    /// Argument o numerze `i` albo undefined.
+    /// The argument number `i` or undefined.
     #[inline]
     pub fn at(&self, vm: &Vm, i: usize) -> Value {
         if i < self.argc { vm.stack[self.base + i] } else { Value::UNDEFINED }
@@ -51,7 +50,7 @@ impl Args {
     pub fn is_empty(&self) -> bool {
         self.argc == 0
     }
-    /// Kopia argumentów od `from`.
+    /// A copy of the arguments from `from`.
     pub fn rest(&self, vm: &Vm, from: usize) -> Vec<Value> {
         (from..self.argc).map(|i| self.at(vm, i)).collect()
     }
@@ -60,7 +59,7 @@ impl Args {
     }
 }
 
-/// Wynik ramki wraca do Rusta, a nie do kodu JS.
+/// The result of the frame goes back to Rust, not to JS code.
 pub(crate) const F_ENTRY: u8 = 1;
 pub(crate) const F_CTOR: u8 = 2;
 
@@ -75,7 +74,7 @@ pub(crate) struct Frame {
     pub dst: R,
     pub flags: u8,
     pub realm: u16,
-    /// Obiekt generatora albo wstrzymanej funkcji asynchronicznej.
+    /// The object of a generator or of a suspended async function.
     pub gen_obj: ObjId,
     pub new_target: Value,
 }
@@ -102,7 +101,7 @@ impl Callback {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GenOut {
     Yield,
-    /// Gotowy wynik iteratora wewnętrznego z `yield*`.
+    /// A finished result of the inner iterator from `yield*`.
     Raw,
     Done,
 }
@@ -120,19 +119,20 @@ pub(crate) struct Realm {
     pub object_shape: u32,
     pub array_shape: u32,
     pub function_shape: u32,
-    /// Klasa obiektów `{value, done}`.
+    /// The class of objects `{value, done}`.
     pub result_shape: u32,
-    /// Klasa nowych wyrażeń regularnych i pierwotne pola ich prototypu: gdy się
-    /// zgadzają, można pominąć wywołania, które mogłaby podmienić strona.
+    /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
+    /// page could replace can be skipped.
     pub regexp_shape: u32,
     pub regexp_slots: Vec<Value>,
     pub last_match: LastMatch,
     /// Under this key old `Intl` constructors put the real object; created at the first need.
     pub intl_symbol: Value,
-    /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
+    /// The same host once as data and once as a participant of garbage collection.
     pub data: Option<Rc<dyn std::any::Any>>,
     pub host: Option<Rc<dyn crate::object::Embedder>>,
-    /// Czy realm żyje, nawet gdy nikt go nie wskazuje. Realm zamkniętej ramki żyje, póki ktoś trzyma coś z niego.
+    /// Whether the realm lives even when nobody points at it. The realm of a closed frame lives as long as somebody
+    /// holds something from it.
     pub pinned: bool,
 }
 
@@ -146,7 +146,7 @@ pub(crate) struct LastMatch {
 }
 
 impl Realm {
-    /// Miejsce po realmie, którego już nikt nie używa.
+    /// The place of a realm that nobody uses any more.
     fn dead() -> Realm {
         Realm {
             global: ObjId::NONE,
@@ -208,16 +208,16 @@ pub struct Vm {
     pub(crate) regex_room: crate::regexp::Room,
     /// `stack` without the spare window.
     pub(crate) stack_end: usize,
-    /// Pierwsze wolne miejsce stosu dla wywołań z Rusta.
+    /// The first free place of the stack for calls from Rust.
     pub(crate) top: usize,
     pub(crate) frames: Vec<Frame>,
     pub(crate) cur: Frame,
-    /// Rejestr wołającego na wynik ostatnio zdjętej ramki.
+    /// The register of the caller for the result of the frame taken off last.
     pub(crate) last_dst: R,
     pub(crate) realm: usize,
-    /// Realm kodu, który wywołał bieżącą funkcję natywną.
+    /// The realm of the code that called the current native function.
     pub(crate) caller: usize,
-    /// Wyjątek gospodarza dla wartości, których nie da się skopiować.
+    /// The host's exception for values that can't be copied.
     pub(crate) refuse_clone: Option<fn(&mut Vm) -> Throw>,
     pub(crate) realms: Vec<Realm>,
     pub(crate) jobs: VecDeque<Job>,
@@ -233,19 +233,19 @@ pub struct Vm {
     pub(crate) weak: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) rejections: Vec<ObjId>,
     pub(crate) errors: Vec<crate::Handle>,
-    /// Tablice, które właśnie zamieniamy na napis.
+    /// Arrays that are being turned into strings right now.
     pub(crate) join_stack: Vec<ObjId>,
     pub(crate) symbols: FxMap<StrId, u32>,
     pub(crate) rng: u64,
     pub(crate) tz: Option<Rc<crate::tz::Zone>>,
     pub(crate) locale: String,
-    /// Co oddał ostatnio wznowiony generator.
+    /// What the generator resumed last gave.
     pub(crate) gen_out: GenOut,
-    /// Odczytane przez `WeakRef.deref()`: żyją do końca zadania.
+    /// Read with `WeakRef.deref()`: they live until the end of the job.
     pub(crate) kept: Vec<Value>,
-    /// Symbole kluczy ukrytych pól gospodarza.
+    /// Symbols of the keys of hidden fields of the host.
     pub(crate) pinned: Vec<(Box<str>, PropKey, crate::Handle)>,
-    /// `proto_epoch`, przy którym prototypy tablic nie miały indeksów.
+    /// The `proto_epoch` at which the prototypes of arrays had no indices.
     pub(crate) clean_protos: u32,
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
@@ -258,7 +258,7 @@ const MAX_STACK: usize = 1 << 20;
 /// What a 16-bit register number can reach. The fast loop sees a frame as an array of exactly this many values, so no
 /// register number needs a range check.
 pub(crate) const WINDOW: usize = 1 << 16;
-/// Znacznik w `Ic::shape`: zmienna leksykalna skryptu.
+/// A mark in `Ic::shape`: a lexical variable of a script.
 pub(crate) const LEX: u32 = NONE - 1;
 
 impl Vm {
@@ -288,9 +288,9 @@ impl Vm {
         self.stack_end = n;
     }
 
-    // ----- wywołania -----
+    // ----- calls -----
 
-    /// Wywołuje funkcję. Wynik jest bezpieczny do końca bieżącej funkcji natywnej.
+    /// Calls a function. The result is safe until the end of the current native function.
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult {
         let at = self.push_call(f, this, args)?;
         self.invoke(at, args.len(), Value::UNDEFINED)
@@ -354,7 +354,7 @@ impl Vm {
             _ => Prepared::Never,
         }
     }
-    /// Operator `new` z podanym `new.target`.
+    /// The operator `new` with the given `new.target`.
     pub fn construct(&mut self, f: ObjId, args: &[Value], new_target: ObjId) -> JsResult<ObjId> {
         let at = self.push_call(Value::obj(f), Value::EMPTY, args)?;
         let v = self.invoke(at, args.len(), Value::obj(new_target))?;
@@ -383,7 +383,7 @@ impl Vm {
         }
         Ok(())
     }
-    /// Wywołuje to, co leży na stosie od `at`: funkcja, `this`, argumenty.
+    /// Calls what lies on the stack from `at`: the function, `this`, arguments.
     pub(crate) fn invoke(&mut self, at: usize, argc: usize, nt: Value) -> JsResult {
         self.guard()?;
         let (top, realm) = (self.top, self.realm);
@@ -424,8 +424,7 @@ impl Vm {
         self.open_frame(Frame { code, func, base, pc: 0, env, envs: 0, dst, flags, realm, gen_obj: ObjId::NONE, new_target }, argc);
         true
     }
-    /// Rozpoczyna wywołanie. `None`: weszliśmy w nową ramkę JS. `Some`: funkcja
-    /// natywna już się wykonała.
+    /// Begins a call. `None`: we entered a new JS frame. `Some`: a native function has already run.
     pub(crate) fn enter(&mut self, at: usize, argc: usize, nt: Value, dst: R, flags: u8) -> JsResult<Option<Value>> {
         if nt.is_undefined() && self.enter_plain(at, argc, dst, flags) {
             return Ok(None);
@@ -446,7 +445,7 @@ impl Vm {
                     }
                     if !ctor && tpl.is_class {
                         let name = self.key_text(tpl.name);
-                        // Błąd pochodzi z realmu klasy, a nie wywołującego.
+                        // The error comes from the realm of the class, not of the caller.
                         let old = std::mem::replace(&mut self.realm, realm as usize);
                         let e = self.type_error(&format!("Class constructor {name} cannot be invoked without 'new'"));
                         self.realm = old;
@@ -511,7 +510,7 @@ impl Vm {
                     self.stack[at] = Value::obj(target);
                     self.stack[at + 1] = this;
                     if ctor && nt == f {
-                        // `new.target` funkcji związanej to jej cel.
+                        // `new.target` of a bound function is its target.
                         return self.enter(at, argc, Value::obj(target), dst, flags);
                     }
                 }
@@ -553,7 +552,8 @@ impl Vm {
         let proto = self.proto_from_ctor(nt, I::ObjectProto)?;
         Ok(self.heap.root_shape(proto))
     }
-    /// Realm, w którym ma działać funkcja natywna. Metoda węzła z innej ramki potrzebuje dokumentu tej ramki.
+    /// The realm in which a native function should work. A method of a node from another frame needs the document of
+    /// that frame.
     #[inline]
     pub(crate) fn native_realm(&self, n: &Native, at: usize) -> u16 {
         if !n.host || self.realms.len() == 1 {
@@ -561,7 +561,7 @@ impl Vm {
         }
         self.stack[at + 1].as_obj().and_then(|o| self.home_realm(o)).map_or(n.realm, |r| r as u16)
     }
-    /// Realm obiektu gospodarza.
+    /// The realm of a host object.
     pub(crate) fn home_realm(&self, o: ObjId) -> Option<usize> {
         match &self.heap.objs[o.0].kind {
             Kind::Foreign(tag, _) => Some((tag >> 8) as usize),
@@ -608,8 +608,8 @@ impl Vm {
         realm: u16,
     ) {
         let np = code.nparams as usize;
-        // Obiekt `arguments` i reszta parametrów powstają, zanim zmienne lokalne
-        // zajmą miejsce nadmiarowych argumentów.
+        // The object `arguments` and the rest parameters are made before local variables take the place of excess
+        // arguments.
         let mut extra = [None, None];
         if code.args_reg.is_some() || code.rest_reg.is_some() {
             if let Some(r) = code.args_reg {
@@ -675,13 +675,13 @@ impl Vm {
         Ok(code)
     }
 
-    // ----- pętla główna -----
+    // ----- the main loop -----
 
-    /// Wykonuje bieżącą ramkę, aż wróci ta, od której zaczęło się wejście z Rusta.
+    /// Runs the current frame until the one returns with which the entry from Rust began.
     pub(crate) fn interpret(&mut self) -> JsResult {
         self.run_from(None)
     }
-    /// Jak `run`, ale zaczyna od rzucenia wyjątku w miejscu wstrzymania.
+    /// Like `run`, but begins with throwing an exception at the place of suspension.
     pub(crate) fn run_from(&mut self, mut pending: Option<Throw>) -> JsResult {
         let mark = self.heap.temp.len();
         loop {
@@ -700,7 +700,7 @@ impl Vm {
                     }
                 }
             };
-            // Szukamy obsługi wyjątku w kolejnych ramkach.
+            // We look for a handler of the exception in successive frames.
             loop {
                 let pc = self.cur.pc.wrapping_sub(1);
                 let found = if e.0.is_empty() {
@@ -720,7 +720,7 @@ impl Vm {
                 let async_result = if e.0.is_empty() { self.abandon_gen() } else { self.frame_threw(e) };
                 let entry = self.pop_frame();
                 match async_result {
-                    // Funkcja asynchroniczna nie rzuca, tylko odrzuca obietnicę.
+                    // An async function does not throw, it rejects its promise.
                     Some(v) if entry => return Ok(v),
                     Some(v) => {
                         let dst = self.last_dst;
@@ -733,7 +733,7 @@ impl Vm {
             }
         }
     }
-    /// Zdejmuje ramkę; `true`, gdy wynik należy do wołającego z Rusta.
+    /// Takes a frame off; `true` when the result belongs to a caller from Rust.
     pub(crate) fn pop_frame(&mut self) -> bool {
         let f = self.frames.pop().expect("under every running frame lies the one that was current before");
         let f = std::mem::replace(&mut self.cur, f);
@@ -742,13 +742,12 @@ impl Vm {
         self.top = self.cur.base + self.cur.code.nregs as usize;
         f.flags & F_ENTRY != 0
     }
-    /// Odstęp między odśmiecaniami próbnymi: gęsto na początku, potem coraz rzadziej,
-    /// żeby długie testy też się kończyły.
+    /// The distance between trial collections: dense at the beginning, then ever sparser, so that long tests also end.
     fn stress_gap(&mut self) -> i32 {
         self.gc_gap += 1;
         5 + (self.gc_gap / 100) as i32
     }
-    /// Punkt bezpieczny: odśmiecanie, limit czasu i przerwanie z zewnątrz.
+    /// A safepoint: garbage collection, the limit of time and interruption from outside.
     #[cold]
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
         self.heap.fuel = if self.gc_stress { self.stress_gap() } else { FUEL };
@@ -767,20 +766,20 @@ impl Vm {
         }
         Ok(())
     }
-    /// Wywoływane w pętlach funkcji natywnych, żeby dało się je przerwać.
+    /// Called in loops of native functions, so that they can be interrupted.
     #[inline]
     pub(crate) fn tick(&mut self) -> JsResult<()> {
         self.heap.fuel -= 1;
         if self.heap.fuel < 0 { self.safepoint() } else { Ok(()) }
     }
-    /// Odśmiecanie między zadaniami. Krótkie zadanie bez pętli i wywołań nie trafia na żaden punkt bezpieczny,
-    /// więc strona złożona z samych takich zadań nigdy nie oddałaby pamięci.
+    /// Collecting between jobs. A short job without loops and calls meets no safepoint, so a page made only of such
+    /// jobs would never give memory back.
     pub fn collect_if_due(&mut self) {
         if self.heap.debt > self.heap.threshold {
             self.collect_garbage();
         }
     }
-    /// Odśmiecanie na żądanie, np. gdy karta trafia w tło.
+    /// Collection on demand, for example when a tab goes to the background.
     pub fn collect_garbage(&mut self) {
         let Vm {
             heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, kept, ..
@@ -879,7 +878,7 @@ impl Vm {
                     self.stack[base + $i as usize]
                 };
             }
-            // Wejście do funkcji: nowa ramka albo gotowy wynik funkcji natywnej.
+            // Entering a function: a new frame or the finished result of a native function.
             macro_rules! call {
                 ($at:expr, $argc:expr, $nt:expr, $dst:expr) => {{
                     self.heap.temp.truncate(mark);
@@ -893,7 +892,7 @@ impl Vm {
                     }
                 }};
             }
-            // Odczyt właściwości z pamięcią miejsca; getter dostaje zwykłą ramkę.
+            // Reading a property with the memory of the place; a getter gets an ordinary frame.
             macro_rules! get_prop {
                 ($dst:expr, $v:expr, $ic:expr) => {{
                     let x = self.heap.recall($v, $ic);
@@ -1219,7 +1218,7 @@ impl Vm {
                     }
                     Op::SuperCallSpread { dst, base: b } => {
                         let at = base + b as usize;
-                        // Rodzica ustalamy przed argumentami, ale sprawdzamy po nich.
+                        // The parent is settled before the arguments, but checked after them.
                         let argc = self.unpack_args(at + 2)?;
                         let nt = self.super_target(at)?;
                         call!(at, argc, nt, dst);
@@ -1418,7 +1417,7 @@ impl Vm {
                     Op::IterNext { dst, it } => {
                         let at = base + it as usize;
                         let mut i = Iter { it: self.stack[at], next: self.stack[at + 1], pos: self.stack[at + 2] };
-                        // Gdy `next` rzuci wyjątek, iterator uchodzi za skończony.
+                        // When `next` throws, the iterator counts as ended.
                         self.stack[at] = Value::UNDEFINED;
                         match self.iter_next(&mut i)? {
                             Some(v) => {
@@ -1463,7 +1462,7 @@ impl Vm {
                                 None => Ok(None),
                             });
                             match r {
-                                // Undefined znaczy brak metody, więc jej wynik zmieniamy na null.
+                                // Undefined means that there is no method, so its result is turned into null.
                                 Ok(Some(v)) => r!(dst) = if v.is_undefined() { Value::NULL } else { v },
                                 Ok(None) => {}
                                 Err(e) if !quiet || e.0.is_empty() => return Err(e),
@@ -1507,7 +1506,7 @@ impl Vm {
                         let v = r!(src);
                         self.suspend();
                         let v = self.yielded(v, matches!(op, Op::Yield { .. }))?;
-                        // Wznawia zawsze funkcja natywna, więc wracamy do niej.
+                        // It is always a native function that resumes, so we go back to it.
                         self.pop_frame();
                         return Ok(v);
                     }
@@ -1523,7 +1522,7 @@ impl Vm {
                     Op::Delegate { it, mode, val } => {
                         let at = base + it as usize;
                         if self.stack[at + 1].is_empty() {
-                            // Delegacja woła metody jawnie, więc potrzebuje prawdziwego iteratora.
+                            // Delegation calls methods openly, so it needs a real iterator.
                             if let Some(i) = self.stack[at + 2].as_int() {
                                 let state = IterState::Array { target: self.stack[at], pos: i as f64, kind: 1 };
                                 let p = self.intr(I::ArrayIteratorProto);
@@ -1583,21 +1582,21 @@ impl Vm {
             None => PropKey::NONE,
         }
     }
-    /// Rozkłada tablicę argumentów na stos od `at`.
+    /// Spreads the array of arguments on the stack from `at`.
     fn unpack_args(&mut self, at: usize) -> JsResult<usize> {
         let Some(o) = self.stack[at].as_obj() else { return Ok(0) };
         let Kind::Array(a) = &self.heap.objs[o.0].kind else { return Ok(0) };
         let args: Vec<Value> = a.iter().map(|v| v.or_undefined()).collect();
         self.reserve(at + args.len() + 1)?;
         self.stack[at..at + args.len()].copy_from_slice(&args);
-        // Wartości za rejestrami ramki też muszą przeżyć odśmiecanie.
+        // Values behind the registers of the frame have to survive a collection too.
         self.top = self.top.max(at + args.len());
         Ok(args.len())
     }
     fn ctor_target(&mut self, f: Value) -> JsResult {
         if self.is_constructor(f) { Ok(f) } else { Err(self.not_callable(f, true)) }
     }
-    /// Zamienia aktywną funkcję w `at` na konstruktor rodzica; zwraca new.target.
+    /// Turns the active function in `at` into the constructor of the parent; gives new.target.
     fn super_target(&mut self, at: usize) -> JsResult {
         let nt = self.stack[at + 1];
         let parent = match self.stack[at].as_obj() {
@@ -1613,7 +1612,7 @@ impl Vm {
         Ok(nt)
     }
     fn home_proto(&mut self) -> JsResult<Option<ObjId>> {
-        // Strzałki nie mają własnego obiektu macierzystego, dostają go przy tworzeniu.
+        // Arrows have no home object of their own, they get it when created.
         let home = match &self.heap.objs[self.cur.func.0].kind {
             Kind::Function(c) => c.home,
             _ => ObjId::NONE,
@@ -1629,7 +1628,7 @@ impl Vm {
         }
     }
     pub(crate) fn new_closure(&mut self, tpl: Rc<Template>) -> ObjId {
-        // Strzałka i `eval` widzą `super` funkcji, w której powstały.
+        // An arrow and `eval` see the `super` of the function in which they were made.
         let mut home = ObjId::NONE;
         let func = tpl.func;
         if func.kind == FnKind::Arrow
@@ -1761,7 +1760,7 @@ impl Vm {
         }
         Ok(())
     }
-    /// Zapowiada zmienne skryptu; przy konflikcie nic nie powstaje.
+    /// Announces the variables of a script; on a conflict nothing is created.
     fn declare_globals(&mut self, code: &Code) -> JsResult<()> {
         use crate::ast::DeclKind;
         let g = self.realms[self.realm].global;
@@ -1797,7 +1796,7 @@ impl Vm {
                 return Err(self.type_error(&format!("Cannot declare global '{k}'")));
             }
         }
-        // Zmienne z `eval` można później usunąć.
+        // Variables from `eval` can be deleted later.
         let is_eval = code.is_eval;
         for d in &code.globals {
             if d.kind.is_lexical() {
@@ -1821,7 +1820,7 @@ impl Vm {
         };
         self.define_or_throw(g, key, &d)
     }
-    /// Obiekt na zmienne z `eval` w najbliższej funkcji.
+    /// The object for variables from `eval` in the nearest function.
     fn declare_eval_var(&mut self, key: PropKey) {
         let mut e = self.cur.env;
         while e != NONE {
@@ -1837,7 +1836,7 @@ impl Vm {
             e = env.parent;
         }
     }
-    /// Czy obiekt `with` dostarcza nazwę (z uwzględnieniem `Symbol.unscopables`).
+    /// Whether the object of `with` provides the name (taking `Symbol.unscopables` into account).
     fn with_has(&mut self, v: Value, key: PropKey) -> JsResult<bool> {
         let Some(o) = v.as_obj() else { return Ok(false) };
         if !self.has_property(o, key)? {
@@ -1854,9 +1853,9 @@ impl Vm {
         Ok(true)
     }
 
-    // ----- dostęp do właściwości z pamięcią podręczną -----
+    // ----- access to properties with a cache -----
 
-    /// Wartość z zapamiętanego miejsca (może być akcesorem) albo EMPTY.
+    /// The value from the remembered place (can be an accessor) or EMPTY.
     fn get_prop_ic(&mut self, v: Value, ic: &Cell<Ic>) -> JsResult {
         let key = ic.get().key;
         let start = match v.as_obj() {
@@ -1885,8 +1884,8 @@ impl Vm {
         if self.heap.objs[start.0].flags & Obj::LAZY != 0 && is_fn_prop(key) {
             self.materialize(start);
         }
-        // Tablice typowane przechwytują tylko nazwy będące liczbami (`1`, `-0`,
-        // `Infinity`, `NaN`); żadna z nich nie zaczyna się małą literą.
+        // Typed arrays catch only names that are numbers (`1`, `-0`, `Infinity`, `NaN`); none of them begins with a
+        // small letter.
         let plain_name = |vm: &Vm| {
             matches!(vm.heap.objs[start.0].kind, Kind::Typed(_))
                 && key.as_index().is_none()
@@ -1896,7 +1895,7 @@ impl Vm {
         if self.is_exotic(start) && !typed {
             return self.get_from(start, key, v);
         }
-        // Szukamy sami, żeby zapamiętać miejsce.
+        // We search by ourselves, to remember the place.
         let shape = self.heap.objs[start.0].shape;
         let mut o = start;
         loop {
@@ -1918,7 +1917,7 @@ impl Vm {
                 }
                 return Ok(x);
             }
-            // Własne właściwości spoza klasy, np. długość tablicy.
+            // Own properties outside of the class, such as the length of an array.
             if key == atoms::length
                 && let Some(p) = self.own(o, key)
             {
@@ -1960,7 +1959,7 @@ impl Vm {
         if !self.set_on(o, key, v, t)? {
             return if strict { Err(self.readonly_error(t, key)) } else { Ok(()) };
         }
-        // Dodanie nowego pola: następny taki sam obiekt przejdzie wprost do nowej klasy.
+        // Adding a new field: the next object of the same kind goes straight to the new class.
         let ob = &self.heap.objs[o.0];
         if plain
             && ob.slots.len() == fields + 1
@@ -1992,7 +1991,7 @@ impl Vm {
         }
         Ok(())
     }
-    /// Sprawdza, czy prototypy tablic nie mają indeksów, i zapamiętuje wynik.
+    /// Checks whether the prototypes of arrays have no indices, and remembers the result.
     #[inline(always)]
     pub(crate) fn protos_clean(&mut self) -> bool {
         self.clean_protos == self.heap.proto_epoch || self.look_at_protos()
@@ -2000,7 +1999,7 @@ impl Vm {
     #[cold]
     fn look_at_protos(&mut self) -> bool {
         for (r, i) in (0..self.realms.len()).flat_map(|r| [(r, I::ArrayProto), (r, I::ObjectProto)]) {
-            // Zwolniony realm nie ma już swoich obiektów.
+            // A released realm no longer has its objects.
             let Some(&o) = self.realms[r].intr.get(i as usize) else { continue };
             if matches!(&self.heap.objs[o.0].kind, Kind::Array(a) if !a.is_empty())
                 || self.heap.props(o).any(|(_, k, _)| k.as_index().is_some())
@@ -2068,7 +2067,7 @@ impl Vm {
         let shape = self.heap.objs[o.0].shape;
         let found = self.heap.find(shape, key);
         if kind >= 2 {
-            // Getter i setter tej samej nazwy dzielą jedno pole.
+            // A getter and a setter of the same name share one field.
             if let Some((slot, _)) = found
                 && let Some(a) = self.heap.objs[o.0].slots[slot as usize].as_accessor()
                 && let Kind::Accessor(g, s) = &mut self.heap.objs[a.0].kind
@@ -2143,7 +2142,7 @@ impl Vm {
                 if let Some(s) = &mut st.seen {
                     s.insert(key, ());
                 }
-                // Klucz mógł zniknąć w trakcie pętli.
+                // The key could disappear during the loop.
                 let flags = if shape != NONE && self.heap.objs[obj.0].shape == shape && !self.heap.shapes[shape].dict {
                     self.heap.find(shape, key).map(|p| p.1)
                 } else {
@@ -2154,8 +2153,8 @@ impl Vm {
                 }
                 continue;
             }
-            // Dalej prototyp. Zbiór odwiedzonych nazw powstaje dopiero, gdy ten ma
-            // coś wyliczalnego, czyli prawie nigdy.
+            // Then the prototype. The set of visited names is made only when that one has something enumerable, which
+            // is almost never.
             let visited = std::mem::take(&mut st.keys);
             let first = st.seen.is_none();
             let shape = self.heap.objs[obj.0].shape;
@@ -2174,7 +2173,7 @@ impl Vm {
                     keys = self.for_in_keys(o)?;
                     break;
                 }
-                // Niewyliczalne nazwy też przesłaniają dalsze prototypy.
+                // Names that are not enumerable hide further prototypes as well.
                 if matches!(&self.heap.objs[it.0].kind, Kind::ForIn(st) if st.seen.is_some()) {
                     let names: Vec<PropKey> = self.heap.props(o).map(|p| p.1).collect();
                     if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind
@@ -2232,8 +2231,8 @@ pub(crate) fn lit(l: Lit) -> Value {
     }
 }
 
-/// Stan iteracji. `next` równe `EMPTY` oznacza, że krok wykonuje sam silnik:
-/// tablica (wtedy `pos` to indeks) albo iterator wbudowany.
+/// The state of an iteration. `next` equal to `EMPTY` means that the engine itself does the step: an array (then `pos`
+/// is the index) or a built-in iterator.
 #[derive(Clone, Copy)]
 pub(crate) struct Iter {
     pub it: Value,
@@ -2250,7 +2249,7 @@ impl Vm {
 }
 
 impl Vm {
-    /// Tablica części szablonu ze znacznikiem, zamrożona razem z `raw`.
+    /// The array of parts of a tagged template, frozen together with `raw`.
     fn template_object(&mut self, code: &Code, k: usize) -> JsResult {
         let t = &code.templates[k];
         if !t.object.get().is_empty() {

@@ -1,7 +1,7 @@
-//! Bajtkod maszyny rejestrowej i opisy funkcji.
+//! Bytecode of the register machine and descriptions of functions.
 //!
-//! Instrukcja zajmuje 8 bajtów. Rejestry to okno na wspólnym stosie wartości:
-//! najpierw parametry, potem zmienne lokalne i wartości pośrednie.
+//! An instruction takes 8 bytes. Registers are a window on a shared stack of values: parameters first, then local
+//! variables and intermediate values.
 
 use crate::ast::{DeclKind, Func};
 use crate::heap::{Heap, Marker, NONE};
@@ -23,33 +23,32 @@ pub enum Op {
     LoadThis { dst: R },
     LoadCallee { dst: R },
     LoadNewTarget { dst: R },
-    /// Rzuca ReferenceError, gdy zmienna nie jest jeszcze zainicjalizowana.
+    /// Throws a ReferenceError when the variable is not initialised yet.
     CheckInit { src: R },
     LoadEnv { dst: R, depth: u16, slot: u16 },
     StoreEnv { src: R, depth: u16, slot: u16 },
     StoreEnvChecked { src: R, depth: u16, slot: u16 },
     LoadImport { dst: R, depth: u16, slot: u16 },
-    /// Nowe środowisko: `undef` zmiennych o wartości undefined, reszta (do `n`)
-    /// jeszcze niezainicjalizowana.
+    /// A new environment: `undef` variables with the value undefined, the rest (up to `n`) not initialised yet.
     PushEnv { n: u16, undef: u16 },
     PopEnv { n: u16 },
-    /// Świeża kopia środowiska na kolejny obieg pętli.
+    /// A fresh copy of the environment for the next turn of a loop.
     CopyEnv,
     PushWith { obj: R },
-    /// Obiekt na zmienne deklarowane przez `eval`.
+    /// An object for variables declared by `eval`.
     PushVarObj,
-    /// Obiekt z `with`, który ma nazwę o danym kluczu, albo undefined.
+    /// The object of `with` that has a name with the given key, or undefined.
     WithHas { dst: R, depth: u16, k: u16 },
-    /// Ponowne pytanie o nazwę tuż przed użyciem; w trybie ścisłym brak to błąd.
+    /// Asks for the name again just before use; in strict mode its absence is an error.
     WithCheck { obj: R, k: u16 },
-    /// Zamienia ukryty obiekt zmiennych `eval` na undefined (nie może być `this`).
+    /// Turns the hidden object of `eval` variables into undefined (it can't be `this`).
     HideVarObj { r: R },
     LoadGlobal { dst: R, ic: u16 },
     LoadGlobalTypeof { dst: R, ic: u16 },
     StoreGlobal { src: R, ic: u16 },
     LoadGlobalK { typeof_: bool, dst: R, k: u32 },
     StoreGlobalK { src: R, k: u32 },
-    /// Odwołanie do nazwy globalnej przed policzeniem wartości (tryb ścisły).
+    /// A reference to a global name before the value is computed (strict mode).
     HasGlobal { dst: R, k: u32 },
     StoreGlobalStrict { src: R, had: R, ic: u16 },
     InitGlobalLex { src: R, k: u32 },
@@ -109,8 +108,7 @@ pub enum Op {
     Typeof { dst: R, src: R },
     Inc { dst: R, src: R },
     Dec { dst: R, src: R },
-    /// Skleja `n` rejestrów zamienionych na napisy.
-    /// Part of a template: an object becomes a string before the next part is computed. Other values can wait.
+    /// Joins `n` registers that were turned into strings.
     ToText { dst: R, src: R },
     Concat { dst: R, first: R, n: u16 },
 
@@ -126,21 +124,21 @@ pub enum Op {
     CmpJump { op: Cond, a: R, b: R },
     CmpJumpI { op: Cond, a: R, i: i16 },
 
-    /// Rejestry od `base`: funkcja, `this`, argumenty.
+    /// Registers from `base`: the function, `this`, arguments.
     Call { dst: R, base: R, argc: u16 },
     New { dst: R, base: R, argc: u16 },
-    /// Argumenty w tablicy w `base + 2`.
+    /// Arguments in an array in `base + 2`.
     CallSpread { dst: R, base: R },
     NewSpread { dst: R, base: R },
     /// `base`: aktywna funkcja, `base + 1`: new.target.
     SuperCall { dst: R, base: R, argc: u16 },
     SuperCallSpread { dst: R, base: R },
-    /// Inicjalizuje pola klasy `func` na świeżym `this`.
+    /// Initialises the fields of the class `func` on a fresh `this`.
     InitFields { this: R, func: R },
-    /// Pierwsze `super()` ustawia `this`, drugie jest błędem.
+    /// The first `super()` sets `this`, a second one is an error.
     BindThis { src: R },
     BindThisEnv { src: R, depth: u16, slot: u16 },
-    /// Następna instrukcja to `Ext` z numerem miejsca w `Code::evals`.
+    /// The next instruction is `Ext` with the number of the place in `Code::evals`.
     CallEval { dst: R, base: R, argc: u16 },
     Ext(u32),
     Throw { src: R },
@@ -153,17 +151,17 @@ pub enum Op {
     ArraySpread { arr: R, src: R },
     DefField { obj: R, val: R, ic: u16 },
     DefElem { obj: R, key: R, val: R },
-    /// `kind` jak w `DefPrivate` (1-3); bit 4 oznacza właściwość wyliczalną.
+    /// `kind` as in `DefPrivate` (1-3); bit 4 means an enumerable property.
     DefMethod { kind: u8, obj: R, key: R, val: R },
     SetProto { obj: R, val: R },
     CopyProps { obj: R, src: R },
-    /// Reszta obiektu bez `n` kluczy (w `Ext`) z rejestrów od `first`.
+    /// The rest of an object without `n` keys (in `Ext`) from the registers from `first`.
     RestObj { dst: R, src: R, first: R },
     Closure { dst: R, f: u32 },
     SetHome { func: R, home: R },
     /// `prefix`: 0 brak, 1 get, 2 set.
     SetFnName { prefix: u8, func: R, key: R },
-    /// Konstruktor w `dst`, prototyp w `dst + 1`; w `Ext` numer funkcji.
+    /// The constructor in `dst`, the prototype in `dst + 1`; the number of the function in `Ext`.
     ClassCreate { derived: bool, dst: R, heritage: R },
     SetFields { ctor: R, func: R },
     RegExp { dst: R, k: u32 },
@@ -173,41 +171,41 @@ pub enum Op {
     ImportMeta { dst: R },
     ImportCall { dst: R, spec: R, opts: R },
 
-    /// Stan iteracji w trzech rejestrach: iterator, `next`, pozycja.
+    /// The state of an iteration in three registers: iterator, `next`, position.
     GetIter { is_async: bool, it: R, src: R },
-    /// Za nią stoi `Jump` wykonywany, gdy iterator się skończył.
+    /// Behind it stands a `Jump` taken when the iterator has ended.
     IterNext { dst: R, it: R },
-    /// Samo wywołanie `next` w pętli `for await`.
+    /// Only the call of `next` in a `for await` loop.
     IterCall { dst: R, it: R },
-    /// Rozpakowuje wynik iteratora; dalej `Jump` na koniec.
+    /// Unpacks the result of an iterator; then a `Jump` for the end.
     IterUnpack { dst: R, src: R, it: R },
-    /// Domyka iterator; `quiet` pomija błędy, bo trwa już inny wyjątek.
+    /// Closes the iterator; `quiet` ignores errors, because another exception is already on its way.
     IterClose { quiet: bool, it: R },
-    /// Asynchroniczne domknięcie: wynik `return()` albo undefined.
+    /// Asynchronous closing: the result of `return()` or undefined.
     IterReturn { quiet: bool, dst: R, it: R },
     CheckObject { src: R },
     IterRest { dst: R, it: R },
     ForInStart { dst: R, src: R },
     ForInNext { dst: R, it: R },
 
-    /// Koniec wstępu generatora (parametry) albo modułu (deklaracje funkcji):
-    /// ramka zostaje wstrzymana do pierwszego wznowienia.
+    /// The end of the introduction of a generator (parameters) or a module (declarations of functions): the frame is
+    /// suspended until it is resumed for the first time.
     GenStart,
-    /// Za nią stoi `Jump` do ścieżki `return()`.
+    /// Behind it stands a `Jump` to the path of `return()`.
     Yield { dst: R, src: R },
     Await { dst: R, src: R },
-    /// Krok `yield*`: wywołuje metodę iteratora zależnie od trybu (`mode`:
-    /// 0 next, 1 return, 2 throw). Dalej `Jump` wykonywany, gdy iterator nie ma `return`.
+    /// A step of `yield*`: calls a method of the iterator depending on the mode (`mode`: 0 next, 1 return, 2 throw).
+    /// Then a `Jump` taken when the iterator has no `return`.
     Delegate { it: R, mode: R, val: R },
-    /// Oddaje gotowy wynik iteratora i czeka; ustawia tryb i wartość wznowienia.
+    /// Gives a finished result of an iterator and waits; sets the mode and value of the resumption.
     YieldRaw { src: R, mode: R, val: R },
 
     /// Zasoby `using`: `list` to tablica do zwolnienia.
     AddResource { is_async: bool, list: R, val: R },
-    /// Zwalnia ostatni zasób listy. Dalej `Jump` wykonywany, gdy lista jest pusta.
+    /// Releases the last resource of the list. Then a `Jump` taken when the list is empty.
     DisposeNext { dst: R, list: R },
-    /// Wyjątek przy zwalnianiu: zastępuje stan `kind`/`val` bloku `finally`, a
-    /// trwający już wyjątek trafia do środka SuppressedError.
+    /// An exception while releasing: replaces the state `kind`/`val` of the `finally` block, and the exception already
+    /// on its way goes inside of a SuppressedError.
     Suppress { err: R, kind: R, val: R },
 
     /// The last one belongs to the short loop: its jump table then covers every operation, with no range check.
@@ -280,17 +278,17 @@ pub enum ErrKind {
     Suppressed,
 }
 
-/// Pamięć podręczna miejsca, które czyta lub pisze właściwość.
+/// The cache of a place that reads or writes a property.
 #[derive(Clone, Copy, Debug)]
 pub struct Ic {
     pub key: PropKey,
     pub shape: u32,
-    /// Obiekt z łańcucha prototypów trzymający wartość; brak oznacza sam obiekt.
+    /// The object of the prototype chain that holds the value; none means the object itself.
     pub holder: ObjId,
     pub slot: u32,
-    /// `Heap::proto_epoch`, przy którym sprawdzono łańcuch prototypów.
+    /// `Heap::proto_epoch` at which the prototype chain was checked.
     pub epoch: u32,
-    /// Przy zapisie: klasa po dodaniu pola.
+    /// When writing: the class after adding the field.
     pub next: u32,
 }
 
@@ -306,7 +304,7 @@ pub struct Handler {
     pub end: u32,
     pub target: u32,
     pub reg: R,
-    /// Ile środowisk funkcji ma zostać.
+    /// How many environments of the function should stay.
     pub envs: u16,
 }
 
@@ -323,13 +321,13 @@ pub enum EnvKind {
     EvalVars,
 }
 
-/// Statyczny opis środowiska, potrzebny przy leniwej kompilacji funkcji wewnętrznych.
+/// A static description of the environment, needed for compiling inner functions lazily.
 #[derive(Debug)]
 pub struct ScopeInfo {
     pub parent: Option<Rc<ScopeInfo>>,
     pub kind: EnvKind,
     pub vars: Vec<VarInfo>,
-    /// Środowisko należy do funkcji, w której `eval` deklaruje swoje `var`.
+    /// The environment belongs to the function in which `eval` declares its `var`.
     pub is_fn: bool,
 }
 
@@ -338,7 +336,7 @@ pub struct EvalSite {
     pub ctx: Ctx,
 }
 
-/// Literał obiektowy o stałych nazwach: klasę zapamiętujemy po pierwszym użyciu.
+/// An object literal with constant names: the class is remembered after first use.
 pub struct ObjLit {
     pub keys: Vec<PropKey>,
     pub shape: Cell<u32>,
@@ -353,7 +351,7 @@ pub struct RegexLit {
 pub struct TemplateLit {
     pub cooked: Vec<Value>,
     pub raw: Vec<Value>,
-    /// Gotowy obiekt: to samo miejsce w kodzie zawsze dostaje ten sam.
+    /// The finished object: the same place in the code always gets the same one.
     pub object: Cell<Value>,
 }
 
@@ -369,7 +367,7 @@ pub struct Code {
     pub regexes: Vec<RegexLit>,
     pub templates: Vec<TemplateLit>,
     pub globals: Vec<VarInfo>,
-    /// Pary (przyrost instrukcji, zygzak przyrostu pozycji w źródle).
+    /// Pairs (step of instructions, zigzag step of the position in the source).
     pub positions: Vec<u8>,
     pub nregs: u16,
     pub nparams: u16,
@@ -381,21 +379,21 @@ pub struct Code {
     pub plain: bool,
     /// When constructing: the number of the last collection, the prototype and the hidden class of its instances.
     pub instance: Cell<Option<(u32, ObjId, u32)>>,
-    /// Program z `eval`: jego zmienne globalne można usuwać.
+    /// A program from `eval`: its global variables can be deleted.
     pub is_eval: bool,
-    /// Rejestr obiektu `arguments` i tablicy reszty parametrów.
+    /// Registers of the `arguments` object and of the array of rest parameters.
     pub args_reg: Option<R>,
     pub rest_reg: Option<R>,
     pub param_slots: Vec<u16>,
-    /// Zmienne najwyższego poziomu modułu.
+    /// Top level variables of the module.
     pub module_scope: Option<Rc<ScopeInfo>>,
     pub marked: Cell<u32>,
-    /// Numer odśmiecania, przy którym funkcja ostatnio działała.
+    /// The number of the collection at which the function last ran.
     pub used: Cell<u32>,
 }
 
 impl Code {
-    /// Miejsce w źródle dla instrukcji `pc`.
+    /// The place in the source for the instruction `pc`.
     pub fn position(&self, pc: u32) -> u32 {
         let mut i = 0;
         let mut next = || {
@@ -473,16 +471,16 @@ pub fn trace_scope(s: &Option<Rc<ScopeInfo>>, m: &mut Marker) {
     }
 }
 
-/// Tekst źródłowy z wiedzą zebraną przy pierwszym parsowaniu.
+/// Source text with what the first parse learned about it.
 pub struct Script {
     pub name: String,
     pub src: Rc<[u8]>,
     pub table: FnTable,
     pub is_module: bool,
-    /// Numer modułu dla `import.meta` i importów dynamicznych.
+    /// The number of the module for `import.meta` and dynamic imports.
     pub module: Cell<u32>,
     lines: OnceCell<Vec<u32>>,
-    /// Skrypt, z którego wywołano `eval`: względem niego działa `import()`.
+    /// The script that called `eval`: `import()` works relative to it.
     pub base: Option<String>,
     marked: Cell<u32>,
 }
@@ -500,7 +498,7 @@ impl Script {
             marked: Cell::new(0),
         }
     }
-    /// Wiersz i kolumna, liczone od 1.
+    /// Line and column, counted from 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
         let lines = self.lines.get_or_init(|| {
             let ends = self.src.iter().enumerate().filter(|(_, c)| **c == b'\n').map(|(i, _)| i as u32 + 1);
@@ -518,23 +516,23 @@ impl Script {
     }
 }
 
-/// Funkcja jako fragment źródła: wspólna dla wszystkich domknięć z tego miejsca.
+/// A function as a piece of the source: shared by all closures from this place.
 pub struct Template {
     pub script: Rc<Script>,
     pub func: Func,
     pub name: PropKey,
     pub scope: Option<Rc<ScopeInfo>>,
     pub code: RefCell<Option<Rc<Code>>>,
-    /// Kodu nie da się odtworzyć ze źródła (pola klas, program, domyślny konstruktor).
+    /// The code can't be made again from the source (class fields, a program, a default constructor).
     pub pinned: bool,
-    /// Konstruktor klasy: nie wolno go wywołać bez `new`.
+    /// The constructor of a class: must not be called without `new`.
     pub is_class: bool,
-    /// Co wolno `eval` wewnątrz tej funkcji (`super`, `new.target`).
+    /// What `eval` may use inside of this function (`super`, `new.target`).
     pub ctx: Ctx,
     marked: Cell<u32>,
 }
 
-/// Po tylu odśmiecaniach bez wywołania bajtkod funkcji jest wyrzucany.
+/// After that many collections without a call the bytecode of a function is thrown away.
 const FLUSH_AFTER: u32 = 4;
 
 impl Template {
@@ -561,7 +559,7 @@ impl Template {
         self.script.trace(m);
         let mut code = self.code.borrow_mut();
         if let Some(c) = &*code {
-            // Kod działającej ramki ma dodatkowe odwołanie, więc zostaje.
+            // The code of a running frame has one more reference, so it stays.
             if !self.pinned && Rc::strong_count(c) == 1 && m.gc_id.wrapping_sub(c.used.get()) > FLUSH_AFTER {
                 *code = None;
             } else {

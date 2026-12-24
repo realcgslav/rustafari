@@ -1,4 +1,4 @@
-//! Konwersje typów, operatory i komunikaty błędów.
+//! Conversions of types, operators and messages of errors.
 
 use crate::atoms;
 use crate::bigint::BigInt;
@@ -38,7 +38,7 @@ pub(crate) enum Hint {
     String,
 }
 
-/// Potęgowanie według ECMAScript: `1 ** Infinity` to NaN.
+/// Power by ECMAScript: `1 ** Infinity` is NaN.
 pub(crate) fn pow(a: f64, b: f64) -> f64 {
     if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) { f64::NAN } else { a.powf(b) }
 }
@@ -100,12 +100,12 @@ impl Vm {
         let p = self.to_primitive(v, Hint::Number)?;
         self.to_number(p)
     }
-    /// Liczba albo BigInt.
+    /// A number or a BigInt.
     pub(crate) fn to_numeric(&mut self, v: Value) -> JsResult {
         let p = self.to_primitive(v, Hint::Number)?;
         if p.is_bigint() { Ok(p) } else { Ok(Value::num(self.to_number(p)?)) }
     }
-    /// Liczba całkowita z możliwą nieskończonością; NaN daje 0.
+    /// An integer that can be infinite; NaN gives 0.
     pub(crate) fn to_integer(&mut self, v: Value) -> JsResult<f64> {
         if let Some(i) = v.as_int() {
             return Ok(i as f64);
@@ -129,7 +129,7 @@ impl Vm {
             None => Ok(number::to_int32(self.to_number(v)?)),
         }
     }
-    /// Pozycja względna do długości: ujemne liczone od końca.
+    /// A position relative to the length: negative ones count from the end.
     pub(crate) fn relative(&mut self, v: Value, len: f64, default: f64) -> JsResult<f64> {
         if v.is_undefined() {
             return Ok(default);
@@ -185,7 +185,7 @@ impl Vm {
         let v = BigInt::parse(digits, 10)?;
         Some(if neg { v.negate() } else { v })
     }
-    /// Napis jako wartość sterty.
+    /// A string as a value of the heap.
     pub fn to_str(&mut self, v: Value) -> JsResult<StrId> {
         if let Some(s) = v.as_str() {
             return Ok(s);
@@ -221,19 +221,19 @@ impl Vm {
         }
         .str())
     }
-    /// Treść napisu po konwersji.
+    /// The content of a string after conversion.
     pub(crate) fn to_js(&mut self, v: Value) -> JsResult<JsStr> {
         let s = self.to_str(v)?;
         Ok(self.heap.str(s))
     }
-    /// Tekst UTF-8 wartości po konwersji na napis.
+    /// UTF-8 text of the value converted to a string.
     pub fn to_text(&mut self, v: Value) -> JsResult<String> {
         Ok(self.to_js(v)?.to_string())
     }
     pub(crate) fn text(&mut self, s: StrId) -> String {
         self.heap.flat(s).to_utf8()
     }
-    /// Nowy napis z tekstu Rusta.
+    /// A new string from Rust text.
     pub fn string(&mut self, s: impl Into<JsStr>) -> Value {
         Value::str(self.heap.str_from(s))
     }
@@ -258,7 +258,7 @@ impl Vm {
         let s = self.to_str(v)?;
         Ok(self.heap.key_of(s))
     }
-    /// Klucz z liczby, która może wykraczać poza zakres indeksów.
+    /// A key from a number that can go beyond the range of indices.
     pub(crate) fn num_key(&mut self, f: f64) -> PropKey {
         if f >= 0.0 && f <= PropKey::MAX_INDEX as f64 {
             return PropKey::index(f as u32);
@@ -266,7 +266,7 @@ impl Vm {
         let s = self.heap.str_from(number::to_js(f));
         self.heap.key_of(s)
     }
-    /// Klucz właściwości o podanej nazwie.
+    /// The property key with the given name.
     pub fn key(&mut self, name: &str) -> PropKey {
         self.heap.key(name)
     }
@@ -557,24 +557,24 @@ impl Vm {
             atoms::bigint
         }
     }
-    /// Nazwa typu, jak operator `typeof`.
+    /// The name of the type, like the operator `typeof`.
     pub fn type_name(&self, v: Value) -> String {
         self.heap.peek(self.type_of(v).str()).to_utf8()
     }
 
-    // ----- błędy -----
+    // ----- errors -----
 
     pub(crate) fn intr(&self, i: I) -> ObjId {
         self.realms[self.realm].intr[i as usize]
     }
-    /// Wyjątek TypeError.
+    /// The exception TypeError.
     pub fn type_error(&mut self, msg: &str) -> Throw {
         self.error(ErrKind::Type, msg)
     }
     pub fn range_error(&mut self, msg: &str) -> Throw {
         self.error(ErrKind::Range, msg)
     }
-    /// Wyjątek podanego rodzaju.
+    /// An exception of the given kind.
     pub fn error(&mut self, kind: ErrKind, msg: &str) -> Throw {
         let trace = self.capture_trace(None);
         Throw(Value::obj(self.error_with(kind, msg, trace)))
@@ -593,7 +593,7 @@ impl Vm {
         self.heap.add_prop(o, atoms::suppressed, suppressed, WC);
         o
     }
-    /// Ramki od bieżącej w górę. `skip_until` pomija ramki nad podaną funkcją.
+    /// Frames from the current one up. `skip_until` leaves out the frames above the given function.
     pub(crate) fn capture_trace(&mut self, skip_until: Option<ObjId>) -> Trace {
         let mut out = Vec::new();
         let mut skipping = skip_until.is_some_and(|f| self.cur.func == f || self.frames.iter().any(|x| x.func == f));
@@ -623,7 +623,7 @@ impl Vm {
         trace.extend(self.capture_trace(None));
         Throw(Value::obj(self.error_with(ErrKind::Syntax, &e.msg, trace)))
     }
-    /// Tekst stosu w formacie Chrome.
+    /// Text of the stack in the format of Chrome.
     pub(crate) fn stack_text(&mut self, o: ObjId) -> String {
         let head = self.error_text(Value::obj(o));
         let mut out = head;
@@ -667,7 +667,7 @@ impl Vm {
             _ => format!("{name}: {msg}"),
         }
     }
-    /// Pozycja w źródle instrukcji, która się właśnie wykonuje.
+    /// The position in the source of the instruction that is running right now.
     fn source_at(&self) -> Option<(Rc<Script>, u32)> {
         let f = self.cur.func.some()?;
         let Kind::Function(c) = &self.heap.objs[f.0].kind else { return None };
@@ -699,7 +699,7 @@ impl Vm {
         let text = self.callee_text(f).unwrap_or_else(|| self.brief(f));
         self.type_error(&format!("{text} is not a {what}"))
     }
-    /// Tekst wywoływanego wyrażenia, np. `a.b`, wycięty ze źródła.
+    /// Text of the called expression, such as `a.b`, cut out of the source.
     fn callee_text(&self, f: Value) -> Option<String> {
         let op = self.cur.code.ops.get(self.cur.pc.checked_sub(1)? as usize)?;
         let (Op::Call { base, .. } | Op::New { base, .. }) = *op else { return None };
@@ -714,7 +714,7 @@ impl Vm {
             let a = pos + src[pos..].iter().position(|&c| c == b' ').unwrap_or(0) + 1;
             (a, a + src.get(a..)?.iter().position(|&c| !word(c)).unwrap_or(0))
         } else {
-            // Pozycją wywołania jest nawias; cofamy się po wyrażeniu z nawiasami.
+            // The position of a call is its bracket; we go back over an expression with brackets.
             let (mut i, mut depth) = (pos, 0);
             while i > 0 && pos - i < 60 {
                 let c = src[i - 1];
@@ -760,7 +760,7 @@ impl Vm {
         let t = self.brief(v);
         self.type_error(&format!("Iterator result {t} is not an object"))
     }
-    /// Tekst klucza do komunikatów i dla gospodarza.
+    /// Text of a key for messages and for the host.
     pub fn key_text(&mut self, k: PropKey) -> String {
         if let Some(i) = k.as_index() {
             return i.to_string();
@@ -776,7 +776,7 @@ impl Vm {
             _ => self.heap.peek(StrId(k.0)).to_utf8(),
         }
     }
-    /// Krótki opis wartości do komunikatów; nie uruchamia kodu strony.
+    /// A short description of a value for messages; does not run code of the page.
     pub(crate) fn brief(&mut self, v: Value) -> String {
         if let Some(s) = v.as_str() {
             let t = self.text(s);
@@ -803,7 +803,7 @@ impl Vm {
         if matches!(self.heap.objs[o.0].kind, Kind::Error(_)) {
             return self.error_text(v);
         }
-        // Nazwa konstruktora z prototypu, o ile to zwykła wartość.
+        // The name of the constructor from the prototype, if it is an ordinary value.
         let mut p = self.heap.proto_of(o);
         while !p.is_none() && !self.is_exotic(p) {
             if let Some((slot, _)) = self.heap.find(self.heap.objs[p.0].shape, atoms::constructor)
@@ -828,7 +828,7 @@ impl Vm {
         }
         Ok(self.string(b.finish()))
     }
-    /// Tworzy obiekt z podanymi zwykłymi właściwościami.
+    /// Creates an object with the given ordinary properties.
     pub(crate) fn object_with(&mut self, props: &[(PropKey, Value)]) -> ObjId {
         let o = self.new_object();
         for &(k, v) in props {
@@ -836,7 +836,7 @@ impl Vm {
         }
         o
     }
-    /// Numer symbolu z rejestru `Symbol.for`.
+    /// The number of a symbol from the registry of `Symbol.for`.
     pub(crate) fn symbol_for(&mut self, name: StrId) -> Value {
         let a = self.heap.atom_of(name);
         if let Some(&s) = self.symbols.get(&a) {

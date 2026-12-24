@@ -1648,7 +1648,7 @@ fn segment_end(v: View, i: usize, kind: u8) -> usize {
     let ch = |i: usize| char::from_u32(v.code_point(i).0).unwrap_or('\u{FFFD}');
     let mut j = i;
     if kind == 2 {
-        // Zdanie: do kropki, pytajnika lub wykrzyknika ze spacjami po nim.
+        // A sentence: up to a dot, a question mark or an exclamation mark, with the spaces after it.
         while j < v.len() {
             let c = ch(j);
             j += v.code_point(j).1;

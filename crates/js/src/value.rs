@@ -19,10 +19,10 @@ const ACC: u64 = 0xFFFE;
 /// All ones, so one comparison recognises an integer and `a & b` two of them.
 const INT: u64 = 0xFFFF;
 
-/// Numer obiektu w stercie.
+/// The number of an object in the heap.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct ObjId(pub u32);
-/// Numer napisu w stercie.
+/// The number of a string in the heap.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct StrId(pub u32);
 
@@ -41,8 +41,7 @@ impl Value {
     pub const NULL: Value = Value(SPECIAL << SHIFT | 1);
     pub const FALSE: Value = Value(SPECIAL << SHIFT | 2);
     pub const TRUE: Value = Value(SPECIAL << SHIFT | 3);
-    /// Brak wartości: dziura w tablicy albo zmienna przed inicjalizacją.
-    /// Nigdy nie wycieka do kodu strony.
+    /// No value: a hole in an array or a variable before initialisation. Never leaks to the code of a page.
     pub const EMPTY: Value = Value(SPECIAL << SHIFT | 4);
     pub const ZERO: Value = Value(INT << SHIFT);
 
@@ -50,7 +49,7 @@ impl Value {
     pub const fn int(i: i32) -> Value {
         Value(INT << SHIFT | i as u32 as u64)
     }
-    /// Liczba w najtańszej postaci: całkowite z zakresu i32 jako `int`.
+    /// A number in the cheapest form: integers in the range of i32 as `int`.
     #[inline(always)]
     pub fn num(f: f64) -> Value {
         let i = f as i32;
@@ -91,7 +90,7 @@ impl Value {
     pub(crate) const fn big(b: u32) -> Value {
         Value(BIG << SHIFT | b as u64)
     }
-    /// Para getter/setter trzymana w polu obiektu (numer obiektu `Kind::Accessor`).
+    /// A pair of getter/setter held in a field of an object (the number of an object `Kind::Accessor`).
     pub(crate) const fn accessor(o: ObjId) -> Value {
         Value(ACC << SHIFT | o.0 as u64)
     }
@@ -172,7 +171,7 @@ impl Value {
     pub(crate) fn nums(self, o: Value) -> Option<(f64, f64)> {
         Some((self.as_num()?, o.as_num()?))
     }
-    /// Wartość liczbowa bez konwersji innych typów.
+    /// The numeric value without converting other types.
     #[inline(always)]
     pub fn as_num(self) -> Option<f64> {
         if self.is_int() {
@@ -200,7 +199,7 @@ impl Value {
     pub(crate) fn as_accessor(self) -> Option<ObjId> {
         self.is_accessor().then_some(ObjId(self.0 as u32))
     }
-    /// Dziura widziana przez kod strony to `undefined`.
+    /// A hole seen by the code of a page is `undefined`.
     #[inline(always)]
     pub(crate) fn or_undefined(self) -> Value {
         if self.is_empty() { Value::UNDEFINED } else { self }
@@ -250,8 +249,8 @@ impl fmt::Debug for Value {
     }
 }
 
-/// Klucz właściwości: indeks (bit 31), napis z tablicy unikatów albo symbol.
-/// Napisy i symbole mają wspólną przestrzeń numerów, więc porównanie to jedno `==`.
+/// A property key: an index (bit 31), a string from the table of unique ones, or a symbol. Strings and symbols share
+/// one space of numbers, so comparing is a single `==`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PropKey(pub(crate) u32);
 
@@ -259,7 +258,7 @@ const INDEX_BIT: u32 = 1 << 31;
 
 impl PropKey {
     pub(crate) const NONE: PropKey = PropKey(INDEX_BIT - 1);
-    /// Indeks tablicy. Większe od 2^31-1 są zwykłymi napisami.
+    /// The index of an array. Greater than 2^31-1 are ordinary strings.
     #[inline(always)]
     pub fn index(i: u32) -> PropKey {
         debug_assert!(i < INDEX_BIT);

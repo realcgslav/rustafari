@@ -1,10 +1,10 @@
-//! `Map`, `Set`, ich słabe odpowiedniki, `WeakRef` i `FinalizationRegistry`.
+//! `Map`, `Set`, their weak counterparts, `WeakRef` and `FinalizationRegistry`.
 
 use super::*;
 use crate::interp::Iter;
 use crate::heap::StrData;
 
-/// Rodzaj kolekcji, której oczekuje metoda.
+/// The kind of collection that the method expects.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum T {
     Map,
@@ -187,7 +187,7 @@ pub(crate) fn init(vm: &mut Vm) {
         ],
     );
     vm.tag(p, "FinalizationRegistry");
-    // Zadanie, które odśmiecacz dopisuje po śmierci zarejestrowanych obiektów.
+    // The job that the collector adds after registered objects died.
     let f = vm.native(
         atoms::empty,
         1,
@@ -216,7 +216,7 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.set_intr(I::RegistryCleanup, f);
 }
 
-/// Obiekty i niezarejestrowane symbole mogą być słabymi kluczami.
+/// Objects and unregistered symbols can be weak keys.
 fn can_be_weak(vm: &Vm, v: Value) -> bool {
     v.is_object()
         || v.as_sym().is_some_and(|s| !matches!(vm.heap.strs[s].data, StrData::Symbol { registered: true, .. }))
@@ -288,7 +288,7 @@ fn construct(vm: &mut Vm, a: Args, what: T, proto: I) -> JsResult {
         let t = vm.brief(add);
         return Err(vm.type_error(&format!("'{t}' returned for property 'add' of object '#<{}>' is not a function", what.name())));
     }
-    // Oryginalna metoda: wstawiamy bez wywołań.
+    // The original method: we insert without calls.
     let plain: Option<NativeFn> = match &vm.heap.objs[add.as_obj().map_or(0, |o| o.0)].kind {
         Kind::Native(n) if !what.weak() => Some(n.f),
         _ => None,
@@ -399,7 +399,7 @@ fn iter(vm: &mut Vm, a: Args, what: T, kind: u8) -> JsResult {
     Ok(vm.heap.new_obj(p, Kind::Iter(Box::new(s))).into())
 }
 
-// ----- działania na zbiorach -----
+// ----- operations on sets -----
 
 /// Obiekt podobny do zbioru: rozmiar i metody `has` oraz `keys`.
 struct SetLike {
@@ -527,7 +527,7 @@ fn symmetric_difference(vm: &mut Vm, a: Args) -> JsResult {
     let mut it = other.keys(vm)?;
     let out = new_set(vm, Some(me));
     while let Some(k) = vm.iter_next(&mut it)? {
-        // Liczy się obecność w pierwotnym zbiorze, nie w budowanym wyniku.
+        // What counts is being in the original set, not in the result being built.
         if contains(vm, me, k) {
             remove(vm, out, k);
         } else {

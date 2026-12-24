@@ -389,7 +389,7 @@ fn revive(vm: &mut Vm, holder: ObjId, key: PropKey, f: Value, snap: Option<&Snap
     vm.guard()?;
     vm.tick()?;
     let v = vm.get(holder, key)?;
-    // Źródło pasuje tylko do wartości, której wcześniejsze wywołania nie zmieniły.
+    // The source fits only a value that earlier calls did not change.
     let snap = snap.filter(|s| s.value == v);
     let ctx = vm.new_object();
     if let Some(o) = v.as_obj() {

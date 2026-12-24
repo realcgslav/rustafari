@@ -20,7 +20,7 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.heap.add_prop(p, key, h.into(), 0);
     vm.set_intr(I::FnHasInstance, h);
     let thrower = vm.native(atoms::empty, 0, |vm, a| {
-        // Stare skrypty pytają o `f.caller`; dla zwykłych funkcji nie ma błędu.
+        // Old scripts ask for `f.caller`; ordinary functions give no error.
         if let Some(Kind::Function(c)) = a.this.as_obj().map(|o| &vm.heap.objs[o.0].kind)
             && !c.tpl.func.strict
             && matches!(c.tpl.func.kind, FnKind::Normal)
@@ -69,7 +69,7 @@ fn create(vm: &mut Vm, a: Args, head: &str, proto: I) -> JsResult {
     }
     let body = if n > 0 { vm.to_js(a.at(vm, n - 1))?.view().to_utf8() } else { String::new() };
     let params = params.join(",");
-    // Parametry i ciało muszą być poprawne osobno, żeby nie domknęły się nawzajem.
+    // The parameters and the body have to be correct separately, so that they don't close each other.
     let check = |vm: &mut Vm, p: &str, b: &str| vm.compile_check(&format!("({head} anonymous({p}\n) {{\n{b}\n}})"));
     check(vm, "", &body)?;
     check(vm, &params, "")?;
@@ -85,7 +85,7 @@ fn create(vm: &mut Vm, a: Args, head: &str, proto: I) -> JsResult {
     Ok(f)
 }
 
-/// Lista argumentów z obiektu tablicopodobnego.
+/// A list of arguments from an array-like object.
 pub(crate) fn args_from(vm: &mut Vm, v: Value) -> JsResult<Vec<Value>> {
     let Some(o) = v.as_obj() else {
         return Err(vm.type_error("CreateListFromArrayLike called on non-object"));
@@ -136,7 +136,7 @@ fn to_string(vm: &mut Vm, a: Args) -> JsResult {
         return Err(vm.type_error("Function.prototype.toString requires that 'this' be a Function"));
     };
     let name = match &vm.heap.objs[o.0].kind {
-        // Interfejsy gospodarza napisane w JS udają funkcje wbudowane.
+        // Host interfaces written in JS pretend to be built-in functions.
         Kind::Function(c) if c.tpl.script.name.starts_with(crate::INTERNAL) => Some((c.tpl.func.name, 0)),
         Kind::Function(c) => {
             let t = &c.tpl;
@@ -160,7 +160,7 @@ fn to_string(vm: &mut Vm, a: Args) -> JsResult {
 }
 
 impl Vm {
-    /// Sprawdza samą składnię.
+    /// Checks only the syntax.
     fn compile_check(&mut self, src: &str) -> JsResult<()> {
         let opt = crate::parser::Options {
             module: false,

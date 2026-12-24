@@ -1,8 +1,7 @@
-//! Moduły ECMAScript: łączenie, wykonanie (także z `await` na najwyższym
-//! poziomie), przestrzenie nazw i `import()`.
+//! ECMAScript modules: linking, running (also with `await` at the top level), namespaces and `import()`.
 //!
-//! Silnik nie pobiera plików. Gospodarz kompiluje moduł, pyta o jego zależności
-//! ([`Vm::module_requests`]), wskazuje gotowe moduły i uruchamia całość.
+//! The engine does not fetch files. The host compiles a module, asks for its dependencies ([`Vm::module_requests`]),
+//! points at finished modules and runs the whole.
 
 use crate::atoms;
 use crate::code::{ErrKind, Script, Template};
@@ -15,21 +14,21 @@ use crate::string::JsStr;
 use crate::value::{ObjId, PropKey, Value};
 use std::rc::Rc;
 
-/// Numer modułu w silniku.
+/// The number of a module in the engine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct ModuleId(pub(crate) u32);
 
-/// Prośba strony o `import()`. Gospodarz kończy ją przez [`Vm::finish_import`].
+/// A request of the page for `import()`. The host ends it with [`Vm::finish_import`].
 pub struct ImportRequest {
     pub specifier: String,
-    /// Nazwa skryptu lub modułu, z którego pochodzi wywołanie.
+    /// The name of the script or module where the call comes from.
     pub referrer: String,
-    /// Atrybut `type`, np. `json`; pusty, gdy go nie podano.
+    /// The attribute `type`, such as `json`; empty when it was not given.
     pub kind: String,
     pub promise: crate::Handle,
 }
 pub type LoaderFn = dyn Fn(&mut Vm, ImportRequest);
-/// Uzupełnia obiekt `import.meta` modułu o podanej nazwie.
+/// Fills in the object `import.meta` of the module with the given name.
 pub type MetaFn = dyn Fn(&mut Vm, ObjId, &str);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
@@ -69,7 +68,7 @@ pub(crate) struct Module {
     async_order: u32,
     pending: u32,
     parents: Vec<u32>,
-    /// Obietnica wykonania; ma ją korzeń cyklu.
+    /// The promise of the run; the root of a cycle has it.
     promise: ObjId,
     ns: ObjId,
     exports: Vec<(PropKey, Binding)>,
@@ -77,7 +76,7 @@ pub(crate) struct Module {
 }
 
 impl Module {
-    /// Zapomina o module, którego realm już nie istnieje.
+    /// Forgets a module whose realm no longer exists.
     pub fn kill(&mut self) {
         self.realm = usize::MAX;
         self.ast = ModuleAst::default();
@@ -141,7 +140,7 @@ impl Vm {
         });
         self.modules.len() as u32 - 1
     }
-    /// Kompiluje moduł. Błąd składni wraca jako wyjątek.
+    /// Compiles a module. A syntax error comes back as an exception.
     pub fn compile_module(&mut self, src: &str, name: &str) -> JsResult<ModuleId> {
         self.enter_host(|vm| {
             let src: Rc<[u8]> = src.as_bytes().into();
@@ -165,7 +164,7 @@ impl Vm {
             Ok(ModuleId(m))
         })
     }
-    /// Moduł z gotową wartością eksportu domyślnego (np. `type: "json"`).
+    /// A module with a ready value of the default export (such as `type: "json"`).
     pub fn value_module(&mut self, name: &str, v: Value) -> ModuleId {
         let ast = ModuleAst { locals: vec![(atoms::default, atoms::default)], ..ModuleAst::default() };
         let env = self.heap.new_env(NONE, crate::object::Slots::One([v]));
@@ -180,7 +179,7 @@ impl Vm {
         m.promise = promise;
         ModuleId(i)
     }
-    /// Zależności modułu w kolejności numerów: adres i atrybut `type`.
+    /// Dependencies of the module in the order of numbers: the address and the attribute `type`.
     pub fn module_requests(&mut self, m: ModuleId) -> Vec<(String, String)> {
         let r = self.modules[m.0 as usize].ast.requests.clone();
         r.into_iter().map(|(a, b)| (self.key_text(a), if b == PropKey::NONE { String::new() } else { self.key_text(b) })).collect()
@@ -188,26 +187,26 @@ impl Vm {
     pub fn module_name(&self, m: ModuleId) -> &str {
         &self.modules[m.0 as usize].name
     }
-    /// Podaje moduły odpowiadające [`Vm::module_requests`], w tej samej kolejności.
+    /// Gives the modules that answer [`Vm::module_requests`], in the same order.
     pub fn set_module_deps(&mut self, m: ModuleId, deps: &[ModuleId]) {
         self.modules[m.0 as usize].deps = deps.iter().map(|d| d.0).collect();
     }
-    /// Łączy moduł z zależnościami i uruchamia. Zwraca obietnicę wykonania.
+    /// Links the module with its dependencies and runs it. Gives the promise of the run.
     pub fn run_module(&mut self, m: ModuleId) -> JsResult<ObjId> {
         self.enter_host(|vm| {
             vm.link(m.0)?;
             vm.evaluate(m.0)
         })
     }
-    /// Przestrzeń nazw modułu, wynik `import * as x`.
+    /// The namespace of a module, the result of `import * as x`.
     pub fn module_namespace(&mut self, m: ModuleId) -> JsResult<ObjId> {
         self.namespace(m.0)
     }
 
-    // ----- łączenie -----
+    // ----- linking -----
 
     pub(crate) fn link(&mut self, start: u32) -> JsResult<()> {
-        // Kolejność: zależności przed zależnymi, bez rekurencji Rusta.
+        // The order: dependencies before those that depend on them, without Rust recursion.
         let mut order = Vec::new();
         let mut seen = vec![false; self.modules.len()];
         let mut stack = vec![(start, 0usize)];
@@ -236,7 +235,7 @@ impl Vm {
             if self.modules[m as usize].env != NONE {
                 continue;
             }
-            // Wstęp modułu tworzy zmienne i funkcje, po czym się zatrzymuje.
+            // The introduction of a module creates variables and functions, and then stops.
             let f = self.modules[m as usize].func;
             let old = std::mem::replace(&mut self.realm, self.modules[m as usize].realm);
             let g = self.call(Value::obj(f), Value::UNDEFINED, &[]);
@@ -654,8 +653,8 @@ impl Vm {
             None => Err(self.type_error("Dynamic import is not available")),
         }
     }
-    /// Kończy `import()`. Moduł ruszy jako mikrozadanie, bo nie wolno uruchamiać go
-    /// w trakcie innego modułu, a gospodarz może odpowiedzieć od razu.
+    /// Ends an `import()`. The module will start as a microtask, because it must not run in the middle of another
+    /// module, and the host can answer at once.
     pub fn finish_import(&mut self, promise: &crate::Handle, m: Result<ModuleId, Value>) -> JsResult<()> {
         let Some(p) = promise.get(self).as_obj() else { return Ok(()) };
         self.enter_host(|vm| {
@@ -673,9 +672,9 @@ impl Vm {
         })
     }
 
-    // ----- kompilacja źródeł -----
+    // ----- compiling sources -----
 
-    /// Parsuje i kompiluje program. `outer` opisuje otoczenie bezpośredniego `eval`.
+    /// Parses and compiles a program. `outer` describes the surroundings of a direct `eval`.
     pub(crate) fn compile_source(
         &mut self,
         src: Rc<[u8]>,
@@ -724,7 +723,7 @@ fn async_failed(vm: &mut Vm, a: Args) -> JsResult {
     vm.fail_async(m, e);
     Ok(Value::UNDEFINED)
 }
-/// Łączy i uruchamia moduł, a potem rozstrzyga obietnicę z `import()`.
+/// Links and runs the module, then settles the promise from `import()`.
 fn import_start(vm: &mut Vm, a: Args) -> JsResult {
     let m = module_arg(vm, &a, 1);
     let p = vm.captured(a.callee, 0);

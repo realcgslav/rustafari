@@ -230,7 +230,7 @@ pub(crate) fn init(vm: &mut Vm) {
             ("sup", 0, |vm, a| html(vm, a, "sup", "sup", "")),
         ],
     );
-    // Stare nazwy wskazują tę samą funkcję.
+    // Old names point to the same function.
     for (name, old, f) in [
         ("trimStart", "trimLeft", (|vm, a| trimmed(vm, a, "trimStart", true, false)) as NativeFn),
         ("trimEnd", "trimRight", |vm, a| trimmed(vm, a, "trimEnd", false, true)),
@@ -366,9 +366,9 @@ fn html(vm: &mut Vm, a: Args, name: &str, tag: &str, attr: &str) -> JsResult {
     vm.string_buf(b)
 }
 
-// ----- wielkość liter -----
+// ----- letter case -----
 
-/// Przekształca całość znakami, zostawiając pojedyncze połówki par bez zmian.
+/// Converts a whole by characters, leaving lone halves of pairs unchanged.
 fn by_chars(s: View, f: impl Fn(&str) -> String) -> JsStr {
     let mut b = StrBuf::new();
     let mut part = String::new();
@@ -454,9 +454,9 @@ fn locale_case(vm: &mut Vm, a: Args, up: bool) -> JsResult {
     Ok(vm.string(if up { upper(&s) } else { lower(&s) }))
 }
 
-// ----- współpraca z wyrażeniami regularnymi -----
+// ----- working with regular expressions -----
 
-/// Metoda symbolu z obiektu przekazanego jako wzorzec.
+/// The method of a symbol from an object passed as the pattern.
 fn pattern_method(vm: &mut Vm, v: Value, sym: PropKey) -> JsResult<Option<Value>> {
     match v.as_obj() {
         Some(o) => vm.get_method(o, sym),
@@ -570,7 +570,7 @@ fn replace(vm: &mut Vm, a: Args, all: bool) -> JsResult {
     b.push_view(v.slice(end, v.len()));
     vm.string_buf(b)
 }
-/// Rozwija `$1`, `$&`, `$<nazwa>` w tekście zastępczym.
+/// Expands `$1`, `$&`, `$<name>` in the replacement text.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn substitute(
     vm: &mut Vm,

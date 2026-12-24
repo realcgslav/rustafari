@@ -1,4 +1,4 @@
-//! `RegExp`: obiekt, metody symboli i szybkie ścieżki dla niezmienionych wzorców.
+//! `RegExp`: the object, methods of symbols and fast paths for unchanged patterns.
 
 use super::*;
 use crate::code::{ErrKind, RegexLit};
@@ -195,7 +195,7 @@ fn flags_getter(vm: &mut Vm, a: Args) -> JsResult {
     }
     Ok(vm.string(out))
 }
-/// Źródło, które da się wkleić między ukośniki.
+/// The source in a form that can be put between slashes.
 fn source_text(s: View) -> JsStr {
     if s.is_empty() {
         return "(?:)".into();
@@ -354,7 +354,7 @@ impl Vm {
             Err(e) => Err(self.error(ErrKind::Syntax, &e)),
         }
     }
-    /// Wyrażenie o tym samym źródle, zerowym `lastIndex` i prototypie bieżącego realmu.
+    /// An expression with the same source, a zero `lastIndex` and the prototype of the current realm.
     pub(crate) fn regexp_copy(&mut self, source: StrId, flags: u16) -> JsResult<ObjId> {
         let prog = self.compile_regexp(source, flags)?;
         let proto = self.intr(I::RegExpProto);
@@ -371,7 +371,7 @@ impl Vm {
         self.heap.add_prop(o, atoms::last_index, Value::ZERO, W);
         o
     }
-    /// Obiekt dla literału `/wzorzec/flagi`.
+    /// The object for a literal `/pattern/flags`.
     pub(crate) fn regexp_literal(&mut self, l: &RegexLit) -> JsResult {
         let flags = rx::parse_flags(l.flags.view()).unwrap_or(0);
         let prog = match l.prog.get() {
@@ -386,7 +386,7 @@ impl Vm {
         let proto = self.intr(I::RegExpProto);
         Ok(self.new_regexp(proto, src, flags, prog, true).into())
     }
-    /// `RegExpCreate`: wzorzec z dowolnej wartości.
+    /// `RegExpCreate`: a pattern from any value.
     pub(crate) fn regexp_create(&mut self, v: Value, flags: &str) -> JsResult<ObjId> {
         let f = self.string(flags);
         let (src, flags) = pattern_and_flags(self, v, f)?;
@@ -394,7 +394,7 @@ impl Vm {
         let proto = self.intr(I::RegExpProto);
         Ok(self.new_regexp(proto, src, flags, prog, true))
     }
-    /// Czy obiekt i jego prototyp są takie, jak je stworzył silnik.
+    /// Whether the object and its prototype are as the engine made them.
     fn pristine(&self, o: ObjId) -> bool {
         let r = &self.realms[self.realm];
         let ob = &self.heap.objs[o.0];
@@ -422,7 +422,7 @@ impl Vm {
             Err(Stop::TooComplex) => Err(self.range_error("Regular expression is too complex to execute")),
         }
     }
-    /// `RegExpBuiltinExec` bez budowania wyniku.
+    /// `RegExpBuiltinExec` without building the result.
     fn builtin_exec(&mut self, r: ObjId, s: StrId) -> JsResult<Option<Caps>> {
         let v = self.get(r, atoms::last_index)?;
         let last = self.to_length(v)?;
@@ -436,7 +436,7 @@ impl Vm {
         }
         Ok(m)
     }
-    /// `RegExpExec`: używa metody `exec`, jeśli strona ją podmieniła.
+    /// `RegExpExec`: uses the method `exec` if the page replaced it.
     pub(crate) fn regexp_exec(&mut self, r: ObjId, s: StrId) -> JsResult<Option<ObjId>> {
         let exec = self.get(r, atoms::exec)?;
         let own = exec == Value::obj(self.intr(I::RegExpExec));
@@ -457,7 +457,7 @@ impl Vm {
             None => Ok(None),
         }
     }
-    /// Przesuwa `lastIndex` po pustym dopasowaniu.
+    /// Moves `lastIndex` after an empty match.
     pub(crate) fn regexp_advance(&mut self, r: ObjId, s: StrId, unicode: bool) -> JsResult<()> {
         let v = self.get(r, atoms::last_index)?;
         let i = self.to_length(v)?;
@@ -478,7 +478,7 @@ fn set_last(vm: &mut Vm, r: ObjId, n: u32) -> JsResult<()> {
     }
     vm.set(r, atoms::last_index, v)
 }
-/// Tekst grupy `i` albo `None`, gdy nie brała udziału.
+/// The text of the group `i`, or `None` when it took no part.
 fn cap(s: &JsStr, c: &Caps, i: usize) -> Option<JsStr> {
     let (a, b) = (c[i * 2], c[i * 2 + 1]);
     (a != u32::MAX && b != u32::MAX).then(|| s.slice(a as usize, b as usize))
@@ -489,7 +489,7 @@ fn cap_value(vm: &mut Vm, s: &JsStr, c: &Caps, i: usize) -> Value {
         None => Value::UNDEFINED,
     }
 }
-/// Obiekt `groups`; `pick` daje wartość dla numeru grupy.
+/// The object `groups`; `pick` gives the value for a number of a group.
 fn groups_object(vm: &mut Vm, p: &Program, pick: &mut dyn FnMut(&mut Vm, usize) -> Value) -> Value {
     if p.names.is_empty() {
         return Value::UNDEFINED;
@@ -531,7 +531,7 @@ fn flags_text(vm: &mut Vm, r: ObjId) -> JsResult<String> {
     let f = vm.get(r, atoms::flags)?;
     vm.to_text(f)
 }
-/// Kolejne dopasowania niezmienionego wyrażenia bez wywołań metod.
+/// Successive matches of an unchanged expression without calling methods.
 fn each_match(
     vm: &mut Vm,
     prog: &Program,
@@ -553,7 +553,7 @@ fn each_match(
     }
     Ok(())
 }
-/// Program i flagi, gdy wolno użyć szybkiej ścieżki.
+/// The program and flags, when the fast path is allowed.
 fn fast(vm: &Vm, r: ObjId) -> Option<(Rc<Program>, u16)> {
     match &vm.heap.objs[r.0].kind {
         Kind::RegExp(d) if vm.pristine(r) => Some((d.prog.clone(), d.flags)),
@@ -756,7 +756,7 @@ fn sym_replace(vm: &mut Vm, a: Args) -> JsResult {
         each_match(vm, &prog, &text, start, f & (rx::U | rx::V) != 0, &mut |vm, c| {
             let (x, y) = (c[0] as usize, c[1] as usize);
             last = c[1];
-            // Funkcja strony może zmienić samo wyrażenie, ale nie rozpoczętą pracę.
+            // A function of the page can change the expression itself, but not the work already begun.
             out.push_view(v.slice(end, x));
             end = y;
             if let (true, Some(t)) = (simple, &rep_text) {
@@ -840,7 +840,7 @@ fn sym_replace(vm: &mut Vm, a: Args) -> JsResult {
             }
             let caps: Vec<Option<JsStr>> = caps.iter().map(|c| c.as_str().map(|c| vm.heap.str(c))).collect();
             if let Some(rt) = &rep_text {
-                // `$&` to tekst z wyniku, a nie wycinek napisu.
+                // `$&` is the text from the result, not a part of the string.
                 let matched = vm.heap.str(t);
                 substitute_matched(vm, &mut piece, rt.view(), v, pos, matched.view(), &caps, groups.as_obj())?;
             }
@@ -860,7 +860,7 @@ fn sym_replace(vm: &mut Vm, a: Args) -> JsResult {
     }
     vm.string_buf(out)
 }
-/// `substitute`, gdy `exec` strony zwrócił tekst inny niż wycinek źródła.
+/// `substitute` for when `exec` of the page gave a text other than a part of the source.
 #[allow(clippy::too_many_arguments)]
 fn substitute_matched(
     vm: &mut Vm,

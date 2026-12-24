@@ -198,7 +198,7 @@ fn construct(vm: &mut Vm, a: Args) -> JsResult {
     if v.is_nullish() { Ok(vm.new_object().into()) } else { Ok(vm.to_object(v)?.into()) }
 }
 
-/// Elementy 0 i 1 wpisu `[klucz, wartość]`.
+/// Elements 0 and 1 of an entry `[key, value]`.
 pub(crate) fn pair(vm: &mut Vm, e: Value) -> JsResult<(Value, Value)> {
     let Some(o) = e.as_obj() else {
         let t = vm.brief(e);
@@ -207,7 +207,7 @@ pub(crate) fn pair(vm: &mut Vm, e: Value) -> JsResult<(Value, Value)> {
     Ok((vm.get(o, PropKey::index(0))?, vm.get(o, PropKey::index(1))?))
 }
 
-/// Grupowanie dla `Object.groupBy` (klucze właściwości) i `Map.groupBy`.
+/// Grouping for `Object.groupBy` (property keys) and `Map.groupBy`.
 pub(crate) fn group_by(vm: &mut Vm, a: Args, as_map: bool) -> JsResult<Vec<(Value, Vec<Value>)>> {
     let (items, f) = (a.at(vm, 0), a.at(vm, 1));
     if items.is_nullish() {
@@ -413,7 +413,7 @@ fn own_names(vm: &mut Vm, a: Args, symbols: bool) -> JsResult {
     }
     Ok(vm.new_array(out).into())
 }
-/// Własne wyliczalne nazwy tekstowe: 0 klucze, 1 wartości, 2 pary.
+/// Own enumerable text names: 0 keys, 1 values, 2 pairs.
 fn enumerable(vm: &mut Vm, a: Args, what: u8) -> JsResult {
     let o = vm.to_object(a.at(vm, 0))?;
     let out = enumerable_of(vm, o, what)?;
@@ -457,7 +457,7 @@ fn integrity(vm: &mut Vm, a: Args, freeze: bool) -> JsResult {
     Ok(v)
 }
 impl Vm {
-    /// Zamraża obiekt albo, przy `freeze == false`, tylko go pieczętuje.
+    /// Freezes an object or, with `freeze == false`, only seals it.
     pub(crate) fn freeze(&mut self, o: ObjId, freeze: bool) -> JsResult<()> {
         if freeze
             && let Kind::Typed(_) = self.heap.objs[o.0].kind

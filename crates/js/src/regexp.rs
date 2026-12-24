@@ -1,9 +1,7 @@
-//! Wyrażenia regularne: parser, kompilacja do bajtkodu i dopasowanie z
-//! nawrotami na własnym stosie.
+//! Regular expressions: the parser, compilation to bytecode and matching with backtracking on its own stack.
 //!
-//! Rekurencja Rusta występuje tylko przy zagnieżdżonych grupach i ma stały
-//! limit. Dopasowanie liczy kroki: wzorzec o wykładniczym koszcie kończy się
-//! błędem, a nie zawieszeniem.
+//! Rust recursion comes only with nested groups and has a constant limit. Matching counts its steps: a pattern with an
+//! exponential cost ends with an error, not with a hang.
 
 use crate::string::{JsStr, View, push_code_point};
 use crate::unicode::{self, Ranges};
@@ -17,7 +15,7 @@ pub const S: u16 = 16;
 pub const U: u16 = 32;
 pub const V: u16 = 64;
 pub const Y: u16 = 128;
-/// Litery flag w kolejności, w jakiej pokazuje je `flags`.
+/// Letters of flags in the order in which `flags` shows them.
 pub const FLAGS: [(u8, u16); 8] = [(b'd', D), (b'g', G), (b'i', I), (b'm', M), (b's', S), (b'u', U), (b'v', V), (b'y', Y)];
 
 const NONE: u32 = u32::MAX;
@@ -36,7 +34,7 @@ pub fn parse_flags(f: View) -> Option<u16> {
     }
     (out & (U | V) != U | V).then_some(out)
 }
-/// Sprawdza składnię; błąd to gotowy komunikat.
+/// Checks the syntax; the error is a ready message.
 pub fn check(pat: View, flags: View) -> Result<(), String> {
     match parse_flags(flags) {
         Some(f) => Parser::parse(pat, f).map(|_| ()).map_err(|e| message(pat, f, e)),
@@ -52,12 +50,12 @@ fn message(pat: View, flags: u16, e: &str) -> String {
     format!("Invalid regular expression: /{}/{f}: {e}", pat.to_utf8())
 }
 
-// ----- zbiory znaków -----
+// ----- sets of characters -----
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct CharSet {
     ranges: Ranges,
-    /// Szybka odpowiedź dla Latin-1.
+    /// A quick answer for Latin-1.
     low: [u64; 4],
 }
 impl CharSet {
@@ -125,7 +123,7 @@ fn upper_simple(c: u32) -> u32 {
         _ => c,
     }
 }
-/// Pary (znak, postać kanoniczna) znaków, które się zmieniają.
+/// Pairs (character, canonical form) of characters that change.
 fn case_pairs(unicode: bool) -> &'static [(u32, u32)] {
     if unicode {
         return unicode::folds();
@@ -136,10 +134,10 @@ fn case_pairs(unicode: bool) -> &'static [(u32, u32)] {
 fn canon(c: u32, unicode: bool) -> u32 {
     if unicode { unicode::fold(c) } else { upper_simple(c) }
 }
-/// Dodaje wszystkie znaki równe któremuś ze zbioru bez względu na wielkość liter.
+/// Adds all characters equal to one of the set regardless of case.
 fn close_case(mut r: Ranges, unicode: bool) -> Ranges {
     if r.last().is_none_or(|l| l.1 < 128) {
-        // Zbiór ASCII nie wymaga tablic Unicode.
+        // An ASCII set needs no Unicode tables.
         for i in 0..r.len() {
             let (a, b) = r[i];
             for (lo, hi, d) in [(65, 90, 32i32), (97, 122, -32)] {
@@ -207,7 +205,7 @@ enum Node {
     Empty,
     Char(u32),
     Set(Ranges),
-    /// Kropka; `true` obejmuje końce wierszy.
+    /// A dot; `true` includes ends of lines.
     Any(bool),
     Seq(Vec<Node>),
     Alt(Vec<Node>),
@@ -223,10 +221,10 @@ enum Node {
 struct Name {
     name: Vec<u16>,
     group: u16,
-    /// Ścieżka alternatyw: numer rozgałęzienia i wybrana gałąź.
+    /// The path of alternatives: the number of the fork and the chosen branch.
     path: Vec<(u32, u32)>,
 }
-/// Zawartość klasy z flagą `v`: znaki i dłuższe napisy.
+/// The content of a class with the flag `v`: characters and longer strings.
 #[derive(Default)]
 struct VSet {
     chars: Ranges,
@@ -238,7 +236,7 @@ struct Parser<'a> {
     s: View<'a>,
     at: usize,
     flags: u16,
-    /// Bieżące `i`, `m`, `s`, które grupa może zmienić.
+    /// The current `i`, `m`, `s`, which a group can change.
     mods: u16,
     ncaps: usize,
     total: usize,
@@ -279,7 +277,7 @@ impl<'a> Parser<'a> {
     fn uni(&self) -> bool {
         self.flags & (U | V) != 0
     }
-    /// Liczy grupy z góry, bo `\2` może poprzedzać drugą grupę.
+    /// Counts groups in advance, because `\2` can stand before the second group.
     fn scan_groups(&mut self) {
         let (s, mut i, mut class) = (self.s, 0, 0);
         while i < s.len() {
@@ -387,7 +385,7 @@ impl<'a> Parser<'a> {
         let greedy = !self.eat("?");
         Ok(Node::Repeat { node: Box::new(node), min, max, greedy, caps: (caps, self.ncaps as u16) })
     }
-    /// `{n}`, `{n,}` lub `{n,m}`; bez dopasowania nie rusza pozycji.
+    /// `{n}`, `{n,}` or `{n,m}`; without a match it does not move the position.
     fn braces(&mut self) -> Option<(u32, u32)> {
         let start = self.at;
         let r = (|| {
@@ -426,7 +424,7 @@ impl<'a> Parser<'a> {
         }
         Node::Set(r)
     }
-    /// Jeden człon i to, czy wolno go powtarzać.
+    /// One term, and whether it may be repeated.
     fn term(&mut self, c: u32) -> PRes<(Node, bool)> {
         let multi = self.mods & M != 0;
         self.next();
@@ -526,7 +524,7 @@ impl<'a> Parser<'a> {
             if self.at >= self.s.len() {
                 return BAD;
             }
-            // Nazwa zawsze jest ciągiem znaków Unicode, także bez flagi `u`.
+            // A name is always a sequence of Unicode characters, also without the flag `u`.
             let (mut c, n) = self.s.code_point(self.at);
             self.at += n;
             if c == b'>' as u32 {
@@ -557,7 +555,7 @@ impl<'a> Parser<'a> {
         self.at += n;
         Some(r)
     }
-    /// Reszta po `\u`.
+    /// The rest after `\u`.
     fn unicode_escape(&mut self, unicode: bool) -> Option<u32> {
         let start = self.at;
         if unicode && self.eat("{") {
@@ -626,7 +624,7 @@ impl<'a> Parser<'a> {
         if v.strings.is_empty() {
             return Ok(Node::Set(v.chars));
         }
-        // Najpierw najdłuższe napisy, pusty na końcu.
+        // The longest strings first, the empty one at the end.
         let mut strings = v.strings;
         let units = |s: &Vec<u32>| s.iter().map(|&c| if c > 0xFFFF { 2 } else { 1 }).sum::<usize>();
         strings.sort_by_key(|s| std::cmp::Reverse(units(s)));
@@ -643,8 +641,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Node::Alt(alts))
     }
-    /// `\d`, `\w`, `\s`, `\p{...}` i ich odwrotności; zbiór jest już domknięty
-    /// ze względu na wielkość liter.
+    /// `\d`, `\w`, `\s`, `\p{...}` and their opposites; the set is already closed over case.
     fn class_escape(&mut self) -> PRes<Option<VSet>> {
         let Some(c) = self.peek().and_then(|c| u8::try_from(c).ok()) else { return Ok(None) };
         let fold = self.mods & I != 0;
@@ -681,7 +678,7 @@ impl<'a> Parser<'a> {
         };
         if let Some(r) = unicode::property(name, value) {
             let mut r = r.clone();
-            // Z flagą `v` odwracamy zbiór już domknięty, z `u` odwrotnie.
+            // With the flag `v` we invert the set already closed, with `u` the other way round.
             let v = self.flags & V != 0;
             if neg && !v {
                 r = invert(&r);
@@ -727,14 +724,14 @@ impl<'a> Parser<'a> {
                 if uni {
                     return Err("Invalid unicode escape");
                 }
-                // `\c` bez litery to zwykły ukośnik; `c` zostaje na później.
+                // `\c` without a letter is an ordinary backslash; `c` stays for later.
                 self.at = start;
                 b'\\' as u32
             }
             b'0' if !matches!(self.peek(), Some(48..=57)) => 0,
             b'0'..=b'9' if uni => return Err(if in_class { "Invalid class escape" } else { "Invalid decimal escape" }),
             b @ b'0'..=b'7' => {
-                // Dawny zapis ósemkowy, najwyżej \377.
+                // The old octal form, at most \377.
                 let mut r = (b - b'0') as u32;
                 while let Some(d @ 48..=55) = self.peek()
                     && r * 8 + d - 48 <= 255
@@ -767,7 +764,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    // ----- klasy znaków -----
+    // ----- classes of characters -----
 
     fn class(&mut self) -> PRes<Node> {
         if self.flags & V != 0 {
@@ -784,7 +781,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let a = self.class_atom()?;
-            // Zakres: atom, myślnik i kolejny atom przed końcem klasy.
+            // A range: an atom, a hyphen and another atom before the end of the class.
             if self.is(b'-') && !self.is_at(1, b']') {
                 self.at += 1;
                 if self.at >= self.s.len() {
@@ -824,7 +821,7 @@ impl<'a> Parser<'a> {
         r = normalize(r);
         Ok(Node::Set(if neg { invert(&r) } else { r }))
     }
-    /// Pojedynczy znak albo gotowy zbiór.
+    /// A single character or a ready set.
     fn class_atom(&mut self) -> PRes<Result<u32, Ranges>> {
         let Some(c) = self.next() else { return Err("Unterminated character class") };
         if c != b'\\' as u32 {
@@ -850,7 +847,7 @@ impl<'a> Parser<'a> {
             v.strings.push(if fold { s.into_iter().map(unicode::fold).collect() } else { s });
         }
     }
-    /// Klasa z flagą `v`, po nawiasie otwierającym.
+    /// A class with the flag `v`, after the opening bracket.
     fn class_v(&mut self) -> PRes<VSet> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
@@ -859,8 +856,8 @@ impl<'a> Parser<'a> {
         let neg = self.eat("^");
         let mut acc = VSet::default();
         const BAD_OP: &str = "Invalid set operation in character class";
-        // Działanie wybiera to, co stoi po pierwszym argumencie: 0 jeszcze nie
-        // wiadomo, 1 suma, 2 część wspólna, 3 różnica.
+        // The operation is chosen by what stands after the first argument: 0 not known yet, 1 union, 2 intersection, 3
+        // difference.
         let mut mode = 0;
         while !self.eat("]") {
             if self.at >= self.s.len() {
@@ -914,7 +911,7 @@ impl<'a> Parser<'a> {
         }
         Ok(acc)
     }
-    /// Argument działania na zbiorach; drugi wynik to znak, jeśli był pojedynczy.
+    /// An argument of an operation on sets; the second result is the character, if it was a single one.
     fn operand_v(&mut self) -> PRes<(VSet, Option<u32>)> {
         if self.eat("[") {
             return Ok((self.class_v()?, None));
@@ -972,7 +969,7 @@ impl<'a> Parser<'a> {
         Ok(c)
     }
 
-    /// Zamienia nazwy w odwołaniach na numery grup.
+    /// Turns names in references into numbers of groups.
     fn resolve(&self, n: &mut Node) -> PRes<()> {
         match n {
             Node::Seq(v) | Node::Alt(v) => v.iter_mut().try_for_each(|n| self.resolve(n)),
@@ -992,29 +989,29 @@ impl<'a> Parser<'a> {
 enum Op {
     Char(u32),
     Set(u16),
-    /// Każdy znak; `false` pomija końce wierszy.
+    /// Any character; `false` leaves out ends of lines.
     Any(bool),
-    /// Te same testy przy ruchu wstecz (lookbehind).
+    /// The same tests when moving backwards (lookbehind).
     CharB(u32),
     SetB(u16),
     AnyB(bool),
-    /// Najpierw `a`, po niepowodzeniu `b`.
+    /// First `a`, and `b` after a failure.
     Split { a: u32, b: u32 },
     Jump(u32),
     Save(u16),
-    /// Zapomina grupy z poprzedniego obiegu pętli.
+    /// Forgets groups from the previous turn of a loop.
     Reset { from: u16, to: u16 },
     LoopInit { r: u16 },
     LoopHead { r: u16, k: u16 },
     LoopEnter { r: u16 },
     LoopEnd { r: u16, k: u16 },
-    /// Powtórzenie jednego znaku; test opisuje następna instrukcja.
+    /// A repetition of one character; the test is described by the next instruction.
     Rep { min: u32, max: u32, greedy: bool },
     Start(bool),
     End(bool),
     Word { neg: bool, fold: bool },
     Back { k: u16, fold: bool, back: bool },
-    /// Podwzorzec bez przesuwania pozycji; dalszy ciąg od `next`.
+    /// A subpattern that does not move the position; the rest goes from `next`.
     Look { neg: bool, next: u32 },
     Match,
 }
@@ -1034,13 +1031,13 @@ pub struct Program {
     backs: Vec<Vec<u16>>,
     nregs: usize,
     pub ncaps: usize,
-    /// Nazwy grup w kolejności wystąpienia; jedna nazwa może mieć kilka grup.
+    /// Names of groups in the order of appearance; one name can have several groups.
     pub names: Vec<(JsStr, Vec<u16>)>,
     unicode: bool,
     sticky: bool,
-    /// Zbiór możliwych pierwszych znaków.
+    /// The set of possible first characters.
     first: Option<CharSet>,
-    /// Wzorzec zaczyna się od `^` bez flagi `m`.
+    /// The pattern begins with `^` without the flag `m`.
     anchored: bool,
     literal: Option<Literal>,
 }
@@ -1115,7 +1112,7 @@ impl Node {
             _ => (0, NONE),
         }
     }
-    /// Czy każde dopasowanie zużywa choć jeden znak.
+    /// Whether every match takes at least one character.
     fn consumes(&self) -> bool {
         match self {
             Node::Char(_) | Node::Set(_) | Node::Any(_) => true,
@@ -1126,7 +1123,7 @@ impl Node {
             _ => false,
         }
     }
-    /// Dopisuje możliwe pierwsze znaki; `false`, gdy może być cokolwiek.
+    /// Adds possible first characters; `false` when it can be anything.
     fn first(&self, out: &mut Ranges) -> bool {
         match self {
             Node::Char(c) => {
@@ -1181,8 +1178,7 @@ impl Compiler {
         let first = (n.consumes() && n.first(&mut first)).then(|| {
             let mut r = first;
             if p.uni() {
-                // Przeszukiwanie idzie po jednostkach, więc para zaczyna się od
-                // dowolnej starszej połówki.
+                // The search goes by units, so a pair begins with any high half.
                 if r.iter().any(|x| x.1 > 0xFFFF) {
                     r.push((0xD800, 0xDBFF));
                 }
@@ -1301,7 +1297,7 @@ impl Compiler {
         }
         let reset = (caps.0 < caps.1).then_some(Op::Reset { from: caps.0 * 2, to: caps.1 * 2 });
         let split = |a: u32, b: u32| if greedy { Op::Split { a, b } } else { Op::Split { a: b, b: a } };
-        // Prosty przypadek: opcja albo gwiazdka, której obieg nie bywa pusty.
+        // The simple case: an option or a star whose turn is never empty.
         if min == 0 && (max == 1 || max == NONE) && n.consumes() {
             let head = self.at();
             self.p.ops.push(Op::Match);
@@ -1377,27 +1373,27 @@ impl Input for &[u16] {
     }
 }
 
-/// Wpis stosu nawrotów: miejsce powrotu albo wartość do przywrócenia.
+/// An entry of the stack of backtracking: a place to return to or a value to restore.
 #[derive(Clone, Copy)]
 enum Bt {
     Branch { pc: u32, pos: u32 },
-    /// Zachłanne powtórzenie znaku może oddać znaki aż do `min`.
+    /// A greedy repetition of a character can give characters back down to `min`.
     Range { pc: u32, min: u32, pos: u32 },
     Lazy { pc: u32, pos: u32, left: u32 },
     Cap { i: u16, old: u32 },
     Reg { i: u16, old: u32 },
 }
 
-/// Dopasowanie przerwano: wzorzec jest za kosztowny albo minął czas.
+/// The matching was interrupted: the pattern is too expensive or the time is over.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {
     TooComplex,
     Interrupted,
 }
-/// Łączny limit kroków jednego wywołania, rząd sekundy.
+/// The total limit of steps of one call, around a second.
 const MAX_STEPS: u64 = 300_000_000;
 const POLL: u32 = 1 << 16;
-/// Granica stosu nawrotów: 64 MB.
+/// The limit of the stack of backtracking: 64 MB.
 const MAX_BT: usize = 4 << 20;
 
 /// Working memory, kept between matches.
@@ -1409,11 +1405,11 @@ pub struct Room {
 /// How long a stack of choices may stay between matches: 16 kB.
 const MAX_IDLE: usize = 1 << 10;
 
-/// Pozycje grup: początek i koniec albo `NONE`.
+/// Positions of groups: the start and the end, or `NONE`.
 pub type Caps = Vec<u32>;
 
 impl Program {
-    /// Szuka dopasowania od `start`. `poll` co jakiś czas mówi, czy przerwać.
+    /// Searches for a match from `start`. `poll` tells now and then whether to stop.
     pub fn exec(
         &self,
         s: View,
@@ -1480,7 +1476,7 @@ impl Program {
             if !fixed
                 && let Some(f) = &self.first
             {
-                // W trybie `u` dopasowanie nie może zacząć się w środku pary zastępczej.
+                // In the mode `u` a match can't begin inside of a surrogate pair.
                 let mid = |i: usize| self.unicode && i > start && is_low(s.at(i)) && is_high(s.at(i - 1));
                 while at < s.len() && (!f.has(s.at(at)) || mid(at)) {
                     at += 1;
@@ -1621,7 +1617,7 @@ impl<T: Input> Matcher<'_, T> {
             x == y || fold && !self.p.unicode && canon(x, false) == canon(y, false)
         };
         if fold && self.p.unicode {
-            // Litery spoza podstawowej płaszczyzny trzeba porównać w całości.
+            // Letters outside of the basic plane have to be compared whole.
             let (mut i, mut j) = (a, from);
             while i < b {
                 let ((x, ni), (y, nj)) = (self.fwd(i)?, self.fwd(j)?);
@@ -1635,7 +1631,7 @@ impl<T: Input> Matcher<'_, T> {
         }
         Some(if back { from } else { pos + n })
     }
-    /// Wykonuje bajtkod od `pc`; wynik to pozycja końca dopasowania.
+    /// Runs the bytecode from `pc`; the result is the position of the end of the match.
     fn run(&mut self, mut pc: usize, mut pos: usize) -> Result<Option<usize>, Stop> {
         let base = self.bt.len();
         let p = self.p;
@@ -1716,7 +1712,7 @@ impl<T: Input> Matcher<'_, T> {
                     let l = p.loops[k as usize];
                     let n = self.regs[r as usize];
                     if n >= l.min && self.regs[r as usize + 1] == pos as u32 {
-                        // Pusty obieg niczego nie wnosi i nie może się powtarzać.
+                        // An empty turn brings nothing and can't repeat.
                         false
                     } else {
                         self.set_reg(r, n.saturating_add(1));
@@ -1771,7 +1767,7 @@ impl<T: Input> Matcher<'_, T> {
                     if found && neg {
                         self.undo(mark);
                     } else if found {
-                        // Do wnętrza już nie wracamy, ale grupy trzeba umieć cofnąć.
+                        // We don't go back inside any more, but groups have to be restorable.
                         let mut keep = mark;
                         for i in mark..self.bt.len() {
                             if matches!(self.bt[i], Bt::Cap { .. } | Bt::Reg { .. }) {
@@ -1788,7 +1784,7 @@ impl<T: Input> Matcher<'_, T> {
             if ok {
                 continue;
             }
-            // Nawrót do ostatniego wyboru.
+            // Back to the last choice.
             loop {
                 if self.bt.len() <= base {
                     return Ok(None);
@@ -1804,7 +1800,7 @@ impl<T: Input> Matcher<'_, T> {
                     Bt::Range { pc: a, min, pos: b } => {
                         let min = min as usize;
                         let mut q = self.bwd(b as usize).map_or(min, |x| x.1);
-                        // Gdy dalej stoi konkretny znak, od razu szukamy jego miejsca.
+                        // When a certain character stands next, we look for its place at once.
                         if let Op::Char(c) = p.ops[a as usize]
                             && c < 0xD800
                         {
