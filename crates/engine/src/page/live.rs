@@ -687,7 +687,7 @@ impl Page {
             .iter()
             .filter_map(|&i| {
                 let b = &tree.boxes[i];
-                css_transform(b, &rf_render::Rect::new(b.x, b.y, b.w, b.h)).filter(|_| b.kind != Kind::Inline)
+                css_transform(tree, i, &rf_render::Rect::new(b.x, b.y, b.w, b.h)).filter(|_| b.kind != Kind::Inline)
             })
             .collect();
         let t = list.clips[clip as usize].total;

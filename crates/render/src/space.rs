@@ -2,6 +2,7 @@
 
 use crate::{
     list::{IDENTITY, Matrix, mul},
+    offset,
     shape::Rect,
 };
 use rf_css::{
@@ -9,6 +10,7 @@ use rf_css::{
     style::{Style, Transform, TransformBox},
 };
 pub use rf_css::space::{Space, product};
+use rf_layout::{Id, Tree};
 
 /// Odwzorowanie płaszczyzny: część afiniczna i mianownik `w = p.0 * x + p.1 * y + p.2`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,10 +103,10 @@ pub fn deep(s: &Style) -> bool {
 }
 
 /// Przekształcenie elementu o pudełku `b`, liczone z trzecim wymiarem.
-pub fn space(s: &Style, b: &Rect) -> Space {
+pub fn space(s: &Style, b: &Rect, motion: Option<Matrix>) -> Space {
     let (x, y) = origin(s, b).unwrap_or(b.center());
     let z = s.transform_origin.as_ref().map_or(0.0, |o| o.2);
-    product(&product(&shift(x, y, z), &all(s.steps(), b.w(), b.h())), &shift(-x, -y, -z))
+    product(&product(&shift(x, y, z), &steps(s, b, motion)), &shift(-x, -y, -z))
 }
 
 /// Perspektywa, którą element nakłada na swoje dzieci.
@@ -150,11 +152,12 @@ pub fn reference(b: &rf_layout::Box, area: &Rect) -> Rect {
 }
 
 /// CSS transform of a box in the plane of the page. `area` is its border box.
-pub fn css_transform(b: &rf_layout::Box, area: &Rect) -> Option<Matrix> {
+pub fn css_transform(tree: &Tree, id: Id, area: &Rect) -> Option<Matrix> {
+    let b = &tree.boxes[id];
     let s = &b.style;
     s.transformed().then(|| {
         let r = reference(b, area);
-        about(origin(s, &r).unwrap_or(r.center()), &flat(s, &r))
+        about(origin(s, &r).unwrap_or(r.center()), &flat(s, &r, offset::of_box(tree, id, &r)))
     })
 }
 
@@ -169,8 +172,16 @@ pub fn origin(s: &Style, b: &Rect) -> Option<(f32, f32)> {
 }
 
 /// Kroki przekształcenia na płaszczyźnie, liczone od początku układu.
-pub fn flat(s: &Style, b: &Rect) -> Matrix {
-    Plane::of(&all(s.steps(), b.w(), b.h())).m
+pub fn flat(s: &Style, b: &Rect, motion: Option<Matrix>) -> Matrix {
+    Plane::of(&steps(s, b, motion)).m
+}
+
+/// All steps of the transform. The motion path acts between `scale` and `transform`.
+fn steps(s: &Style, b: &Rect, motion: Option<Matrix>) -> Space {
+    let Some([a, b_, c, d, e, f]) = motion else { return all(s.steps(), b.w(), b.h()) };
+    let path = [a, b_, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, e, f, 0.0, 1.0];
+    let n = s.steps_before();
+    product(&product(&all(s.steps().take(n), b.w(), b.h()), &path), &all(s.steps().skip(n), b.w(), b.h()))
 }
 
 #[cfg(test)]

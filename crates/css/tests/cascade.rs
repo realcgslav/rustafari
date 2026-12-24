@@ -707,3 +707,11 @@ fn zoom_enlarges_lengths_once() {
     let s = style("<div><p id=t>", "div{padding-left:10px} p{zoom:2;padding-left:inherit}");
     assert_eq!(s.padding_left.resolve(0.0), 20.0);
 }
+
+#[test]
+fn motion_path() {
+    let css = |rule: &str| style("<p id=t>", &format!("p{{{rule}}}")).css("offset").unwrap();
+    assert_eq!(css(""), "normal");
+    assert_eq!(css("offset: 10px 20px ray(45deg sides contain at 5px 10%) content-box 30% reverse 10deg / 5px 6px"), "10px 20px ray(45deg sides contain at 5px 10%) content-box 30% auto 190deg / 5px 6px");
+    assert_eq!(css("offset: circle(5px) 10px"), "circle(5px) 10px");
+}

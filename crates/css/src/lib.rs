@@ -12,6 +12,7 @@ pub mod font;
 pub mod gaps;
 pub mod lexer;
 mod mix;
+pub mod offset;
 pub mod motion;
 pub mod picture;
 pub mod selector;

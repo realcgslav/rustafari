@@ -8,6 +8,7 @@ use crate::{
     font::{self, Feature, FontPalette, Tag},
     gaps::{self, Beside, Cut, Inset, Run},
     mix::{Mix, Mixer},
+    offset::{OffsetPath, Reach, Turn},
     timing::{self, Easing},
     values::{Cur, Len, Units},
 };
@@ -877,6 +878,13 @@ properties! { Rare, RARE
         isolate: bool = false, "isolation";
         clip_path: Option<Rc<ClipPath>> = None, "clip-path";
         zoom: f32 = 1.0, "zoom";
+        offset_path: Option<Rc<OffsetPath>> = None, "offset-path";
+        offset_distance: Len = Len::ZERO, "offset-distance";
+        offset_rotate: Turn = Turn { auto: true, angle: 0.0 }, "offset-rotate";
+        /// The point of the element that lies on the path. `None` is `auto`: the origin of the transform.
+        offset_anchor: Option<(Len, Len)> = None, "offset-anchor";
+        /// `None` is `normal`, and `Some(None)` is `auto`: where the element would be without the path.
+        offset_position: Option<Option<(Len, Len)>> = None, "offset-position";
         /// Insets of the part of a picture that stands in for the whole.
         view_box: Option<Rc<[Len; 4]>> = None, "object-view-box";
         shape_outside: Option<Rc<Outside>> = None, "shape-outside";
@@ -1101,6 +1109,10 @@ impl Style {
         if self.rare.filter != o.rare.filter {
             Rc::make_mut(&mut s.rare).filter = o.rare.filter.clone();
         }
+        if self.rare.offset_path.is_some() && o.rare.offset_path.is_some() && (&self.rare.offset_distance, &self.rare.offset_path) != (&o.rare.offset_distance, &o.rare.offset_path) {
+            let (r, o) = (Rc::make_mut(&mut s.rare), &o.rare);
+            (r.offset_distance, r.offset_path) = (o.offset_distance.clone(), o.offset_path.clone());
+        }
         s == *o
     }
 
@@ -1172,7 +1184,12 @@ impl Style {
     }
 
     pub fn transformed(&self) -> bool {
-        self.transform.is_some() || self.translate.is_some() || self.rotate.is_some() || self.scale.is_some()
+        self.transform.is_some() || self.translate.is_some() || self.rotate.is_some() || self.scale.is_some() || self.rare.offset_path.is_some()
+    }
+
+    /// How many of the [`steps`](Self::steps) come before `transform`.
+    pub fn steps_before(&self) -> usize {
+        [&self.translate, &self.rotate, &self.scale].into_iter().flatten().count()
     }
 
     /// Wszystkie kroki przekształcenia w kolejności, w jakiej się je składa.
@@ -1299,6 +1316,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ),
     ("mask", &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-mode"]),
     ("container", &["container-name", "container-type"]),
+    ("offset", &["offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("list-style-type", &["list-style-type", "list-style-text"]),
     ("font", &["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant", "font-kerning", "font-optical-sizing", "font-size-adjust", "font-palette", "font-feature-settings", "font-variation-settings"]),
@@ -1469,7 +1487,7 @@ fn flowing(name: &str, s: &Style) -> Option<Vec<String>> {
 
 /// Czy element, który zapowiada zmianę właściwości, tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
 pub(crate) fn promise(name: &str) -> (bool, bool) {
-    let fixed = matches!(name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain");
+    let fixed = matches!(name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain" | "offset-path");
     (fixed || matches!(name, "opacity" | "position" | "z-index" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode" | "isolation"), fixed)
 }
 
@@ -2271,6 +2289,35 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             // Old pages write zero for no change.
             c.number().or_else(|| c.percent()).filter(|v| *v >= 0.0).map(|v| if v == 0.0 { 1.0 } else { v })
         }),
+        "offset-path" => set!(offset_path = offset_path(c)),
+        "offset-distance" => set!(offset_distance = c.len()),
+        "offset-rotate" => set!(offset_rotate = offset_rotate(c)),
+        "offset-anchor" => set!(offset_anchor = if c.keyword("auto") { Some(None) } else { position(c).map(Some) }),
+        "offset-position" => set!(offset_position = offset_position(c)),
+        "offset" => {
+            let at = c.attempt(offset_position);
+            let path = c.attempt(offset_path);
+            let (mut far, mut turn) = (None, None);
+            while path.is_some() && !c.done() {
+                if far.is_none() && let Some(v) = c.attempt(|c| c.len()) {
+                    far = Some(v);
+                } else if turn.is_none() && let Some(v) = c.attempt(offset_rotate) {
+                    turn = Some(v);
+                } else {
+                    break;
+                }
+            }
+            let anchor = if !c.delim('/') { None } else if c.keyword("auto") { None } else { Some(position(c)?) };
+            if !c.done() || at.is_none() && path.is_none() {
+                return None;
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            r.offset_position = at.flatten();
+            r.offset_path = path.flatten();
+            r.offset_distance = far.unwrap_or(Len::ZERO);
+            r.offset_rotate = turn.unwrap_or(Turn { auto: true, angle: 0.0 });
+            r.offset_anchor = anchor;
+        }
         "object-view-box" => set!(view_box = if c.keyword("none") {
             Some(None)
         } else if let Figure::Inset(sides, _) = figure(c)? {
@@ -3034,6 +3081,64 @@ fn clip_path(c: &mut Cur) -> Option<Option<Rc<ClipPath>>> {
     let figure = c.attempt(figure);
     let area = before.or_else(|| area(c));
     (figure.is_some() || area.is_some()).then(|| Some(Rc::new(ClipPath::Shape(figure, area.unwrap_or(RefBox::Border)))))
+}
+
+fn offset_position(c: &mut Cur) -> Option<Option<Option<(Len, Len)>>> {
+    if c.keyword("normal") {
+        return Some(None);
+    }
+    if c.keyword("auto") { Some(Some(None)) } else { position(c).map(|p| Some(Some(p))) }
+}
+
+fn offset_rotate(c: &mut Cur) -> Option<Turn> {
+    let word = |c: &mut Cur| c.one_of(&[("auto", 0.0), ("reverse", 180.0)]);
+    let before = word(c);
+    let angle = c.attempt(|c| c.angle());
+    let base = before.or_else(|| word(c));
+    (base.is_some() || angle.is_some()).then(|| Turn { auto: base.is_some(), angle: base.unwrap_or(0.0) + angle.unwrap_or(0.0) })
+}
+
+fn offset_path(c: &mut Cur) -> Option<Option<Rc<OffsetPath>>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    let area = |c: &mut Cur| kw!(RefBox, c).filter(|b| !matches!(b, RefBox::Margin | RefBox::Half));
+    let before = area(c);
+    let text = c.rest();
+    let ray = c.attempt(ray);
+    let shape = if ray.is_some() { None } else { c.attempt(figure) };
+    let text = &text[..text.len() - c.rest().len()];
+    let after = before.or_else(|| area(c));
+    let area = after.unwrap_or(RefBox::Border);
+    let path = match (ray, shape) {
+        (Some((angle, reach, contain, at)), _) => OffsetPath::Ray { angle, reach, contain, at, area },
+        (None, None) if after.is_none() => return None,
+        (None, figure) => {
+            let placed = !matches!(figure, Some(Figure::Ellipse { .. })) || text.to_ascii_lowercase().contains("at ");
+            OffsetPath::Figure { figure, placed, area }
+        }
+    };
+    Some(Some(Rc::new(path)))
+}
+
+fn ray(c: &mut Cur) -> Option<(f32, Reach, bool, Option<(Len, Len)>)> {
+    let (name, mut a) = c.function()?;
+    let (mut angle, mut reach, mut contain, mut at) = (None, None, false, None);
+    name.eq_ignore_ascii_case("ray").then_some(())?;
+    while !a.done() {
+        if angle.is_none() && let Some(v) = a.attempt(|c| c.angle()) {
+            angle = Some(v);
+        } else if reach.is_none() && let Some(v) = a.one_of(Reach::TABLE) {
+            reach = Some(v);
+        } else if !contain && a.keyword("contain") {
+            contain = true;
+        } else if at.is_none() && a.keyword("at") {
+            at = Some(position(&mut a)?);
+        } else {
+            return None;
+        }
+    }
+    Some((angle?, reach.unwrap_or(Reach::ClosestSide), contain, at))
 }
 
 fn shape_outside(c: &mut Cur) -> Option<Option<Rc<Outside>>> {

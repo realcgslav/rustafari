@@ -14,7 +14,7 @@ use rf_css::{
 };
 use rf_dom::{Document, Name, NodeId, Ns, Quirks};
 use rf_layout::Natural;
-use rf_render::{Defs, Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, apply, effects, flat, graph::Program, invert, mul, origin};
+use rf_render::{Defs, Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, motion, apply, effects, flat, graph::Program, invert, mul, origin};
 use rf_text::Fonts;
 use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -355,8 +355,10 @@ impl<'a> Builder<'a> {
         }
         // The attribute stands in for the `transform` property, after `translate`, `rotate` and `scale`.
         let own = attr.filter(|_| style.transform.is_none()).map_or(IDENTITY, number::transform);
-        let m = mul(&flat(style, &area), &own);
-        Some(about(origin(style, &area).unwrap_or((area.x0, area.y0)), &m))
+        let pivot = origin(style, &area).unwrap_or((area.x0, area.y0));
+        let motion = motion(style, &area, pivot, (0.0, 0.0), &|_| Rect::new(0.0, 0.0, cx.size.0, cx.size.1).into());
+        let m = mul(&flat(style, &area, motion), &own);
+        Some(about(pivot, &m))
     }
 
     /// Prostokąt otaczający element w jego własnym układzie, z obrysem albo bez niego. `None`, gdy nie ma w nim żadnego kształtu.

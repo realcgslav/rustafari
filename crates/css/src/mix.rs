@@ -34,7 +34,7 @@ impl Mixer<'_> {
 
     fn fit_len(&self, l: Len) -> Len {
         let n = self.name;
-        let signed = ["margin", "top", "right", "bottom", "left", "text-indent", "background-position", "mask-position", "object-position", "perspective-origin", "transform-origin", "vertical-align", "stroke-dashoffset", "clip-path", "shape-outside", "column-rule-inset", "row-rule-inset", "text-decoration-inset"];
+        let signed = ["margin", "top", "right", "bottom", "left", "text-indent", "background-position", "mask-position", "object-position", "perspective-origin", "transform-origin", "vertical-align", "stroke-dashoffset", "clip-path", "shape-outside", "offset-", "column-rule-inset", "row-rule-inset", "text-decoration-inset"];
         match l {
             Len::Linear { px, pct: 0.0 } if px < 0.0 && !signed.iter().any(|p| n.starts_with(p)) => Len::ZERO,
             Len::Linear { px: 0.0, pct } if pct < 0.0 && !signed.iter().any(|p| n.starts_with(p)) => Len::ZERO,

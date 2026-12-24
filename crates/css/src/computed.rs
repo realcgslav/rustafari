@@ -659,6 +659,35 @@ impl Style {
                     Filter::Url(u) => format!("url(\"{u}\")"),
                 }, " "),
             },
+            "offset-path" => s.rare.offset_path.as_ref().map_or("none".into(), |p| p.css()),
+            "offset-distance" => len(&s.rare.offset_distance),
+            "offset-rotate" => s.rare.offset_rotate.css(),
+            "offset-anchor" => s.rare.offset_anchor.as_ref().map_or("auto".into(), at),
+            "offset-position" => match &s.rare.offset_position {
+                None => "normal".into(),
+                Some(None) => "auto".into(),
+                Some(Some(p)) => at(p),
+            },
+            "offset" => {
+                let r = &s.rare;
+                let mut out: Vec<String> = Vec::new();
+                if r.offset_position.is_some() || r.offset_path.is_none() {
+                    out.push(get("offset-position"));
+                }
+                if r.offset_path.is_some() {
+                    out.push(get("offset-path"));
+                    if r.offset_distance != Len::ZERO {
+                        out.push(get("offset-distance"));
+                    }
+                    if get("offset-rotate") != "auto" {
+                        out.push(get("offset-rotate"));
+                    }
+                }
+                if r.offset_anchor.is_some() {
+                    out.push(format!("/ {}", get("offset-anchor")));
+                }
+                out.join(" ")
+            }
             "object-view-box" => s.rare.view_box.as_ref().map_or("none".into(), |v| format!("inset({})", four(v.each_ref().map(len)))),
             "clip-path" => match s.rare.clip_path.as_deref() {
                 None => "none".into(),
@@ -814,7 +843,7 @@ fn shape(f: &Option<Figure>, area: Option<String>, initial: &str) -> String {
     }
 }
 
-fn figure(f: &Figure) -> String {
+pub(crate) fn figure(f: &Figure) -> String {
     let rule = |even_odd: bool| if even_odd { "evenodd, " } else { "" };
     match f {
         Figure::Inset(sides, radii) => {
