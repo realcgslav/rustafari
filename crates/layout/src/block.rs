@@ -496,7 +496,7 @@ impl Layout<'_> {
         };
         // Wysokość pola wielowierszowego i listy nie zależy od treści: nadmiar się przewija.
         let auto = self.control_size(id).map(|c| c.1).filter(|h| *h > 0.0).unwrap_or(content) + extra_v;
-        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela.
+        // Wysokość komórki to tylko minimum dla wiersza, dlatego uwzględnia ją dopiero tabela. Tu liczą się od niej procenty.
         let cell = matches!(kind, Kind::Cell { .. });
         // Wysokość z proporcji nie może być mniejsza niż treść, chyba że autor na to pozwoli.
         if grows && h.is_some_and(|h| auto > h + 0.01) {
@@ -508,9 +508,8 @@ impl Layout<'_> {
             h = Some(tall);
         }
         let h = match h {
-            Some(h) if cell && forced_h.is_none() => h.max(auto),
+            _ if cell && forced_h.is_none() => auto,
             Some(h) => h,
-            None if cell => auto,
             None => self.clamp_height(id, auto, base_h),
         };
         self.tree.boxes[id].h = h;
