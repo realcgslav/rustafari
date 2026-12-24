@@ -416,7 +416,32 @@ impl Style {
             },
             "ruby-position" => kw(s.rare.ruby_under, "under", "over"),
             "text-overflow" => kw(s.ellipsis, "ellipsis", "clip"),
-            "line-clamp" | "-webkit-line-clamp" => if s.line_clamp == 0 { "none".into() } else { s.line_clamp.to_string() },
+            "max-lines" => match s.rare.max_lines {
+                (0, _) => "auto".into(),
+                (n, true) => format!("{n} auto"),
+                (n, false) => n.to_string(),
+            },
+            "continue" => word(Continue::TABLE, s.rare.carry),
+            "block-ellipsis" => match s.rare.block_ellipsis.as_deref() {
+                None => "no-ellipsis".into(),
+                Some("…") => "ellipsis".into(),
+                Some(t) => format!("{t:?}"),
+            },
+            "-webkit-line-clamp" => if s.rare.max_lines.0 == 0 { "none".into() } else { s.rare.max_lines.0.to_string() },
+            "-webkit-box-orient" => kw(s.rare.box_vertical, "vertical", "horizontal"),
+            "line-clamp" => {
+                let mut out = Vec::new();
+                if s.rare.max_lines.0 > 0 || s.rare.block_ellipsis.as_deref() == Some("…") {
+                    out.push(get("max-lines"));
+                }
+                if s.rare.block_ellipsis.as_deref() != Some("…") {
+                    out.push(get("block-ellipsis"));
+                }
+                if s.rare.carry == Continue::Legacy {
+                    out.push("-webkit-legacy".into());
+                }
+                if s.rare.carry == Continue::Normal { "none".into() } else { out.join(" ") }
+            }
             "flex-direction" => word(FlexDirection::TABLE, s.flex_direction),
             "flex-wrap" => word(FlexWrap::TABLE, s.flex_wrap),
             "flex-flow" => format!("{} {}", get("flex-direction"), get("flex-wrap")),

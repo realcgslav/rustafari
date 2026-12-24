@@ -159,7 +159,7 @@ impl Page {
         while let Some(id) = stack.pop() {
             let b = &tree.boxes[id];
             if matches!(b.kind, Kind::Text(_)) {
-                if b.node.is_some() && b.style.selectable && b.style.visible {
+                if b.node.is_some() && b.style.selectable && b.seen() {
                     out.push(id);
                 }
             } else if b.node.is_none_or(|n| self.doc.control(n).is_none()) {
@@ -192,7 +192,7 @@ impl Page {
                 for f in &l.frags {
                     let Frag::Text { owner, x: fx, w, runs, .. } = f else { continue };
                     let (o, d) = (&tree.boxes[*owner], (dy, dist(x, (*fx, fx + w))));
-                    if let Some(node) = o.node.filter(|_| o.style.selectable && o.style.visible)
+                    if let Some(node) = o.node.filter(|_| o.style.selectable && o.seen())
                         && best.is_none_or(|b| d < b.0)
                     {
                         best = Some((d, Pos { node, at: byte_at(runs, x - fx, text_of(tree, *owner)) }));

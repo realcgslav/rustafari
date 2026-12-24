@@ -5,6 +5,7 @@ mod annotation;
 mod bidi;
 mod block;
 mod breaks;
+mod clamp;
 mod columns;
 mod contour;
 mod flex;

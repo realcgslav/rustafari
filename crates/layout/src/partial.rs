@@ -220,6 +220,9 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], start: &mut I
     let up = |id: Id| std::iter::successors(Some(id), |&i| (parents[i] != i).then(|| parents[i])).skip(1);
     let b = &l.tree.boxes[id];
     let n = b.node.unwrap();
+    if b.clamped {
+        return false;
+    }
     let old = Box { style: b.style.clone(), kind: b.kind.clone(), children: Vec::new(), lines: Vec::new(), marker: None, ..*b };
     let absolute = l.tree.is_out_of_flow(id);
     // W środku pisma pionowego położenia są już przeliczone na ekran i nie da się od nich zacząć.

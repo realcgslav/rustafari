@@ -340,7 +340,7 @@ impl<'a> Builder<'a> {
         };
         let clip = if self.tree.unseen.contains(&id) { self.list.clip(Rect::NONE.into(), clip, Motion::None) } else { clip };
         let clip = match self.tree.followers.get(&id) {
-            Some(f) if f.visible && !self.tree.boxes[f.anchor].style.visible => self.list.clip(Rect::NONE.into(), clip, Motion::None),
+            Some(f) if f.visible && !self.tree.boxes[f.anchor].seen() => self.list.clip(Rect::NONE.into(), clip, Motion::None),
             Some(&follow) => {
                 let follower = Follower { id, follow, with: vec![], own: vec![clip], page: 0.0 };
                 self.list.clip(Rect::ALL.into(), clip, Motion::Follow(Box::new(follower)))
@@ -382,7 +382,7 @@ impl<'a> Builder<'a> {
                 (shape.rect.x0, shape.rect.x1) = (shape.rect.x0 + b.padding.left, end.0);
             }
             // Ukryte i ściśnięte pudełko nie ma suwaków, choć jego treść się nie mieści.
-            let usable = s.visible && !field && shape.rect.w() > 16.0 && shape.rect.h() > 16.0;
+            let usable = b.seen() && !field && shape.rect.w() > 16.0 && shape.rect.h() > 16.0;
             let moves = |o: Overflow| usable && matches!(o, Overflow::Auto | Overflow::Scroll);
             let motion = if matches!(s.overflow_x, Overflow::Clip | Overflow::Visible) && !field {
                 Motion::None
@@ -815,7 +815,7 @@ impl<'a> Builder<'a> {
     fn paint_rules(&mut self, id: Id, part: Option<Id>) {
         let tree = self.tree;
         let b = &tree.boxes[id];
-        let Some(rules) = tree.rules.get(&id).filter(|_| b.style.visible) else { return };
+        let Some(rules) = tree.rules.get(&id).filter(|_| b.seen()) else { return };
         // Linie w odstępach przewijają się razem z treścią.
         let clip = self.within.get(&id).copied().unwrap_or(self.clip_of[id]);
         for r in rules.iter().filter(|r| r.color.a > 0) {
@@ -997,7 +997,7 @@ impl<'a> Builder<'a> {
 
     fn paint_text(&mut self, line_box: Id, line: usize, frag: usize, owner: Id, y: f32) {
         let s = &*self.tree.boxes[owner].style;
-        if !s.visible {
+        if !self.tree.boxes[owner].seen() {
             return;
         }
         let clip = self.slice(self.clip_of[owner], self.port_of(line_box, line));
@@ -1155,7 +1155,7 @@ impl<'a> Builder<'a> {
 
     fn paint_marker(&mut self, id: Id) {
         let b = &self.tree.boxes[id];
-        let (Some(m), true) = (&b.marker, b.style.visible) else { return };
+        let (Some(m), true) = (&b.marker, b.seen()) else { return };
         let upright = spec(&b.style).stance == Stance::Upright;
         let rtl = b.style.rtl && !upright;
         let (mut clip, mut own) = (self.clip_of[id], self.ports.get(id).copied().unwrap_or(NONE));
@@ -1208,7 +1208,7 @@ impl<'a> Builder<'a> {
 
     fn paint_box(&mut self, id: Id, clip: u32) {
         let b = &self.tree.boxes[id];
-        if matches!(b.kind, Kind::Inline | Kind::Text(_) | Kind::Break) || !b.style.visible {
+        if matches!(b.kind, Kind::Inline | Kind::Text(_) | Kind::Break) || !b.seen() {
             return;
         }
         let pieces = tree_pieces(self.tree, id);

@@ -51,7 +51,7 @@ impl List {
                         Some(pieces) => pieces.iter().any(|p| part_of(b, p).holds(at)),
                         None => Rect::new(b.x, b.y, b.w, b.h).holds(at),
                     };
-                    if b.style.visible && b.style.pointer_events && inside() && self.uncovered(clip, p) {
+                    if b.seen() && b.style.pointer_events && inside() && self.uncovered(clip, p) {
                         best = Some(Hit { id: id as Id, lines: None, at, clip });
                     }
                 }
@@ -64,7 +64,7 @@ impl List {
                         Frag::Box { owner, x, y, w, h, .. } => Rect::new(*x, *y, *w, *h).holds(across).then_some(*owner),
                         Frag::Atomic(_) => None,
                     });
-                    let shown = |o: &Id| tree.boxes[*o].style.visible && tree.boxes[*o].style.pointer_events;
+                    let shown = |o: &Id| tree.boxes[*o].seen() && tree.boxes[*o].style.pointer_events;
                     if let Some(owner) = found.filter(shown).last()
                         && self.uncovered(clip, p)
                     {

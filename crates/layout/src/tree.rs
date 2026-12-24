@@ -149,9 +149,15 @@ pub struct Box {
     pub(crate) opened: bool,
     /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
     pub merged: bool,
+    /// Leży za punktem ucięcia `line-clamp`, więc go nie widać.
+    pub(crate) clamped: bool,
 }
 
 impl Box {
+    pub fn seen(&self) -> bool {
+        self.style.visible && !self.clamped
+    }
+
     pub(crate) fn new(node: Option<NodeId>, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Box {
         let edges = Edges::default();
         Box {
@@ -175,6 +181,7 @@ impl Box {
             item: false,
             opened: false,
             merged: false,
+            clamped: false,
         }
     }
 }

@@ -34,6 +34,7 @@ keywords! {
         None = "none", Contents = "contents", Block = "block", Inline = "inline", InlineBlock = "inline-block",
         FlowRoot = "flow-root", Flex = "flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
         GridLanes = "grid-lanes", InlineGridLanes = "inline-grid-lanes",
+        OldBox = "-webkit-box", InlineOldBox = "-webkit-inline-box",
         Table = "table", InlineTable = "inline-table", Row = "table-row", RowGroup = "table-row-group",
         HeaderGroup = "table-header-group", FooterGroup = "table-footer-group", Cell = "table-cell",
         Column = "table-column", ColumnGroup = "table-column-group", Caption = "table-caption", ListItem = "list-item",
@@ -42,6 +43,7 @@ keywords! {
     Position { Static = "static", Relative = "relative", Absolute = "absolute", Fixed = "fixed", Sticky = "sticky" }
     Float { None = "none", Left = "left", Right = "right" }
     Clear { None = "none", Left = "left", Right = "right", Both = "both" }
+    Continue { Normal = "normal", Collapse = "collapse", Discard = "discard", Legacy = "-webkit-legacy" }
     Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" }
     TextAlign { Start = "start", End = "end", Left = "left", Right = "right", Center = "center", Justify = "justify", WebkitCenter = "-webkit-center" }
     TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
@@ -648,7 +650,6 @@ properties! { Style, LONGHANDS
         decoration_style: LineStyle = LineStyle::Solid, "text-decoration-style";
         decoration_thickness: Thickness = Thickness::Auto, "text-decoration-thickness";
         ellipsis: bool = false, "text-overflow";
-        line_clamp: u32 = 0, "line-clamp";
         flex_direction: FlexDirection = FlexDirection::Row, "flex-direction";
         flex_wrap: FlexWrap = FlexWrap::Nowrap, "flex-wrap";
         flex_grow: f32 = 0.0, "flex-grow";
@@ -719,6 +720,8 @@ properties! { Rare, RARE
         fill: Fill = Fill::Paint(Paint::Color(Color::BLACK)), "fill";
         fill_opacity: f32 = 1.0, "fill-opacity";
         fill_even_odd: bool = false, "fill-rule";
+        /// Tekst na końcu ostatniego widocznego wiersza.
+        block_ellipsis: Option<Rc<str>> = None, "block-ellipsis";
         clip_even_odd: bool = false, "clip-rule";
         stroke: Fill = Fill::None, "stroke";
         stroke_opacity: f32 = 1.0, "stroke-opacity";
@@ -866,6 +869,10 @@ properties! { Rare, RARE
         contain: Contain = Contain::NONE, "contain";
         /// Składniki `contain`, które wynikają z `content-visibility`.
         content_visibility: Contain = Contain::NONE, "content-visibility";
+        /// Ile wierszy zostawić (zero to bez ograniczenia) i czy uciąć treść, która nie mieści się w wysokości.
+        max_lines: (u32, bool) = (0, false), "max-lines";
+        carry: Continue = Continue::Normal, "continue";
+        box_vertical: bool = false, "box-orient";
         contain_width: Hint = Hint::default(), "contain-intrinsic-width";
         contain_height: Hint = Hint::default(), "contain-intrinsic-height";
         // Trzeci wymiar właściwości `transform-origin`, `translate` i `rotate`.
@@ -948,7 +955,7 @@ impl Style {
         let split = |s: &Style| {
             let r = &s.rare;
             let columns = (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto, r.column_span_all);
-            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain)
+            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain, r.max_lines, r.carry, r.block_ellipsis.clone())
         };
         if !Rc::ptr_eq(&self.rare, &o.rare) && (split(self) != split(o) || !self.rare.same_rules(&o.rare)) || self.rare.ruled() && self.color != o.color {
             return false;
@@ -979,6 +986,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("padding", &["padding-top", "padding-right", "padding-bottom", "padding-left"]),
     ("inset", &["top", "right", "bottom", "left"]),
     ("overflow", &["overflow-x", "overflow-y"]),
+    ("line-clamp", &["max-lines", "continue", "block-ellipsis"]),
     ("gap", &["row-gap", "column-gap"]),
     ("contain-intrinsic-size", &["contain-intrinsic-width", "contain-intrinsic-height"]),
     ("columns", &["column-width", "column-count", "column-height"]),
@@ -1200,6 +1208,9 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     // Brak tej nazwy odróżnia nas od starego Safari w `@supports`, którym Tailwind włącza zapasowe style.
     if name == "-webkit-hyphens" {
         return None;
+    }
+    if name == "-webkit-line-clamp" && let Ok(n) = value.trim().parse::<u32>() {
+        return apply(s, "line-clamp", &format!("{n} -webkit-legacy"), cx);
     }
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     // Dawne `always` oznaczało podział tego, od czego wzięło nazwę.
@@ -1517,7 +1528,26 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (l, col, st, th);
         }
         "text-overflow" => set!(ellipsis = c.one_of(&[("clip", false), ("ellipsis", true)])),
-        "line-clamp" => set!(line_clamp = if c.keyword("none") { Some(0) } else { c.integer().map(|n| n.max(0) as u32) }),
+        "line-clamp" => {
+            let (mut lines, mut mark, mut carry) = (None, None, Continue::Collapse);
+            if c.keyword("none") {
+                (lines, mark, carry) = (Some((0, false)), Some(None), Continue::Normal);
+            }
+            while !c.done() {
+                if c.keyword("-webkit-legacy") {
+                    carry = (carry == Continue::Collapse && c.done()).then_some(Continue::Legacy)?;
+                } else if let Some(m) = mark.is_none().then(|| c.attempt(block_ellipsis)).flatten() {
+                    mark = Some(m);
+                } else {
+                    lines = Some(lines.is_none().then(|| max_lines(c))??);
+                }
+            }
+            if carry != Continue::Normal && lines.is_none() && mark.is_none() {
+                return None;
+            }
+            let r = Rc::make_mut(&mut s.rare);
+            (r.max_lines, r.carry, r.block_ellipsis) = (lines.unwrap_or((0, true)), carry, mark.unwrap_or_else(|| Some("…".into())));
+        }
         "flex-direction" => set!(flex_direction = kw!(FlexDirection, c)),
         "flex-wrap" => set!(flex_wrap = kw!(FlexWrap, c)),
         "flex-flow" => {
@@ -1999,6 +2029,10 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let r = Rc::make_mut(&mut s.rare);
             (r.contain_width, r.contain_height) = v;
         }
+        "max-lines" => set!(max_lines = max_lines(c)),
+        "continue" => set!(carry = kw!(Continue, c)),
+        "block-ellipsis" => set!(block_ellipsis = block_ellipsis(c)),
+        "box-orient" => set!(box_vertical = c.one_of(&[("horizontal", false), ("inline-axis", false), ("vertical", true), ("block-axis", true)])),
         "content-visibility" => {
             const HOLD: Contain = Contain { any: true, layout: true, paint: true, ..Contain::NONE };
             set!(content_visibility = c.one_of(&[("visible", Contain::NONE), ("auto", HOLD), ("hidden", Contain { size: true, skip: true, ..HOLD })]))
@@ -3229,6 +3263,22 @@ fn grid_lanes(s: &mut Style, c: &mut Cur) -> Option<()> {
     (s.grid_rows, s.grid_columns) = if rows { (tracks, Rc::default()) } else { (Rc::default(), tracks) };
     (s.grid_auto_rows, s.grid_auto_columns, s.grid_lanes) = (None, None, dir);
     Some(())
+}
+
+fn max_lines(c: &mut Cur) -> Option<(u32, bool)> {
+    let mut auto = c.keyword("auto");
+    let lines = c.attempt(|c| c.integer().filter(|n| *n > 0));
+    auto |= lines.is_some() && !auto && c.keyword("auto");
+    (auto || lines.is_some()).then_some((lines.unwrap_or(0) as u32, auto))
+}
+
+/// Pusty napis znaczy to samo, co brak wielokropka.
+fn block_ellipsis(c: &mut Cur) -> Option<Option<Rc<str>>> {
+    if let Some(word) = c.one_of(&[("no-ellipsis", None), ("ellipsis", Some("…"))]) {
+        return Some(word.map(Rc::from));
+    }
+    let text = c.string()?;
+    Some((!text.is_empty()).then(|| text.split(['\n', '\r', '\u{c}']).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ").into()))
 }
 
 /// `inline grid`, `block flow-root` i podobne zapisy z dwóch słów.

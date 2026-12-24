@@ -747,11 +747,14 @@ impl Layout<'_> {
         let mut pending: Vec<Piece> = pieces.list.clone();
         let mut breaks = pieces.breaks.clone();
         let mut levels = pieces.levels.clone();
-        let clamp = if style.line_clamp > 0 { style.line_clamp as usize } else { usize::MAX };
+        // Wysokość do punktu ucięcia. Dalsze wiersze wyznaczają już tylko położenie tego, co wyjęte z przepływu.
+        let mut kept = None;
         let (mut first, mut paragraph) = (true, 0);
         let mut higher = None;
         let (narrow, limit) = self.even(id, &pieces, floats, origin, width, height);
-        while i < pending.len() && lines.len() < clamp {
+        while i < pending.len() {
+            let mark = self.block_ellipsis(id).map(|t| Slice::from(self.fonts.shape(&t, &spec(&style))));
+            let reserve = mark.as_ref().map_or(0.0, Slice::width);
             // Założona wysokość wiersza. Gdy wyższy wiersz trafia na węższe miejsce, układamy go jeszcze raz.
             let (tall, again, locked) = higher.take().unwrap_or((min_line, false, false));
             let start = (floats.len(), open.clone());
@@ -771,7 +774,7 @@ impl Layout<'_> {
             // Odstęp na końcu ostatniego tekstu. Zniknie, jeśli wiersz skończy się na zamknięciach elementów.
             let mut trailing = 0.0;
             while i < pending.len() {
-                let room = |hyphen: f32| hyphen == 0.0 || x + hyphen <= right - left + 0.01;
+                let room = |hyphen: f32| hyphen == 0.0 || x + hyphen + reserve <= right - left + 0.01;
                 if breaks[i] && content && !matches!(pending[i - 1], Piece::Text { hyphen, .. } if !room(hyphen)) {
                     last_break = Some(i);
                 }
@@ -839,7 +842,7 @@ impl Layout<'_> {
                         break;
                     }
                 };
-                let avail = if lines.len() >= narrow { limit.min(right - left) } else { right - left };
+                let avail = if lines.len() >= narrow { limit.min(right - left) } else { right - left } - reserve;
                 // Margines na błąd zaokrągleń, żeby tekst nie łamał się we własnej szerokości.
                 trailing = match pending[i] {
                     Piece::Open(_) | Piece::Close(_) => trailing,
@@ -858,7 +861,7 @@ impl Layout<'_> {
                         i = b;
                         break;
                     }
-                    if !content && (left > origin.0 || right < origin.0 + width) {
+                    if !content && mark.is_none() && (left > origin.0 || right < origin.0 + width) {
                         // Obok elementów pływających jest za ciasno: schodzimy niżej.
                         if let Some(next) = floats.next_room(origin.1 + y) {
                             y = next - origin.1;
@@ -869,8 +872,8 @@ impl Layout<'_> {
                     if let Piece::Text { owner, text, .. } = &pending[i] {
                         let s = &self.tree.boxes[*owner].style;
                         let split = s.overflow_wrap != OverflowWrap::Normal || s.word_break == WordBreak::BreakWord;
-                        if split && wraps(s.white_space)
-                            && let Some((a, b)) = text.split(avail - x, !content, levels.get(i).is_some_and(|l| l % 2 == 1))
+                        if (split && wraps(s.white_space) || mark.is_some())
+                            && let Some((a, b)) = text.split(avail - x, !content && mark.is_none(), levels.get(i).is_some_and(|l| l % 2 == 1))
                         {
                             let owner = *owner;
                             pending[i] = Piece::Text { owner, w: a.width(), text: a, space: 0.0, hyphen: 0.0 };
@@ -903,13 +906,12 @@ impl Layout<'_> {
                 *text = runs.into();
                 *w += *hyphen;
             }
-            let clamped = lines.len() + 1 == clamp && end < pending.len();
             let last = end >= pending.len() || forced;
             if floats.shaped() {
                 // Przy łuku wiersz zaczyna się w pełnym pikselu, żeby litery nie rozmywały się w każdym inaczej.
                 (left, right) = (left.round(), right.round());
             }
-            let lb = LineBox { left: left - origin.0, avail: right - left, indent, y, last, clamped, rtl, bare: Vec::new() };
+            let lb = LineBox { left: left - origin.0, avail: right - left, indent, y, last, mark, rtl, bare: Vec::new() };
             let mut line = if levels.is_empty() {
                 self.finish_line(id, &shown, &mut open, lb, width)
             } else {
@@ -942,14 +944,27 @@ impl Layout<'_> {
                     line.base = base;
                     line.frags = vec![Frag::Text { owner, x: left - origin.0, y: y + base, w: 0.0, runs: Vec::new() }];
                 }
-                if noted {
+                let first = lines.is_empty() && kept.is_none();
+                if self.clamp.is_some() && (self.clamped() || !first && self.clamp_point()) {
+                    kept.get_or_insert(y);
+                    for p in &pending[line_start..end] {
+                        if let Piece::Open(b) | Piece::Atomic(b) | Piece::Float(b) = p {
+                            self.suppress(*b);
+                        }
+                    }
+                } else if let Some(c) = &mut self.clamp {
+                    (c.lines, c.after) = (c.lines + 1, true);
+                }
+                if noted && kept.is_none() {
                     let push = self.make_room(&line, &style, &mut room);
                     line.shift(&mut self.tree.boxes, 0.0, push);
                     // Odstęp należy do wiersza, żeby kolumny cięły treść między wierszami.
                     (line.y, line.h, line.base) = (line.y - push, line.h + push, line.base + push);
                 }
                 y += line.h;
-                lines.push(line);
+                if kept.is_none() {
+                    lines.push(line);
+                }
             }
             below.into_iter().for_each(|b| self.tree.boxes[b].y = y);
             for (_, b) in late.into_iter().filter(|l| l.0 < end) {
@@ -957,6 +972,7 @@ impl Layout<'_> {
             }
             first = false;
         }
+        let mut y = kept.unwrap_or(y);
         // Dopiski pod ostatnim wierszem też zajmują miejsce.
         if noted {
             let below = -room.min(0.0);
@@ -1358,7 +1374,29 @@ impl Layout<'_> {
         while let Some(o) = stack.pop() {
             close(self, o, &mut frags, x, false);
         }
-        if !has_content {
+        let mut content_end = content_end;
+        if let Some(mark) = &lb.mark {
+            // Wielokropek należy do kontenera, nie zmienia wysokości wiersza i stoi za całą jego treścią.
+            let w = mark.width();
+            if !has_content {
+                let m = self.fonts.metrics(&spec(&container));
+                extents.grow(0, leading(container.line_height_px(m.line_height()), &m), 0.0);
+            }
+            let mut runs = Vec::with_capacity(1);
+            append(&mut runs, mark, 0.0);
+            if lb.rtl {
+                for f in &mut frags {
+                    match f {
+                        Frag::Text { x, .. } | Frag::Box { x, .. } => *x += w,
+                        Frag::Atomic(b) => self.tree.boxes[*b].x += w,
+                    }
+                }
+            }
+            let x = if lb.rtl { 0.0 } else { content_end };
+            frags.push(Frag::Text { owner: id, x, y: 0.0, w, runs });
+            shifts.push((0.0, 0));
+            content_end += w;
+        } else if !has_content {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
             return Line { y: lb.y, h: 0.0, base: 0.0, frags: Vec::new() };
         }
@@ -1367,7 +1405,7 @@ impl Layout<'_> {
         let (up, down) = real(extents.line);
         let down = down.max(tallest - up);
         let mut cut = None;
-        if container.overflow_hidden() && (container.ellipsis && content_end > lb.avail + 0.5 || lb.clamped) {
+        if container.overflow_hidden() && container.ellipsis && content_end > lb.avail + 0.5 {
             cut = Some(lb.avail);
         }
         let free = lb.avail - content_end - if lb.rtl { lb.indent } else { 0.0 };
@@ -1597,7 +1635,8 @@ struct LineBox {
     indent: f32,
     y: f32,
     last: bool,
-    clamped: bool,
+    /// Tekst dostawiany na końcu przez `line-clamp`.
+    mark: Option<Slice>,
     rtl: bool,
     /// Kawałki `Open` i `Close`, przy których element tylko przerywa się w wierszu, więc nie ma tam krawędzi.
     bare: Vec<bool>,

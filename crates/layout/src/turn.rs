@@ -232,15 +232,19 @@ fn contents(s: &Style, kind: &Kind) -> Style {
         let (r, own) = (Rc::make_mut(&mut base.rare), &s.rare);
         (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto) = (own.column_count, own.column_width, own.column_height, own.column_wrap, own.column_fill_auto);
     }
+    if s.rare.carry != rf_css::style::Continue::Normal {
+        let r = Rc::make_mut(&mut base.rare);
+        (r.max_lines, r.carry) = (s.rare.max_lines, s.rare.carry);
+    }
     if s.rare.ruled() {
         Rc::make_mut(&mut base.rare).copy_rules(&s.rare);
     }
-    // Wielokropek i skracanie wierszy działają tylko w pudełku, które przycina treść.
-    let cut = s.overflow_hidden() && (s.ellipsis || s.line_clamp > 0);
+    // Wielokropek działa tylko w pudełku, które przycina treść.
+    let cut = s.overflow_hidden() && s.ellipsis;
     macro_rules! keep {
         ($($f:ident)*) => { Style { $($f: s.$f.clone(),)* overflow_x: if cut { Overflow::Clip } else { Overflow::Visible }, overflow_y: Overflow::Visible, ..base } };
     }
-    keep!(ellipsis line_clamp flex_direction flex_wrap justify_content justify_items align_content align_items row_gap column_gap
+    keep!(ellipsis flex_direction flex_wrap justify_content justify_items align_content align_items row_gap column_gap
         grid_columns grid_rows grid_areas grid_auto_columns grid_auto_rows grid_flow grid_lanes fit_tolerance lanes_dense)
 }
 

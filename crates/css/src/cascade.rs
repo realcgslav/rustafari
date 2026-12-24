@@ -11,7 +11,7 @@ use crate::{
     picture,
     selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet, Test},
-    style::{self, BorderStyle, Clear, Contain, ContainerType, Context, Display, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
+    style::{self, BorderStyle, Clear, Contain, ContainerType, Context, Continue, Display, FlexDirection, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -876,6 +876,19 @@ fn finish(s: &mut Style) {
     }
     if matches!(s.position, Position::Absolute | Position::Fixed) {
         s.float = Float::None;
+    }
+    // Dawne `-webkit-box` to dziś kontener flex, a przy skracaniu wierszy zwykły blok.
+    let inline = s.display == Display::InlineOldBox;
+    let old = inline || s.display == Display::OldBox;
+    let clamps = s.rare.carry != Continue::Normal && s.rare.box_vertical && old;
+    if clamps {
+        s.display = if inline { Display::InlineBlock } else { Display::FlowRoot };
+    } else if old {
+        s.display = if inline { Display::InlineFlex } else { Display::Flex };
+        s.flex_direction = if s.rare.box_vertical { FlexDirection::Column } else { FlexDirection::Row };
+    }
+    if s.rare.carry == Continue::Legacy && !clamps {
+        Rc::make_mut(&mut s.rare).carry = Continue::Normal;
     }
     if s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed) {
         s.was_block = blockify(s.display) == s.display;
