@@ -77,12 +77,14 @@ pub struct Tab {
     lost: bool,
     /// How far the tab is from its place on the bar, while it is dragged or makes room.
     pub slide: f32,
+    /// The tab whose link opened this one.
+    opener: Option<u64>,
     /// Title of a tab from the last time that nobody has looked at yet. Its page is fetched when it is shown.
     later: Option<String>,
 }
 
 impl Tab {
-    fn url(&self) -> String {
+    pub fn url(&self) -> String {
         match (&self.pending, &self.page) {
             // As long as the old page is on the screen, it must not sign itself with the address it leads to.
             (Some(_), Some(p)) if self.by_page => p.url.to_string(),
@@ -571,9 +573,13 @@ impl Browser {
 
     pub fn new_tab(&mut self, request: Option<Request>, show: bool) {
         (self.turn, self.held) = (self.turn + 1, None);
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, later: None };
-        // A tab from a link goes right after the one it came from.
-        let at = if request.is_some() && !self.tabs.is_empty() { self.at + 1 } else { self.tabs.len() };
+        let opener = self.tabs.get(self.at).filter(|_| request.is_some()).map(|t| t.id);
+        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None };
+        // A tab from a link goes after the one it came from, and after those that came from there before.
+        let at = match opener {
+            Some(id) => self.at + 1 + self.tabs[self.at + 1..].iter().take_while(|t| t.opener == Some(id)).count(),
+            None => self.tabs.len(),
+        };
         self.tabs.insert(at, tab);
         if let Some(r) = request {
             self.open_in(at, r, true);
@@ -874,11 +880,12 @@ impl Browser {
         self.crashes.push(now);
         let i = self.working.take().filter(|&i| i < self.tabs.len()).unwrap_or(self.at);
         self.turn += 1;
+        let alone = self.tabs.len() == 1;
         let t = &mut self.tabs[i];
         self.loader.cancel(t.turn);
         (t.turn, t.pending, t.refresh, t.due) = (self.turn, None, None, None);
         if let Some(url) = t.history.get(t.at).map(|e| e.request.url.clone()) {
-            let page = Page::from_html(url.clone(), &ui::crashed(&url));
+            let page = Page::from_html(url.clone(), &ui::crashed(&url, alone));
             let old = t.page.replace(page);
             // Cleaning up a broken page may fail too.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(old)));
@@ -1921,6 +1928,7 @@ impl Browser {
         if !(self.mods.ctrl && key == Key::Text("w".into())) {
             self.touch();
         }
+        self.need_field();
         // An open list is part of the page and takes the whole keyboard, while other popups give way to shortcuts.
         if self.popup.as_ref().is_some_and(Popup::is_select) {
             self.popup_key(&key);
@@ -2041,8 +2049,16 @@ impl Browser {
         }
     }
 
+    /// The user may type before the first frame of a new tab, when its field isn't there yet.
+    fn need_field(&mut self) {
+        if self.focus == Focus::Field && self.field().is_none() {
+            self.refresh_bar();
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         self.typed = Instant::now();
+        self.need_field();
         if let Some(p) = self.focused_page() {
             p.paste(text);
         }
@@ -2261,6 +2277,10 @@ impl Browser {
         if let Some(p) = t.page.as_mut().filter(|p| p.gliding()) {
             p.tick(dt);
             self.stale[0] = true;
+            if !p.gliding() {
+                // Something else may lie under the still mouse now.
+                self.moved(self.mouse);
+            }
         }
         let pull = self.pull();
         if pull != 0.0 {
@@ -2367,6 +2387,10 @@ impl Browser {
             o.page.paint(k, &self.fonts, &mut self.glyphs, bar, None);
             let own = bar.fresh.clone().unwrap_or_else(|| vec![[0, 0, w, top]]);
             fresh.iter_mut().for_each(|f| f.extend(&own));
+            if self.focus == Focus::Bar {
+                // Only now it is known where the button with the keyboard is, and its name goes under it.
+                self.refresh_status();
+            }
         }
         // Popups are laid over the picture anew in every frame, so their places, also the previous ones, start from a clean copy.
         let above: Vec<Patch> = [&self.arrow, &self.status, &self.find, &self.list].into_iter().flatten().map(|o| {
@@ -2430,6 +2454,12 @@ impl Browser {
     }
 
     // --- For tests and measurements ---
+
+    /// Whether the address of a link is on the screen.
+    #[cfg(test)]
+    pub fn shows_link(&self) -> bool {
+        self.status.is_some()
+    }
 
     /// Whether the current tab has finished loading.
     pub fn idle(&self) -> bool {

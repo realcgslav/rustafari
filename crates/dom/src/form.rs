@@ -154,7 +154,7 @@ impl Document {
 
     /// Zapis daty lub godziny, w jakim wpisuje się ją do pola: taki sam ma atrybut `value`.
     pub fn date_pattern(&self, n: NodeId) -> Option<&'static str> {
-        const PATTERNS: [(&str, &str); 5] = [("date", "rrrr-mm-dd"), ("month", "rrrr-mm"), ("week", "rrrr-Wtt"), ("time", "gg:mm"), ("datetime-local", "rrrr-mm-ddTgg:mm")];
+        const PATTERNS: [(&str, &str); 5] = [("date", "yyyy-mm-dd"), ("month", "yyyy-mm"), ("week", "yyyy-Www"), ("time", "hh:mm"), ("datetime-local", "yyyy-mm-ddThh:mm")];
         let kind = self.attr(n, "type").filter(|_| self.is_html(n, "input"))?.trim();
         PATTERNS.iter().find(|p| p.0.eq_ignore_ascii_case(kind)).map(|p| p.1)
     }
@@ -163,7 +163,7 @@ impl Document {
     pub fn has_picker(&self, n: NodeId) -> bool {
         match self.control(n) {
             Some(Control::File | Control::Color) => !self.is_disabled(n),
-            Some(Control::Text) => self.date_pattern(n).is_some_and(|p| p.starts_with('r')) && !self.is_disabled(n) && self.attr(n, "readonly").is_none(),
+            Some(Control::Text) => self.date_pattern(n).is_some_and(|p| p.starts_with('y')) && !self.is_disabled(n) && self.attr(n, "readonly").is_none(),
             _ => false,
         }
     }

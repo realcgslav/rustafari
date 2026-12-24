@@ -604,8 +604,8 @@ pub fn failed(url: &Url, why: &str, engine: &str) -> String {
 }
 
 /// Takes the place of a page that crashed.
-pub fn crashed(url: &Url) -> String {
-    trouble("This page crashed", "Rustafari hit a bug while showing it. Your other tabs are fine.", url, "")
+pub fn crashed(url: &Url, alone: bool) -> String {
+    trouble("This page crashed", if alone { "Rustafari hit a bug while showing it." } else { "Rustafari hit a bug while showing it. Your other tabs are fine." }, url, "")
 }
 
 fn trouble(title: &str, text: &str, url: &Url, more: &str) -> String {

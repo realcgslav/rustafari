@@ -278,6 +278,36 @@ fn a_get_form_and_back() {
     assert!(url(&d).starts_with(&format!("{base}/wynik?")));
 }
 
+/// Fast fingers don't wait for the picture of a new tab.
+#[test]
+fn typing_before_the_first_frame_of_a_tab() {
+    let (mut d, _, _) = open("/zielona");
+    d.browser.mods.ctrl = true;
+    d.browser.key(rf_engine::Key::Text("t".into()));
+    d.browser.mods.ctrl = false;
+    d.browser.key(rf_engine::Key::Text("r".into()));
+    d.browser.key(rf_engine::Key::Text("s".into()));
+    d.draw();
+    assert_eq!(d.browser.field().unwrap().page.text_in("field"), "rs");
+    d.browser.new_tab(None, true);
+    d.browser.paste("clip");
+    d.draw();
+    assert_eq!(d.browser.field().unwrap().page.text_in("field"), "clip");
+}
+
+/// Links opened in the background stand in the order they were opened, and the address of a link goes when the link does.
+#[test]
+fn links_opened_one_by_one() {
+    let (mut d, base, _) = open("/zielona");
+    run(&mut d, &format!("open data:text/html,<a id=a href='{base}/dalej'>one</a><br><a id=b href='{base}/tall'>two</a><br><a id=c href='{base}/typ2'>three</a><p style='height: 3000px'>end\nmiddle #a\nmiddle #b\nmiddle #c\nwait"));
+    let order: Vec<String> = d.browser.tabs[1..].iter().map(|t| t.title() + &t.url()).collect();
+    assert!(order[0].contains("/dalej") && order[1].contains("/tall") && order[2].contains("/typ2"), "{order:?}");
+    run(&mut d, "move #b");
+    assert!(d.browser.shows_link());
+    run(&mut d, "wheel 400");
+    assert!(!d.browser.shows_link());
+}
+
 #[test]
 fn enter_sends_and_reset_clears() {
     let (mut d, base, _) = open("/");

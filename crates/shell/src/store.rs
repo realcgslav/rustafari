@@ -545,6 +545,8 @@ fn hints(text: &str, marks: &[Site], past: &[Site], now: u64) -> Vec<Hint> {
     let starts = |text: &str, w: &str| text.match_indices(w).any(|(i, _)| !text[..i].chars().next_back().is_some_and(char::is_alphanumeric));
     let score = |s: &Site| -> Option<f32> {
         let (url, title) = (short(&s.url).to_lowercase(), s.title.to_lowercase());
+        // What stands after the question mark of a page without a title is mostly the machinery of a redirect.
+        let url = if title.is_empty() { url.split('?').next().unwrap_or_default().to_owned() } else { url };
         let host = url.split('/').next().unwrap_or_default();
         let mut fit = if url.starts_with(whole) { 8.0 } else { 0.0 };
         for w in &words {
