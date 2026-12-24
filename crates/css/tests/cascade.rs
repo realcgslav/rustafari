@@ -466,6 +466,46 @@ fn zarejestrowane_zmienne() {
     assert_eq!(style("<p id=t style='--a: #f00'>", css).color, RED);
 }
 
+/// The same declarations mean another length where the font or the container is different, also for what is inherited.
+#[test]
+fn registered_lengths_are_computed_where_they_are_set() {
+    use rf_css::Container;
+    let css = "@property --l { syntax: '<length>'; inherits: true; initial-value: 0px }
+        @property --own { syntax: '<length>+'; inherits: false; initial-value: 0px }
+        .s { font-size: 10px } .m { font-size: 20px } .c { container-type: inline-size } .z { zoom: 2 }
+        .v { --l: 2em; --own: 1em calc(2em + 1px); --text: 2em } .q { --l: 50cqw }
+        div, b { width: var(--l) } b { display: block; font-size: 50px; height: var(--text); margin-left: var(--own) }";
+    let html = "<div id=t class='v s'><b></b></div><div class='v m'><b></b></div>
+        <section class=c><div class=q><b></b></div></section><section class=c><div class=q><b></b></div></section>
+        <div class='v s z'><b></b></div>";
+    let (_, mut c, doc, t) = style_in(html, &[css]);
+    let body = doc.parent(t).unwrap();
+    let base = c.style(&doc, body, None, &State::default());
+    // The element and its child, whose font is always 50 px.
+    let mut pair = |n: NodeId, width: Option<f32>| {
+        let (mut at, mut parent) = (n, base.clone());
+        if let Some(w) = width {
+            parent = c.style(&doc, n, Some(&base), &State::default());
+            c.containers.insert(n, Container { size: (w, 10.0), style: parent.clone() });
+            at = doc.children(n).next().unwrap();
+        }
+        let own = c.style(&doc, at, Some(&parent), &State::default());
+        let child = c.style(&doc, doc.children(at).next().unwrap(), Some(&own), &State::default());
+        (px(&own.width), px(&child.width), own.vars.get("--l").unwrap().to_string(), own.own_vars.as_ref().and_then(|v| v.get("--own")).map(|v| v.to_string()), child.height.clone())
+    };
+    let boxes: Vec<NodeId> = doc.children(body).filter(|&n| doc.element_name(n).is_some()).collect();
+    let text = |s: &str| Some(s.to_owned());
+    // A variable that is not registered stays text, so the child counts it from its own font.
+    let tall = || Size::Len(Len::px(100.0));
+    assert_eq!(pair(boxes[0], None), (20.0, 20.0, "20px".into(), text("10px 21px"), tall()));
+    assert_eq!(pair(boxes[1], None), (40.0, 40.0, "40px".into(), text("20px 41px"), tall()));
+    assert_eq!(pair(boxes[2], Some(200.0)), (100.0, 100.0, "100px".into(), None, Size::Auto));
+    assert_eq!(pair(boxes[3], Some(400.0)), (200.0, 200.0, "200px".into(), None, Size::Auto));
+    // `zoom` enlarges the result once, and scripts see the length without it.
+    let zoomed = pair(boxes[4], None);
+    assert_eq!((zoomed.0, zoomed.1, &*zoomed.2), (40.0, 40.0, "20px"));
+}
+
 #[test]
 fn zasieg_scope() {
     let css = "@scope (.a) to (.b) { p { color: #0f0 } :scope { width: 5px } }";

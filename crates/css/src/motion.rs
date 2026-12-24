@@ -1149,7 +1149,7 @@ fn blends(name: &str, a: &Style, b: &Style, src: &dyn Source) -> bool {
         return Style::default().between(name, a, b, 0.5).is_some();
     }
     let (Some(s), Some(a), Some(b)) = (src.syntax(name), a.var(name), b.var(name)) else { return false };
-    mix_text(&s, a, b, 0.5).is_some()
+    mix_text(&s, a, b, 0.5, UNITS).is_some()
 }
 
 /// Deklaracje właściwości, które idą przez kaskadę: zmiennych i rozmiaru pisma.
@@ -1158,7 +1158,7 @@ fn texts(effects: &[Effect], base: &Style, now: f64, src: &dyn Source) -> String
     let mut put = |name: &Rc<str>, a: &Style, b: &Style, p: f64| {
         let late = if p >= 0.5 { b } else { a };
         let value = if name.starts_with("--") {
-            let mixed = src.syntax(name).and_then(|s| mix_text(&s, a.var(name)?, b.var(name)?, p as f32));
+            let mixed = src.syntax(name).and_then(|s| mix_text(&s, a.var(name)?, b.var(name)?, p as f32, UNITS));
             mixed.or_else(|| late.var(name).map(|v| v.to_string())).unwrap_or_else(|| "initial".into())
         } else {
             format!("{}px", (a.font_size as f64 + (b.font_size as f64 - a.font_size as f64) * p).max(0.0))
@@ -1228,9 +1228,16 @@ pub(crate) fn suits(syntax: &str, value: &str) -> bool {
     })
 }
 
+/// The computed value of a registered variable with lengths that depend on the element, in pixels. `None` when it has none.
+pub(crate) fn absolute(syntax: &str, value: &str, units: Units) -> Option<String> {
+    let relative = |t: Token| matches!(t, Token::Dim(_, unit) if !unit.eq_ignore_ascii_case("px"));
+    let mut l = Lexer::new(value);
+    let found = syntax.contains("<length") && std::iter::from_fn(|| l.next()).any(relative);
+    found.then(|| mix_text(syntax, value, value, 0.0, units)).flatten()
+}
+
 /// Stan pośredni dwóch wartości zmiennej zgodnych ze składnią `syntax`.
-fn mix_text(syntax: &str, a: &str, b: &str, t: f32) -> Option<String> {
-    let units = Units { ..UNITS };
+fn mix_text(syntax: &str, a: &str, b: &str, t: f32, units: Units) -> Option<String> {
     syntax.split('|').find_map(|kind| {
         let kind = kind.trim().trim_matches(['"', '\'']);
         let (kind, sep) = match kind.strip_suffix('#') {
