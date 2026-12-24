@@ -32,6 +32,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How close to the window a lazy image starts loading, in pixels. Chrome uses the same distance on a fast connection.
 const NEAR: f32 = 1250.0;
+/// How many frames of movement at the current speed are added to that: half a second.
+const AHEAD: f32 = 30.0;
 const SETTLE: Duration = Duration::from_secs(3);
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
@@ -77,6 +79,8 @@ pub struct Page {
     later: HashMap<String, Url>,
     /// Boxes of those images and the areas they scroll with, until the next layout.
     lazy: Option<Vec<(Id, u32)>>,
+    /// Where the page was when lazy images were last looked for.
+    passed: (f32, f32),
     /// Missing pictures that something other than an element's own content asked for, such as a background.
     grounds: HashSet<String>,
     /// Adresy obrazów z obcych serwerów, których pikseli skrypt nie może czytać.
@@ -222,7 +226,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -706,6 +710,11 @@ impl Page {
 
     /// Orders the images with `loading=lazy` that the window is getting close to.
     fn approach(&mut self, loader: &Loader) {
+        // The faster the page moves, the further ahead: an image has to arrive before it comes into view, not when it does.
+        let from = std::mem::replace(&mut self.passed, self.scroll);
+        let step = (self.scroll.0 - from.0).hypot(self.scroll.1 - from.1);
+        // A step longer than the window is a jump, and nothing on the way will be seen.
+        let near = NEAR + if step < self.size.1 { AHEAD * step } else { 0.0 };
         if self.later.is_empty() {
             return;
         }
@@ -717,13 +726,13 @@ impl Page {
             let found = list.clips_of(&ids);
             ids.into_iter().map(|id| (id, found.get(&id).copied().unwrap_or(0))).collect()
         });
-        let near = |&&(id, clip): &&(Id, u32)| {
+        let reached = |&&(id, clip): &&(Id, u32)| {
             let (b, moved) = (&tree.boxes[id], list.clips[clip as usize].total);
             let gap = |from: f32, len: f32, size: f32| (from - size).max(-from - len);
             // An image shown as its description has no place of its own.
-            matches!(b.kind, Kind::Inline | Kind::Break) || gap(b.x + moved.0 - self.scroll.0, b.w, self.size.0).max(gap(b.y + moved.1 - self.scroll.1, b.h, self.size.1)) < NEAR
+            matches!(b.kind, Kind::Inline | Kind::Break) || gap(b.x + moved.0 - self.scroll.0, b.w, self.size.0).max(gap(b.y + moved.1 - self.scroll.1, b.h, self.size.1)) < near
         };
-        let close: HashSet<NodeId> = lazy.iter().filter(near).filter_map(|&(id, _)| tree.boxes[id].node).collect();
+        let close: HashSet<NodeId> = lazy.iter().filter(reached).filter_map(|&(id, _)| tree.boxes[id].node).collect();
         if close.is_empty() {
             return;
         }
