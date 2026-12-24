@@ -860,10 +860,19 @@ impl Layout<'_> {
         let shared = |p: &&Placed| pick(self.tree.boxes[p.id].style.align_self, s.align_items) == Align::Baseline;
         let known = |p: &&Placed| self.tree.boxes[p.id].baseline.is_some();
         let pick = row().find(shared).or_else(|| row().filter(known).min_by_key(|p| p.at[COL].0)).or_else(|| row().min_by_key(|p| p.at[COL].0));
-        let base = pick.map(|p| {
-            let b = &self.tree.boxes[p.id];
-            b.y + b.baseline.unwrap_or(b.h)
-        });
+        let line = |p: &Placed| self.tree.boxes[p.id].y + self.tree.boxes[p.id].baseline.unwrap_or(self.tree.boxes[p.id].h);
+        let base = if self.lanes_axis(id) == Some(COL) {
+            // Ścieżki są niezależne jak kolumny tekstu: liczy się najwyższa z linii ich pierwszych elementów.
+            let mut tops: HashMap<usize, &Placed> = HashMap::new();
+            for p in &plan.items {
+                for track in p.at[COL].0..p.at[COL].0 + p.at[COL].1 {
+                    tops.entry(track).or_insert(p);
+                }
+            }
+            tops.into_values().map(line).min_by(f32::total_cmp)
+        } else {
+            pick.map(line)
+        };
         match base {
             Some(v) => self.grids.baselines.insert(id, v),
             None => self.grids.baselines.remove(&id),

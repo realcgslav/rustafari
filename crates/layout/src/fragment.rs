@@ -568,7 +568,9 @@ impl Layout<'_> {
         let rel = (corner.0 - base.0, corner.1 - base.1);
         let (h, style) = (self.tree.boxes[id].h, self.tree.boxes[id].style.clone());
         let known = p.spot.is_none() || self.flows.spots.is_empty();
-        if p.solid || !p.special && known && p.reach <= self.room(at) + EPS {
+        // Element pływający, który wystaje z pudełka, wpływa też na to, co stoi za nim.
+        let contained = p.reach <= h + EPS || self.isolates(id);
+        if p.solid || !p.special && known && contained && p.reach <= self.room(at) + EPS {
             if let Some((appeal, spot)) = p.spot {
                 self.offer(if self.flows.cx.avoid { appeal.min(Appeal::Avoid) } else { appeal }, spot);
             }

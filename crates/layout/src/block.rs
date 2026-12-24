@@ -2,7 +2,7 @@
 
 use crate::{
     flex::distribute,
-    inline::{Frag, Pieces, spec},
+    inline::{Frag, Line, Pieces, spec},
     tree::{Edges, Id, Kind, Tree, Widget, date_pattern},
 };
 use rf_css::{
@@ -567,21 +567,33 @@ impl Layout<'_> {
         }
     }
 
-    /// Linia bazowa kontenera wielokolumnowego to najwyższa z linii bazowych jego kolumn.
-    fn columns_baseline(&self, id: Id) -> Option<f32> {
+    /// Pierwsza linia bazowa w każdej z kolumn, do których sięga pudełko `id`.
+    fn column_baselines(&self, id: Id, (port, dy): (u32, f32), out: &mut HashMap<u32, f32>) {
         let b = &self.tree.boxes[id];
-        let lines = b.lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None });
-        let flow = b.children.iter().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-        let blocks = flow.filter_map(|&c| {
-            let own = if self.tree.boxes[c].kind == Kind::Lines { self.columns_baseline(c) } else { self.tree.boxes[c].baseline };
-            Some(own? + self.tree.boxes[c].y)
-        });
-        lines.chain(blocks).min_by(f32::total_cmp)
+        if !b.lines.is_empty() {
+            let mut add = |port: u32, lines: &[Line]| {
+                let text = lines.first().and_then(|l| l.frags.iter().find_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None }));
+                text.map(|y| *out.entry(port).or_insert(y + dy));
+            };
+            match self.tree.pieces.get(&id) {
+                Some(pieces) => pieces.iter().for_each(|p| add(p.port, &b.lines[p.lines.0 as usize..p.lines.1 as usize])),
+                None => add(port, &b.lines),
+            }
+        }
+        for &c in b.children.iter().filter(|&&c| b.lines.is_empty() && !self.tree.is_out_of_flow(c) && !self.tree.is_float(c)) {
+            let own = &self.tree.boxes[c];
+            match self.tree.ports.get(&c) {
+                Some(&port) => self.column_baselines(c, (port, dy + own.y), out),
+                None => own.baseline.map_or((), |v| { out.entry(port).or_insert(v + dy + own.y); }),
+            }
+        }
     }
 
     fn find_baseline(&self, id: Id) -> Option<f32> {
         if self.is_columns(id) {
-            return self.columns_baseline(id);
+            let mut found = HashMap::new();
+            self.column_baselines(id, (0, 0.0), &mut found);
+            return found.into_values().min_by(f32::total_cmp);
         }
         let b = &self.tree.boxes[id];
         match b.widget {
