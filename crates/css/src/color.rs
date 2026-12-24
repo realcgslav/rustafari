@@ -306,6 +306,20 @@ impl Raw {
         if self.space == space { self } else { Raw { space, v: space.from_linear(self.space.linear(self.v)), ..self } }
     }
 
+    /// Zapis, w jakim `<canvas>` oddaje kolor: dawne kolory jako `#rrggbb`, nowe we własnej przestrzeni.
+    pub fn canvas_text(self) -> String {
+        if self.legacy || matches!(self.space, Space::Hsl | Space::Hwb) {
+            let c = self.color();
+            return if c.a == 255 { format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b) } else { c.css() };
+        }
+        let one = |v: f32| if v.is_nan() { "none".into() } else { crate::number(v) };
+        let v = self.v.map(one).join(" ");
+        let alpha = if self.a == 1.0 { String::new() } else { format!(" / {}", one(self.a)) };
+        let name = SPACES.iter().find(|s| s.1 == self.space).map_or("srgb", |s| s.0);
+        let name = if name == "xyz" { "xyz-d65" } else { name };
+        if matches!(self.space, Space::Lab | Space::Lch | Space::Oklab | Space::Oklch) { format!("{name}({v}{alpha})") } else { format!("color({name} {v}{alpha})") }
+    }
+
     pub fn color(self) -> Color {
         let light = matches!(self.space, Space::Lab | Space::Lch | Space::Oklab | Space::Oklch).then(|| self.v[0] / self.space.scale()[0]);
         // Najjaśniejszy i najciemniejszy kolor to biel i czerń bez względu na barwę.
@@ -429,7 +443,7 @@ fn function(name: &str, args: &mut Cur) -> Option<Raw> {
             let light = raw(args)?;
             args.comma().then_some(())?;
             let dark = raw(args)?;
-            return Some(if args.units.dark { dark } else { light });
+            return args.done().then_some(if args.units.dark { dark } else { light });
         }
         "color-mix" => return mix(args),
         "contrast-color" => {
@@ -519,7 +533,11 @@ fn channels(args: &mut Cur, space: Space, unit: f32) -> Option<Raw> {
     }
     let mut a = 1.0;
     if !args.done() {
-        let _ = args.delim('/') || args.comma();
+        // Przecinek należy do zapisu z przecinkami, a kreska do nowego.
+        let slash = args.delim('/');
+        if !slash && !args.comma() || slash == (commas > 0) {
+            return None;
+        }
         a = if args.keyword("none") { f32::NAN } else { args.channel(1.0)?.clamp(0.0, 1.0) };
     }
     args.done().then_some(Raw { space, v, a, legacy: false })

@@ -77,7 +77,7 @@ fn main() {
 
 fn run(port: u16, name: &str, url: &str, fonts: &Fonts, loader: &Loader, turn: u64) -> Result<(String, f64), String> {
     let start = Instant::now();
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/resources/{url}")).unwrap();
+    let url = Url::parse(&format!("http://{}:{port}/resources/{url}", server::HOST)).unwrap();
     let size = (800.0, 600.0);
     let mut page = Page::load(turn, &url, size, fonts, loader).ok_or("strona się nie wczytała")?;
     page.eval(&RUN.replace("NAZWA", name)).map_err(|e| format!("{e:?}"))?;

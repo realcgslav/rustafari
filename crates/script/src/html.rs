@@ -1460,6 +1460,7 @@ forward! {
     get_context "getContext";
     to_data_url "toDataURL";
     to_blob "toBlob";
+    transfer_control "transferControlToOffscreen";
     play "mediaPlay";
     media "mediaState";
     can_play "canPlayType";
@@ -1719,7 +1720,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
         name: "HTMLCanvasElement",
         tags: "canvas",
         reflect: "width=n:300 height=n:150",
-        methods: &[&[("getContext", 1, get_context), ("toDataURL", 0, to_data_url), ("toBlob", 1, to_blob)]],
+        methods: &[&[("getContext", 1, get_context), ("toDataURL", 0, to_data_url), ("toBlob", 1, to_blob), ("transferControlToOffscreen", 0, transfer_control)]],
         ..HTML
     },
     Iface {

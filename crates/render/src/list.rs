@@ -1221,7 +1221,7 @@ impl<'a> Builder<'a> {
         } else if b.node.is_some() {
             self.paint_widget(b.widget, shape, clip, &style);
         }
-        if b.kind == Kind::Replaced
+        if b.kind == Kind::Replaced && !style.rare.contain.skip
             && let Some(picture) = (self.replaced)(id)
         {
             let area = self.shape_in(id, BgBox::Content, rect);

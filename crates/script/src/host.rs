@@ -1,7 +1,10 @@
 //! Granica między skryptami a stroną. Silnik strony daje to, czego skrypt nie policzy sam: układ, sieć i nawigację.
 
 use rf_dom::{Document, NodeId};
+use rf_css::Style;
 use rf_net::{Response, Url};
+use rf_render::{Picture, Surface};
+use rf_text::Fonts;
 use std::{cell::RefCell, rc::Rc};
 
 /// Zmiana drzewa, po której strona może wymagać przeliczenia.
@@ -69,6 +72,8 @@ pub enum Note {
     Scroll(Option<NodeId>),
     /// Zasób elementu (obraz, arkusz) przyszedł albo się nie udał.
     Resource { node: NodeId, ok: bool },
+    /// Przyszedł font albo minął czas czekania na niego.
+    Fonts,
     /// Użytkownik skończył zmieniać pole.
     Changed(NodeId),
 }
@@ -174,6 +179,30 @@ pub trait Host {
     fn has_box(&mut self, n: NodeId) -> bool;
     /// Stan obrazu `<img>`: `None`, gdy jeszcze nie przyszedł, a zerowy rozmiar, gdy się nie udał.
     fn image(&self, n: NodeId) -> Option<(f32, f32)>;
+    /// Powierzchnia, na której rysuje element `<canvas>`.
+    fn set_surface(&mut self, _: NodeId, _: Rc<Surface>) {}
+    /// Powierzchnia elementu wygląda inaczej niż w ostatniej klatce.
+    fn surface_drawn(&mut self, _: NodeId) {}
+    /// Pobrany obraz elementu i to, czy strona może czytać jego piksele.
+    fn picture(&mut self, _: NodeId) -> Option<(Picture, bool)> {
+        None
+    }
+    /// Obraz z treści pliku.
+    fn open(&self, _file: Vec<u8>) -> Option<Picture> {
+        None
+    }
+    /// Plik podanego typu z pikseli RGBA i typ, który naprawdę powstał.
+    fn encode(&self, _kind: &str, _quality: Option<f32>, _size: (u32, u32), _rgba: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
+        None
+    }
+    fn fonts(&mut self) -> Option<Rc<Fonts>> {
+        None
+    }
+    /// Pobiera fonty, których zabrakło przy ostatnim składaniu tekstu.
+    fn want_fonts(&mut self) {}
+    fn style(&mut self, _: NodeId) -> Option<Rc<Style>> {
+        None
+    }
     /// Zmienia treść arkusza należącego do elementu. Używa tego CSSOM.
     fn set_sheet(&mut self, owner: NodeId, css: String);
     fn sheet(&self, owner: NodeId) -> Option<String>;

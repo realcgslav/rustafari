@@ -69,6 +69,7 @@ pub(crate) struct Classes {
     pub dataset: Rc<crate::html::Dataset>,
     pub style: Rc<crate::style::Decls>,
     pub form: Rc<Form>,
+    pub canvas: Rc<crate::canvas::Class>,
 }
 
 impl Default for Classes {
@@ -83,6 +84,7 @@ impl Default for Classes {
             dataset: Rc::new(crate::html::Dataset),
             style: Rc::new(crate::style::Decls),
             form: Rc::new(Form),
+            canvas: Rc::new(crate::canvas::Class),
         }
     }
 }

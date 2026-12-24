@@ -192,8 +192,50 @@ fn matrix(m: &[[f32; 5]; 4], px: u32) -> u32 {
     join([out[0] * a, out[1] * a, out[2] * a, a].map(|v| (v * 255.0 + 0.5) as u32))
 }
 
+/// Sposób łączenia tego, co się maluje, z tym, co już jest.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mix {
+    Blend(Blend),
+    In,
+    Out,
+    Atop,
+    DstOver,
+    DstIn,
+    DstOut,
+    DstAtop,
+    Xor,
+    Copy,
+    Clear,
+}
+
+impl Mix {
+    /// Czy zmienia też miejsca, w których nic się nie maluje.
+    pub fn clears(self) -> bool {
+        matches!(self, Mix::In | Mix::Out | Mix::DstIn | Mix::DstAtop | Mix::Copy | Mix::Clear)
+    }
+
+    pub fn apply(self, dst: &mut u32, src: u32) {
+        let (s, d) = (src >> 24, *dst >> 24);
+        // Ułamki źródła i tła według Portera i Duffa.
+        let (fs, fd) = match self {
+            Mix::Blend(b) => return mix(dst, src, b),
+            Mix::In => (d, 0),
+            Mix::Out => (255 - d, 0),
+            Mix::Atop => (d, 255 - s),
+            Mix::DstOver => (255 - d, 255),
+            Mix::DstIn => (0, s),
+            Mix::DstOut => (0, 255 - s),
+            Mix::DstAtop => (255 - d, s),
+            Mix::Xor => (255 - d, 255 - s),
+            Mix::Copy => (255, 0),
+            Mix::Clear => (0, 0),
+        };
+        *dst = join(std::array::from_fn(|i| ((split(src)[i] * fs + split(*dst)[i] * fd + 127) / 255).min(255)));
+    }
+}
+
 /// Kładzie `src` na `dst` w trybie mieszania. Oba kolory są przemnożone przez alfę.
-pub fn mix(dst: &mut u32, src: u32, mode: Blend) {
+fn mix(dst: &mut u32, src: u32, mode: Blend) {
     let (s, d) = (split(src).map(|v| v as f32 / 255.0), split(*dst).map(|v| v as f32 / 255.0));
     let (sa, da) = (s[3], d[3]);
     if sa == 0.0 {

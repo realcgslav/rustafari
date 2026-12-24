@@ -59,11 +59,15 @@ fn main() {
                 let mut turn = 0;
                 while let Some(path) = tests.get(next.fetch_add(1, Ordering::Relaxed)) {
                     turn += 1;
+                    let start = Instant::now();
                     let run = catch_unwind(AssertUnwindSafe(|| check(port, path, &tools, turn)));
                     let out = run.unwrap_or_else(|_| {
                         tools = fresh();
                         Outcome { path: path.clone(), passed: 0, total: 0, broken: Some("PANIKA"), log: String::new() }
                     });
+                    if start.elapsed() > Duration::from_secs(5) {
+                        eprintln!("{} s: {path}", start.elapsed().as_secs());
+                    }
                     results.lock().unwrap().push(out);
                 }
             });
@@ -117,18 +121,20 @@ fn collect(at: &Path, root: &Path, out: &mut Vec<String>) {
 
 fn check(port: u16, path: &str, (fonts, loader): &(Fonts, Loader), turn: u64) -> Outcome {
     let start = Instant::now();
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/{path}")).unwrap();
+    let url = Url::parse(&format!("http://{}:{port}/{path}", server::HOST)).unwrap();
     let size = (800.0, 600.0);
     let mut page = Page::load(turn, &url, size, fonts, loader).expect("serwer odpowiada");
+    // Strona, która ucichła, już nic nie dopowie.
+    let mut quiet = false;
     let result = loop {
         match page.eval("window.__wynik ?? ''") {
             Ok(s) if !s.is_empty() => break Some(s),
             Err(_) => break None,
-            _ if start.elapsed() > LIMIT => break None,
+            _ if quiet || start.elapsed() > LIMIT => break None,
             _ => {}
         }
         std::thread::sleep(Duration::from_millis(3));
-        page.run(size, fonts, loader);
+        quiet = page.run(size, fonts, loader);
     };
     let console: String = page.console().iter().take(6).map(|l| format!("  konsola: {}\n", l.lines().next().unwrap_or_default().chars().take(300).collect::<String>())).collect();
     loader.cancel(turn);

@@ -145,6 +145,7 @@ fn table() -> &'static (Vec<Iface>, HashMap<&'static str, usize>, HashMap<&'stat
     ALL.get_or_init(|| {
         let mut all: Vec<Iface> = CORE.iter().map(|i| Iface { ..*i }).collect();
         all.extend(html::ELEMENTS.iter().map(|i| Iface { ..*i }));
+        all.extend(crate::canvas::INTERFACES.iter().map(|i| Iface { ..*i }));
         all.extend(events::KINDS.iter().map(|i| Iface { ..*i }));
         let names = all.iter().enumerate().map(|(i, f)| (f.name, i)).collect();
         let tags = all.iter().enumerate().flat_map(|(i, f)| f.tags.split_ascii_whitespace().map(move |t| (t, i))).collect();

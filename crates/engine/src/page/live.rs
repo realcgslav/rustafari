@@ -13,10 +13,11 @@ use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Di
 use rf_dom::{Document, NodeId, Ns};
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
-use rf_render::{Picture, css_transform};
+use rf_render::{Picture, Surface, css_transform};
 use rf_script::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Runtime, Travel};
 use rf_text::Fonts;
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
@@ -43,6 +44,9 @@ pub(super) struct Live {
     pub texts: HashMap<NodeId, String>,
     /// Arkusze z `adoptedStyleSheets` dokumentu i cieni.
     pub adopted: Vec<(NodeId, String)>,
+    /// Powierzchnie elementów `<canvas>` i to, czy zmieniły się od ostatniej klatki.
+    canvases: HashMap<NodeId, Rc<Surface>>,
+    painted: Cell<bool>,
     /// Rozmiary obrazów, które przyszły. Zero oznacza nieudane.
     pictures: HashMap<String, (f32, f32)>,
     /// Elementy `<img>` ustawione przez skrypt, które czekają na obraz.
@@ -92,6 +96,8 @@ impl Live {
             size: (0.0, 0.0),
             notes: vec![],
             acts: vec![],
+            canvases: HashMap::new(),
+            painted: Cell::new(false),
             sheets: false,
             texts: HashMap::new(),
             adopted: vec![],
@@ -355,6 +361,23 @@ impl Page {
         nodes.dedup();
         for node in nodes {
             self.note(Note::Resource { node, ok: size.is_some() });
+        }
+    }
+
+    // --- Płótna ---
+
+    pub(super) fn canvas(&self, n: NodeId) -> Option<Picture> {
+        Some(Picture::Canvas(self.live.as_ref()?.canvases.get(&n)?.clone()))
+    }
+
+    /// Czy jakieś płótno wygląda inaczej niż w ostatniej klatce.
+    pub(super) fn painted(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.painted.get())
+    }
+
+    pub(super) fn painted_now(&self) {
+        if let Some(l) = &self.live {
+            l.painted.set(false);
         }
     }
 
@@ -667,6 +690,7 @@ impl Page {
         }
         match name {
             _ if doc.ns(n) != Some(Ns::Html) => self.restyle.push(n),
+            "width" | "height" if doc.is_html(n, "canvas") => self.stale.push(n),
             "style" | "dir" | "lang" | "hidden" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
             | "cellpadding" | "cellspacing" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
@@ -876,6 +900,52 @@ impl Host for Stage {
         self.live().pictures.get(&self.0.image_key(n)?.to_string()).copied()
     }
 
+    fn set_surface(&mut self, n: NodeId, s: Rc<Surface>) {
+        let connected = self.0.doc.is_connected(n);
+        let l = self.live_mut();
+        // Powierzchnia, której nie trzyma już żaden kontekst, należała do usuniętego elementu.
+        l.canvases.retain(|_, s| Rc::strong_count(s) > 1);
+        l.canvases.insert(n, s);
+        self.0.repaint |= connected;
+    }
+    fn surface_drawn(&mut self, n: NodeId) {
+        if self.live().painted.get() || !self.0.doc.is_connected(n) {
+            return;
+        }
+        self.live().painted.set(true);
+    }
+    fn picture(&mut self, n: NodeId) -> Option<(Picture, bool)> {
+        let p = &self.0;
+        let url = if p.doc.ns(n) == Some(Ns::Svg) { p.resolve(p.doc.attr(n, "href").or_else(|| p.doc.attr(n, "xlink:href"))?)? } else { p.image_key(n)? }.to_string();
+        Some((p.images.get(&url)?.clone()?, !p.foreign.contains(&url)))
+    }
+    fn open(&self, file: Vec<u8>) -> Option<Picture> {
+        crate::loader::photo(file.into()).map(Picture::Photo)
+    }
+    fn encode(&self, kind: &str, quality: Option<f32>, size: (u32, u32), rgba: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
+        crate::loader::encode(kind, quality, size, rgba)
+    }
+    fn fonts(&mut self) -> Option<Rc<Fonts>> {
+        // Zmienione reguły mogą zawierać nowe fonty.
+        if self.0.dirty || self.live().sheets {
+            self.0.fresh();
+        }
+        self.0.fonts.clone()
+    }
+    fn want_fonts(&mut self) {
+        if let Some(f) = self.0.fonts.clone() {
+            let loader = self.live().loader.clone();
+            self.0.request_fonts(&f, &loader);
+        }
+    }
+    fn style(&mut self, n: NodeId) -> Option<Rc<Style>> {
+        let p = &mut self.0;
+        p.style_now(n).or_else(|| {
+            p.fresh();
+            p.style_of(n)
+        })
+    }
+
     fn set_sheet(&mut self, owner: NodeId, css: String) {
         let l = self.live_mut();
         l.texts.insert(owner, css);
@@ -968,16 +1038,19 @@ impl Host for Stage {
             return;
         };
         let key = url.to_string();
-        if let Some(size) = l.pictures.get(&key) {
+        let cors = p.doc.attr(n, "crossorigin").is_some();
+        // Obraz pobrany bez zgody serwera na czytanie trzeba poprosić o nią jeszcze raz.
+        let again = cors && p.foreign.contains(&key);
+        if let Some(size) = l.pictures.get(&key).filter(|_| !again) {
             l.notes.push(Note::Resource { node: n, ok: *size != (0.0, 0.0) });
             return;
         }
         l.wanted.entry(key.clone()).or_default().push(n);
-        if !p.images.contains_key(&key) {
-            p.images.insert(key, Default::default());
+        if again || !p.images.contains_key(&key) {
+            p.images.entry(key).or_default();
             p.waiting += 1;
             let loader = l.loader.clone();
-            p.push(&loader, Job::Image(url));
+            p.push(&loader, Job::Image(url, cors));
         }
     }
 

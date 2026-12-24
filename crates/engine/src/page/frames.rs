@@ -337,6 +337,11 @@ impl Nook {
         Some(out)
     }
 
+    fn drawn(&self) -> bool {
+        let (w, h) = self.size.get();
+        w > 0.0 && h > 0.0
+    }
+
     /// Porzuca wszystko, na co ramka czeka.
     fn cancel(&self, loader: &Loader) {
         for id in [self.turn.replace(0), self.shows.get()] {
@@ -576,7 +581,7 @@ impl Nook {
         let wait = self.with(|p| {
             let mut wait = p.work_here(fonts, end);
             // Obrazy strony poznajemy z układu, więc przed `load` powstaje choć raz, nawet poza oknem.
-            if !self.told.get() && p.live.is_none() && p.styled() && p.behind() && size.0 > 0.0 && size.1 > 0.0 {
+            if !self.told.get() && p.live.is_none() && p.styled() && p.behind() && self.drawn() {
                 p.relayout(size, fonts, Some(&nest.loader));
                 self.awake.set(true);
             }
@@ -648,7 +653,7 @@ pub(super) fn referrer(from: &Url, to: &Url) -> String {
 /// Czy treść tego typu pokazujemy jako stronę.
 fn page_like(kind: &str) -> bool {
     let kind = kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-    kind.contains("html") || kind.contains("xml") || kind.starts_with("text/")
+    !kind.starts_with("image/") && (kind.contains("html") || kind.contains("xml") || kind.starts_with("text/"))
 }
 
 /// Czy źródło z `frame-ancestors` obejmuje stronę `page`. `own` to adres osadzanej.
@@ -995,6 +1000,11 @@ impl Page {
         self.seen().iter().any(|k| k.peek(&f))
     }
 
+    /// Czy któraś widoczna ramka ma nieaktualny układ. Ramka bez rozmiaru go nie potrzebuje.
+    pub(super) fn kids_behind(&self) -> bool {
+        self.seen().iter().any(|k| k.drawn() && k.peek(Page::behind))
+    }
+
     /// Czy któraś ramka w karcie, także poza oknem, spełnia warunek.
     pub(super) fn any_nook(&self, f: impl Fn(&Page) -> bool) -> bool {
         !self.nested() && self.nest().is_some_and(|n| n.list().iter().any(|k| k.peek(&f)))
@@ -1035,7 +1045,7 @@ impl Page {
         for (n, k) in self.kids() {
             let place = self.hole(n).and_then(|(id, r)| {
                 let (x, y) = self.corner(n)?;
-                let shown = self.view.as_ref().is_some_and(|v| v.0.boxes[id].style.visible);
+                let shown = self.view.as_ref().is_some_and(|v| v.0.boxes[id].style.visible && !v.0.boxes[id].style.rare.contain.skip);
                 Some((Rect::new(x, y, r.w(), r.h()), shown))
             });
             let Some((r, shown)) = place else {
@@ -1065,7 +1075,7 @@ impl Page {
         for (n, k) in self.kids() {
             let size = k.size.get();
             match k.zone.get() {
-                Zone::Seen if size.0 > 0.0 && size.1 > 0.0 => {
+                Zone::Seen if k.drawn() => {
                     let focus = focused && self.state.focus == Some(n);
                     k.awake.set(true);
                     self.into(&k, |p| {
@@ -1086,6 +1096,7 @@ impl Page {
     /// Maluje stronę razem z ramkami. Zwraca obrazy, które widać.
     pub(super) fn draw(&self, view: View, fonts: &Fonts, glyphs: &mut rf_render::Glyphs, frame: &mut rf_render::Frame) -> Vec<Seen> {
         let Some((tree, list)) = &self.view else { return vec![] };
+        self.painted_now();
         let nest = self.nest().filter(|_| self.has_kids());
         let inner = |key: u64, f: &mut dyn FnMut(Inner)| {
             if let Some(n) = &nest {

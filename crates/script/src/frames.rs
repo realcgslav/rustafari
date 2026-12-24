@@ -5,7 +5,7 @@
 //! na co pozwala specyfikacja, więc nie trzeba niczego sprawdzać przy zwykłym dostępie do właściwości.
 
 use crate::{
-    Agent, Runtime, call_export, chunks, events,
+    canvas, Agent, Runtime, call_export, chunks, events,
     host::{Frame, Host},
     window,
     world::{R, World, as_node, dom_err, part, world, wrap},
@@ -405,6 +405,8 @@ pub(crate) enum Thing {
     Exception(String, String),
     Port(Value),
     Pixels(u32, u32, Vec<u8>),
+    /// `ImageBitmap` albo `OffscreenCanvas`.
+    Canvas(&'static str, canvas::Moved),
 }
 
 /// Wiadomość w kolejce zadań strony.
@@ -435,7 +437,7 @@ pub(crate) fn clone_error(vm: &mut Vm) -> rf_js::Throw {
 
 /// Rozkłada obiekt napisany w plikach JS. `None` oznacza zwykły obiekt strony.
 fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Thing>) -> R<Option<usize>> {
-    const CLASSES: &[&str] = &["MessagePort", "File", "Blob", "FileList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMException", "ImageData"];
+    const CLASSES: &[&str] = &["MessagePort", "File", "Blob", "FileList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMException", "ImageData", "ImageBitmap", "OffscreenCanvas"];
     let w = world(vm);
     let chain: Vec<ObjId> = std::iter::successors(vm.prototype(o), |&p| vm.prototype(p)).take(8).collect();
     // Obiekt z samym `Object.prototype` należy do strony.
@@ -479,6 +481,17 @@ fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Thing>) -> R<Opti
             };
             Thing::Exception(text("message")?, text("name")?)
         }
+        "ImageBitmap" | "OffscreenCanvas" => {
+            let gone = moved.contains(&o.into());
+            if class == "OffscreenCanvas" && !gone {
+                return Err(clone_error(vm));
+            }
+            let Some(m) = canvas::lift(vm, o.into()).filter(|m| m.size != (0, 0) || class == "OffscreenCanvas") else { return Err(clone_error(vm)) };
+            if gone {
+                call_export(vm, "detach", &[o.into()])?;
+            }
+            Thing::Canvas(class, m)
+        }
         "ImageData" => {
             let k = vm.key("data");
             let data = vm.get(o, k)?.as_obj().and_then(|d| vm.bytes(d)).unwrap_or_default().to_vec();
@@ -510,6 +523,12 @@ fn build(vm: &mut Vm, t: Thing, ports: &[(Value, Value)]) -> R {
             let data = vm.array_buffer(data);
             call_export(vm, "imageData", &[data.into(), Value::num(w as f64), Value::num(h as f64)])
         }
+        Thing::Canvas(class, m) => {
+            let size = [Value::num(m.size.0 as f64), Value::num(m.size.1 as f64)];
+            let o = call_export(vm, if class == "ImageBitmap" { "bitmap" } else { "offscreen" }, &size)?;
+            canvas::drop_in(vm, o, m);
+            Ok(o)
+        }
         Thing::Blob { bytes, kind, file } => {
             let (bytes, kind) = (vm.uint8_array(bytes), vm.string(kind));
             let (name, time) = file.map_or((Value::NULL, Value::ZERO), |(n, t)| (vm.string(n), Value::num(t)));
@@ -528,13 +547,16 @@ fn transfer(vm: &mut Vm, v: Value) -> R<Vec<Value>> {
         let k = vm.key("transfer");
         vm.get(o, k)?
     };
-    if list.is_undefined() || list.is_null() {
+    if list.is_undefined() {
         return Ok(vec![]);
     }
     let list = vm.iterate(list)?;
     let keys = Ports::of(vm);
     for (i, &v) in list.iter().enumerate() {
-        let fits = v.as_obj().is_some_and(|o| vm.is_buffer(o) || !vm.hidden(o, keys.home).is_undefined() && vm.hidden(o, keys.gone).is_undefined());
+        if !v.is_object() {
+            return Err(vm.type_error("The transfer list contains a value that is not an object."));
+        }
+        let fits = canvas::loose(vm, v) || v.as_obj().is_some_and(|o| vm.is_buffer(o) || !vm.hidden(o, keys.home).is_undefined() && vm.hidden(o, keys.gone).is_undefined());
         if !fits || list[..i].contains(&v) {
             return Err(clone_error(vm));
         }
@@ -557,6 +579,7 @@ fn pack(vm: &mut Vm, data: Value, list: Vec<Value>) -> R<Load> {
     let buffers: Vec<ObjId> = buffers.into_iter().filter_map(Value::as_obj).collect();
     let mut things = Vec::new();
     let data = vm.pack(data, &buffers, &mut |vm, o| thing(vm, o, &ports, &mut things))?;
+    let ports: Vec<Value> = ports.into_iter().filter(|&p| !canvas::loose(vm, p)).collect();
     let keys = Ports::of(vm);
     ports.iter().filter_map(|p| p.as_obj()).for_each(|p| vm.set_hidden(p, keys.gone, true.into()));
     Ok(Load { data, things, ports })

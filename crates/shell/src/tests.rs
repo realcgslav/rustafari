@@ -63,6 +63,24 @@ const INNER: &str = "<!doctype html><title>Wewnątrz</title><body style='margin:
 parent.postMessage([top === parent, self !== top, frameElement && frameElement.id, document.referrer.length > 0, document.cookie], '*');
 onmessage = (e) => e.source.postMessage('echo ' + e.data.a, '*');</script>";
 
+/// Płótno z obrazami z tej samej i z obcej witryny.
+const CANVAS: &str = "<!doctype html><title>Płótno</title><body style='margin:0'>
+<canvas id=c width=200 height=100 style='position:absolute;left:0;top:0;width:400px'></canvas><canvas id=e></canvas>
+<script>
+const x = c.getContext('2d'), wynik = [];
+x.fillStyle = '#ff0000'; x.fillRect(0, 0, 200, 100);
+const load = (src, name, cors) => { const i = new Image; i.src = src; if (cors) i.crossOrigin = ''; i.onload = () => {
+  const t = document.createElement('canvas').getContext('2d'); t.drawImage(i, 0, 0, 10, 10);
+  let r; try { r = [...t.getImageData(5, 5, 1, 1).data].join(); } catch (e) { r = e.name; }
+  try { t.canvas.toDataURL(); } catch (e) { r += '+' + e.name; }
+  wynik.push(name + ':' + r);
+}; i.onerror = () => wynik.push(name + ':błąd'); };
+load('/obraz/3', 'swój');
+load(location.origin.replace('127.0.0.1', 'localhost') + '/obraz/4', 'obcy');
+load(location.origin.replace('127.0.0.1', 'localhost') + '/obraz/5', 'obcy z cors', true);
+c.onclick = (e) => { x.fillStyle = '#0000ff'; x.fillRect(e.offsetX / 2 - 10, e.offsetY / 2 - 10, 20, 20); };
+</script>";
+
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -106,6 +124,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/skrypty" => SCRIPTS.into(),
                         "/has" => HAS.into(),
                         "/ramki" => FRAMES.into(),
+                        "/plotno" => CANVAS.into(),
                         "/w-ramce" => INNER.into(),
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
@@ -452,4 +471,20 @@ fn ramka_dostaje_mysz_i_klawisze() {
     assert_eq!(d.pixel((100.0, top + 100.0)), 0xFF0000);
     run(&mut d, "key Alt+Right\nwait");
     assert_eq!(d.pixel((100.0, top + 100.0)), 0x00FF00);
+}
+
+#[test]
+fn plotno_rysuje_i_pilnuje_pochodzenia() {
+    let (mut d, _, _) = open("/plotno");
+    let top = d.browser.top();
+    assert_eq!(d.pixel((390.0, top + 190.0)), 0xFF0000, "rozmiar z CSS powiększa piksele");
+    assert_ne!(d.pixel((390.0, top + 210.0)), 0xFF0000);
+    // Rysowanie po kliknięciu widać bez zmiany układu.
+    run(&mut d, &format!("click 100 {}", top + 100.0));
+    assert_eq!(d.pixel((100.0, top + 100.0)), 0x0000FF);
+    assert_eq!(d.pixel((150.0, top + 100.0)), 0xFF0000);
+    assert_eq!(run(&mut d, "wait\njs wynik.sort().join(' ')"), "obcy z cors:błąd obcy:SecurityError+SecurityError swój:15,100,200,255");
+    // Nowy rozmiar czyści płótno i zmienia miejsce na stronie.
+    assert_eq!(run(&mut d, "js c.width = 100; [c.getBoundingClientRect().height, x.fillStyle, x.getImageData(0, 0, 1, 1).data[3], e.offsetWidth].join()"), "400,#000000,0,300");
+    assert_eq!(run(&mut d, "js e.toDataURL().slice(0, 22) + new OffscreenCanvas(3, 4).getContext('2d').canvas.width"), "data:image/png;base64,3");
 }

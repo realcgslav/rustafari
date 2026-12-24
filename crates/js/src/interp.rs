@@ -2118,7 +2118,8 @@ impl Vm {
             return true;
         }
         for (r, i) in (0..self.realms.len()).flat_map(|r| [(r, I::ArrayProto), (r, I::ObjectProto)]) {
-            let o = self.realms[r].intr[i as usize];
+            // Zwolniony realm nie ma już swoich obiektów.
+            let Some(&o) = self.realms[r].intr.get(i as usize) else { continue };
             if matches!(&self.heap.objs[o.0].kind, Kind::Array(a) if !a.is_empty())
                 || self.heap.props(o).any(|(_, k, _)| k.as_index().is_some())
             {

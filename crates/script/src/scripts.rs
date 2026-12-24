@@ -62,6 +62,8 @@ pub(crate) struct Scripts {
     modules: HashMap<String, Entry>,
     waiters: Vec<(String, Waiter)>,
     imports: Option<Handle>,
+    /// Obrazy, które zamówi koniec bieżącego kodu.
+    images: HashSet<NodeId>,
     /// Od tego węzła zaczynają się dodane przez parser po ostatnim sprawdzeniu.
     fresh: usize,
     interactive: bool,
@@ -517,8 +519,20 @@ pub(crate) fn run_url(vm: &mut Vm, code: &str) -> R<()> {
 }
 
 /// Atrybut `src` obrazu się zmienił. Obraz może się wczytywać, nawet gdy nie ma go w dokumencie.
+/// Zamówienie czeka do końca bieżącego kodu, bo strona często ustawia po `src` jeszcze `crossOrigin`.
 pub(crate) fn image_changed(vm: &mut Vm, n: NodeId) {
-    world(vm).host.borrow_mut().want_image(n);
+    if world(vm).scripts.borrow_mut().images.insert(n) {
+        let f = vm.native_fn("", 1, |vm, a| {
+            if let Some(n) = crate::world::as_node(vm, a.at(vm, 0)) {
+                let w = world(vm);
+                w.scripts.borrow_mut().images.remove(&n);
+                w.host.borrow_mut().want_image(n);
+            }
+            Ok(Value::UNDEFINED)
+        });
+        let el = wrap(vm, n);
+        vm.queue_microtask(f.into(), &[el]);
+    }
 }
 
 // --- Moduły ---

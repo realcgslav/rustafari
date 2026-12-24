@@ -37,19 +37,20 @@ requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChann
 Notification Image Audio Option",
         "newPort mediaTick lastModified timeline animate"
     ),
-    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobOf"),
+    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobOf base64"),
+    chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
     chunk!("range.js", "Range StaticRange Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",
         "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
 FontFace FontFaceSet",
-        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts"
+        "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts fontsTick"
     ),
     chunk!(
         "forms.js",
         "ValidityState",
         "validity validationMessage willValidate checkValidity reportValidity setCustomValidity valueAsNumber setValueAsNumber valueAsDate setValueAsDate stepUp stepDown dataList showDialog showModal closeDialog returnValue \
-setReturnValue showPopover hidePopover togglePopover invokeTarget getContext toDataURL toBlob mediaPlay mediaState canPlayType progressPosition decodeImage"
+setReturnValue showPopover hidePopover togglePopover invokeTarget mediaPlay mediaState canPlayType progressPosition decodeImage"
     ),
 ];
 

@@ -4,6 +4,7 @@
 //! wątku co układ, bo czyta i zmienia ten sam dokument; przed zawieszeniem chroni limit czasu jednego zadania.
 //! Wszystko, czego nie policzy sam dokument, daje strona przez [`Host`].
 
+mod canvas;
 mod chunks;
 mod document;
 mod element;
@@ -26,6 +27,7 @@ mod url;
 mod window;
 mod world;
 
+pub use canvas::size as canvas_size;
 pub use frames::is_host;
 pub use host::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Shared, Travel, find_frame};
 pub use rf_dom::NodeId;

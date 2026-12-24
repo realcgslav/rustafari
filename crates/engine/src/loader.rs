@@ -24,7 +24,8 @@ pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     Sheet { slot: u32, url: Url, css: String, ok: bool },
-    Image { url: String, image: Option<Raw> },
+    /// `foreign`: obraz z obcego serwera, który nie pozwolił skryptom go czytać.
+    Image { url: String, image: Option<Raw>, foreign: bool },
     /// Obraz ma już piksele w zamówionym rozmiarze.
     Decoded(Arc<Photo>),
     /// Font rozpakowany przez `decode_font`.
@@ -51,19 +52,25 @@ fn raw(r: &Response) -> Option<Raw> {
     if rf_svg::detect(&r.body) {
         return Some(Raw::Svg(decode(r, false)));
     }
+    photo(r.body.clone()).map(Raw::Photo)
+}
+
+/// Obraz z pliku, na razie bez pikseli.
+pub fn photo(data: Arc<[u8]>) -> Option<Arc<Photo>> {
     let size = safely(|| {
-        let (decoder, turn) = decoder(&r.body)?;
+        let (decoder, turn) = decoder(&data)?;
         let (w, h) = decoder.dimensions();
         use Orientation::*;
         Some(if matches!(turn, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) { (h, w) } else { (w, h) })
     })?;
-    (size.0 > 0 && size.1 > 0).then(|| Raw::Photo(Arc::new(Photo::new(size, r.body.clone(), |data, level| safely(|| pixels(data, level))))))
+    (size.0 > 0 && size.1 > 0).then(|| Arc::new(Photo::new(size, data, |data, level| safely(|| pixels(data, level)))))
 }
 
 pub enum Job {
     Document(Request),
     Sheet { slot: u32, url: Url },
-    Image(Url),
+    /// Obraz i to, czy strona prosi o niego w trybie CORS.
+    Image(Url, bool),
     /// Adres i jego zapis z arkusza.
     Font(Url, String),
     /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
@@ -129,7 +136,7 @@ impl Queue {
         // Wolne miejsce dostaje serwer, który ma ich najmniej. Dzięki temu powolny nie zajmie wszystkich.
         let mut best: Option<(usize, usize)> = None;
         for (i, h) in self.hosts.iter().enumerate() {
-            let Some(Task { job: Job::Image(url), .. }) = h.jobs.front() else { continue };
+            let Some(Task { job: Job::Image(url, _), .. }) = h.jobs.front() else { continue };
             let free = h.active < PER_HOST || h.active < PER_MANY && many(url);
             if free && best.is_none_or(|b| h.active < b.0) {
                 best = Some((h.active, i));
@@ -158,7 +165,7 @@ impl Queue {
 
     fn put(&mut self, task: Task) {
         match &task.job {
-            Job::Image(url) => {
+            Job::Image(url, _) => {
                 let origin = url.origin();
                 // Ostatnio używany serwer jest zwykle na końcu.
                 match self.hosts.iter_mut().rfind(|h| h.origin == origin) {
@@ -312,7 +319,7 @@ impl Shared {
             self.staff(&mut q);
             drop(q);
             let (page, cancel) = (task.page, task.cancel.clone());
-            let image = if let Job::Image(url) = &task.job { Some(url.origin()) } else { None };
+            let image = if let Job::Image(url, _) = &task.job { Some(url.origin()) } else { None };
             let decode = matches!(task.job, Job::Decode(..));
             let done = self.run(task);
             let closed = !cancel.cancelled() && self.tx.send(Event { page, done }).is_err();
@@ -341,9 +348,10 @@ impl Shared {
             }
             Job::Fetch { id, request, .. } => Done::Fetch { id, reply: self.client.send(request, &cancel).map_err(|e| e.to_string()) },
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
-            Job::Image(url) => {
-                let r = send(Request { late: true, ..part(url.clone()) });
-                Done::Image { image: r.as_ref().and_then(raw), url: url.to_string() }
+            Job::Image(url, cors) => {
+                let r = send(Request { late: true, cors, ..part(url.clone()) });
+                let foreign = !cors && r.as_ref().is_some_and(|r| r.url.scheme != "data" && r.url.origin() != from.origin());
+                Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Decode(photo, level) => {
                 photo.get(level);
@@ -384,6 +392,23 @@ fn pixels(data: &[u8], level: u32) -> Option<Pixels> {
     (w >> level > 0 && h >> level > 0).then(|| shrink(w, h, level, rows))
 }
 
+/// Plik z pikseli RGBA. Typ, którego nie umiemy zapisać, zastępuje PNG.
+pub fn encode(kind: &str, quality: Option<f32>, (w, h): (u32, u32), rgba: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
+    use image::{ExtendedColorType::{Rgb8, Rgba8}, ImageEncoder, codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder}};
+    let mut out = Vec::new();
+    let (kind, done) = match kind {
+        "image/jpeg" => {
+            // JPEG nie ma przezroczystości, więc pod spodem jest czerń.
+            let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]].map(|c| ((c as u32 * p[3] as u32 + 127) / 255) as u8)).collect();
+            let quality = (quality.unwrap_or(0.92) * 100.0).round().clamp(1.0, 100.0) as u8;
+            ("image/jpeg", JpegEncoder::new_with_quality(&mut out, quality).write_image(&rgb, w, h, Rgb8))
+        }
+        "image/webp" => ("image/webp", WebPEncoder::new_lossless(&mut out).write_image(&rgba, w, h, Rgba8)),
+        _ => ("image/png", PngEncoder::new(&mut out).write_image(&rgba, w, h, Rgba8)),
+    };
+    done.ok().map(|_| (kind, out))
+}
+
 /// Tekst odpowiedzi w kodowaniu z nagłówka, z `<meta>` albo odgadniętym.
 pub fn decode(r: &Response, html: bool) -> String {
     let label = |s: &str| {
@@ -409,7 +434,7 @@ mod tests {
 
     fn task(page: u64, url: &str) -> Task {
         let url = Url::parse(url).unwrap();
-        Task { page, from: url.clone(), within: Arc::default(), job: Job::Image(url), cancel: Arc::default() }
+        Task { page, from: url.clone(), within: Arc::default(), job: Job::Image(url, false), cancel: Arc::default() }
     }
 
     #[test]
@@ -468,8 +493,8 @@ mod tests {
         let (slow, fast) = (serve(Duration::from_secs(60)), serve(Duration::from_millis(5)));
         let loader = Loader::new(|| {});
         let start = Instant::now();
-        (0..100).for_each(|i| loader.push(1, &slow, &Arc::default(), Job::Image(slow.join(&format!("/{i}")).unwrap())));
-        (0..60).for_each(|i| loader.push(2, &fast, &Arc::default(), Job::Image(fast.join(&format!("/{i}")).unwrap())));
+        (0..100).for_each(|i| loader.push(1, &slow, &Arc::default(), Job::Image(slow.join(&format!("/{i}")).unwrap(), false)));
+        (0..60).for_each(|i| loader.push(2, &fast, &Arc::default(), Job::Image(fast.join(&format!("/{i}")).unwrap(), false)));
         for _ in 0..60 {
             let e = loader.events.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(e.page == 2 && matches!(e.done, Done::Image { image: Some(_), .. }));

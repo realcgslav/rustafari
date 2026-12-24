@@ -57,6 +57,7 @@ impl<'a> Builder<'a> {
                 miter: r.miter_limit,
                 dashes: r.dashes.iter().flat_map(|l| l.iter()).map(|d| d.resolve(base) * scale).collect(),
                 offset: r.dash_offset.resolve(base) * scale,
+                dots: true,
             }
         });
         let mut both = [Some((None, &r.fill, r.fill_opacity)), stroke.map(|s| (Some(s), &r.stroke, r.stroke_opacity))];

@@ -77,7 +77,8 @@ fn refresh(vm: &mut Vm, o: ObjId) -> usize {
     }
     let version = w.doc(|d| d.version);
     if l.version != version {
-        let root = as_node(vm, l.root).unwrap();
+        // Węzeł mógł przejść do innej strony razem ze swoim obiektem.
+        let Some(root) = as_node(vm, l.root) else { return 0 };
         let nodes = w.doc(|d| compute(d, root, &l.query));
         let l = vm.host_data_mut::<List>(o).unwrap();
         (l.nodes, l.version) = (nodes, version);

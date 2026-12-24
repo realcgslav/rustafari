@@ -1100,7 +1100,7 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
                     add("background-color", &c);
                 }
             }
-            a @ ("width" | "height") if table || matches!(tag, "img" | "iframe" | "video" | "canvas" | "embed" | "object" | "hr" | "input") => {
+            a @ ("width" | "height") if table || matches!(tag, "img" | "iframe" | "video" | "embed" | "object" | "hr" | "input") => {
                 if let Some(d) = dim(v).filter(|d| !(table && d == "0px")) {
                     add(a, &d);
                 }

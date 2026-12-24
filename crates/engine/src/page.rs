@@ -70,6 +70,8 @@ pub struct Page {
     next_slot: u32,
     /// Obrazy po pełnym adresie. Brak wartości oznacza, że jeszcze nie przyszły albo się nie udały.
     images: HashMap<String, Option<Picture>>,
+    /// Adresy obrazów z obcych serwerów, których pikseli skrypt nie może czytać.
+    foreign: HashSet<String>,
     /// Czy od ostatniej klatki przyszedł jakiś obraz.
     arrived: bool,
     /// Obrazy, które dekoduje tło, i czy któreś miejsce w oknie na nie czeka.
@@ -145,7 +147,7 @@ impl Read {
             Ok(r) => {
                 let kind = r.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
                 let html = if kind.starts_with("image/") {
-                    format!("<!doctype html><title>{0}</title><body style='margin:0;background:#1a1a1a;text-align:center'><img src='{0}' style='max-width:100%'>", escape(&r.url.to_string()))
+                    format!("<!doctype html><title>{0}</title><body style='margin:0;height:100vh;background:#0e0e0e;display:grid'><img src='{0}' style='margin:auto;max-width:100%;max-height:100vh'>", escape(&r.url.to_string()))
                 } else if kind.contains("html") || kind.contains("xml") {
                     decode(&r, true)
                 } else {
@@ -183,7 +185,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -361,7 +363,7 @@ impl Page {
             // Zegary i animacje mogą działać bez końca, więc po wczytaniu strona ma na nie tylko chwilę.
             let quiet = !self.fetching() && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
-            if loaded.is_some() && quiet && !self.loading() && !self.outdated() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
+            if loaded.is_some() && quiet && !self.loading() && !self.behind() && !self.kids_behind() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
                 return quiet && wait.is_none();
             }
             if wait == Some(Duration::ZERO) {
@@ -429,7 +431,12 @@ impl Page {
                 self.sheet_arrived(slot, ok);
                 self.fill(slot, &css, &url, Some(loader));
             }
-            Done::Image { url, image } => {
+            Done::Image { url, image, foreign } => {
+                if foreign {
+                    self.foreign.insert(url.clone());
+                } else {
+                    self.foreign.remove(&url);
+                }
                 let image = match image {
                     Some(Raw::Photo(p)) => Some(Picture::Photo(p)),
                     Some(Raw::Svg(s)) => {
@@ -445,6 +452,7 @@ impl Page {
                 if let Some(f) = &self.fonts {
                     f.loaded(&url, data);
                     self.dirty = true;
+                    self.note(rf_script::Note::Fonts);
                 }
             }
             Done::Document(_) | Done::Decoded(_) | Done::FontsLate | Done::Fetch { .. } => return false,
@@ -522,7 +530,7 @@ impl Page {
 
     /// Czy przed malowaniem trzeba coś przeliczyć, tu albo w widocznej ramce.
     pub fn outdated(&self) -> bool {
-        self.behind() || self.any_kid(Page::behind)
+        self.behind() || self.painted() || self.kids_behind() || self.any_kid(Page::painted)
     }
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
@@ -618,6 +626,10 @@ impl Page {
             if doc.ns(n) == Some(Ns::Svg) {
                 return Some(rf_svg::natural(doc, n));
             }
+            if doc.is_html(n, "canvas") {
+                let (w, h) = rf_script::canvas_size(doc, n);
+                return Some(Natural::fixed(w as f32, h as f32));
+            }
             if self.frame_key(n).is_some() {
                 return Some(Natural::default());
             }
@@ -698,7 +710,7 @@ impl Page {
                 }
                 let n = tree.boxes[id].node?;
                 let frame = || self.frame_key(n).map(Picture::Frame);
-                drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| of_node(n))
+                drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| of_node(n))
             };
             let mut list = rf_render::build(&tree, &own, &image, &replaced);
             for i in 0..list.clips.len() {
@@ -720,9 +732,10 @@ impl Page {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
             {
-                self.images.insert(key, None);
                 self.waiting += 1;
-                self.push(l, Job::Image(u));
+                let cors = assumed_cors(&self.doc, self.assumed.get(&key));
+                self.push(l, Job::Image(u, cors));
+                self.images.insert(key, None);
             }
         }
         if let Some(l) = loader {
@@ -914,6 +927,11 @@ fn refresh(s: &str) -> Option<(f32, &str)> {
         _ => target,
     };
     Some((delay, target))
+}
+
+/// Czy któryś z elementów z tym obrazem prosi o zgodę na czytanie jego pikseli.
+fn assumed_cors(doc: &Document, nodes: Option<&HashMap<NodeId, f32>>) -> bool {
+    nodes.into_iter().flat_map(|n| n.keys()).any(|&n| doc.attr(n, "crossorigin").is_some())
 }
 
 /// Obraz z adresu `data:` wewnątrz pliku SVG. Sam może być plikiem SVG, ale już bez dalszych obrazów.

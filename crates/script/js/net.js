@@ -525,5 +525,5 @@
   }
   $.brand(TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
   const files = new FileList();
-  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles: (el) => el.type === 'file' ? files : null, formData: (f, s) => new FormData(f, s), blobBytes, blobOf };
+  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles: (el) => el.type === 'file' ? files : null, formData: (f, s) => new FormData(f, s), blobBytes, blobOf, base64 };
 })

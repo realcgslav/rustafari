@@ -93,6 +93,9 @@
     transformPoint(p) { return DOMPointReadOnly.prototype.matrixTransform.call({ x: 0, y: 0, z: 0, w: 1, ...p, x: p?.x ?? 0, y: p?.y ?? 0 }, this); }
     toString() { return `matrix(${this.a}, ${this.b}, ${this.c}, ${this.d}, ${this.e}, ${this.f})`; }
   }
+  for (const [k, T] of [['toFloat32Array', Float32Array], ['toFloat64Array', Float64Array]]) {
+    Object.defineProperty(DOMMatrixReadOnly.prototype, k, { value() { return new T([this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0, 1, 0, this.e, this.f, 0, 1]); }, writable: true, configurable: true });
+  }
   class DOMMatrix extends DOMMatrixReadOnly {}
   for (const k of ['multiply', 'translate', 'scale', 'rotate']) {
     DOMMatrix.prototype[k + 'Self'] = function (...a) { return Object.assign(this, { ...this[k](...a) }); };

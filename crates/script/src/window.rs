@@ -1,7 +1,7 @@
 //! Obiekt `window`. Właściwości powstają dopiero, gdy skrypt o nie zapyta, więc strona płaci tylko za to, czego używa.
 
 use crate::{
-    chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url,
+    canvas, chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url,
     host::Travel,
     iface::{Attr, Method},
     mutate, serialize,
@@ -500,7 +500,11 @@ fn focused(vm: &mut Vm, _: Args) -> R {
 fn image(vm: &mut Vm, a: Args) -> R {
     let Some(n) = as_node(vm, a.at(vm, 0)) else { return Ok(Value::NULL) };
     let s = world(vm).host.borrow().image(n);
-    Ok(s.map_or(Value::NULL, |s| Value::num(s.0 as f64)))
+    Ok(match s {
+        None => Value::NULL,
+        Some((0.0, 0.0)) => Value::ZERO,
+        Some((w, h)) => vm.array(vec![Value::num(w as f64), Value::num(h as f64)]).into(),
+    })
 }
 fn wall(vm: &mut Vm, _: Args) -> R {
     let s = world(vm).host.borrow().modified();
@@ -521,5 +525,6 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),
-    ("clone", 0, frames::structured_clone), ("live", 0, live), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
+    ("clone", 0, frames::structured_clone), ("live", 0, live), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
+    ("contextTake", 0, canvas::context_take), ("canvasBytes", 0, canvas::encode), ("openImage", 0, canvas::open), ("fontsReady", 0, canvas::fonts_ready), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
 ];
