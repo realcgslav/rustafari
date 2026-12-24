@@ -267,6 +267,8 @@ impl Vm {
     /// Przenosi zawartość obiektu pod nowy numer, a pod starym zostawia pusty obiekt.
     fn vacate(&mut self, o: ObjId) {
         let new = self.heap.new_obj(ObjId::NONE, Kind::Ordinary);
+        // Odtąd trzyma go już realm, a wpis na dzienniku zatrzymałby starą stronę na zawsze.
+        self.heap.temp.pop();
         self.heap.swap_objects(o, new);
         for r in self.realms.iter_mut().filter(|r| r.global == o) {
             r.global = new;

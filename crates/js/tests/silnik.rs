@@ -405,3 +405,20 @@ fn kopia_do_innego_realmu() {
     }
     assert!(vm.current_realm() == home);
 }
+
+/// Ramka zmienia strony, a jej okno zostaje pod tym samym numerem. Poprzednia strona ma zniknąć z pamięci.
+#[test]
+fn stara_strona_ramki_znika() {
+    let mut vm = Vm::new();
+    let mut page = vm.new_realm();
+    let window = vm.in_realm(page, |vm| vm.global());
+    let kept = vm.handle(window);
+    for _ in 0..5 {
+        let next = vm.renew_realm(window);
+        vm.in_realm(next, |vm| vm.scope(|vm| vm.eval("var big = new Array(1000).fill({})", "a.js").map(drop))).ok().unwrap();
+        vm.release_realm(page);
+        page = next;
+    }
+    vm.collect_garbage();
+    assert_eq!((vm.realms_alive(), kept.obj(&vm)), (2, Some(window)));
+}

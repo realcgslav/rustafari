@@ -87,12 +87,12 @@ impl Agent {
 
     /// Zakłada środowisko strony. Strona dostaje je przez [`Host::set_runtime`].
     pub fn attach(self: &Rc<Self>, page: Shared) {
-        frames::attach(&mut self.vm.borrow_mut(), self, page);
+        self.vm.borrow_mut().scope(|vm| frames::attach(vm, self, page));
     }
 
     /// Ramka pokazuje odtąd inną stronę.
     pub fn switched(self: &Rc<Self>, f: &Rc<dyn Frame>) {
-        frames::switched(&mut self.vm.borrow_mut(), self, f);
+        self.vm.borrow_mut().scope(|vm| frames::switched(vm, self, f));
     }
 
     /// Ramki już nie ma: jej okna znikają, gdy przestaną ich używać skrypty.
