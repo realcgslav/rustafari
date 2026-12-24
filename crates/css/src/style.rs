@@ -2653,8 +2653,9 @@ fn place(c: &mut Cur, max: usize) -> Option<(Len, Len)> {
 
 fn bg_size(c: &mut Cur) -> Option<BgSize> {
     c.one_of(&[("cover", BgSize::Cover), ("contain", BgSize::Contain)]).or_else(|| {
-        let w = size(c)?;
-        Some(BgSize::Size(w, size(c).unwrap_or(Size::Auto)))
+        let side = |c: &mut Cur| if c.keyword("auto") { Some(Size::Auto) } else { positive(c).map(Size::Len) };
+        let w = side(c)?;
+        Some(BgSize::Size(w, side(c).unwrap_or(Size::Auto)))
     })
 }
 

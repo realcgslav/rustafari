@@ -1857,7 +1857,8 @@ impl<'a> Builder<'a> {
         let (aw, ah) = (area.w(), area.h());
         let natural = picture.as_ref().map(Picture::natural).unwrap_or_default();
         let (nw, nh) = natural.within((aw, ah));
-        let scaled = |k: f32| (nw * k, nh * k);
+        // Obraz bez proporcji wypełnia cały obszar.
+        let scaled = |k: f32| if natural.ratio.is_some() { (nw * k, nh * k) } else { (aw, ah) };
         let (mut w, mut h) = match nth(tiles.size, i) {
             None => (nw, nh),
             Some(BgSize::Cover) => scaled((aw / nw).max(ah / nh)),
