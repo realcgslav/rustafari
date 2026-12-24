@@ -226,16 +226,17 @@ impl Nest {
         *at += 1;
     }
 
-    /// Oddaje stronę ramki `key` do malowania.
-    fn paint(&self, key: u64, whole: bool, scale: f32, f: &mut dyn FnMut(Inner)) {
+    /// Oddaje stronę ramki `key` do malowania. `owner` to pochodzenie dokumentu, w którym leży.
+    fn paint(&self, key: u64, whole: bool, scale: f32, owner: &str, f: &mut dyn FnMut(Inner)) {
         let Some(nook) = self.find(key) else { return };
         let page = nook.page.borrow().clone();
         let p = &page.borrow().0;
         let Some((tree, list)) = &p.view else { return };
         let Some(fonts) = p.fonts.as_deref() else { return };
         let caret = if p.focused && p.blink { p.caret(fonts) } else { None };
-        let inner = |key: u64, f: &mut dyn FnMut(Inner)| self.paint(key, whole, scale, f);
-        f(Inner { list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, whole: whole && p.waiting == 0, bars: p.bars(), moving: false, inner: Some(&inner) } });
+        let origin = p.origin();
+        let inner = |key: u64, f: &mut dyn FnMut(Inner)| self.paint(key, whole, scale, &origin, f);
+        f(Inner { foreign: *origin != *owner, list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, whole: whole && p.waiting == 0, bars: p.bars(), moving: false, inner: Some(&inner) } });
     }
 }
 
@@ -1178,9 +1179,10 @@ impl Page {
         let Some((tree, list)) = &self.view else { return vec![] };
         self.painted_now();
         let nest = self.nest().filter(|_| self.has_kids());
+        let origin = self.origin();
         let inner = |key: u64, f: &mut dyn FnMut(Inner)| {
             if let Some(n) = &nest {
-                n.paint(key, view.whole, view.scale, f);
+                n.paint(key, view.whole, view.scale, &origin, f);
             }
         };
         rf_render::render(list, tree, fonts, glyphs, View { inner: nest.is_some().then_some(&inner), ..view }, frame)

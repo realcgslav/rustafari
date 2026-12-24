@@ -3,6 +3,7 @@
 mod damage;
 mod data;
 mod effect;
+pub mod graph;
 mod hit;
 mod list;
 mod path;
@@ -22,13 +23,44 @@ pub use list::{Effects, IDENTITY, Item, List, Matrix, build, mul};
 pub use space::{about, css_transform, flat, origin};
 pub use path::{Path, Point, Stroke, apply};
 pub use photo::{Decode, Photo, shrink};
-pub use effect::Mix;
-pub use raster::{Brush, Frame, Glyphs, Inner, Inside, Mark, Paint, Ramp, RampKind, Region, Seen, Shade, Spread, Surface, View, invert, pack, packed, plain, render, trace};
+pub use effect::{Effect, Mix, effects};
+pub use raster::{Brush, Frame, Glyphs, HEAVY, Inner, Inside, Mark, Paint, Ramp, RampKind, Region, Seen, Shade, Spread, Surface, View, invert, pack, packed, plain, render, trace};
 pub use scene::{Fill, Fit, Node, Picture, Pixels, Scene};
 pub use scroll::{Clip, Motion, Scroll, thumb, wide};
 pub use shape::{Rect, Shape};
 
 /// Dostęp do pobranych obrazów po adresie z CSS.
 pub type Images<'a> = &'a dyn Fn(&str) -> Option<Picture>;
+/// Zasoby z dokumentu, do których prowadzi `url()`. Obszar to pudełko elementu we współrzędnych strony.
+pub trait Defs {
+    /// Dalsze adresy pochodzą ze stylu elementu `n`, więc identyfikatory szukane są najpierw w jego drzewie cienia.
+    fn enter(&mut self, n: rf_dom::NodeId);
+    /// Kształt z `<clipPath>`.
+    fn clip(&mut self, url: &str, area: &Rect) -> Option<Picture>;
+    /// Treść `<mask>` i czy liczy się jej jasność zamiast alfy.
+    fn mask(&mut self, url: &str, area: &Rect) -> Option<(Picture, bool)>;
+    /// Filtr z `<filter>`.
+    /// `reach` to prostokąt elementu razem z tym, co z niego wystaje, liczony od rogu `area`. `tainted` oznacza,
+    /// że z obrazu elementu da się odczytać coś, co ma zostać ukryte przed stroną.
+    fn filter(&mut self, url: &str, area: &Rect, reach: &Rect, tainted: bool) -> Option<graph::Program>;
+}
+
+/// Dokument bez żadnych zasobów.
+impl Defs for () {
+    fn enter(&mut self, _: rf_dom::NodeId) {}
+
+    fn clip(&mut self, _: &str, _: &Rect) -> Option<Picture> {
+        None
+    }
+
+    fn mask(&mut self, _: &str, _: &Rect) -> Option<(Picture, bool)> {
+        None
+    }
+
+    fn filter(&mut self, _: &str, _: &Rect, _: &Rect, _: bool) -> Option<graph::Program> {
+        None
+    }
+}
+
 /// Obraz elementu zastępowanego, np. `<img>`.
 pub type Replaced<'a> = &'a dyn Fn(rf_layout::Id) -> Option<Picture>;

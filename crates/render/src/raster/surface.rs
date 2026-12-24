@@ -292,9 +292,9 @@ impl Surface {
             let bounds = if brush.mix.clears() { clip } else { bounds };
             let white = |(edges, even_odd): &(Rc<[[f32; 4]]>, bool)| {
                 let kind = OpKind::Path { edges: edges.to_vec(), even_odd: *even_odd, crisp: false, ink: Ink::Flat(!0) };
-                (vec![Op { clip, rounded: vec![], bounds: clip, kind }], Composite::Intersect)
+                (vec![Op { clip, rounded: vec![], bounds: clip, kind }], Composite::Intersect, false)
             };
-            let mask = (!masks.is_empty()).then(|| Mask { layers: masks.iter().map(white).collect(), luminance: false });
+            let mask = (!masks.is_empty()).then(|| Mask { layers: masks.iter().map(white).collect() });
             self.push(Op { clip, rounded: rounded.clone(), bounds, kind: OpKind::Layer { content, opacity: 1.0, inverse: None, mask, blend: brush.mix } });
         };
         if let (Some(s), Some(source)) = (shade, source) {
@@ -304,7 +304,7 @@ impl Surface {
                 bands(std::slice::from_ref(&own), &[], (flat.x, flat.y), flat.w, &mut flat.data);
                 let ink = pack(s.color);
                 flat.data.iter_mut().for_each(|px| *px = scale_px(ink, *px >> 24));
-                flat.blur(s.sigma, Edge::Clear);
+                flat.blur((s.sigma, s.sigma), Edge::Clear);
             } else {
                 flat = Flat::empty(&Rect::default());
             }

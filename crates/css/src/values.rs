@@ -617,7 +617,7 @@ mod tests {
             ("color-mix(in hsl longer hue, red, lime)", rgba(0, 0, 255, 255)),
             // Szary nie ma odcienia, więc bierze go od czerwonego.
             ("color-mix(in hsl, #808080, red)", rgba(191, 64, 64, 255)),
-            ("color-mix(in srgb, currentColor, white)", rgba(128, 128, 128, 255)),
+            ("color-mix(in srgb, currentColor, white)", Some(Paint::Mixed(Color::rgb(128, 128, 128)))),
             ("color-mix(in srgb, red 20%, blue 20%)", rgba(128, 0, 128, 102)),
             ("light-dark(red, blue)", rgba(255, 0, 0, 255)),
             ("rgb(none 128 255)", rgba(0, 128, 255, 255)),

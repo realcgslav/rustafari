@@ -2,7 +2,7 @@
 
 use crate::{
     list::List,
-    raster::{Content, Mark, Op, OpKind, Seen, View},
+    raster::{Content, Mark, Op, OpKind, Seen, View, waits},
     shape::Rect,
 };
 use rf_layout::Id;
@@ -50,7 +50,7 @@ pub fn patches(mut found: Vec<Rect>, new: &[Op], screen: &Rect) -> Option<Vec<Pa
     loop {
         merge(&mut found);
         let mut grown = false;
-        for op in new.iter().filter(|o| matches!(o.kind, OpKind::Backdrop { .. })) {
+        for op in new.iter().filter(|o| waits(o)) {
             let area = pixels(&op.bounds.and(screen));
             for r in found.iter_mut().filter(|r| !r.and(&area).is_empty()) {
                 let all = r.or(&area);

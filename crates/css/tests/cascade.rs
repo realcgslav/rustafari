@@ -2,7 +2,7 @@ use rf_css::{
     Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
     counter::Numbering,
     sheet::{media, supports},
-    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, Repeat, Size, Track},
+    style::{Align, BgBox, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, RefBox, Repeat, Size, Track},
 };
 use rf_dom::{Document, NodeId};
 use std::{cell::RefCell, rc::Rc};
@@ -262,7 +262,7 @@ fn svg_i_maski() {
     let r = &s.rare;
     assert_eq!(r.mask_image.as_ref().unwrap()[0], Image::Url("a.svg".into()));
     assert_eq!((r.mask_size.as_ref().unwrap()[0].clone(), r.mask_repeat.as_ref().unwrap()[0]), (BgSize::Contain, (Repeat::No, Repeat::No)));
-    assert_eq!((r.mask_clip.as_ref().unwrap()[1], r.mask_composite.as_ref().unwrap()[1]), (BgBox::Content, Composite::Exclude));
+    assert_eq!((r.mask_clip.as_ref().unwrap()[1], r.mask_composite.as_ref().unwrap()[1]), (Some(RefBox::Content), Composite::Exclude));
     let s = style("<i id=t>", "i { mask-image: url(b.svg); mask-size: 1em } #t { mask: none; fill: red; fill: initial }");
     assert_eq!(s.rare, Rc::default(), "powrót do wartości początkowych");
     // Dziecko nie dziedziczy maski, ale dziedziczy wypełnienie.
@@ -377,7 +377,7 @@ fn jednostki_z_fontu() {
 fn kolejnosc_wartosci_zaleznych() {
     // Kolor, `color-scheme` i `line-height` działają w innych właściwościach bez względu na kolejność w regule.
     let s = style("<p id=t>", "p { background-color: color-mix(in srgb, currentColor, white); height: 2lh; line-height: 30px; color: #000 }");
-    assert_eq!(s.bg_color, Paint::Color(Color::rgb(128, 128, 128)));
+    assert_eq!(s.bg_color, Paint::Mixed(Color::rgb(128, 128, 128)));
     let s = style("<p id=t>", "p { background-color: light-dark(#fff, #123); color-scheme: dark }");
     assert_eq!(s.bg_color, Paint::Color(Color::rgb(0x11, 0x22, 0x33)));
 }

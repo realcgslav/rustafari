@@ -1,7 +1,8 @@
 //! Obrazy: plik z pikselami albo rysunek wektorowy, który powstaje dopiero w rozmiarze z ekranu.
 
 use crate::{
-    list::{Matrix, mul},
+    effect::Effect,
+    list::Matrix,
     path::{Path, Stroke},
     photo::Photo,
     raster::{Ramp, Surface},
@@ -89,6 +90,8 @@ pub enum Node {
     Image { picture: Picture, size: (f32, f32), matrix: Matrix },
     /// Grupa malowana osobno, a potem nakładana z przezroczystością i maską.
     Group { nodes: Vec<Node>, opacity: f32, mask: Option<(Vec<Node>, bool)> },
+    /// Grupa z filtrami. `matrix` prowadzi z układu elementu, w którym filtry mają swoje miary.
+    Filter { nodes: Vec<Node>, effects: Vec<Effect>, matrix: Matrix },
 }
 
 #[derive(Clone)]
@@ -96,16 +99,4 @@ pub enum Fill {
     Color(Color),
     /// Gradient, przezroczystość i przekształcenie z układu gradientu do układu ścieżki.
     Ramp(Arc<Ramp>, f32, Matrix),
-}
-
-impl Node {
-    /// Dokłada przekształcenie z zewnątrz.
-    pub fn transform(&mut self, m: &Matrix) {
-        match self {
-            Node::Path { matrix, .. } | Node::Image { matrix, .. } => *matrix = mul(m, matrix),
-            Node::Group { nodes, mask, .. } => {
-                nodes.iter_mut().chain(mask.iter_mut().flat_map(|m| &mut m.0)).for_each(|n| n.transform(m));
-            }
-        }
-    }
 }

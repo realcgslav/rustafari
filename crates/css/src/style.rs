@@ -106,6 +106,11 @@ keywords! {
         Luminosity = "luminosity", PlusLighter = "plus-lighter",
     }
     BgBox { Border = "border-box", Padding = "padding-box", Content = "content-box", Text = "text" }
+    // Pudełka z `clip-path` i masek. Trzy ostatnie różnią się od pozostałych tylko w SVG.
+    RefBox {
+        Border = "border-box", Padding = "padding-box", Content = "content-box", Margin = "margin-box",
+        Fill = "fill-box", Stroke = "stroke-box", View = "view-box",
+    }
     Cursor {
         Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Wait = "wait", Help = "help", Move = "move",
         NotAllowed = "not-allowed", Grab = "grab", Grabbing = "grabbing", Crosshair = "crosshair", ColResize = "col-resize",
@@ -208,6 +213,8 @@ pub enum Filter {
     /// Odchylenie standardowe rozmycia w pikselach.
     Blur(f32),
     Shadow(Shadow),
+    /// Adres elementu `<filter>`. `Arc`, bo filtry trafiają do poleceń, które wykonuje kilka wątków.
+    Url(std::sync::Arc<str>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -215,7 +222,7 @@ pub enum ClipPath {
     /// Identyfikator `<clipPath>`.
     Url(Rc<str>),
     /// Figura i pudełko, od którego liczą się jej wymiary. Bez figury przycina samo pudełko.
-    Shape(Option<Figure>, BgBox),
+    Shape(Option<Figure>, RefBox),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -721,6 +728,8 @@ properties! { Rare, RARE
         fill_opacity: f32 = 1.0, "fill-opacity";
         fill_even_odd: bool = false, "fill-rule";
         clip_even_odd: bool = false, "clip-rule";
+        /// Czy filtry SVG liczą na kolorach proporcjonalnych do światła, a nie na zapisanych w sRGB.
+        filter_linear: bool = true, "color-interpolation-filters";
         stroke: Fill = Fill::None, "stroke";
         stroke_opacity: f32 = 1.0, "stroke-opacity";
         stroke_width: Len = Len::px(1.0), "stroke-width";
@@ -796,16 +805,22 @@ properties! { Rare, RARE
         clip_path: Option<Rc<ClipPath>> = None, "clip-path";
         stop_color: Paint = Paint::Color(Color::BLACK), "stop-color";
         stop_opacity: f32 = 1.0, "stop-opacity";
+        flood_color: Paint = Paint::Color(Color::BLACK), "flood-color";
+        flood_opacity: f32 = 1.0, "flood-opacity";
+        lighting_color: Paint = Paint::Color(Color::WHITE), "lighting-color";
         // Przesunięcie linii bazowej tekstu w górę, w ułamku wielkości pisma.
         baseline: f32 = 0.0, "dominant-baseline";
         mask_image: List<Image> = None, "mask-image";
         mask_position: List<(Len, Len)> = None, "mask-position";
         mask_size: List<BgSize> = None, "mask-size";
         mask_repeat: List<(Repeat, Repeat)> = None, "mask-repeat";
-        mask_clip: List<BgBox> = None, "mask-clip";
-        mask_origin: List<BgBox> = None, "mask-origin";
+        /// `None` to `no-clip`.
+        mask_clip: List<Option<RefBox>> = None, "mask-clip";
+        mask_origin: List<RefBox> = None, "mask-origin";
         mask_composite: List<Composite> = None, "mask-composite";
-        mask_luminance: Option<bool> = None, "mask-mode";
+        /// Czy maskuje jasność, a nie alfa. `None` zostawia wybór źródłu maski.
+        mask_mode: List<Option<bool>> = None, "mask-mode";
+        mask_alpha: bool = false, "mask-type";
         column_count: Option<u16> = None, "column-count";
         column_width: Option<f32> = None, "column-width";
         column_height: Option<f32> = None, "column-height";
@@ -832,7 +847,8 @@ properties! { Rare, RARE
         preserve: bool = false, "transform-style";
         hide_back: bool = false, "backface-visibility";
         /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
-        will: (bool, bool) = (false, false), "will-change";
+        /// Zapowiedziane zmiany: czy tworzą kontekst nakładania, punkt odniesienia dla `position: fixed` i granicę dla `backdrop-filter`.
+        will: ((bool, bool), bool) = ((false, false), false), "will-change";
         /// To samo, ale na czas animacji właściwości, od których to zależy.
         lifted: (bool, bool) = (false, false), "lifted";
         contain: Contain = Contain::NONE, "contain";
@@ -977,7 +993,7 @@ impl Style {
     /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
     pub fn anchors_fixed(&self) -> bool {
         let r = &self.rare;
-        self.transformed() || !self.top_element && (r.filter.is_some() || r.backdrop.is_some()) || r.perspective.is_some() || r.preserve || r.will.1 || r.lifted.1 || r.contain.layout || r.contain.paint
+        self.transformed() || !self.top_element && (r.filter.is_some() || r.backdrop.is_some()) || r.perspective.is_some() || r.preserve || r.will.0.1 || r.lifted.1 || r.contain.layout || r.contain.paint
     }
 
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
@@ -1731,7 +1747,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
     let alpha = |c: &mut Cur| c.channel(1.0).map(|o| o.clamp(0.0, 1.0));
     // Długości w SVG mogą nie mieć jednostki.
     let length = |c: &mut Cur| c.number().map(Len::px).or_else(|| c.len());
-    let boxes = |c: &mut Cur| kw!(BgBox, c).or_else(|| c.ident().map(|_| BgBox::Border));
+    let boxes = |c: &mut Cur| kw!(RefBox, c).filter(|b| *b != RefBox::Margin);
     if let Some(i) = font::VARIANTS.iter().position(|v| v.0 == name) {
         let v = list(font::variant(c, i)?);
         let r = Rc::make_mut(&mut s.rare);
@@ -1754,10 +1770,12 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "transform-style" => set!(preserve = c.one_of(&[("flat", false), ("preserve-3d", true)])),
         "backface-visibility" => set!(hide_back = c.one_of(&[("visible", false), ("hidden", true)])),
         "will-change" => {
-            let mut v = (false, false);
+            let mut v = ((false, false), false);
             for mut part in c.split_commas() {
-                let (context, fixed) = promise(&part.ident()?.to_ascii_lowercase());
-                v = (v.0 || context, v.1 || fixed);
+                let name = part.ident()?.to_ascii_lowercase();
+                let (context, fixed) = promise(&name);
+                let effect = matches!(&*name, "opacity" | "filter" | "backdrop-filter" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode");
+                v = ((v.0.0 || context, v.0.1 || fixed), v.1 || effect);
             }
             set!(will = Some(v))
         }
@@ -1841,6 +1859,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "fill-opacity" => set!(fill_opacity = alpha(c)),
         "fill-rule" => set!(fill_even_odd = c.one_of(&[("nonzero", false), ("evenodd", true)])),
         "clip-rule" => set!(clip_even_odd = c.one_of(&[("nonzero", false), ("evenodd", true)])),
+        "color-interpolation-filters" => set!(filter_linear = c.one_of(&[("auto", true), ("linearrgb", true), ("srgb", false)])),
         "stroke" => set!(stroke = fill(c)),
         "stroke-opacity" => set!(stroke_opacity = alpha(c)),
         "stroke-width" => set!(stroke_width = length(c)),
@@ -1964,6 +1983,9 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "clip-path" => set!(clip_path = clip_path(c)),
         "stop-color" => set!(stop_color = color::parse(c)),
         "stop-opacity" => set!(stop_opacity = alpha(c)),
+        "flood-color" => set!(flood_color = color::parse(c)),
+        "flood-opacity" => set!(flood_opacity = alpha(c)),
+        "lighting-color" => set!(lighting_color = color::parse(c)),
         "dominant-baseline" | "alignment-baseline" => {
             // Przybliżenia dla typowych krojów, bo metryk fontu tu nie znamy.
             let v = c.one_of(&[
@@ -1976,10 +1998,11 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "mask-position" => set!(mask_position = commas(c, position)),
         "mask-size" => set!(mask_size = commas(c, bg_size)),
         "mask-repeat" => set!(mask_repeat = commas(c, bg_repeat)),
-        "mask-clip" => set!(mask_clip = commas(c, boxes)),
+        "mask-clip" => set!(mask_clip = commas(c, |c| if c.keyword("no-clip") { Some(None) } else { boxes(c).map(Some) })),
         "mask-origin" => set!(mask_origin = commas(c, boxes)),
         "mask-composite" => set!(mask_composite = commas(c, composite)),
-        "mask-mode" | "mask-type" => set!(mask_luminance = c.split_commas()[0].ident().map(|i| Some(i == "luminance")).inspect(|_| *c = Cur::new("", c.units))),
+        "mask-mode" => set!(mask_mode = commas(c, mask_mode)),
+        "mask-type" => set!(mask_alpha = c.one_of(&[("luminance", false), ("alpha", true)])),
         "container-type" => set!(container_type = kw!(ContainerType, c)),
         "container-name" => set!(container_name = names(c).map(list)),
         "container" => {
@@ -1993,7 +2016,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let v = mask(c)?;
             let r = Rc::make_mut(&mut s.rare);
             (r.mask_image, r.mask_position, r.mask_size, r.mask_repeat) = (list(v.images), list(v.positions), list(v.sizes), list(v.repeats));
-            (r.mask_origin, r.mask_clip, r.mask_composite, r.mask_luminance) = (list(v.origins), list(v.clips), list(v.composites), v.luminance);
+            (r.mask_origin, r.mask_clip, r.mask_composite, r.mask_mode) = (list(v.origins), list(v.clips), list(v.composites), list(v.modes));
         }
         "orphans" => set!(orphans = whole(c)),
         "widows" => set!(widows = whole(c)),
@@ -2106,10 +2129,14 @@ struct Mask {
     positions: Vec<(Len, Len)>,
     sizes: Vec<BgSize>,
     repeats: Vec<(Repeat, Repeat)>,
-    origins: Vec<BgBox>,
-    clips: Vec<BgBox>,
+    origins: Vec<RefBox>,
+    clips: Vec<Option<RefBox>>,
     composites: Vec<Composite>,
-    luminance: Option<bool>,
+    modes: Vec<Option<bool>>,
+}
+
+fn mask_mode(c: &mut Cur) -> Option<Option<bool>> {
+    c.one_of(&[("alpha", Some(false)), ("luminance", Some(true)), ("match-source", None)])
 }
 
 /// Skrót `mask`. Składnia warstwy jest jak w `background`, ale bez koloru.
@@ -2117,7 +2144,7 @@ fn mask(c: &mut Cur) -> Option<Mask> {
     let mut m = Mask::default();
     for mut c in c.split_commas() {
         let c = &mut c;
-        let (mut img, mut pos, mut size, mut rep, mut com, mut boxes) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat), Composite::Add, vec![]);
+        let (mut img, mut pos, mut size, mut rep, mut com, mut mode, mut boxes, mut open) = (Image::None, None, None, (Repeat::Repeat, Repeat::Repeat), Composite::Add, None, vec![], false);
         if c.done() {
             return None;
         }
@@ -2128,10 +2155,12 @@ fn mask(c: &mut Cur) -> Option<Mask> {
                 rep = v;
             } else if let Some(v) = composite(c) {
                 com = v;
-            } else if let Some(v) = kw!(BgBox, c).or_else(|| c.keyword("no-clip").then_some(BgBox::Border)) {
+            } else if let Some(v) = kw!(RefBox, c).filter(|b| *b != RefBox::Margin) {
                 boxes.push(v);
-            } else if let Some(v) = c.one_of(&[("alpha", Some(false)), ("luminance", Some(true)), ("match-source", None)]) {
-                m.luminance = v;
+            } else if c.keyword("no-clip") {
+                open = true;
+            } else if let Some(v) = mask_mode(c) {
+                mode = v;
             } else {
                 pos = Some(position(c).filter(|_| pos.is_none())?);
                 if c.delim('/') {
@@ -2143,8 +2172,9 @@ fn mask(c: &mut Cur) -> Option<Mask> {
         m.positions.push(pos.unwrap_or((Len::ZERO, Len::ZERO)));
         m.sizes.push(size.unwrap_or(BgSize::Size(Size::Auto, Size::Auto)));
         m.repeats.push(rep);
-        m.origins.push(boxes.first().copied().unwrap_or(BgBox::Border));
-        m.clips.push(boxes.last().copied().unwrap_or(BgBox::Border));
+        m.origins.push(boxes.first().copied().unwrap_or(RefBox::Border));
+        m.clips.push(if open { None } else { Some(boxes.last().copied().unwrap_or(RefBox::Border)) });
+        m.modes.push(mode);
         m.composites.push(com);
     }
     // `mask: none` to brak maski, a nie maska, która zakrywa wszystko.
@@ -2560,8 +2590,8 @@ fn filters(c: &mut Cur) -> Option<List<Filter>> {
     }
     let mut out: Vec<Filter> = Vec::new();
     while !c.done() {
-        // Filtry SVG pomijamy, ale reszta listy ma działać.
-        if c.url().is_some() {
+        if let Some(u) = c.url() {
+            out.push(Filter::Url(u.into()));
             continue;
         }
         let (name, mut a) = c.function()?;
@@ -2582,11 +2612,7 @@ fn filters(c: &mut Cur) -> Option<List<Filter>> {
         a.done().then_some(())?;
         out.push(step);
     }
-    // Pominięty filtr SVG nadal tworzy osobną grupę.
-    if out.is_empty() {
-        out.push(Filter::Blur(0.0));
-    }
-    Some(list(out))
+    (!out.is_empty()).then(|| list(out))
 }
 
 /// Wagi, z jakimi filtry CSS liczą jasność.
@@ -2653,13 +2679,11 @@ fn clip_path(c: &mut Cur) -> Option<Option<Rc<ClipPath>>> {
     if let Some(r) = reference(c) {
         return Some(r.map(|id| Rc::new(ClipPath::Url(id))));
     }
-    let area = |c: &mut Cur| {
-        kw!(BgBox, c).filter(|b| *b != BgBox::Text).or_else(|| c.one_of(&[("margin-box", BgBox::Border), ("fill-box", BgBox::Content), ("stroke-box", BgBox::Border), ("view-box", BgBox::Border)]))
-    };
+    let area = |c: &mut Cur| kw!(RefBox, c);
     let before = area(c);
     let figure = c.attempt(figure);
     let area = before.or_else(|| area(c));
-    (figure.is_some() || area.is_some()).then(|| Some(Rc::new(ClipPath::Shape(figure, area.unwrap_or(BgBox::Border)))))
+    (figure.is_some() || area.is_some()).then(|| Some(Rc::new(ClipPath::Shape(figure, area.unwrap_or(RefBox::Border)))))
 }
 
 fn figure(c: &mut Cur) -> Option<Figure> {

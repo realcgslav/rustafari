@@ -18,13 +18,15 @@ pub struct Color {
 pub enum Paint {
     Current,
     Color(Color),
+    /// Policzony z `currentColor`, np. przez `color-mix`.
+    Mixed(Color),
 }
 
 impl Paint {
     pub fn resolve(self, current: Color) -> Color {
         match self {
             Paint::Current => current,
-            Paint::Color(c) => c,
+            Paint::Color(c) | Paint::Mixed(c) => c,
         }
     }
 }
@@ -154,11 +156,11 @@ fn odd(v: f32, f: impl Fn(f32) -> f32) -> f32 {
     f(v.abs()).copysign(v)
 }
 
-fn to_linear(c: f32) -> f32 {
+pub fn to_linear(c: f32) -> f32 {
     odd(c, |c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) })
 }
 
-fn to_gamma(c: f32) -> f32 {
+pub fn to_gamma(c: f32) -> f32 {
     odd(c, |c| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 })
 }
 
@@ -419,7 +421,14 @@ impl Method {
 
 /// Kolor z wartości CSS. Pozycja w `c` przesuwa się tylko przy sukcesie.
 pub fn parse(c: &mut Cur) -> Option<Paint> {
-    if c.keyword("currentcolor") { Some(Paint::Current) } else { raw(c).map(|r| Paint::Color(r.color())) }
+    if c.keyword("currentcolor") {
+        return Some(Paint::Current);
+    }
+    let text = c.rest();
+    let color = raw(c)?.color();
+    let used = &text[..text.len() - c.rest().len().min(text.len())];
+    let mixed = used.contains('(') && used.as_bytes().windows(12).any(|w| w.eq_ignore_ascii_case(b"currentcolor"));
+    Some(if mixed { Paint::Mixed(color) } else { Paint::Color(color) })
 }
 
 /// Jak `parse`, ale `currentColor` zamienia od razu na kolor tekstu elementu.

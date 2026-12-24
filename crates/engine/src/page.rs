@@ -12,7 +12,7 @@ use crate::{
     loader::{Done, Event, Job, Loader, Raw, decode, embedded},
     text::Pos,
 };
-use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{ClipPath, Content}};
+use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::Content};
 use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Change, Frag, Id, Kind, Natural, Tree, Update};
 use rf_net::{Response, Url};
@@ -734,18 +734,10 @@ impl Page {
         }
         // Wnętrza rysunków nie zapamiętujemy, bo zostają całe sceny.
         let known = cascade.known.take().unwrap_or_default();
-        let mut clips: HashMap<Id, Picture> = HashMap::new();
+        let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
             let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.flat_ancestors(n)).collect();
-            let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
-            for (i, b) in tree.boxes.iter().enumerate().filter(|(_, b)| b.node.is_some()) {
-                if let Some(ClipPath::Url(id)) = b.style.rare.clip_path.as_deref()
-                    && let Some(shape) = svg.clip(id, (b.w, b.h))
-                {
-                    clips.insert(i, Picture::Scene(Rc::new(shape)));
-                }
-            }
             for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
                 let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) else { continue };
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
@@ -755,7 +747,6 @@ impl Page {
                 }
             }
         }
-        cascade.forget();
         let above: HashSet<NodeId> = if whole || partial_failed { HashSet::new() } else { self.restyle.iter().chain(&self.stale).copied().collect() };
         self.motion.borrow_mut().finish(|n| whole || partial_failed || !doc.is_connected(n) || above.contains(&n) || doc.flat_ancestors(n).any(|p| above.contains(&p)));
         let view = tree.map(|tree| {
@@ -767,7 +758,7 @@ impl Page {
                 let frame = || self.frame_key(n).map(Picture::Frame);
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| of_node(n))
             };
-            let mut list = rf_render::build(&tree, &own, &image, &replaced, &|id| clips.get(&id).cloned());
+            let mut list = rf_render::build(&tree, &own, &image, &replaced, &mut svg);
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -777,6 +768,7 @@ impl Page {
             }
             (tree, list)
         });
+        cascade.forget();
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;

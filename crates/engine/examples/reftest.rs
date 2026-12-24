@@ -59,7 +59,9 @@ fn main() {
     let ahem = std::fs::read(root.join("fonts/Ahem.ttf")).expect("fonts/Ahem.ttf");
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
-    std::panic::set_hook(Box::new(|_| {}));
+    if std::env::var_os("RUST_BACKTRACE").is_none() {
+        std::panic::set_hook(Box::new(|_| {}));
+    }
     std::thread::spawn(guard);
     std::thread::scope(|s| {
         for _ in 0..5 {

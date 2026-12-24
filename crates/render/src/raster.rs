@@ -2,7 +2,7 @@
 
 use crate::{
     damage::{self, Key, Last, Patch},
-    effect::{self, Edge, Flat, Mix},
+    effect::{self, Edge, Effect, Flat, Mix, Ready},
     list::{Draw, IDENTITY, List, Matrix, Tiling, matrix, mul},
     path::{Coverage, Edges, Path, Stroke, apply},
     photo::Photo,
@@ -17,7 +17,7 @@ use surface::Stamp;
 
 use rf_css::{
     Color, Len,
-    style::{Blend, BorderStyle, Composite, Filter, Gradient, GradientKind, LineCap, LineJoin, LineStyle, RadialSize},
+    style::{Blend, BorderStyle, Composite, Gradient, GradientKind, LineCap, LineJoin, LineStyle, RadialSize},
 };
 use rf_layout::{Frag, Id, Tree, Turn, backwards, clusters, x_at};
 use rf_text::{Bitmap, Fonts, Run};
@@ -58,6 +58,8 @@ pub struct Inner<'a> {
     pub tree: &'a Tree,
     pub fonts: &'a Fonts,
     pub view: View<'a>,
+    /// Czy dokument ma inne pochodzenie niż ten, w którym leży.
+    pub foreign: bool,
 }
 
 /// Obraz w oknie albo w pobliżu.
@@ -144,7 +146,7 @@ struct Drawn {
 }
 
 /// Od tylu punktów ścieżek rysunek opłaca się zapamiętać w pikselach.
-const HEAVY: usize = 1500;
+pub const HEAVY: usize = 1500;
 
 const BAND: usize = 64;
 /// Suwak: półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
@@ -225,8 +227,6 @@ pub(crate) enum OpKind {
     Path { edges: Vec<[f32; 4]>, even_odd: bool, crisp: bool, ink: Ink },
     /// Grupa z przezroczystością, maską lub obrotem. `inverse` prowadzi z ekranu do układu grupy.
     Layer { content: Content, opacity: f32, inverse: Option<Plane>, mask: Option<Mask>, blend: Mix },
-    /// Filtry nałożone na to, co już jest namalowane. Sięgają poza jeden pas obrazu, więc wykonuje je `paint`.
-    Backdrop { shape: Shape, filters: Box<[Filter]>, scale: f32, opacity: f32, mask: Option<Mask> },
 }
 
 /// Zawartość grupy: polecenia albo gotowe piksele, gdy potrzebny był cały jej obraz naraz.
@@ -236,6 +236,23 @@ pub(crate) enum Content {
     Flat(Flat),
     /// Polecenia, które nie zmieniają się od klatki do klatki, razem z gotowymi pikselami.
     Kept(Vec<Op>, Arc<Flat>),
+    Over(Box<Over>),
+}
+
+/// Treść elementu z `backdrop-filter`. Leży na przefiltrowanym obrazie tego, co pod nią, a on może sięgać
+/// poza jeden pas ekranu, więc całość składa dopiero `paint`.
+#[derive(PartialEq)]
+pub(crate) struct Over {
+    ops: Vec<Op>,
+    shape: Shape,
+    behind: Vec<Ready>,
+    /// Filtry samego elementu.
+    effects: Vec<Ready>,
+    /// Obszar całej grupy i ta część kształtu, z której czyta tło.
+    area: Rect,
+    seen: Rect,
+    /// Przejście z układu grupy na ekran, gdy jest inne niż przesunięcie.
+    forward: Option<Plane>,
 }
 
 impl Content {
@@ -243,6 +260,7 @@ impl Content {
         match self {
             Content::Ops(ops) | Content::Kept(ops, _) => union(ops),
             Content::Flat(f) => Some(f.rect()),
+            Content::Over(o) => Some(o.area),
         }
     }
 }
@@ -275,9 +293,8 @@ pub(crate) enum Ink {
 
 #[derive(PartialEq)]
 pub(crate) struct Mask {
-    /// Od warstwy na wierzchu do spodniej.
-    layers: Vec<(Vec<Op>, Composite)>,
-    luminance: bool,
+    /// Od warstwy na wierzchu do spodniej: polecenia, sposób łączenia i czy liczy się jasność zamiast alfy.
+    layers: Vec<(Vec<Op>, Composite, bool)>,
 }
 
 /// Co gradient maluje poza zakresem od 0 do 1.
@@ -500,6 +517,27 @@ struct Lower<'a> {
     /// Liczba pikseli ekranu.
     area: f32,
     frame: u64,
+    part: Part,
+}
+
+/// Filtry SVG nie działają na ramki z obcych stron, bo czas ich liczenia zdradza kolory. Taką grupę dzielimy na dwie.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    All,
+    /// Bez obcych ramek.
+    Own,
+    Foreign,
+}
+
+/// Czy jest tu ramka z obcej strony, także wewnątrz innej ramki.
+fn foreign(items: &[crate::Item], inner: Inside) -> bool {
+    items.iter().any(|i| {
+        let mut found = false;
+        if let Draw::Image { picture: Picture::Frame(key), .. } = &i.draw {
+            inner(*key, &mut |p| found = p.foreign || p.view.inner.is_some_and(|f| foreign(&p.list.items, f)));
+        }
+        found
+    })
 }
 
 fn moved(m: &Matrix, (x, y): (f32, f32)) -> Matrix {
@@ -554,6 +592,9 @@ impl Lower<'_> {
             let (_, zones, rounded, m) = last_clip.as_ref().unwrap();
             let (zones, clip) = (*zones, zones[0]);
             if clip.is_empty() && (zones[ZONES - 1].is_empty() || !matches!(item.draw, Draw::Image { .. } | Draw::Layer { .. })) {
+                continue;
+            }
+            if self.part == Part::Foreign && !matches!(item.draw, Draw::Layer { .. } | Draw::Image { picture: Picture::Frame(_), .. }) {
                 continue;
             }
             let rounded = rounded.clone();
@@ -654,7 +695,7 @@ impl Lower<'_> {
                     let bounds = bounds.grow(far).and(&clip.grow(far));
                     if !bounds.is_empty() {
                         let mut flat = self.flatten(&[Op { clip: bounds, rounded: vec![], bounds, kind: ink }], &bounds);
-                        flat.blur(sigma, Edge::Clear);
+                        flat.blur((sigma, sigma), Edge::Clear);
                         add(bounds, OpKind::Layer { content: Content::Flat(flat), opacity: 1.0, inverse: None, mask: None, blend: Mix::Blend(Blend::Normal) });
                     }
                 }
@@ -779,7 +820,7 @@ impl Lower<'_> {
                     let ops: Vec<Op> = ops.into_iter().map(|(bounds, kind)| Op { clip: bounds, rounded: vec![], bounds, kind }).collect();
                     if let Some(bounds) = union(&ops).map(|b| b.grow(far).and(screen)).filter(|b| !b.is_empty()) {
                         let mut flat = self.flatten(&ops, &bounds);
-                        flat.blur(sigma, Edge::Clear);
+                        flat.blur((sigma, sigma), Edge::Clear);
                         add(bounds, OpKind::Layer { content: Content::Flat(flat), opacity: 1.0, inverse: None, mask: None, blend: Mix::Blend(Blend::Normal) });
                     }
                 }
@@ -799,8 +840,7 @@ impl Lower<'_> {
                     let masked = |this: &mut Self, m: &Matrix, zones: &Zones| -> Option<(Option<Mask>, Option<Rect>)> {
                         let mut from = fx.mask.as_ref().map_or(*end, |k| k.start);
                         let mut mask = fx.mask.as_ref().map(|k| Mask {
-                            layers: k.layers.iter().map(|&(end, how)| (this.lower(std::mem::replace(&mut from, end)..end, m, zones), how)).collect(),
-                            luminance: k.luminance,
+                            layers: k.layers.iter().map(|&(end, how, luminance)| (this.lower(std::mem::replace(&mut from, end)..end, m, zones), how, luminance)).collect(),
                         });
                         let Some((path, even_odd)) = &fx.clip else { return Some((mask, None)) };
                         let visible = zones[0];
@@ -816,32 +856,52 @@ impl Lower<'_> {
                         let bounds = edges.bounds;
                         let kind = OpKind::Path { edges: edges.list, even_odd: *even_odd, crisp: false, ink: Ink::Flat(u32::MAX) };
                         let shape = vec![Op { clip: visible, rounded: vec![], bounds, kind }];
-                        mask.get_or_insert_with(|| Mask { layers: vec![], luminance: false }).layers.insert(0, (shape, Composite::Intersect));
+                        mask.get_or_insert_with(|| Mask { layers: vec![] }).layers.insert(0, (shape, Composite::Intersect, false));
                         Some((mask, Some(bounds)))
                     };
-                    if let Some((shape, filters)) = fx.backdrop.as_ref().filter(|_| simple)
-                        && let Some((mask, _)) = masked(self, &full, &zones)
-                    {
-                        let shape = snap(shape, &full);
-                        add(shape.rect, OpKind::Backdrop { shape, filters: filters.iter().flat_map(|l| l.iter()).cloned().collect(), scale: full[0], opacity: fx.opacity, mask });
-                    }
-                    let filters = fx.filter.as_deref().unwrap_or_default();
+                    let (opacity, blend) = (fx.opacity, fx.blend);
+                    let blended = |ops: &[Op]| ops.iter().any(|o| matches!(o.kind, OpKind::Layer { blend, .. } if blend != Mix::Blend(Blend::Normal)));
                     // Zawartość i maska korzystają z tego samego układu współrzędnych.
-                    let group = |this: &mut Self, m: &Matrix, zones: &Zones| -> Option<(Content, Option<Mask>, Rect)> {
+                    let group = |this: &mut Self, m: &Matrix, zones: &Zones, forward: Option<Plane>| -> Option<(Content, Option<Mask>, Rect)> {
                         let from = fx.mask.as_ref().map_or(*end, |k| k.start);
-                        let far = [effect::reach(filters, m[0]); 4];
-                        let ops = this.lower(at + 1..from, m, &zones.map(|z| if z.is_empty() { z } else { z.grow(far) }));
+                        let own = cornered(m, *origin);
+                        let far = [effect::reach(&fx.filter, &own); 4];
+                        let wide = zones.map(|z| if z.is_empty() { z } else { z.grow(far) });
+                        let graph = |list: &[Effect]| list.iter().any(|e| matches!(e, Effect::Graph(_)));
+                        let split = this.part == Part::All && graph(&fx.filter) && this.view.inner.is_some_and(|f| foreign(&this.list.items[at + 1..from], f));
+                        if split {
+                            this.part = Part::Own;
+                        }
+                        let ops = this.lower(at + 1..from, m, &wide);
+                        let above = split.then(|| {
+                            this.part = Part::Foreign;
+                            let ops = this.lower(at + 1..from, m, zones);
+                            this.part = Part::All;
+                            ops
+                        });
                         let (mask, cut) = masked(this, m, zones)?;
                         let visible = &zones[0];
-                        let mut bounds = union(&ops)?.grow(far).and(&visible.grow(far));
+                        let secret = this.part == Part::Foreign;
+                        let filter = if secret && graph(&fx.filter) { &[][..] } else { &fx.filter[..] };
+                        let behind = fx.backdrop.as_ref().filter(|b| !secret && !(graph(&b.1) && this.view.inner.is_some_and(|f| foreign(&this.list.items[..at], f)))).map(|(shape, filters)| (snap(shape, m), filters));
+                        let shapes = union(&ops).into_iter().chain(behind.as_ref().map(|b| b.0.rect)).reduce(|a, b| a.or(&b));
+                        let mut bounds = effect::extent(filter, &own, shapes).into_iter().chain(above.as_deref().and_then(union)).reduce(|a, b| a.or(&b))?.and(&visible.grow(far));
                         if bounds.is_empty() {
                             return None;
                         }
-                        // Filtry i rozmyte tło potrzebują sąsiednich pikseli, więc grupa powstaje w całości.
-                        let whole = !filters.is_empty() || ops.iter().any(|o| matches!(o.kind, OpKind::Backdrop { .. }));
-                        let content = if whole {
+                        // Tło elementu z `backdrop-filter` nie sięga poza grupę z efektami. Zwykła grupa go nie ogranicza.
+                        let bounded = forward.is_some() || fx.bounded || mask.is_some() || opacity < 1.0 || blend != Blend::Normal || blended(&ops);
+                        let content = if let Some((shape, filters)) = behind {
+                            let seen = shape.rect.and(&visible.grow([effect::reach(filters, &own); 4]));
+                            let behind = ready(filters, &own, &seen);
+                            Content::Over(Over { ops, shape, behind, effects: ready(filter, &own, &bounds), area: bounds, seen, forward }.into())
+                        } else if !filter.is_empty() || bounded && ops.iter().any(waits) {
+                            // Filtry potrzebują sąsiednich pikseli, więc grupa powstaje w całości.
                             let mut flat = this.flatten(&ops, &bounds);
-                            flat.filter(filters, m[0], fx.current, Edge::Clear);
+                            flat.filter(&ready(filter, &own, &bounds), Edge::Clear);
+                            if let Some(above) = above {
+                                lay(&above, &this.glyphs.list, (flat.x, flat.y), flat.w, &mut flat.data);
+                            }
                             Content::Flat(flat)
                         } else {
                             Content::Ops(ops)
@@ -851,12 +911,13 @@ impl Lower<'_> {
                         }
                         Some((content, mask, bounds))
                     };
-                    let (opacity, blend) = (fx.opacity, fx.blend);
                     if simple {
-                        let Some((content, mask, bounds)) = group(self, &full, &zones) else { continue };
-                        let blended = |ops: &[Op]| ops.iter().any(|o| matches!(o.kind, OpKind::Layer { blend, .. } if blend != Mix::Blend(Blend::Normal)));
+                        let Some((content, mask, bounds)) = group(self, &full, &zones, None) else { continue };
                         match content {
-                            Content::Ops(ops) if opacity >= 1.0 && rounded.is_empty() && mask.is_none() && blend == Blend::Normal && !blended(&ops) => out.extend(ops),
+                            Content::Ops(mut ops) if opacity >= 1.0 && mask.is_none() && blend == Blend::Normal && !blended(&ops) && !(fx.bounded && ops.iter().any(waits)) && (rounded.is_empty() || ops.iter().any(waits)) => {
+                                ops.iter_mut().for_each(|o| o.rounded.extend(rounded.iter().cloned()));
+                                out.extend(ops);
+                            }
                             content => add(bounds, OpKind::Layer { content, opacity, inverse: None, mask, blend: Mix::Blend(blend) }),
                         }
                     } else if let Some((flat, forward)) = flattened(&base, matrix, &full, *origin)
@@ -865,7 +926,7 @@ impl Lower<'_> {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
                         // Płaszczyzna widziana prawie z boku sięga nieskończenie daleko, a tam i tak nic nie widać.
                         let source = zones.map(|z| if z.is_empty() { Rect::default() } else { inverse.bounds(&z).and(&z.grow([z.w().max(z.h()) * 4.0; 4])) });
-                        if let Some((content, mask, bounds)) = group(self, &flat, &source) {
+                        if let Some((content, mask, bounds)) = group(self, &flat, &source, Some(forward)) {
                             add(forward.bounds(&bounds), OpKind::Layer { content, opacity, inverse: Some(inverse), mask, blend: Mix::Blend(blend) });
                         }
                     }
@@ -880,14 +941,20 @@ impl Lower<'_> {
         let mut out = (Vec::new(), false);
         let Some(inner) = self.view.inner else { return out };
         inner(key, &mut |p| {
+            // Obca ramka należy cała do jednej części, a z własnej bierzemy to samo co ze strony.
+            let part = match self.part {
+                Part::Own if p.foreign => return,
+                Part::Foreign if p.foreign => Part::All,
+                part => part,
+            };
             let k = m[0];
             let screen = [k, 0.0, 0.0, k, tile.x0, tile.y0];
             let page = [k, 0.0, 0.0, k, tile.x0 - (p.view.scroll.0 * k).round(), tile.y0 - (p.view.scroll.1 * k).round()];
-            let mut own = Lower { list: p.list, tree: p.tree, fonts: p.fonts, glyphs: self.glyphs, seen: std::mem::take(&mut self.seen), screen, view: p.view, area: self.area, frame: key };
+            let mut own = Lower { list: p.list, tree: p.tree, fonts: p.fonts, glyphs: self.glyphs, seen: std::mem::take(&mut self.seen), screen, view: p.view, area: self.area, frame: key, part };
             let mut ops = Vec::new();
             let fill = |r: Rect, color: u32| Op { clip: zones[0], rounded: vec![], bounds: r, kind: OpKind::Fill(r.into(), color) };
             // Ramka bez własnego tła jest przezroczysta.
-            if p.list.backed && !tile.and(&zones[0]).is_empty() {
+            if p.list.backed && part != Part::Foreign && !tile.and(&zones[0]).is_empty() {
                 ops.push(fill(*tile, pack(p.list.background)));
             }
             ops.extend(own.lower(0..p.list.items.len(), &page, zones));
@@ -941,7 +1008,9 @@ impl Lower<'_> {
         let repeat = tiling.repeat;
         let step = (tile.w() + tiling.gap.0, tile.h() + tiling.gap.1);
         let (w, h) = (tile.w(), tile.h());
-        let place = |x: f32, y: f32| mul(&[w / size.0, 0.0, 0.0, h / size.1, x, y], &s.matrix(size.0, size.1));
+        // Rysunek, który wychodzi poza pudełko, nie znika razem z nim.
+        let ratio = |a: f32, b: f32| if b > 0.0 { a / b } else { self.view.scale };
+        let place = |x: f32, y: f32| mul(&[ratio(w, size.0), 0.0, 0.0, ratio(h, size.1), x, y], &s.matrix(size.0, size.1));
         let mut out = Vec::new();
         if s.overflow {
             nodes(&s.nodes, &place(tile.x0, tile.y0), area, &mut out);
@@ -1101,6 +1170,23 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
                     add(place, OpKind::Layer { content: Content::Ops(ops), opacity: 1.0, inverse: Some(inverse.into()), mask: None, blend: Mix::Blend(Blend::Normal) });
                 }
             }
+            Node::Filter { nodes: list, effects, matrix } => {
+                let full = mul(m, matrix);
+                // Miary filtrów są w układzie elementu, więc obróconą grupę filtrujemy przed obrotem.
+                let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
+                let own = if straight { full } else { [full[0].hypot(full[1]), 0.0, 0.0, full[2].hypot(full[3]), 0.0, 0.0] };
+                let Some(turn) = invert(&own).map(|back| mul(&full, &back)) else { continue };
+                let Some(inverse) = invert(&turn) else { continue };
+                let (inner, area) = if straight { (*m, *clip) } else { (mul(&inverse, m), map_bounds(&inverse, clip)) };
+                let area = area.grow([effect::reach(effects, &own); 4]);
+                let mut ops = Vec::new();
+                nodes(list, &inner, &area, &mut ops);
+                let Some(bounds) = effect::extent(effects, &own, union(&ops)).map(|b| b.and(&area)).filter(|b| !b.is_empty()) else { continue };
+                let mut flat = painted(&ops, &bounds);
+                flat.filter(&ready(effects, &own, &bounds), Edge::Clear);
+                let (place, inverse) = if straight { (bounds, None) } else { (map_bounds(&turn, &bounds), Some(inverse.into())) };
+                add(place, OpKind::Layer { content: Content::Flat(flat), opacity: 1.0, inverse, mask: None, blend: Mix::Blend(Blend::Normal) });
+            }
             Node::Group { nodes: list, opacity, mask } => {
                 let mut ops = Vec::new();
                 nodes(list, m, clip, &mut ops);
@@ -1108,7 +1194,7 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
                 let mask = mask.as_ref().and_then(|(list, luminance)| {
                     let mut ops = Vec::new();
                     nodes(list, m, clip, &mut ops);
-                    (!covers(&ops, &bounds.and(clip))).then(|| Mask { layers: vec![(ops, Composite::Add)], luminance: *luminance })
+                    (!covers(&ops, &bounds.and(clip))).then(|| Mask { layers: vec![(ops, Composite::Add, *luminance)] })
                 });
                 if *opacity >= 1.0 && mask.is_none() {
                     out.extend(ops);
@@ -1118,6 +1204,32 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, out: &mut Vec<Op>) {
             }
         }
     }
+}
+
+/// Obraz obszaru `bounds` z poleceń rysunku. W rysunkach nie ma glifów, bo tekst jest w nich ścieżką.
+fn painted(ops: &[Op], bounds: &Rect) -> Flat {
+    let mut flat = Flat::empty(bounds);
+    paint(ops, &[], 0, (flat.x, flat.y), flat.w, &mut flat.data);
+    flat
+}
+
+/// Układ elementu, którego róg leży w `origin`. Na ekranie róg trafia na pełny piksel, tak jak krawędzie pudełek.
+fn cornered(m: &Matrix, (x, y): (f32, f32)) -> Matrix {
+    [m[0], 0.0, 0.0, m[3], (x * m[0] + m[4]).round(), (y * m[3] + m[5]).round()]
+}
+
+/// Filtry gotowe do wykonania w obszarze `area`. `m` to przejście z układu elementu na ekran.
+fn ready(effects: &[Effect], m: &Matrix, area: &Rect) -> Vec<Ready> {
+    let picture = |list: &Vec<Node>| {
+        let mut ops = Vec::new();
+        nodes(list, m, area, &mut ops);
+        painted(&ops, &union(&ops).unwrap_or_default())
+    };
+    let one = |e: &Effect| match e {
+        Effect::Plain(f) => Ready::Plain(f.clone(), (m[0], m[3])),
+        Effect::Graph(p) => Ready::Graph(p.graph.clone(), p.images.iter().map(picture).collect(), *m),
+    };
+    effects.iter().map(one).collect()
 }
 
 /// Zwykły obrys o ostrych złączach.
@@ -1307,9 +1419,12 @@ impl<'a> Canvas<'a> {
         });
     }
 
+    fn area(&self) -> Rect {
+        Rect::new(self.x as f32, self.y as f32, self.w as f32, (self.px.len() / self.w.max(1)) as f32)
+    }
+
     fn run(&mut self, ops: &[Op], glyphs: &[Bitmap]) {
-        let h = (self.px.len() / self.w.max(1)) as f32;
-        let own = Rect::new(self.x as f32, self.y as f32, self.w as f32, h);
+        let own = self.area();
         for op in ops {
             if op.bounds.and(&op.clip).and(&own).is_empty() {
                 continue;
@@ -1390,49 +1505,53 @@ impl<'a> Canvas<'a> {
                     }
                 }
                 OpKind::Path { edges, even_odd, crisp, ink } => self.path(op, edges, *even_odd, *crisp, ink),
-                OpKind::Backdrop { .. } => {}
-                OpKind::Layer { content, opacity, inverse, mask, blend: mode } => {
-                    let area = op.bounds.and(&op.clip).and(&own);
-                    let source = inverse.map_or(area, |m| m.bounds(&area).grow([1.0; 4]).and(&content.bounds().unwrap_or_default().grow([1.0; 4])));
-                    if source.is_empty() {
-                        continue;
-                    }
-                    let mut part = Flat::empty(&source);
-                    let (x, y, w, h) = (part.x, part.y, part.w, part.h);
-                    match content {
-                        Content::Ops(ops) => Canvas::new(x, y, w, &mut part.data).run(ops, glyphs),
-                        Content::Flat(f) => part.copy(f),
-                        Content::Kept(_, f) => part.copy(f),
-                    }
-                    let mut data = part.data;
-                    let mut mask = mask.as_ref().map(|m| m.alpha(x, y, w, h, glyphs));
-                    if !mode.clears() && let Some(mask) = mask.take() {
-                        data.iter_mut().zip(mask).for_each(|(px, a)| *px = scale_px(*px, a));
-                    }
-                    self.each(op, &area, |cx, cy, clip, px| {
-                        let c = match inverse {
-                            None => data[(cy as i32 - y) as usize * w + (cx as i32 - x) as usize],
-                            Some(m) => m.apply((cx, cy)).map_or(0, |p| sample(&data, w as i32, h as i32, p.0 - x as f32, p.1 - y as f32, false)),
-                        };
-                        match mode {
-                            Mix::Blend(Blend::Normal) if c == 0 => {}
-                            Mix::Blend(Blend::Normal) => blend(px, c, clip * opacity),
-                            _ if mode.clears() => {
-                                // Tam, gdzie obszar jest widoczny tylko częściowo, zostaje część tego, co było.
-                                let k = mask.as_ref().map_or(255, |m| m[(cy as i32 - y) as usize * w + (cx as i32 - x) as usize]);
-                                let k = (clip * k as f32 + 0.5) as u32;
-                                let old = *px;
-                                mode.apply(px, scale_px(c, (opacity * 255.0 + 0.5) as u32));
-                                if k < 255 {
-                                    *px = scale_px(*px, k) + scale_px(old, 255 - k);
-                                }
-                            }
-                            _ => mode.apply(px, scale_px(c, (clip * opacity * 255.0 + 0.5) as u32)),
-                        }
-                    });
-                }
+                OpKind::Layer { content, .. } => self.layer(op, content, glyphs),
             }
         }
+    }
+
+    /// Nakłada grupę o zawartości `content`.
+    fn layer(&mut self, op: &Op, content: &Content, glyphs: &[Bitmap]) {
+        let OpKind::Layer { opacity, inverse, mask, blend: mode, .. } = &op.kind else { return };
+        let area = op.bounds.and(&op.clip).and(&self.area());
+        let source = inverse.map_or(area, |m| m.bounds(&area).grow([1.0; 4]).and(&content.bounds().unwrap_or_default().grow([1.0; 4])));
+        if source.is_empty() {
+            return;
+        }
+        let mut part = Flat::empty(&source);
+        let (x, y, w, h) = (part.x, part.y, part.w, part.h);
+        match content {
+            Content::Ops(ops) => Canvas::new(x, y, w, &mut part.data).run(ops, glyphs),
+            Content::Flat(f) => part.copy(f),
+            Content::Kept(_, f) => part.copy(f),
+            Content::Over(_) => {}
+        }
+        let mut data = part.data;
+        let mut mask = mask.as_ref().map(|m| m.alpha(x, y, w, h, glyphs));
+        if !mode.clears() && let Some(mask) = mask.take() {
+            data.iter_mut().zip(mask).for_each(|(px, a)| *px = scale_px(*px, a));
+        }
+        self.each(op, &area, |cx, cy, clip, px| {
+            let c = match inverse {
+                None => data[(cy as i32 - y) as usize * w + (cx as i32 - x) as usize],
+                Some(m) => m.apply((cx, cy)).map_or(0, |p| sample(&data, w as i32, h as i32, p.0 - x as f32, p.1 - y as f32, false)),
+            };
+            match mode {
+                Mix::Blend(Blend::Normal) if c == 0 => {}
+                Mix::Blend(Blend::Normal) => blend(px, c, clip * opacity),
+                _ if mode.clears() => {
+                    // Tam, gdzie obszar jest widoczny tylko częściowo, zostaje część tego, co było.
+                    let k = mask.as_ref().map_or(255, |m| m[(cy as i32 - y) as usize * w + (cx as i32 - x) as usize]);
+                    let k = (clip * k as f32 + 0.5) as u32;
+                    let old = *px;
+                    mode.apply(px, scale_px(c, (opacity * 255.0 + 0.5) as u32));
+                    if k < 255 {
+                        *px = scale_px(*px, k) + scale_px(old, 255 - k);
+                    }
+                }
+                _ => mode.apply(px, scale_px(c, (clip * opacity * 255.0 + 0.5) as u32)),
+            }
+        });
     }
 
     fn path(&mut self, op: &Op, edges: &[[f32; 4]], even_odd: bool, crisp: bool, ink: &Ink) {
@@ -1542,13 +1661,13 @@ impl Mask {
     /// Przezroczystość maski w obszarze, w skali do 255.
     fn alpha(&self, x: i32, y: i32, w: usize, h: usize, glyphs: &[Bitmap]) -> Vec<u32> {
         let mut total: Option<Vec<u32>> = None;
-        for (ops, how) in self.layers.iter().rev() {
+        for (ops, how, luminance) in self.layers.iter().rev() {
             let mut data = vec![0u32; w * h];
             Canvas::new(x, y, w, &mut data).run(ops, glyphs);
             for px in &mut data {
                 let c = *px;
                 // Kolor jest już przemnożony przez alfę, więc jasność także.
-                *px = if self.luminance { ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19 + 128) >> 8 } else { c >> 24 };
+                *px = if *luminance { ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19 + 128) >> 8 } else { c >> 24 };
             }
             if let Some(below) = &total {
                 let part = |a: u32, b: u32| (a * b + 127) / 255;
@@ -1613,7 +1732,7 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let mut now = match last {
         Some(mut last) if key.is_some() && last.key == key => {
             // Ruszyły się tylko grupy, więc reszta poleceń zostaje z poprzedniej klatki.
-            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0 };
+            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All };
             let mut shift = 0;
             for (items, range) in &mut last.groups {
                 *range = range.start.strict_add_signed(shift)..range.end.strict_add_signed(shift);
@@ -1634,7 +1753,7 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
         }
         last => {
             glyphs.scenes.iter_mut().for_each(|d| d.used = false);
-            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0 };
+            let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All };
             let (mut ops, mut groups, mut done) = (Vec::new(), Vec::new(), 0);
             while let Some((at, end)) = list.group_after(done) {
                 ops.extend(lower.lower(done..at, &page, &zones));
@@ -1687,11 +1806,19 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
 /// Wypełnia poleceniami obraz o szerokości `w`, którego lewy górny róg leży w `origin`. Pasy powstają równolegle.
 fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, origin: (i32, i32), w: usize, px: &mut [u32]) {
     px.fill(background);
+    lay(ops, glyphs, origin, w, px);
+}
+
+/// Maluje polecenia na tym, co już jest w obrazie.
+fn lay(ops: &[Op], glyphs: &[Bitmap], origin: (i32, i32), w: usize, px: &mut [u32]) {
     let mut rest = ops;
     // Filtr tła czeka, aż wszystko pod nim będzie gotowe.
-    while let Some(i) = rest.iter().position(|o| matches!(o.kind, OpKind::Backdrop { .. })) {
+    while let Some(i) = rest.iter().position(waits) {
         bands(&rest[..i], glyphs, origin, w, px);
-        backdrop(&rest[i], glyphs, origin, w, px);
+        if let OpKind::Layer { content: Content::Over(o), .. } = &rest[i].kind {
+            let flat = Content::Flat(o.flatten(glyphs, origin, w, px));
+            Canvas::new(origin.0, origin.1, w, px).layer(&rest[i], &flat, glyphs);
+        }
         rest = &rest[i + 1..];
     }
     bands(rest, glyphs, origin, w, px);
@@ -1716,29 +1843,39 @@ fn bands(ops: &[Op], glyphs: &[Bitmap], (x, y): (i32, i32), w: usize, px: &mut [
     });
 }
 
-fn backdrop(op: &Op, glyphs: &[Bitmap], (x, y): (i32, i32), w: usize, px: &mut [u32]) {
-    let OpKind::Backdrop { shape, filters, scale, opacity, mask } = &op.kind else { return };
-    let own = Rect::new(x as f32, y as f32, w as f32, (px.len() / w.max(1)) as f32);
-    let mut part = Flat::empty(&shape.rect.and(&own));
-    if part.data.is_empty() {
-        return;
+/// Czy polecenie czyta gotowy obraz pod sobą.
+pub(crate) fn waits(op: &Op) -> bool {
+    matches!(op.kind, OpKind::Layer { content: Content::Over(_), .. })
+}
+
+impl Over {
+    /// Składa grupę: przefiltrowane tło z obrazu `px`, treść i filtry elementu.
+    fn flatten(&self, glyphs: &[Bitmap], (x, y): (i32, i32), w: usize, px: &[u32]) -> Flat {
+        let h = px.len() / w.max(1);
+        let own = Rect::new(x as f32, y as f32, w as f32, h as f32);
+        let mut part = Flat::empty(&if self.forward.is_some() { self.seen } else { self.seen.and(&own) });
+        let (fx, fy, fw) = (part.x, part.y, part.w.max(1));
+        effect::rows(&mut part.data, fw, |j, row| match &self.forward {
+            None => {
+                let start = (fy - y) as usize * w + j * w + (fx - x) as usize;
+                row.copy_from_slice(&px[start..start + row.len()]);
+            }
+            Some(m) => row.iter_mut().enumerate().for_each(|(i, c)| {
+                let at = m.apply(((fx + i as i32) as f32 + 0.5, (fy + j as i32) as f32 + 0.5));
+                // Za krawędzią ekranu powtarza się ostatni piksel.
+                let inside = |v: f32, n: usize| v.clamp(0.5, n as f32 - 0.5);
+                *c = at.map_or(0, |p| sample(px, w as i32, h as i32, inside(p.0 - x as f32, w), inside(p.1 - y as f32, h), false));
+            }),
+        });
+        part.filter(&self.behind, Edge::Mirror);
+        let mut flat = Flat::empty(&self.area);
+        let rect = part.rect();
+        let color = |cx: f32, cy: f32| if rect.holds((cx, cy)) { part.data[(cy as i32 - fy) as usize * fw + (cx as i32 - fx) as usize] } else { 0 };
+        let whole = Op { clip: Rect::ALL, rounded: vec![], bounds: self.shape.rect, kind: OpKind::Fill(self.shape, 0) };
+        let origin = (flat.x, flat.y);
+        Canvas::new(flat.x, flat.y, flat.w, &mut flat.data).fill(&whole, &self.shape, color, None);
+        lay(&self.ops, glyphs, origin, flat.w, &mut flat.data);
+        flat.filter(&self.effects, Edge::Clear);
+        flat
     }
-    for (i, row) in part.data.chunks_mut(part.w).enumerate() {
-        let start = (part.y - y) as usize * w + i * w + (part.x - x) as usize;
-        row.copy_from_slice(&px[start..start + row.len()]);
-    }
-    part.filter(filters, *scale, Color::BLACK, Edge::Mirror);
-    if let Some(mask) = mask {
-        let mask = mask.alpha(part.x, part.y, part.w, part.data.len() / part.w, glyphs);
-        part.data.iter_mut().zip(mask).for_each(|(px, a)| *px = scale_px(*px, a));
-    }
-    let k = (opacity * 255.0 + 0.5) as u32;
-    let rect = part.rect();
-    let color = |cx: f32, cy: f32| {
-        if !rect.holds((cx, cy)) {
-            return 0;
-        }
-        scale_px(part.data[(cy as i32 - part.y) as usize * part.w + (cx as i32 - part.x) as usize], k)
-    };
-    Canvas::new(x, y, w, px).fill(op, shape, color, None);
 }

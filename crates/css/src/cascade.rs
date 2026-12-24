@@ -1166,7 +1166,7 @@ fn svg_hints(doc: &Document, n: NodeId) -> String {
         "fill", "fill-opacity", "fill-rule", "clip-rule", "clip-path", "mask", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap",
         "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering", "text-anchor",
         "marker-start", "marker-mid", "marker-end", "stop-color", "stop-opacity", "dominant-baseline", "alignment-baseline", "mask-type",
-        "color", "opacity", "display", "visibility", "overflow", "transform-origin", "pointer-events", "text-decoration", "direction",
+        "filter", "flood-color", "flood-opacity", "lighting-color", "color-interpolation-filters", "color", "opacity", "display", "visibility", "overflow", "transform-origin", "pointer-events", "text-decoration", "direction",
         "font-family", "font-style", "font-weight",
     ];
     const LENGTHS: &[&str] = &["font-size", "letter-spacing", "word-spacing"];
@@ -1179,7 +1179,9 @@ fn svg_hints(doc: &Document, n: NodeId) -> String {
     for (name, v) in doc.attrs(n) {
         let (name, v) = (doc.names.str(name), v.trim());
         let sized = LENGTHS.contains(&name) || outer && matches!(name, "width" | "height");
-        if (sized || NAMES.contains(&name)) && !v.contains([';', '{', '}', '!']) {
+        // Średnik jest bezpieczny tylko w środku pojedynczego adresu, np. `url(data:…;base64,…)`.
+        let address = v.strip_prefix("url(").and_then(|v| v.strip_suffix(')')).is_some_and(|v| !v.contains([')', '"', '\'', '\\']));
+        if (sized || NAMES.contains(&name)) && !v.contains(['{', '}', '!']) && (address || !v.contains(';')) {
             // W atrybutach SVG długość nie potrzebuje jednostki.
             let plain = sized || name == "transform-origin";
             let unit = |t: &str| if plain && t.parse::<f32>().is_ok() { "px" } else { "" };

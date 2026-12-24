@@ -26,7 +26,7 @@ fn paths(nodes: &[Node]) -> Vec<([i32; 4], Option<Color>)> {
                 let color = if let Fill::Color(c) = fill { Some(*c) } else { None };
                 out.push(([b.x0, b.y0, b.w(), b.h()].map(|v| v.round() as i32), color));
             }
-            Node::Group { nodes, .. } => out.extend(paths(nodes)),
+            Node::Group { nodes, .. } | Node::Filter { nodes, .. } => out.extend(paths(nodes)),
             Node::Image { .. } => {}
         }
     }
@@ -171,4 +171,31 @@ fn punkt_odniesienia_przeksztalcen() {
 fn domyslny_punkt_odniesienia_to_rog_pudelka() {
     let style = "transform:scale(.5);transform-box:fill-box";
     assert_eq!(boxes(&format!("<rect x='20' y='20' width='40' height='20' style='{style}'/>"))[0], [20, 20, 20, 10]);
+}
+
+#[test]
+fn filtr_z_dokumentu() {
+    use rf_render::{Effect, graph::{Input, Kind}};
+    let graph = |body: &str| match &draw(body).nodes[..] {
+        [Node::Filter { effects, .. }] => match &effects[..] {
+            [Effect::Graph(p)] => p.clone(),
+            _ => panic!("inny filtr"),
+        },
+        _ => panic!("bez filtra"),
+    };
+    let rect = "<rect x='10' y='20' width='40' height='20' filter='url(#f)'/>";
+    // Domyślny obszar wystaje o jedną dziesiątą, a krok bez `in` bierze poprzedni wynik.
+    let p = graph(&format!("<filter id='f'><feOffset dx='3' result='a'/><feGaussianBlur stdDeviation='2 4'/><feMerge><feMergeNode in='a'/><feMergeNode in='nic'/></feMerge></filter>{rect}"));
+    assert_eq!(p.graph.region, Rect::new(6.0, 18.0, 48.0, 24.0));
+    let inputs: Vec<_> = p.graph.steps.iter().map(|s| s.inputs.clone()).collect();
+    assert_eq!(inputs, [vec![Input::Source], vec![Input::Step(0)], vec![Input::Step(0), Input::Step(1)]]);
+    assert_eq!(p.graph.steps[1].kind, Kind::Blur(2.0, 4.0));
+    // Miary w ułamkach prostokąta elementu.
+    let p = graph(&format!("<filter id='f' primitiveUnits='objectBoundingBox'><feFlood x='.5' width='.5' height='1'/></filter>{rect}"));
+    assert_eq!(p.graph.steps[0].area, Rect::new(30.0, 18.0, 20.0, 20.0));
+    // Filtr, którego nie ma, nic nie zmienia.
+    assert!(matches!(&draw(rect).nodes[..], [Node::Path { .. }]));
+    // Filtr z obrazem samego siebie się nie zapętla.
+    let p = graph("<filter id='f'><feImage href='#r'/></filter><rect id='r' width='9' height='9' filter='url(#f)'/>");
+    assert_eq!(p.images.len(), 1);
 }

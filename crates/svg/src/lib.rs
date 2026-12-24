@@ -2,6 +2,7 @@
 //!
 //! Ta sama droga obsługuje `<svg>` w HTML i pliki użyte jako obraz. Plik czyta parser HTML, a style liczy zwykła kaskada.
 
+mod filter;
 mod number;
 mod paint;
 mod text;
@@ -9,11 +10,11 @@ mod text;
 use number::{length, points};
 use rf_css::{
     Cascade, Sheet, State, Style,
-    style::{Display, Fill, Overflow, TransformBox},
+    style::{Display, Overflow, Size, TransformBox},
 };
 use rf_dom::{Document, Name, NodeId, Ns, Quirks};
 use rf_layout::Natural;
-use rf_render::{Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, apply, flat, mul, origin};
+use rf_render::{Defs, Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, apply, effects, flat, graph::Program, invert, mul, origin};
 use rf_text::Fonts;
 use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -32,7 +33,9 @@ pub struct Builder<'a> {
     fonts: &'a Fonts,
     images: Images<'a>,
     /// Elementy z identyfikatorem. Powstaje przy pierwszym odwołaniu.
-    ids: Option<HashMap<&'a str, NodeId>>,
+    /// Identyfikatory z drzew, które już przejrzeliśmy: dokumentu i korzeni cienia.
+    ids: HashMap<NodeId, HashMap<&'a str, NodeId>>,
+    scope: NodeId,
     /// Style elementów, do których prowadzą odwołania, i ich przodków.
     styles: HashMap<NodeId, Rc<Style>>,
     ramps: HashMap<NodeId, Option<Arc<Ramp>>>,
@@ -47,8 +50,17 @@ pub struct Builder<'a> {
 struct Cx {
     matrix: Matrix,
     size: (f32, f32),
+    mode: Mode,
+}
+
+/// Po co powstają węzły.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Paint,
     /// W `<clipPath>` liczy się sam kształt, bez kolorów i obrysu.
-    clip: bool,
+    Clip,
+    /// Do zmierzenia elementu potrzebne są też kształty, których nie widać.
+    Measure,
 }
 
 /// `viewBox` elementu. Pusty lub ujemny jest niepoprawny.
@@ -142,10 +154,16 @@ pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
     let state = State::default();
     let local = |url: &str| if url.trim_start().starts_with("data:") { images(url) } else { None };
     let style = cascade.style(&doc, svg, None, &state);
-    let mut scene = Builder::new(&doc, &mut cascade, &state, fonts, &local).scene(svg, &style, size);
+    let mut builder = Builder::new(&doc, &mut cascade, &state, fonts, &local);
+    let mut scene = builder.scene(svg, &style, size);
+    let area = Rect::new(0.0, 0.0, size.0, size.1);
+    let effects = effects(&style.rare.filter, style.color, |u, tainted| builder.program_for(u, &area, size, tainted));
+    if let Some(matrix) = invert(&scene.matrix(size.0, size.1)).filter(|_| !effects.is_empty()) {
+        scene.nodes = vec![Node::Filter { nodes: std::mem::take(&mut scene.nodes), effects, matrix }];
+    }
     if scene.view.is_none() {
         // Bez `viewBox` obraz rozciąga się jak zwykłe piksele, bez zachowania proporcji.
-        scene.view = Some(Rect::new(0.0, 0.0, size.0, size.1)).filter(|v| !v.is_empty());
+        scene.view = Some(area).filter(|v| !v.is_empty());
         scene.fit.align = None;
     }
     scene.overflow = false;
@@ -159,26 +177,27 @@ fn is(doc: &Document, n: NodeId, tag: &str) -> bool {
 
 impl<'a> Builder<'a> {
     pub fn new(doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, fonts: &'a Fonts, images: Images<'a>) -> Self {
-        Builder { doc, cascade, state, fonts, images, ids: None, styles: HashMap::new(), ramps: HashMap::new(), active: vec![], depth: 0, budget: BUDGET }
+        Builder { doc, cascade, state, fonts, images, ids: HashMap::new(), scope: NodeId::ROOT, styles: HashMap::new(), ramps: HashMap::new(), active: vec![], depth: 0, budget: BUDGET }
     }
 
     /// Rysunek z elementu `<svg>` o znanym stylu i rozmiarze pudełka w pikselach CSS.
     pub fn scene(&mut self, svg: NodeId, style: &Rc<Style>, size: (f32, f32)) -> Scene {
+        self.scope = self.doc.scope(svg);
         let view = view_box(self.doc, svg);
         let (mut nodes, before) = (Vec::new(), self.budget);
         if self.doc.attr(svg, "viewBox").is_none() || view.is_some() {
-            let cx = Cx { matrix: IDENTITY, size: view.map_or(size, |v| (v.w(), v.h())), clip: false };
+            let cx = Cx { matrix: IDENTITY, size: view.map_or(size, |v| (v.w(), v.h())), mode: Mode::Paint };
             self.children(svg, style, &cx, &mut nodes);
         }
         Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: !style.overflow_hidden(), back: None, weight: before - self.budget }
     }
 
-    /// Kształt `<clipPath>` dla elementu strony o podanym rozmiarze. Układ współrzędnych zaczyna się w rogu jego ramki.
-    pub fn clip(&mut self, id: &str, size: (f32, f32)) -> Option<Scene> {
-        let c = self.target(id, "clipPath")?;
+    /// Rysunek dla elementu strony, którego pudełko zajmuje `area`. Układ współrzędnych zaczyna się w rogu pudełka.
+    fn overlay(&mut self, n: NodeId, area: &Rect, f: impl FnOnce(&mut Self, &Rect, &Cx, &mut Vec<Node>)) -> Picture {
+        let size = (area.w(), area.h());
         let (mut nodes, before) = (Vec::new(), self.budget);
-        self.guarded(c, |this| this.clip_shapes(c, &Rect::new(0.0, 0.0, size.0, size.1), &Cx { matrix: IDENTITY, size, clip: false }, &mut nodes));
-        Some(Scene { nodes, natural: Natural::default(), view: None, fit: Fit::default(), overflow: true, back: None, weight: before - self.budget })
+        self.guarded(n, |this| f(this, &Rect::new(0.0, 0.0, size.0, size.1), &Cx { matrix: IDENTITY, size, mode: Mode::Paint }, &mut nodes));
+        Picture::Scene(Rc::new(Scene { nodes, overflow: true, weight: before - self.budget, ..Scene::default() }))
     }
 
     fn attr(&self, n: NodeId, name: &str) -> Option<&'a str> {
@@ -216,24 +235,27 @@ impl<'a> Builder<'a> {
         known.unwrap()
     }
 
-    /// Element wskazany przez `#id`.
+    /// Element wskazany przez `#id`, najpierw w tym samym drzewie, a potem w dokumencie.
     fn by_id(&mut self, id: &str) -> Option<NodeId> {
         let doc = self.doc;
-        let ids = self.ids.get_or_insert_with(|| {
-            let mut ids = HashMap::new();
-            for n in doc.descendants(NodeId::ROOT) {
-                if let Some(id) = doc.attr_named(n, Name::ID) {
-                    ids.entry(id).or_insert(n);
+        let mut find = |scope: NodeId| {
+            let ids = self.ids.entry(scope).or_insert_with(|| {
+                let mut ids = HashMap::new();
+                for n in doc.descendants(scope) {
+                    if let Some(id) = doc.attr_named(n, Name::ID) {
+                        ids.entry(id).or_insert(n);
+                    }
                 }
-            }
-            ids
-        });
-        ids.get(id).copied()
+                ids
+            });
+            ids.get(id).copied()
+        };
+        find(self.scope).or_else(|| find(NodeId::ROOT))
     }
 
-    /// Element SVG o podanym znaczniku wskazany przez `#id`.
+    /// Element SVG o podanym znaczniku wskazany przez `#id` albo samo `id`.
     fn target(&mut self, id: &str, tag: &str) -> Option<NodeId> {
-        self.by_id(id).filter(|&n| is(self.doc, n, tag))
+        self.by_id(id.strip_prefix('#').unwrap_or(id)).filter(|&n| is(self.doc, n, tag))
     }
 
     fn href(&self, n: NodeId) -> Option<&'a str> {
@@ -288,7 +310,7 @@ impl<'a> Builder<'a> {
         }
         let mut nodes = Vec::new();
         self.content(n, tag, style, cx, &mut nodes);
-        self.effects(style, cx, nodes, out);
+        self.effects(Some((n, tag)), style, cx, nodes, out);
     }
 
     /// Przekształcenie z CSS albo z atrybutu. Punkt odniesienia to początek układu, o ile autor nie podał innego.
@@ -299,16 +321,20 @@ impl<'a> Builder<'a> {
         }
         let mut area = Rect::new(0.0, 0.0, cx.size.0, cx.size.1);
         if style.rare.transform_box != TransformBox::View {
-            let mut nodes = Vec::new();
-            self.content(n, tag, style, &Cx { matrix: IDENTITY, ..*cx }, &mut nodes);
-            let round = match style.rare.transform_box {
-                TransformBox::Stroke | TransformBox::Border if style.rare.stroke != Fill::None => style.rare.stroke_width.resolve(0.0) / 2.0,
-                _ => 0.0,
-            };
-            area = paint::bounds(&nodes, &IDENTITY).unwrap_or_default().grow([round; 4]);
+            area = self.measure(n, tag, style, cx).unwrap_or_default();
+            if matches!(style.rare.transform_box, TransformBox::Stroke | TransformBox::Border) {
+                area = area.grow([paint::half_stroke(style, cx); 4]);
+            }
         }
         let m = if style.transformed() { flat(style, &area) } else { number::transform(attr?) };
         Some(about(origin(style, &area).unwrap_or((area.x0, area.y0)), &m))
+    }
+
+    /// Prostokąt otaczający element w jego własnym układzie, bez obrysu. `None`, gdy nie ma w nim żadnego kształtu.
+    pub(crate) fn measure(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx) -> Option<Rect> {
+        let mut nodes = Vec::new();
+        self.content(n, tag, style, &Cx { matrix: IDENTITY, mode: Mode::Measure, ..*cx }, &mut nodes);
+        paint::bounds(&nodes, &IDENTITY)
     }
 
     fn content(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx, nodes: &mut Vec<Node>) {
@@ -375,21 +401,30 @@ impl<'a> Builder<'a> {
         let view = view_box(self.doc, n);
         let inner = view.map_or(place, |v| mul(&place, &fit(self.doc, n).matrix(&v, w, h)));
         let mut nodes = Vec::new();
-        self.children(n, style, &Cx { matrix: inner, size: view.map_or((w, h), |v| (v.w(), v.h())), clip: cx.clip }, &mut nodes);
+        self.children(n, style, &Cx { matrix: inner, size: view.map_or((w, h), |v| (v.w(), v.h())), mode: cx.mode }, &mut nodes);
         clip_to(nodes, (w, h), place, style.overflow_x != Overflow::Visible, out);
     }
 
     fn image(&mut self, n: NodeId, style: &Rc<Style>, cx: &Cx, out: &mut Vec<Node>) {
-        let Some(picture) = self.href(n).filter(|_| style.visible && !cx.clip).and_then(self.images) else { return };
+        if cx.mode == Mode::Clip || cx.mode == Mode::Paint && !style.visible {
+            return;
+        }
+        let Some(picture) = self.href(n).and_then(self.images) else { return };
         let get = |name, axis| self.length(n, name, style, cx, axis);
         let natural = picture.natural();
         let size = Natural { w: get("width", 0), h: get("height", 1), ratio: natural.ratio };
         let (w, h) = if size.w.is_none() && size.h.is_none() { natural.within((300.0, 150.0)) } else { size.within(cx.size) };
-        let own = natural.within((w, h));
+        self.fitted(n, picture, &Rect::new(get("x", 0).unwrap_or(0.0), get("y", 1).unwrap_or(0.0), w, h), cx, out);
+    }
+
+    /// Wpasowuje obraz w `area` tak, jak każe `preserveAspectRatio` elementu `n`.
+    pub(crate) fn fitted(&mut self, n: NodeId, picture: Picture, area: &Rect, cx: &Cx, out: &mut Vec<Node>) {
+        let (w, h) = (area.w(), area.h());
+        let own = picture.natural().within((w, h));
         if !(w > 0.0 && h > 0.0 && own.0 > 0.0 && own.1 > 0.0) {
             return;
         }
-        let place = mul(&cx.matrix, &[1.0, 0.0, 0.0, 1.0, get("x", 0).unwrap_or(0.0), get("y", 1).unwrap_or(0.0)]);
+        let place = mul(&cx.matrix, &[1.0, 0.0, 0.0, 1.0, area.x0, area.y0]);
         let fit = fit(self.doc, n);
         let matrix = mul(&place, &fit.matrix(&Rect::new(0.0, 0.0, own.0, own.1), w, h));
         clip_to(vec![Node::Image { picture, size: own, matrix }], (w, h), place, fit.slice, out);
@@ -397,7 +432,15 @@ impl<'a> Builder<'a> {
 
     /// Kształt podstawowy jako ścieżka.
     fn shape(&mut self, n: NodeId, tag: &str, s: &Style, cx: &Cx) -> Option<Path> {
-        let get = |name, axis| self.length(n, name, s, cx, axis);
+        let get = |name, axis| {
+            // Rozmiar z arkusza ma pierwszeństwo przed atrybutem.
+            let own = match name {
+                "width" => &s.width,
+                "height" => &s.height,
+                _ => &Size::Auto,
+            };
+            if let Size::Len(l) = own { Some(l.resolve(percent_base(cx.size, axis))) } else { self.length(n, name, s, cx, axis) }
+        };
         let or0 = |name, axis| get(name, axis).unwrap_or(0.0);
         let path = match tag {
             "path" => number::path(self.attr(n, "d")?),
@@ -426,7 +469,7 @@ impl<'a> Builder<'a> {
     fn markers(&mut self, path: &Path, style: &Rc<Style>, cx: &Cx, out: &mut Vec<Node>) {
         let r = &style.rare;
         let kinds = [&r.marker_start, &r.marker_mid, &r.marker_end];
-        if cx.clip || !style.visible || kinds.iter().all(|k| k.is_none()) {
+        if cx.mode != Mode::Paint || !style.visible || kinds.iter().all(|k| k.is_none()) {
             return;
         }
         let vertices = path.vertices();
@@ -464,8 +507,29 @@ impl<'a> Builder<'a> {
         let turned = mul(&cx.matrix, &[cos * k, sin * k, -sin * k, cos * k, at.0, at.1]);
         let place = mul(&turned, &[1.0, 0.0, 0.0, 1.0, -anchor.0, -anchor.1]);
         let mut nodes = Vec::new();
-        self.children(m, &s, &Cx { matrix: mul(&place, &content), size: view.map_or((w, h), |v| (v.w(), v.h())), clip: false }, &mut nodes);
+        self.children(m, &s, &Cx { matrix: mul(&place, &content), size: view.map_or((w, h), |v| (v.w(), v.h())), mode: Mode::Paint }, &mut nodes);
         clip_to(nodes, (w, h), place, s.overflow_x != Overflow::Visible, out);
+    }
+}
+
+impl Defs for Builder<'_> {
+    fn enter(&mut self, n: NodeId) {
+        self.scope = self.doc.scope(n);
+    }
+
+    fn clip(&mut self, url: &str, area: &Rect) -> Option<Picture> {
+        let c = self.target(url, "clipPath")?;
+        Some(self.overlay(c, area, |this, area, cx, out| this.clip_shapes(c, area, cx, out)))
+    }
+
+    fn mask(&mut self, url: &str, area: &Rect) -> Option<(Picture, bool)> {
+        let m = self.target(url, "mask")?;
+        let luminance = !self.own_style(m).rare.mask_alpha;
+        Some((self.overlay(m, area, |this, area, cx, out| this.mask_content(m, area, cx, out)), luminance))
+    }
+
+    fn filter(&mut self, url: &str, area: &Rect, reach: &Rect, tainted: bool) -> Option<Program> {
+        self.program_for(url, reach, (area.w(), area.h()), tainted)
     }
 }
 

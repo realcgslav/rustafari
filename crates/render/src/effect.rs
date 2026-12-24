@@ -1,16 +1,104 @@
 //! Efekty grupy pikseli: rozmycie, macierze kolorów, cień i tryby mieszania.
 
-use crate::shape::Rect;
-use rf_css::style::{Blend, Filter};
+use crate::{
+    graph::{Graph, Program},
+    list::Matrix,
+    shape::Rect,
+};
+use rf_css::{
+    Color,
+    color::Paint,
+    style::{Blend, Filter, List, Shadow},
+};
+use std::sync::Arc;
+
+/// Piksel ARGB z kolorem przemnożonym przez alfę. Zwykły ma 8 bitów na składową. W filtrach SVG ma ich 16,
+/// bo w kolorach proporcjonalnych do światła ośmiu nie starcza na ciemne odcienie.
+pub trait Pixel: Copy + Default + PartialEq + Send + Sync {
+    const ONE: u32;
+    /// Składowe w kolejności RGBA.
+    fn split(self) -> [u32; 4];
+    fn join(c: [u32; 4]) -> Self;
+
+    fn light(self) -> [f32; 4] {
+        self.split().map(|v| v as f32 / Self::ONE as f32)
+    }
+
+    fn of(c: [f32; 4]) -> Self {
+        Self::join(c.map(|v| (v.clamp(0.0, 1.0) * Self::ONE as f32 + 0.5) as u32))
+    }
+}
+
+impl Pixel for u32 {
+    const ONE: u32 = 255;
+
+    fn split(self) -> [u32; 4] {
+        [self >> 16 & 255, self >> 8 & 255, self & 255, self >> 24]
+    }
+
+    fn join([r, g, b, a]: [u32; 4]) -> u32 {
+        a << 24 | r << 16 | g << 8 | b
+    }
+}
+
+impl Pixel for u64 {
+    const ONE: u32 = 65535;
+
+    fn split(self) -> [u32; 4] {
+        [self >> 32, self >> 16, self, self >> 48].map(|v| v as u32 & 65535)
+    }
+
+    fn join(c: [u32; 4]) -> u64 {
+        let [r, g, b, a] = c.map(u64::from);
+        a << 48 | r << 32 | g << 16 | b
+    }
+}
 
 /// Piksele prostokąta ekranu, którego lewy górny róg leży w (`x`, `y`).
 #[derive(Clone, PartialEq)]
-pub struct Flat {
+pub struct Flat<P = u32> {
     pub x: i32,
     pub y: i32,
     pub w: usize,
     pub h: usize,
-    pub data: Vec<u32>,
+    pub data: Vec<P>,
+}
+
+/// Filtr elementu razem z tym, do czego prowadzi jego adres.
+#[derive(Clone)]
+pub enum Effect {
+    Plain(Filter),
+    Graph(Program),
+}
+
+/// Filtr gotowy do wykonania na pikselach ekranu.
+#[derive(PartialEq)]
+pub enum Ready {
+    /// Filtr z CSS i liczba pikseli ekranu na jednostkę w poziomie i w pionie.
+    Plain(Filter, (f32, f32)),
+    /// Filtr SVG, jego obrazy i przejście z układu elementu na ekran.
+    Graph(Arc<Graph>, Vec<Flat>, Matrix),
+}
+
+/// Filtry elementu. `find` szuka filtra SVG, a gdy któregoś nie ma, nie działa żaden. `currentColor` zamienia na `current`.
+/// Drugi argument `find` mówi, czy wcześniejsze filtry użyły `currentColor`.
+pub fn effects(list: &List<Filter>, current: Color, mut find: impl FnMut(&str, bool) -> Option<Program>) -> Vec<Effect> {
+    let mut tainted = false;
+    let one = |f: &Filter| {
+        Some(match f {
+            Filter::Url(u) => {
+                let p = find(u, tainted)?;
+                tainted = p.tainted;
+                Effect::Graph(p)
+            }
+            Filter::Shadow(s) => {
+                tainted |= !matches!(s.color, Paint::Color(_));
+                Effect::Plain(Filter::Shadow(Shadow { color: Paint::Color(s.color.resolve(current)), ..s.clone() }))
+            }
+            f => Effect::Plain(f.clone()),
+        })
+    };
+    list.iter().flat_map(|l| l.iter()).map(one).collect::<Option<_>>().unwrap_or_default()
 }
 
 /// Co leży poza krawędzią rozmywanego obrazu.
@@ -21,18 +109,29 @@ pub enum Edge {
     Mirror,
 }
 
-/// O ile pikseli filtry wychodzą poza zawartość z każdej strony.
-pub fn reach(filters: &[Filter], scale: f32) -> f32 {
-    let one = |f: &Filter| match f {
-        Filter::Tint(..) => 0.0,
-        Filter::Blur(s) => s * 3.0 * scale,
-        Filter::Shadow(s) => (s.blur * 3.0 + s.x.abs().max(s.y.abs())) * scale,
+/// O ile pikseli filtry sięgają poza każdy piksel. `m` to przejście z układu elementu na ekran.
+pub fn reach(filters: &[Effect], m: &Matrix) -> f32 {
+    let scale = m[0].max(m[3]);
+    let one = |f: &Effect| match f {
+        Effect::Plain(Filter::Tint(..) | Filter::Url(_)) => 0.0,
+        Effect::Plain(Filter::Blur(s)) => s * 3.0 * scale,
+        Effect::Plain(Filter::Shadow(s)) => (s.blur * 3.0 + s.x.abs().max(s.y.abs())) * scale,
+        Effect::Graph(p) => p.graph.reach((m[0], m[3])),
     };
     filters.iter().map(one).sum::<f32>().ceil()
 }
 
+/// Gdzie na ekranie filtry mogą zostawić coś widocznego, gdy treść leży w `content`.
+pub fn extent(filters: &[Effect], m: &Matrix, content: Option<Rect>) -> Option<Rect> {
+    filters.iter().fold(content, |r, f| match f {
+        // Filtr SVG maluje w swoim obszarze także wtedy, gdy element jest pusty. Treść spoza niego jest potrzebna tylko wcześniej.
+        Effect::Graph(p) => Some(p.graph.place(&p.graph.region, m)).filter(|r| !r.is_empty()).map(|own| r.map_or(own, |r| r.or(&own))),
+        f => r.map(|r| r.grow([reach(std::slice::from_ref(f), m); 4])),
+    })
+}
+
 /// Dzieli wiersze między wątki. Mały obraz przerabia od razu.
-fn rows(data: &mut [u32], w: usize, f: impl Fn(usize, &mut [u32]) + Sync) {
+pub fn rows<P: Pixel>(data: &mut [P], w: usize, f: impl Fn(usize, &mut [P]) + Sync) {
     let threads = if data.len() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
     let part = (data.len() / w.max(1)).div_ceil(threads).max(1);
     std::thread::scope(|s| {
@@ -44,26 +143,18 @@ fn rows(data: &mut [u32], w: usize, f: impl Fn(usize, &mut [u32]) + Sync) {
     });
 }
 
-fn split(c: u32) -> [u32; 4] {
-    [c >> 16 & 255, c >> 8 & 255, c & 255, c >> 24]
-}
-
-fn join([r, g, b, a]: [u32; 4]) -> u32 {
-    a << 24 | r << 16 | g << 8 | b
-}
-
 /// Rozmywa wiersz. Małe rozmycie liczy jądro Gaussa, a duże trzy średnie ruchome, których czas nie zależy od promienia.
-fn blur_row(row: &mut [u32], sigma: f32, edge: Edge) {
+fn blur_row<P: Pixel>(row: &mut [P], sigma: f32, edge: Edge) {
     let n = row.len() as i32;
-    let at = |src: &[u32], i: i32| -> [u32; 4] {
+    let at = |src: &[P], i: i32| -> [u32; 4] {
         if (0..n).contains(&i) {
-            return split(src[i as usize]);
+            return src[i as usize].split();
         }
         match edge {
             Edge::Clear => [0; 4],
             Edge::Mirror => {
                 let k = i.rem_euclid(2 * n);
-                split(src[k.min(2 * n - 1 - k) as usize])
+                src[k.min(2 * n - 1 - k) as usize].split()
             }
         }
     };
@@ -78,7 +169,7 @@ fn blur_row(row: &mut [u32], sigma: f32, edge: Edge) {
                 let c = at(&src, i as i32 + k as i32 - r);
                 (0..4).for_each(|j| sum[j] += c[j] as f32 * w);
             }
-            *px = join(sum.map(|v| (v / total + 0.5) as u32));
+            *px = P::join(sum.map(|v| (v / total + 0.5) as u32));
         }
         return;
     }
@@ -94,29 +185,29 @@ fn blur_row(row: &mut [u32], sigma: f32, edge: Edge) {
             (0..4).for_each(|j| sum[j] += c[j]);
         }
         for (i, px) in row.iter_mut().enumerate() {
-            *px = join(sum.map(|v| (v + size / 2) / size));
+            *px = P::join(sum.map(|v| (v + size / 2) / size));
             let (new, old) = (at(&src, i as i32 + after + 1), at(&src, i as i32 - before));
             (0..4).for_each(|j| sum[j] = sum[j] + new[j] - old[j]);
         }
     }
 }
 
-impl Flat {
-    pub fn empty(r: &Rect) -> Flat {
+impl<P: Pixel> Flat<P> {
+    pub fn empty(r: &Rect) -> Flat<P> {
         let (x, y) = (r.x0.floor() as i32, r.y0.floor() as i32);
         let (w, h) = ((r.x1.ceil() as i32 - x).max(0) as usize, (r.y1.ceil() as i32 - y).max(0) as usize);
-        Flat { x, y, w, h, data: vec![0; w * h] }
+        Flat { x, y, w, h, data: vec![P::default(); w * h] }
     }
 
     /// Przepisuje wspólny obszar z `from`.
-    pub fn copy(&mut self, from: &Flat) {
+    pub fn copy(&mut self, from: &Flat<P>) {
         let r = self.rect().and(&from.rect());
         if r.is_empty() {
             return;
         }
         let n = r.w() as usize;
         for y in r.y0 as i32..r.y1 as i32 {
-            let at = |f: &Flat| (y - f.y) as usize * f.w + (r.x0 as i32 - f.x) as usize;
+            let at = |f: &Flat<P>| (y - f.y) as usize * f.w + (r.x0 as i32 - f.x) as usize;
             let (to, src) = (at(self), at(from));
             self.data[to..to + n].copy_from_slice(&from.data[src..src + n]);
         }
@@ -126,34 +217,61 @@ impl Flat {
         Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h as f32)
     }
 
-    fn turned(&self) -> Flat {
-        let mut data = vec![0; self.data.len()];
+    fn turned(&self) -> Flat<P> {
+        let mut data = vec![P::default(); self.data.len()];
         rows(&mut data, self.h, |x, row| row.iter_mut().enumerate().for_each(|(y, px)| *px = self.data[y * self.w + x]));
         Flat { x: self.y, y: self.x, w: self.h, h: self.w, data }
     }
 
-    pub fn blur(&mut self, sigma: f32, edge: Edge) {
-        // Mniejszego rozmycia nie widać.
-        if sigma < 0.05 || self.data.is_empty() {
+    /// Przerabia wszystkie wiersze, a potem kolumny. Pomija kierunek, dla którego `by` jest zerem.
+    pub fn both(&mut self, by: (f32, f32), f: impl Fn(&mut [P], f32) + Sync) {
+        if self.data.is_empty() || by == (0.0, 0.0) {
             return;
         }
-        for _ in 0..2 {
+        for by in [by.0, by.1] {
             let w = self.w;
-            rows(&mut self.data, w, |_, row| blur_row(row, sigma, edge));
+            if by != 0.0 {
+                rows(&mut self.data, w, |_, row| f(row, by));
+            }
             *self = self.turned();
         }
     }
 
-    pub fn filter(&mut self, filters: &[Filter], scale: f32, current: rf_css::Color, edge: Edge) {
+    pub fn blur(&mut self, sigma: (f32, f32), edge: Edge) {
+        // Mniejszego rozmycia nie widać.
+        let seen = |s: f32| if s < 0.05 { 0.0 } else { s };
+        self.both((seen(sigma.0), seen(sigma.1)), |row, sigma| blur_row(row, sigma, edge));
+    }
+
+    /// Zamienia każdy piksel z osobna.
+    pub fn recolor(&mut self, f: impl Fn(P) -> P + Sync) {
+        rows(&mut self.data, self.w.max(1), |_, row| {
+            let mut last = (P::default(), f(P::default()));
+            for px in row {
+                // Sąsiednie piksele są zwykle takie same.
+                if *px != last.0 {
+                    last = (*px, f(*px));
+                }
+                *px = last.1;
+            }
+        });
+    }
+}
+
+impl Flat {
+    /// Wykonuje filtry po kolei. Obszar się nie zmienia, więc musi mieć miejsce na to, co z nich wyjdzie.
+    pub fn filter(&mut self, filters: &[Ready], edge: Edge) {
         let mut rest = filters;
         while let Some(f) = rest.first() {
             rest = &rest[1..];
             match f {
-                Filter::Blur(s) => self.blur(s * scale, edge),
-                Filter::Tint(t, v) => {
+                Ready::Graph(g, images, m) => *self = g.run(self, images, m, edge),
+                Ready::Plain(Filter::Url(_), _) => {}
+                Ready::Plain(Filter::Blur(s), k) => self.blur((s * k.0, s * k.1), edge),
+                Ready::Plain(Filter::Tint(t, v), _) => {
                     let mut m = t.matrix(*v);
                     // Kolejne zmiany kolorów to jedna macierz, więc piksele przeliczamy tylko raz.
-                    while let Some(Filter::Tint(t, v)) = rest.first() {
+                    while let Some(Ready::Plain(Filter::Tint(t, v), _)) = rest.first() {
                         rest = &rest[1..];
                         let (old, n) = (m, t.matrix(*v));
                         for (i, row) in m.iter_mut().enumerate() {
@@ -162,20 +280,11 @@ impl Flat {
                             }
                         }
                     }
-                    rows(&mut self.data, self.w.max(1), |_, row| {
-                        let mut last = (0, matrix(&m, 0));
-                        for px in row {
-                            // Sąsiednie piksele są zwykle takie same.
-                            if *px != last.0 {
-                                last = (*px, matrix(&m, *px));
-                            }
-                            *px = last.1;
-                        }
-                    })
+                    self.recolor(|px| matrix(&m, px));
                 }
-                Filter::Shadow(s) => {
-                    let ink = crate::raster::pack(s.color.resolve(current));
-                    let (dx, dy) = ((s.x * scale).round() as i32, (s.y * scale).round() as i32);
+                Ready::Plain(Filter::Shadow(s), k) => {
+                    let ink = crate::raster::pack(s.color.resolve(Color::BLACK));
+                    let (dx, dy) = ((s.x * k.0).round() as i32, (s.y * k.1).round() as i32);
                     let mut shadow = Flat { data: vec![0; self.data.len()], ..*self };
                     for y in 0..self.h as i32 {
                         for x in 0..self.w as i32 {
@@ -187,7 +296,7 @@ impl Flat {
                         }
                     }
                     // Inaczej niż w `box-shadow` liczba jest wprost odchyleniem standardowym.
-                    shadow.blur(s.blur * scale, Edge::Clear);
+                    shadow.blur((s.blur * k.0, s.blur * k.1), Edge::Clear);
                     self.data.iter_mut().zip(shadow.data).for_each(|(px, below)| {
                         let top = std::mem::replace(px, below);
                         crate::raster::over(px, top);
@@ -198,13 +307,21 @@ impl Flat {
     }
 }
 
-fn matrix(m: &[[f32; 5]; 4], px: u32) -> u32 {
-    let c = split(px).map(|v| v as f32 / 255.0);
-    let plain = |v: f32| if c[3] > 0.0 { v / c[3] } else { 0.0 };
-    let input = [plain(c[0]), plain(c[1]), plain(c[2]), c[3]];
-    let out = m.map(|r| (r[0] * input[0] + r[1] * input[1] + r[2] * input[2] + r[3] * input[3] + r[4]).clamp(0.0, 1.0));
-    let a = out[3];
-    join([out[0] * a, out[1] * a, out[2] * a, a].map(|v| (v * 255.0 + 0.5) as u32))
+/// Kolor bez przemnożenia przez alfę.
+pub fn bare(c: [f32; 4]) -> [f32; 4] {
+    let one = |v: f32| if c[3] > 0.0 { v / c[3] } else { 0.0 };
+    [one(c[0]), one(c[1]), one(c[2]), c[3]]
+}
+
+/// Odwrotność [`bare`]. Najpierw sprowadza składowe do zakresu od 0 do 1.
+pub fn laden(c: [f32; 4]) -> [f32; 4] {
+    let [r, g, b, a] = c.map(|v| v.clamp(0.0, 1.0));
+    [r * a, g * a, b * a, a]
+}
+
+pub fn matrix<P: Pixel>(m: &[[f32; 5]; 4], px: P) -> P {
+    let c = bare(px.light());
+    P::of(laden(m.map(|r| r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + r[3] * c[3] + r[4])))
 }
 
 /// Sposób łączenia tego, co się maluje, z tym, co już jest.
@@ -245,27 +362,30 @@ impl Mix {
             Mix::Copy => (255, 0),
             Mix::Clear => (0, 0),
         };
-        *dst = join(std::array::from_fn(|i| ((split(src)[i] * fs + split(*dst)[i] * fd + 127) / 255).min(255)));
+        *dst = u32::join(std::array::from_fn(|i| ((src.split()[i] * fs + dst.split()[i] * fd + 127) / 255).min(255)));
     }
 }
 
 /// Kładzie `src` na `dst` w trybie mieszania. Oba kolory są przemnożone przez alfę.
 fn mix(dst: &mut u32, src: u32, mode: Blend) {
-    let (s, d) = (split(src).map(|v| v as f32 / 255.0), split(*dst).map(|v| v as f32 / 255.0));
+    if src >> 24 > 0 {
+        *dst = u32::of(blended(dst.light(), src.light(), mode));
+    }
+}
+
+/// Kolor `s` położony na `d` w trybie mieszania. Wszystkie są przemnożone przez alfę.
+pub fn blended(d: [f32; 4], s: [f32; 4], mode: Blend) -> [f32; 4] {
     let (sa, da) = (s[3], d[3]);
-    if sa == 0.0 {
-        return;
-    }
     if mode == Blend::PlusLighter {
-        *dst = join(std::array::from_fn(|i| ((s[i] + d[i]).min(1.0) * 255.0 + 0.5) as u32));
-        return;
+        return std::array::from_fn(|i| (s[i] + d[i]).min(1.0));
     }
-    let plain = |c: [f32; 4]| if c[3] > 0.0 { [c[0] / c[3], c[1] / c[3], c[2] / c[3]] } else { [0.0; 3] };
-    let (cs, cb) = (plain(s), plain(d));
-    let mixed = combine(mode, cb, cs);
-    let a = sa + da - sa * da;
+    let color = |c: [f32; 4]| {
+        let [r, g, b, _] = bare(c);
+        [r, g, b]
+    };
+    let mixed = combine(mode, color(d), color(s));
     let c = |i: usize| s[i] * (1.0 - da) + d[i] * (1.0 - sa) + sa * da * mixed[i];
-    *dst = join([c(0), c(1), c(2), a].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32));
+    [c(0), c(1), c(2), sa + da - sa * da]
 }
 
 /// Wzory ze specyfikacji Compositing: `b` to tło, `s` to źródło.
@@ -326,9 +446,9 @@ mod tests {
     #[test]
     fn rozmycie_zachowuje_sume_i_srodek() {
         for sigma in [0.8, 1.9, 2.0, 3.0, 7.5] {
-            let mut f = Flat { x: 0, y: 0, w: 101, h: 101, data: vec![0; 101 * 101] };
+            let mut f: Flat = Flat { x: 0, y: 0, w: 101, h: 101, data: vec![0; 101 * 101] };
             (40..61).for_each(|y| f.data[y * 101 + 40..y * 101 + 61].fill(0xFFFF_FFFF));
-            f.blur(sigma, Edge::Clear);
+            f.blur((sigma, sigma), Edge::Clear);
             let alpha = |x: usize, y: usize| (f.data[y * 101 + x] >> 24) as i32;
             let sum: i32 = (0..101 * 101).map(|i| (f.data[i] >> 24) as i32).sum();
             assert!((sum - 21 * 21 * 255).abs() < 21 * 21 * 6, "{sigma}: {sum}");
@@ -338,8 +458,8 @@ mod tests {
 
     #[test]
     fn odbicie_na_krawedzi_nie_zmienia_jednolitego_tla() {
-        let mut f = Flat { x: 0, y: 0, w: 9, h: 5, data: vec![0xFF20_4060; 45] };
-        f.blur(6.0, Edge::Mirror);
+        let mut f: Flat = Flat { x: 0, y: 0, w: 9, h: 5, data: vec![0xFF20_4060; 45] };
+        f.blur((6.0, 6.0), Edge::Mirror);
         assert!(f.data.iter().all(|&p| p == 0xFF20_4060));
     }
 

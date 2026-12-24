@@ -32,7 +32,9 @@ impl Plane {
 
     /// Obraz płaszczyzny `z = 0`.
     pub fn of(s: &Space) -> Plane {
-        Plane { m: [s[0], s[1], s[4], s[5], s[12], s[13]], p: [s[3], s[7], s[15]] }
+        let (m, p) = ([s[0], s[1], s[4], s[5], s[12], s[13]], [s[3], s[7], s[15]]);
+        // Perspektywa na wprost to zwykłe powiększenie, a takie nie rozmywa krawędzi.
+        if p[0] == 0.0 && p[1] == 0.0 && p[2] > 1e-5 { m.map(|v| v / p[2]).into() } else { Plane { m, p } }
     }
 
     /// `self` po `b`: najpierw działa `b`.

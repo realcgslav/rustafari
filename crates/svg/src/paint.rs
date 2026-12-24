@@ -1,9 +1,9 @@
 //! Wypełnienia, obrysy, gradienty, wzory, przycinanie i maski.
 
-use crate::{Builder, Cx, clip_to, fit, is, number, percent_base, view_box};
+use crate::{Builder, Cx, Mode, clip_to, fit, is, number, percent_base, view_box};
 use rf_css::{Color, Paint, Style, style, style::ClipPath};
 use rf_dom::NodeId;
-use rf_render::{Fill, IDENTITY, Matrix, Node, Path, Picture, Ramp, RampKind, Rect, Scene, Spread, Stroke, invert, mul};
+use rf_render::{Fill, IDENTITY, Matrix, Node, Path, Picture, Ramp, RampKind, Rect, Scene, Spread, Stroke, effects, invert, mul};
 use std::{rc::Rc, sync::Arc};
 
 /// Kształt maski: liczy się tylko jego pokrycie.
@@ -11,7 +11,7 @@ pub fn white(path: Path, matrix: Matrix, even_odd: bool) -> Node {
     Node::Path { path, matrix, even_odd, crisp: false, stroke: None, fill: Fill::Color(Color::WHITE) }
 }
 
-fn faded(c: Color, opacity: f32) -> Color {
+pub fn faded(c: Color, opacity: f32) -> Color {
     Color { a: (c.a as f32 * opacity + 0.5) as u8, ..c }
 }
 
@@ -20,9 +20,14 @@ pub fn bounds(nodes: &[Node], back: &Matrix) -> Option<Rect> {
     let one = |n: &Node| match n {
         Node::Path { path, matrix, .. } => path.bounds(&mul(back, matrix)),
         Node::Image { size, matrix, .. } => Path::rect(0.0, 0.0, size.0, size.1, 0.0, 0.0).bounds(&mul(back, matrix)),
-        Node::Group { nodes, .. } => bounds(nodes, back),
+        Node::Group { nodes, .. } | Node::Filter { nodes, .. } => bounds(nodes, back),
     };
     nodes.iter().filter_map(one).reduce(|a, b| Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) })
+}
+
+/// O ile obrys wychodzi poza kształt.
+pub fn half_stroke(style: &Style, cx: &Cx) -> f32 {
+    if style.rare.stroke == style::Fill::None { 0.0 } else { style.rare.stroke_width.resolve(percent_base(cx.size, 2)) / 2.0 }
 }
 
 /// Przejście od jednostek prostokąta (od 0 do 1) do niego samego.
@@ -40,11 +45,11 @@ impl<'a> Builder<'a> {
     /// Maluje ścieżkę: wypełnienie i obrys w kolejności z `paint-order`. `total` to `pathLength`.
     pub(crate) fn paint(&mut self, path: Path, style: &Rc<Style>, cx: &Cx, total: Option<f32>, out: &mut Vec<Node>) {
         let r = &style.rare;
+        if cx.mode == Mode::Measure || cx.mode == Mode::Clip && style.visible {
+            return out.push(white(path, cx.matrix, r.clip_even_odd));
+        }
         if !style.visible {
             return;
-        }
-        if cx.clip {
-            return out.push(white(path, cx.matrix, r.clip_even_odd));
         }
         let base = percent_base(cx.size, 2);
         let width = r.stroke_width.resolve(base);
@@ -198,7 +203,7 @@ impl<'a> Builder<'a> {
         let m = self.chained(&chain, "patternTransform").map_or(IDENTITY, number::transform);
         let style = self.own_style(from);
         let mut nodes = Vec::new();
-        self.children(from, &style, &Cx { matrix, size, clip: false }, &mut nodes);
+        self.children(from, &style, &Cx { matrix, size, mode: Mode::Paint }, &mut nodes);
         Some(Ink::Pattern(Rc::new(Scene { nodes, ..Scene::default() }), tile, m))
     }
 
@@ -222,29 +227,48 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// Nakłada przezroczystość, maskę i przycinanie elementu na jego węzły.
-    pub(crate) fn effects(&mut self, style: &Rc<Style>, cx: &Cx, mut nodes: Vec<Node>, out: &mut Vec<Node>) {
+    /// Nakłada filtry, przycinanie, maskę i przezroczystość elementu na jego węzły. Filtry działają tylko na element `own`.
+    pub(crate) fn effects(&mut self, own: Option<(NodeId, &str)>, style: &Rc<Style>, cx: &Cx, mut nodes: Vec<Node>, out: &mut Vec<Node>) {
         let r = &style.rare;
-        let opacity = if cx.clip { 1.0 } else { style.opacity };
-        if nodes.is_empty() || opacity <= 0.0 {
+        let opacity = if cx.mode == Mode::Paint { style.opacity } else { 1.0 };
+        let filtered = own.filter(|_| cx.mode == Mode::Paint && r.filter.is_some());
+        if cx.mode == Mode::Measure {
+            return out.extend(nodes);
+        }
+        if opacity <= 0.0 || nodes.is_empty() && filtered.is_none() {
             return;
+        }
+        if let Some((n, tag)) = filtered {
+            let area = self.measure(n, tag, style, cx);
+            // Kształt bez rozmiaru się nie rysuje, za to pusta grupa ma filtr jak każdy inny element.
+            if area.is_none() && !matches!(tag, "g" | "a" | "svg" | "switch" | "use") {
+                return;
+            }
+            let effects = effects(&r.filter, style.color, |u, tainted| self.program_for(u, &area.unwrap_or_default(), cx.size, tainted));
+            if !effects.is_empty() {
+                nodes = vec![Node::Filter { nodes, effects, matrix: cx.matrix }];
+            }
         }
         let mask = r.mask_image.iter().flat_map(|l| l.iter()).find_map(|i| if let style::Image::Url(u) = i { u.strip_prefix('#') } else { None });
         // Odwołanie donikąd nic nie zmienia, za to pusty `<clipPath>` ukrywa wszystko.
         let clip = r.clip_path.as_ref().and_then(|c| if let ClipPath::Url(id) = &**c { self.target(id, "clipPath") } else { None });
-        let mask = mask.filter(|_| !cx.clip).and_then(|id| self.target(id, "mask"));
+        let mask = mask.filter(|_| cx.mode == Mode::Paint).and_then(|id| self.target(id, "mask"));
         if clip.is_some() || mask.is_some() {
-            let area = invert(&cx.matrix).and_then(|m| bounds(&nodes, &m)).unwrap_or_default();
+            let area = match own {
+                Some((n, tag)) => self.measure(n, tag, style, cx),
+                None => invert(&cx.matrix).and_then(|m| bounds(&nodes, &m)),
+            }
+            .unwrap_or_default();
             if let Some(c) = clip {
                 let mut shapes = Vec::new();
                 self.guarded(c, |this| this.clip_shapes(c, &area, cx, &mut shapes));
                 nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some((shapes, false)) }];
             }
             if let Some(m) = mask {
-                let luminance = self.own_style(m).rare.mask_luminance.unwrap_or(true);
+                let alpha = self.own_style(m).rare.mask_alpha;
                 let mut content = Vec::new();
                 self.guarded(m, |this| this.mask_content(m, &area, cx, &mut content));
-                nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some((content, luminance)) }];
+                nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some((content, !alpha)) }];
             }
         }
         if opacity < 1.0 {
@@ -264,16 +288,16 @@ impl<'a> Builder<'a> {
         let relative = self.attr(c, "clipPathUnits") == Some("objectBoundingBox");
         let base = if relative { mul(&cx.matrix, &unit(area)) } else { cx.matrix };
         let matrix = self.own_transform(c, "g", &style, cx).map_or(base, |t| mul(&base, &t));
-        let inner = Cx { matrix, size: if relative { (1.0, 1.0) } else { cx.size }, clip: true };
+        let inner = Cx { matrix, size: if relative { (1.0, 1.0) } else { cx.size }, mode: Mode::Clip };
         let mut shapes = Vec::new();
         self.children(c, &style, &inner, &mut shapes);
-        self.effects(&style, &inner, shapes, out);
+        self.effects(None, &style, &inner, shapes, out);
     }
 
-    fn mask_content(&mut self, m: NodeId, area: &Rect, cx: &Cx, out: &mut Vec<Node>) {
+    pub(crate) fn mask_content(&mut self, m: NodeId, area: &Rect, cx: &Cx, out: &mut Vec<Node>) {
         let style = self.own_style(m);
         let relative = self.attr(m, "maskUnits") != Some("userSpaceOnUse");
-        let boxed = Cx { matrix: mul(&cx.matrix, &unit(area)), size: (1.0, 1.0), clip: false };
+        let boxed = Cx { matrix: mul(&cx.matrix, &unit(area)), size: (1.0, 1.0), mode: Mode::Paint };
         let base = if relative { &boxed } else { cx };
         let get = |name, axis, d: f32| self.length(m, name, &style, base, axis).unwrap_or(d * percent_base(base.size, axis));
         let (x, y, w, h) = (get("x", 0, -0.1), get("y", 1, -0.1), get("width", 0, 1.2), get("height", 1, 1.2));
@@ -282,7 +306,7 @@ impl<'a> Builder<'a> {
         self.children(m, &style, inner, &mut nodes);
         // Maska elementu `<mask>` i jego przezroczystość też się liczą.
         let mut shown = Vec::new();
-        self.effects(&style, inner, nodes, &mut shown);
+        self.effects(None, &style, inner, nodes, &mut shown);
         if w > 0.0 && h > 0.0 {
             clip_to(shown, (w, h), mul(&base.matrix, &[1.0, 0.0, 0.0, 1.0, x, y]), true, out);
         }

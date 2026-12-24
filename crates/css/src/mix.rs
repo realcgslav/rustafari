@@ -79,7 +79,7 @@ macro_rules! discrete {
 
 discrete! {
     u8 Rc<str> Box<str> TextAlign TextTransform WhiteSpace WordBreak LineBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
-    Align GridLine Lanes ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Repeat BgBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis UnderlineAt SkipSpaces
+    Align GridLine Lanes ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Repeat BgBox RefBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis UnderlineAt SkipSpaces
     font::Alternate Direction FillMode Stacking Easing Vec<Box<str>>
 }
 
@@ -333,7 +333,12 @@ impl Mix for Filter {
         })
     }
     fn lists(a: &[Filter], b: &[Filter], t: f32, k: &Mixer) -> Option<Vec<Filter>> {
+        let url = |f: &Filter| matches!(f, Filter::Url(_));
+        if a.iter().chain(b).any(url) {
+            return None;
+        }
         let still = |f: &Filter| match f {
+            Filter::Url(_) => f.clone(),
             Filter::Tint(k, _) => Filter::Tint(*k, matches!(k, Tint::Brightness | Tint::Contrast | Tint::Saturate | Tint::Opacity) as u8 as f32),
             Filter::Blur(_) => Filter::Blur(0.0),
             Filter::Shadow(_) => Filter::Shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: Paint::Color(Color::TRANSPARENT), inset: false }),
