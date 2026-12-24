@@ -320,6 +320,12 @@ fn handlers(vm: &mut Vm, a: Args) -> R {
     events::define(vm, a.at(vm, 0).as_obj().unwrap(), &names);
     Ok(Value::UNDEFINED)
 }
+/// `$.nest(object, around)`: events that bubble go from the first to the second.
+fn nest(vm: &mut Vm, a: Args) -> R {
+    let key = world(vm).keys.outside;
+    vm.set_hidden(a.at(vm, 0).as_obj().unwrap(), key, a.at(vm, 1));
+    Ok(Value::UNDEFINED)
+}
 /// `$.brand(klasa, ...)`: metody klas stają się wyliczalne, a obiekty dostają nazwę, jak w interfejsach WebIDL.
 fn brand(vm: &mut Vm, a: Args) -> R {
     for c in a.rest(vm, 0) {
@@ -450,6 +456,31 @@ fn random(vm: &mut Vm, a: Args) -> R {
     let mut b = vec![0; vm.to_int32(v)?.clamp(0, 65536) as usize];
     rf_net::random(&mut b);
     Ok(vm.uint8_array(b).into())
+}
+/// `$.crypt(operation, name, ...)`: `rf_net::crypto`. The answer is bytes, a verdict, or `null` when it can't be done.
+fn crypt(vm: &mut Vm, a: Args) -> R {
+    use rf_net::crypto as c;
+    let (op, name) = (a.at(vm, 0), a.at(vm, 1));
+    let (op, name) = (vm.to_text(op)?, vm.to_text(name)?);
+    let rest = a.rest(vm, 2);
+    let nums: Vec<usize> = rest.iter().filter_map(|v| v.as_num()).map(|n| n as usize).collect();
+    let b: Vec<&[u8]> = rest.iter().filter_map(|v| v.as_obj().and_then(|o| vm.bytes(o))).collect();
+    let out = match (op.as_str(), &b[..], &nums[..]) {
+        ("sha", [d], _) => c::sha(&name, d),
+        ("hmac", [k, d], _) => c::hmac(&name, k, d),
+        ("hkdf", [k, salt, info], [len]) => c::hkdf(&name, k, salt, info, *len),
+        ("pbkdf2", [k, salt], [rounds, len]) => c::pbkdf2(&name, k, salt, *rounds as u32, *len),
+        ("seal", [k, iv, extra, d], _) => c::seal(k, iv, extra, d),
+        ("unseal", [k, iv, extra, d], _) => c::unseal(k, iv, extra, d),
+        ("ecNew", ..) => c::ec_new(&name),
+        ("ecSign", [k, d], _) => c::ec_sign(&name, k, d),
+        ("rsaSign", [k, d], _) => c::rsa_sign(&name, k, d),
+        ("hmacCheck", [k, d, s], _) => return Ok(c::hmac_check(&name, k, d, s).into()),
+        ("ecCheck", [k, d, s], _) => return Ok(c::ec_check(&name, k, d, s).into()),
+        ("rsaCheck", [n, e, d, s], _) => return Ok(c::rsa_check(&name, n, e, d, s).into()),
+        _ => None,
+    };
+    Ok(out.map_or(Value::NULL, |b| vm.uint8_array(b).into()))
 }
 /// `$.files(pole)`: numer, nazwa, typ, rozmiar i czas zmiany każdego wybranego pliku, jeden za drugim.
 fn files(vm: &mut Vm, a: Args) -> R {
@@ -605,9 +636,9 @@ fn live(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const PRIMITIVES: &[Method] = &[
-    ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),

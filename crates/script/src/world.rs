@@ -52,6 +52,8 @@ pub(crate) struct Keys {
     pub nodes: PropKey,
     pub style: PropKey,
     pub parts: PropKey,
+    /// Where an event goes from an object that is not a node.
+    pub outside: PropKey,
     pub iterator: PropKey,
     pub length: PropKey,
     pub handle_event: PropKey,
@@ -191,6 +193,7 @@ impl World {
             nodes: vm.private_key("nodes"),
             style: vm.private_key("style"),
             parts: vm.private_key("parts"),
+            outside: vm.private_key("outside"),
             iterator: vm.well_known("iterator"),
             length: vm.key("length"),
             handle_event: vm.key("handleEvent"),

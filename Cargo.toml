@@ -27,6 +27,8 @@ x11-clipboard = "0.9"
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 # Without the default window frame: the browser draws its own bar, so the frame and its libraries would only take memory.
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+# The same one `rustls` uses; `crypto.subtle` calls it directly.
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 swash = "0.2"

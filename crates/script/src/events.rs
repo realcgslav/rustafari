@@ -587,6 +587,7 @@ pub(crate) const KINDS: &[Iface] = &[
     Iface { name: "PageTransitionEvent", fields: "persisted=false", ..EVENT },
     Iface { name: "BeforeUnloadEvent", ..EVENT },
     Iface { name: "StorageEvent", fields: "key=null oldValue=null newValue=null url='' storageArea=null", ..EVENT },
+    Iface { name: "IDBVersionChangeEvent", fields: "oldVersion=0 newVersion=null", ..EVENT },
     Iface { name: "AnimationEvent", fields: "animationName='' elapsedTime=0 pseudoElement=''", ..EVENT },
     Iface { name: "AnimationPlaybackEvent", fields: "currentTime=null timelineTime=null", ..EVENT },
     Iface { name: "TransitionEvent", fields: "propertyName='' elapsedTime=0 pseudoElement=''", ..EVENT },
@@ -786,8 +787,11 @@ fn retarget(d: &Document, mut n: NodeId, from: NodeId) -> NodeId {
 }
 
 fn route(vm: &mut Vm, target: Value, related: Value, composed: bool, load: bool) -> Vec<Step> {
-    let Some(n) = as_node(vm, target) else { return vec![Step { obj: target, target, related }] };
     let w = world(vm);
+    let Some(n) = as_node(vm, target) else {
+        let around = std::iter::successors(target.as_obj(), |&o| vm.hidden(o, w.keys.outside).as_obj());
+        return around.map(|o| Step { obj: o.into(), target, related }).collect();
+    };
     let from = as_node(vm, related);
     let (nodes, page) = w.doc(|d| {
         let home = d.root(n);

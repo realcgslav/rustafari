@@ -160,8 +160,7 @@ impl Browser {
             _ => {
                 self.loader.client().wipe_cookies();
                 // Sites keep sign-in data in localStorage as well.
-                rf_engine::forget_sites();
-                self.store.save_now();
+                self.store.empty_sites();
                 self.say("Cookies and site data deleted".into());
             }
         }

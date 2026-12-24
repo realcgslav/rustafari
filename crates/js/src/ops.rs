@@ -237,6 +237,10 @@ impl Vm {
     pub fn string(&mut self, s: impl Into<JsStr>) -> Value {
         Value::str(self.heap.str_from(s))
     }
+    /// The UTF-16 units of a string, lone surrogates included.
+    pub fn text_units(&mut self, s: StrId) -> Vec<u16> {
+        self.heap.flat(s).iter().collect()
+    }
     pub fn to_key(&mut self, v: Value) -> JsResult<PropKey> {
         // Arithmetic leaves whole numbers as floating point.
         let v = if v.is_double() { Value::num(v.as_num().unwrap_or(0.0)) } else { v };

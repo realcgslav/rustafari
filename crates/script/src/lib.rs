@@ -21,6 +21,7 @@ mod node;
 mod reflect;
 mod scripts;
 mod serialize;
+mod shelf;
 mod storage;
 mod style;
 mod timers;
@@ -33,7 +34,7 @@ pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Fit, Frame, Host, Metrics, Note, Reply, Shared, Travel, find_frame};
 pub use rf_dom::NodeId;
 pub use scripts::preload;
-pub use storage::{forget_sites, forget_tab};
+pub use shelf::{forget_sites, forget_tab, keep_sites, site_changes, sites_changed, write_site};
 
 use rf_js::{Args, Handle, Throw, Value, Vm};
 use std::{

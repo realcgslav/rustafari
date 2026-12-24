@@ -12,6 +12,7 @@ mod http;
 pub mod record;
 mod site;
 mod trace;
+pub mod crypto;
 mod url;
 
 pub use body::{Body, Part};

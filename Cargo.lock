@@ -1315,6 +1315,7 @@ version = "0.1.0"
 dependencies = [
  "brotli-decompressor",
  "flate2",
+ "ring",
  "rustls",
  "webpki-roots",
 ]
