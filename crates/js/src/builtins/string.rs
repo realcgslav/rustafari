@@ -483,14 +483,14 @@ fn split(vm: &mut Vm, a: Args) -> JsResult {
     }
     let mut at = 0;
     while let Some(i) = v.find(r.view(), at) {
-        out.push(vm.string(JsStr::from_view(v.slice(at, i))));
+        out.push(vm.string(s.slice(at, i)));
         if out.len() == lim {
             return Ok(vm.new_array(out).into());
         }
         at = i + r.len();
         vm.tick()?;
     }
-    out.push(vm.string(JsStr::from_view(v.slice(at, v.len()))));
+    out.push(vm.string(s.slice(at, s.len())));
     Ok(vm.new_array(out).into())
 }
 fn replace(vm: &mut Vm, a: Args, all: bool) -> JsResult {

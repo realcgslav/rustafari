@@ -2132,13 +2132,15 @@ impl Compiler<'_> {
     fn this(&mut self, dst: R) {
         self.pseudo(atoms::this, dst);
     }
-    fn pseudo(&mut self, name: PropKey, dst: R) {
-        // Zwykła funkcja ma własne `this`; parser nie robi z niego zmiennej, gdy
-        // nikt go nie przechwytuje, więc nie wolno wtedy znaleźć zewnętrznego.
+    /// Where `this` or something like it lives. An ordinary function has its own; the parser doesn't make a variable
+    /// of it when nothing captures it, and then the one from outside must not be found.
+    fn pseudo_place(&self, name: PropKey) -> Res {
         let inherits = matches!(self.fs.func.kind, FnKind::Arrow | FnKind::Program);
         let own = inherits || self.fs.scopes.iter().any(|s| s.find(name).is_some());
-        let res = if own { self.lookup(name, false).0 } else { Res::Global };
-        match res {
+        if own { self.lookup(name, false).0 } else { Res::Global }
+    }
+    fn pseudo(&mut self, name: PropKey, dst: R) {
+        match self.pseudo_place(name) {
             Res::Env(depth, slot, _) => self.emit(Op::LoadEnv { dst, depth, slot }),
             _ if name == atoms::this => self.emit(Op::LoadThis { dst }),
             _ if name == atoms::new_target => self.emit(Op::LoadNewTarget { dst }),
@@ -2278,7 +2280,7 @@ impl Compiler<'_> {
                 } else {
                     Op::SuperCall { dst: r, base, argc: args.len as u16 }
                 });
-                match self.lookup(atoms::this, false).0 {
+                match self.pseudo_place(atoms::this) {
                     Res::Env(depth, slot, _) => self.emit(Op::BindThisEnv { src: r, depth, slot }),
                     _ => self.emit(Op::BindThis { src: r }),
                 };

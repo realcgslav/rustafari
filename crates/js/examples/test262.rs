@@ -40,7 +40,6 @@ const SKIP: &[&str] = &[
     "error-stack-accessor",
     "Iterator.prototype.join",
     "regexp-buffer-boundaries",
-    "legacy-regexp",
     "tail-call-optimization",
     "Atomics.waitAsync",
     "IsHTMLDDA",

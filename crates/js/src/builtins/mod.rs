@@ -198,6 +198,7 @@ pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
         result_shape,
         regexp_shape: object_shape,
         regexp_slots: Vec::new(),
+        last_match: Default::default(),
         data: None,
         host: None,
         pinned: true,

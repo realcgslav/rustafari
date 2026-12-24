@@ -126,11 +126,21 @@ pub(crate) struct Realm {
     /// zgadzają, można pominąć wywołania, które mogłaby podmienić strona.
     pub regexp_shape: u32,
     pub regexp_slots: Vec<Value>,
+    pub last_match: LastMatch,
     /// Ten sam gospodarz raz jako dane, a raz jako uczestnik odśmiecania.
     pub data: Option<Rc<dyn std::any::Any>>,
     pub host: Option<Rc<dyn crate::object::Embedder>>,
     /// Czy realm żyje, nawet gdy nikt go nie wskazuje. Realm zamkniętej ramki żyje, póki ktoś trzyma coś z niego.
     pub pinned: bool,
+}
+
+/// What `RegExp.$1` and similar old properties tell about the last successful match.
+#[derive(Default)]
+pub(crate) struct LastMatch {
+    pub text: crate::string::JsStr,
+    pub caps: crate::regexp::Caps,
+    /// `RegExp.input`, which scripts can also set.
+    pub input: crate::string::JsStr,
 }
 
 impl Realm {
@@ -147,6 +157,7 @@ impl Realm {
             result_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
+            last_match: LastMatch::default(),
             data: None,
             host: None,
             pinned: false,

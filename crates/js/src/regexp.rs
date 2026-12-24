@@ -1322,7 +1322,15 @@ impl Program {
             View::W(u) => self.search(u, start, poll),
         }
     }
+    fn may_start<T: Input>(&self, s: T, at: usize) -> bool {
+        self.first.as_ref().is_none_or(|f| at < s.len() && f.has(s.at(at)))
+    }
     fn search<T: Input>(&self, s: T, start: usize, poll: &mut dyn FnMut() -> bool) -> Result<Option<Caps>, Stop> {
+        // Whether the match can only begin in one place.
+        let fixed = self.sticky || self.anchored;
+        if self.anchored && start > 0 || fixed && !self.may_start(s, start) {
+            return Ok(None);
+        }
         let mut m = Matcher {
             p: self,
             s,
@@ -1338,7 +1346,7 @@ impl Program {
             at -= 1;
         }
         loop {
-            if !self.sticky
+            if !fixed
                 && let Some(f) = &self.first
             {
                 // W trybie `u` dopasowanie nie może zacząć się w środku pary zastępczej.
@@ -1350,15 +1358,12 @@ impl Program {
                     return Ok(None);
                 }
             }
-            if self.anchored && at > 0 {
-                return Ok(None);
-            }
             if let Some(end) = m.run(0, at)? {
                 m.caps[0] = at as u32;
                 m.caps[1] = end as u32;
                 return Ok(Some(m.caps));
             }
-            if self.sticky || at >= s.len() {
+            if fixed || at >= s.len() {
                 return Ok(None);
             }
             m.caps.fill(NONE);

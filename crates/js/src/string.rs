@@ -15,7 +15,19 @@ pub enum JsStr {
     Inline { len: u8, buf: [u8; INLINE] },
     Latin1(Rc<[u8]>),
     Wide(Rc<[u16]>),
+    /// A large part of another string, which is not copied.
+    Part(Rc<Part>),
 }
+pub struct Part {
+    /// `Latin1` or `Wide`.
+    whole: JsStr,
+    from: u32,
+    to: u32,
+}
+/// A part keeps the whole alive, so only one that has at least a quarter of it is not copied. Eating a long string
+/// from the front, `s = s.slice(n)`, then takes linear time, and the memory wasted has a limit.
+const PART_WASTE: usize = 4;
+const PART_MIN: usize = 64;
 
 #[derive(Clone, Copy)]
 pub enum View<'a> {
@@ -23,6 +35,11 @@ pub enum View<'a> {
     W(&'a [u16]),
 }
 
+impl Default for JsStr {
+    fn default() -> JsStr {
+        JsStr::empty()
+    }
+}
 impl JsStr {
     pub fn empty() -> JsStr {
         JsStr::Inline { len: 0, buf: [0; INLINE] }
@@ -56,6 +73,7 @@ impl JsStr {
             JsStr::Inline { len, buf } => View::L(&buf[..(*len as usize).min(INLINE)]),
             JsStr::Latin1(b) => View::L(b),
             JsStr::Wide(u) => View::W(u),
+            JsStr::Part(p) => p.view(),
         }
     }
     pub fn len(&self) -> usize {
@@ -72,7 +90,23 @@ impl JsStr {
         if from == 0 && to == self.len() {
             return self.clone();
         }
-        JsStr::from_view(self.view().slice(from, to))
+        let part = self.view().slice(from, to);
+        let (whole, skip) = match self {
+            JsStr::Part(p) => (&p.whole, p.from as usize),
+            s => (s, 0),
+        };
+        let shared = part.len() >= PART_MIN
+            && part.len() * PART_WASTE >= whole.len()
+            // A part of a wide string may have only Latin-1 characters and must be stored as such.
+            && match part {
+                View::L(_) => true,
+                View::W(u) => u.iter().any(|&c| c > 255),
+            };
+        if shared {
+            let (from, to) = ((skip + from) as u32, (skip + to) as u32);
+            return JsStr::Part(Rc::new(Part { whole: whole.clone(), from, to }));
+        }
+        JsStr::from_view(part)
     }
     pub fn to_vec16(&self) -> Vec<u16> {
         self.view().iter().collect()
@@ -83,6 +117,18 @@ impl JsStr {
             JsStr::Inline { .. } => 0,
             JsStr::Latin1(b) => b.len() + 16,
             JsStr::Wide(u) => u.len() * 2 + 16,
+            JsStr::Part(_) => size_of::<Part>() + 16,
+        }
+    }
+}
+
+impl Part {
+    fn view(&self) -> View<'_> {
+        let range = self.from as usize..self.to as usize;
+        match &self.whole {
+            JsStr::Latin1(b) => View::L(&b[range]),
+            JsStr::Wide(u) => View::W(&u[range]),
+            _ => View::L(&[]),
         }
     }
 }
