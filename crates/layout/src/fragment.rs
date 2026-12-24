@@ -148,6 +148,8 @@ pub(crate) struct Cx {
     /// Miejsce zajęte na górze i na dole każdej kolumny, np. przez powtarzane ramki.
     pub top: f32,
     pub bottom: f32,
+    /// Kolumna, w której kończy się pudełko z powtarzaną ramką, i ta ramka. Treść, która wystaje dalej, już jej nie omija.
+    pub ending: Option<(usize, f32, f32)>,
     /// Elementy pływające: dolna krawędź w pasku, a po podziale początek i koniec.
     pub floats: Vec<(f32, At, At)>,
     /// Góra dalszych kolumn zajęta przez elementy pływające, obok których pudełko się nie mieści.
@@ -163,6 +165,14 @@ pub(crate) struct Cx {
 impl Cx {
     pub fn of(flow: usize) -> Cx {
         Cx { flow, ..Cx::default() }
+    }
+
+    /// Miejsce zajęte na górze i na dole kolumny.
+    fn edges(&self, port: usize) -> (f32, f32) {
+        match self.ending {
+            Some((last, t, b)) if port >= last => (if port > last { self.top - t } else { self.top }, self.bottom - b),
+            _ => (self.top, self.bottom),
+        }
     }
 }
 
@@ -455,17 +465,17 @@ impl Layout<'_> {
     }
 
     pub(crate) fn room_in(&self, cx: &Cx, at: At) -> f32 {
-        if cx.last == Some(at.port) { f32::INFINITY } else { self.flows.list[cx.flow].ports[at.port].h - cx.bottom - at.y }
+        if cx.last == Some(at.port) { f32::INFINITY } else { self.flows.list[cx.flow].ports[at.port].h - cx.edges(at.port).1 - at.y }
     }
 
     fn at_top(&self, at: At) -> bool {
-        at.y <= self.flows.cx.top + EPS
+        at.y <= self.flows.cx.edges(at.port).0 + EPS
     }
 
     /// Skąd zaczyna się treść w kolumnie.
     fn top_of(&self, port: usize) -> f32 {
         let cx = &self.flows.cx;
-        cx.blocked.iter().filter(|b| b.port == port).map(|b| b.y).fold(cx.top, f32::max)
+        cx.blocked.iter().filter(|b| b.port == port).map(|b| b.y).fold(cx.edges(port).0, f32::max)
     }
 
     /// Czy na niższej kolumnie nic nie zyskamy: ta zaczyna się dopiero tutaj i żadna dalsza nie będzie wyższa.
@@ -504,7 +514,12 @@ impl Layout<'_> {
     }
 
     /// Miejsce o `d` pikseli dalej, z pominięciem przerw między kolumnami.
-    pub(crate) fn advance(&mut self, mut at: At, mut d: f32) -> Res<At> {
+    pub(crate) fn advance(&mut self, at: At, d: f32) -> Res<At> {
+        self.stretch(at, d, 0.0)
+    }
+
+    /// Jak `advance`, ale każda następna kolumna zużywa jeszcze `per` pikseli.
+    fn stretch(&mut self, mut at: At, mut d: f32, per: f32) -> Res<At> {
         while d > self.room(at) + EPS {
             // Kolumna bez miejsca, np. pod za wysoką ramką, nie zatrzymuje ruchu na zawsze.
             let room = self.room(at).max(0.0);
@@ -512,7 +527,7 @@ impl Layout<'_> {
                 break;
             }
             self.short(at.port, d - room);
-            d -= room;
+            d = (d - room - per).max(0.0);
             at = self.next_port(at)?;
         }
         Ok(At { y: at.y + d, ..at })
@@ -633,6 +648,12 @@ impl Layout<'_> {
         let start = if clone { At { y: at.y + before, ..at } } else { self.advance(at, before)? };
         self.flows.cx.top += edge.0;
         self.flows.cx.bottom += edge.1;
+        let mut ending = None;
+        if clone && matches!(&style.height, Size::Len(l) if !l.has_percent()) && !matches!(kind, Kind::Cell { .. } | Kind::Row) {
+            let end = self.stretch(start, h - before - after, if style.border_box { before + after } else { 0.0 })?;
+            self.flows.cx.ending = self.flows.cx.ending.or(Some((end.port, before, after)));
+            ending = Some(end);
+        }
         let clips = style.overflow_y != Overflow::Visible || style.rare.contain & contain::PAINT != 0;
         let (outer_last, jobs, seen) = (self.flows.cx.last, self.flows.jobs.len(), self.flow().ports.len());
         if clips && matches!(style.height, Size::Len(_)) && !matches!(kind, Kind::Cell { .. } | Kind::Row) {
@@ -653,7 +674,9 @@ impl Layout<'_> {
             _ => style.aspect_ratio.is_some(),
         };
         let fixed = !cell && (trailing < -EPS || given && !(self.tree.boxes[id].item && style.flex_basis != Size::Auto));
-        let mut end = if fixed {
+        let mut end = if let Some(end) = ending {
+            end
+        } else if fixed {
             self.advance(start, content)?
         } else {
             let margin = trailing.min(done.margin).max(0.0);
