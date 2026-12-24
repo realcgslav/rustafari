@@ -186,14 +186,25 @@ mod tests {
         few("<div style='overflow: hidden; border-radius: 9px; width: 60px'><i style='animation-name: turn; width: 90px'>a</i></div>");
         few("<i style='animation-name: turn'>a</i><div style='backdrop-filter: blur(3px); position: fixed; left: 0; top: 60px; width: 90px; height: 30px'></div>");
         few("<div style='perspective: 200px'><i style='animation-name: turn; rotate: x 40deg'>a</i></div>");
+        // Columns and depth elsewhere on the page don't matter, inside them the list has to be built again.
+        let columns = "<div style='columns: 2; height: 30px'>some text <i style='WHAT'>a</i> and more text</div>";
+        let space = "<div style='perspective: 200px'><div style='transform-style: preserve-3d; rotate: y 30deg'><i style='WHAT'>a</i><b><i style='WHAT'>b</i></b></div></div>";
+        for far in [columns, space] {
+            let name = format!("{far}<i style='animation-name: turn'>a</i>").replace("WHAT", "animation: none");
+            assert!(few(&name) > 10, "{name}");
+            for motion in ["turn", "fade", "away"] {
+                few(&far.replace("WHAT", &format!("animation-name: {motion}")));
+                few(&far.replace("WHAT", &format!("animation-name: {motion}; backface-visibility: hidden")));
+            }
+        }
     }
 
     #[test]
     fn sam_obrot_nie_buduje_listy_od_nowa() {
         let fonts = Fonts::system();
         for (name, light) in [("transform: rotate(1turn)", true), ("opacity: 0", true), ("filter: blur(9px)", true), ("color: red", true), ("background: red", false), ("box-shadow: 0 0 9px red", false), ("width: 9px", false)] {
-            let mut p = page(&format!("<style>@keyframes a {{ to {{ {name} }} }} div {{ animation: a 1s infinite }}</style><div>a</div>"));
-            // Czas animacji płynie od pierwszej klatki po jej ułożeniu.
+            let mut p = page(&format!("<style>@keyframes a {{ to {{ {name} }} }} div {{ animation: a 1s infinite }}</style><div>a</div><p style='columns: 2'>b c</p><p style='rotate: x 9deg'>d</p>"));
+            // The time of an animation runs from the first frame after its layout.
             p.update(SIZE, &fonts, None);
             p.frame();
             p.update(SIZE, &fonts, None);
