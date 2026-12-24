@@ -231,6 +231,11 @@ fn valid(name: &str, value: &str) -> bool {
     known(name) && !value.trim().is_empty() && (rf_css::style::parts(name).is_empty() || sheet::accepts(name, value))
 }
 
+/// Wartość po uporządkowaniu albo `None`, gdy jest błędna.
+pub(crate) fn check(name: &str, value: &str) -> Option<String> {
+    valid(name, value).then(|| tidy(name, value))
+}
+
 fn parse(src: &str) -> Vec<Decl> {
     let mut out = Vec::new();
     for d in sheet::declarations(src, 0) {
@@ -299,7 +304,7 @@ struct Block {
 pub(crate) struct Decls;
 
 /// Nazwa właściwości CSS z nazwy w JS, np. `backgroundColor` albo `webkitTransform`.
-fn css_name(s: &str) -> Option<String> {
+pub(crate) fn css_name(s: &str) -> Option<String> {
     if s == "cssFloat" {
         return Some("float".into());
     }
@@ -456,7 +461,7 @@ impl HostClass for Decls {
     }
 }
 
-fn camel(name: &str) -> String {
+pub(crate) fn camel(name: &str) -> String {
     let mut out = String::new();
     let mut up = false;
     for c in name.trim_start_matches('-').chars() {

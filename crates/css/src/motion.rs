@@ -35,12 +35,14 @@ pub struct Clock {
     pub start: Option<f64>,
     pub hold: Option<f64>,
     pub rate: f64,
+    /// Tempo, które zacznie obowiązywać razem z końcem oczekiwania.
+    pub next: Option<f64>,
     pub wait: Wait,
 }
 
 impl Clock {
     fn new(paused: bool) -> Clock {
-        Clock { start: None, hold: Some(0.0), rate: 1.0, wait: if paused { Wait::Pause } else { Wait::Play } }
+        Clock { start: None, hold: Some(0.0), rate: 1.0, next: None, wait: if paused { Wait::Pause } else { Wait::Play } }
     }
 
     pub fn time(&self, now: f64) -> Option<f64> {
@@ -49,16 +51,17 @@ impl Clock {
 
     /// Kończy oczekiwanie na klatkę.
     fn settle(&mut self, now: f64) {
-        match (std::mem::replace(&mut self.wait, Wait::No), self.hold) {
-            (Wait::Play, Some(h)) => {
-                self.start = Some(if self.rate == 0.0 { now } else { now - h / self.rate });
-                if self.rate != 0.0 {
-                    self.hold = None;
-                }
-            }
-            (Wait::Pause, _) => (self.hold, self.start) = (self.time(now), None),
-            _ => {}
+        let time = self.time(now).unwrap_or(0.0);
+        let wait = std::mem::replace(&mut self.wait, Wait::No);
+        if wait == Wait::No {
+            return;
         }
+        self.rate = self.next.take().unwrap_or(self.rate);
+        (self.start, self.hold) = match wait {
+            Wait::Pause => (None, Some(time)),
+            _ if self.rate == 0.0 => (Some(now), Some(time)),
+            _ => (Some(now - time / self.rate), None),
+        };
     }
 
     fn runs(&self) -> bool {
@@ -104,15 +107,26 @@ struct Track {
     names: Vec<(Rc<str>, Vec<usize>)>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Taken {
+    pub clock: bool,
+    pub timing: bool,
+    pub keys: bool,
+}
+
 pub struct Effect {
     pub id: u32,
+    /// Przeliczenie stylów, w którym powstał.
+    batch: u32,
     pub kind: Kind,
     pub clock: Clock,
     pub timing: Timing,
     pub keys: Rc<[Key]>,
     pub stacking: Stacking,
-    /// Czy zegar przejął skrypt, więc `animation-play-state` już na niego nie działa.
-    pub taken: bool,
+    /// Co przejął skrypt: zegar, ustawienia czasu i klatki. Właściwości `animation-*` już na to nie działają.
+    pub taken: Taken,
+    /// Czy skrypt trzyma obiekt tej animacji, więc trzeba mu powiedzieć, jak się skończyła.
+    pub held: bool,
     track: Option<Track>,
     /// Faza i powtórzenie, o których strona już wie.
     told: (Phase, f64),
@@ -122,7 +136,7 @@ pub struct Effect {
 
 impl Effect {
     fn new(id: u32, kind: Kind, timing: Timing, keys: Rc<[Key]>, paused: bool) -> Effect {
-        Effect { id, kind, clock: Clock::new(paused), timing, keys, stacking: Stacking::Replace, taken: false, track: None, told: (Phase::Idle, 0.0), drawn: None }
+        Effect { id, batch: 0, kind, clock: Clock::new(paused), timing, keys, stacking: Stacking::Replace, taken: Taken::default(), held: false, track: None, told: (Phase::Idle, 0.0), drawn: None }
     }
 
     pub fn moment(&self, now: f64) -> Moment {
@@ -151,11 +165,19 @@ impl Effect {
         let (t, rate) = (self.clock.time(now)?, self.clock.rate);
         let at = |time: f64| start + time / rate;
         match self.moment(now).phase {
+            Phase::After if rate > 0.0 && matches!(self.kind, Kind::Script) && t < self.timing.end() => Some(at(self.timing.end())),
             _ if rate <= 0.0 => (rate < 0.0 && t > 0.0).then_some(now),
             Phase::Before => Some(at(self.timing.delay)),
             Phase::Active => Some(self.step(t).map_or(now, |t| at(t).max(now))),
             _ => None,
         }
+    }
+
+    /// Kiedy skończy się ruch, którego nie widać. Skrypt może czekać na jego koniec.
+    fn over(&self, now: f64) -> Option<f64> {
+        let (Some(start), None) = (self.clock.start, self.clock.hold) else { return None };
+        let end = if self.clock.rate > 0.0 { self.timing.end() } else { 0.0 };
+        Some(start + end / self.clock.rate).filter(|t| t.is_finite() && *t > now)
     }
 
     /// Czas najbliższego skoku, gdy cały ruch składa się ze schodków. Migający kursor budzi wtedy procesor dwa razy na sekundę, a nie sześćdziesiąt.
@@ -270,6 +292,10 @@ pub struct Motion {
     pass: u32,
     /// Elementy, którym skrypt zmienił ruch.
     touched: Vec<NodeId>,
+    /// Zegary skończonych przejść, o które skrypt może jeszcze zapytać.
+    ended: Vec<(u32, Clock)>,
+    /// Rośnie po każdej zmianie ze skryptu.
+    pub version: u64,
 }
 
 /// Sekundy ze stylu w milisekundach, bez szumu z zaokrągleń `f32`.
@@ -302,6 +328,15 @@ impl Motion {
             self.before.insert(n, style.clone());
         } else {
             self.before.entry(n).or_insert_with(|| style.clone());
+        }
+    }
+
+    /// Między klatkami czas strony stoi, ale gdy nic się nie rusza, klatek nie ma i zadanie musi zastać czas bieżący.
+    pub fn catch_up(&mut self, clock: f64) {
+        const FRAME: f64 = 1000.0 / 60.0;
+        let frames = ((clock - self.now) / FRAME).floor();
+        if frames >= 1.0 && self.next().is_none_or(|t| t > clock) {
+            self.now += frames * FRAME;
         }
     }
 
@@ -548,6 +583,7 @@ impl Motion {
             let kind = Kind::Transition { name, from, to: base.clone(), origin, part };
             let mut f = Effect::new(self.fresh_id(), kind, timing, Rc::new([]), false);
             f.told.0 = Phase::Before;
+            f.batch = self.pass;
             self.tell("transitionrun", place, &f, (0.0 - delay).clamp(0.0, duration), now);
             let at = run.effects.partition_point(|f| matches!(f.kind, Kind::Transition { .. }));
             run.effects.insert(at, f);
@@ -586,23 +622,25 @@ impl Motion {
                     Some(i) => old.remove(i),
                     None => Effect::new(self.fresh_id(), Kind::Css { name: name.clone(), body: "".into(), at }, timing.clone(), Rc::new([]), paused),
                 };
-                let stopped = f.clock.hold.is_some() && f.clock.wait == Wait::No || f.clock.wait == Wait::Pause;
+                let stopped = f.clock.hold.is_some() && f.clock.start.is_none() && f.clock.wait == Wait::No || f.clock.wait == Wait::Pause;
                 if &*line != "auto" {
                     // Oś czasu z przewijania stoi: strona jest na początku, a widoczny element już się pokazał.
-                    f.clock = Clock { start: None, hold: Some(if line.starts_with("scroll(") { timing.delay } else { f64::MAX }), rate: 1.0, wait: Wait::No };
-                } else if !f.taken && found.is_some() && paused != stopped {
+                    f.clock = Clock { start: None, hold: Some(if line.starts_with("scroll(") { timing.delay } else { f64::MAX }), rate: 1.0, next: None, wait: Wait::No };
+                } else if !f.taken.clock && found.is_some() && paused != stopped {
                     f.clock.hold = f.clock.time(now);
                     f.clock.wait = if paused { Wait::Pause } else { Wait::Play };
                 }
                 let stacking = nth(&m.animation_stacking, at, Stacking::Replace);
                 let known = matches!(&f.kind, Kind::Css { body: b, .. } if *b == body);
-                if !known || f.stacking != stacking || nth_easing(&f) != Some(&easing) {
+                if !f.taken.keys && (!known || f.stacking != stacking || nth_easing(&f) != Some(&easing)) {
                     (f.keys, f.track) = (keys(&body, &easing), None);
                     *fresh |= found.is_some();
                 }
-                f.stacking = stacking;
+                if !f.taken.keys {
+                    f.stacking = stacking;
+                }
                 f.kind = Kind::Css { name, body, at };
-                if !f.taken {
+                if !f.taken.timing {
                     f.timing = timing;
                 }
                 new.push(f);
@@ -630,7 +668,11 @@ impl Motion {
                 moved |= f.drawn != m.progress;
                 moved |= matches!(f.kind, Kind::Transition { .. }) && m.phase == Phase::After;
             }
-            run.effects.retain(|f| !(matches!(f.kind, Kind::Transition { .. }) && f.moment(now).phase == Phase::After));
+            for f in run.effects.extract_if(.., |f| matches!(f.kind, Kind::Transition { .. }) && f.moment(now).phase == Phase::After) {
+                if f.held {
+                    self.ended.push((f.id, f.clock));
+                }
+            }
             if moved && let Some(base) = &e.base {
                 let cascade = run.effects.iter().any(|f| f.texts());
                 let old = run.shown.clone();
@@ -656,7 +698,9 @@ impl Motion {
 
     /// Kiedy obraz strony najwcześniej zmieni się od samego upływu czasu.
     pub fn next(&self) -> Option<f64> {
-        self.effects().filter_map(|(_, f)| f.next(self.now)).min_by(f64::total_cmp)
+        let all = self.entries.values().filter_map(|e| Some((e.base.is_some(), e.run.as_ref()?)));
+        let one = |(seen, f): (bool, &Effect)| if seen || f.clock.wait != Wait::No { f.next(self.now) } else { f.over(self.now) };
+        all.flat_map(|(seen, r)| r.effects.iter().map(move |f| (seen, f))).filter_map(one).min_by(f64::total_cmp)
     }
 
     /// Kiedy skończy się ostatni ruch, który ma koniec i potrwa najwyżej `within` milisekund.
@@ -673,25 +717,30 @@ impl Motion {
         self.effects().find(|e| e.1.id == id).map(|(p, f)| (*p, f))
     }
 
-    /// Zmienia efekt i zaznacza jego element do przeliczenia.
-    pub fn change(&mut self, id: u32, f: impl FnOnce(&mut Effect)) -> bool {
+    /// Zmienia efekt. Element trzeba przeliczyć tylko wtedy, gdy zmieniło się to, co widać.
+    pub fn change(&mut self, id: u32, keys: bool, f: impl FnOnce(&mut Effect)) {
+        let now = self.now;
         for (p, e) in &mut self.entries {
             let Some(run) = &mut e.run else { continue };
-            if let Some(found) = run.effects.iter_mut().find(|f| f.id == id) {
-                f(found);
+            let Some(found) = run.effects.iter_mut().find(|f| f.id == id) else { continue };
+            f(found);
+            if keys {
                 found.track = None;
+            }
+            self.version += 1;
+            if keys || found.moment(now).progress != found.drawn {
                 run.at = None;
                 self.touched.push(p.0);
-                return true;
             }
+            return;
         }
-        false
     }
 
     /// Dodaje animację ze skryptu.
     pub fn put(&mut self, id: u32, place: Place, clock: Clock, timing: Timing, keys: Rc<[Key]>, stacking: Stacking) {
         self.drop_effect(id);
-        let effect = Effect { clock, stacking, ..Effect::new(id, Kind::Script, timing, keys, false) };
+        self.version += 1;
+        let effect = Effect { clock, stacking, held: true, ..Effect::new(id, Kind::Script, timing, keys, false) };
         let pass = self.pass;
         let e = self.entries.entry(place).or_insert_with(|| Entry { seen: pass, ..Entry::default() });
         let run = e.run.get_or_insert_with(|| {
@@ -711,29 +760,107 @@ impl Motion {
         let i = run.effects.iter().position(|f| f.id == id).unwrap();
         let f = run.effects.remove(i);
         run.at = None;
-        self.cancel(place, &f, self.now);
+        self.version += 1;
+        let now = self.now;
+        self.cancel(place, &f, now);
+        // Nazwa zostaje w stylu, więc bez śladu po tej animacji ruszyłaby ona od nowa.
+        if matches!(f.kind, Kind::Css { .. }) {
+            let clock = Clock { start: None, hold: None, rate: f.clock.rate, next: None, wait: Wait::No };
+            let still = Effect { clock, told: (Phase::Idle, 0.0), taken: Taken { clock: true, ..f.taken }, ..f };
+            self.entries.get_mut(&place).unwrap().run.as_mut().unwrap().effects.insert(i, still);
+        }
         self.touched.push(place.0);
+    }
+
+    /// Zegar przejścia, które się skończyło. Podaje go tylko raz.
+    pub fn ended(&mut self, id: u32) -> Option<Clock> {
+        let i = self.ended.iter().position(|e| e.0 == id)?;
+        Some(self.ended.swap_remove(i).1)
+    }
+
+    /// Czy na stronie nie ma żadnego ruchu.
+    pub fn is_still(&self) -> bool {
+        self.entries.values().all(|e| e.run.is_none())
+    }
+
+    pub fn is_touched(&self) -> bool {
+        !self.touched.is_empty()
+    }
+
+    /// Czy efekt wpływa teraz na element albo dopiero będzie.
+    fn relevant(&self, f: &Effect) -> bool {
+        let m = f.moment(self.now);
+        let ahead = if f.clock.rate < 0.0 { m.phase == Phase::After } else { m.phase == Phase::Before };
+        m.progress.is_some() || ahead && f.clock.rate != 0.0 || m.phase == Phase::Active || f.clock.wait != Wait::No
     }
 
     pub fn take_touched(&mut self) -> Vec<NodeId> {
         std::mem::take(&mut self.touched)
     }
 
-    /// Efekty elementów, na które zgodzi się `pick`, w kolejności nakładania w obrębie elementu.
-    pub fn list(&self, pick: impl Fn(&Place) -> bool) -> Vec<(Place, u32)> {
-        self.effects().filter(|e| pick(e.0)).map(|(p, f)| (*p, f.id)).collect()
+    /// Trwające i oczekujące efekty elementów, na które zgodzi się `pick`, od spodniego do wierzchniego.
+    /// `order` podaje kolejność elementów na stronie.
+    pub fn list(&self, pick: impl Fn(&Place) -> bool, order: impl Fn(NodeId) -> usize) -> Vec<(Place, u32)> {
+        let mut out: Vec<_> = self.effects().filter(|(p, f)| pick(p) && self.relevant(f)).collect();
+        out.sort_by_cached_key(|(p, f)| {
+            let (rank, at) = f.rank();
+            let (started, name): (u32, &str) = if let Kind::Transition { name, .. } = &f.kind { (f.batch, name) } else { (0, "") };
+            // Animacje ze skryptów układa tylko kolejność utworzenia.
+            let place = if rank == 2 { (0, 0) } else { (order(p.0), p.1.map_or(0, |p| 1 + (p != Pseudo::Marker) as usize + (p == Pseudo::After) as usize)) };
+            (rank, started, place, name.to_owned(), at)
+        });
+        out.into_iter().map(|(p, f)| (*p, f.id)).collect()
     }
 
-    /// Wartości klatek kluczowych elementu: dla każdej klatki nazwy i teksty.
-    pub fn values(&self, id: u32) -> Vec<Vec<(Rc<str>, String)>> {
-        let Some((_, f)) = self.effect(id) else { return Vec::new() };
-        let get = |s: &Style, n: &str| s.css(n).unwrap_or_default();
-        match (&f.kind, &f.track) {
-            (Kind::Transition { name, from, to, .. }, _) => vec![vec![(name.clone(), get(from, name))], vec![(name.clone(), get(to, name))]],
-            (_, Some(t)) => t.frames.iter().enumerate().map(|(i, f)| t.names.iter().filter(|n| n.1.contains(&i)).map(|n| (n.0.clone(), get(&f.style, &n.0))).collect()).collect(),
-            _ => Vec::new(),
+    /// Klatki kluczowe z wartościami obliczonymi.
+    pub fn frames(&self, id: u32) -> Vec<Shown> {
+        let Some((place, f)) = self.effect(id) else { return Vec::new() };
+        let get = |s: &Style, n: &Rc<str>| if n.starts_with("--") { s.var(n).map(|v| v.to_string()) } else { s.css(n) }.unwrap_or_default();
+        let base = self.entries.get(&place).and_then(|e| e.base.clone()).unwrap_or_default();
+        let Some(t) = &f.track else {
+            let Kind::Transition { name, from, to, .. } = &f.kind else { return Vec::new() };
+            let one = |offset: f64, s: &Style| Shown { offset, easing: "linear".into(), stacking: None, values: vec![(name.clone(), get(s, name))] };
+            return vec![one(0.0, from), one(1.0, to)];
+        };
+        let easing = nth_easing(f).map(Easing::css).unwrap_or_default();
+        let mut out: Vec<Shown> = Vec::new();
+        for (i, k) in t.frames.iter().enumerate() {
+            let own = (k.easing.css(), f.keys[i].stacking);
+            let values = t.names.iter().filter(|n| n.1.contains(&i)).map(|n| (n.0.clone(), get(&k.style, &n.0)));
+            match out.iter_mut().find(|o| o.offset == k.offset && (&o.easing, o.stacking) == (&own.0, own.1)) {
+                Some(o) => {
+                    for (n, v) in values {
+                        o.values.retain(|o| o.0 != n);
+                        o.values.push((n, v));
+                    }
+                }
+                None => out.push(Shown { offset: k.offset, easing: own.0, stacking: own.1, values: values.collect() }),
+            }
         }
+        // Właściwość bez klatki na początku albo na końcu przechodzi od wartości elementu.
+        for offset in [0.0, 1.0] {
+            let bare: Vec<_> = t.names.iter().filter(|n| !n.1.iter().any(|&i| t.frames[i].offset == offset)).map(|n| (n.0.clone(), get(&base, &n.0))).collect();
+            if bare.is_empty() {
+                continue;
+            }
+            match out.iter_mut().find(|o| o.offset == offset && o.easing == easing && o.stacking.is_none()) {
+                Some(o) => o.values.extend(bare),
+                None => {
+                    let at = if offset == 0.0 { 0 } else { out.len() };
+                    out.insert(at, Shown { offset, easing: easing.clone(), stacking: None, values: bare });
+                }
+            }
+        }
+        out
     }
+}
+
+/// Klatka kluczowa dla skryptów.
+pub struct Shown {
+    pub offset: f64,
+    pub easing: String,
+    pub stacking: Option<Stacking>,
+    pub values: Vec<(Rc<str>, String)>,
 }
 
 impl Effect {

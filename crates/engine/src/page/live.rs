@@ -56,8 +56,8 @@ pub(super) struct Live {
     boxes: Option<HashMap<NodeId, Id>>,
     /// Rodzice zmienionych węzłów, których zmianę może widzieć `:has()`, i przodkowie tych rodziców z chwili zmiany.
     near: HashSet<NodeId>,
-    /// Style policzone bez układu i wersja drzewa, dla której są ważne.
-    asked: (u64, HashMap<NodeId, Rc<Style>>),
+    /// Style policzone bez układu oraz wersje drzewa i ruchu, dla których są ważne.
+    asked: ((u64, u64), HashMap<NodeId, Rc<Style>>),
     moved: bool,
     /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
     gesture: Option<Instant>,
@@ -142,6 +142,7 @@ impl Page {
     pub(crate) fn script<T>(&mut self, f: impl FnOnce(&mut Runtime, &mut Page) -> T) -> Option<T> {
         let l = self.live.as_mut()?;
         let mut run = l.run.take()?;
+        self.motion.borrow_mut().catch_up(run.clock());
         if std::mem::take(&mut l.moved) {
             run.moved();
         }
@@ -226,7 +227,7 @@ impl Page {
         let told = self.live.as_ref().is_some_and(|l| !l.notes.is_empty());
         let now = self.motion.borrow().now;
         self.script(|r, p| {
-            if told || r.wants_frame() {
+            if told || r.wants_frame() || r.follows() {
                 r.frame(p, now);
             }
         });
@@ -511,9 +512,10 @@ impl Page {
         self.boxes();
         let l = self.live.as_mut()?;
         let cascade = self.cascade.as_mut().filter(|_| !l.sheets)?;
-        if l.asked.0 != self.doc.version {
+        let version = (self.doc.version, self.motion.borrow().version);
+        if l.asked.0 != version {
             // Style z poprzedniego pytania są tymi, od których zaczną się przejścia.
-            let old = std::mem::replace(&mut l.asked, (self.doc.version, HashMap::new()));
+            let old = std::mem::replace(&mut l.asked, (version, HashMap::new()));
             let mut m = self.motion.borrow_mut();
             old.1.iter().for_each(|(n, s)| m.remember(*n, s, true));
         }
@@ -835,6 +837,13 @@ impl Host for Stage {
             }
         }
         style.css(name)
+    }
+
+    fn motion(&self) -> rf_css::motion::Handle {
+        self.0.motion.clone()
+    }
+    fn flush(&mut self) {
+        self.0.fresh();
     }
 
     fn has_box(&mut self, n: NodeId) -> bool {

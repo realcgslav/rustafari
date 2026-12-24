@@ -16,11 +16,12 @@ struct Page {
     travels: Vec<Travel>,
     changes: Vec<String>,
     cookies: Vec<String>,
+    motion: rf_css::motion::Handle,
 }
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![] }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default() }
     }
 }
 
@@ -82,6 +83,10 @@ impl Host for Stub {
     fn has_box(&mut self, _: NodeId) -> bool {
         true
     }
+    fn motion(&self) -> rf_css::motion::Handle {
+        self.0.motion.clone()
+    }
+    fn flush(&mut self) {}
     fn image(&self, _: NodeId) -> Option<(f32, f32)> {
         None
     }

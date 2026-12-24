@@ -967,14 +967,6 @@ fn refused(vm: &mut Vm, _: Args) -> R {
     vm.reject_promise(p, e.value());
     Ok(p.into())
 }
-fn animate(vm: &mut Vm, a: Args) -> R {
-    let f = chunks::export(vm, "animate")?;
-    let args = [a.this, a.at(vm, 0), a.at(vm, 1)];
-    vm.call(f, Value::UNDEFINED, &args)
-}
-fn animations(vm: &mut Vm, _: Args) -> R {
-    Ok(vm.array(vec![]).into())
-}
 fn get_html(vm: &mut Vm, a: Args) -> R {
     inner_html(vm, a)
 }
@@ -990,5 +982,5 @@ pub(crate) const METHODS: &[Method] = &[
     ("setAttributeNodeNS", 1, set_attribute_node), ("removeAttributeNode", 1, remove_attribute_node), ("attachShadow", 1, attach_shadow), ("closest", 1, closest), ("matches", 1, matches),
     ("webkitMatchesSelector", 1, matches), ("getElementsByTagName", 1, by_tag), ("getElementsByTagNameNS", 2, by_tag_ns), ("getElementsByClassName", 1, by_class), ("insertAdjacentElement", 2, adjacent_element),
     ("insertAdjacentText", 2, adjacent_text), ("insertAdjacentHTML", 2, adjacent_html), ("setHTMLUnsafe", 1, set_html), ("getHTML", 0, get_html), ("setPointerCapture", 1, nothing),
-    ("releasePointerCapture", 1, nothing), ("hasPointerCapture", 1, no), ("requestPointerLock", 0, nothing), ("requestFullscreen", 0, refused), ("animate", 1, animate), ("getAnimations", 0, animations),
+    ("releasePointerCapture", 1, nothing), ("hasPointerCapture", 1, no), ("requestPointerLock", 0, nothing), ("requestFullscreen", 0, refused), ("animate", 1, crate::motion::animate), ("getAnimations", 0, crate::motion::get_all),
 ];

@@ -511,7 +511,7 @@ impl Page {
 
     /// Czy przed malowaniem trzeba coś przeliczyć.
     pub fn outdated(&self) -> bool {
-        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets)
+        self.dirty || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
     }
 
     /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
@@ -523,6 +523,7 @@ impl Page {
             }
             (self.size, self.cascade, self.dirty) = (viewport, None, true);
         }
+        self.restyle.extend(self.motion.borrow_mut().take_touched().into_iter().filter(|&n| n != NodeId::ROOT));
         self.prepare();
         let marks = self.reveal.is_some() || self.outdated();
         if self.outdated() {

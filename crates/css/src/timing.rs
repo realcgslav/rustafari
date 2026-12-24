@@ -20,6 +20,12 @@ pub enum Easing {
 }
 
 impl Easing {
+    /// Funkcja zapisana samodzielnie, np. przez skrypt.
+    pub fn read(s: &str) -> Option<Easing> {
+        let mut c = Cur::new(s, crate::sheet::UNITS);
+        Easing::parse(&mut c).filter(|_| c.done())
+    }
+
     pub const EASE: Easing = Easing::Cubic([0.25, 0.1, 0.25, 1.0]);
     const NAMED: [(&'static str, Easing); 7] = [
         ("linear", Easing::Linear),

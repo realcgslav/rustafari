@@ -104,6 +104,10 @@ pub trait Host {
     /// Wartość obliczona. `pseudo` to np. `::before`.
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;
     fn has_box(&mut self, n: NodeId) -> bool;
+    /// Przejścia i animacje strony.
+    fn motion(&self) -> rf_css::motion::Handle;
+    /// Przelicza style i układ, jeśli coś się zmieniło.
+    fn flush(&mut self);
     /// Stan obrazu `<img>`: `None`, gdy jeszcze nie przyszedł, a zerowy rozmiar, gdy się nie udał.
     fn image(&self, n: NodeId) -> Option<(f32, f32)>;
     /// Zmienia treść arkusza należącego do elementu. Używa tego CSSOM.

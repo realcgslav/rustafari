@@ -132,6 +132,8 @@ pub struct World {
     /// Czy jest co obserwować i czy od ostatniego razu układ się zmienił.
     pub(crate) watching: Cell<bool>,
     pub(crate) look: Cell<bool>,
+    /// Zdarzenia Web Animations czekają na klatkę.
+    pub(crate) moving: Cell<bool>,
     pub(crate) resized: Cell<bool>,
     /// Właściwości okna, które już powstały.
     pub(crate) made: RefCell<HashSet<PropKey>>,
@@ -187,6 +189,7 @@ impl World {
             clicking: RefCell::default(),
             watching: Cell::new(false),
             look: Cell::new(false),
+            moving: Cell::new(false),
             resized: Cell::new(false),
             made: RefCell::default(),
             gesture: Cell::new(false),

@@ -12,6 +12,7 @@ mod host;
 mod html;
 mod iface;
 mod lists;
+mod motion;
 mod mutate;
 mod net;
 mod node;
@@ -183,7 +184,12 @@ impl Runtime {
 
     /// Czy trzeba zawołać [`Runtime::frame`] przed najbliższym malowaniem.
     pub fn wants_frame(&self) -> bool {
-        !self.dead && (self.world.timers.borrow().wants_frame() || self.world.look.get() || self.world.resized.get())
+        !self.dead && (self.world.timers.borrow().wants_frame() || self.world.look.get() || self.world.resized.get() || self.world.moving.get())
+    }
+
+    /// Czy skrypt używa Web Animations, więc po każdej klatce ruchu trzeba uzgodnić jego obiekty.
+    pub fn follows(&self) -> bool {
+        self.world.exports.borrow().contains_key("motionTick")
     }
 
     /// Układ albo przewinięcie się zmieniły, więc obserwatory mają co sprawdzić.
@@ -212,7 +218,14 @@ impl Runtime {
                     call_export(vm, "mediaTick", &[])?;
                 }
             }
+            let moves = w.exports.borrow().contains_key("motionTick");
+            if moves {
+                enter(vm, |vm| call_export(vm, "motionTick", &[]).map(drop))?;
+            }
             events::notes(vm)?;
+            if moves && w.moving.take() {
+                call_export(vm, "motionEvents", &[])?;
+            }
             timers::run_frames(vm, now)?;
             if w.watching.get() && w.exports.borrow().contains_key("layoutTick") {
                 w.look.set(false);

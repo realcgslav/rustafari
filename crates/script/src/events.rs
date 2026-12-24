@@ -585,6 +585,7 @@ pub(crate) const KINDS: &[Iface] = &[
     Iface { name: "BeforeUnloadEvent", ..EVENT },
     Iface { name: "StorageEvent", fields: "key=null oldValue=null newValue=null url='' storageArea=null", ..EVENT },
     Iface { name: "AnimationEvent", fields: "animationName='' elapsedTime=0 pseudoElement=''", ..EVENT },
+    Iface { name: "AnimationPlaybackEvent", fields: "currentTime=null timelineTime=null", ..EVENT },
     Iface { name: "TransitionEvent", fields: "propertyName='' elapsedTime=0 pseudoElement=''", ..EVENT },
     Iface { name: "ToggleEvent", fields: "oldState='' newState=''", ..EVENT },
     Iface { name: "CloseEvent", fields: "wasClean=false code=0 reason=''", ..EVENT },

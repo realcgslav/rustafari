@@ -542,13 +542,10 @@ fn set_adopted(vm: &mut Vm, a: Args) -> R {
 fn none(_: &mut Vm, _: Args) -> R {
     Ok(Value::NULL)
 }
-fn no_animations(vm: &mut Vm, _: Args) -> R {
-    Ok(vm.array(vec![]).into())
-}
 
 pub(crate) const SCOPE_ATTRS: &[Attr] =
     &[("activeElement", active_element, None), ("styleSheets", sheets, None), ("adoptedStyleSheets", adopted, Some(set_adopted)), ("fullscreenElement", none, None), ("pointerLockElement", none, None)];
-pub(crate) const SCOPE_METHODS: &[Method] = &[("elementFromPoint", 2, from_point), ("elementsFromPoint", 2, all_from_point), ("getAnimations", 0, no_animations)];
+pub(crate) const SCOPE_METHODS: &[Method] = &[("elementFromPoint", 2, from_point), ("elementsFromPoint", 2, all_from_point), ("getAnimations", 0, crate::motion::get_all)];
 
 // --- Osobne dokumenty ---
 
