@@ -1160,6 +1160,8 @@ fn zooming_holds_what_is_under_the_fingers() {
     }
     run(&mut d, "pinch 500");
     assert_eq!(d.browser.tab().zoom, 0.3);
+    run(&mut d, "key Ctrl+0\npinch -8");
+    assert!(d.browser.tab().zoom == 1.03 && d.browser.locate("zoom").is_some(), "the bar tells about every size but the usual one");
 }
 
 #[test]

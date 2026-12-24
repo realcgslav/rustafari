@@ -1262,7 +1262,7 @@ impl Browser {
 
     /// The zoom to show: also in the middle of a gesture.
     fn zoomed(&self) -> f32 {
-        let k = self.page().and_then(|p| p.loupe).map_or(1.0, |l| l.0);
+        let Some((k, _)) = self.page().and_then(|p| p.loupe) else { return self.tab().zoom };
         let exact = self.tab().zoom * k;
         // The natural size is easy to come back to.
         if (exact - 1.0).abs() < 0.03 { 1.0 } else { (exact * 100.0).round() / 100.0 }
