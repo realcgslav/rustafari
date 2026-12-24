@@ -20,6 +20,8 @@ use std::{
 const SLEEP: Duration = Duration::from_secs(30);
 /// Karta w tle uruchamia zegary skryptów najwyżej tak często, a uśpiona wcale.
 const REST: Duration = Duration::from_secs(1);
+/// How long results from the network may be handled before the window gets its turn.
+const SLICE: Duration = Duration::from_millis(12);
 const BLINK: Duration = Duration::from_millis(530);
 /// Tak często odświeża się postęp pobierania.
 const STEP: Duration = Duration::from_millis(250);
@@ -188,6 +190,8 @@ pub struct Browser {
     frame: Instant,
     pub wants: Vec<Want>,
     pub quit: bool,
+    /// More results from the network are waiting.
+    flooded: bool,
     /// Okna nie widać, bo jest zminimalizowane albo w całości zasłonięte.
     pub covered: bool,
 }
@@ -256,6 +260,7 @@ impl Browser {
             frame: Instant::now(),
             wants: vec![],
             quit: false,
+            flooded: false,
             covered: false,
         };
         if let Some(d) = &b.dirs.downloads {
@@ -575,8 +580,15 @@ impl Browser {
     }
 
     /// Przyjmuje wyniki pracy w tle.
-    pub fn receive(&mut self) {
-        while let Ok(e) = self.loader.events.try_recv() {
+    fn receive(&mut self) {
+        let start = Instant::now();
+        loop {
+            // Scripts that have just arrived compile here, so a flood of them must not hold up the picture.
+            self.flooded = start.elapsed() >= SLICE;
+            if self.flooded {
+                break;
+            }
+            let Ok(e) = self.loader.events.try_recv() else { break };
             if let Done::Download(d) = e.done {
                 let i = self.tabs.iter().position(|t| t.turn == e.page || t.page.as_ref().is_some_and(|p| p.holds(e.page)));
                 self.saved(i, d);
@@ -657,6 +669,12 @@ impl Browser {
             }
             let Some(p) = &mut t.page else { continue };
             let title = p.title.clone();
+            // The first picture comes before further scripts, which may take long.
+            if front && !p.shown && p.ready() && !self.covered {
+                self.stale[0] = true;
+                t.due = None;
+                continue;
+            }
             let loading = p.loading();
             let wait = p.work(view, &self.fonts);
             let wait = wait.map(|w| if front || p.scripts_loading() { w } else { w.max(REST) });
@@ -1399,7 +1417,7 @@ impl Browser {
         let now = Instant::now();
         // Karta w tle nie rusza obrazem, więc budzi nas tylko ta, którą widać.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0)].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0)].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -1415,8 +1433,9 @@ impl Browser {
         (typing && n <= 20).then(|| self.typed + BLINK * n as u32)
     }
 
-    /// Prace zależne od zegara.
+    /// Results from the network and work that depends on the clock.
     pub fn tick(&mut self, now: Instant) {
+        self.receive();
         self.sleep(now);
         self.store.tick(now, self.loader.client());
         self.follow_files(now);
@@ -1536,6 +1555,10 @@ impl Browser {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
+                if !std::mem::replace(&mut p.shown, true) {
+                    t.due = Some(now);
+                    rf_net::trace(Some(start), || "first content".into());
+                }
                 t.drawn = (Instant::now(), start.elapsed());
             } else if body.px.len() != body.w * body.h || t.page.is_none() && t.pending.is_none() {
                 body.blank();

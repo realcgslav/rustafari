@@ -694,7 +694,6 @@ fn cancelled_downloads_and_abuse() {
         while !done(d) {
             assert!(start.elapsed() < Duration::from_secs(10));
             d.run("move 5 600").unwrap();
-            d.browser.receive();
             d.browser.tick(std::time::Instant::now());
             std::thread::sleep(Duration::from_millis(5));
         }
