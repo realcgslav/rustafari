@@ -413,10 +413,18 @@ impl Cascade {
     }
 
     /// Elements that a rule of the document's sheets fits, whatever its pseudo-element and container conditions.
-    pub fn reached(&self, doc: &Document, state: &State) -> Vec<NodeId> {
-        let scope = &self.scopes[DOCUMENT];
-        let fits = |n: NodeId, e: &Entry| self.sheets[scope.sheets[e.sheet as usize] as usize].rules[e.rule as usize].selectors[e.selector as usize].matches(doc, n, state);
-        doc.descendants(NodeId::ROOT).filter(|&n| doc.element_name(n).is_some() && scope.index.values().any(|i| i.candidates(doc, n).any(|e| fits(n, e)))).collect()
+    pub fn reached(&mut self, doc: &Document, state: &State) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = doc.descendants(NodeId::ROOT).filter(|&n| doc.element_name(n).is_some()).collect();
+        out.retain(|&n| {
+            let above = self.ancestors(doc, n);
+            let scope = &self.scopes[DOCUMENT];
+            let fits = |e: &Entry| {
+                let s = &self.sheets[scope.sheets[e.sheet as usize] as usize].rules[e.rule as usize].selectors[e.selector as usize];
+                above.may_match(s) && s.matches(doc, n, state)
+            };
+            scope.index.values().any(|i| i.candidates(doc, n).any(fits))
+        });
+        out
     }
 
     fn number(&self, sheet: &Rc<Sheet>) -> Option<u32> {
