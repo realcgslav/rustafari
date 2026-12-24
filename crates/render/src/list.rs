@@ -1191,7 +1191,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
-        self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_), .. });
+        self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_) | Picture::Film(_) | Picture::Controls(_), .. });
         self.list.items.push(Item { clip, ink: NONE, draw });
     }
 
@@ -2003,7 +2003,12 @@ impl<'a> Builder<'a> {
         if let Some(picture) = picture {
             let area = self.shape_in(id, BgBox::Content, rect).rect;
             let shape = clip_shape(&style, |which| self.shape_in(id, which, rect));
+            let film = if let Some(Picture::Film(f)) = &picture { Some(f.clone()) } else { None };
+            let picture = film.as_ref().and_then(|f| f.poster.clone()).or(picture);
             self.push(clip, fitted(&style, area, shape, picture.unwrap_or_else(|| Picture::Wait(Rc::new((id, area, shape))))));
+            if let Some(f) = film {
+                self.push(clip, Draw::Image { shape, tile: area, tiling: Tiling::default(), picture: Picture::Controls(f) });
+            }
         }
     }
 

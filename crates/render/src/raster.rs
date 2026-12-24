@@ -749,6 +749,20 @@ impl Lower<'_> {
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture: Texture::Ready(pixels) });
                             }
                         }
+                        Picture::Film(f) if visible => {
+                            f.film.paint(tile.w(), tile.h());
+                            if let Some(pixels) = f.film.pixels() {
+                                let pixels = surface::shrunk(&pixels, Rect::ALL, (tile.w() / pixels.w as f32).max(tile.h() / pixels.h as f32)).0;
+                                add(shape.rect, OpKind::Image { shape, tile, tiling, texture: Texture::Ready(pixels) });
+                            }
+                        }
+                        Picture::Controls(f) if visible => {
+                            if let Some(s) = &*f.controls.borrow() {
+                                let mut ops = self.picture(s, size, &tile, tiling, &area);
+                                ops.iter_mut().for_each(|op| op.rounded = rounded.clone());
+                                out.extend(ops);
+                            }
+                        }
                         Picture::Frame(key) if !tile.is_empty() => {
                             let (ops, bare) = self.inside(*key, &tile, m, &zones.map(|z| z.and(&shape.rect)));
                             let mut ops = if bare && let Some(bounds) = union(&ops) {
@@ -1327,7 +1341,7 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, room: f32, out: &mut Vec<Op>) {
                         nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), room, out);
                         continue;
                     }
-                    Picture::Frame(_) | Picture::Canvas(_) | Picture::Wait(_) => continue,
+                    _ => continue,
                 };
                 let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
                 let (sx, sy) = (full[0].hypot(full[1]), full[2].hypot(full[3]));
