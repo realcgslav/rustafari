@@ -476,7 +476,8 @@ impl Layout<'_> {
                 // Granice obejmą dopiero wynik podziału.
                 let default = Style::default();
                 let bounded = own.min_height != default.min_height || own.max_height != default.max_height;
-                if own.height != Size::Auto || replaced && bounded {
+                let scaled = specified.is_none() && own.aspect_ratio.is_some();
+                if own.height != Size::Auto && !scaled || replaced && bounded {
                     let mut free = Style { height: Size::Auto, ..(*own).clone() };
                     if replaced {
                         (free.min_height, free.max_height) = (default.min_height, default.max_height);

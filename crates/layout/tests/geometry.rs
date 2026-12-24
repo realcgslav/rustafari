@@ -709,3 +709,23 @@ fn kontrolka_blokowa_obejmuje_tresc() {
         &[("a", [0., 0., 30., 10.]), ("b", [0., 10., 400., 0.])],
     );
 }
+
+#[test]
+fn proporcja_przy_nieznanym_procencie_wysokosci() {
+    // Dosłowne `auto` rośnie z treścią, a procent nieznanej wysokości zostaje przy proporcji. Jak w Chrome.
+    let inner = "<div style='width:10px;height:300px'></div>";
+    for flow in ["display:block", "display:flex;flex-direction:column", "display:grid"] {
+        let boxed = |h: &str| format!("<div style='width:300px;{flow}'><div id=a style='width:100%;height:{h};aspect-ratio:2'>{inner}</div></div>");
+        check(&boxed("100%"), &[("a", [0., 0., 300., 150.])]);
+    }
+    check(&format!("<div style='width:300px'><div id=a style='aspect-ratio:2'>{inner}</div></div>"), &[("a", [0., 0., 300., 300.])]);
+}
+
+#[test]
+fn procent_wysokosci_w_wierszu_siatki_daje_szerokosc_kolumny() {
+    // Wiersz ma 100 px, więc proporcja daje elementowi 200 px, a reszta kolumn dzieli się tym, co zostało.
+    check(
+        "<div style='display:grid;grid-template:100px / 1fr 1fr 1fr;width:300px'><div><div id=a style='height:100%;aspect-ratio:2'></div></div><div id=b></div></div>",
+        &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])],
+    );
+}

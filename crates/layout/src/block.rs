@@ -302,7 +302,8 @@ impl Layout<'_> {
         let ratio = !matches!(kind, Kind::Replaced | Kind::Cell { .. } | Kind::Row | Kind::RowGroup) && self.tree.boxes[id].style.aspect_ratio.is_some_and(|r| r.value().is_some());
         if h.is_none() && ratio {
             let s = &self.tree.boxes[id].style;
-            grows = kind != Kind::Table && s.min_height == Size::Auto && !s.scrolls();
+            // Jak w Chrome: wysokość w procentach nieznanego rodzica to wciąż nie `auto`, więc treść jej nie powiększa.
+            grows = kind != Kind::Table && !matches!(s.height, Size::Len(_)) && s.min_height == Size::Auto && !s.scrolls();
             h = self.ratio_height(id, w);
         }
         let mut h = h.map(|h| if forced_h.is_some() { h } else { self.clamp_height(id, h, base_h) });
