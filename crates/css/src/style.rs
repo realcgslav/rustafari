@@ -390,6 +390,8 @@ properties! { Style, LONGHANDS
         column_gap: Len = Len::ZERO, "column-gap";
         /// Czy `column-gap` ma wartość `normal`: w kolumnach to 1em, a we flexie i siatce zero.
         gap_normal: bool = true, "column-gap-normal";
+        /// Czy element pozycjonowany był blokowy, zanim `position` go przekształciło. Wtedy bez `top` stoi pod wierszem.
+        was_block: bool = false, "was-block";
         grid_columns: Rc<Tracks> = Rc::default(), "grid-template-columns";
         grid_rows: Rc<Tracks> = Rc::default(), "grid-template-rows";
         grid_areas: List<Vec<Box<str>>> = None, "grid-template-areas";

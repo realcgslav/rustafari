@@ -6,7 +6,7 @@
 //! w `Tree::pieces`, a cała reszta programu widzi zwykłe drzewo.
 
 use crate::{
-    block::{Layout, holds_fixed},
+    block::Layout,
     columns::{Flow, Strip},
     tree::{Id, Kind, Widget},
 };
@@ -183,6 +183,8 @@ pub(crate) struct Pending {
     corner: (f32, f32),
     at: At,
     x: f32,
+    /// Przesunięcia `position: relative` przodków, które leżą po drodze do obszaru odniesienia.
+    shift: (f32, f32),
 }
 
 /// Pudełko w kolumnach, które jest obszarem odniesienia dla elementów pozycjonowanych.
@@ -190,8 +192,10 @@ pub(crate) struct Pending {
 pub(crate) struct Job {
     id: Id,
     flow: usize,
+    /// Obszar wewnątrz ramek: początek, lewa krawędź, szerokość i łączna wysokość części.
     at: At,
     x: f32,
+    w: f32,
     h: f32,
 }
 
@@ -502,7 +506,7 @@ impl Layout<'_> {
             self.used(At { y: at.y + p.reach, ..at });
             return Ok(At { y: at.y + h, ..at });
         }
-        let slot = self.flows.plan.len();
+        let (slot, waiting) = (self.flows.plan.len(), self.flows.pending.len());
         self.flows.plan.push(Entry { id, rel, split: None });
         let b = &self.tree.boxes[id];
         let (border, padding, kind) = (b.border, b.padding, b.kind.clone());
@@ -564,8 +568,17 @@ impl Layout<'_> {
         end = if clone { At { y: end.y + after, ..end } } else { self.advance(end, after)? };
         self.used(end);
         let split = self.split(at, end, done.lines, &done.ports);
-        if style.position != Position::Static || holds_fixed(&style) {
-            self.flows.jobs.push(Job { id, flow, at, x, h: split.h });
+        if style.position != Position::Static || style.holds_fixed() {
+            let at = At { y: at.y + border.top, ..at };
+            self.flows.jobs.push(Job { id, flow, at, x: x + border.left, w: self.tree.boxes[id].w - border.h(), h: split.h - border.v() });
+        }
+        if style.position == Position::Relative && !style.holds_fixed() {
+            // Przesunięcie `relative` dotyczy też elementów `fixed`, które odnoszą się do kogoś wyżej.
+            let (dx, dy) = self.relative_shift(id, (0.0, 0.0, 0.0, 0.0));
+            let boxes = &self.tree.boxes;
+            for p in self.flows.pending[waiting..].iter_mut().filter(|p| boxes[p.id].style.position == Position::Fixed) {
+                p.shift = (p.shift.0 + dx, p.shift.1 + dy);
+            }
         }
         self.flows.plan[slot].split = Some(split);
         Ok(end)
@@ -698,7 +711,7 @@ impl Layout<'_> {
     fn note(&mut self, id: Id, at: At, x: f32, corner: (f32, f32)) {
         let flow = self.flows.cx.flow;
         let p = self.point(flow, at);
-        self.flows.pending.push(Pending { id, flow, parent: self.flows.cx.owner, corner, at, x });
+        self.flows.pending.push(Pending { id, flow, parent: self.flows.cx.owner, corner, at, x, shift: (0.0, 0.0) });
         self.flows.plan.push(Entry { id, rel: (p.0 + x - corner.0, p.1 - corner.1), split: None });
     }
 
@@ -762,8 +775,9 @@ impl Layout<'_> {
         }
         let f = &mut self.flows;
         let (outer, pending, plan, list, spots) = (std::mem::take(&mut f.jobs), f.pending.clone(), f.plan.len(), f.list.len(), std::mem::take(&mut f.spots));
+        let settled = std::mem::take(&mut self.flows.settled);
         let out = self.settle(jobs.clone());
-        for (id, at) in std::mem::take(&mut self.flows.settled) {
+        for (id, at) in std::mem::replace(&mut self.flows.settled, settled) {
             (self.tree.boxes[id].x, self.tree.boxes[id].y) = at;
         }
         let f = &mut self.flows;
@@ -777,19 +791,16 @@ impl Layout<'_> {
     /// Czy pudełko jest obszarem odniesienia dla elementu.
     fn holds(&self, job: &Job, id: Id) -> bool {
         let style = &self.tree.boxes[job.id].style;
-        (self.tree.boxes[id].style.position == Position::Absolute || holds_fixed(style)) && id != job.id && self.tree.descendants(job.id).contains(&id)
+        (self.tree.boxes[id].style.position == Position::Absolute || style.holds_fixed()) && id != job.id && self.tree.descendants(job.id).contains(&id)
     }
 
     fn settle_one(&mut self, job: &Job, p: Pending) -> Res<()> {
         let b = &self.tree.boxes[job.id];
-        let border = b.border;
-        let start = At { y: job.at.y + border.top, ..job.at };
-        let area = (0.0, 0.0, b.w - border.h(), job.h - border.v());
-        let left = job.x + border.left;
+        let (start, left, area) = (job.at, job.x, (0.0, 0.0, job.w, job.h));
         let spot = |at: At, x: f32| {
             let up = self.lift(p.flow, at, job.flow);
             let dx = self.flows.list[p.flow].ports[at.port].x - self.flows.list[job.flow].ports[up.port].x;
-            (x + dx - left, self.distance(start, up))
+            (x + dx - left + p.shift.0, self.distance(start, up) + p.shift.1)
         };
         let (parent, own) = (spot(p.parent.0, p.parent.1), spot(p.at, p.x));
         let direct = b.children.contains(&p.id);
@@ -802,7 +813,7 @@ impl Layout<'_> {
         let b = &self.tree.boxes[p.id];
         let (x, y) = (b.x, b.y);
         let at = self.seek(start, y)?;
-        self.place(p.id, at, x + left, p.corner, 0.0)?;
+        self.place(p.id, at, x + left, (p.corner.0 + p.shift.0, p.corner.1 + p.shift.1), 0.0)?;
         Ok(())
     }
 
@@ -843,7 +854,7 @@ impl Layout<'_> {
         let (orphans, widows) = (b.style.rare.orphans as usize, b.style.rare.widows as usize);
         let mut loose = self.loose_children(id);
         loose.sort_by(|a, b| self.tree.boxes[*a].y.total_cmp(&self.tree.boxes[*b].y));
-        let top = self.content_top(id);
+        let (top, noted) = (self.content_top(id), self.flows.pending.len());
         let n = lines.len();
         let mut spots: Vec<At> = Vec::with_capacity(n);
         let mut i = 0;
@@ -919,6 +930,23 @@ impl Layout<'_> {
             i += 1;
         }
         let flow = self.flows.cx.flow;
+        for i in noted..self.flows.pending.len() {
+            let Some(owner) = self.inline_holder(id, self.flows.pending[i].id) else { continue };
+            if self.flows.jobs.iter().any(|j| j.id == owner) {
+                continue;
+            }
+            // Element śródliniowy ciągnie się od początku pierwszego kawałka do końca ostatniego.
+            let p = self.flows.pending[i];
+            let (at, x, w, h) = match self.inline_area(id, owner) {
+                Some([(a, x0, y0), (b, x1, y1)]) => {
+                    let at = At { y: spots[a].y + y0 - lines[a].0, ..spots[a] };
+                    let end = At { y: spots[b].y + y1 - lines[b].0, ..spots[b] };
+                    (at, x + x0, x1 - x0, self.distance(at, end))
+                }
+                None => (p.at, p.x, 0.0, 0.0),
+            };
+            self.flows.jobs.push(Job { id: owner, flow, at, x, w, h });
+        }
         let shift = spots.iter().zip(&lines).map(|(&at, l)| {
             let p = self.point(flow, at);
             (p.0 + x - corner.0, p.1 - corner.1 - l.0)

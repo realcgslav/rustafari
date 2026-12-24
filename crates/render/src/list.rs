@@ -8,7 +8,7 @@ use crate::{
 };
 use rf_css::{
     Color, Len, Style,
-    style::{self, BgBox, BgSize, BorderStyle, Composite, Float, Gradient, Image, ObjectFit, Overflow, Position, Shadow, Size, Transform, decoration},
+    style::{self, BgBox, BgSize, BorderStyle, Composite, Float, Gradient, Image, ObjectFit, Overflow, Position, Shadow, Size, Transform, contain, decoration},
 };
 use rf_layout::{Edges, Frag, Id, Kind, Piece, Tree, Widget, spec};
 use rf_text::{Fonts, Run};
@@ -105,6 +105,9 @@ pub(crate) struct Builder<'a> {
     late: Vec<Id>,
     /// Przycinanie pudełek przeciętych między kolumny: osobny obszar dla każdej części. Klucz to obszar pierwszej.
     sliced: HashMap<u32, Vec<(Rect, u32)>>,
+    /// Czy któryś z przodków jest obszarem odniesienia dla `position: fixed`, i elementy, których to dotyczy.
+    held: bool,
+    anchored: Vec<Id>,
 }
 
 pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> List {
@@ -124,6 +127,8 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced) -> 
         ruled: HashMap::new(),
         late: Vec::new(),
         sliced: HashMap::new(),
+        held: false,
+        anchored: Vec::new(),
     };
     for &table in tree.rules.keys().filter(|&&t| tree.boxes[t].kind == Kind::Table) {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
@@ -159,7 +164,7 @@ pub(crate) fn part_of(b: &rf_layout::Box, p: &Piece) -> Rect {
 }
 
 fn layered(s: &Style) -> bool {
-    s.opacity < 1.0 || transformed(s) || s.position == Position::Fixed || masked(s)
+    s.opacity < 1.0 || s.transformed() || s.position == Position::Fixed || masked(s)
 }
 
 /// Maski z `<mask>` dokumentu (`url(#id)`) działają tylko w SVG.
@@ -169,10 +174,6 @@ fn masked(s: &Style) -> bool {
         Image::Url(u) => !u.starts_with('#'),
         Image::Gradient(_) => true,
     })
-}
-
-fn transformed(s: &Style) -> bool {
-    s.transform.is_some() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0)
 }
 
 impl Builder<'_> {
@@ -211,7 +212,7 @@ impl Builder<'_> {
         let layer = !plain && layered(s);
         let mut inner = if layer { 0 } else { clip };
         let field = matches!(b.widget, Widget::Field { .. });
-        if !plain && (s.overflow_hidden() || field) && id != self.page {
+        if !plain && (s.overflow_hidden() || field || s.rare.contain & contain::PAINT != 0) && id != self.page {
             let mut shape = self.shape(id, BgBox::Padding);
             let end = (shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom);
             if field {
@@ -221,14 +222,14 @@ impl Builder<'_> {
             // Ukryte i ściśnięte pudełko nie ma suwaków, choć jego treść się nie mieści.
             let usable = s.visible && !field && shape.rect.w() > 16.0 && shape.rect.h() > 16.0;
             let moves = |o: Overflow| usable && matches!(o, Overflow::Auto | Overflow::Scroll);
-            let motion = if s.overflow_x == Overflow::Clip && !field {
+            let motion = if matches!(s.overflow_x, Overflow::Clip | Overflow::Visible) && !field {
                 Motion::None
             } else {
                 let content = if field { (shape.rect.x1, shape.rect.y1) } else { end };
                 Motion::Scroll(Scroll { id, user: (moves(s.overflow_x), moves(s.overflow_y)), offset: (0.0, 0.0), content, thumbs: [None; 2] })
             };
             let parent = inner;
-            inner = self.list.clip(shape, parent, motion);
+            inner = self.list.clip(shape, if pieces.is_empty() { parent } else { self.slice(parent, b.x, b.y) }, motion);
             if !pieces.is_empty() {
                 let parts = pieces.iter().map(|p| (part_of(b, p), p)).collect::<Vec<_>>();
                 let mut list = Vec::new();
@@ -236,6 +237,7 @@ impl Builder<'_> {
                     // Przycina całe pudełko przesunięte do tej części, ograniczone do jej wysokości.
                     let own = Shape { rect: Rect { x0: shape.rect.x0 + p.x, x1: shape.rect.x1 + p.x, y0: shape.rect.y0 + p.y - p.skip, y1: shape.rect.y1 + p.y - p.skip }, ..shape };
                     let whole = Rect { y0: rect.y0, y1: rect.y1, ..Rect::ALL };
+                    let parent = self.slice(parent, rect.x0, rect.y0);
                     let id = if i == 0 { inner } else { self.list.clip(own, parent, Motion::None) };
                     self.list.clips[id as usize].shape = Shape { rect: own.rect.and(&whole), ..own };
                     list.push((rect, id));
@@ -268,8 +270,14 @@ impl Builder<'_> {
                 self.list.extend(inner, c.x - dx + c.w + right + pad.0, c.y - dy + c.h + c.margin.bottom + pad.1);
             }
         }
-        let abs = if positioned && !plain || layer { inner } else { abs };
-        let fixed = if transformed(s) { inner } else { fixed };
+        let holds = !plain && s.holds_fixed();
+        let abs = if positioned && !plain || layer || holds { inner } else { abs };
+        let fixed = if holds { inner } else { fixed };
+        if s.position == Position::Fixed && self.held {
+            self.anchored.push(id);
+        }
+        let held = self.held;
+        self.held |= holds;
         let detached = s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed);
         let deco = if s.decoration_line != 0 { Some(id) } else if detached && !plain { None } else { deco };
         self.decorated[id] = deco;
@@ -282,6 +290,7 @@ impl Builder<'_> {
             own.0 |= below.0 || self.level[c].is_some();
             own.1 |= below.1 || self.tree.is_float(c);
         }
+        self.held = held;
     }
 
     /// Element z `position: sticky` dostaje własne przesunięcie, które zależy od przewinięcia.
@@ -371,7 +380,7 @@ impl Builder<'_> {
         let s = self.tree.boxes[id].style.clone();
         let layer = layered(&s) && id != self.tree.root;
         if layer {
-            let draw = Draw::Layer { end: 0, opacity: s.opacity, matrix: self.matrix(id), fixed: s.position == Position::Fixed, mask: None };
+            let draw = Draw::Layer { end: 0, opacity: s.opacity, matrix: self.matrix(id), fixed: s.position == Position::Fixed && !self.anchored.contains(&id), mask: None };
             self.push(self.clip_of[id], draw);
             self.list.targets.push(Target::Layer { end: 0, item: start as u32 });
         }
@@ -788,7 +797,7 @@ impl Builder<'_> {
 
 /// Przekształcenie z CSS dla elementu o podanym pudełku.
 pub fn css_transform(s: &Style, b: &Rect) -> Option<Matrix> {
-    if !transformed(s) {
+    if !s.transformed() {
         return None;
     }
     let (w, h) = (b.w(), b.h());

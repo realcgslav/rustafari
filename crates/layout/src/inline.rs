@@ -436,6 +436,8 @@ impl Layout<'_> {
             let mut last_break: Option<usize> = None;
             let mut content = false;
             let mut forced = false;
+            // Blokowe elementy pozycjonowane, które wypadły za treścią wiersza.
+            let mut below: Vec<Id> = Vec::new();
             // Do tego kawałka wiadomo już, że tekst się nie mieści.
             let mut stuck = 0;
             while i < pending.len() {
@@ -472,8 +474,14 @@ impl Layout<'_> {
                         continue;
                     }
                     Piece::Absolute(b) => {
-                        let b = &mut self.tree.boxes[*b];
-                        (b.x, b.y) = (left - origin.0 + x, y);
+                        let own = &mut self.tree.boxes[*b];
+                        (own.x, own.y) = (left - origin.0 + x, y);
+                        if own.style.was_block {
+                            own.x = 0.0;
+                            if content {
+                                below.push(*b);
+                            }
+                        }
                         i += 1;
                         continue;
                     }
@@ -541,6 +549,7 @@ impl Layout<'_> {
                 };
                 lines.push(line);
             }
+            below.into_iter().for_each(|b| self.tree.boxes[b].y = y);
             first = false;
         }
         let b = &mut self.tree.boxes[id];

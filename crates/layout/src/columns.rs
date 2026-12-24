@@ -265,15 +265,20 @@ impl Layout<'_> {
             }
             let height = self.flows.list[f].rows.get(r).map_or(f32::INFINITY, |r| r.h);
             if matches!(out, Err(Halt { why: Why::Span, .. })) || height.is_infinite() {
-                let _ = self.pass(f, mark, Trial::Measure)?;
-                let flow = &self.flows.list[f];
-                let limit = flow.rows[r].limit;
-                let mut h = flow.guess(r).min(limit);
+                let measured = self.pass(f, mark, Trial::Measure)?;
+                let limit = self.flows.list[f].rows[r].limit;
+                let mut h = self.flows.list[f].guess(r).min(limit);
+                // Wystające elementy pozycjonowane też nie powinny tworzyć kolumn ponad liczbę.
+                let mut more = h;
+                if measured.is_ok() {
+                    let _ = self.rehearse(mark.2);
+                    more = self.flows.list[f].guess(r).min(limit);
+                }
                 for step in 0.. {
                     out = self.pass(f, mark, Trial::Try(h))?;
                     let known = (self.flows.list[f].ports.len(), self.flows.list[f].rows.len());
+                    let fits = self.flows.list[f].ports.iter().filter(|p| p.row == r).count() <= self.flows.list[f].strip.cols;
                     if out.is_ok() {
-                        // Wystające elementy pozycjonowane też nie powinny tworzyć kolumn ponad liczbę.
                         let _ = self.rehearse(mark.2);
                     }
                     let flow = &mut self.flows.list[f];
@@ -282,6 +287,10 @@ impl Layout<'_> {
                     flow.rows.truncate(known.1);
                     if used <= flow.strip.cols && !flow.violated || h >= limit - EPS || flow.short.is_infinite() {
                         break;
+                    }
+                    if fits && out.is_ok() && h < more - EPS {
+                        h = more;
+                        continue;
                     }
                     // Po wielu próbach przyspiesza, żeby drobne różnice nie ciągnęły się bez końca.
                     h = (h + flow.short * (1 + step / 32) as f32).min(limit);

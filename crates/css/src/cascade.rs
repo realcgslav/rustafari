@@ -6,7 +6,7 @@ use crate::{
     picture,
     selector::{self, Ancestors, Key, Pseudo, Reach, Selector, State, Via},
     sheet::{self, Sheet},
-    style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Style, Vars},
+    style::{self, BorderStyle, Clear, Context, Display, Float, LineHeight, Overflow, Position, Style, Vars, contain},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
@@ -517,6 +517,7 @@ fn finish(s: &mut Style) {
         s.float = Float::None;
     }
     if s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed) {
+        s.was_block = blockify(s.display) == s.display;
         s.display = blockify(s.display);
     }
     if s.float == Float::None && s.position == Position::Static && s.display == Display::None {
@@ -553,6 +554,16 @@ impl Style {
         let mut s = Style { display, ..Style::inherit(parent) };
         finish(&mut s);
         s
+    }
+
+    /// Czy pudełko jest przekształcone, także przez `translate`, `rotate` i `scale`.
+    pub fn transformed(&self) -> bool {
+        self.transform.is_some() || self.translate.is_some() || self.rotate != 0.0 || self.scale != (1.0, 1.0)
+    }
+
+    /// Czy pudełko jest obszarem odniesienia nawet dla `position: fixed`.
+    pub fn holds_fixed(&self) -> bool {
+        self.transformed() || self.rare.contain & (contain::LAYOUT | contain::PAINT) != 0
     }
 
     /// Czy treść jest przycinana do pudełka.

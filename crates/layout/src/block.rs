@@ -133,11 +133,6 @@ impl Strut {
     }
 }
 
-/// Czy pudełko jest obszarem odniesienia nawet dla `position: fixed`.
-pub(crate) fn holds_fixed(s: &Style) -> bool {
-    s.transform.is_some() || s.rare.contain & (contain::LAYOUT | contain::PAINT) != 0
-}
-
 pub fn auto_margins(s: &Style) -> [bool; 4] {
     [&s.margin_top, &s.margin_right, &s.margin_bottom, &s.margin_left].map(|m| *m == Size::Auto)
 }
@@ -820,11 +815,11 @@ impl Layout<'_> {
         }
         let b = &mut self.tree.boxes[id];
         b.lines = lines;
-        let positioned = s.position != Position::Static || holds_fixed(&s);
+        let positioned = s.position != Position::Static || s.holds_fixed();
         let own = (x + b.border.left, y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
         let cb = if positioned { own } else { cb };
         let fixed = self.fixed;
-        if holds_fixed(&s) {
+        if s.holds_fixed() {
             self.fixed = Some(own);
         }
         if b.kind == Kind::Lines {
@@ -832,7 +827,7 @@ impl Layout<'_> {
             kids.extend(self.tree.boxes[id].lines.iter().flat_map(|l| &l.frags).filter_map(|f| if let Frag::Atomic(a) = f { Some(*a) } else { None }));
             for c in kids {
                 // Element śródliniowy z `position: relative` też bywa punktem odniesienia.
-                let area = self.inline_containing_block(id, c).unwrap_or(cb);
+                let area = if self.tree.is_out_of_flow(c) { self.inline_containing_block(id, c).unwrap_or(cb) } else { cb };
                 let (dx, dy) = moved.get(&c).copied().unwrap_or_default();
                 self.finish(c, (x + dx, y + dy), area, false);
             }
@@ -893,7 +888,8 @@ impl Layout<'_> {
         (axis(&s.left, &s.right, cb.2), axis(&s.top, &s.bottom, cb.3))
     }
 
-    fn inline_containing_block(&self, container: Id, target: Id) -> Option<(f32, f32, f32, f32)> {
+    /// Element śródliniowy pudełka `container`, który jest obszarem odniesienia dla `target`.
+    pub(crate) fn inline_holder(&self, container: Id, target: Id) -> Option<Id> {
         if self.tree.boxes[target].style.position != Position::Absolute {
             return None;
         }
@@ -908,11 +904,24 @@ impl Layout<'_> {
             })
         }
         let inner = self.tree.boxes[container].children.iter().find_map(|&c| path(&self.tree, c, target))?;
-        let owner = inner.into_iter().find(|&b| self.tree.boxes[b].style.position != Position::Static)?;
-        self.tree.boxes[container].lines.iter().flat_map(|l| &l.frags).find_map(|f| match f {
-            Frag::Box { owner: o, x, y, w, h, .. } if *o == owner => Some((*x, *y, *w, *h)),
+        inner.into_iter().find(|&b| self.tree.boxes[b].style.position != Position::Static)
+    }
+
+    /// Początek i koniec elementu śródliniowego bez ramek: numer wiersza i róg pierwszego albo ostatniego kawałka.
+    pub(crate) fn inline_area(&self, container: Id, owner: Id) -> Option<[(usize, f32, f32); 2]> {
+        let b = &self.tree.boxes[owner].border;
+        let mut parts = self.tree.boxes[container].lines.iter().enumerate().flat_map(|(i, l)| l.frags.iter().map(move |f| (i, f))).filter_map(|(i, f)| match f {
+            Frag::Box { owner: o, x, y, w, h, .. } if *o == owner => Some((i, *x, *y, x + w, y + h)),
             _ => None,
-        })
+        });
+        let first = parts.next()?;
+        let last = parts.last().unwrap_or(first);
+        Some([(first.0, first.1 + b.left, first.2 + b.top), (last.0, last.3 - b.right, last.4 - b.bottom)])
+    }
+
+    fn inline_containing_block(&self, container: Id, target: Id) -> Option<(f32, f32, f32, f32)> {
+        let [(_, x0, y0), (_, x1, y1)] = self.inline_area(container, self.inline_holder(container, target)?)?;
+        Some((x0, y0, x1 - x0, y1 - y0))
     }
 
     /// `flow` podaje położenie na wypadek braku krawędzi: z kotwicy, własnego położenia, rozmiaru i marginesów.
