@@ -85,37 +85,37 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 *The set: CSS 2, flexbox, tables and part of grid. Since 24 December every pixel has to match; before that 40 pixels could differ. Tests that need JavaScript (509) and blank images (15–17) don't count. The same engine draws the reference, so this is not a comparison with Chrome.*
 
-Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 88.6%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting work), still ahead. The browsers' own results have no such rule at all.
+Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 89.8%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting and text work), still ahead. The browsers' own results have no such rule at all.
 
-An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `css-pseudo`, `css-inline`, `css-position` and `css-text`. 3421 tests that we pass fail in Chrome or Firefox, and 854 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind in `css-pseudo` and `css-inline`. 3568 tests that we pass fail in Chrome or Firefox, and 693 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **All of CSS** | 24,466 | **88.6%** | 86.9% | 81.2% |
+| **All of CSS** | 24,466 | **89.8%** | 86.9% | 81.2% |
 | `CSS2` | 6,308 | 97.5% | 97.9% | 97.7% |
-| `css-grid` | 1,856 | **89.2%** | 52.7% | 51.1% |
-| `css-text` | 1,585 | 68.5% | 80.4% | 75.6% |
+| `css-grid` | 1,856 | **89.4%** | 52.7% | 51.1% |
+| `css-text` | 1,585 | **80.8%** | 80.4% | 75.6% |
 | `css-break` | 1,236 | 85.0% | 85.4% | 50.2% |
 | `css-writing-modes` | 1,173 | 97.8% | 96.6% | 97.8% |
 | `css-flexbox` | 1,030 | 92.4% | 98.9% | 92.0% |
 | `css-ui` | 965 | 91.9% | 98.2% | 95.9% |
 | `css-transforms` | 798 | 96.4% | 99.0% | 98.7% |
 | `css-overflow` | 773 | **77.1%** | 56.3% | 41.1% |
-| `css-sizing` | 618 | 82.4% | 89.6% | 79.0% |
+| `css-sizing` | 618 | 84.5% | 89.6% | 79.0% |
 | `css-backgrounds` | 584 | 94.2% | 82.4% | 94.3% |
 | `css-gaps` | 583 | **91.1%** | 61.6% | 8.1% |
 | `css-images` | 497 | **88.3%** | 79.5% | 86.1% |
 | `css-multicol` | 474 | 96.8% | 97.9% | 81.9% |
-| `css-counter-styles` | 423 | **90.8%** | 64.3% | 61.9% |
+| `css-counter-styles` | 423 | **89.6%** | 64.3% | 61.9% |
 | `css-masking` | 419 | 88.8% | 88.8% | 89.7% |
 | `css-fonts` | 390 | 76.2% | 84.4% | 86.9% |
 | `filter-effects` | 409 | 90.2% | 91.0% | 82.4% |
-| `css-text-decor` | 339 | **92.0%** | 76.1% | 85.8% |
+| `css-text-decor` | 339 | **92.3%** | 76.1% | 85.8% |
 | `css-color` | 321 | **94.4%** | 92.5% | 91.9% |
-| `css-pseudo` | 281 | 57.7% | 90.0% | 70.1% |
-| `css-position` | 268 | 84.7% | 98.9% | 78.0% |
+| `css-pseudo` | 281 | 62.6% | 90.0% | 70.1% |
+| `css-position` | 268 | 92.5% | 98.9% | 78.0% |
 | `css-shapes` | 245 | **98.0%** | 97.6% | 90.6% |
-| `css-inline` | 196 | 50.0% | 85.2% | 58.2% |
+| `css-inline` | 196 | 66.8% | 85.2% | 58.2% |
 
 *As of 24 December 2026: the largest areas and the ones where we are weakest. Computed by [`tools/wptfyi.py`](tools/wptfyi.py). Chrome and Firefox are tested by the official WPT infrastructure, we use our own tool with the same rule: every pixel has to match unless the test itself declares a tolerance. Since scripts were connected we also run 3.5 thousand tests that need them. They used to count as failures, so 7 of that day's 15.7 points of growth come mostly from them, and the rest from columns and form controls. **Correction:** we used to report 45.3% here, but our tool allowed 40 differing pixels. Under the official rule that version scored 44.7%.*
 
@@ -144,7 +144,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Painting on the CPU:** gradients, shadows, rounded corners, transforms.
 - **SVG and CSS masks:** inline, in `<img>` and in backgrounds, with gradients, patterns, clipping and text. Drawn by our own rasterizer, sharp at any scale.
 - **Web fonts:** TTF, OTF, WOFF and WOFF2, including variable ones. Only the fonts the text uses are downloaded, and they go away with the page.
-- **Typography:** OpenType features and font axes from CSS, small caps, and `ch`, `ex`, `cap` and `ic` units taken from the font's own metrics. Missing characters come from the same system font as in Chromium, chosen by language. Colour fonts work in both COLR formats, with `font-palette`.
+- **Typography:** OpenType features and font axes from CSS, small caps, and `ch`, `ex`, `cap` and `ic` units taken from the font's own metrics. Missing characters come from the same system font as in Chromium, chosen by language. Colour fonts work in both COLR formats, with `font-palette`. Text can be hyphenated (`hyphens: auto`) in eight languages, Thai, Lao, Khmer and Burmese break between words, and `initial-letter` makes drop caps.
 - **Networking:** our own HTTP/2 and HTTP/1.1 client with TLS, redirects, gzip and brotli, and an in-memory cache. Leaving a page cancels its downloads, and one slow server doesn't hold up images from others. Persistent cookies are kept on disk, readable only by their owner; session cookies go away when the program closes, and third-party ones are blocked. We introduce ourselves to sites as `Rustafari` and don't pretend to be Chrome. The one exception is Google Fonts, which otherwise sends much larger files.
 - **Forms:** every HTML control, with the sizes and looks of Chromium, submitted with GET and POST, including files. Dates have a calendar, colours have a picker and sliders can be dragged.
 - **Images:** PNG, JPEG, GIF, WebP, BMP, ICO and SVG, with file selection through `<picture>`, `srcset` and `sizes`. Pixels are decoded only near the window and only at the size needed.
@@ -167,7 +167,8 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
 - in scripts: WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
-- `initial-letter`, `corner-shape`, `border-shape` and `offset-path: url()`
+- styling `::selection` and `::highlight`
+- `corner-shape`, `border-shape` and `offset-path: url()`
 - scroll-driven animations
 - filters, animations and `foreignObject` in SVG
 - HTTP/3
@@ -196,7 +197,7 @@ The goal is to beat Chrome and Firefox in public browser tests. Defeats are list
 
 | Public test | Status |
 |---|---|
-| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 88.6% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting work and has not been repeated since |
+| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 89.8% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
 | [test262](https://test262.fyi), the JavaScript language | 44,304 of 54,111 (81.9%), or 99.5% without the skipped ones. Most of those are `Temporal`, which we don't have |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window. Not yet compared with Chrome and Firefox |
@@ -209,7 +210,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 26.4 MB |
+| Blank start, release build (measured on a second computer) | 22 million instructions, 25 MB peak memory; the program is 27.8 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
@@ -268,7 +269,7 @@ The rules for AI agents are in [AGENTS.md](AGENTS.md). If you come across Polish
 
 ## License
 
-MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option. The test data in `crates/html/tests/data` comes from web-platform-tests and has [its own license](crates/html/tests/data/LICENSE.md). The character tables in `crates/js/src/unicode.bin` were built from Unicode data (© Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt)). The table of rarer numbering styles in `crates/css/src/counters-more.css` comes from a W3C document and has [its license](docs/licencje/W3C.txt).
+MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option. The test data in `crates/html/tests/data` comes from web-platform-tests and has [its own license](crates/html/tests/data/LICENSE.md). The [hyphenation patterns](crates/text/hyphens/LICENSES) and [word lists](crates/text/words/LICENSES) have their own licenses too. The character tables in `crates/js/src/unicode.bin` were built from Unicode data (© Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt)). The table of rarer numbering styles in `crates/css/src/counters-more.css` comes from a W3C document and has [its license](docs/licencje/W3C.txt).
 
 ---
 
