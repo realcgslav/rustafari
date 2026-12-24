@@ -44,6 +44,8 @@ pub struct Layout<'a> {
     pub(crate) flows: crate::fragment::Flows,
     /// Obszar odniesienia dla `position: fixed`, jeśli jest nim któryś z przodków, a nie okno.
     pub(crate) fixed: Option<(f32, f32, f32, f32)>,
+    /// Od czego liczą się procenty w `position: relative`.
+    pub(crate) around: (f32, Option<f32>),
     pub(crate) grids: crate::grid::Grids,
 }
 
@@ -62,7 +64,7 @@ pub(crate) struct Anchor {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, grids: Default::default() }
+        Layout { tree, fonts, viewport, pieces: HashMap::new(), doc, anchors: HashMap::new(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1)), grids: Default::default() }
     }
 }
 
@@ -879,15 +881,16 @@ impl Layout<'_> {
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
         let s = b.style.clone();
-        let shift = self.relative_shift(id, cb);
+        let shift = self.relative_shift(id, self.around);
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
         let (x, y) = (b.x, b.y);
         let mut lines = std::mem::take(&mut b.lines);
-        let content = (0.0, 0.0, b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
+        let outer = self.around;
         let (mut moved, mut holders) = (HashMap::new(), HashMap::new());
         if b.kind == Kind::Lines {
-            self.inline_shifts(id, (0.0, 0.0), None, content, &mut moved, &mut holders);
+            self.around = self.relative_base(id, id, outer);
+            self.inline_shifts(id, (0.0, 0.0), None, &mut moved, &mut holders);
         }
         for l in &mut lines {
             l.y += y;
@@ -918,10 +921,11 @@ impl Layout<'_> {
             }
         } else {
             for c in self.tree.boxes[id].children.clone() {
+                self.around = self.relative_base(id, c, outer);
                 self.finish(c, (x, y), cb, positioned);
             }
         }
-        self.fixed = fixed;
+        (self.fixed, self.around) = (fixed, outer);
     }
 
     /// Układa element z `position: absolute` albo `fixed` względem obszaru `area`. Położenie wpisuje w tym samym
@@ -946,12 +950,12 @@ impl Layout<'_> {
     }
 
     /// Zbiera przesunięcia wszystkiego, co leży w elementach śródliniowych z `position: relative`, i najbliższy taki element.
-    fn inline_shifts(&self, id: Id, by: (f32, f32), holder: Option<Id>, cb: (f32, f32, f32, f32), out: &mut HashMap<Id, (f32, f32)>, holders: &mut HashMap<Id, Id>) {
+    fn inline_shifts(&self, id: Id, by: (f32, f32), holder: Option<Id>, out: &mut HashMap<Id, (f32, f32)>, holders: &mut HashMap<Id, Id>) {
         for &c in &self.tree.boxes[id].children {
             let mut by = by;
             let inline = self.tree.boxes[c].kind == Kind::Inline;
             if inline {
-                let own = self.relative_shift(c, cb);
+                let own = self.relative_shift(c, self.around);
                 by = (by.0 + own.0, by.1 + own.1);
             }
             if by != (0.0, 0.0) {
@@ -959,22 +963,49 @@ impl Layout<'_> {
             }
             if inline {
                 let own = Some(c).filter(|_| self.tree.boxes[c].style.position != Position::Static);
-                self.inline_shifts(c, by, own.or(holder), cb, out, holders);
+                self.inline_shifts(c, by, own.or(holder), out, holders);
             } else if let Some(h) = holder {
                 holders.insert(c, h);
             }
         }
     }
 
-    /// Przesunięcie elementu z `position: relative`.
-    pub(crate) fn relative_shift(&self, id: Id, cb: (f32, f32, f32, f32)) -> (f32, f32) {
+    /// Od czego liczą się procenty przesunięcia dziecka `c` pudełka `id`: szerokość i wysokość, jeśli ją ustalono.
+    /// `outer` to ta sama para dla samego pudełka.
+    pub(crate) fn relative_base(&self, id: Id, c: Id, outer: (f32, Option<f32>)) -> (f32, Option<f32>) {
+        let b = &self.tree.boxes[id];
+        match b.kind {
+            // Pudełka bez własnego elementu i części tabeli nie są obszarem odniesienia.
+            Kind::Row | Kind::RowGroup | Kind::Inline => outer,
+            Kind::Block | Kind::Lines if b.node.is_none() || b.opened => outer,
+            // Element siatki odnosi się do swojego obszaru, który zwykle wypełnia.
+            Kind::Grid => {
+                let c = &self.tree.boxes[c];
+                (c.w + c.margin.h(), Some(c.h + c.margin.v()))
+            }
+            _ => {
+                let s = &b.style;
+                let known = match &s.height {
+                    Size::Len(l) => !l.has_percent() || outer.1.is_some(),
+                    _ => self.tree.is_out_of_flow(id) && matches!((&s.top, &s.bottom), (Size::Len(_), Size::Len(_))),
+                };
+                (b.w - b.border.h() - b.padding.h(), known.then(|| b.h - b.border.v() - b.padding.v()))
+            }
+        }
+    }
+
+    /// Przesunięcie elementu z `position: relative`. Procent od nieustalonej wysokości nic nie znaczy.
+    pub(crate) fn relative_shift(&self, id: Id, (w, h): (f32, Option<f32>)) -> (f32, f32) {
         let s = &self.tree.boxes[id].style;
         if s.position != Position::Relative {
             return (0.0, 0.0);
         }
-        let get = |z: &Size, base: f32| if let Size::Len(l) = z { Some(l.resolve(base)) } else { None };
+        let get = |z: &Size, base: Option<f32>| match z {
+            Size::Len(l) if base.is_some() || !l.has_percent() => Some(l.resolve(base.unwrap_or(0.0))),
+            _ => None,
+        };
         let axis = |start, end, base| get(start, base).or_else(|| get(end, base).map(|v| -v)).unwrap_or(0.0);
-        (axis(&s.left, &s.right, cb.2), axis(&s.top, &s.bottom, cb.3))
+        (axis(&s.left, &s.right, Some(w)), axis(&s.top, &s.bottom, h))
     }
 
     /// Element śródliniowy pudełka `container`, który jest obszarem odniesienia dla `target`.

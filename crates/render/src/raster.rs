@@ -209,9 +209,10 @@ fn table(stops: &[(f32, [f32; 4])]) -> Vec<u32> {
     (0..N)
         .map(|k| {
             let t = first + span * k as f32 / (N - 1) as f32;
-            let j = stops.partition_point(|s| s.0 <= t).clamp(1, n.max(2) - 1);
+            // Przed pierwszym punktem widać jego kolor, także gdy następny leży w tym samym miejscu.
+            let j = if k == 0 { 1 } else { stops.partition_point(|s| s.0 <= t).clamp(1, n.max(2) - 1) };
             let (a, b) = (&stops[j - 1], &stops[j.min(n - 1)]);
-            let f = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
+            let f = if k == 0 { 0.0 } else if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
             let c: [u32; 4] = std::array::from_fn(|i| (a.1[i] + (b.1[i] - a.1[i]) * f + 0.5) as u32);
             c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2]
         })
@@ -311,7 +312,12 @@ impl Ramp {
             RampKind::Radial(cx, cy, rx, ry) if first == 0.0 => RampKind::Radial(cx, cy, rx * span, ry * span),
             k => k,
         };
-        Ramp { kind, spread: if g.repeating { Spread::Repeat } else { Spread::Pad }, table: table(&stops) }
+        let mut table = table(&stops);
+        if g.repeating {
+            // Powtarzany odcinek nie ma miejsca „przed pierwszym punktem”.
+            table[0] = table[1];
+        }
+        Ramp { kind, spread: if g.repeating { Spread::Repeat } else { Spread::Pad }, table }
     }
 
     fn at(&self, x: f32, y: f32) -> u32 {

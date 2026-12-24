@@ -107,6 +107,8 @@ pub struct Box {
     pub(crate) intrinsic: Option<(f32, f32)>,
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
+    /// Element śródliniowy z blokiem w środku. Dla swojej treści nie jest obszarem odniesienia.
+    pub(crate) opened: bool,
     /// Tabela albo komórka, której obramowanie maluje tabela jako wspólne linie.
     pub merged: bool,
 }
@@ -290,6 +292,7 @@ impl Builder<'_> {
             natural: None,
             intrinsic: None,
             item: false,
+            opened: false,
             merged: false,
         });
         self.boxes.len() - 1
@@ -680,6 +683,7 @@ impl Builder<'_> {
                 if self.has_block_child(id) {
                     self.boxes[id].style = with_display(&style, Display::Block);
                     self.boxes[id].kind = Kind::Block;
+                    self.boxes[id].opened = true;
                     self.wrap_inline(id);
                 }
             }

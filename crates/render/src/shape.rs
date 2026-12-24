@@ -78,12 +78,15 @@ impl Shape {
     pub fn distance(&self, x: f32, y: f32) -> f32 {
         let r = &self.rect;
         let (left, top) = (x < (r.x0 + r.x1) / 2.0, y < (r.y0 + r.y1) / 2.0);
-        let (rx, ry) = self.radii[match (left, top) {
-            (true, true) => 0,
-            (false, true) => 1,
-            (false, false) => 2,
-            (true, false) => 3,
-        }];
+        // Duży róg może sięgać za połowę boku, gdy sąsiedni jest mniejszy.
+        let sides = [(true, true), (false, true), (false, false), (true, false)];
+        let inside = |i: usize| {
+            let ((rx, ry), (left, top)) = (self.radii[i], sides[i]);
+            (if left { x < r.x0 + rx } else { x > r.x1 - rx }) && if top { y < r.y0 + ry } else { y > r.y1 - ry }
+        };
+        let own = sides.iter().position(|&s| s == (left, top)).unwrap();
+        let corner = if inside(own) { own } else { (0..4).find(|&i| inside(i)).unwrap_or(own) };
+        let ((rx, ry), (left, top)) = (self.radii[corner], sides[corner]);
         // Odległość od środka łuku, dodatnia w stronę rogu.
         let dx = if left { r.x0 - x } else { x - r.x1 } + rx;
         let dy = if top { r.y0 - y } else { y - r.y1 } + ry;

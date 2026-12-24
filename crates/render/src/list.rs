@@ -271,10 +271,16 @@ impl<'a> Builder<'a> {
                 for p in pieces {
                     let rect = part_of(b, p);
                     // Przycina całe pudełko przesunięte do tej części, ograniczone do jej wysokości.
-                    let own = Shape { rect: Rect { x0: shape.rect.x0 + p.x, x1: shape.rect.x1 + p.x, y0: shape.rect.y0 + p.y - p.skip, y1: shape.rect.y1 + p.y - p.skip }, ..shape };
+                    let moved = Shape { rect: Rect { x0: shape.rect.x0 + p.x, x1: shape.rect.x1 + p.x, y0: shape.rect.y0 + p.y - p.skip, y1: shape.rect.y1 + p.y - p.skip }, ..shape };
                     let whole = if s.overflow_y == Overflow::Visible { Rect::ALL } else { Rect { y0: rect.y0, y1: rect.y1, ..Rect::ALL } };
-                    let parent = self.slice(parent, p.port);
-                    list.push((p.port, self.list.clip(Shape { rect: own.rect.and(&whole), ..own }, parent, Motion::None)));
+                    let mut parent = self.slice(parent, p.port);
+                    let rect = moved.rect.and(&whole);
+                    if moved.rounded() && rect != moved.rect {
+                        // Zaokrąglone są rogi całego pudełka, a nie miejsca cięcia.
+                        parent = self.list.clip(moved, parent, Motion::None);
+                    }
+                    let shape = if rect == moved.rect { moved } else { rect.into() };
+                    list.push((p.port, self.list.clip(shape, parent, Motion::None)));
                 }
                 // Za końcem pudełka nie widać już niczego. Przycinanie samych boków tam nie sięga.
                 let rest = if shape.rect.y0 > Rect::ALL.y0 { self.list.clip(Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }.into(), 0, Motion::None) } else { NONE };

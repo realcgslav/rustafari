@@ -1037,7 +1037,7 @@ impl Layout<'_> {
         fn path(l: &Layout, at: Id, id: Id) -> Option<(f32, f32)> {
             l.tree.boxes[at].children.iter().find_map(|&c| {
                 let (x, y) = if c == id { (0.0, 0.0) } else { path(l, c, id)? };
-                let (dx, dy) = if c == id { (0.0, 0.0) } else { l.relative_shift(c, (0.0, 0.0, 0.0, 0.0)) };
+                let (dx, dy) = if c == id { (0.0, 0.0) } else { l.relative_shift(c, (0.0, None)) };
                 Some((x + dx, y + dy))
             })
         }
