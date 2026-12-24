@@ -525,6 +525,10 @@ impl Nook {
     fn install(self: &Rc<Self>, read: Read, wait: Wait) {
         let Some(nest) = self.nest.upgrade() else { return };
         let Wait { source, heir, replace } = wait;
+        // `javascript:''` daje taką samą pustą stronę, jaka tu jest. Zostaje, razem z oknem, na które ktoś mógł już czekać.
+        if matches!(&source, Source::Text(s, _) if s.is_empty()) && self.peek(|p| p.origin() == heir.origin && p.blank()) {
+            return self.told.set(false);
+        }
         self.retire();
         nest.loader.cancel(self.shows.get());
         let rules = self.rules.get();
@@ -1065,6 +1069,11 @@ impl Page {
 
     pub(crate) fn any_kid(&self, f: impl Fn(&Page) -> bool) -> bool {
         self.seen().iter().any(|k| k.peek(&f))
+    }
+
+    /// Czy to pusta strona `about:blank`, której nikt nie ruszył.
+    fn blank(&self) -> bool {
+        self.url.scheme == "about" && self.doc.descendants(NodeId::ROOT).all(|n| matches!(self.doc.tag(n), Some("html" | "head" | "body")))
     }
 
     /// Czy któraś widoczna ramka ma nieaktualny układ. Ramka bez rozmiaru go nie potrzebuje.
