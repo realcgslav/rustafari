@@ -553,6 +553,13 @@ impl Vm {
         self.heap.fuel -= 1;
         if self.heap.fuel < 0 { self.safepoint() } else { Ok(()) }
     }
+    /// Odśmiecanie między zadaniami. Krótkie zadanie bez pętli i wywołań nie trafia na żaden punkt bezpieczny,
+    /// więc strona złożona z samych takich zadań nigdy nie oddałaby pamięci.
+    pub fn collect_if_due(&mut self) {
+        if self.heap.debt > self.heap.threshold {
+            self.collect_garbage();
+        }
+    }
     /// Odśmiecanie na żądanie, np. gdy karta trafia w tło.
     pub fn collect_garbage(&mut self) {
         let Vm {

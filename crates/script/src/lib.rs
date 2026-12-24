@@ -118,6 +118,10 @@ impl Runtime {
         });
         self.world.outer.set(false);
         self.vm.set_deadline(None);
+        // Póki strona jest podstawiona, bo odśmiecanie pyta dokument, które węzły jeszcze żyją.
+        if out.is_ok() {
+            self.vm.collect_if_due();
+        }
         self.world.host.borrow_mut().swap(page);
         match out {
             Ok(r) => Some(r),

@@ -251,3 +251,13 @@ fn usuniete_wezly_oddaja_pamiec() {
     assert!(most < 30_000, "dokument urósł do {most} węzłów");
     assert_eq!(run.eval(&mut page, "keep.outerHTML + a.innerHTML"), Ok("<b>x</b><p><b>tekst</b></p>".into()));
 }
+
+/// Zadania bez pętli i wywołań nie mijają punktu bezpiecznego w interpreterze, więc śmieci sprząta się między nimi.
+#[test]
+fn krotkie_zadania_oddaja_pamiec() {
+    let (mut run, mut page) = load("<script>var a</script>", &HashMap::new());
+    for _ in 0..30_000 {
+        run.eval(&mut page, "a = [1, 2, 3, 4, { b: [5, 6, 7, 8] }]; 1").unwrap();
+    }
+    assert!(run.heap_bytes() < 40 << 20, "sterta urosła do {} MB", run.heap_bytes() >> 20);
+}
