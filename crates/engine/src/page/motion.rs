@@ -174,7 +174,7 @@ mod tests {
                 let kept, seen = 0;
                 addEventListener('animationcancel', () => seen++, true);
                 setTimeout(() => { d.innerHTML = '<b></b>'.repeat(4000); kept = d.firstChild; kept.onanimationcancel = () => seen += 10 }, 1);
-                setTimeout(() => { d.textContent = '' }, 200)</script>",
+                addEventListener('animationstart', () => setTimeout(() => { d.textContent = '' }, 1), {capture: true, once: true})</script>",
             None,
             &loader,
         );

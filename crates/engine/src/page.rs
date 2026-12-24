@@ -95,6 +95,7 @@ pub struct Page {
     /// Elementy z obrazem o danym adresie i proporcje założone dla nich w układzie. Zero oznacza, że nie były znane.
     assumed: HashMap<String, HashMap<NodeId, f32>>,
     /// Elementy, którym zmieniły się reguły, i takie, którym zmieniła się treść.
+    font_version: u32,
     pub(crate) restyle: Vec<NodeId>,
     pub(crate) stale: Vec<NodeId>,
     pub(crate) state: State,
@@ -173,7 +174,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -573,6 +574,9 @@ impl Page {
             c.measure = Some(Rc::new(move |s| rf_layout::font_units(&fonts, s)));
             c
         });
+        if std::mem::replace(&mut self.font_version, own.version()) != own.version() {
+            cascade.fonts_changed();
+        }
         let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;
         let image = |src: &str| -> Option<Picture> {

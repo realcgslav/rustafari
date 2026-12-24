@@ -169,7 +169,11 @@ pub struct Cascade {
     has_starting: bool,
     /// Styl korzenia dokumentu, od którego zależą `rem` i `rch`.
     top: Rc<Style>,
+    /// Style policzone dla tych samych reguł i tego samego rodzica. Zostają między przeliczeniami, więc element,
+    /// którego nic nie dotknęło, dostaje ten sam obiekt.
     shared: FastMap<ShareKey, Rc<Style>>,
+    /// Ile stylów może tu leżeć, zanim wyrzucimy te, których nikt już nie używa.
+    keep: usize,
     root: Rc<Style>,
     /// Nazwy użyte w selektorach, z zasięgiem ich zmiany. Powstaje przy pierwszej zmianie ze skryptu.
     names: Option<Names>,
@@ -305,6 +309,7 @@ impl Cascade {
             measure: None,
             plain: false,
             top: Rc::default(),
+            keep: 0,
             shared: FastMap::default(),
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
             names: None,
@@ -503,8 +508,17 @@ impl Cascade {
 
     /// Zapomina policzone style. Zostają tylko te, których używa układ strony.
     pub fn forget(&mut self) {
-        self.shared = FastMap::default();
         self.path.clear();
+        if self.shared.len() > self.keep {
+            self.shared.retain(|_, s| Rc::strong_count(s) > 1);
+            self.shared.shrink_to_fit();
+            self.keep = 2 * self.shared.len() + 64;
+        }
+    }
+
+    /// Wymiary fontów się zmieniły, a zależą od nich jednostki w rodzaju `ch`.
+    pub fn fonts_changed(&mut self) {
+        self.shared.clear();
     }
 
     /// Filtr przodków elementu. Przy przejściu w głąb drzewa kosztuje jeden krok.

@@ -924,6 +924,29 @@ Obraz złożony z kawałków jest co do piksela taki sam jak malowany w całośc
 
 **Koszt dla stron bez ruchu:** plik programu urósł o 0,9 MB (22,2 → 23,1 MB). Pusta strona: tyle samo instrukcji (29 mln), pamięć 19,0 → 19,7 MB. Artykuł „Rust” z Wikipedii: instrukcje o ok. 1% więcej, pamięć 70,6 → 71,5 MB.
 
+## 74. GitHub: styl policzony raz zostaje
+
+Strona główna GitHuba ma tylko 2654 elementy, a zajmowała procesor przez ponad 10 s. Skrypty na przemian zmieniają styl i pytają o wymiary, a jedno pełne przeliczenie trwało ok. 500 ms, czyli 200 µs na element.
+
+`tools/profil.py` pokazał dwie przyczyny:
+
+1. **Porównywanie zmiennych CSS samych ze sobą, 22% czasu.** `Rc` pomija porównanie przy tym samym wskaźniku tylko wtedy, gdy typ ma `Eq`. Zestaw zmiennych miał samo `PartialEq`. Jedno słowo w `derive` skróciło pierwszy układ z 2,6 do 0,8 s.
+2. **Wyrzucanie gotowych stylów.** Pamięć wspólnych stylów znikała po każdym przeliczeniu. Teraz zostaje, więc nietknięty element dostaje ten sam obiekt: bez liczenia, kopiowania i porównań. Martwe style znikają, gdy lista urośnie dwukrotnie, a wszystkie, gdy strona dostanie nowy font.
+
+**Wynik:** pełne przeliczenie 500 → 125 ms. Cała strona (mln instrukcji, dwie serie po 3 próby):
+
+| Wersja | Instrukcje |
+|---|---|
+| przed scaleniem animacji | 24 600–24 900 |
+| po scaleniu animacji | 31 100–37 600 |
+| teraz | 20 500–23 300 |
+
+Samo scalenie animacji pogorszyło więc GitHuba o co najmniej jedną czwartą. Kontrola przed scaleniem tego nie wyłapała, bo mierzyła koszt tylko na stronach bez skryptów.
+
+**Koszt:** pamięć na GitHubie bez wyraźnej zmiany (121–124 MB przed, 121–123 MB po). Strony bez skryptów wykonują tyle samo instrukcji.
+
+**Co dalej:** 125 ms na przeliczenie to nadal dużo, a część drobnych zmian wciąż kończy się pełnym układem.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).

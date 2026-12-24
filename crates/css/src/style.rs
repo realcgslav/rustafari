@@ -426,12 +426,14 @@ pub type Vars = Rc<Layer>;
 
 /// Zmienne `--nazwa`: własne elementu, a reszta we wspólnym zestawie rodzica.
 /// Kopia wszystkich zmiennych w każdym elemencie zajmowała na dużych stronach dziesiątki megabajtów.
-#[derive(Default, PartialEq, Debug)]
+/// `Eq` jest tu ważne: dzięki niemu `Rc` nie porównuje wartości, gdy oba wskaźniki są te same.
+/// Najtańsze pola stoją pierwsze, bo w tej kolejności się porównują.
+#[derive(Default, PartialEq, Eq, Debug)]
 pub struct Layer {
+    depth: u8,
+    parent: Option<Vars>,
     /// `None` zasłania wartość rodzica.
     own: FastMap<Box<str>, Option<Rc<str>>>,
-    parent: Option<Vars>,
-    depth: u8,
 }
 
 impl Layer {
