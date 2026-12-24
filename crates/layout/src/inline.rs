@@ -207,6 +207,8 @@ pub fn font_units(fonts: &Fonts, s: &Style) -> FontUnits {
 /// Ile tekst o wysokości wiersza `lh` sięga nad i pod linię bazową.
 fn leading(lh: f32, m: &Metrics) -> (f32, f32) {
     // Jak w Chrome: górna połowa w dół do pełnego piksela, żeby linia bazowa nie wypadała między pikselami.
+    // Iloczyn 1.10714285 × 28 to 31, a nie odrobinę mniej.
+    let lh = (lh * 64.0).round() / 64.0;
     let above = ((lh - m.ascent - m.descent) / 2.0).floor();
     (m.ascent + above, lh - m.ascent - above)
 }
@@ -893,6 +895,11 @@ impl Layout<'_> {
                         cleared = *side;
                         i += 1;
                         forced = true;
+                        // Element, który kończy się zaraz za łamaniem, nie sięga następnego wiersza.
+                        while let Some(p @ Piece::Close(_)) = pending.get(i) {
+                            x += self.side(p, width);
+                            i += 1;
+                        }
                         break;
                     }
                 };
