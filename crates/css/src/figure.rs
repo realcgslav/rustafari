@@ -183,7 +183,7 @@ fn step(c: &mut Cur) -> Option<Step> {
         _ => position(c)?,
     };
     let mut s = Step::new(kind, by, vec![]);
-    let mut control = |c: &mut Cur, i: usize, s: &mut Step| {
+    let control = |c: &mut Cur, i: usize, s: &mut Step| {
         let (x, y) = if by { pair(c)? } else { position(c)? };
         if c.keyword("from") {
             s.from[i] = c.one_of(&[("start", From::Start), ("end", From::End), ("origin", From::Origin)])?;

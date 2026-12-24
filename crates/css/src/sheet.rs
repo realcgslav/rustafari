@@ -360,6 +360,8 @@ impl Sheet {
                 self.imports.push((url.into_owned(), wrap));
             }
             ("font-feature-values", Some(body)) => self.feature_values.push((Span::new(prelude), Span::new(body))),
+            // `none` i słowa wspólne dla wszystkich właściwości mogą być nazwą tylko w cudzysłowie.
+            ("keyframes" | "-webkit-keyframes", Some(_)) if ["none", "initial", "inherit", "unset", "revert", "revert-layer", "default"].iter().any(|w| self.src[prelude.clone()].trim().eq_ignore_ascii_case(w)) => {}
             ("keyframes" | "-webkit-keyframes", Some(body)) => self.keyframes.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("counter-style", Some(body)) => self.counters.push((Span::new(prelude), Span::new(body), scope.condition)),
             ("font-face", Some(body)) => self.font_faces.push((Span::new(body), scope.condition)),
