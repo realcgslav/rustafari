@@ -3,7 +3,8 @@
 use crate::{
     attach::{Later, Paths, ScrolledOf, Spot},
     contour::{Contour, OutlineOf},
-    flex::{Stand, distribute},
+    flex::{Stand, distribute, shift, stand},
+    grid::justified,
     inline::{Frag, Line, Pieces, spec},
     tree::{Edges, Id, Kind, Tree, Widget},
     turn::{Recast, Space, Turn},
@@ -47,10 +48,12 @@ pub struct Layout<'a> {
     pub(crate) lead_pieces: HashMap<Id, Rc<Pieces>>,
     pub(crate) doc: &'a Document,
     pub(crate) anchors: HashMap<Id, Anchor>,
-    /// Elementy wyjęte z przepływu, dla których zapamiętane miejsce to prawa krawędź, bo leżą w piśmie od prawej.
-    pub(crate) from_right: HashSet<Id>,
+    /// Boxes out of flow without edges which don't simply begin where they would in the flow.
+    pub(crate) leans: HashMap<Id, Lean>,
     /// Szerokości liter bez zbliżenia do sąsiada: klucz to krój, rozmiar i numer glifu.
     pub(crate) letters: RefCell<FastMap<u64, f32>>,
+    /// Whether a letter and a space may be shaped apart, in texts of the style asked about last.
+    pub(crate) gaps: RefCell<(Rc<Style>, FastMap<(char, char), bool>)>,
     /// Połowy wspólnych krawędzi, które przypadają tabeli i komórkom.
     pub(crate) merged: HashMap<Id, Edges>,
     pub(crate) rules: HashMap<Id, crate::table::Rules>,
@@ -106,6 +109,10 @@ struct Known {
 /// Rodzic układa dziecko kilka razy: najpierw na próbę, potem ostatecznie. Bez pamięci koszt podwaja się z każdym zagnieżdżeniem.
 #[derive(Default)]
 pub(crate) struct Memo {
+    /// Last baselines of boxes laid out on trial, and the one from the latest trial. It can only be read from finished
+    /// content, so without this every level of nested grids aligned to it would lay out the next one twice.
+    lasts: HashMap<(Id, Room), Option<f32>>,
+    pub last: (Id, Option<f32>),
     /// Dla jakich wymiarów jest teraz ułożone wnętrze pudełka.
     pub laid: FastMap<Id, Room>,
     /// Wysokość i linia bazowa dla wymiarów, które już były.
@@ -128,6 +135,13 @@ pub(crate) struct Anchor {
     align: (Stand, Stand),
 }
 
+/// How a box out of flow stands in its static position: the size of that place and the part of its free space
+/// before the box. Text written from the right leaves an empty place, before which the whole box stands.
+pub(crate) struct Lean {
+    room: (f32, f32),
+    part: (Stand, Stand),
+}
+
 /// W takim pudełku szerokość treści nie może rosnąć bez końca przez procenty kolumn.
 pub(crate) fn packs(kind: &Kind) -> bool {
     matches!(kind, Kind::Flex | Kind::Grid | Kind::Cell { .. })
@@ -135,7 +149,7 @@ pub(crate) fn packs(kind: &Kind) -> bool {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), from_right: HashSet::new(), letters: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, clamp: None, memo: Memo::default() }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, anchors: HashMap::new(), leans: HashMap::new(), letters: RefCell::default(), gaps: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), paths: Paths::default(), heights: Default::default(), bases: HashMap::new(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, cleared: HashSet::new(), apart: HashSet::new(), parted: false, clamp: None, memo: Memo::default() }
     }
 }
 
@@ -146,6 +160,7 @@ struct FloatRect {
     top: f32,
     bottom: f32,
     side: Float,
+    letter: bool,
     /// Kształt, który omija tekst. Inne pudełka i tak trzymają się prostokąta.
     shape: Option<Contour>,
 }
@@ -167,6 +182,11 @@ impl FloatRect {
 }
 
 impl Floats {
+    /// The end of the lowest initial letter on the given side.
+    pub(crate) fn under_letters(&self, side: Float) -> f32 {
+        self.list.iter().filter(|f| f.letter && f.side == side).map(|f| f.bottom).fold(f32::MIN, f32::max)
+    }
+
     /// Miejsce dla pudełka, które nie może zachodzić na elementy pływające. Te bez szerokości nie zawadzają.
     /// Prawy brzeg leży przed lewym, gdy marginesy nie mieszczą się obok elementu pływającego.
     fn room(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
@@ -490,6 +510,15 @@ impl Layout<'_> {
             }
             h = Some(tall);
         }
+        // `min-height: min-content` and the like are known only now.
+        let limits = |s: &Style| matches!(s.height, Size::Len(_)) && [&s.min_height, &s.max_height].iter().any(|z| matches!(z, Size::MinContent | Size::MaxContent | Size::FitContent));
+        if let Some(own) = h.filter(|_| forced_h.is_none() && !cell && limits(&self.tree.boxes[id].style)) {
+            let tall = self.limit_height(id, self.specified_height(id, base_h).unwrap_or(own), base_h, Some(auto));
+            if split && tall != own {
+                return self.layout(id, base_w, base_h, w, Some(tall), None);
+            }
+            h = Some(tall);
+        }
         let h = match h {
             _ if cell && forced_h.is_none() => auto,
             Some(h) => h,
@@ -518,7 +547,10 @@ impl Layout<'_> {
                 self.tree.boxes[id].children.clone().into_iter().for_each(|c| self.tree.boxes[c].y += dy);
             }
         }
-        self.tree.boxes[id].baseline = self.find_baseline(id);
+        let baseline = self.find_baseline(id);
+        let b = &mut self.tree.boxes[id];
+        // Scrolled away content doesn't take the baseline out of the box.
+        b.baseline = if b.style.scrolls() { baseline.map(|v| v.clamp(0.0, b.h.max(0.0))) } else { baseline };
     }
 
     /// Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
@@ -558,7 +590,7 @@ impl Layout<'_> {
                 let pattern = b.node.and_then(|n| self.doc.date_pattern(n)).unwrap_or_default();
                 let width = |s: &str| self.fonts.width(s, &spec);
                 let digits: String = pattern.chars().map(|c| if c.is_alphabetic() { '0' } else { c }).collect();
-                (width(pattern).max(width(&digits)) + b.style.font_size + 25.0, 0.0)
+                (width(pattern).max(width(&digits)) + b.style.font_size + 25.0 * b.style.rare.zoomed, 0.0)
             }
             Widget::Field { size } => {
                 let (average, widest) = self.fonts.typical_width(&spec);
@@ -569,9 +601,12 @@ impl Layout<'_> {
             Widget::File => ((34.0 * self.fonts.advance('0', &spec).unwrap_or(b.style.font_size / 2.0)).ceil(), 0.0),
             // Odpowiada `min-height` i dolnemu dopełnieniu pozycji z arkusza przeglądarki.
             Widget::List { rows } => (0.0, rows * (line().max(1.2 * b.style.font_size) + 1.0)),
-            Widget::Range { .. } => (129.0, 16.0),
+            Widget::Range { .. } => (129.0 * b.style.rare.zoomed, 16.0 * b.style.rare.zoomed),
             // 13 px razem z ramką, tak jak w arkuszu przeglądarki.
-            Widget::Check { .. } => ((13.0 - b.border.h() - b.padding.h()).max(0.0), (13.0 - b.border.v() - b.padding.v()).max(0.0)),
+            Widget::Check { .. } => {
+                let side = 13.0 * b.style.rare.zoomed;
+                ((side - b.border.h() - b.padding.h()).max(0.0), (side - b.border.v() - b.padding.v()).max(0.0))
+            }
             _ => return None,
         })
     }
@@ -642,7 +677,13 @@ impl Layout<'_> {
             Kind::Table => None,
             Kind::Block | Kind::Lines => {
                 let flow = b.children.iter().rev().filter(|&&c| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c));
-                flow.map(|&c| (c, self.last_line(c, inline))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
+                let line = |c: Id| {
+                    let b = &self.tree.boxes[c];
+                    // A block with its own scrolling counts as one piece, down to its margin.
+                    let piece = inline && matches!(b.kind, Kind::Block | Kind::Lines) && b.style.scrolls();
+                    if piece { Some(b.h + b.margin.bottom) } else { self.last_line(c, inline) }
+                };
+                flow.map(|&c| (c, line(c))).find_map(|(c, v)| v.map(|v| v + self.tree.boxes[c].y))
             }
             _ => b.baseline,
         }
@@ -874,8 +915,9 @@ impl Layout<'_> {
                     };
                     self.tree.boxes[c].x = off_x + l - origin.0 + (r - l) * at;
                 }
-                if rtl {
-                    self.from_right.insert(c);
+                let level = !self.tree.boxes[c].style.was_block;
+                if self.lean(id, c, if level { None } else { Some((width, 0.0)) }, rtl) {
+                    self.tree.boxes[c].x = off_x;
                 }
                 continue;
             }
@@ -902,13 +944,19 @@ impl Layout<'_> {
             // Marginesy pudełka mogą zachodzić na element pływający, a ono samo nie. Tabelę treść może rozepchnąć ponad podaną szerokość.
             let beside = isolated && !floats.list.is_empty();
             self.measure_turned(c, height);
+            // `justify-self` also aligns blocks. Such a block hugs its content, unless it is to be stretched.
+            let justify = match self.tree.boxes[c].node {
+                Some(_) => crate::grid::justified(&self.tree.boxes[c].style, &self.tree.boxes[id].style),
+                None => Align::Normal,
+            };
+            let placed = !matches!(justify, Align::Auto | Align::Normal | Align::Stretch);
             // Szerokość, która nie zależy od wolnego miejsca.
             let fixed = if self.tree.boxes[c].kind == Kind::Replaced {
                 Some(self.replaced_size(c, Some(width), height).0)
             } else {
                 let own = if beside && self.tree.boxes[c].style.width == Size::Stretch { None } else { self.specified_width(c, width) };
                 // Kontrolka z `width: auto` obejmuje swoją treść także jako blok.
-                let hugs = self.squeezes(c) && self.tree.boxes[c].style.width == Size::Auto;
+                let hugs = (placed || self.squeezes(c) && justify != Align::Stretch) && self.tree.boxes[c].style.width == Size::Auto;
                 own.or_else(|| self.width_from_ratio(c, height)).or_else(|| hugs.then(|| self.fit_content(c, width - margin.h()))).map(|w| self.clamp_width(c, w, width))
             };
             let least = if table && beside { self.min_content(c) } else { 0.0 };
@@ -968,6 +1016,7 @@ impl Layout<'_> {
                     + match (auto[3], auto[1]) {
                         (true, true) => free.max(0.0) / 2.0,
                         (true, false) => free.max(0.0),
+                        (false, false) if placed => crate::flex::shift(crate::flex::stand(justify, rtl, false), 0.0, free, w, (-left, width)),
                         (false, false) if center && free > 0.0 => free / 2.0,
                         (false, false) if rtl => free,
                         _ => 0.0,
@@ -1033,6 +1082,23 @@ impl Layout<'_> {
         if gap == 0.0 { y } else { (y + gap).max(0.0) }
     }
 
+    /// Notes how the box out of flow stands in its static position. `room` is the size of that place, unless the box
+    /// can't be aligned there, and `rtl` tells whether it begins on the right. Returns whether it is aligned along lines.
+    pub(crate) fn lean(&mut self, holder: Id, id: Id, room: Option<(f32, f32)>, rtl: bool) -> bool {
+        let (own, outer) = (&self.tree.boxes[id].style, &self.tree.boxes[holder].style);
+        let set = |a: Align| room.is_some() && !matches!(a, Align::Auto | Align::Normal | Align::Stretch);
+        let (justify, align) = (justified(own, outer), own.align_self);
+        let aligned = set(justify);
+        let mirrored = rtl && !(aligned && matches!(justify, Align::Left | Align::Right));
+        if aligned || mirrored || set(align) {
+            let across = if aligned { stand(justify, false, mirrored) } else { stand(Align::Start, false, mirrored) };
+            let down = if set(align) { stand(align, false, false) } else { (0.0, 0.0) };
+            let (w, h) = room.unwrap_or_default();
+            self.leans.insert(id, Lean { room: (if aligned { w } else { 0.0 }, h), part: (across, down) });
+        }
+        aligned
+    }
+
     /// Układa pudełko o szerokości dopasowanej do treści: `inline-block` lub element pływający.
     pub(crate) fn layout_atomic(&mut self, id: Id, base_w: f32, base_h: Option<f32>) {
         self.set_edges(id, base_w);
@@ -1052,7 +1118,10 @@ impl Layout<'_> {
     pub(crate) fn place_float(&mut self, id: Id, floats: &mut Floats, origin: (f32, f32), width: f32, top: f32) {
         let b = &self.tree.boxes[id];
         let (w, h, side) = (b.w + b.margin.h(), b.h + b.margin.v(), b.style.float);
-        let mut y = top.max(floats.clear(b.style.clear)).max(floats.list.iter().map(|f| f.top).fold(f32::MIN, f32::max));
+        let letter = b.style.rare.letter[1] > 0.0;
+        // Floats stand under an initial letter, and the letter beside earlier floats, always at the first line.
+        let least = if letter { f32::MIN } else { floats.list.iter().map(|f| f.top).fold(floats.under_letters(side), f32::max) };
+        let mut y = top.max(floats.clear(b.style.clear)).max(least);
         let (left, right) = loop {
             let band = floats.band(y, h, origin.0, origin.0 + width);
             // Za szeroki dla całego rodzica trafia obok, o ile po tej stronie nic mu nie zabiera miejsca.
@@ -1070,7 +1139,7 @@ impl Layout<'_> {
         if let Some(c) = &self.clamp {
             self.tree.trimmed.insert(id, c.owner);
         }
-        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side, shape });
+        floats.list.push(FloatRect { left: x, right: x + w, top: y, bottom: y + h, side, letter, shape });
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (x - origin.0 + b.margin.left, y - origin.1 + b.margin.top);
         if self.flows.inside && y > top {
@@ -1119,6 +1188,16 @@ impl Layout<'_> {
         let free = self.tree.boxes[id].style.height == Size::Auto;
         let around = [self.heights.vague == Some(id), self.heights.cell, self.packed, free];
         [base_w.to_bits(), bits(base_h), w.to_bits(), bits(h), around.iter().fold(0, |n, &b| n << 1 | u32::from(b))]
+    }
+
+    /// `recall` for a parent who also reads the last baseline.
+    pub(crate) fn recall_last(&mut self, id: Id, base_w: f32, w: f32) {
+        let key = (id, self.trial(id, base_w, None, w, None));
+        let known = self.memo.lasts.get(&key).copied().filter(|_| !self.varies(id));
+        self.recall(id, base_w, None, w, None, known.is_none());
+        let last = known.unwrap_or_else(|| self.last_line(id, false));
+        self.memo.lasts.insert(key, last);
+        self.memo.last = (id, last);
     }
 
     /// Lays the box out or recalls the result. With `inside` the content is guaranteed to be laid out for this room.
@@ -1258,11 +1337,6 @@ impl Layout<'_> {
             let (x, y, w, h) = (parent.0 + a.content.0, parent.1 + a.content.1, a.content.2, a.content.3);
             let (x, w) = if in_cols { (area.0, area.2) } else { (x, w) };
             let (y, h) = if in_rows { (area.1, area.3) } else { (y, h) };
-            // `safe` działa dopiero wtedy, gdy element wystaje też poza obszar odniesienia.
-            let shift = |s: Stand, at: f32, free: f32, size: f32, (from, room): (f32, f32)| {
-                let near = at + free * s.0;
-                if free < 0.0 && (near < from || near + size > from + room) { at + free * s.1 } else { near }
-            };
             let outer = (size.0 + margin.0, size.1 + margin.1);
             let at = (shift(a.align.0, x, w - outer.0, outer.0, (area.0, area.2)), shift(a.align.1, y, h - outer.1, outer.1, (area.1, area.3)));
             // Kontener przecięty między kolumny: miejsce w nim wskazuje też kolumnę.
@@ -1388,19 +1462,47 @@ impl Layout<'_> {
         let table = self.tree.boxes[id].kind == Kind::Table;
         // Krawędzie rozciągają najpierw oś wierszy elementu, a drugą wyznaczają jego proporcje.
         let across = self.across(id);
+        // An element of the top layer has left its parent, so it stands at the start of the window.
+        let lifted = |n| ["data-rf-modal", "data-rf-popover-open"].iter().any(|a| self.doc.attr(n, a).is_some());
+        let lifted = (left.or(right).is_none() || top.or(bottom).is_none()) && self.tree.boxes[id].node.is_some_and(lifted);
+        let from_end = self.from_end;
+        let still = |b: &crate::tree::Box, leans: &HashMap<Id, Lean>, anchors: &HashMap<Id, Anchor>, (w, h): (f32, f32), margin: (f32, f32)| {
+            let whole = (w + margin.0, h + margin.1);
+            if lifted {
+                return (if from_end { cx + cw - whole.0 } else { cx }, cy);
+            }
+            let at = flow(anchors.get(&id), (b.x, b.y), (w, h), margin);
+            leans.get(&id).map_or(at, |l| {
+                (shift(l.part.0, at.0, l.room.0 - whole.0, whole.0, (cx, cw)), shift(l.part.1, at.1, l.room.1 - whole.1, whole.1, (cy, ch)))
+            })
+        };
+        // A box without edges has only the room between its static position and the edge of the containing block it grows towards.
+        let reach = |at: f32, part: f32, (from, room): (f32, f32)| {
+            let (before, after) = (at - from, from + room - at);
+            if part == 0.0 { after } else if part == 1.0 { before } else { 2.0 * before.min(after) }
+        };
+        let beside = {
+            let part = self.leans.get(&id).map(|l| l.part).or(self.anchors.get(&id).map(|a| a.align)).filter(|_| !lifted);
+            let part = part.map_or((if lifted && from_end { 1.0 } else { 0.0 }, 0.0), |p| (p.0.0, p.1.0));
+            let at = still(&self.tree.boxes[id], &self.leans, &self.anchors, (0.0, 0.0), (0.0, 0.0));
+            (reach(at.0, part.0, (cx, cw)), reach(at.1, part.1, (cy, ch)))
+        };
+        let deep = if top.or(bottom).is_none() { beside.1 } else { ch - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) };
         let tall = match (top, bottom) {
             (Some(t), Some(b)) if !replaced && !table && spots[1].is_none() && s.height == Size::Auto => Some(self.clamp_height(id, ch - t - b - margin.v(), Some(ch))),
-            _ if s.height == Size::Stretch => Some(self.clamp_height(id, ch - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - margin.v(), Some(ch))),
+            _ if s.height == Size::Stretch => Some(self.clamp_height(id, deep - margin.v(), Some(ch))),
             _ => None,
         };
         let tall = tall.filter(|_| s.aspect_ratio.is_none() || s.width == Size::Auto && (across || left.is_none() || right.is_none()));
-        let room = cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.h();
+        let wide = if left.or(right).is_none() { beside.0 } else { cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) };
+        // A table isn't wider than the containing block even when it begins before it.
+        let room = if table { wide.min(cw) } else { wide } - margin.h();
         let fills = left.is_some() && right.is_some() && !table && spots[0].is_none();
         let w = self.within_height(Some(ch), |l| {
             l.with_height(id, tall, |l| {
                 let w = match &s.width {
-                    _ if replaced => return l.replaced_size(id, Some(cw), Some(ch)).0,
                     Size::Stretch => room,
+                    _ if replaced => return l.replaced_size(id, Some(cw), Some(ch)).0,
                     Size::Auto => l.width_from_ratio(id, Some(ch)).unwrap_or_else(|| if fills { room } else { l.fit_content(id, room) }),
                     Size::Len(_) => l.specified_width(id, cw).unwrap(),
                     Size::MinContent => l.min_content(id),
@@ -1410,11 +1512,10 @@ impl Layout<'_> {
                 l.clamp_width(id, w, cw)
             })
         });
-        let h = tall.filter(|_| !replaced);
+        let h = tall;
         self.layout(id, cw, Some(ch), w, h, None);
         let b = &mut self.tree.boxes[id];
         // Bez podanych krawędzi element zostaje tam, gdzie wypadłby w zwykłym przepływie.
-        let from_end = self.from_end;
         let place = |across: bool, start: Option<f32>, end: Option<f32>, origin: f32, area: f32, size: f32, m: (f32, f32), auto: (bool, bool), fallback: f32| match (start, end) {
             (Some(s), Some(e)) if auto.0 || auto.1 => {
                 let free = area - s - e - size - m.0 - m.1;
@@ -1429,8 +1530,7 @@ impl Layout<'_> {
         let edges = (left.unwrap_or(0.0), right.unwrap_or(0.0));
         // Gdy obie krawędzie są ustalone, w piśmie od prawej ustępuje lewa.
         let left = left.filter(|_| !(from_end && right.is_some() && (replaced || s.width != Size::Auto) && !auto[1] && !auto[3]));
-        let flow = flow(self.anchors.get(&id), (b.x, b.y), (b.w, b.h), (margin.h(), margin.v()));
-        let flow = (flow.0 - if self.from_right.contains(&id) { b.w + margin.h() } else { 0.0 }, flow.1);
+        let flow = still(b, &self.leans, &self.anchors, (b.w, b.h), (margin.h(), margin.v()));
         let (whole_w, whole_h) = (b.w + margin.h(), b.h + margin.v());
         let (x_room, y_room) = ((cx + edges.0, cx + cw - edges.1), (cy + top.unwrap_or(0.0), cy + ch - bottom.unwrap_or(0.0)));
         let x = match spots[0] {

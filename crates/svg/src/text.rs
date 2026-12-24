@@ -145,7 +145,7 @@ impl Builder<'_> {
         for g in runs.iter_mut().flat_map(|r| &mut r.glyphs) {
             g.x += extra;
             let word = text.as_bytes().get(g.cluster as usize) == Some(&b' ');
-            extra += style.letter_spacing + if word { style.word_spacing } else { 0.0 };
+            extra += style.letter_gap() + if word { style.word_gap() } else { 0.0 };
             width += g.advance;
         }
         width += extra;

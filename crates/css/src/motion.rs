@@ -1077,7 +1077,15 @@ fn sample(effects: &mut [Effect], base: &Rc<Style>, now: f64) -> Rc<Style> {
     for f in effects {
         let m = f.moment(now);
         f.drawn = m.progress;
-        let Some(p) = m.progress else { continue };
+        let Some(p) = m.progress else {
+            // An animation that waits for its start already makes the element a group.
+            let waits = f.track.as_ref().filter(|_| m.phase == Phase::Before);
+            for new in waits.iter().flat_map(|t| &t.names).map(|n| style::promise(&n.0)).filter(|n| n.0 || n.1) {
+                let old = &mut Rc::make_mut(&mut out.get_or_insert_with(|| (**base).clone()).rare).lifted;
+                *old = (new.0 || old.0, new.1 || old.1);
+            }
+            continue;
+        };
         let out = out.get_or_insert_with(|| (**base).clone());
         // Przez całą animację element jest osobną grupą, także gdy akurat ma wartość początkową.
         let promises = |out: &mut Style, name: &str| {

@@ -9,13 +9,13 @@ use crate::{
     lexer::{Lexer, Token},
     motion, picture,
     selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via},
-    sheet::{self, Sheet, Test},
+    sheet::{self, Kind, Sheet, Test},
     style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Continue, Display, FlexDirection, FlexWrap, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     borrow::Cow,
     collections::HashSet,
     hash::{Hash, Hasher},
@@ -158,6 +158,8 @@ pub struct Cascade {
     path: Vec<(NodeId, Ancestors)>,
     /// Nazwy odmian znaków z `@font-feature-values`.
     named: Vec<font::Named>,
+    /// Palettes from `@font-palette-values`.
+    palettes: Vec<font::NamedPalette>,
     /// Style numeracji z arkuszy dokumentu.
     pub counters: Counters,
     pub viewport: (f32, f32),
@@ -272,7 +274,7 @@ impl motion::Source for One<'_> {
 
     fn keyframes(&mut self, name: &str) -> Option<Rc<str>> {
         let c = &self.cascade;
-        c.sheets.iter().rev().find_map(|s| s.keyframes(name, c.viewport)).map(Rc::from)
+        c.sheets.iter().rev().find_map(|s| s.definition(Kind::Keyframes, name, c.viewport)).map(Rc::from)
     }
 
     fn important(&mut self, name: &str) -> bool {
@@ -330,6 +332,7 @@ impl Cascade {
             shadows: FastMap::default(),
             path: Vec::new(),
             named: Vec::new(),
+            palettes: Vec::new(),
             counters: Counters::default(),
             viewport,
             measure: None,
@@ -343,7 +346,7 @@ impl Cascade {
             root: Rc::new(Style { vars: Layer::extend(&Vars::default(), initial.into_iter().map(|(n, v)| (n, Some(v)))), ..Style::default() }),
             names: None,
         };
-        author.iter().flat_map(|s| s.counters(viewport)).for_each(|(name, body)| c.counters.add(name, body));
+        defined(&author, Kind::CounterStyle, viewport).into_iter().for_each(|(name, body)| c.counters.add(name, body));
         c.scope(sheets);
         c.scope(author);
         c
@@ -364,8 +367,9 @@ impl Cascade {
     fn scope(&mut self, sheets: Vec<Rc<Sheet>>) -> usize {
         self.names = None;
         let mut scope = Scope { layer_rank: layer_ranks(&sheets), sheets: Vec::new(), index: FastMap::default(), dynamic: Vec::new() };
+        self.named.extend(defined(&sheets, Kind::Features, self.viewport).into_iter().flat_map(|(families, body)| font::feature_values(families, body)));
+        self.palettes.extend(defined(&sheets, Kind::Palette, self.viewport).into_iter().filter_map(|(name, body)| font::palette_values(name, body)));
         for (si, sheet) in sheets.into_iter().enumerate() {
-            self.named.extend(sheet.feature_values());
             self.has_starting |= sheet.has_starting();
             for (ri, rule) in sheet.rules.iter().enumerate() {
                 if !sheet.applies(rule, self.viewport) {
@@ -819,7 +823,7 @@ impl Cascade {
         let one = |t: &Try| {
             let mut new = match t {
                 Try::Rule(Some(name), _) => {
-                    let body = self.sheets.iter().rev().find_map(|s| s.place(name, self.viewport))?;
+                    let body = self.sheets.iter().rev().find_map(|s| s.definition(Kind::PositionTry, name, self.viewport))?;
                     let extra = sheet::declarations(body, 0);
                     let mut all = decls.to_vec();
                     splice(&mut all, normal, extra.iter().filter(|d| !d.important).map(|d| Matched { name: d.name.of(body), value: d.value.of(body), from: normal }).collect());
@@ -891,10 +895,14 @@ impl Cascade {
         let mut shorthand = 0;
         let steps: Vec<Option<Step>> = decls.iter().map(|d| (!d.name.starts_with("--")).then(|| Step::of(&unescape(d.name)))).collect();
         let wide = decls.iter().any(|d| d.name.eq_ignore_ascii_case("all"));
+        let (origin, zoomed) = (parent, OnceCell::new());
+        let mut parent = parent;
         for step in Step::ALL {
             let em = if step <= Step::Font { parent.font_size } else { s.font_size };
             let current = if step <= Step::Font { parent.color } else { s.color };
-            let units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, ..Units::new(em) };
+            let mut units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, zoom: s.rare.zoomed, ..Units::new(em) };
+            let bigger = s.rare.zoomed / self.top.rare.zoomed;
+            units.rem *= bigger;
             let mut cx = Context { units, parent, step: Some(step) };
             // Skrót `font` podaje też wysokość wiersza, a ta liczy się od ostatecznej wielkości pisma.
             let again = Some(shorthand).filter(|&i| step == Step::Line && decls.get(i).is_some_and(|d| d.name.eq_ignore_ascii_case("font") && d.value.contains('/')));
@@ -928,7 +936,7 @@ impl Cascade {
                 {
                     self.measured.set(true);
                     cx.units.font = Some(measure(if step <= Step::Font { parent } else { &s }));
-                    cx.units.root_font = Some(measure(&self.top));
+                    cx.units.root_font = Some(measure(&self.top).by(bigger));
                 }
                 let old = (name == "font").then(|| std::mem::replace(&mut s.line_height, LineHeight::Px(f32::NAN)));
                 let end = match value.as_deref().unwrap_or_default().trim() {
@@ -938,7 +946,7 @@ impl Cascade {
                 };
                 if let Some(end) = end {
                     let at = bases.iter().position(|b| b.0 == end).unwrap_or_else(|| {
-                        bases.push((end, self.apply_all(&decls[..end], own.min(end), parent, container, here)));
+                        bases.push((end, self.apply_all(&decls[..end], own.min(end), origin, container, here)));
                         bases.len() - 1
                     });
                     style::apply(&mut s, name, "inherit", &Context { units, parent: &bases[at].1, step: Some(step) });
@@ -958,7 +966,20 @@ impl Cascade {
                 }
             }
             match step {
-                Step::Mode if s.dark && top => s.color = Color::WHITE,
+                Step::Mode => {
+                    if s.dark && top {
+                        s.color = Color::WHITE;
+                    }
+                    if s.rare.zoom != 1.0 {
+                        // Whatever comes from the parent grows, both by itself and through `inherit`.
+                        let k = s.rare.zoom;
+                        s = s.magnified(k);
+                        parent = zoomed.get_or_init(|| parent.magnified(k));
+                    }
+                    if s.rare.zoomed != 1.0 {
+                        s.initial_lines();
+                    }
+                }
                 Step::Font => monospace_size(&mut s, parent),
                 _ => {}
             }
@@ -966,7 +987,7 @@ impl Cascade {
         if s.native && !styled && matches!(s.border_top_style, BorderStyle::Inset | BorderStyle::Outset) {
             s.flat_rim();
         }
-        s.collect_features(&self.named);
+        s.collect_features(&self.named, &self.palettes);
         // Wiersz nie może skręcić w połowie, więc element z innym kierunkiem pisma staje się osobnym pudełkiem.
         if s.display == Display::Inline && s.writing_mode != parent.writing_mode {
             s.display = Display::InlineBlock;
@@ -1262,6 +1283,16 @@ fn substitute(src: &str, here: &Reader, get: &mut dyn FnMut(&str) -> Option<Rc<s
 }
 
 /// Kolejność warstw `@layer` we wszystkich arkuszach. Reguły samej warstwy wygrywają z jej podwarstwami.
+/// What the sheets define, from the weakest layer to the strongest: what the rule names and its body.
+pub fn defined(sheets: &[Rc<Sheet>], kind: Kind, viewport: (f32, f32)) -> Vec<(&str, &str)> {
+    let mut all: Vec<_> = sheets.iter().enumerate().flat_map(|(i, s)| s.defined(kind, viewport).map(move |d| (i, d))).collect();
+    if all.iter().any(|(_, d)| d.0.is_some()) {
+        let ranks = layer_ranks(sheets);
+        all.sort_by_key(|(i, d)| d.0.map_or(u32::MAX, |l| ranks[*i][l as usize]));
+    }
+    all.into_iter().map(|(_, d)| (d.1, d.2)).collect()
+}
+
 fn layer_ranks(sheets: &[Rc<Sheet>]) -> Vec<Vec<u32>> {
     let mut names: Vec<String> = Vec::new();
     let full = |si: usize, l: &str| if l.contains('\0') { format!("{si}{l}") } else { l.to_owned() };

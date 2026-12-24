@@ -32,7 +32,8 @@ webpki-roots = "1"
 swash = "0.2"
 # Ta sama wersja, której używa `swash`: poprawnie czyta wymiary odmian fontów zmiennych.
 skrifa = { version = "0.50", default-features = false }
-fontdb = "0.24"
+# Without `fontconfig`: `crates/text/src/dirs.rs` finds the font directories without an XML parser.
+fontdb = { version = "0.24", default-features = false, features = ["memmap"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 flate2 = "1"
 # Rozpakowuje odpowiedzi `br` i fonty WOFF2.

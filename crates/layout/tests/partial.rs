@@ -44,7 +44,11 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
     thread_local!(static FONTS: Fonts = Fonts::system());
     let doc = rf_html::parse(&format!("<!doctype html><body>{body}"));
     let css = format!("body{{margin:0;font:10px/20px Arial}} {css}");
-    let cascade = || Cascade::new(vec![Rc::new(Sheet::parse(css.clone()))], (800.0, 600.0), doc.quirks);
+    let cascade = || {
+        let mut c = Cascade::new(vec![Rc::new(Sheet::parse(css.clone()))], (800.0, 600.0), doc.quirks);
+        c.measure = Some(Rc::new(|s| FONTS.with(|f| rf_layout::font_units(f, s))));
+        c
+    };
     let natural = |_: NodeId, _: Option<&str>| None;
     let (x, off) = (by_id(&doc, "x"), State::default());
     let on = State { hover: Some(x), ..off };
@@ -57,7 +61,7 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
             let touched: Vec<NodeId> = [x].into_iter().chain(doc.ancestors(x)).collect();
             let (a, b) = (c.dynamic_hits(&doc, &touched, &from), c.dynamic_hits(&doc, &touched, &to));
             let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.1).collect();
-            let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural, outline: &|_, _, _| None };
+            let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural, outline: &|_, _, _| None, painted: Vec::new() };
             let changes = restyle(&mut tree, &mut u, &nodes);
             let local = changes.iter().all(|ch| if let Change::Layout(n) = ch { relayout(&mut tree, &mut u, *n) } else { true });
             let fresh = layout(&doc, &mut cascade(), &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0)).unwrap();
@@ -212,4 +216,26 @@ fn a_shrinking_fragment_at_the_end_of_the_table() {
     let css = "main{display:grid} .s{display:grid;grid-template-columns:subgrid} #x{height:90px;width:200px;overflow:hidden} .f{display:flex} .k{display:none} #x:hover .k{display:flex}";
     let many = "<i>b</i>".repeat(9);
     assert!(hover(css, &format!("<main><p class=s>a</p></main><div id=x><div class=f><u>a</u></div><div class=k>{many}</div></div>")).1);
+}
+
+/// Boxes whose place depends on the letters, the alignment or the baseline of something else.
+#[test]
+fn letters_alignment_and_baselines() {
+    let wide = "#x:hover{width:90px} #x{width:50px}";
+    let text = "The quick brown fox jumps over the lazy dog and runs away from it.";
+    for (css, body) in [
+        ("p::first-letter{initial-letter:3} #x:hover{font-size:20px}", format!("<p>{text} <b id=x>{text}</b></p><p>{text}</p>")),
+        ("p::first-letter{initial-letter:3 1} #x:hover{line-height:30px}", format!("<p id=x>{text}</p><p>{text}</p>")),
+        ("#x:hover::first-letter{initial-letter:2}", format!("<p id=x>{text}</p><p>{text}</p>")),
+        (wide, "<div style='justify-items:center'><div><div id=x>a</div></div><input style='display:block'></div>".into()),
+        (wide, "<div style='width:300px'><section style='justify-self:end'><i id=x style='display:inline-block'>a</i> b</section></div>".into()),
+        ("#x:hover{height:40px} #x{height:20px;overflow:hidden}", "a <div style='display:inline-block'>b<div id=x>c</div></div> d".into()),
+        ("#x:hover{height:40px} #x{height:20px}", "<div style='display:inline-flex;height:30px;overflow:hidden'><div><div id=x></div>c</div></div> d".into()),
+        (wide, "<div style='display:grid;align-items:last baseline;grid-template-columns:1fr 1fr'><div><div id=x>a a a a a a a</div>b</div><div>c<br>d</div></div>".into()),
+        (wide, "<div style='position:relative;width:200px'><span id=x style='display:inline-block'>a</span><div style='position:absolute;display:inline'>b b b b b b b b b b b b b b b b b b b b b</div></div>".into()),
+        ("#x:hover{letter-spacing:3px}", "<div lang=en style='width:80px;hyphens:auto'>extraordinary <b id=x>representation</b> of international</div>".into()),
+        ("#x:hover{font-size:14px}", "<ol style='list-style-position:inside'><li>a<li id=x>b b<li>c</ol>".into()),
+    ] {
+        hover(css, &body);
+    }
 }

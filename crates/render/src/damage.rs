@@ -17,7 +17,7 @@ const MANY: usize = 8;
 /// Poprzednia klatka: z niej wiadomo, czego nie trzeba malować od nowa.
 pub struct Last {
     pub ops: Vec<Op>,
-    /// Grupy z wierzchu listy: ich elementy i polecenia, które z nich powstały.
+    /// Parts of the list: their items and the commands made from them.
     pub groups: Vec<(Range<usize>, Range<usize>)>,
     pub seen: Vec<Seen>,
     pub background: u32,

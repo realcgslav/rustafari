@@ -11,7 +11,11 @@ pub fn transform(s: &str) -> Matrix {
     while let Some((name, tail)) = rest.split_once('(') {
         let Some((args, tail)) = tail.split_once(')') else { break };
         rest = tail;
-        let v: Vec<f32> = Numbers::new(args).collect();
+        let mut numbers = Numbers::new(args);
+        let v: Vec<f32> = numbers.by_ref().collect();
+        if !numbers.whole() {
+            return IDENTITY;
+        }
         let or = |i: usize, d: f32| v.get(i).copied().unwrap_or(d);
         let step = match (name.trim_matches(|c: char| c == ',' || c.is_whitespace()), v.len()) {
             ("translate", 1 | 2) => [1.0, 0.0, 0.0, 1.0, v[0], or(1, 0.0)],

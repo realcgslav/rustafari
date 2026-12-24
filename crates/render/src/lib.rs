@@ -4,6 +4,7 @@ mod damage;
 mod data;
 mod effect;
 mod figure;
+mod offset;
 pub mod graph;
 mod hit;
 mod list;
@@ -22,6 +23,7 @@ pub use data::{Numbers, path_data, points};
 pub use figure::{figure_path, outline};
 pub use hit::Hit;
 pub use list::{Effects, IDENTITY, Item, List, Matrix, Tiles, build, mul, nth};
+pub use offset::motion;
 pub use space::{about, css_transform, flat, origin};
 pub use path::{Path, Point, Stroke, apply};
 pub use photo::{Decode, Photo, shrink};
@@ -36,7 +38,8 @@ pub type Images<'a> = &'a dyn Fn(&str) -> Option<Picture>;
 /// Zasoby z dokumentu, do których prowadzi `url()`. Obszar to pudełko elementu we współrzędnych strony.
 pub trait Defs {
     /// Dalsze adresy pochodzą ze stylu elementu `n`, więc identyfikatory szukane są najpierw w jego drzewie cienia.
-    fn enter(&mut self, n: rf_dom::NodeId);
+    /// `zoom` is the one in effect on `n`: a unit of a clip or a mask is that many pixels.
+    fn enter(&mut self, n: rf_dom::NodeId, zoom: f32);
     /// Kształt z `<clipPath>`.
     fn clip(&mut self, url: &str, area: &Rect) -> Option<Picture>;
     /// Treść `<mask>` i czy liczy się jej jasność zamiast alfy.
@@ -49,7 +52,7 @@ pub trait Defs {
 
 /// Dokument bez żadnych zasobów.
 impl Defs for () {
-    fn enter(&mut self, _: rf_dom::NodeId) {}
+    fn enter(&mut self, _: rf_dom::NodeId, _: f32) {}
 
     fn clip(&mut self, _: &str, _: &Rect) -> Option<Picture> {
         None

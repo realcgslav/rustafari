@@ -1,6 +1,6 @@
 //! Cechy OpenType i osie fontów zmiennych: `font-variant-*`, `font-feature-settings`, `font-variation-settings`.
 
-use crate::{sheet, style::Rare, values::Cur};
+use crate::{color::{self, Paint}, sheet, style::Rare, values::Cur};
 use std::rc::Rc;
 
 /// Cztery znaki nazwy cechy albo osi, tak jak w pliku fontu.
@@ -186,6 +186,83 @@ pub(crate) fn named(wanted: &[Alternate], families: &[Box<str>], known: &[Named]
     wanted.iter().filter_map(|w| own.iter().rev().find(|k| k.alternate == *w)).flat_map(|k| k.features.iter().copied()).collect()
 }
 
+/// `font-palette`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum FontPalette {
+    Normal,
+    Light,
+    Dark,
+    Named(Rc<str>),
+}
+
+/// Colours for one font family, or for all without a name: the number of the palette in the font
+/// (-1 is the first one for light backgrounds and -2 for dark ones) and the entries replaced in it.
+pub type Palette = (Option<Rc<str>>, i32, Vec<(u16, [u8; 4])>);
+
+/// A name from `@font-palette-values` and what it means for each listed family.
+pub type NamedPalette = (Box<str>, Vec<Palette>);
+
+pub(crate) fn palette(c: &mut Cur) -> Option<FontPalette> {
+    let word = c.ident()?;
+    Some(match &*word.to_ascii_lowercase() {
+        "normal" => FontPalette::Normal,
+        "light" => FontPalette::Light,
+        "dark" => FontPalette::Dark,
+        _ if word.starts_with("--") => FontPalette::Named(word.into()),
+        _ => return None,
+    })
+}
+
+pub fn palette_values(name: &str, body: &str) -> Option<NamedPalette> {
+    name.starts_with("--").then_some(())?;
+    let (mut families, mut base, mut colors) = (Vec::new(), 0, Vec::new());
+    for d in sheet::declarations(body, 0) {
+        let mut c = Cur::new(d.value.of(body), sheet::UNITS);
+        let _: Option<()> = (|| {
+            match &*d.name.of(body).to_ascii_lowercase() {
+                "font-family" => families = c.split_commas().into_iter().map(|mut c| family(&mut c)).collect::<Option<Vec<Rc<str>>>>()?,
+                "base-palette" => base = c.one_of(&[("light", -1), ("dark", -2)]).or_else(|| c.integer().filter(|n| *n >= 0)).filter(|_| c.done())?,
+                "override-colors" => {
+                    let one = |mut c: Cur| {
+                        // A number past the end of the palette is allowed and changes nothing.
+                        let i = c.integer().filter(|i| *i >= 0).map(|i| u16::try_from(i).unwrap_or(u16::MAX))?;
+                        let Paint::Color(v) = color::parse(&mut c).filter(|_| c.done())? else { return None };
+                        Some((i, [v.r, v.g, v.b, v.a]))
+                    };
+                    colors = c.split_commas().into_iter().map(one).collect::<Option<_>>()?
+                }
+                _ => {}
+            }
+            Some(())
+        })();
+    }
+    (!families.is_empty()).then(|| (name.into(), families.into_iter().map(|f| (Some(f), base, colors.clone())).collect()))
+}
+
+/// Name of a font family: quoted or several words.
+pub fn family<T: From<String>>(c: &mut Cur) -> Option<T> {
+    if let Some(s) = c.string() {
+        return Some(s.to_string().into());
+    }
+    let words: Vec<_> = std::iter::from_fn(|| c.ident()).collect();
+    (!words.is_empty() && c.done()).then(|| words.join(" ").into())
+}
+
+/// The words of one property from `VARIANTS` that turn on these features.
+pub(crate) fn words(property: &str, features: &[Feature]) -> String {
+    let all = VARIANTS.iter().find(|v| v.0 == property).map_or(&[][..], |v| v.1);
+    let on = |k: &&Keyword| k.2.iter().all(|f| features.contains(&(tag(f.0), f.1)));
+    let words: Vec<&Keyword> = all.iter().filter(on).collect();
+    // `all-small-caps` also has the features of `small-caps`.
+    let hidden = |k: &Keyword| words.iter().any(|o| o.1 == k.1 && o.2.len() > k.2.len());
+    let words: Vec<&str> = words.iter().filter(|k| !hidden(k)).map(|k| k.0).collect();
+    if words.is_empty() { "normal".into() } else { words.join(" ") }
+}
+
+pub(crate) fn tag_name(t: Tag) -> String {
+    t.to_be_bytes().iter().map(|&b| b as char).collect()
+}
+
 fn no_ligatures() -> Vec<Feature> {
     [b"liga", b"clig", b"dlig", b"hlig", b"calt"].map(|t| (tag(t), 0)).into()
 }
@@ -216,6 +293,22 @@ pub fn feature_settings(c: &mut Cur) -> Option<Vec<Feature>> {
 
 pub fn variation_settings(c: &mut Cur) -> Option<Vec<(Tag, f32)>> {
     settings(c, |c| c.number())
+}
+
+/// Dimensions of a font that `font-size-adjust` can hold constant.
+pub(crate) const DIMENSIONS: [&str; 5] = ["ex-height", "cap-height", "ch-width", "ic-width", "ic-height"];
+
+/// `font-size-adjust`: a place in `DIMENSIONS` and its size relative to the font size. No size means `from-font`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Adjust(pub u8, pub Option<f32>);
+
+pub(crate) fn adjust(c: &mut Cur) -> Option<Option<Adjust>> {
+    if c.keyword("none") {
+        return Some(None);
+    }
+    let dimension = c.try_ident(|s| DIMENSIONS.iter().position(|d| d.eq_ignore_ascii_case(s))).unwrap_or(0);
+    let size = if c.keyword("from-font") { None } else { Some(c.number().filter(|n| *n >= 0.0)?) };
+    Some(Some(Adjust(dimension as u8, size)))
 }
 
 /// Szerokość kroju w procentach.

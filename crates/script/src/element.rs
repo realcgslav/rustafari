@@ -785,13 +785,16 @@ fn metrics(vm: &mut Vm, a: &Args) -> R<(crate::host::Metrics, bool)> {
     let w = world(vm);
     let (on, view) = w.doc(|d| (d.is_connected(n), is_viewport(d, n)));
     let m = if on { w.host.borrow_mut().metrics(n) } else { None };
-    Ok((m.unwrap_or_default(), view))
+    Ok((m.unwrap_or_default().own(), view))
 }
 
 fn int(v: f32) -> Value {
     Value::int(v.round() as i32)
 }
 
+fn current_zoom(vm: &mut Vm, a: Args) -> R {
+    Ok(Value::num(metrics(vm, &a)?.0.scale() as f64))
+}
 fn client_top(vm: &mut Vm, a: Args) -> R {
     let (m, _) = metrics(vm, &a)?;
     Ok(int(if m.inline { 0.0 } else { m.border[0] }))
@@ -846,6 +849,8 @@ fn go(vm: &mut Vm, a: &Args, to: impl FnOnce((f32, f32)) -> (f32, f32)) -> R {
     let view = w.doc(|d| is_viewport(d, n));
     let from = if view { w.host.borrow().scroll() } else { offset(vm, a)? };
     let to = to(from);
+    let k = if view { 1.0 } else { metrics(vm, a)?.0.scale() };
+    let to = (to.0 * k, to.1 * k);
     // Powrót na początek strony, która na nim stoi, nie wymaga układu. Robią to routery przy każdym przejściu.
     if w.doc(|d| d.is_connected(n)) && !(view && from == (0.0, 0.0) && to.0 <= 0.0 && to.1 <= 0.0) {
         w.host.borrow_mut().scroll_to((!view).then_some(n), to);
@@ -936,7 +941,7 @@ fn check_visibility(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const BOX: &[Attr] = &[
-    ("clientTop", client_top, None), ("clientLeft", client_left, None), ("clientWidth", client_width, None), ("clientHeight", client_height, None), ("scrollWidth", scroll_width, None),
+    ("currentCSSZoom", current_zoom, None), ("clientTop", client_top, None), ("clientLeft", client_left, None), ("clientWidth", client_width, None), ("clientHeight", client_height, None), ("scrollWidth", scroll_width, None),
     ("scrollHeight", scroll_height, None), ("scrollLeft", scroll_left, Some(set_scroll_left)), ("scrollTop", scroll_top, Some(set_scroll_top)),
 ];
 pub(crate) const BOX_METHODS: &[Method] = &[

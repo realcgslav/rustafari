@@ -50,6 +50,7 @@ impl Builder<'_> {
     pub(crate) fn paint_widget(&mut self, widget: Widget, shape: Shape, clip: u32, s: &Style) {
         let r = shape.rect;
         let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+        let k = s.rare.zoomed;
         let accent = |off: bool| if off { OFF } else { s.accent.unwrap_or(ACCENT) };
         // Paski i suwaki rosną wzdłuż wiersza. Liczymy je w poziomie, od lewej, a `place` przenosi wynik na właściwe miejsce.
         let vertical = s.writing_mode.vertical();
@@ -63,16 +64,16 @@ impl Builder<'_> {
         match widget {
             Widget::Color(color) => {
                 let gap = if vertical { [-5.0, -6.0, -5.0, -6.0] } else { [-6.0, -5.0, -6.0, -5.0] };
-                let swatch = r.grow(gap);
+                let swatch = r.grow(gap.map(|g: f32| g * k));
                 self.push(clip, Draw::Fill(swatch.into(), color));
                 self.outline(clip, swatch.into(), Color::rgb(0x77, 0x77, 0x77));
             }
             Widget::Range { at, off } => {
-                let size = 16.0f32.min(line.h());
+                let size = (16.0 * k).min(line.h());
                 let x = line.x0 + (line.w() - size) * at;
                 if s.native {
-                    let track = Rect::new(line.x0 + 1.0, middle - 4.0, line.w() - 2.0, 8.0);
-                    self.track(clip, round(place(track), 4.0), place(Rect { x1: x + size / 2.0, ..track }), accent(off), off);
+                    let track = Rect::new(line.x0 + k, middle - 4.0 * k, line.w() - 2.0 * k, 8.0 * k);
+                    self.track(clip, round(place(track), 4.0 * k), place(Rect { x1: x + size / 2.0, ..track }), accent(off), off);
                 }
                 self.push(clip, Draw::Fill(round(place(Rect::new(x, middle - size / 2.0, size, size)), size / 2.0), accent(off)));
             }
@@ -100,21 +101,21 @@ impl Builder<'_> {
             }
             Widget::Select => {
                 // Strzałka stoi na końcu wiersza i pokazuje, gdzie otworzy się lista.
-                let (left, t) = (s.writing_mode == WritingMode::VerticalRl || s.writing_mode == WritingMode::SidewaysRl, 2.0);
+                let (left, t) = (s.writing_mode == WritingMode::VerticalRl || s.writing_mode == WritingMode::SidewaysRl, 2.0 * k);
                 let edges = if !vertical { [0.0, t, t, 0.0] } else if left { [0.0, 0.0, t, t] } else { [t, t, 0.0, 0.0] };
-                let tip = place(Rect::new(line.x1 - 9.0, middle, 0.0, 0.0));
-                let at = if !vertical { (tip.x0, cy - 2.0) } else { (cx + if left { 2.0 } else { -2.0 }, tip.y0) };
-                self.corner(clip, at, (7.0, 7.0), edges, s.color);
+                let tip = place(Rect::new(line.x1 - 9.0 * k, middle, 0.0, 0.0));
+                let at = if !vertical { (tip.x0, cy - t) } else { (cx + if left { t } else { -t }, tip.y0) };
+                self.corner(clip, at, (7.0 * k, 7.0 * k), edges, s.color);
             }
             Widget::Bar { at, color } => {
-                let track = Rect::new(line.x0, middle - 4.0, line.w(), 8.0);
+                let track = Rect::new(line.x0, middle - 4.0 * k, line.w(), 8.0 * k);
                 let color = if color == ACCENT { accent(false) } else { color };
                 let end = track.x0 + track.w() * at.unwrap_or(0.0);
-                self.track(clip, round(place(track), 4.0), place(Rect { x1: end, ..track }), color, false);
+                self.track(clip, round(place(track), 4.0 * k), place(Rect { x1: end, ..track }), color, false);
                 if at.is_none() {
                     // Bez animacji pokazujemy kawałek, tak jak pierwsza klatka w Chrome.
                     let w = track.w() * 0.2;
-                    self.push(clip, Draw::Fill(round(place(Rect::new(track.x0 + 3.0, track.y0, w, track.h())), 4.0), color));
+                    self.push(clip, Draw::Fill(round(place(Rect::new(track.x0 + 3.0 * k, track.y0, w, track.h())), 4.0 * k), color));
                 }
             }
             _ => {}
