@@ -563,9 +563,11 @@ pub(crate) fn before_click(vm: &mut Vm, path: &[NodeId]) -> Action {
     let found = w.doc(|d| {
         path.iter().copied().find(|&n| match d.control(n) {
             Some(Control::Check | Control::Radio | Control::Submit | Control::Image | Control::Reset | Control::Button) => true,
-            Some(_) => false,
+            Some(_) => d.has_picker(n),
             None => is_link(d, n) || d.is_html(n, "label") || d.is_html(n, "summary"),
         })
+        // Adres może dopisać dopiero nasłuch kliknięcia.
+        .or_else(|| path.iter().copied().find(|&n| d.is_html(n, "a")))
     });
     let Some(n) = found else { return Action::Nothing };
     let (kind, off) = w.doc(|d| (d.control(n), d.control(n).is_some() && d.is_disabled(n)));
@@ -645,7 +647,11 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
     match kind {
         Some(Control::Submit | Control::Image) => return form.map_or(Ok(()), |f| submit(vm, f, Some(n), true)),
         Some(Control::Reset) => return form.map_or(Ok(()), |f| reset_form(vm, f)),
-        Some(_) => return popover_target(vm, n),
+        Some(Control::Button) => return popover_target(vm, n),
+        Some(_) => {
+            w.host.borrow_mut().travel(Travel::Pick(n));
+            return Ok(());
+        }
         None => {}
     }
     if w.doc(|d| is_link(d, n)) {
@@ -653,6 +659,15 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         let href = href.trim_start();
         if href.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:")) {
             return scripts::run_url(vm, &href[11..]).map(drop);
+        }
+        if href.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("blob:")) {
+            let arg = vm.string(href);
+            let (data, kind) = (crate::call_export(vm, "blobData", &[arg])?, crate::call_export(vm, "blobType", &[arg])?);
+            if let Some(data) = data.as_obj().and_then(|b| vm.bytes(b)).map(<[u8]>::to_vec) {
+                let kind = vm.to_text(kind)?;
+                w.host.borrow_mut().save(n, kind, data);
+            }
+            return Ok(());
         }
         let here = w.host.borrow_mut().follow(n);
         if let Some(u) = here {
@@ -671,7 +686,7 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         }
         return Ok(());
     }
-    if let Some(c) = labeled(vm, n) {
+    if let Some(c) = labeled(vm, n).filter(|_| w.doc(|d| d.is_html(n, "label"))) {
         if trusted {
             focus_node(vm, c)?;
         }
@@ -760,8 +775,9 @@ fn value(vm: &mut Vm, a: Args) -> R {
 pub(crate) fn value_of(vm: &Vm, n: NodeId) -> String {
     world(vm).doc(|d| match d.control(n) {
         Some(Control::Select) => chosen(d, n).map_or(String::new(), |o| d.value(o).into_owned()),
-        Some(Control::File) => String::new(),
-        Some(Control::Range) if d.value(n).trim().parse::<f64>().is_err() => "50".into(),
+        // Strona nie może poznać ścieżki, więc zawsze widzi taką samą zmyśloną.
+        Some(Control::File) => d.files(n).first().map_or(String::new(), |f| format!("C:\\fakepath\\{}", f.name)),
+        Some(Control::Range) => d.range(n).value.to_string(),
         Some(Control::Color) if !d.value(n).starts_with('#') => "#000000".into(),
         Some(Control::Text | Control::Password) => d.value(n).replace(['\n', '\r'], ""),
         _ => d.value(n).into_owned(),
@@ -781,7 +797,7 @@ fn set_value(vm: &mut Vm, a: Args) -> R {
             select_only(vm, n, o);
         }
         Some(Control::Text | Control::Password | Control::TextArea | Control::Range | Control::Color) => world(vm).host.borrow_mut().set_value(n, &s),
-        Some(Control::File) if s.is_empty() => {}
+        Some(Control::File) if s.is_empty() => world(vm).host.borrow_mut().set_value(n, ""),
         Some(Control::File) => return Err(dom_err(vm, "InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string.")),
         _ => mutate::set_attr(vm, n, "value", Some(&s))?,
     }
@@ -914,6 +930,11 @@ fn set_selection_end(vm: &mut Vm, a: Args) -> R {
 }
 fn direction(vm: &mut Vm, a: Args) -> R {
     Ok(if range(vm, &a)?.is_some() { vm.string("none") } else { Value::NULL })
+}
+fn show_picker(vm: &mut Vm, a: Args) -> R {
+    let n = this_element(vm, &a)?;
+    world(vm).host.borrow_mut().travel(Travel::Pick(n));
+    Ok(Value::UNDEFINED)
 }
 fn nothing(_: &mut Vm, _: Args) -> R {
     Ok(Value::UNDEFINED)
@@ -1771,7 +1792,7 @@ size=p:20 src=u switch=b step align useMap:usemap capture",
             VALID,
             TEXT,
         ],
-        methods: &[CHECK, TEXT_METHODS, &[("stepUp", 0, step_up), ("stepDown", 0, step_down), ("showPicker", 0, nothing)]],
+        methods: &[CHECK, TEXT_METHODS, &[("stepUp", 0, step_up), ("stepDown", 0, step_down), ("showPicker", 0, show_picker)]],
         ..HTML
     },
     Iface {
@@ -1793,7 +1814,7 @@ size=p:20 src=u switch=b step align useMap:usemap capture",
             ],
             VALID,
         ],
-        methods: &[CHECK, &[("item", 1, select_item), ("namedItem", 1, select_named), ("add", 1, select_add), ("remove", 0, select_remove), ("showPicker", 0, nothing)]],
+        methods: &[CHECK, &[("item", 1, select_item), ("namedItem", 1, select_named), ("add", 1, select_add), ("remove", 0, select_remove), ("showPicker", 0, show_picker)]],
         ..HTML
     },
     Iface {

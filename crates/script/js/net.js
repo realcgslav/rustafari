@@ -64,28 +64,41 @@
   // --- Blob ---
   const raw = Symbol('dane');
   class Blob {
-    #data; #type;
+    // Plik z dysku ma zamiast danych numer i miejsce, od którego się zaczyna. Czytamy go dopiero, gdy jest potrzebny.
+    #data; #type; #id = 0; #from = 0; #size;
     constructor(list = [], o = {}) {
       if (typeof list !== 'object' || !list?.[Symbol.iterator]) throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
-      this.#data = list instanceof Uint8Array && o === raw ? list : join([...list].map((p) => p instanceof Blob ? p.#data : p instanceof ArrayBuffer || ArrayBuffer.isView(p) ? bytesOf(p).slice() : $.encode(`${p}`)));
+      this.#data = list instanceof Uint8Array && o === raw ? list : join([...list].map((p) => p instanceof Blob ? blobBytes(p) : p instanceof ArrayBuffer || ArrayBuffer.isView(p) ? bytesOf(p).slice() : $.encode(`${p}`)));
       const type = o?.type === undefined ? '' : `${o.type}`;
       this.#type = /[^\x20-\x7e]/.test(type) ? '' : type.toLowerCase();
     }
-    static bytes(b) { return b.#data; }
+    static bytes(b) {
+      if (!b.#id) return b.#data;
+      const data = $.slice(b.#id, b.#from, b.#from + b.#size);
+      if (!data) throw err('The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.', 'NotReadableError');
+      return data;
+    }
     static of(data, type) { const b = new Blob(data, raw); b.#type = type; return b; }
-    get size() { return this.#data.length; }
+    static disk(b, id, from, size, type) { b.#id = id; b.#from = from; b.#size = size; b.#type = type; return b; }
+    get size() { return this.#id ? this.#size : this.#data.length; }
     get type() { return this.#type; }
-    slice(a = 0, b = this.size, type = '') { return bytesBlob(this.#data.slice(a, b), `${type}`.toLowerCase()); }
-    async text() { return text(this.#data); }
-    async arrayBuffer() { return this.#data.slice().buffer; }
-    async bytes() { return this.#data.slice(); }
-    stream() { return stream(this.#data); }
+    slice(a = 0, b = this.size, type = '') {
+      type = `${type}`.toLowerCase();
+      if (!this.#id) return bytesBlob(this.#data.slice(a, b), type);
+      const n = this.#size, at = (v) => { v = Math.trunc(v) || 0; return v < 0 ? Math.max(0, n + v) : Math.min(v, n); }, from = at(a);
+      return diskBlob(new Blob(), this.#id, this.#from + from, Math.max(0, at(b) - from), type);
+    }
+    async text() { return text(blobBytes(this)); }
+    async arrayBuffer() { return blobBytes(this).slice().buffer; }
+    async bytes() { return blobBytes(this).slice(); }
+    stream() { return stream(blobBytes(this)); }
   }
-  const { bytes: blobBytes, of: bytesBlob } = Blob;
+  const { bytes: blobBytes, of: bytesBlob, disk: diskBlob } = Blob;
   // Kopia z innej strony. Plik ma nazwę i czas zmiany.
   const blobOf = (b, type, name, lastModified) => name === null ? bytesBlob(b, type) : new File([b], name, { type, lastModified });
   delete Blob.bytes;
   delete Blob.of;
+  delete Blob.disk;
   class File extends Blob {
     #name; #time;
     constructor(list, name, o) { super(list, o); this.#name = `${name}`; this.#time = o?.lastModified ?? Date.now(); }
@@ -93,28 +106,49 @@
     get lastModified() { return this.#time; }
     get webkitRelativePath() { return ''; }
   }
-  class FileList { get length() { return 0; } item() { return null; } [Symbol.iterator]() { return [][Symbol.iterator](); } }
+  class FileList {
+    #list;
+    constructor(key, list) { if (key !== $) throw new TypeError('Illegal constructor'); this.#list = list; list.forEach((value, i) => Object.defineProperty(this, i, { value, enumerable: true, configurable: true })); }
+    get length() { return this.#list.length; }
+    item(i) { return this.#list[i >>> 0] ?? null; }
+    [Symbol.iterator]() { return this.#list[Symbol.iterator](); }
+  }
+  const chosen = new WeakMap();
+  /** Pliki wybrane w polu. Lista jest ta sama, dopóki użytkownik nie wybierze innych. */
+  const inputFiles = (el) => {
+    if (el.type !== 'file') return null;
+    const flat = $.files(el), old = chosen.get(el), key = `${flat.filter((_, i) => i % 5 === 0)}`;
+    if (old?.key === key) return old.list;
+    const all = [];
+    for (let i = 0; i < flat.length; i += 5) all.push(diskBlob(new File([], flat[i + 1], { lastModified: flat[i + 4] }), flat[i], 0, flat[i + 3], flat[i + 2]));
+    const list = new FileList($, all);
+    chosen.set(el, { key, list });
+    return list;
+  };
   const base64 = (b) => {
     let s = '';
     for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
     return btoa(s);
   };
   class FileReader extends EventTarget {
-    #state = 0; #result = null; #run = 0;
+    #state = 0; #result = null; #run = 0; #error = null;
     get readyState() { return this.#state; }
     get result() { return this.#result; }
-    get error() { return null; }
+    get error() { return this.#error; }
     #read(blob, make) {
       if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
       if (this.#state === 1) throw err('The object is already busy reading Blobs.', 'InvalidStateError');
       this.#state = 1;
-      this.#result = null;
+      this.#result = this.#error = null;
       const run = ++this.#run, info = { lengthComputable: true, loaded: blob.size, total: blob.size };
       $.task(() => {
         if (run !== this.#run) return;
         $.fire(this, 'ProgressEvent', 'loadstart', { total: blob.size });
-        this.#result = make(blobBytes(blob), blob);
+        let data;
+        try { data = blobBytes(blob); } catch (e) { this.#error = e; }
         this.#state = 2;
+        if (this.#error) { for (const k of ['error', 'loadend']) $.fire(this, 'ProgressEvent', k); return; }
+        this.#result = make(data, blob);
         for (const k of ['progress', 'load', 'loadend']) $.fire(this, 'ProgressEvent', k, info);
       });
     }
@@ -136,7 +170,7 @@
       if (el.matches(':disabled') || el.closest('datalist') || !name || buttons.includes(type) && el !== submitter) continue;
       if (type === 'checkbox' || type === 'radio') { if (el.checked) out.push([name, el.getAttribute('value') ?? 'on']); }
       else if (el.localName === 'select') { for (const o of el.selectedOptions) if (!o.disabled) out.push([name, o.value]); }
-      else if (type === 'file') out.push([name, new File([], '', { type: 'application/octet-stream' })]);
+      else if (type === 'file') out.push(...(el.files.length ? [...el.files] : [new File([], '', { type: 'application/octet-stream' })]).map((f) => [name, f]));
       else if (el.localName !== 'fieldset' && el.localName !== 'object' && el.localName !== 'output') out.push([name, el.value]);
     }
     return out;
@@ -387,6 +421,10 @@
   /** Bajty strony spod adresu `blob:` albo `null`. */
   const blobPage = (url) => { const b = local(url); return b && /^text\/|html|xml/.test(b.type) ? blobBytes(b) : null; };
 
+  /** Bajty i typ dowolnej treści spod adresu `blob:`, do zapisania w pliku. */
+  const blobData = (url) => { const b = local(url); return b && blobBytes(b); };
+  const blobType = (url) => local(url)?.type ?? '';
+
   const fetch = (input, init) => new Promise((resolve, reject) => {
     const r = new Request(input, init), { signal, url } = r;
     if (signal.aborted) return reject(signal.reason);
@@ -527,6 +565,5 @@
     Object.setPrototypeOf(C.prototype, Object.prototype);
   }
   $.brand(TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
-  const files = new FileList();
-  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles: (el) => el.type === 'file' ? files : null, formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobOf, base64 };
+  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles, formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobData, blobType, blobOf, base64 };
 })

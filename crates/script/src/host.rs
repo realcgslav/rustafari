@@ -63,6 +63,8 @@ pub enum Travel {
     State { url: Url, replace: bool, scroll: bool },
     Submit { form: NodeId, button: Option<NodeId> },
     Open(Url),
+    /// Okienko pola: wybór plików, koloru, dnia albo pozycji listy.
+    Pick(NodeId),
 }
 
 /// Zdarzenie, które strona wywołała w odpowiedzi na działanie skryptu, np. zmianę fokusu.
@@ -234,6 +236,8 @@ pub trait Host {
     /// Domyślne działanie klikniętego odnośnika. Zwraca adres, gdy prowadzi do miejsca na tej samej stronie:
     /// taki wpis w historii należy do skryptów.
     fn follow(&mut self, link: NodeId) -> Option<Url>;
+    /// Kliknięty odnośnik prowadzi do treści `blob:`, którą strona ma u siebie, więc zapisuje ją jako plik typu `kind`.
+    fn save(&mut self, _link: NodeId, _kind: String, _data: Vec<u8>) {}
     /// Domyślne działanie przycisku czyszczącego formularz.
     fn reset(&mut self, form: NodeId);
 

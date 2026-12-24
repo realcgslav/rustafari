@@ -244,7 +244,7 @@ pub fn relayout(tree: &mut Tree, u: &mut Update, n: NodeId) -> bool {
             }
             // Po nieudanej próbie nie zostaje ani nowy fragment, ani odnośnik do starego.
             l.tree.boxes.truncate(start);
-            l.tree.boxes[parents[id]].children.retain(|&c| c != id);
+            l.tree.boxes[parents[id]].children.retain(|&c| c != id && c < start);
             // Numery odrzuconych pudełek dostaną następne, więc nic, co o nich zapamiętano, nie może przetrwać.
             l = Layout::new(l.tree, l.doc, l.fonts, l.viewport);
         }
@@ -348,6 +348,10 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     }
     *start = l.tree.boxes.len();
     let Some(new) = subtree(&mut l.tree, u.doc, u.cascade, u.state, u.natural, n, Some(&inherit)) else { return false };
+    // The old number may already be out of range or belong to a box inside the new fragment, and layout looks for parents.
+    for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
+        *c = new;
+    }
     let kind = l.tree.boxes[parents[id]].kind.clone();
     l.tree.fit(new, &kind);
     let style = if l.tree.vertical { l.turn_part(new) } else { l.tree.boxes[new].style.clone() };
@@ -410,9 +414,6 @@ fn replace(l: &mut Layout, u: &mut Update, id: Id, parents: &[Id], before: Optio
     let b = &l.tree.boxes[new];
     if aligned && ((b.w - old.w).abs() > 0.05 || (b.h - old.h).abs() > 0.05 || !old.style.same_layout(&style)) {
         return false;
-    }
-    for c in l.tree.boxes[parents[id]].children.iter_mut().filter(|c| **c == id) {
-        *c = new;
     }
     for f in l.tree.boxes[container].lines.iter_mut().flat_map(|l| &mut l.frags) {
         if let Frag::Atomic(a) = f

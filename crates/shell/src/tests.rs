@@ -1,6 +1,10 @@
 //! Testy całej przeglądarki bez okna: zdarzenia wejścia, stan i obraz. Serwer działa na 127.0.0.1.
 
-use crate::{browser::Focus, drive::Driver};
+use crate::{
+    browser::{Focus, Want},
+    drive::Driver,
+    system::Dirs,
+};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
@@ -81,10 +85,27 @@ load(location.origin.replace('127.0.0.1', 'localhost') + '/obraz/5', 'obcy z cor
 c.onclick = (e) => { x.fillStyle = '#0000ff'; x.fillRect(e.offsetX / 2 - 10, e.offsetY / 2 - 10, 20, 20); };
 </script>";
 
+/// Wszystkie drogi do pobrania pliku.
+const FILES: &str = "<!doctype html><title>Pliki</title><body style='margin:0'>
+<a id=serwer href=/raport>raport</a> <a id=typ href=/typ>typ</a> <a id=wlasny href=/dalej download='za\u{17c}\u{f3}\u{142}\u{107}.exe\u{202e}txt'>w\u{142}asny</a>
+<a id=karta href=/raport target=_blank>karta</a> <a id=blob>blob</a> <a id=powolny href=/powolny>powolny</a> <a id=brak href=/brak download=brak.txt>brak</a>
+<iframe id=ramka style='width:100px;height:50px'></iframe>
+<script>blob.onclick = () => { blob.href = URL.createObjectURL(new Blob(['a,b\\n'], { type: 'text/csv' })); blob.download = 'dane'; setTimeout(() => URL.revokeObjectURL(blob.href)); };
+const wiele = (n) => { for (let i = 0; i < n; i++) { const a = document.createElement('a'); a.href = '/typ'; a.download = 'x'; a.click(); } };</script>";
+
+/// Pola wypełniane w okienkach. Drugi formularz jest na stronie, która sama je pokazuje i zapisuje zdarzenia.
+const PICKERS: &str = "<body style='margin:20px'><form action=/wynik method=post enctype=multipart/form-data><input type=file id=plik name=plik> <input type=file id=wiele name=wiele multiple accept='.txt'>
+<input type=date id=dzien name=dzien min=2024-02-05><input type=week id=tydzien><input type=month id=miesiac><input type=datetime-local id=chwila value=2024-05-06T07:08><br>
+<input type=range id=suwak name=suwak max=10 step=2 value=4 style='width:216px'><input type=color id=kolor name=kolor value=#ff0000><button id=wyslij>w</button></form>";
+const PICKERS_LOG: &str = "<div id=ukryty style='display:none'><input type=file id=tajny></div><button id=przycisk>dodaj</button><script>
+const log = []; for (const t of ['input', 'change']) addEventListener(t, (e) => log.push(t[0] + ':' + e.target.id + '=' + e.target.value));
+przycisk.onclick = () => tajny.click();</script>";
+
 /// Serwer testowy: adres i lista otrzymanych żądań razem z treścią.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let port = listener.local_addr().unwrap().port();
     let log = Arc::new(Mutex::new(Vec::new()));
     let seen = log.clone();
     std::thread::spawn(move || {
@@ -97,7 +118,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if r.read_line(&mut line).unwrap_or(0) == 0 {
                         return;
                     }
-                    let mut length = 0;
+                    let (mut length, mut cookie) = (0, String::new());
                     loop {
                         let mut h = String::new();
                         if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
@@ -105,6 +126,9 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         }
                         if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
                             length = v.trim().parse().unwrap();
+                        }
+                        if let Some(v) = h.strip_prefix("Cookie:") {
+                            cookie = v.trim().to_owned();
                         }
                     }
                     let mut body = vec![0; length];
@@ -128,12 +152,37 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/w-ramce" => INNER.into(),
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
+                        "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
+                        "/pliki" => FILES.into(),
+                        "/pola" => PICKERS.into(),
+                        "/pola-js" => format!("{PICKERS}{PICKERS_LOG}").into(),
+                        "/osadza" => format!("<iframe src=//localhost:{port}/kto?1></iframe><iframe id=druga></iframe><script>1</script>").into(),
+                        p if p.starts_with("/kto") => {
+                            seen.lock().unwrap().push(format!("{p} ma [{cookie}]"));
+                            vec![]
+                        }
+                        "/raport" => vec![b'x'; 300_000],
                         "/dalej" => "<!doctype html><title>Dalej</title><p id=tu>Następna<p><a id=w href=/wolna>wolna</a> <a id=nowa href=/ target=_blank>nowa</a>".into(),
                         p => format!("<!doctype html><title>Wynik</title><p>{p}").into(),
                     };
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n", html.len());
+                    if path == "/powolny" {
+                        // Zapowiada dużo, wysyła trochę i czeka, aż ktoś przerwie.
+                        let w = r.get_mut();
+                        let _ = w.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 9000000\r\n\r\n");
+                        while w.write_all(&[7; 1000]).is_ok() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        return;
+                    }
+                    let kind = if path == "/typ" { "application/octet-stream" } else { "text/html; charset=utf-8" };
+                    let extra = match path.as_str() {
+                        "/raport" => "Content-Disposition: attachment; filename=\"../../raport roczny.csv\"\r\n",
+                        "/ciastka" => "Set-Cookie: trwale=1; Max-Age=1000\r\nSet-Cookie: sesja=1\r\n",
+                        _ => "",
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\n\r\n", html.len());
                     if r.get_mut().write_all(&[head.as_bytes(), &html].concat()).is_err() {
                         return;
                     }
@@ -155,9 +204,34 @@ fn picture(name: &str) -> Vec<u8> {
 
 fn open(path: &str) -> (Driver, String, Arc<Mutex<Vec<String>>>) {
     let (base, log) = server();
-    let mut d = Driver::new((900.0, 700.0), 1.0);
+    let mut d = Driver::new((900.0, 700.0), 1.0, Dirs::default());
     run(&mut d, &format!("open {base}{path}"));
     (d, base, log)
+}
+
+/// Osobny katalog danych i pobrań. Znika razem z testem.
+struct Place(std::path::PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Place {
+        let p = Place(std::env::temp_dir().join(format!("rustafari-test-{name}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&p.0);
+        for d in ["pobrane", "dom"] {
+            std::fs::create_dir_all(p.0.join(d)).unwrap();
+        }
+        p
+    }
+
+    fn driver(&self) -> Driver {
+        let dirs = Dirs { data: Some(self.0.join("dane")), downloads: Some(self.0.join("pobrane")), home: self.0.join("dom") };
+        Driver::new((900.0, 700.0), 1.0, dirs)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn run(d: &mut Driver, lines: &str) -> String {
@@ -517,4 +591,293 @@ fn ruch_w_ramce_i_na_plotnie() {
     run(&mut d, "js x.fillStyle = '#00f'; x.fillRect(0, 0, 100, 100); f.contentDocument.body.style.background = '#ff0'; 1");
     run(&mut d, "watch 0.2");
     assert_eq!([d.pixel((50.0, top + 50.0)), d.pixel((25.0, top + 125.0))], [0x0000FF, 0xFFFF00]);
+}
+
+#[test]
+fn data_survives_closing() {
+    let ((base, _), place) = (server(), Place::new("dane"));
+    let cookie = |d: &Driver| d.browser.loader.client().cookies(&rf_net::Url::parse(&base).unwrap());
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/ciastka\nopen {base}/dalej\nkey Ctrl+d\nopen {base}/brak"));
+    assert_eq!(cookie(&d), "trwale=1; sesja=1");
+    d.browser.finish();
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/dalej"));
+    assert_eq!(cookie(&d), "trwale=1", "ciasteczko sesji znika z programem");
+    assert!(d.browser.locate("star").is_some());
+    // Podpowiedź z historii: strzałka w dół i Enter otwierają ją, a sam Enter otwiera wpisany tekst.
+    run(&mut d, "key Ctrl+l\ntype ciastka\nkey Down\nkey Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/ciastka"));
+    run(&mut d, "key Ctrl+l\ntype następna\nkey Escape");
+    assert_eq!(d.browser.focus, Focus::Page, "jeden Escape zamyka podpowiedzi i pole");
+    // Zakładka z panelu, wskazana klawiaturą po wyszukaniu.
+    run(&mut d, "key Ctrl+Shift+o\ntype dal\nkey Down\nkey Enter\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "key Ctrl+d\nkey Ctrl+Shift+o");
+    assert!(d.browser.locate("o0").is_none(), "druga gwiazdka usuwa zakładkę");
+    // Usunięcie jednej strony z historii, a potem całej razem z ciasteczkami.
+    run(&mut d, "click #s1\ntype ciastka\nclick #x0");
+    assert!(d.browser.locate("o0").is_none());
+    run(&mut d, "key Ctrl+a\nkey Backspace");
+    assert!(d.browser.locate("o0").is_some());
+    run(&mut d, "click #wipe");
+    assert!(d.browser.locate("o0").is_some(), "pierwsze kliknięcie tylko pyta");
+    run(&mut d, "click #wipe\nclick #cookies\nclick #cookies");
+    assert!(d.browser.locate("o0").is_none());
+    run(&mut d, "key Escape");
+    assert_eq!(cookie(&d), "");
+    // Deleting reaches the disk at once, and files are private. A damaged file costs only its damaged lines.
+    let data = place.0.join("dane");
+    let start = std::time::Instant::now();
+    while std::fs::metadata(data.join("history")).unwrap().len() + std::fs::metadata(data.join("cookies")).unwrap().len() > 0 {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        d.browser.tick(std::time::Instant::now());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    run(&mut d, &format!("open {base}/ciastka"));
+    d.browser.finish();
+    #[cfg(unix)]
+    for (name, mode) in [("", 0o700), ("history", 0o600), ("cookies", 0o600), ("bookmarks", 0o600)] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(data.join(name)).unwrap().permissions().mode() & 0o777, mode, "{name}");
+    }
+    for name in ["history", "cookies", "bookmarks"] {
+        let old = std::fs::read(data.join(name)).unwrap();
+        std::fs::write(data.join(name), [b"\xff\x00garbage\t\t\n", &old[..], b"\xfe\ttorn"].concat()).unwrap();
+    }
+    let mut d = place.driver();
+    assert_eq!(cookie(&d), "trwale=1");
+    run(&mut d, "key Ctrl+h");
+    assert!(d.browser.locate("o0").is_some() && d.browser.locate("o1").is_none());
+}
+
+#[test]
+fn downloading_files() {
+    let ((base, _), place) = (server(), Place::new("pliki"));
+    let files = || {
+        let mut l: Vec<String> = std::fs::read_dir(place.0.join("pobrane")).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect();
+        l.sort();
+        l
+    };
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/dalej\nopen {base}/pliki\nclick #serwer\nwait"));
+    // Nazwa nie wyprowadza poza katalog, a karta zostaje na swojej stronie i w swojej historii.
+    assert_eq!((files(), url(&d)), (vec!["raport roczny.csv".to_owned()], format!("{base}/pliki")));
+    assert_eq!(std::fs::metadata(place.0.join("pobrane/raport roczny.csv")).unwrap().len(), 300_000);
+    assert_eq!(js(&mut d, "history.length"), "2");
+    run(&mut d, "click #typ\nwait\nclick #karta\nwait\nclick #blob\nwait\nclick #wlasny\nwait");
+    assert_eq!(files(), ["dane.csv", "raport roczny (1).csv", "raport roczny.csv", "typ", "zażółć.exetxt"]);
+    assert_eq!((d.browser.tabs.len(), std::fs::read_to_string(place.0.join("pobrane/dane.csv")).unwrap()), (1, "a,b\n".into()));
+    #[cfg(unix)]
+    for f in std::fs::read_dir(place.0.join("pobrane")).unwrap().flatten() {
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions()) & 0o111, 0, "plik nie może dać się uruchomić");
+    }
+    run(&mut d, "key Alt+Left\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    run(&mut d, "key Alt+Right\nwait");
+    // Ramka pobiera tylko to, co serwer każe zapisać, a w piaskownicy nic.
+    run(&mut d, "js ramka.src = '/raport'; 1\nwait");
+    assert_eq!(files().len(), 6);
+    run(&mut d, "js ramka.src = '/typ'; 1\nwait\njs ramka.sandbox = ''; ramka.src = '/raport?2'; 1\nwait");
+    assert_eq!(files().len(), 6);
+    // Pusta karta po pobraniu zostaje pusta.
+    run(&mut d, &format!("key Ctrl+t\nkey Ctrl+t\nkey Ctrl+l\ntype {base}/raport\nkey Enter\nwait"));
+    assert_eq!((files().len(), d.browser.tabs.len()), (7, 2));
+}
+
+#[test]
+fn cancelled_downloads_and_abuse() {
+    let ((base, _), place) = (server(), Place::new("przerwane"));
+    let count = || std::fs::read_dir(place.0.join("pobrane")).unwrap().count();
+    let until = |d: &mut Driver, done: &dyn Fn(&Driver) -> bool| {
+        let start = std::time::Instant::now();
+        while !done(d) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            d.run("move 5 600").unwrap();
+            d.browser.receive();
+            d.browser.tick(std::time::Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/pliki\nclick #powolny"));
+    until(&mut d, &|d| d.browser.files.first().is_some_and(|f| f.progress().0 > 5000));
+    assert_eq!((count(), d.browser.files[0].progress().1), (1, Some(9_000_000)));
+    // Strona działa dalej, a zamknięcie programu najpierw ostrzega.
+    assert_eq!(js(&mut d, "document.title"), "Pliki");
+    run(&mut d, "key Ctrl+w");
+    assert!(!d.browser.quit);
+    run(&mut d, "key Ctrl+j");
+    assert!(d.browser.locate("o0").is_some());
+    run(&mut d, "click #x0");
+    until(&mut d, &|d| !d.browser.files[0].is_running());
+    assert_eq!((count(), d.browser.files[0].state()), (0, rf_engine::State::Cancelled));
+    run(&mut d, "click #x0");
+    assert!(d.browser.files.is_empty());
+    // Odpowiedź z błędem nie udaje pliku, a strona nie zasypie dysku.
+    run(&mut d, "key Escape\njs wiele(50)\nwait");
+    assert_eq!(count(), 10);
+    run(&mut d, "click #powolny");
+    // Okno jeszcze nie wie o tym pobraniu, gdy program się kończy.
+    while count() == 10 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    d.browser.finish();
+    assert_eq!(count(), 10, "koniec programu sprząta po przerwanym pobieraniu");
+    // Bez katalogu pobrań nic nie trafia na dysk.
+    let mut d = Driver::new((900.0, 700.0), 1.0, Dirs::default());
+    run(&mut d, &format!("open {base}/pliki\nclick #wlasny\nwait"));
+    assert!(d.browser.files.is_empty());
+}
+
+#[test]
+fn third_party_frame_gets_no_cookies() {
+    let ((base, log), place) = (server(), Place::new("ramka"));
+    let other = base.replace("127.0.0.1", "localhost");
+    let mut d = place.driver();
+    run(&mut d, &format!("open {other}/ciastka\nopen {other}/kto?0\nopen {base}/osadza\njs druga.src = '{other}/kto?2'; 1\nwait"));
+    let seen: Vec<String> = log.lock().unwrap().iter().filter(|l| l.contains(" ma ")).cloned().collect();
+    assert_eq!(seen, ["/kto?0 ma [trwale=1; sesja=1]", "/kto?1 ma []", "/kto?2 ma []"]);
+}
+
+#[test]
+fn sending_files() {
+    let ((base, log), place) = (server(), Place::new("wysylanie"));
+    let home = place.0.join("dom");
+    std::fs::create_dir_all(home.join("teksty")).unwrap();
+    std::fs::write(home.join("teksty/ż \"1\".txt"), "raz").unwrap();
+    std::fs::write(home.join("teksty/b.txt"), "dwa").unwrap();
+    std::fs::write(home.join("teksty/c.png"), "trzy").unwrap();
+    std::fs::write(home.join(".ukryty"), "x").unwrap();
+    let mut d = place.driver();
+    for path in ["pola", "pola-js"] {
+        let from = log.lock().unwrap().len();
+        run(&mut d, &format!("open {base}/{path}\nclick #plik"));
+        // Katalog wyżej i jeden katalog. Ukrytego pliku nie widać, dopóki ktoś nie wpisze kropki.
+        let shown = |d: &Driver| (0..9).filter(|i| d.browser.locate(&format!("o{i}")).is_some()).count();
+        assert_eq!(shown(&d), if path == "pola" { 2 } else { 4 });
+        if path == "pola" {
+            run(&mut d, "click #o1");
+        }
+        // Katalog wyżej, dwa teksty i obraz. Klawiatura wybiera plik.
+        assert_eq!(shown(&d), 4);
+        run(&mut d, "type b.t\nkey Down\nkey Enter");
+        assert!(d.browser.popup.is_none());
+        // Drugie pole przyjmuje tylko teksty, ale kilka naraz.
+        run(&mut d, "click #wiele");
+        assert_eq!(shown(&d), 3);
+        run(&mut d, "click #o1\nclick #o2\nclick #ok\nclick #wyslij\nwait");
+        let body = log.lock().unwrap()[from..].iter().find(|l| l.starts_with("POST /wynik")).cloned().unwrap();
+        let part = |name: &str, file: &str, data: &str| format!("name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: text/plain\r\n\r\n{data}\r\n");
+        for p in [part("plik", "b.txt", "dwa"), part("wiele", "b.txt", "dwa"), part("wiele", "ż %221%22.txt", "raz")] {
+            assert!(body.contains(&p), "{body}");
+        }
+        assert!(!body.contains("teksty") && !body.contains("dom"), "strona nie poznaje ścieżki: {body}");
+    }
+    // Skrypt zna nazwę i treść, a pole z ukrytego elementu otwiera tylko po kliknięciu użytkownika.
+    run(&mut d, &format!("open {base}/pola-js\njs tajny.click(); 1\nwait"));
+    assert!(d.browser.popup.is_none(), "bez działania użytkownika okienko się nie otwiera");
+    run(&mut d, "click #przycisk\nwait\nclick #o1");
+    assert_eq!(js(&mut d, "tajny.value + '|' + tajny.files.length + '|' + tajny.files[0].name + '|' + tajny.files[0].size + '|' + tajny.files[0].type + '|' + (tajny.files === tajny.files)"), "C:\\fakepath\\b.txt|1|b.txt|3|text/plain|true");
+    assert_eq!(js(&mut d, "log.join()"), "i:tajny=C:\\fakepath\\b.txt,c:tajny=C:\\fakepath\\b.txt");
+    run(&mut d, "js tajny.files[0].slice(1).text().then((t) => window.czesc = t); 1\nwait");
+    assert_eq!(js(&mut d, "czesc"), "wa");
+    // Plik zmieniony po wyborze nie wycieka z nową treścią.
+    std::fs::write(home.join("teksty/b.txt"), "zmieniony").unwrap();
+    run(&mut d, "js tajny.files[0].text().catch((e) => window.blad = e.name); 1\nwait");
+    assert_eq!(js(&mut d, "blad"), "NotReadableError");
+    run(&mut d, "js tajny.value = ''; 1");
+    assert_eq!(js(&mut d, "tajny.files.length"), "0");
+    // Wpisana ścieżka i rezygnacja.
+    run(&mut d, &format!("click #plik\ntype {}\nkey Enter", home.join("teksty/c.png").display()));
+    assert_eq!(js(&mut d, "plik.files.length"), "0", "a typed path only points at the file");
+    run(&mut d, "key Enter\nclick #plik\nkey Escape");
+    assert_eq!(js(&mut d, "plik.files[0].type"), "image/png");
+}
+
+#[test]
+fn calendar_slider_and_colour() {
+    let ((base, _), place) = (server(), Place::new("pola"));
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/pola-js"));
+    // Strona bez skryptów też go otwiera.
+    run(&mut d, &format!("open {base}/pola\nclick #dzien"));
+    assert!(d.browser.popup.is_some());
+    run(&mut d, &format!("key Escape\nopen {base}/pola-js"));
+    // Kalendarz otwiera się na dozwolonym dniu, a strzałki go przesuwają.
+    let day = |s: &str| format!("d{}", rf_net::date::parse(&format!("{s} 00:00:00 GMT")).unwrap() / 86_400);
+    run(&mut d, "js dzien.value = '2024-02-28'; 1\nclick #dzien\nkey Right\nkey Right\nkey Enter");
+    assert_eq!(js(&mut d, "dzien.value"), "2024-03-01");
+    run(&mut d, &format!("click #dzien\nclick #prev\nclick #{}", day("Thu, 01 Feb 2024")));
+    assert!(d.browser.popup.is_some(), "dzień przed `min` nie daje się wybrać");
+    run(&mut d, &format!("click #{}", day("Tue, 06 Feb 2024")));
+    assert_eq!((js(&mut d, "dzien.value"), d.browser.popup.is_none()), ("2024-02-06".into(), true));
+    assert_eq!(js(&mut d, "log.join(' ')"), "i:dzien=2024-03-01 c:dzien=2024-03-01 i:dzien=2024-02-06 c:dzien=2024-02-06");
+    // Pisanie zamyka kalendarz i trafia do pola.
+    run(&mut d, "click #dzien\nkey Ctrl+a\ntype 2024-07-01");
+    assert_eq!((js(&mut d, "dzien.value"), d.browser.popup.is_none()), ("2024-07-01".into(), true));
+    run(&mut d, "js tydzien.value = '2024-W10'; miesiac.value = '2024-11'; 1\nclick #tydzien\nkey Down\nkey Enter\nclick #miesiac\nkey Down\nkey Enter\nclick #chwila\nkey Left\nkey Enter");
+    assert_eq!(js(&mut d, "[tydzien.value, miesiac.value, chwila.value].join()"), "2024-W11,2025-02,2024-05-05T07:08");
+    run(&mut d, "click #dzien\nclick #clear");
+    assert_eq!(js(&mut d, "dzien.value"), "");
+    // Suwak: tor ma 200 pikseli między środkami uchwytu, czyli 40 na krok.
+    run(&mut d, "js log.length = 0; 1");
+    let (x, y) = d.browser.locate("suwak").unwrap();
+    run(&mut d, &format!("drag {} {y} {} {y}", x - 20.0, x + 65.0));
+    assert_eq!((js(&mut d, "suwak.value"), js(&mut d, "log.at(-1)")), ("8".into(), "c:suwak=8".into()));
+    run(&mut d, "key Right\nkey Right\nkey Home\nkey PageUp");
+    assert_eq!(js(&mut d, "suwak.value"), "2");
+    // Kolor zmienia się na stronie od razu, a `change` przychodzi raz, po zamknięciu.
+    run(&mut d, "js log.length = 0; 1\nclick #kolor\nkey Tab\nkey PageDown\nkey PageDown\nkey Enter");
+    assert_eq!(js(&mut d, "log.join(' ')"), "i:kolor=#ff1a1a i:kolor=#ff3333 c:kolor=#ff3333");
+    run(&mut d, "click #kolor\nclick #w7\nkey Escape");
+    assert_eq!(js(&mut d, "kolor.value"), "#ff3333", "Escape przywraca poprzedni kolor");
+    run(&mut d, "click #kolor\nclick #hex\nkey Ctrl+a\ntype #0a0b0c\nkey Enter");
+    assert_eq!(js(&mut d, "kolor.value"), "#0a0b0c");
+}
+
+#[test]
+fn the_bar_carries_the_window() {
+    let (mut d, _, _) = open("/");
+    // The address field moves the window too, and only a click without movement starts typing.
+    run(&mut d, "drag 300 24 360 40");
+    assert_eq!(std::mem::take(&mut d.window), [Want::MoveWindow]);
+    assert!(d.browser.focus != Focus::Field);
+    run(&mut d, "click 300 24");
+    assert!(d.browser.focus == Focus::Field);
+    // Dragging over an address being typed selects its text.
+    run(&mut d, "drag 300 24 200 24\nkey Escape");
+    assert_eq!(d.window, []);
+    run(&mut d, "dblclick 3 3");
+    assert_eq!(std::mem::take(&mut d.window), [Want::Maximize]);
+    run(&mut d, "click #quit");
+    assert!(d.browser.quit);
+}
+
+#[test]
+fn a_flick_keeps_the_page_rolling() {
+    let (mut d, _, _) = open("/tall");
+    let y = |d: &Driver| d.browser.page().unwrap().scroll_y();
+    run(&mut d, "flick 60 400 300");
+    let rolled = y(&d);
+    assert!(rolled > 500.0, "{rolled}");
+    run(&mut d, "flick -20 400 300");
+    assert!(y(&d) < rolled - 100.0);
+    // The end of the page stops the roll.
+    run(&mut d, "flick -600 400 300");
+    assert_eq!(y(&d), 0.0);
+}
+
+#[test]
+fn a_crash_costs_only_its_own_page() {
+    let (mut d, base, _) = open("/dalej");
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/"));
+    assert!(d.browser.crashed());
+    run(&mut d, "wait");
+    assert_eq!((d.browser.page().unwrap().title.as_str(), url(&d)), ("This page crashed", format!("{base}/")));
+    run(&mut d, "click #again\nwait");
+    assert_ne!(d.browser.page().unwrap().title, "This page crashed");
+    run(&mut d, "key Ctrl+1\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
+    assert!(d.browser.crashed() && d.browser.crashed() && !d.browser.crashed(), "a fault that keeps coming back ends the program");
 }
