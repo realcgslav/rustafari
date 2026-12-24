@@ -75,6 +75,8 @@ pub struct Page {
     images: HashMap<String, Option<Picture>>,
     /// Images with `loading=lazy` that are still far from the window.
     later: HashMap<String, Url>,
+    /// Boxes of those images and the areas they scroll with, until the next layout.
+    lazy: Option<Vec<(Id, u32)>>,
     /// Adresy obrazów z obcych serwerów, których pikseli skrypt nie może czytać.
     foreign: HashSet<String>,
     /// Czy od ostatniej klatki przyszedł jakiś obraz.
@@ -218,7 +220,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -605,10 +607,10 @@ impl Page {
         }
     }
 
-    /// Zmienia stan elementów `touched` i zapamiętuje tylko te, którym zmieniły się przez to reguły.
-    /// Dla większości ruchów myszy nie zostaje nic do roboty.
-    pub(crate) fn change(&mut self, touched: &[NodeId], f: impl FnOnce(&mut Self)) {
-        let hits = |p: &Page| p.cascade.as_ref().map(|c| c.dynamic_hits(&p.doc, touched, &p.state)).unwrap_or_default();
+    /// Changes the state of the kind `on` of the elements `touched` and remembers only those whose rules changed with it.
+    /// Most movements of the mouse leave nothing to do.
+    pub(crate) fn change(&mut self, on: u8, touched: &[NodeId], f: impl FnOnce(&mut Self)) {
+        let hits = |p: &Page| p.cascade.as_ref().map(|c| c.dynamic_hits(on, &p.doc, touched, &p.state)).unwrap_or_default();
         let before = hits(self);
         f(self);
         if let Some(c) = &mut self.cascade {
@@ -618,7 +620,7 @@ impl Page {
         if before != after {
             let gone = before.iter().filter(|h| !after.contains(h));
             let new = after.iter().filter(|h| !before.contains(h));
-            gone.chain(new).for_each(|h| self.redo(h.1));
+            gone.chain(new).for_each(|h| self.redo(h.2));
         }
     }
 
@@ -692,16 +694,25 @@ impl Page {
             return;
         }
         let Some((tree, list)) = &self.view else { return };
-        let places: HashMap<NodeId, Id> = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect();
-        let near = |n: &NodeId| {
-            let Some(&id) = places.get(n) else { return false };
-            let (b, moved) = (&tree.boxes[id], list.clips[list.clip_of(id) as usize].total);
+        let lazy = self.lazy.get_or_insert_with(|| {
+            let nodes: HashSet<NodeId> = self.later.keys().filter_map(|k| self.assumed.get(k)).flat_map(|a| a.keys().copied()).collect();
+            let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_)) && b.node.is_some_and(|n| nodes.contains(&n)));
+            let ids: HashSet<Id> = boxes.map(|(id, _)| id).collect();
+            let found = list.clips_of(&ids);
+            ids.into_iter().map(|id| (id, found.get(&id).copied().unwrap_or(0))).collect()
+        });
+        let near = |&&(id, clip): &&(Id, u32)| {
+            let (b, moved) = (&tree.boxes[id], list.clips[clip as usize].total);
             let gap = |from: f32, len: f32, size: f32| (from - size).max(-from - len);
             // An image shown as its description has no place of its own.
             matches!(b.kind, Kind::Inline | Kind::Break) || gap(b.x + moved.0 - self.scroll.0, b.w, self.size.0).max(gap(b.y + moved.1 - self.scroll.1, b.h, self.size.1)) < NEAR
         };
-        let close = |key: &String| self.assumed.get(key).is_some_and(|a| a.keys().any(near));
-        let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| close(k)).collect();
+        let close: HashSet<NodeId> = lazy.iter().filter(near).filter_map(|&(id, _)| tree.boxes[id].node).collect();
+        if close.is_empty() {
+            return;
+        }
+        self.lazy = None;
+        let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| self.assumed.get(k).is_some_and(|a| a.keys().any(|n| close.contains(n)))).collect();
         for (key, url) in ready {
             if !self.images.contains_key(&key) {
                 self.want(key, url, loader);
@@ -834,7 +845,7 @@ impl Page {
             }
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
-            if !stale.is_empty() || !u.painted.iter().all(drawn) || !kept.as_mut().is_some_and(|l| l.recolor(&tree, &u.painted)) {
+            if !stale.is_empty() || !u.painted.iter().all(drawn) || !kept.as_mut().is_some_and(|l| l.recolor(&tree, &own, &u.painted)) {
                 kept = None;
             }
             stale.sort_by_key(|n| n.index());
@@ -887,6 +898,7 @@ impl Page {
         }
         let above: HashSet<NodeId> = if whole || partial_failed { HashSet::new() } else { self.restyle.iter().chain(&self.stale).copied().collect() };
         self.motion.borrow_mut().finish(|n| whole || partial_failed || !doc.is_connected(n) || above.contains(&n) || doc.flat_ancestors(n).any(|p| above.contains(&p)));
+        let settled = kept.is_some();
         let view = tree.map(|tree| {
             if let Some(list) = kept {
                 return (tree, list);
@@ -913,6 +925,7 @@ impl Page {
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;
+        self.lazy = self.lazy.take().filter(|_| settled);
         (self.dirty, self.reflow, self.repaint) = (false, false, false);
         self.restyle.clear();
         self.stale.clear();

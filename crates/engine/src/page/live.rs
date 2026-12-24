@@ -10,7 +10,7 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
+use rf_css::{Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::Display};
 use rf_dom::{Control, Document, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
@@ -849,7 +849,7 @@ impl Page {
     }
 
     fn set_field(&mut self, n: NodeId, f: impl FnOnce(&mut Document)) {
-        self.change(&[n], |p| f(&mut p.doc));
+        self.change(stir::VALUE, &[n], |p| f(&mut p.doc));
         if self.doc.is_connected(n) {
             self.stale.push(self.doc.ancestors(n).find(|&p| self.doc.is_html(p, "select")).unwrap_or(n));
         }

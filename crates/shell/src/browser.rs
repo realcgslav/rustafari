@@ -182,8 +182,8 @@ pub struct Browser {
     frames: [Frame; 2],
     /// Co zmieniła poprzednia klatka. `None` oznacza cały obraz.
     before: Option<Vec<Patch>>,
-    /// Czy na poprzedniej klatce leżały okienka, np. wyszukiwarka.
-    above: bool,
+    /// Where popups lay in the previous frame, with their shadows.
+    above: Vec<Patch>,
     /// Czy obraz strony i paska jest nieaktualny.
     pub stale: [bool; 2],
     pub mouse: (f32, f32),
@@ -246,9 +246,12 @@ enum Layer {
     Page,
 }
 
+/// How far the shadow of a popup reaches.
+const SHADOW: f32 = 20.0;
+
 /// Lays a finished popup over the window with round corners and a soft shadow.
 fn float(out: &mut [u32], w: usize, f: &Frame, (x0, y0): (usize, usize), k: f32, round: f32) {
-    let (reach, r) = ((20.0 * k) as i32, (round * k).min(f.h as f32 / 2.0));
+    let (reach, r) = ((SHADOW * k) as i32, (round * k).min(f.h as f32 / 2.0));
     let (half, middle) = ((f.w as f32 / 2.0, f.h as f32 / 2.0), (x0 as f32 + f.w as f32 / 2.0, y0 as f32 + f.h as f32 / 2.0));
     // Distance from the outline of the popup, or of its shadow moved down by `drop`. It is negative inside.
     let far = |x: i32, y: i32, drop: f32| {
@@ -321,7 +324,7 @@ impl Browser {
             aside: false,
             frames: Default::default(),
             before: None,
-            above: false,
+            above: vec![],
             stale: [true; 2],
             mouse: (-1.0, -1.0),
             full: false,
@@ -1926,11 +1929,19 @@ impl Browser {
                 o.page.update((self.size.0, o.rect.h()), &self.fonts, None);
             }
             o.page.paint(k, &self.fonts, &mut self.glyphs, bar, None);
-            fresh.iter_mut().for_each(|f| f.push([0, 0, w, top]));
+            let own = bar.fresh.clone().unwrap_or_else(|| vec![[0, 0, w, top]]);
+            fresh.iter_mut().for_each(|f| f.extend(&own));
         }
-        let above = [&self.arrow, &self.status, &self.find, &self.list].iter().any(|o| o.is_some());
-        // Bufor okna pamięta starszą klatkę, więc trzeba w nim nadrobić także poprzednie zmiany.
-        let fresh = fresh.filter(|_| !(above | std::mem::replace(&mut self.above, above)));
+        // Popups are laid over the picture anew in every frame, so their places, also the previous ones, start from a clean copy.
+        let above: Vec<Patch> = [&self.arrow, &self.status, &self.find, &self.list].into_iter().flatten().map(|o| {
+            let far = (SHADOW * k).ceil() + 1.0;
+            let px = |v: f32, max: usize| (v.round().max(0.0) as usize).min(max);
+            let (x, y) = (px(o.rect.x0 * k - far, w), px(o.rect.y0 * k - far, h));
+            [x, y, px(o.rect.x1 * k + far, w) - x, px(o.rect.y1 * k + far, h) - y]
+        }).collect();
+        fresh.iter_mut().for_each(|f| f.extend(self.above.iter().chain(&above)));
+        self.above = above;
+        // The window's buffer holds an older frame, so the previous changes have to be made up for too.
         let before = std::mem::replace(&mut self.before, fresh.clone());
         let lost = match (age, &fresh, before) {
             (1, Some(f), _) => Some(f.clone()),

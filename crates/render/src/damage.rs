@@ -11,8 +11,8 @@ use std::ops::Range;
 /// Prostokąt w pikselach obrazu: lewa krawędź, góra, szerokość i wysokość.
 pub type Patch = [usize; 4];
 
-/// Od tylu osobnych miejsc taniej odmalować jedno wspólne.
-const MANY: usize = 8;
+/// The most separate places. Each one costs a pass over all the commands.
+const MANY: usize = 24;
 
 /// Poprzednia klatka: z niej wiadomo, czego nie trzeba malować od nowa.
 pub struct Last {
@@ -20,6 +20,7 @@ pub struct Last {
     /// Parts of the list: their items and the commands made from them.
     pub groups: Vec<(Range<usize>, Range<usize>)>,
     pub seen: Vec<Seen>,
+    pub size: (usize, usize),
     pub background: u32,
     /// Wydanie pamięci glifów, bo polecenia wskazują glify numerami.
     pub glyphs: u64,
@@ -107,18 +108,17 @@ fn inside(op: &Op) -> Option<&[Op]> {
     }
 }
 
-/// Łączy prostokąty, które na siebie zachodzą, a gdy jest ich dużo, wszystkie naraz.
+/// Joins rectangles that overlap. When there are too many, each next one goes to the one it wastes the least area with.
 fn merge(list: &mut Vec<Rect>) {
     let mut out: Vec<Rect> = Vec::new();
     for mut r in list.drain(..) {
-        while let Some(i) = out.iter().position(|o| !o.and(&r).is_empty()) {
+        loop {
+            let waste = |o: &Rect| area(&o.or(&r)) - area(o);
+            let nearest = || (0..out.len()).filter(|_| out.len() >= MANY).min_by(|&a, &b| waste(&out[a]).total_cmp(&waste(&out[b])));
+            let Some(i) = out.iter().position(|o| !o.and(&r).is_empty()).or_else(nearest) else { break };
             r = r.or(&out.swap_remove(i));
         }
         out.push(r);
-        if out.len() > MANY {
-            let all = out.drain(..).reduce(|a, b| a.or(&b)).unwrap();
-            out.push(all);
-        }
     }
     *list = out;
 }
@@ -128,13 +128,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn laczenie_miejsc() {
+    fn joining_places() {
         let r = Rect::new;
         let mut list = vec![r(0.0, 0.0, 10.0, 10.0), r(20.0, 0.0, 10.0, 10.0), r(5.0, 5.0, 17.0, 2.0)];
         merge(&mut list);
         assert_eq!(list, [r(0.0, 0.0, 30.0, 10.0)]);
-        let mut list: Vec<Rect> = (0..20).map(|i| r(i as f32 * 20.0, 0.0, 10.0, 10.0)).collect();
+        // Two distant columns of many rows stay two groups of places, with nothing between them.
+        let mut list: Vec<Rect> = (0..60).map(|i| r((i % 2) as f32 * 900.0, (i / 2) as f32 * 20.0, 10.0, 10.0)).collect();
+        let all = list.clone();
         merge(&mut list);
-        assert!(list.len() <= MANY && list.iter().any(|l| l.x0 == 0.0) && list.iter().any(|l| l.x1 == 390.0));
+        assert!(list.len() <= MANY && list.iter().all(|l| l.w() == 10.0), "{list:?}");
+        assert!(all.iter().all(|a| list.iter().any(|l| l.or(a) == *l)));
     }
 }

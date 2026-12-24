@@ -1,6 +1,8 @@
 use rf_css::{
     Cascade, Color, FontUnits, Len, Paint, Pseudo, Sheet, State, Style,
+    cascade::StateHit,
     counter::Numbering,
+    selector::stir,
     sheet::{media, supports},
     style::{Align, BgSize, BorderStyle, Composite, Display, Fill, GridLine, Image, LineHeight, Part, RefBox, Repeat, Size, Track},
 };
@@ -227,14 +229,14 @@ fn zapytania_o_media() {
 }
 
 #[test]
-fn zasieg_stanow() {
+fn reach_of_states() {
     let html = "<div id=menu class=m><a id=a href=x>x</a><ul><li id=li>y</li></ul></div><input id=c type=checkbox><p id=p>z</p>";
     let css = ".m:hover li{color:red} a:hover{color:red} a:not(:hover){color:lime} :checked + p{color:red} .x:hover li{color:red} body:has(:checked) li{color:red}";
     let (_, c, mut doc, _) = style_in(&format!("{html}<i id=t>"), &[css]);
     let id = |doc: &Document, v: &str| doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(v)).unwrap();
     let [menu, a, li, check, p] = ["menu", "a", "li", "c", "p"].map(|v| id(&doc, v));
-    let changed = |before: Vec<(u32, NodeId)>, after: Vec<(u32, NodeId)>| {
-        let one_side = |x: &[(u32, NodeId)], y: &[(u32, NodeId)]| x.iter().filter(|h| !y.contains(h)).map(|h| h.1).collect::<Vec<_>>();
+    let changed = |before: Vec<StateHit>, after: Vec<StateHit>| {
+        let one_side = |x: &[StateHit], y: &[StateHit]| x.iter().filter(|h| !y.contains(h)).map(|h| h.2).collect::<Vec<_>>();
         let mut out = [one_side(&before, &after), one_side(&after, &before)].concat();
         out.sort_by_key(|n| n.index());
         out.dedup();
@@ -242,10 +244,11 @@ fn zasieg_stanow() {
     };
     let (off, on) = (State::default(), State { hover: Some(a), ..State::default() });
     let touched = [menu, a];
-    assert_eq!(changed(c.dynamic_hits(&doc, &touched, &off), c.dynamic_hits(&doc, &touched, &on)), [a, li]);
-    let before = c.dynamic_hits(&doc, &[check], &off);
+    assert_eq!(changed(c.dynamic_hits(stir::HOVER, &doc, &touched, &off), c.dynamic_hits(stir::HOVER, &doc, &touched, &on)), [a, li]);
+    assert!(c.dynamic_hits(stir::FOCUS, &doc, &touched, &on).is_empty(), "nothing here depends on focus");
+    let before = c.dynamic_hits(stir::VALUE, &doc, &[check], &off);
     doc.set_checked(check, true);
-    assert_eq!(changed(before, c.dynamic_hits(&doc, &[check], &off)), [li, p]);
+    assert_eq!(changed(before, c.dynamic_hits(stir::VALUE, &doc, &[check], &off)), [li, p]);
 }
 
 #[test]

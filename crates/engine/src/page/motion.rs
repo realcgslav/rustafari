@@ -94,7 +94,7 @@ impl Page {
             return;
         }
         let colors: Vec<_> = which.iter().zip(&ids).map(|(&i, &id)| (id, changes[i].old.clone())).collect();
-        if !self.repaint && list.recolor(tree, &colors) {
+        if !self.repaint && self.fonts.as_ref().is_some_and(|f| list.recolor(tree, f, &colors)) {
             self.touched = true;
             self.updated();
         } else {
@@ -203,27 +203,34 @@ mod tests {
         }
     }
 
-    /// New colours written into the finished list look like a list built from scratch.
+    /// New colours and lines written into the finished list look like a list built from scratch, also in a picture put together from patches.
     #[test]
     fn recolored_list() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         // The style of a first line is only known to a fresh tree, so a page which has one never keeps its list.
-        for (lead, least) in [("", 30), ("#f::first-line { color: green }", 0)] {
+        for (lead, least, patched) in [("", 90, 250), ("#f::first-line { color: green }", 0, 60)] {
             let mut p = scripted(
                 &format!("<!doctype html><style>div, td {{ border: 1px solid; background: #eee }} .r {{ color: red }} .g {{ background: #0a0 }} .b {{ border-color: blue }} .n {{ background: none }} .s {{ box-shadow: 0 0 5px }} .w {{ width: 90px }}
+                    a {{ text-decoration: none }} .l {{ text-decoration: underline }} .d {{ text-decoration: overline double red; text-underline-offset: 4px }} .t {{ text-decoration: line-through }} .v {{ text-decoration: underline wavy }}
+                    #q {{ overflow: auto; height: 40px; width: 200px }}
                     {lead} .r #i {{ color: blue }} .r path {{ fill: red }}</style>
-                    <div id=a>some <a href=x>link</a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
+                    <div id=a>some <a href=x id=k>link <b>bold <i>italic</i></b></a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
+                    <div id=q>before <span style='opacity: .5'>half <a id=m href=x>a link in a group</a></span><p>and more text<p>below</div>
                     <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>"),
                 &loader,
             );
             p.run(SIZE, &fonts, &loader);
-            let mut kept = 0;
-            for id in ["a", "i", "l", "t", "r", "f", "o", "v", "z", "document.body"] {
-                for class in ["r", "g", "b", "r g b", "n", "n r", "s", "s r", "w", ""] {
+            let (mut frame, mut glyphs) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default());
+            let (mut kept, mut parts) = (0, 0);
+            for id in ["a", "k", "m", "i", "l", "t", "r", "f", "o", "v", "z", "document.body", "k", "m"] {
+                for class in ["r", "g", "b", "r g b", "n", "l", "l r", "d", "", "v", "l", "t", "", "g", "", "g", "n r", "s", "s r", "w", ""] {
                     p.eval(&format!("{id}.className = '{class}'")).unwrap();
                     p.update(SIZE, &fonts, None);
                     kept += (p.view.as_ref().unwrap().1.stamp > 0) as usize;
+                    p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+                    parts += frame.fresh.is_some() as usize;
                     let quick = whole(&mut p, &fonts, false);
+                    assert_eq!(differing(&quick, &frame), 0, "patches, {id}: {class}");
                     assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
                 }
             }
@@ -231,7 +238,7 @@ mod tests {
             p.update(SIZE, &fonts, None);
             let quick = whole(&mut p, &fonts, false);
             assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
-            assert!(kept >= least, "{kept} lists kept");
+            assert!(kept >= least && parts >= patched, "{kept} lists kept, {parts} frames from patches");
         }
     }
 

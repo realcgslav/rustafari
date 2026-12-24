@@ -6,7 +6,7 @@ use crate::{
     page::Page,
     text::Pos,
 };
-use rf_css::style::{Cursor, WritingMode};
+use rf_css::{selector::stir, style::{Cursor, WritingMode}};
 use rf_dom::{Control, NodeId};
 use rf_layout::Kind;
 use rf_net::{Request, Url};
@@ -163,14 +163,14 @@ impl Page {
     fn set_hover(&mut self, n: Option<NodeId>) {
         if self.state.hover != n {
             let touched = self.touched(self.state.hover, n);
-            self.change(&touched, |p| p.state.hover = n);
+            self.change(stir::HOVER, &touched, |p| p.state.hover = n);
         }
     }
 
     fn set_active(&mut self, n: Option<NodeId>) {
         if self.state.active != n {
             let touched = self.touched(self.state.active, n);
-            self.change(&touched, |p| p.state.active = n);
+            self.change(stir::ACTIVE, &touched, |p| p.state.active = n);
         }
     }
 
@@ -447,7 +447,7 @@ impl Page {
             return;
         }
         let touched = self.touched(old, n);
-        self.change(&touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
+        self.change(stir::FOCUS, &touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
         if old != n {
             self.focus_moved(old, n);
             self.reset_edit();
@@ -498,7 +498,7 @@ impl Page {
     // --- Pola ---
 
     fn check(&mut self, group: &[NodeId], n: NodeId, on: bool) {
-        self.change(group, |p| {
+        self.change(stir::VALUE, group, |p| {
             for &r in group {
                 p.doc.set_checked(r, on && r == n);
             }
@@ -514,7 +514,7 @@ impl Page {
         let many = self.doc.attr(select, "multiple").is_some();
         let options: Vec<NodeId> = self.doc.options(select).collect();
         let on = !many || !self.doc.is_checked(option);
-        self.change(&options, |p| {
+        self.change(stir::VALUE, &options, |p| {
             for &o in options.iter().filter(|&&o| !many || o == option) {
                 p.doc.set_checked(o, on && o == option);
             }
@@ -560,7 +560,7 @@ impl Page {
         if *self.doc.value(n) == *text {
             return;
         }
-        self.change(&[n], |p| p.doc.set_value(n, text));
+        self.change(stir::VALUE, &[n], |p| p.doc.set_value(n, text));
         self.stale.push(n);
         if self.state.focus == Some(n) {
             self.reset_edit();
@@ -578,7 +578,7 @@ impl Page {
         }
         let many = if self.doc.attr(n, "multiple").is_some() { usize::MAX } else { 1 };
         let files = paths.iter().take(many).filter_map(|p| form::picked(p)).collect();
-        self.change(&[n], |p| p.doc.set_files(n, files));
+        self.change(stir::VALUE, &[n], |p| p.doc.set_files(n, files));
         self.stale.push(n);
         self.tell_input(n, "", "");
         self.note(rf_script::Note::Changed(n));
@@ -617,7 +617,7 @@ impl Page {
     pub(crate) fn reset(&mut self, form: NodeId) {
         let fields: Vec<NodeId> = self.doc.controls(Some(form)).collect();
         let all: Vec<NodeId> = fields.iter().copied().chain(fields.iter().flat_map(|&f| self.doc.options(f))).collect();
-        self.change(&all, |p| all.iter().for_each(|&n| p.doc.reset_control(n)));
+        self.change(stir::VALUE, &all, |p| all.iter().for_each(|&n| p.doc.reset_control(n)));
         self.restyle.extend(&fields);
         self.stale.extend(fields.iter().filter(|&&n| self.doc.is_editable(n) || self.doc.control(n) == Some(Control::Select)));
     }
@@ -657,7 +657,7 @@ impl Page {
         let (Some(n), Some(e)) = (self.state.focus, &self.edit) else { return };
         if changed {
             let text = e.text().to_owned();
-            self.change(&[n], |p| p.doc.set_value(n, text));
+            self.change(stir::VALUE, &[n], |p| p.doc.set_value(n, text));
             self.stale.push(n);
         }
         self.blink = true;

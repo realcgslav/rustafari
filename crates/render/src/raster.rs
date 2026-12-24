@@ -45,7 +45,7 @@ pub struct View<'a> {
     pub whole: bool,
     /// Suwaki okna w pikselach CSS okna.
     pub bars: [Option<Rect>; 2],
-    /// Czy zapamiętać polecenia, żeby w następnej klatce odmalować tylko zmiany.
+    /// Whether the picture is about to change, so the commands are kept for the next frame however much memory they take.
     pub moving: bool,
     /// Oddaje stronę z ramki o podanym numerze.
     pub inner: Option<Inside<'a>>,
@@ -150,6 +150,8 @@ struct Drawn {
 pub const HEAVY: usize = 1500;
 
 const BAND: usize = 64;
+/// How many ready pixels a page at rest may keep between frames.
+const SPARE: usize = 256 << 10;
 /// Suwak: półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
 const BAR: u32 = 0x8040_4040;
 
@@ -210,6 +212,18 @@ pub(crate) struct Op {
 }
 
 impl Op {
+    /// The number of ready pixels kept inside.
+    fn pixels(&self) -> usize {
+        let OpKind::Layer { content, .. } = &self.kind else { return 0 };
+        let all = |ops: &[Op]| ops.iter().map(Op::pixels).sum::<usize>();
+        match content {
+            Content::Ops(ops) => all(ops),
+            Content::Flat(f) => f.data.len(),
+            Content::Kept(ops, f) => all(ops) + f.data.len(),
+            Content::Over(o) => all(&o.ops),
+        }
+    }
+
     /// Czy obie grupy różnią się tylko zawartością.
     pub(crate) fn wraps_like(&self, o: &Op) -> bool {
         let (OpKind::Layer { opacity, mask, blend, .. }, OpKind::Layer { opacity: p, mask: n, blend: c, .. }) = (&self.kind, &o.kind) else { return false };
@@ -1901,8 +1915,9 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let area = visible.w() * visible.h();
     let zones = std::array::from_fn(|i| around(&visible, i as f32));
     let background = pack(list.background);
+    let size = (frame.w, frame.h);
     let known = frame.px.len() == frame.w * frame.h && !list.bare;
-    let last = frame.last.take().filter(|l| known && (l.background, l.glyphs) == (background, glyphs.issue));
+    let last = frame.last.take().filter(|l| known && (l.size, l.background, l.glyphs) == (size, background, glyphs.issue));
     let (key, mut found) = (Key::new(list, &view), last.is_some().then(Vec::new));
     let mut now = match last {
         Some(mut last) if key.is_some() && last.key == key => {
@@ -1946,7 +1961,7 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             if let (Some(last), Some(found)) = (last, &mut found) {
                 damage::changed(&last.ops, &ops, &visible, found);
             }
-            Last { ops, groups, seen, background, glyphs: glyphs.issue, key, stamp: 0 }
+            Last { ops, groups, seen, size, background, glyphs: glyphs.issue, key, stamp: 0 }
         }
     };
     now.stamp = list.stamp;
@@ -1971,7 +1986,8 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             });
         }
     }
-    if !view.moving {
+    // The commands take 40 to 230 KB on large pages, but those with ready pixels, such as blurred groups, may take megabytes.
+    if !view.moving && now.ops.iter().map(Op::pixels).sum::<usize>() > SPARE {
         return now.seen;
     }
     let seen = now.seen.clone();
