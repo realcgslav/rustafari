@@ -20,7 +20,7 @@ use std::{
 };
 use swash::{
     CacheKey, FontRef, Tag,
-    scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
+    scale::{Render, ScaleContext, Scaler, Source, StrikeWith, image::Content},
     shape::{Direction, ShapeContext},
     text::{
         Codepoint, Script,
@@ -39,6 +39,8 @@ pub type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
 #[derive(Clone)]
 pub struct Face {
     data: Data,
+    /// Numer kroju w pliku z kilkoma.
+    index: usize,
     offset: u32,
     key: CacheKey,
     /// Pogrubienie i pochylenie dorabiane, gdy rodzina nie ma takiego kroju.
@@ -112,6 +114,7 @@ impl Face {
             // Oś `opsz` ustawiamy jak Chrome tylko w fontach ze stron.
             optical: web && spec.optical && !axes.iter().any(|a| a.0 == tag(b"opsz")),
             data,
+            index,
             offset,
             key,
             fake_bold: spec.weight >= 600 && applied < 600 && spec.synthesis[0],
@@ -166,8 +169,40 @@ impl Face {
         self.guard(|| Some(self.font().localized_strings().find_by_id(swash::StringId::PostScript, None)?.to_string())).flatten()
     }
 
+    /// O ile wymiary odmiany różnią się od kroju podstawowego. `swash` myli w tabeli MVAR kolejność indeksów.
+    fn varied(&self) -> Option<Metrics> {
+        use skrifa::{FontRef, MetadataProvider, instance::{LocationRef, Size}};
+        let font = FontRef::from_index((*self.data).as_ref(), self.index as u32).ok()?;
+        let place = font.axes().location(self.axes.iter().map(|a| (skrifa::Tag::from_be_bytes(a.0.to_be_bytes()), a.1)));
+        let (new, old) = (font.metrics(Size::unscaled(), &place), font.metrics(Size::unscaled(), LocationRef::default()));
+        let diff = |f: fn(&skrifa::metrics::Metrics) -> f32| f(&new) - f(&old);
+        Some(Metrics {
+            ascent: diff(|m| m.ascent),
+            descent: -diff(|m| m.descent),
+            line_gap: diff(|m| m.leading),
+            x_height: diff(|m| m.x_height.unwrap_or(0.0)),
+            cap_height: diff(|m| m.cap_height.unwrap_or(0.0)),
+            underline_offset: diff(|m| m.underline.map_or(0.0, |u| u.offset)),
+            underline_size: diff(|m| m.underline.map_or(0.0, |u| u.thickness)),
+        })
+    }
+
     pub fn metrics(&self, size: f32) -> Option<Metrics> {
-        let units = (*self.units.get_or_init(|| self.guard(|| self.font().metrics(&[]))))?;
+        let units = (*self.units.get_or_init(|| {
+            self.guard(|| {
+                let mut m = self.font().metrics(&[]);
+                if let Some(d) = (!self.axes.is_empty()).then(|| self.varied()).flatten() {
+                    m.ascent += d.ascent;
+                    m.descent += d.descent;
+                    m.leading += d.line_gap;
+                    m.x_height += d.x_height;
+                    m.cap_height += d.cap_height;
+                    m.underline_offset += d.underline_offset;
+                    m.stroke_size += d.underline_size;
+                }
+                m
+            })
+        }))?;
         let (tune, size) = (self.tune, size * self.tune.size);
         let m = units.scale(size);
         let pick = |own: Option<f32>, m: f32| own.map_or(m, |v| v * size);
@@ -190,6 +225,12 @@ impl Face {
     /// Fonty bez osi `opsz` ją pomijają.
     fn variations(&self, size: f32) -> impl Iterator<Item = (Tag, f32)> + Clone {
         self.axes.iter().copied().chain(self.optical.then(|| (tag(b"opsz"), size)))
+    }
+
+    fn scaler<'a>(&'a self, context: &'a mut ScaleContext, size: f32) -> Scaler<'a> {
+        // `variations` ustawia tylko podane osie, a reszta zostaje po poprzednim foncie, np. pochylenie.
+        let clean = context.builder(self.font()).normalized_coords(std::iter::empty::<i16>());
+        clean.size(size).hint(false).variations(self.variations(size)).build()
     }
 
     fn has(&self, c: char) -> bool {
@@ -472,6 +513,23 @@ impl Fonts {
         m.standing_in(spec.stance)
     }
 
+    /// Ile ramka em, wysoka na rozmiar fontu, sięga nad i pod linię bazową. Od niej odmierzają się dopiski ruby.
+    pub fn em_box(&self, spec: &Spec) -> (f32, f32) {
+        if spec.stance != Stance::Along {
+            return (spec.size / 2.0, spec.size / 2.0);
+        }
+        let m = self.metrics(spec);
+        let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut());
+        let typo = face.and_then(|f| f.guard(|| {
+            let table = f.font().table(swash::tag_from_bytes(b"OS/2"))?;
+            let at = |i: usize| Some(i16::from_be_bytes([*table.get(i)?, *table.get(i + 1)?]) as f32);
+            Some((at(68)?, -at(70)?)).filter(|t| t.0 + t.1 > 0.0)
+        }).flatten());
+        let (up, down) = typo.unwrap_or((m.ascent, m.descent));
+        let up = (spec.size * up / (up + down)).round();
+        (up, spec.size - up)
+    }
+
     /// Szerokość znaku w podstawowym kroju. `None`, gdy krój go nie ma.
     pub fn advance(&self, c: char, spec: &Spec) -> Option<f32> {
         let face = self.web.borrow_mut().primary(spec, &mut self.sys.borrow_mut()).filter(|f| f.has(c))?;
@@ -674,7 +732,7 @@ impl Fonts {
         }
         let sys = &mut *self.sys.borrow_mut();
         let path = face.draw(|| {
-            let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
+            let mut scaler = face.scaler(&mut sys.scale, size);
             let mut outline = scaler.scale_outline(glyph)?;
             if face.fake_bold {
                 outline.embolden(size / 48.0, size / 48.0);
@@ -700,7 +758,7 @@ impl Fonts {
         }
         let sys = &mut *self.sys.borrow_mut();
         let img = face.draw(|| {
-            let mut scaler = sys.scale.builder(face.font()).size(size).hint(false).variations(face.variations(size)).build();
+            let mut scaler = face.scaler(&mut sys.scale, size);
             let outline = scaler.scale_color_outline(glyph).or_else(|| scaler.scale_outline(glyph));
             if let Some([x0, y0, x1, y1]) = outline.as_ref().filter(|o| !o.is_color() && !face.fake_italic && !face.fake_bold).and_then(|o| block(o, size)) {
                 return Some(Ok([x0 * face.narrow, y0, x1 * face.narrow, y1]));

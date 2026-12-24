@@ -1,7 +1,9 @@
 //! Układ strony: od DOM i stylów do pudełek z położeniem w pikselach CSS.
 
+mod annotation;
 mod bidi;
 mod block;
+mod breaks;
 mod columns;
 mod flex;
 mod fragment;
@@ -12,6 +14,7 @@ mod table;
 mod tree;
 mod turn;
 
+pub use annotation::Emphasized;
 pub use fragment::Piece;
 pub use block::symbol_size;
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, x_at};

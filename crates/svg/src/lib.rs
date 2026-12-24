@@ -149,6 +149,7 @@ pub fn image(source: &str, fonts: &Fonts, images: Images) -> Option<Scene> {
         scene.fit.align = None;
     }
     scene.overflow = false;
+    scene.back = Some(style.bg_color.resolve(style.color)).filter(|c| c.a > 0);
     Some(scene)
 }
 
@@ -169,7 +170,7 @@ impl<'a> Builder<'a> {
             let cx = Cx { matrix: IDENTITY, size: view.map_or(size, |v| (v.w(), v.h())), clip: false };
             self.children(svg, style, &cx, &mut nodes);
         }
-        Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: !style.overflow_hidden(), weight: before - self.budget }
+        Scene { nodes, natural: natural(self.doc, svg), view, fit: fit(self.doc, svg), overflow: !style.overflow_hidden(), back: None, weight: before - self.budget }
     }
 
     fn attr(&self, n: NodeId, name: &str) -> Option<&'a str> {

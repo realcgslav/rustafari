@@ -1410,6 +1410,7 @@ dependencies = [
  "brotli-decompressor",
  "flate2",
  "fontdb",
+ "skrifa",
  "swash",
 ]
 

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 swash.workspace = true
+skrifa.workspace = true
 fontdb.workspace = true
 flate2.workspace = true
 brotli-decompressor.workspace = true

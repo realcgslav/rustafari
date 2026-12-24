@@ -47,6 +47,8 @@ pub struct Scene {
     pub fit: Fit,
     /// Czy rysunek może wyjść poza swoje pudełko.
     pub overflow: bool,
+    /// Tło całego pudełka, także poza `view`. Rysunek w treści strony ma je w zwykłym pudełku, więc tu jest puste.
+    pub back: Option<Color>,
     /// Koszt rysowania, mniej więcej w punktach ścieżek.
     pub weight: usize,
 }

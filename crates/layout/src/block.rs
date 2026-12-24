@@ -329,7 +329,8 @@ impl Layout<'_> {
                         max = max.max(b);
                     }
                 }
-                (min, max)
+                // Pary z ruby nie łamiemy.
+                (if self.tree.boxes[id].kind == Kind::Ruby { max } else { min }, max)
             }
         };
         let spanning = self.flows.spanning.unwrap_or_default();
@@ -505,6 +506,8 @@ impl Layout<'_> {
             self.flows.span = None;
         }
         self.flows.inside &= !self.solid(id);
+        // Ramka i nowy kontekst odcinają wolne miejsce, w które mogłyby wejść dopiski ruby.
+        self.flows.room = padding.top + if outer.is_some() && border.top == 0.0 { self.flows.room } else { 0.0 };
         let content = match kind {
             Kind::Replaced => {
                 let (_, rh) = self.replaced_size(id, Some(base_w), base_h);
@@ -513,6 +516,7 @@ impl Layout<'_> {
             }
             Kind::Flex => self.layout_flex(id, inner_w, inner_h),
             Kind::Grid => self.layout_grid(id, inner_w, inner_h),
+            Kind::Ruby => self.layout_ruby(id, inner_w),
             Kind::Table => self.layout_table(id, inner_w, inner_h),
             Kind::Turn(t) => self.layout_turned(id, t, inner_w, inner_h, base_h),
             Kind::Lines | Kind::Block | Kind::Cell { .. } | Kind::Inline => {
@@ -540,6 +544,7 @@ impl Layout<'_> {
             _ => 0.0,
         };
         (self.flows.span, self.flows.inside) = above;
+        self.flows.room = if border.bottom == 0.0 && matches!(kind, Kind::Lines | Kind::Block) { self.flows.room + padding.bottom } else { 0.0 };
         let content = if self.tree.boxes[id].style.rare.contain.size { 0.0 } else { content };
         // Punktor zajmuje wiersz także obok pustej treści.
         let marked = |b: &crate::tree::Box| b.marker.is_some() && b.lines.is_empty() && b.children.iter().all(|&c| self.tree.is_out_of_flow(c));
@@ -622,6 +627,8 @@ impl Layout<'_> {
             // Odpowiada `min-height` i dolnemu dopełnieniu pozycji z arkusza przeglądarki.
             Widget::List { rows } => (0.0, rows * (line().max(1.2 * b.style.font_size) + 1.0)),
             Widget::Range { .. } => (129.0, 16.0),
+            // 13 px razem z ramką, tak jak w arkuszu przeglądarki.
+            Widget::Check { .. } => ((13.0 - b.border.h() - b.padding.h()).max(0.0), (13.0 - b.border.v() - b.padding.v()).max(0.0)),
             _ => return None,
         })
     }
@@ -674,14 +681,7 @@ impl Layout<'_> {
             return None;
         }
         if let Some(l) = b.lines.last() {
-            return l.frags.iter().find_map(|f| match f {
-                Frag::Text { y, .. } => Some(*y),
-                Frag::Atomic(a) => {
-                    let a = &self.tree.boxes[*a];
-                    Some(a.y + a.baseline.unwrap_or(a.h))
-                }
-                Frag::Box { .. } => None,
-            });
+            return l.baseline();
         }
         match b.kind {
             Kind::Turn(t) => self.turned_baseline(b, t, self.last_line(b.children[0])),
@@ -717,11 +717,7 @@ impl Layout<'_> {
             _ => {}
         }
         if let Some(l) = b.lines.first() {
-            let text = l.frags.iter().find_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None });
-            let atomic = || {
-                l.frags.iter().find_map(|f| if let Frag::Atomic(a) = f { Some(self.tree.boxes[*a].y + self.tree.boxes[*a].baseline.unwrap_or(self.tree.boxes[*a].h)) } else { None })
-            };
-            return text.or_else(atomic);
+            return l.baseline();
         }
         if let Kind::Turn(t) = b.kind {
             return self.turned_baseline(b, t, self.tree.boxes[b.children[0]].baseline);
@@ -814,6 +810,7 @@ impl Layout<'_> {
         let mut y = 0.0f32;
         let mut pending = Strut::default();
         let mut first = true;
+        let mut room = self.flows.room;
         let legend = self.tree.legend(id);
         if let Some(l) = legend {
             // Legenda leży na górnej ramce, a treść zaczyna się pod nią.
@@ -910,6 +907,7 @@ impl Layout<'_> {
                     (false, false) if rtl => margin.left + free,
                     _ => margin.left,
                 };
+            self.flows.room = room + top - y;
             self.layout(c, width, height, w, None, Some((floats, (origin.0 + x, origin.1 + top))));
             let bottom = self.bottom_strut(c);
             let b = &mut self.tree.boxes[c];
@@ -925,11 +923,14 @@ impl Layout<'_> {
             }
             y = top + b.h;
             pending = bottom;
+            room = self.flows.room;
             first = false;
         }
         let b = &self.tree.boxes[id];
         let bottom_collapses = b.border.bottom + b.padding.bottom == 0.0 && !self.isolates(id) && b.kind == Kind::Block && b.style.height == Size::Auto;
-        if bottom_collapses || first && top_collapses { y } else { (y + pending.value()).max(0.0) }
+        let gap = if bottom_collapses || first && top_collapses { 0.0 } else { pending.value() };
+        self.flows.room = room + gap;
+        if gap == 0.0 { y } else { (y + gap).max(0.0) }
     }
 
     /// Układa pudełko o szerokości dopasowanej do treści: `inline-block` lub element pływający.
