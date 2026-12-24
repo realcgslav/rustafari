@@ -232,7 +232,7 @@ impl Layout<'_> {
 
     /// Podstawa procentów wysokości dla dzieci mierzonego pudełka.
     fn inner_base(&self, id: Id) -> Option<f32> {
-        if self.see_through(id) || self.tree.boxes[id].kind == Kind::Inline {
+        if self.see_through(id) || self.tree.boxes[id].kind == Kind::Inline || self.old_through(id) && self.definite_height(id, self.heights.base).is_none() {
             return self.heights.base;
         }
         if matches!(self.tree.boxes[id].kind, Kind::Cell { .. } | Kind::Row | Kind::RowGroup | Kind::Table | Kind::Turn(_)) {

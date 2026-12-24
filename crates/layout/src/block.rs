@@ -1465,13 +1465,14 @@ impl Layout<'_> {
         };
         let tall = tall.filter(|_| s.aspect_ratio.is_none() || s.width == Size::Auto && (across || left.is_none() || right.is_none()));
         let wide = if left.or(right).is_none() { beside.0 } else { cw - left.unwrap_or(0.0) - right.unwrap_or(0.0) };
-        let room = wide - margin.h();
+        // A table isn't wider than the containing block even when it begins before it.
+        let room = if table { wide.min(cw) } else { wide } - margin.h();
         let fills = left.is_some() && right.is_some() && !table && spots[0].is_none();
         let w = self.within_height(Some(ch), |l| {
             l.with_height(id, tall, |l| {
                 let w = match &s.width {
-                    _ if replaced => return l.replaced_size(id, Some(cw), Some(ch)).0,
                     Size::Stretch => room,
+                    _ if replaced => return l.replaced_size(id, Some(cw), Some(ch)).0,
                     Size::Auto => l.width_from_ratio(id, Some(ch)).unwrap_or_else(|| if fills { room } else { l.fit_content(id, room) }),
                     Size::Len(_) => l.specified_width(id, cw).unwrap(),
                     Size::MinContent => l.min_content(id),
@@ -1481,7 +1482,7 @@ impl Layout<'_> {
                 l.clamp_width(id, w, cw)
             })
         });
-        let h = tall.filter(|_| !replaced);
+        let h = tall;
         self.layout(id, cw, Some(ch), w, h, None);
         let b = &mut self.tree.boxes[id];
         // Bez podanych krawędzi element zostaje tam, gdzie wypadłby w zwykłym przepływie.
