@@ -1042,6 +1042,55 @@ pub struct Program {
     first: Option<CharSet>,
     /// Wzorzec zaczyna się od `^` bez flagi `m`.
     anchored: bool,
+    literal: Option<Literal>,
+}
+/// Text that every match contains, so the search can go from one place where it stands to another.
+struct Literal {
+    text: Vec<u16>,
+    /// How far from the beginning of a match it stands; `max` can be `NONE`.
+    min: u32,
+    max: u32,
+}
+impl Literal {
+    fn better(self, other: Option<Literal>) -> Option<Literal> {
+        let rank = |l: &Literal| (l.max != NONE, l.text.len());
+        match other {
+            Some(o) if rank(&o) >= rank(&self) => Some(o),
+            _ => Some(self),
+        }
+    }
+    /// Looks through a pattern that has to match whole. `run` is the text that ends at the current place.
+    fn find(n: &Node, at: &mut (u32, u32), run: &mut Literal, best: &mut Option<Literal>) {
+        match n {
+            Node::Char(c) if *c < 0xD800 => {
+                run.text.push(*c as u16);
+                *at = (at.0 + 1, at.1.saturating_add(1));
+                return;
+            }
+            Node::Seq(v) => return v.iter().for_each(|n| Literal::find(n, at, run, best)),
+            Node::Group(n, _) => return Literal::find(n, at, run, best),
+            // These take no characters, so the text goes on behind them.
+            Node::Start(_) | Node::End(_) | Node::Word { .. } | Node::Look { .. } => return,
+            _ => {}
+        }
+        let (min, max) = n.width();
+        *at = (at.0.saturating_add(min), at.1.saturating_add(max));
+        Literal::end(at, run, best);
+    }
+    /// Ends the current text; the next one begins at `at`.
+    fn end(at: &(u32, u32), run: &mut Literal, best: &mut Option<Literal>) {
+        let done = std::mem::replace(run, Literal { text: Vec::new(), min: at.0, max: at.1 });
+        if done.text.len() > 1 || !done.text.is_empty() && done.max != NONE {
+            *best = done.better(best.take());
+        }
+    }
+    fn of(n: &Node) -> Option<Literal> {
+        let (mut at, mut best) = ((0, 0), None);
+        let mut run = Literal { text: Vec::new(), min: 0, max: 0 };
+        Literal::find(n, &mut at, &mut run, &mut best);
+        Literal::end(&at, &mut run, &mut best);
+        best
+    }
 }
 
 struct Compiler {
@@ -1049,6 +1098,23 @@ struct Compiler {
     back: bool,
 }
 impl Node {
+    /// The least and the greatest number of UTF-16 units it takes; `NONE` is no limit.
+    fn width(&self) -> (u32, u32) {
+        match self {
+            Node::Char(c) => (1, if *c < 0x10000 { 1 } else { 2 }),
+            // With the flag `u` a character can take two units.
+            Node::Set(_) | Node::Any(_) => (1, 2),
+            Node::Seq(v) => v.iter().map(Node::width).fold((0, 0), |a, b| (a.0.saturating_add(b.0), a.1.saturating_add(b.1))),
+            Node::Alt(v) => v.iter().map(Node::width).fold((NONE, 0), |a, b| (a.0.min(b.0), a.1.max(b.1))),
+            Node::Group(n, _) => n.width(),
+            Node::Repeat { node, min, max, .. } => {
+                let (a, b) = node.width();
+                (a.saturating_mul(*min), if b == 0 { 0 } else { b.saturating_mul(*max) })
+            }
+            Node::Empty | Node::Look { .. } | Node::Start(_) | Node::End(_) | Node::Word { .. } => (0, 0),
+            _ => (0, NONE),
+        }
+    }
     /// Czy każde dopasowanie zużywa choć jeden znak.
     fn consumes(&self) -> bool {
         match self {
@@ -1136,6 +1202,7 @@ impl Compiler {
                 sticky: p.flags & Y != 0,
                 first,
                 anchored: n.anchored(),
+                literal: if n.anchored() || p.flags & Y != 0 { None } else { Literal::of(&n) },
             },
             back: false,
         };
@@ -1264,10 +1331,29 @@ impl Compiler {
 // ----- dopasowanie -----
 
 trait Input: Copy {
+    /// The first place from `from` where the text stands.
+    fn find(self, text: &[u16], from: usize) -> Option<usize>;
     fn len(self) -> usize;
     fn at(self, i: usize) -> u32;
 }
+/// `same` compares with the text a piece as long as it.
+fn find_text<U: Copy + PartialEq>(s: &[U], first: U, n: usize, from: usize, same: impl Fn(&[U]) -> bool) -> Option<usize> {
+    let last = s.len().checked_sub(n)?;
+    let mut at = from;
+    while at <= last {
+        at += s[at..=last].iter().position(|&c| c == first)?;
+        if same(&s[at..at + n]) {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
 impl Input for &[u8] {
+    fn find(self, text: &[u16], from: usize) -> Option<usize> {
+        let first = u8::try_from(text[0]).ok()?;
+        find_text(self, first, text.len(), from, |p| p.iter().zip(text).all(|(&a, &b)| a as u16 == b))
+    }
     #[inline(always)]
     fn len(self) -> usize {
         <[u8]>::len(self)
@@ -1278,6 +1364,9 @@ impl Input for &[u8] {
     }
 }
 impl Input for &[u16] {
+    fn find(self, text: &[u16], from: usize) -> Option<usize> {
+        find_text(self, text[0], text.len(), from, |p| p == text)
+    }
     #[inline(always)]
     fn len(self) -> usize {
         <[u16]>::len(self)
@@ -1311,32 +1400,59 @@ const POLL: u32 = 1 << 16;
 /// Granica stosu nawrotów: 64 MB.
 const MAX_BT: usize = 4 << 20;
 
+/// Working memory, kept between matches.
+#[derive(Default)]
+pub struct Room {
+    regs: Vec<u32>,
+    bt: Vec<Bt>,
+}
+/// How long a stack of choices may stay between matches: 16 kB.
+const MAX_IDLE: usize = 1 << 10;
+
 /// Pozycje grup: początek i koniec albo `NONE`.
 pub type Caps = Vec<u32>;
 
 impl Program {
     /// Szuka dopasowania od `start`. `poll` co jakiś czas mówi, czy przerwać.
-    pub fn exec(&self, s: View, start: usize, poll: &mut dyn FnMut() -> bool) -> Result<Option<Caps>, Stop> {
+    pub fn exec(
+        &self,
+        s: View,
+        start: usize,
+        room: &mut Room,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Caps>, Stop> {
         match s {
-            View::L(b) => self.search(b, start, poll),
-            View::W(u) => self.search(u, start, poll),
+            View::L(b) => self.search(b, start, room, poll),
+            View::W(u) => self.search(u, start, room, poll),
         }
     }
     fn may_start<T: Input>(&self, s: T, at: usize) -> bool {
         self.first.as_ref().is_none_or(|f| at < s.len() && f.has(s.at(at)))
     }
-    fn search<T: Input>(&self, s: T, start: usize, poll: &mut dyn FnMut() -> bool) -> Result<Option<Caps>, Stop> {
+    fn search<T: Input>(
+        &self,
+        s: T,
+        start: usize,
+        room: &mut Room,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Caps>, Stop> {
         // Whether the match can only begin in one place.
         let fixed = self.sticky || self.anchored;
         if self.anchored && start > 0 || fixed && !self.may_start(s, start) {
             return Ok(None);
         }
+        room.bt.clear();
+        if room.bt.capacity() > MAX_IDLE {
+            room.bt = Vec::new();
+        }
+        room.regs.clear();
+        room.regs.resize(self.nregs, 0);
         let mut m = Matcher {
             p: self,
             s,
             caps: vec![NONE; self.ncaps * 2],
-            regs: vec![0; self.nregs],
-            bt: Vec::new(),
+            regs: &mut room.regs,
+            bt: &mut room.bt,
             fuel: POLL,
             total: 0,
             poll,
@@ -1345,7 +1461,22 @@ impl Program {
         if self.unicode && at > 0 && at < s.len() && is_low(s.at(at)) && is_high(s.at(at - 1)) {
             at -= 1;
         }
+        // Where the text that every match contains stands, from the last search.
+        let mut found = 0;
         loop {
+            if let Some(l) = &self.literal {
+                let from = at + l.min as usize;
+                if found < from || found == 0 {
+                    match s.find(&l.text, from) {
+                        Some(i) => found = i,
+                        None => return Ok(None),
+                    }
+                }
+                // With the flag `u` a jump could end inside of a pair.
+                if l.max != NONE && !self.unicode {
+                    at = at.max(found.saturating_sub(l.max as usize));
+                }
+            }
             if !fixed
                 && let Some(f) = &self.first
             {
@@ -1356,6 +1487,9 @@ impl Program {
                 }
                 if at >= s.len() {
                     return Ok(None);
+                }
+                if self.literal.as_ref().is_some_and(|l| at + l.min as usize > found) {
+                    continue;
                 }
             }
             if let Some(end) = m.run(0, at)? {
@@ -1382,8 +1516,8 @@ struct Matcher<'a, T> {
     p: &'a Program,
     s: T,
     caps: Caps,
-    regs: Vec<u32>,
-    bt: Vec<Bt>,
+    regs: &'a mut Vec<u32>,
+    bt: &'a mut Vec<Bt>,
     fuel: u32,
     total: u64,
     poll: &'a mut dyn FnMut() -> bool,
@@ -1427,6 +1561,34 @@ impl<T: Input> Matcher<'_, T> {
             Op::Set(i) | Op::SetB(i) => self.p.sets[i as usize].has(c),
             Op::Any(all) | Op::AnyB(all) => all || !is_line_end(c),
             _ => false,
+        }
+    }
+    /// Takes up to `limit` characters that pass the test. Gives their number, the position after the first `min` and
+    /// after all.
+    #[inline(always)]
+    fn repeated(&self, mut pos: usize, min: u32, limit: u32, test: impl Fn(u32) -> bool) -> (u32, usize, usize) {
+        let mut n = 0;
+        let mut low = pos;
+        while n < limit
+            && let Some((c, q)) = self.fwd(pos)
+            && test(c)
+        {
+            pos = q;
+            n += 1;
+            if n == min {
+                low = pos;
+            }
+        }
+        (n, low, pos)
+    }
+    /// Whether the operation can succeed when the next character is `c`.
+    #[inline(always)]
+    fn may_follow(&self, pc: u32, c: Option<u32>) -> bool {
+        match (self.p.ops[pc as usize], c) {
+            (Op::Char(x), c) => c == Some(x),
+            (Op::Set(i), Some(c)) => self.p.sets[i as usize].has(c),
+            (Op::Set(_) | Op::Any(_), None) => false,
+            _ => true,
         }
     }
     fn is_word(&self, pos: Option<(u32, usize)>, fold: bool) -> bool {
@@ -1500,8 +1662,16 @@ impl<T: Input> Matcher<'_, T> {
                     _ => false,
                 },
                 Op::Split { a, b } => {
-                    self.bt.push(Bt::Branch { pc: b, pos: pos as u32 });
-                    pc = a as usize;
+                    // The next character often decides at once, and then there is nothing to come back to.
+                    let next = self.fwd(pos).map(|x| x.0);
+                    if !self.may_follow(a, next) {
+                        pc = b as usize;
+                    } else {
+                        if self.may_follow(b, next) {
+                            self.bt.push(Bt::Branch { pc: b, pos: pos as u32 });
+                        }
+                        pc = a as usize;
+                    }
                     true
                 }
                 Op::Jump(t) => {
@@ -1558,18 +1728,16 @@ impl<T: Input> Matcher<'_, T> {
                     let t = p.ops[pc];
                     pc += 1;
                     let limit = if greedy { max } else { min };
-                    let mut n = 0;
-                    let mut low = pos;
-                    while n < limit
-                        && let Some((c, q)) = self.fwd(pos)
-                        && self.test(t, c)
-                    {
-                        pos = q;
-                        n += 1;
-                        if n == min {
-                            low = pos;
+                    let n;
+                    let low;
+                    (n, low, pos) = match t {
+                        Op::Set(i) => {
+                            let set = &p.sets[i as usize];
+                            self.repeated(pos, min, limit, |c| set.has(c))
                         }
-                    }
+                        Op::Any(true) => self.repeated(pos, min, limit, |_| true),
+                        _ => self.repeated(pos, min, limit, |c| self.test(t, c)),
+                    };
                     self.fuel = self.fuel.saturating_sub(n >> 4).max(1);
                     if n < min {
                         false

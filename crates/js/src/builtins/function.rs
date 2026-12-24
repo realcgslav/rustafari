@@ -154,6 +154,8 @@ fn to_string(vm: &mut Vm, a: Args) -> JsResult {
         Some((k, p)) => vm.fn_name_text(k, p).as_str().map(|s| vm.text(s)).unwrap_or_default(),
         None => String::new(),
     };
+    // The specification wants something that could be a function, which `$&` can't be the name of.
+    let name = if name.contains(['&', '+', '`', '\'']) { "" } else { &name };
     Ok(vm.string(format!("function {name}() {{ [native code] }}")))
 }
 

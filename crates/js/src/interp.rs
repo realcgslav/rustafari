@@ -200,6 +200,8 @@ pub struct Vm {
     /// Where the methods that iterating an array depends on were found: the number of the last collection, the
     /// hidden class and the place.
     pub(crate) iter_places: [Cell<((u32, u32), u32)>; 2],
+    /// Working memory of regular expressions.
+    pub(crate) regex_room: crate::regexp::Room,
     /// `stack` without the spare window.
     pub(crate) stack_end: usize,
     /// Pierwsze wolne miejsce stosu dla wywołań z Rusta.

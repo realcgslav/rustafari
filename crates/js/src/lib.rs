@@ -207,6 +207,7 @@ impl Vm {
             heap: heap::Heap::new(),
             stack: Vec::new(),
             stack_end: 0,
+            regex_room: Default::default(),
             bare_protos: (0, 0, NONE),
             iter_places: [const { std::cell::Cell::new(((0, NONE), 0)) }; 2],
             top: 0,

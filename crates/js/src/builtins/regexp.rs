@@ -408,7 +408,7 @@ impl Vm {
             interrupt.load(std::sync::atomic::Ordering::Relaxed)
                 || deadline.is_some_and(|d| std::time::Instant::now() >= d)
         };
-        match p.exec(s.view(), at, &mut poll) {
+        match p.exec(s.view(), at, &mut self.regex_room, &mut poll) {
             Ok(r) => {
                 if let Some(c) = &r {
                     let last = &mut self.realms[self.realm].last_match;
