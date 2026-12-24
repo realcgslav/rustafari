@@ -554,7 +554,7 @@ impl<'a> Parser<'a> {
             let top = matches!(kind, ScopeKind::Body | ScopeKind::Script);
             let clash = match old {
                 None | Some(DeclKind::Var) => false,
-                Some(DeclKind::Func) => !top || self.module.is_some(),
+                Some(DeclKind::Func) => !top || kind == ScopeKind::Script && self.module.is_some(),
                 Some(_) => kind != ScopeKind::SimpleCatch,
             };
             if clash {
