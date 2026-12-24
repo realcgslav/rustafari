@@ -179,6 +179,7 @@ impl Style {
             "text-shadow" => list(&s.text_shadow, shadow, "none"),
             "white-space" => word(WhiteSpace::TABLE, s.white_space),
             "word-break" => word(WordBreak::TABLE, s.word_break),
+            "line-break" => word(LineBreak::TABLE, s.rare.line_break),
             "overflow-wrap" | "word-wrap" => word(OverflowWrap::TABLE, s.overflow_wrap),
             "tab-size" => if s.rare.tab_size.1 { px(s.rare.tab_size.0) } else { number(s.rare.tab_size.0) },
             "visibility" => kw(s.visible, "visible", "hidden"),

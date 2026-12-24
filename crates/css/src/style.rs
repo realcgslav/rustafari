@@ -44,6 +44,7 @@ keywords! {
     TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize", FullWidth = "full-width" }
     WhiteSpace { Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap", PreLine = "pre-line", BreakSpaces = "break-spaces" }
     WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all", BreakWord = "break-word" }
+    LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" }
     OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" }
     BorderStyle {
         None = "none", Hidden = "hidden", Solid = "solid", Dashed = "dashed", Dotted = "dotted", Double = "double",
@@ -665,8 +666,7 @@ properties! { Rare, RARE
         tab_size: (f32, bool) = (8.0, false), "tab-size";
         wrap_style: WrapStyle = WrapStyle::Auto, "text-wrap-style";
         align_last: Option<TextAlign> = None, "text-align-last";
-        /// `line-break: anywhere` pozwala złamać wiersz po każdym znaku.
-        anywhere: bool = false, "line-break";
+        line_break: LineBreak = LineBreak::Auto, "line-break";
         /// Czy miękki łącznik jest miejscem łamania.
         soft_hyphens: bool = true, "hyphens";
         underline_offset: Option<f32> = None, "text-underline-offset";
@@ -824,7 +824,7 @@ impl Style {
         // Cechy OpenType porównuje już lista `font_features`.
         let rare = |s: &Style| {
             let r = &s.rare;
-            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.anywhere, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
+            let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
             (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
         };
         s == *o && rare(self) == rare(o)
@@ -1632,7 +1632,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "text-wrap-style" => set!(wrap_style = kw!(WrapStyle, c)),
         "unicode-bidi" => set!(unicode_bidi = kw!(UnicodeBidi, c)),
         "text-align-last" => set!(align_last = if c.keyword("auto") { Some(None) } else { kw!(TextAlign, c).map(Some) }),
-        "line-break" => set!(anywhere = c.one_of(&[("anywhere", true), ("auto", false), ("loose", false), ("normal", false), ("strict", false)])),
+        "line-break" => set!(line_break = kw!(LineBreak, c)),
         // Bez słowników nie dzielimy wyrazów sami, więc `auto` pozostaje nieznane.
         "hyphens" => set!(soft_hyphens = c.one_of(&[("manual", true), ("none", false)])),
         "tab-size" => set!(tab_size = c.number().map(|n| (n, false)).or_else(|| Some((c.len()?.resolve(0.0), true))).filter(|t| t.0 >= 0.0)),

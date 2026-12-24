@@ -809,6 +809,24 @@ Uboczny skutek: `font-slant-2c` przechodził dotąd tylko dzięki temu błędowi
 
 **Wniosek:** niestabilny test traktujemy jak błąd, a nie jak szum.
 
+## 69. Gdzie Chrome naprawdę łamie wiersze
+
+Miejsca łamania wyznaczał dotąd wprost algorytm Unicode z crate'a `swash`. Na oficjalnym zestawie Unicode 16 ma on 988 błędów na 16 672 przypadki, ale nie to było najważniejsze: Chrome dla zwykłych znaków w ogóle się tego algorytmu nie trzyma. Zmierzyliśmy w nim wszystkie 8836 par znaków ASCII. Wynik zmieścił się w kilku regułach zamiast w tabeli: łamać wolno po `-` i `?`, przed nawiasem otwierającym po innym znaku przestankowym i nigdy wewnątrz `C++`, `a/b` ani `x=y`.
+
+Doszły przy tym:
+
+- `line-break` (`loose`, `normal`, `strict`), `word-break: keep-all` i `break-all` jedną sztuczką: znak, który wolno oddzielić, udaje przy szukaniu miejsc łamania ideogram, a ten, którego nie wolno, literę,
+- tabulatory liczone od początku wiersza, a nie od początku elementu,
+- odstępy na końcu wiersza: zwykły znika, a zachowany przez `pre-wrap` i ideograficzny zwisa za krawędzią i nadal go widać.
+
+**Wynik:** `css-text` 58,9% → **65,6%**, cały CSS 73,9% → **74,3%**. Naprawione 113, zepsute 5. Cztery z tych pięciu nie przechodzą też w Chrome ani w Firefoksie, a u nas przechodziły przypadkiem. Piąty wymaga słownika japońskiego (`auto-phrase`). Artykuł „Polska”: elementy bez własnego błędu 99,1% → 99,5%.
+
+**Koszt:** +1,9% instrukcji na stronie z samym tekstem (681 → 694 mln), pamięć bez zmian.
+
+**Wniosek o pomiarze:** ten sam program na tej samej dużej stronie dawał od 4933 do 5663 mln instrukcji. Przywiązany do jednego rdzenia (`taskset -c 2`) powtarza wynik co do miliona, więc małe różnice mierzymy tylko tak.
+
+**Nierozstrzygnięte:** artykuł „Rust” z angielskiej Wikipedii ma dziś 83,2% elementów bez własnego błędu, a wcześniej miał 99,0%. Starsze wersje silnika dają teraz to samo co przed zmianą (81,9%), więc przyczyna leży poza tą zmianą. Część różnic tłumaczy font: Chromium z Flatpaka bierze dla `monospace` DejaVu Sans Mono, a system Nimbus Mono PS. Reszty jeszcze nie sprawdziliśmy.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
