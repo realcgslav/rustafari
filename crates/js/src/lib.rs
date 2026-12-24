@@ -519,6 +519,13 @@ impl Vm {
     pub fn iterate(&mut self, v: Value) -> JsResult<Vec<Value>> {
         self.collect_iter(v)
     }
+    /// What an array of the browser's own code holds. Unlike [`Vm::iterate`] it runs no script and never collects garbage.
+    pub fn elements(&self, v: Value) -> &[Value] {
+        match v.as_obj().map(|o| &self.heap.objs[o.0].kind) {
+            Some(Kind::Array(a)) => a,
+            _ => &[],
+        }
+    }
     pub fn is_function(&self, v: Value) -> bool {
         self.is_callable(v)
     }

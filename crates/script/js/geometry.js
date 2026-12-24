@@ -115,8 +115,8 @@
   };
   class IntersectionObserver {
     #callback; #root; #margin; #limits; #queue = [];
-    // The targets, and by the same index how many limits each of them has crossed.
-    #targets = []; #levels = [];
+    // How many limits each target has crossed.
+    #targets = new Map();
     constructor(callback, o = {}) {
       if (typeof callback !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.");
       this.#callback = callback;
@@ -131,29 +131,23 @@
     get thresholds() { return Object.freeze([...this.#limits]); }
     observe(el) {
       if (!$.isNode(el)) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
-      if (!this.#targets.includes(el)) { this.#targets.push(el); this.#levels.push(-1); }
+      if (!this.#targets.has(el)) this.#targets.set(el, -1);
       views.add(this);
       watch();
     }
-    unobserve(el) {
-      const i = this.#targets.indexOf(el);
-      if (i < 0) return;
-      this.#targets.splice(i, 1);
-      this.#levels.splice(i, 1);
-      if (!this.#targets.length) { views.delete(this); watch(); }
-    }
-    disconnect() { this.#targets = []; this.#levels = []; this.#queue = []; views.delete(this); watch(); }
+    unobserve(el) { this.#targets.delete(el); if (!this.#targets.size) { views.delete(this); watch(); } }
+    disconnect() { this.#targets.clear(); this.#queue = []; views.delete(this); watch(); }
     takeRecords() { return this.#queue.splice(0); }
     static check() {
       const all = [...views], time = $.now();
-      const asked = all.map((io) => [io.#root?.nodeType === 9 ? null : io.#root, io.#margin.flat(), io.#limits, io.#targets, io.#levels]);
+      const asked = all.map((io) => [io.#root?.nodeType === 9 ? null : io.#root, io.#margin.flat(), io.#limits, [...io.#targets.keys()], [...io.#targets.values()]]);
       // What every observer sees is worked out before the first of them can change the page.
-      $.overlaps([0, 0, innerWidth, innerHeight], asked).forEach(([root, ...found], i) => {
-        const io = all[i], rect = (a) => new DOMRectReadOnly(...a);
+      $.overlaps([innerWidth, innerHeight], asked).forEach(([root, ...found], i) => {
+        const io = all[i], targets = asked[i][3], rect = (a) => new DOMRectReadOnly(...a);
         for (const [k, level, ratio, box, seen] of found) {
-          io.#levels[k] = level;
+          io.#targets.set(targets[k], level);
           io.#queue.push(new IntersectionObserverEntry({
-            time, target: io.#targets[k], isIntersecting: level > 0 && ratio >= io.#limits[0], intersectionRatio: ratio, boundingClientRect: rect(box),
+            time, target: targets[k], isIntersecting: level > 0 && ratio >= io.#limits[0], intersectionRatio: ratio, boundingClientRect: rect(box),
             intersectionRect: rect(seen), rootBounds: rect(root)
           }));
         }

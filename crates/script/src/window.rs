@@ -515,24 +515,29 @@ fn is_node(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
     Ok(frames::is_node(vm, v).into())
 }
-/// `$.overlaps(window, observers)`: how much of their targets the observers see. An observer comes as its root (`null`
+/// `$.overlaps(size, observers)`: how much of their targets the observers see. An observer comes as its root (`null`
 /// for the window), four margins with a flag for percents, limits, targets and by the same index the numbers of limits
 /// crossed so far. The answer for each of them is the rectangle of the root and those targets that crossed a limit now:
 /// `[index, limits crossed, ratio, box, what is seen of it]`.
 fn overlaps(vm: &mut Vm, a: Args) -> R {
-    let window = numbers(vm, a.at(vm, 0))?;
-    let observers = vm.iterate(a.at(vm, 1))?;
     crate::save_sheets(vm)?;
+    // From here on nothing runs scripts or collects garbage, so the answers need no roots.
+    let (size, observers) = (numbers(vm, a.at(vm, 0)), a.at(vm, 1));
+    let &[width, height] = &size[..] else { return Ok(Value::NULL) };
     let w = world(vm);
     let mut cuts = Cuts::default();
     let mut out = Vec::new();
-    for o in observers {
-        let o = vm.iterate(o)?;
-        let (margins, limits) = (numbers(vm, o[1])?, numbers(vm, o[2])?);
-        let (targets, levels) = (vm.iterate(o[3])?, numbers(vm, o[4])?);
-        let root = as_node(vm, o[0]);
+    for o in vm.elements(observers).to_vec() {
+        let &[root, margins, limits, targets, levels] = vm.elements(o) else { continue };
+        let (margins, limits, levels) = (numbers(vm, margins), numbers(vm, limits), numbers(vm, levels));
+        let targets = vm.elements(targets).to_vec();
+        if margins.len() != 8 {
+            continue;
+        }
+        let page = root.is_null();
+        let root = as_node(vm, root);
         let base = match root {
-            None if o[0].is_null() => [window[0], window[1], window[2], window[3]],
+            None if page => [0.0, 0.0, width, height],
             root => root.and_then(|n| outline(&w, n)).unwrap_or_default(),
         };
         let m = |i: usize, size: f64| if margins[2 * i + 1] != 0.0 { margins[2 * i] * size / 100.0 } else { margins[2 * i] };
@@ -552,7 +557,7 @@ fn overlaps(vm: &mut Vm, a: Args) -> R {
             let area = r[2] * r[3];
             let ratio = seen.map_or(0.0, |s| if area != 0.0 { (s[2] * s[3] / area).min(1.0) } else { 1.0 });
             let level = seen.map_or(0, |_| 1 + limits.iter().position(|&l| l > ratio).unwrap_or(limits.len()));
-            if levels[i] != level as f64 {
+            if levels.get(i) != Some(&(level as f64)) {
                 let (r, seen) = (list(vm, r), list(vm, seen.unwrap_or_default()));
                 found.push(vm.array(vec![Value::int(i as i32), Value::int(level as i32), Value::num(ratio), r, seen]).into());
             }
@@ -561,9 +566,9 @@ fn overlaps(vm: &mut Vm, a: Args) -> R {
     }
     Ok(vm.array(out).into())
 }
-fn numbers(vm: &mut Vm, v: Value) -> R<Vec<f64>> {
+fn numbers(vm: &Vm, v: Value) -> Vec<f64> {
     // Percents come with a flag.
-    Ok(vm.iterate(v)?.into_iter().map(|v| if v == Value::TRUE { 1.0 } else { v.as_num().unwrap_or(0.0) }).collect())
+    vm.elements(v).iter().map(|&v| if v == Value::TRUE { 1.0 } else { v.as_num().unwrap_or(0.0) }).collect()
 }
 fn list(vm: &mut Vm, r: [f64; 4]) -> Value {
     vm.array(r.map(Value::num).to_vec()).into()
