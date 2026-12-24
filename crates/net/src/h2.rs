@@ -458,6 +458,8 @@ impl State {
                 Some((100..200, _)) => !b.last,
                 h => {
                     s.head = h;
+                    // Whoever wants the content as it comes can start taking it.
+                    s.ready.notify_all();
                     s.head.is_some()
                 }
             }
