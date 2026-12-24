@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-dark.svg">
+  <img src="assets/logo/logo.svg" alt="Rustafari" width="420">
+</picture>
+
 # Rustafari
 
 A web browser written from scratch in Rust, with its own engine. **Proudly made in Poland 🇵🇱**
