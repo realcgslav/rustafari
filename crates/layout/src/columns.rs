@@ -53,6 +53,8 @@ struct Row {
     h: f32,
     /// Najwięcej, ile rząd może mieć.
     limit: f32,
+    /// Tyle zostaje z rzędu o stałej wysokości na następną kolumnę kontenera wyżej.
+    left: f32,
     /// Czy po zapełnieniu rzędu treść przechodzi do następnego, zamiast tworzyć kolumny obok.
     wraps: bool,
 }
@@ -65,6 +67,13 @@ pub(crate) enum Trial {
     /// Tyle, ile jest miejsca.
     Fill,
     Try(f32),
+}
+
+impl Strip {
+    /// Stała wysokość rzędu.
+    fn unit(&self) -> Option<f32> {
+        self.row.or(self.height.filter(|_| self.wrap))
+    }
 }
 
 impl Trial {
@@ -102,6 +111,8 @@ pub(crate) struct Flow {
     pub tallest: f32,
     /// Dolny margines elementu na całą szerokość, za którym nic jeszcze nie stoi.
     margin: f32,
+    /// Skąd odliczamy rzędy o stałej wysokości.
+    grid: At,
 }
 
 impl Layout<'_> {
@@ -197,7 +208,7 @@ impl Layout<'_> {
         self.flows.cx = saved;
         (self.flows.spots, self.flows.pending, self.flows.jobs) = (spots, pending, jobs);
         let f = &self.flows.list[root];
-        let tall = f.rows.last().map_or(0.0, |r| r.at.y + r.h) + f.margin.max(0.0);
+        let tall = f.rows.last().map_or(0.0, |r| r.at.y) + f.tail() + f.margin.max(0.0);
         if nested {
             // Potnie go kontener wyżej, więc tu liczy się tylko wysokość.
             self.flows.list.truncate(root);
@@ -244,9 +255,7 @@ impl Layout<'_> {
         let (_, lines) = r?;
         let (up, f) = (self.flows.cx.flow, &self.flows.list[flow]);
         let last = f.rows.last().unwrap();
-        // Bez ustalonej wysokości ostatni rząd kończy się razem z treścią.
-        let tall = if f.strip.fill && f.strip.height.is_none() { f.ports.iter().filter(|p| p.row + 1 == f.rows.len()).map(|p| p.end).fold(0.0, f32::max).min(last.h) } else { last.h };
-        let end = At { y: last.at.y + tall + f.margin.max(0.0), ..last.at };
+        let end = At { y: last.at.y + f.tail() + f.margin.max(0.0), ..last.at };
         let (tallest, short) = (f.tallest, f.short);
         let up = &mut self.flows.list[up];
         up.tallest = up.tallest.max(tallest);
@@ -341,8 +350,13 @@ impl Layout<'_> {
 
     /// Dokłada rząd kolumn od miejsca `at`: w ciągu wyżej, a bez niego w kontenerze.
     fn row(&mut self, f: usize, at: At) -> Res<()> {
-        let flow = &self.flows.list[f];
+        let flow = &mut self.flows.list[f];
         let (r, s) = (flow.rows.len(), flow.strip);
+        if r == 0 || flow.grid.port != at.port {
+            flow.grid = at;
+        }
+        let (at, cell) = flow.cell(at);
+        let flow = &self.flows.list[f];
         if r > flow.decided.len() && !flow.done {
             return Err(Halt { flow: f, why: Why::Row });
         }
@@ -357,13 +371,12 @@ impl Layout<'_> {
         let spent = if flow.outer.is_some() { flow.rows.iter().map(|r| r.h).sum() } else { at.y };
         let own = (s.height.unwrap_or(f32::INFINITY).min(s.max) - spent).max(0.0);
         let mut limit = own.min(room);
-        let mut wraps = room < own - EPS;
-        if s.wrap && (s.row.is_some() || s.height.is_some()) {
-            limit = s.row.or(s.height).unwrap_or(0.0).min(room);
-            wraps = true;
+        if s.wrap && cell.is_finite() {
+            limit = cell.min(room);
         } else if let Some(h) = s.row {
             limit = h.min(room);
         }
+        let short = room < own - EPS;
         let flow = &mut self.flows.list[f];
         let h = match flow.decided.get(r) {
             Some(h) => *h,
@@ -378,7 +391,7 @@ impl Layout<'_> {
                 }
             }
         };
-        flow.rows.push(Row { at, h, limit, wraps: wraps && h >= limit - EPS });
+        flow.rows.push(Row { at, h, limit, left: (cell - limit).max(0.0), wraps: s.wrap || short && h >= limit - EPS });
         let x = corner.0 + if s.rtl { s.whole - s.width } else { 0.0 };
         // W kolumnie bez wysokości treść nie posuwałaby się naprzód.
         flow.ports.push(Port { x, y: corner.1, h: h.max(1.0), row: r, col: 0, end: 0.0, cut: None });
@@ -398,17 +411,6 @@ impl Layout<'_> {
         let (last, s) = (*flow.ports.last().unwrap(), flow.strip);
         let row = flow.rows[last.row];
         if last.col + 1 >= s.cols {
-            if row.wraps {
-                let below = At { y: row.at.y + row.h + s.row_gap, ..row.at };
-                let Some(o) = &flow.outer else { return self.row(f, below) };
-                if s.wrap && below.y < self.flows.list[o.cx.flow].ports[row.at.port].h - o.cx.bottom - EPS {
-                    return self.row(f, below);
-                }
-                let saved = std::mem::replace(&mut self.flows.cx, o.cx.clone());
-                let next = self.next_port(row.at);
-                self.flows.cx = saved;
-                return self.row(f, next?);
-            }
             if let Trial::Try(h) = flow.trial
                 && last.row == flow.decided.len()
                 && h < row.limit - EPS
@@ -418,10 +420,41 @@ impl Layout<'_> {
                 self.flows.list[f].ports.push(Port { col: last.col + 1, ..last });
                 return Err(Halt { flow: f, why: Why::Full });
             }
+            if row.wraps {
+                let next = self.next_row(f, row)?;
+                return self.row(f, next);
+            }
         }
         let step = (s.width + s.gap) * if s.rtl { -1.0 } else { 1.0 };
         self.flows.list[f].ports.push(Port { x: last.x + step, col: last.col + 1, end: 0.0, cut: None, ..last });
         Ok(())
+    }
+
+    /// Miejsce na rząd pod rzędem `row`: w tej samej kolumnie kontenera wyżej albo na górze następnej.
+    fn next_row(&mut self, f: usize, row: Row) -> Res<At> {
+        let flow = &self.flows.list[f];
+        let s = flow.strip;
+        let size = s.unit().unwrap_or(0.0);
+        if s.wrap && (row.left <= EPS || row.left.is_infinite()) {
+            let mut below = At { y: row.at.y + row.h + s.row_gap, ..row.at };
+            if s.unit().is_some() {
+                let done = ((row.at.y - flow.grid.y + EPS) / (size + s.row_gap)).floor() + 1.0;
+                below.y = flow.grid.y + done * (size + s.row_gap);
+            }
+            let Some(o) = &flow.outer else { return Ok(below) };
+            if below.y + size.max(EPS) <= self.flows.list[o.cx.flow].ports[row.at.port].h - o.cx.bottom + EPS {
+                return Ok(below);
+            }
+        }
+        let Some(o) = &flow.outer else { return Ok(row.at) };
+        let saved = std::mem::replace(&mut self.flows.cx, o.cx.clone());
+        let next = self.next_port(row.at);
+        self.flows.cx = saved;
+        let next = next?;
+        // Rząd wyższy niż kolumna wyżej ciągnie się dalej w następnej.
+        let begun = if row.left > EPS && row.left.is_finite() { size - row.left } else { 0.0 };
+        self.flows.list[f].grid = At { y: next.y - begun, ..next };
+        Ok(next)
     }
 
     /// Układa element na wszystkie kolumny od miejsca `y` paska. Zwraca jego wysokość.
@@ -455,7 +488,7 @@ impl Layout<'_> {
             return Err(Halt { flow: f, why: Why::Span });
         }
         let port = flow.ports[cur.port];
-        let row = *flow.rows.last().unwrap();
+        let mut row = *flow.rows.last().unwrap();
         flow.ports[cur.port].cut = Some(cur.y);
         // Pusty rząd nie zajmuje miejsca.
         let empty = port.col == 0 && port.end <= 0.0 && cur.y <= 0.0;
@@ -467,13 +500,22 @@ impl Layout<'_> {
             flow.rows[r].h = 0.0;
             flow.ports[cur.port].h = 0.0;
         }
-        let used = if empty { 0.0 } else { row.h };
+        let mut used = if empty { 0.0 } else { row.h };
         let m = self.tree.boxes[id].margin;
+        let h = self.tree.boxes[id].h;
         let flow = &mut self.flows.list[f];
         let above = flow.margin.max(m.top);
         flow.margin = 0.0;
+        if let Some(size) = flow.strip.unit().filter(|_| flow.strip.wrap) {
+            let (at, rest) = flow.cell(At { y: row.at.y + used, ..row.at });
+            if above + h > rest + EPS && rest < size - EPS {
+                // Nie mieści się w reszcie rzędu o stałej wysokości.
+                (row.at, used) = (self.next_row(f, row)?, 0.0);
+            } else if at.y > row.at.y + used {
+                (row.at, used) = (at, 0.0);
+            }
+        }
         let y = row.at.y + used + above;
-        let h = self.tree.boxes[id].h;
         let end = match &self.flows.list[f].outer {
             None => {
                 let left = self.span_left(f);
@@ -541,7 +583,27 @@ impl Flow {
             violated: false,
             tallest: 0.0,
             margin: 0.0,
+            grid: At::default(),
         }
+    }
+
+    /// Rzędy o stałej wysokości stoją co tyle samo. Zwraca miejsce, od którego można zacząć w `at`, i ile zostało tam do końca rzędu.
+    fn cell(&self, at: At) -> (At, f32) {
+        let Some(size) = self.strip.unit().filter(|_| self.strip.wrap) else { return (at, f32::INFINITY) };
+        let step = (size + self.strip.row_gap).max(1.0);
+        let begun = (at.y - self.grid.y + EPS).max(0.0) % step - EPS;
+        if begun >= size - EPS && size > EPS { (At { y: at.y + step - begun, ..at }, size) } else { (at, size - begun) }
+    }
+
+    /// Wysokość ostatniego rzędu.
+    fn tail(&self) -> f32 {
+        let Some(last) = self.rows.last() else { return 0.0 };
+        let mut ends = self.ports.iter().filter(|p| p.row + 1 == self.rows.len()).map(|p| p.end);
+        if self.strip.wrap && self.strip.unit().is_some() {
+            return if ends.all(|e| e <= 0.0) { 0.0 } else { last.limit };
+        }
+        // Bez ustalonej wysokości ostatni rząd kończy się razem z treścią.
+        if self.strip.fill && self.strip.height.is_none() { ends.fold(0.0, f32::max).min(last.h) } else { last.h }
     }
 
     /// Miejsce w ciągu wyżej, od którego zaczyna się rząd danej kolumny.
