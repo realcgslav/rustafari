@@ -1066,7 +1066,15 @@ fn sample(effects: &mut [Effect], base: &Rc<Style>, now: f64) -> Rc<Style> {
         f.drawn = m.progress;
         let Some(p) = m.progress else { continue };
         let out = out.get_or_insert_with(|| (**base).clone());
+        // Przez całą animację element jest osobną grupą, także gdy akurat ma wartość początkową.
+        let promises = |out: &mut Style, name: &str| {
+            let (new, old) = (style::promise(name), out.rare.lifted);
+            if (new.0 && !old.0) || (new.1 && !old.1) {
+                Rc::make_mut(&mut out.rare).lifted = (new.0 || old.0, new.1 || old.1);
+            }
+        };
         if let Kind::Transition { name, from, to, .. } = &f.kind {
+            promises(out, name);
             if !textual(name) {
                 blend(out, name, from, to, p);
             }
@@ -1074,6 +1082,7 @@ fn sample(effects: &mut [Effect], base: &Rc<Style>, now: f64) -> Rc<Style> {
         }
         let Some(t) = &f.track else { continue };
         for (name, keys) in t.names.iter().filter(|n| !textual(&n.0)) {
+            promises(out, name);
             let (a, b, p) = span(t, keys, p);
             let plain = |i: Option<usize>| i.is_some_and(|i| t.frames[i].stacking == Stacking::Replace);
             if plain(a) && plain(b) {

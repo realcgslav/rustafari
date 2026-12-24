@@ -90,6 +90,8 @@ pub struct Page {
     dirty: bool,
     /// Czy wystarczy odświeżyć listę malowania.
     repaint: bool,
+    /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
+    touched: bool,
     /// Elementy z obrazem o danym adresie i proporcje założone dla nich w układzie. Zero oznacza, że nie były znane.
     assumed: HashMap<String, HashMap<NodeId, f32>>,
     /// Elementy, którym zmieniły się reguły, i takie, którym zmieniła się treść.
@@ -171,7 +173,7 @@ impl Page {
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), dirty: true, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], reveal: None, top: None, vertical: None, focused: true, blink: true, ratio: 1.0, motion: Default::default(), clock: Default::default(), live: None }
     }
 
     fn with_styles(mut self, loader: Option<&Loader>) -> Page {
@@ -807,23 +809,14 @@ impl Page {
     /// Rysuje okno strony. Obrazy z okolicy okna dekoduje na zapas `loader`, a bez niego strona powstaje od razu cała.
     pub fn paint(&mut self, scale: f32, fonts: &Fonts, glyphs: &mut Glyphs, frame: &mut Frame, loader: Option<&Loader>) {
         let Some((tree, list)) = &self.view else {
-            frame.px.clear();
-            return frame.px.resize(frame.w * frame.h, 0xFFFF_FFFF);
+            return frame.blank();
         };
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         // W trakcie wczytywania obrazy pojawiają się, gdy są gotowe. Potem klatka ma być zawsze pełna.
         let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
-        let seen = rf_render::render(list, tree, fonts, glyphs, View { scroll: self.scroll, scale, marks: &self.marks, caret, whole }, frame);
+        let moving = caret.is_some() || self.moves_in().is_some();
+        let seen = rf_render::render(list, tree, fonts, glyphs, View { scroll: self.scroll, scale, marks: &self.marks, caret, whole, bars: self.bars(), moving }, frame);
         self.decode(&seen, loader);
-        for r in self.bars().into_iter().flatten() {
-            let px = |v: f32, max: usize| ((v * scale).round().max(0.0) as usize).min(max);
-            for y in px(r.y0, frame.h)..px(r.y1, frame.h) {
-                for p in &mut frame.px[y * frame.w + px(r.x0, frame.w)..y * frame.w + px(r.x1, frame.w)] {
-                    // Półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
-                    *p = 0xFF00_0000 | ((*p & 0x00FE_FEFE) >> 1) + 0x0040_4040;
-                }
-            }
-        }
     }
 
     /// Zamawia piksele obrazów w oknie i tuż obok, a porzuca te daleko od niego.

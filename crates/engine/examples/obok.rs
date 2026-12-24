@@ -32,7 +32,7 @@ fn main() {
         if time(&shot) < time(&file) {
             chromium(&work, &shot, &file, &url);
         }
-        let mut frame = Frame { w: SIZE.0, h: SIZE.1, px: vec![0; SIZE.0 * SIZE.1] };
+        let mut frame = Frame::new(SIZE.0, SIZE.1);
         let mut page = Page::load(turn as u64 + 1, &Url::parse(&url).unwrap(), (SIZE.0 as f32, SIZE.1 as f32), &fonts, &loader).expect("strona");
         page.paint(1.0, &fonts, &mut Glyphs::default(), &mut frame, None);
         let Ok(wanted) = image::open(&shot).map(|i| i.to_rgb8()) else {

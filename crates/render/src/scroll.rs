@@ -130,6 +130,7 @@ impl List {
 
     /// Wylicza przesunięcia wszystkich obszarów dla widocznego fragmentu strony.
     pub fn settle(&mut self, view: &Rect) {
+        self.renew();
         for i in 1..self.clips.len() {
             // Obszar nadrzędny ma zawsze niższy numer, więc jest już policzony.
             let base = self.clips[self.clips[i].parent as usize].total;

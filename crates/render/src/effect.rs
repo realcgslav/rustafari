@@ -4,7 +4,7 @@ use crate::shape::Rect;
 use rf_css::style::{Blend, Filter};
 
 /// Piksele prostokąta ekranu, którego lewy górny róg leży w (`x`, `y`).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Flat {
     pub x: i32,
     pub y: i32,

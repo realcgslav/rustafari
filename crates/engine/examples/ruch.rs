@@ -27,7 +27,7 @@ fn main() {
         let url = Url::parse(&format!("file://{}", path.display())).unwrap();
         let view = (SIZE.0 as f32, SIZE.1 as f32);
         let mut page = Page::load(turn as u64 + 1, &url, view, &fonts, &loader).expect("strona");
-        let mut frame = Frame { w: SIZE.0, h: SIZE.1, px: vec![0; SIZE.0 * SIZE.1] };
+        let mut frame = Frame::new(SIZE.0, SIZE.1);
         let mut glyphs = Glyphs::default();
         page.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
         let (mut spent, start) = ([0.0; 3], Instant::now());

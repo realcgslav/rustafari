@@ -4,7 +4,7 @@ use crate::{
     system,
     ui::{self, Look},
 };
-use rf_engine::{Act, Cursor, Frame, Glyphs, Key, Loader, Mods, NodeId, Page, Rect, Request};
+use rf_engine::{Act, Cursor, Frame, Glyphs, Key, Loader, Mods, NodeId, Page, Patch, Rect, Request};
 use rf_net::Url;
 use rf_text::{Fonts, Spec};
 use std::time::{Duration, Instant};
@@ -140,6 +140,10 @@ pub struct Browser {
     /// Czy nowa karta z odnośnika ma zostać w tle.
     aside: bool,
     frames: [Frame; 2],
+    /// Co zmieniła poprzednia klatka. `None` oznacza cały obraz.
+    before: Option<Vec<Patch>>,
+    /// Czy na poprzedniej klatce leżały okienka, np. wyszukiwarka.
+    above: bool,
     /// Czy obraz strony i paska jest nieaktualny.
     stale: [bool; 2],
     pub mouse: (f32, f32),
@@ -186,7 +190,9 @@ impl Browser {
             popup: None,
             note: None,
             aside: false,
-            frames: [0; 2].map(|_| Frame { w: 0, h: 0, px: Vec::new() }),
+            frames: Default::default(),
+            before: None,
+            above: false,
             stale: [true; 2],
             mouse: (-1.0, -1.0),
             mods: Mods::default(),
@@ -1219,7 +1225,7 @@ impl Browser {
     }
 
     /// Rysuje okno do bufora o rozmiarze `pixels()`. Przelicza tylko to, co się zmieniło.
-    pub fn draw(&mut self, out: &mut [u32]) {
+    pub fn draw(&mut self, out: &mut [u32], age: u8) -> Option<Vec<Patch>> {
         let now = Instant::now();
         let dt = (now - self.frame).as_secs_f32().clamp(0.001, 0.05);
         self.frame = now;
@@ -1229,8 +1235,7 @@ impl Browser {
         let top = ((self.top() * k).round() as usize).min(h);
         self.run_scripts(now);
         if let Some(p) = self.tabs[self.at].page.as_mut().filter(|p| p.wants_frame() && p.ready()) {
-            p.frame();
-            self.stale[0] |= p.outdated();
+            self.stale[0] |= p.frame();
         }
         if self.stale[1] {
             self.refresh_bar();
@@ -1241,6 +1246,7 @@ impl Browser {
         if (body.w, body.h) != (w, h - top) {
             self.stale[0] = true;
         }
+        let mut fresh = Some(Vec::new());
         if std::mem::take(&mut self.stale[0]) {
             (body.w, body.h) = (w, h - top);
             let t = &mut self.tabs[self.at];
@@ -1261,9 +1267,10 @@ impl Browser {
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
                 t.drawn = (Instant::now(), start.elapsed());
             } else if body.px.len() != body.w * body.h || t.page.is_none() && t.pending.is_none() {
-                body.px.clear();
-                body.px.resize(body.w * body.h, 0xFFFF_FFFF);
+                body.blank();
             }
+            let below = |list: &Vec<Patch>| list.iter().map(|&[x, y, w, h]| [x, y + top, w, h]).collect();
+            fresh = body.fresh.as_ref().map(below);
             if t.page.as_ref().is_some_and(Page::loading) != t.pending.is_some() {
                 self.stale[1] = true;
             }
@@ -1278,17 +1285,30 @@ impl Browser {
                 o.page.update((self.size.0, o.rect.h()), &self.fonts, None);
             }
             o.page.paint(k, &self.fonts, &mut self.glyphs, bar, None);
+            fresh.iter_mut().for_each(|f| f.push([0, 0, w, top]));
         }
-        let (a, b) = out.split_at_mut(top * w);
-        a.copy_from_slice(&self.frames[1].px);
-        b.copy_from_slice(&self.frames[0].px);
+        let above = [&self.status, &self.find, &self.list].iter().any(|o| o.is_some());
+        // Bufor okna pamięta starszą klatkę, więc trzeba w nim nadrobić także poprzednie zmiany.
+        let fresh = fresh.filter(|_| !(above | std::mem::replace(&mut self.above, above)));
+        let before = std::mem::replace(&mut self.before, fresh.clone());
+        let lost = match (age, &fresh, before) {
+            (1, Some(f), _) => Some(f.clone()),
+            (2, Some(f), Some(b)) => Some([&f[..], &b].concat()),
+            _ => None,
+        };
+        for [x, y, pw, ph] in lost.unwrap_or_else(|| vec![[0, 0, w, h]]) {
+            for y in y..y + ph {
+                let (frame, own) = if y < top { (&self.frames[1], y) } else { (&self.frames[0], y - top) };
+                out[y * w + x..][..pw].copy_from_slice(&frame.px[own * w + x..][..pw]);
+            }
+        }
         for (o, active) in [(&mut self.status, false), (&mut self.find, self.focus == Focus::Find), (&mut self.list, false)] {
             let Some(o) = o else { continue };
             o.page.focused = active;
             o.page.update((o.rect.w(), o.rect.h()), &self.fonts, None);
             let px = |v: f32, max: usize| ((v * k).round().max(0.0) as usize).min(max);
             let (x0, x1, y0, y1) = (px(o.rect.x0, w), px(o.rect.x1, w), px(o.rect.y0, h), px(o.rect.y1, h));
-            let mut f = Frame { w: x1 - x0, h: y1 - y0, px: Vec::new() };
+            let mut f = Frame::new(x1 - x0, y1 - y0);
             if f.w == 0 || f.h == 0 {
                 continue;
             }
@@ -1297,6 +1317,7 @@ impl Browser {
                 out[y * w + x0..y * w + x1].copy_from_slice(row);
             }
         }
+        fresh
     }
 
     // --- Dla testów i pomiarów ---

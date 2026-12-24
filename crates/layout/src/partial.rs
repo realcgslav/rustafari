@@ -11,7 +11,7 @@ use rf_css::{
     motion,
     style::{Display, Position, Size},
 };
-use rf_dom::{Document, NodeId};
+use rf_dom::{Document, FastMap, NodeId};
 use rf_text::Fonts;
 use std::{collections::HashMap, rc::Rc};
 
@@ -120,10 +120,10 @@ impl Tree {
 }
 
 /// Podmienia style, które zmienił sam upływ czasu. Zwraca elementy, dla których to nie wystarczy, bo zmiana rusza układ
-/// albo to, co dziedziczą dzieci.
-pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> Vec<NodeId> {
-    let olds: HashMap<*const Style, usize> = changes.iter().enumerate().map(|(i, c)| (Rc::as_ptr(&c.old), i)).collect();
-    let nodes: HashMap<NodeId, usize> = changes.iter().enumerate().filter(|(_, c)| c.place.1.is_none()).map(|(i, c)| (c.place.0, i)).collect();
+/// albo to, co dziedziczą dzieci, oraz numery pozostałych zmian razem z ich pudełkami.
+pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> (Vec<NodeId>, Vec<(usize, Id)>) {
+    let olds: FastMap<*const Style, usize> = changes.iter().enumerate().map(|(i, c)| (Rc::as_ptr(&c.old), i)).collect();
+    let nodes: FastMap<NodeId, usize> = changes.iter().enumerate().filter(|(_, c)| c.place.1.is_none()).map(|(i, c)| (c.place.0, i)).collect();
     // Pudełka każdej zmiany. Tekst dzieli styl z rodzicem, a dziecko elastycznego pudełka ma jego poprawioną kopię.
     let mut found: Vec<Vec<Id>> = vec![Vec::new(); changes.len()];
     for (i, b) in tree.boxes.iter().enumerate() {
@@ -132,8 +132,8 @@ pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> Vec<NodeId> {
             found[c].push(i);
         }
     }
-    let mut left = Vec::new();
-    for (c, ids) in changes.iter().zip(found) {
+    let (mut left, mut done) = (Vec::new(), Vec::new());
+    for (at, (c, ids)) in changes.iter().zip(found).enumerate() {
         let fits = |new: &Rc<Style>| {
             let held = || !ids.iter().any(|&i| tree.descendants(i).iter().any(|&d| tree.is_out_of_flow(d)));
             let light = c.old.same_layout(new) && (c.old.anchors() == new.anchors() || held()) && !(new.border_collapse && c.old.color != new.color);
@@ -147,10 +147,13 @@ pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> Vec<NodeId> {
         };
         for i in ids {
             let b = &mut tree.boxes[i];
+            if !is_text(b) {
+                done.push((at, i));
+            }
             b.style = if b.style.display == new.display { new.clone() } else { Rc::new(Style { display: b.style.display, ..(**new).clone() }) };
         }
     }
-    left
+    (left, done)
 }
 
 /// Liczy od nowa style elementów `nodes` z potomkami. Gdy układ się nie zmienia, podmienia je w miejscu.

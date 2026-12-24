@@ -794,6 +794,8 @@ properties! { Rare, RARE
         hide_back: bool = false, "backface-visibility";
         /// Czy element tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
         will: (bool, bool) = (false, false), "will-change";
+        /// To samo, ale na czas animacji właściwości, od których to zależy.
+        lifted: (bool, bool) = (false, false), "lifted";
         contain: Contain = Contain::NONE, "contain";
         /// Składniki `contain`, które wynikają z `content-visibility`.
         content_visibility: Contain = Contain::NONE, "content-visibility";
@@ -835,7 +837,7 @@ pub(crate) fn copy_moves(to: &mut Moves, from: &Moves, prefix: &str) {
 }
 
 /// Pola pomocnicze, które nie są właściwościami widocznymi dla strony.
-const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance"];
+const HELPERS: &[&str] = &["absolute-size", "locale", "was-block", "top-element", "list-style-text", "appearance", "lifted"];
 
 /// Właściwości, których według specyfikacji nie da się animować.
 const STILL: &[&str] = &["contain", "container-type", "container-name", "will-change", "direction", "writing-mode"];
@@ -902,6 +904,17 @@ impl Style {
         if RARE.iter().any(|l| l.0 == name) { Rc::make_mut(&mut self.rare).pile(name, &under.rare, &top.rare, &k) } else { self.pile(name, &under, top, &k) }
     }
 
+    /// Czy style różnią się tylko tym, co działa na element jako całość: przekształceniem, przezroczystością i filtrem.
+    pub fn same_inside(&self, o: &Style) -> bool {
+        let mut s = self.clone();
+        s.opacity = o.opacity;
+        (s.transform, s.translate, s.rotate, s.scale) = (o.transform.clone(), o.translate.clone(), o.rotate.clone(), o.scale.clone());
+        if self.rare.filter != o.rare.filter {
+            Rc::make_mut(&mut s.rare).filter = o.rare.filter.clone();
+        }
+        s == *o
+    }
+
     /// Czy dzieci dostają od obu stylów te same wartości dziedziczone.
     pub fn passes_same(&self, o: &Style) -> bool {
         self.same_inherited(o) && (Rc::ptr_eq(&self.rare, &o.rare) || self.rare.same_inherited(&o.rare)) && (Rc::ptr_eq(&self.vars, &o.vars) || self.vars == o.vars)
@@ -925,7 +938,7 @@ impl Style {
     /// Czy element jest punktem odniesienia dla potomków, także tych z `position: fixed`.
     pub fn anchors_fixed(&self) -> bool {
         let r = &self.rare;
-        self.transformed() || !self.top_element && (r.filter.is_some() || r.backdrop.is_some()) || r.perspective.is_some() || r.preserve || r.will.1 || r.contain.layout || r.contain.paint
+        self.transformed() || !self.top_element && (r.filter.is_some() || r.backdrop.is_some()) || r.perspective.is_some() || r.preserve || r.will.1 || r.lifted.1 || r.contain.layout || r.contain.paint
     }
 
     /// Czy element jest punktem odniesienia dla absolutnie pozycjonowanych potomków.
@@ -976,7 +989,7 @@ impl Style {
         let rare = |s: &Style| {
             let r = &s.rare;
             let text = (r.unicode_bidi, r.tab_size, r.wrap_style, r.align_last, r.line_break, r.soft_hyphens, r.text_orientation, r.text_combine, r.contain);
-            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some(), text)
+            (r.variation_settings.clone(), r.variant_caps.clone(), r.optical_sizing, r.synthesis, r.container_type, r.filter.is_some() || r.backdrop.is_some() || r.lifted.1, text)
         };
         s == *o && rare(self) == rare(o)
     }
@@ -1177,6 +1190,12 @@ fn flowing(name: &str, s: &Style) -> Option<Vec<String>> {
         (_, Some(tail)) => vec![format!("{prefix}{end}{tail}")],
         _ => vec![format!("{prefix}{start}{rest}"), format!("{prefix}{end}{rest}")],
     })
+}
+
+/// Czy element, który zapowiada zmianę właściwości, tworzy kontekst nakładania i czy jest punktem odniesienia także dla `position: fixed`.
+pub(crate) fn promise(name: &str) -> (bool, bool) {
+    let fixed = matches!(name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain");
+    (fixed || matches!(name, "opacity" | "position" | "z-index" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode" | "isolation"), fixed)
 }
 
 /// Właściwości, które ustawia deklaracja o podanej nazwie w stylu `s`, bez pól pomocniczych.
@@ -1627,15 +1646,10 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 set!(rotate = Some(None));
                 return Some(());
             }
-            let (mut angle, mut axis) = (c.angle(), [0.0, 0.0, 1.0]);
-            if !c.done() {
-                axis = match c.one_of(&[("x", [1.0, 0.0, 0.0]), ("y", [0.0, 1.0, 0.0]), ("z", [0.0, 0.0, 1.0])]) {
-                    Some(a) => a,
-                    None => [c.number()?, c.number()?, c.number()?],
-                };
-                angle = angle.or_else(|| c.angle());
-            }
-            set!(rotate = Some(Some(Transform::Rotate(axis, angle?))));
+            // Oś najpierw, bo jej zero wygląda jak kąt.
+            let axis = |c: &mut Cur| c.one_of(&[("x", [1.0, 0.0, 0.0]), ("y", [0.0, 1.0, 0.0]), ("z", [0.0, 0.0, 1.0])]).or_else(|| c.attempt(|c| Some([c.number()?, c.number()?, c.number()?])));
+            let (before, angle) = (axis(c), c.angle()?);
+            set!(rotate = Some(Some(Transform::Rotate(before.or_else(|| axis(c)).unwrap_or([0.0, 0.0, 1.0]), angle))));
         }
         "scale" => {
             if c.keyword("none") {
@@ -1702,10 +1716,8 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         "will-change" => {
             let mut v = (false, false);
             for mut part in c.split_commas() {
-                let name = part.ident()?.to_ascii_lowercase();
-                let fixed = matches!(&*name, "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter" | "backdrop-filter" | "contain");
-                let context = matches!(&*name, "opacity" | "position" | "z-index" | "clip-path" | "mask" | "mask-image" | "mix-blend-mode" | "isolation");
-                v = (v.0 || fixed || context, v.1 || fixed);
+                let (context, fixed) = promise(&part.ident()?.to_ascii_lowercase());
+                v = (v.0 || context, v.1 || fixed);
             }
             set!(will = Some(v))
         }

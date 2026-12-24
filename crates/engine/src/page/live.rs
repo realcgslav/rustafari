@@ -221,8 +221,8 @@ impl Page {
         self.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(Runtime::wants_frame)
     }
 
-    /// Klatka animacji: ruch strony i jego zdarzenia, `requestAnimationFrame` i obserwatory.
-    pub fn frame(&mut self) {
+    /// Klatka animacji: ruch strony i jego zdarzenia, `requestAnimationFrame` i obserwatory. Zwraca, czy trzeba ją namalować.
+    pub fn frame(&mut self) -> bool {
         self.animate();
         let told = self.live.as_ref().is_some_and(|l| !l.notes.is_empty());
         let now = self.motion.borrow().now;
@@ -231,6 +231,7 @@ impl Page {
                 r.frame(p, now);
             }
         });
+        std::mem::take(&mut self.touched) || self.outdated()
     }
 
     /// Przejścia i inne prośby skryptów do przeglądarki.

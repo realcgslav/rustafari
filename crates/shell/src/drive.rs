@@ -64,7 +64,7 @@ impl Driver {
         self.browser.settle();
         let (w, h) = self.browser.pixels();
         self.px.resize(w * h, 0);
-        self.browser.draw(&mut self.px);
+        self.browser.draw(&mut self.px, 1);
     }
 
     fn wait(&mut self) -> Result<(), String> {
