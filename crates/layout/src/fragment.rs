@@ -597,6 +597,13 @@ impl Layout<'_> {
                 let least = self.advance(start, content)?;
                 end = later(end, least);
             }
+            if let Size::Len(l) = &style.max_height
+                && !l.has_percent()
+            {
+                let most = l.resolve(0.0) - if style.border_box { before + after } else { 0.0 };
+                let most = self.advance(start, most.max(0.0))?;
+                end = if end > most { most } else { end };
+            }
             end
         };
         let floats = std::mem::take(&mut self.flows.cx.floats);
@@ -630,6 +637,10 @@ impl Layout<'_> {
         }
         self.flows.plan[slot].split = Some(split);
         Ok(end)
+    }
+
+    fn set_height(&mut self, port: usize, h: f32) {
+        self.flows.list[self.flows.cx.flow].ports[port].h = h;
     }
 
     /// Wydłuża ustawione już pudełko do miejsca `to`.
@@ -1072,8 +1083,10 @@ impl Layout<'_> {
             let (mut cur, mut orig, mut last, mut first) = (start, top, Break::Auto, true);
             for band in lane {
                 let mut gap = band.y - orig;
-                if gap > self.room(cur) + EPS {
-                    // Odstęp dłuższy niż reszta kolumny przechodzi do następnej.
+                let next = band.items.iter().map(|&c| self.probe(c).before).fold(last, join);
+                let forced = forces(next) && !first;
+                if gap > self.room(cur) + EPS && band.margin.is_some() && !forced {
+                    // Odstęp dłuższy niż reszta kolumny przechodzi do następnej, a między rzędami przepada.
                     (cur, gap) = (self.advance(cur, gap)?, 0.0);
                 }
                 let room = self.room(cur) - gap;
@@ -1092,7 +1105,6 @@ impl Layout<'_> {
                 }
                 let Some(&lead) = band.items.first() else { continue };
                 let between = join(last, before);
-                let forced = forces(between) && !first;
                 let (at, broke) = if forced {
                     self.flows.cx.best = None;
                     let at = self.next_port(cur)?;
@@ -1110,6 +1122,7 @@ impl Layout<'_> {
                 let best = self.flows.cx.best;
                 let mut end = self.advance(at, band.h)?;
                 let mut stretched = Vec::new();
+                let mut grown: Vec<(usize, f32)> = Vec::new();
                 for &c in &band.items {
                     self.flows.cx.best = best;
                     let q = self.probe(c);
@@ -1121,16 +1134,21 @@ impl Layout<'_> {
                     // Margines na górze kolumny znika, tak jak między blokami.
                     let skip = if broke && band.margin.is_none() && !cell { margin.top.clamp(0.0, (cy - band.y).max(0.0)) } else { 0.0 };
                     let mut from = self.advance(at, cy - band.y - skip)?;
-                    if q.head > self.room(from) + EPS && !self.at_top(from) && band.items.len() > 1 {
-                        self.short(from.port, q.want - self.room(from));
+                    if q.least > self.room(from) + EPS && !self.at_top(from) && band.items.len() > 1 {
+                        self.short(from.port, q.want.max(q.least) - self.room(from));
                         from = self.next_port(from)?;
                     }
                     let natural = self.advance(from, ch)?;
                     let slot = self.flows.plan.len();
+                    // Kolumnę wydłużoną przez niepodzielną treść widzi tylko ten element, a nie jego sąsiedzi.
+                    let heights: Vec<f32> = self.flow().ports.iter().map(|p| p.h).collect();
                     let mut to = self.place(c, from, x + cx, corner, oy + cy)?;
+                    let own: Vec<(usize, f32)> = heights.iter().enumerate().map(|(i, h)| (i, self.flow().ports[i].h, h)).filter(|g| g.1 > *g.2).map(|g| (g.0, g.1)).collect();
+                    heights.iter().enumerate().for_each(|(i, &h)| self.set_height(i, h));
                     if fills && !spans && (cell || band.margin.is_none() && (ch + margin.v() - band.h).abs() < 0.1) {
-                        stretched.push((slot, from, to, margin.bottom));
+                        stretched.push((slot, from, to, margin.bottom, own.clone()));
                     }
+                    grown.extend(own);
                     if to > natural && !spans {
                         if band.margin.is_none() {
                             to.y += margin.bottom.min(self.room(to).max(0.0));
@@ -1140,11 +1158,17 @@ impl Layout<'_> {
                         end = later(end, natural);
                     }
                 }
-                for (slot, from, to, margin) in stretched {
+                for (slot, from, to, margin, own) in stretched {
                     let until = At { y: (end.y - margin).max(self.flows.cx.top), ..end };
                     if until > to {
+                        let heights: Vec<(usize, f32)> = own.iter().map(|&(i, _)| (i, self.flow().ports[i].h)).collect();
+                        own.iter().for_each(|&(i, h)| self.set_height(i, h));
                         self.extend(slot, from, until);
+                        heights.iter().for_each(|&(i, h)| self.set_height(i, h));
                     }
+                }
+                for (i, h) in grown {
+                    self.set_height(i, h.max(self.flow().ports[i].h));
                 }
                 self.flows.cx.best = if end.port == at.port { best } else { None };
                 (cur, orig, last, first) = (end, band.y + band.h, after, false);
