@@ -505,7 +505,9 @@ impl Page {
             }
             stale.sort_by_key(|n| n.index());
             stale.dedup();
-            stale.into_iter().all(|n| rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
+            // Kilka zmian w jednym fragmencie załatwia pierwsze przeliczenie. Nowe pudełka leżą na końcu tablicy.
+            let fresh = tree.boxes.len();
+            stale.into_iter().all(|n| tree.box_of(n).is_some_and(|b| b >= fresh) || rf_layout::relayout(&mut tree, &mut u, n)).then_some(tree)
         });
         if partial.is_none() {
             drawings.clear();
@@ -521,6 +523,8 @@ impl Page {
                 break;
             }
             cascade.forget();
+            // Stary układ oddaje pamięć, zanim powstanie nowy.
+            drop(tree.take());
             tree = rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural);
         }
         if let Some(tree) = &tree {

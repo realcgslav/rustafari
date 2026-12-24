@@ -299,7 +299,7 @@ impl<'a> Builder<'a> {
             area = paint::bounds(&nodes, &IDENTITY).unwrap_or_default().grow([round; 4]);
         }
         let m = if style.transformed() { flat(style, &area) } else { number::transform(attr?) };
-        Some(about(origin(style, &area).unwrap_or_default(), &m))
+        Some(about(origin(style, &area).unwrap_or((area.x0, area.y0)), &m))
     }
 
     fn content(&mut self, n: NodeId, tag: &str, style: &Rc<Style>, cx: &Cx, nodes: &mut Vec<Node>) {

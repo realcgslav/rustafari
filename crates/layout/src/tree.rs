@@ -128,7 +128,7 @@ pub struct Box {
     /// Linia bazowa pierwszego wiersza względem góry pudełka.
     pub baseline: Option<f32>,
     /// Punktor lub numer poza treścią `<li>`.
-    pub marker: Option<Marker>,
+    pub marker: Option<std::boxed::Box<Marker>>,
     pub widget: Widget,
     /// Naturalny rozmiar treści: obrazu albo pola formularza.
     pub natural: Option<(f32, f32)>,
@@ -544,7 +544,7 @@ impl Builder<'_> {
                     }
                 }
             }
-            m => self.boxes[id].marker = m,
+            m => self.boxes[id].marker = m.map(std::boxed::Box::new),
         }
         self.boxes[id].widget = self.widget(n, tag);
     }

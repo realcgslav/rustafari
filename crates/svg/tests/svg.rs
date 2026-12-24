@@ -166,3 +166,9 @@ fn punkt_odniesienia_przeksztalcen() {
     // Błędna liczba argumentów unieważnia cały atrybut.
     assert_eq!(one("transform='scale(.5) rotate(10,5)'"), [20, 20, 40, 20]);
 }
+
+#[test]
+fn domyslny_punkt_odniesienia_to_rog_pudelka() {
+    let style = "transform:scale(.5);transform-box:fill-box";
+    assert_eq!(boxes(&format!("<rect x='20' y='20' width='40' height='20' style='{style}'/>"))[0], [20, 20, 20, 10]);
+}
