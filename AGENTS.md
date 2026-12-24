@@ -29,6 +29,7 @@ Uruchamiając subagenta, wklej mu te trzy priorytety i zasady pracy do promptu. 
 - **DRY i KISS wszędzie.** Jedno źródło prawdy, najprostsze rozwiązanie, które działa. Bez warstw i abstrakcji na zapas.
 - To poważny produkt: powstaje, bo dostępne przeglądarki są słabe. Nie robimy zabawki ani demo.
 - **Wymyślaj i testuj nieszablonowe rozwiązania.** Nie kopiuj architektury innych przeglądarek z przyzwyczajenia.
+- **Nie powtarzaj cudzych błędów.** Zanim coś zbudujesz, sprawdź, na czym potknęli się w tym miejscu inni (Chrome, Firefox, WebKit, Servo, Ladybird) i co musieli potem przepisać. Zacznij od rozwiązania, które tę pułapkę omija.
 - **Nie bój się przebudowy i zmiany paradygmatu**, gdy pomiar pokazuje lepszą drogę. Stary wariant wtedy usuń.
 - **Celem nie jest dorównać Chrome i Firefoksowi, tylko być lepszym.** Testuj, krytykuj własne rozwiązania i ulepszaj. Przewagę wykazuj porównaniem: ta sama strona, ten sam komputer, te same warunki.
 - O pomyśle decyduje pomiar. Wynik, także negatywny, dopisz do `docs/EKSPERYMENTY.md`.

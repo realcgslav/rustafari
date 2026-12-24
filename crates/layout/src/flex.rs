@@ -39,6 +39,8 @@ struct Item {
     measured: Option<f32>,
     missed: bool,
     frozen: bool,
+    /// Czy wnętrze jest ułożone, a nie tylko zmierzone.
+    laid: bool,
 }
 
 impl Item {
@@ -208,8 +210,10 @@ impl Layout<'_> {
             let mut bases = [(f32::MIN, f32::MIN); 2];
             for it in line.iter_mut() {
                 if row {
+                    // The last baseline can only be read from finished content.
+                    let whole = it.on_baseline() == Some(true);
                     let missed = self.heights.missed.replace(false);
-                    self.layout_forced(it.id, width, height, it.main, it.stretched.then_some(it.cross));
+                    it.laid = self.recall(it.id, width, height, it.main, it.stretched.then_some(it.cross), whole);
                     it.missed = self.heights.missed.get();
                     self.heights.missed.set(missed || it.missed);
                     it.cross = self.tree.boxes[it.id].h;
@@ -273,12 +277,13 @@ impl Layout<'_> {
             let (mut at, step) = if autos > 0 { (0.0, 0.0) } else { distribute(justify, free, line.len(), backward) };
             for it in line.iter_mut() {
                 let stretch = it.align == Align::Stretch && !it.auto[2] && !it.auto[3];
-                if row && stretch && self.tree.boxes[it.id].style.height == Size::Auto {
-                    let h = self.clamp_height(it.id, line_cross[li] - it.margin_cross, height);
-                    if (h - it.cross).abs() > 0.01 || it.missed && !it.stretched {
-                        self.layout_forced(it.id, width, height, it.main, Some(h));
-                        it.cross = h;
+                if row {
+                    let tall = (stretch && self.tree.boxes[it.id].style.height == Size::Auto).then(|| self.clamp_height(it.id, line_cross[li] - it.margin_cross, height));
+                    let tall = tall.filter(|h| (h - it.cross).abs() > 0.01 || it.missed && !it.stretched);
+                    if tall.is_some() || !it.laid {
+                        self.layout_forced(it.id, width, height, it.main, tall.or(it.stretched.then_some(it.cross)));
                     }
+                    it.cross = tall.unwrap_or(it.cross);
                 }
                 if !row && stretch && s.flex_wrap != FlexWrap::Nowrap && self.tree.boxes[it.id].style.width == Size::Auto {
                     let w = self.clamp_width(it.id, line_cross[li] - it.margin_cross, width);
@@ -406,7 +411,7 @@ impl Layout<'_> {
         };
         // W dawnym `-webkit-box` elementy rosną i kurczą się tylko z `-webkit-box-flex`.
         let (grow, shrink) = if s.rare.old_box { (st.rare.box_flex, st.rare.box_flex) } else { (st.flex_grow, st.flex_shrink) };
-        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, edges: 0.0, grow: grow.min(1e30), shrink: shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false };
+        let mut item = Item { id: c, base: 0.0, min: 0.0, max: f32::MAX, main: 0.0, cross: 0.0, margin_main: 0.0, margin_cross: 0.0, edges: 0.0, grow: grow.min(1e30), shrink: shrink.min(1e30), auto, align, stretched: false, loose: false, measured: None, missed: false, frozen: false, laid: false };
         let (border, padding) = (&self.tree.boxes[c].border, &self.tree.boxes[c].padding);
         item.edges = if row { border.h() + padding.h() } else { border.v() + padding.v() };
         let hidden = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
@@ -486,8 +491,8 @@ impl Layout<'_> {
                 }
                 let missed = self.heights.missed.replace(false);
                 let w = if replaced && item.loose { let w = self.fit_content(c, avail); self.clamp_width(c, w, width) } else { item.cross };
-                self.layout_forced(c, width, None, w, None);
-                item.measured = (!self.heights.missed.get()).then_some(self.tree.boxes[c].h);
+                let laid = self.measure_forced(c, width, None, w, None);
+                item.measured = (laid && !self.heights.missed.get()).then_some(self.tree.boxes[c].h);
                 self.heights.missed.set(missed || self.heights.missed.get());
                 self.tree.boxes[c].style = own;
             }

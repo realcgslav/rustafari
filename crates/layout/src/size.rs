@@ -363,6 +363,8 @@ impl Layout<'_> {
         {
             return i;
         }
+        // Measuring a grid lays its items out on trial.
+        self.memo.laid.remove(&id);
         let asked = self.heights.asked.replace(false);
         let packed = self.packed;
         self.packed |= crate::block::packs(&self.tree.boxes[id].kind);

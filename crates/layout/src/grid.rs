@@ -550,7 +550,7 @@ impl Layout<'_> {
     }
 
     /// Układa element w kolumnie, zanim znana jest wysokość wiersza. Zwraca wysokość z marginesami.
-    fn measure(&mut self, id: Id, justify: Align, width: f32, plan: &Plan) -> f32 {
+    fn measure(&mut self, id: Id, justify: Align, width: f32, plan: &Plan, last: bool) -> f32 {
         self.set_edges(id, width);
         if self.tree.boxes[id].kind == Kind::Replaced {
             self.layout_atomic(id, width, None);
@@ -564,7 +564,8 @@ impl Layout<'_> {
                     wide - self.tree.boxes[id].margin.h()
                 }
             };
-            self.layout_forced(id, width, None, w, None);
+            // The last baseline can only be read from finished content.
+            self.recall(id, width, None, w, None, last);
         }
         let b = &self.tree.boxes[id];
         b.h + b.margin.v()
@@ -638,7 +639,8 @@ impl Layout<'_> {
             return Raw { part: Contribution { span: 0..tracks.len(), least, min, max }, id: Some((id, a, false)), base, loose: false };
         }
         let justify = justified(&self.tree.boxes[id].style, grid);
-        let h = self.measure(id, justify, width, plan);
+        let last = pick(self.tree.boxes[id].style.align_self, grid.align_items) == Align::LastBaseline;
+        let h = self.measure(id, justify, width, plan, last);
         let base = self.item_baseline(id, grid, ROW, h);
         let b = &self.tree.boxes[id];
         let cyclic = matches!(&b.style.height, Size::Len(l) if l.has_percent());
