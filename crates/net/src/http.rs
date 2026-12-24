@@ -433,7 +433,12 @@ impl Client {
         self.jar().changes()
     }
 
-    /// Usuwa wszystkie ciasteczka, a z pamięci podręcznej odpowiedzi, które mogły od nich zależeć.
+    /// How many sites have cookies here.
+    pub fn cookie_sites(&self) -> usize {
+        self.jar().sites()
+    }
+
+    /// Deletes all cookies, and the cached answers that could have depended on them.
     pub fn wipe_cookies(&self) {
         self.jar().wipe();
         *self.cache.lock().unwrap() = Cache::default();

@@ -1541,6 +1541,48 @@ Not built. V8 with and without its JIT shows how much there is to win; whether o
 
 **What is left:** on the long Wikipedia article any change of layout builds the whole display list again, about 38 ms, and a child added to `<body>` costs 210 to 360 ms. Then typing in its search field drops to a few frames per second for some seconds. Web Workers (the map of OpenStreetMap), streams (the results of MDN's examples), `scroll-snap`, `caret-shape`, and shadows and underlines in `::highlight()` are missing.
 
+## 93. Smoothness: painting only what changed, scrolling that moves the finished picture, zooming that stays sharp, and settings
+
+Saved copies of Wikipedia ("Polska"), GitHub (rust-lang/rust) and BBC News, 1280×860, `--profile pomiar`, one computer shared with other work. Times moved by up to half between runs, so where a table has instructions, trust those. "Before" is commit c2340eb.
+
+**Hover.** The page keeps the last picture and the list of what was painted, and compares it with the new one. Rules are found by the kind of state they look at (`:hover`, `:active`, `:focus`, form values, `:target`), so moving the mouse never touches a rule with `:focus`. An underline that appears is written into the finished display list.
+
+| Two moves of the mouse, instructions in millions | before | after |
+|---|---:|---:|
+| Wikipedia, a link | 560 | 81 |
+| GitHub, a button | 329 | 122 to 211 |
+| GitHub, a row | 398 | 194 to 241 |
+| BBC, a card | 484 | 0.3 to 24 |
+
+The kept list costs 36 to 228 KB a page, the picture itself was kept already. PSS with the page open: Wikipedia 84.7 → 81.5 MB, GitHub 48.2 → 47.4, BBC 44.3 → 44.6.
+
+**Scrolling.** The old picture is moved, and only the exposed strip and what doesn't move with the page (a sticky column, a header) are painted. A picture that arrives goes into the place the finished list keeps for it, instead of building the list again. The hover is worked out 80 ms after the page stops. Lazy images are ordered further ahead the faster the page moves.
+
+| 200 frames, 120 px each: median / 95% / worst, ms | before | after | frames over 8 ms |
+|---|---:|---:|---:|
+| Wikipedia | 12.7 / 78 / 88 | 6.1 / 8.7 / 60 | 197 → 23 |
+| GitHub | 2.3 / 13 / 18 | 1.0 / 8.1 / 9.3 | 20 → 11 |
+| BBC | 10.6 / 46 / 80 | 2.7 / 15.9 / 47 | 101 → 51 |
+
+No frame had a missing picture. At 400 px a frame BBC used to miss some in about 30 frames, and Wikipedia still has 96 of 200 frames over 8 ms (all 200 before).
+
+**Zooming.** Others scale a bitmap during the gesture, which is blurred until the new layout comes, and then the text jumps, because it wraps elsewhere. Here the *finished layout* is painted at the new size from the letters themselves, so every frame is sharp. The new layout comes when the fingers pause for 250 ms or lift, and the word under the pointer stays at its height. It can still move sideways: the text wraps anew. A frame takes 11 to 18 ms on the three pages and 27 ms on The Guardian, so not every frame of a 60 Hz screen is met there. In a real window on a hidden desktop 40 movements of the fingers gave 41 frames (18 before), and none at rest. The layout after the gesture takes 70 to 390 ms.
+
+**Settings** are one sheet over the page (Ctrl+,), drawn by the engine: colours, search engine, start page or the last tabs, zoom, downloads folder, deleting data. Every choice works at once. Deleting says what goes and what stays, and the way out comes first. Only choices that differ from the defaults are written to the file. Of the tabs that come back, only the one in front is fetched, the rest wait until somebody looks at them. The tabs belong to the first window, which holds a file lock: a second window would open every tab twice.
+
+**Rounded window corners were not made.** `softbuffer` 0.4.8 gives Wayland buffers the format `Xrgb8888`, fixed in its code, so no pixel can be transparent. Mutter doesn't round windows without its own frame. Small transparent subsurfaces could add a shadow outside the window, but can't cut a corner out of an opaque one. What is left is our own presentation code for Wayland (shared memory, buffers, damage, scale), and a margin for the shadow in every buffer. That is a lot of code and some memory in every window for a decoration. The window keeps its one-pixel line. Worth another look when `softbuffer` offers transparency.
+
+**What did not work:**
+
+- Joining the changed places into as few rectangles as possible turned a sticky column and a strip into nearly the whole window. They are now cut into pieces that don't overlap. The first version of that alternately joined and cut the same two, for ever.
+- The first version of the kept frame made GitHub's grey placeholders 20% more expensive (6,664 → 8,023 million instructions for 60 frames), because a `backdrop-filter` was worked out even outside the place being painted. Fixed: 5,395.
+- The zoom button snapped to 100% within 3% also after the gesture, so a page at 103% looked unzoomed on the bar.
+- The first setting ever changed could lose the tabs: the folder for the lock didn't exist yet, and a second window took the lock. A test failed once in four runs, and only under load.
+
+**What got worse:** in a release build, against `main` with section 92, an empty start costs 24.3 → 24.6 million instructions, its peak memory is 24.6 → 24.7 to 24.8 MB, and the program grew 28.44 → 28.66 MB. That is the price of the code for all this.
+
+**What is left:** the slow frames are those where the display list is built again, because a lazy picture has other proportions than its attributes said (about 38 ms on Wikipedia). BBC below 1280 px, so also when zoomed in, is laid out 4,675 px wide: the `fr` columns of a grid grow to the natural size of its pictures. It was so before this work. Nothing here was measured against Chrome or Firefox.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

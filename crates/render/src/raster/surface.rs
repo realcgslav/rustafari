@@ -195,7 +195,7 @@ impl Surface {
         let blank = || Arc::new(Pixels { w: self.w, h: self.h, data: vec![self.base(); self.w as usize * self.h as usize] });
         let mut p = s.pixels.take().unwrap_or_else(blank);
         let data = &mut Arc::make_mut(&mut p).data;
-        bands(&queue, &[], (0, 0), self.w as usize, data);
+        bands(&queue, &[], [((0, 0), self.w as usize, &mut data[..])]);
         if self.opaque {
             data.iter_mut().filter(|px| **px >> 24 != 255).for_each(|px| {
                 let top = std::mem::replace(px, 0xFF00_0000);
@@ -301,7 +301,7 @@ impl Surface {
             let reach = [(s.sigma * 3.0).ceil() + 1.0; 4];
             let mut flat = Flat::empty(&bounds.and(&source).grow(reach));
             if !bounds.and(&source).is_empty() {
-                bands(std::slice::from_ref(&own), &[], (flat.x, flat.y), flat.w, &mut flat.data);
+                bands(std::slice::from_ref(&own), &[], [((flat.x, flat.y), flat.w, &mut flat.data[..])]);
                 let ink = pack(s.color);
                 flat.data.iter_mut().for_each(|px| *px = scale_px(ink, *px >> 24));
                 flat.blur((s.sigma, s.sigma), Edge::Clear);
@@ -384,6 +384,6 @@ pub fn trace(s: &Rc<Scene>, (w, h): (u32, u32), size: (f32, f32)) -> Arc<Pixels>
     let all = Rect::new(0.0, 0.0, w as f32, h as f32);
     scene(s, &fit, &all, &all, room(all.w() * all.h()), &mut out);
     let mut data = vec![0; w as usize * h as usize];
-    bands(&out, &[], (0, 0), w as usize, &mut data);
+    bands(&out, &[], [((0, 0), w as usize, &mut data[..])]);
     Arc::new(Pixels { w, h, data })
 }

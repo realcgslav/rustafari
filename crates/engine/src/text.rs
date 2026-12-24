@@ -358,7 +358,15 @@ impl Page {
 
     // --- Położenie elementów ---
 
-    /// Prostokąt elementu we współrzędnych układu i obszar przewijania, w którym leży.
+    /// The top and the height of the line with this place in a text.
+    pub(crate) fn row_of(&self, p: Pos) -> Option<(f32, f32)> {
+        let (tree, list) = self.view.as_ref()?;
+        let has = |f: &Frag| matches!(f, Frag::Text { owner, runs, .. } if tree.boxes[*owner].node == Some(p.node) && clusters(runs).is_some_and(|c| (c.0..=c.1 + 1).contains(&p.at)));
+        let (id, l) = tree.boxes.iter().enumerate().find_map(|(id, b)| b.lines.iter().find(|l| l.frags.iter().any(has)).map(|l| (id, l)))?;
+        (tree.turn(id) == Default::default()).then(|| (l.y + list.clips[list.clip_of_lines(id) as usize].total.1, l.h))
+    }
+
+    /// The rectangle of an element in the coordinates of the layout, and the scrolling area it lies in.
     pub(crate) fn rect(&self, n: NodeId) -> Option<(Rect, u32)> {
         let (tree, list) = self.view.as_ref()?;
         let nodes = [n].into_iter().chain(self.doc.descendants(n));

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 pub fn run(a: &[String]) {
     let num = |i: usize, d: f32| a.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let (Some(url), Some(file)) = (a.first().and_then(|u| ui::address(u)), a.get(1)) else {
+    let (Some(url), Some(file)) = (a.first().and_then(|u| ui::address(u, ui::ENGINES[0].1)), a.get(1)) else {
         eprintln!("usage: rustafari --shot ADDRESS file.png [width] [height] [scroll] [scale]");
         std::process::exit(2);
     };

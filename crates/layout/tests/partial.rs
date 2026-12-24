@@ -59,8 +59,8 @@ fn hover(css: &str, body: &str) -> (Vec<Change>, bool) {
         // Tam i z powrotem, bo druga zmiana trafia już na podmienione pudełka.
         for (from, to) in [(off, on), (on, off), (off, on)] {
             let touched: Vec<NodeId> = [x].into_iter().chain(doc.ancestors(x)).collect();
-            let (a, b) = (c.dynamic_hits(&doc, &touched, &from), c.dynamic_hits(&doc, &touched, &to));
-            let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.1).collect();
+            let (a, b) = (c.dynamic_hits(rf_css::selector::stir::HOVER, &doc, &touched, &from), c.dynamic_hits(rf_css::selector::stir::HOVER, &doc, &touched, &to));
+            let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.2).collect();
             let mut u = Update { doc: &doc, cascade: &mut c, state: &to, fonts, natural: &natural, outline: &|_, _, _| None, painted: Vec::new() };
             let changes = restyle(&mut tree, &mut u, &nodes);
             let local = changes.iter().all(|ch| if let Change::Layout(n) = ch { relayout(&mut tree, &mut u, *n) } else { true });

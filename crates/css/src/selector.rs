@@ -227,9 +227,28 @@ impl Selector {
         }
     }
 
-    /// Klucze, z których element musi spełniać co najmniej jeden.
+    /// Keys of which an element has to have at least one.
     pub fn keys(&self) -> Vec<Key> {
-        let simples = &self.parts[0].simples;
+        self.parts[0].keys()
+    }
+
+    /// The same for elements whose own state of the kind `on` the selector may see. See [`Selector::reach`].
+    pub fn dynamic_keys(&self, on: u8) -> Vec<Key> {
+        let far = |i: usize| self.parts[..i].iter().any(|p| p.comb == Comb::Slot) || self.parts[i].simples.iter().any(|s| s.is_remote(on));
+        let seen = self.parts.iter().enumerate().filter(|(_, p)| p.simples.iter().any(|s| s.stirs() & on != 0));
+        let mut all: Vec<Key> = Vec::new();
+        for key in seen.flat_map(|(i, p)| if far(i) { vec![Key::Any] } else { p.keys() }) {
+            if !all.contains(&key) {
+                all.push(key);
+            }
+        }
+        all
+    }
+}
+
+impl Part {
+    fn keys(&self) -> Vec<Key> {
+        let simples = &self.simples;
         let rank = |k: &Key| match k {
             Key::Id(_) => 0,
             Key::Class(_) => 1,
@@ -285,6 +304,17 @@ pub fn highlight(name: &str) -> u64 {
     let mut h = DefaultHasher::new();
     name.hash(&mut h);
     h.finish()
+}
+
+/// What selectors with a state look at, as bits. A mouse that moves cannot turn a rule with `:focus`.
+pub mod stir {
+    pub const HOVER: u8 = 1;
+    pub const ACTIVE: u8 = 2;
+    pub const FOCUS: u8 = 4;
+    /// What a form control holds.
+    pub const VALUE: u8 = 8;
+    pub const TARGET: u8 = 16;
+    pub const ALL: [u8; 5] = [HOVER, ACTIVE, FOCUS, VALUE, TARGET];
 }
 
 /// Nazwa, od której zależy selektor.
@@ -897,22 +927,22 @@ impl Selector {
     }
 
     /// Czy wynik zależy od stanu, który zmienia użytkownik: wskazania, fokusu, zaznaczenia lub wpisanego tekstu.
-    pub fn is_dynamic(&self) -> bool {
-        self.parts.iter().flat_map(|p| &p.simples).any(Simple::is_dynamic)
+    /// The kinds of state the selector depends on: bits from [`stir`].
+    pub fn stirs(&self) -> u8 {
+        self.parts.iter().flat_map(|p| &p.simples).fold(0, |a, s| a | s.stirs())
     }
 
-    /// Jak daleko od `n` sięga zmiana jego stanu. `None`, gdy selektor na pewno jej nie widzi.
-    pub fn reach(&self, doc: &Document, n: NodeId, state: &State) -> Option<Reach> {
+    /// How far from `n` a change of its state of the kind `on` reaches. `None` when the selector surely doesn't see it.
+    pub fn reach(&self, on: u8, doc: &Document, n: NodeId, state: &State) -> Option<Reach> {
         let mut out = None;
         for (i, part) in self.parts.iter().enumerate() {
-            let mut dynamic = part.simples.iter().filter(|s| s.is_dynamic()).peekable();
-            if dynamic.peek().is_none() {
+            if part.simples.iter().all(|s| s.stirs() & on == 0) {
                 continue;
             }
             let slotted = self.parts[..i].iter().any(|p| p.comb == Comb::Slot);
-            let reach = if slotted || dynamic.any(Simple::is_remote) {
+            let reach = if slotted || part.simples.iter().any(|s| s.is_remote(on)) {
                 Reach::Document
-            } else if !part.simples.iter().all(|s| s.is_dynamic() || s.matches(doc, n, state)) {
+            } else if !part.simples.iter().all(|s| s.stirs() & on != 0 || s.matches(doc, n, state)) {
                 continue;
             } else if i == 0 {
                 Reach::Own
@@ -939,21 +969,29 @@ impl Simple {
         }
     }
 
-    pub(crate) fn is_dynamic(&self) -> bool {
+    fn stirs(&self) -> u8 {
         match self {
-            Simple::Hover | Simple::Active | Simple::Target | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown | Simple::Valid(_) => true,
-            Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(Selector::is_dynamic),
-            Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
-            _ => false,
+            Simple::Hover => stir::HOVER,
+            Simple::Active => stir::ACTIVE,
+            Simple::Target => stir::TARGET,
+            Simple::Focus | Simple::FocusVisible | Simple::FocusWithin => stir::FOCUS,
+            Simple::Checked | Simple::PlaceholderShown | Simple::Valid(_) => stir::VALUE,
+            Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().fold(0, |a, s| a | s.stirs()),
+            Simple::Has(l) => l.iter().fold(0, |a, s| a | s.1.stirs()),
+            _ => 0,
         }
     }
 
-    /// Czy stan może dotyczyć innego elementu niż ten, przy którym stoi warunek.
-    fn is_remote(&self) -> bool {
+    pub(crate) fn is_dynamic(&self) -> bool {
+        self.stirs() != 0
+    }
+
+    /// Whether state of the kind `on` may belong to another element than the one the condition stands at.
+    fn is_remote(&self, on: u8) -> bool {
         match self {
-            Simple::Host { list, context: true } => list.iter().any(Selector::is_dynamic),
-            Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(|s| s.is_dynamic() && (s.parts.len() > 1 || s.parts[0].simples.iter().any(Simple::is_remote))),
-            Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
+            Simple::Host { list, context: true } => list.iter().any(|s| s.stirs() & on != 0),
+            Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(|s| s.stirs() & on != 0 && (s.parts.len() > 1 || s.parts[0].simples.iter().any(|s| s.is_remote(on)))),
+            Simple::Has(l) => l.iter().any(|s| s.1.stirs() & on != 0),
             _ => false,
         }
     }

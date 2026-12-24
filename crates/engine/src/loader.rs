@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex,
         mpsc::{Receiver, Sender, channel},
     },
     time::Duration,
@@ -235,7 +235,7 @@ struct Shared {
     tx: Sender<Event>,
     wake: Box<dyn Fn() + Send + Sync>,
     /// Katalog pobrań. Bez niego niczego nie zapisujemy.
-    saves: OnceLock<PathBuf>,
+    saves: Mutex<Option<PathBuf>>,
 }
 
 /// Kopie dzielą wątki, ciasteczka i kolejkę wyników.
@@ -262,7 +262,7 @@ impl Loader {
     /// `wake` budzi pętlę okna, gdy coś jest gotowe.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, events) = channel();
-        let shared = Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), tx, wake: Box::new(wake), saves: OnceLock::new() });
+        let shared = Arc::new(Shared { client: Client::default(), queue: Mutex::default(), ready: Condvar::new(), tx, wake: Box::new(wake), saves: Mutex::default() });
         // Serwer z HTTP/2 od razu dostaje więcej miejsc.
         let weak = Arc::downgrade(&shared);
         shared.client.on_open(move || weak.upgrade().iter().for_each(|s| s.staff(&mut s.queue.lock().unwrap())));
@@ -279,15 +279,15 @@ impl Loader {
         self.push(page, from, &Arc::default(), Job::Icon(url));
     }
 
-    /// Wybiera katalog, do którego trafiają pobrane pliki.
+    /// Chooses the folder where downloaded files go.
     pub fn save_in(&self, dir: PathBuf) {
-        let _ = self.shared.saves.set(dir);
+        *self.shared.saves.lock().unwrap() = Some(dir);
     }
 
     /// Pobiera plik z odnośnika. `data` to treść, którą strona ma już u siebie, i jej typ.
     pub fn save(&self, request: Request, name: &str, data: Option<(String, Vec<u8>)>) -> Option<Arc<Download>> {
         let cancel = Arc::<Cancel>::default();
-        let d = Download::new(request.url.clone(), Some(name), self.shared.saves.get()?, cancel.clone());
+        let d = Download::new(request.url.clone(), Some(name), &self.shared.saves.lock().unwrap().clone()?, cancel.clone());
         let from = request.url.clone();
         let job = match data {
             Some((kind, data)) => Job::Store(d.clone(), kind, data),
@@ -425,8 +425,8 @@ impl Shared {
                 let mut r = self.client.save(request, &cancel, &mut |url, status, headers| {
                     // Ramki pobierają tylko to, co serwer wprost każe zapisać.
                     let file = is_attachment(headers) || !nested && !is_shown(headers);
-                    if let Some(dir) = self.saves.get().filter(|_| saves && file && status < 400) {
-                        let (d, sink) = self.divert(page, url, headers, dir, &cancel, nested);
+                    if let Some(dir) = self.saves.lock().unwrap().clone().filter(|_| saves && file && status < 400) {
+                        let (d, sink) = self.divert(page, url, headers, &dir, &cancel, nested);
                         made = Some(d);
                         return Some(sink);
                     }

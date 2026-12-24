@@ -10,7 +10,7 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
+use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::Display};
 use rf_dom::{Control, Document, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
@@ -587,7 +587,7 @@ impl Page {
         (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
         self.state.target = keep(self.state.target);
         self.reveal = keep(self.reveal);
-        self.top = self.top.filter(|t| alive(&t.0));
+        self.top = self.top.take().filter(|t| alive(&t.node) && t.text.is_none_or(|p| alive(&p.node)));
         self.selection = self.selection.filter(|(a, b)| alive(&a.node) && alive(&b.node));
         self.marked.keep(alive);
         self.glide = self.glide.filter(|g| g.target.as_ref().is_none_or(alive));
@@ -869,7 +869,7 @@ impl Page {
     }
 
     fn set_field(&mut self, n: NodeId, f: impl FnOnce(&mut Document)) {
-        self.change(&[n], |p| f(&mut p.doc));
+        self.change(stir::VALUE, &[n], |p| f(&mut p.doc));
         if self.doc.is_connected(n) {
             self.stale.push(self.doc.ancestors(n).find(|&p| self.doc.is_html(p, "select")).unwrap_or(n));
         }

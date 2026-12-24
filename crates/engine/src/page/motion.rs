@@ -94,7 +94,7 @@ impl Page {
             return;
         }
         let colors: Vec<_> = which.iter().zip(&ids).map(|(&i, &id)| (id, changes[i].old.clone())).collect();
-        if !self.repaint && list.recolor(tree, &colors) {
+        if !self.repaint && self.fonts.as_ref().is_some_and(|f| list.recolor(tree, f, &colors)) {
             self.touched = true;
             self.restyled();
         } else {
@@ -214,27 +214,34 @@ mod tests {
         }
     }
 
-    /// New colours written into the finished list look like a list built from scratch.
+    /// New colours and lines written into the finished list look like a list built from scratch, also in a picture put together from patches.
     #[test]
     fn recolored_list() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         // The style of a first line is only known to a fresh tree, so a page which has one never keeps its list.
-        for (lead, least) in [("", 30), ("#f::first-line { color: green }", 0)] {
+        for (lead, least, patched) in [("", 90, 250), ("#f::first-line { color: green }", 0, 60)] {
             let mut p = scripted(
                 &format!("<!doctype html><style>div, td {{ border: 1px solid; background: #eee }} .r {{ color: red }} .g {{ background: #0a0 }} .b {{ border-color: blue }} .n {{ background: none }} .s {{ box-shadow: 0 0 5px }} .w {{ width: 90px }}
+                    a {{ text-decoration: none }} .l {{ text-decoration: underline }} .d {{ text-decoration: overline double red; text-underline-offset: 4px }} .t {{ text-decoration: line-through }} .v {{ text-decoration: underline wavy }}
+                    #q {{ overflow: auto; height: 40px; width: 200px }}
                     {lead} .r #i {{ color: blue }} .r path {{ fill: red }}</style>
-                    <div id=a>some <a href=x>link</a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
+                    <div id=a>some <a href=x id=k>link <b>bold <i>italic</i></b></a> <u>line <i id=i>inside</i></u></div><ul id=l><li>item<li>item</ul><table id=t><tr id=r><td>1<td>2</table><p id=f>first line</p>
+                    <div id=q>before <span style='opacity: .5'>half <a id=m href=x>a link in a group</a></span><p>and more text<p>below</div>
                     <p id=o>with <a href=x>icon <svg width=20 height=20 style='background: #ff0'><use href=#h /></svg></a></p><div id=v><svg width=20 height=20 id=z><path id=h fill=currentColor d='M0 0h20v20z'/></svg><input value=x><button>b</button><input type=checkbox id=c></div><script></script>"),
                 &loader,
             );
             p.run(SIZE, &fonts, &loader);
-            let mut kept = 0;
-            for id in ["a", "i", "l", "t", "r", "f", "o", "v", "z", "document.body"] {
-                for class in ["r", "g", "b", "r g b", "n", "n r", "s", "s r", "w", ""] {
+            let (mut frame, mut glyphs) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default());
+            let (mut kept, mut parts) = (0, 0);
+            for id in ["a", "k", "m", "i", "l", "t", "r", "f", "o", "v", "z", "document.body", "k", "m"] {
+                for class in ["r", "g", "b", "r g b", "n", "l", "l r", "d", "", "v", "l", "t", "", "g", "", "g", "n r", "s", "s r", "w", ""] {
                     p.eval(&format!("{id}.className = '{class}'")).unwrap();
                     p.update(SIZE, &fonts, None);
                     kept += (p.view.as_ref().unwrap().1.stamp > 0) as usize;
+                    p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+                    parts += frame.fresh.is_some() as usize;
                     let quick = whole(&mut p, &fonts, false);
+                    assert_eq!(differing(&quick, &frame), 0, "patches, {id}: {class}");
                     assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
                 }
             }
@@ -242,7 +249,35 @@ mod tests {
             p.update(SIZE, &fonts, None);
             let quick = whole(&mut p, &fonts, false);
             assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
-            assert!(kept >= least, "{kept} lists kept");
+            assert!(kept >= least && parts >= patched, "{kept} lists kept, {parts} frames from patches");
+        }
+    }
+
+    /// A scrolled picture is the last one moved, with only the rest painted. It has to look like one painted from scratch.
+    #[test]
+    fn scrolled_picture() {
+        let fonts = Fonts::system();
+        let rows: String = (0..60)
+            .map(|i| format!("<p style='margin-left: {}px'>Row {i} of <a href=x>text</a> <b>bold</b><svg width=9 height=9><path d='M0 0h9L4 {}z' fill=red /></svg></p>", i % 7 * 9, i % 9))
+            .collect();
+        let mut p = page(&format!(
+            "<style>body {{ margin: 0; background: linear-gradient(#fff, #cde); height: 1700px }} header {{ position: fixed; top: 0; left: 0; right: 0; height: 30px; background: #fffc; backdrop-filter: blur(3px) }}
+            .s {{ position: sticky; top: 40px; float: right; width: 50px; height: 90px; border-radius: 9px; background: tomato; box-shadow: 0 0 8px }} .g {{ opacity: .5 }} .m {{ filter: blur(2px); height: 40px; background: #0a0 }}
+            .t {{ transform: rotate(8deg); width: 80px; height: 50px; background: repeating-linear-gradient(45deg, red 0 5px, gold 0 9px) }} .f {{ background: conic-gradient(red, blue, red) fixed; height: 60px }}
+            .o {{ overflow: auto; height: 70px; border: 3px dashed; border-radius: 12px }}</style>
+            <div class=s></div>{rows}<header>Header</header><div class=g>{rows}</div><div class=m></div><div class=t></div><div class=f></div><div class=o>{rows}</div>{rows}"
+        ));
+        p.update(SIZE, &fonts, None);
+        let (mut frame, mut glyphs) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default());
+        let mut y: f32 = 0.0;
+        for i in 0..160 {
+            y += [7.0, 31.0, 0.4, 63.0, -20.0, 111.0, -90.5, 500.0][i % 8];
+            p.scroll_to((0.0, y));
+            p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+            let fresh = whole(&mut p, &fonts, false);
+            // A curve at a fractional height may come out one shade different.
+            let off = frame.px.iter().zip(&fresh.px).filter(|(a, b)| a.to_le_bytes().iter().zip(b.to_le_bytes()).any(|(a, b)| a.abs_diff(b) > 1)).count();
+            assert_eq!(off, 0, "step {i}, scrolled to {y}");
         }
     }
 

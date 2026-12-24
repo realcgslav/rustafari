@@ -6,6 +6,7 @@ use crate::{
     space::Plane,
 };
 use rf_layout::{Frag, Id, Tree};
+use std::collections::{HashMap, HashSet};
 
 /// Pudełko lub wiersze, które mogą złapać wskaźnik, w kolejności malowania.
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +90,11 @@ impl List {
             }
         }
         best
+    }
+
+    /// The same as `clip_of` for many boxes in one pass.
+    pub fn clips_of(&self, ids: &HashSet<Id>) -> HashMap<Id, u32> {
+        self.targets.iter().filter_map(|t| if let Target::Box { id, clip } = t { ids.contains(&(*id as Id)).then_some((*id as Id, *clip)) } else { None }).collect()
     }
 
     /// Obszar przewijania, w którym leży pudełko.

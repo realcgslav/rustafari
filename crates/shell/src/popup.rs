@@ -35,6 +35,8 @@ pub enum Kind {
     Menu(Vec<MenuItem>),
     Panel { section: Section, sites: Vec<Site>, armed: Option<String> },
     Files(Vec<Arc<Download>>),
+    /// Settings, and the button that has asked its question.
+    Settings(Option<String>),
 }
 
 pub struct Popup {
@@ -50,7 +52,7 @@ pub struct Popup {
 impl Popup {
     /// Whether the popup has a field of its own to type in.
     pub fn types(&self) -> bool {
-        matches!(self.kind, Kind::Panel { .. } | Kind::Files(_) | Kind::Colors(_) | Kind::Chooser(_))
+        matches!(self.kind, Kind::Panel { .. } | Kind::Files(_) | Kind::Colors(_) | Kind::Chooser(_) | Kind::Settings(_))
     }
 
     pub fn is_select(&self) -> bool {
@@ -182,6 +184,8 @@ impl Browser {
             }
             _ if p.is_hints() => return false,
             Key::Escape => self.close_list(),
+            // The buttons of the settings are pressed like any others.
+            Key::Text(t) if t == " " && matches!(p.kind, Kind::Settings(_)) => _ = self.popup_key(&Key::Enter),
             Key::Enter => {
                 let own = self.list.as_ref().and_then(|l| l.page.focus().and_then(|(n, _)| l.page.id_of(n)).map(str::to_owned));
                 let (at, count) = (p.at, p.count);
@@ -208,6 +212,7 @@ impl Browser {
     /// A click on an element of the popup.
     pub fn popup_click(&mut self, id: &str, middle: bool) {
         match self.popup.as_ref().map(|p| &p.kind) {
+            Some(Kind::Settings(_)) => return self.settings_click(id),
             Some(Kind::Calendar(_)) => return self.calendar_click(id),
             Some(Kind::Colors(_)) => return self.colors_click(id),
             Some(Kind::Chooser(_)) if !id.starts_with('o') || id == "ok" => return self.chooser_click(id),
@@ -230,18 +235,9 @@ impl Browser {
             *armed = Some(id.to_owned());
         } else {
             *armed = None;
-            match id {
-                "wipe" => {
-                    self.store.wipe_history();
-                    self.forget_closed();
-                }
-                "cookies" => {
-                    self.loader.client().wipe_cookies();
-                    // Sites keep sign-in data in localStorage as well.
-                    rf_engine::forget_sites();
-                    self.store.save_now();
-                }
-                _ => {}
+            if matches!(id, "wipe" | "cookies") {
+                let id = id.to_owned();
+                self.clear(&id);
             }
         }
         self.refresh_panel();
@@ -388,8 +384,8 @@ impl Browser {
         let text = b.page.text_in("field");
         let rect = b.page.by_id("address").and_then(|n| b.page.window_rect(n)).map(|r| Rect { y0: r.y0 + b.rect.y0, y1: r.y1 + b.rect.y0, ..r });
         // The first row says what Enter will do with the text: open an address or search.
-        let typed = ui::address(&text).map(|u| Hint { url: u.to_string(), title: text.trim().to_owned(), marked: false, tab: None });
-        let search = typed.as_ref().is_some_and(|h| h.url.starts_with(ui::ENGINE));
+        let typed = ui::address(&text, self.engine()).map(|u| Hint { url: u.to_string(), title: text.trim().to_owned(), marked: false, tab: None });
+        let search = typed.as_ref().is_some_and(|h| h.url.starts_with(self.engine()));
         // A page already open in another tab is a better answer than opening it again.
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
         let open = |t: &Tab| {
@@ -410,12 +406,13 @@ impl Browser {
             }
             return;
         };
+        let with = format!("Search with {}", ui::ENGINES[self.settings.engine].0);
         let rows: Vec<Row> = list
             .iter()
             .enumerate()
             .map(|(i, h)| Row {
                 title: if h.title.is_empty() { short(&h.url) } else { &h.title },
-                side: if h.tab.is_some() { "Switch to this tab" } else if i > 0 { short(&h.url) } else if search { "Search with DuckDuckGo" } else { "Open address" },
+                side: if h.tab.is_some() { "Switch to this tab" } else if i > 0 { short(&h.url) } else if search { &with } else { "Open address" },
                 sign: if h.tab.is_some() { ui::TABBED } else if i > 0 { ui::PAST } else if search { ui::SEARCH } else { ui::GLOBE },
                 star: h.marked,
                 ..Row::default()

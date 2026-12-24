@@ -6,7 +6,7 @@ use crate::{
     path::{Path, Stroke},
     photo::Photo,
     raster::{Ramp, Surface},
-    shape::Rect,
+    shape::{Rect, Shape},
 };
 use rf_css::Color;
 use rf_layout::Natural;
@@ -26,6 +26,8 @@ pub enum Picture {
     /// Strona osadzona w ramce o tym numerze.
     Frame(u64),
     Canvas(Rc<Surface>),
+    /// The place of a picture that is still on its way: the box, its content area and its shape. [`crate::List::place`] fills it.
+    Wait(Rc<(rf_layout::Id, Rect, Shape)>),
 }
 
 impl Picture {
@@ -33,7 +35,7 @@ impl Picture {
         match self {
             Picture::Photo(p) => Natural::fixed(p.w as f32, p.h as f32),
             Picture::Scene(s) => s.natural,
-            Picture::Frame(_) => Natural::default(),
+            Picture::Frame(_) | Picture::Wait(_) => Natural::default(),
             Picture::Canvas(c) => Natural::fixed(c.w as f32, c.h as f32),
         }
     }

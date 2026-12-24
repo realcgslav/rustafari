@@ -45,7 +45,7 @@ pub struct View<'a> {
     pub whole: bool,
     /// Suwaki okna w pikselach CSS okna.
     pub bars: [Option<Rect>; 2],
-    /// Czy zapamiętać polecenia, żeby w następnej klatce odmalować tylko zmiany.
+    /// Whether the picture is about to change, so the commands are kept for the next frame however much memory they take.
     pub moving: bool,
     /// Oddaje stronę z ramki o podanym numerze.
     pub inner: Option<Inside<'a>>,
@@ -115,6 +115,22 @@ impl Frame {
         self.px.resize(self.w * self.h, 0xFFFF_FFFF);
     }
 
+    /// Moves the picture by whole pixels, right and down when positive. What comes in at the edges is left as it was.
+    fn carry(&mut self, dx: isize, dy: isize) {
+        let (w, h) = (self.w, self.h);
+        let long = w - dx.unsigned_abs();
+        let row = |y: usize| {
+            let from = y.checked_add_signed(-dy).filter(|y| *y < h)?;
+            Some((from * w + (-dx).max(0) as usize, y * w + dx.max(0) as usize))
+        };
+        let mut one = |y: usize| {
+            if let Some((from, to)) = row(y) {
+                self.px.copy_within(from..from + long, to);
+            }
+        };
+        if dy > 0 { (0..h).rev().for_each(&mut one) } else { (0..h).for_each(&mut one) }
+    }
+
     /// Wstawia fragment.
     fn put(&mut self, part: &Flat) {
         for (y, row) in part.data.chunks_exact(part.w.max(1)).enumerate() {
@@ -154,6 +170,8 @@ struct Drawn {
 pub const HEAVY: usize = 1500;
 
 const BAND: usize = 64;
+/// How many ready pixels a page at rest may keep between frames.
+const SPARE: usize = 256 << 10;
 /// Suwak: półprzezroczysta szarość czytelna na jasnym i ciemnym tle.
 const BAR: u32 = 0x8040_4040;
 
@@ -214,6 +232,54 @@ pub(crate) struct Op {
 }
 
 impl Op {
+    /// The number of ready pixels kept inside.
+    fn pixels(&self) -> usize {
+        let OpKind::Layer { content, .. } = &self.kind else { return 0 };
+        let all = |ops: &[Op]| ops.iter().map(Op::pixels).sum::<usize>();
+        match content {
+            Content::Ops(ops) => all(ops),
+            Content::Flat(f) => f.data.len(),
+            Content::Kept(ops, f) => all(ops) + f.data.len(),
+            Content::Over(o) => all(&o.ops),
+        }
+    }
+
+    /// Moves the command by whole pixels. `false` when it can't be done simply, so the command has to be painted anew.
+    pub(crate) fn shift(&mut self, by: (f32, f32)) -> bool {
+        let rect = |r: &mut Rect| *r = Rect { x0: r.x0 + by.0, y0: r.y0 + by.1, x1: r.x1 + by.0, y1: r.y1 + by.1 };
+        rect(&mut self.clip);
+        rect(&mut self.bounds);
+        self.rounded.iter_mut().for_each(|s| rect(&mut s.rect));
+        match &mut self.kind {
+            OpKind::Fill(s, _) => rect(&mut s.rect),
+            OpKind::Border { outer: a, inner: b, .. } | OpKind::Shadow { shape: a, hole: b, .. } => [a, b].into_iter().for_each(|s| rect(&mut s.rect)),
+            OpKind::Gradient { shape, tile, .. } | OpKind::Image { shape, tile, .. } => [&mut shape.rect, tile].into_iter().for_each(rect),
+            OpKind::Glyphs(all, _) => all.iter_mut().for_each(|g| (g.1, g.2) = (g.1 + by.0 as i32, g.2 + by.1 as i32)),
+            OpKind::Path { edges, ink: Ink::Flat(_), .. } => edges.iter_mut().for_each(|e| *e = [e[0] + by.0, e[1] + by.1, e[2] + by.0, e[3] + by.1]),
+            OpKind::Layer { content: Content::Ops(ops), inverse: None, mask: None, .. } => return ops.iter_mut().fold(true, |all, o| o.shift(by) && all),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether both commands paint the same within `area`.
+    pub(crate) fn paints_like(&self, o: &Op, area: &Rect) -> bool {
+        let seen = |o: &Op| o.bounds.and(&o.clip).and(area);
+        if seen(self) != seen(o) || self.rounded != o.rounded {
+            return false;
+        }
+        match (&self.kind, &o.kind) {
+            (
+                OpKind::Layer { content: Content::Ops(a), opacity, inverse: None, mask: None, blend },
+                OpKind::Layer { content: Content::Ops(b), opacity: p, inverse: None, mask: None, blend: c },
+            ) => {
+                let mut b = b.iter().filter(|o| !seen(o).is_empty());
+                (opacity, blend) == (p, c) && a.iter().filter(|o| !seen(o).is_empty()).all(|a| b.next().is_some_and(|b| a.paints_like(b, area))) && b.next().is_none()
+            }
+            (a, b) => a == b,
+        }
+    }
+
     /// Czy obie grupy różnią się tylko zawartością.
     pub(crate) fn wraps_like(&self, o: &Op) -> bool {
         let (OpKind::Layer { opacity, mask, blend, .. }, OpKind::Layer { opacity: p, mask: n, blend: c, .. }) = (&self.kind, &o.kind) else { return false };
@@ -662,7 +728,9 @@ impl Lower<'_> {
                             let Some(zone) = zones.iter().position(|z| !shape.rect.and(z).is_empty()) else { continue };
                             let level = p.level(tile.w(), tile.h());
                             self.seen.push(Seen { photo: p.clone(), level, zone, frame: self.frame });
-                            let texture = if self.view.whole { Some(Texture::Photo(p.clone(), level)) } else { p.find(level).or_else(|| p.any()).map(Texture::Ready) };
+                            // Ready pixels look the same whether the page is still loading or not, so they are the same command.
+                            let ready = self.view.whole || p.find(level).is_some();
+                            let texture = if ready { Some(Texture::Photo(p.clone(), level)) } else { p.any().map(Texture::Ready) };
                             if let Some(texture) = texture {
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture });
                             }
@@ -1259,7 +1327,7 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, room: f32, out: &mut Vec<Op>) {
                         nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), room, out);
                         continue;
                     }
-                    Picture::Frame(_) | Picture::Canvas(_) => continue,
+                    Picture::Frame(_) | Picture::Canvas(_) | Picture::Wait(_) => continue,
                 };
                 let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
                 let (sx, sy) = (full[0].hypot(full[1]), full[2].hypot(full[3]));
@@ -1915,10 +1983,12 @@ fn wrap(x: f32, y: f32, tile: &Rect, t: &Tiling) -> Option<(f32, f32)> {
     Some((one(x, tile.w(), t.repeat.0, t.gap.0)?, one(y, tile.h(), t.repeat.1, t.gap.1)?))
 }
 
-/// Próbkowanie dwuliniowe. Poza obrazem jest kolor brzegu albo przezroczystość.
+/// Bilinear sampling. Outside the picture there is the colour of its edge or transparency.
 fn sample(data: &[u32], w: i32, h: i32, x: f32, y: f32, extend: bool) -> u32 {
     let (x, y) = (x - 0.5, y - 0.5);
-    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+    // `f32::floor` is a call into the C library on the oldest supported processors.
+    let floor = |v: f32| v as i32 - (v < (v as i32) as f32) as i32;
+    let (ix, iy) = (floor(x), floor(y));
     let (fx, fy) = (((x - ix as f32) * 255.0 + 0.5) as u32, ((y - iy as f32) * 255.0 + 0.5) as u32);
     let at = |x: i32, y: i32| {
         if extend || (0..w).contains(&x) && (0..h).contains(&y) { data[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize] } else { 0 }
@@ -1942,14 +2012,17 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     glyphs.sweep();
     let k = view.scale;
     let screen = [k, 0.0, 0.0, k, 0.0, 0.0];
-    let page = [k, 0.0, 0.0, k, -(view.scroll.0 * k).round(), -(view.scroll.1 * k).round()];
+    let scroll = ((view.scroll.0 * k).round(), (view.scroll.1 * k).round());
+    let page = [k, 0.0, 0.0, k, -scroll.0, -scroll.1];
     let visible = Rect::new(0.0, 0.0, frame.w as f32, frame.h as f32);
     let area = visible.w() * visible.h();
     let zones = std::array::from_fn(|i| around(&visible, i as f32));
     let background = pack(list.background);
+    let size = (frame.w, frame.h);
     let known = frame.px.len() == frame.w * frame.h && !list.bare;
-    let last = frame.last.take().filter(|l| known && (l.background, l.glyphs) == (background, glyphs.issue));
+    let last = frame.last.take().filter(|l| known && (l.size, l.background, l.glyphs) == (size, background, glyphs.issue));
     let (key, mut found) = (Key::new(list, &view), last.is_some().then(Vec::new));
+    let mut carried = None;
     let mut now = match last {
         Some(mut last) if key.is_some() && last.key == key => {
             // Only marked parts changed, so the other commands stay from the previous frame.
@@ -1989,22 +2062,39 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             // Półprzezroczysta szarość suwaka jest czytelna na jasnym i ciemnym tle.
             let bars = view.bars.iter().flatten().map(|r| snap(&(*r).into(), &screen).rect);
             ops.extend(bars.map(|r| Op { clip: visible, rounded: vec![], bounds: r, kind: OpKind::Fill(r.into(), BAR) }));
-            if let (Some(last), Some(found)) = (last, &mut found) {
-                damage::changed(&last.ops, &ops, &visible, found);
+            if let (Some(mut last), Some(found)) = (last, &mut found) {
+                let by = (last.scroll.0 - scroll.0, last.scroll.1 - scroll.1);
+                let kept = Rect { x0: by.0, y0: by.1, x1: visible.x1 + by.0, y1: visible.y1 + by.1 }.and(&visible);
+                if by == (0.0, 0.0) {
+                    damage::changed(&last.ops, &ops, &visible, found);
+                } else if kept.is_empty() {
+                    found.push(visible);
+                } else {
+                    // Most of the picture is ready, only somewhere else.
+                    *found = damage::scrolled(&mut last.ops, &ops, by, &kept);
+                    let edges = [Rect { y1: kept.y0, ..visible }, Rect { y0: kept.y1, ..visible }, Rect { x1: kept.x0, ..visible }, Rect { x0: kept.x1, ..visible }];
+                    found.extend(edges.into_iter().filter(|r| !r.is_empty()));
+                    carried = Some((by.0 as isize, by.1 as isize));
+                }
             }
-            Last { ops, groups, seen, background, glyphs: glyphs.issue, key, stamp: 0 }
+            Last { ops, groups, seen, size, background, glyphs: glyphs.issue, key, stamp: 0, scroll }
         }
     };
     now.stamp = list.stamp;
     let ops = &now.ops;
     frame.fresh = found.and_then(|f| damage::patches(f, ops, &visible));
     if let Some(fresh) = frame.fresh.take() {
-        for &[x, y, w, h] in &fresh {
-            let mut part = Flat::empty(&Rect::new(x as f32, y as f32, w as f32, h as f32));
-            paint(ops, &glyphs.list, background, (part.x, part.y), part.w, &mut part.data);
-            frame.put(&part);
+        carried.iter().for_each(|&(x, y)| frame.carry(x, y));
+        let mut parts: Vec<Flat> = fresh.iter().map(|&[x, y, w, h]| Flat::empty(&Rect::new(x as f32, y as f32, w as f32, h as f32))).collect();
+        parts.iter_mut().for_each(|p| p.data.fill(background));
+        if parts.iter().any(|p| ops.iter().any(|o| waits(o) && !o.bounds.and(&o.clip).and(&p.rect()).is_empty())) {
+            parts.iter_mut().for_each(|p| lay(ops, &glyphs.list, (p.x, p.y), p.w, &mut p.data));
+        } else {
+            bands(ops, &glyphs.list, parts.iter_mut().map(|p| ((p.x, p.y), p.w, &mut p.data[..])));
         }
-        frame.fresh = Some(fresh);
+        parts.iter().for_each(|p| frame.put(p));
+        // After a scroll every pixel of the window is a different one.
+        frame.fresh = Some(fresh).filter(|_| carried.is_none());
     } else {
         // A page without a background blends with transparency, and the white under it is added at the end.
         frame.px.clear();
@@ -2017,7 +2107,8 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             });
         }
     }
-    if !view.moving {
+    // The commands take 40 to 230 KB on large pages, but those with ready pixels, such as blurred groups, may take megabytes.
+    if !view.moving && now.ops.iter().map(Op::pixels).sum::<usize>() > SPARE {
         return now.seen;
     }
     let seen = now.seen.clone();
@@ -2034,29 +2125,33 @@ fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, origin: (i32, i32), w: 
 /// Maluje polecenia na tym, co już jest w obrazie.
 fn lay(ops: &[Op], glyphs: &[Bitmap], origin: (i32, i32), w: usize, px: &mut [u32]) {
     let mut rest = ops;
-    // Filtr tła czeka, aż wszystko pod nim będzie gotowe.
-    while let Some(i) = rest.iter().position(waits) {
-        bands(&rest[..i], glyphs, origin, w, px);
+    let own = Rect::new(origin.0 as f32, origin.1 as f32, w as f32, (px.len() / w.max(1)) as f32);
+    // A backdrop filter waits until everything under it is ready.
+    while let Some(i) = rest.iter().position(|o| waits(o) && !o.bounds.and(&o.clip).and(&own).is_empty()) {
+        bands(&rest[..i], glyphs, [(origin, w, &mut *px)]);
         if let OpKind::Layer { content: Content::Over(o), .. } = &rest[i].kind {
             let flat = Content::Flat(o.flatten(glyphs, origin, w, px));
             Canvas::new(origin.0, origin.1, w, px).layer(&rest[i], &flat, glyphs);
         }
         rest = &rest[i + 1..];
     }
-    bands(rest, glyphs, origin, w, px);
+    bands(rest, glyphs, [(origin, w, px)]);
 }
 
-fn bands(ops: &[Op], glyphs: &[Bitmap], (x, y): (i32, i32), w: usize, px: &mut [u32]) {
+/// Paints the commands on pictures given by their place, width and pixels, all of them with one set of threads.
+fn bands<'a>(ops: &[Op], glyphs: &[Bitmap], parts: impl IntoIterator<Item = ((i32, i32), usize, &'a mut [u32])>) {
     if ops.is_empty() {
         return;
     }
     // Dla małego obrazu uruchamianie wątków trwa dłużej niż malowanie.
-    let threads = if px.len() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
-    let bands = Mutex::new(px.chunks_mut((w * BAND).max(1)).enumerate());
+    let parts: Vec<_> = parts.into_iter().collect();
+    let threads = if parts.iter().map(|p| p.2.len()).sum::<usize>() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
+    let bands = parts.into_iter().flat_map(|((x, y), w, px)| px.chunks_mut((w * BAND).max(1)).enumerate().map(move |(i, px)| (x, y + (i * BAND) as i32, w, px)));
+    let bands = Mutex::new(bands);
     let work = || {
         loop {
-            let Some((i, px)) = bands.lock().unwrap().next() else { break };
-            Canvas::new(x, y + (i * BAND) as i32, w, px).run(ops, glyphs);
+            let Some((x, y, w, px)) = bands.lock().unwrap().next() else { break };
+            Canvas::new(x, y, w, px).run(ops, glyphs);
         }
     };
     std::thread::scope(|s| {
