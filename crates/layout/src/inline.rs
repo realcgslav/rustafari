@@ -334,15 +334,18 @@ impl Layout<'_> {
         let anywhere = style.word_break == WordBreak::BreakAll;
         let src = &text[range.clone()];
         let solid = Self::combined(style).map_or(Vec::new(), |n| solid(src, n));
+        let first_solid = solid.first().map_or(usize::MAX, |s| s.start);
         let mut start = 0;
         let mut cuts: Vec<(usize, bool)> = Vec::new(); // Koniec kawałka i czy kończy go nowa linia.
         for (i, c) in src.char_indices() {
-            if i > start && solid.iter().any(|s| s.start == i || s.end == i) {
-                cuts.push((i, false));
-                start = i;
-            }
-            if solid.iter().any(|s| s.contains(&i)) {
-                continue;
+            if i >= first_solid {
+                if i > start && solid.iter().any(|s| s.start == i || s.end == i) {
+                    cuts.push((i, false));
+                    start = i;
+                }
+                if solid.iter().any(|s| s.contains(&i)) {
+                    continue;
+                }
             }
             if i > start && can_wrap && (allowed[range.start + i] || anywhere && !c.is_whitespace()) {
                 cuts.push((i, false));
@@ -678,10 +681,7 @@ impl Layout<'_> {
         let quirks = self.doc.quirks != Quirks::No && (lb.y > 0.0 || self.tree.boxes[id].marker.is_none());
         // Bez tekstu w środku pudełko w kolumnie stoi na jej osi, a w zwykłym wierszu na linii bazowej.
         let centered = spec(&container).stance != Stance::Along;
-        const NONE: (f32, f32) = (f32::MIN, f32::MIN);
-        // Zasięg wiersza, a po nim zasięgi części z `vertical-align: top` i `bottom` względem ich własnych linii bazowych.
-        let mut extents = vec![if quirks { NONE } else { leading(container.line_height_px(root.line_height()), &root) }];
-        let grow = |e: &mut (f32, f32), (above, below): (f32, f32), shift: f32| *e = (e.0.max(above - shift), e.1.max(below + shift));
+        let mut extents = Extents { line: if quirks { NONE } else { leading(container.line_height_px(root.line_height()), &root) }, edges: Vec::new() };
         let has_content = pieces.iter().any(|p| match p {
             // Znak zerowej szerokości też jest treścią. Pusty jest tylko wiersz z samych złączonych odstępów.
             Piece::Text { w, space, .. } => *w > 0.0 || *space == 0.0,
@@ -703,7 +703,6 @@ impl Layout<'_> {
         let mut x = lb.indent;
         let mut frags: Vec<Frag> = Vec::new();
         let mut shifts: Vec<(f32, usize)> = Vec::new(); // Przesunięcie linii bazowej i numer zasięgu dla każdej części.
-        let mut to_top: Vec<bool> = vec![false];
         let mut stack: Vec<Open> = Vec::new();
         let trailing = pieces
             .iter()
@@ -716,27 +715,18 @@ impl Layout<'_> {
             .unwrap_or(0.0);
         let last_text = pieces.iter().rposition(|p| matches!(p, Piece::Text { .. }));
 
-        // Część wyrównana do krawędzi wiersza ma własny zasięg, a pozostałe należą do zasięgu rodzica.
-        let part_of = |va: &VAlign, parent: usize, extents: &mut Vec<(f32, f32)>, to_top: &mut Vec<bool>| {
-            if !matches!(va, VAlign::Top | VAlign::Bottom) {
-                return parent;
-            }
-            extents.push(NONE);
-            to_top.push(*va == VAlign::Top);
-            extents.len() - 1
-        };
-        let open_box = |this: &Self, extents: &mut Vec<(f32, f32)>, to_top: &mut Vec<bool>, stack: &mut Vec<Open>, frags: &mut Vec<Frag>, shifts: &mut Vec<(f32, usize)>, b: Id, x: f32, first: bool| {
+        let open_box = |this: &Self, extents: &mut Extents, stack: &mut Vec<Open>, frags: &mut Vec<Frag>, shifts: &mut Vec<(f32, usize)>, b: Id, x: f32, first: bool| {
             let s = &this.tree.boxes[b].style;
             let m = this.fonts.metrics(&spec(s));
             let (parent_shift, parent_part) = stack.last().map_or((0.0, 0), |o| (o.shift, o.part));
             let parent_style = stack.last().map_or(&container, |o| &this.tree.boxes[o.id].style);
             let pm = this.fonts.metrics(&spec(parent_style));
             let lh = s.line_height_px(m.line_height());
-            let part = part_of(&s.vertical_align, parent_part, extents, to_top);
+            let part = extents.part(&s.vertical_align, parent_part);
             let shift = if part == parent_part { parent_shift + vertical_shift(&s.vertical_align, parent_style, &pm, leading(lh, &m), lh) } else { 0.0 };
             let e = this.edges(b, width);
             if !quirks || e.0.h() + e.1.h() + e.2.h() != 0.0 {
-                grow(&mut extents[part], leading(lh, &m), shift);
+                extents.grow(part, leading(lh, &m), shift);
             }
             frags.push(Frag::Box { owner: b, x, y: 0.0, w: 0.0, h: 0.0, first, last: false });
             shifts.push((shift, part));
@@ -744,7 +734,7 @@ impl Layout<'_> {
         };
         // Elementy otwarte w poprzednim wierszu ciągną się dalej.
         for &b in open.iter() {
-            open_box(self, &mut extents, &mut to_top, &mut stack, &mut frags, &mut shifts, b, x, false);
+            open_box(self, &mut extents, &mut stack, &mut frags, &mut shifts, b, x, false);
         }
         let close = |this: &Self, o: Open, frags: &mut Vec<Frag>, end: f32, last: bool| {
             let s = &this.tree.boxes[o.id].style;
@@ -762,7 +752,7 @@ impl Layout<'_> {
             if quirks && matches!(p, Piece::Text { w, space, .. } if *w > *space || trailing == 0.0 || last_text != Some(i)) {
                 let s = stack.last().map_or(&container, |o| &self.tree.boxes[o.id].style);
                 let m = self.fonts.metrics(&spec(s));
-                grow(&mut extents[part], leading(s.line_height_px(m.line_height()), &m), shift);
+                extents.grow(part, leading(s.line_height_px(m.line_height()), &m), shift);
             }
             match p {
                 Piece::Text { owner, text, w, space } => {
@@ -781,7 +771,7 @@ impl Layout<'_> {
                         // Zwykła wysokość wiersza mieści każdy użyty krój, także zapasowy, na przykład emoji.
                         for m in text.parts().filter_map(|p| p.0.metrics(s.font_size)) {
                             let m = m.standing_in(spec(s).stance);
-                            grow(&mut extents[part], leading(m.line_height(), &m), shift);
+                            extents.grow(part, leading(m.line_height(), &m), shift);
                         }
                     }
                     if !joined {
@@ -793,7 +783,7 @@ impl Layout<'_> {
                     x += shown;
                 }
                 Piece::Open(b) => {
-                    open_box(self, &mut extents, &mut to_top, &mut stack, &mut frags, &mut shifts, *b, x, true);
+                    open_box(self, &mut extents, &mut stack, &mut frags, &mut shifts, *b, x, true);
                     open.push(*b);
                     let e = self.edges(*b, width);
                     x += e.0.left + e.1.left + e.2.left;
@@ -822,9 +812,9 @@ impl Layout<'_> {
                     let va = bx.style.vertical_align.clone();
                     let margin_left = bx.margin.left;
                     let w = bx.w + bx.margin.h();
-                    let own = part_of(&va, part, &mut extents, &mut to_top);
+                    let own = extents.part(&va, part);
                     let s = if own == part { shift + vertical_shift(&va, parent_style, &pm, (base, outer - base), outer) } else { 0.0 };
-                    grow(&mut extents[own], (base, outer - base), s);
+                    extents.grow(own, (base, outer - base), s);
                     let margin_top = over(&self.tree.boxes[*b].margin);
                     let bx = &mut self.tree.boxes[*b];
                     (bx.x, bx.y) = (x + margin_left, -base + margin_top);
@@ -852,9 +842,10 @@ impl Layout<'_> {
             // Wiersz bez treści, np. same białe znaki, nie zajmuje miejsca.
             return Line { y: lb.y, h: 0.0, frags: Vec::new() };
         }
-        extents.iter_mut().filter(|e| **e == NONE).for_each(|e| *e = (0.0, 0.0));
-        let tallest = extents[1..].iter().map(|e| e.0 + e.1).fold(0.0, f32::max);
-        let (up, down) = (extents[0].0, extents[0].1.max(tallest - extents[0].0));
+        let real = |e: (f32, f32)| if e == NONE { (0.0, 0.0) } else { e };
+        let tallest = extents.edges.iter().map(|e| real(e.1)).map(|e| e.0 + e.1).fold(0.0, f32::max);
+        let (up, down) = real(extents.line);
+        let down = down.max(tallest - up);
         let mut cut = None;
         if container.overflow_hidden() && (container.ellipsis && content_end > lb.avail + 0.5 || lb.clamped) {
             cut = Some(lb.avail);
@@ -879,8 +870,10 @@ impl Layout<'_> {
             let (shift, part) = shifts[i];
             let base = match part {
                 0 => baseline,
-                p if to_top[p] => lb.y + extents[p].0,
-                p => lb.y + up + down - extents[p].1,
+                p => match extents.edges[p - 1] {
+                    (true, e) => lb.y + real(e).0,
+                    (false, e) => lb.y + up + down - real(e).1,
+                },
             };
             match f {
                 Frag::Text { x, y, .. } => (*x, *y) = (*x + dx, base + shift),
@@ -991,6 +984,31 @@ impl Layout<'_> {
         }
         frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
         frags.push(Frag::Text { owner, x: end, y: baseline, w, runs });
+    }
+}
+
+const NONE: (f32, f32) = (f32::MIN, f32::MIN);
+
+/// Ile wiersz zajmuje nad linią bazową i pod nią.
+struct Extents {
+    line: (f32, f32),
+    /// Części z `vertical-align: top` (prawda) i `bottom`, każda względem własnej linii bazowej. Mają numery od 1.
+    edges: Vec<(bool, (f32, f32))>,
+}
+
+impl Extents {
+    /// Część wyrównana do krawędzi wiersza ma własny zasięg, a pozostałe należą do zasięgu rodzica.
+    fn part(&mut self, va: &VAlign, parent: usize) -> usize {
+        if !matches!(va, VAlign::Top | VAlign::Bottom) {
+            return parent;
+        }
+        self.edges.push((*va == VAlign::Top, NONE));
+        self.edges.len()
+    }
+
+    fn grow(&mut self, part: usize, (above, below): (f32, f32), shift: f32) {
+        let e = if part == 0 { &mut self.line } else { &mut self.edges[part - 1].1 };
+        *e = (e.0.max(above - shift), e.1.max(below + shift));
     }
 }
 

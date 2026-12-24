@@ -689,10 +689,14 @@ impl WritingMode {
 
 /// Fizyczna nazwa wymiaru albo rogu, która zależy od kierunku pisma elementu.
 fn physical(name: &str, s: &Style) -> Option<&'static str> {
-    if let Some(z) = SIZES.iter().find(|z| z.0 == name) {
-        return Some(if s.writing_mode.vertical() { z.2 } else { z.1 });
+    // Wołane dla każdej deklaracji, więc prawie wszystkie nazwy odpadają po ostatniej literze.
+    if !matches!(name.as_bytes().last(), Some(b'e' | b's')) {
+        return None;
     }
-    let (block, inline) = name.strip_prefix("border-")?.strip_suffix("-radius")?.split_once('-')?;
+    if name.ends_with("-size") {
+        return SIZES.iter().find(|z| z.0 == name).map(|z| if s.writing_mode.vertical() { z.2 } else { z.1 });
+    }
+    let (block, inline) = name.strip_suffix("-radius")?.strip_prefix("border-")?.split_once('-')?;
     let end = |s: &str| [("start", false), ("end", true)].iter().find(|e| e.0 == s).map(|e| e.1 as usize);
     let sides = s.writing_mode.sides();
     let pair = [sides[0][end(block)?], sides[1][end(inline)? ^ s.rtl as usize]];

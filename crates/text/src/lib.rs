@@ -558,7 +558,8 @@ impl Fonts {
             let size = advance_size(spec.size * face.tune.size);
             let mut glyphs = Vec::with_capacity(end - start);
             // Znak na boku ma środek na środku kolumny, więc jego linia bazowa leży obok.
-            let beside = face.metrics(spec.size).filter(|_| spec.stance != Stance::Along && !face.upright).map_or(0.0, |m| (m.ascent - m.descent) / 2.0);
+            let aside = spec.stance != Stance::Along && !face.upright;
+            let beside = if aside { face.metrics(spec.size).map_or(0.0, |m| (m.ascent - m.descent) / 2.0) } else { 0.0 };
             let column: &[(Tag, u16)] = if face.upright { &[(tag(b"vert"), 1), (tag(b"kern"), 0)] } else { &[] };
             let done = face.guard(|| {
                 let mut shaper = sys.shape.builder(face.font()).script(script).size(size).variations(face.variations(size)).features(face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied()).build();
