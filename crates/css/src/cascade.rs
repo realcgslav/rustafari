@@ -16,7 +16,7 @@ use crate::{
 use rf_dom::{Document, FastMap, Name, NodeId, Ns, Quirks};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     hash::{Hash, Hasher},
     rc::Rc,
 };
@@ -199,7 +199,7 @@ impl Cascade {
             sheets.push(QUIRKS.with(Rc::clone));
         }
         // Rejestracja zmiennych działa w całym dokumencie, a w cieniu specyfikacja ją pomija.
-        let (mut unshared, mut initial) = (FastMap::default(), HashMap::new());
+        let (mut unshared, mut initial) = (FastMap::default(), FastMap::default());
         for p in author.iter().flat_map(|s| &s.properties) {
             if p.inherits { unshared.remove(&p.name) } else { unshared.insert(p.name.clone(), ()) };
             match &p.initial {
@@ -663,7 +663,7 @@ impl Cascade {
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
     fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), quirks: Quirks) -> Style {
         let mut s = Style::inherit(parent);
-        let mut custom: HashMap<Cow<str>, &str> = HashMap::new();
+        let mut custom: FastMap<Cow<str>, &str> = FastMap::default();
         for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
             let mut found = Some(d);
             while let Some(d) = found {
@@ -926,7 +926,7 @@ fn unescape(name: &str) -> Cow<'_, str> {
 
 /// Obliczanie zmiennych elementu.
 struct Search<'a> {
-    own: &'a HashMap<Cow<'a, str>, &'a str>,
+    own: &'a FastMap<Cow<'a, str>, &'a str>,
     inherited: &'a Vars,
     /// Zmienne, których wartości właśnie szukamy.
     path: Vec<String>,

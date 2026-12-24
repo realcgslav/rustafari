@@ -6,7 +6,8 @@ use crate::{
     font::{self, Feature, Tag},
     values::{Cur, Len, Units},
 };
-use std::{collections::HashMap, rc::Rc};
+use rf_dom::FastMap;
+use std::rc::Rc;
 
 /// Lista, która zwykle jest pusta i wtedy nic nie alokuje.
 pub type List<T> = Option<Rc<[T]>>;
@@ -375,7 +376,7 @@ pub type Vars = Rc<Layer>;
 #[derive(Default, PartialEq, Debug)]
 pub struct Layer {
     /// `None` zasłania wartość rodzica.
-    own: HashMap<Box<str>, Option<Rc<str>>>,
+    own: FastMap<Box<str>, Option<Rc<str>>>,
     parent: Option<Vars>,
     depth: u8,
 }
@@ -394,7 +395,7 @@ impl Layer {
 
     /// Zestaw dziecka. Zmienne o wartości takiej jak u rodzica nie zajmują miejsca.
     pub fn extend(parent: &Vars, own: impl Iterator<Item = (Box<str>, Option<Rc<str>>)>) -> Vars {
-        let mut own: HashMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
+        let mut own: FastMap<_, _> = own.filter(|(n, v)| parent.get(n) != v.as_ref()).collect();
         if own.is_empty() {
             return parent.clone();
         }
@@ -402,13 +403,20 @@ impl Layer {
         if parent.depth < 8 {
             return Rc::new(Layer { own, parent: Some(parent.clone()), depth: parent.depth + 1 });
         }
-        for l in std::iter::successors(Some(parent), |l| l.parent.as_ref()) {
+        // Duży zestaw, np. tysiąc kolorów z korzenia strony, zostaje wspólny: łączymy tylko warstwy leżące przed nim.
+        let mut rest = Some(parent);
+        while let Some(l) = rest.filter(|l| l.own.len() <= 4 * own.len().max(8) || l.depth >= 32) {
             for (n, v) in &l.own {
-                own.entry(n.clone()).or_insert_with(|| v.clone());
+                if !own.contains_key(n) {
+                    own.insert(n.clone(), v.clone());
+                }
             }
+            rest = l.parent.as_ref();
         }
-        own.retain(|_, v| v.is_some());
-        Rc::new(Layer { own, parent: None, depth: 0 })
+        if rest.is_none() {
+            own.retain(|_, v| v.is_some());
+        }
+        Rc::new(Layer { own, parent: rest.cloned(), depth: rest.map_or(0, |l| l.depth + 1) })
     }
 }
 

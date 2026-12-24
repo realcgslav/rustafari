@@ -784,6 +784,23 @@ Narzędzie `reftest` pomijało testy z `<script>` i liczyło je jako porażki. T
 
 **Wynik:** cały CSS 71,8% → **73,9%**. Naprawione 513, zepsute 0.
 
+## 67. Strony ze skryptami: gdzie znika czas
+
+Próbkowanie stosu (`gdb` i zegar `SIGPROF`, bo na komputerze nie ma `perf`) pokazało, że na MDN 59% czasu zajmuje układ liczony w trakcie wczytywania.
+
+- **Warstwa kursora w edytorze MDN** ma `position: absolute` w kontenerze flex. Układ częściowy odmawiał takim elementom i za każdym razem liczył prawie całą stronę. Element z podanymi krawędziami nie zależy od kontenera, a bez nich wystarczy, że nie zmienił rozmiaru. Jedno przeliczenie: 50 ms → 0,4 ms.
+- **Nieudane próby na Wikipedii** wspinały się po coraz większych fragmentach i kosztowały do 396 ms, więcej niż cały układ (215 ms). Teraz razem nie mogą przekroczyć połowy pełnego układu.
+- **Zmienne CSS** co osiem poziomów zagnieżdżenia kopiowały się w całości. Teraz łączą się tylko drobne warstwy, a duży zestaw z korzenia strony zostaje wspólny. Strona próbna (1000 zmiennych, 4000 elementów z własnymi): 731 → 274 mln instrukcji, 67 → 29 MB.
+
+| Czas procesora, profil `pomiar` | przed | po |
+|---|---|---|
+| MDN, `flex` | 1,97 s | 0,58 s |
+| Wikipedia, „Rust” | 1,27 s | 0,95 s |
+
+Pomiary sprzed zmiennych, na mało obciążonym komputerze. Wcześniejsze 3,9 s dla Wikipedii zawyżyła równoległa praca. Dlatego powstał `tools/licznik.py`, który liczy instrukcje procesora: ich liczba prawie nie zależy od obciążenia. Żywe strony i tak różnią się między próbami o kilka procent, bo pliki przychodzą w innej kolejności.
+
+BBC (2,0 s) i GitHub (1,3 s) to głównie skrypty samych stron: na BBC 81% czasu spędza silnik JavaScript.
+
 ## Do zbadania
 
 - Lista malowania mogłaby trzymać samą kolejność, a wygląd odczytywać dopiero przy rysowaniu. Zmiana koloru pod myszą nie wymagałaby wtedy budowania jej od nowa (dziś to większość z ok. 16 ms).
