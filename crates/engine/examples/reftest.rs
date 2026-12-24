@@ -55,6 +55,7 @@ fn main() {
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
     std::panic::set_hook(Box::new(|_| {}));
+    std::thread::spawn(guard);
     std::thread::scope(|s| {
         for _ in 0..5 {
             s.spawn(|| {
@@ -96,6 +97,18 @@ fn main() {
     }
     std::fs::write(report, bad).expect("zapis raportu");
     std::fs::write(format!("{report}.tsv"), all).expect("zapis pełnych wyników");
+}
+
+/// Zapętlony układ potrafi zająć całą pamięć komputera, więc przerywamy przy 4 GB (strona pamięci ma 4 kB).
+fn guard() {
+    let pages = || std::fs::read_to_string("/proc/self/statm").ok()?.split(' ').nth(1)?.parse::<usize>().ok();
+    while pages().is_some_and(|p| p < 1 << 20) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if pages().is_some() {
+        eprintln!("reftest: ponad 4 GB pamięci, przerywam");
+        std::process::exit(3);
+    }
 }
 
 fn is_page(p: &Path) -> bool {

@@ -1,0 +1,4 @@
+# Każdy worktree buduje u siebie, nawet gdy globalna konfiguracja wskazuje wspólny katalog:
+# przy wspólnym nadpisywałyby sobie nasze crate'y.
+[build]
+build-dir = "{workspace-root}/target/build-dir"
