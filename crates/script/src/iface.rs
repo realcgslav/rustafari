@@ -102,10 +102,10 @@ static CORE: &[Iface] = &[
         parent: "Node",
         attrs: &[element::ATTRS, element::INNER, node::PARENT_ATTRS, node::SIBLINGS, element::BOX],
         methods: &[element::METHODS, node::PARENT, node::CHILD, element::BOX_METHODS],
-        reflect: "id className:class slot role ariaLabel:aria-label=o ariaHidden:aria-hidden=o ariaExpanded:aria-expanded=o ariaDisabled:aria-disabled=o ariaChecked:aria-checked=o \
-ariaSelected:aria-selected=o ariaPressed:aria-pressed=o ariaCurrent:aria-current=o ariaLive:aria-live=o ariaModal:aria-modal=o ariaBusy:aria-busy=o ariaHasPopup:aria-haspopup=o \
-ariaValueNow:aria-valuenow=o ariaValueMin:aria-valuemin=o ariaValueMax:aria-valuemax=o ariaValueText:aria-valuetext=o ariaRoleDescription:aria-roledescription=o ariaDescription:aria-description=o \
-ariaPlaceholder:aria-placeholder=o ariaRequired:aria-required=o ariaReadOnly:aria-readonly=o ariaInvalid:aria-invalid=o ariaLevel:aria-level=o ariaOrientation:aria-orientation=o ariaSort:aria-sort=o",
+        reflect: "id className:class slot role=o ariaAtomic ariaAutoComplete ariaBrailleLabel ariaBrailleRoleDescription ariaBusy ariaChecked ariaColCount ariaColIndex ariaColIndexText ariaColSpan ariaCurrent \
+ariaDescription ariaDisabled ariaExpanded ariaHasPopup ariaHidden ariaInvalid ariaKeyShortcuts ariaLabel ariaLevel ariaLive ariaModal ariaMultiLine ariaMultiSelectable \
+ariaOrientation ariaPlaceholder ariaPosInSet ariaPressed ariaReadOnly ariaRelevant ariaRequired ariaRoleDescription ariaRowCount ariaRowIndex ariaRowIndexText \
+ariaRowSpan ariaSelected ariaSetSize ariaSort ariaValueMax ariaValueMin ariaValueNow ariaValueText",
         setup: Some(element_setup),
         ..BASE
     },
@@ -115,7 +115,7 @@ ariaPlaceholder:aria-placeholder=o ariaRequired:aria-required=o ariaReadOnly:ari
         ctor: (0, html::new_element),
         attrs: &[html::ATTRS],
         methods: &[html::METHODS],
-        reflect: "title lang dir=e:ltr,rtl,auto accessKey:accesskey nonce autofocus=b inert=b popover=o enterKeyHint:enterkeyhint inputMode:inputmode=e:none,text,tel,url,email,numeric,decimal,search autocapitalize",
+        reflect: "title lang dir=e:ltr,rtl,auto accessKey:accesskey nonce autofocus=b inert=b popover=o enterKeyHint=e:enter,done,go,next,previous,search,send inputMode:inputmode=e:none,text,tel,url,email,numeric,decimal,search autocapitalize",
         setup: Some(events::handlers),
         tags: "abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript \
 plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr",

@@ -661,6 +661,16 @@ impl Host for Stage {
 
     fn changed(&mut self, change: Change) {
         let p = &mut self.0;
+        // Nowa treść w dokumencie unieważnia reguły dopisane wcześniej do arkusza przez skrypt.
+        if let Some(l) = p.live.as_mut().filter(|l| !l.texts.is_empty()) {
+            let owner = match &change {
+                Change::Child { parent, .. } => Some(*parent),
+                Change::Text(n) => p.doc.parent(*n),
+                Change::Attr { node, name: "href", .. } => Some(*node),
+                _ => None,
+            };
+            owner.and_then(|n| l.texts.remove(&n));
+        }
         match change {
             Change::Attr { node, name, old } => p.attr_changed(node, name, old),
             Change::Child { parent, .. } if parent == NodeId::ROOT => p.dirty = true,

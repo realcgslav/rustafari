@@ -94,9 +94,9 @@
   };
   class CSSStyleRule extends CSSRule {
     get type() { return 1; }
-    get selectorText() { return head(this); }
-    set selectorText(v) { change(this, `${v}`, body(this)); }
-    get cssText() { return `${head(this)} { ${this.style.cssText}${this.style.cssText ? ' ' : ''}}`; }
+    get selectorText() { return $.selector(head(this)) ?? head(this); }
+    set selectorText(v) { if ($.selector(v = `${v}`) !== null) change(this, v, body(this)); }
+    get cssText() { return `${this.selectorText} { ${this.style.cssText}${this.style.cssText ? ' ' : ''}}`; }
     get cssRules() { return ruleList(() => []); }
   }
   class CSSFontFaceRule extends CSSRule { get type() { return 5; } }
@@ -161,8 +161,6 @@
     }
     static of(owner, text) { const s = new CSSStyleSheet({ media: owner.media }); s.#owner = owner; s.#text = text; return s; }
     static text(s) { return s.#disabled ? '' : s.#rules ? s.#rules.map((r) => r.cssText).join('\n') : s.#text; }
-    static source(s) { return s.#text; }
-    static refresh(s, text) { if (text !== s.#text) { s.#text = text; s.#rules = null; } }
     static scopes(s) { return s.#scopes; }
     // Biblioteki CSS-in-JS dodają reguły setkami, więc nowy tekst składamy raz na zadanie.
     static store(s) {
@@ -171,11 +169,11 @@
       queueMicrotask(() => {
         s.#queued = false;
         const t = text(s);
-        if (s.#owner) { s.#text = t; $.sheetText(s.#owner, s.#media.mediaText ? `@media ${s.#media.mediaText} {${t}}` : t); }
+        if (s.#owner && own.get(s.#owner)?.sheet === s) { s.#text = t; $.sheetText(s.#owner, s.#media.mediaText ? `@media ${s.#media.mediaText} {${t}}` : t); }
         for (const x of s.#scopes) adopt(x);
       });
     }
-    #all() { return this.#rules ??= split(this.#text).map(([h, b]) => make(this, h, b)); }
+    #all() { return this.#rules ??= split(this.#text).filter(([h]) => h[0] === '@' || $.selector(h) !== null).map(([h, b]) => make(this, h, b)); }
     get ownerNode() { return this.#owner; }
     get ownerRule() { return null; }
     get parentStyleSheet() { return null; }
@@ -197,18 +195,21 @@
     }
     async replace(css) { this.replaceSync(css); return this; }
   }
-  const { of, text, source, refresh, scopes, store } = CSSStyleSheet;
-  for (const k of ['of', 'text', 'source', 'refresh', 'scopes', 'store']) delete CSSStyleSheet[k];
+  const { of, text, scopes, store } = CSSStyleSheet;
+  for (const k of ['of', 'text', 'scopes', 'store']) delete CSSStyleSheet[k];
 
   // --- Arkusze elementów ---
   const own = new WeakMap();
+  /** Nowa treść elementu to nowy arkusz, a zmiany zrobione wcześniej przez `insertRule` przepadają. */
   const sheetOf = (el) => {
     if (!el.isConnected) return null;
+    const src = el.localName === 'style' ? el.textContent : el.href, known = own.get(el);
+    if (known?.src === src) return known.sheet;
     const css = $.sheetText(el);
     if (css === null) return null;
-    let s = own.get(el);
-    if (!s) own.set(el, s = of(el, css)); else if (el.localName === 'style' && !s.disabled) refresh(s, source(s) === css ? css : source(s));
-    return s;
+    const sheet = of(el, css);
+    own.set(el, { src, sheet });
+    return sheet;
   };
   class StyleSheetList {
     #list;

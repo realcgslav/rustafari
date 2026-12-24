@@ -153,6 +153,49 @@ impl Document {
         self.descendants(NodeId::ROOT).filter(move |&n| self.control(n).is_some() && self.form_of(n) == form)
     }
 
+    /// Czy pole jest wymagane, a zostało puste.
+    pub fn is_missing(&self, n: NodeId) -> bool {
+        self.attr(n, "required").is_some()
+            && !self.is_disabled(n)
+            && match self.control(n) {
+                Some(Control::Check) => !self.is_checked(n),
+                Some(Control::Radio) => !self.radio_group(n).iter().any(|&r| self.is_checked(r)),
+                Some(Control::Select) => self.selected(n).is_none_or(|o| self.value(o).is_empty()),
+                Some(Control::Text | Control::Password | Control::TextArea) => self.attr(n, "readonly").is_none() && self.value(n).is_empty(),
+                _ => false,
+            }
+    }
+
+    /// Czy pole, formularz albo zestaw pól ma poprawną zawartość. `None`, gdy element się nie sprawdza.
+    /// Wyrażenia z `pattern` i własne komunikaty strony zna tylko JavaScript, więc tu się nie liczą.
+    pub fn is_valid(&self, n: NodeId) -> Option<bool> {
+        if self.is_html(n, "form") {
+            return Some(self.controls(Some(n)).all(|c| self.is_valid(c) != Some(false)));
+        }
+        if self.is_html(n, "fieldset") {
+            return Some(self.descendants(n).all(|c| self.control(c).is_none() || self.is_valid(c) != Some(false)));
+        }
+        let kind = self.control(n)?;
+        if self.is_disabled(n) || self.attr(n, "readonly").is_some() || matches!(kind, Control::Hidden | Control::Reset | Control::Button) {
+            return None;
+        }
+        let v = self.value(n);
+        let number = |s: &str| s.trim().parse::<f64>().ok();
+        let limit = |a: &str| self.attr(n, a).and_then(number);
+        let fits = v.is_empty()
+            || kind != Control::Text
+            || match self.attr(n, "type").unwrap_or_default().to_ascii_lowercase().as_str() {
+                "email" => {
+                    let one = |s: &str| s.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !s.contains(char::is_whitespace) && !b.contains('@') && !b.starts_with('.') && !b.ends_with('.') && !b.contains(".."));
+                    if self.attr(n, "multiple").is_some() { v.split(',').all(|s| one(s.trim())) } else { one(&v) }
+                }
+                "url" => v.split_once(':').is_some_and(|(s, r)| !r.is_empty() && s.starts_with(|c: char| c.is_ascii_alphabetic())),
+                "number" => number(&v).is_some_and(|v| limit("min").is_none_or(|m| v >= m) && limit("max").is_none_or(|m| v <= m)),
+                _ => true,
+            };
+        Some(fits && !self.is_missing(n))
+    }
+
     /// Przyciski opcji, z których wolno zaznaczyć tylko jeden, razem z `radio`.
     pub fn radio_group(&self, radio: NodeId) -> Vec<NodeId> {
         let Some(name) = self.attr(radio, "name").filter(|n| !n.is_empty()) else { return vec![radio] };

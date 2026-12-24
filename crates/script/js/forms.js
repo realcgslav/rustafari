@@ -132,11 +132,13 @@
     if (d.open && modal.has(d)) return;
     if (d.open || !d.isConnected) throw err(`Failed to execute 'showModal' on 'HTMLDialogElement': The element ${d.open ? 'already has an \'open\' attribute' : 'is not in a Document'}, and therefore cannot be opened modally.`, 'InvalidStateError');
     modal.add(d);
+    d.setAttribute('data-rf-modal', '');
     showDialog(d);
   };
   const closeDialog = (d, v) => {
     if (!d.open) return;
     modal.delete(d);
+    d.removeAttribute('data-rf-modal');
     d.removeAttribute('open');
     if (v !== undefined) results.set(d, `${v}`);
     before.get(d)?.focus?.();

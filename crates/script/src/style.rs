@@ -598,10 +598,17 @@ pub(crate) fn setup(vm: &mut Vm, _: ObjId, proto: ObjId) {
     vm.add_value(proto, key, values, false);
 }
 
+/// Selektor w postaci z CSSOM albo null, gdy jest błędny.
+pub(crate) fn selector(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "selectorText")?;
+    let ok = rf_css::selector::parse_list(&s, None).is_some();
+    Ok(if ok { vm.string(rf_css::canon::selector(&s)) } else { Value::NULL })
+}
+
 /// `CSS.supports(nazwa, wartość)` albo z całym warunkiem.
 pub(crate) fn supports(vm: &mut Vm, a: Args) -> R {
     let first = arg_text(vm, &a, 0, "supports")?;
-    if a.len() < 2 {
+    if a.at(vm, 1).is_undefined() {
         return Ok((sheet::supports(&first) || sheet::supports(&format!("({first})"))).into());
     }
     let v = arg_text(vm, &a, 1, "supports")?;

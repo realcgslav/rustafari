@@ -283,6 +283,7 @@ fn skrypty_kolejnosc_i_uklad() {
     run(&mut d, "click #guzik");
     assert_eq!(d.pixel(at), 0x008000);
     assert_eq!(js(&mut d, "log.splice(0).join()"), "rozmiar 100,klik true 1,rozmiar 200");
+    assert_eq!(js(&mut d, "el('nowe').innerHTML = 'a <i style=\"visibility: hidden\">b</i> <span style=\"text-transform: uppercase\">c</span>'; el('nowe').innerText"), "a C");
     // Układ policzony w środku skryptu widzi zmianę od razu.
     assert_eq!(js(&mut d, "el('kolor').style.width = '30px'; el('kolor').getBoundingClientRect().width + getComputedStyle(el('kolor')).width + el('potem').offsetTop"), "44" .to_owned() + "30px64");
     assert_eq!(js(&mut d, "el('potem').className = 'ukryty'; [el('potem').offsetWidth, el('potem').offsetParent, getComputedStyle(el('potem')).display, el('f').offsetTop].join()"), "0,,none,64");

@@ -142,6 +142,10 @@ fn dataset(vm: &mut Vm, a: Args) -> R {
 // --- HTMLElement ---
 
 /// Tekst tak, jak widać go na ekranie: bez ukrytych elementów, z końcami wierszy między blokami.
+/// Elementy, które rysują się same, więc ich treść nie jest tekstem strony.
+fn opaque(tag: &str) -> bool {
+    matches!(tag, "img" | "input" | "textarea" | "select" | "canvas" | "video" | "audio" | "iframe" | "object" | "embed" | "progress" | "meter")
+}
 fn inner_text(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     let w = world(vm);
@@ -152,7 +156,9 @@ fn inner_text(vm: &mut Vm, a: Args) -> R {
     let mut out = String::new();
     // Ile końców wierszy trzeba wstawić przed następnym tekstem i czy czeka odstęp.
     let (mut lines, mut space) = (0usize, false);
-    let mut todo: Vec<(NodeId, bool)> = w.doc(|d| std::iter::successors(d.last_child(n), |&c| d.prev(c)).map(|c| (c, true)).collect());
+    // Czy tuż przed tekstem stoi obraz albo inny element w wierszu, przy którym odstęp zostaje.
+    let mut solid = false;
+    let mut todo: Vec<(NodeId, bool)> = w.doc(|d| std::iter::successors(d.last_child(n).filter(|_| !opaque(d.tag(n).unwrap_or_default())), |&c| d.prev(c)).map(|c| (c, true)).collect());
     let mut blocks: Vec<usize> = Vec::new();
     while let Some((c, open)) = todo.pop() {
         if !open {
@@ -163,10 +169,26 @@ fn inner_text(vm: &mut Vm, a: Args) -> R {
         match data {
             NodeData::Text(_) => {
                 let parent = w.doc(|d| d.parent(c)).unwrap();
-                let keep = w.host.borrow_mut().css(parent, "", "white-space").is_some_and(|v| v.starts_with("pre") || v == "break-spaces");
+                let css = |name: &str| w.host.borrow_mut().css(parent, "", name).unwrap_or_default();
+                if matches!(&*css("visibility"), "hidden" | "collapse") {
+                    continue;
+                }
+                let white = css("white-space");
+                let keep = (white.starts_with("pre") || white == "break-spaces") && white != "pre-line";
                 let text = w.doc(|d| d.text(c).unwrap_or_default().to_owned());
+                let text = match &*css("text-transform") {
+                    "uppercase" => text.to_uppercase(),
+                    "lowercase" => text.to_lowercase(),
+                    "capitalize" => {
+                        let mut start = true;
+                        let up = |c: char| if std::mem::replace(&mut start, !c.is_alphanumeric()) { c.to_uppercase().collect() } else { vec![c] };
+                        text.chars().flat_map(up).collect()
+                    }
+                    _ => text,
+                };
                 for ch in text.chars() {
-                    if !keep && ch.is_ascii_whitespace() {
+                    let end = ch == '\n' && white == "pre-line";
+                    if !keep && ch.is_ascii_whitespace() && !end {
                         space = true;
                         continue;
                     }
@@ -174,10 +196,10 @@ fn inner_text(vm: &mut Vm, a: Args) -> R {
                         if !out.is_empty() {
                             out.extend(std::iter::repeat_n('\n', lines));
                         }
-                    } else if space && !out.is_empty() && !out.ends_with(['\n', '\t']) {
+                    } else if space && !end && (solid || !out.is_empty() && !out.ends_with(['\n', '\t'])) {
                         out.push(' ');
                     }
-                    (lines, space) = (0, false);
+                    (lines, space, solid) = (0, false, false);
                     out.push(ch);
                 }
             }
@@ -188,9 +210,19 @@ fn inner_text(vm: &mut Vm, a: Args) -> R {
                 (lines, space) = (0, false);
                 out.push('\n');
             }
-            NodeData::Element { .. } if !matches!(&*tag, "script" | "style" | "noscript" | "template" | "textarea" | "select") => {
+            NodeData::Element { .. } if !matches!(&*tag, "script" | "style" | "noscript" | "template" | "defs" | "clipPath" | "mask" | "marker" | "symbol" | "stop" | "title" | "desc") => {
                 let display = w.host.borrow_mut().css(c, "", "display").unwrap_or_default();
                 if display == "none" {
+                    continue;
+                }
+                if display.starts_with("inline-") || display.starts_with("inline") && opaque(&tag) {
+                    if space && lines == 0 && !out.is_empty() && !out.ends_with(['\n', ' ']) {
+                        out.push(' ');
+                    }
+                    (space, solid) = (false, true);
+                }
+                if opaque(&tag) {
+                    lines = lines.max(usize::from(!display.starts_with("inline")));
                     continue;
                 }
                 let gap = match &*display {
@@ -215,14 +247,13 @@ fn inner_text(vm: &mut Vm, a: Args) -> R {
     Ok(vm.string(out))
 }
 
-fn set_inner_text(vm: &mut Vm, a: Args) -> R {
-    let n = this_element(vm, &a)?;
+/// Tekst z argumentu z jednolitymi końcami wierszy.
+fn plain_arg(vm: &mut Vm, a: &Args) -> R<String> {
     let v = a.at(vm, 0);
-    let s = if v.is_null() { String::new() } else { vm.to_text(v)? }.replace("\r\n", "\n").replace('\r', "\n");
-    if !s.contains('\n') {
-        node::replace_text(vm, n, &s)?;
-        return Ok(Value::UNDEFINED);
-    }
+    Ok(if v.is_null() { String::new() } else { vm.to_text(v)? }.replace("\r\n", "\n").replace('\r', "\n"))
+}
+/// Fragment z tekstem, w którym końce wierszy to `<br>`.
+fn rich(vm: &mut Vm, n: NodeId, s: &str) -> R<NodeId> {
     mutate::full(vm)?;
     let w = world(vm);
     let f = w.edit(|d| {
@@ -232,7 +263,7 @@ fn set_inner_text(vm: &mut Vm, a: Args) -> R {
                 let b = d.create_element("br");
                 d.append(f, b);
             }
-            if !l.is_empty() {
+            if !l.is_empty() || !s.contains('\n') {
                 let t = d.create_text(l);
                 d.append(f, t);
             }
@@ -240,7 +271,36 @@ fn set_inner_text(vm: &mut Vm, a: Args) -> R {
         f
     });
     mutate::own(vm, f, w.owner(n));
-    mutate::replace_all(vm, n, Some(f))?;
+    Ok(f)
+}
+fn set_inner_text(vm: &mut Vm, a: Args) -> R {
+    let n = this_element(vm, &a)?;
+    let s = plain_arg(vm, &a)?;
+    if s.contains('\n') {
+        let f = rich(vm, n, &s)?;
+        mutate::replace_all(vm, n, Some(f))?;
+    } else {
+        node::replace_text(vm, n, &s)?;
+    }
+    Ok(Value::UNDEFINED)
+}
+/// Zastępuje element tekstem i skleja go z sąsiednim tekstem.
+fn set_outer_text(vm: &mut Vm, a: Args) -> R {
+    let n = this_element(vm, &a)?;
+    let s = plain_arg(vm, &a)?;
+    let w = world(vm);
+    let Some(parent) = w.doc(|d| d.parent(n)) else { return Err(dom_err(vm, "NoModificationAllowedError", "The element has no parent.")) };
+    let (before, after) = w.doc(|d| (d.prev(n), d.next(n)));
+    let f = rich(vm, n, &s)?;
+    mutate::replace(vm, parent, f, n)?;
+    // Od końca, żeby połączony tekst został w pierwszym z węzłów.
+    for right in [after, before.and_then(|b| w.doc(|d| d.next(b)))].into_iter().flatten() {
+        let joined = w.doc(|d| Some((d.prev(right)?, d.text(d.prev(right)?)?.to_owned() + d.text(right)?)));
+        if let Some((left, text)) = joined {
+            node::set_data(vm, left, &text)?;
+            mutate::remove(vm, right)?;
+        }
+    }
     Ok(Value::UNDEFINED)
 }
 
@@ -412,7 +472,7 @@ fn offset_height(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const ATTRS: &[Attr] = &[
-    ("style", style::inline, Some(style::set_inline)), ("dataset", dataset, None), ("innerText", inner_text, Some(set_inner_text)), ("outerText", inner_text, None), ("hidden", hidden, Some(set_hidden)),
+    ("style", style::inline, Some(style::set_inline)), ("dataset", dataset, None), ("innerText", inner_text, Some(set_inner_text)), ("outerText", inner_text, Some(set_outer_text)), ("hidden", hidden, Some(set_hidden)),
     ("tabIndex", tab_index, Some(set_tab_index)), ("draggable", draggable, Some(set_draggable)), ("spellcheck", spellcheck, Some(set_spellcheck)), ("translate", translate, Some(set_translate)),
     ("contentEditable", content_editable, Some(set_content_editable)), ("isContentEditable", is_editable, None), ("offsetParent", offset_parent, None), ("offsetLeft", offset_left, None),
     ("offsetTop", offset_top, None), ("offsetWidth", offset_width, None), ("offsetHeight", offset_height, None),
@@ -1575,7 +1635,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface { name: "HTMLUnknownElement", ..HTML },
     Iface { name: "HTMLHtmlElement", tags: "html", reflect: "version", ..HTML },
     Iface { name: "HTMLHeadElement", tags: "head", ..HTML },
-    Iface { name: "HTMLBodyElement", tags: "body", reflect: "text link vLink:vlink aLink:alink bgColor:bgcolor background", setup: Some(body_handlers), ..HTML },
+    Iface { name: "HTMLBodyElement", tags: "body", reflect: "text=z link=z vLink=z aLink=z bgColor=z background", setup: Some(body_handlers), ..HTML },
     Iface { name: "HTMLFrameSetElement", tags: "frameset", reflect: "cols rows", setup: Some(body_handlers), ..HTML },
     Iface { name: "HTMLTitleElement", tags: "title", attrs: &[&[("text", text_attr, Some(set_text_attr))]], ..HTML },
     Iface { name: "HTMLBaseElement", tags: "base", reflect: "href=u target", ..HTML },
@@ -1583,7 +1643,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface {
         name: "HTMLLinkElement",
         tags: "link",
-        reflect: "href=u rel media hreflang type target rev integrity referrerPolicy:referrerpolicy crossOrigin:crossorigin=o disabled=b fetchPriority:fetchpriority imageSrcset:imagesrcset imageSizes:imagesizes as",
+        reflect: "href=u rel media hreflang type target rev integrity referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous disabled=b fetchPriority:fetchpriority imageSrcset:imagesrcset imageSizes as=e:audio,document,embed,fetch,font,image,json,manifest,object,report,script,sharedworker,style,text,track,video,worker,xslt charset",
         attrs: &[&[("relList", rel_list, None), ("sheet", sheet, None)]],
         ..HTML
     },
@@ -1591,7 +1651,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface {
         name: "HTMLScriptElement",
         tags: "script",
-        reflect: "src=u type charset defer=b noModule:nomodule=b event htmlFor:for integrity referrerPolicy:referrerpolicy crossOrigin:crossorigin=o fetchPriority:fetchpriority",
+        reflect: "src=u type charset defer=b noModule:nomodule=b event htmlFor:for integrity referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous fetchPriority:fetchpriority",
         attrs: &[&[("text", text_attr, Some(set_text_attr)), ("async", is_async, Some(set_async))]],
         ..HTML
     },
@@ -1614,36 +1674,36 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface { name: "HTMLModElement", tags: "ins del", reflect: "cite=u dateTime:datetime", ..HTML },
     Iface { name: "HTMLTimeElement", tags: "time", reflect: "dateTime:datetime", ..HTML },
     Iface { name: "HTMLDataElement", tags: "data", reflect: "value", ..HTML },
-    Iface { name: "HTMLFontElement", tags: "font", reflect: "color face size", ..HTML },
-    Iface { name: "HTMLMarqueeElement", tags: "marquee", reflect: "behavior bgColor:bgcolor direction height width", ..HTML },
+    Iface { name: "HTMLFontElement", tags: "font", reflect: "color=z face size", ..HTML },
+    Iface { name: "HTMLMarqueeElement", tags: "marquee", reflect: "behavior bgColor direction height width hspace=n vspace=n scrollAmount=n:6 scrollDelay=n:85 trueSpeed=b", ..HTML },
     Iface { name: "HTMLPictureElement", tags: "picture", ..HTML },
     Iface { name: "HTMLSourceElement", tags: "source", reflect: "src=u type srcset sizes media width=n height=n", ..HTML },
-    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind src=u srclang label default=b", ..HTML },
+    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", ..HTML },
     Iface { name: "HTMLMapElement", tags: "map", reflect: "name", ..HTML },
     Iface { name: "HTMLParamElement", tags: "param", reflect: "name value type valueType:valuetype", ..HTML },
-    Iface { name: "HTMLObjectElement", tags: "object", reflect: "data=u type name useMap:usemap width height", attrs: &[&[("form", form_owner, None), ("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
-    Iface { name: "HTMLEmbedElement", tags: "embed", reflect: "src=u type width height name", ..HTML },
+    Iface { name: "HTMLObjectElement", tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
+    Iface { name: "HTMLEmbedElement", tags: "embed", reflect: "src=u type width height name align", ..HTML },
     Iface {
         name: "HTMLIFrameElement",
         tags: "iframe",
-        reflect: "src=u srcdoc name allow allowFullscreen:allowfullscreen=b width height referrerPolicy:referrerpolicy loading=e:lazy,eager align frameBorder:frameborder scrolling marginHeight:marginheight marginWidth:marginwidth",
+        reflect: "src=u srcdoc name allow allowFullscreen:allowfullscreen=b width height referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url loading=e:lazy,eager,^eager,!eager align frameBorder:frameborder scrolling longDesc=u marginHeight=z marginWidth=z",
         attrs: &[&[("contentDocument", null, None), ("contentWindow", null, None), ("sandbox", sandbox, None)]],
         ..HTML
     },
-    Iface { name: "HTMLFrameElement", tags: "frame", reflect: "src=u name scrolling", attrs: &[&[("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
+    Iface { name: "HTMLFrameElement", tags: "frame", reflect: "src=u name scrolling frameBorder longDesc=u noResize=b marginHeight=z marginWidth=z", attrs: &[&[("contentDocument", null, None), ("contentWindow", null, None)]], ..HTML },
     Iface {
         name: "HTMLAnchorElement",
         tags: "a",
-        reflect: "href=u target download ping rel hreflang type referrerPolicy:referrerpolicy name charset coords rev shape",
+        reflect: "href=u target download ping rel hreflang type referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url name charset coords rev shape",
         attrs: &[LINK],
         methods: &[LINK_METHODS],
         ..HTML
     },
-    Iface { name: "HTMLAreaElement", tags: "area", reflect: "href=u alt coords shape target download ping rel referrerPolicy:referrerpolicy", attrs: &[LINK], methods: &[LINK_METHODS], ..HTML },
+    Iface { name: "HTMLAreaElement", tags: "area", reflect: "noHref=b type hreflang href=u alt coords shape target download ping rel referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url", attrs: &[LINK], methods: &[LINK_METHODS], ..HTML },
     Iface {
         name: "HTMLImageElement",
         tags: "img",
-        reflect: "src=u alt srcset sizes crossOrigin:crossorigin=o useMap:usemap isMap:ismap=b referrerPolicy:referrerpolicy decoding=e:async,sync,auto loading=e:lazy,eager fetchPriority:fetchpriority name align hspace=n vspace=n longDesc:longdesc=u lowsrc=u border",
+        reflect: "src=u alt srcset sizes crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous useMap:usemap isMap:ismap=b referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url decoding=e:async,sync,auto,^auto,!auto loading=e:lazy,eager,^eager,!eager fetchPriority:fetchpriority name align hspace=n vspace=n longDesc=u lowsrc=u border=z",
         attrs: &[&[
             ("width", image_width, Some(set_width)), ("height", image_height, Some(set_height)), ("naturalWidth", natural_width, None), ("naturalHeight", natural_height, None), ("complete", complete, None),
             ("currentSrc", current_src, None),
@@ -1661,7 +1721,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface {
         name: "HTMLMediaElement",
         parent: "HTMLElement",
-        reflect: "src=u crossOrigin:crossorigin=o preload=e:none,metadata,auto autoplay=b loop=b controls=b defaultMuted:muted=b muted=b",
+        reflect: "src=u crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous preload=e:none,metadata,auto,^metadata,!metadata,*auto loading=e:lazy,eager,^eager,!eager autoplay=b loop=b controls=b defaultMuted:muted=b muted=b",
         attrs: &[MEDIA],
         methods: &[MEDIA_METHODS],
         consts: "NETWORK_EMPTY=0 NETWORK_IDLE=1 NETWORK_LOADING=2 NETWORK_NO_SOURCE=3 HAVE_NOTHING=0 HAVE_METADATA=1 HAVE_CURRENT_DATA=2 HAVE_FUTURE_DATA=3 HAVE_ENOUGH_DATA=4",
@@ -1672,7 +1732,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface {
         name: "HTMLFormElement",
         tags: "form",
-        reflect: "acceptCharset:accept-charset autocomplete enctype=e:application/x-www-form-urlencoded,multipart/form-data,text/plain encoding:enctype name noValidate:novalidate=b target rel",
+        reflect: "acceptCharset:accept-charset autocomplete=e:on,off,^on,!on enctype=e:application/x-www-form-urlencoded,multipart/form-data,text/plain,!application/x-www-form-urlencoded,^application/x-www-form-urlencoded encoding:enctype=e:application/x-www-form-urlencoded,multipart/form-data,text/plain,!application/x-www-form-urlencoded,^application/x-www-form-urlencoded name noValidate:novalidate=b target rel",
         attrs: &[&[("elements", elements, None), ("length", form_length, None), ("action", form_action, Some(set_form_action)), ("method", form_method, Some(set_form_method)), ("relList", rel_list, None)]],
         methods: &[&[("submit", 0, form_submit), ("requestSubmit", 0, request_submit), ("reset", 0, form_reset), ("checkValidity", 0, check_validity), ("reportValidity", 0, report_validity)]],
         setup: Some(form_setup),
@@ -1682,9 +1742,9 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface {
         name: "HTMLInputElement",
         tags: "input",
-        reflect: "accept alt autocomplete defaultChecked:checked=b defaultValue:value dirName:dirname disabled=b formAction:formaction=u formEnctype:formenctype formMethod:formmethod \
-formNoValidate:formnovalidate=b formTarget:formtarget height=n width=n max maxLength:maxlength=n:-1 min minLength:minlength=n:-1 multiple=b name pattern placeholder readOnly:readonly=b required=b \
-size=n:20 src=u step align useMap:usemap capture",
+        reflect: "accept alt autocomplete defaultChecked:checked=b defaultValue:value dirName:dirname disabled=b formAction=U formEnctype=e:application/x-www-form-urlencoded,multipart/form-data,text/plain,!application/x-www-form-urlencoded formMethod=e:get,post,dialog,!get \
+formNoValidate:formnovalidate=b formTarget:formtarget height=n width=n max maxLength=m:-1 min minLength=m:-1 multiple=b name pattern placeholder readOnly:readonly=b required=b \
+size=p:20 src=u switch=b step align useMap:usemap capture",
         attrs: &[
             &[
                 ("type", input_type, Some(set_type)), ("value", value, Some(set_value)), ("checked", checked, Some(set_checked_attr)), ("indeterminate", indeterminate, Some(set_indeterminate)), ("files", files, Some(nothing)),
@@ -1699,7 +1759,7 @@ size=n:20 src=u step align useMap:usemap capture",
     Iface {
         name: "HTMLTextAreaElement",
         tags: "textarea",
-        reflect: "autocomplete cols=n:20 dirName:dirname disabled=b maxLength:maxlength=n:-1 minLength:minlength=n:-1 name placeholder readOnly:readonly=b required=b rows=n:2 wrap",
+        reflect: "autocomplete cols=f:20 dirName:dirname disabled=b maxLength=m:-1 minLength=m:-1 name placeholder readOnly:readonly=b required=b rows=f:2 wrap",
         attrs: &[&[("type", textarea_type, None), ("value", value, Some(set_value)), ("defaultValue", default_text, Some(set_default_text)), ("textLength", text_length, None)], VALID, TEXT],
         methods: &[CHECK, TEXT_METHODS],
         ..HTML
@@ -1733,7 +1793,7 @@ size=n:20 src=u step align useMap:usemap capture",
     Iface {
         name: "HTMLButtonElement",
         tags: "button",
-        reflect: "disabled=b formAction:formaction=u formEnctype:formenctype formMethod:formmethod formNoValidate:formnovalidate=b formTarget:formtarget name value popoverTargetAction:popovertargetaction",
+        reflect: "disabled=b formAction=U formEnctype=e:application/x-www-form-urlencoded,multipart/form-data,text/plain,!application/x-www-form-urlencoded formMethod=e:get,post,dialog,!get formNoValidate:formnovalidate=b formTarget:formtarget name value popoverTargetAction:popovertargetaction",
         attrs: &[&[("type", button_type, Some(set_type))], VALID],
         methods: &[CHECK],
         ..HTML
@@ -1755,7 +1815,7 @@ size=n:20 src=u step align useMap:usemap capture",
     Iface {
         name: "HTMLTableElement",
         tags: "table",
-        reflect: "align bgColor:bgcolor border cellPadding:cellpadding cellSpacing:cellspacing frame rules summary width",
+        reflect: "align bgColor=z border cellPadding=z cellSpacing=z frame rules summary width",
         attrs: &[&[("caption", caption, None), ("tHead", thead, None), ("tFoot", tfoot, None), ("rows", rows, None), ("tBodies", bodies, None)]],
         methods: &[&[
             ("createCaption", 0, create_caption), ("deleteCaption", 0, delete_caption), ("createTHead", 0, create_thead), ("deleteTHead", 0, delete_thead), ("createTFoot", 0, create_tfoot),
@@ -1763,11 +1823,11 @@ size=n:20 src=u step align useMap:usemap capture",
         ]],
         ..HTML
     },
-    Iface { name: "HTMLTableSectionElement", tags: "thead tbody tfoot", reflect: "align vAlign:valign", attrs: &[&[("rows", rows, None)]], methods: &[&[("insertRow", 0, insert_row), ("deleteRow", 1, delete_row)]], ..HTML },
+    Iface { name: "HTMLTableSectionElement", tags: "thead tbody tfoot", reflect: "align ch:char chOff:charoff vAlign", attrs: &[&[("rows", rows, None)]], methods: &[&[("insertRow", 0, insert_row), ("deleteRow", 1, delete_row)]], ..HTML },
     Iface {
         name: "HTMLTableRowElement",
         tags: "tr",
-        reflect: "align bgColor:bgcolor vAlign:valign",
+        reflect: "align ch:char chOff:charoff bgColor=z vAlign",
         attrs: &[&[("rowIndex", row_index, None), ("sectionRowIndex", section_index, None), ("cells", cells, None)]],
         methods: &[&[("insertCell", 0, insert_cell), ("deleteCell", 1, delete_cell)]],
         ..HTML
@@ -1775,11 +1835,11 @@ size=n:20 src=u step align useMap:usemap capture",
     Iface {
         name: "HTMLTableCellElement",
         tags: "td th",
-        reflect: "colSpan:colspan=n:1 rowSpan:rowspan=n:1 headers scope=e:row,col,rowgroup,colgroup abbr align axis bgColor:bgcolor height noWrap:nowrap=b vAlign:valign width",
+        reflect: "colSpan=c:1,1,1000 rowSpan=c:1,0,65534 headers scope=e:row,col,rowgroup,colgroup abbr align axis ch:char chOff:charoff bgColor=z height noWrap:nowrap=b vAlign:valign width",
         attrs: &[&[("cellIndex", cell_index, None)]],
         ..HTML
     },
-    Iface { name: "HTMLTableColElement", tags: "col colgroup", reflect: "span=n:1 align vAlign:valign width", ..HTML },
+    Iface { name: "HTMLTableColElement", tags: "col colgroup", reflect: "span=c:1,1,1000 align ch:char chOff:charoff vAlign width", ..HTML },
     Iface { name: "HTMLTableCaptionElement", tags: "caption", reflect: "align", ..HTML },
 ];
 
@@ -1798,7 +1858,7 @@ fn number_attr(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     let (name, default) = (vm.captured(a.callee, 0), vm.captured(a.callee, 1));
     let name = vm.to_text(name)?;
-    let v = text_of(vm, n, &name).trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    let v = text_of(vm, n, &name).trim().parse::<f64>().ok().filter(|v| v.is_finite() && (*v > 0.0 || name != "max"));
     Ok(v.map_or(default, Value::num))
 }
 fn set_number_attr(vm: &mut Vm, a: Args) -> R {

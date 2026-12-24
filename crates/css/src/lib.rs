@@ -1,6 +1,7 @@
 //! CSS: arkusze, selektory, kaskada i wartości końcowe.
 
 mod has;
+pub mod canon;
 pub mod cascade;
 pub mod color;
 mod computed;

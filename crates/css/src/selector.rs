@@ -62,6 +62,8 @@ pub enum Simple {
     Disabled,
     Enabled,
     PlaceholderShown,
+    /// `:valid` i `:invalid`.
+    Valid(bool),
     /// `:host`, `:host(…)` i `:host-context(…)`. Pusta lista oznacza każdego gospodarza.
     Host { list: Rc<[Selector]>, context: bool },
     Part(Box<[Box<str>]>),
@@ -401,8 +403,9 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
 }
 
 fn attribute(src: &str) -> Option<Simple> {
-    let mut l = Lexer::new(src);
-    l.skip_ws();
+    // Przestrzeni nazw atrybutów nie rozróżniamy, więc `[*|a]` i `[|a]` znaczą tyle, co `[a]`.
+    let src = src.trim_start();
+    let mut l = Lexer::new(src.strip_prefix("*|").or(src.strip_prefix('|')).unwrap_or(src));
     let Token::Ident(name) = l.next()? else { return None };
     l.skip_ws();
     let name: Box<str> = name.to_ascii_lowercase().into();
@@ -427,21 +430,25 @@ fn attribute(src: &str) -> Option<Simple> {
     l.skip_ws();
     let flag = match l.next() {
         None => None,
-        Some(Token::Ident(f)) => Some(f.eq_ignore_ascii_case("i")),
+        Some(Token::Ident(f)) if f.eq_ignore_ascii_case("i") || f.eq_ignore_ascii_case("s") => Some(f.eq_ignore_ascii_case("i")),
         _ => return None,
     };
     let ignore_case = flag.unwrap_or(CASELESS_ATTRS.contains(&&*name));
     Some(Simple::Attr { name, op, value: value.into(), ignore_case })
 }
 
-fn nth(args: &str) -> Option<(i32, i32)> {
+pub(crate) fn nth(args: &str) -> Option<(i32, i32)> {
     let s: String = args.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
     match s.as_str() {
         "odd" => return Some((2, 1)),
         "even" => return Some((2, 0)),
         _ => {}
     }
-    let num = |s: &str| s.strip_prefix('+').unwrap_or(s).parse::<i32>().ok();
+    let num = |s: &str| {
+        let s = s.strip_prefix('+').unwrap_or(s);
+        // Za duże liczby zostają na końcu zakresu.
+        s.parse::<i32>().ok().or_else(|| s.strip_prefix('-').unwrap_or(s).bytes().all(|b| b.is_ascii_digit()).then_some(if s.starts_with('-') { i32::MIN } else { i32::MAX })).filter(|_| s.bytes().any(|b| b.is_ascii_digit()))
+    };
     let Some((a, b)) = s.split_once('n') else { return Some((0, num(&s)?)) };
     let a = match a {
         "" | "+" => 1,
@@ -477,11 +484,22 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "placeholder-shown" => Some(Simple::PlaceholderShown),
             "has-slotted" => Some(Simple::HasSlotted),
             "defined" => Some(Simple::Is(Rc::new([]))),
+            "valid" => Some(Simple::Valid(true)),
+            "invalid" => Some(Simple::Valid(false)),
+            "required" => like(":is(input,select,textarea)[required]"),
+            "optional" => like(":is(input,select,textarea):not([required])"),
+            "read-write" => like(WRITABLE),
+            "read-only" => Some(Simple::Not(alias(WRITABLE)?)),
+            "default" => like("input:is([type=checkbox],[type=radio])[checked],option[selected]"),
+            "indeterminate" => like("progress:not([value])"),
+            "open" => like(":is(details,dialog)[open]"),
+            // Zakłada je nasz `showModal()` i `showPopover()`.
+            "modal" => like("dialog[data-rf-modal]"),
+            "popover-open" => like("[data-rf-popover-open]"),
+            "heading" => like("h1,h2,h3,h4,h5,h6"),
             // Poprawne pseudoklasy stanów, w których strona nigdy u nas nie jest.
-            "visited" | "target" | "fullscreen" | "modal" | "popover-open" | "invalid" | "user-invalid" | "autofill"
-            | "-webkit-autofill" | "indeterminate" | "open" | "picture-in-picture" | "paused" | "playing" => Some(Simple::Never),
-            "valid" | "user-valid" | "optional" | "read-write" | "read-only" | "required" | "in-range" | "out-of-range" | "default" => {
-                Some(if name == "required" { exists("required") } else { Simple::Never })
+            "visited" | "target" | "fullscreen" | "user-invalid" | "user-valid" | "in-range" | "out-of-range" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "paused" | "playing" => {
+                Some(Simple::Never)
             }
             _ => None,
         };
@@ -507,6 +525,10 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
         }
         "host" | "host-context" => Simple::Host { list: parse_list(args, parent)?.into(), context: name != "host" },
         "state" => Simple::Never,
+        "heading" => {
+            let levels = args.split(',').map(|v| v.trim().parse::<u8>().ok()).collect::<Option<Vec<_>>>()?;
+            like(&levels.iter().filter(|l| (1..=6).contains(*l)).map(|l| format!("h{l}")).collect::<Vec<_>>().join(",")).unwrap_or(Simple::Never)
+        }
         _ => return None,
     })
 }
@@ -516,8 +538,17 @@ fn non_empty(list: Rc<[Selector]>) -> Simple {
     if list.is_empty() { Simple::Never } else { Simple::Is(list) }
 }
 
-fn exists(name: &str) -> Simple {
-    Simple::Attr { name: name.into(), op: AttrOp::Exists, value: "".into(), ignore_case: false }
+/// Pola, które użytkownik może zmieniać.
+const WRITABLE: &str = "input:not([type=hidden],[type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=submit],[type=reset],[type=button],[type=image],[readonly],:disabled),\
+textarea:not([readonly],:disabled),[contenteditable]:not([contenteditable=false])";
+
+/// Pseudoklasa, którą można zapisać innymi selektorami. Liczy się jak jedna klasa.
+fn alias(src: &str) -> Option<Rc<[Selector]>> {
+    Some(parse_list(src, None)?.into_iter().map(|s| Selector { specificity: CLASS, ..s }).collect())
+}
+
+fn like(src: &str) -> Option<Simple> {
+    alias(src).map(Simple::Is)
 }
 
 fn both_ends(of_type: bool) -> Selector {
@@ -625,6 +656,7 @@ impl Selector {
                     Simple::Link => f(Mention::Attr("href"), reach),
                     Simple::Checked => ["checked", "selected", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
                     Simple::Disabled | Simple::Enabled => f(Mention::Attr("disabled"), reach),
+                    Simple::Valid(_) => ["required", "value", "type", "checked", "selected", "min", "max", "disabled", "readonly"].iter().for_each(|a| f(Mention::Attr(a), reach)),
                     Simple::PlaceholderShown => ["placeholder", "value", "type"].iter().for_each(|a| f(Mention::Attr(a), reach)),
                     Simple::Part(_) => f(Mention::Attr("part"), Reach::Document),
                     Simple::HasSlotted => f(Mention::Attr("slot"), Reach::Document),
@@ -679,7 +711,7 @@ impl Simple {
 
     pub(crate) fn is_dynamic(&self) -> bool {
         match self {
-            Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown => true,
+            Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin | Simple::Checked | Simple::PlaceholderShown | Simple::Valid(_) => true,
             Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().any(Selector::is_dynamic),
             Simple::Has(l) => l.iter().any(|s| s.1.is_dynamic()),
             _ => false,
@@ -745,6 +777,7 @@ impl Simple {
             Simple::Checked => is(&["input", "option"]) && doc.is_checked(n),
             Simple::Disabled => is(FORM) && doc.is_disabled(n),
             Simple::Enabled => is(FORM) && !doc.is_disabled(n),
+            Simple::Valid(want) => doc.is_valid(n) == Some(*want),
             Simple::PlaceholderShown => doc.is_editable(n) && doc.attr(n, "placeholder").is_some() && doc.value(n).is_empty(),
             Simple::Host { list, context } => {
                 let fits = |n: NodeId| list.is_empty() || doc.element_name(n).is_some() && list.iter().any(|s| s.matches(doc, n, state));

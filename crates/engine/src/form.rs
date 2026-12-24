@@ -64,13 +64,7 @@ pub fn default_button(doc: &Document, form: NodeId) -> Option<NodeId> {
 
 /// Pierwsze wymagane pole, które zostało puste.
 pub fn missing(doc: &Document, form: NodeId) -> Option<NodeId> {
-    doc.controls(Some(form)).filter(|&n| doc.attr(n, "required").is_some() && !doc.is_disabled(n)).find(|&n| match doc.control(n) {
-        Some(Control::Check) => !doc.is_checked(n),
-        Some(Control::Radio) => !doc.radio_group(n).iter().any(|&r| doc.is_checked(r)),
-        Some(Control::Select) => doc.selected(n).is_none_or(|o| doc.value(o).is_empty()),
-        Some(Control::Text | Control::Password | Control::TextArea) => doc.attr(n, "readonly").is_none() && doc.value(n).is_empty(),
-        _ => false,
-    })
+    doc.controls(Some(form)).find(|&n| doc.is_missing(n))
 }
 
 /// Żądanie, które wysyła formularz. `None`, gdy adres nie jest stroną z sieci: formularz nie może

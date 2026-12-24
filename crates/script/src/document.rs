@@ -185,8 +185,8 @@ fn design_mode(vm: &mut Vm, _: Args) -> R {
 }
 fn dir(vm: &mut Vm, a: Args) -> R {
     let n = this_node(vm, &a)?;
-    let s = world(vm).doc(|d| root(d, n).and_then(|r| d.attr(r, "dir")).unwrap_or_default().to_owned());
-    Ok(vm.string(s))
+    let s = world(vm).doc(|d| root(d, n).and_then(|r| d.attr(r, "dir")).unwrap_or_default().to_ascii_lowercase());
+    Ok(vm.string(if matches!(&*s, "ltr" | "rtl" | "auto") { &s } else { "" }))
 }
 fn set_dir(vm: &mut Vm, a: Args) -> R {
     let n = this_node(vm, &a)?;

@@ -64,6 +64,23 @@ document.head.append(st);
 check('CSSOM', [st.sheet.cssRules.length, st.sheet.cssRules[1].selectorText, st.sheet.cssRules[1].style.top, st.sheet.cssRules[0].cssRules[0].cssText], [2, 'b', '1px', 'a { color: red; }']);
 st.sheet.insertRule('i { left: 0px }', 0);
 check('insertRule', [st.sheet.cssRules[0].selectorText, document.styleSheets.length], ['i', 1]);
+check('selektor w CSSOM', [':is(b ,i>u):before', '[a=b]', ':nth-child(2N + 0)'].map((s) => { st.sheet.cssRules[0].selectorText = s; return st.sheet.cssRules[0].selectorText; }), [':is(b, i > u)::before', '[a="b"]', ':nth-child(2n)']);
+st.firstChild.data = 'u { } :zła { } s { }';
+check('nowa treść arkusza', [...st.sheet.cssRules].map((r) => r.selectorText), ['u', 's']);
+check('CSS.supports', [CSS.supports('display: grid'), CSS.supports('(display: grid) and selector(:has(a))'), CSS.supports('selector(:zła)'), CSS.supports('color', 'zły')], [true, true, false, false]);
+{
+  const f = document.createElement('div');
+  f.innerHTML = '<form><input required id=a><input type=email value=x id=b><input value=y readonly id=c><details open id=d></details><dialog id=e></dialog></form>';
+  document.body.append(f);
+  const ids = (s) => [...f.querySelectorAll(s)].map((e) => e.id || e.localName).join();
+  check('stany pól', [ids(':invalid'), ids(':valid'), ids(':optional'), ids(':read-write'), ids(':open'), ids(':modal')], ['form,a,b', '', 'b,c', 'a,b', 'd', '']);
+  f.querySelector('#a').value = 'x'; f.querySelector('#b').value = 'a@b.pl'; f.querySelector('#e').showModal();
+  check('stany pól po zmianie', [ids(':invalid'), ids(':valid'), ids(':open'), ids(':modal')], ['', 'form,a,b', 'd,e', 'e']);
+  f.innerHTML = 'a<b>b</b>c <p>e</p>';
+  f.querySelector('b').outerText = 'x';
+  check('outerText', [f.firstChild.data, f.childNodes.length], ['axc ', 2]);
+  f.remove();
+}
 throws('zła reguła', () => st.sheet.insertRule('i { left', 99), 'IndexSizeError');
 const ss = new CSSStyleSheet();
 ss.replaceSync('p { color: blue }');

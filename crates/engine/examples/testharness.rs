@@ -138,7 +138,7 @@ fn check(port: u16, path: &str, (fonts, loader): &(Fonts, Loader), turn: u64) ->
     let mut lines = result.lines();
     let status = lines.next().unwrap_or_default().to_owned();
     let (good, bad): (Vec<&str>, Vec<&str>) = lines.partition(|l| l.starts_with('+'));
-    let mut log: String = bad.iter().take(40).map(|l| format!("  {l}\n")).collect();
+    let mut log: String = bad.iter().take(std::env::var("BLEDY").ok().and_then(|v| v.parse().ok()).unwrap_or(40)).map(|l| format!("  {l}\n")).collect();
     if !status.starts_with('0') {
         log += &format!("  stan {status}\n{console}");
     }

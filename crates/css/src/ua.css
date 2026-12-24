@@ -3,7 +3,7 @@ html, body, address, article, aside, blockquote, center, dialog, dd, details, di
 footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext,
 pre, search, section, summary, ul, xmp { display: block }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title, noscript,
-dialog:not([open]), [hidden], input[type=hidden], audio:not([controls]) { display: none }
+dialog:not([open]), [popover]:not([data-rf-popover-open], dialog[open]), [hidden], input[type=hidden], audio:not([controls]) { display: none }
 slot { display: contents }
 body { margin: 8px }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl, dir, menu, ol, ul { margin-block: 1em }
@@ -88,3 +88,12 @@ details:not([open]) > :not(summary:first-of-type) { display: none }
 ruby { display: inline }
 rt { font-size: 50% }
 frameset, frame { display: block }
+
+/* Najwyższej warstwy jeszcze nie ma, więc zastępuje ją z-index, a tło pod oknem rysuje cień. */
+dialog, [popover] {
+  position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; border: 3px solid; padding: 1em;
+  background: #fff; color: #000;
+}
+dialog[data-rf-modal], [popover] { position: fixed; top: 0; bottom: 0; overflow: auto; z-index: 2147483647 }
+dialog[data-rf-modal] { max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .1) }
+[popover]:not(dialog) { padding: .25em }
