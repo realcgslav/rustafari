@@ -512,19 +512,10 @@ impl Lower<'_> {
                         } else if let Some(bounds) = union(&ops) {
                             add(bounds, OpKind::Layer { ops, opacity: *opacity, inverse: None, mask });
                         }
-                    } else if let Some(inverse) = invert(&{
-                        // Grupa bez przekształcenia trafia na całe piksele, więc środek przekształcenia przesuwa się razem z nią.
-                        let part = |v: f32| v.round() - v;
-                        let (dx, dy) = (part(base[0] * origin.0 + base[4]), part(base[3] * origin.1 + base[5]));
-                        let turn = mul(&full, &invert(&base).unwrap_or(IDENTITY));
-                        let m = mul(&mul(&[1.0, 0.0, 0.0, 1.0, dx, dy], &turn), &[1.0, 0.0, 0.0, 1.0, -dx, -dy]);
-                        // Błąd zaokrągleń, np. sinusa 180°, rozmyłby krawędzie leżące dokładnie na granicy pikseli.
-                        let near = |v: f32, by: f32| if (v - v.round()).abs() < by { v.round() } else { v };
-                        std::array::from_fn(|i| near(m[i], if i < 4 { 1e-6 } else { 2e-3 }))
-                    }) {
+                    } else if let Some((flat, inverse)) = flatten(&base, &full, *origin) {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
                         let source = zones.map(|z| if z.is_empty() { Rect::default() } else { map_bounds(&inverse, &z) });
-                        let (ops, mask) = group(self, &base, &source);
+                        let (ops, mask) = group(self, &flat, &source);
                         if let Some(b) = union(&ops) {
                             let forward = invert(&inverse).unwrap();
                             add(map_bounds(&forward, &b), OpKind::Layer { ops, opacity: *opacity, inverse: Some(inverse), mask });
@@ -700,6 +691,29 @@ fn union(ops: &[Op]) -> Option<Rect> {
 }
 
 /// Przenosi kształt na ekran i wyrównuje krawędzie do pikseli, żeby były ostre.
+/// Układ, w którym maluje się grupę bez obrotu, i przejście do niego z pikseli ekranu. Grupa ma skalę celu,
+/// żeby powiększony tekst i krawędzie zostały ostre. `origin` to róg elementu.
+fn flatten(base: &Matrix, full: &Matrix, origin: (f32, f32)) -> Option<(Matrix, Matrix)> {
+    let turn = mul(full, &invert(base)?);
+    // Samo pochylenie nie jest powiększeniem, stąd mniejsza z długości wiersza i kolumny.
+    let (a, b) = (turn[0].hypot(turn[1]).min(turn[0].hypot(turn[2])), turn[2].hypot(turn[3]).min(turn[1].hypot(turn[3])));
+    // Przy bardzo nierównej skali grupa byłaby wielokrotnie większa niż jej obraz. Pełna krotność nie rusza krawędzi z całych pikseli.
+    let k = a.max(b).min(a.min(b) * 4.0);
+    let k = if k < 1.2 { 1.0 } else { k.ceil() };
+    let flat = mul(&[k, 0.0, 0.0, k, 0.0, 0.0], base);
+    // Zarówno w grupie, jak i na ekranie róg elementu trafia na całe piksele, a reszta przesuwa się razem z nim.
+    let part = |m: &Matrix| {
+        let (x, y) = (m[0] * origin.0 + m[4], m[3] * origin.1 + m[5]);
+        (x.round() - x, y.round() - y)
+    };
+    let (screen, group) = (part(base), part(&flat));
+    let m = mul(&mul(&[1.0, 0.0, 0.0, 1.0, screen.0, screen.1], &mul(full, &invert(&flat)?)), &[1.0, 0.0, 0.0, 1.0, -group.0, -group.1]);
+    // Błąd zaokrągleń, np. sinusa 180°, rozmyłby krawędzie leżące dokładnie na granicy pikseli.
+    let near = |v: f32, by: f32| if (v - v.round()).abs() < by { v.round() } else { v };
+    let m = std::array::from_fn(|i| near(m[i], if i < 4 { 1e-6 } else { 2e-3 }));
+    Some((flat, invert(&m)?))
+}
+
 fn snap(s: &Shape, m: &Matrix) -> Shape {
     let r = &s.rect;
     let edge = |a: f32, b: f32, k: f32, t: f32| {
