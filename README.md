@@ -114,7 +114,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 
 *On a long page a single error near the top shifts everything below it, hence the low number in the third column. "No error of their own" means the right size and the right position relative to the neighbours. MDN went up from 4.3% and 48.4% thanks to Shadow DOM, a `:has()` fix and widths computed from `aspect-ratio`, and partly because in the old measurement neither browser received that page's fonts. The goal is to do better than Chrome, not just the same, but first we have to catch up.*
 
-**In progress:** gaps in CSS layout (`shape-outside`, `anchor`, `css-sizing`, `css-gaps`), SVG filters and CSS masks, bookmarks and downloads, and speed on pages with a lot of script.
+**In progress:** gaps in CSS layout (`shape-outside`, `anchor`, `css-sizing`, `css-gaps`), SVG filters and CSS masks, and speed on pages with a lot of script.
 
 ## What works
 
@@ -130,15 +130,17 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **SVG and CSS masks:** inline, in `<img>` and in backgrounds, with gradients, patterns, clipping and text. Drawn by our own rasterizer, sharp at any scale.
 - **Web fonts:** TTF, OTF, WOFF and WOFF2, including variable ones. Only the fonts the text uses are downloaded, and they go away with the page.
 - **Typography:** OpenType features and font axes from CSS, small caps, and `ch`, `ex`, `cap` and `ic` units taken from the font's own metrics. Missing characters come from the same system font as in Chromium, chosen by language.
-- **Networking:** our own HTTP/2 and HTTP/1.1 client with TLS, redirects, gzip and brotli, and an in-memory cache. Leaving a page cancels its downloads, and one slow server doesn't hold up images from others. Cookies live until the program closes, and third-party ones are blocked. We introduce ourselves to sites as `Rustafari` and don't pretend to be Chrome. The one exception is Google Fonts, which otherwise sends much larger files.
-- **Forms:** every HTML control, with the sizes and looks of Chromium, submitted with GET and POST.
+- **Networking:** our own HTTP/2 and HTTP/1.1 client with TLS, redirects, gzip and brotli, and an in-memory cache. Leaving a page cancels its downloads, and one slow server doesn't hold up images from others. Persistent cookies are kept on disk, readable only by their owner; session cookies go away when the program closes, and third-party ones are blocked. We introduce ourselves to sites as `Rustafari` and don't pretend to be Chrome. The one exception is Google Fonts, which otherwise sends much larger files.
+- **Forms:** every HTML control, with the sizes and looks of Chromium, submitted with GET and POST, including files. Dates have a calendar, colours have a picker and sliders can be dragged.
 - **Images:** PNG, JPEG, GIF, WebP, BMP, ICO and SVG, with file selection through `<picture>`, `srcset` and `sizes`. Pixels are decoded only near the window and only at the size needed.
-- **Interaction:** `:hover`, `:focus` and `:active`, text selection, the clipboard, scrollable areas, `position: sticky`.
+- **Interaction:** `:hover`, `:focus` and `:active`, text selection, the clipboard, scrollable areas, `position: sticky`. On a touchpad the page speeds up with the fingers and keeps rolling after they lift.
 - **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.5% of the test262 tests we run. It runs lodash, prettier and the TypeScript compiler, among others.
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
-- **Window:** tabs, history, an address bar with search, find in page, zoom. The interface is an HTML page drawn by the same engine.
+- **Window:** tabs, an address bar with search and suggestions, bookmarks (Ctrl+D, Ctrl+Shift+O), history (Ctrl+H), downloads straight to disk (Ctrl+J), find in page, zoom. There is no separate title bar: the browser's own bar moves the window, a double click maximizes it and a right click opens the window menu. The interface is an HTML page drawn by the same engine.
+- **Your data** stays in `~/.local/share/rustafari`, unencrypted but readable only by you. The environment variables `RUSTAFARI_DATA` and `RUSTAFARI_DOWNLOADS` change the folders.
+- **Crashes:** a bug in the engine closes only the page that caused it. Running out of stack is the exception and still ends the whole program.
 
 ## What is still missing
 
@@ -154,7 +156,8 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - `font-palette` and colour fonts in the COLR 1 format (the older COLR 0 works)
 - `exportparts`
 - sites that check the browser with a script before letting it in, such as nytimes.com
-- uploading files in forms, a calendar in date fields, dragging sliders and picking colours with the mouse
+- resuming downloads, dropping files onto a page, private windows, and `localStorage` that survives closing the program
+- a shadow and rounded corners around the window, because the browser draws its own frame
 - AVIF images
 
 ## Compared with Chromium

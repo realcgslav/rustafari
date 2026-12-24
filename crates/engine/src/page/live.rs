@@ -10,7 +10,7 @@ use crate::{
     loader::{Job, Loader},
 };
 use rf_css::{Pseudo, State, Style, cascade::blockify, selector::Reach, style::Display};
-use rf_dom::{Document, NodeId, Ns};
+use rf_dom::{Control, Document, NodeId, Ns};
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
 use rf_render::{Picture, Surface, css_transform};
@@ -1108,6 +1108,10 @@ impl Host for Stage {
     }
     fn set_value(&mut self, n: NodeId, v: &str) {
         let p = &mut self.0;
+        if p.doc.control(n) == Some(Control::File) {
+            // Skrypt może wybór tylko cofnąć.
+            return p.set_field(n, |d| d.set_files(n, vec![]));
+        }
         if *p.doc.value(n) == *v {
             return;
         }
@@ -1173,6 +1177,10 @@ impl Host for Stage {
 
     fn follow(&mut self, link: NodeId) -> Option<Url> {
         let url = self.0.link(link)?;
+        if let Some(act) = self.0.save(link, &url, None) {
+            self.push(act);
+            return None;
+        }
         let target = self.0.doc.attr(link, "target").map(str::to_owned);
         let apart = self.live().apart;
         let bare = |u: &Url| Url { fragment: None, ..u.clone() };
@@ -1182,6 +1190,11 @@ impl Host for Stage {
         }
         self.leave(url.into(), target.as_deref(), apart, false);
         None
+    }
+    fn save(&mut self, link: NodeId, kind: String, data: Vec<u8>) {
+        if let Some(act) = self.0.link(link).and_then(|u| self.0.save(link, &u, Some((kind, data)))) {
+            self.push(act);
+        }
     }
     fn reset(&mut self, form: NodeId) {
         self.0.reset(form);
@@ -1196,7 +1209,7 @@ impl Host for Stage {
             return l.refused.push(f.id);
         }
         let loader = l.loader.clone();
-        let request = Request { method: f.method, headers: f.headers, body: f.body, cors: f.cors, within: p.within(), ..Request::part(f.url, &p.sender()) };
+        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, within: p.within(), ..Request::part(f.url, &p.sender()) };
         p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent });
     }
     fn abort(&mut self, id: u64) {
@@ -1231,6 +1244,13 @@ impl Host for Stage {
                 }
                 let (target, apart) = (target.map(str::to_owned), self.live().apart);
                 return self.leave(request, target.as_deref(), apart, false);
+            }
+            Travel::Pick(n) => {
+                // Okienko też wymaga działania użytkownika, żeby strona nie wyskakiwała z nim sama.
+                if self.live().gesture.is_none_or(|t| t.elapsed() > GESTURE) || !self.0.doc.has_picker(n) && self.0.doc.control(n) != Some(Control::Select) {
+                    return;
+                }
+                Act::Pick(n)
             }
             Travel::Open(url) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
@@ -1276,6 +1296,9 @@ impl Stage {
     /// Przejście, o które poprosił skrypt.
     fn leave(&mut self, request: Request, target: Option<&str>, tab: bool, replace: bool) {
         let act = self.0.leave_for(request, target, tab, replace);
+        self.push(act);
+    }
+    fn push(&mut self, act: Act) {
         if act != Act::Done {
             self.live_mut().acts.push(act);
         }

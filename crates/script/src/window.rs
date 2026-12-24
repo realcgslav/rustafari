@@ -413,6 +413,41 @@ fn random(vm: &mut Vm, a: Args) -> R {
     rf_net::random(&mut b);
     Ok(vm.uint8_array(b).into())
 }
+/// `$.files(pole)`: numer, nazwa, typ, rozmiar i czas zmiany każdego wybranego pliku, jeden za drugim.
+fn files(vm: &mut Vm, a: Args) -> R {
+    let w = world(vm);
+    let list = as_node(vm, a.at(vm, 0)).map(|n| w.doc(|d| d.files(n).to_vec())).unwrap_or_default();
+    let mut out = Vec::new();
+    for f in list {
+        out.extend([Value::num(f.id as f64), vm.string(f.name.as_str()), vm.string(f.kind), Value::num(f.size as f64), Value::num(f.modified as f64)]);
+        w.files.borrow_mut().insert(f.id, f);
+    }
+    Ok(vm.array(out).into())
+}
+/// `$.slice(numer pliku, od, do)`: bajty albo `null`, gdy pliku nie da się już przeczytać albo zmienił się od wyboru.
+fn slice(vm: &mut Vm, a: Args) -> R {
+    let mut n = [0.0; 3];
+    for (i, n) in n.iter_mut().enumerate() {
+        let v = a.at(vm, i);
+        *n = vm.to_number(v)?;
+    }
+    let file = world(vm).files.borrow().get(&(n[0] as u64)).cloned();
+    let read = |f: rf_dom::Picked| -> std::io::Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(&f.path)?;
+        if file.metadata()?.len() != f.size {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        file.seek(SeekFrom::Start(n[1] as u64))?;
+        let mut out = vec![0; (n[2] - n[1]).clamp(0.0, f.size as f64) as usize];
+        file.read_exact(&mut out)?;
+        Ok(out)
+    };
+    Ok(match file.map(read) {
+        Some(Ok(b)) => vm.uint8_array(b).into(),
+        _ => Value::NULL,
+    })
+}
 /// `$.encode(napis)`: bajty UTF-8.
 fn encode(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
@@ -534,7 +569,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),

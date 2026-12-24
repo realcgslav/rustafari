@@ -33,7 +33,7 @@ pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Frame, Host, Metrics, Note, Reply, Shared, Travel, find_frame};
 pub use rf_dom::NodeId;
 pub use scripts::preload;
-pub use storage::forget_tab;
+pub use storage::{forget_sites, forget_tab};
 
 use rf_js::{Args, Handle, Throw, Value, Vm};
 use std::{

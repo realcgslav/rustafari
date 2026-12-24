@@ -424,13 +424,6 @@ pub(crate) fn subtree(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, st
     if let [id] = out[..] { Some(id) } else { None }
 }
 
-/// Zapis daty lub godziny, w jakim wpisuje się ją do pola: taki sam ma atrybut `value`.
-pub(crate) fn date_pattern(d: &Document, n: NodeId) -> Option<&'static str> {
-    const PATTERNS: [(&str, &str); 5] = [("date", "rrrr-mm-dd"), ("month", "rrrr-mm"), ("week", "rrrr-Wtt"), ("time", "gg:mm"), ("datetime-local", "rrrr-mm-ddTgg:mm")];
-    let kind = d.attr(n, "type")?.trim();
-    PATTERNS.iter().find(|p| p.0.eq_ignore_ascii_case(kind)).map(|p| p.1)
-}
-
 /// Kolor z pola `<input type=color>`: zawsze sześć cyfr.
 fn hex(s: &str) -> Option<Color> {
     let v = u32::from_str_radix(s.strip_prefix('#').filter(|s| s.len() == 6)?, 16).ok()?;
@@ -482,7 +475,7 @@ impl Builder<'_> {
         if self.doc.control(n) == Some(Control::File)
             && let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FileButton, style, self.state).filter(|s| s.display != Display::None)
         {
-            let label = self.text(None, &s, "Wybierz plik");
+            let label = self.text(None, &s, if self.doc.attr(n, "multiple").is_some() { "Choose files" } else { "Wybierz plik" });
             self.container(None, s, vec![label], &mut out);
         }
         if let Some(v) = self.control_text(n) {
@@ -536,7 +529,11 @@ impl Builder<'_> {
             Control::Submit => or("Wyślij"),
             Control::Reset => or("Resetuj"),
             Control::Button => or(""),
-            Control::File => "Nie wybrano pliku".into(),
+            Control::File => match d.files(n) {
+                [] => "Nie wybrano pliku".into(),
+                [one] => one.name.clone(),
+                many => format!("{} files", many.len()),
+            },
             Control::Select if d.is_listbox(n) => return None,
             Control::Select => d.selected(n).map(|o| d.label(o)).unwrap_or_default(),
             Control::Check | Control::Radio | Control::Range | Control::Color | Control::Image | Control::Hidden => return Some((String::new(), false)),
@@ -545,7 +542,7 @@ impl Builder<'_> {
         };
         let hint = d.is_editable(n) && text.is_empty();
         if hint {
-            text = d.attr(n, "placeholder").or_else(|| date_pattern(d, n)).unwrap_or_default().to_owned();
+            text = d.attr(n, "placeholder").or_else(|| d.date_pattern(n)).unwrap_or_default().to_owned();
         }
         // Znak zerowej szerokości daje pustemu polu i pustemu ostatniemu wierszowi linię bazową i miejsce na kursor.
         if text.is_empty() || text.ends_with('\n') {
@@ -830,7 +827,7 @@ impl Builder<'_> {
             };
         };
         match kind {
-            Control::Text if date_pattern(d, n).is_some() => Widget::Field { size: 0.0 },
+            Control::Text if d.date_pattern(n).is_some() => Widget::Field { size: 0.0 },
             Control::Text | Control::Password => Widget::Field { size: count("size", 20.0) },
             Control::TextArea => Widget::Area { cols: count("cols", 20.0), rows: count("rows", 2.0) },
             Control::File => Widget::File,
@@ -838,9 +835,7 @@ impl Builder<'_> {
             Control::Select if d.is_listbox(n) => Widget::List { rows: count("size", 4.0) },
             Control::Select => Widget::Select,
             Control::Range => {
-                let range = (num("min").unwrap_or(0.0), num("max").unwrap_or(100.0));
-                let value = d.value(n).trim().parse().unwrap_or((range.0 + range.1) / 2.0);
-                Widget::Range { at: part(value, range), off: d.is_disabled(n) }
+                Widget::Range { at: d.range(n).part() as f32, off: d.is_disabled(n) }
             }
             Control::Color => Widget::Color(hex(d.value(n).trim()).unwrap_or(Color::BLACK)),
             Control::Submit | Control::Reset | Control::Button => Widget::Button,

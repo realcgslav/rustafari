@@ -11,7 +11,7 @@ use super::{
     live::{Live, SLICE, Stage, console},
 };
 use crate::{
-    input::{Act, Item, Key, Mods},
+    input::{Act, Key, Mods},
     loader::{Done, Event, Job, Loader},
 };
 use rf_css::style::Cursor;
@@ -51,9 +51,10 @@ pub(super) struct Rules {
     pub forms: bool,
     popups: bool,
     top: bool,
+    pub downloads: bool,
 }
 
-const FREE: Rules = Rules { scripts: true, origin: true, forms: true, popups: true, top: true };
+const FREE: Rules = Rules { scripts: true, origin: true, forms: true, popups: true, top: true, downloads: true };
 
 impl Rules {
     /// Uprawnienia ramki w stronie o uprawnieniach `self`.
@@ -66,6 +67,7 @@ impl Rules {
             forms: self.forms && has("allow-forms"),
             popups: self.popups && has("allow-popups"),
             top: self.top && (has("allow-top-navigation") || has("allow-top-navigation-by-user-activation")),
+            downloads: self.downloads && has("allow-downloads"),
         }
     }
 }
@@ -137,6 +139,9 @@ pub(super) struct Nook {
     nest: Weak<Nest>,
     /// Ramka strony nadrzędnej i element w niej.
     up: Option<(Weak<Nook>, NodeId)>,
+    /// Strony, w których leży ramka, od najwyższej. Zależą od nich ciasteczka. Zapisane od razu, bo strony nadrzędnej
+    /// często nie można odczytać, gdy właśnie działa.
+    within: Arc<[Url]>,
     page: RefCell<Rc<RefCell<Stage>>>,
     kids: RefCell<Vec<(NodeId, Rc<Nook>)>>,
     name: RefCell<String>,
@@ -288,12 +293,13 @@ impl Frame for Nook {
 }
 
 impl Nook {
-    fn new(nest: &Weak<Nest>, up: Option<(Weak<Nook>, NodeId)>, shows: u64, page: Rc<RefCell<Stage>>, rules: Rules, heir: Heir) -> Rc<Nook> {
+    fn new(nest: &Weak<Nest>, up: Option<(Weak<Nook>, NodeId)>, within: Arc<[Url]>, shows: u64, page: Rc<RefCell<Stage>>, rules: Rules, heir: Heir) -> Rc<Nook> {
         Rc::new_cyclic(|me| Nook {
             id: number(),
             me: me.clone(),
             nest: nest.clone(),
             up,
+            within,
             page: RefCell::new(page),
             kids: RefCell::default(),
             name: RefCell::default(),
@@ -319,6 +325,11 @@ impl Nook {
     /// Komórka strony, w której leży ramka.
     pub(super) fn outside(&self) -> Option<Rc<RefCell<Stage>>> {
         Some(self.above()?.page.borrow().clone())
+    }
+
+    /// Czy klawiatura należy do tej ramki albo do ramki w niej.
+    fn focused(&self) -> bool {
+        self.above().zip(self.up.as_ref()).is_none_or(|(up, (_, n))| up.focused() && up.peek(|p| p.state.focus == Some(*n)))
     }
 
     fn above(&self) -> Option<Rc<Nook>> {
@@ -468,13 +479,8 @@ impl Nook {
         let wait = self.wait.borrow();
         let Some(Wait { source: Source::Net(r), heir, .. }) = &*wait else { return };
         self.turn.set(number());
-        let within = self.above().map(|n| n.line()).unwrap_or_default();
-        nest.loader.push(self.turn.get(), &heir.from, &within, Job::Document(Request { from: Some(sender(&heir.origin, &heir.site)), within: within.clone(), ..(**r).clone() }));
-    }
-
-    /// Strony od najwyższej do tej włącznie, od których zależą ciasteczka jej ramek.
-    fn line(&self) -> Arc<[Url]> {
-        self.page.borrow().try_borrow().map(|p| p.0.line()).unwrap_or_default()
+        let within = &self.within;
+        nest.loader.push(self.turn.get(), &heir.from, within, Job::Document(Request { from: Some(sender(&heir.origin, &heir.site)), within: within.clone(), ..(**r).clone() }, self.rules.get().downloads));
     }
 
     /// Przyszedł dokument, na który ramka czekała.
@@ -543,8 +549,7 @@ impl Nook {
         };
         let up = self.above();
         let fonts = up.as_ref().and_then(|n| n.peek(|p| p.fonts.as_ref().map(|f| Rc::new(f.for_page()))));
-        let within = up.map(|n| n.line()).unwrap_or_default();
-        let frames = Frames { me: self.me.clone(), cell: Weak::new(), root: None, origin, site: local.then(|| heir.site.clone()), base: local.then(|| heir.base.clone()), rules, within, grab: None, over: None };
+        let frames = Frames { me: self.me.clone(), cell: Weak::new(), root: None, origin, site: local.then(|| heir.site.clone()), base: local.then(|| heir.base.clone()), rules, within: self.within.clone(), grab: None, over: None };
         let scripted = read.trusted && rules.scripts && rf_script::preload(&read.html);
         let mut page = Page::new(read.url, if scripted { Document::default() } else { rf_html::page(&read.html, read.xml) }, number());
         (page.fonts, page.frames) = (fonts, Some(Box::new(frames)));
@@ -622,6 +627,8 @@ impl Nook {
                     Act::Reload => self.reload(p),
                     Act::State { replace: true, .. } => {}
                     Act::State { .. } => nest.record(Past::Inside(self.me.clone()), &nest.home()),
+                    // Okienko dostaje strona z fokusem, więc inna nie może go otworzyć.
+                    Act::Pick(_) if !self.focused() => {}
                     act => nest.acts.borrow_mut().push(act),
                 }
             }
@@ -771,7 +778,7 @@ impl Page {
         }
         let nest = Rc::new(Nest { loader: loader.clone(), agent: OnceCell::new(), nooks: RefCell::default(), acts: RefCell::default(), past: RefCell::default(), next: Cell::new(0), tab: Cell::new((0, 1)), rested: Cell::new(false) });
         let cell = Rc::new(RefCell::new(Stage(Page::empty())));
-        let nook = Nook::new(&Rc::downgrade(&nest), None, self.id, cell.clone(), FREE, self.heir());
+        let nook = Nook::new(&Rc::downgrade(&nest), None, Arc::default(), self.id, cell.clone(), FREE, self.heir());
         nook.size.set(self.size);
         nook.zone.set(Zone::Seen);
         let origin = (!self.url.is_http()).then(opaque);
@@ -818,6 +825,7 @@ impl Page {
         sender(&self.origin(), &self.site())
     }
 
+    /// Strony od najwyższej do tej włącznie, od których zależą ciasteczka jej ramek.
     fn line(&self) -> Arc<[Url]> {
         self.within().iter().cloned().chain([self.sender()]).collect()
     }
@@ -979,11 +987,12 @@ impl Page {
             return false;
         }
         let rules = self.rules().within(get("sandbox").filter(|_| self.doc.is_html(n, "iframe")));
+        let within = self.line();
         let mut page = Page::new(about("blank"), rf_html::parse(""), number());
         let origin = if rules.origin { heir.origin.clone() } else { opaque() };
         page.fonts = self.fonts.as_ref().map(|f| Rc::new(f.for_page()));
-        page.frames = Some(Box::new(Frames { me: Weak::new(), cell: Weak::new(), root: None, origin: Some(origin), site: Some(heir.site.clone()), base: Some(heir.base.clone()), rules, within: self.line(), grab: None, over: None }));
-        let k = Nook::new(&Rc::downgrade(nest), Some((Rc::downgrade(nook), n)), page.id, Rc::default(), rules, heir.clone());
+        page.frames = Some(Box::new(Frames { me: Weak::new(), cell: Weak::new(), root: None, origin: Some(origin), site: Some(heir.site.clone()), base: Some(heir.base.clone()), rules, within: within.clone(), grab: None, over: None }));
+        let k = Nook::new(&Rc::downgrade(nest), Some((Rc::downgrade(nook), n)), within, page.id, Rc::default(), rules, heir.clone());
         page.frames.as_mut().unwrap().me = Rc::downgrade(&k);
         k.replace_page(page);
         k.rename(get("name").unwrap_or_default());
@@ -1324,12 +1333,16 @@ impl Page {
         self.over_peek(Page::cursor)
     }
 
-    /// Pozycje listy `<select>` ze strony z fokusem i miejsce pola w oknie karty.
-    pub fn popup(&self, select: NodeId) -> (Vec<Item>, Option<Rect>) {
-        let Some((k, n)) = self.focus_kid().zip(self.state.focus) else { return (self.list(select), self.window_rect(select)) };
-        let (list, r) = k.peek(|p| p.popup(select));
-        let r = r.zip(self.corner(n)).map(|(r, (x, y))| Rect { x0: r.x0 + x, x1: r.x1 + x, y0: r.y0 + y, y1: r.y1 + y });
-        (list, r)
+    /// Numer strony, do której trafia klawiatura: tej albo ramki w niej.
+    pub fn keyboard(&self) -> u64 {
+        self.focus_peek(Page::keyboard).unwrap_or(self.id)
+    }
+
+    /// Miejsce elementu ze strony z fokusem w oknie karty.
+    pub fn place_of(&self, n: NodeId) -> Option<Rect> {
+        let Some((k, frame)) = self.focus_kid().zip(self.state.focus) else { return self.window_rect(n) };
+        let (r, (x, y)) = k.peek(|p| p.place_of(n)).zip(self.corner(frame))?;
+        Some(Rect { x0: r.x0 + x, x1: r.x1 + x, y0: r.y0 + y, y1: r.y1 + y })
     }
 
     /// Wybór z listy, którą otworzyła strona z fokusem.
@@ -1342,7 +1355,7 @@ impl Page {
 
     /// Prostokąt elementu z fokusem w oknie karty.
     pub fn focus_rect(&self) -> Option<Rect> {
-        self.popup(self.focus_peek(|p| p.innermost()).flatten().or(self.state.focus)?).1
+        self.place_of(self.innermost()?)
     }
 
     fn innermost(&self) -> Option<NodeId> {
@@ -1350,6 +1363,20 @@ impl Page {
     }
 
     // --- Nawigacja ---
+
+    /// Pobranie pliku, o które prosi odnośnik z atrybutem `download`. `None` oznacza zwykłe przejście pod adres:
+    /// obcy serwer sam decyduje, czy jego odpowiedź to plik.
+    pub(crate) fn save(&self, link: NodeId, url: &Url, data: Option<(String, Vec<u8>)>) -> Option<Act> {
+        let name = self.doc.attr(link, "download");
+        if data.is_none() && (name.is_none() || !(url.scheme == "data" || url.is_http() && url.origin() == *self.origin())) {
+            return None;
+        }
+        if !self.rules().downloads {
+            return Some(Act::Done);
+        }
+        let request = Request { from: Some(self.sender()), within: self.within(), ..url.clone().into() };
+        Some(Act::Save { request, name: name.unwrap_or_default().to_owned(), data })
+    }
 
     /// Przejście, które zaczęła ta strona: odnośnik, formularz albo skrypt. Zwraca to, czym ma się zająć karta.
     pub(crate) fn leave_for(&mut self, request: Request, target: Option<&str>, tab: bool, replace: bool) -> Act {

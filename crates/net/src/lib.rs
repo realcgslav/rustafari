@@ -1,17 +1,21 @@
 //! Sieć: adresy URL i klient HTTP/1.1 i HTTP/2 z TLS, ciasteczkami i pamięcią podręczną.
 
+mod body;
 mod budget;
 mod cache;
 mod cancel;
 mod cookies;
-mod date;
+pub mod date;
 mod h2;
 mod hpack;
 mod http;
+pub mod record;
 mod site;
 mod url;
 
+pub use body::{Body, Part};
 pub use cancel::Cancel;
+pub use cookies::Changes;
 pub use http::{Client, Request, Response, agent, percent_decode};
 pub use site::site;
 pub use url::Url;

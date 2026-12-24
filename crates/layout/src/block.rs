@@ -5,7 +5,7 @@ use crate::{
     contour::{Contour, OutlineOf},
     flex::{Stand, distribute},
     inline::{Frag, Line, Pieces, spec},
-    tree::{Edges, Id, Kind, Tree, Widget, date_pattern},
+    tree::{Edges, Id, Kind, Tree, Widget},
     turn::{Recast, Space, Turn},
 };
 use rf_css::{
@@ -555,7 +555,7 @@ impl Layout<'_> {
             // Pole mieści podaną liczbę średnich znaków i jeden największy zamiast ostatniego.
             // W polu daty mieści się jej zapis i miejsce, na którym Chrome ma ikonę kalendarza.
             Widget::Field { size: 0.0 } => {
-                let pattern = b.node.and_then(|n| date_pattern(self.doc, n)).unwrap_or_default();
+                let pattern = b.node.and_then(|n| self.doc.date_pattern(n)).unwrap_or_default();
                 let width = |s: &str| self.fonts.width(s, &spec);
                 let digits: String = pattern.chars().map(|c| if c.is_alphabetic() { '0' } else { c }).collect();
                 (width(pattern).max(width(&digits)) + b.style.font_size + 25.0, 0.0)

@@ -1082,7 +1082,46 @@ Szczyt pamięci bez istotnej zmiany (GitHub 76,7 → 77,1 MB).
 
 **Sprawdzian:** każdy pełny układ policzony z pamięcią i bez niej, 26 375 porównań na testach CSS, żywych stronach i Speedometerze, bez ani jednej różnicy. Test `glebokie_zagniezdzenie` układa 40 poziomów i bez pamięci by się nie skończył.
 
-## 82. Układ CSS: jeden model, a nie osobna ścieżka na właściwość
+## 82. User data on disk without a slower start
+
+Cookies, history and bookmarks are plain text files, read only when something first needs them: cookies by the first network request, history by the first keystroke in the address bar. Other browsers put this in SQLite. We don't need a database here: history is appended line by line, and everything else is replaced through a temporary file and a rename.
+
+An empty window without a screen, `--release`, median of 9 runs (memory), best of 15 (instructions):
+
+| | main | with user data | with 10,000 pages and 3,000 cookies |
+|---|---:|---:|---:|
+| instructions until the first frame | 34 M | 34 M | 34 M |
+| private memory | 6,236 KB | 6,240 KB | 6,240 KB |
+| all memory (PSS) | 14,935 KB | 15,486 KB | 15,610 KB |
+| program size | 24.28 MB | 24.89 MB | |
+
+**The cost:** about 0.55 MB more memory in an empty window (+3.7%) and 0.61 MB more on disk (+2.5%). All of the memory is program code mapped from the file.
+
+Downloads go straight to disk. A 40 MB file raised memory from 16.6 to 18.3 MB, not by 40.
+
+**Found on the way:** cross-site frames were getting cookies. The check asked for the pages above the frame, but the parent was busy at that moment and the list came back empty, which meant "no third party". A frame now remembers its ancestors from the moment it is created. The new test failed before the fix.
+
+**First versions that were wrong:**
+
+- one invalid byte in the cookie file dropped every cookie from memory. Now only the damaged line is lost;
+- deleting history waited up to 5 seconds for the next save, so a crash could bring it back. It now starts at once;
+- typing a full path in the file picker and pressing Enter sent the file straight away. A page could open the picker while someone was typing and get a file they never meant to give. Enter now only points at the file, and choosing it takes a second one.
+
+## 83. Crashes, touchpad scrolling and a window without a title bar
+
+The user reported three things about a real window: it crashes, scrolling is slow, and the title bar is in the way.
+
+**Two crashes, both ours.** An error with no name and no message made two functions describe it by asking each other, until the stack ran out. The other one was worse: the layout memory from entry 81 broke the live GitHub home page every time. The saved copy of that page, on which we had measured everything, never showed it. When a replaced fragment sits at the end of the box table and the new one is smaller, the parent pointed for a moment at a box that no longer existed, and with a subgrid on the page layout looked for parents at exactly that moment. The full WPT run hadn't caught either crash.
+
+What we change: live pages are part of the check before a build goes out, not only saved ones. A panic now closes only the page that caused it. Running out of stack can't be caught, so it still ends the program.
+
+**Touchpad.** We moved the page by exactly as much as the system reported. GTK multiplies that by 2.5 and Firefox by about 4. Ours goes from 2 for slow, precise movement to 4 for fast. Rolling after the fingers lift needed no second mechanism: it follows the same curve as our smooth wheel scrolling (the remaining distance shrinks exponentially), only 8 times slower. Speed comes from the last 80 ms, and reports that a slow frame delivered all at once count as spaced out, or the page would shoot off.
+
+**Window.** The tabs and the address bar are the title bar. The address field drags the window as well: a press that moves carries the window, one that doesn't starts typing. winit's default frame and the libraries it brought are gone (88 lines of `Cargo.lock`). The price is a window without a shadow or rounded corners; a one-pixel line separates it from what is underneath.
+
+We tested the real window on a hidden desktop (`mutter --headless`) with simulated input: rolling took 77 and 124 frames in two runs and then no frames at all, and moving, resizing, maximizing and closing from the corner of the screen all worked.
+
+## 84. Układ CSS: jeden model, a nie osobna ścieżka na właściwość
 
 Zadanie: testy css/ z WPT, które przechodzą Chrome i Firefox, a my nie. Punkt wyjścia: `main` z punktu 78.
 
@@ -1129,6 +1168,7 @@ Co się nie sprawdziło:
 | onet.pl | 1336 → 1401 M (+5%) | 66.4 → 67.6 MB |
 
 The program file grew from 24.3 to 25.3 MB. So this is a real price: up to 7% more work and 0.5–2.1 MB per page.
+
 
 ## Do zbadania
 

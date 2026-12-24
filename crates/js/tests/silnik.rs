@@ -27,6 +27,18 @@ fn check(list: &[(&str, &str)]) {
     }
 }
 
+/// A page that rejects a promise with a blank error used to take the whole browser down.
+#[test]
+fn errors_without_name_and_message() {
+    check(&[
+        ("const e = new Error; e.name = ''; throw e", "Error"),
+        ("const e = new Error; Object.setPrototypeOf(e, null); throw e", "Error"),
+        ("const e = new Error; e.name = e; e.message = e; throw e", "Error"),
+        ("const e = new Error; e.name = ''; try { null.x = e; Symbol() + e } catch (x) { x.name }", "TypeError"),
+        ("const e = new Error; e.name = ''; try { e() } catch (x) { x.name }", "TypeError"),
+    ]);
+}
+
 #[test]
 fn skladnia() {
     check(&[

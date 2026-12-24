@@ -483,7 +483,7 @@ impl Page {
                     self.note(rf_script::Note::Fonts);
                 }
             }
-            Done::Document(_) | Done::Decoded(_) | Done::FontsLate | Done::Fetch { .. } => return false,
+            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Fetch { .. } => return false,
         }
         true
     }

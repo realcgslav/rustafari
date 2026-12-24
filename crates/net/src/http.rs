@@ -2,10 +2,11 @@
 
 use crate::{
     Url,
+    body::Body,
     budget::{Budget, Share, full},
     cache::{Cache, Headers, Hit, Raw},
     cancel::Cancel,
-    cookies::{Access, Jar},
+    cookies::{Access, Changes, Jar},
     date,
     h2::{Again, Connection},
     site::site,
@@ -14,7 +15,8 @@ use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
-    sync::{Arc, Condvar, Mutex, OnceLock, Weak},
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak},
     time::Duration,
 };
 
@@ -42,7 +44,7 @@ pub struct Request {
     pub method: String,
     /// Dodatkowe nagłówki. Zastępują domyślne o tej samej nazwie.
     pub headers: Headers,
-    pub body: Vec<u8>,
+    pub body: Body,
     /// Strona, z której pochodzi żądanie. Brak oznacza człowieka i pasek adresu.
     pub from: Option<Url>,
     /// Czy odpowiedź zastąpi stronę w oknie, czy jest tylko jej częścią (obraz, styl).
@@ -59,7 +61,7 @@ pub struct Request {
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: vec![], from: None, navigation: true, cors: false, reload: false, late: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, reload: false, late: false, within: Arc::default() }
     }
 }
 
@@ -70,8 +72,8 @@ impl Request {
     }
 
     /// Formularz albo inna treść wysyłana na serwer.
-    pub fn post(url: Url, kind: &str, body: Vec<u8>) -> Self {
-        Request { method: "POST".into(), headers: vec![("Content-Type".into(), kind.into())], body, ..url.into() }
+    pub fn post(url: Url, kind: &str, body: impl Into<Body>) -> Self {
+        Request { method: "POST".into(), headers: vec![("Content-Type".into(), kind.into())], body: body.into(), ..url.into() }
     }
 
     pub(crate) fn reads(&self) -> bool {
@@ -127,6 +129,45 @@ impl Response {
     pub fn header(&self, name: &str) -> Option<&str> {
         find(&self.headers, name)
     }
+}
+
+/// Przyjmuje treść odpowiedzi zamiast pamięci, na przykład plik na dysku. Dostaje adres, status i nagłówki,
+/// a `None` oznacza zwykłą odpowiedź.
+pub type Choose<'a> = dyn FnMut(&Url, u16, &[(String, String)]) -> Option<Box<dyn Write>> + 'a;
+
+/// Jedna odpowiedź i miejsce, do którego trafi jej treść.
+pub(crate) struct Out<'a, 'b> {
+    url: Url,
+    choose: &'a mut Choose<'b>,
+    asked: bool,
+    sink: Option<Box<dyn Write>>,
+}
+
+impl Out<'_, '_> {
+    /// Czy treść ma iść od razu do celu. O przekierowania i potwierdzenia z pamięci podręcznej nie pyta.
+    pub fn takes(&mut self, status: u16, headers: &Headers) -> bool {
+        if !self.asked && status != 304 && !(moved(status) && find(headers, "location").is_some()) {
+            self.asked = true;
+            self.sink = (self.choose)(&self.url, status, headers);
+        }
+        self.sink.is_some()
+    }
+
+    /// Czy coś już mogło trafić do celu. Wtedy nie wolno zacząć od nowa.
+    pub fn used(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    /// Przepisuje rozpakowaną treść do celu, porcja po porcji.
+    pub fn copy(&mut self, headers: &Headers, body: impl Read) -> io::Result<()> {
+        let Some(sink) = &mut self.sink else { return Ok(()) };
+        io::copy(&mut decoded(headers, body)?, sink)?;
+        sink.flush()
+    }
+}
+
+fn moved(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
 pub(crate) fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -229,15 +270,38 @@ impl Client {
     }
 
     /// Wysyła żądanie i podąża za przekierowaniami. Po `Cancel::cancel` kończy się błędem i niczego nie ponawia.
-    pub fn send(&self, mut req: Request, cancel: &Cancel) -> io::Result<Response> {
+    pub fn send(&self, req: Request, cancel: &Cancel) -> io::Result<Response> {
+        self.save(req, cancel, &mut |_, _, _| None)
+    }
+
+    /// Jak `send`, ale `choose` może skierować treść gdzie indziej. Odpowiedź ma wtedy pustą, a długość nie ma limitu.
+    pub fn save(&self, mut req: Request, cancel: &Cancel, choose: &mut Choose) -> io::Result<Response> {
         if !req.valid() {
             return Err(bad("nieprawidłowe żądanie"));
         }
         for _ in 0..=MAX_REDIRECTS {
+            let mut out = Out { url: req.url.clone(), choose: &mut *choose, asked: false, sink: None };
             let r = match req.url.scheme.as_str() {
-                "http" | "https" => self.budget.run(!req.reads(), cancel, |share| self.fetch(&req, cancel, share))?,
-                "file" => Response { body: std::fs::read(percent_decode(&req.url.path).as_slice().to_str()?)?.into(), url: req.url.clone(), status: 200, headers: vec![] },
-                "data" => data(&req.url)?,
+                "http" | "https" => self.budget.run(!req.reads(), cancel, |share| self.fetch(&req, cancel, share, &mut out))?,
+                "file" => {
+                    let mut file = std::fs::File::open(percent_decode(&req.url.path).as_slice().to_str()?)?;
+                    let mut body = Vec::new();
+                    if !file.metadata()?.is_file() {
+                        return Err(bad("to nie jest plik"));
+                    } else if out.takes(200, &vec![]) {
+                        out.copy(&vec![], file)?;
+                    } else {
+                        file.read_to_end(&mut body)?;
+                    }
+                    Response { body: body.into(), url: req.url.clone(), status: 200, headers: vec![] }
+                }
+                "data" => {
+                    let r = data(&req.url)?;
+                    if out.takes(200, &r.headers) {
+                        out.copy(&vec![], &r.body[..])?;
+                    }
+                    r
+                }
                 _ => return Err(bad("nieobsługiwany rodzaj adresu")),
             };
             if req.cors && req.url.is_http() && req.crosses() {
@@ -246,7 +310,7 @@ impl Client {
                     return Err(bad("serwer nie zgadza się na użycie przez tę stronę"));
                 }
             }
-            let target = r.header("location").filter(|_| matches!(r.status, 301 | 302 | 303 | 307 | 308)).and_then(|l| req.url.join(l));
+            let target = r.header("location").filter(|_| moved(r.status)).and_then(|l| req.url.join(l));
             match target {
                 // Strona z sieci nie może przekierować do pliku na dysku.
                 Some(t) if t.is_http() => {
@@ -266,11 +330,36 @@ impl Client {
 
     /// Ciasteczka widoczne dla skryptów strony, czyli `document.cookie`.
     pub fn cookies(&self, url: &Url) -> String {
-        self.cookies.lock().unwrap().read(url, Access::Same, true, date::now()).unwrap_or_default()
+        self.jar().open().read(url, Access::Same, true, date::now()).unwrap_or_default()
     }
 
     pub fn set_cookie(&self, url: &Url, cookie: &str) {
-        self.cookies.lock().unwrap().store(url, cookie, true, date::now());
+        self.jar().open().store(url, cookie, true, date::now());
+    }
+
+    fn jar(&self) -> MutexGuard<'_, Jar> {
+        self.cookies.lock().unwrap()
+    }
+
+    /// Plik z ciasteczkami z poprzednich uruchomień. Czyta go dopiero pierwsze żądanie.
+    pub fn keep_cookies(&self, file: PathBuf) {
+        self.jar().keep(file);
+    }
+
+    /// Czy jest co zapisać.
+    pub fn cookies_changed(&self) -> bool {
+        self.jar().is_changed()
+    }
+
+    /// Zmiany w trwałych ciasteczkach od ostatniego pytania.
+    pub fn cookie_changes(&self) -> Option<Changes> {
+        self.jar().changes()
+    }
+
+    /// Usuwa wszystkie ciasteczka, a z pamięci podręcznej odpowiedzi, które mogły od nich zależeć.
+    pub fn wipe_cookies(&self) {
+        self.jar().wipe();
+        *self.cache.lock().unwrap() = Cache::default();
     }
 
     fn headers(&self, req: &Request) -> Headers {
@@ -297,7 +386,7 @@ impl Client {
             add("Origin", "null".into());
         }
         if let Some(access) = req.access()
-            && let Some(c) = self.cookies.lock().unwrap().read(&req.url, access, false, date::now())
+            && let Some(c) = self.jar().open().read(&req.url, access, false, date::now())
         {
             add("Cookie", c);
         }
@@ -305,7 +394,7 @@ impl Client {
     }
 
     /// Jedno żądanie HTTP bez przekierowań: ciasteczka, pamięć podręczna, sieć.
-    fn fetch(&self, req: &Request, cancel: &Cancel, share: &mut Share) -> io::Result<Response> {
+    fn fetch(&self, req: &Request, cancel: &Cancel, share: &mut Share, out: &mut Out) -> io::Result<Response> {
         let mut headers = self.headers(req);
         let now = date::now();
         // Pamięć podręczna jest osobna dla każdej strony. Wspólna zdradzałaby, co otwierano gdzie indziej.
@@ -314,18 +403,22 @@ impl Client {
         let own = |h: &(String, String)| h.0.eq_ignore_ascii_case("range") || h.0.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("if-"));
         let cached = req.method == "GET" && !req.headers.iter().any(own);
         if cached {
-            match self.cache.lock().unwrap().find(&key, &headers, req.reload, now) {
-                Some(Hit::Fresh(raw)) => return unpacked(&req.url, raw, share),
+            let hit = self.cache.lock().unwrap().find(&key, &headers, req.reload, now);
+            match hit {
+                Some(Hit::Fresh(raw)) => return finished(raw, share, out),
                 Some(Hit::Stale(ask)) => headers.extend(ask),
                 None => {}
             }
         }
-        let mut raw = self.request(req, &headers, cancel, share)?;
+        let mut raw = self.request(req, &headers, cancel, share, out)?;
         if req.access().is_some() {
-            let mut jar = self.cookies.lock().unwrap();
+            let mut jar = self.jar();
             for (_, v) in raw.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
                 jar.store(&req.url, v, false, now);
             }
+        }
+        if out.used() {
+            return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: raw.body });
         }
         if cached {
             let mut cache = self.cache.lock().unwrap();
@@ -338,11 +431,11 @@ impl Client {
             // Zmiana na serwerze unieważnia to, co zapisaliśmy.
             self.cache.lock().unwrap().remove(&key);
         }
-        unpacked(&req.url, raw, share)
+        finished(raw, share, out)
     }
 
     /// Wysyła żądanie i czeka na odpowiedź. Ponawia tylko to, co na pewno nie zmieni niczego dwa razy.
-    fn request(&self, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share) -> io::Result<Raw> {
+    fn request(&self, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share, out: &mut Out) -> io::Result<Raw> {
         let key = key(&req.url);
         let mut attempt = 0;
         while key.2 {
@@ -350,12 +443,13 @@ impl Client {
             cancel.check()?;
             share.restart();
             let (first, line, reused) = self.line(&key, req.reads())?;
-            let Some(c) = line else { return self.http1(&key, first, req, headers, cancel, share) };
-            let fail = match c.send(req, headers, cancel, share) {
+            let Some(c) = line else { return self.http1(&key, first, req, headers, cancel, share, out) };
+            let fail = match c.send(req, headers, cancel, share, out) {
                 Ok(r) => return Ok(r),
                 Err(f) => f,
             };
             match fail.again {
+                _ if out.used() => return Err(fail.into()),
                 Again::Safe if attempt < ATTEMPTS => {}
                 Again::IfReading if req.reads() && reused && attempt < ATTEMPTS => {}
                 Again::Http1 if req.reads() => {
@@ -366,7 +460,7 @@ impl Client {
                 _ => return Err(fail.into()),
             }
         }
-        self.http1(&key, None, req, headers, cancel, share)
+        self.http1(&key, None, req, headers, cancel, share, out)
     }
 
     #[cfg(test)]
@@ -423,7 +517,8 @@ impl Client {
     }
 
     /// Żądanie po HTTP/1.1. `first` to gotowe połączenie, jeśli właśnie powstało.
-    fn http1(&self, key: &Key, first: Option<Conn>, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share) -> io::Result<Raw> {
+    #[allow(clippy::too_many_arguments)]
+    fn http1(&self, key: &Key, first: Option<Conn>, req: &Request, headers: &Headers, cancel: &Cancel, share: &mut Share, out: &mut Out) -> io::Result<Raw> {
         let mut hosts = self.hosts.lock().unwrap();
         while first.is_none() && hosts.get(key).is_some_and(|h| h.busy >= PER_HOST) {
             cancel.check()?;
@@ -435,18 +530,18 @@ impl Client {
         // wysłać dwa razy, więc od razu dostaje nowe.
         let reused = if req.reads() && first.is_none() { host.idle.pop() } else { None };
         drop(hosts);
-        let mut run = |c: Conn| {
+        let mut run = |c: Conn, out: &mut Out| {
             let sock = c.sock.clone();
             let _watch = cancel.watch(move || drop(sock.shutdown(Shutdown::Both)))?;
             share.restart();
-            let done = exchange(c, req, headers, share);
+            let done = exchange(c, req, headers, share, out);
             // Zamknięte gniazdo może wyglądać jak zwykły koniec odpowiedzi.
             cancel.check().and(done)
         };
-        let done = match reused.map(&mut run) {
-            Some(Err(e)) if cancel.cancelled() || e.kind() == io::ErrorKind::OutOfMemory => Err(e),
+        let done = match reused.map(|c| run(c, out)) {
+            Some(Err(e)) if out.used() || cancel.cancelled() || e.kind() == io::ErrorKind::OutOfMemory => Err(e),
             Some(Ok(done)) => Ok(done),
-            _ => first.map_or_else(|| self.connect(key, &self.plain).and_then(|(sock, tls)| buffered(sock, tls)), Ok).and_then(&mut run),
+            _ => first.map_or_else(|| self.connect(key, &self.plain).and_then(|(sock, tls)| buffered(sock, tls)), Ok).and_then(|c| run(c, out)),
         };
         let mut hosts = self.hosts.lock().unwrap();
         let host = hosts.entry(key.clone()).or_default();
@@ -500,7 +595,7 @@ fn key(url: &Url) -> Key {
 }
 
 /// Jedno żądanie HTTP/1.1. Oddaje też połączenie, jeśli wolno go użyć ponownie.
-fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share) -> io::Result<(Raw, Option<Conn>)> {
+fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share, out: &mut Out) -> io::Result<(Raw, Option<Conn>)> {
     let c = &mut conn.io;
     let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n", req.method, req.url.path, req.url.authority());
     for (n, v) in headers {
@@ -511,7 +606,7 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share)
     }
     head += "\r\n";
     c.get_mut().write_all(head.as_bytes())?;
-    c.get_mut().write_all(&req.body)?;
+    io::copy(&mut req.body.read(), c.get_mut())?;
     c.get_mut().flush()?;
     let (status, headers, http10) = loop {
         let h = read_head(c)?;
@@ -521,61 +616,122 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share)
         }
     };
     let get = |n: &str| find(&headers, n);
-    let mut raw = Vec::new();
-    let mut keep = !http10 && !get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
-    if req.method == "HEAD" || matches!(status, 204 | 304) {
+    let length = get("content-length").and_then(|v| v.trim().parse::<u64>().ok());
+    let left = if req.method == "HEAD" || matches!(status, 204 | 304) {
+        Left::Length(0)
     } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
-        loop {
-            let line = read_line(c)?;
-            let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("zły rozmiar porcji"))?;
-            if size == 0 {
-                while !read_line(c)?.is_empty() {}
-                break;
-            }
-            if size.saturating_add(raw.len() as u64) > MAX_BODY {
-                return Err(bad("odpowiedź jest za duża"));
-            }
-            read_exactly(c, size, &mut raw, share)?;
-            read_line(c)?;
-        }
-    } else if let Some(n) = get("content-length").and_then(|v| v.trim().parse::<u64>().ok()) {
-        if n > MAX_BODY {
-            return Err(bad("odpowiedź jest za duża"));
-        }
-        read_exactly(c, n, &mut raw, share)?;
+        Left::Chunk(0)
     } else {
+        length.map_or(Left::Close(true), Left::Length)
+    };
+    let mut keep = !matches!(left, Left::Close(_)) && !http10 && !get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
+    let mut raw = Vec::new();
+    if out.takes(status, &headers) {
+        out.copy(&headers, Incoming { c, left })?;
+        // Dekoder mógł nie doczytać końca treści.
         keep = false;
-        match read_all(c.by_ref().take(MAX_BODY), &mut raw, None, share) {
-            // Wiele serwerów zrywa TLS bez pożegnania. Bez podanej długości to normalny koniec.
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
-            r => r?,
+    } else {
+        let whole = if let Left::Length(n) = left { Some(n) } else { None };
+        let large = || bad("odpowiedź jest za duża");
+        if whole.is_some_and(|n| n > MAX_BODY) {
+            return Err(large());
+        }
+        read_all(Incoming { c, left }.take(MAX_BODY + 1), &mut raw, whole.map(|n| n as usize), share)?;
+        if raw.len() as u64 > MAX_BODY {
+            return Err(large());
         }
     }
     Ok((Raw { status, headers, body: raw.into() }, keep.then_some(conn)))
 }
 
-/// Odpowiedź z rozpakowaną treścią.
-fn unpacked(url: &Url, raw: Raw, share: &mut Share) -> io::Result<Response> {
-    let encodings = find(&raw.headers, "content-encoding").unwrap_or_default().to_ascii_lowercase();
-    let mut body = raw.body;
-    // Kodowania są wymienione w kolejności nakładania.
-    for e in encodings.rsplit(',').map(str::trim) {
-        body = match e {
-            _ if body.is_empty() => body,
-            "gzip" | "x-gzip" => unpack(flate2::read::MultiGzDecoder::new(&body[..]), share)?.into(),
-            "deflate" => unpack(flate2::read::ZlibDecoder::new(&body[..]), share).or_else(|_| unpack(flate2::read::DeflateDecoder::new(&body[..]), share))?.into(),
-            "br" => unpack(brotli_decompressor::Decompressor::new(&body[..], 4096), share)?.into(),
-            _ => body,
-        };
-    }
-    Ok(Response { url: url.clone(), status: raw.status, headers: raw.headers, body })
+/// Ile treści jeszcze przyjdzie.
+enum Left {
+    Length(u64),
+    /// Reszta bieżącej porcji. Po zerze jest rozmiar następnej.
+    Chunk(u64),
+    /// Do zamknięcia połączenia. Mówi, czy nic jeszcze nie przyszło.
+    Close(bool),
 }
 
-fn unpack(r: impl Read, share: &mut Share) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    // Limit chroni przed małym plikiem, który rozpakowuje się do gigabajtów.
-    read_all(r.take(MAX_BODY * 2), &mut out, None, share)?;
-    Ok(out)
+/// Sama treść odpowiedzi HTTP/1.1, bez podziału na porcje.
+struct Incoming<'a, R> {
+    c: &'a mut R,
+    left: Left,
+}
+
+impl<R: BufRead> Read for Incoming<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Left::Chunk(0) = self.left {
+            let line = read_line(self.c)?;
+            let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("zły rozmiar porcji"))?;
+            self.left = Left::Chunk(size);
+            if size == 0 {
+                while !read_line(self.c)?.is_empty() {}
+                self.left = Left::Length(0);
+            }
+        }
+        match &mut self.left {
+            Left::Close(empty) => match self.c.read(buf) {
+                // Wiele serwerów zrywa TLS bez pożegnania. Bez podanej długości to normalny koniec.
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !*empty => Ok(0),
+                r => {
+                    *empty &= !matches!(r, Ok(1..));
+                    r
+                }
+            },
+            Left::Length(0) => Ok(0),
+            Left::Length(left) | Left::Chunk(left) => {
+                let most = buf.len().min((*left).min(1 << 20) as usize);
+                let n = self.c.read(&mut buf[..most])?;
+                if n == 0 && most > 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                *left -= n as u64;
+                if let Left::Chunk(0) = self.left {
+                    read_line(self.c)?;
+                }
+                Ok(n)
+            }
+        }
+    }
+}
+
+/// Odpowiedź z rozpakowaną treścią, która trafia do pamięci albo tam, gdzie każe `out`.
+fn finished(raw: Raw, share: &mut Share, out: &mut Out) -> io::Result<Response> {
+    let mut body = raw.body;
+    if out.takes(raw.status, &raw.headers) {
+        out.copy(&raw.headers, &body[..])?;
+        body = Arc::default();
+    } else if find(&raw.headers, "content-encoding").is_some() {
+        let mut plain = Vec::new();
+        // Limit chroni przed małym plikiem, który rozpakowuje się do gigabajtów.
+        read_all(decoded(&raw.headers, &body[..])?.take(MAX_BODY * 2), &mut plain, None, share)?;
+        body = plain.into();
+    }
+    Ok(Response { url: out.url.clone(), status: raw.status, headers: raw.headers, body })
+}
+
+/// Rozpakowuje treść w trakcie czytania.
+fn decoded<'a>(headers: &Headers, body: impl Read + 'a) -> io::Result<Box<dyn Read + 'a>> {
+    let encodings = find(headers, "content-encoding").unwrap_or_default().to_ascii_lowercase();
+    let mut body: Box<dyn Read> = Box::new(body);
+    // Kodowania są wymienione w kolejności nakładania.
+    for e in encodings.rsplit(',').map(str::trim).filter(|e| matches!(*e, "gzip" | "x-gzip" | "deflate" | "br")) {
+        let mut head = Vec::new();
+        body.by_ref().take(2).read_to_end(&mut head)?;
+        // Pod nazwą `deflate` serwery wysyłają dwa różne formaty.
+        let zlib = matches!(head[..], [a, b] if a & 15 == 8 && (a as u32 * 256 + b as u32).is_multiple_of(31));
+        let empty = head.is_empty();
+        let whole = io::Cursor::new(head).chain(body);
+        body = match e {
+            _ if empty => Box::new(whole),
+            "deflate" if zlib => Box::new(flate2::read::ZlibDecoder::new(whole)),
+            "deflate" => Box::new(flate2::read::DeflateDecoder::new(whole)),
+            "br" => Box::new(brotli_decompressor::Decompressor::new(whole, 4096)),
+            _ => Box::new(flate2::read::MultiGzDecoder::new(whole)),
+        };
+    }
+    Ok(body)
 }
 
 /// Czyta do końca, doliczając każdą porcję do wspólnego limitu. `whole` to zapowiedziany rozmiar.
@@ -589,12 +745,6 @@ fn read_all(mut r: impl Read, out: &mut Vec<u8>, whole: Option<usize>, share: &m
             return Ok(());
         }
     }
-}
-
-fn read_exactly(c: &mut impl BufRead, n: u64, out: &mut Vec<u8>, share: &mut Share) -> io::Result<()> {
-    let end = out.len() + n as usize;
-    read_all(c.take(n), out, Some(end), share)?;
-    if out.len() == end { Ok(()) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
 }
 
 fn read_line(c: &mut impl BufRead) -> io::Result<String> {
@@ -693,6 +843,7 @@ fn decode64(s: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Part;
     use std::net::TcpListener;
 
     #[test]
@@ -809,7 +960,7 @@ mod tests {
         assert_eq!((r.status, r.header("content-type"), &r.body[..]), (200, Some("text/css"), &b"b"[..]));
         assert_eq!(get("/b"), "c");
         // Wysłanie formularza unieważnia zapisaną stronę.
-        client.send(Request::post(url(port, "/a"), "text/plain", vec![]), &Cancel::default()).unwrap();
+        client.send(Request::post(url(port, "/a"), "text/plain", Body::default()), &Cancel::default()).unwrap();
         assert_eq!(get("/a"), "e");
         let seen = server.join().unwrap();
         assert!(seen[2].contains("If-None-Match: \"1\"\r\n") && seen[3].contains("If-None-Match: \"1\"\r\n") && seen[4].starts_with("POST"));
@@ -827,12 +978,50 @@ mod tests {
     }
 
     #[test]
+    fn saving_and_sending_a_file() {
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
+        let short = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nabc";
+        let (port, server) = serve(vec![answer("302 x", "Location: /b\r\n", "nie to"), chunked.into(), answer("200 OK", "Cache-Control: max-age=60\r\nConnection: close\r\n", "zapas"), answer("200 OK", "Connection: close\r\n", "ok"), short.into()]);
+        let client = Client::default();
+        let dir = std::env::temp_dir().join(format!("rf-net-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plik");
+        let save = |path: &str| {
+            let mut asked = 0;
+            let done = client.save(url(port, path).into(), &Cancel::default(), &mut |_, status, _| {
+                asked += 1;
+                assert_eq!(status, 200);
+                Some(Box::new(std::fs::File::create(&file).unwrap()))
+            });
+            assert_eq!(asked, 1);
+            done.map(|r| (r.body.len(), std::fs::read_to_string(&file).unwrap()))
+        };
+        assert_eq!(save("/a").unwrap(), (0, "abcde".into()));
+        client.get(&url(port, "/c")).unwrap();
+        assert_eq!(save("/c").unwrap(), (0, "zapas".into()), "z pamięci podręcznej");
+        let parts = vec![Part::Bytes((*b"<").into()), Part::File(file.clone(), 5), Part::Bytes((*b">").into())];
+        client.send(Request::post(url(port, "/d"), "text/plain", parts), &Cancel::default()).unwrap();
+        let cut = vec![Part::File(file.clone(), 6)];
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sent = client.send(Request::post(url(silent.local_addr().unwrap().port(), "/x"), "text/plain", cut), &Cancel::default());
+        assert_eq!(sent.err().unwrap().kind(), io::ErrorKind::UnexpectedEof, "plik krótszy niż przy wyborze");
+        assert_eq!(client.save(Url::parse(&format!("file://{}", file.display())).unwrap().into(), &Cancel::default(), &mut |_, _, _| None).unwrap().body[..], *b"zapas");
+        assert!(client.get(&Url::parse(&format!("file://{}", dir.display())).unwrap()).is_err(), "katalog to nie plik");
+        assert!(save("/e").is_err(), "ucięta odpowiedź");
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(server.join().unwrap()[3].ends_with("\r\n\r\n<zapas>"));
+    }
+
+    #[test]
     fn kompresja() {
         // „Zażółć gęślą jaźń ” powtórzone 20 razy, spakowane programem brotli.
         let br = b"\x1b\x1b\x02\xf8\x05\xbe\xf7\x96\xea\xd5\xac\xfd\x64\x33\x25\x19\x13\xb2\x29\x51\x33\xcd\xbd\xe0\x30\x54\xc8\x6e\x0a\xde\x3f\x34\x4f\x65\x2f\x76\xf5\x50\x09\x2e\x5d".to_vec();
         let raw = |e: &str, body: Vec<u8>| Raw { status: 200, headers: vec![("Content-Encoding".into(), e.into())], body: body.into() };
         let u = Url::parse("https://a.pl/").unwrap();
-        let unpacked = |u: &Url, raw: Raw| Arc::new(Budget::default()).run(true, &Cancel::default(), |s| super::unpacked(u, raw.clone(), s));
+        let unpacked = |u: &Url, raw: Raw| {
+            let mut out = Out { url: u.clone(), choose: &mut |_, _, _| None, asked: false, sink: None };
+            Arc::new(Budget::default()).run(true, &Cancel::default(), |s| finished(raw.clone(), s, &mut out))
+        };
         assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body[..], *"Zażółć gęślą jaźń ".repeat(20).as_bytes());
         assert!(unpacked(&u, raw("br", br[..10].to_vec())).is_err());
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());

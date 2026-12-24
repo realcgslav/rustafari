@@ -4,10 +4,14 @@ mod app;
 mod browser;
 mod clipboard;
 mod drive;
+mod pick;
+mod popup;
 mod shot;
+mod store;
 mod system;
 #[cfg(test)]
 mod tests;
+mod touchpad;
 mod ui;
 
 fn main() {

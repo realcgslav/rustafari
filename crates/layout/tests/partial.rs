@@ -204,3 +204,12 @@ fn zwykly_blok_a_przycinanie_i_marginesy() {
         hover(css, "<p>a</p><div id=o><div id=x><p>jeden <b>dwa</b> trzy</p></div><div>cztery<br>pięć</div></div><p>b");
     }
 }
+
+/// The replaced fragment lies at the end of the box table and the new one is smaller, so the old number no longer exists.
+/// A subgrid makes layout look for the parents of all boxes in the middle of the replacement.
+#[test]
+fn a_shrinking_fragment_at_the_end_of_the_table() {
+    let css = "main{display:grid} .s{display:grid;grid-template-columns:subgrid} #x{height:90px;width:200px;overflow:hidden} .f{display:flex} .k{display:none} #x:hover .k{display:flex}";
+    let many = "<i>b</i>".repeat(9);
+    assert!(hover(css, &format!("<main><p class=s>a</p></main><div id=x><div class=f><u>a</u></div><div class=k>{many}</div></div>")).1);
+}

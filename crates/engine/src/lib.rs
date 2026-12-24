@@ -1,5 +1,6 @@
 //! Strona od adresu do obrazu: ładowanie, układ i malowanie.
 
+mod download;
 mod edit;
 mod events;
 mod find;
@@ -10,12 +11,13 @@ mod loader;
 mod page;
 mod text;
 
-pub use form::urlencode;
-pub use input::{Act, Item, Key, Mods};
-pub use loader::{Event, Loader};
+pub use download::{Download, State};
+pub use form::{accepts, urlencode};
+pub use input::{Act, Ask, FLING, Item, Key, Mods};
+pub use loader::{Done, Event, Loader};
 pub use page::{Page, escape};
 pub use rf_css::style::Cursor;
 pub use rf_dom::NodeId;
 pub use rf_net::Request;
-pub use rf_script::forget_tab;
+pub use rf_script::{forget_sites, forget_tab};
 pub use rf_render::{Frame, Glyphs, Patch, Rect};

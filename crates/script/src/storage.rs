@@ -26,6 +26,11 @@ pub fn forget_tab(tab: u64) {
     PLACES.with_borrow_mut(|p| p.retain(|k, _| k.1 != tab || tab == 0));
 }
 
+/// Empties the storage of every site, in open pages too.
+pub fn forget_sites() {
+    PLACES.with_borrow(|p| p.values().for_each(|m| m.borrow_mut().clear()));
+}
+
 struct Data(Map);
 
 struct Storage;

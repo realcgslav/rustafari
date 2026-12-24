@@ -145,6 +145,8 @@ pub struct World {
     pub(crate) strikes: Cell<u32>,
     /// Żądania w drodze.
     pub(crate) waiting: RefCell<HashMap<u64, crate::net::Waiting>>,
+    /// Pliki, które skrypt już widział i może czytać, według numeru.
+    pub(crate) files: RefCell<HashMap<u64, rf_dom::Picked>>,
     /// Elementy w trakcie klikania i formularze w trakcie wysyłania, żeby się nie zapętliły.
     pub(crate) clicking: RefCell<HashSet<NodeId>>,
     /// Czy jest co obserwować i czy od ostatniego razu układ się zmienił.
@@ -215,6 +217,7 @@ impl World {
             next_id: Cell::new(0),
             strikes: Cell::new(0),
             waiting: RefCell::default(),
+            files: RefCell::default(),
             clicking: RefCell::default(),
             watching: Cell::new(false),
             look: Cell::new(false),
