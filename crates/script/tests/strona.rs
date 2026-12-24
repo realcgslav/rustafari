@@ -118,6 +118,9 @@ impl Host for Page {
     fn rects(&mut self, _: NodeId) -> Vec<[f32; 4]> {
         vec![[10.0, 20.0, 100.0, 50.0]]
     }
+    fn cuts(&mut self, _: NodeId) -> bool {
+        false
+    }
     fn node_at(&mut self, _: (f32, f32)) -> Option<NodeId> {
         None
     }
