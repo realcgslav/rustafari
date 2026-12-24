@@ -86,6 +86,13 @@ impl Look<'_> {
         plan
     }
 
+    /// Where the line of time ends: it moves by half a pixel, ten times a second at most. Every other moment gives the same
+    /// drawing, so nothing is painted for it.
+    fn step(&self, long: f32) -> f64 {
+        let step = (self.length.unwrap_or(0.0) / (2.0 * long as f64)).max(0.1);
+        if self.playing { (self.now / step).floor() * step } else { self.now }
+    }
+
     /// The controls as a drawing.
     pub fn draw(&self) -> String {
         let (w, h) = self.size;
@@ -125,13 +132,14 @@ impl Look<'_> {
                 Part::Seek | Part::Volume => {
                     let long = r.w();
                     let length = self.length.unwrap_or(0.0).max(1e-6);
-                    let k = if *part == Part::Seek { (self.now / length).clamp(0.0, 1.0) as f32 } else { self.volume as f32 };
+                    let now = self.step(long);
+                    let k = if *part == Part::Seek { (now / length).clamp(0.0, 1.0) as f32 } else { self.volume as f32 };
                     let thick = if hover { 4.0 } else { 3.0 };
                     let line = |from: f32, to: f32, opacity: f32| format!("<rect x='{}' y='{}' width='{}' height='{thick}' rx='{}' opacity='{opacity}'/>", r.x0 + from * long, middle - thick / 2.0, ((to - from) * long).max(0.0), thick / 2.0);
                     out += &line(0.0, 1.0, 0.25);
                     if *part == Part::Seek {
-                        for (a, b) in self.loaded.iter().filter(|l| l.1 > self.now) {
-                            out += &line((a.max(self.now) / length).min(1.0) as f32, (b / length).min(1.0) as f32, 0.3);
+                        for (a, b) in self.loaded.iter().filter(|l| l.1 > now) {
+                            out += &line((a.max(now) / length).min(1.0) as f32, (b / length).min(1.0) as f32, 0.3);
                         }
                     }
                     out += &line(0.0, k, 1.0);

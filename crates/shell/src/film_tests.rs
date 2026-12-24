@@ -214,6 +214,10 @@ fn controls_work_and_then_rest() {
     let y = top + 340.0;
     run(&mut d, &format!("click 21 {y}"));
     until(&mut d, "v.currentTime > 0.1");
+    // The line under the mouse moves ten times a second at most, and the film has 30 pictures.
+    let frames = run(&mut d, "watch 0.5");
+    let frames: f32 = frames.split(' ').next().unwrap().parse().unwrap();
+    assert!(frames < 46.0, "{frames} frames/s");
     run(&mut d, "key Space");
     assert_eq!(run(&mut d, "js v.paused"), "true");
     // Somewhere in the middle of the line, once.
