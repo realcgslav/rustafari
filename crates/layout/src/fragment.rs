@@ -336,7 +336,7 @@ impl Layout<'_> {
             return *p;
         }
         let b = &self.tree.boxes[id];
-        let (h, style, kind) = (b.h, b.style.clone(), b.kind.clone());
+        let (h, style, kind, edge) = (b.h, b.style.clone(), b.kind.clone(), b.border.top + b.padding.top);
         let r = &style.rare;
         let mut p = Probe { reach: h, head: 0.0, least: 0.0, tall: 0.0, want: 0.0, special: self.flows.strips.contains_key(&id), spans: false, spot: None, solid: self.solid(id), before: r.break_before, after: r.break_after };
         if p.solid {
@@ -435,8 +435,8 @@ impl Layout<'_> {
             (p.head, p.least) = (p.head.min(h), p.least.min(h));
         }
         p.want = if p.head > 0.0 { p.head } else { h };
-        // Pudełko, które ma wysokość, nie zaczyna się na samym dole kolumny.
-        let least = if p.spans { 0.0 } else { h.min(0.1) };
+        // Pudełko, które ma wysokość, nie zaczyna się na samym dole kolumny, a jego górna krawędź się nie dzieli.
+        let least = if p.spans { 0.0 } else { h.min(edge.max(0.1)) };
         (p.head, p.least) = (p.head.max(least), p.least.max(least));
         p.tall = if whole(&style) || kind == Kind::Lines { p.head } else { p.least };
         self.flows.probes.insert(id, p);
@@ -705,6 +705,14 @@ impl Layout<'_> {
             }
             end
         };
+        if !clone && !fixed && after > 0.0 && trailing <= done.margin + EPS && done.at.port == end.port && !self.at_top(end) && self.room(end) < after - EPS {
+            // Między ostatnim dzieckiem a dolną krawędzią nie ma dobrego miejsca podziału.
+            self.short(end.port, after - self.room(end));
+            match self.flows.cx.best {
+                Some((_, better)) if !self.flows.stubborn => return self.rewind(better),
+                _ => self.broken(end.port, Appeal::Last),
+            }
+        }
         let own = end;
         if let Some(cut) = (start.port..done.at.port).rev().find(|&i| self.flow().ports[i].cut.is_some()) {
             // Element na całą szerokość zamknął rząd, więc dalszy ciąg jest już pod nim.
