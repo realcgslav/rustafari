@@ -661,7 +661,7 @@ impl Page {
         {
             self.set_focus(Some(n), true);
             self.reveal = Some(n);
-                return Some(Act::Note("Wypełnij to pole, żeby wysłać formularz."));
+            return Some(Act::Note("Please fill out this field to send the form."));
         }
         if !self.forms() {
             return Some(Act::Done);

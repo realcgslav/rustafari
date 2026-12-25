@@ -27,5 +27,5 @@ pub use url::Url;
 
 /// Losowe bajty z systemu, dobre do kluczy.
 pub fn random(out: &mut [u8]) {
-    rustls::crypto::ring::default_provider().secure_random.fill(out).expect("system nie daje losowych liczb");
+    rustls::crypto::ring::default_provider().secure_random.fill(out).expect("the system gives no random numbers");
 }

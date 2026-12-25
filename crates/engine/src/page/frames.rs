@@ -538,7 +538,7 @@ impl Nook {
             return self.told.set(true);
         }
         let r = match r {
-            Ok(r) if !self.embeds(&r) => Err(format!("Serwer {} nie zgadza się na osadzanie tej strony.", r.url.host)),
+            Ok(r) if !self.embeds(&r) => Err(format!("{} doesn't allow this page to be embedded.", r.url.host)),
             r => r,
         };
         let read = Read::from(r, &asked.url);
