@@ -9,7 +9,7 @@
 use crate::{
     Agent, call_export, canvas, chunks, events,
     frames::{frame, shown, window_of},
-    host::{Frame, Reply},
+    host::{Frame, Reply, Travel},
     locks::News,
     shelf,
     windows::{self, Stored},
@@ -469,6 +469,8 @@ pub(crate) enum Mail {
     Reply(u64, Reply),
     /// A message to the window from the tab `from`.
     Window { load: Load, origin: String, from: u64, only: Option<String> },
+    /// A window that this page opened from a frame leads it to an address of the same origin's choice, or reloads it.
+    Lead(Option<Url>),
     /// Another page of the origin changed `localStorage`.
     Stored(Stored),
     /// Something happened with the lock with this number.
@@ -716,6 +718,7 @@ pub(crate) fn sort(w: &World, mail: Vec<Mail>) -> Vec<(u64, Reply)> {
             Mail::Port(n) if agent.ports.borrow().get(&n).is_some_and(|p| !p.waits.get()) => w.timers.borrow_mut().parcel(n),
             Mail::Port(_) => {}
             Mail::Channel(n, load, origin) => w.timers.borrow_mut().cast(n, load, origin),
+            Mail::Lead(to) => w.host.borrow_mut().travel(to.map_or(Travel::Reload, |url| Travel::Go { url, replace: false })),
             Mail::Stored(s) => w.timers.borrow_mut().stored(s),
             Mail::Window { load, origin, from, only } => w.timers.borrow_mut().mail(Letter { load, origin, source: None, far: Some(from), only }),
             Mail::Reply(id, r) => replies.push((id, r)),
@@ -896,6 +899,11 @@ pub(crate) fn heard(vm: &mut Vm, channel: u32, load: Load, origin: &str) -> R<()
     to.map_or(Ok(()), |o| arrive(vm, o.into(), load, shown(origin), Value::NULL))
 }
 
+/// Nobody will read this box any more.
+pub(crate) fn close_box(inbox: &Arc<Inbox>) {
+    lock(&shelf::mine().channels).retain(|c| !Arc::ptr_eq(&c.home.inbox, inbox));
+}
+
 /// The page or the worker is gone, with everything that could receive something in it.
 pub(crate) fn leave(agent: &Agent, w: &Rc<World>) {
     let gone: Vec<Port> = {
@@ -904,9 +912,9 @@ pub(crate) fn leave(agent: &Agent, w: &Rc<World>) {
         ids.iter().filter_map(|i| ports.remove(i)).collect()
     };
     drop(gone);
-    let ids: Vec<u32> = w.channels.take().into_iter().map(|c| c.0).collect();
-    if !ids.is_empty() {
-        lock(&shelf::mine().channels).retain(|c| !ids.contains(&c.home.port));
+    w.channels.take();
+    if let Some(i) = w.mail() {
+        close_box(i);
     }
 }
 

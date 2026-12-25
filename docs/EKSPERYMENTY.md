@@ -2514,6 +2514,13 @@ The same call, started by hand after `load` with a transport that sends nothing:
 
 Channels between tabs made one new leak possible: a foreign frame could have recognised itself on two sites. Channels are therefore kept apart by the site on top, like storage.
 
+**What the first version got wrong.** A tab stood there for all the pages in it, and a review found two faults with that one cause:
+
+- An advertisement in a frame could call `open('https://false', 'login')`, or send a form with `target=login`, and so lead the sign-in window of the page around it to a false address. Now a window remembers the origin that opened it. Only a page of that origin in that tab finds it by its name, leads it or closes it. An opaque origin has a number of its own, so it equals only itself.
+- When a frame opened the window, as embedded sign-in buttons do, `opener` was the page around the frame, and the answer went there. Now it is the frame: its inbox, its origin, its address, and `null` once the frame is gone. Another page in the same frame leaves the tie, but gets no power over the window if its origin differs.
+
+A frame can also be led by the window it opened, if both are of one origin. That order goes to the frame by mail, because sending it to the tab would have moved the whole page.
+
 **On purpose different from Chrome:**
 
 - Cookies of a foreign site in a frame are not sent, so signing in silently in a hidden frame answers "login required", as in Safari. Sites then use a redirect.

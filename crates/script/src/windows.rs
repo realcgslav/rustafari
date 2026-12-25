@@ -24,13 +24,36 @@ use std::{
 /// What the others may know of a tab, by its number.
 #[derive(Default)]
 pub(crate) struct Window {
-    /// The tab whose script opened this one, as long as they may know of each other.
-    opener: Option<u64>,
+    /// Who opened this one, as long as they may know of each other.
+    opener: Option<Opener>,
     /// Whether a script opened it, so a script may close it too.
     made: bool,
     name: String,
     /// Empty until the first page comes.
     page: Option<Page>,
+}
+
+/// The page that opened a window. Many pages live in one tab, and not all of them may be trusted.
+struct Opener {
+    tab: u64,
+    /// Only a page of this origin in that tab may find the window by its name, lead it or close it.
+    origin: String,
+    /// When it is not the top page, but one in a frame. The top page is found by its tab.
+    frame: Option<Page>,
+    /// The number of that frame.
+    id: u64,
+}
+
+impl Opener {
+    fn is(&self, me: &Me) -> bool {
+        self.tab == me.tab && self.origin == me.origin
+    }
+}
+
+/// The page whose script runs.
+struct Me {
+    tab: u64,
+    origin: String,
 }
 
 struct Page {
@@ -49,12 +72,11 @@ pub fn enter(tab: u64, url: &Url, origin: &str, alone: bool, run: Option<&Runtim
     let w = all.entry(tab).or_default();
     // The empty page a window begins with belongs to whoever opened it.
     w.page = (url.scheme != "about").then(|| Page { url: url.clone(), origin: origin.to_owned(), alone, inbox });
-    let up = w.opener;
     let apart = |a: Option<&Window>, b: Option<&Window>| match (a.and_then(|w| w.page.as_ref()), b.and_then(|w| w.page.as_ref())) {
         (Some(a), Some(b)) => a.origin != b.origin && (a.alone || b.alone),
         _ => false,
     };
-    let ties: Vec<(u64, u64)> = all.iter().filter_map(|(&k, w)| Some((k, w.opener?))).filter(|&(k, o)| o == tab || k == tab && up == Some(o)).collect();
+    let ties: Vec<(u64, u64)> = all.iter().filter_map(|(&k, w)| Some((k, w.opener.as_ref()?.tab))).filter(|&(k, o)| o == tab || k == tab).collect();
     for (k, o) in ties {
         if apart(all.get(&k), all.get(&o)) {
             all.get_mut(&k).unwrap().opener = None;
@@ -67,29 +89,71 @@ pub fn name_of(tab: u64) -> String {
     lock(&shelf::mine().windows).get(&tab).map(|w| w.name.clone()).unwrap_or_default()
 }
 
-/// The page of a tab changed its address without loading.
-pub fn moved(tab: u64, url: &Url) {
-    if let Some(p) = lock(&shelf::mine().windows).get_mut(&tab).and_then(|w| w.page.as_mut()) {
-        p.url = url.clone();
+/// The page of a tab, or of a frame in it, changed its address without loading.
+pub fn moved(tab: u64, frame: Option<u64>, url: &Url) {
+    let all = shelf::mine();
+    let mut all = lock(&all.windows);
+    match frame {
+        None => all.get_mut(&tab).and_then(|w| w.page.as_mut()).into_iter().for_each(|p| p.url = url.clone()),
+        Some(f) => {
+            drop(all);
+            opened_by(f, |w| w.opener.as_mut().and_then(|o| o.frame.as_mut()).unwrap().url = url.clone());
+        }
     }
 }
 
-/// The window with this name that a script of the tab opened, if it is still there.
-pub fn named(tab: u64, name: &str) -> Option<u64> {
-    lock(&shelf::mine().windows).iter().find(|(_, w)| w.opener == Some(tab) && !name.is_empty() && w.name == name).map(|w| *w.0)
+/// The window with this name that a page of this origin in the tab opened, if it is still there. Others in the tab, such
+/// as an advertisement in a frame, must not find it, or they could lead a sign-in window to a false page.
+pub fn named(tab: u64, origin: &str, name: &str) -> Option<u64> {
+    let me = Me { tab, origin: origin.to_owned() };
+    lock(&shelf::mine().windows).iter().find(|(_, w)| !name.is_empty() && w.name == name && w.opener.as_ref().is_some_and(|o| o.is(&me))).map(|w| *w.0)
+}
+
+/// Calls `f` for the windows that the frame with this number opened.
+fn opened_by(frame: u64, f: impl FnMut(&mut Window)) {
+    lock(&shelf::mine().windows).values_mut().filter(|w| w.opener.as_ref().is_some_and(|o| o.frame.is_some() && o.id == frame)).for_each(f);
+}
+
+/// Another page came to a frame. Windows that the frame opened belong to it still, but only a page of the origin that
+/// opened them may lead them.
+pub fn enter_frame(frame: u64, url: &Url, origin: &str, run: Option<&Runtime>) {
+    opened_by(frame, |w| {
+        let inbox = run.and_then(Runtime::world).map(|w| w.inbox());
+        w.opener.as_mut().unwrap().frame = Some(Page { url: url.clone(), origin: origin.to_owned(), alone: false, inbox });
+    });
+}
+
+/// A frame is gone, and nobody can answer in its place.
+pub fn frame_gone(frame: u64) {
+    opened_by(frame, |w| w.opener = None);
 }
 
 /// Whether some open window still counts on this tab.
 pub fn is_opener(tab: u64) -> bool {
-    lock(&shelf::mine().windows).values().any(|w| w.opener == Some(tab))
+    lock(&shelf::mine().windows).values().any(|w| w.opener.as_ref().is_some_and(|o| o.tab == tab))
 }
 
-/// Whether two tabs know of each other.
-fn tied(me: u64, other: u64) -> bool {
+/// What the current page may know of another window.
+struct Tie {
+    /// Whether it opened the window, and doesn't just stand in one that the other opened.
+    child: bool,
+    /// The address of the page there and whether it is of the same origin. Nothing while a new window is empty.
+    page: Option<(Url, bool)>,
+    inbox: Option<Arc<Inbox>>,
+    /// Whether that page is in a frame, so that the tab must not be led instead of it.
+    framed: bool,
+}
+
+/// `None` when the two don't know of each other, or the other is closed.
+fn tie(me: &Me, other: u64) -> Option<Tie> {
     let all = shelf::mine();
     let all = lock(&all.windows);
-    let up = |a: u64, b: u64| all.get(&a).is_some_and(|w| w.opener == Some(b));
-    all.contains_key(&me) && all.contains_key(&other) && (up(me, other) || up(other, me))
+    let to = all.get(&other)?;
+    let child = to.opener.as_ref().is_some_and(|o| o.is(me));
+    let up = all.get(&me.tab)?.opener.as_ref().filter(|o| o.tab == other);
+    let frame = if child { None } else { up?.frame.as_ref() };
+    let page = frame.or(to.page.as_ref());
+    Some(Tie { child, page: page.map(|p| (p.url.clone(), p.origin == me.origin)), inbox: page.and_then(|p| p.inbox.clone()), framed: frame.is_some() })
 }
 
 /// A number for a new tab. Those that the user opens count from one.
@@ -98,15 +162,16 @@ fn fresh() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The number of the tab with the current page.
-fn mine(vm: &Vm) -> u64 {
-    world(vm).host.borrow().tab()
+fn mine(vm: &Vm) -> Me {
+    let w = world(vm);
+    let h = w.host.borrow();
+    Me { tab: h.tab(), origin: h.origin().to_string() }
 }
 
-fn other(vm: &mut Vm, a: &Args) -> Option<u64> {
+fn other(vm: &mut Vm, a: &Args) -> Option<(u64, Tie)> {
     let v = a.at(vm, 0);
     let id = vm.to_number(v).ok()? as u64;
-    tied(mine(vm), id).then_some(id)
+    Some((id, tie(&mine(vm), id)?))
 }
 
 /// The object with which the current page sees another window.
@@ -120,7 +185,7 @@ pub(crate) fn open(vm: &mut Vm, name: &str, url: Option<Url>) -> R {
     let me = mine(vm);
     let w = world(vm);
     let name = if name.eq_ignore_ascii_case("_blank") { "" } else { name };
-    if let Some(id) = named(me, name) {
+    if let Some(id) = named(me.tab, &me.origin, name) {
         if let Some(u) = url {
             w.host.borrow_mut().travel(Travel::Window(id, Order::Go(u)));
         }
@@ -129,24 +194,32 @@ pub(crate) fn open(vm: &mut Vm, name: &str, url: Option<Url>) -> R {
     if !w.host.borrow().active(false) {
         return Ok(Value::NULL);
     }
-    let id = fresh();
-    {
+    let (id, tab) = (fresh(), me.tab);
+    let from = frames::frame(&w).filter(|f| f.parent().is_some());
+    let page = |url: Url| Page { url, origin: me.origin.clone(), alone: false, inbox: Some(w.inbox()) };
+    let frame = from.as_ref().map(|_| page(w.host.borrow().url().clone()));
+    let tied = {
         let all = shelf::mine();
         let mut all = lock(&all.windows);
-        all.entry(me).or_default();
-        all.insert(id, Window { opener: Some(me), made: true, name: name.to_owned(), page: None });
+        // A top page that wants no ties to other origins has none through its frames either.
+        let tied = all.entry(tab).or_default().page.as_ref().is_none_or(|p| !p.alone || p.origin == me.origin);
+        let opener = Opener { tab, frame, id: from.map_or(0, |f| f.id()), origin: me.origin.clone() };
+        all.insert(id, Window { opener: tied.then_some(opener), made: true, name: name.to_owned(), page: None });
+        tied
+    };
+    if tied {
+        shelf::copy_session(tab, id);
     }
-    shelf::copy_session(me, id);
     let first = url.unwrap_or_else(|| Url::parse("about:blank").unwrap());
     w.host.borrow_mut().travel(Travel::Window(id, Order::Open(first)));
-    seen(vm, id)
+    if tied { seen(vm, id) } else { Ok(Value::NULL) }
 }
 
 /// `window.opener`.
 pub(crate) fn opener(vm: &mut Vm, _: Args) -> R {
     let me = mine(vm);
-    let up = lock(&shelf::mine().windows).get(&me).and_then(|w| w.opener);
-    match up.filter(|&u| tied(me, u) && !frames::embedded(&world(vm))) {
+    let up = lock(&shelf::mine().windows).get(&me.tab).and_then(|w| Some(w.opener.as_ref()?.tab));
+    match up.filter(|&u| tie(&me, u).is_some() && !frames::embedded(&world(vm))) {
         Some(u) => seen(vm, u),
         None => Ok(Value::NULL),
     }
@@ -154,7 +227,7 @@ pub(crate) fn opener(vm: &mut Vm, _: Args) -> R {
 
 /// `window.close()`: only a window that a script opened.
 pub(crate) fn close(vm: &mut Vm, _: Args) -> R {
-    let me = mine(vm);
+    let me = mine(vm).tab;
     let made = lock(&shelf::mine().windows).get(&me).is_some_and(|w| w.made);
     if made && !frames::embedded(&world(vm)) {
         world(vm).host.borrow_mut().travel(Travel::Window(me, Order::Close));
@@ -169,35 +242,27 @@ fn is_open(vm: &mut Vm, a: Args) -> R {
 
 /// `$.farURL(id)`: the address of a page of the same origin, `null` for another one.
 fn url(vm: &mut Vm, a: Args) -> R {
-    let origin = world(vm).host.borrow().origin();
-    let to = other(vm, &a);
-    let s = {
-        let all = shelf::mine();
-        let all = lock(&all.windows);
-        match to.and_then(|t| all.get(&t)?.page.as_ref()) {
-            Some(p) if *p.origin == *origin => Some(p.url.to_string()),
-            Some(_) => None,
-            None => Some("about:blank".into()),
-        }
-    };
-    Ok(s.map_or(Value::NULL, |s| vm.string(s)))
+    Ok(match other(vm, &a).and_then(|(_, t)| t.page) {
+        Some((url, true)) => vm.string(url.to_string()),
+        Some(_) => Value::NULL,
+        None => vm.string("about:blank"),
+    })
 }
 
 /// `$.farCut(id)`: a window this page opened forgets it, and this page forgets the window.
 fn cut(vm: &mut Vm, a: Args) -> R {
-    let me = mine(vm);
-    if let Some(id) = other(vm, &a) {
-        leave_opener(id, Some(me));
+    if let Some((id, Tie { child: true, .. })) = other(vm, &a) {
+        leave_opener(id);
     }
     Ok(Value::UNDEFINED)
 }
 /// `window.opener = null`.
 pub(crate) fn part_ways(vm: &mut Vm) -> R {
-    leave_opener(mine(vm), None);
+    leave_opener(mine(vm).tab);
     Ok(Value::UNDEFINED)
 }
-fn leave_opener(tab: u64, opener: Option<u64>) {
-    if let Some(w) = lock(&shelf::mine().windows).get_mut(&tab).filter(|w| opener.is_none() || w.opener == opener) {
+fn leave_opener(tab: u64) {
+    if let Some(w) = lock(&shelf::mine().windows).get_mut(&tab) {
         w.opener = None;
     }
 }
@@ -205,17 +270,10 @@ fn leave_opener(tab: u64, opener: Option<u64>) {
 /// `$.farDo(id, what, address)`: `go`, `close`, `focus` or `reload`.
 fn order(vm: &mut Vm, a: Args) -> R {
     let what = arg_text(vm, &a, 1, "window")?;
-    let Some(id) = other(vm, &a) else { return Ok(Value::UNDEFINED) };
-    let me = mine(vm);
+    let Some((id, t)) = other(vm, &a) else { return Ok(Value::UNDEFINED) };
     let w = world(vm);
-    let origin = w.host.borrow().origin();
     // A page that was opened must not lead the one it came from to an address of its choice, unless they are one site.
-    let (child, near) = {
-        let all = shelf::mine();
-        let all = lock(&all.windows);
-        let to = &all[&id];
-        (to.opener == Some(me), to.page.as_ref().is_some_and(|p| *p.origin == *origin))
-    };
+    let (child, near) = (t.child, t.page.as_ref().is_some_and(|p| p.1));
     let order = match &*what {
         "go" => {
             let s = arg_text(vm, &a, 2, "window")?;
@@ -234,19 +292,21 @@ fn order(vm: &mut Vm, a: Args) -> R {
         "focus" if w.host.borrow().active(false) => Order::Focus,
         _ => return Ok(Value::UNDEFINED),
     };
-    w.host.borrow_mut().travel(Travel::Window(id, order));
+    match (order, t.inbox) {
+        // Only the frame itself knows its way around its tab.
+        (Order::Go(u), Some(i)) if t.framed => i.put(Mail::Lead(Some(u))),
+        (Order::Reload, Some(i)) if t.framed => i.put(Mail::Lead(None)),
+        (order, _) => w.host.borrow_mut().travel(Travel::Window(id, order)),
+    }
     Ok(Value::UNDEFINED)
 }
 
 /// `$.farPost(id, message, targetOrigin or options, transfer)`.
 fn post(vm: &mut Vm, a: Args) -> R {
-    let me = mine(vm);
+    let me = mine(vm).tab;
     let (load, from, only) = messages::address(vm, &a, 1)?;
-    if let Some(id) = other(vm, &a) {
-        let inbox = lock(&shelf::mine().windows).get(&id).and_then(|w| w.page.as_ref()?.inbox.clone());
-        if let Some(i) = inbox {
-            i.put(Mail::Window { load, origin: from, from: me, only });
-        }
+    if let Some(i) = other(vm, &a).and_then(|(_, t)| t.inbox) {
+        i.put(Mail::Window { load, origin: from, from: me, only });
     }
     Ok(Value::UNDEFINED)
 }

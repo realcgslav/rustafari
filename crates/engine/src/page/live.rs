@@ -170,8 +170,8 @@ impl Page {
 
     /// Other windows of the same origin may read where this one is.
     pub(super) fn tell_address(&self) {
-        if let Some(n) = self.nest().filter(|_| !self.nested()) {
-            window_moved(n.tab.get().0, &self.url);
+        if let (Some(n), Some(k)) = (self.nest(), self.nook()) {
+            window_moved(n.tab.get().0, self.nested().then(|| k.id()), &self.url);
         }
     }
 

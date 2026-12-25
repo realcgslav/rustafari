@@ -19,7 +19,7 @@ use rf_dom::{Document, NodeId};
 use rf_layout::Kind;
 use rf_net::{Request, Response, Url, site};
 use rf_render::{Inner, Rect, Seen, View, wide};
-use rf_script::{Agent, Frame, Note, Order, Shared, find_frame, is_host, named_window};
+use rf_script::{Agent, Frame, Note, Order, Shared, enter_frame, find_frame, frame_gone, is_host, named_window};
 use rf_text::Fonts;
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -237,6 +237,12 @@ impl Drop for Nest {
     }
 }
 
+impl Drop for Nook {
+    fn drop(&mut self) {
+        frame_gone(self.id);
+    }
+}
+
 impl Nest {
     pub fn agent(&self) -> &Rc<Agent> {
         self.agent.get_or_init(|| Agent::new(console()))
@@ -433,6 +439,7 @@ impl Nook {
 
     fn close(&self) {
         self.closed.set(true);
+        frame_gone(self.id);
         self.wait.take();
         self.retire();
         if let Some(nest) = self.nest.upgrade() {
@@ -611,6 +618,7 @@ impl Nook {
             }
             self.with(|p| p.settle_in(&nest.loader));
         }
+        self.peek(|p| enter_frame(self.id, &p.url, &p.origin(), p.runtime().as_ref()));
     }
 
     fn replace_page(&self, page: Page) {
@@ -1501,7 +1509,7 @@ impl Page {
         let base = || self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.is_html(n, "base") && self.doc.attr(n, "target").is_some()).and_then(|n| self.doc.attr(n, "target"));
         let target = target.or_else(|| if self.has_kids() || self.nested() { base() } else { None }).unwrap_or_default();
         let tab = tab || target.eq_ignore_ascii_case("_blank");
-        if let Some(id) = self.nest().and_then(|n| named_window(n.tab.get().0, target)) {
+        if let Some(id) = self.nest().and_then(|n| named_window(n.tab.get().0, &self.origin(), target)) {
             return Act::Window(id, Order::Go(Request { from: Some(self.sender()), ..request }));
         }
         let Some(nook) = self.nook().filter(|_| self.has_kids() || self.nested()) else { return Act::Go { request, tab, replace } };
