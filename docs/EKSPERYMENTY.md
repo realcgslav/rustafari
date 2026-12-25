@@ -1948,6 +1948,114 @@ A page with a paused film draws nothing.
 
 **What is left:** Media Source Extensions, so YouTube, Twitch and most portals' players still don't play. Decoding on the graphics card. Films on canvas and `requestVideoFrameCallback`. Subtitles exist for scripts, but aren't fetched or shown. HDR films have wrong colours. No ALSA without PulseAudio or PipeWire, and no Windows: sockets, shared memory and the walls are for Linux. `canPlayType` guesses until the first film has been played.
 
+## 102. Blur and canvases: only what changed, and an event loop that sleeps
+
+**The question.** The first thing a reader of wp.pl meets is a consent dialog over a page with `filter: blur(4px)`. It ran at 5 to 8 frames a second. Without the dialog the page took most of a core for its snow. onet.pl and gazeta.pl were already smooth under their dialogs (17 ms between frames), because they don't blur.
+
+**The causes.**
+
+- A group with a filter was computed anew in every frame, also when nothing in it had changed. On wp.pl that is the header, the whole body of the page and the snow, each as large as the window.
+- A `<canvas>` counted as changed everywhere. The snow is about 87 flakes of 5x5 pixels, under 1% of the window.
+- **The event loop never slept on a page with a running CSS animation.** The alarm for the next movement was set for "now", so the loop went round until the screen asked for a frame. One small moving box took a whole core. `--drive` has a clock of its own, so no measurement in this log could show it. It came out only when a covered window, with no frames at all, still took 98% of a core.
+
+**What was done.**
+
+- *A filtered group keeps its pixels together with the commands they were made from.* Equal commands: the pixels are used again. Commands that only moved: the pixels move. Some differ: only those places, grown by the reach of the filter, are painted and filtered again. The result is the same to the last bit, and a test compares it with a page painted anew.
+- *A canvas remembers where it was painted* since the last frame that showed it, and clearing it erases only the places with ink.
+- *A change next to a `backdrop-filter`* repaints as far as the filter reads, and no longer the filter's whole area.
+- *The blur* skips transparent stretches, widens the row once, and multiplies instead of dividing. A test compares it with the definition.
+- *The kept pixels go away after two seconds without a frame*, which replaced the rule that only pages with an animation may keep them.
+- *What already moves sets no alarm*, because its frame has been asked for.
+
+**wp.pl**, 1280x860, profile `pomiar`, programs in turns on a shared computer, all rounds given.
+
+| | Before | Now | Chrome without GPU |
+|---|---|---|---|
+| dialog open: frames a second at rest | 5, 5, 6, 8 | 57, 59, 59 | 8 (snow) |
+| dialog open: processor | 182 to 290% of a core | 95% | 120% |
+| scrolling in the dialog: median between frames | 139 to 173 ms | 17 ms | not measured |
+| the same, wait for a movement, median and 95% | 213 to 264, 289 to 377 ms | 12 to 13, 20 ms | not measured |
+| page without the dialog, at rest: processor | 89 to 98% | 22 to 28% at 60 frames/s | 68% at 60 frames/s |
+| real window behind another tab | 1% | 1% | not measured |
+| real window covered by another | 94 to 99% | 3 to 4% | not measured |
+| one small box with a CSS animation, real window | 98% | 2.5% | not measured |
+
+Memory of wp.pl stays the same (106 to 112 MB with the dialog, before 113 to 121 MB). A start takes 18.6 M instructions as before. Ordinary scrolling costs the same: a saved onet.pl moved through 1200 frames takes 8,290 M instructions, before 8,338 M.
+
+**Not needed.** Blurring at a lower resolution: the exact way is quick enough, so the picture didn't have to get worse.
+
+**Measurements that were wrong at first.** Chrome in a window on the hidden desktop took 0.6% of a core, because it got no frames there and its snow stood still. With its GPU on and no window, the snow stood still too. Only Chrome without a window and without the GPU ran the snow, so that is the comparison above, and there is none with Chrome on a GPU. The first "covered" window wasn't covered either.
+
+**What is left.** The dialog of wp.pl still takes about one core, for about 87 small blurs in every frame. A group larger than one and a half windows is computed again while it is scrolled.
+
+## 103. Styles: a change restyles only what it could concern
+
+On wp.pl and gazeta.pl a small change cost 80 to 120 ms of styles, and a sheet added by a script over 300 ms. The question was first why so many elements were looked at, then what each of them costs.
+
+**Why so many (temporary counters, live pages):**
+
+| cause | what it did |
+|---|---|
+| any new or changed sheet, also one `insertRule` of a CSS-in-JS library | threw away every finished style |
+| one element appended to `<body>` | restyled 2,640 elements, because `:not([hidden]) ~ :not([hidden])` and `:nth-child()` can end anywhere |
+| `:has()` anywhere on the page | the whole page again after each parsed piece |
+| an inherited value changed | the rules matched again for every descendant |
+| Tailwind's `*, ::before, ::after { --tw-…: … }` | about 50 variables and two invisible pseudo-elements worked out for each element |
+
+Matching takes about 3 µs an element. Building the style took 60 to 70 µs, so remembering styles was worth more than faster matching.
+
+**Where others stand.** Blink and Stylo keep sets of names for invalidation: a rule that ends with `.b` concerns everything with that class. That says nothing about a selector that ends with `:not([hidden])`, and Tailwind's do.
+
+**What is there now:**
+
+- After a change of the document the whole selector is matched, in three values: no, maybe, yes (`doubt.rs`). Only the names and lists of children that really changed are "maybe". A certain "no" was "no" before as well, so the element keeps its style. No sets to keep in memory.
+- Sheets are compared rule by rule, once per layout. Only elements that the added and removed rules reach are matched again. `@property`, `@counter-style` and a new order of layers still restyle the whole page.
+- A style that comes out equal keeps its old object, so nothing below it is touched. An element remembers its rules, so an inherited value doesn't match them again.
+- `::before` and `::after` without content are not computed. An SVG picture is built again only when something in it changed.
+
+**Layouts, release builds in turns, dialogs removed by a script, median of 5 (load average 9 to 22).** "Before" is 4263415. A layout here is everything: styles, boxes, positions and the display list.
+
+| | until `load`, ms | after `load`, ms | longest after `load`, ms |
+|---|---:|---:|---:|
+| wp.pl | 1559 → 785 | 1578 → 564 | 300 → 119 |
+| gazeta.pl | 1871 → 857 | 258 → 142 | 100 → 26 |
+| Wikipedia ("Polska") | 2672 → 1702 | none | none |
+
+Styles alone, `pomiar` with counters, one run each: wp.pl 883 → 141 ms until `load` and 807 → 109 ms after it, gazeta.pl 570 → 236 ms and 56 → 14 ms. "Before" there is 3361f33, so it lacks the shared sets of variables that came from `main` in the meantime.
+
+**The aim, no restyle over 8 ms after a small change:** 1 of 62 on wp.pl was longer (58 ms, a sheet that registers new `@property` names) and 0 of 21 on gazeta.pl. The others took at most 5 ms.
+
+**The `load` event, ms.** wp.pl was measured in two rounds of pairs, 12 and 14: 1800 → 1384 and 3259 → 2693. The other rows are medians of 5 with Chromium in turns with "after"; "before" ran a few minutes earlier, so its column is only a hint.
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| wp.pl | 1786 | 2091 | 1675 |
+| gazeta.pl | 4840 | 3738 | 1307 |
+| Wikipedia | 3638 | 3198 | 1302 |
+| GitHub | 2721 | 1632 | 1144 |
+| MDN | 470 | 362 | 430 |
+
+MDN is ahead of Chromium, the other four are behind. The wp.pl row contradicts the pairs, which shows how much a run a few minutes apart is worth.
+
+**Instructions and peak memory, median of 3:**
+
+| | instructions, millions | peak, MB |
+|---|---:|---:|
+| Wikipedia | 12,175 → 9,375 | 131.0 → 128.4 |
+| GitHub | 8,377 → 8,028 | 109.9 → 112.0 |
+| MDN | 1,551 → 1,273 | 48.4 → 47.1 |
+| wp.pl | 22,893 → 20,022 | 113.4 → 111.9 |
+
+**Tests.** Random changes of documents and sheets, each compared with a page styled from nothing: about 270 seeds of 300 rounds; the last 123 (300 to 422) without a difference. They found two older bugs: `attr(data-x)` in `::before` stayed old when a sibling selector mentioned `data-x`, and an element that got only a `<style>`, a `<script>` or white space still counted as `:empty`. WPT CSS: nothing broken; the script tests for selectors, CSSOM, variables, nesting and shadow DOM are the same as before.
+
+**What did not work, and what is left:**
+
+- The peak on GitHub is 2% higher.
+- Sharing sets of variables was built here too, but `main` got the same idea first. That one stayed.
+- A sheet with new `@property` names still restyles the whole page. Before the first picture every sheet does.
+- The longest stops are now the display list, built whole after each layout.
+- The runs above predate section 102: wp.pl kept the blur of its removed dialog, so frames took 200 to 300 ms in both programs. That doesn't change the times of layouts.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

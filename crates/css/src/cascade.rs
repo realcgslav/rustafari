@@ -1,6 +1,7 @@
 //! Kaskada: od pasujących reguł do gotowego stylu elementu.
 
 use crate::{
+    doubt::Doubt,
     anchor::Try,
     color::Color,
     counter::Counters,
@@ -9,7 +10,7 @@ use crate::{
     lexer::{Lexer, Token},
     motion, picture,
     selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via, stir},
-    sheet::{self, Kind, Sheet, Test},
+    sheet::{self, Kind, Rule, Sheet, Test},
     style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Continue, Display, FlexDirection, FlexWrap, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
 };
@@ -118,6 +119,12 @@ pub struct Known {
     /// Pseudoelementy bez reguł albo bez treści, czyli takie, których nie widać.
     without: u16,
     needs: Needs,
+    /// The rules that fit the element. They hold until something about the element or the sheets changes, so a new colour
+    /// of `<body>` doesn't match all selectors again. `None` when they depend on the parent's style as well.
+    rules: Option<Rc<[Hit]>>,
+    /// The style has to be computed again. When it comes out the same, the old object stays, and with it all that
+    /// was made for it: the styles inside and the layout.
+    stale: bool,
 }
 
 /// What a style depends on apart from the rules and the values it inherits.
@@ -130,6 +137,10 @@ struct Needs {
 }
 
 impl Known {
+    pub fn expire(&mut self) {
+        self.stale = true;
+    }
+
     /// Whether the direction that the `dir` and the text of the element ask for is no longer the one in its style.
     pub fn turned(&self, doc: &Document, n: NodeId) -> bool {
         self.style.rtl != crate::selector::rtl(doc, n)
@@ -142,6 +153,8 @@ impl Known {
 }
 
 type ShareKey = (Same<Style>, Vec<u64>, String, [u32; 2]);
+/// The style, what it depends on and the rules, for all elements with the same key.
+type Shared = (Rc<Style>, Needs, Option<Rc<[Hit]>>);
 
 /// Compared by the address. Keeps the object alive, so the address won't go to another one.
 struct Same<T>(Rc<T>);
@@ -178,8 +191,7 @@ pub struct Cascade {
     scopes: Vec<Scope>,
     /// Zasięgi korzeni cienia, które mają własne arkusze.
     shadows: FastMap<NodeId, usize>,
-    /// Filtry przodków na bieżącej ścieżce w drzewie: element i filtr dla jego dzieci.
-    path: Vec<(NodeId, Ancestors)>,
+    path: Path,
     /// Nazwy odmian znaków z `@font-feature-values`.
     named: Vec<font::Named>,
     /// Palettes from `@font-palette-values`.
@@ -207,10 +219,12 @@ pub struct Cascade {
     top: Rc<Style>,
     /// Style policzone dla tych samych reguł i tego samego rodzica. Zostają między przeliczeniami, więc element,
     /// którego nic nie dotknęło, dostaje ten sam obiekt.
-    shared: FastMap<ShareKey, (Rc<Style>, Needs)>,
+    shared: FastMap<ShareKey, Shared>,
     /// Variables set by the same declarations of sheets under the same variables of the parent. Pages like to set
     /// dozens of them on every element. The addresses of the names stand for the declarations.
     layers: RefCell<FastMap<(Same<Layer>, Vec<usize>), (Vars, Option<Vars>)>>,
+    /// Whether the last search for rules asked about the style of the parent.
+    asked_parent: Cell<bool>,
     /// What the style being computed has asked for so far.
     needs: Cell<Needs>,
     /// Czy ostatni styl zależał od samego elementu, a nie tylko od reguł.
@@ -222,6 +236,31 @@ pub struct Cascade {
     pub known: Option<FastMap<NodeId, Known>>,
     /// Nazwy użyte w selektorach, z zasięgiem ich zmiany. Powstaje przy pierwszej zmianie ze skryptu.
     names: Option<Names>,
+}
+
+/// Filters of ancestors on the current path in the tree. One step deeper costs one step.
+#[derive(Default)]
+struct Path {
+    /// What every filter starts with.
+    below: Ancestors,
+    /// An element and the filter for its children.
+    list: Vec<(NodeId, Ancestors)>,
+}
+
+impl Path {
+    fn of(&mut self, doc: &Document, n: NodeId) -> Ancestors {
+        let Some(parent) = doc.parent(n).filter(|&p| doc.element_name(p).is_some()) else {
+            self.list.clear();
+            return self.below;
+        };
+        if let Some(i) = self.list.iter().rposition(|p| p.0 == parent) {
+            self.list.truncate(i + 1);
+            return self.list[i].1;
+        }
+        let filter = self.of(doc, parent).with(doc, parent);
+        self.list.push((parent, filter));
+        filter
+    }
 }
 
 /// A name in a selector: an identifier, a class, an attribute, a tag or the place among siblings.
@@ -241,6 +280,8 @@ struct Names {
     beyond: FastMap<Word, Vec<Entry>>,
     /// Names that changed, with the elements inside which the change matters.
     changed: Vec<(NodeId, Word)>,
+    /// The same changes, element by element.
+    doubt: Doubt,
     /// Nazwy wymienione wewnątrz `:has()`.
     within: FastMap<(u8, Box<str>), ()>,
     /// Czy jakieś `:has()` zależy od samego układu drzewa.
@@ -276,7 +317,7 @@ struct One<'a> {
     pseudo: Option<Pseudo>,
     parent: Rc<Style>,
     state: &'a State,
-    matched: Vec<Hit>,
+    matched: Rc<[Hit]>,
     hints: String,
     inline: &'a str,
     size: (f32, f32),
@@ -304,7 +345,7 @@ impl motion::Source for One<'_> {
     fn starting(&mut self) -> Option<Rc<Style>> {
         self.cascade.has_starting.then_some(())?;
         self.cascade.starting = true;
-        let all = self.cascade.matching(self.doc, self.n, self.pseudo, &self.parent, self.state);
+        let all: Rc<[Hit]> = self.cascade.matching(self.doc, self.n, self.pseudo, &self.parent, self.state).into();
         self.cascade.starting = false;
         (all.len() > self.matched.len()).then_some(())?;
         let plain = std::mem::replace(&mut self.matched, all);
@@ -371,7 +412,7 @@ impl Cascade {
             sheets: Vec::new(),
             scopes: Vec::new(),
             shadows: FastMap::default(),
-            path: Vec::new(),
+            path: Path::default(),
             named: Vec::new(),
             palettes: Vec::new(),
             counters: Counters::default(),
@@ -382,6 +423,7 @@ impl Cascade {
             keep: 0,
             shared: FastMap::default(),
             layers: RefCell::default(),
+            asked_parent: Cell::new(false),
             needs: Cell::default(),
             private: Cell::new(false),
             known: None,
@@ -402,40 +444,81 @@ impl Cascade {
         self.shadows.insert(root, scope);
     }
 
-    /// Takes over what a new sheet of the document didn't change, so that the known styles of elements it doesn't match
-    /// still hold. `false` means that they don't: the sheet brings more than rules or changes the order of layers.
-    pub fn succeed(&mut self, old: Cascade, new: &Rc<Sheet>) -> bool {
-        let ranks = |c: &Cascade| {
-            let s = &c.scopes[DOCUMENT];
-            let kept = s.sheets.iter().zip(&s.layer_rank).filter(|(n, _)| !Rc::ptr_eq(&c.sheets[**n as usize], new));
-            kept.flat_map(|(_, r)| r).copied().collect::<Vec<u32>>()
+    /// Takes over from `old` everything that still holds with these sheets, and returns the elements whose rules changed.
+    /// Scripts keep adding sheets and rules, one at a time, and the rest of the page has nothing to do with them.
+    /// `None` means that more than rules changed, so every style has to be made again.
+    pub fn succeed(&mut self, old: Cascade, doc: &Document, state: &State) -> Option<Vec<NodeId>> {
+        let of = |c: &Cascade, root: NodeId| -> Vec<Rc<Sheet>> {
+            let at = if root == NodeId::ROOT { Some(DOCUMENT) } else { c.shadows.get(&root).copied() };
+            let all = at.map(|i| &c.scopes[i].sheets[..]).unwrap_or_default();
+            // Only the last copy of a sheet has any rules.
+            all.iter().enumerate().filter(|(i, n)| !all[i + 1..].contains(n)).map(|(_, n)| c.sheets[*n as usize].clone()).collect()
         };
-        let mut pairs: Vec<(u32, u32)> = ranks(&old).into_iter().zip(ranks(self)).collect();
-        pairs.sort_unstable();
-        if !new.is_plain() || !pairs.is_sorted_by_key(|p| p.1) {
-            return false;
+        let (was, now) = (of(&old, NodeId::ROOT), of(self, NodeId::ROOT));
+        let special = |l: &[Rc<Sheet>]| l.iter().flat_map(|s| s.marks()).filter(|m| !matches!(m.0, Kind::Keyframes | Kind::FontFace)).map(|m| m.1).collect::<Vec<u64>>();
+        if !was.iter().flat_map(|s| &s.properties).eq(now.iter().flat_map(|s| &s.properties)) {
+            return None;
+        }
+        let mut out = Vec::new();
+        let roots: HashSet<NodeId> = [NodeId::ROOT].into_iter().chain(old.shadows.keys().copied()).chain(self.shadows.keys().copied()).collect();
+        for root in roots.into_iter().filter(|&r| r == NodeId::ROOT || doc.host(r).is_some_and(|h| doc.is_connected(h))) {
+            let (was, now) = (of(&old, root), of(self, root));
+            let same = |a: &[Rc<Sheet>], b: &[Rc<Sheet>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Rc::ptr_eq(a, b));
+            if same(&was, &now) {
+                continue;
+            }
+            // `@layer` can be ordered anew by a sheet that has no rules at all.
+            if special(&was) != special(&now) || !same_order(&layer_names(&was), &layer_names(&now)) {
+                return None;
+            }
+            let (gone, new) = difference(&was, &now);
+            let named = |l: &[Rc<Sheet>]| l.iter().flat_map(|s| s.marks()).filter(|m| m.0 == Kind::Keyframes).map(|m| (m.1, m.2.to_owned())).collect::<HashSet<_>>();
+            let (before, after) = (named(&was), named(&now));
+            let names: Vec<&str> = before.symmetric_difference(&after).map(|m| &*m.1).collect();
+            if !names.is_empty() {
+                out.extend(old.known.iter().flatten().filter(|(_, k)| k.runs(&names)).map(|(&n, _)| n));
+            }
+            let changed: Vec<&Rule> = [(&was, gone), (&now, new)].into_iter().flat_map(|(l, r)| r.into_iter().map(|(s, i)| (&l[s], &l[s].rules[i]))).filter(|(s, r)| s.applies(r, self.viewport)).map(|(_, r)| r).collect();
+            self.reached(doc, state, root, &changed, &mut out);
         }
         (self.root, self.top, self.containers, self.motion, self.measure) = (old.root, old.top, old.containers, old.motion, old.measure);
+        (self.shared, self.keep, self.known) = (old.shared, old.keep, old.known);
+        // They are numbers of rules in the old sheets.
+        self.known.iter_mut().flat_map(|k| k.values_mut()).for_each(|k| k.rules = None);
+        self.shared.values_mut().for_each(|s| s.2 = None);
         if let Some(names) = old.names {
             self.names();
             self.names.as_mut().unwrap().anchors.succeed(names.anchors);
         }
-        true
+        Some(out)
     }
 
-    /// Elements that a rule of the document's sheets fits, whatever its pseudo-element and container conditions.
-    pub fn reached(&mut self, doc: &Document, state: &State) -> Vec<NodeId> {
-        let mut out: Vec<NodeId> = doc.descendants(NodeId::ROOT).filter(|&n| doc.element_name(n).is_some()).collect();
-        out.retain(|&n| {
-            let above = self.ancestors(doc, n);
-            let scope = &self.scopes[DOCUMENT];
-            let fits = |e: &Entry| {
-                let s = &self.sheets[scope.sheets[e.sheet as usize] as usize].rules[e.rule as usize].selectors[e.selector as usize];
-                above.may_match(s) && s.matches(doc, n, state)
+    /// Adds the elements that one of these rules of the tree `root` fits, whatever its pseudo-element and container conditions.
+    fn reached(&self, doc: &Document, state: &State, root: NodeId, rules: &[&Rule], out: &mut Vec<NodeId>) {
+        let mut index: FastMap<Via, Index> = FastMap::default();
+        for (ri, rule) in rules.iter().enumerate() {
+            for (i, sel) in rule.selectors.iter().enumerate() {
+                index.entry(sel.via()).or_default().add(sel.keys(), Entry { sheet: 0, rule: ri as u32, selector: i as u32 });
+            }
+        }
+        if index.is_empty() {
+            return;
+        }
+        let mut path = Path::default();
+        // The sheets of a component also see its host and what was put into it.
+        let top = doc.host(root);
+        for n in top.into_iter().chain(doc.all_descendants(top.unwrap_or(NodeId::ROOT))).filter(|&n| doc.element_name(n).is_some()) {
+            let above = path.of(doc, n);
+            let fits = |(&via, index): (&Via, &Index)| {
+                tree_of(doc, n, via) == Some(root) && index.candidates(doc, n).any(|e| {
+                    let s = &rules[e.rule as usize].selectors[e.selector as usize];
+                    (via != Via::Own || above.may_match(s)) && s.matches(doc, n, state)
+                })
             };
-            scope.index.values().any(|i| i.candidates(doc, n).any(fits))
-        });
-        out
+            if index.iter().any(fits) {
+                out.push(n);
+            }
+        }
     }
 
     fn number(&self, sheet: &Rc<Sheet>) -> Option<u32> {
@@ -474,16 +557,8 @@ impl Cascade {
 
     /// Zasięg, którego arkusze widzą element w podany sposób.
     fn scope_of(&self, doc: &Document, n: NodeId, via: Via) -> Option<usize> {
-        let of = |root: NodeId| if root == NodeId::ROOT { Some(DOCUMENT) } else { self.shadows.get(&root).copied() };
-        if !doc.has_shadows() {
-            return (via == Via::Own).then_some(DOCUMENT);
-        }
-        match via {
-            Via::Own => of(doc.scope(n)),
-            Via::Host => of(doc.shadow(n)?),
-            Via::Slotted => of(doc.scope(doc.assigned_slot(n)?)),
-            Via::Part => of(doc.scope(doc.host(doc.scope(n))?)),
-        }
+        let root = tree_of(doc, n, via)?;
+        if root == NodeId::ROOT { Some(DOCUMENT) } else { self.shadows.get(&root).copied() }
     }
 
     /// Matches of the selectors that depend on state of the kind `on`, within reach of the elements `touched`. The difference between
@@ -578,13 +653,17 @@ impl Cascade {
     /// The children of `n` changed, so the ones that remain may have a different place. For the document it means all elements.
     pub fn moved(&mut self, n: NodeId) {
         self.names();
-        self.names.as_mut().unwrap().changed.extend([(n, (PLACE, "".into())), (n, (PLACE_INSIDE, "".into()))]);
+        let names = self.names.as_mut().unwrap();
+        names.changed.extend([(n, (PLACE, "".into())), (n, (PLACE_INSIDE, "".into()))]);
+        names.doubt.children(n);
     }
 
     /// Elements that rules may fit differently after the changes noted so far, apart from the changed elements themselves.
     pub fn settle(&mut self, doc: &Document) -> Vec<NodeId> {
         let Some(names) = self.names.as_mut().filter(|n| !n.changed.is_empty()) else { return vec![] };
         let changed: HashSet<(NodeId, Word)> = std::mem::take(&mut names.changed).into_iter().collect();
+        let doubt = std::mem::take(&mut names.doubt);
+        let mut path = Path { below: doubt.filter(), list: Vec::new() };
         let names = &*names;
         let sel = |e: &Entry| &self.sheets[e.sheet as usize].rules[e.rule as usize].selectors[e.selector as usize];
         let mut out = Vec::new();
@@ -594,16 +673,21 @@ impl Cascade {
             for e in keys.into_iter().filter_map(|k| names.beyond.get(k)).flatten() {
                 index.add(sel(e).keys(), *e);
             }
-            let fits = |n: &NodeId| doc.element_name(*n).is_some() && index.candidates(doc, *n).any(|e| sel(e).may_end_at(doc, *n));
+            let mut fits = |n: &NodeId| {
+                doc.element_name(*n).is_some() && {
+                    let above = path.of(doc, *n);
+                    index.candidates(doc, *n).any(|e| (sel(e).via() != Via::Own || above.may_match(sel(e))) && doubt.may_match(sel(e), doc, *n))
+                }
+            };
             if only_children {
                 if roots.contains(&NodeId::ROOT) {
-                    out.extend(doc.all_descendants(NodeId::ROOT).filter(fits));
+                    out.extend(doc.all_descendants(NodeId::ROOT).filter(&mut fits));
                 } else {
-                    out.extend(roots.iter().flat_map(|&n| doc.children(n)).filter(fits));
+                    out.extend(roots.iter().flat_map(|&n| doc.children(n)).filter(&mut fits));
                 }
             } else {
                 let tops = roots.iter().filter(|&&n| !doc.flat_ancestors(n).any(|p| roots.contains(&p)));
-                out.extend(tops.flat_map(|&n| doc.all_descendants(n)).filter(fits));
+                out.extend(tops.flat_map(|&n| doc.all_descendants(n)).filter(&mut fits));
             }
         };
         test(true);
@@ -624,6 +708,7 @@ impl Cascade {
             let reach = names.all.get(&key).copied();
             out = (out.0.max(reach), out.1 || names.within.contains_key(&key));
             if names.beyond.contains_key(&key) {
+                names.doubt.name(n, kind, v);
                 names.changed.push((if reach == Some(Reach::Siblings) { doc.parent(n).unwrap_or(n) } else { n }, key));
             }
         };
@@ -710,7 +795,7 @@ impl Cascade {
 
     /// Zapomina policzone style. Zostają tylko te, których używa układ strony.
     pub fn forget(&mut self) {
-        self.path.clear();
+        self.path.list.clear();
         if self.shared.len() > self.keep {
             self.shared.retain(|_, s| Rc::strong_count(&s.0) > 1);
             self.shared.shrink_to_fit();
@@ -723,22 +808,7 @@ impl Cascade {
     pub fn fonts_changed(&mut self) {
         // Potomkom wystarczy nowy styl rodzica, bo jest częścią ich klucza.
         self.shared.retain(|_, s| !s.1.font);
-        self.known.iter_mut().for_each(|k| k.retain(|_, k| !k.needs.font));
-    }
-
-    /// Filtr przodków elementu. Przy przejściu w głąb drzewa kosztuje jeden krok.
-    fn ancestors(&mut self, doc: &Document, n: NodeId) -> Ancestors {
-        let Some(parent) = doc.parent(n).filter(|&p| doc.element_name(p).is_some()) else {
-            self.path.clear();
-            return Ancestors::default();
-        };
-        if let Some(i) = self.path.iter().rposition(|p| p.0 == parent) {
-            self.path.truncate(i + 1);
-            return self.path[i].1;
-        }
-        let filter = self.ancestors(doc, parent).with(doc, parent);
-        self.path.push((parent, filter));
-        filter
+        self.known.iter_mut().for_each(|k| k.values_mut().filter(|k| k.needs.font).for_each(Known::expire));
     }
 
     /// Liczba różnych stylów trzymanych w pamięci.
@@ -754,7 +824,7 @@ impl Cascade {
 
     /// Trafione reguły w kolejności rosnącego pierwszeństwa zwykłych deklaracji.
     fn matching(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: &Style, state: &State) -> Vec<Hit> {
-        let filter = self.ancestors(doc, n);
+        let filter = self.path.of(doc, n);
         let mut out = Vec::new();
         let mut collect = |scope: usize, via: Via, origin: Origin| {
             let scope = &self.scopes[scope];
@@ -831,6 +901,7 @@ impl Cascade {
                 let lower = query.to_ascii_lowercase();
                 let tall = lower.contains("height") || lower.contains("block-size") || lower.contains("aspect-ratio") || lower.contains("orientation");
                 // Kontenerem dla `style()` jest każdy element, więc wystarczy rodzic.
+                self.asked_parent.set(self.asked_parent.get() || lower.contains("style("));
                 if name.is_none() && lower.contains("style(") {
                     return sheet::condition(query, &|s, _| styles(s)) == Some(true);
                 }
@@ -881,17 +952,32 @@ impl Cascade {
         // An element without one highlight may have another.
         let bit = pseudo.filter(|p| *p != Pseudo::Highlight).map_or(0, |p| 1 << p as u8);
         // A parent with a new style often passes on the same values, and a flexible box always has a style of its own.
-        if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| pseudo.is_none() && !Rc::ptr_eq(&k.parent, &parent) && !k.needs.parent && k.parent.passes_same(&parent)) {
+        if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| pseudo.is_none() && !k.stale && !Rc::ptr_eq(&k.parent, &parent) && !k.needs.parent && k.parent.passes_same(&parent)) {
             k.parent = parent.clone();
         }
-        match self.known.as_ref().and_then(|k| k.get(&n)) {
+        match self.known.as_ref().and_then(|k| k.get(&n)).filter(|k| !k.stale) {
             Some(k) if pseudo.is_none() && Rc::ptr_eq(&k.parent, &parent) && still(self, &k.style) => return Some(k.style.clone()),
             // Układ podaje tu styl dopasowany do rodzaju pudełka. Regułom wystarczą te same zmienne.
             Some(k) if k.without & bit != 0 && Rc::ptr_eq(&k.style.vars, &parent.vars) => return None,
             _ => {}
         }
-        let matched = self.matching(doc, n, pseudo, &parent, state);
+        // Only the inherited values are different.
+        let before = self.known.as_ref().and_then(|k| k.get(&n)).filter(|k| pseudo.is_none() && !k.stale).map(|k| (k.rules.clone(), k.without, k.style.vars.clone()));
+        let kept = before.as_ref().and_then(|b| b.0.clone());
+        self.asked_parent.set(false);
+        let matched = kept.clone().unwrap_or_else(|| self.matching(doc, n, pseudo, &parent, state).into());
+        let rules = kept.or_else(|| Some(matched.clone()).filter(|_| !self.asked_parent.get()));
         if pseudo.is_some() && matched.is_empty() {
+            self.lacks(n, &parent, bit);
+            return None;
+        }
+        // A page that sets something on `*, ::before, ::after` would otherwise get two more styles for every element, for nothing.
+        let shows = |m: &Hit| {
+            let sheet = &self.sheets[m.sheet as usize];
+            sheet.shows(&sheet.rules[m.rule as usize])
+        };
+        let moving = |c: &Cascade| c.motion.as_ref().is_some_and(|m| m.borrow().knows(&(n, pseudo)));
+        if self.known.is_some() && matches!(pseudo, Some(Pseudo::Before | Pseudo::After)) && !matched.iter().any(shows) && !moving(self) {
             self.lacks(n, &parent, bit);
             return None;
         }
@@ -906,23 +992,26 @@ impl Cascade {
             Some(_) => (String::new(), ""),
         };
         let own = if hints.is_empty() && inline.is_empty() { String::new() } else { format!("{hints}\0{inline}") };
-        let rules = matched.iter().map(|m| (m.sheet as u64) << 32 | m.rule as u64).collect();
+        let marks = matched.iter().map(|m| self.mark(m)).collect();
         let size = self.container_size(doc, n, pseudo);
-        let key: ShareKey = (Same(parent.clone()), rules, own, [size.0.to_bits(), size.1.to_bits()]);
+        let key: ShareKey = (Same(parent.clone()), marks, own, [size.0.to_bits(), size.1.to_bits()]);
         let known = self.shared.get(&key).filter(|_| !self.plain).cloned();
+        let last = self.known.as_ref().and_then(|k| k.get(&n)).filter(|_| pseudo.is_none()).map(|k| k.style.clone());
         let mut one = One { cascade: self, doc, n, pseudo, parent, state, matched, hints, inline, size };
-        let (style, needs) = known.unwrap_or_else(|| {
+        let (style, needs, rules) = known.map(|k| (k.0, k.1, k.2.filter(|_| rules.is_some()).or(rules.clone()))).unwrap_or_else(|| {
             one.cascade.needs.set(Needs::default());
             one.cascade.private.set(false);
-            let style = Rc::new(one.resolve(""));
+            let style = one.resolve("");
+            let style = last.filter(|l| **l == style).unwrap_or_else(|| Rc::new(style));
             let needs = one.cascade.needs.get();
             if !one.cascade.plain && !one.cascade.private.get() {
-                one.cascade.shared.insert(key, (style.clone(), needs));
+                one.cascade.shared.insert(key, (style.clone(), needs, rules.clone()));
             }
-            (style, needs)
+            (style, needs, rules.clone())
         });
         if pseudo.is_none() {
-            one.cascade.known.iter_mut().for_each(|k| drop(k.insert(n, Known { parent: one.parent.clone(), style: style.clone(), without: 0, needs })));
+            let without = before.filter(|b| rules.is_some() && Rc::ptr_eq(&b.2, &style.vars)).map_or(0, |b| b.1);
+            one.cascade.known.iter_mut().for_each(|k| drop(k.insert(n, Known { parent: one.parent.clone(), style: style.clone(), without, needs, rules: rules.clone(), stale: false })));
         } else if matches!(pseudo, Some(Pseudo::Before | Pseudo::After)) && style.rare.moves.is_none() && style.content.as_deref().is_none_or(|c| *c == [Content::None]) {
             one.cascade.lacks(n, &one.parent, bit);
         }
@@ -933,6 +1022,11 @@ impl Cascade {
         let parent = one.parent.clone();
         let out = motion.borrow_mut().flow(doc, (n, pseudo), style, &parent, &mut one);
         Some(out)
+    }
+
+    /// What tells a rule apart from others in every set of sheets.
+    fn mark(&self, m: &Hit) -> u64 {
+        self.sheets[m.sheet as usize].rules[m.rule as usize].mark ^ m.origin as u64
     }
 
     /// Pseudoelement nie ma reguł albo treści, więc nie powstanie z niego pudełko.
@@ -1226,6 +1320,63 @@ impl Cascade {
         finish(&mut s);
         s
     }
+}
+
+/// The root of the tree whose sheets see the element in this way.
+fn tree_of(doc: &Document, n: NodeId, via: Via) -> Option<NodeId> {
+    if !doc.has_shadows() {
+        return (via == Via::Own).then_some(NodeId::ROOT);
+    }
+    match via {
+        Via::Own => Some(doc.scope(n)),
+        Via::Host => doc.shadow(n),
+        Via::Slotted => Some(doc.scope(doc.assigned_slot(n)?)),
+        Via::Part => Some(doc.scope(doc.host(doc.scope(n))?)),
+    }
+}
+
+/// Rules, by the place of the sheet on its list and in the sheet, that are only in `was` and only in `now`.
+/// Those that are in both come in the same order.
+fn difference(was: &[Rc<Sheet>], now: &[Rc<Sheet>]) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    // The longest list of sheets that are in both. Usually it is all of them but one.
+    let (w, n) = (was.len(), now.len());
+    let mut longest = vec![vec![0u32; n + 1]; w + 1];
+    for i in (0..w).rev() {
+        for j in (0..n).rev() {
+            longest[i][j] = if Rc::ptr_eq(&was[i], &now[j]) { longest[i + 1][j + 1] + 1 } else { longest[i + 1][j].max(longest[i][j + 1]) };
+        }
+    }
+    let (mut gone, mut new) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < w || j < n {
+        if i < w && j < n && Rc::ptr_eq(&was[i], &now[j]) {
+            (i, j) = (i + 1, j + 1);
+            continue;
+        }
+        // Sheets up to the next common one. A changed sheet stands where the old one did and differs in a few rules.
+        let (from, to) = (i, j);
+        while i < w && longest[i + 1][j] == longest[i][j] {
+            i += 1;
+        }
+        while j < n && longest[i][j + 1] == longest[i][j] {
+            j += 1;
+        }
+        for k in 0..(i - from).max(j - to) {
+            let (a, b) = (was.get(from + k).filter(|_| from + k < i), now.get(to + k).filter(|_| to + k < j));
+            let (a, b) = (a.map_or(&[][..], |s| &s.rules), b.map_or(&[][..], |s| &s.rules));
+            let start = a.iter().zip(b).take_while(|(a, b)| a.mark == b.mark).count();
+            let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(a, b)| a.mark == b.mark).count();
+            gone.extend((start..a.len() - end).map(|r| (from + k, r)));
+            new.extend((start..b.len() - end).map(|r| (to + k, r)));
+        }
+    }
+    (gone, new)
+}
+
+/// Whether what is in both lists comes in the same order.
+fn same_order(a: &[String], b: &[String]) -> bool {
+    let places: Vec<usize> = a.iter().filter_map(|n| b.iter().position(|m| m == n)).collect();
+    places.is_sorted()
 }
 
 /// Wstawia deklaracje za pierwszymi `at`.
@@ -1525,11 +1676,22 @@ pub fn defined(sheets: &[Rc<Sheet>], kind: Kind, viewport: (f32, f32)) -> Vec<(&
 }
 
 fn layer_ranks(sheets: &[Rc<Sheet>]) -> Vec<Vec<u32>> {
+    let sorted = layer_names(sheets);
+    let rank = |n: String| sorted.iter().position(|s| *s == n).unwrap() as u32;
+    sheets.iter().map(|s| s.layers.iter().map(|l| rank(layer_name(s, l))).collect()).collect()
+}
+
+/// A layer without a name belongs to its sheet alone.
+fn layer_name(s: &Rc<Sheet>, layer: &str) -> String {
+    if layer.contains('\0') { format!("{:p}{layer}", Rc::as_ptr(s)) } else { layer.to_owned() }
+}
+
+/// All layers of the sheets, from the weakest.
+fn layer_names(sheets: &[Rc<Sheet>]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    let full = |si: usize, l: &str| if l.contains('\0') { format!("{si}{l}") } else { l.to_owned() };
-    for (si, s) in sheets.iter().enumerate() {
+    for s in sheets {
         for l in &s.layers {
-            let l = full(si, l);
+            let l = layer_name(s, l);
             for (i, _) in l.match_indices('.').chain([(l.len(), "")]) {
                 if !names.iter().any(|n| *n == l[..i]) {
                     names.push(l[..i].to_owned());
@@ -1546,10 +1708,9 @@ fn layer_ranks(sheets: &[Rc<Sheet>]) -> Vec<Vec<u32>> {
         k.push(usize::MAX);
         k
     };
-    let mut sorted: Vec<&String> = names.iter().collect();
+    let mut sorted = names.clone();
     sorted.sort_by_key(|n| key(n));
-    let rank = |n: String| sorted.iter().position(|s| **s == n).unwrap() as u32;
-    sheets.iter().enumerate().map(|(si, s)| s.layers.iter().map(|l| rank(full(si, l))).collect()).collect()
+    sorted
 }
 
 /// Atrybuty prezentacyjne SVG zapisane jako CSS.
