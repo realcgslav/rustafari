@@ -162,7 +162,7 @@ impl Browser {
             }
             Do::Open(url, show) => {
                 let from = self.page().map(|p| p.url.clone());
-                self.new_tab(Some(Request { from, ..url.into() }), show);
+                self.new_tab(Some(Request { from, activated: true, ..url.into() }), show);
             }
             Do::Copy(text) => {
                 self.wants.push(Want::Copy(text));
@@ -172,7 +172,7 @@ impl Browser {
             Do::CloseOthers(id) => self.close_others(id),
             Do::Reload(id) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
-                    self.reload_in(i);
+                    self.reload_in(i, true);
                 }
             }
         }

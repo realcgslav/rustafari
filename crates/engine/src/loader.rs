@@ -1,5 +1,6 @@
 //! Pobieranie i dekodowanie w tle.
 
+use crate::page::nobody;
 use crate::{
     download::{Download, is_attachment, is_html, is_shown},
     lookahead::{Ahead, Lookahead},
@@ -114,8 +115,8 @@ pub fn photo(data: Arc<[u8]>) -> Option<Arc<Photo>> {
 }
 
 pub enum Job {
-    /// Strona i to, czy zamiast niej wolno pobrać plik.
-    Document(Request, bool),
+    /// A page, and whether a file may be saved instead. `alone`: it will be in a sandbox, so its parts are asked for in nobody's name.
+    Document { request: Request, saves: bool, alone: bool },
     /// Plik z odnośnika `<a download>`.
     Save(Request, Arc<Download>),
     /// To samo z treścią, którą strona ma u siebie, i jej typem.
@@ -123,6 +124,8 @@ pub enum Job {
     Sheet { slot: u32, url: Url, consent: (bool, Credentials) },
     /// An image and what its attribute `crossorigin` means.
     Image(Url, (bool, Credentials)),
+    /// A drawing that `<use>` takes a part of. Only the server of the page may give it.
+    Sprite(Url, (bool, Credentials)),
     /// The page's icon, for the browser's tab.
     Icon(Url),
     /// Adres i jego zapis z arkusza.
@@ -143,7 +146,7 @@ impl Job {
     /// The address of an image, which waits for its turn behind sheets and fonts.
     fn image(&self) -> Option<&Url> {
         match self {
-            Job::Image(url, _) => Some(url),
+            Job::Image(url, _) | Job::Sprite(url, _) => Some(url),
             Job::Ahead(Ahead::Fetch(r)) if r.rank == Rank::Late => Some(&r.url),
             _ => None,
         }
@@ -324,12 +327,13 @@ impl Loader {
         // Serwer z HTTP/2 od razu dostaje więcej miejsc.
         let weak = Arc::downgrade(&shared);
         shared.client.on_open(move || weak.upgrade().iter().for_each(|s| s.staff(&mut s.queue.lock().unwrap())));
+        shared.client.on_clear(rf_script::site_clearer());
         Loader { shared, events: Rc::new(Inbox { queue: events, first: Cell::new(None) }) }
     }
 
     pub fn open(&self, page: u64, request: Request) {
         rf_net::trace(None, || format!("open {}", request.url));
-        self.push(page, &request.url.clone(), &Arc::default(), Job::Document(request, true));
+        self.push(page, &request.url.clone(), &Arc::default(), Job::Document { request, saves: true, alone: false });
     }
 
     /// Fetches the icon of page `page`. It comes as `Done::Icon`.
@@ -662,7 +666,7 @@ impl Shared {
         // From another server, which hasn't been asked to let scripts read it.
         let foreign = |cors: bool, r: Option<&Response>| !cors && r.is_some_and(|r| !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
         Some(match job {
-            Job::Document(request, saves) => {
+            Job::Document { request, saves, alone } => {
                 let nested = !within.is_empty();
                 let mut made = None;
                 let text = Arc::<Mutex<Vec<u8>>>::default();
@@ -676,7 +680,7 @@ impl Shared {
                         return Some(sink);
                     }
                     (url.is_http() && is_html(headers)).then(|| {
-                        let look = Lookahead::new(url.clone(), within.clone());
+                        let look = Lookahead::new(url.clone(), if alone { nobody() } else { url.clone() }, within.clone());
                         Sink::Page(Box::new(Arrival { shared: self.clone(), page, cancel: cancel.clone(), look, text: text.clone() }))
                     })
                 });
@@ -704,7 +708,7 @@ impl Shared {
                 return None;
             }
             Job::Sheet { slot, url, consent: (cors, credentials) } => {
-                let r = send(Request { awaited: true, cors, credentials, ..part(url.clone()) });
+                let r = send(Request { awaited: true, dest: "style", cors, credentials, ..part(url.clone()) });
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, ok: r.is_some(), foreign: foreign(cors, r.as_ref()), url: r.map_or(url, |r| r.url), css }
             }
@@ -716,9 +720,11 @@ impl Shared {
                 }
                 return None;
             }
-            Job::Font(url, key) => Done::Font { data: send(Request { cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
-            Job::Image(url, (cors, credentials)) => {
-                let request = Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) };
+            Job::Font(url, key) => Done::Font { data: send(Request { dest: "font", cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
+            Job::Image(..) | Job::Sprite(..) => {
+                let own = matches!(job, Job::Sprite(..));
+                let (Job::Image(url, (cors, credentials)) | Job::Sprite(url, (cors, credentials))) = job else { return None };
+                let request = Request { rank: Rank::Late, dest: "image", own, cors, credentials, ..part(url.clone()) };
                 let strayed = request.foreign.clone();
                 let r = send(request);
                 let foreign = foreign(cors, r.as_ref()) || !cors && strayed.is_on();
@@ -731,7 +737,7 @@ impl Shared {
                 }
                 return None;
             }
-            Job::Icon(url) => Done::Icon(send(Request { rank: Rank::Late, ..part(url) }).filter(|r| r.status < 400).and_then(|r| safely(|| icon(&r)))),
+            Job::Icon(url) => Done::Icon(send(Request { rank: Rank::Late, dest: "image", ..part(url) }).filter(|r| r.status < 400).and_then(|r| safely(|| icon(&r)))),
             Job::Decode(photo, level) => {
                 photo.get(level);
                 Done::Decoded(photo)

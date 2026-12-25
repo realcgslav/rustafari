@@ -7,7 +7,7 @@ mod live;
 mod media;
 mod motion;
 
-pub(crate) use frames::number;
+pub(crate) use frames::{nobody, number};
 use lent::{Drift, Habits};
 pub use lent::Lent;
 pub use media::ALL_MAY_START;
@@ -1322,7 +1322,7 @@ impl Page {
                 && !self.sprites.contains_key(&key)
             {
                 self.waiting += 1;
-                self.push(l, Job::Image(u, Credentials::of(None)));
+                self.push(l, Job::Sprite(u, Credentials::of(None)));
                 self.sprites.insert(key, None);
             }
         }
