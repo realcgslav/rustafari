@@ -569,3 +569,22 @@ fn krotkie_zadania_oddaja_pamiec() {
     }
     assert!(t.agent.heap_bytes() < 40 << 20, "sterta urosła do {} MB", t.agent.heap_bytes() >> 20);
 }
+
+/// The host holds the name `handleEvent`. While no script had it, the collector took it away, and every listener
+/// written as an object was dead from then on.
+#[test]
+fn listeners_as_objects_survive_a_collection() {
+    let t = load("", &HashMap::new());
+    t.agent.set_gc_stress(true);
+    t.run.eval("for (let i = 0; i < 20000; i++) ({ i }); 0").unwrap();
+    t.agent.set_gc_stress(false);
+    let late = "class A { ['handle' + 'Event'](e) { this.seen = e.type } } const a = new A(); addEventListener('x', a); dispatchEvent(new Event('x')); a.seen";
+    assert_eq!(t.run.eval(late), Ok("x".into()), "{:?}", t.run.take_log());
+}
+
+#[test]
+fn the_old_interface_of_performance() {
+    let t = load("", &HashMap::new());
+    let ask = "[performance.navigation instanceof PerformanceNavigation, performance.navigation.type === PerformanceNavigation.TYPE_NAVIGATE, PerformanceNavigation.TYPE_BACK_FORWARD, performance.timing instanceof PerformanceTiming, performance.timing.navigationStart > 1e12, Object.keys(performance.timing.toJSON()).length].join()";
+    assert_eq!(t.run.eval(ask), Ok("true,true,2,true,true,17".into()), "{:?}", t.run.take_log());
+}

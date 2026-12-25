@@ -36,7 +36,12 @@
     /** Films under a lock are out of reach: there is no module to open them with. */
     requestMediaKeySystemAccess() { return Promise.reject(new ($.use('DOMException'))('Unsupported keySystem or supportedConfigurations.', 'NotSupportedError')); }
     get mediaCapabilities() { return $.use('mediaCapabilities'); }
-    sendBeacon(url, data) { $.use('fetch')(url, { method: 'POST', body: data, mode: 'no-cors', credentials: 'include' }).catch(() => {}); return true; }
+    sendBeacon(url, data) {
+      // Only a body that a form could send goes without asking the other server.
+      const simple = !(data instanceof $.use('Blob')) || !data.type || /^(text\/plain|multipart\/form-data|application\/x-www-form-urlencoded)\s*(;|$)/i.test(data.type);
+      $.use('fetch')(url, { method: 'POST', body: data, mode: simple ? 'no-cors' : 'cors', credentials: 'include', keepalive: true }).catch(() => {});
+      return true;
+    }
     get clipboard() { return $.use('clipboard'); }
     get geolocation() { return $.use('geolocation'); }
     get locks() { return $.use('locks'); }
@@ -101,13 +106,22 @@
   };
   paintTick();
   // The old interface: the same moments in milliseconds since 1970.
-  const timing = Object.fromEntries(['navigationStart', 'domLoading', ...BEFORE].map((k) => [k, Math.round(origin)]));
+  class PerformanceTiming { constructor(key) { only(key); } toJSON() { return { ...this }; } }
+  class PerformanceNavigation {
+    constructor(key) { only(key); }
+    get type() { return 0; }
+    get redirectCount() { return 0; }
+    toJSON() { return { type: this.type, redirectCount: this.redirectCount }; }
+  }
+  ['TYPE_NAVIGATE', 'TYPE_RELOAD', 'TYPE_BACK_FORWARD', 'TYPE_RESERVED'].forEach((k, i) => { for (const o of [PerformanceNavigation, PerformanceNavigation.prototype]) Object.defineProperty(o, k, { value: i < 3 ? i : 255, enumerable: true }); });
+  const navigation = new PerformanceNavigation($);
+  const timing = Object.assign(new PerformanceTiming($), Object.fromEntries(['navigationStart', 'domLoading', ...BEFORE].map((k) => [k, Math.round(origin)])));
   STAGES.forEach((k, i) => Object.defineProperty(timing, k, { get: () => { const t = $.stages()[i]; return t && Math.round(origin + t); }, enumerable: true }));
   class Performance extends EventTarget {
     constructor(key) { only(key); super(); }
     get timeOrigin() { return origin; }
     get timing() { return timing; }
-    get navigation() { return { type: 0, redirectCount: 0 }; }
+    get navigation() { return navigation; }
     now() { return $.now(); }
     mark(name, o) { return push(new PerformanceMark(name, o)); }
     measure(name, a, b) {
@@ -278,10 +292,10 @@
   const bar = { visible: true };
 
   if (!window.document) { delete Performance.prototype.timing; delete Performance.prototype.navigation; }
-  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
+  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
   const navigator = new Navigator($);
   return {
-    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming,
+    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming,
     matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
     reportError: (e) => $.report(e), external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar, Notification, Image, Audio, Option,
     newPort, mediaTick, paintTick, lastModified

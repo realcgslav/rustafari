@@ -447,7 +447,8 @@ impl Embedder for World {
         if let Some(agent) = self.agent.upgrade() {
             agent.ports.borrow().values().filter(|p| std::ptr::eq(p.world.as_ptr(), self) && messages::expects(&agent, p)).for_each(|p| m.obj(p.object));
         }
-        self.awaited.borrow().iter().chain(self.made.borrow().iter()).for_each(|&k| m.key(k));
+        // The other `keys` live anyway: as names of the engine or as pinned symbols.
+        self.awaited.borrow().iter().chain(self.made.borrow().iter()).chain([&self.keys.handle_event]).for_each(|&k| m.key(k));
 
         // Objects of the nodes of one tree live together: from each of them a script can get to the others.
         let wrappers = self.wrappers.borrow();
