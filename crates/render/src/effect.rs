@@ -164,7 +164,6 @@ pub fn soft(filters: &[Effect], m: &Matrix) -> Option<f32> {
 /// Makes a picture for each of the places, on as many threads as pay off.
 pub fn share(places: Vec<Rect>, make: impl Fn(&Rect) -> Flat + Sync) -> Vec<Flat> {
     let area: f32 = places.iter().map(|r| r.w() * r.h()).sum();
-    let threads = if area < 40_000.0 || places.len() < 2 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
     let (next, done) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     let work = || {
         loop {
@@ -174,10 +173,7 @@ pub fn share(places: Vec<Rect>, make: impl Fn(&Rect) -> Flat + Sync) -> Vec<Flat
             done.lock().unwrap().push((i, made));
         }
     };
-    std::thread::scope(|s| {
-        (1..threads).for_each(|_| drop(s.spawn(work)));
-        work();
-    });
+    if area < 40_000.0 || places.len() < 2 { work() } else { crate::crew::work_together(work) }
     let mut done = done.into_inner().unwrap();
     done.sort_by_key(|d| d.0);
     done.into_iter().map(|d| d.1).collect()
