@@ -917,7 +917,14 @@ impl Selector {
                     Simple::Tag(n) => f(Mention::Tag(n), reach),
                     Simple::Attr { name, .. } => f(Mention::Attr(name), reach),
                     Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().for_each(|s| s.mentions(reach, f)),
-                    Simple::Has(l) => l.iter().for_each(|s| s.1.mentions(Reach::Anchor, f)),
+                    Simple::Has(l) => {
+                        // Any element may come between two neighbours, or fit a part that asks for no name, like `*` and `:not(.a)`.
+                        let named = |p: &Part| p.simples.iter().any(|s| matches!(s, Simple::Id(_) | Simple::Class(_) | Simple::Tag(_) | Simple::Attr { .. }));
+                        if l.iter().any(|(c, s)| *c == Comb::Next || s.parts.iter().any(|p| p.comb == Comb::Next || !named(p))) {
+                            f(Mention::Place, Reach::Anchor);
+                        }
+                        l.iter().for_each(|s| s.1.mentions(Reach::Anchor, f));
+                    }
                     Simple::Nth { of, .. } => {
                         f(Mention::Place, reach);
                         of.iter().flat_map(|l| l.iter()).for_each(|s| s.mentions(reach.max(Reach::Siblings), f));

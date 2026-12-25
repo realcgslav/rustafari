@@ -355,7 +355,7 @@ mod tests {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         let mut p = scripted(
             "<!doctype html><style>*, ::before, ::after { box-sizing: border-box } .w { container-type: inline-size } @container (width > 300px) { i { height: 9px } }
-                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s } #i:empty, #o:empty { min-width: 8px }</style>
+                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s } #i:empty, #o:empty { min-width: 8px } #q:has(+ .b) { max-width: 70px } #o:has(> :not(.b)) { max-width: 60px }</style>
                 <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div id=e></div><p id=f>z</p><div><u id=u>1</u><u id=v>2</u></div><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><div id=o></div><script></script>",
             &loader,
         );
@@ -374,6 +374,11 @@ mod tests {
             ("w.style.width = '100px'", "i.offsetHeight", "0"),
             ("i.append(document.createElement('style'))", "getComputedStyle(i).minWidth", "0px"),
             ("i.textContent = ''", "getComputedStyle(i).minWidth", "8px"),
+            ("e.className = 'b'", "getComputedStyle(q).maxWidth", "70px"),
+            ("window.x = document.createElement('u'); q.after(x)", "getComputedStyle(q).maxWidth", "none"),
+            ("x.remove()", "getComputedStyle(q).maxWidth", "70px"),
+            ("o.append(x)", "getComputedStyle(o).maxWidth", "60px"),
+            ("x.remove()", "getComputedStyle(o).maxWidth", "none"),
             ("o.append(' ')", "getComputedStyle(o).minWidth", "0px"),
         ];
         for (change, ask, want) in steps {
