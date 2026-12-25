@@ -1817,17 +1817,19 @@ For comparison, node on the vendor loop with numbers: 0.52 to 0.59 s without its
 - *A blurred text shadow is kept between frames* as a ready picture, for as long as it is visible.
 - *Drawing runs no scripts.* They have their turn before the frame.
 
-**Live pages**, 1280x860, 15 px 60 times a second for 12 s, base and new build in turns, two rounds, both numbers given. The computer was shared and loaded, so compare within a round. The wait is from the movement to the frame that shows it.
+**Live pages**, 1280x860, 15 px 60 times a second for 12 s, base and new build in turns, two rounds, both numbers given. The new build here also holds sections 97 and 98. The computer was shared and loaded, so compare within a round. The wait is from the movement to the frame that shows it.
 
-| | Median wait before | Now | Worst 5% before | Now | Median between frames before | Now |
+| | Median wait before | Now | 95% before | Now | Worst before | Now |
 |---|---|---|---|---|---|---|
-| wp.pl | 209, 70 ms | 30, 14 ms | 884, 166 ms | 99, 29 ms | 110, 42 ms | 20, 17 ms |
-| gazeta.pl | 286, 618 ms | 19, 33 ms | 836, 1579 ms | 69, 118 ms | 92, 253 ms | 17, 20 ms |
-| onet.pl | 17, 37 ms | 12, 19 ms | 59, 183 ms | 32, 40 ms | 17, 21 ms | 17, 17 ms |
-| interia.pl | 995, 417 ms | 53, 56 ms | 1981, 859 ms | 201, 174 ms | 523, 270 ms | 26, 33 ms |
-| bbc.com | 20, 28 ms | 13, 21 ms | 264, 184 ms | 37, 1454 ms | 17, 18 ms | 17, 17 ms |
+| wp.pl | 640, 151 ms | 42, 17 ms | 1204, 392 ms | 98, 35 ms | 1521, 594 ms | 430, 161 ms |
+| gazeta.pl | 836, 319 ms | 21, 18 ms | 2116, 916 ms | 83, 43 ms | 2533, 1132 ms | 148, 77 ms |
+| onet.pl | 16, 12 ms | 7, 7 ms | 602, 32 ms | 24, 24 ms | 1185, 149 ms | 97, 82 ms |
+| interia.pl | 52, 126 ms | 15, 22 ms | 141, 379 ms | 34, 58 ms | 256, 544 ms | 148, 214 ms |
+| bbc.com | 15, 12 ms | 11, 8 ms | 145, 97 ms | 29, 132 ms | 318, 172 ms | 109, 605 ms |
 
-The 1454 ms on bbc.com come from one frame that took 2 s after the page itself was painted. The trace doesn't say where the time went, and it didn't come back in three more runs (46 to 58 ms).
+The gap between frames on wp.pl fell from 367 and 86 ms to 27 and 17 ms, on gazeta.pl from 278 and 97 ms to 18 and 18 ms. Without sections 97 and 98 the same change gave medians of 14 to 33 ms on both, so the gain is mostly from here.
+
+bbc.com got no better in its rare long stops: 605 ms in one round, and in an earlier build once 2 s in a single frame, after the page itself was painted. The trace doesn't say where those 2 s went, and they didn't come back in five more runs.
 
 **The price.** In the real window 2 MB more memory (23.7 to 25.7 MB in an empty tab) and one more thread. The time to the first frame differs less than between two measurements. The headless start takes as many instructions as before, 18.5 M. wp.pl at rest still takes most of a core because of its snow: 81% at 38 frames a second before, 87% at 50 now.
 
