@@ -49,8 +49,7 @@ impl Photo {
     /// Ile razy zmniejszyć obraz o połowę, żeby narysować go w rozmiarze `w` na `h` pikseli ekranu.
     /// Reszta pomniejszenia jest mniejsza niż dwukrotna, więc próbkowanie dwuliniowe nie gubi szczegółów.
     pub fn level(&self, w: f32, h: f32) -> u32 {
-        let fits = |i: &u32| (self.w >> i) as f32 >= w * 2.0 && (self.h >> i) as f32 >= h * 2.0 && self.w >> i > 1 && self.h >> i > 1;
-        (0..32).take_while(fits).count() as u32
+        level((self.w, self.h), (w, h))
     }
 
     /// Piksele, o ile są już gotowe.
@@ -114,6 +113,12 @@ pub(crate) fn half(p: &Pixels) -> Pixels {
         })
         .collect();
     Pixels { w, h, data }
+}
+
+/// How many halvings leave a picture at least twice as large as it will be seen.
+pub fn level((from_w, from_h): (u32, u32), (w, h): (f32, f32)) -> u32 {
+    let fits = |i: &u32| (from_w >> i) as f32 >= w * 2.0 && (from_h >> i) as f32 >= h * 2.0 && from_w >> i > 1 && from_h >> i > 1;
+    (0..32).take_while(fits).count() as u32
 }
 
 /// Obraz o wymiarach `w` na `h` zmniejszony `level` razy o połowę. `row` wypełnia jeden wiersz pełnego rozmiaru.

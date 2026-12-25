@@ -17,7 +17,7 @@ use rf_media::{
     stream::Fetch,
 };
 use rf_net::Request;
-use rf_render::{Film, Picture, Rect};
+use rf_render::{Film, Picture, Pixels, Rect};
 use rf_script::{Note, Play};
 use std::{
     cell::Cell,
@@ -81,6 +81,8 @@ struct Reel {
     feed: Option<Arc<Feed>>,
     /// The address of the file and the `<source>` it came from.
     url: String,
+    /// Another server sent it and hasn't let scripts read it.
+    foreign: Arc<AtomicBool>,
     source: Option<NodeId>,
     /// Sources that have been tried already.
     tried: HashSet<NodeId>,
@@ -134,6 +136,7 @@ impl Reel {
             player: None,
             feed: None,
             url: String::new(),
+            foreign: Arc::default(),
             source: None,
             tried: HashSet::new(),
             choosing: false,
@@ -419,7 +422,8 @@ impl Page {
         let Some(url) = url else { return self.film_refused(n, Failure::Unsupported("the address is wrong".into())) };
         let lazy = self.doc.attr(n, "preload").is_some_and(|p| p.trim().eq_ignore_ascii_case("none")) && self.doc.attr(n, "autoplay").is_none();
         let r = self.reel(n);
-        r.url = url.to_string();
+        (r.url, r.foreign) = (url.to_string(), Arc::default());
+        let foreign = r.foreign.clone();
         if lazy && r.paused && !blob {
             (r.held, r.network) = (true, IDLE);
             return self.tell(n, "suspend");
@@ -431,7 +435,7 @@ impl Page {
         let Some(loader) = self.nest().map(|n| n.loader.clone()) else { return };
         let (cors, credentials) = rf_net::Credentials::of(self.doc.attr(n, "crossorigin"));
         let request = Request { rank: rf_net::Rank::Late, cors, credentials, within: self.within(), ..Request::part(url, &self.sender()) };
-        self.film_fetch(n, loader.stream(request));
+        self.film_fetch(n, loader.stream(request, foreign));
     }
 
     /// The content behind a `blob:` address, from the script that made it.
@@ -855,6 +859,19 @@ impl Page {
     }
 
     // --- What scripts read ---
+
+    /// The picture of this moment for a script that draws it `on` so many pixels, its size, and whether the script may read it.
+    pub(super) fn film_picture(&mut self, n: NodeId, on: Option<(f32, f32)>) -> Option<(Arc<Pixels>, (f32, f32), bool)> {
+        let r = self.known_reel(n)?;
+        let size = r.show.size.filter(|_| r.last.ready >= Ready::Now)?;
+        let up_to = |v: f32, most: u32| (v.ceil() as u32).clamp(1, most.max(1));
+        let want = on.map_or(size, |(w, h)| (up_to(w, size.0), up_to(h, size.1)));
+        if !r.player.as_ref()?.lend(want) {
+            return None;
+        }
+        let still = r.show.film.still()?;
+        Some((still.smaller(still.level(want.0, want.1)), (size.0 as f32, size.1 as f32), !r.foreign.load(Ordering::Relaxed)))
+    }
 
     pub(super) fn film_state(&self, n: NodeId) -> rf_script::Film {
         let muted = self.doc.attr(n, "muted").is_some();

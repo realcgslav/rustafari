@@ -46,6 +46,9 @@ const REST: Duration = Duration::from_secs(8);
 /// After this long a film that plays without being seen or heard goes on without a decoder.
 const HUSH: Duration = Duration::from_secs(1);
 /// What is fetched before anybody presses play.
+/// How long the size a script has drawn a film in counts, and how long it waits for the pixels of the first picture.
+const LENT: Duration = Duration::from_secs(2);
+const PIXELS: Duration = Duration::from_millis(300);
 const TASTE: u64 = 384 << 10;
 
 /// Where pictures go.
@@ -170,8 +173,13 @@ struct State {
     /// Whether the decoder has been sent away until it is needed.
     asleep: bool,
     turn: u32,
-    /// The wanted size of the picture as the page shows it, and how many quarter turns make it so.
+    /// The wanted size of the picture as the page shows it, and how many quarter turns make it so. It is the larger one of what is
+    /// on the screen and what a script has drawn lately.
     size: (u32, u32),
+    view: (u32, u32),
+    lent: Option<((u32, u32), Instant)>,
+    /// The size of the last picture shown. Zero when it was made for nobody.
+    held: (u32, u32),
     quarters: u8,
     shots: VecDeque<Shot>,
     clips: VecDeque<Clip>,
@@ -326,6 +334,23 @@ impl State {
         if self.quarters % 2 == 1 { Ask::Size(h, w) } else { Ask::Size(w, h) }
     }
 
+    fn resize(&mut self) {
+        let lent = self.lent.map_or((0, 0), |l| l.0);
+        let size = if area(lent) > area(self.view) { lent } else { self.view };
+        if size == self.size {
+            return;
+        }
+        let grown = size.0 > self.size.0 || size.1 > self.size.1;
+        self.size = size;
+        let ask = self.ask_size();
+        self.say(ask);
+        // A still picture is made again when it would be too small.
+        if grown && self.since.is_none() && self.seek.is_none() && self.content.as_ref().is_some_and(|c| c.video) {
+            self.seek = Some(self.at);
+            self.again = self.primed;
+        }
+    }
+
     fn free(&mut self, slot: u32) {
         let now = self.position();
         self.say(Ask::Free(slot, now));
@@ -350,6 +375,10 @@ impl State {
         }
         self.say(Ask::Flush { turn: self.turn, from });
     }
+}
+
+fn area(size: (u32, u32)) -> u64 {
+    size.0 as u64 * size.1 as u64
 }
 
 /// Sound that needs no decoder.
@@ -819,6 +848,10 @@ impl Core {
                 news = true;
             }
             let run = s.playing && s.primed && !s.ended;
+            if s.lent.is_some_and(|l| l.1.elapsed() > LENT) {
+                s.lent = None;
+                s.resize();
+            }
             // A short film that starts over and over is alone all the time.
             if !s.unnoticed() {
                 s.alone = None;
@@ -885,6 +918,7 @@ impl Core {
                     })
                 });
                 let shown = lent.is_some();
+                let held = lent.as_ref().map_or((0, 0), |p| if quarters % 2 == 0 { p.size } else { (p.size.1, p.size.0) });
                 if let Some(p) = lent {
                     self.screen.show(if quarters % 4 == 0 { p } else { turned(p.size, p.pixels(), quarters) });
                 }
@@ -893,6 +927,7 @@ impl Core {
                     let (_, size) = s.sizes.pop_front().unwrap();
                     s.content.iter_mut().for_each(|c| c.size = size);
                 }
+                s.held = held;
                 if s.turn == turn {
                     s.drawn = shot.time;
                     s.shown += 1;
@@ -1216,6 +1251,9 @@ impl Player {
             asleep: false,
             turn: 0,
             size: (0, 0),
+            view: (0, 0),
+            lent: None,
+            held: (0, 0),
             quarters: 0,
             shots: VecDeque::new(),
             clips: VecDeque::new(),
@@ -1319,21 +1357,28 @@ impl Player {
 
     /// The size of the picture on the screen, in its pixels. Zero when nobody can see it.
     pub fn set_size(&self, size: (u32, u32)) {
+        self.change(|s| {
+            s.view = size;
+            s.resize();
+        });
+    }
+
+    /// A script is about to draw the picture of this moment, in this size or a larger one if there is one. Nobody else may see the
+    /// film, and then no pixels have been made yet: it waits for them a little. Says whether the last picture can be drawn.
+    pub fn lend(&self, size: (u32, u32)) -> bool {
+        let start = Instant::now();
         let mut s = self.0.lock();
-        if s.size == size {
-            return;
+        let fits = |s: &State| area(s.held) >= area(size);
+        if s.since.is_some() || !fits(&s) || s.lent.is_some() {
+            s.lent = Some((size, start));
+            s.resize();
+            self.0.moved.notify_all();
         }
-        let grown = size.0 > s.size.0 || size.1 > s.size.1;
-        s.size = size;
-        let ask = s.ask_size();
-        s.say(ask);
-        // A still picture is made again when it would be too small.
-        if grown && s.since.is_none() && s.seek.is_none() && s.content.as_ref().is_some_and(|c| c.video) {
-            s.seek = Some(s.at);
-            s.again = s.primed;
+        // While it plays, the next picture comes by itself, and until then a smaller one will do.
+        while !s.closed && s.failure.is_none() && !s.seeking && !fits(&s) && (s.since.is_none() || s.held == (0, 0)) && start.elapsed() < PIXELS {
+            s = self.0.moved.wait_timeout(s, Duration::from_millis(4)).unwrap().0;
         }
-        drop(s);
-        self.0.moved.notify_all();
+        s.held != (0, 0)
     }
 
     pub fn status(&self) -> Status {

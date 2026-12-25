@@ -381,6 +381,10 @@ pub trait Host {
         Film::default()
     }
     fn film_ask(&mut self, _: NodeId, _: Play) {}
+    /// The picture a film shows now, for drawing it `on` so many pixels, its own size, and whether the page may read it.
+    fn film_picture(&mut self, _: NodeId, _on: Option<(f32, f32)>) -> Option<(Arc<rf_render::Pixels>, (f32, f32), bool)> {
+        None
+    }
     /// The source a script has put behind the film.
     fn film_source(&self, _: NodeId) -> Option<Arc<rf_media::mse::Feed>> {
         None

@@ -1,6 +1,9 @@
 //! A picture that changes many times a second. Another thread puts pictures in, and the page paints the last one.
 
-use crate::scene::{Picture, Pixels, Scene};
+use crate::{
+    photo,
+    scene::{Picture, Pixels, Scene},
+};
 use rf_layout::Natural;
 use std::{
     cell::RefCell,
@@ -44,6 +47,22 @@ impl Still {
             Arc::new(Pixels { w: self.w, h: self.h, data })
         };
         self.own.get_or_init(copy).clone()
+    }
+}
+
+impl Still {
+    /// The pixels halved in size `level` times, for whoever needs a much smaller picture.
+    pub fn smaller(&self, level: u32) -> Arc<Pixels> {
+        if level == 0 {
+            return self.pixels();
+        }
+        let rows = self.rows();
+        Arc::new(photo::shrink(self.w, self.h, level, |y, row| rows.row(0, y as usize, row)))
+    }
+
+    /// How many times it can be halved before it is less than twice as large as `w` by `h`, see [`crate::Photo::level`].
+    pub fn level(&self, w: u32, h: u32) -> u32 {
+        photo::level((self.w, self.h), (w as f32, h as f32))
     }
 }
 
