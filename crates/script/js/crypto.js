@@ -272,11 +272,15 @@
     if (iv.length !== 12 || (alg.tagLength ?? 128) !== 128) throw unsupported('AES-GCM with other lengths than 96 bits of iv and 128 bits of tag');
     return done($.crypt(encrypt ? 'seal' : 'unseal', '', k.data, iv, alg.additionalData ? bytesOf(alg.additionalData) : new Uint8Array(), data));
   };
+  /** The most bits derived at once, and the most rounds. The page waits for them, and 20 million take several seconds. */
+  const MOST = 1 << 23, ROUNDS = 2e7;
   const derive = (a, k, length) => {
     if (length === null || length === undefined || length % 8) throw err('OperationError', 'The length has to be a multiple of 8 bits.');
+    if (length < 0 || length > MOST) throw err('OperationError', 'The length is out of range.');
     const salt = bytesOf(a.salt), hash = hashOf(a);
     if (a.name === 'HKDF') return done($.crypt('hkdf', hash, k.data, salt, bytesOf(a.info), length / 8));
     if (!(a.iterations >= 1)) throw err('OperationError', 'PBKDF2 requires at least one iteration');
+    if (a.iterations * Math.max(length / 160, 1) > ROUNDS) throw err('OperationError', 'PBKDF2 would take too long.');
     return $.crypt('pbkdf2', hash, k.data, salt, a.iterations, length / 8);
   };
 

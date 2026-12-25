@@ -37,6 +37,11 @@ const fails = (p) => p.then(() => 'ok', (e) => e.name);
   check('oaep', (await s.encrypt('RSA-OAEP', oaep, utf('secret'))).byteLength, 256);
 
   check('errors', [await fails(s.generateKey('Blowfish', true, ['encrypt'])), await fails(s.generateKey({ name: 'AES-GCM', length: 256 }, true, [])), await fails(s.generateKey({ name: 'AES-GCM', length: 100 }, true, ['encrypt'])), await fails(s.sign('HMAC', {}, utf('x')))], ['NotSupportedError', 'SyntaxError', 'OperationError', 'TypeError']);
+  // Neither the memory nor the time that a page may ask for here is without an end.
+  const slow = { name: 'PBKDF2', hash: 'SHA-256', salt: utf('s'), iterations: 1 };
+  const base = await s.importKey('raw', utf('p'), 'PBKDF2', false, ['deriveBits']);
+  check('limits', [await fails(s.deriveBits(slow, base, 2 ** 50)), await fails(s.deriveBits(slow, base, -8)), await fails(s.deriveBits({ ...slow, iterations: 4e9 }, base, 256)),
+    (await s.deriveBits({ ...slow, iterations: 1000 }, base, 256)).byteLength], ['OperationError', 'OperationError', 'OperationError', 32]);
   // A key which can't be exported can still be kept by the page.
   const kept = structuredClone({ g }).g;
   check('clone', [kept instanceof CryptoKey, kept.extractable, hex(await s.decrypt({ name: 'AES-GCM', iv }, kept, sealed)).length], [true, false, 32]);
