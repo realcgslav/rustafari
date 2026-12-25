@@ -62,7 +62,7 @@ WritableStreamDefaultController TransformStream TransformStreamDefaultController
 Lock LockManager Scheduler scheduler",
         "clipboard geolocation mediaDevices permissions storage userActivation locks opened"
     ),
-    chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports"),
+    chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports state"),
     chunk!("socket.js", "WebSocket", ""),
     chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
@@ -104,6 +104,7 @@ pub(crate) fn export(vm: &mut Vm, name: &str) -> R {
         primitives(vm)
     } else {
         let c = CHUNKS.iter().find(|c| has(c.public, name) || has(c.private, name)).unwrap_or_else(|| panic!("nieznany eksport {name}"));
+        let since = std::time::Instant::now();
         let f = vm.eval(c.src, &format!("{INTERNAL}{}", c.name))?;
         let (tools, g) = (export(vm, "$")?, vm.global().into());
         let out = vm.call(f, Value::UNDEFINED, &[tools, g])?.as_obj().unwrap();
@@ -112,6 +113,7 @@ pub(crate) fn export(vm: &mut Vm, name: &str) -> R {
             let v = vm.get(out, k)?;
             w.exports.borrow_mut().insert(n.to_owned(), v);
         }
+        rf_net::trace(Some(since), || format!("own {} for {name}", c.name));
         return Ok(w.exports.borrow()[name]);
     };
     w.exports.borrow_mut().insert(name.to_owned(), v);

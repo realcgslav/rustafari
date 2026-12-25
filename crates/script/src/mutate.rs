@@ -444,6 +444,11 @@ fn notable(d: &Document, n: NodeId) -> bool {
     d.is_html(n, "script") || d.is_html(n, "style") || d.is_html(n, "link") || d.is_html(n, "base") || d.is_html(n, "title") || d.ns(n) == Some(Ns::Svg) && d.tag(n) == Some("script")
 }
 
+/// Whether an element says something about the whole page: its styles, title, base address or refreshing.
+pub(crate) fn told_by(d: &Document, n: NodeId) -> bool {
+    ["style", "link", "title", "base", "meta"].iter().any(|t| d.is_html(n, t))
+}
+
 // --- Wstawianie i usuwanie ---
 
 type Bad = (&'static str, &'static str);
