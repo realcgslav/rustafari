@@ -98,6 +98,8 @@ pub struct Fetch {
     pub body: Vec<u8>,
     /// Czy odpowiedź z innego serwera wymaga jego zgody (CORS).
     pub cors: bool,
+    /// Whether only the server asked may answer, so that a redirect to another one is an error.
+    pub stay: bool,
     /// Skrypt blokujący parser jest ważniejszy niż reszta.
     pub urgent: bool,
 }

@@ -167,7 +167,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - video playback. YouTube now shows its home page and the page of a video, but the video doesn't play, and that page keeps one core busy for more than 12 seconds
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
-- in scripts: Web Workers (so there is no map on OpenStreetMap), streams made by scripts (`new ReadableStream`), WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
+- in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), streams made by scripts (`new ReadableStream`), WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
@@ -227,7 +227,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 29.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 29.5 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |

@@ -7,7 +7,7 @@ use crate::{
     frames,
     host::{Change, Fetch, Fit, Host, Metrics, Note, Reply, Shared, Travel},
     iface::{Attr, Method},
-    messages::{self, End, Hub, Inbox, Mail, Parcel},
+    messages::{self, End, Hub, Inbox, Mail, Parcel, SharedBlob, lock},
     net, window,
     world::{R, World, arg_text, dom_err, world},
 };
@@ -17,6 +17,7 @@ use rf_net::{Response, Url};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
+    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::{
         Arc, OnceLock,
@@ -36,6 +37,26 @@ pub trait Net: Send + Sync {
 /// A page with more workers than that made a mistake. Every one of them is a thread.
 const MOST: usize = 256;
 static ALIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// A place among [`MOST`] workers, free again however the worker ends.
+struct Seat;
+
+impl Seat {
+    fn take() -> Option<Seat> {
+        let seat = (ALIVE.fetch_add(1, Ordering::Relaxed) < MOST).then_some(Seat);
+        if seat.is_none() {
+            ALIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+        seat
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        ALIVE.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// The stack of a worker. Only the part that is used takes memory.
 const STACK: usize = 4 << 20;
 
@@ -79,8 +100,17 @@ pub(crate) struct Inside {
     pub port: u32,
     control: Arc<Control>,
     module: bool,
+    /// The top module hasn't been asked for yet.
+    top: Cell<bool>,
     /// The script called `close`.
     pub closing: Cell<bool>,
+}
+
+impl Inside {
+    /// Whether the module asked for now is the top one. Only the first is.
+    pub fn takes_top(&self) -> bool {
+        self.top.replace(false)
+    }
 }
 
 /// All that a new worker gets from its page.
@@ -124,15 +154,17 @@ pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
         // A worker from `data:` belongs to no server.
         let origin = if url.scheme == "data" { url.origin() } else { mine.to_string() };
         let s = Start { url, source, name, module, origin, net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
-        let room = ALIVE.fetch_add(1, Ordering::Relaxed) < MOST;
-        let made = room && std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
-            run(s);
-            ALIVE.fetch_sub(1, Ordering::Relaxed);
+        let Some(seat) = Seat::take() else { return false };
+        let made = std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
+            // Until the last word is said, the worker counts as running.
+            let (_seat, _runs, alarm) = (seat, s.control.clone(), s.end.alarm());
+            // A bug in the engine costs one worker, and its page learns about it.
+            if catch_unwind(AssertUnwindSafe(|| run(s))).is_err() {
+                alarm.send(Parcel::Error(Failure::plain("The worker was stopped: an error in the browser")));
+            }
         }).is_ok();
         if made {
             w.workers.borrow_mut().insert(port, Outside(control));
-        } else {
-            ALIVE.fetch_sub(1, Ordering::Relaxed);
         }
         made
     });
@@ -177,7 +209,7 @@ fn run(s: Start) {
             w.receive_in(control.inbox.clone());
             let global = vm.global();
             let port = messages::settle(vm, end, global, false);
-            _ = w.worker.set(Inside { port, control, module, closing: Cell::new(false) });
+            _ = w.worker.set(Inside { port, control, module, top: Cell::new(module), closing: Cell::new(false) });
             let name = vm.string(name);
             vm.define_value(global, "name", name, true);
         });
@@ -190,7 +222,9 @@ fn run(s: Start) {
     let source = if s.module {
         None
     } else {
-        let Some(r) = s.source.or_else(|| fetch(&w, address.clone())).filter(good) else {
+        // The worker speaks for the page, so no other server may give it its script.
+        let came = s.source.or_else(|| fetch(&w, address.clone(), true).filter(|r| net::near(&address.to_string(), r)));
+        let Some(r) = came.filter(good) else {
             messages::send(&agent, inside.port, Parcel::Failed);
             return;
         };
@@ -263,15 +297,15 @@ fn block(w: &World, id: u64) -> Reply {
     }
 }
 
-/// Asks for a script and waits.
-fn fetch(w: &World, url: Url) -> Option<Response> {
+/// Asks for a script and waits. With `stay` only the server asked may answer.
+fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
-    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, urgent: true });
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, stay, urgent: true });
     block(w, id).ok()
 }
 
 /// Whether the answer is a script. Data of a server must not run as one.
-fn good(r: &Response) -> bool {
+pub(crate) fn good(r: &Response) -> bool {
     !r.url.is_http() || (200..300).contains(&r.status) && scripty(r)
 }
 fn scripty(r: &Response) -> bool {
@@ -302,13 +336,14 @@ pub(crate) fn ready(vm: &mut Vm, _: Args) -> R {
 /// `$.shareBlob(address, bytes, type)` for other threads, or just the address to forget it.
 pub(crate) fn share_blob(vm: &mut Vm, a: Args) -> R {
     let url = arg_text(vm, &a, 0, "createObjectURL")?;
-    let hub = world(vm).agent.upgrade().expect("the engine runs").hub.clone();
+    let w = world(vm);
+    let hub = w.agent.upgrade().expect("the engine runs").hub.clone();
     match a.at(vm, 1).as_obj().and_then(|o| vm.bytes(o)).map(Arc::<[u8]>::from) {
-        Some(b) => {
-            let kind = arg_text(vm, &a, 2, "createObjectURL")?;
-            hub.blobs.lock().unwrap().insert(url, (b, kind));
+        Some(data) => {
+            let blob = SharedBlob { data, kind: arg_text(vm, &a, 2, "createObjectURL")?, origin: (&*w.host.borrow().origin()).into() };
+            lock(&hub.blobs).insert(url, blob);
         }
-        None => drop(hub.blobs.lock().unwrap().remove(&url)),
+        None => drop(lock(&hub.blobs).remove(&url)),
     }
     Ok(Value::UNDEFINED)
 }
@@ -316,9 +351,11 @@ pub(crate) fn share_blob(vm: &mut Vm, a: Args) -> R {
 pub(crate) fn shared_blob(vm: &mut Vm, a: Args) -> R {
     let url = arg_text(vm, &a, 0, "fetch")?;
     let hub = world(vm).agent.upgrade().expect("the engine runs").hub.clone();
-    let found = hub.blobs.lock().unwrap().get(&url).cloned();
-    let Some((b, kind)) = found else { return Ok(Value::NULL) };
-    let list = vec![vm.uint8_array(b.to_vec()).into(), vm.string(kind)];
+    // The tab may hold pages of other servers.
+    let mine = world(vm).host.borrow().origin();
+    let found = lock(&hub.blobs).get(&url).filter(|b| *b.origin == *mine).cloned();
+    let Some(b) = found else { return Ok(Value::NULL) };
+    let list = vec![vm.uint8_array(b.data.to_vec()).into(), vm.string(b.kind)];
     Ok(vm.array(list).into())
 }
 
@@ -352,11 +389,20 @@ fn import_scripts(vm: &mut Vm, a: Args) -> R {
     }
     for (known, u) in list {
         let address = u.to_string();
-        let source = known.or_else(|| fetch(&w, u)).filter(|r| good(r) && scripty(r)).map(|r| net::decode(&r.body, None));
-        let Some(source) = source else {
-            return Err(dom_err(vm, "NetworkError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{address}' failed to load.")));
+        let failed = |vm: &mut Vm| dom_err(vm, "NetworkError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{address}' failed to load."));
+        let Some(r) = known.or_else(|| fetch(&w, u, false)).filter(|r| good(r) && scripty(r)) else { return Err(failed(vm)) };
+        // What goes wrong in a script of another server is not for this one to know.
+        let far = r.url.is_http() && net::is_cross(&w, &r.url);
+        if far {
+            w.muted.borrow_mut().insert(address.clone());
+        }
+        match vm.eval(&net::decode(&r.body, None), &address) {
+            Err(t) if far && !t.is_termination() => {
+                w.print("error", &events::describe(vm, t).shown);
+                return Err(failed(vm));
+            }
+            r => r?,
         };
-        vm.eval(&source, &address)?;
     }
     Ok(Value::UNDEFINED)
 }

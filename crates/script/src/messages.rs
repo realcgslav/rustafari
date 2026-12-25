@@ -19,7 +19,7 @@ use std::{
     collections::{HashMap, VecDeque},
     rc::{Rc, Weak},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
     time::Duration,
@@ -332,6 +332,11 @@ pub(crate) enum Mail {
     Reply(u64, Reply),
 }
 
+/// A thread that fell over while holding a lock leaves whole lists behind, so the others can go on with them.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Where threads leave mail for one page or one worker.
 pub(crate) struct Inbox {
     list: Mutex<Vec<Mail>>,
@@ -345,7 +350,7 @@ impl Inbox {
         Arc::new(Inbox { list: Mutex::default(), bell: Condvar::new(), wake })
     }
     pub fn put(&self, m: Mail) {
-        let mut l = self.list.lock().unwrap();
+        let mut l = lock(&self.list);
         l.push(m);
         // The first one wakes the receiver, and it takes all.
         if l.len() == 1 {
@@ -355,22 +360,22 @@ impl Inbox {
         }
     }
     pub fn is_empty(&self) -> bool {
-        self.list.lock().unwrap().is_empty()
+        lock(&self.list).is_empty()
     }
     pub fn take(&self) -> Vec<Mail> {
-        std::mem::take(&mut self.list.lock().unwrap())
+        std::mem::take(&mut lock(&self.list))
     }
     /// Mail that nobody could handle yet comes back ahead of the newer.
     pub fn put_back(&self, m: Vec<Mail>) {
-        self.list.lock().unwrap().splice(0..0, m);
+        lock(&self.list).splice(0..0, m);
     }
     /// Waits at most `time` for mail or for `awake` after [`Inbox::ring`], and leaves the mail in the box.
     pub fn wait(&self, time: Option<Duration>, awake: impl Fn() -> bool) {
-        let l = self.list.lock().unwrap();
+        let l = lock(&self.list);
         let idle = |l: &mut Vec<Mail>| l.is_empty() && !awake();
         match time {
-            Some(t) => drop(self.bell.wait_timeout_while(l, t, idle).unwrap()),
-            None => drop(self.bell.wait_while(l, idle).unwrap()),
+            Some(t) => drop(self.bell.wait_timeout_while(l, t, idle).unwrap_or_else(PoisonError::into_inner)),
+            None => drop(self.bell.wait_while(l, idle).unwrap_or_else(PoisonError::into_inner)),
         }
     }
     /// Makes [`Inbox::wait`] look at its condition again.
@@ -409,11 +414,11 @@ impl End {
         let pipe = Arc::new(Pipe::default());
         (End { pipe: pipe.clone(), side: 0 }, End { pipe, side: 1 })
     }
-    fn mine(&self) -> std::sync::MutexGuard<'_, Side> {
-        self.pipe[self.side].lock().unwrap()
+    fn mine(&self) -> MutexGuard<'_, Side> {
+        lock(&self.pipe[self.side])
     }
-    fn other(&self) -> std::sync::MutexGuard<'_, Side> {
-        self.pipe[1 - self.side].lock().unwrap()
+    fn other(&self) -> MutexGuard<'_, Side> {
+        lock(&self.pipe[1 - self.side])
     }
     /// Where the other end is, unless it is closed or on its way.
     fn peer(&self) -> Option<u32> {
@@ -421,12 +426,30 @@ impl End {
     }
     /// Puts a parcel in the queue of the other end and tells where that end is.
     fn send(&self, p: Parcel) -> Option<Home> {
-        let mut to = self.other();
-        if to.closed {
-            return None;
+        put(&mut self.other(), p)
+    }
+    pub fn alarm(&self) -> Alarm {
+        Alarm(self.pipe.clone(), 1 - self.side)
+    }
+}
+
+fn put(to: &mut Side, p: Parcel) -> Option<Home> {
+    if to.closed {
+        return None;
+    }
+    to.queue.push_back(p);
+    to.home.clone()
+}
+
+/// The last word of a worker whose engine is gone together with its end of the pipe.
+pub(crate) struct Alarm(Arc<Pipe>, usize);
+
+impl Alarm {
+    pub fn send(self, p: Parcel) {
+        let home = put(&mut lock(&self.0[self.1]), p);
+        if let Some(h) = home {
+            h.inbox.put(Mail::Port(h.port));
         }
-        to.queue.push_back(p);
-        to.home.clone()
     }
 }
 
@@ -638,8 +661,15 @@ pub(crate) fn port_close(vm: &mut Vm, a: Args) -> R {
 #[derive(Default)]
 pub(crate) struct Hub {
     channels: Mutex<Vec<Channel>>,
-    /// Contents and types under `blob:` addresses, once there is a worker that may ask for them.
-    pub blobs: Mutex<HashMap<String, (Arc<[u8]>, String)>>,
+    /// What is under `blob:` addresses, once there is a worker that may ask for it.
+    pub blobs: Mutex<HashMap<String, SharedBlob>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SharedBlob {
+    pub data: Arc<[u8]>,
+    pub kind: String,
+    pub origin: Arc<str>,
 }
 
 /// An open `BroadcastChannel`.
@@ -661,14 +691,14 @@ pub(crate) fn channel(vm: &mut Vm, a: Args) -> R {
         vm.set_hidden(me, k, Value::int(id as i32));
         w.channels.borrow_mut().push((id, me));
         let origin = w.host.borrow().origin();
-        agent.hub.channels.lock().unwrap().push(Channel { origin: (&*origin).into(), name: name.into(), home: Home { port: id, inbox: w.inbox() } });
+        lock(&agent.hub.channels).push(Channel { origin: (&*origin).into(), name: name.into(), home: Home { port: id, inbox: w.inbox() } });
         return Ok(true.into());
     }
     let Some(id) = number(vm, me) else { return Ok(false.into()) };
     let mut list = w.channels.borrow_mut();
     let n = list.len();
     list.retain(|c| c.0 != id);
-    agent.hub.channels.lock().unwrap().retain(|c| c.home.port != id);
+    lock(&agent.hub.channels).retain(|c| c.home.port != id);
     Ok((list.len() < n).into())
 }
 
@@ -678,7 +708,7 @@ pub(crate) fn broadcast(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let agent = w.agent.upgrade().expect("the engine runs");
     let id = number(vm, me).unwrap_or_default();
-    let all = agent.hub.channels.lock().unwrap().clone();
+    let all = lock(&agent.hub.channels).clone();
     let Some(from) = all.iter().find(|c| c.home.port == id) else { return Ok(false.into()) };
     // Without receivers the data still has to be such that it can be copied.
     pack(vm, a.at(vm, 1), vec![])?;
@@ -711,6 +741,25 @@ pub(crate) fn leave(agent: &Agent, w: &Rc<World>) {
     drop(gone);
     let ids: Vec<u32> = w.channels.take().into_iter().map(|c| c.0).collect();
     if !ids.is_empty() {
-        agent.hub.channels.lock().unwrap().retain(|c| !ids.contains(&c.home.port));
+        lock(&agent.hub.channels).retain(|c| !ids.contains(&c.home.port));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mail_outlives_a_thread_that_fell_over_with_the_box_open() {
+        let inbox = Inbox::new(Arc::new(|| {}));
+        let theirs = inbox.clone();
+        let thread = std::thread::spawn(move || {
+            let _open = theirs.list.lock();
+            std::panic::resume_unwind(Box::new("on purpose"));
+        });
+        assert!(thread.join().is_err() && inbox.list.is_poisoned());
+        inbox.put(Mail::Port(1));
+        inbox.wait(None, || false);
+        assert_eq!(inbox.take().len(), 1);
     }
 }
