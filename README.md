@@ -227,7 +227,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 28.9 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 29.0 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
