@@ -2225,3 +2225,21 @@ fn hidden_pages_know_it_and_rest() {
     run(&mut d, "key Ctrl+t\nwatch 0.2\nkey Ctrl+Tab\nwatch 0.2");
     assert_eq!(js(&mut d, "log.join()"), "hiddentruefalse,frame hidden,visiblefalsetrue,frame visible");
 }
+
+#[test]
+fn tabs_in_the_background_let_the_processor_sleep() {
+    let (mut d, base, _) = open("/dalej");
+    let wakes = |d: &mut Driver| {
+        let out = run(d, "watch 0.2\nwatch 2");
+        out.split(" frames/s, ").nth(1).and_then(|r| r.split(' ').next()).unwrap().parse::<u32>().unwrap()
+    };
+    // A blank one, one with busy scripts, and a quiet one in front.
+    run(&mut d, "key Ctrl+t\nwatch 0.1");
+    let busy = "data:text/html,<script>for (let i = 1; i < 9; i++) setInterval(() => {}, i * 9)</script>";
+    run(&mut d, &format!("key Ctrl+t\nopen {busy}\nwatch 0.1\nkey Ctrl+t\nopen {base}/dalej\nwatch 0.1"));
+    let n = wakes(&mut d);
+    assert!(n <= 4, "{n} times a second");
+    run(&mut d, "cover on");
+    let n = wakes(&mut d);
+    assert!(n <= 4, "{n} times a second under a cover");
+}

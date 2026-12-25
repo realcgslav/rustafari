@@ -1066,7 +1066,11 @@ impl Browser {
             if !front && (t.hidden.is_none() || !t.loading() && t.due.is_none_or(|d| d > now)) {
                 continue;
             }
-            let Some(p) = &mut t.page else { continue };
+            let Some(p) = &mut t.page else {
+                // A blank tab has nothing to do, and a time left here would wake us over and over.
+                t.due = None;
+                continue;
+            };
             let title = p.title.clone();
             // The first picture comes before further scripts, which may take long.
             if front && !p.shown && p.ready() && !self.covered {
