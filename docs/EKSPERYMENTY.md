@@ -2736,6 +2736,8 @@ Chrome counts with all its processes. In one round of two it ended lower than we
 
 On bbc.com the page is still loading 6 s after it opened, and the difference is in how long the first picture takes. In three rounds of six it came 726 to 888 ms after the first movement, now 62 ms at most in all six. Six rounds are few for something that happens in half of them. The table doesn't show it, because the tool counted gaps from the first picture; now it counts from the first movement. Chrome, in the same rounds, stood still for 2.3 to 2.7 s in every one.
 
+**What it costs.** An empty window: 26.9 MB before and 27.1 MB now, first frame after 48 and 44 ms (8 starts on the loaded computer; "now" also holds section 118).
+
 **What still waits.** The aim, 95% of pictures within 17 ms, is not reached on any of these pages. On Wikipedia a layout can't show anything at its end: 33 to 41 ms for the geometry of 36,000 to 44,000 boxes, then commands and painting. The page asks for about 30 such layouts in 8 s. On gazeta.pl no single thing is left: painting takes 9 ms under this load (4 to 5 on a quieter computer), and a picture waits about 6 ms for its turn.
 
 **Tried and not taken.** Again the picture before the scripts in every frame of a glide (section 117). In the window it changed nothing on Wikipedia in five rounds. The gaps between pictures measured for it with the arrow were worthless, see below.
