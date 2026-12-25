@@ -243,11 +243,73 @@ fn fill(vm: &mut Vm, n: NodeId, src: &str) -> R<bool> {
         let r = inside(vm, &page).realm;
         return vm.in_realm(r, |vm| crate::scripts::run_url(vm, &src[11..]));
     }
-    let arg = vm.string(src);
-    let b = call_export(vm, "blobPage", &[arg])?;
-    let Some(html) = b.as_obj().and_then(|b| vm.bytes(b)).map(|b| String::from_utf8_lossy(b).into_owned()) else { return Ok(false) };
+    let Some(html) = blob_page(vm, src)? else { return Ok(false) };
     f.write(html, Url::parse(src), &w.host);
     Ok(true)
+}
+
+/// The page under a `blob:` address made here or in another frame of the same origin.
+fn blob_page(vm: &mut Vm, src: &str) -> R<Option<String>> {
+    let own = world(vm);
+    let origin = own.host.borrow().origin();
+    // Whoever has made such an address has these functions already.
+    let others = all(vm).filter(|w| w.realm != own.realm && w.exports.borrow().contains_key("blobPage") && w.host.borrow().origin() == origin);
+    for realm in std::iter::once(own.realm).chain(others.map(|w| w.realm)) {
+        let html = vm.in_realm(realm, |vm| -> R<_> {
+            let arg = vm.string(src);
+            let b = call_export(vm, "blobPage", &[arg])?;
+            Ok(b.as_obj().and_then(|b| vm.bytes(b)).map(|b| String::from_utf8_lossy(b).into_owned()))
+        })?;
+        if html.is_some() {
+            return Ok(html);
+        }
+    }
+    Ok(None)
+}
+
+/// `location = "blob:..."` in a frame. The page that asks has to be of the same origin.
+pub(crate) fn go_blob(vm: &mut Vm, url: Url) -> R<()> {
+    let w = world(vm);
+    let Some(f) = frame(&w).filter(|f| f.parent().is_some()) else { return Ok(()) };
+    let asks = vm.in_realm(vm.outer_realm(), |vm| world(vm).host.clone());
+    let same = asks.borrow().origin() == w.host.borrow().origin();
+    if let Some(html) = if same { blob_page(vm, &url.to_string())? } else { None } {
+        f.write(html, Some(url), &asks);
+    }
+    Ok(())
+}
+
+// --- The `load` of the element ---
+
+/// The page that a frame shows now.
+fn showing(f: &Rc<dyn Frame>) -> (u64, usize) {
+    (f.id(), Rc::as_ptr(&f.page()).cast::<()>() as usize)
+}
+
+/// Tells the element of a frame that its page has loaded. A page that is opened by `document.open()` in the middle of it keeps
+/// quiet about its next end, or a frame that is written in its own `load` would never be done.
+pub(crate) fn loaded(vm: &mut Vm, n: NodeId, tell: impl FnOnce(&mut Vm) -> R<()>) -> R<()> {
+    let w = world(vm);
+    let (Some(f), Some(agent)) = (w.host.borrow().child(n), w.agent.upgrade()) else { return tell(vm) };
+    let page = showing(&f);
+    let i = agent.loads.borrow().iter().position(|l| l.0 == page && l.1);
+    if let Some(i) = i {
+        agent.loads.borrow_mut().remove(i);
+        return Ok(());
+    }
+    agent.loads.borrow_mut().push((page, false));
+    let out = tell(vm);
+    // What was opened meanwhile stays here until its end.
+    agent.loads.borrow_mut().retain(|l| l.0 != page || l.1);
+    out
+}
+
+/// The page starts anew with `document.open()`.
+pub(crate) fn opened(w: &World) {
+    if let (Some(f), Some(agent)) = (frame(w), w.agent.upgrade()) {
+        let page = showing(&f);
+        agent.loads.borrow_mut().iter_mut().filter(|l| l.0 == page).for_each(|l| l.1 = true);
+    }
 }
 
 // --- Węzły z innych stron ---

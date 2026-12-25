@@ -2350,3 +2350,48 @@ fn cookies_by_way_of_asking() {
     assert_eq!(with("/far-", true), "blind events-true img img-use include module-use script script-use worker-include xhr-true");
     assert_eq!(with("/far-", false), "default events-false img-anonymous module omit same-origin script-anonymous worker-omit worker-same-origin xhr-false");
 }
+
+#[test]
+fn hidden_pages_know_it_and_rest() {
+    let (mut d, _, _) = open("/dalej");
+    let page = "<!doctype html><title>a</title><iframe id=f srcdoc='<script>top.log = []; document.addEventListener(`visibilitychange`, () => top.log.push(`frame ` + document.visibilityState))</script>'></iframe><script>
+        var chain = 0, frames = 0, beats = [];
+        document.onvisibilitychange = () => log.push(document.visibilityState + document.hidden + document.hasFocus());
+        (function step() { chain++; setTimeout(step, 5); })();
+        (function draw() { frames++; requestAnimationFrame(draw); })();
+        setInterval(() => beats.push(performance.now()), 300);
+    </script>";
+    run(&mut d, &format!("open data:text/html,{}\nwait\nwatch 0.5", page.replace('\n', " ")));
+    assert_eq!(js(&mut d, "[document.hidden, document.visibilityState, log.length, chain > 9, frames > 9].join()"), "false,visible,0,true,true");
+    js(&mut d, "chain = frames = 0, beats = []");
+    run(&mut d, "cover on\nwatch 2.5");
+    let after = js(&mut d, "[log.join(), chain, frames < 2, beats.length].join('|')");
+    let parts: Vec<&str> = after.split('|').collect();
+    // Each timer runs once in every beat, and the next one of a chain waits for the beat after it.
+    assert_eq!((parts[0], parts[2]), ("hiddentruefalse,frame hidden", "true"), "{after}");
+    assert!((1..=5).contains(&parts[1].parse::<u32>().unwrap()) && (2..=3).contains(&parts[3].parse::<u32>().unwrap()), "{after}");
+    run(&mut d, "cover off\nwatch 0.3");
+    assert_eq!(js(&mut d, "log.slice(2).join() + (frames > 3)"), "visiblefalsetrue,frame visibletrue");
+    // The same for a tab in the background.
+    js(&mut d, "log.length = 0");
+    run(&mut d, "key Ctrl+t\nwatch 0.2\nkey Ctrl+Tab\nwatch 0.2");
+    assert_eq!(js(&mut d, "log.join()"), "hiddentruefalse,frame hidden,visiblefalsetrue,frame visible");
+}
+
+#[test]
+fn tabs_in_the_background_let_the_processor_sleep() {
+    let (mut d, base, _) = open("/dalej");
+    let wakes = |d: &mut Driver| {
+        let out = run(d, "watch 0.2\nwatch 2");
+        out.split(" frames/s, ").nth(1).and_then(|r| r.split(' ').next()).unwrap().parse::<u32>().unwrap()
+    };
+    // A blank one, one with busy scripts, and a quiet one in front.
+    run(&mut d, "key Ctrl+t\nwatch 0.1");
+    let busy = "data:text/html,<script>for (let i = 1; i < 9; i++) setInterval(() => {}, i * 9)</script>";
+    run(&mut d, &format!("key Ctrl+t\nopen {busy}\nwatch 0.1\nkey Ctrl+t\nopen {base}/dalej\nwatch 0.1"));
+    let n = wakes(&mut d);
+    assert!(n <= 4, "{n} times a second");
+    run(&mut d, "cover on");
+    let n = wakes(&mut d);
+    assert!(n <= 4, "{n} times a second under a cover");
+}

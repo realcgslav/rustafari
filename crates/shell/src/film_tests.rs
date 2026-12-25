@@ -368,6 +368,34 @@ fn a_written_frame_loads() {
     assert_eq!(run(&mut d, "js log.join() + times + g.contentDocument.readyState"), "body,window,frame1loading");
 }
 
+/// A frame sent to a `blob:` address by its own script says that it has loaded when the new page has. One written in its own
+/// `load` says so once. A blob belongs to its origin: a frame of another one can't open it.
+#[test]
+fn a_frame_goes_to_a_blob() {
+    let mut d = open(page!("<iframe id=f></iframe><iframe id=g></iframe><iframe id=s sandbox=allow-scripts></iframe><script>
+        const page = (text) => URL.createObjectURL(new Blob([text], { type: 'text/html' }));
+        window.onmessage = (e) => say('sandbox ' + e.data);
+        onload = () => {
+            f.onload = () => say('frame ' + f.contentDocument.body.textContent + ' ' + f.contentWindow.location.protocol);
+            const d = f.contentDocument;
+            d.open();
+            d.write(`old<script>location = '${page('new')}'</` + 'script>');
+            d.close();
+            g.onload = () => {
+                say('written');
+                g.contentDocument.open();
+                g.contentDocument.write('<p>again');
+                g.contentDocument.close();
+            };
+            g.src = 'about:blank';
+            s.srcdoc = `<script>setTimeout(() => parent.postMessage('stays', '*'), 300); location = '${page('<script>parent.postMessage(`got in`, `*`)</' + 'script>')}'</` + 'script>';
+        };
+    </script>"));
+    until(&mut d, "log.some((l) => l.startsWith('sandbox'))");
+    run(&mut d, "watch 0.3");
+    assert_eq!(run(&mut d, "js log.sort().join()"), "frame new blob:,sandbox stays,written");
+}
+
 /// A covered window draws nothing, and its silent film goes on without pictures. Later both come back.
 #[test]
 fn nobody_looks_at_a_covered_window() {
@@ -405,4 +433,45 @@ fn the_rest_of_the_page_changes_next_to_a_film() {
     assert_eq!((place(&mut d, 80.0, 130.0), place(&mut d, 300.0, 60.0)), (0x00FF00, 0xFFFFFF));
     let grey = place(&mut d, 80.0, 150.0) & 255;
     assert!((126..=129).contains(&grey), "{grey}");
+}
+
+/// A film that was scrolled away while it was paused, and that a script plays in the background, needs no pictures.
+#[test]
+fn a_film_played_in_the_background_rests() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v src=a.mp4 muted loop width=160></video><div style='height: 3000px'></div>"));
+    until(&mut d, "v.readyState == 4");
+    run(&mut d, "watch 0.2\njs scrollTo(0, 2000)\nwatch 0.2\nkey Ctrl+t\nwatch 0.1");
+    let page = d.browser.tab().id;
+    let count = |d: &mut Driver| run(d, "key Ctrl+Tab\njs v.getVideoPlaybackQuality().totalVideoFrames");
+    count(&mut d);
+    run(&mut d, "js setTimeout(() => v.play(), 100), 0\nkey Ctrl+Tab\nwatch 3.5");
+    assert_eq!(d.browser.tab().id, page);
+    let first: u32 = count(&mut d).parse().unwrap();
+    assert!(first > 5);
+    run(&mut d, "key Ctrl+Tab\nwatch 1.5");
+    let second: u32 = count(&mut d).parse().unwrap();
+    assert!(second <= first + 2, "{first} {second}");
+}
+
+/// A script that waits for each picture of a film gets none in a covered window, and doesn't keep the decoder at work there.
+#[test]
+fn callbacks_for_pictures_stop_in_a_covered_window() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v src=a.mp4 muted loop autoplay width=160></video><script>
+        var calls = 0;
+        (function next() { calls++; v.requestVideoFrameCallback(next); })();
+    </script>"));
+    until(&mut d, "calls > 5");
+    run(&mut d, "cover on\nwatch 3");
+    let both = "js calls + ' ' + v.getVideoPlaybackQuality().totalVideoFrames";
+    let first = run(&mut d, both);
+    run(&mut d, "watch 1.5");
+    assert_eq!(run(&mut d, both), first);
+    run(&mut d, "cover off\njs calls = 0");
+    until(&mut d, "calls > 5");
 }
