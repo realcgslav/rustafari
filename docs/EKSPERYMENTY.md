@@ -3178,6 +3178,40 @@ With that, gazeta.pl in seven rides at normal priority: longest wait for the whe
 
 **What is left.** Wikipedia's long article lays itself out again while it scrolls, about 45 ms each time, 92 times in half a minute. On a busy computer the collector's cost is measured by the clock on the wall, so it comes more rarely than it could. The holes in the tables of objects stay as they are.
 
+## 132. Ten pages from around the world, next to Chromium
+
+A shop, a map, a drawing editor, a WordPress blog, two sites with documentation, the weather, a news site with a live blog, a booking site, a forum. Same size of window in both browsers; the computer was busy (load 25), so this section counts instructions, not seconds, unless it says otherwise.
+
+**Stack Overflow is a bot check, not a slow page.** One traced load: 403 for the document, about 20 s of the check's own scripts on the main thread (tasks of 9.0, 6.8, 2.4 and 1.6 s), then the document again, by then with 429, because we had loaded it some 16 times that day. We stopped there and leave it alone. Whether the check looks at `Sec-Fetch-*` stays unknown. Local copies of pages answer the other question: the build with section 124 costs the same as the one before it (Wikipedia 2245 and 2245 M instructions, MDN 332 and 332, Hacker News 130 and 130), and a made-up page with 520 requests costs 2% more, about 30 thousand instructions a request.
+
+**Airbnb could not be used**: tasks of 5 to 18 s, still busy after 80 s, only grey boxes. Three causes, none of them the site's own:
+
+- *Rules under one class.* Its rules look like `.dir.atm_1k_y6tde7`, and every element has the class `dir`. The index filed a rule under its first class, so every element was tested against all of them. A rule now goes under the class with the fewest rules so far. 87% of the time was in matching; `load` came after 4.0 s instead of 23.8 s.
+- *A filter that was full.* The filter of names above an element had 512 bits. With tens of classes on every element it let 30% of the tested selectors through; with 4096 bits, 13%. Other pages: Wikipedia 2245 → 2210 M instructions, MDN 331 → 333, Hacker News 130 → 131.
+- *`:has()` asked by every ancestor.* `.x :has(.wrapper > *)` has no other condition on the element, so after a change each of some 30 ancestors searched everything inside it. One search from the topmost of them now answers for all. This part of a layout went from 32% to 5%.
+
+What stays: opening the calendar still cost about 10 thousand million instructions before the third fix, most of it in the page's own scripts, and it hasn't been counted alone since.
+
+**Pictures.** `sizes="auto"`, which WordPress gives to lazy pictures, was ignored, so a place of 254 pixels got a file of 1536. The file is now chosen when the picture comes near the window and its place is known. The front page of wordpress.org/news fetches 139 KB of pictures instead of 675 KB. `currentSrc` told the `src` whatever was shown, and `naturalWidth` ignored the density.
+
+**Frames for nothing.** `getComputedStyle` on an element inside `display: none` started its CSS animation, and the page then drew 59 frames a second for ever. The quick path knew this rule, the other one didn't.
+
+**Text beside an inline element with a block inside.** `AAAA<a>bbbb<div>x</div>cccc</a>DDDD` broke the line before `bbbb` and after `cccc`. Only a split element inside another split one shared its lines. Now any does, also underlined and with `position: relative`. An absolutely positioned child of such an element can still lie elsewhere than in Chrome.
+
+**A closed `<details>` showed its bare text**, and any `display` from the page brought back the rest, because it was a rule of the style sheet. It is now a matter of the tree.
+
+**Boxes looked up by their number.** Once parts of a split element could lie outside its container, "the last box of an element is its own" stopped being true after a partial layout, and `getBoundingClientRect` told the size of a part. Two tests with random changes caught it.
+
+A forum thread on Discourse: the same height as in Chromium, 228 MB (PSS) for the whole program against 578 MB for all of Chromium's processes, 0 frames a second at rest.
+
+Smaller: form controls name `Arial`, `performance.navigation` has its interface.
+
+**Left out on purpose:** `OffscreenCanvas` in workers. WordPress uses it to test for emoji. Without the system's fonts in the worker the answer would be a false "no", and a download of replacements; with them every visit would load the fonts twice.
+
+**Broken in WPT:** `white-space-trim-block-in-inline`. We don't have `white-space-trim`; the test passed only because of the wrong line break.
+
+**Wrong tracks.** yr.no never finished loading, which looked like our fault, since two older builds loaded it. It was one tracker's server that had just stopped answering; minutes later the older builds waited too. A freehand line in Excalidraw ended before the pointer did; in Chrome it ends at the same pixel. Differences in `currentSrc` on the Guardian were pictures that Chrome had not loaded yet.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

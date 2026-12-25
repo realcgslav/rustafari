@@ -9,6 +9,8 @@ use std::collections::HashSet;
 /// Jedno `:has()` z arkusza.
 struct Watch {
     has: Simple,
+    /// The number of the first watch with the same `:has()`.
+    kind: u32,
     /// Pozostałe warunki na ten sam element. Gdy nie są spełnione, wynik `:has()` nic nie znaczy. Później element
     /// dopasuje dopiero zmiana jego własnej nazwy, a ona i tak przelicza jego style.
     fits: Vec<Simple>,
@@ -25,7 +27,19 @@ pub(crate) struct Anchors {
     list: Vec<Watch>,
     /// Czy jakiegoś `:has()` nie umiemy śledzić, bo zagląda do cienia.
     blunt: bool,
+    kinds: FastMap<String, u32>,
     seen: FastMap<(u32, NodeId), bool>,
+}
+
+/// More elements than this that fit the inside of a `:has()` aren't worth remembering.
+const FEW: usize = 16;
+
+/// The elements inside `top` that could make this `:has()` true for `top` or for anything in it, unless there are many.
+fn few(doc: &Document, state: &State, has: &Simple, top: NodeId) -> Option<Vec<NodeId>> {
+    let Simple::Has(l) = has else { return None };
+    let fit = doc.descendants(top).filter(|&n| doc.element_name(n).is_some() && l.iter().any(|(_, s)| s.matches(doc, n, state)));
+    let some: Vec<NodeId> = fit.take(FEW + 1).collect();
+    (some.len() <= FEW).then_some(some)
 }
 
 fn any(l: &[Selector], f: &dyn Fn(&Simple) -> bool) -> bool {
@@ -74,7 +88,11 @@ impl Anchors {
             for s in part.simples.iter().filter(|s| has(s)) {
                 match s {
                     Simple::Not(l) | Simple::Is(l) => l.iter().for_each(|s| self.dig(s, reach, &fits)),
-                    Simple::Has(_) => self.list.push(Watch { has: s.clone(), fits: fits.clone(), reach, around: around(s), dynamic: s.is_dynamic() }),
+                    Simple::Has(_) => {
+                        let next = self.list.len() as u32;
+                        let kind = *self.kinds.entry(format!("{s:?}")).or_insert(next);
+                        self.list.push(Watch { kind, has: s.clone(), fits: fits.clone(), reach, around: around(s), dynamic: s.is_dynamic() });
+                    }
                     _ => self.blunt = true,
                 }
             }
@@ -112,16 +130,26 @@ impl Anchors {
         }
         let wide: Vec<NodeId> = if self.list.iter().any(|w| w.around) { up.iter().flat_map(|&n| doc.children(n)).filter(|n| !up.contains(n)).collect() } else { vec![] };
         let mut out = Vec::new();
+        let mut found: FastMap<(u32, NodeId), Option<Vec<NodeId>>> = FastMap::default();
         for (i, w) in self.list.iter().enumerate() {
             let rest = wide.iter().filter(|_| w.around);
+            let mut asked: HashSet<NodeId> = HashSet::new();
             for &n in up.iter().chain(rest).filter(|&&n| doc.element_name(n).is_some()) {
-                let key = (i as u32, n);
-                if !w.fits.iter().all(|s| s.matches(doc, n, state)) {
-                    self.seen.remove(&key);
-                    continue;
+                if w.fits.iter().all(|s| s.matches(doc, n, state)) {
+                    asked.insert(n);
+                } else {
+                    self.seen.remove(&(i as u32, n));
                 }
-                let now = w.has.matches(doc, n, state);
-                if self.seen.insert(key, now) != Some(now) {
+            }
+            // A `:has()` with no other condition asks every ancestor, and each would search everything inside it again.
+            // One search from the topmost of them answers for all.
+            let top = |n: NodeId| if w.around { n } else { doc.ancestors(n).filter(|a| asked.contains(a)).last().unwrap_or(n) };
+            let tops: FastMap<NodeId, NodeId> = asked.iter().map(|&n| (n, top(n))).collect();
+            let shared: HashSet<NodeId> = tops.iter().filter(|(n, t)| n != t).map(|(_, t)| *t).collect();
+            for (&n, t) in &tops {
+                let few = if shared.contains(t) { found.entry((w.kind, *t)).or_insert_with(|| few(doc, state, &w.has, *t)).as_deref() } else { None };
+                let now = few.is_none_or(|f| f.iter().any(|&m| doc.ancestors(m).any(|a| a == n))) && w.has.matches(doc, n, state);
+                if self.seen.insert((i as u32, n), now) != Some(now) {
                     out.push((n, w.reach, i as u32));
                 }
             }
@@ -168,6 +196,29 @@ mod tests {
         let mut deep = Anchors::default();
         deep.note(&parse_list(".q:is(.a:has(.b) + .c)", None).unwrap()[0]);
         assert!(!deep.blunt && deep.list[0].reach == Reach::Siblings && deep.list[0].fits.len() == 1);
+        // A chain of elements that all ask: one search has to give each its own answer.
+        let mut d = rf_html::parse("<div id=a><div id=b><i class=y><b id=c></b></i></div><div id=e><u id=f></u></div></div>");
+        let mut chain = Anchors::default();
+        [":has(.y > *)", "div :has(.y > *)", "* :has(> u)"].iter().for_each(|s| drop(chain.note(&parse_list(s, None).unwrap()[0])));
+        assert_eq!(chain.list.iter().map(|w| w.kind).collect::<Vec<_>>(), [0, 0, 2]);
+        let mut holds = |d: &mut Document, kind: u32| {
+            let up: HashSet<NodeId> = d.descendants(NodeId::ROOT).collect();
+            chain.changed(d, &State::default(), &up);
+            ["a", "b", "c", "e", "f"].into_iter().filter(|i| chain.seen[&(kind, d.by_id(i).unwrap())]).collect::<String>()
+        };
+        assert_eq!((holds(&mut d, 0), holds(&mut d, 1), holds(&mut d, 2)), ("ab".into(), "ab".into(), "e".into()));
+        let [c, f] = ["c", "f"].map(|i| d.by_id(i).unwrap());
+        let [i, e] = [c, f].map(|n| d.parent(n).unwrap());
+        d.set_attr(i, "class", "");
+        d.set_attr(e, "class", "y");
+        assert_eq!((holds(&mut d, 0), holds(&mut d, 1)), ("a".into(), "a".into()));
+        // More fitting elements than are worth remembering.
+        for _ in 0..FEW + 5 {
+            let n = d.create_element("i");
+            d.append(f, n);
+        }
+        d.set_attr(f, "class", "y");
+        assert_eq!((holds(&mut d, 0), holds(&mut d, 1)), ("ae".into(), "ae".into()));
         let mut blunt = Anchors::default();
         blunt.note(&parse_list(":host(:has(.b)) p", None).unwrap()[0]);
         assert!(blunt.blunt);

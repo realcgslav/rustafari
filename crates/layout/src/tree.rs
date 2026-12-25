@@ -671,7 +671,7 @@ impl Builder<'_> {
             }
         } else {
             let doc = self.doc;
-            for c in doc.flat_children(n) {
+            for c in doc.flat_children(n).filter(|&c| !doc.is_folded(c)) {
                 if self.elements >= self.most {
                     break;
                 }
@@ -1496,15 +1496,12 @@ impl Builder<'_> {
         r
     }
 
-    /// Blok wewnątrz elementu śródliniowego (`<a><div>`) dzieli go na części nad blokiem i pod nim.
-    /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
-    fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
-        let s = &**style;
-        // Skrajne części elementu rozciętego głębiej należą do tych samych wierszy co skrajne części tego.
+    /// The first and the last part of an inline element that a block splits belong to the same lines as what stands next to it.
+    fn join_ends(&mut self, children: Vec<Id>) -> Vec<Id> {
         let mut flat = Vec::new();
         for c in children {
             let r = &self.boxes[c].style;
-            let plain = r.position == Position::Static && r.opacity == 1.0 && r.decoration_line == 0 && r.rare.filter.is_none() && r.rare.blend == Blend::Normal && !r.rare.isolate;
+            let plain = matches!(r.position, Position::Static | Position::Relative) && r.opacity == 1.0 && r.rare.filter.is_none() && r.rare.blend == Blend::Normal && !r.rare.isolate;
             if !self.boxes[c].opened || !plain {
                 flat.push(c);
                 continue;
@@ -1513,11 +1510,42 @@ impl Builder<'_> {
             let line = |b: &Self, id: Option<&Id>| id.filter(|&&l| b.boxes[l].kind == Kind::Lines && b.boxes[l].node.is_none()).map_or_else(Vec::new, |&l| b.boxes[l].children.clone());
             let (before, after) = (line(self, kids.first()), line(self, kids.last().filter(|_| kids.len() > 1)));
             self.boxes[c].children = kids[!before.is_empty() as usize..kids.len() - !after.is_empty() as usize].to_vec();
+            // What the container did for them they have to do for themselves now.
+            let whole = self.boxes[c].style.clone();
+            if whole.position == Position::Relative || whole.decoration_line != 0 {
+                let node = self.boxes[c].node;
+                for &p in before.iter().chain(&after) {
+                    if self.boxes[p].kind != Kind::Inline || self.boxes[p].node != node {
+                        continue;
+                    }
+                    if whole.position == Position::Relative {
+                        // What is placed against the whole element stays with the whole.
+                        let kids = std::mem::take(&mut self.boxes[p].children);
+                        let placed = |b: &Self, k: Id| {
+                            let s = &b.boxes[k].style;
+                            s.position == Position::Absolute && [&s.top, &s.right, &s.bottom, &s.left].iter().any(|v| **v != Size::Auto) && b.boxes[k].node.is_some()
+                        };
+                        let (out, stay): (Vec<Id>, Vec<Id>) = kids.into_iter().partition(|&k| placed(self, k));
+                        self.boxes[p].children = stay;
+                        self.boxes[c].children.extend(out);
+                    }
+                    let s = Rc::make_mut(&mut self.boxes[p].style);
+                    (s.position, s.z_index) = (whole.position, whole.z_index);
+                    (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (whole.decoration_line, whole.decoration_color, whole.decoration_style, whole.decoration_thickness);
+                }
+            }
             flat.extend(before);
             flat.push(c);
             flat.extend(after);
         }
-        let children = flat;
+        flat
+    }
+
+    /// Blok wewnątrz elementu śródliniowego (`<a><div>`) dzieli go na części nad blokiem i pod nim.
+    /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
+    fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
+        let s = &**style;
+        let children = self.join_ends(children);
         let mut whole = Style {
             position: s.position, z_index: s.z_index, opacity: s.opacity,
             // `justify-items` of the container concerns its own children, not blocks inside an inline element.
@@ -1621,7 +1649,11 @@ impl Builder<'_> {
             return;
         }
         let style = self.boxes[id].style.clone();
-        let children = std::mem::take(&mut self.boxes[id].children);
+        let mut children = std::mem::take(&mut self.boxes[id].children);
+        let beside = |t: &Tree, c: Id| t.boxes[c].opened || !t.in_flow_block(c) && t.is_inline_level(c) && !t.is_blank_text(c) && !t.is_out_of_flow(c);
+        if children.iter().any(|&c| self.boxes[c].opened) && self.view(|t| children.iter().filter(|&&c| beside(t, c)).count() > 1) {
+            children = self.join_ends(children);
+        }
         let mut out = Vec::new();
         let mut run: Vec<Id> = Vec::new();
         for c in children.into_iter().map(Some).chain([None]) {
