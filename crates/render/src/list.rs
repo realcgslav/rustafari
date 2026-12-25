@@ -956,11 +956,14 @@ impl List {
         let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
         let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
         let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.marker.is_none();
-        let ok = plain && (old.same_but_ground(new) || !led()) && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
+        // The background of `<html>` or `<body>` can become that of the page, which has no box of its own.
+        let ground = |s: &Style| s.bg_color.resolve(s.color);
+        let paper = ground(old) != ground(new) && (id == tree.root || tree.body() == Some(id));
+        let ok = plain && !paper && (old.same_but_ground(new) || !led()) && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
         // Commands that aren't there yet will be made from the new style.
         let unmade = !self.filled || self.far(id);
         // A background that was there before has left its item.
-        let ground = || unmade || !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
+        let grounded = || unmade || !appears(ground(old), ground(new)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
         // The background can move when the old style gives exactly the place it has in the list, and the new one some place.
         let moves = || {
             let mut own = self.items.iter().filter(|i| i.ink == id as u32 && matches!(i.draw, Draw::Gradient { .. } | Draw::Image { .. })).map(|i| &i.draw);
@@ -968,7 +971,7 @@ impl List {
             grounds(tree, id, old, draw) == Some((*tile, *tiling)) && grounds(tree, id, new, draw).is_some()
         };
         let same = || old.rare.bg_image.is_none() || old.same_ground(new) && old.color == new.color;
-        ok && !border() && ground() && (unmade || same() || moves()) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
+        ok && !border() && grounded() && (unmade || same() || moves()) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
     }
 
     /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.
