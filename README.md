@@ -87,7 +87,7 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 90.0%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting and text work), still ahead. The browsers' own results have no such rule at all.
 
-An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind Chrome in `css-pseudo` and `css-inline`, though ahead of Firefox in both. 3579 tests that we pass fail in Chrome or Firefox, and 664 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind Chrome in `css-pseudo` and `css-inline`, though ahead of Firefox in both. 3579 tests that we pass fail in Chrome or Firefox, and 662 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
@@ -101,7 +101,7 @@ An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-ov
 | `css-ui` | 965 | 90.8% | 98.2% | 95.9% |
 | `css-transforms` | 798 | 96.6% | 99.0% | 98.7% |
 | `css-overflow` | 773 | **77.2%** | 56.3% | 41.1% |
-| `css-sizing` | 618 | 84.5% | 89.6% | 79.0% |
+| `css-sizing` | 618 | 84.6% | 89.6% | 79.0% |
 | `css-backgrounds` | 584 | 94.2% | 82.4% | 94.3% |
 | `css-gaps` | 583 | **91.1%** | 61.6% | 8.1% |
 | `css-images` | 497 | **88.3%** | 79.5% | 86.1% |
@@ -153,6 +153,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
+- **Video and sound:** MP4, WebM, MP3, Ogg, FLAC and WAV files play, with quiet controls of our own. Decoding uses the system's FFmpeg in a separate process that can't open files or reach the network; without that sandbox films don't play. Sound goes through PipeWire or PulseAudio. A 720p film takes 112 MB against Chromium's 473 MB, but 45% of a core against 20%
 - **Window:** one 44 px line in which the active tab is also the address: it shows the site, and a click opens the full address. The field searches, suggests, completes known sites and has "Paste and go". There are bookmarks (Ctrl+D, Ctrl+Shift+O), history (Ctrl+H), downloads straight to disk (Ctrl+J) that open with a click if their type is harmless, find in page, zoom, full screen (F11). A new tab is the logo with the address field under it. Tabs have site icons and follow the hand when dragged. Among many tabs, switching doesn't move the others, and a closed tab comes back with its history and place on the page. The whole bar works from the keyboard. Right-click menus show the shortcuts. On a touchpad, two fingers sideways go back and forward, and Ctrl with two fingers zooms, sharp at every step. Settings (Ctrl+,) hold the search engine, what opens at the start (the last tabs too), colours, default zoom, the downloads folder and deleting history or site data. The interface and pages that support it follow the system's dark mode. There is no separate title bar: the browser's own bar moves the window and a double click maximizes it. The interface is an HTML page drawn by the same engine.
 - **Your data** stays in `~/.local/share/rustafari`, unencrypted but readable only by you. The environment variables `RUSTAFARI_DATA` and `RUSTAFARI_DOWNLOADS` change the folders.
 - **Crashes:** a bug in the engine closes only the page that caused it. Running out of stack is the exception and still ends the whole program.
@@ -164,10 +165,10 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - rounded window corners
 - calm news portals: wp.pl, gazeta.pl and onet.pl now scroll at a median of 16–18 ms between frames, also while their scripts run, but single frames still take 60–200 ms, their consent windows with a blurred background are slow, and wp.pl at rest keeps most of a core busy
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
-- video playback. YouTube now shows its home page and the page of a video, but the video doesn't play, and that page keeps one core busy for more than 12 seconds
+- video on YouTube, Twitch and most news portals: their players need Media Source Extensions, which are being written. Films from plain files play, but aren't decoded on the graphics card yet, and take about twice Chromium's processor time
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
-- in scripts: Web Workers (so there is no map on OpenStreetMap), streams made by scripts (`new ReadableStream`), WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
+- in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), streams made by scripts (`new ReadableStream`), WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
@@ -227,7 +228,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 29.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 18.8 million instructions, 25 MB peak memory; the program is 30.2 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |

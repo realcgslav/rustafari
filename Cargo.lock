@@ -1280,6 +1280,7 @@ dependencies = [
  "rf-dom",
  "rf-html",
  "rf-layout",
+ "rf-media",
  "rf-net",
  "rf-render",
  "rf-script",
@@ -1307,6 +1308,13 @@ dependencies = [
  "rf-html",
  "rf-text",
  "swash",
+]
+
+[[package]]
+name = "rf-media"
+version = "0.1.0"
+dependencies = [
+ "rf-net",
 ]
 
 [[package]]
@@ -1390,6 +1398,7 @@ dependencies = [
  "image",
  "rf-css",
  "rf-engine",
+ "rf-media",
  "rf-net",
  "rf-text",
  "smithay-clipboard",

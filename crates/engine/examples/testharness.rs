@@ -41,6 +41,7 @@ struct Outcome {
 }
 
 fn main() {
+    rf_media::decoder::serve_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, report, dirs @ ..] = &args[..] else { panic!("użycie: testharness KATALOG_WPT PLIK_Z_BŁĘDAMI KATALOGI...") };
     let root = PathBuf::from(root).canonicalize().expect("katalog WPT");

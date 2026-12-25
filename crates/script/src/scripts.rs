@@ -268,6 +268,7 @@ pub(crate) fn finish_quietly(w: &World) {
         w.changed(Change::Child { parent: NodeId::ROOT, node: NodeId::ROOT });
         w.changed(Change::Sheets);
         let hosts: Vec<NodeId> = w.doc(|d| d.all_descendants(NodeId::ROOT).filter(|&n| crate::is_host(d, n)).collect());
+        w.doc(|d| d.all_descendants(NodeId::ROOT).filter(|&n| crate::media::is_media(d, n)).collect::<Vec<_>>()).into_iter().for_each(|n| crate::media::ask(w, n, crate::Play::Found));
         hosts.into_iter().filter(|&n| w.host.borrow().child(n).is_none()).for_each(|n| _ = w.host.borrow_mut().embed(n, None));
     }
     w.ready.set("complete");

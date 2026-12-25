@@ -980,12 +980,6 @@ pub(crate) const SVG_BOX: &[Method] = &[("getBBox", 0, bbox), ("getCTM", 0, matr
 fn nothing(_: &mut Vm, _: Args) -> R {
     Ok(Value::UNDEFINED)
 }
-fn refused(vm: &mut Vm, _: Args) -> R {
-    let p = vm.new_promise();
-    let e = vm.type_error("Fullscreen is not supported");
-    vm.reject_promise(p, e.value());
-    Ok(p.into())
-}
 fn get_html(vm: &mut Vm, a: Args) -> R {
     inner_html(vm, a)
 }
@@ -1001,5 +995,5 @@ pub(crate) const METHODS: &[Method] = &[
     ("setAttributeNodeNS", 1, set_attribute_node), ("removeAttributeNode", 1, remove_attribute_node), ("attachShadow", 1, attach_shadow), ("closest", 1, closest), ("matches", 1, matches),
     ("webkitMatchesSelector", 1, matches), ("getElementsByTagName", 1, by_tag), ("getElementsByTagNameNS", 2, by_tag_ns), ("getElementsByClassName", 1, by_class), ("insertAdjacentElement", 2, adjacent_element),
     ("insertAdjacentText", 2, adjacent_text), ("insertAdjacentHTML", 2, adjacent_html), ("setHTMLUnsafe", 1, set_html), ("getHTML", 0, get_html), ("setPointerCapture", 1, nothing),
-    ("releasePointerCapture", 1, nothing), ("hasPointerCapture", 1, no), ("requestPointerLock", 0, nothing), ("requestFullscreen", 0, refused), ("animate", 1, crate::motion::animate), ("getAnimations", 0, crate::motion::get_all),
+    ("releasePointerCapture", 1, nothing), ("hasPointerCapture", 1, no), ("requestPointerLock", 0, nothing), ("requestFullscreen", 0, crate::media::request_full), ("webkitRequestFullscreen", 0, crate::media::request_full), ("animate", 1, crate::motion::animate), ("getAnimations", 0, crate::motion::get_all),
 ];
