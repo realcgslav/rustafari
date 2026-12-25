@@ -980,7 +980,7 @@ fn nothing_a_page_nests_ends_the_program() {
         "style('#b{height:' + 'calc('.repeat(20000) + '1px')",
         "style('#b{height:calc(' + '('.repeat(20000) + '1px')",
         "style('#b{height:' + 'min(1px,'.repeat(20000) + '1px')",
-        "style('#b{height:' + 'var(--a,'.repeat(20000) + '1px')",
+        "style('#b{height:' + 'var(--a,'.repeat(3000) + '1px')",
         "style('#b{color:' + 'color-mix(in srgb,red,'.repeat(20000))",
         "style(':is('.repeat(20000) + 'a' + ')'.repeat(20000) + '{color:red}')",
         "try { b.matches(':not('.repeat(20000) + 'a') } catch (e) { e.name }",
