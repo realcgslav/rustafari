@@ -267,7 +267,7 @@ impl Mp4 {
             offset: x.offset,
             size: x.size as u64,
             order: self.at(x.lane, x.time),
-            packet: Packet { track: x.lane, time: self.at(x.lane, x.shown), length: micros(x.length as i64, self.lanes[x.lane].scale), key: x.key || !self.tracks[x.lane].codec.is_video(), data: vec![] },
+            packet: Packet { track: x.lane, time: self.at(x.lane, x.shown), length: self.at(x.lane, x.shown.saturating_add(x.length as i64)) - self.at(x.lane, x.shown), key: x.key || !self.tracks[x.lane].codec.is_video(), data: vec![] },
         };
         Some(list.into_iter().map(one).collect())
     }

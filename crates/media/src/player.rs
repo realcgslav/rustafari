@@ -97,6 +97,8 @@ pub struct Status {
     pub total: u64,
     pub shown: u64,
     pub dropped: u64,
+    /// The time of the picture shown last.
+    pub drawn: Micros,
 }
 
 struct Shot {
@@ -684,7 +686,7 @@ impl Core {
                 if size.0 as u64 * size.1 as u64 > s.largest || s.shots.len() >= SLOTS {
                     return Err("the decoder sent pictures nobody asked for");
                 }
-                if turn == current && time >= s.drawn {
+                if turn == current && (time >= s.drawn || s.feed.is_none()) {
                     let at = s.shots.partition_point(|x| x.time <= time);
                     s.shots.insert(at, Shot { time, slot, size });
                 } else {
@@ -814,7 +816,7 @@ impl Core {
                     s.content.iter_mut().for_each(|c| c.size = size);
                 }
                 if s.turn == turn {
-                    s.drawn = if s.feed.is_some() { shot.time } else { Micros::MIN };
+                    s.drawn = shot.time;
                     s.shown += 1;
                 }
                 s.free(shot.slot);
@@ -837,7 +839,7 @@ impl Core {
                 let end = s.content.as_ref().and_then(|c| c.duration);
                 let last = if s.lanes[1].on { s.written } else { 0 }.max(if s.lanes[0].on { s.lanes[0].sent } else { 0 });
                 // Damaged files may have pictures for times that never come.
-                let past = end.is_some_and(|e| now >= e && s.shots.front().is_none_or(|x| x.time > e) && s.lanes.iter().all(|l| !l.on || l.ended));
+                let past = end.is_some_and(|e| now >= e && s.lanes.iter().all(|l| !l.on || l.ended) && s.shots.front().map_or(!s.lanes[0].on || s.lanes[0].done, |x| x.time > e));
                 if past || s.finished() && now >= last {
                     s.stop();
                     // Now the length is known for sure. Files are often a little wrong about it, which nobody should notice.
@@ -1225,7 +1227,10 @@ impl Player {
 
     pub fn status(&self) -> Status {
         let s = self.0.lock();
-        let l = s.progress.as_ref().map(|p| p.loaded()).unwrap_or_default();
+        let l = match &s.feed {
+            Some(f) => f.loaded(),
+            None => s.progress.as_ref().map(|p| p.loaded()).unwrap_or_default(),
+        };
         Status {
             content: s.content.clone(),
             position: s.position(),
@@ -1238,6 +1243,7 @@ impl Player {
             total: l.total,
             shown: s.shown,
             dropped: s.dropped,
+            drawn: s.drawn.max(0),
         }
     }
 }

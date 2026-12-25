@@ -17,6 +17,7 @@ mod lists;
 mod media;
 mod messages;
 mod motion;
+mod mse;
 mod mutate;
 mod net;
 mod node;
@@ -298,7 +299,7 @@ impl Runtime {
 
     /// Czy trzeba zawołać [`Runtime::frame`] przed najbliższym malowaniem.
     pub fn wants_frame(&self) -> bool {
-        self.world().is_some_and(|w| !w.dead.get() && (w.timers.borrow().wants_frame() || w.look.get() || w.resized.get() || w.moving.get()))
+        self.world().is_some_and(|w| !w.dead.get() && (w.timers.borrow().wants_frame() || w.pictures.get() || w.look.get() || w.resized.get() || w.moving.get()))
     }
 
     /// Czy skrypt używa Web Animations, więc po każdej klatce ruchu trzeba uzgodnić jego obiekty.
@@ -344,6 +345,9 @@ impl Runtime {
                 call_export(vm, "motionEvents", &[])?;
             }
             events::notes(vm)?;
+            if w.pictures.take() {
+                call_export(vm, "mediaFrames", &[Value::num(now)])?;
+            }
             timers::run_frames(vm, now)?;
             if w.watching.get() && w.exports.borrow().contains_key("layoutTick") {
                 w.look.set(false);

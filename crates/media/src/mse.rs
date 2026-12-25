@@ -4,17 +4,19 @@
 //! only ever hold the lock for a moment. Nothing outside is called while it is held.
 
 use crate::{
-    decoder::supported,
+    decoder::likely,
     demux::{
         Demux, Micros, Packet, Source, Track,
         pieces::{Piece, Pieces},
     },
+    stream::Loaded,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
     ops::Range,
     sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 /// How much one buffer may keep. Chrome allows more than twice as much, but a page is told when it is full and waits.
@@ -180,6 +182,10 @@ impl Buffer {
         self.pieces.waiting() + self.lanes.iter().flatten().map(|l| l.bytes).sum::<usize>()
     }
 
+    fn empty(&self) -> bool {
+        self.lanes.iter().flatten().all(|l| l.frames.is_empty())
+    }
+
     /// What is there of all its tracks. At the end the shorter ones count as long as the longest.
     fn ranges(&mut self, ended: bool) -> Vec<Range<Micros>> {
         let lists: Vec<Vec<Range<Micros>>> = self.lanes.iter_mut().flatten().map(|l| l.ranges().to_vec()).collect();
@@ -275,6 +281,10 @@ struct State {
     ended: bool,
     failure: Option<Trouble>,
     now: Micros,
+    /// How many bytes have come and when the last ones did.
+    total: u64,
+    came: Option<Instant>,
+    live: Option<(f64, f64)>,
 }
 
 /// Why a script, or its data, ended the film.
@@ -289,6 +299,18 @@ type News = Arc<dyn Fn() + Send + Sync>;
 pub struct Feed {
     state: Mutex<State>,
     news: Mutex<Option<News>>,
+}
+
+impl PartialEq for Feed {
+    fn eq(&self, other: &Feed) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl std::fmt::Debug for Feed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Feed")
+    }
 }
 
 /// What the first description in a buffer says about its tracks.
@@ -310,7 +332,7 @@ fn micros(s: f64) -> Micros {
 impl Feed {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Feed {
-        Feed { state: Mutex::new(State { tracks: vec![], buffers: vec![], made: 0, duration: f64::NAN, ended: false, failure: None, now: 0 }), news: Mutex::new(None) }
+        Feed { state: Mutex::new(State::new()), news: Mutex::new(None) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -352,7 +374,7 @@ impl Feed {
     /// The film has let go of it: everything is forgotten.
     pub fn close(&self) {
         let mut s = self.lock();
-        (s.buffers, s.tracks, s.duration, s.ended, s.failure, s.now) = (vec![], vec![], f64::NAN, false, None, 0);
+        *s = State { made: s.made, ..State::new() };
     }
 
     /// Takes bytes, to be looked at by [`Feed::parse`]. `false` when there is no room, even without what has been played.
@@ -370,6 +392,8 @@ impl Feed {
             return false;
         }
         b.pieces.push(data);
+        s.total += data.len() as u64;
+        s.came = Some(Instant::now());
         true
     }
 
@@ -466,12 +490,25 @@ impl Feed {
         self.tell();
     }
 
+    pub fn set_live(&self, range: Option<(f64, f64)>) {
+        self.lock().live = range;
+    }
+
     pub fn fail(&self, why: Trouble) {
         self.lock().failure = Some(why);
         self.tell();
     }
 
     // --- For the player ---
+
+    pub fn live(&self) -> Option<(f64, f64)> {
+        self.lock().live
+    }
+
+    pub(crate) fn loaded(&self) -> Loaded {
+        let s = self.lock();
+        Loaded { loading: !s.ended && s.came.is_some_and(|c| c.elapsed() < Duration::from_secs(1)), total: s.total, ..Loaded::default() }
+    }
 
     pub(crate) fn failure(&self) -> Option<Trouble> {
         self.lock().failure
@@ -483,7 +520,7 @@ impl Feed {
     }
 
     /// Whether every buffer knows its tracks.
-    pub(crate) fn described(&self) -> bool {
+    pub fn described(&self) -> bool {
         let s = self.lock();
         !s.buffers.is_empty() && s.buffers.iter().all(|b| b.described)
     }
@@ -526,6 +563,10 @@ fn make_room(l: &mut Lane, now: Micros) {
 }
 
 impl State {
+    fn new() -> State {
+        State { tracks: vec![], buffers: vec![], made: 0, duration: f64::NAN, ended: false, failure: None, now: 0, total: 0, came: None, live: None }
+    }
+
     fn lane(&mut self, kind: usize) -> Option<&mut Lane> {
         self.buffers.iter_mut().find_map(|b| b.lanes[kind].as_mut())
     }
@@ -534,10 +575,25 @@ impl State {
         let State { tracks, buffers, duration, .. } = self;
         let Some(b) = buffers.iter_mut().find(|b| b.id == id) else { return Ok(None) };
         let mut found = None;
-        while let Some(piece) = b.pieces.next().map_err(|e| e.to_string())? {
+        // Frames of all the tracks go in by their time, however the file has them. A step back starts a new batch.
+        let mut batch: Vec<(usize, Micros, Packet)> = vec![];
+        let put = |b: &mut Buffer, batch: &mut Vec<(usize, Micros, Packet)>| {
+            batch.sort_by_key(|x| x.1);
+            batch.drain(..).for_each(|(lane, order, p)| b.put(lane, order, p));
+        };
+        loop {
+            let piece = match b.pieces.next() {
+                Ok(Some(p)) => p,
+                Ok(None) => break,
+                Err(e) => {
+                    put(b, &mut batch);
+                    return Err(e.to_string());
+                }
+            };
             match piece {
                 Piece::Head { tracks: list, duration: length } => {
-                    let pick = |video: bool| list.iter().position(|t| t.codec.is_video() == video && supported(t.codec));
+                    put(b, &mut batch);
+                    let pick = |video: bool| list.iter().position(|t| t.codec.is_video() == video && likely(t.codec));
                     let picked = [pick(true), pick(false)];
                     if picked == [None, None] {
                         return Err("nothing here can be decoded".into());
@@ -564,10 +620,18 @@ impl State {
                 }
                 Piece::Frame { packet, order } => {
                     if let Some(lane) = b.routes.get(packet.track).copied().flatten() {
-                        b.put(lane, order, packet);
+                        if batch.iter().rev().find(|x| x.0 == lane).is_some_and(|x| x.1 > order) {
+                            put(b, &mut batch);
+                        }
+                        batch.push((lane, order, packet));
                     }
                 }
             }
+        }
+        put(b, &mut batch);
+        // What came may last longer than was promised.
+        if b.group_end as f64 / 1e6 > *duration && !b.empty() {
+            *duration = b.group_end as f64 / 1e6;
         }
         Ok(found)
     }
