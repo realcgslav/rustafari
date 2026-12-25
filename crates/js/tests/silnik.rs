@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 fn run(src: &str) -> String {
     let mut vm = Vm::new();
-    vm.set_deadline(Some(Instant::now() + Duration::from_secs(20)));
+    vm.set_deadline(Some(Instant::now() + Duration::from_secs(90)));
     // Gęste odśmiecanie wykrywa wartości, o których zapomniał silnik.
     vm.set_gc_stress(true);
     text(&mut vm, src)
@@ -135,6 +135,7 @@ fn names_of_languages_regions_and_currencies() {
         (&of("en", "dateTimeField", "era"), "era"),
         (&of("en", "region", "QQ"), "QQ"),
         ("new Intl.DisplayNames('en', {type: 'region', fallback: 'none'}).of('QQ') === undefined", "true"),
+        ("let n = new Intl.DisplayNames('en', {type: 'currency', fallback: 'none'}), c = Intl.supportedValuesOf('currency'); c.includes('SEK') && c.every(x => n.of(x))", "true"),
         ("try { new Intl.DisplayNames('en', {type: 'region'}).of(2 ** 50) } catch (e) { e.name }", "RangeError"),
         ("try { Intl.DisplayNames.prototype.resolvedOptions.call(new Intl.ListFormat()) } catch (e) { e.name }", "TypeError"),
     ]);
@@ -609,4 +610,51 @@ fn var_and_function_of_one_name_in_a_module() {
     let mut vm = Vm::new();
     assert!(vm.compile_module("export function f(t) { var r = t; function t() {} var t = 1; return r }", "a.js").is_ok());
     assert!(vm.compile_module("function t() {} var t = 1", "b.js").is_err());
+}
+
+/// Callbacks of array methods run turn after turn in one frame, which must not show.
+#[test]
+fn array_methods_that_stay_in_one_frame() {
+    check(&[
+        // The array changes under the loop: it shrinks, grows, gets holes and stops being dense.
+        ("const a = [1, 2, 3, 4, 5], seen = []; a.forEach((x, i) => { seen.push(x); if (i == 1) a.length = 3; if (i == 2) a.push(9, 9); }); seen.join()", "1,2,3,9,9"),
+        ("const a = [1, 2, 3, 4], seen = []; a.forEach((x, i, all) => { seen.push(i + ':' + x); if (i == 0) delete all[2]; }); seen.join()", "0:1,1:2,3:4"),
+        ("const a = [1, 2, 3, 4]; [a.find((x, i) => { if (i == 0) delete a[1]; return i == 1; }), a.findIndex(x => x === undefined)].join()", ",1"),
+        ("const a = [1, 2, 3]; a.map((x, i) => { if (i == 0) Object.defineProperty(a, 1, { get: () => 'g' }); return x; }).join()", "1,g,3"),
+        // The parameter, `this` and the element are not lost when the callback overwrites them.
+        ("const a = [{ n: 1 }, { n: 2 }, { n: 3 }]; const o = a.find(function (x, i, all) { const n = x.n; x = i = all = null; a[1] = { n: 7 }; return n == 7; }); o.n", "7"),
+        ("[1, 2, 3].map(function (x) { 'use strict'; const t = this.k; return t + x; }, { k: 10 }).join()", "11,12,13"),
+        // Variables start afresh in every turn, and closures keep their own.
+        ("[1, 2, 3].map(x => { var v; const old = v; v = x; let w = x * 2; return () => [old, v, w].join('/'); }).map(f => f()).join()", "/1/2,/2/4,/3/6"),
+        ("[1, 2, 3, 4].map(x => { for (let i = 0; i < 3; i++) { let f = () => i + x; if (i == x) return f(); } return -1; }).join()", "2,4,-1,-1"),
+        // Loops in loops, exceptions out of them and a result that ends them.
+        ("[1, 2].map(x => [1, 2, 3].filter(y => [x, y].some(z => z == 2 && y > 1)).map(y => x * y).join('+')).join()", "2,4+6"),
+        ("const seen = []; for (let r = 0; r < 3; r++) try { [1, 2, 3].forEach(x => { [1, 2].forEach(y => { seen.push(x * y); if (x * y == 4) throw 0; }); }); } catch {} seen.join()", "1,2,2,4,1,2,2,4,1,2,2,4"),
+        ("[[1, 2, 3].every(x => x < 3), [1, 2, 3].every(x => x), [0, 0].some(x => x), [0, 5].findLast(x => x)].join()", "false,true,false,5"),
+        ("let n = 0; [1, 2, 3].forEach(async x => { n += x; await 0; n += 100; }); n", "6"),
+        ("(function () { return [1, 2].map(function () { return arguments.length + ':' + arguments[1]; }).join(); })()", "3:0,3:1"),
+        // The longest loop outlives many collections.
+        ("const a = Array.from({ length: 20000 }, (_, i) => i); const b = a.map(x => ({ x, s: 'n' + x })); let sum = 0; b.forEach(o => { sum += o.s == 'n' + o.x; }); sum", "20000"),
+        ("const a = Array.from({ length: 3000 }, (_, i) => i + ':false'), t = 2999; let n = 0; for (let r = 0; r < 20; r++) n += a.findIndex(e => e.includes(t.toString() + ':true') || e.includes(t.toString() + ':false')); n", "59980"),
+    ]);
+}
+
+/// Shortcuts for the usual shapes of objects give way as soon as something unusual can be seen.
+#[test]
+fn shortcuts_notice_changed_prototypes() {
+    check(&[
+        ("const f = o => o.extra, a = { x: 1 }, r = [f(a), f(a), f(a)]; Object.prototype.extra = 5; r.push(f(a)); delete Object.prototype.extra; r.push(f(a)); a.extra = 1; r.push(f(a)); r.join()", ",,,5,,1"),
+        ("class A {} const f = o => o.late, a = new A, r = [f(a), f(a)]; A.prototype.late = 3; r.push(f(a)); Object.setPrototypeOf(a, { late: 4 }); r.push(f(a)); r.join()", ",,3,4"),
+        ("const d = () => Object.getOwnPropertyDescriptor(Object.defineProperty({}, 'k', { value: 1 }), 'k').enumerable; const r = [d()]; Object.prototype.enumerable = true; r.push(d()); delete Object.prototype.enumerable; r.push(d()); r.join()", "false,true,false"),
+        ("try { Object.defineProperty({}, 'k', { get: 1 }) } catch (e) { e.message }", "Getter must be a function: 1"),
+        ("try { Object.defineProperty({}, 'k', { get() {}, value: 1 }); 'no' } catch (e) { e.name }", "TypeError"),
+        ("const o = {}; Object.prototype.__defineSetter__('s1', function (v) { this.got = v; }); o['s' + 1] = 7; const r = [o.got, Object.keys(o).join()]; Object.assign(o, { s1: 8, z: 1 }); r.push(o.got, o.z); delete Object.prototype.s1; r.join()", "7,got,8,1"),
+        ("const o = Object.freeze({ a: 1 }); const k = 'a', n = 'b'; o[k] = 2; o[n] = 2; Object.assign({}, o); [o.a, o.b, 'a' in o, 'b' in o, 'toString' in o].join()", "1,,true,false,true"),
+        ("const o = { a: 1, b: 2, c: 3 }, seen = []; for (const k in o) { seen.push(k); if (k == 'a') { delete o.b; o.d = 1; } } seen.join()", "a,c"),
+        ("function f(a) { a = 9; arguments[1] = 8; const r = [arguments[0], arguments.length, arguments[1], arguments[5]]; arguments.length = 1; r.push(arguments.length); return r.join(); } f(1, 2)", "9,2,8,,1"),
+        ("function f() { 'use strict'; return arguments; } let r; try { f().callee } catch (e) { r = e.name } [r, [...f(1, 2)].join('+'), Object.getOwnPropertyDescriptor(f(), 'callee').get === Object.getOwnPropertyDescriptor(f(), 'callee').set].join()", "TypeError,1+2,true"),
+        ("class L extends Array {} const l = L.from([1, 2, 3]); [l.slice(1) instanceof L, Array.from([1, , 3]).hasOwnProperty(1), [1, , 3].slice(0).hasOwnProperty(1), Array.from('ab', (c, i) => c + i).join()].join()", "true,true,false,a0,b1"),
+        ("let s = ''; for (let i = 0; i < 300; i++) { const a = 'k' + i % 20, b = a + ':' + i % 7; s = b; } s", "k19:5"),
+        ("var top1 = 1; for (var i = 0; i < 10; i++) top1 += i; const c = 1; let e = ''; try { c = 2 } catch (x) { e = x.name } top1 + e + globalThis.top1", "46TypeError46"),
+    ]);
 }

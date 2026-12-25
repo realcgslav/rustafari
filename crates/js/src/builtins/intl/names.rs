@@ -18,10 +18,16 @@ pub(super) struct Names {
     standard: bool,
 }
 
+fn table(kind: &str, lang: &str) -> Option<&'static str> {
+    include_str!("names.txt").lines().find_map(|l| l.strip_prefix(kind)?.strip_prefix(' ')?.strip_prefix(lang)?.strip_prefix(' '))
+}
+/// Codes of currencies that have a name, in order.
+pub(super) fn currencies() -> Vec<&'static str> {
+    table("currency", "en").unwrap_or("").split(';').filter_map(|e| Some(e.split_once('=')?.0)).collect()
+}
 /// Finds a name in the table of a kind in a language.
 fn look(kind: &str, lang: &str, code: &str, short: bool) -> Option<&'static str> {
-    let table = include_str!("names.txt").lines().find_map(|l| l.strip_prefix(kind)?.strip_prefix(' ')?.strip_prefix(lang)?.strip_prefix(' '))?;
-    let name = table.split(';').find_map(|e| e.strip_prefix(code)?.strip_prefix('='))?;
+    let name = table(kind, lang)?.split(';').find_map(|e| e.strip_prefix(code)?.strip_prefix('='))?;
     let (long, brief) = name.split_once('|').unwrap_or((name, name));
     Some(if short { brief } else { long })
 }

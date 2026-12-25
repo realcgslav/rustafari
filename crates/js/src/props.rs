@@ -83,7 +83,7 @@ impl Vm {
                 Kind::Arguments(a) => match a.elems.get(i as usize) {
                     Some(v) if !v.is_empty() => {
                         let i = i as usize;
-                        return Some(Own { v: self.arg_value(a, i), flags: a.attr(i), loc: Loc::Elem(i as u32) });
+                        return Some(Own { v: self.heap.arg_value(a, i), flags: a.attr(i), loc: Loc::Elem(i as u32) });
                     }
                     _ => None,
                 },
@@ -130,13 +130,6 @@ impl Vm {
         let ob = &self.heap.objs[o.0];
         let (slot, flags) = self.heap.find(ob.shape, key)?;
         Some(Own { v: ob.slots[slot as usize], flags, loc: Loc::Slot(slot) })
-    }
-    /// An element of the object `arguments`, perhaps tied to a parameter.
-    fn arg_value(&self, a: &ArgsData, i: usize) -> Value {
-        match a.slots.get(i) {
-            Some(&s) if s != u16::MAX => self.heap.envs[a.env].vars[s as usize],
-            _ => a.elems[i],
-        }
     }
     /// A text key that a typed array treats as a number (such as `-0`, `1.5`).
     pub(crate) fn canonical_number(&self, key: PropKey) -> Option<f64> {

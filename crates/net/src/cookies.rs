@@ -210,6 +210,17 @@ impl Jar {
         self.wiped = true;
     }
 
+    /// Removes everything the site of this address has, as `Clear-Site-Data` asks.
+    pub fn forget(&mut self, url: &Url) {
+        if !trusted(url) {
+            return;
+        }
+        let site = registrable(&url.host).unwrap_or(&url.host);
+        let gone = self.open().list.extract_if(.., |c| c.site() == site);
+        let keys: Vec<String> = gone.filter(|c| c.expires.is_some()).map(|c| c.key()).collect();
+        self.dirty.extend(keys);
+    }
+
     /// Wartość nagłówka `Cookie`. `script` oznacza odczyt przez `document.cookie`.
     pub fn read(&mut self, url: &Url, access: Access, script: bool, now: u64) -> Option<String> {
         self.list.retain(|c| c.expires.is_none_or(|e| e > now));
@@ -440,6 +451,22 @@ mod tests {
         assert_eq!(read(Access::CrossLink, 0), "l=1; u=1; n=1");
         assert_eq!(read(Access::CrossPost, 0), "u=1; n=1");
         assert_eq!(read(Access::CrossPost, 500), "n=1");
+    }
+
+    #[test]
+    fn a_site_clears_its_own_cookies() {
+        let (a, b, now) = (url("https://www.a.pl/"), url("https://b.pl/"), date::now());
+        let mut jar = Jar::default();
+        for (u, c) in [(&a, "one=1; HttpOnly; Max-Age=1000"), (&a, "all=1; Domain=a.pl"), (&b, "other=1; Max-Age=1000")] {
+            jar.store(u, c, false, now);
+        }
+        let file = jar.changes().unwrap().apply("");
+        jar.forget(&url("http://www.a.pl/"));
+        assert_eq!(jar.read(&a, Access::Same, false, now).unwrap(), "one=1; all=1");
+        jar.forget(&url("https://login.a.pl/"));
+        assert_eq!(jar.read(&a, Access::Same, false, now), None);
+        let file = jar.changes().unwrap().apply(&file);
+        assert!(file.starts_with("other") && file.lines().count() == 1, "{file}");
     }
 
     #[test]

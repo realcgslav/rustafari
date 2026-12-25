@@ -57,6 +57,11 @@ impl Edit {
         self.caret
     }
 
+    /// The end of the selection that stays in place.
+    pub fn anchor(&self) -> usize {
+        self.anchor
+    }
+
     pub fn range(&self) -> Range<usize> {
         self.caret.min(self.anchor)..self.caret.max(self.anchor)
     }

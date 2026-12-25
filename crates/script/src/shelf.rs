@@ -4,7 +4,11 @@
 //! costs only its own bytes, however much the site keeps. Whoever owns the disk takes the changes from [`changes`]
 //! and appends them, so that scripts never wait for it. Without a folder everything lasts until the program exits.
 
-use crate::{locks::Table, messages::lock};
+use crate::{
+    locks::Table,
+    messages::{Channel, lock},
+    windows::Window,
+};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -34,6 +38,10 @@ pub(crate) struct Shelves {
     /// Locks of the sites that have used any.
     locks: Mutex<HashMap<String, Arc<Table>>>,
     dir: Mutex<Option<PathBuf>>,
+    /// Tabs that scripts may reach, by their numbers.
+    pub windows: Mutex<HashMap<u64, Window>>,
+    /// Open objects `BroadcastChannel` of all tabs and workers.
+    pub channels: Mutex<Vec<Channel>>,
 }
 
 thread_local! {
@@ -77,8 +85,20 @@ pub(crate) fn locks(site: &str) -> Arc<Table> {
     lock(&mine().locks).entry(site.to_owned()).or_default().clone()
 }
 
-/// Forgets the session data of a closed tab.
+/// A window opened by a script begins with a copy of the session data of its opener.
+pub(crate) fn copy_session(from: u64, to: u64) {
+    let all = mine();
+    let mut places = lock(&all.places);
+    let copies: Vec<_> = places.iter().filter(|(k, _)| k.1 == from && from != 0).map(|((name, _), s)| {
+        let s = lock(s);
+        ((name.clone(), to), Arc::new(Mutex::new(Shelf { map: s.map.clone(), used: s.used, log: None })))
+    }).collect();
+    places.extend(copies);
+}
+
+/// Forgets a closed tab and its session data.
 pub fn forget_tab(tab: u64) {
+    lock(&mine().windows).remove(&tab);
     lock(&mine().places).retain(|k, _| k.1 != tab || tab == 0);
 }
 

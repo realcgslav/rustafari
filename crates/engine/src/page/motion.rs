@@ -10,11 +10,13 @@ pub(super) struct Clock {
     start: Instant,
     /// O ile milisekund przesunął czas zrzut strony.
     ahead: f64,
+    /// Whose boxes in the present layout the time moves.
+    pub(super) moving: rf_layout::Moving,
 }
 
 impl Default for Clock {
     fn default() -> Clock {
-        Clock { start: Instant::now(), ahead: 0.0 }
+        Clock { start: Instant::now(), ahead: 0.0, moving: Default::default() }
     }
 }
 
@@ -79,8 +81,12 @@ impl Page {
         if changes.is_empty() || self.dirty {
             return;
         }
+        // This frame needs the paint commands anyway, and a list without them would have to be built again.
+        if self.live.is_some() && !self.behind() {
+            self.completed();
+        }
         let Some((tree, list)) = &mut self.view else { return };
-        let (left, done) = rf_layout::swap(tree, &changes);
+        let (left, done) = rf_layout::swap(tree, &changes, &mut self.clock.moving);
         left.iter().for_each(|n| self.known.get_mut(n).into_iter().for_each(Known::expire));
         self.soft.0.extend(left);
         if done.is_empty() {
@@ -173,6 +179,21 @@ mod tests {
             p.update(SIZE, &fonts, None);
         }
         assert!(moved >= 5, "{moved}");
+    }
+
+    /// A script that asks for a place makes a layout without paint commands. What moves mustn't take that for a reason to begin again.
+    #[test]
+    fn motion_after_a_forced_layout_needs_no_second_one() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted("<!doctype html><style>@keyframes t { to { transform: rotate(1turn) scale(2) } } i { display: block; width: 40px; height: 20px; background: #48c; animation: t 1s infinite }</style><i>a</i><p id=q>b</p><script></script>", &loader);
+        p.run(SIZE, &fonts, &loader);
+        for step in 1..5 {
+            p.eval(&format!("q.style.marginTop = '{step}px'; q.offsetTop")).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(p.frame() && !p.behind(), "{step}");
+            p.update(SIZE, &fonts, Some(&loader));
+            assert_eq!(differing(&whole(&mut p, &fonts, false), &whole(&mut p, &fonts, true)), 0, "{step}");
+        }
     }
 
     #[test]

@@ -85,11 +85,15 @@ impl std::ops::Deref for Slots {
     type Target = [Value];
     #[inline(always)]
     fn deref(&self) -> &[Value] {
-        match self {
-            Slots::Many(v) => v,
-            Slots::Two(v) => v,
-            Slots::One(v) => v,
-            Slots::None => &[],
+        // Two branches, which the processor predicts better than one jump through a table.
+        if let Slots::Many(v) = self {
+            v
+        } else if let Slots::Two(v) = self {
+            v
+        } else if let Slots::One(v) = self {
+            v
+        } else {
+            &[]
         }
     }
 }

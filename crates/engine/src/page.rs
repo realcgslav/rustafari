@@ -8,7 +8,7 @@ mod media;
 mod motion;
 
 pub(crate) use frames::number;
-use lent::Drift;
+use lent::{Drift, Habits};
 pub use lent::Lent;
 pub use media::ALL_MAY_START;
 
@@ -194,12 +194,13 @@ pub struct Page {
     /// How much further the reader has scrolled than the running script knows.
     lead: (f32, f32),
     /// Where the running script thinks the window is, while the reader has the page.
-    told: Option<(f32, f32)>,
+    pub(crate) told: Option<(f32, f32)>,
     /// Whether this is only the picture of a page that is being laid out, see `lent.rs`.
     still: bool,
     /// Przewinięcia pudełek na stronie. Przeżywają przeliczenie układu.
     pub(crate) offsets: HashMap<NodeId, (f32, f32)>,
     pub(crate) glide: Option<Glide>,
+    pub(crate) habits: Habits,
     pub(crate) mouse: Option<(f32, f32)>,
     pub(crate) drag: Option<Drag>,
     /// Które z kolei było ostatnie wciśnięcie przycisku.
@@ -228,6 +229,8 @@ pub struct Page {
     pub ratio: f32,
     /// Whether anyone has seen the page yet.
     pub shown: bool,
+    /// Whether `autofocus` has nothing more to do.
+    settled_focus: bool,
     /// Przejścia i animacje.
     motion: rf_css::motion::Handle,
     clock: motion::Clock,
@@ -241,6 +244,8 @@ pub struct Page {
     frames: Option<Box<frames::Frames>>,
     /// Who may write to the clipboard, from the header of this page.
     copying: Option<String>,
+    /// `Cross-Origin-Opener-Policy`: the page has no ties to windows of other origins.
+    alone: bool,
 }
 
 /// Podane węzły i wszystko, co dziedziczy po nich style: potomkowie, zawartość cieni i treść wstawiona w sloty.
@@ -261,12 +266,15 @@ struct Read {
     modified: Option<String>,
     /// Who may write to the clipboard, when `Permissions-Policy` says so.
     copying: Option<String>,
+    /// `Cross-Origin-Opener-Policy`: the page has no ties to windows of other origins.
+    alone: bool,
 }
 
 impl Read {
     fn from(r: Result<Response, String>, wanted: &Url) -> Read {
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
         let copying = r.as_ref().ok().and_then(|r| r.header("permissions-policy")).and_then(|h| frames::policy_of(h, "clipboard-write"));
+        let alone = r.as_ref().ok().and_then(|r| r.header("cross-origin-opener-policy")).is_some_and(|h| matches!(h.split(';').next().unwrap_or("").trim(), "same-origin" | "same-origin-plus-coep" | "noopener-allow-popups"));
         match r {
             Ok(r) => {
                 // Plik z dysku nie ma nagłówków, więc o typie mówi rozszerzenie.
@@ -279,9 +287,9 @@ impl Read {
                 } else {
                     format!("<!doctype html><pre style='white-space:pre-wrap'>{}", escape(&decode(&r, false)))
                 };
-                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified, copying }
+                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified, copying, alone }
             }
-            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified, copying },
+            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified, copying, alone },
         }
     }
 }
@@ -318,10 +326,10 @@ impl Page {
     /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
     pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
         let Done::Document(r) = e.done else { return None };
-        let Read { url, html, trusted, xml, modified, copying } = Read::from(r, wanted);
+        let Read { url, html, trusted, xml, modified, copying, alone } = Read::from(r, wanted);
         if trusted && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
-            page.copying = copying;
+            (page.copying, page.alone) = (copying, alone);
             page.rooted(loader);
             page.start(&html, xml, live::Live::new(loader, String::new(), modified));
             return Some(page);
@@ -333,7 +341,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None, alone: false }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -939,6 +947,7 @@ impl Page {
         } else if marks {
             let fonts = &*self.own(fonts);
             self.move_rows(fonts);
+            self.autofocus();
             if let Some(n) = self.reveal.take() {
                 self.show(n, fonts);
             }
@@ -1028,6 +1037,7 @@ impl Page {
         let measures = self.font_version != own.version();
         let whole = self.view.is_none() || self.dirty || self.reflow || self.early != Early::No;
         let old = self.view.take();
+        self.clock.moving.clear();
         self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut known = std::mem::take(&mut self.known);
@@ -1207,8 +1217,10 @@ impl Page {
         if !settled {
             self.grounds.clear();
         }
-        if let Some(Drift { lead, glide }) = drift {
+        let mut behind = vec![];
+        if let Some(Drift { lead, glide, moved, .. }) = drift {
             (self.lead, self.glide) = (lead, glide);
+            behind = moved;
         }
         self.lazy = self.lazy.take().filter(|_| settled);
         (self.dirty, self.reflow, self.repaint) = (false, false, false);
@@ -1216,6 +1228,8 @@ impl Page {
         self.restyle.clear();
         self.stale.clear();
         self.forget.clear();
+        // Where the reader has moved the areas inside the page during this layout.
+        behind.into_iter().for_each(|(n, to)| _ = self.scroll_target(Some(n), to));
         self.order(asks, loader);
         if let Some(l) = loader {
             self.request_fonts(&own, l);

@@ -1,7 +1,7 @@
 //! Obiekt `window`. Właściwości powstają dopiero, gdy skrypt o nie zapyta, więc strona płaci tylko za to, czego używa.
 
 use crate::{
-    canvas, chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url,
+    canvas, chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url, windows,
     host::Travel,
     iface::{Attr, Method},
     messages::{self, Mail}, mutate, serialize, worker, zip,
@@ -150,9 +150,6 @@ fn zero(_: &mut Vm, _: Args) -> R {
 fn no(_: &mut Vm, _: Args) -> R {
     Ok(false.into())
 }
-fn null(_: &mut Vm, _: Args) -> R {
-    Ok(Value::NULL)
-}
 fn secure(vm: &mut Vm, _: Args) -> R {
     Ok(world(vm).host.borrow().secure().into())
 }
@@ -209,7 +206,7 @@ const ATTRS: &[Attr] = &[
     ("window", window, None), ("self", window, None), ("frames", window, None), ("top", frames::top, None), ("parent", frames::parent, None), ("document", the_document, None), ("location", location, Some(frames::set_location)),
     ("event", event, None), ("innerWidth", width, None), ("innerHeight", height, None), ("outerWidth", width, None), ("outerHeight", height, None), ("scrollX", scroll_x, None), ("scrollY", scroll_y, None),
     ("pageXOffset", scroll_x, None), ("pageYOffset", scroll_y, None), ("screenX", zero, None), ("screenY", zero, None), ("screenLeft", zero, None), ("screenTop", zero, None), ("devicePixelRatio", ratio, None),
-    ("length", frames::length, None), ("closed", frames::closed, None), ("opener", null, None), ("frameElement", frames::frame_element, None), ("isSecureContext", secure, None), ("crossOriginIsolated", no, None), ("origin", origin, None),
+    ("length", frames::length, None), ("closed", frames::closed, None), ("opener", windows::opener, Some(forget_opener)), ("frameElement", frames::frame_element, None), ("isSecureContext", secure, None), ("crossOriginIsolated", no, None), ("origin", origin, None),
     ("localStorage", local_storage, None), ("sessionStorage", session_storage, None), ("name", name, Some(set_name)), ("status", status, Some(set_status)),
 ];
 
@@ -286,28 +283,16 @@ fn open(vm: &mut Vm, a: Args) -> R {
         }
         return if apart { Ok(Value::NULL) } else { Ok(frames::window_of(vm, &f)) };
     }
-    if !w.host.borrow().active(false) {
-        return Ok(Value::NULL);
+    if !apart {
+        return windows::open(vm, &target, u);
     }
-    let begun = !s.is_empty();
-    if let Some(u) = u.filter(|u| u.is_http()) {
+    if let Some(u) = u.filter(|u| u.is_http() && w.host.borrow().active(false)) {
         w.host.borrow_mut().travel(Travel::Open(u));
     }
-    if apart {
-        return Ok(Value::NULL);
-    }
-    // A window opened without an address gets its tab with the first address given to it.
-    let go = vm.native_fn("", 1, |vm, a| {
-        let s = arg_text(vm, &a, 0, "open")?;
-        let w = world(vm);
-        let u = w.host.borrow().base().join(&s).filter(|u| u.is_http());
-        if let Some(u) = u {
-            w.host.borrow_mut().travel(Travel::Open(u));
-        }
-        Ok(Value::UNDEFINED)
-    });
-    let make = crate::chunks::export(vm, "opened")?;
-    vm.call(make, Value::UNDEFINED, &[go.into(), begun.into()])
+    Ok(Value::NULL)
+}
+fn forget_opener(vm: &mut Vm, a: Args) -> R {
+    if a.at(vm, 0).is_null() { windows::part_ways(vm) } else { Ok(Value::UNDEFINED) }
 }
 /// `$.active(ever)`: whether the user has just, or ever, done something on the page.
 fn active(vm: &mut Vm, a: Args) -> R {
@@ -338,7 +323,7 @@ const METHODS: &[Method] = &[
     ("setTimeout", 1, timers::set_timeout), ("setInterval", 1, timers::set_interval), ("clearTimeout", 0, timers::clear), ("clearInterval", 0, timers::clear), ("requestAnimationFrame", 1, timers::request_frame),
     ("cancelAnimationFrame", 1, timers::cancel_frame), ("webkitRequestAnimationFrame", 1, timers::request_frame), ("webkitCancelAnimationFrame", 1, timers::cancel_frame), ("queueMicrotask", 1, microtask),
     ("getComputedStyle", 1, style::get_computed), ("scroll", 0, scroll_to), ("scrollTo", 0, scroll_to), ("scrollBy", 0, scroll_by), ("alert", 0, alert), ("confirm", 0, confirm), ("prompt", 0, prompt), ("open", 0, open),
-    ("close", 0, stop), ("stop", 0, stop), ("focus", 0, frames::focus), ("blur", 0, stop), ("print", 0, stop), ("moveTo", 0, stop), ("moveBy", 0, stop), ("resizeTo", 0, stop), ("resizeBy", 0, stop),
+    ("close", 0, windows::close), ("stop", 0, stop), ("focus", 0, frames::focus), ("blur", 0, stop), ("print", 0, stop), ("moveTo", 0, stop), ("moveBy", 0, stop), ("resizeTo", 0, stop), ("resizeBy", 0, stop),
     ("postMessage", 1, messages::post_message), ("structuredClone", 1, messages::structured_clone), ("getSelection", 0, document::get_selection), ("atob", 1, atob), ("btoa", 1, btoa), ("captureEvents", 0, nothing), ("releaseEvents", 0, nothing),
 ];
 
@@ -568,8 +553,13 @@ fn agent(vm: &mut Vm, _: Args) -> R {
     let s = rf_net::agent(&world(vm).host.borrow().url().host);
     Ok(vm.string(s))
 }
+/// `$.random(n)`: that many random bytes. `$.random(view)`: fills the view with them.
 fn random(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
+    if let Some(b) = v.as_obj().and_then(|o| vm.bytes_mut(o)) {
+        rf_net::random(b);
+        return Ok(v);
+    }
     let mut b = vec![0; vm.to_int32(v)?.clamp(0, 65536) as usize];
     rf_net::random(&mut b);
     Ok(vm.uint8_array(b).into())

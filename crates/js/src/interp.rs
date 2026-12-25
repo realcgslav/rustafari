@@ -62,6 +62,8 @@ impl Args {
 /// The result of the frame goes back to Rust, not to JS code.
 pub(crate) const F_ENTRY: u8 = 1;
 pub(crate) const F_CTOR: u8 = 2;
+/// The frame of a callback that the last entry of `Vm::runs` describes.
+pub(crate) const F_RUN: u8 = 4;
 
 #[derive(Clone)]
 pub(crate) struct Frame {
@@ -79,11 +81,33 @@ pub(crate) struct Frame {
     pub new_target: Value,
 }
 
+/// A loop of a native function that calls a script function for every element of an array. The fast loop takes the next
+/// turn by itself, in the same frame, as long as the native function has nothing to do between turns.
+#[derive(Clone, Copy)]
+pub(crate) struct Run {
+    pub array: ObjId,
+    /// The number of the element of the last turn.
+    pub i: u32,
+    pub n: u32,
+    pub turn: Turn,
+}
+/// What becomes of the result of a turn.
+#[derive(Clone, Copy)]
+pub(crate) enum Turn {
+    /// Nothing.
+    Ignored,
+    /// It ends the loop unless it is true or false like this.
+    While(bool),
+    /// It goes to the same place of another array.
+    Into(ObjId),
+}
+
 /// A function for `Vm::call_back`, with its `this`.
 pub(crate) struct Callback {
     f: Value,
     this: Value,
     state: Prepared,
+    flags: u8,
 }
 enum Prepared {
     /// Not called yet.
@@ -94,7 +118,7 @@ enum Prepared {
 }
 impl Callback {
     pub fn new(f: Value, this: Value) -> Callback {
-        Callback { f, this, state: Prepared::Unknown }
+        Callback { f, this, state: Prepared::Unknown, flags: F_ENTRY }
     }
 }
 
@@ -121,6 +145,10 @@ pub(crate) struct Realm {
     pub function_shape: u32,
     /// Classes of native functions by the number of values that they capture.
     pub capturing_shapes: Vec<u32>,
+    /// Classes of the object `arguments`, for sloppy and for strict functions.
+    pub args_shapes: [u32; 2],
+    /// What every strict `arguments` has as `callee`; created at the first need.
+    pub args_callee: ObjId,
     /// The class of objects `{value, done}`.
     pub result_shape: u32,
     /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
@@ -159,6 +187,8 @@ impl Realm {
             array_shape: NONE,
             function_shape: NONE,
             capturing_shapes: Vec::new(),
+            args_shapes: [NONE; 2],
+            args_callee: ObjId::NONE,
             result_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
@@ -182,7 +212,10 @@ impl Realm {
         for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
             m.shape(s, h);
         }
-        self.capturing_shapes.iter().for_each(|&s| m.shape(s, h));
+        self.capturing_shapes.iter().chain(&self.args_shapes).for_each(|&s| m.shape(s, h));
+        if let Some(o) = self.args_callee.some() {
+            m.obj(o);
+        }
     }
 }
 
@@ -207,6 +240,8 @@ pub struct Vm {
     pub(crate) bare_protos: (u32, u32, u32),
     /// Where the methods that iterating an array depends on were found: the number of the last collection, the
     /// hidden class and the place.
+    /// `Object.prototype` that has no fields of a property descriptor, at this epoch.
+    pub(crate) no_descriptor: (ObjId, u32),
     pub(crate) iter_places: [Cell<((u32, u32), u32)>; 2],
     /// Working memory of regular expressions.
     pub(crate) regex_room: crate::regexp::Room,
@@ -215,6 +250,8 @@ pub struct Vm {
     /// The first free place of the stack for calls from Rust.
     pub(crate) top: usize,
     pub(crate) frames: Vec<Frame>,
+    /// The loops of native functions whose callbacks are running.
+    pub(crate) runs: Vec<Run>,
     pub(crate) cur: Frame,
     /// The register of the caller for the result of the frame taken off last.
     pub(crate) last_dst: R,
@@ -337,7 +374,7 @@ impl Vm {
             env: *env,
             envs: 0,
             dst: 0,
-            flags: F_ENTRY,
+            flags: c.flags,
             realm: *realm,
             gen_obj: ObjId::NONE,
             new_target: Value::UNDEFINED,
@@ -349,6 +386,25 @@ impl Vm {
         let (Ok(v) | Err(Throw(v))) = r;
         self.heap.temp.push(v);
         r
+    }
+    /// Calls the function for element `v` of the array, and then for as many next ones as need nothing from the native
+    /// function in between. Returns the last element that got its turn and the result for it; `run.i` is its number.
+    pub(crate) fn call_run(&mut self, c: &mut Callback, v: Value, run: &mut Run) -> JsResult<(Value, Value)> {
+        // The element lies under the call, where the collector sees it.
+        let at = self.top;
+        self.reserve(at + 1)?;
+        self.stack[at] = v;
+        self.top += 1;
+        self.runs.push(*run);
+        c.flags = F_ENTRY | F_RUN;
+        let r = self.call_back(c, [v, Value::int(run.i as i32), run.array.into()]);
+        self.top = at;
+        if let Some(done) = self.runs.pop() {
+            *run = done;
+        }
+        let v = self.stack[at];
+        self.heap.temp.push(v);
+        Ok((v, r?))
     }
     fn prepare(&mut self, f: Value, this: Value) -> Prepared {
         let Some(func) = f.as_obj() else { return Prepared::Never };
@@ -640,20 +696,19 @@ impl Vm {
         let sloppy = !strict
             && matches!(&self.heap.objs[func.0].kind, Kind::Function(c) if c.tpl.func.simple);
         let data = ArgsData { elems, env: NONE, slots: Vec::new(), attrs: Vec::new() };
-        let r = &self.realms[realm as usize];
-        let (proto, values) = (r.intr[I::ObjectProto as usize], r.intr[I::ArrayValues as usize]);
-        let thrower = r.intr[I::ThrowTypeError as usize];
-        let o = self.heap.new_obj(proto, Kind::Arguments(Box::new(data)));
-        self.heap.add_prop(o, atoms::length, Value::int(argc as i32), WC);
-        self.heap.add_prop(o, atoms::sym_iterator, Value::obj(values), WC);
-        if sloppy {
-            self.heap.add_prop(o, atoms::callee, Value::obj(func), WC);
+        let r = &mut self.realms[realm as usize];
+        let callee = if sloppy {
+            Value::obj(func)
         } else {
-            let t = Value::obj(thrower);
-            let a = self.heap.new_obj(ObjId::NONE, Kind::Accessor(t, t));
-            self.heap.add_prop(o, atoms::callee, Value::accessor(a), ACC_ONLY);
-        }
-        Value::obj(o)
+            if r.args_callee.is_none() {
+                let t = Value::obj(r.intr[I::ThrowTypeError as usize]);
+                r.args_callee = self.heap.new_obj(ObjId::NONE, Kind::Accessor(t, t));
+            }
+            Value::accessor(r.args_callee)
+        };
+        let fields = Slots::from(&[Value::int(argc as i32), Value::obj(r.intr[I::ArrayValues as usize]), callee][..]);
+        let shape = r.args_shapes[usize::from(!sloppy)];
+        Value::obj(self.heap.new_obj_shaped(shape, fields, Kind::Arguments(Box::new(data))))
     }
     fn sloppy_this(&mut self, this: Value, realm: u16) -> Value {
         if this.is_nullish() {
@@ -1301,6 +1356,7 @@ impl Vm {
                     | Op::LoadCallee { .. }
                     | Op::LoadNewTarget { .. }
                     | Op::StoreEnv { .. }
+                    | Op::MapArgs { .. }
                     | Op::PushEnv { .. }
                     | Op::PopEnv { .. }
                     | Op::CopyEnv
@@ -1322,6 +1378,9 @@ impl Vm {
                         }
                         if code.is_async || code.is_gen {
                             v = self.frame_returned(v)?;
+                        }
+                        if self.cur.flags & F_RUN != 0 && self.next_turn(v) {
+                            continue 'frame;
                         }
                         let entry = self.pop_frame();
                         if entry {
@@ -1429,15 +1488,6 @@ impl Vm {
                         if v.is_nullish() {
                             let t = self.brief(v);
                             return Err(self.type_error(&format!("Cannot destructure '{t}' as it is {t}.")));
-                        }
-                    }
-                    Op::MapArgs { args } => {
-                        if let Some(o) = r!(args).as_obj()
-                            && let Kind::Arguments(a) = &mut self.heap.objs[o.0].kind
-                        {
-                            a.env = self.cur.env;
-                            a.slots = code.param_slots.clone();
-                            a.slots.truncate(a.elems.len());
                         }
                     }
                     Op::ImportMeta { dst } => r!(dst) = self.import_meta_object()?,
@@ -1962,6 +2012,11 @@ impl Vm {
             }
             o = self.heap.proto_of(o);
             if o.is_none() {
+                // Fields that some objects lack are read all the time to check whether they are there.
+                if matches!(self.heap.objs[start.0].kind, Kind::Ordinary) && !self.heap.shapes[shape].dict {
+                    let epoch = self.heap.proto_epoch;
+                    self.heap.remember(ic, Ic { shape, holder: ABSENT, epoch, ..Ic::new(key) });
+                }
                 return Ok(self.absent(v, key));
             }
             if self.heap.objs[o.0].flags & Obj::LAZY != 0 && is_fn_prop(key) {
@@ -2247,7 +2302,6 @@ impl Vm {
     }
 }
 
-const ACC_ONLY: u8 = crate::heap::ACC;
 
 pub(crate) fn is_fn_prop(k: PropKey) -> bool {
     k == atoms::length || k == atoms::name || k == atoms::prototype

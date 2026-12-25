@@ -9,6 +9,7 @@ use crate::{
 use rf_css::{selector::stir, style::{Cursor, WritingMode}};
 use rf_dom::{Control, NodeId};
 use rf_layout::Kind;
+use rf_script::Order;
 use rf_net::{Request, Url};
 use rf_render::{Hit, Motion, Rect, thumb, wide};
 use rf_text::Fonts;
@@ -50,6 +51,8 @@ pub enum Act {
     Go { request: Request, tab: bool, replace: bool },
     /// Zapisanie pliku. `data` to treść, którą strona ma u siebie, i jej typ.
     Save { request: Request, name: String, data: Option<(String, Vec<u8>)> },
+    /// Something for a tab that a script opened, by its number.
+    Window(u64, Order<Request>),
     /// Skrypt odświeża stronę albo chodzi po historii karty.
     Reload,
     Step(i32),
@@ -474,7 +477,7 @@ impl Page {
 
     // --- Fokus ---
 
-    fn focusable(&self, n: NodeId) -> bool {
+    pub(crate) fn focusable(&self, n: NodeId) -> bool {
         let d = &self.doc;
         if let Some(kind) = d.control(n) {
             return kind != Control::Hidden && !d.is_disabled(n);
@@ -490,6 +493,9 @@ impl Page {
         let touched = self.touched(old, n);
         self.change(stir::FOCUS, &touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
         if old != n {
+            if let (Some(o), Some(e)) = (old, &self.edit) {
+                self.doc.choose(o, e.anchor(), e.caret());
+            }
             self.focus_moved(old, n);
             self.reset_edit();
             // Opuszczone pole znów pokazuje swój początek.
@@ -504,7 +510,11 @@ impl Page {
     pub(crate) fn reset_edit(&mut self) {
         self.edit = self.state.focus.filter(|&n| self.doc.is_editable(n)).map(|n| {
             let max = self.doc.attr(n, "maxlength").and_then(|m| m.trim().parse().ok());
-            Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max)
+            let mut e = Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max);
+            let (from, to) = self.doc.chosen(n);
+            e.go(from, false);
+            e.go(to, true);
+            e
         });
         self.enter_host();
     }
@@ -718,6 +728,7 @@ impl Page {
         let changed = f(e);
         self.commit(changed);
         if let Some(n) = self.state.focus.filter(|_| changed) {
+            self.echo();
             self.tell_input(n, kind, data);
         }
         true
@@ -774,8 +785,8 @@ impl Page {
             if *key != Key::Escape {
                 self.gesture(false);
             }
-            let printed = matches!(key, Key::Enter) || matches!(key, Key::Text(_)) && !mods.ctrl && !mods.alt;
-            if !self.tell_key("keydown", key, mods) || printed && !self.tell_key("keypress", key, mods) {
+            if !self.offer_key(key, mods) {
+                self.learn(key, false);
                 return Some(Act::Done);
             }
         }
@@ -788,7 +799,6 @@ impl Page {
         if let Some(act) = self.key_in_control(key, mods) {
             return Some(act);
         }
-        let page = 0.9 * if self.view.as_ref().is_some_and(|v| v.0.flow.swap) { self.size.0 } else { self.size.1 };
         let word = mods.ctrl;
         let own = self.selection.filter(|_| mods.shift).and_then(|s| self.along_text(s.1.node, key));
         match own.as_ref().unwrap_or(key) {
@@ -815,7 +825,8 @@ impl Page {
                 self.tell_selection();
             }
             _ if mods.alt => return None,
-            _ if self.scroll_key(key, mods, page) => {
+            _ if self.scroll_key(key, mods) => {
+                self.learn(key, true);
                 if self.unused() {
                     return None;
                 }
@@ -825,8 +836,15 @@ impl Page {
         Some(Act::Done)
     }
 
-    /// Klawisze, które przewijają stronę.
-    fn scroll_key(&mut self, key: &Key, mods: Mods, page: f32) -> bool {
+    /// `false` when the page has kept the key for itself.
+    pub(crate) fn offer_key(&mut self, key: &Key, mods: Mods) -> bool {
+        let printed = matches!(key, Key::Enter) || matches!(key, Key::Text(_)) && !mods.ctrl && !mods.alt;
+        self.tell_key("keydown", key, mods) && (!printed || self.tell_key("keypress", key, mods))
+    }
+
+    /// The keys that scroll the page.
+    pub(crate) fn scroll_key(&mut self, key: &Key, mods: Mods) -> bool {
+        let page = 0.9 * if self.view.as_ref().is_some_and(|v| v.0.flow.swap) { self.size.0 } else { self.size.1 };
         match key {
             Key::Down => self.glide_by(None, 0.0, 60.0),
             Key::Up => self.glide_by(None, 0.0, -60.0),
@@ -1085,7 +1103,13 @@ impl Page {
     /// Kółko myszy przewija najgłębsze pudełko pod wskaźnikiem, które ma jeszcze dokąd się przewinąć.
     /// Zwraca, czy ruch na coś się przydał. Resztę dostaje strona wokół ramki.
     pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
-        if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy, Mods::default()) {
+        if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) {
+            return true;
+        }
+        if self.told.is_none() {
+            self.habits.wheel = self.tell_wheel(at, dx, dy, Mods::default());
+        }
+        if self.habits.wheel {
             return true;
         }
         self.completed();
