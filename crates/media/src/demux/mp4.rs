@@ -196,6 +196,14 @@ struct Sample {
     key: bool,
 }
 
+/// A sample of a fragment that comes in pieces: where its bytes will be, and its packet without them.
+pub(super) struct Listed {
+    pub offset: u64,
+    pub size: u64,
+    pub order: Micros,
+    pub packet: Packet,
+}
+
 /// Places from which a fragmented file can be read.
 #[derive(Clone, Copy, Debug)]
 struct Entry {
@@ -233,6 +241,37 @@ pub(super) fn header(s: &mut dyn Source, at: u64) -> io::Result<Option<([u8; 4],
 }
 
 impl Mp4 {
+    fn empty(first: u64) -> Mp4 {
+        Mp4 { tracks: vec![], lanes: vec![], duration: None, fragments: None, first, queue: VecDeque::new(), index: vec![] }
+    }
+
+    /// A fragmented file known only from its tables.
+    pub(super) fn from_tables(moov: &[u8]) -> Option<Mp4> {
+        let mut m = Mp4::empty(0);
+        m.read_moov(moov)?;
+        (!m.tracks.is_empty()).then_some(m)
+    }
+
+    pub(super) fn known(&self) -> &[Track] {
+        &self.tracks
+    }
+
+    pub(super) fn length(&self) -> Option<Micros> {
+        self.duration
+    }
+
+    /// The samples of a fragment that starts at the place `at`.
+    pub(super) fn list(&mut self, moof: &[u8], at: u64) -> Option<Vec<Listed>> {
+        let list = self.read_moof(moof, at)?;
+        let one = |x: Sample| Listed {
+            offset: x.offset,
+            size: x.size as u64,
+            order: self.at(x.lane, x.time),
+            packet: Packet { track: x.lane, time: self.at(x.lane, x.shown), length: micros(x.length as i64, self.lanes[x.lane].scale), key: x.key || !self.tracks[x.lane].codec.is_video(), data: vec![] },
+        };
+        Some(list.into_iter().map(one).collect())
+    }
+
     pub fn open(s: &mut dyn Source) -> io::Result<Mp4> {
         let mut at = 0;
         // Files made for the web have the tables first. In others they are behind the data, which one jump passes over.
@@ -243,7 +282,7 @@ impl Mp4 {
             }
             at = end;
         };
-        let mut m = Mp4 { tracks: vec![], lanes: vec![], duration: None, fragments: None, first: end, queue: VecDeque::new(), index: vec![] };
+        let mut m = Mp4::empty(end);
         m.read_moov(&moov).ok_or_else(|| broken("damaged tables"))?;
         if m.fragments.is_some() {
             m.fragments = Some(end);
@@ -274,8 +313,11 @@ impl Mp4 {
         if let Some(mut b) = extends {
             self.fragments = Some(0);
             while let Some((name, mut b)) = b.mp4_box() {
-                b.full()?;
-                if name == *b"trex" {
+                let version = b.full()?.0;
+                if name == *b"mehd" && total == 0 {
+                    // The whole length, when the header only knows its own.
+                    total = if version == 1 { b.u64()? } else { b.u32()? as u64 };
+                } else if name == *b"trex" {
                     let id = b.u32()?;
                     b.skip(4)?;
                     let d = Defaults { length: b.u32()?, size: b.u32()?, flags: b.u32()? };

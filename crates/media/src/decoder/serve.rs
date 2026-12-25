@@ -162,6 +162,11 @@ fn decode(shared: &Shared, lib: &Arc<Ffmpeg>, lane: usize, mut each: impl FnMut(
                 // More threads make a picture ready sooner, but each keeps a few pictures in memory.
                 let threads = if sound { 1 } else if size.0 as u64 * size.1 as u64 <= 1280 * 720 { 2 } else { 4 };
                 let threads = threads.min(std::thread::available_parallelism().map_or(1, |n| n.get()));
+                // The tracks change in the middle of a film: what the old decoder still holds comes out first.
+                if let Some(d) = decoder.as_mut().filter(|_| !ended) {
+                    _ = d.send(None);
+                    each(d, turn, from, length);
+                }
                 decoder = None;
                 match Decoder::open(lib, codec, &setup, threads) {
                     Ok(d) => decoder = Some(d),
