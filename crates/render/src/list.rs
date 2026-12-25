@@ -1264,7 +1264,7 @@ fn columns(tree: &Tree, port: u32) -> impl Iterator<Item = u32> {
 }
 
 impl<'a> Planner<'a> {
-    /// Notes down the positioned parts of tables with shared borders.
+    /// Notes down the positioned parts of tables with shared borders. A box out of the flow isn't one, and covers the borders.
     fn rule(&mut self, tables: impl Iterator<Item = Id>) {
         let tree = self.tree;
         for table in tables.filter(|&t| tree.boxes[t].kind == Kind::Table) {
@@ -1272,7 +1272,7 @@ impl<'a> Planner<'a> {
             let groups = parts(&[table]);
             let rows = parts(&groups);
             let cells = parts(&rows);
-            let moved = groups.iter().chain(&rows).chain(&cells).filter(|&&i| tree.boxes[i].style.position != Position::Static);
+            let moved = groups.iter().chain(&rows).chain(&cells).filter(|&&i| tree.boxes[i].style.position != Position::Static && !tree.is_out_of_flow(i));
             self.list.plan.ruled.extend(moved.map(|&i| (i, table)));
         }
     }
