@@ -155,11 +155,14 @@ impl List {
         (by, false)
     }
 
-    /// Whether a fixed box goes with the page all the same, because it follows an anchor there.
-    pub fn follows_page(&self, id: Id) -> bool {
+    /// In which directions a fixed box goes with the page all the same, because it follows an anchor there.
+    pub fn follows_page(&self, id: Id) -> (bool, bool) {
         let clips = |c: u32| std::iter::successors(Some(c), |&c| (c != 0).then(|| self.clips[c as usize].parent));
         let layers = self.places(&HashSet::from([id])).remove(&id).into_iter().flat_map(|p| p.layers);
-        layers.flat_map(|item| clips(self.items[item as usize].clip)).any(|c| matches!(&self.clips[c as usize].motion, crate::scroll::Motion::Follow(f) if f.page > 0.0))
+        layers.flat_map(|item| clips(self.items[item as usize].clip)).fold((false, false), |on, c| match &self.clips[c as usize].motion {
+            crate::Motion::Follow(f) if f.page > 0.0 => (on.0 || f.follow.x, on.1 || f.follow.y),
+            _ => on,
+        })
     }
 
     /// Obszar przewijania, w którym leżą wiersze kontenera.

@@ -479,16 +479,17 @@ impl Page {
             clip = parent;
         }
         let (by, still) = list.carried(id);
+        let goes = if still { list.follows_page(id) } else { (true, true) };
+        if goes == (false, false) {
+            return self.settle();
+        }
         if still {
-            if !list.follows_page(id) {
-                return self.settle();
-            }
             let (x, y) = (by.0 + self.scroll.0, by.1 + self.scroll.1);
             r = Rect { x0: r.x0 + x, x1: r.x1 + x, y0: r.y0 + y, y1: r.y1 + y };
         }
         let window = port(Rect::new(0.0, 0.0, self.size.0, self.size.1), &tree.boxes[tree.root].style);
         let to = place(&r, &window, self.scroll);
-        if !self.scroll_to(to) {
+        if !self.scroll_to((if goes.0 { to.0 } else { self.scroll.0 }, if goes.1 { to.1 } else { self.scroll.1 })) {
             self.settle();
         }
     }
