@@ -2993,7 +2993,7 @@ What remains are 50 ms at the beginning of a layout with new sheets, before it b
 
 **What a page can nest.** 40 pages that call themselves through the browser's own code: clicks, events, focus, custom elements, frames, `document.write`, getters, sorting with a function that sorts, and so on. Scripts stop at the engine's own limit everywhere. Four things ended the whole program with a stack overflow: about 400 frames made by a function that calls itself for each of them, and 20,000 nested rules, `calc()` or `:not()` in CSS. Frames now go 64 deep, brackets in CSS 200. Conditions of `@supports` have the same limit. The page's scripts no longer run in the middle of drawing either: at the end of a glide, while a selection pulls the page, and when the window changes its size. A script that measured something there led back to the window that was being drawn, and that is a panic.
 
-Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s.
+Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s. (The first is mended in section 128.)
 
 **Ten minutes in a hidden window** on each page: fingers, held arrows, letters in the address bar and Home, 25 rounds. No crash and no panic in any of them.
 
@@ -3025,6 +3025,37 @@ wp.pl gains, onet.pl doesn't: its worst waits are, if anything, longer, within t
 - *The traces themselves stopped the program.* They went to a file on a busy disk, and one write took up to 0.4 s, seemingly inside painting. They now go to a file in memory.
 - *Nobody saw programs die*, because their messages went to `/dev/null`. `tools/window.py` now says so and ends with an error.
 - *`ride` counts a movement as shown only by a picture after the whole wheel was handled*, also when an earlier one may already have had it. Part of the longest waits in the old version may be that, so the rides in the window below count more.
+
+## 127. YouTube searches again, and why a film ran at one frame a second
+
+**Searching did nothing.** YouTube takes an untouched `replaceState` from an empty frame and calls it on the history of the page. Our classes written in JavaScript were made anew for every window, each with its own private names, so a function from one window refused the objects of another. That was true of `Headers`, `URL`, `XMLHttpRequest`, `Range` and others too: 13 of 26 checks failed, and all pass in Chromium. Now the private names of our own files are shared by all windows. Classes of pages keep theirs apart.
+
+**Half a page.** The limit of 10 s for one script counted the time on the wall. On an overloaded computer YouTube's main script got too little of the processor and was stopped before it had built the search box. Now the work of the thread counts. The clock of the thread is asked only after 10 s have passed, so it costs nothing before.
+
+**A film at 1 to 2 frames a second, with the main thread full.** A sample of the functions of the page showed 69% in `intersection-observer.min.js` and 27% in `web-animations-next-lite.min.js`. The first is a substitute for browsers without `IntersectionObserver`. It asks whether `intersectionRatio` is on the prototype of an entry, and we kept it on the entry itself.
+
+| Film of 720p at 60 frames, signed out, window of 1269x857 | frames shown a second | of a core |
+|---|---|---|
+| before | 1 | 91 to 100% |
+| after | 43 | 50% |
+
+Single runs, on a computer busy with other work (load 15 to 25). `getVideoPlaybackQuality` says that no frame was dropped in either, which is wrong for the first: it counts what was decoded, not what was shown.
+
+**What else pages may miss.** The same question asked for every class of Chromium found 791 members missing from 118 of our prototypes. Part of them are values we have, only in the wrong place.
+
+## 128. Hangs, a crash and wrong places that random changes found
+
+A search over random documents, each changed step by step, compares the layout and the picture after every change with those made from the start. It was written for another work, but these faults were on main as well. Each has a test of its own that fails without the fix.
+
+- **A page of four lines hung the browser**: columns in columns, with forced breaks around them. The outer columns were made higher and higher for content that no height could help. A row now knows when it is bound by a forced break. The heights are the same as Chromium's.
+- **Three containers of columns in each other hung it too**, without any forced breaks. At some height nothing got to the last row of the innermost one, and that row was made higher for ever. The height is now Chromium's, but the innermost columns still start one column later than there, and spill over at the end.
+- **Thousands of nested `<div>` hung it**: more than 25 s for 5,000. Which margins meet was worked out again at every depth, for everything below. Now it is remembered for boxes with children, and forgotten when their content changes. The test counts boxes looked at: twice the depth is twice the work, in nine kinds of nesting.
+- **A crash**: `transform` on an inline element in columns, with something positioned in it.
+- Columns in a button made the columns around the button lose their list of columns.
+- A box with a `column-span: all` inside kept a width measured with other columns. The first fix for it was wrong the other way round: a width measured without columns stayed when they came. The search found that as well.
+- A list marker hidden by `line-clamp` came back, and `top: 10%` spoiled the last baseline of what the box is in.
+- Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
+- A `<body>` that got its first background from a change of colours alone left the page white.
 
 ## Do zbadania
 

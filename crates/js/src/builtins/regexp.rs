@@ -406,7 +406,7 @@ impl Vm {
         let (deadline, interrupt) = (self.deadline, self.interrupt.clone());
         let mut poll = || {
             interrupt.load(std::sync::atomic::Ordering::Relaxed)
-                || deadline.is_some_and(|d| std::time::Instant::now() >= d)
+                || deadline.is_some_and(|d| d.passed())
         };
         match p.exec(s.view(), at, &mut self.regex_room, &mut poll) {
             Ok(r) => {

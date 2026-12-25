@@ -11,6 +11,7 @@ fn by_id(doc: &Document, id: &str) -> NodeId {
 }
 
 /// Moves the pointer over `#x`. Returns how many boxes got a new look when that was enough.
+/// With `data-deep` everything in `#x` counts as changed.
 #[track_caller]
 fn hover(css: &str, body: &str) -> Option<usize> {
     thread_local!(static FONTS: Fonts = Fonts::system());
@@ -34,7 +35,7 @@ fn hover(css: &str, body: &str) -> Option<usize> {
             let (a, b) = (c.dynamic_hits(HOVER, &doc, &touched, &from), c.dynamic_hits(HOVER, &doc, &touched, &to));
             let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.2).collect();
             let mut look = |c: &mut Cascade, old| layout(&doc, c, &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0), old).unwrap();
-            let changes = Changes { nodes: nodes.into_iter().collect(), looks: true, ..Changes::default() };
+            let changes = Changes { nodes: nodes.into_iter().collect(), deep: doc.attr(x, "data-deep").map(|_| x).into_iter().collect(), looks: true, ..Changes::default() };
             tree = look(&mut c, Some(Old { tree, changes: Some(&changes), void: false, rest: None }));
             if let Some(d) = difference(&tree, &look(&mut cascade(), None)) {
                 panic!("{:?}\n{css}\n{body}\n{d}", changes.nodes);
@@ -229,4 +230,24 @@ fn letters_alignment_and_baselines() {
     ] {
         hover(css, &body);
     }
+}
+
+/// The width of a box across all columns goes to their container past the boxes between them, also when those keep their size.
+#[test]
+fn boxes_across_columns_keep_their_width() {
+    let css = "b{columns:2;position:absolute;top:anchor(bottom)} q{display:block;width:70px;column-span:all} #x:hover{color:red}";
+    hover(css, "<div><b><span><q></q></span></b></div><p id=x>a");
+    hover(css, "<div><b><span><q></q></span><i id=x>a</i></b></div>");
+    // The columns can come after the width was first asked for.
+    hover("div{float:left} b{display:block} #x:hover{columns:2} q{display:block;width:70px;column-span:all}", "<div>a<b id=x><span><q></q></span></b></div>");
+}
+
+/// A marker in a box hidden by `line-clamp` stays hidden when the box is laid out after that. A box moved by a percentage
+/// of a height that only the layout knows gives the same last baseline later.
+#[test]
+fn hidden_markers_and_percent_shifts() {
+    let clamp = "body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2} div{will-change:transform} p{margin:0;position:absolute;display:list-item;list-style:inside disc} s{display:block} #x{display:none} #x:hover{display:block}";
+    hover(clamp, "<s>a</s><s id=x>b</s><div><p>c</p></div>");
+    let shift = "body{line-height:15px} #x{display:flex;align-items:last baseline;position:absolute;top:anchor(bottom)} ul{margin:10px 0} h1{margin:10px 0;font:inherit;position:relative;top:10%;display:grid}";
+    hover(shift, "<div id=x data-deep><b></b><ul><h1>a</h1></ul></div>");
 }

@@ -340,3 +340,20 @@ fn letters_put_together_from_parts() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].glyphs.iter().map(|g| (g.id, g.cluster)).collect::<Vec<_>>(), [(5, 0), (5, 1), (9, 1), (5, 3)]);
 }
+
+/// Senders of letters fill the preview in a mailbox with marks nobody should see. A font that lacks them must not show boxes.
+#[test]
+fn marks_that_are_not_seen_leave_no_box() {
+    let cmap = [&[0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0][..], &[40u32, 0, 2, ' ' as u32, ' ' as u32, 3, 'a' as u32, 'a' as u32, 5].iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>()].concat();
+    let fonts = Fonts::system();
+    fonts.set_faces(vec![face("x")]);
+    let fam: Vec<Box<str>> = vec!["Strona".into()];
+    fonts.shape("a", &spec(&fam));
+    fonts.loaded("x", decode_font(&with_tables(&[(b"cmap", &cmap)])));
+    let plain = fonts.width("a  a", &spec(&fam));
+    for text in ["a\u{34F} \u{34F}\u{200B} \u{AD}a", "a \u{34F}\u{200B} \u{AD}\u{34F}a"] {
+        let ids: Vec<u16> = fonts.shape(text, &spec(&fam)).iter().flat_map(|r| &r.glyphs).map(|g| g.id).collect();
+        assert!(!ids.contains(&0), "{text:?}: {ids:?}");
+        assert!((fonts.width(text, &spec(&fam)) - plain).abs() < 0.01, "{text:?}");
+    }
+}
