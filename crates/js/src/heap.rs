@@ -35,7 +35,9 @@ use std::time::{Duration, Instant};
 pub struct Fx(u64);
 impl Hasher for Fx {
     fn finish(&self) -> u64 {
-        self.0
+        // The table chooses the place by the lowest bits, and multiplying leaves them zero when those of the key are:
+        // so it is with the bits of every number with a short fraction.
+        self.0 ^ (self.0 >> 32)
     }
     fn write(&mut self, b: &[u8]) {
         b.iter().for_each(|&c| self.write_u64(c as u64));
