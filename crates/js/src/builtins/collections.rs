@@ -1,6 +1,7 @@
 //! `Map`, `Set`, their weak counterparts, `WeakRef` and `FinalizationRegistry`.
 
 use super::*;
+use crate::heap::Heap;
 use crate::interp::Iter;
 use crate::heap::StrData;
 
@@ -52,6 +53,7 @@ pub(crate) fn init(vm: &mut Vm) {
     );
     let e = vm.method(mp, &("entries", 0, |vm, a| iter(vm, a, T::Map, 2)));
     vm.heap.add_prop(mp, atoms::sym_iterator, e.into(), WC);
+    vm.quicken(mp, &[("get", |h, m, a| quick_get(h, m, a, T::Map)), ("has", |h, m, a| quick_has(h, m, a, T::Map))]);
     vm.getter(mp, "size", |vm, a| Ok(Value::int(table(vm, a, T::Map, "size")?.1.len() as i32)), None);
     vm.tag(mp, "Map");
 
@@ -79,6 +81,7 @@ pub(crate) fn init(vm: &mut Vm) {
     let v = vm.method(sp, &("values", 0, |vm, a| iter(vm, a, T::Set, 1)));
     vm.heap.add_prop(sp, atoms::keys, v.into(), WC);
     vm.heap.add_prop(sp, atoms::sym_iterator, v.into(), WC);
+    vm.quicken(sp, &[("has", |h, m, a| quick_has(h, m, a, T::Set))]);
     vm.getter(sp, "size", |vm, a| Ok(Value::int(table(vm, a, T::Set, "size")?.1.len() as i32)), None);
     vm.tag(sp, "Set");
 
@@ -95,6 +98,7 @@ pub(crate) fn init(vm: &mut Vm) {
             ("getOrInsertComputed", 2, |vm, a| get_or_insert(vm, a, T::WeakMap, true)),
         ],
     );
+    vm.quicken(p, &[("get", |h, m, a| quick_get(h, m, a, T::WeakMap)), ("has", |h, m, a| quick_has(h, m, a, T::WeakMap))]);
     vm.tag(p, "WeakMap");
     let p = vm.proto(I::WeakSetProto, I::ObjectProto);
     vm.ctor("WeakSet", 0, |vm, a| construct(vm, a, T::WeakSet, I::WeakSetProto), p);
@@ -106,6 +110,7 @@ pub(crate) fn init(vm: &mut Vm) {
             ("add", 1, |vm, a| set(vm, a, T::WeakSet, false)),
         ],
     );
+    vm.quicken(p, &[("has", |h, m, a| quick_has(h, m, a, T::WeakSet))]);
     vm.tag(p, "WeakSet");
 
     let p = vm.proto(I::WeakRefProto, I::ObjectProto);
@@ -308,6 +313,18 @@ fn construct(vm: &mut Vm, a: Args, what: T, proto: I) -> JsResult {
         Ok(())
     })?;
     Ok(o.into())
+}
+fn look_up(h: &mut Heap, this: Value, a: &[Value], what: T) -> Option<Option<Value>> {
+    let (o, k) = (this.as_obj()?, *a.first()?);
+    table_of(&h.objs[o.0].kind, what)?;
+    let k = Table::normalize(h, k);
+    Some(table_of(&h.objs[o.0].kind, what)?.get(&h.bigs, k))
+}
+fn quick_get(h: &mut Heap, this: Value, a: &[Value], what: T) -> Option<Value> {
+    Some(look_up(h, this, a, what)?.unwrap_or(Value::UNDEFINED))
+}
+fn quick_has(h: &mut Heap, this: Value, a: &[Value], what: T) -> Option<Value> {
+    Some(look_up(h, this, a, what)?.is_some().into())
 }
 fn get(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "get")?;

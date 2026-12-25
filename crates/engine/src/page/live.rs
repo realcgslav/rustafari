@@ -10,8 +10,8 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::Display};
-use rf_dom::{Control, Document, NodeId, Ns};
+use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::{Display, Overflow}};
+use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
@@ -58,7 +58,7 @@ pub(super) struct Live {
     fetches: HashSet<u64>,
     refused: Vec<u64>,
     /// Pudełko każdego elementu. Powstaje przy pierwszym pytaniu po zmianie układu.
-    boxes: Option<HashMap<NodeId, Id>>,
+    boxes: Option<FastMap<NodeId, Id>>,
     /// Rodzice zmienionych węzłów, których zmianę może widzieć `:has()`, i przodkowie tych rodziców z chwili zmiany.
     near: HashSet<NodeId>,
     /// Style policzone bez układu oraz wersje drzewa i ruchu, dla których są ważne.
@@ -624,7 +624,7 @@ impl Page {
         l.boxes = None;
     }
 
-    fn boxes(&mut self) -> &HashMap<NodeId, Id> {
+    fn boxes(&mut self) -> &FastMap<NodeId, Id> {
         let found = self.live.as_mut().and_then(|l| l.boxes.take());
         let boxes = found.unwrap_or_else(|| {
             let all = self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate());
@@ -1094,6 +1094,12 @@ impl Host for Stage {
     fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]> {
         self.0.fresh();
         self.0.parts(n)
+    }
+    fn cuts(&mut self, n: NodeId) -> bool {
+        self.0.fresh();
+        let Some(id) = self.0.box_id(n) else { return false };
+        let s = &self.0.view.as_ref().unwrap().0.boxes[id].style;
+        (s.overflow_x, s.overflow_y) != (Overflow::Visible, Overflow::Visible)
     }
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
         self.0.fresh();

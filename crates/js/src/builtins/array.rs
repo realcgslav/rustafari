@@ -40,6 +40,13 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
         ],
     );
+    vm.quicken(
+        c,
+        &[("isArray", |h, _, a| match a.first()?.as_obj().map(|o| &h.objs[o.0].kind) {
+            Some(Kind::Proxy(_)) => None,
+            k => Some(matches!(k, Some(Kind::Array(_) | Kind::SlowArray(_))).into()),
+        })],
+    );
     vm.methods(
         p,
         &[
@@ -571,12 +578,14 @@ fn find(vm: &mut Vm, a: Args, last: bool, index: bool) -> JsResult {
     let mut f = Callback::new(f, this);
     let mut i = 0.0;
     while i < n {
+        let mark = vm.heap.temp.len();
         let k = if last { n - 1.0 - i } else { i };
         let v = get(vm, o, k)?;
         let r = vm.call_back(&mut f, [v, Value::num(k), o.into()])?;
         if vm.truthy(r) {
             return Ok(if index { Value::num(k) } else { v });
         }
+        vm.heap.temp.truncate(mark);
         i += 1.0;
         vm.tick()?;
     }

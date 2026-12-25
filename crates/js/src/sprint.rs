@@ -11,8 +11,8 @@ use crate::code::{Cond, Ic, Op, R};
 use crate::heap::{Heap, NONE, StrData, W, WEC};
 use crate::interp::{F_CTOR, Frame, LEX, Realm, Vm, WINDOW, lit};
 use crate::number::to_int32;
-use crate::object::{Kind, Obj, Slots, Throw};
-use crate::string::{JsStr, View};
+use crate::object::{Kind, Native, Obj, Slots, Throw};
+use crate::string::{JsStr, MAX_LEN, View};
 use crate::value::{PropKey, Value};
 use std::cell::Cell;
 
@@ -250,12 +250,7 @@ impl Vm {
             Op::Typeof { dst, src } => (dst, Value::str(self.type_of(r!(src)).str())),
             Op::Add { dst, a, b } => {
                 let (a, b) = (r!(a), r!(b));
-                if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
-                    let Ok(s) = self.concat(x, y) else { return false };
-                    self.stack[from(dst)] = Value::str(s);
-                    self.heap.temp.truncate(mark);
-                    return true;
-                }
+                // Two texts were joined in the fast loop, unless the result is too long for a string.
                 if !a.is_string() && !b.is_string() {
                     return false;
                 }
@@ -685,6 +680,15 @@ impl Vm {
                     }
                 }
                 op @ Op::Add { dst, a, b } => {
+                    if let (Some(x), Some(y)) = (r!(a).as_str(), r!(b).as_str())
+                        && heap.str_len(x) + heap.str_len(y) <= MAX_LEN
+                    {
+                        let mark = heap.temp.len();
+                        r!(dst) = heap.concat(x, y).into();
+                        heap.temp.truncate(mark);
+                        pc += 1;
+                        continue;
+                    }
                     arith!(dst, r!(a), r!(b), i32::checked_add, +, quick!(op))
                 }
                 Op::Sub { dst, a, b } => arith!(dst, r!(a), r!(b), i32::checked_sub, -, stop!()),
@@ -840,8 +844,20 @@ impl Vm {
                 }
                 Op::Call { dst, base: b, argc } => {
                     burn!();
+                    let argc = argc as usize;
+                    if let Some(f) = r!(b).as_obj()
+                        && let Kind::Native(Native { quick: Some(f), .. }) = heap.objs[f.0].kind
+                    {
+                        let (first, mark) = (b as usize + 2, heap.temp.len());
+                        if let Some(v) = f(heap, r!(b + 1), &regs[first..first + argc]) {
+                            heap.temp.truncate(mark);
+                            r!(dst) = v;
+                            pc += 1;
+                            continue;
+                        }
+                    }
                     self.cur.pc = pc as u32 + 1;
-                    let (at, argc) = (base + b as usize, argc as usize);
+                    let at = base + b as usize;
                     if self.enter_plain(at, argc, dst, 0) {
                         return Some(Pause::Moved);
                     }

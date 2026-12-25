@@ -87,7 +87,7 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 90.0%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting and text work), still ahead. The browsers' own results have no such rule at all.
 
-An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind Chrome in `css-pseudo` and `css-inline`, though ahead of Firefox in both. 3577 tests that we pass fail in Chrome or Firefox, and 666 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind Chrome in `css-pseudo` and `css-inline`, though ahead of Firefox in both. 3579 tests that we pass fail in Chrome or Firefox, and 664 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
@@ -95,7 +95,7 @@ An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-ov
 | `CSS2` | 6,308 | 97.5% | 97.9% | 97.7% |
 | `css-grid` | 1,856 | **89.4%** | 52.7% | 51.1% |
 | `css-text` | 1,585 | **80.7%** | 80.4% | 75.6% |
-| `css-break` | 1,236 | 85.1% | 85.4% | 50.2% |
+| `css-break` | 1,236 | 85.2% | 85.4% | 50.2% |
 | `css-writing-modes` | 1,173 | 97.8% | 96.6% | 97.8% |
 | `css-flexbox` | 1,030 | 92.4% | 98.9% | 92.0% |
 | `css-ui` | 965 | 90.8% | 98.2% | 95.9% |
@@ -207,7 +207,7 @@ What a person waits for is a different question from a finished screenshot, so t
 | Hacker News | **833** | 1004 | **1016** | 1129 |
 | BBC | 285 | **280** | 1059 | **800** |
 
-**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** On Wikipedia most of that is laying out the whole article again seven or eight times, which is the next thing to fix.
+**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** On Wikipedia most of that was laying out the whole article again seven or eight times. Since then, parts of a page that did not change keep their finished layout: on a second, busy computer the article went from 5.6 s to 4.3 s, with 38% fewer instructions for the whole visit. Chromium took 1.7 s there, so it still finishes first.
 
 *24 December 2026, medians of 5 alternating runs on live sites, [`tools/milestones.py`](tools/milestones.py). Other work was running on the computer, so differences under about 15% mean nothing.*
 
@@ -227,7 +227,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 28.8 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 29.0 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
