@@ -655,6 +655,8 @@ impl Nook {
             // Obrazy strony poznajemy z układu, więc przed `load` powstaje choć raz, nawet poza oknem.
             if !self.told.get() && p.live.is_none() && p.styled() && p.behind() && self.drawn() {
                 p.relayout(size, fonts, Some(&nest.loader));
+                // Backgrounds are known only from the paint commands.
+                p.complete(fonts, Some(&nest.loader));
                 self.awake.set(true);
             }
             if let Some((s, to)) = p.refresh.take() {

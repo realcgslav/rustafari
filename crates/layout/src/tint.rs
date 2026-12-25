@@ -33,17 +33,21 @@ struct Tint<'a> {
 /// Puts new colours in the boxes of the changed elements and lists them in [`Tree::painted`].
 /// `false`: something else has changed too, or it is hard to tell, and the tree is as it was.
 pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> bool {
-    let Some(fresh) = find(tree, doc, cascade, state, changes) else { return false };
+    let Some((fresh, asked)) = find(tree, doc, cascade, state, changes) else { return false };
     // Styles of a first line follow their elements, unless the line has a colour of its own, which some of them inherit.
     let mut leads: Vec<(Id, usize, Rc<Style>)> = Vec::new();
     let new: HashMap<Id, &Rc<Style>> = fresh.iter().map(|f| (f.0, &f.1)).collect();
     for (&holder, list) in &tree.leads {
         let passed = |s: &Style| (s.color, s.rare.underline_offset.clone());
         let plain = passed(&list[0].1) == passed(&tree.boxes[list[0].0].style);
+        // An element can stop inheriting from the line while its own style stays the same.
+        if !plain && list.iter().any(|l| tree.boxes[l.0].node.is_some_and(|n| asked.contains(&n))) {
+            return false;
+        }
         for (at, (id, lead)) in list.iter().enumerate() {
             let Some(new) = new.get(id) else { continue };
             // The block passes the colours of its first line on, and only a new tree knows how.
-            if at == 0 || !plain || !lead.same_ink(&tree.boxes[*id].style) {
+            if at == 0 || !lead.same_ink(&tree.boxes[*id].style) {
                 return false;
             }
             leads.push((holder, at, Rc::new(lead.inked(new))));
@@ -56,7 +60,8 @@ pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state
     true
 }
 
-fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> Option<Fresh> {
+/// The new styles of boxes, and all elements that were looked at.
+fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> Option<(Fresh, HashSet<NodeId>)> {
     let (mut boxes, mut dressed): (FastMap<NodeId, Vec<Id>>, FastMap<NodeId, Vec<Id>>) = Default::default();
     let parents = tree.parents();
     for (i, b) in tree.boxes.iter().enumerate() {
@@ -84,7 +89,7 @@ fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, chang
         }
         t.element(n, parent.as_ref(), changes.deep.contains(&n))?;
     }
-    Some(t.fresh)
+    Some((t.fresh, t.done))
 }
 
 impl Tint<'_> {

@@ -674,6 +674,10 @@ impl List {
         if changes.is_empty() {
             return true;
         }
+        // The next commands start from the plan, which knows whose lines belong to which text.
+        if changes.iter().any(|(id, old)| old.decoration_line != tree.boxes[*id].style.decoration_line) {
+            self.plan.decorate(tree, tree.root, None);
+        }
         // The colours of a first line are not in the boxes, and none of them has changed.
         let led: HashSet<u32> = tree.leads.values().flatten().map(|l| l.0 as u32).collect();
         for (at, item) in self.items.iter_mut().enumerate().filter(|i| i.1.ink != NONE) {
@@ -1076,6 +1080,28 @@ impl Plan {
         std::iter::successors(first, |d| self.outer_line.get(d).copied())
     }
 
+    /// Notes down which boxes draw lines at the text of `id` and of what is inside, when the ones around it are `deco`.
+    fn decorate(&mut self, tree: &Tree, id: Id, deco: Option<Id>) {
+        let deco = self.decorator(tree, id, deco);
+        tree.boxes[id].children.iter().for_each(|&c| self.decorate(tree, c, deco));
+    }
+
+    fn decorator(&mut self, tree: &Tree, id: Id, deco: Option<Id>) -> Option<Id> {
+        let (b, s) = (&tree.boxes[id], &tree.boxes[id].style);
+        let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
+        let inside = matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
+        let detached = !plain && (inside || s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed));
+        let mut deco = deco.filter(|_| !detached);
+        self.outer_line.remove(&id);
+        if s.decoration_line != 0 && !matches!(b.kind, Kind::Text(_)) {
+            if let Some(o) = deco.replace(id) {
+                self.outer_line.insert(id, o);
+            }
+        }
+        self.decorated[id] = deco.map_or(NONE, |d| d as u32);
+        deco
+    }
+
     /// The area of the rows of a box.
     fn rows(&self, tree: &Tree, id: Id) -> u32 {
         tree.boxes[id].children.first().map_or(self.clip_of[id], |&c| self.clip_of[c])
@@ -1297,15 +1323,7 @@ impl<'a> Planner<'a> {
         }
         let held = self.held;
         self.held |= holds;
-        let inside = matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
-        let detached = !plain && (inside || s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed));
-        let mut deco = deco.filter(|_| !detached);
-        if s.decoration_line != 0 && !matches!(b.kind, Kind::Text(_)) {
-            if let Some(o) = deco.replace(id) {
-                self.list.plan.outer_line.insert(id, o);
-            }
-        }
-        self.list.plan.decorated[id] = deco.map_or(NONE, |d| d as u32);
+        let deco = self.list.plan.decorator(self.tree, id, deco);
         let item = matches!(b.kind, Kind::Flex | Kind::Grid);
         // Dla komórek tabeli obszarem odniesienia jest cała tabela, a pudełka bez własnego elementu się nie liczą.
         let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) || b.node.is_none() && s.content.is_none() { area } else { (shape_of(self.tree, id, BgBox::Content).rect, id, inner) };

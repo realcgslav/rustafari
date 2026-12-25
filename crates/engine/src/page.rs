@@ -287,6 +287,8 @@ impl Read {
 struct Asks {
     wanted: RefCell<Vec<(String, Url)>>,
     grounds: RefCell<HashSet<String>>,
+    /// Files with shapes for `<use>`.
+    sprites: RefCell<Vec<(String, Url)>>,
 }
 
 impl Page {
@@ -1060,18 +1062,7 @@ impl Page {
                 None
             })
         };
-        let ordered = RefCell::new(Vec::new());
-        let sprites = |src: &str| {
-            let u = self.resolve(src).map(|u| Url { fragment: None, ..u }).filter(|u| u.scheme == "file" || u.origin() == *self.origin())?;
-            let key = u.to_string();
-            match self.sprites.get(&key) {
-                Some(s) => s.clone().flatten(),
-                None => {
-                    ordered.borrow_mut().push((key, u));
-                    None
-                }
-            }
-        };
+        let sprites = |src: &str| self.sprite(src, &asks);
         let outline = |n: Option<NodeId>, s: &Style, b: &rf_layout::Outlined| {
             if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
                 natural(n, Some(u));
@@ -1181,15 +1172,6 @@ impl Page {
         self.stale.clear();
         self.forget.clear();
         self.order(asks, loader);
-        for (key, u) in ordered.into_inner() {
-            if let Some(l) = loader
-                && !self.sprites.contains_key(&key)
-            {
-                self.waiting += 1;
-                self.push(l, Job::Image(u, Credentials::of(None)));
-                self.sprites.insert(key, None);
-            }
-        }
         if let Some(l) = loader {
             self.request_fonts(&own, l);
         }
@@ -1227,13 +1209,20 @@ impl Page {
             self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
         };
         let known = cascade.known.take();
-        list.fill(&tree, &window, &own, &ground, &replaced, &mut rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground));
+        let sprites = |src: &str| self.sprite(src, &asks);
+        let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground);
+        svg.sprites = &sprites;
+        list.fill(&tree, &window, &own, &ground, &replaced, &mut svg);
         cascade.known = known;
         // Nothing has scrolled since the last time, so whoever needed another layout for it has asked already.
         list.settle(&window);
         trace(Some(start), || format!("commands for {} boxes", tree.boxes.len()));
         (self.view, self.cascade) = (Some((tree, list)), Some(cascade));
         self.order(asks, loader);
+        // A clip made of letters is seen here for the first time.
+        if let Some(l) = loader {
+            self.request_fonts(&own, l);
+        }
     }
 
     /// [`Page::complete`] outside a frame.
@@ -1267,9 +1256,31 @@ impl Page {
         })
     }
 
+    /// A file with shapes for `<use>`, from the same server only. A missing one is noted down.
+    fn sprite(&self, src: &str, asks: &Asks) -> Option<Rc<rf_svg::Sprite>> {
+        let u = self.resolve(src).map(|u| Url { fragment: None, ..u }).filter(|u| u.scheme == "file" || u.origin() == *self.origin())?;
+        let key = u.to_string();
+        match self.sprites.get(&key) {
+            Some(s) => s.clone().flatten(),
+            None => {
+                asks.sprites.borrow_mut().push((key, u));
+                None
+            }
+        }
+    }
+
     /// Orders the pictures that were missing.
     fn order(&mut self, asks: Asks, loader: Option<&Loader>) {
         self.grounds.extend(asks.grounds.into_inner());
+        for (key, u) in asks.sprites.into_inner() {
+            if let Some(l) = loader
+                && !self.sprites.contains_key(&key)
+            {
+                self.waiting += 1;
+                self.push(l, Job::Image(u, Credentials::of(None)));
+                self.sprites.insert(key, None);
+            }
+        }
         for (key, u) in asks.wanted.into_inner() {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
