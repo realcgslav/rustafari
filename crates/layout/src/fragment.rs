@@ -632,7 +632,9 @@ impl Layout<'_> {
     /// Notuje podział w gorszym miejscu. Wyższa kolumna może go uniknąć.
     fn broken(&mut self, port: usize, appeal: Appeal) {
         let f = &mut self.flows.list[self.flows.cx.flow];
-        f.violated |= appeal < Appeal::Perfect && f.ports[port].row == f.decided.len();
+        let row = f.ports[port].row;
+        f.violated |= appeal < Appeal::Perfect && row == f.decided.len();
+        f.starved |= appeal < Appeal::Perfect && f.rows[row].bound;
     }
 
     // --- Układanie ---
