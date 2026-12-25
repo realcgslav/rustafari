@@ -662,3 +662,17 @@ fn a_script_feeds_bare_sound() {
     run(&mut d, "click 600 500\njs a.currentTime = 3.5, a.play(), 0");
     until(&mut d, "a.ended");
 }
+
+/// The first picture of a film may be the last thing a page waits for.
+#[test]
+fn the_bar_learns_that_a_film_has_come() {
+    if !able() {
+        return;
+    }
+    let mut d = open("<!doctype html><title>film</title><video src=a.mp4 muted width=320></video>");
+    run(&mut d, "wait\nwatch 1");
+    let before = d.px.clone();
+    // Now everything is painted anew.
+    run(&mut d, "size 800 601\nsize 800 600");
+    assert!(before == d.px);
+}
