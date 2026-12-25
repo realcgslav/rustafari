@@ -211,6 +211,9 @@ pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
     let function_shape = vm.heap.root_shape(function_proto);
     let s = vm.heap.shape_add(object_shape, atoms::value, crate::heap::WEC);
     let result_shape = vm.heap.shape_add(s, atoms::done, crate::heap::WEC);
+    let s = vm.heap.shape_add(object_shape, atoms::length, crate::heap::WC);
+    let s = vm.heap.shape_add(s, atoms::sym_iterator, crate::heap::WC);
+    let args_shapes = [crate::heap::WC, crate::heap::ACC].map(|flags| vm.heap.shape_add(s, atoms::callee, flags));
     let mut intr = vec![ObjId::NONE; I::Count as usize];
     intr[I::ObjectProto as usize] = object_proto;
     intr[I::FunctionProto as usize] = function_proto;
@@ -224,6 +227,8 @@ pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
         array_shape,
         function_shape,
         capturing_shapes: Vec::new(),
+        args_shapes,
+        args_callee: ObjId::NONE,
         result_shape,
         regexp_shape: object_shape,
         regexp_slots: Vec::new(),

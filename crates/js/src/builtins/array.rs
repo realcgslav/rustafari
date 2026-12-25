@@ -323,6 +323,17 @@ fn from(vm: &mut Vm, a: Args) -> JsResult {
     if src.is_nullish() {
         return Err(not_iterable(vm, src));
     }
+    // A copy of an ordinary array.
+    if !mapping
+        && a.this == Value::obj(vm.intr(I::Array))
+        && let Some(o) = src.as_obj()
+        && vm.plain_array_iteration(o)
+        && let Kind::Array(all) = &vm.heap.objs[o.0].kind
+        && !all.iter().any(|v| v.is_empty())
+    {
+        let all = all.clone();
+        return Ok(vm.new_array(all).into());
+    }
     if let Some(m) = vm.get_method_v(src, atoms::sym_iterator)? {
         let o = create_from(vm, a.this, &[])?;
         let plain = dense(vm, o);

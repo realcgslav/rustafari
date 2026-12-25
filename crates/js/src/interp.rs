@@ -145,6 +145,10 @@ pub(crate) struct Realm {
     pub function_shape: u32,
     /// Classes of native functions by the number of values that they capture.
     pub capturing_shapes: Vec<u32>,
+    /// Classes of the object `arguments`, for sloppy and for strict functions.
+    pub args_shapes: [u32; 2],
+    /// What every strict `arguments` has as `callee`; created at the first need.
+    pub args_callee: ObjId,
     /// The class of objects `{value, done}`.
     pub result_shape: u32,
     /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
@@ -183,6 +187,8 @@ impl Realm {
             array_shape: NONE,
             function_shape: NONE,
             capturing_shapes: Vec::new(),
+            args_shapes: [NONE; 2],
+            args_callee: ObjId::NONE,
             result_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
@@ -206,7 +212,10 @@ impl Realm {
         for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
             m.shape(s, h);
         }
-        self.capturing_shapes.iter().for_each(|&s| m.shape(s, h));
+        self.capturing_shapes.iter().chain(&self.args_shapes).for_each(|&s| m.shape(s, h));
+        if let Some(o) = self.args_callee.some() {
+            m.obj(o);
+        }
     }
 }
 
@@ -231,6 +240,8 @@ pub struct Vm {
     pub(crate) bare_protos: (u32, u32, u32),
     /// Where the methods that iterating an array depends on were found: the number of the last collection, the
     /// hidden class and the place.
+    /// `Object.prototype` that has no fields of a property descriptor, at this epoch.
+    pub(crate) no_descriptor: (ObjId, u32),
     pub(crate) iter_places: [Cell<((u32, u32), u32)>; 2],
     /// Working memory of regular expressions.
     pub(crate) regex_room: crate::regexp::Room,
@@ -685,20 +696,19 @@ impl Vm {
         let sloppy = !strict
             && matches!(&self.heap.objs[func.0].kind, Kind::Function(c) if c.tpl.func.simple);
         let data = ArgsData { elems, env: NONE, slots: Vec::new(), attrs: Vec::new() };
-        let r = &self.realms[realm as usize];
-        let (proto, values) = (r.intr[I::ObjectProto as usize], r.intr[I::ArrayValues as usize]);
-        let thrower = r.intr[I::ThrowTypeError as usize];
-        let o = self.heap.new_obj(proto, Kind::Arguments(Box::new(data)));
-        self.heap.add_prop(o, atoms::length, Value::int(argc as i32), WC);
-        self.heap.add_prop(o, atoms::sym_iterator, Value::obj(values), WC);
-        if sloppy {
-            self.heap.add_prop(o, atoms::callee, Value::obj(func), WC);
+        let r = &mut self.realms[realm as usize];
+        let callee = if sloppy {
+            Value::obj(func)
         } else {
-            let t = Value::obj(thrower);
-            let a = self.heap.new_obj(ObjId::NONE, Kind::Accessor(t, t));
-            self.heap.add_prop(o, atoms::callee, Value::accessor(a), ACC_ONLY);
-        }
-        Value::obj(o)
+            if r.args_callee.is_none() {
+                let t = Value::obj(r.intr[I::ThrowTypeError as usize]);
+                r.args_callee = self.heap.new_obj(ObjId::NONE, Kind::Accessor(t, t));
+            }
+            Value::accessor(r.args_callee)
+        };
+        let fields = Slots::from(&[Value::int(argc as i32), Value::obj(r.intr[I::ArrayValues as usize]), callee][..]);
+        let shape = r.args_shapes[usize::from(!sloppy)];
+        Value::obj(self.heap.new_obj_shaped(shape, fields, Kind::Arguments(Box::new(data))))
     }
     fn sloppy_this(&mut self, this: Value, realm: u16) -> Value {
         if this.is_nullish() {
@@ -2295,7 +2305,6 @@ impl Vm {
     }
 }
 
-const ACC_ONLY: u8 = crate::heap::ACC;
 
 pub(crate) fn is_fn_prop(k: PropKey) -> bool {
     k == atoms::length || k == atoms::name || k == atoms::prototype

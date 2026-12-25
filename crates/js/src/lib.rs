@@ -209,6 +209,7 @@ impl Vm {
             stack_end: 0,
             regex_room: Default::default(),
             bare_protos: (0, 0, NONE),
+            no_descriptor: (ObjId::NONE, 0),
             iter_places: [const { std::cell::Cell::new(((0, NONE), 0)) }; 2],
             top: 0,
             frames: Vec::new(),

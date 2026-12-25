@@ -1095,6 +1095,13 @@ impl Heap {
 
     /// The fields of an ordinary object whose own names are all enumerable strings that don't look like numbers, so
     /// they are already in the order in which scripts see them.
+    /// The fields of an ordinary object, unless some were deleted or it serves as a dictionary.
+    pub fn fields(&self, o: ObjId) -> Option<&[(PropKey, u8)]> {
+        let ob = &self.objs[o.0];
+        let s = &self.shapes[ob.shape];
+        let known = matches!(ob.kind, Kind::Ordinary) && s.holes == 0 && !s.dict;
+        known.then(|| &self.tables[s.table].props[..s.len as usize])
+    }
     pub fn plain_fields(&self, o: ObjId) -> Option<&[(PropKey, u8)]> {
         let ob = &self.objs[o.0];
         let s = &self.shapes[ob.shape];
