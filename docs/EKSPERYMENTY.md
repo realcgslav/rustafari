@@ -2780,6 +2780,16 @@ The twelve that are left:
 - *The row of the clinic.* The page chooses its layout by `screen.availWidth`, and Chrome without a window says 800 px, so it was Chrome that got the layout for phones. Read from the page's code and the numbers both browsers gave. A second run with a real screen got an empty page, so there is no direct proof. Comparisons now give Chrome a screen of 1920x1080.
 - *The shop's `undefined (reading 'prototype')`.* The page reads `window.HIncludeElement.prototype`, which nothing on it defines in the scripts we could read, catches the error itself and prints it. Any browser would.
 
+## 122. Session cookies last as long as the tabs
+
+A site that signs in with a cookie without a date forgot the reader at every start, even when the browser brought the last tabs back. Chrome and Firefox keep such cookies then. Now we do too, only with the setting "Last tabs".
+
+- They have a file of their own, `cookies-session`, with the same rules as the other: readable by the owner only, replaced whole, shared by several windows under a lock. Turning the setting off is then the removal of one file, and the start doesn't have to read anything to know that nothing was left.
+- *The setting on the disk decides at every save.* A window that still remembers "on" would otherwise bring the file back after another window has turned it off.
+- With the setting off nothing is noted or written. A file left by a run that ended badly goes away at the start, before any page.
+- "Cookies and site data", `Clear-Site-Data` and a server that takes a cookie back empty both files. Logins of HTTP Basic stay in memory only.
+- *What it costs the reader:* with "Last tabs" on, "until the browser closes" no longer means that. A site's own sign-out still works, and so does deleting cookies.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

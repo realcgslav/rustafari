@@ -539,9 +539,14 @@ impl Client {
         self.cookies.lock().unwrap()
     }
 
-    /// Plik z ciasteczkami z poprzednich uruchomień. Czyta go dopiero pierwsze żądanie.
-    pub fn keep_cookies(&self, file: PathBuf) {
-        self.jar().keep(file);
+    /// The files with cookies from earlier runs, the one of session cookies second. Only the first request reads them.
+    pub fn keep_cookies(&self, files: [PathBuf; 2]) {
+        self.jar().keep(files);
+    }
+
+    /// Whether session cookies outlast the program, as the tabs do.
+    pub fn keep_sessions(&self, on: bool) {
+        self.jar().keep_sessions(on);
     }
 
     /// Czy jest co zapisać.
@@ -549,7 +554,7 @@ impl Client {
         self.jar().is_changed()
     }
 
-    /// Zmiany w trwałych ciasteczkach od ostatniego pytania.
+    /// Changes in the kept cookies since the last question.
     pub fn cookie_changes(&self) -> Option<Changes> {
         self.jar().changes()
     }

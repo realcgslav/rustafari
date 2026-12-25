@@ -1631,6 +1631,63 @@ fn settings_work_at_once_and_next_time() {
     assert_eq!(std::fs::read_to_string(place.0.join("dane/tabs")).unwrap(), "");
 }
 
+/// Session cookies last as long as the tabs do.
+#[test]
+fn a_session_comes_back_with_its_tabs() {
+    let ((base, _), place) = (server(), Place::new("session"));
+    let file = place.0.join("dane/cookies-session");
+    let cookie = |d: &Driver| d.browser.loader.client().cookies(&rf_net::Url::parse(&base).unwrap());
+    let set = |d: &mut Driver, on: bool| run(d, &format!("key Ctrl+,\nclick #start{}\nkey Escape", u8::from(on)));
+    let start = || {
+        let mut d = place.driver();
+        d.browser.restore();
+        d
+    };
+    // Waits for the save in the background, as nothing here may depend on a tidy end.
+    let until = |d: &mut Driver, there: bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while file.exists() != there && Instant::now() < end {
+            run(d, "watch 0.05");
+        }
+        assert_eq!(file.exists(), there);
+    };
+    let mut d = start();
+    run(&mut d, &format!("open {base}/ciastka"));
+    set(&mut d, true);
+    until(&mut d, true);
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    d.browser.finish();
+    let mut d = start();
+    assert_eq!(cookie(&d), "trwale=1; sesja=1");
+    // Another window that turns it off speaks for this one too, whatever this one saves later.
+    let mut other = start();
+    set(&mut other, false);
+    until(&mut other, false);
+    other.browser.finish();
+    d.browser.loader.client().set_cookie(&rf_net::Url::parse(&base).unwrap(), "more=1");
+    d.browser.finish();
+    assert!(!file.exists());
+    assert_eq!(cookie(&start()), "trwale=1");
+    // Deleting takes them as well.
+    let mut d = start();
+    set(&mut d, true);
+    run(&mut d, &format!("open {base}/ciastka"));
+    d.browser.finish();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("sesja"));
+    let mut d = start();
+    d.browser.clear("cookies");
+    d.browser.finish();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    assert_eq!(cookie(&start()), "");
+    // What was left by a run that ended badly goes away at the next start, before any page.
+    std::fs::write(&file, "secret").unwrap();
+    std::fs::write(file.with_extension("new"), "secret").unwrap();
+    std::fs::write(place.0.join("dane/settings"), "").unwrap();
+    drop(place.driver());
+    assert!(!file.exists() && !file.with_extension("new").exists());
+}
+
 #[test]
 fn downloading_files() {
     let ((base, _), place) = (server(), Place::new("pliki"));

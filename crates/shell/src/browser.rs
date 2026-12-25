@@ -377,6 +377,10 @@ impl Browser {
     pub fn new(loader: Loader, dirs: Dirs) -> Browser {
         let mut store = Store::new(dirs.data.clone(), loader.client());
         let mut b = Browser::bare(store.settings(), store, loader, Fonts::system(), dirs);
+        b.loader.client().keep_sessions(b.settings.restore);
+        if !b.settings.restore {
+            b.store.drop_session();
+        }
         if let Some(d) = &b.settings.downloads {
             b.dirs.downloads = Some(d.clone());
         }
@@ -484,6 +488,8 @@ impl Browser {
         }
         // Pages that someone zoomed on their own stay as they are.
         self.tabs.iter_mut().filter(|t| t.zoom == old.zoom).for_each(|t| t.zoom = new.zoom);
+        // Who is signed in lasts as long as the tabs do.
+        self.loader.client().keep_sessions(new.restore);
         if old.restore && !new.restore {
             self.store.keep_tabs(&[]);
         }
