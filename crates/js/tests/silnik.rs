@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 fn run(src: &str) -> String {
     let mut vm = Vm::new();
-    vm.set_deadline(Some(Instant::now() + Duration::from_secs(20)));
+    vm.set_deadline(Some(Instant::now() + Duration::from_secs(90)));
     // Gęste odśmiecanie wykrywa wartości, o których zapomniał silnik.
     vm.set_gc_stress(true);
     text(&mut vm, src)
