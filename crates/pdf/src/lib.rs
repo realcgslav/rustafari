@@ -9,7 +9,7 @@
 
 #![forbid(unsafe_code)]
 
-pub mod early;
+mod early;
 mod images;
 mod links;
 mod mend;

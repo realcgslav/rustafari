@@ -3178,6 +3178,46 @@ With that, gazeta.pl in seven rides at normal priority: longest wait for the whe
 
 **What is left.** Wikipedia's long article lays itself out again while it scrolls, about 45 ms each time, 92 times in half a minute. On a busy computer the collector's cost is measured by the clock on the wall, so it comes more rarely than it could. The holes in the tables of objects stay as they are.
 
+## 132. The first page of a long PDF before the rest
+
+A PDF keeps its table of what is where at the end, so a reader that waits for the whole file shows nothing until then.
+
+**Waiting only for the start doesn't work.** For most of the pdf.js test files the first page needs 80-100% of the bytes counted from
+the start, because fonts and tables are written last. So the parts have to be asked for by range.
+
+**Finding what is missing.** pdf.js throws an exception at the first missing byte and starts over, which costs a round for each gap.
+Here the file is a buffer of its full length with gaps, and a walk from the root over everything that page 1 leads to collects all
+gaps it can see at once. An incremental update with a root of our own is appended to the partial file, so the parser always opens it.
+
+Simulated with 128 kB of the start and 32 kB of the end: of 261 files over 60 kB, 242 open this way. The other 19 (encrypted or damaged
+among them) go the old way. Share of bytes needed: 2% of issue3188 (8 MB), 12% of freeculture (352 pages), 24% of tracemonkey, 47% of
+TAMReview. Files with a single page need nearly everything and gain nothing.
+
+**Two faults that only the pictures showed.** Page 1 painted from the file with gaps was compared byte for byte with the whole file.
+In issue3188 the letter "A" was gone. The walk skips keys that lead away from a page (`/A` is what a link does), and in a font `/A` is
+the letter. They are now skipped only in pages and notes. Before that I had blamed the parser guessing in gaps, and gave the painted file
+an update with a root that knows only page 1, and the walk the true length of streams. Neither cured it; both stayed as safeguards.
+Now 241 of 242 are the same. The last one, issue19517, has no picture either way.
+
+**Time to the first page**, local server, 2 MB/s shared by all requests, 40 ms delay, `pomiar` profile, 3 runs each, median:
+
+| file | whole file first | parts |
+|---|---:|---:|
+| issue3188, 8 MB | 4302 ms | 338 ms |
+| freeculture, 2.5 MB | 1403 ms | 381 ms |
+| big (own, many pages) | 1077 ms | 680 ms |
+| tracemonkey, 1 MB | 578 ms | 551 ms |
+
+Chromium on the same server showed its final picture after about 4.7 s, 2.0-6.1 s, 1.5-2.4 s and 0.9 s. That is only a rough comparison:
+it was read from screenshots taken every 30 ms or slower, which hold the browser up, and two files had 2 usable runs instead of 3.
+
+**The price.** The parts are fetched twice, once by range and once by the download that runs on, and on a full line they slow it down. Nothing is
+asked for in files under 512 kB, or when a round would need more than half of the file. Without `Accept-Ranges`, a length and a version (`ETag` or
+`Last-Modified`) everything works as before.
+
+Until the rest is here only page 1 can be seen and searched, and the corner says "loading". If the connection breaks, page 1 stays and the corner says so.
+1500 damaged files, each also opened in parts: no reader process ended.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
