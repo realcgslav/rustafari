@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Arguments of a call of a native function. The values themselves lie on the stack of the machine.
 #[derive(Clone, Copy)]
@@ -268,7 +268,9 @@ pub struct Vm {
     pub(crate) stack_limit: usize,
     pub(crate) stack_budget: usize,
     pub(crate) entered: u32,
-    pub(crate) deadline: Option<Instant>,
+    pub(crate) deadline: Option<Deadline>,
+    /// Private names of the classes of the host, by the file, the place of the class and the name. See `shared_name`.
+    pub(crate) names: std::collections::HashMap<(String, u32, Option<StrId>), u32>,
     /// Where the last interrupted script was.
     pub(crate) stopped: Trace,
     pub(crate) interrupt: Arc<AtomicBool>,
@@ -296,6 +298,36 @@ pub struct Vm {
 }
 
 const FUEL: i32 = 5_000;
+
+/// When a script has run for too long.
+#[derive(Clone, Copy)]
+pub(crate) struct Deadline {
+    pub at: Instant,
+    pub limit: Duration,
+    /// How long this thread has worked, now and at the beginning.
+    pub clock: fn() -> Option<Duration>,
+    pub began: Option<Duration>,
+}
+
+impl Deadline {
+    /// What the host did meanwhile doesn't count.
+    pub fn later(self, by: Duration) -> Deadline {
+        Deadline {
+            at: self.at + by,
+            limit: self.limit + by,
+            ..self
+        }
+    }
+
+    /// The work is looked at only when the time is up, because asking about it costs more.
+    pub fn passed(&self) -> bool {
+        Instant::now() >= self.at
+            && self
+                .began
+                .zip((self.clock)())
+                .is_none_or(|(a, b)| b.saturating_sub(a) >= self.limit)
+    }
+}
 /// A native function may take a hundred times longer than a turn of a loop, and one that asks the page about
 /// its styles 50 µs. A hundred of them in a row is as much as whoever waits outside should wait for.
 const NATIVE_FUEL: i32 = FUEL / 100;
@@ -881,13 +913,27 @@ impl Vm {
         if let Some(began) = self.deadline.map(|_| Instant::now())
             && self.heap.pause.is_some_and(|f| f())
         {
-            self.deadline = self.deadline.map(|d| d + began.elapsed());
+            self.deadline = self.deadline.map(|d| d.later(began.elapsed()));
         }
-        let late = self.deadline.is_some_and(|d| Instant::now() >= d);
+        let late = self.deadline.is_some_and(|d| d.passed());
         if late || self.interrupt.load(Ordering::Relaxed) || self.heap.over(0) {
             return Err(self.stop());
         }
         Ok(())
+    }
+    /// A page may take a function from the window of a frame and call it on an object of its own window, and in other browsers
+    /// that works for everything the browser itself provides. Every window runs our files anew, so their classes have to share
+    /// their private names. (YouTube changes its address with `replaceState` from a frame.)
+    #[cold]
+    fn shared_name(&mut self, file: String, at: u32, name: Option<StrId>) -> Value {
+        let name = name.map(|n| self.heap.atom_of(n));
+        if let Some(&s) = self.names.get(&(file.clone(), at, name)) {
+            return Value::sym(s);
+        }
+        let v = self.heap.new_symbol(name, true, false);
+        self.names
+            .insert((file, at, name), v.as_sym().unwrap_or(crate::heap::NONE));
+        v
     }
     #[cold]
     pub(crate) fn stop(&mut self) -> Throw {
@@ -930,7 +976,7 @@ impl Vm {
     }
     fn mark_step(&mut self, size: usize) {
         let Vm {
-            heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, kept, ..
+            heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, names, kept, ..
         } = self;
         let roots = |m: &mut Marker, h: &Heap| {
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
@@ -971,6 +1017,7 @@ impl Vm {
                 m.str(s.0);
                 m.str(y);
             }
+            names.values().for_each(|&y| m.str(y));
         };
         let more = |m: &mut Marker, h: &Heap| {
             for (i, r) in realms.iter().enumerate().filter(|r| !r.1.is_dead()) {
@@ -1238,7 +1285,18 @@ impl Vm {
                     Op::DefPrivate { kind, obj, key, val } => self.def_private(kind, r!(obj), r!(key), r!(val))?,
                     Op::NewPrivate { dst, k } => {
                         let desc = code.consts[k as usize].as_str();
-                        r!(dst) = self.heap.new_symbol(desc, true, false);
+                        let own = match &self.heap.objs[self.cur.func.0].kind {
+                            Kind::Function(c) if c.tpl.script.name.starts_with(crate::INTERNAL) => {
+                                Some(c.tpl.script.name.clone())
+                            }
+                            _ => None,
+                        };
+                        r!(dst) = match own {
+                            Some(file) => {
+                                self.shared_name(file, code.position(pc as u32 - 1), desc)
+                            }
+                            None => self.heap.new_symbol(desc, true, false),
+                        };
                     }
                     Op::Delete { dst, obj, key } => {
                         let o = r!(obj);
