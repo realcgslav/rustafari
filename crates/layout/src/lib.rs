@@ -30,7 +30,7 @@ pub use fragment::Piece;
 pub use block::symbol_size;
 pub use contour::{OutlineOf, Outlined};
 pub use inline::{Frag, Line, font_units, spec, backwards, clusters, stretch, x_at};
-pub use partial::swap;
+pub use partial::{Moving, swap};
 pub use tree::{ACCENT, Box, Changes, Edges, Id, Kind, Mark, Marker, Natural, NaturalOf, Rule, Tree, Widget, collapses};
 pub use turn::{Turn, grows_back, scrolls_back};
 

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::heap::WEC;
-use crate::interp::Callback;
+use crate::interp::{Callback, Run, Turn};
 use crate::props::DENSE_MAX;
 use crate::string::{MAX_LEN, StrBuf};
 use crate::value::StrId;
@@ -76,7 +76,7 @@ pub(crate) fn init(vm: &mut Vm) {
             ("keys", 0, |vm, a| iterator(vm, a, 0)),
             ("entries", 0, |vm, a| iterator(vm, a, 2)),
             ("forEach", 1, |vm, a| {
-                each(vm, a, |_, _, _, _| Ok(None))?;
+                each(vm, a, Turn::Ignored, |_, _, _, _| Ok(None))?;
                 Ok(Value::UNDEFINED)
             }),
             ("filter", 1, filter),
@@ -98,11 +98,11 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
             ("map", 1, map),
             ("every", 1, |vm, a| {
-                let r = each(vm, a, |vm, _, _, r| Ok(if vm.truthy(r) { None } else { Some(Value::FALSE) }))?;
+                let r = each(vm, a, Turn::While(true), |vm, _, _, r| Ok(if vm.truthy(r) { None } else { Some(Value::FALSE) }))?;
                 Ok(r.unwrap_or(Value::TRUE))
             }),
             ("some", 1, |vm, a| {
-                let r = each(vm, a, |vm, _, _, r| Ok(if vm.truthy(r) { Some(Value::TRUE) } else { None }))?;
+                let r = each(vm, a, Turn::While(false), |vm, _, _, r| Ok(if vm.truthy(r) { Some(Value::TRUE) } else { None }))?;
                 Ok(r.unwrap_or(Value::FALSE))
             }),
             ("reduce", 1, |vm, a| reduce(vm, a, false)),
@@ -323,15 +323,27 @@ fn from(vm: &mut Vm, a: Args) -> JsResult {
     if src.is_nullish() {
         return Err(not_iterable(vm, src));
     }
+    // A copy of an ordinary array.
+    if !mapping
+        && a.this == Value::obj(vm.intr(I::Array))
+        && let Some(o) = src.as_obj()
+        && vm.plain_array_iteration(o)
+        && let Kind::Array(all) = &vm.heap.objs[o.0].kind
+        && !all.iter().any(|v| v.is_empty())
+    {
+        let all = all.clone();
+        return Ok(vm.new_array(all).into());
+    }
     if let Some(m) = vm.get_method_v(src, atoms::sym_iterator)? {
         let o = create_from(vm, a.this, &[])?;
         let plain = dense(vm, o);
         // Arrays are walked without creating an iterator.
         let mut it = if m == Value::obj(vm.intr(I::ArrayValues)) { vm.iter_open(src)? } else { vm.iter_from(src, m)? };
         let mut i = 0u32;
+        let mut f = Callback::new(f, this);
         while let Some(mut v) = vm.iter_next(&mut it)? {
             if mapping {
-                v = match vm.call(f, this, &[v, Value::int(i as i32)]) {
+                v = match vm.call_back(&mut f, [v, Value::int(i as i32)]) {
                     Ok(v) => v,
                     Err(e) => return Err(vm.close_with(&it, e)),
                 };
@@ -561,9 +573,17 @@ fn find(vm: &mut Vm, a: Args, last: bool, index: bool) -> JsResult {
     let mut i = 0.0;
     while i < n {
         let mark = vm.heap.temp.len();
-        let k = if last { n - 1.0 - i } else { i };
-        let v = get(vm, o, k)?;
-        let r = vm.call_back(&mut f, [v, Value::num(k), o.into()])?;
+        let mut k = if last { n - 1.0 - i } else { i };
+        let mut v = get(vm, o, k)?;
+        let r = if !last && let Some(mut run) = run(o, i, n, Turn::While(false)) {
+            let r;
+            (v, r) = vm.call_run(&mut f, v, &mut run)?;
+            i = run.i as f64;
+            k = i;
+            r
+        } else {
+            vm.call_back(&mut f, [v, Value::num(k), o.into()])?
+        };
         if vm.truthy(r) {
             return Ok(if index { Value::num(k) } else { v });
         }
@@ -573,19 +593,24 @@ fn find(vm: &mut Vm, a: Args, last: bool, index: bool) -> JsResult {
     }
     Ok(if index { Value::int(-1) } else { Value::UNDEFINED })
 }
+/// A loop over an array from element `i` that the interpreter can go on with.
+fn run(o: ObjId, i: f64, n: f64, turn: Turn) -> Option<Run> {
+    (n <= i32::MAX as f64).then_some(Run { array: o, i: i as u32, n: n as u32, turn })
+}
 /// What to do with the element and the result of the call; `Some` ends the loop.
 type Then<'a> = &'a mut dyn FnMut(&mut Vm, f64, Value, Value) -> JsResult<Option<Value>>;
 
 fn each(
     vm: &mut Vm,
     a: Args,
+    turn: Turn,
     mut then: impl FnMut(&mut Vm, f64, Value, Value) -> JsResult<Option<Value>>,
 ) -> JsResult<Option<Value>> {
     let (o, n) = this_len(vm, a)?;
-    each_of(vm, a, o, n, &mut then)
+    each_of(vm, a, o, n, turn, &mut then)
 }
-/// Calls the function for each existing element.
-fn each_of(vm: &mut Vm, a: Args, o: ObjId, n: f64, then: Then) -> JsResult<Option<Value>> {
+/// Calls the function for each existing element. `then` sees only the results that `turn` doesn't deal with.
+fn each_of(vm: &mut Vm, a: Args, o: ObjId, n: f64, turn: Turn, then: Then) -> JsResult<Option<Value>> {
     let (f, this) = (a.at(vm, 0), a.at(vm, 1));
     vm.need_callable(f)?;
     let mut f = Callback::new(f, this);
@@ -593,7 +618,14 @@ fn each_of(vm: &mut Vm, a: Args, o: ObjId, n: f64, then: Then) -> JsResult<Optio
     while i < n {
         let mark = vm.heap.temp.len();
         if let Some(v) = get_if(vm, o, i)? {
-            let r = vm.call_back(&mut f, [v, Value::num(i), o.into()])?;
+            let (v, r) = match run(o, i, n, turn) {
+                Some(mut run) => {
+                    let done = vm.call_run(&mut f, v, &mut run)?;
+                    i = run.i as f64;
+                    done
+                }
+                None => (v, vm.call_back(&mut f, [v, Value::num(i), o.into()])?),
+            };
             if let Some(out) = then(vm, i, v, r)? {
                 return Ok(Some(out));
             }
@@ -610,7 +642,7 @@ fn filter(vm: &mut Vm, a: Args) -> JsResult {
     vm.need_callable(a.at(vm, 0))?;
     let out = species_create(vm, o, 0.0)?;
     let mut k = 0.0;
-    each_of(vm, a, o, n, &mut |vm, _, v, r| {
+    each_of(vm, a, o, n, Turn::While(false), &mut |vm, _, v, r| {
         if vm.truthy(r) {
             if dense(vm, out) && items(vm, out).is_some_and(|x| x.len() == k as usize) {
                 vm.heap.array_push(out, v);
@@ -628,7 +660,7 @@ fn map(vm: &mut Vm, a: Args) -> JsResult {
     let (o, n) = this_len(vm, a)?;
     vm.need_callable(a.at(vm, 0))?;
     let out = species_create(vm, o, n)?;
-    each_of(vm, a, o, n, &mut |vm, i, _, r| {
+    each_of(vm, a, o, n, Turn::Into(out), &mut |vm, i, _, r| {
         if dense(vm, out)
             && let Some(x) = items(vm, out).and_then(|x| x.get_mut(i as usize))
         {
@@ -874,6 +906,12 @@ fn slice(vm: &mut Vm, a: Args) -> JsResult {
     let from = vm.relative(a.at(vm, 0), n, 0.0)?;
     let end = vm.relative(a.at(vm, 1), n, n)?;
     let count = (end - from).max(0.0);
+    if dense(vm, o)
+        && ordinary_species(vm, o)
+        && let Some(part) = items(vm, o).and_then(|x| x.get(from as usize..(from + count) as usize)).map(|x| x.to_vec())
+    {
+        return Ok(vm.new_array(part).into());
+    }
     let out = species_create(vm, o, count)?;
     if out != o
         && dense(vm, o)

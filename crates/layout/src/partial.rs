@@ -42,25 +42,22 @@ impl Tree {
     }
 }
 
-/// Podmienia style, które zmienił sam upływ czasu. Zwraca elementy, dla których to nie wystarczy, bo zmiana rusza układ
-/// albo to, co dziedziczą dzieci, oraz numery pozostałych zmian razem z ich pudełkami.
-pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> (Vec<NodeId>, Vec<(usize, Id)>) {
-    let olds: FastMap<*const Style, usize> = changes.iter().enumerate().map(|(i, c)| (Rc::as_ptr(&c.old), i)).collect();
-    let nodes: FastMap<NodeId, usize> = changes.iter().enumerate().filter(|(_, c)| c.place.1.is_none()).map(|(i, c)| (c.place.0, i)).collect();
-    // Pudełka każdej zmiany. Tekst dzieli styl z rodzicem, a dziecko elastycznego pudełka ma jego poprawioną kopię.
-    let mut found: Vec<Vec<Id>> = vec![Vec::new(); changes.len()];
-    for (i, b) in tree.boxes.iter().enumerate() {
-        let own = b.node.filter(|_| !is_text(b)).and_then(|n| nodes.get(&n));
-        if let Some(&c) = olds.get(&Rc::as_ptr(&b.style)).or(own) {
-            found[c].push(i);
-        }
+/// The boxes of whatever moves. They stay the same for as long as the tree does.
+pub type Moving = FastMap<motion::Place, Vec<Id>>;
+
+/// Exchanges the styles that time alone has changed. Returns the elements for which that isn't enough, because the change
+/// touches the layout or what children inherit, and the numbers of the other changes with their boxes.
+pub fn swap(tree: &mut Tree, changes: &[motion::Change], known: &mut Moving) -> (Vec<NodeId>, Vec<(usize, Id)>) {
+    if changes.iter().any(|c| !known.contains_key(&c.place)) {
+        find(tree, changes, known);
     }
     let (mut left, mut done) = (Vec::new(), Vec::new());
-    for (at, (c, ids)) in changes.iter().zip(found).enumerate() {
+    for (at, c) in changes.iter().enumerate() {
+        let ids = &known[&c.place];
         let fits = |new: &Rc<Style>| {
             let held = || !ids.iter().any(|&i| tree.descendants(i).iter().any(|&d| tree.is_out_of_flow(d)));
             let light = c.old.same_layout(new) && (holds(&c.old) == holds(new) || held()) && !(new.border_collapse && c.old.color != new.color);
-            // Zmianę dziedziczoną widzą tylko dzieci, a tekst ma ten sam styl co element.
+            // Only children see an inherited change, and text has the same style as the element.
             let leaf = || ids.iter().all(|&i| tree.boxes[i].children.iter().all(|c| ids.contains(c)));
             light && !tree.vertical && !ids.is_empty() && (c.old.passes_same(new) || leaf())
         };
@@ -68,7 +65,7 @@ pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> (Vec<NodeId>, Vec<(u
             left.push(c.place.0);
             continue;
         };
-        for i in ids {
+        for &i in ids {
             let b = &mut tree.boxes[i];
             if !is_text(b) {
                 done.push((at, i));
@@ -77,6 +74,21 @@ pub fn swap(tree: &mut Tree, changes: &[motion::Change]) -> (Vec<NodeId>, Vec<(u
         }
     }
     (left, done)
+}
+
+/// Walks the whole tree, so once for each thing that moves and not once a frame.
+fn find(tree: &Tree, changes: &[motion::Change], known: &mut Moving) {
+    let olds: FastMap<*const Style, usize> = changes.iter().enumerate().map(|(i, c)| (Rc::as_ptr(&c.old), i)).collect();
+    let nodes: FastMap<NodeId, usize> = changes.iter().enumerate().filter(|(_, c)| c.place.1.is_none()).map(|(i, c)| (c.place.0, i)).collect();
+    // Text shares the style of its parent, and a child of a flex box has a corrected copy of its own.
+    let mut found: Vec<Vec<Id>> = vec![Vec::new(); changes.len()];
+    for (i, b) in tree.boxes.iter().enumerate() {
+        let own = b.node.filter(|_| !is_text(b)).and_then(|n| nodes.get(&n));
+        if let Some(&c) = olds.get(&Rc::as_ptr(&b.style)).or(own) {
+            found[c].push(i);
+        }
+    }
+    known.extend(changes.iter().map(|c| c.place).zip(found));
 }
 
 /// Which descendants out of the flow refer to an element with this style: absolute and fixed ones.

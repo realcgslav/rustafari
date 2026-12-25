@@ -323,8 +323,7 @@
     getRandomValues(a) {
       if (!ArrayBuffer.isView(a) || a instanceof DataView || a instanceof Float32Array || a instanceof Float64Array) throw err('TypeMismatchError', "Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView is of the wrong type.");
       if (a.byteLength > 65536) throw err('QuotaExceededError', `Failed to execute 'getRandomValues' on 'Crypto': The ArrayBufferView's byte length (${a.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`);
-      bytesOf(a).set($.random(a.byteLength));
-      return a;
+      return $.random(a);
     }
     randomUUID() {
       return $.use('uuid')();

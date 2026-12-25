@@ -142,7 +142,8 @@ impl Page {
 
     /// The mouse wheel. `true` when the page has taken it over.
     pub(crate) fn tell_wheel(&mut self, at: (f32, f32), dx: f32, dy: f32, mods: Mods) -> bool {
-        self.scripted() && {
+        // Finding the element may take a layout, so not for nobody.
+        self.runtime().is_some_and(|r| r.wants("wheel")) && {
             let n = self.node_at(at);
             !self.mouse(n, "wheel", at, mods, &[("deltaX", Field::Num(dx as f64)), ("deltaY", Field::Num(dy as f64))])
         }

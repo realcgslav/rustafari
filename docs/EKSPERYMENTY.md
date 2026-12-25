@@ -2493,7 +2493,54 @@ The same call, started by hand after `load` with a transport that sends nothing:
 
 **MDN's `load`** isn't later than before after all: 998 ms before, 928 ms now, Chromium 1371 (medians of 7). The spread is large, 0.8 to 2.6 s, because the page's live example is a frame that sometimes starts before `load` and then holds it up, as the rules say. In five runs of Chromium it always started after.
 
-## 115. Signing in
+## 115. JavaScript: the long tasks of gazeta.pl, wp.pl and onet.pl
+
+The goal was no task over 500 ms on these three pages. **gazeta.pl misses it**: its two longest tasks are now 0.7 to 1.05 s of processor time. onet.pl was already under, and wp.pl is at the edge.
+
+`--profile pomiar`, a shared computer with a load of 6 to 10, processor time of the page's thread, the sampler switched on. Both builds ran in turns, three rounds. A load of more programs than cores makes these times longer than on a computer at rest. The release build was not measured. Consent dialogs were only hidden by a local script.
+
+| Two longest tasks, ms | before (7f127ee) | after |
+|---|---|---|
+| gazeta.pl | 2544 + 1102, 1743 + 806, 2562 + 1117 | 963 + 852, 700 + 675, 1052 + 913 |
+| wp.pl | 637 + 523, 469 + 455, 310 + 272 | 505 + 316, 392 + 260, 462 + 425 |
+| onet.pl | 272 + 222, 319 + 226, 339 + 311 | 374 + 298, 353 + 255, 301 + 279 |
+
+On wp.pl and onet.pl the differences are within the noise.
+
+**What gazeta.pl does.** Both tasks belong to OneTrust, the consent dialog. For each of 1,043 vendors it looks twice through a growing list of strings with `findIndex`: about 4 million calls of a function with two `toString`, two concatenations and two `includes`. Then it clones the list of vendors through 11 nested helpers for object spread. The `Promise` constructors seen in the first profile are only the wrappers around it.
+
+**What changed**
+
+- *Callbacks of `forEach`, `some`, `every`, `find`, `findIndex`, `filter` and `map` take the next element in the same frame*, without leaving the fast loop.
+- *The last 16 joins of two short strings are remembered* until the next collection.
+- *Fields that are not there are cached* like those that are, and so are the shapes of `arguments`. Computed string keys, `in` and property descriptors written as literals have short paths.
+- *`Object.assign`, `slice` and `Array.from` of ordinary objects and arrays copy at once.*
+- *`form.elements` and `form.name` walk the form and not the document*, unless some element has a `form` attribute.
+- *`crypto.getRandomValues` fills the array in place.*
+
+| Instructions | before | after | node `--jitless` |
+|---|---:|---:|---:|
+| The `findIndex` loop, millions | 2,847 | 1,850 | 2,432 |
+| Cloning the vendor list, millions for each | 255 | 224 | 88 |
+| `Object.assign` | 4,879 | 2,652 | 1,073 |
+| `arguments[1]` | 3,179 | 2,346 | 830 |
+| `defineProperty` with a literal | 4,615 | 2,645 | 2,812 |
+| `slice` | 1,969 | 1,560 | 539 |
+| `in` | 670 | 417 | 258 |
+
+The `findIndex` loop took 432 to 458 ms in five runs, against 771 to 871 before, 557 to 709 in node `--jitless` and 243 to 287 in node with its compiler. A form lookup on a page with 18,900 paragraphs, together with a change of class: 4.05 → 0.014 ms, or 5.3 → 3.9 ms when an element has a `form` attribute.
+
+**A fault found on the way.** Structured clone counted 2,000 levels and never looked at the stack. In a debug build a deep object sent from a worker ran out of it, which ends the whole program. It now checks the stack that is left.
+
+**What did not work**
+
+- A path of its own for the next key of `for-in`: nothing with 3 keys, 4% with 30. Removed.
+- A pool of short vectors taken from dead objects: at most 8% on `arguments`, nothing on cloning. Removed.
+- `shift` that moves the start of the array was not built. An array is a plain `Vec` in 57 places, and a type of our own would add a check to every access. A pair of `push` and `shift` costs 0.9 µs with 1,000 elements and 4.7 µs with 10,000 (node `--jitless`: 0.6 and 0.35). With 100,000 it is 60 µs, and node needs 57.
+
+**What is left.** Against node `--jitless` we still need 6.5 times the instructions for `Array.from` of a string, 4 times for a spread call and `for-in`, 3 times for `split('')`, `freeze` and `concat`. On wp.pl an advert sorts elements with `getComputedStyle` in the comparator, about 80 ms.
+
+## 116. Signing in
 
 **The question.** Everybody signs in somewhere every day, and nobody had tested it. No real site was used: a local server plays a site (`localhost`) and an identity provider (`127.0.0.1` on another port, so another site). The same clicks and keys go to our browser and to Chrome 159, and both the pages and the log of requests are compared.
 
@@ -2527,6 +2574,70 @@ A frame can also be led by the window it opened, if both are of one origin. That
 - A window can't lead its opener to another address, unless they are of one origin. Chrome allows it, and it is used for phishing.
 
 **What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic, which routers use, only shows the page of the refusal. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
+
+## 117. Keys, areas inside the page and letters while the page is busy
+
+**The question.** The wheel no longer waited for scripts and layouts (section 109). Everything else a reader does still did: arrow keys and Page Down, scrolling an area inside the page, typing in a search field.
+
+**What was done.**
+
+- *Keys scroll at once, during scripts and layouts.* A page may want a key for itself, and it can't be asked in the middle of its own script. So its last answer counts: a key that nobody listens for, or that the page let scroll the last time, scrolls now, and the page hears about it afterwards. A key it has not answered yet waits. So does every key while a field has the focus.
+- *Areas inside the page scroll during a layout.* The layout has already asked where they are, so they move only in the picture, go back before it continues, and are moved for good at its end.
+- *The page hears about the wheel* that moved it during a script: one event for all the movements. Before, it heard nothing.
+- *A letter is painted before the page's own reaction to it.* The scripts that answer a letter can take many times longer than the letter.
+- *What moves on a page costs its own boxes.* Every animated frame walked the whole tree to find them. They are now remembered until the next layout.
+- *No second layout after a layout forced by a script.* The list of a forced layout has no paint commands yet. An animation took that for a list it could not change, and asked for a new one. On Wikipedia, where a dot pulses, every forced layout was paid for with another 14 to 27 ms.
+- *The element under the wheel* is looked up only when somebody listens for the wheel.
+
+**The live pages**, 1280x860, profile `pomiar`, on a shared computer, `main` and this work in turns. Wait from the movement to the finished picture, medians of the rounds:
+
+| | arrow held, 95% before | now | worst before | now | wheel, worst before | now |
+|---|---|---|---|---|---|---|
+| gazeta.pl (4 rounds) | 290 ms | 21 ms | 423 ms | 46 ms | 80 ms | 34 ms |
+| onet.pl (4) | 31 ms | 21 ms | 56 ms | 37 ms | 121 ms | 31 ms |
+| wp.pl (4) | 38 ms | 39 ms | 62 ms | 79 ms | 134 ms | 34 ms |
+| Wikipedia, "Polska" (8) | 78 ms | 56 ms | 108 ms | 77 ms | 86 ms | 85 ms |
+
+The arrow on wp.pl got no better: the worst waits were 61, 77, 63, 51 ms before and 45, 113, 155, 40 ms now. The portals were measured just before the last change (the element under the wheel), Wikipedia after it.
+
+**Letters**, eight a second, wait until each is seen, medians of 4 rounds:
+
+| | median before | now | worst before | now |
+|---|---|---|---|---|
+| onet.pl | 40 ms | 19 ms | 106 ms | 46 ms |
+| gazeta.pl | 157 ms | 194 ms | 441 ms | 719 ms |
+| Wikipedia | 1,082 ms | 1,111 ms | 1,457 ms | 1,194 ms |
+
+Only onet.pl gained. On Wikipedia a letter waits for the scripts of the letters before it: the first ones load the search, and then each makes several layouts of the whole page (36,000 boxes, 45 to 80 ms each) because a hidden element changes its style. That needs layouts that cost as much as the change.
+
+**At rest.** Wikipedia with its dot: 3.5 to 4.5% of a core, before 10 to 12%. For 20 s after the ride and the letters: gazeta.pl 35% (before 50%), Wikipedia 21% (23%), wp.pl 19% (20%), onet.pl 11% (11%).
+
+**Chrome**, headless, without a graphics card, one run each (on Wikipedia the arrow and the letters were measured twice), consent dialogs removed by a script. Its times end when the picture is presented, ours when it is finished in memory, so ours leave out a part of the way, and small differences mean nothing:
+
+| | arrow, 95% | arrow, worst | letters, median | at rest, 20 s |
+|---|---|---|---|---|
+| gazeta.pl | 52 ms | 63 ms | not reported | 12% |
+| onet.pl | 56 ms | 64 ms | 26 ms | 18% |
+| wp.pl | 89 ms | 107 ms | no field found | 64% |
+| Wikipedia | 38, 55 ms | 45, 70 ms | 42, 59 ms | 9% |
+
+The scripts and adverts of a portal differ from visit to visit and between browsers, so the numbers at rest don't show who is better at the same work. Typing on Wikipedia is where Chrome is far ahead, and gazeta.pl at rest takes us three times as much.
+
+**What got worse.** A page that changes its mind about a key sees one step of scrolling before its answer counts. A script that measures the scroll position in its own `wheel` listener hears about the movements made during another script late, and all at once.
+
+**What it costs.** Nothing measurable. An empty window holds 25.7 MB with and without this work and shows its first frame after 33 to 43 ms on the loaded computer. Loading and scrolling copies without scripts takes 2,394 M instructions on Wikipedia (before 2,394), 2,809 on onet.pl (2,792) and 3,303 on bbc.com (3,398). The pictures of Wikipedia and bbc.com are the same to the bit; on onet.pl `main` differs from itself as much, where the page moves.
+
+**What still waits.** The browser's bar, and frames that scroll by themselves, wait for the end of a layout that is being made: mostly under 100 ms, several hundred for the first ones of a very long page. Clicks on the page wait for its script, because the script may be changing what is under the mouse.
+
+**Together with section 114**, which shows a page moved by the wheel before its scripts hear about it. The tables above come from before the two were put together. Six rounds each, worst wait with the arrow held, medians: onet.pl 65 ms apart and 53 ms together, wp.pl 129 and 73 ms, gazeta.pl 52 and 66 ms.
+
+**Tried and not taken.** The same order, picture first and scripts after, for every frame of a glide, which is how keys scroll. The worst wait with the arrow held went from 53 to 41 ms on onet.pl and from 66 to 44 ms on gazeta.pl, but from 73 to 80 ms on wp.pl. Six rounds are too few to tell this from noise.
+
+**Measurements that were wrong at first.**
+
+- *Keys that a script held up were not counted* by the drive command, which took "no new picture" for the end of the page. The older browser looked better than this work until that was put right.
+- *Chrome on gazeta.pl looked perfect*, because the consent dialog had locked the page and nothing moved.
+- *Three rounds on Wikipedia said that the wheel got worse* (worst 111 to 151 ms, before 67 to 98). Eight short rounds in changing order said that nothing had changed.
 
 ## Do zbadania
 

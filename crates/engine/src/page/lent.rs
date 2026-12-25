@@ -5,10 +5,13 @@
 //! twice where something is must not get two different answers.
 
 use super::{Glide, Page, live::Stage};
+use crate::{Key, Mods};
+use rf_dom::NodeId;
 use rf_layout::Tree;
 use rf_render::{List, Rect};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 
@@ -21,38 +24,68 @@ thread_local! {
 pub(super) struct Drift {
     pub lead: (f32, f32),
     pub glide: Option<Glide>,
+    offsets: HashMap<NodeId, (f32, f32)>,
+    /// The areas inside the page that aren't where the new layout believes them to be.
+    pub moved: Vec<(NodeId, (f32, f32))>,
+}
+
+/// What the page did with the reader's last movements. Nobody can ask it during its own script, so its last answer counts then,
+/// and it hears about the movement afterwards.
+#[derive(Clone, Default)]
+pub(crate) struct Habits {
+    /// It kept the wheel for itself.
+    pub wheel: bool,
+    /// Keys that it left to the browser, and that scrolled.
+    pub free: Vec<Key>,
+    /// Keys write, or choose from something. Only a still needs to be told, because it doesn't know the focus.
+    pub busy: bool,
+    /// Nobody listens for keys at all.
+    deaf: bool,
 }
 
 /// The way to a page that is running a script.
 pub struct Lent {
     cell: Rc<RefCell<Stage>>,
     page: u64,
+    deaf: bool,
 }
 
 impl Page {
     /// `None` for a page without scripts, which never keeps anyone waiting.
     pub fn lent(&self) -> Option<Lent> {
         self.live.as_ref()?;
-        Some(Lent { cell: self.cell()?, page: self.id })
+        Some(Lent { cell: self.cell()?, page: self.id, deaf: self.is_deaf() })
+    }
+
+    /// Whether nobody listens for keys.
+    fn is_deaf(&self) -> bool {
+        self.runtime().is_none_or(|r| !r.wants("keydown") && !r.wants("keypress"))
     }
 
     /// Lets the reader move the page while its boxes are being built. The page itself is in the middle of a change, so what goes
     /// to the window is a still: the finished layout and nothing else. It can be moved and painted.
     pub(super) fn breathe(&self, tree: &mut Tree, list: &mut Option<List>, drift: &mut Option<Drift>) {
-        let (lead, glide) = drift.as_ref().map_or((self.lead, self.glide), |d| (d.lead, d.glide));
-        // Areas inside the page can't be moved, because the new layout has asked about their places already.
+        let lead = drift.as_ref().map_or(self.lead, |d| d.lead);
         // The commands can't be made in the middle of a layout, so a list that lacks them, or nearly ends here, isn't shown.
         let window = Rect::new(self.scroll.0 + lead.0, self.scroll.1 + lead.1, self.size.0, self.size.1);
-        if list.as_ref().is_none_or(|l| !l.covers(&window)) || self.nested() || glide.is_some_and(|g| g.target.is_some()) {
+        if list.as_ref().is_none_or(|l| !l.covers(&window)) || self.nested() {
             return;
         }
         let Some(frames) = self.still_frames() else { return };
+        let Drift { lead, glide, offsets, moved } =
+            drift.take().unwrap_or_else(|| Drift { lead: self.lead, glide: self.glide, offsets: self.offsets.clone(), moved: vec![] });
         let view = list.take().map(|l| (std::mem::take(tree), l));
         let (marks, waiting) = (self.marks.clone(), self.waiting);
-        STILL.set(Some(Page { still: true, id: self.id, view, size: self.size, scroll: self.scroll, loupe: self.loupe, lead, glide, marks, waiting, frames, ..Page::empty() }));
+        let habits = Habits { busy: self.keys_busy(), ..self.habits.clone() };
+        let mut still = Page { still: true, id: self.id, view, size: self.size, scroll: self.scroll, loupe: self.loupe, lead, glide, offsets, habits, marks, waiting, frames, ..Page::empty() };
+        moved.iter().for_each(|&(n, to)| _ = still.scroll_target(Some(n), to));
+        STILL.set(Some(still));
         rf_script::pause();
-        let still = STILL.take().expect("whoever takes the still gives it back");
-        *drift = Some(Drift { lead: still.lead, glide: still.glide });
+        let mut still = STILL.take().expect("whoever takes the still gives it back");
+        // The layout has asked where the areas inside the page are, so it finds them there until it is done.
+        let moved: Vec<_> = still.offsets.iter().map(|(&n, &to)| (n, to)).filter(|&(n, to)| to != self.offset(Some(n))).collect();
+        moved.iter().for_each(|&(n, _)| _ = still.scroll_target(Some(n), self.offset(Some(n))));
+        *drift = Some(Drift { lead: still.lead, glide: still.glide, offsets: std::mem::take(&mut still.offsets), moved });
         if let Some((t, l)) = still.view {
             (*tree, *list) = (t, Some(l));
         }
@@ -65,6 +98,50 @@ impl Page {
     /// Whether the point belongs to the page itself, and not to an area or a frame that scrolls on its own.
     pub fn is_bare(&self, at: (f32, f32)) -> bool {
         !self.frame_scrolls(at) && [-1.0, 1.0].iter().all(|&d| self.scroller_at(at, d, d).is_none())
+    }
+
+    /// Whether something on the page has the keys for itself.
+    fn keys_busy(&self) -> bool {
+        let plain = |n: NodeId| (self.doc.is_html(n, "a") || self.doc.is_html(n, "body")) && self.doc.editing_host(n).is_none();
+        self.habits.busy || self.state.full.is_some() || self.edit.is_some() || !self.state.focus.is_none_or(plain)
+    }
+
+    /// Scrolls with a key in the middle of the page's own script. `false` when the key may mean something else there, so it has
+    /// to wait. A key that has scrolled goes to `hear_key` after the script.
+    pub fn key_ahead(&mut self, key: &Key, mods: Mods) -> bool {
+        let known = self.habits.deaf || self.habits.free.contains(key);
+        known && !mods.ctrl && !mods.alt && !(mods.shift && (self.still || self.selection.is_some())) && !self.keys_busy() && self.scroll_key(key, mods)
+    }
+
+    /// Tells the page about a key that has scrolled it already.
+    pub fn hear_key(&mut self, key: &Key, mods: Mods) {
+        self.gesture(false);
+        let free = self.offer_key(key, mods);
+        self.learn(key, free);
+    }
+
+    pub(crate) fn learn(&mut self, key: &Key, free: bool) {
+        self.habits.free.retain(|k| k != key);
+        // A listener that comes later hasn't answered yet.
+        if free && !self.is_deaf() {
+            self.habits.free.push(key.clone());
+        }
+    }
+
+    /// Shows a letter before the page learns about it, because its answer may take many times longer than the letter. The layout
+    /// isn't lost: the first script that measures anything needs it too.
+    pub(crate) fn echo(&mut self) {
+        if self.scripted() && !self.nested() {
+            self.fresh();
+            self.lend(rf_script::show);
+        }
+    }
+
+    /// Tells the page about the wheel that has moved it already.
+    pub fn hear_wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) {
+        if !self.wheel_kid(at, |_, _| true) {
+            self.habits.wheel = self.tell_wheel(at, dx, dy, Mods::default());
+        }
     }
 
     /// The script has ended, so it may learn how far the reader went in the meantime.
@@ -105,6 +182,7 @@ impl Lent {
             page.move_by(lead);
         }
         page.told = Some(told);
+        page.habits.deaf = self.deaf;
         Some(page)
     }
 

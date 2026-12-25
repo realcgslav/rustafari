@@ -724,7 +724,7 @@ fn the_reader_scrolls_while_a_script_runs() {
     d.browser.wheel(0.0, 100.0, true);
     d.browser.meanwhile.desk = None;
     assert_eq!(shown.get(), 570.0, "the second movement is on the screen while the page thinks about the first");
-    assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,1");
+    assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,2", "and it hears about the second one too");
 }
 
 /// A layout asked for by a script is one long piece of work, and the page still moves under the reader's fingers.
@@ -736,7 +736,7 @@ fn the_reader_scrolls_during_a_layout() {
     run(&mut d, "wait");
     let green = |px: &[u32], w: usize, x: usize| px.iter().skip(x).step_by(w).filter(|&&c| c & 0x00FF_FFFF == 0x0000_FF00).count();
     // The mouse is over the page, then over an area that scrolls by itself, then over the frame, which has nowhere to scroll.
-    for (at, moves) in [((700.0, 400.0), true), ((100.0, 300.0), false), ((450.0, 200.0), true)] {
+    for (at, inside, key) in [((700.0, 400.0), false, false), ((100.0, 300.0), true, false), ((450.0, 200.0), false, false), ((700.0, 400.0), false, true)] {
         run(&mut d, &format!("js scrollTo(0, 0)\nmove {} {}", at.0, at.1));
         let seen = Rc::new(RefCell::new((0, 0, vec![])));
         let (out, waiting) = (seen.clone(), d.browser.meanwhile.waiting.clone());
@@ -747,11 +747,19 @@ fn the_reader_scrolls_during_a_layout() {
             }
             let (layouts, frames, rows) = &mut *out.borrow_mut();
             *layouts += 1;
-            assert_eq!(b.can_glance(), moves);
-            if !moves || *layouts % 8 != 0 {
+            assert!(b.can_glance());
+            if *layouts % 8 != 0 {
                 return;
             }
-            b.wheel(0.0, 2.0, *layouts % 16 != 0);
+            if key {
+                assert!(b.can_glance_key(&rf_engine::Key::Down) && !b.can_glance_key(&rf_engine::Key::Text("F5".into())));
+                // Once, so that the frame stays in the window.
+                if *layouts == 8 {
+                    b.key(rf_engine::Key::Down);
+                }
+            } else {
+                b.wheel(0.0, 2.0, *layouts % 16 != 0);
+            }
             let (w, h) = b.pixels();
             let mut px = vec![0; w * h];
             b.draw(&mut px, 0);
@@ -763,8 +771,13 @@ fn the_reader_scrolls_during_a_layout() {
         let (stops, frames, rows) = &*seen.borrow();
         assert_eq!(told, "0", "the script sees a page that stands still");
         assert!(*stops > 100, "{stops}");
-        assert_eq!(*frames > 0, moves);
-        if moves {
+        assert!(*frames > 0);
+        if inside {
+            assert!(rows.iter().all(|r| r.0 == 0.0), "only the area moves: {rows:?}");
+            let y = js(&mut d, "box.scrollTop").parse::<f32>().unwrap();
+            assert!(y > 20.0, "{y}");
+            js(&mut d, "box.scrollTop = 0");
+        } else {
             assert!(rows.is_sorted_by(|a, b| a.0 <= b.0) && rows.last().unwrap().0 > 20.0, "{rows:?}");
             // The frame leaves the window with the page and never goes missing.
             assert!(rows.iter().all(|r| r.1 >= 100 && r.1 <= 150), "{rows:?}");
@@ -776,6 +789,78 @@ fn the_reader_scrolls_during_a_layout() {
         js(&mut d, "again.n--; again(); document.body.style.zoom = 2; b.offsetHeight; document.body.style.zoom = ''; 1");
         assert!(d.px == after, "the picture is the same as after a layout that nobody interrupted");
     }
+}
+
+/// A key that scrolls does it at once, unless the page has kept it for itself before.
+#[test]
+fn keys_scroll_while_a_script_runs() {
+    let down = |b: &mut Browser| {
+        b.key(rf_engine::Key::Down);
+        b.key_up(&rf_engine::Key::Down);
+        b.settle();
+    };
+    let place = |b: &Browser| b.page().unwrap().scroll_y();
+    let (mut d, _, _) = open("/busy");
+    // What `long` sees, where the reader is meanwhile, and where the page is afterwards.
+    let press = |d: &mut Driver| {
+        let shown = Rc::new(Cell::new(0.0));
+        let out = shown.clone();
+        js(d, "scrollTo(0, 0); log = []");
+        let places = during(d, "long(40)", move |b| {
+            down(b);
+            out.set(place(b));
+        });
+        assert_eq!(places.split(',').count(), 1, "the script sees a page that stands still");
+        d.browser.settle();
+        (shown.get(), js(d, "[scrollY, log].join()"))
+    };
+    js(&mut d, "log = []; 1");
+    assert_eq!(press(&mut d), (60.0, "60,".into()), "nobody listens for keys");
+    js(&mut d, "addEventListener('keydown', hear = (e) => { log.push(e.key); if (keep) e.preventDefault() }); keep = false");
+    assert_eq!(press(&mut d), (0.0, "60,ArrowDown".into()), "it isn't known yet what the page does with the key");
+    assert_eq!(press(&mut d), (60.0, "60,ArrowDown".into()), "the page let it scroll before");
+    js(&mut d, "keep = true");
+    assert_eq!(press(&mut d), (60.0, "60,ArrowDown".into()), "the page has changed its mind, which is known only now");
+    assert_eq!(press(&mut d), (0.0, "0,ArrowDown".into()));
+    js(&mut d, "keep = false; removeEventListener('keydown', hear); b.insertAdjacentHTML('afterend', '<textarea id=t>a\\nb</textarea>'); t.focus()");
+    assert_eq!(press(&mut d), (0.0, "0,".into()), "the key belongs to the field");
+}
+
+/// The page hears about the wheel after its script, once for all the movements, and the wheel it keeps for itself scrolls nothing.
+#[test]
+fn the_page_hears_about_the_wheel_afterwards() {
+    let (mut d, _, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    js(&mut d, "log = []; keep = false; addEventListener('wheel', (e) => { log.push(e.deltaY); if (keep) e.preventDefault() }, { passive: false })");
+    let turn = |d: &mut Driver| {
+        js(d, "scrollTo(0, 0); log = []");
+        during(d, "long(40)", |b| (0..3).for_each(|_| b.wheel(0.0, 50.0, true)));
+        js(d, "[scrollY, log].join()")
+    };
+    assert_eq!(turn(&mut d), "150,150");
+    js(&mut d, "keep = true");
+    d.browser.wheel(0.0, 10.0, true);
+    assert_eq!(turn(&mut d), "0,150");
+}
+
+/// A letter is on the screen before the page begins to think about it.
+#[test]
+fn letters_show_before_the_page_answers() {
+    let (mut d, _, _) = open("/busy");
+    js(&mut d, "b.insertAdjacentHTML('afterend', '<input id=t>'); t.focus(); heard = 0; t.oninput = () => { heard++; t.style.background = 'red'; long(30) }");
+    d.draw();
+    let shown = Rc::new(RefCell::new(vec![]));
+    let (out, was) = (shown.clone(), d.px.clone());
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+        let (w, h) = b.pixels();
+        let mut px = vec![0; w * h];
+        b.draw(&mut px, 0);
+        out.borrow_mut().push((b.page().unwrap().text_in("t"), px != was, px.contains(&0xFFFF0000) || px.contains(&0x00FF0000)));
+    }));
+    d.browser.key(rf_engine::Key::Text("w".into()));
+    d.browser.meanwhile.desk = None;
+    assert_eq!(*shown.borrow(), [("w".into(), true, false)]);
+    assert_eq!(js(&mut d, "[t.value, heard].join()"), "w,1");
 }
 
 #[test]

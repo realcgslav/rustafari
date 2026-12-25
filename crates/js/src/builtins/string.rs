@@ -1,6 +1,7 @@
 //! `String`.
 
 use super::*;
+use crate::value::StrId;
 use crate::heap::{Heap, StrData};
 use crate::string::{JsStr, MAX_LEN, StrBuf, View, trim};
 
@@ -307,15 +308,20 @@ fn sub(vm: &mut Vm, s: &JsStr, from: f64, to: f64) -> Value {
     vm.string(s.slice(from as usize, to as usize))
 }
 /// Both texts of a search from the default place.
+#[inline(always)]
 fn sought<'a>(h: &'a mut Heap, this: Value, a: &[Value]) -> Option<(View<'a>, View<'a>)> {
     let &[t] = a else { return None };
     let (s, t) = (this.as_str()?, t.as_str()?);
-    for x in [s, t] {
-        if matches!(h.strs[x.0].data, StrData::Rope { .. }) {
-            h.flat(x);
-        }
+    if !matches!((&h.strs[s.0].data, &h.strs[t.0].data), (StrData::Flat(_), StrData::Flat(_))) {
+        flatten_both(h, s, t);
     }
     Some((h.peek(s), h.peek(t)))
+}
+#[cold]
+#[inline(never)]
+fn flatten_both(h: &mut Heap, s: StrId, t: StrId) {
+    h.flat(s);
+    h.flat(t);
 }
 /// The unit that a whole number points at. `Some(None)`: outside of the text.
 fn unit_at(h: &mut Heap, this: Value, a: &[Value]) -> Option<Option<u16>> {
