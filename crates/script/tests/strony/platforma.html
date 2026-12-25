@@ -7,6 +7,7 @@ const fails = (p) => p.then(() => 'ok', (e) => e.name);
   check('position', [no instanceof GeolocationPositionError, no.code, no.code === no.PERMISSION_DENIED, GeolocationPositionError.TIMEOUT], [true, 1, true, 3]);
   check('devices', [await navigator.mediaDevices.enumerateDevices(), await fails(navigator.mediaDevices.getUserMedia({ audio: true })), 'serviceWorker' in navigator, 'connection' in navigator], [[], 'NotAllowedError', false, false]);
   check('permissions', [(await navigator.permissions.query({ name: 'geolocation' })).state, await fails(navigator.permissions.query({ name: 'x' }))], ['denied', 'TypeError']);
+  check('unknown permissions', await Promise.all(['accelerometer', 'storage-access', 'background-sync'].map((name) => fails(navigator.permissions.query({ name })))), ['TypeError', 'TypeError', 'TypeError']);
   check('storage', (await navigator.storage.estimate()).quota > 1e6, true);
 
   // Copying: the buttons next to code and links.
@@ -23,7 +24,9 @@ const fails = (p) => p.then(() => 'ok', (e) => e.name);
   check('DataTransfer', [t.types, t.files.length, t.files[0].name, t.items[1].kind, t.getData('text/html'), t.getData('url')], [['text/html', 'Files'], 1, 'x.txt', 'file', '<b>', '']);
 
   const w = open('https://example.com/other');
-  check('open', [w.closed, typeof w.focus], [false, 'function']);
+  check('open', [w.closed, typeof w.focus, w.opener, w.document, w.location.href], [false, 'function', null, undefined, 'about:blank']);
+  check('open without a tie', ['noopener', 'width=100, noreferrer', 'noopener=yes'].map((f) => open('https://example.com/other', '_blank', f)), [null, null, null]);
+  check('open with one', [open('https://example.com/other', '', 'noopener=0,width=5') === null], [false]);
 
   const order = [];
   let free;

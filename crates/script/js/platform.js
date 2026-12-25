@@ -81,7 +81,7 @@
     constructor(key) { only(key); super(); }
     // Writing is allowed right after the user has done something. Nobody may read what the user has copied elsewhere.
     async writeText(text) {
-      if (!$.copy(`${text}`)) throw err('NotAllowedError', "Failed to execute 'writeText' on 'Clipboard': Document is not focused.");
+      if (!$.copy(`${text}`)) throw err('NotAllowedError', "Failed to execute 'writeText' on 'Clipboard': Write permission denied.");
     }
     async write(items) {
       const text = [...items].find((x) => x.types.includes('text/plain'));
@@ -130,20 +130,20 @@
     getDisplayMedia() { return refuse('Permission denied'); }
   }
   $.handlers(MediaDevices.prototype, 'devicechange');
-  const GRANTED = ['clipboard-write', 'storage-access', 'accelerometer', 'gyroscope', 'magnetometer', 'background-sync'];
-  const DENIED = ['geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read', 'midi', 'push', 'persistent-storage', 'screen-wake-lock', 'local-fonts', 'window-management', 'idle-detection', 'payment-handler'];
+  // Names of what this browser doesn't have at all are unknown to it, and nothing here is granted without the user's action.
+  const NAMES = ['clipboard-write', 'geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read', 'midi', 'push', 'persistent-storage', 'screen-wake-lock', 'local-fonts', 'window-management', 'idle-detection', 'payment-handler'];
   class PermissionStatus extends EventTarget {
     #name;
     constructor(key, name) { only(key); super(); this.#name = name; }
     get name() { return this.#name; }
-    get state() { return GRANTED.includes(this.#name) ? 'granted' : 'denied'; }
+    get state() { return this.#name === 'clipboard-write' && $.mayCopy() ? 'granted' : 'denied'; }
   }
   $.handlers(PermissionStatus.prototype, 'change');
   class Permissions {
     constructor(key) { only(key); }
     async query(d) {
       const name = `${d?.name}`;
-      if (!GRANTED.includes(name) && !DENIED.includes(name)) throw new TypeError(`Failed to execute 'query' on 'Permissions': Failed to read the 'name' property from 'PermissionDescriptor': The provided value '${name}' is not a valid enum value of type PermissionName.`);
+      if (!NAMES.includes(name)) throw new TypeError(`Failed to execute 'query' on 'Permissions': Failed to read the 'name' property from 'PermissionDescriptor': The provided value '${name}' is not a valid enum value of type PermissionName.`);
       return new PermissionStatus($, name);
     }
   }
@@ -236,11 +236,12 @@
   }
 
   // --- Windows ---
-  /** What a page gets for a window opened in another tab. It can't reach the other page, but it may still choose its address. */
-  const opened = (go) => {
+  /** What a page gets for a window opened in another tab. It can't reach the other page. When it gave no address, it may still give one, once. */
+  const opened = (open, begun) => {
+    const go = (url) => { if (!begun) { begun = true; open(url); } };
     const location = { assign: go, replace: go, get href() { return 'about:blank'; }, set href(url) { go(url); }, toString: () => 'about:blank' };
     const nothing = () => {};
-    return { closed: false, opener: window, close() { this.closed = true; }, focus: nothing, blur: nothing, postMessage: nothing, addEventListener: nothing, removeEventListener: nothing, get location() { return location; }, set location(url) { go(url); } };
+    return { closed: false, opener: null, close() { this.closed = true; }, focus: nothing, blur: nothing, postMessage: nothing, addEventListener: nothing, removeEventListener: nothing, get location() { return location; }, set location(url) { go(url); } };
   };
 
   $.brand(DataTransferItem, DataTransferItemList, DataTransfer, ClipboardItem, Clipboard, GeolocationPositionError, GeolocationPosition, GeolocationCoordinates, Geolocation, MediaDevices, PermissionStatus, Permissions, StorageManager, UserActivation, Lock, LockManager, Scheduler);

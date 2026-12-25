@@ -31,7 +31,7 @@ mod world;
 
 pub use canvas::size as canvas_size;
 pub use frames::{is_host, own_source};
-pub use host::{Change, Fetch, Fit, Frame, Host, Metrics, Note, Reply, Shared, Travel, find_frame};
+pub use host::{Change, Fetch, Fit, Frame, Host, Metrics, Note, Reply, Shared, Travel, find_frame, trustworthy};
 pub use rf_dom::NodeId;
 pub use scripts::preload;
 pub use shelf::{forget_sites, forget_tab, keep_sites, site_changes, sites_changed, write_site};

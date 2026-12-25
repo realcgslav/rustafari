@@ -87,6 +87,25 @@ const INNER: &str = "<!doctype html><title>Wewnątrz</title><body style='margin:
 parent.postMessage([top === parent, self !== top, frameElement && frameElement.id, document.referrer.length > 0, document.cookie], '*');
 onmessage = (e) => e.source.postMessage('echo ' + e.data.a, '*');</script>";
 
+/// Frames which try to write to the clipboard when clicked: from the same origin, from another one, and from another one with a permission.
+const GUARD: &str = "<!doctype html><title>Guard</title><style>body { margin: 0 } iframe { position: absolute; top: 0; width: 100px; height: 100px; border: 0 }</style>
+<iframe src='/writes?same' style='left:0'></iframe><iframe id=no style='left:100px'></iframe><iframe id=yes allow='clipboard-write' style='left:200px'></iframe>
+<button id=free style='position:absolute;top:200px'>open</button>
+<script>const log = []; let win;
+addEventListener('message', (e) => log.push(e.data));
+for (const f of [no, yes]) f.src = location.origin.replace('127.0.0.1', 'localhost') + '/writes?' + f.id;
+free.onclick = () => { win = [open('/dalej'), open('/dalej')]; };
+</script>";
+const WRITES: &str = "<!doctype html><body style='margin:0;height:100px'><script>
+const name = location.search.slice(1), tell = (what) => (v) => parent.postMessage(name + ' ' + what + ' ' + (v?.name ?? v ?? 'ok'), '*');
+oncopy = (e) => { e.clipboardData.setData('text', name + '!'); e.preventDefault(); };
+onclick = async () => {
+  await navigator.clipboard.writeText(name).then(tell('write'), tell('write'));
+  await navigator.clipboard.readText().then(tell('read'), tell('read'));
+  tell('command')(document.execCommand('copy'));
+  tell('state')((await navigator.permissions.query({ name: 'clipboard-write' })).state);
+};</script>";
+
 /// A canvas with pictures from the same and from another site.
 const CANVAS: &str = "<!doctype html><title>Płótno</title><body style='margin:0'>
 <canvas id=c width=200 height=100 style='position:absolute;left:0;top:0;width:400px'></canvas><canvas id=e></canvas>
@@ -168,6 +187,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/skrypty" => SCRIPTS.into(),
                         "/has" => HAS.into(),
                         "/ramki" => FRAMES.into(),
+                        "/guard" | "/guard-closed" => GUARD.into(),
+                        p if p.starts_with("/writes") => WRITES.into(),
                         "/icons" => format!("<!doctype html><style>body {{ margin: 0; color: #0f0 }} svg {{ position: absolute; top: 0; width: 50px; height: 50px }}</style><svg><use href='/icons.svg#a' /></svg><svg style='left:50px;color:#00f'><use href='/icons.svg#a' /></svg>\
                             <svg style='left:100px'><use href='//localhost:{port}/icons.svg#a' /></svg><img src=/icons.svg style='position:absolute;left:150px;top:0;width:50px;height:50px'>").into(),
                         "/icons.svg" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><symbol id='a' viewBox='0 0 10 10'><path fill='currentColor' d='M0 0h10v10H0z'/></symbol><path fill='#f00' d='M0 0h10v10H0z'/></svg>".into(),
@@ -207,6 +228,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     let kind = if path == "/typ" { "application/octet-stream" } else { "text/html; charset=utf-8" };
                     let extra = match path.as_str() {
                         "/raport" => "Content-Disposition: attachment; filename=\"../../raport roczny.csv\"\r\n",
+                        "/guard-closed" => "Permissions-Policy: camera=(), clipboard-write=()\r\n",
                         "/ciastka" => "Set-Cookie: trwale=1; Max-Age=1000\r\nSet-Cookie: sesja=1\r\n",
                         _ => "",
                     };
@@ -616,6 +638,34 @@ fn a_frame_gets_the_mouse_and_keys() {
     assert_eq!(d.pixel((100.0, top + 100.0)), 0x00FF00);
 }
 
+/// The clipboard takes text only after a click in a page that may write, and never gives any. One click opens one tab.
+#[test]
+fn what_a_page_may_do_after_a_click() {
+    let (mut d, base, _) = open("/guard");
+    let top = d.browser.top();
+    d.clipboard = "secret".into();
+    // A page can't open a tab by itself, and Escape doesn't count as doing something.
+    assert_eq!(run(&mut d, "js String(open('/dalej'))"), "null");
+    run(&mut d, "js addEventListener('keydown', () => { win = [open('/dalej')] })\nkey Escape\nwait");
+    assert_eq!((run(&mut d, "js String(win[0])"), d.browser.tabs.len()), ("null".into(), 1));
+    let click = |d: &mut Driver, x: f32| run(d, &format!("js log.length = 0\nclick {x} {}\nwait\nwait\njs log.join()", top + 50.0));
+    assert_eq!(click(&mut d, 150.0), "no write NotAllowedError,no read NotAllowedError,no command false,no state denied");
+    assert_eq!(d.clipboard, "secret");
+    assert_eq!(click(&mut d, 250.0), "yes write ok,yes read NotAllowedError,yes command true,yes state granted");
+    assert_eq!(d.clipboard, "yes!");
+    assert_eq!(click(&mut d, 50.0), "same write ok,same read NotAllowedError,same command true,same state granted");
+    assert_eq!(d.clipboard, "same!");
+    run(&mut d, "click #free\nwait");
+    assert_eq!(d.browser.tabs.len(), 2);
+    // The header of the page takes the permission from the page and from all its frames.
+    run(&mut d, &format!("open {base}/guard-closed\nwait"));
+    d.clipboard = "secret".into();
+    for x in [50.0, 150.0, 250.0] {
+        assert!(click(&mut d, x).contains(" write NotAllowedError"));
+    }
+    assert_eq!(d.clipboard, "secret");
+}
+
 /// Scripts read margins and padding as lengths, whatever the style says.
 #[test]
 fn computed_margins_are_lengths() {
@@ -623,6 +673,7 @@ fn computed_margins_are_lengths() {
     run(&mut d, "open data:text/html,<body style='margin:0'><script>const at = (e, k) => getComputedStyle(e)[k]</script><p id=a style='width:300px;margin:0 auto;padding:0 calc(5%25 + 5px)'>x</p><p id=b style='width:100px;margin:5px 0 0 auto'>y</p>");
     assert_eq!(run(&mut d, "js [at(a, 'marginLeft'), at(a, 'margin'), at(a, 'padding'), at(b, 'margin')].join()"), "250px,0px 250px,0px 50px,5px 0px 0px 800px");
 }
+
 /// Icons kept in one file: the same file serves many `<use>` and an `<img>`, but not a page from another origin.
 #[test]
 fn icons_from_a_file() {
@@ -632,6 +683,7 @@ fn icons_from_a_file() {
     assert_eq!([25.0, 75.0, 125.0, 175.0].map(|x| d.pixel((x, top + 25.0))), [0x00FF00, 0x0000FF, 0xFFFFFF, 0xFF0000]);
     assert!(log.lock().unwrap().iter().filter(|l| l.contains("/icons.svg")).count() <= 2);
 }
+
 #[test]
 fn a_canvas_draws_and_guards_the_origin() {
     let (mut d, _, _) = open("/plotno");

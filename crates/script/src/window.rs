@@ -81,7 +81,7 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
         let k = vm.key(alias.1);
         let v = vm.get(g, k)?;
         vm.add_value(g, key, v, false);
-    } else if chunks::is_global(name) {
+    } else if chunks::is_global(name) && (!SECURE.contains(&name) || world(vm).host.borrow().secure()) {
         let v = chunks::export(vm, name)?;
         vm.add_value(g, key, v, false);
     } else {
@@ -90,6 +90,9 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
     world(vm).made.borrow_mut().insert(key);
     Ok(true)
 }
+
+/// Interfaces which only secure contexts have.
+const SECURE: &[&str] = &["Clipboard", "ClipboardItem", "CryptoKey", "Lock", "LockManager", "MediaDevices", "StorageManager", "SubtleCrypto"];
 
 const ALIASES: &[(&str, &str)] = &[("webkitURL", "URL"), ("WebKitMutationObserver", "MutationObserver"), ("SVGPoint", "DOMPoint"), ("SVGMatrix", "DOMMatrix"), ("WebKitCSSMatrix", "DOMMatrix"), ("SVGRect", "DOMRect")];
 
@@ -139,10 +142,7 @@ fn null(_: &mut Vm, _: Args) -> R {
     Ok(Value::NULL)
 }
 fn secure(vm: &mut Vm, _: Args) -> R {
-    let w = world(vm);
-    let h = w.host.borrow();
-    let u = h.site();
-    Ok((u.scheme == "https" || u.scheme == "file" || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")).into())
+    Ok(world(vm).host.borrow().secure().into())
 }
 fn origin(vm: &mut Vm, _: Args) -> R {
     let s = {
@@ -242,6 +242,11 @@ fn open(vm: &mut Vm, a: Args) -> R {
     let s = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
     let target = a.at(vm, 1);
     let target = if target.is_undefined() { String::new() } else { vm.to_text(target)? };
+    // Without a tie to the new window the page gets nothing that it could hold on to.
+    let features = a.at(vm, 2);
+    let features = if features.is_undefined() { String::new() } else { vm.to_text(features)?.to_ascii_lowercase() };
+    let on = |name: &str| features.split([',', ' ']).any(|f| f.split_once('=').map_or(f == name, |(k, v)| k == name && !matches!(v, "0" | "no" | "false")));
+    let apart = on("noopener") || on("noreferrer");
     let w = world(vm);
     let u = w.host.borrow().base().join(&s).filter(|_| !s.is_empty());
     let mine = w.host.borrow().frame();
@@ -249,15 +254,19 @@ fn open(vm: &mut Vm, a: Args) -> R {
         if let Some(u) = u {
             f.go(u, false, &w.host);
         }
-        return Ok(frames::window_of(vm, &f));
+        return if apart { Ok(Value::NULL) } else { Ok(frames::window_of(vm, &f)) };
     }
     if !w.host.borrow().active(false) {
         return Ok(Value::NULL);
     }
+    let begun = !s.is_empty();
     if let Some(u) = u.filter(|u| u.is_http()) {
         w.host.borrow_mut().travel(Travel::Open(u));
     }
-    // An address given later opens the tab as well, unless this one already did.
+    if apart {
+        return Ok(Value::NULL);
+    }
+    // A window opened without an address gets its tab with the first address given to it.
     let go = vm.native_fn("", 1, |vm, a| {
         let s = arg_text(vm, &a, 0, "open")?;
         let w = world(vm);
@@ -268,7 +277,7 @@ fn open(vm: &mut Vm, a: Args) -> R {
         Ok(Value::UNDEFINED)
     });
     let make = crate::chunks::export(vm, "opened")?;
-    vm.call(make, Value::UNDEFINED, &[go.into()])
+    vm.call(make, Value::UNDEFINED, &[go.into(), begun.into()])
 }
 /// `$.active(ever)`: whether the user has just, or ever, done something on the page.
 fn active(vm: &mut Vm, a: Args) -> R {
@@ -277,11 +286,15 @@ fn active(vm: &mut Vm, a: Args) -> R {
     let yes = world(vm).host.borrow().active(ever);
     Ok(yes.into())
 }
-/// `$.copy(text)`: writes to the clipboard, if the user has just done something.
+/// `$.mayCopy()`: whether the policies let the page write to the clipboard.
+fn may_copy(vm: &mut Vm, _: Args) -> R {
+    Ok(world(vm).host.borrow().may_copy().into())
+}
+/// `$.copy(text)`: writes to the clipboard, if the policies allow it and the user has just done something.
 fn copy(vm: &mut Vm, a: Args) -> R {
     let s = arg_text(vm, &a, 0, "copy")?;
     let w = world(vm);
-    let yes = w.host.borrow().active(false);
+    let yes = w.host.borrow().may_copy() && w.host.borrow().active(false);
     if yes {
         w.host.borrow_mut().travel(Travel::Copy(s));
     }
@@ -754,7 +767,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),

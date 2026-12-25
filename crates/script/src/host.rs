@@ -178,6 +178,11 @@ pub fn find_frame(from: Rc<dyn Frame>, name: &str) -> Option<Rc<dyn Frame>> {
 /// Strona, do której skrypty innych stron też mają dostęp.
 pub type Shared = Rc<RefCell<dyn Host>>;
 
+/// Whether nobody on the way could have changed what came from this address.
+pub fn trustworthy(u: &Url) -> bool {
+    matches!(&*u.scheme, "https" | "file") || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 /// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
 pub trait Host {
     /// Ramka strony. `None`, gdy strony nie ma już na ekranie.
@@ -191,6 +196,14 @@ pub trait Host {
     /// Adres, od którego zależy dostęp do ciasteczek i pamięci. Pusta ramka ma go po stronie, która ją założyła.
     fn site(&self) -> Url {
         self.url().clone()
+    }
+    /// Whether the page may use what the standards give only to secure contexts.
+    fn secure(&self) -> bool {
+        trustworthy(&self.site())
+    }
+    /// Whether the policies let the page write to the clipboard. It also needs the user's action: `active`.
+    fn may_copy(&self) -> bool {
+        false
     }
     /// Nazwa miejsca na `localStorage`. `None`, gdy strona nie może nic zapisywać.
     fn place(&self) -> Option<String> {

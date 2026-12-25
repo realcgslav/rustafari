@@ -901,6 +901,12 @@ impl Host for Stage {
     fn site(&self) -> Url {
         self.0.site()
     }
+    fn secure(&self) -> bool {
+        self.0.secure()
+    }
+    fn may_copy(&self) -> bool {
+        self.0.may_copy()
+    }
     fn place(&self) -> Option<String> {
         self.0.storage()
     }

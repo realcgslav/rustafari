@@ -325,6 +325,7 @@
       return b.toHex().replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
     }
   }
+  if (!window.isSecureContext) { delete Crypto.prototype.subtle; delete Crypto.prototype.randomUUID; }
   const subtle = new SubtleCrypto(own);
   $.brand(CryptoKey, SubtleCrypto, Crypto);
   return { crypto: new Crypto(own), Crypto, SubtleCrypto, CryptoKey, keyData, keyOf };

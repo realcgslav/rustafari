@@ -707,7 +707,10 @@ impl Page {
                 return act;
             }
         } else {
-            self.gesture(false);
+            // Escape only takes things away, so it doesn't let a page do anything.
+            if *key != Key::Escape {
+                self.gesture(false);
+            }
             let printed = matches!(key, Key::Enter) || matches!(key, Key::Text(_)) && !mods.ctrl && !mods.alt;
             if !self.tell_key("keydown", key, mods) || printed && !self.tell_key("keypress", key, mods) {
                 return Some(Act::Done);

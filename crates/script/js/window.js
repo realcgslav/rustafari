@@ -43,6 +43,7 @@
     get userActivation() { return $.use('userActivation'); }
     getGamepads() { return []; }
   }
+  if (!window.isSecureContext) for (const k of ['clipboard', 'locks', 'mediaDevices', 'storage']) delete Navigator.prototype[k];
   const plugins = new PluginArray();
 
   class Screen {

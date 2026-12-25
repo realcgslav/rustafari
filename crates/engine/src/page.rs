@@ -199,10 +199,12 @@ pub struct Page {
     clock: motion::Clock,
     /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
     live: Option<Box<live::Live>>,
-    /// Miejsce strony w drzewie ramek. Nie ma go strona bez skryptów i bez ramek.
     /// Files with shapes for `<use>`, without the fragment of the address: `None` until they come, then `Some(None)` when they can't be used.
     sprites: HashMap<String, Option<Option<Rc<rf_svg::Sprite>>>>,
+    /// The page's place in the tree of frames. A page without scripts and frames has none.
     frames: Option<Box<frames::Frames>>,
+    /// Who may write to the clipboard, from the header of this page.
+    copying: Option<String>,
 }
 
 /// Podane węzły i wszystko, co dziedziczy po nich style: potomkowie, zawartość cieni i treść wstawiona w sloty.
@@ -221,11 +223,14 @@ struct Read {
     /// Czy to XHTML, który czyta się jak XML.
     xml: bool,
     modified: Option<String>,
+    /// Who may write to the clipboard, when `Permissions-Policy` says so.
+    copying: Option<String>,
 }
 
 impl Read {
     fn from(r: Result<Response, String>, wanted: &Url) -> Read {
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
+        let copying = r.as_ref().ok().and_then(|r| r.header("permissions-policy")).and_then(|h| frames::policy_of(h, "clipboard-write"));
         match r {
             Ok(r) => {
                 // Plik z dysku nie ma nagłówków, więc o typie mówi rozszerzenie.
@@ -238,9 +243,9 @@ impl Read {
                 } else {
                     format!("<!doctype html><pre style='white-space:pre-wrap'>{}", escape(&decode(&r, false)))
                 };
-                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified }
+                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified, copying }
             }
-            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified },
+            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified, copying },
         }
     }
 }
@@ -257,9 +262,10 @@ impl Page {
     /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
     pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
         let Done::Document(r) = e.done else { return None };
-        let Read { url, html, trusted, xml, modified } = Read::from(r, wanted);
+        let Read { url, html, trusted, xml, modified, copying } = Read::from(r, wanted);
         if trusted && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
+            page.copying = copying;
             page.rooted(loader);
             page.start(&html, xml, live::Live::new(loader, String::new(), modified));
             return Some(page);
