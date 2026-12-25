@@ -2206,7 +2206,7 @@ In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` 
 
 **What got worse:** a server that takes the connection and never answers holds up a page for up to 30 s, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
 
-## 107. The display list: places first, paint only near the window, and a first picture from the start of the page
+## 108. The display list: places first, paint only near the window, and a first picture from the start of the page
 
 After 103 the largest cost of a layout on long pages was the display list, built whole each time, also when a script only asked for a position.
 
@@ -2244,7 +2244,7 @@ The first content is ahead of Chromium on all five, `load` is behind on all five
 
 **What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
 
-**Tests.** WPT CSS: nothing fixed and nothing broken, also with the margins cut to a tenth of a window to provoke mistakes. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
+**Tests.** WPT CSS: nothing fixed and nothing broken. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes, with the same result. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
 
 **A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
 
