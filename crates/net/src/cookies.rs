@@ -100,7 +100,7 @@ impl Changes {
 }
 
 /// Połączenie, którego nikt po drodze nie podejrzy. Własny komputer liczy się jak HTTPS.
-fn trusted(url: &Url) -> bool {
+pub(crate) fn trusted(url: &Url) -> bool {
     url.scheme == "https" || url.host == "localhost" || url.host.ends_with(".localhost") || url.host == "[::1]" || url.host.starts_with("127.") && is_ip(&url.host)
 }
 
