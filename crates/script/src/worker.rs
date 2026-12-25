@@ -308,7 +308,7 @@ fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
 pub(crate) fn good(r: &Response) -> bool {
     !r.url.is_http() || (200..300).contains(&r.status) && scripty(r)
 }
-fn scripty(r: &Response) -> bool {
+pub(crate) fn scripty(r: &Response) -> bool {
     let kind = r.header("content-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     kind.split_once('/').is_some_and(|(a, b)| matches!(a, "text" | "application") && (b.starts_with("javascript") || matches!(b, "x-javascript" | "ecmascript" | "x-ecmascript" | "jscript" | "livescript")))
 }
@@ -393,9 +393,7 @@ fn import_scripts(vm: &mut Vm, a: Args) -> R {
         let Some(r) = known.or_else(|| fetch(&w, u, false)).filter(|r| good(r) && scripty(r)) else { return Err(failed(vm)) };
         // What goes wrong in a script of another server is not for this one to know.
         let far = r.url.is_http() && net::is_cross(&w, &r.url);
-        if far {
-            w.muted.borrow_mut().insert(address.clone());
-        }
+        w.mute(address.clone(), far);
         match vm.eval(&net::decode(&r.body, None), &address) {
             Err(t) if far && !t.is_termination() => {
                 w.print("error", &events::describe(vm, t).shown);

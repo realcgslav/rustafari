@@ -12,7 +12,8 @@ use rf_net::{Response, Url};
 
 /// Kto czeka na odpowiedź.
 pub(crate) enum Waiting {
-    Script { id: u64, name: String },
+    /// `cors`: another server had to allow the page to read the script.
+    Script { id: u64, name: String, cors: bool },
     /// `stay`: the top module of a worker, which has to come from the server it was asked from.
     Module { url: String, ty: String, stay: bool },
     /// Funkcja z pliku JS. `blind` to tryb `no-cors`: odpowiedzi obcego serwera skrypt nie może czytać.
@@ -57,7 +58,7 @@ fn get(vm: &Vm, url: Url, cors: bool, urgent: bool) -> Fetch {
 pub(crate) fn script(vm: &mut Vm, url: Url, id: u64, cors: bool, urgent: bool) {
     let name = url.to_string();
     let f = get(vm, url, cors, urgent);
-    send(vm, f, Waiting::Script { id, name });
+    send(vm, f, Waiting::Script { id, name, cors });
 }
 
 pub(crate) fn module(vm: &mut Vm, u: Url, url: String, ty: String) {
@@ -226,9 +227,13 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
     let w = world(vm);
     let Some(who) = w.waiting.borrow_mut().remove(&id) else { return Ok(()) };
     match who {
-        Waiting::Script { id, name } => {
+        Waiting::Script { id, name, cors } => {
+            let far = !cors && reply.as_ref().is_ok_and(|r| is_cross(&w, &r.url));
             // Komunikaty błędów mają wskazywać adres z atrybutu, a nie po przekierowaniu.
             let reply = reply.map(|r| Response { url: Url::parse(&name).unwrap_or(r.url), ..r });
+            if let Ok(r) = &reply {
+                w.mute(r.url.to_string(), far);
+            }
             scripts::arrived(vm, id, reply);
             Ok(())
         }
