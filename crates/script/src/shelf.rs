@@ -252,7 +252,8 @@ mod tests {
         save();
         assert!(!sites_changed());
         restart();
-        assert_eq!((lock(&place()).len(), lock(&place()).used()), (2, 5 + 4 + 1 + 9));
+        let size = |s: &Shelf| (s.len(), s.used());
+        assert_eq!(size(&lock(&place())), (2, 5 + 4 + 1 + 9));
         // The history of the key is not kept forever.
         let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
         assert!(std::fs::metadata(&path).unwrap().len() < 70_000);
