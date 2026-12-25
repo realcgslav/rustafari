@@ -484,12 +484,13 @@ pub fn arrange(tree: &Tree) -> List {
     };
     let list = List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new(), plan, filled: false, zone: WHOLE };
     let mut b = Planner { tree, list, page: root, held: false, nest: Vec::new(), glued: false, loose: false };
+    // A box out of the flow that stands in a table is no part of it, and covers the borders.
     for &table in tree.rules.keys().filter(|&&t| tree.boxes[t].kind == Kind::Table) {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
         let groups = parts(&[table]);
         let rows = parts(&groups);
         let cells = parts(&rows);
-        let moved = groups.iter().chain(&rows).chain(&cells).filter(|&&i| tree.boxes[i].style.position != Position::Static);
+        let moved = groups.iter().chain(&rows).chain(&cells).filter(|&&i| tree.boxes[i].style.position != Position::Static && !tree.is_out_of_flow(i));
         b.list.plan.ruled.extend(moved.map(|&i| (i, table)));
     }
     // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
