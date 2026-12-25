@@ -16,7 +16,7 @@ use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Credentials, Request, Url};
 use rf_render::{Picture, Surface, css_transform};
-use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Reply, Runtime, Socket, Travel};
+use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Order, Reply, Runtime, Socket, Travel, enter_window, forget_tab, window_moved, window_name};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -159,8 +159,19 @@ impl Page {
         if let Some(n) = self.nest() {
             n.tab.set((tab, past as u32));
         }
+        if let Some(n) = self.nook() {
+            n.rename(&window_name(tab));
+        }
+        enter_window(tab, &self.url, &self.origin(), self.alone, self.runtime().as_ref());
         if let (Some(l), Some(f)) = (&mut self.live, from) {
             l.referrer = referrer(f, &self.url);
+        }
+    }
+
+    /// Other windows of the same origin may read where this one is.
+    pub(super) fn tell_address(&self) {
+        if let Some(n) = self.nest().filter(|_| !self.nested()) {
+            window_moved(n.tab.get().0, &self.url);
         }
     }
 
@@ -1597,6 +1608,7 @@ impl Host for Stage {
             Travel::Step(n) => Act::Step(n),
             Travel::State { url, replace, scroll } => {
                 self.0.url = url.clone();
+                self.0.tell_address();
                 if scroll {
                     self.0.fresh();
                     match self.0.url.fragment {
@@ -1624,6 +1636,19 @@ impl Host for Stage {
                 Act::Pick(n)
             }
             Travel::Copy(text) => Act::Copy(text),
+            Travel::Window(id, order) => {
+                let to = |p: &Page, url: Url| Request { from: Some(p.sender()), ..url.into() };
+                let order = match order {
+                    // Like any tab, it takes an action of the user.
+                    Order::Open(url) if self.0.may_open() && self.live_mut().gesture.take().is_some_and(|t| t.elapsed() <= GESTURE) => Order::Open(to(&self.0, url)),
+                    Order::Open(_) => return forget_tab(id),
+                    Order::Go(url) => Order::Go(to(&self.0, url)),
+                    Order::Reload => Order::Reload,
+                    Order::Focus => Order::Focus,
+                    Order::Close => Order::Close,
+                };
+                Act::Window(id, order)
+            }
             Travel::Open(url) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
                 if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {

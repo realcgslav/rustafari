@@ -2421,6 +2421,34 @@ SVG pictures were also made before the frame's scripts instead of during the lay
 
 **What is left.** On meteo.pl the chance of rain is missing under the chart, and the map opens closer than in Chrome, without the weather on it. The numbers are SVG pictures drawn on a canvas by Chart.js. The data are there, and calling `draw()` on the finished chart shows them, so they were drawn before the pictures were ready and never again.
 
+## 114. Signing in
+
+**The question.** Everybody signs in somewhere every day, and nobody had tested it. No real site was used: a local server plays a site (`localhost`) and an identity provider (`127.0.0.1` on another port, so another site). The same clicks and keys go to our browser and to Chrome 159, and both the pages and the log of requests are compared.
+
+**What already worked like in Chrome:** a form with a hidden token, a refusal with 422, a redirect with 303 and 307, cookies with `SameSite`, `Secure`, `HttpOnly`, `__Host-` and `__Secure-`, a session that lasts after the program is closed and one that must not, a token kept by a script with a rotated refresh cookie, sign-in through another site with a code and PKCE, the same with the answer sent by a form (`form_post`), a dialog, `XMLHttpRequest` with a token from a cookie.
+
+**What didn't:**
+
+| Pattern | Before | Now |
+|---|---|---|
+| "Show password" and back | the caret jumped to the start, so `sec` + `ret` became `retsec` | the caret stays |
+| `autofocus`, two-step forms | no focus, typed text was lost | like Chrome |
+| Sign-in in a small window (`window.open`, `opener`, `postMessage`, `close`) | the window opened, but the two never heard of each other | works, 1 click = 1 window |
+| `BroadcastChannel` and `storage` events between tabs | only inside one tab, `storage` never | works |
+| `Clear-Site-Data` on signing out | ignored | removes the cookies of the site |
+| A form sent to a named window, as payments do | opened in the same tab | goes to that window |
+
+**How windows talk.** Tabs don't share a JavaScript engine, so a page never gets the other window, only an object that can send a message, go to an address, close, and say whether it is closed. The address of the other page can be read from the same origin only. `Cross-Origin-Opener-Policy` and `noopener` cut the tie. A new window starts with a copy of `sessionStorage`, because the page that comes back with the code looks for its verifier there. A tab that waits for a window it opened doesn't go to sleep.
+
+Channels between tabs made one new leak possible: a foreign frame could have recognised itself on two sites. Channels are therefore kept apart by the site on top, like storage.
+
+**On purpose different from Chrome:**
+
+- Cookies of a foreign site in a frame are not sent, so signing in silently in a hidden frame answers "login required", as in Safari. Sites then use a redirect.
+- A window can't lead its opener to another address, unless they are of one origin. Chrome allows it, and it is used for phishing.
+
+**What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic, which routers use, only shows the page of the refusal. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

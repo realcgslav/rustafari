@@ -9,6 +9,7 @@ use crate::{
 use rf_css::{selector::stir, style::{Cursor, WritingMode}};
 use rf_dom::{Control, NodeId};
 use rf_layout::Kind;
+use rf_script::Order;
 use rf_net::{Request, Url};
 use rf_render::{Hit, Motion, Rect, thumb, wide};
 use rf_text::Fonts;
@@ -50,6 +51,8 @@ pub enum Act {
     Go { request: Request, tab: bool, replace: bool },
     /// Zapisanie pliku. `data` to treść, którą strona ma u siebie, i jej typ.
     Save { request: Request, name: String, data: Option<(String, Vec<u8>)> },
+    /// Something for a tab that a script opened, by its number.
+    Window(u64, Order<Request>),
     /// Skrypt odświeża stronę albo chodzi po historii karty.
     Reload,
     Step(i32),

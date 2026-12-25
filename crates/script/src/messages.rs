@@ -11,6 +11,8 @@ use crate::{
     frames::{frame, shown, window_of},
     host::{Frame, Reply},
     locks::News,
+    shelf,
+    windows::{self, Stored},
     worker,
     world::{R, World, dom_err, world},
 };
@@ -92,6 +94,8 @@ pub(crate) struct Letter {
     load: Load,
     origin: String,
     source: Option<Rc<dyn Frame>>,
+    /// The number of the tab it came from, when that is another one.
+    far: Option<u64>,
     /// The origin the receiver has to have.
     only: Option<String>,
 }
@@ -364,35 +368,7 @@ pub(crate) fn post_message(vm: &mut Vm, a: Args) -> R {
     let to = vm.host_data::<Rc<dyn Frame>>(a.this).cloned();
     let home = world(vm);
     vm.in_realm(from, |vm| {
-        vm.need_args(&a, 1, "postMessage' on 'Window")?;
-        let me = world(vm);
-        let (second, third) = (a.at(vm, 1), a.at(vm, 2));
-        let options = second.as_obj().is_some();
-        let target = match second.as_obj() {
-            Some(o) => {
-                let k = vm.key("targetOrigin");
-                vm.get(o, k)?
-            }
-            None => second,
-        };
-        let target = if target.is_undefined() || target.is_null() && options { "/".to_owned() } else { vm.to_text(target)? };
-        let mine = me.host.borrow().origin();
-        let only = match &*target {
-            "*" => None,
-            "/" => Some(mine.to_string()),
-            t => match Url::parse(t) {
-                Some(u) => Some(u.origin()),
-                None => return Err(dom_err(vm, "SyntaxError", &format!("Failed to execute 'postMessage' on 'Window': Invalid target origin '{t}' in a call to 'postMessage'."))),
-            },
-        };
-        let list = if options {
-            let k = vm.key("transfer");
-            let v = vm.get(second.as_obj().unwrap(), k)?;
-            transfer(vm, v, false)?
-        } else {
-            transfer(vm, third, false)?
-        };
-        let load = pack(vm, a.at(vm, 0), list)?;
+        let (load, origin, only) = address(vm, &a, 0)?;
         let target = match &to {
             Some(f) => {
                 let page = f.page();
@@ -403,11 +379,46 @@ pub(crate) fn post_message(vm: &mut Vm, a: Args) -> R {
             None => Some(home),
         };
         if let Some(t) = target {
-            let letter = Letter { load, origin: shown(&mine).to_owned(), source: frame(&me), only };
+            let letter = Letter { load, origin, source: frame(&world(vm)), far: None, only };
             t.timers.borrow_mut().mail(letter);
         }
         Ok(Value::UNDEFINED)
     })
+}
+
+/// The arguments of `postMessage` of a window, from the one with number `first`: the message, the origin of the sender
+/// and the one that the receiver has to have.
+pub(crate) fn address(vm: &mut Vm, a: &Args, first: usize) -> R<(Load, String, Option<String>)> {
+    vm.need_args(a, first + 1, "postMessage' on 'Window")?;
+    let me = world(vm);
+    let (second, third) = (a.at(vm, first + 1), a.at(vm, first + 2));
+    let options = second.as_obj().is_some();
+    let target = match second.as_obj() {
+        Some(o) => {
+            let k = vm.key("targetOrigin");
+            vm.get(o, k)?
+        }
+        None => second,
+    };
+    let target = if target.is_undefined() || target.is_null() && options { "/".to_owned() } else { vm.to_text(target)? };
+    let mine = me.host.borrow().origin();
+    let only = match &*target {
+        "*" => None,
+        "/" => Some(mine.to_string()),
+        t => match Url::parse(t) {
+            Some(u) => Some(u.origin()),
+            None => return Err(dom_err(vm, "SyntaxError", &format!("Failed to execute 'postMessage' on 'Window': Invalid target origin '{t}' in a call to 'postMessage'."))),
+        },
+    };
+    let list = if options {
+        let k = vm.key("transfer");
+        let v = vm.get(second.as_obj().unwrap(), k)?;
+        transfer(vm, v, false)?
+    } else {
+        transfer(vm, third, false)?
+    };
+    let load = pack(vm, a.at(vm, first), list)?;
+    Ok((load, shown(&mine).to_owned(), only))
 }
 
 /// Gives a message to the window.
@@ -416,7 +427,11 @@ pub(crate) fn deliver(vm: &mut Vm, l: Letter) -> R<()> {
         return Ok(());
     }
     let window = vm.global().into();
-    let source = l.source.map_or(window, |f| window_of(vm, &f));
+    let source = match (l.far, l.source) {
+        (Some(id), _) => windows::seen(vm, id)?,
+        (None, Some(f)) => window_of(vm, &f),
+        _ => window,
+    };
     arrive(vm, window, l.load, &l.origin, source)
 }
 
@@ -452,6 +467,10 @@ pub(crate) enum Mail {
     Channel(u32, Load, Arc<str>),
     /// An answer from the network.
     Reply(u64, Reply),
+    /// A message to the window from the tab `from`.
+    Window { load: Load, origin: String, from: u64, only: Option<String> },
+    /// Another page of the origin changed `localStorage`.
+    Stored(Stored),
     /// Something happened with the lock with this number.
     Lock(u32, News, Box<str>),
     /// The answer to the request with this number began, or more of its content came.
@@ -462,6 +481,9 @@ pub(crate) enum Mail {
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// So much mail from other tabs one that doesn't read it keeps.
+const FULL: usize = 10_000;
 
 /// Where threads leave mail for one page or one worker.
 pub(crate) struct Inbox {
@@ -477,6 +499,10 @@ impl Inbox {
     }
     pub fn put(&self, m: Mail) {
         let mut l = lock(&self.list);
+        // A tab that sleeps takes nothing out, and what other tabs tell it must not pile up without end.
+        if l.len() >= FULL && matches!(m, Mail::Stored(_) | Mail::Channel(..) | Mail::Window { .. }) {
+            return;
+        }
         l.push(m);
         // The first one wakes the receiver, and it takes all.
         if l.len() == 1 {
@@ -690,6 +716,8 @@ pub(crate) fn sort(w: &World, mail: Vec<Mail>) -> Vec<(u64, Reply)> {
             Mail::Port(n) if agent.ports.borrow().get(&n).is_some_and(|p| !p.waits.get()) => w.timers.borrow_mut().parcel(n),
             Mail::Port(_) => {}
             Mail::Channel(n, load, origin) => w.timers.borrow_mut().cast(n, load, origin),
+            Mail::Stored(s) => w.timers.borrow_mut().stored(s),
+            Mail::Window { load, origin, from, only } => w.timers.borrow_mut().mail(Letter { load, origin, source: None, far: Some(from), only }),
             Mail::Reply(id, r) => replies.push((id, r)),
             Mail::Lock(id, news, note) => w.timers.borrow_mut().lock(id, news, note),
             Mail::Flow(id) => w.timers.borrow_mut().flow(id),
@@ -791,14 +819,13 @@ pub(crate) struct Hub {
     pub alive: AtomicUsize,
     /// The memory of all of them.
     pub pool: Arc<Pool>,
-    channels: Mutex<Vec<Channel>>,
     /// What is under `blob:` addresses, once there is a worker that may ask for it.
     pub blobs: Mutex<HashMap<String, SharedBlob>>,
 }
 
 impl Default for Hub {
     fn default() -> Hub {
-        Hub { alive: AtomicUsize::new(0), pool: Pool::new(worker::MEMORY), channels: Mutex::default(), blobs: Mutex::default() }
+        Hub { alive: AtomicUsize::new(0), pool: Pool::new(worker::MEMORY), blobs: Mutex::default() }
     }
 }
 
@@ -811,8 +838,10 @@ pub(crate) struct SharedBlob {
 
 /// An open `BroadcastChannel`.
 #[derive(Clone)]
-struct Channel {
+pub(crate) struct Channel {
     origin: Arc<str>,
+    /// A foreign site in a frame has channels of its own on every site that shows it, like its storage.
+    place: Arc<str>,
     name: Arc<str>,
     home: Home,
 }
@@ -821,21 +850,20 @@ struct Channel {
 pub(crate) fn channel(vm: &mut Vm, a: Args) -> R {
     let (me, name) = (a.at(vm, 0).as_obj().unwrap(), a.at(vm, 1));
     let w = world(vm);
-    let agent = w.agent.upgrade().expect("the engine runs");
     let k = vm.private_key("port");
     if !name.is_undefined() {
         let (name, id) = (vm.to_text(name)?, next());
         vm.set_hidden(me, k, Value::int(id as i32));
         w.channels.borrow_mut().push((id, me));
-        let origin = w.host.borrow().origin();
-        lock(&agent.hub.channels).push(Channel { origin: (&*origin).into(), name: name.into(), home: Home { port: id, inbox: w.inbox() } });
+        let (origin, place) = (w.host.borrow().origin(), w.host.borrow().place());
+        lock(&shelf::mine().channels).push(Channel { origin: (&*origin).into(), place: place.as_deref().unwrap_or(&origin).into(), name: name.into(), home: Home { port: id, inbox: w.inbox() } });
         return Ok(true.into());
     }
     let Some(id) = number(vm, me) else { return Ok(false.into()) };
     let mut list = w.channels.borrow_mut();
     let n = list.len();
     list.retain(|c| c.0 != id);
-    lock(&agent.hub.channels).retain(|c| c.home.port != id);
+    lock(&shelf::mine().channels).retain(|c| c.home.port != id);
     Ok((list.len() < n).into())
 }
 
@@ -845,13 +873,13 @@ pub(crate) fn broadcast(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let agent = w.agent.upgrade().expect("the engine runs");
     let id = number(vm, me).unwrap_or_default();
-    let all = lock(&agent.hub.channels).clone();
+    let all = lock(&shelf::mine().channels).clone();
     let Some(from) = all.iter().find(|c| c.home.port == id) else { return Ok(false.into()) };
     // Without receivers the data still has to be such that it can be copied.
     pack(vm, a.at(vm, 1), vec![])?;
     // A worker that has closed itself only finishes its code.
     let closing = w.worker.get().is_some_and(|i| i.closing.get());
-    for c in all.iter().filter(|c| !closing && c.home.port != id && c.name == from.name && c.origin == from.origin) {
+    for c in all.iter().filter(|c| !closing && c.home.port != id && c.name == from.name && c.origin == from.origin && c.place == from.place) {
         let load = pack(vm, a.at(vm, 1), vec![])?;
         let near = agent.each().find(|w| w.channels.borrow().iter().any(|x| x.0 == c.home.port));
         match near {
@@ -878,7 +906,7 @@ pub(crate) fn leave(agent: &Agent, w: &Rc<World>) {
     drop(gone);
     let ids: Vec<u32> = w.channels.take().into_iter().map(|c| c.0).collect();
     if !ids.is_empty() {
-        lock(&agent.hub.channels).retain(|c| !ids.contains(&c.home.port));
+        lock(&shelf::mine().channels).retain(|c| !ids.contains(&c.home.port));
     }
 }
 

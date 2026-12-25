@@ -9,7 +9,7 @@ use crate::{
     touchpad::Touchpad,
     ui::{self, Look, Strip},
 };
-use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request, State};
+use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Order, Page, Patch, Rect, Request, State};
 use rf_net::{Response, Url};
 use rf_text::{Fonts, Spec};
 use std::{
@@ -110,6 +110,11 @@ impl Tab {
     /// Nothing is open here and nothing is on its way.
     fn blank(&self) -> bool {
         self.page.is_none() && self.pending.is_none() && self.later.is_none()
+    }
+
+    /// When a tab in the background goes to sleep. One that waits for a window it opened doesn't.
+    fn sleeps_at(&self) -> Option<Instant> {
+        self.hidden.filter(|_| !self.loading() && !rf_engine::is_opener(self.id)).map(|h| h + SLEEP)
     }
 
     fn loading(&self) -> bool {
@@ -614,9 +619,15 @@ impl Browser {
     // --- Tabs ---
 
     pub fn new_tab(&mut self, request: Option<Request>, show: bool) {
-        (self.turn, self.held) = (self.turn + 1, None);
+        self.turn += 1;
+        self.add_tab(self.turn, request, show);
+    }
+
+    /// Opens a tab with a number that nobody has yet.
+    fn add_tab(&mut self, id: u64, request: Option<Request>, show: bool) {
+        self.held = None;
         let opener = self.tabs.get(self.at).filter(|_| request.is_some()).map(|t| t.id);
-        let tab = Tab { id: self.turn, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None };
+        let tab = Tab { id, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None };
         // A tab from a link goes after the one it came from, and after those that came from there before.
         let at = match opener {
             Some(id) => self.at + 1 + self.tabs[self.at + 1..].iter().take_while(|t| t.opener == Some(id)).count(),
@@ -723,7 +734,7 @@ impl Browser {
     fn sleep(&mut self, now: Instant) {
         let mut freed = false;
         for t in &mut self.tabs {
-            if t.hidden.is_some_and(|h| now >= h + SLEEP) && !t.loading() {
+            if t.sleeps_at().is_some_and(|at| now >= at) {
                 (t.hidden, freed) = (None, true);
                 t.page.iter_mut().for_each(Page::sleep);
             }
@@ -1085,9 +1096,13 @@ impl Browser {
 
     fn run_all(&mut self, now: Instant) {
         for i in 0..self.tabs.len() {
+            // A page may close windows, so there may be fewer of them by now.
+            if i >= self.tabs.len() {
+                return;
+            }
             self.working = Some(i);
             let view = self.view(i);
-            let Some(t) = self.tabs.get_mut(i) else { return };
+            let t = &mut self.tabs[i];
             let front = i == self.at;
             if !front && (t.hidden.is_none() || !t.loading() && t.due.is_none_or(|d| d > now)) {
                 continue;
@@ -1134,7 +1149,7 @@ impl Browser {
             }
             let quiet = self.aside;
             for act in p.acts() {
-                self.act(i, Some(act), quiet);
+                self.act_in(id, Some(act), quiet);
             }
         }
         self.aside = false;
@@ -1192,6 +1207,7 @@ impl Browser {
                     self.saved(Some(i), d);
                 }
             }
+            Some(Act::Window(id, order)) => self.order(id, order, background),
             Some(Act::Reload) => {
                 self.reload_in(i);
                 self.tabs[i].by_page = true;
@@ -1228,6 +1244,37 @@ impl Browser {
             Some(Act::Full(_)) => {}
             Some(Act::Note(s)) => self.note = Some(Note { text: s.to_owned(), field: true }),
             Some(Act::Done | Act::Pick(_)) | None => {}
+        }
+    }
+
+    /// Does what a page wants from a window that it, or the page that opened it, has opened.
+    fn order(&mut self, id: u64, order: Order<Request>, background: bool) {
+        let known = self.tabs.iter().position(|t| t.id == id);
+        match (order, known) {
+            (Order::Open(r) | Order::Go(r), _) if !(r.url.is_http() || r.url.to_string() == "about:blank") => rf_engine::forget_tab(if known.is_none() { id } else { 0 }),
+            (Order::Open(r), None) => self.add_tab(id, Some(r), !background),
+            (Order::Go(r), Some(i)) => {
+                let t = &mut self.tabs[i];
+                // The empty page a window began with is not worth going back to.
+                if t.history.len() == 1 && t.history[0].request.url.scheme == "about" {
+                    t.history[0].request = r;
+                    self.load(i);
+                    self.tabs[i].by_page = true;
+                } else {
+                    self.open_in(i, r, true);
+                }
+            }
+            (Order::Reload, Some(i)) => self.reload_in(i),
+            (Order::Focus, Some(i)) if i != self.at => self.switch(i),
+            // A script can close its window, but not the whole browser.
+            (Order::Close, Some(i)) if self.tabs.len() > 1 => {
+                let opener = self.tabs[i].opener.filter(|_| i == self.at);
+                self.close(i);
+                if let Some(to) = opener.and_then(|o| self.tabs.iter().position(|t| t.id == o)).filter(|_| self.tabs.iter().all(|t| t.id != id)) {
+                    self.switch(to);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2411,7 +2458,7 @@ impl Browser {
 
     /// When to wake the browser if nothing else happens.
     pub fn wake_at(&self) -> Option<Instant> {
-        let sleep = self.tabs.iter().filter(|t| !t.loading()).filter_map(|t| t.hidden).min().map(|h| h + SLEEP);
+        let sleep = self.tabs.iter().filter_map(Tab::sleeps_at).min();
         let refresh = self.tabs.iter().filter_map(|t| t.refresh.as_ref()).map(|r| r.0).min();
         let scripts = self.tabs.iter().enumerate().filter(|(i, t)| *i == self.at || t.hidden.is_some()).filter_map(|(_, t)| t.due).min();
         let now = Instant::now();
