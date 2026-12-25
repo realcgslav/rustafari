@@ -455,6 +455,25 @@ mod tests {
         }
     }
 
+    /// It is as tall as the text, and not as the line, which Bootstrap makes as tall as the field.
+    #[test]
+    fn the_caret_is_as_tall_as_the_text() {
+        let loader = Loader::new(|| {});
+        let html = "<!doctype html><style>body { margin: 0 } * { font: 20px/100px sans-serif; border: 0; padding: 0 } input { display: block }</style><input id=a><input id=b value=x><input placeholder=y id=c><style>#c::-webkit-input-placeholder { color: rgb(1, 2, 3) }</style><script></script>";
+        let mut p = scripted(html, &loader);
+        let fonts = Fonts::system();
+        while p.scripts_loading() {
+            p.work(SIZE, &fonts);
+        }
+        for (id, middle) in [("a", 50.0), ("b", 150.0)] {
+            p.eval(&format!("{id}.focus()")).unwrap();
+            p.update(SIZE, &fonts, None);
+            let r = p.caret(&fonts).unwrap().1;
+            assert!((20.0..32.0).contains(&r.h()) && ((r.y0 + r.y1) / 2.0 - middle).abs() < 4.0, "{id}: {r:?}");
+        }
+        assert_eq!(p.eval("getComputedStyle(c, '::placeholder').color").as_deref(), Ok("rgb(1, 2, 3)"));
+    }
+
     /// Frameworks put a sticky header in an inline element of their own, `<app-header><div>`. That is no containing block,
     /// so the header stays as long as the block around it, and the width of an inline element is no length.
     #[test]
