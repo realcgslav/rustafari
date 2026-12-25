@@ -281,6 +281,43 @@ mod tests {
         }
     }
 
+    /// Groups with filters and canvases are painted from what the last frame had ready. The picture has to be the same as a new one.
+    #[test]
+    fn filters_and_canvases_from_patches() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        for filter in ["none", "blur(1px)", "blur(4px)", "blur(2px) grayscale(.5)", "drop-shadow(3px 5px 2px red)"] {
+            let mut p = scripted(
+                &format!("<!doctype html><style>body {{ margin: 0; height: 1500px }} .f {{ filter: {filter} }} canvas {{ position: fixed; left: 0; top: 0 }} #w {{ width: 250px; height: 200px; left: 200px; top: 100px }}
+                    #d {{ position: fixed; left: 90px; top: 80px; width: 260px; height: 200px; overflow: auto; background: #fff8; backdrop-filter: blur(3px) }} #b {{ width: 60px; height: 40px; background: #0a0; margin: 30px }}</style>
+                    <canvas id=c class=f width=500 height=400></canvas><canvas id=w width=100 height=80></canvas><div class=f><p>Some text in the group <b id=t>one</b><p>and more</div><div id=b class=f></div>
+                    <div id=d><p>a dialog<p>with <a href=x>rows</a><p>to scroll<p>one<p>two<p>three<p>four<p>five</div><p>below<script>
+                    let g = c.getContext('2d'), h = w.getContext('2d'), n = 0;
+                    function step() {{ n++; g.clearRect(0, 0, 500, 400); g.fillStyle = 'red'; for (let i = 0; i < 12; i++) g.fillRect(i * 41 + n % 7, (i * 67 + n * 5) % 400, 5, 5);
+                        if (n % 5 == 0) h.clearRect(0, 0, 100, 80); h.fillStyle = '#00f8'; h.fillRect(n * 9 % 90, n * 7 % 70, 9, 6); if (n % 6 == 0) h.putImageData(new ImageData(4, 4), n, 20); if (n % 11 == 0) g.clearRect(0, 0, 500, 400) }}</script>"),
+                &loader,
+            );
+            p.run(SIZE, &fonts, &loader);
+            let (mut frame, mut glyphs, mut parts) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default(), 0);
+            for i in 0..60 {
+                if i % 4 != 3 {
+                    p.eval("step()").unwrap();
+                }
+                match i {
+                    20 | 40 => _ = p.eval("t.textContent += ' and'").unwrap(),
+                    25..30 => _ = p.eval("d.scrollTop += 9").unwrap(),
+                    30..36 | 50..55 => _ = p.scroll_to((0.0, (i - 29) as f32 * 11.0)),
+                    45 => frame.rest(),
+                    _ => {}
+                }
+                p.update(SIZE, &fonts, None);
+                p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+                parts += frame.fresh.is_some() as usize;
+                assert_eq!(differing(&frame, &whole(&mut p, &fonts, false)), 0, "{filter}, frame {i}");
+            }
+            assert!(parts > 25, "{filter}: {parts}");
+        }
+    }
+
     #[test]
     fn zrzut_strony_z_ruchem_bez_konca() {
         let (mut p, fonts, loader) = (page("<style>@keyframes a { to { opacity: 0 } } div { animation: a 1s infinite }</style><div>a</div>"), Fonts::system(), Loader::new(|| {}));

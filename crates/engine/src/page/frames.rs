@@ -241,7 +241,7 @@ impl Nest {
         let caret = if p.focused && p.blink { p.caret(fonts) } else { None };
         let origin = p.origin();
         let inner = |key: u64, f: &mut dyn FnMut(Inner)| self.paint(key, whole, scale, &origin, f);
-        f(Inner { foreign: *origin != *owner, list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, whole: whole && p.waiting == 0, bars: p.bars(), moving: false, inner: Some(&inner) } });
+        f(Inner { foreign: *origin != *owner, list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, whole: whole && p.waiting == 0, bars: p.bars(), inner: Some(&inner) } });
     }
 }
 

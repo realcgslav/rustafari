@@ -1487,6 +1487,20 @@ fn fingers_go_back_and_zoom() {
     assert!((1.05..1.2).contains(&zoom), "{zoom}");
 }
 
+/// The screen asks for the frames of a page that moves. An alarm set for "now" would spin between them, a whole core for one small box.
+/// What only makes the next frame faster is kept for two seconds.
+#[test]
+fn moving_and_blurred_pages_let_the_processor_sleep() {
+    let (mut d, _, _) = open("/dalej");
+    run(&mut d, "open data:text/html,<style>@keyframes a { to { translate: 90px } } div { width: 9px; height: 9px; background: red; animation: a 1s infinite }</style><div>\nwatch 0.2");
+    assert!(d.browser.needs_draw());
+    assert!(d.browser.wake_at().is_none_or(|t| t > Instant::now() + Duration::from_millis(1)));
+    run(&mut d, "open data:text/html,<style>div { filter: blur(5px); background: red; height: 600px }</style><div>\nwait\nwatch 0.2");
+    assert!(d.browser.keeps_pixels());
+    run(&mut d, "watch 3");
+    assert!(!d.browser.keeps_pixels());
+}
+
 #[test]
 fn zooming_holds_what_is_under_the_fingers() {
     let (mut d, _, _) = open("/dalej");

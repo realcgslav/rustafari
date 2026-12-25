@@ -10,7 +10,10 @@ use rf_css::{
     color::Paint,
     style::{Blend, Filter, List, Shadow},
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 /// Piksel ARGB z kolorem przemnożonym przez alfę. Zwykły ma 8 bitów na składową. W filtrach SVG ma ich 16,
 /// bo w kolorach proporcjonalnych do światła ośmiu nie starcza na ciemne odcienie.
@@ -121,6 +124,39 @@ pub fn reach(filters: &[Effect], m: &Matrix) -> f32 {
     filters.iter().map(one).sum::<f32>().ceil()
 }
 
+/// The same for filters that are ready, in pixels of the screen. `None` for those which may read or light any place.
+pub fn spread(filters: &[Ready]) -> Option<f32> {
+    let one = |f: &Ready| match f {
+        Ready::Plain(Filter::Blur(s), k) => Some(s * 3.0 * k.0.max(k.1)),
+        Ready::Plain(Filter::Shadow(s), k) => Some((s.blur * 3.0 + s.x.abs().max(s.y.abs())) * k.0.max(k.1) + 1.0),
+        Ready::Plain(..) => Some(0.0),
+        Ready::Graph(..) => None,
+    };
+    filters.iter().map(one).sum::<Option<f32>>().map(f32::ceil)
+}
+
+/// Makes a picture for each of the places, on as many threads as pay off.
+pub fn share(places: Vec<Rect>, make: impl Fn(&Rect) -> Flat + Sync) -> Vec<Flat> {
+    let area: f32 = places.iter().map(|r| r.w() * r.h()).sum();
+    let threads = if area < 40_000.0 || places.len() < 2 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
+    let (next, done) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(r) = places.get(i) else { break };
+            let made = make(r);
+            done.lock().unwrap().push((i, made));
+        }
+    };
+    std::thread::scope(|s| {
+        (1..threads).for_each(|_| drop(s.spawn(work)));
+        work();
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 /// Gdzie na ekranie filtry mogą zostawić coś widocznego, gdy treść leży w `content`.
 pub fn extent(filters: &[Effect], m: &Matrix, content: Option<Rect>) -> Option<Rect> {
     filters.iter().fold(content, |r, f| match f {
@@ -152,54 +188,70 @@ pub fn rows<P: Pixel>(data: &mut [P], w: usize, f: impl Fn(usize, &mut [P]) + Sy
     });
 }
 
-/// Rozmywa wiersz. Małe rozmycie liczy jądro Gaussa, a duże trzy średnie ruchome, których czas nie zależy od promienia.
+/// Blurs a row. A small blur uses the kernel of Gauss, a big one three moving averages, whose time doesn't depend on the radius.
 fn blur_row<P: Pixel>(row: &mut [P], sigma: f32, edge: Edge) {
-    let n = row.len() as i32;
-    let at = |src: &[P], i: i32| -> [u32; 4] {
-        if (0..n).contains(&i) {
-            return src[i as usize].split();
-        }
-        match edge {
-            Edge::Clear => [0; 4],
-            Edge::Mirror => {
-                let k = i.rem_euclid(2 * n);
-                src[k.min(2 * n - 1 - k) as usize].split()
-            }
+    // A wider window would overflow the sums.
+    let sigma = sigma.min(16000.0);
+    let small = sigma < 2.0;
+    let d = (sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize;
+    // Przy parzystej szerokości okna dwa przejścia są przesunięte w przeciwne strony, a trzecie jest szersze o jeden.
+    let windows = if d % 2 == 1 { [(d / 2, d / 2); 3] } else { [(d / 2, (d / 2).saturating_sub(1)), ((d / 2).saturating_sub(1), d / 2), (d / 2, d / 2)] };
+    let r = (sigma * 3.0).ceil() as usize;
+    let row = match edge {
+        Edge::Mirror => row,
+        // Nothing comes out of transparent pixels, so only the surroundings of the others matter.
+        Edge::Clear => {
+            let ink = |px: &P| *px != P::default();
+            let (Some(from), Some(to)) = (row.iter().position(ink), row.iter().rposition(ink)) else { return };
+            let far = if small { r } else { 3 * (d / 2) };
+            let to = (to + far + 1).min(row.len());
+            &mut row[from.saturating_sub(far)..to]
         }
     };
-    if sigma < 2.0 {
-        let r = (sigma * 3.0).ceil() as i32;
-        let weights: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let n = row.len();
+    // The row with what lies beyond its ends.
+    let mut wide: Vec<[u32; 4]> = Vec::new();
+    let fill = |wide: &mut Vec<[u32; 4]>, row: &[P], before: usize, after: usize| {
+        let beyond = |i: isize| match edge {
+            Edge::Clear => [0; 4],
+            Edge::Mirror => {
+                let k = i.rem_euclid(2 * n as isize) as usize;
+                row[k.min(2 * n - 1 - k)].split()
+            }
+        };
+        wide.clear();
+        wide.reserve(before + n + after);
+        wide.extend((-(before as isize)..0).map(beyond));
+        wide.extend(row.iter().map(|px| px.split()));
+        wide.extend((n as isize..(n + after) as isize).map(beyond));
+    };
+    if small {
+        let weights: Vec<f32> = (0..=2 * r).map(|i| i as f32 - r as f32).map(|i| (-(i * i) / (2.0 * sigma * sigma)).exp()).collect();
         let total: f32 = weights.iter().sum();
-        let src = row.to_vec();
-        for (i, px) in row.iter_mut().enumerate() {
+        fill(&mut wide, row, r, r);
+        for (px, near) in row.iter_mut().zip(wide.windows(2 * r + 1)) {
             let mut sum = [0.0f32; 4];
-            for (k, w) in weights.iter().enumerate() {
-                let c = at(&src, i as i32 + k as i32 - r);
+            for (c, w) in near.iter().zip(&weights) {
                 (0..4).for_each(|j| sum[j] += c[j] as f32 * w);
             }
             *px = P::join(sum.map(|v| (v / total + 0.5) as u32));
         }
         return;
     }
-    // A wider window would overflow the sums.
-    let sigma = sigma.min(16000.0);
-    let d = (sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as i32;
-    // Przy parzystej szerokości okna dwa przejścia są przesunięte w przeciwne strony, a trzecie jest szersze o jeden.
-    let windows = if d % 2 == 1 { [(d / 2, d / 2); 3] } else { [(d / 2, d / 2 - 1), (d / 2 - 1, d / 2), (d / 2, d / 2)] };
     for (before, after) in windows {
-        let src = row.to_vec();
-        let size = (before + after + 1) as u32;
+        fill(&mut wide, row, before, after + 1);
+        let size = before + after + 1;
+        // Multiplying is several times faster than dividing, and exact as long as the numbers aren't too long.
+        let (size, exact) = (size as u64, P::ONE as u64 * (size * size) as u64 * 2 < 1 << 40);
+        let k = (1 << 40) / size + 1;
+        let mean = |v: u32| {
+            let v = v as u64 + size / 2;
+            (if exact { (v * k) >> 40 } else { v / size }) as u32
+        };
         let mut sum = [0u32; 4];
-        // Nothing lies outside a cleared image, so a huge window costs no more than the row.
-        let (from, to) = if edge == Edge::Clear { (0, after.min(n - 1)) } else { (-before, after) };
-        for i in from..=to {
-            let c = at(&src, i);
-            (0..4).for_each(|j| sum[j] += c[j]);
-        }
-        for (i, px) in row.iter_mut().enumerate() {
-            *px = P::join(sum.map(|v| (v + size / 2) / size));
-            let (new, old) = (at(&src, i as i32 + after + 1), at(&src, i as i32 - before));
+        wide[..size as usize].iter().for_each(|c| (0..4).for_each(|j| sum[j] += c[j]));
+        for ((px, new), old) in row.iter_mut().zip(&wide[size as usize..]).zip(&wide) {
+            *px = P::join(sum.map(mean));
             (0..4).for_each(|j| sum[j] = sum[j] + new[j] - old[j]);
         }
     }
@@ -212,16 +264,22 @@ impl<P: Pixel> Flat<P> {
         Flat { x, y, w, h, data: vec![P::default(); w * h] }
     }
 
-    /// Przepisuje wspólny obszar z `from`.
-    pub fn copy(&mut self, from: &Flat<P>) {
-        let r = self.rect().and(&from.rect());
+    /// Copies the common area from `from` moved by `by`.
+    pub fn copy(&mut self, from: &Flat<P>, by: (i32, i32)) {
+        self.patch(from, by, &Rect::ALL);
+    }
+
+    /// Copies what lies in `place` from `from` moved by `by`.
+    pub fn patch(&mut self, from: &Flat<P>, by: (i32, i32), place: &Rect) {
+        let (x, y) = (from.x + by.0, from.y + by.1);
+        let r = self.rect().and(&Rect::new(x as f32, y as f32, from.w as f32, from.h as f32)).and(place);
         if r.is_empty() {
             return;
         }
         let n = r.w() as usize;
-        for y in r.y0 as i32..r.y1 as i32 {
-            let at = |f: &Flat<P>| (y - f.y) as usize * f.w + (r.x0 as i32 - f.x) as usize;
-            let (to, src) = (at(self), at(from));
+        for row in r.y0 as i32..r.y1 as i32 {
+            let at = |fx: i32, fy: i32, w: usize| (row - fy) as usize * w + (r.x0 as i32 - fx) as usize;
+            let (to, src) = (at(self.x, self.y, self.w), at(x, y, from.w));
             self.data[to..to + n].copy_from_slice(&from.data[src..src + n]);
         }
     }
@@ -455,6 +513,43 @@ fn with_saturation(c: [f32; 3], s: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The quick way of blurring a row gives what the definition of three averages says.
+    #[test]
+    fn a_row_is_blurred_exactly() {
+        let mut seed = 7u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 8
+        };
+        for round in 0..400 {
+            let (n, sigma) = (1 + next() as usize % 90, 2.0 + (next() % 200) as f32 / 10.0);
+            let few = next() % 12;
+            let row: Vec<u32> = (0..n).map(|_| if next() % 12 < few { crate::raster::scale_px(0xFF00_0000 | next(), next() % 256) } else { 0 }).collect();
+            let d = (sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as i32;
+            let windows = if d % 2 == 1 { [(d / 2, d / 2); 3] } else { [(d / 2, d / 2 - 1), (d / 2 - 1, d / 2), (d / 2, d / 2)] };
+            for edge in [Edge::Clear, Edge::Mirror] {
+                let mut want = row.clone();
+                for (before, after) in windows {
+                    let src = want.clone();
+                    let at = |i: i32| match edge {
+                        _ if (0..n as i32).contains(&i) => src[i as usize].split(),
+                        Edge::Clear => [0; 4],
+                        Edge::Mirror => {
+                            let k = i.rem_euclid(2 * n as i32);
+                            src[k.min(2 * n as i32 - 1 - k) as usize].split()
+                        }
+                    };
+                    let size = (before + after + 1) as u32;
+                    let mean = |x: i32| std::array::from_fn(|j| ((x - before..=x + after).map(|i| at(i)[j]).sum::<u32>() + size / 2) / size);
+                    want = (0..n as i32).map(|x| u32::join(mean(x))).collect();
+                }
+                let mut quick = row.clone();
+                blur_row(&mut quick, sigma, edge);
+                assert!(quick == want, "round {round}: {n} pixels, {sigma}");
+            }
+        }
+    }
 
     #[test]
     fn rozmycie_zachowuje_sume_i_srodek() {

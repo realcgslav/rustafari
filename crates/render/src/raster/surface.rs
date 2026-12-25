@@ -6,6 +6,9 @@ use super::*;
 use crate::effect::Mix;
 use std::cell::RefCell;
 
+/// This many places are worth remembering apart. More count as the whole surface.
+const PLACES: usize = 1000;
+
 /// Tyle krawędzi może czekać na narysowanie, zanim zaczną ważyć więcej niż piksele.
 const QUEUE: usize = 100_000;
 
@@ -23,6 +26,23 @@ struct State {
     pixels: Option<Arc<Pixels>>,
     queue: Vec<Op>,
     weight: usize,
+    /// Where anything has been painted since the surface was last empty.
+    ink: Vec<Rect>,
+    /// What has to be erased before the queue is painted.
+    wipe: Vec<Rect>,
+    /// What has changed since the surface was last shown, and which version that was.
+    changed: Vec<Rect>,
+    shown: u64,
+}
+
+/// A version of the surface as a frame shows it. The pixels stay with the surface, so the next version needs no copy of them.
+pub(crate) struct Sheet {
+    pub pixels: Weak<Pixels>,
+    pub size: (u32, u32),
+    pub id: u64,
+    /// The version shown before and the places that differ from it.
+    pub from: u64,
+    pub changed: Vec<Rect>,
 }
 
 /// Obszar, poza którym nic nie powstaje.
@@ -188,14 +208,31 @@ impl Surface {
     /// Wykonuje zaległe polecenia.
     fn finish(&self, s: &mut State) {
         s.weight = 0;
-        let queue = std::mem::take(&mut s.queue);
+        let (queue, wipe) = (std::mem::take(&mut s.queue), std::mem::take(&mut s.wipe));
+        note(&mut s.changed, &wipe, &self.rect());
         if queue.is_empty() {
+            // An empty surface takes no memory.
+            if !wipe.is_empty() {
+                s.pixels = None;
+            }
             return;
         }
         let blank = || Arc::new(Pixels { w: self.w, h: self.h, data: vec![self.base(); self.w as usize * self.h as usize] });
         let mut p = s.pixels.take().unwrap_or_else(blank);
         let data = &mut Arc::make_mut(&mut p).data;
-        bands(&queue, &[], [((0, 0), self.w as usize, &mut data[..])]);
+        let w = self.w as usize;
+        for r in &wipe {
+            (r.y0 as usize..r.y1 as usize).for_each(|y| data[y * w + r.x0 as usize..y * w + r.x1 as usize].fill(self.base()));
+        }
+        let places: Vec<Rect> = queue.iter().map(|o| damage::pixels(&o.bounds.and(&o.clip)).and(&self.rect())).filter(|r| !r.is_empty()).collect();
+        if damage::total(&places) < 40_000.0 {
+            // Starting threads would take longer than painting.
+            Canvas::new(0, 0, w, data).run(&queue, &[]);
+        } else {
+            bands(&queue, &[], [((0, 0), w, &mut data[..])]);
+        }
+        note(&mut s.ink, &places, &self.rect());
+        note(&mut s.changed, &places, &self.rect());
         if self.opaque {
             data.iter_mut().filter(|px| **px >> 24 != 255).for_each(|px| {
                 let top = std::mem::replace(px, 0xFF00_0000);
@@ -219,18 +256,37 @@ impl Surface {
         s.pixels.clone()
     }
 
+    /// What a frame shows now. `None` when all the pixels are transparent.
+    pub(crate) fn sheet(&self) -> Option<Sheet> {
+        let pixels = Arc::downgrade(&self.pixels()?);
+        let s = &mut *self.state.borrow_mut();
+        let from = s.shown;
+        let changed = std::mem::take(&mut s.changed);
+        if !changed.is_empty() || from == 0 {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            s.shown = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Sheet { pixels, size: (self.w, self.h), id: s.shown, from, changed })
+    }
+
     pub fn bytes(&self) -> usize {
         self.state.borrow().pixels.as_ref().map_or(0, |p| p.data.capacity() * 4)
     }
 
     /// Porzuca wszystko, co narysowano.
     pub fn reset(&self) {
-        *self.state.borrow_mut() = State::default();
+        let s = &mut *self.state.borrow_mut();
+        let ink = std::mem::take(&mut s.ink);
+        note(&mut s.wipe, &ink, &self.rect());
+        s.queue.clear();
+        s.weight = 0;
     }
 
     /// Podmienia całą zawartość.
     pub fn replace(&self, p: Arc<Pixels>) {
-        *self.state.borrow_mut() = State { pixels: Some(p), ..State::default() };
+        let all = || vec![self.rect()];
+        let s = &mut *self.state.borrow_mut();
+        *s = State { pixels: Some(p), ink: all(), changed: all(), shown: s.shown, ..State::default() };
     }
 
     /// Czy ścieżka zakrywa całą powierzchnię.
@@ -335,6 +391,9 @@ impl Surface {
         let s = &mut *self.state.borrow_mut();
         self.finish(s);
         let blank = || Arc::new(Pixels { w: self.w, h: self.h, data: vec![self.base(); self.w as usize * self.h as usize] });
+        let place = Rect::new(x as f32 + part[0] as f32, y as f32 + part[1] as f32, (part[2] - part[0]) as f32, (part[3] - part[1]) as f32).and(&self.rect());
+        note(&mut s.ink, &[place], &self.rect());
+        note(&mut s.changed, &[place], &self.rect());
         let own = &mut Arc::make_mut(s.pixels.get_or_insert_with(blank)).data;
         for row in part[1]..part[3] {
             let Some(to) = y.checked_add(row).filter(|v| (0..self.h as i32).contains(v)) else { continue };
@@ -344,6 +403,14 @@ impl Surface {
                 own[to as usize * self.w as usize + at as usize] = if self.opaque { over_black(c) } else { packed(c) };
             }
         }
+    }
+}
+
+/// Adds places to a list, which becomes the whole surface when it grows too long.
+fn note(list: &mut Vec<Rect>, places: &[Rect], all: &Rect) {
+    list.extend(places.iter().filter(|r| !r.is_empty()));
+    if list.len() > PLACES {
+        *list = vec![*all];
     }
 }
 

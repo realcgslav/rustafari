@@ -1248,13 +1248,12 @@ impl Page {
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         // W trakcie wczytywania obrazy pojawiają się, gdy są gotowe. Potem klatka ma być zawsze pełna.
         let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
-        let moving = caret.is_some() || self.moves_in().is_some();
         let (scroll, scale, bars) = match (self.magnified(), self.loupe) {
             (Some((to, _)), Some((k, _))) => (to, scale * k, [None; 2]),
             _ => (self.scroll, scale, self.bars()),
         };
         let start = Instant::now();
-        let seen = self.draw(View { scroll, scale, marks: &self.marks, caret, whole, bars, moving, inner: None }, fonts, glyphs, frame);
+        let seen = self.draw(View { scroll, scale, marks: &self.marks, caret, whole, bars, inner: None }, fonts, glyphs, frame);
         trace(Some(start), || format!("paint {}x{}", frame.w, frame.h));
         self.note_drawn();
         self.films_painted();

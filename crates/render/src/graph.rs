@@ -258,7 +258,7 @@ impl Deep {
 
     fn window(&self, area: &Rect) -> Deep {
         let mut out = Deep::empty(area);
-        out.copy(self);
+        out.copy(self, (0, 0));
         out
     }
 }
