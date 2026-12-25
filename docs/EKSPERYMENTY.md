@@ -2206,7 +2206,39 @@ In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` 
 
 **What got worse:** a server that takes the connection and never answers holds up a page for up to 30 s, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
 
-## 108. Long stops: what stood in the reader's way for more than a tenth of a second
+## 108. A playing film: what a frame costs, and films nobody watches
+
+Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`, processor time of all processes in percent of one core, films without sound. "Dailymotion" is the page of one film after refusing its trackers; its content differs from visit to visit, so take those figures as rough.
+
+| | before | after |
+|---|---|---|
+| Full Dailymotion page, frames/s | 6-8 | 44-55 |
+| Dailymotion, browser's processor time per frame | ~136 ms | ~32 ms |
+| Own page with the same pulsing glow (blur 48 px) next to a 720p film | 166-186%, 21-27 frames/s | 91%, 60 frames/s |
+| 600 boxes of text and a small film, browser's processor time in 8 s | 1.30 s | 0.66 s |
+| Silent film 20000 px below the window, on top of the page's own 4% | 13% (decoder) | nothing measurable |
+| Silent film in a hidden tab | decoded on | 0.0% |
+| Silent film in a covered window | 41% | 0.6% |
+
+**The film was not the problem.** On Dailymotion the decoder takes 10% of a core. The rest went into decorations around the film, and each needed its own profile:
+
+- *A glow that pulses.* A gradient of 660 by 460 pixels under `blur(48px)` changes its size in every frame, and each time it was blurred anew. Now a group under a wide blur is made on a coarse grid of its own, so that the blur is 6 to 12 pixels there, and is then only read at the right place and size. Against the exact picture the difference is at most 3 levels of 255.
+- *The first version of this used the coarse grid only for groups that had just moved.* On our own page it worked. On Dailymotion the pulse is slow and scripts change the list, so the group kept falling back to the full blur. The condition was worth nothing: the grid is good enough for still pictures too, and the code got shorter.
+- *Without a faster way to read it, the grid gained almost nothing* (61 to 55 ms per frame): 88% of the time went into sampling pixel by pixel. Reading in whole rows brought it to 20 ms, and a loop without checks to 13 ms. Pictures of any other size than their own use the same loop now.
+- *`filter: opacity(1)`.* The player writes it on its film. It changes nothing, but every frame went through a layer of its own. Filters that leave the picture as it is are dropped, and the group still counts as a backdrop root.
+- *Rounded corners* sent the whole film through the slow way, pixel by pixel. Only the edge goes that way now, and rows between the corners are copied.
+
+**One film no longer prepares the whole page.** A list with a film, a canvas or an embedded page was turned into commands from its start in every frame. Now only the parts with them are. On the saved GitHub page, with 24 commands in the window, this saved nothing measurable (16.8 G instructions either way); on a page dense with text it halved the processor time of the browser.
+
+**Films nobody watches.** A silent film that is not painted for a second gets no pictures, and after another second its decoder ends. Only the clock goes on; with Media Source it stops where the data ends, and the decoder comes back to deal with that. When somebody looks, turns the sound on, or a script asks for `requestVideoFrameCallback`, the decoder starts at the current time. What went wrong on the way:
+
+- Messages for a decoder that had just been dismissed stayed in the queue, and two threads spun on them at 134% of a core. A test in a process of its own now counts the processor time of resting films.
+- Short clips that play in a loop never rested, because every new start began the countdown again. That is the most common kind of silent film.
+- A covered window still painted every film frame, because each new picture marked the window as changed. Nothing is painted there now, and uncovering always paints once: otherwise a resting film would have waited for a frame that nobody asked for.
+
+Still open: a page in a hidden tab doesn't know that it is hidden (`document.hidden` is always false), so a script that asks for every picture of a film keeps the decoder busy there. After uncovering, the old picture stays for about 0.4 s until the decoder has started.
+
+## 109. Long stops: what stood in the reader's way for more than a tenth of a second
 
 **The question.** Scrolling a news portal was smooth most of the time, and then stood still for a tenth of a second or more. What ran in those frames? A sampler took the stack of the main thread every 4 ms, with a mark at each frame, while the live pages were scrolled for 22 s with all their scripts, ads and frames.
 

@@ -46,9 +46,9 @@ pub struct Key {
 }
 
 impl Key {
-    /// `None` while pixels of pictures are on their way, or when the page has a canvas or a frame: those change by themselves.
+    /// `None` when the pixels of some picture are still missing, because it may come at any time.
     pub fn new(list: &List, v: &View) -> Option<Key> {
-        (v.decode > 0 && !list.fluid).then(|| Key { issue: list.issue, scroll: v.scroll, scale: v.scale, marks: v.marks.to_vec(), caret: v.caret })
+        (v.decode > 0).then(|| Key { issue: list.issue, scroll: v.scroll, scale: v.scale, marks: v.marks.to_vec(), caret: v.caret })
     }
 }
 
