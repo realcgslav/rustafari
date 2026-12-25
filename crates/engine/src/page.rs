@@ -55,8 +55,6 @@ struct Hold {
 const NEAR: f32 = 1250.0;
 /// How many frames of movement at the current speed are added to that: half a second.
 const AHEAD: f32 = 30.0;
-/// How many windows are added after a step longer than the window.
-const LEAP: f32 = 4.0;
 /// How many elements the first picture of a long page is made of. They fill a few windows of nearly any page.
 const START: usize = 4000;
 const SETTLE: Duration = Duration::from_secs(3);
@@ -965,8 +963,8 @@ impl Page {
         // The faster the page moves, the further ahead: an image has to arrive before it comes into view, not when it does.
         let from = std::mem::replace(&mut self.passed, self.scroll);
         let step = (self.scroll.0 - from.0).hypot(self.scroll.1 - from.1);
-        // A step longer than the window is a jump, or the page goes on after a script has stopped it. There may be another stop.
-        let near = NEAR + if step < self.size.1 { AHEAD * step } else { LEAP * self.size.1 };
+        // A step longer than the window is a jump, and nothing on the way will be seen.
+        let near = NEAR + if step < self.size.1 { AHEAD * step } else { 0.0 };
         if self.later.is_empty() {
             return;
         }
