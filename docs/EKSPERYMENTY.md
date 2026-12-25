@@ -2928,6 +2928,65 @@ In section 101 it was 45% against 20% at 720p, and 164% against 82% at 1080p60. 
 
 This doesn't say how it is in a window. There the others decode and compose with the graphics card, and all three also pay for showing the picture. Browsers in windows were not compared.
 
+## 124. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
+
+**The survey.** 24 pages (news, shops, maps, front pages of mail, video) were opened here and in Chromium, with the names a page
+touches counted there. Nothing was accepted, logged into or worked around; shops behind a wall against bots were left alone.
+What was broken, by what it touched:
+
+- Listeners that are objects (`handleEvent`, so every page made with Lit) were dead when the collector ran before a page had first
+  used that name: the key was held only by the browser and nothing marked it. Reddit showed it.
+- `border-radius: calc(infinity * 1px)`, which is `rounded-full` of Tailwind 4: the sum of two such radii overflowed and the pill
+  came out square (proton.me).
+- `sendBeacon` with JSON has to ask the server first (booking.com), and `PerformanceNavigation` was missing (reddit).
+
+Candidates that turned out not to matter on these pages: `progress` of `XMLHttpRequest` 0 pages, `SharedWorker` 0,
+`OffscreenCanvas` 1, `createImageBitmap` 1. WebGL is asked for by 6 of 24 and is the largest missing piece. AES-CBC is
+asked for by one page (amazon.pl) and still rejected.
+
+**The longest tasks of gazeta.pl, in instructions** (the load of the computer doesn't matter then): 6,038 M, 3,818 M, 587 M. The first is
+a loop of the consent dialog: 13,320 calls of `findIndex` over up to 665 vendors, 4.4 million rounds of a callback at about 1,240
+instructions each. Tuning would take an estimated 4 to 5% off the page, so it was left alone; only compiled code would shrink it.
+The second copies objects through descriptors. For 100,000 objects with 12 fields, in millions of instructions:
+
+| | before | after |
+|---|---|---|
+| `Object.assign({}, a)` | 756 | 300 |
+| `getOwnPropertyDescriptors` | 2,561 | 886 |
+| `defineProperties` with those | 4,500 | 2,650 |
+| `getOwnPropertyDescriptor` | 212 | 156 |
+| Babel's `_objectSpread2`, odd arguments | 5,430 | 5,430 |
+
+The tasks of the page itself were not counted again after this.
+
+**`SharedWorker`.** Pages of one site meet in one worker through a table shared by all tabs, by site, address and name. Every page
+holds the worker, so it outlives the one that started it and ends with the last. WPT `workers` and `webmessaging`: 730 of 994
+subtests before, 906 of 1,007 after. Not done: `extendedLifetime`, and different `credentials` as a reason to refuse.
+
+**`@property`.** The type used to matter only for lengths and for motion between two values. Now a registered variable checks every
+value, falls back to the inherited or the initial one, and is computed where it is written. One measured in the font of its element
+has no value while that font is being worked out. The syntax is read once per sheet; the result is shared by elements with the same
+rules unless it depends on the element. `calc()` with percentages alone also works as a percentage now. WPT
+`css-properties-values-api`: 443 of 1,029 before, 812 after. Left: adding animations of variables, `lh`, colours other than
+plain ones as text. A sheet with new `@property` names still restyles the whole page (58 ms on wp.pl when it was last measured).
+
+**What outlives a layout.** The survey also crashed the browser, on ceneo.pl. The table from nodes to boxes, which `rect` has used
+since section 122, was cleared at the end of an update, but focus is brought into view before that, so a page that had shrunk was
+read past its end. Everything kept by box number was gone through:
+
+| kept | why it can't be stale |
+|---|---|
+| the table of boxes | goes in `take_view`, the only place where a page gives its layout away |
+| `marks`, hits of the search | made again by `remark` after each layout, before anything is painted |
+| `lazy` | dropped unless the list of commands stays, and that stays only when no box was renumbered |
+| clips, sticky boxes, scrolling areas | inside the list, which is replaced or kept together with the tree |
+| the still picture shown during a layout | takes the old tree, the old list and the old marks together |
+| rows, letters, pieces of text, hits of the mouse | live for one call |
+
+Focus, selection, `reveal`, offsets, the drag of a scrollbar and frames go by node. A test now does random things to random pages:
+scripts ask for places, change, shrink, focus, select and scroll, and the reader clicks, types, searches and lets the tab sleep.
+Without the clearing it fails in 3 of the first 100 seeds, in two readers of the table other than the one that crashed. FUZZRESULT
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
