@@ -433,6 +433,8 @@ fn neighbours_of_a_split_inline_element_share_its_lines() {
         let html = format!("<div id=a><i id=x>AA</i><span style='{style}'>bb<div id=b>x</div>cc</span><i id=y>DD</i><span style='{style}'>ee<div id=c>x</div></span></div>");
         check(&html, &[("a", [0., 0., 800., 80.]), ("b", [0., 20., 800., 20.]), ("c", [0., 60., 800., 20.])]);
     }
+    // What is placed against such an element is placed against the whole of it.
+    check("<div>AA<span style='position:relative'>bb<div>x</div>cc<b id=p style='position:absolute;left:0;top:0;width:100%;height:100%'></b></span></div>", &[("p", [0., 20., 800., 20.])]);
     // They widen a box that hugs its content together, too.
     let width = |html: &str| page(&format!("<div style='float:left'>{html}</div>")).1.boxes.iter().find(|b| b.style.float != rf_css::style::Float::None).unwrap().w;
     assert_eq!(width("<i>AA</i><span>bb<div>x</div></span>"), width("<i>AA</i><span>bb</span>"));
