@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod early;
 mod images;
 mod links;
 mod mend;
@@ -18,7 +19,8 @@ pub mod serve;
 mod text;
 mod wire;
 
-pub use reader::{MOST, News, PROGRAM, Reader, Trouble};
+pub use early::join;
+pub use reader::{Fetch, MOST, News, PROGRAM, Reader, Rest, Trouble};
 pub use wire::{Book, Line, Link, Place, Sheet, Target, View, Word};
 
 /// The argument that turns the program into a reader of PDF files.

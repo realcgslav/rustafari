@@ -1,10 +1,11 @@
 //! The reader's side: a closed process that answers one question after another about one file.
 
 use crate::{
+    early::Early,
     links,
     paint::{self, Memory, Painter},
     text::Scribe,
-    wire::{Answer, Ask, Book, Look, Sheet, View},
+    wire::{Answer, Ask, Book, Look, PAGES, Sheet, View},
 };
 use hayro_interpret::{
     Context, InterpreterCache, InterpreterSettings, TransformExt,
@@ -45,11 +46,31 @@ fn run() -> io::Result<()> {
         return Ok(());
     }
     let line = Arc::new(Mutex::new(line));
-    let Ask::Open(data) = hear(&line)? else { return Err(io::ErrorKind::InvalidData.into()) };
+    let data = match hear(&line)? {
+        Ask::Open(data) => data,
+        Ask::Begin(len) => return begin(len as usize, &line),
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
     match Pdf::new(data) {
-        Ok(pdf) => answer(&pdf, &line),
+        Ok(pdf) => answer(&pdf, pdf.pages().iter().map(|p| p.render_dimensions()).collect(), &line),
         Err(LoadPdfError::Decryption(_)) => say(&line, Answer::Opened(Some(None))),
         Err(LoadPdfError::Invalid) => say(&line, Answer::Opened(None)),
+    }
+}
+
+/// A file that comes in parts, until its first page can be painted. For the others the browser opens the whole file anew.
+fn begin(len: usize, line: &Arc<Mutex<UnixStream>>) -> io::Result<()> {
+    let mut early = Early::new(len);
+    loop {
+        match hear(line)? {
+            Ask::Put(at, d) => early.put(at as usize, &d),
+            Ask::Try => match early.open() {
+                // The other sizes are a guess, and mostly a good one.
+                Ok((pdf, count)) => return answer(&pdf, vec![pdf.pages()[0].render_dimensions(); count.clamp(1, PAGES)], line),
+                Err(m) => say(line, Answer::Missing(m.iter().map(|r| (r.start as u32, r.end as u32)).collect()))?,
+            },
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 }
 
@@ -95,10 +116,10 @@ fn family(f: &FallbackFontQuery) -> String {
     out
 }
 
-fn answer(pdf: &Pdf, line: &Arc<Mutex<UnixStream>>) -> io::Result<()> {
+fn answer(pdf: &Pdf, sizes: Vec<(f32, f32)>, line: &Arc<Mutex<UnixStream>>) -> io::Result<()> {
     let pages = pdf.pages();
     let title = pdf.metadata().title.as_deref().map(links::words).unwrap_or_default();
-    say(line, Answer::Opened(Some(Some(Book { title, pages: pages.iter().map(|p| p.render_dimensions()).collect() }))))?;
+    say(line, Answer::Opened(Some(Some(Book { title, pages: sizes }))))?;
     let (cache, memory, mut places) = (InterpreterCache::new(), Memory::default(), None);
     let fonts = line.clone();
     let settings = InterpreterSettings { font_resolver: Arc::new(move |q| font(&fonts, q)), ..InterpreterSettings::default() };

@@ -103,6 +103,12 @@ struct Leaf {
     hits: usize,
 }
 
+impl Leaf {
+    fn new(node: NodeId, canvas: Option<NodeId>, size: (f32, f32)) -> Leaf {
+        Leaf { node, size, top: 0.0, canvas: [canvas, None], shown: [None, None], failed: None, asked: false, laid: false, text: None, hits: 0 }
+    }
+}
+
 /// What is looked for in the file. The text of a thousand pages takes a hundred times less room as plain text than as a laid out
 /// page, so the search goes through the former, and only pages near the window have the latter.
 #[derive(Default)]
@@ -129,6 +135,10 @@ pub struct Paper {
     at: usize,
     count: Option<NodeId>,
     search: Search,
+    /// Only the first page can be shown so far.
+    partial: bool,
+    /// The rest never came.
+    lost: bool,
     /// The whole file is selected, and this is the selection as far as the text is laid out.
     whole: Option<Option<(Pos, Pos)>>,
 }
@@ -142,6 +152,7 @@ impl Paper {
     /// Asks for the text of pages that don't have it, from the page `from` on.
     fn read(&mut self, from: usize, wanted: impl Fn(&Leaf) -> bool) {
         let n = self.leaves.len();
+        let wanted = |l: &Leaf| wanted(l) && (!self.partial || l.node == self.leaves[0].node);
         let missing: Vec<u32> = (from..n).chain(0..from).filter(|&i| !self.leaves[i].asked && wanted(&self.leaves[i])).map(|i| i as u32).collect();
         missing.iter().for_each(|&i| self.leaves[i as usize].asked = true);
         self.reader.read(missing);
@@ -174,22 +185,24 @@ impl Page {
         let (reader, book) = *o;
         let doc = &self.doc;
         let nodes = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "section"));
-        let leaves = nodes.zip(&book.pages).map(|(node, &size)| Leaf { node, size, top: 0.0, canvas: [doc.first_child(node), None], shown: [None, None], failed: None, asked: false, laid: false, text: None, hits: 0 }).collect();
+        let leaves = nodes.zip(&book.pages).map(|(node, &size)| Leaf::new(node, doc.first_child(node), size)).collect();
         let count = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "span")).last();
         reader.start(loader.teller(self.id, || Done::Paper));
-        self.paper = Some(Box::new(Paper { reader, leaves, scale: 0.0, made: (0.0, 0.0), wide: 0.0, first: None, asked: vec![], at: 0, count, search: Search::default(), whole: None }));
+        let partial = reader.data().is_none();
+        self.paper = Some(Box::new(Paper { partial, lost: false, reader, leaves, scale: 0.0, made: (0.0, 0.0), wide: 0.0, first: None, asked: vec![], at: 0, count, search: Search::default(), whole: None }));
     }
 
     /// The file behind a link that saves it. It is here already, and the server may not give it twice.
     pub(crate) fn paper_file(&self) -> Option<(String, Vec<u8>)> {
-        Some(("application/pdf".into(), self.paper.as_ref()?.reader.data().to_vec()))
+        Some(("application/pdf".into(), self.paper.as_ref()?.reader.data()?.to_vec()))
     }
 
     /// Does the same as the link in the corner.
     pub fn save_paper(&self) -> Option<Act> {
-        let file = self.paper_file()?;
+        let file = self.paper_file();
+        self.paper.as_ref()?;
         let link = self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.attr(n, "download").is_some())?;
-        self.save(link, &self.link(link)?, Some(file))
+        self.save(link, &self.link(link)?, file)
     }
 
     pub(super) fn paper_picture(&self, n: NodeId) -> Option<Picture> {
@@ -202,7 +215,9 @@ impl Page {
     pub(super) fn paper_awaited(&self) -> bool {
         let Some(p) = &self.paper else { return false };
         let (y0, y1) = (self.scroll.1, self.scroll.1 + self.size.1);
-        p.leaves.iter().any(|l| l.top < y1 && l.top + l.size.1 * p.scale > y0 && l.shown[0].is_none() && l.failed.is_none())
+        // Of a file whose rest never came nothing more is on its way.
+        let coming = if p.lost { 1 } else { p.leaves.len() };
+        p.leaves[..coming].iter().any(|l| l.top < y1 && l.top + l.size.1 * p.scale > y0 && l.shown[0].is_none() && l.failed.is_none())
     }
 
     /// Gives the sheets their sizes: whole pixels of the screen, so that the pictures lie on them without any scaling. Zoom makes
@@ -265,7 +280,7 @@ impl Page {
                 }
                 continue;
             }
-            if far > h {
+            if far > h || p.partial && n > 0 {
                 continue;
             }
             let size = (l.size.0 * p.scale * ratio, l.size.1 * p.scale * ratio);
@@ -317,7 +332,8 @@ impl Page {
             && let Some(n) = p.count
         {
             p.at = at;
-            let text = self.doc.create_text(&format!("{at} / {}", p.leaves.len()));
+            let state = if p.lost { " · the rest didn't arrive" } else if p.partial { " · loading" } else { "" };
+            let text = self.doc.create_text(&format!("{at} / {}{state}", p.leaves.len()));
             if let Some(old) = self.doc.first_child(n) {
                 self.doc.detach(old);
             }
@@ -435,9 +451,62 @@ impl Page {
             match n {
                 News::Picture(view, pixels) => self.paper_painted(view, pixels),
                 News::Sheet(n, s) => self.paper_read(n as usize, s),
+                News::Whole(book) => self.paper_whole(book.ok()),
             }
         }
         any
+    }
+
+    /// The rest of the file has come. Now it is certain how many pages there are and how large.
+    fn paper_whole(&mut self, book: Option<Book>) {
+        let Some(p) = &mut self.paper else { return };
+        // What stands in the corner is written anew.
+        p.at = 0;
+        self.repaint = true;
+        let Some(book) = book else {
+            p.lost = true;
+            return;
+        };
+        p.partial = false;
+        p.asked.clear();
+        let doc = &mut self.doc;
+        for l in p.leaves.drain(book.pages.len().min(p.leaves.len())..) {
+            doc.detach(l.node);
+        }
+        let same = p.leaves.len() == book.pages.len() && p.leaves.iter().zip(&book.pages).all(|(l, s)| l.size == *s);
+        let last = p.leaves[p.leaves.len() - 1].node;
+        let (body, nav) = (doc.parent(last), doc.next(last));
+        for n in p.leaves.len()..book.pages.len() {
+            let Some(body) = body else { break };
+            let node = doc.create_element("section");
+            doc.set_attr(node, "id", &format!("page={}", n + 1));
+            let canvas = doc.create_element("canvas");
+            doc.append(node, canvas);
+            doc.insert_before(body, node, nav);
+            p.leaves.push(Leaf::new(node, Some(canvas), book.pages[n]));
+        }
+        for (l, &size) in p.leaves.iter_mut().zip(&book.pages) {
+            if l.size != size {
+                (l.size, l.shown) = (size, [None, None]);
+            }
+            l.failed = None;
+        }
+        // The links of the first page may lead to those that weren't there.
+        let l = &mut p.leaves[0];
+        (l.laid, l.text, l.hits) = (false, None, 0);
+        let old: Vec<NodeId> = doc.children(l.node).filter(|&c| !doc.is_html(c, "canvas")).collect();
+        old.into_iter().for_each(|c| doc.detach(c));
+        self.stale.push(l.node);
+        if !same {
+            (p.made, p.wide) = ((0.0, 0.0), 0.0);
+            self.dirty = true;
+        }
+        if !p.search.query.is_empty() {
+            p.read(0, |l| l.text.is_none());
+        }
+        if !book.title.trim().is_empty() {
+            self.title = book.title.trim().into();
+        }
     }
 
     fn paper_painted(&mut self, view: View, pixels: Option<Arc<rf_render::Pixels>>) {
