@@ -19,7 +19,7 @@ pub struct Cancel {
 }
 
 /// Póki istnieje, przerwanie wywołuje podaną funkcję.
-pub(crate) struct Watch<'a>(&'a Cancel, u64);
+pub struct Watch<'a>(&'a Cancel, u64);
 
 impl Cancel {
     /// Przerywa trwające żądania i nie dopuszcza następnych.
@@ -38,7 +38,7 @@ impl Cancel {
     }
 
     /// `wake` działa pod blokadą, więc strażnika nie wolno upuścić, trzymając to, na co `wake` czeka.
-    pub(crate) fn watch(&self, wake: impl Fn() + Send + 'static) -> io::Result<Watch<'_>> {
+    pub fn watch(&self, wake: impl Fn() + Send + 'static) -> io::Result<Watch<'_>> {
         let mut h = self.hooks.lock().unwrap();
         self.check()?;
         h.0 += 1;

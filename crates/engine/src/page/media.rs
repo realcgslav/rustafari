@@ -411,8 +411,8 @@ impl Page {
             return self.tell(n, "+blob");
         }
         let Some(loader) = self.nest().map(|n| n.loader.clone()) else { return };
-        let cors = self.doc.attr(n, "crossorigin").is_some();
-        let request = Request { rank: rf_net::Rank::Late, cors, within: self.within(), ..Request::part(url, &self.sender()) };
+        let (cors, credentials) = rf_net::Credentials::of(self.doc.attr(n, "crossorigin"));
+        let request = Request { rank: rf_net::Rank::Late, cors, credentials, within: self.within(), ..Request::part(url, &self.sender()) };
         self.film_fetch(n, loader.stream(request));
     }
 

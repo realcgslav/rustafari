@@ -1,9 +1,9 @@
 //! Granica między skryptami a stroną. Silnik strony daje to, czego skrypt nie policzy sam: układ, sieć i nawigację.
 
-use crate::flow::Flow;
+use crate::flow::{Flow, Wire};
 use rf_dom::{Document, NodeId};
 use rf_css::Style;
-use rf_net::{Response, Url};
+use rf_net::{Credentials, Redirects, Request, Response, Url};
 use rf_render::{Picture, Surface};
 use rf_text::Fonts;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -99,12 +99,30 @@ pub struct Fetch {
     pub body: Vec<u8>,
     /// Czy odpowiedź z innego serwera wymaga jego zgody (CORS).
     pub cors: bool,
-    /// Whether only the server asked may answer, so that a redirect to another one is an error.
-    pub stay: bool,
-    /// Skrypt blokujący parser jest ważniejszy niż reszta.
+    pub credentials: Credentials,
+    /// Whether another server has to agree in advance to what forms can't send.
+    pub asks: bool,
+    pub redirects: Redirects,
+    /// The parser waits for this script, so it goes before the rest.
     pub urgent: bool,
     /// Where the content may go while it comes, instead of into the answer.
     pub flow: Option<Arc<Flow>>,
+}
+
+impl Fetch {
+    /// The request of the page at `from`, embedded in the pages `within`.
+    pub fn request(self, from: &Url, within: Arc<[Url]>) -> Request {
+        let Fetch { method, headers, body, cors, credentials, asks, redirects, urgent, .. } = self;
+        Request { method, headers, body: body.into(), cors, credentials, asks, redirects, awaited: urgent, within, ..Request::part(self.url, from) }
+    }
+}
+
+/// A WebSocket that a script opens. `url` has the scheme of HTTP.
+pub struct Socket {
+    pub id: u64,
+    pub url: Url,
+    pub protocols: Vec<String>,
+    pub wire: Arc<Wire>,
 }
 
 /// Wynik żądania. `Err` to błąd sieci albo brak zgody serwera.
@@ -240,9 +258,11 @@ pub fn find_frame(from: Rc<dyn Frame>, name: &str) -> Option<Rc<dyn Frame>> {
 /// Strona, do której skrypty innych stron też mają dostęp.
 pub type Shared = Rc<RefCell<dyn Host>>;
 
-/// Whether nobody on the way could have changed what came from this address.
+/// Whether nobody on the way could have changed what came from this address or listen to it: the network of the computer
+/// itself never leaves it.
 pub fn trustworthy(u: &Url) -> bool {
-    matches!(&*u.scheme, "https" | "file") || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")
+    let own = |h: &str| h == "localhost" || h.ends_with(".localhost") || h == "[::1]" || h.parse().is_ok_and(|ip: std::net::Ipv4Addr| ip.is_loopback());
+    matches!(&*u.scheme, "https" | "file") || own(&u.host)
 }
 
 /// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
@@ -427,11 +447,9 @@ pub trait Host {
     fn reset(&mut self, form: NodeId);
 
     fn fetch(&mut self, f: Fetch);
+    /// Gives up a request or a WebSocket.
     fn abort(&mut self, id: u64);
-    /// Opens a line for messages. What comes on it goes to `Runtime::hear`.
-    fn socket(&mut self, _id: u64, _url: Url, _protocols: Vec<String>) -> Option<rf_net::Socket> {
-        None
-    }
+    fn socket(&mut self, s: Socket);
     fn travel(&mut self, t: Travel);
     /// Whether the user has just done something here, so the page may open a tab or write to the clipboard. With `ever`: whether at any time.
     fn active(&self, _ever: bool) -> bool {
