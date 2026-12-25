@@ -291,6 +291,11 @@ mod tests {
             p.update(SIZE, &fonts, None);
             let quick = whole(&mut p, &fonts, false);
             assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "checkbox");
+            // The page gets a background before the commands for its new list are there.
+            p.eval("a.append('x'); document.body.offsetHeight; document.body.style.background = '#fcc'; document.body.offsetHeight").unwrap();
+            p.update(SIZE, &fonts, None);
+            let quick = whole(&mut p, &fonts, false);
+            assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{lead} background of the page");
             assert!(kept >= least && parts >= patched, "{kept} lists kept, {parts} frames from patches");
         }
     }
@@ -409,6 +414,9 @@ mod tests {
             ("s.className = 'a'", "getComputedStyle(p).borderTopWidth", "2px"),
             ("b.className = 'b'", "q.offsetWidth", "50"),
             ("w.style.width = '400px'", "i.offsetHeight", "9"),
+            ("window.y = document.createElement('div'); y.innerHTML = '<i style=\"display: block\"></i>'; s.append(y)", "y.firstChild.offsetHeight", "0"),
+            // Other rules reach into an element that has moved.
+            ("w.append(y)", "y.firstChild.offsetHeight", "9"),
             ("e.append('x')", "getComputedStyle(f).paddingLeft", "0px"),
             ("e.textContent = ''", "getComputedStyle(f).paddingLeft", "4px"),
             ("v.className = 'c'", "v.offsetWidth", "33"),
