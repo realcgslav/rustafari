@@ -474,7 +474,7 @@ impl Page {
 
     // --- Fokus ---
 
-    fn focusable(&self, n: NodeId) -> bool {
+    pub(crate) fn focusable(&self, n: NodeId) -> bool {
         let d = &self.doc;
         if let Some(kind) = d.control(n) {
             return kind != Control::Hidden && !d.is_disabled(n);
@@ -490,6 +490,9 @@ impl Page {
         let touched = self.touched(old, n);
         self.change(stir::FOCUS, &touched, |p| (p.state.focus, p.state.focus_visible) = (n, visible));
         if old != n {
+            if let (Some(o), Some(e)) = (old, &self.edit) {
+                self.doc.choose(o, e.anchor(), e.caret());
+            }
             self.focus_moved(old, n);
             self.reset_edit();
             // Opuszczone pole znów pokazuje swój początek.
@@ -504,7 +507,11 @@ impl Page {
     pub(crate) fn reset_edit(&mut self) {
         self.edit = self.state.focus.filter(|&n| self.doc.is_editable(n)).map(|n| {
             let max = self.doc.attr(n, "maxlength").and_then(|m| m.trim().parse().ok());
-            Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max)
+            let mut e = Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max);
+            let (from, to) = self.doc.chosen(n);
+            e.go(from, false);
+            e.go(to, true);
+            e
         });
         self.enter_host();
     }

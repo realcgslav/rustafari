@@ -391,6 +391,23 @@ impl Page {
         }
     }
 
+    /// Gives the focus to the first element with `autofocus` that can take it, unless something has it already.
+    pub(crate) fn autofocus(&mut self) {
+        if self.settled_focus || self.nested() || self.doc.names.get("autofocus").is_none() {
+            return;
+        }
+        if self.state.focus.is_some() || self.url.fragment.is_some() {
+            self.settled_focus = true;
+            return;
+        }
+        let all: Vec<NodeId> = self.doc.descendants(NodeId::ROOT).filter(|&n| self.doc.attr(n, "autofocus").is_some() && self.focusable(n)).collect();
+        if let Some(n) = all.into_iter().find(|&n| self.box_id(n).is_some()) {
+            self.settled_focus = true;
+            self.set_focus(Some(n), true);
+            self.reveal = Some(n);
+        }
+    }
+
     /// Pole traci fokus: jeśli użytkownik je zmienił, strona dostaje `change`.
     pub(crate) fn focus_moved(&mut self, from: Option<NodeId>, to: Option<NodeId>) {
         let Some(l) = &mut self.live else { return };
@@ -1409,6 +1426,7 @@ impl Host for Stage {
             return;
         }
         p.set_field(n, |d| d.set_value(n, v.to_owned()));
+        p.doc.choose(n, v.len(), v.len());
         if p.state.focus == Some(n) {
             p.reset_edit();
         }
@@ -1424,7 +1442,10 @@ impl Host for Stage {
     }
     fn selection(&self, n: NodeId) -> (usize, usize) {
         let e = self.0.edit.as_ref().filter(|_| self.0.state.focus == Some(n));
-        e.map_or((0, 0), |e| (e.range().start, e.range().end))
+        e.map_or_else(|| {
+            let (from, to) = self.0.doc.chosen(n);
+            (from.min(to), from.max(to))
+        }, |e| (e.range().start, e.range().end))
     }
     fn set_selection(&mut self, n: NodeId, from: usize, to: usize) {
         let p = &mut self.0;
@@ -1434,6 +1455,8 @@ impl Host for Stage {
             e.go(from, false);
             e.go(to, true);
             p.repaint = true;
+        } else {
+            p.doc.choose(n, from, to);
         }
     }
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
