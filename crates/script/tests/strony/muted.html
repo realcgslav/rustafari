@@ -1,0 +1,43 @@
+<!doctype html>
+<script>
+const seen = [];
+addEventListener('error', (e) => { if (e instanceof ErrorEvent) { seen.push([e.message, e.filename, e.lineno, e.colno, e.error === null]); e.preventDefault(); } });
+addEventListener('unhandledrejection', (e) => { seen.push(['rejection', String(e.reason)]); e.preventDefault(); });
+const quiet = ['Script error.', '', 0, 0, true], next = (n) => { const s = seen.splice(0); check(`errors ${n}`, s, wanted[n]); };
+const wanted = {
+  'of another server': [quiet, quiet, quiet, quiet],
+  'allowed': [['Uncaught ReferenceError: secret is not defined', 'https://open.example/throws.js', 1, 1, false]],
+  'moved': [quiet],
+  'own': [['Uncaught ReferenceError: secret is not defined', 'https://example.com/throws.js', 1, 1, false], ['rejection', 'Error: known']],
+};
+</script>
+<script src="https://open.example/throws.js"></script>
+<script src="https://open.example/unreadable.js"></script>
+<script src="https://open.example/plain.js"></script>
+<script src="https://open.example/later.js"></script>
+<script>call(); setTimeout(() => {
+  next('of another server');
+  const add = (src, cors, type) => new Promise((ok) => { const s = document.createElement('script'); s.src = src; if (cors) s.crossOrigin = ''; if (type) s.type = type; s.onload = () => ok('loaded'); s.onerror = () => ok('failed'); document.head.append(s); });
+  (async () => {
+    await add('https://open.example/throws.js', true); next('allowed');
+    await add('/moved.js'); next('moved');
+    await add('/throws.js'); await add('/rejects.js'); await new Promise((r) => setTimeout(r)); next('own');
+    check('type of a module', [await add('/data.txt', false, 'module'), await add('/fine.js', false, 'module'), await import('/data.txt').catch((e) => e.name)], ['failed', 'loaded', 'TypeError']);
+  })();
+}, 20);</script>
+=== /throws.js
+secret.x;
+=== /moved.js
+-> https://open.example/throws.js
+=== /unreadable.js
+secret secret
+=== /plain.js
+throw 'secret';
+=== /later.js
+Promise.reject(new Error('celowy')); var call = () => { setTimeout(() => secret.x); };
+=== /rejects.js
+Promise.reject(new Error('known'));
+=== /data.txt
+export default 1;
+=== /fine.js
+export default 1;

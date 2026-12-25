@@ -1969,12 +1969,11 @@ impl Browser {
         }
         let (dx, dy) = if self.mods.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
         let idle = !self.gliding();
-        let Some((p, at)) = self.target(l) else { return };
+        // The page may listen for the wheel and take its time, and the next movements don't wait for that.
+        let Some(moved) = self.reach(l, |p, at| if smooth { p.scroll_now(at, dx, dy) } else { p.wheel(at, dx, dy) }) else { return };
         if smooth {
-            self.slid = p.scroll_now(at, dx, dy);
+            self.slid = moved;
             self.rest = Some(Instant::now() + STILL);
-        } else {
-            p.wheel(at, dx, dy);
         }
         if idle {
             self.frame = Instant::now();
@@ -2002,7 +2001,7 @@ impl Browser {
             } else if x.abs() > 2.0 * y.abs()
                 && self.layer() == Layer::Page
                 && self.can_go(if x < 0.0 { -1 } else { 1 })
-                && self.target(Layer::Page).is_some_and(|(p, at)| !p.scroll_now(at, x, 0.0))
+                && self.reach(Layer::Page, |p, at| !p.scroll_now(at, x, 0.0)) == Some(true)
             {
                 Swipe::Go(x)
             } else {
@@ -2454,9 +2453,7 @@ impl Browser {
         let pull = self.pull();
         if pull != 0.0 {
             let mouse = self.mouse;
-            if let Some((p, at)) = self.target(Layer::Page) {
-                p.scroll_now(at, 0.0, pull * 12.0 * dt);
-            }
+            self.reach(Layer::Page, |p, at| p.scroll_now(at, 0.0, pull * 12.0 * dt));
             self.moved(mouse);
             self.stale[0] = true;
         }

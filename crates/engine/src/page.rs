@@ -152,6 +152,10 @@ pub struct Page {
     dirty: bool,
     /// The whole page has to be laid out again, but the known styles still hold.
     reflow: bool,
+    /// The list of sheets changed, or what is in them.
+    resheet: bool,
+    /// There may be other fonts in the sheets.
+    new_faces: bool,
     /// Czy wystarczy odświeżyć listę malowania.
     repaint: bool,
     /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
@@ -284,7 +288,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), media: None, live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), media: None, live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -386,13 +390,13 @@ impl Page {
                     s.wrap = format!("{}{}", f.wrap, s.wrap.strip_prefix(&*was).unwrap_or(&s.wrap));
                     s.sheet = text.map(|t| Rc::new(Sheet::parse(s.wrapped(t))));
                 }
-                (self.cascade, self.dirty) = (None, true);
+                self.resheet = true;
             }
             self.slots.extend(keep);
         }
         // A new sheet counts only once it is there.
         if !before.into_iter().eq(self.slots.iter().filter(|s| s.sheet.is_some()).map(|s| s.id)) {
-            (self.cascade, self.dirty) = (None, true);
+            self.resheet = true;
         }
         for (id, source) in fresh {
             match (source, loader) {
@@ -444,22 +448,28 @@ impl Page {
         if prints {
             return;
         }
-        self.forget_changed();
-        let old = self.cascade.take();
-        if let Some(old) = old
-            && self.view.is_some()
-            && !self.dirty
-            && scope == NodeId::ROOT
-            && let Some(rules) = Some(self.cascade(self.size)).and_then(|mut c| c.succeed(old, &sheet).then_some(c))
-        {
-            // Scripts keep adding sheets. Only the elements that such a sheet matches have to change.
-            self.cascade = Some(rules);
-            let motions = sheet.motions();
-            let mut changed: Vec<NodeId> = self.known.iter().filter(|(_, k)| k.runs(&motions)).map(|(&n, _)| n).collect();
-            changed.extend(Cascade::new(vec![sheet.clone()], self.size, self.doc.quirks).reached(&self.doc, &self.state));
-            changed.into_iter().for_each(|n| self.redo(n));
-        } else {
+        self.resheet = true;
+    }
+
+    /// Puts new, changed and removed sheets into use, all at once.
+    pub(super) fn restyle(&mut self) {
+        if !std::mem::take(&mut self.resheet) {
+            return;
+        }
+        self.new_faces = true;
+        let Some(mut old) = self.cascade.take().filter(|_| !self.dirty && self.view.is_some()) else {
             self.dirty = true;
+            return;
+        };
+        let mut new = self.cascade(self.size);
+        old.known = Some(std::mem::take(&mut self.known));
+        match new.succeed(old, &self.doc, &self.state) {
+            Some(changed) => {
+                self.known = new.known.take().unwrap_or_default();
+                self.cascade = Some(new);
+                changed.into_iter().for_each(|n| self.redo(n));
+            }
+            None => self.dirty = true,
         }
     }
 
@@ -751,9 +761,14 @@ impl Page {
         }
     }
 
+    /// The style of `n` may be different now.
+    pub(super) fn expire(&mut self, n: NodeId) {
+        self.known.get_mut(&n).into_iter().for_each(Known::expire);
+    }
+
     /// The style of `n` alone has to be computed again. What others inherit from it follows by itself.
     fn redo(&mut self, n: NodeId) {
-        self.known.remove(&n);
+        self.expire(n);
         self.soft.0.push(n);
     }
 
@@ -764,7 +779,7 @@ impl Page {
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
     fn behind(&self) -> bool {
-        self.dirty || self.reflow || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
+        self.dirty || self.resheet || self.reflow || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
     }
 
     /// Przelicza stronę i ramki, które widać.
@@ -879,7 +894,7 @@ impl Page {
         }
         self.stale.append(&mut self.soft.1);
         let own = self.own(fonts);
-        if self.dirty {
+        if std::mem::take(&mut self.new_faces) || self.dirty {
             own.set_faces(fonts::faces(&self.slots.iter().filter_map(|s| s.sheet.clone()).collect::<Vec<_>>(), viewport));
         }
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
@@ -895,9 +910,9 @@ impl Page {
         }
         let deep = std::mem::take(&mut self.forget);
         if self.dirty || self.cascade.is_none() {
-            known.clear();
+            known.values_mut().for_each(Known::expire);
         } else {
-            within(&self.doc, deep.clone(), |n| drop(known.remove(&n)));
+            within(&self.doc, deep.clone(), |n| known.get_mut(&n).into_iter().for_each(Known::expire));
         }
         let mut cascade = self.cascade.take().unwrap_or_else(|| {
             let mut c = self.cascade(viewport);
@@ -1023,7 +1038,7 @@ impl Page {
             kept = None;
             cascade.forget();
             within(doc, turned.clone(), |n| {
-                cascade.known.iter_mut().for_each(|k| drop(k.remove(&n)));
+                cascade.known.iter_mut().filter_map(|k| k.get_mut(&n)).for_each(Known::expire);
                 drawings.remove(&n);
             });
             let changes = Changes { deep: turned.into_iter().collect(), ..Changes::default() };
@@ -1033,13 +1048,16 @@ impl Page {
         let known = cascade.known.take().unwrap_or_default();
         let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
         if let Some(tree) = &tree {
+            // What is inside inherits only through the style of the drawing. A part with other rules is on these lists by itself,
+            // unless it moved together with everything around it.
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
-            let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.flat_ancestors(n)).collect();
+            let above: HashSet<NodeId> = touched.iter().chain(&deep).flat_map(|&n| doc.flat_ancestors(n)).collect();
+            let deep: HashSet<NodeId> = deep.iter().copied().collect();
             for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
                 let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) else { continue };
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
-                let changed = above.contains(&n) || touched.contains(&n) || doc.flat_ancestors(n).any(|p| touched.contains(&p));
-                if changed || drawings.get(&n).is_none_or(|d| d.1 != size || !Rc::ptr_eq(&d.2, &b.style)) {
+                let changed = above.contains(&n) || touched.contains(&n) || std::iter::once(n).chain(doc.flat_ancestors(n)).any(|p| deep.contains(&p));
+                if changed || drawings.get(&n).is_none_or(|d| d.1 != size || !Rc::ptr_eq(&d.2, &b.style) && d.2 != b.style) {
                     let new = Rc::new(svg.scene(n, &b.style, size));
                     match (drawings.insert(n, (new.clone(), size, b.style.clone())), &mut kept) {
                         (Some(old), Some(list)) if old.1 == size => list.redraw(&old.0, &new),
@@ -1242,12 +1260,12 @@ impl Page {
             return frame.blank();
         }
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
-        // Small pictures make no frame late, so once the page has loaded they never come in after the rest. A big one takes up to
-        // half a second: it is ordered ahead, and when the reader is faster, the page moves on and the picture comes when it is ready.
+        // Once the page has loaded, a frame decodes a million pixels itself, about 10 ms of work, so a jump shows a complete page. A big
+        // picture takes up to half a second: it is ordered ahead, and when the reader is faster, it comes when it is ready.
         let decode = match loader {
             None => u64::MAX,
             Some(_) if std::mem::take(&mut self.arrived) || self.waiting > 0 => 0,
-            Some(_) => 1 << 17,
+            Some(_) => 1 << 20,
         };
         let (scroll, scale, bars) = match (self.magnified(), self.loupe) {
             (Some((to, _)), Some((k, _))) => (to, scale * k, [None; 2]),
