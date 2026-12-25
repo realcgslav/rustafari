@@ -156,7 +156,7 @@ impl Browser {
             return None;
         }
         // A window that can't be seen must not wait for an answer.
-        if t.pending.is_some() || !t.page.as_ref().is_some_and(|p| p.ready() && p.may_object()) || self.meanwhile.desk.is_none() || self.covered {
+        if t.pending.is_some() || !t.page.as_ref().is_some_and(|p| p.ready() && p.may_object()) || self.meanwhile.desk.is_none() || self.is_covered() {
             return Some(i);
         }
         let place = |b: &Browser| b.tabs.iter().position(|t| t.id == id);
