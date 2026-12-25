@@ -223,7 +223,11 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if path == "/wolna" || path.starts_with("/slow/") {
                         std::thread::sleep(Duration::from_millis(400));
                     }
+                    if let Some(ms) = path.strip_prefix("/nap/") {
+                        std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                    }
                     let html: Vec<u8> = match path.as_str() {
+                        p if p.starts_with("/nap/") => "slept".into(),
                         p if p.starts_with("/obraz/") => picture(&p[7..]),
                         p if p.starts_with("/slow/") => picture(&p[6..]),
                         "/late" => late_picture("/slow/1", "/obraz/2").into(),
@@ -663,6 +667,50 @@ fn the_reader_scrolls_while_a_script_runs() {
     d.browser.meanwhile.desk = None;
     assert_eq!(shown.get(), 570.0, "the second movement is on the screen while the page thinks about the first");
     assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,1");
+}
+
+/// A script that stops for its server: nothing of the page runs meanwhile, and the reader goes on.
+#[test]
+fn a_script_waits_for_its_server() {
+    let (mut d, base, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    js(&mut d, "log = []; ask = (u, prepare = () => 0) => { const x = new XMLHttpRequest; x.open('GET', u, false); prepare(x); x.send(); return x }; name_of = (f) => { try { return f() } catch (e) { return e.name } }; 0");
+    let told = during(
+        &mut d,
+        "setTimeout(() => log.push('timer')); Promise.resolve().then(() => log.push('promise')); fetch('/nap/1').then(() => log.push('fetch'));
+        const x = ask('/nap/300', (x) => { for (const k of ['readystatechange', 'loadstart', 'progress', 'load', 'loadend']) x.addEventListener(k, () => log.push(k + x.readyState)); });
+        log.push('end'); [x.status, x.responseText, scrollY, ...log].join()",
+        |b| b.wheel(0.0, 500.0, true),
+    );
+    assert_eq!(told, "200,slept,0,readystatechange4,load4,loadend4,end");
+    run(&mut d, "wait");
+    assert_eq!(js(&mut d, "[scrollY, log.slice(4).sort()].join()"), "500,fetch,promise,timer");
+    // What Chrome refuses is refused here too.
+    assert_eq!(js(&mut d, "[() => ask('/nap/1', (x) => { x.timeout = 5 }), () => ask('/nap/1', (x) => { x.responseType = 'json' }), () => ask('http://127.0.0.1:1/').status, () => ask('ftp://a/').status, () => ask('data:,abc').responseText].map(name_of).join()"), "InvalidAccessError,InvalidAccessError,NetworkError,NetworkError,abc");
+    // One request may begin in the events of another.
+    assert_eq!(js(&mut d, "let inner; const y = ask('/nap/1', (x) => { x.onload = () => { inner = ask('/nap/2').responseText } }); [y.responseText, inner].join()"), "slept,slept");
+    // Closing the page, or going elsewhere, doesn't wait for the server.
+    let start = Instant::now();
+    let left = during(&mut d, "name_of(() => ask('/nap/9000').status)", |b| b.reload());
+    assert_eq!(left, "NetworkError");
+    run(&mut d, "wait");
+    assert_eq!(js(&mut d, "typeof ask"), "undefined", "the page has been loaded again");
+    // Nor does a goodbye.
+    js(&mut d, "onpagehide = () => { const x = new XMLHttpRequest; x.open('GET', '/nap/9000', false); x.send() }; 0");
+    run(&mut d, &format!("open {base}/dalej\nwait"));
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+}
+
+/// A server that never answers holds a script for half a minute altogether.
+#[test]
+fn waiting_for_a_server_has_an_end() {
+    let (mut d, _, _) = open("/busy");
+    let start = Instant::now();
+    let told = js(&mut d, "[1, 2, 3].map(() => { try { const x = new XMLHttpRequest; x.open('GET', '/nap/60000', false); x.send(); return x.status } catch (e) { return e.name } }).join()");
+    assert_eq!(told, "NetworkError,NetworkError,NetworkError");
+    assert!((29..45).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    assert_eq!(js(&mut d, "1 + 1"), "2", "the page lives on");
 }
 
 /// A layout asked for by a script is one long piece of work, and the page still moves under the reader's fingers.

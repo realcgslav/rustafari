@@ -43,6 +43,8 @@ pub struct Meanwhile {
     pub answer: Option<String>,
     /// The page that asked last, how many times, and whether the reader wants no more of it.
     pub asked: (u64, u32, bool),
+    /// The reader is leaving the page whose script is running.
+    gone: bool,
     /// An empty browser that stands in for the real one while that one is parked.
     spare: Option<Box<Browser>>,
 }
@@ -63,6 +65,14 @@ pub fn pause() -> bool {
 pub fn ask(text: &str, q: &Question) -> Option<String> {
     let mut b = Parked(Some(PARKED.take()?));
     b.0.as_mut()?.ask(text, q)
+}
+
+/// Whether the reader is leaving the page whose script is running.
+pub fn gone() -> bool {
+    let Some(b) = PARKED.take() else { return false };
+    let gone = b.meanwhile.gone || b.quit;
+    PARKED.set(Some(b));
+    gone
 }
 
 /// Puts the browser back in its place, also when something fails on the way.
@@ -88,6 +98,7 @@ impl Drop for Work<'_> {
             self.browser.meanwhile.spare = Some(b);
         }
         self.browser.meanwhile.running = None;
+        self.browser.meanwhile.gone = false;
         if let Some(t) = self.browser.tabs.iter_mut().find(|t| t.id == self.tab) {
             t.page = self.page.take();
         }
@@ -142,6 +153,12 @@ impl Browser {
         l == Layer::Page && !self.mods.ctrl && self.popup.is_none() && self.target(l).is_some_and(|(p, at)| p.is_bare(at))
     }
 
+    /// The same for what takes the reader away from tab `i`. A script that waits for its server gives up.
+    pub fn put_off_leaving(&mut self, i: usize, f: impl FnOnce(&mut Browser) + 'static) {
+        self.meanwhile.gone |= self.held(i);
+        self.put_off(f);
+    }
+
     pub fn put_off(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
         self.meanwhile.later.push(Box::new(f));
     }
@@ -152,7 +169,7 @@ impl Browser {
         let t = &self.tabs[i];
         let id = t.id;
         if self.held(i) || self.in_script() && t.page.as_ref().is_some_and(Page::may_object) {
-            self.put_off(move |b| if let Some(i) = b.tabs.iter().position(|t| t.id == id) { again(b, i) });
+            self.put_off_leaving(i, move |b| if let Some(i) = b.tabs.iter().position(|t| t.id == id) { again(b, i) });
             return None;
         }
         // A window that can't be seen must not wait for an answer.

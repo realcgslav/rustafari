@@ -5,11 +5,31 @@ use crate::{
     flow::{Flow, Handset, Sip, Tap, Wire},
     host::{Fetch, Reply, Socket, trustworthy},
     scripts,
-    worker::{self, Inside},
+    worker::{self, Inside, Net},
     world::{R, World, arg_opt, arg_text, world},
 };
 use rf_js::{Args, Value, Vm};
 use rf_net::{Credentials, News, REFUSED, Redirects, Response, Url, is_simple, listed};
+use std::{
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError, channel},
+    },
+    time::{Duration, Instant},
+};
+
+/// A request that a script of a page stops for. It has a line of its own, so nothing else that comes to the page can get
+/// in between, and dropping it breaks the connection.
+pub(crate) struct Line {
+    answer: Receiver<Reply>,
+    _net: Arc<dyn Net>,
+}
+
+/// The longest that one task may wait for such requests altogether. Other browsers wait without end. Chrome once had a limit
+/// of 10 s by mistake, and pages with slow servers broke.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// How often the reader is looked after meanwhile.
+const LOOK: Duration = Duration::from_millis(8);
 
 /// Kto czeka na odpowiedź.
 pub(crate) enum Waiting {
@@ -141,7 +161,7 @@ fn forbidden(name: &str) -> bool {
 const EXPOSED: &[&str] = &["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"];
 
 /// `$.fetch(function, address, method, headers, content, mode, whether the content may come in parts, credentials,
-/// what to do with redirects)`. The function gets
+/// what to do with redirects, whether the script is going to stop for it in $.wait)`. The function gets
 /// `(error, whether asking again makes no sense)` albo `(null, status, adres, nagłówki, bufor, rodzaj, numer dla $.pull)`.
 pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let call = a.at(vm, 0);
@@ -154,8 +174,13 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let mode = arg_opt(vm, &a, 5)?.unwrap_or_default();
     let w = world(vm);
     let id = w.new_id();
+    let sync = a.at(vm, 9);
+    let sync = vm.truthy(sync);
     let refuse = |vm: &mut Vm, msg: &str| {
         w.print("error", &format!("fetch {url}: {msg}"));
+        if sync {
+            return Ok(Value::num(id as f64));
+        }
         let msg = vm.string(msg);
         w.timers.borrow_mut().queue(call, vec![msg, Value::bool(true)]);
         Ok(Value::num(id as f64))
@@ -188,8 +213,67 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let asks = !blind && mode != "events";
     let tap = flow.clone().map(Tap);
     let f = Fetch { id, url: u, method, headers, body, cors: !blind, credentials, asks, redirects, urgent: false, flow };
-    send(vm, f, Waiting::Js { call, blind, strict: credentials == Credentials::Include, tap });
+    let who = Waiting::Js { call, blind, strict: credentials == Credentials::Include, tap };
+    if sync && w.worker.get().is_none() {
+        let from = Url::parse("about:blank").expect("an address");
+        let Some(net) = w.host.borrow().net(&from) else { return refuse(vm, "There is no network here.") };
+        w.waiting.borrow_mut().insert(id, who);
+        let (tell, answer) = channel();
+        net.fetch(f, Box::new(move |r| _ = tell.send(r)));
+        *w.agent.upgrade().expect("the engine runs").line.borrow_mut() = Some(Line { answer, _net: net });
+        return Ok(Value::num(id as f64));
+    }
+    send(vm, f, who);
     Ok(Value::num(id as f64))
+}
+
+/// `$.wait(id, limit)`: stops the script until the request with this number is answered, and says whether that took longer
+/// than `limit` in milliseconds (0: any time will do).
+///
+/// There is no loop of events inside. Firefox had one, and handlers of other requests, timers and promises ran in the
+/// middle of a script that relied on nothing changing. Here only the browser's own window lives on, as in a long script.
+pub(crate) fn wait(vm: &mut Vm, a: Args) -> R {
+    let (id, limit) = (a.at(vm, 0), a.at(vm, 1));
+    let (id, limit) = (vm.to_number(id)? as u64, vm.to_number(limit)?);
+    let limit = (limit >= 1.0).then(|| Duration::from_millis(limit as u64));
+    let w = world(vm);
+    // It was refused at once.
+    if !w.waiting.borrow().contains_key(&id) {
+        return Ok(Value::FALSE);
+    }
+    let reply = if w.worker.get().is_some() {
+        worker::wait(&w, id, limit)
+    } else {
+        let agent = w.agent.upgrade().expect("the engine runs");
+        let Some(line) = agent.line.take() else { return Ok(Value::FALSE) };
+        let (began, left) = (Instant::now(), PATIENCE.saturating_sub(agent.waited.get()));
+        let gone = || agent.parting.get() || crate::GONE.get().is_some_and(|f| f());
+        let reply = vm.apart(|| {
+            loop {
+                if gone() {
+                    return Some(Err("The page is being left".into()));
+                }
+                let rest = left.saturating_sub(began.elapsed());
+                match line.answer.recv_timeout(rest.min(LOOK)) {
+                    Ok(r) => return Some(r),
+                    Err(RecvTimeoutError::Disconnected) => return Some(Err("Failed to fetch".into())),
+                    Err(RecvTimeoutError::Timeout) if rest.is_zero() => return None,
+                    Err(RecvTimeoutError::Timeout) => crate::pause(),
+                }
+            }
+        });
+        agent.waited.set(agent.waited.get() + began.elapsed());
+        if reply.is_none() {
+            w.print("error", &format!("A script waited {} s for synchronous requests, and gets no more time", PATIENCE.as_secs()));
+        }
+        reply
+    };
+    let late = reply.is_none();
+    match reply {
+        Some(r) => deliver(vm, id, r)?,
+        None => _ = w.waiting.borrow_mut().remove(&id),
+    }
+    Ok(late.into())
 }
 
 /// Whether an answer came from the server that was asked for `url`.

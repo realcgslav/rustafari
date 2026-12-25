@@ -670,7 +670,7 @@ impl Browser {
             let id = self.tabs[i].id;
             // A script that waits for an answer would never end.
             self.close_list();
-            return self.put_off(move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
+            return self.put_off_leaving(i, move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
         }
         let i = if self.tabs.len() == 1 {
             if !self.may_quit() {
@@ -805,7 +805,7 @@ impl Browser {
     pub fn go(&mut self, step: isize) {
         if self.held(self.at) {
             self.close_list();
-            return self.put_off(move |b| b.go(step));
+            return self.put_off_leaving(self.at, move |b| b.go(step));
         }
         self.go_in(self.at, step);
         self.set_focus(Focus::Page);
