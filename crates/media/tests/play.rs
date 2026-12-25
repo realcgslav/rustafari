@@ -4,25 +4,31 @@ mod common;
 
 use common::{Seen, able, file, until};
 use rf_media::{
-    decoder::{self, Answer, Ask, Decoder},
-    demux::{self, Codec},
-    player::{Failure, Player, Ready, Screen, Status},
+    decoder::{Answer, Ask, Decoder, SLOTS},
+    demux,
+    player::{Failure, Player, Ready},
     stream::{Fetch, Part},
 };
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-fn player(data: Vec<u8>) -> (Player, Arc<Seen>) {
-    let fetch: Fetch = Arc::new(move |from, _, sink| {
+fn fetch(data: Vec<u8>) -> Fetch {
+    Arc::new(move |from, _, sink| {
         if sink(Part::Head { from, size: Some(data.len() as u64) }) {
             sink(Part::Data(&data[(from as usize).min(data.len())..]));
         }
         Ok(())
-    });
+    })
+}
+
+fn player(data: Vec<u8>) -> (Player, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let p = Player::new(fetch, true, seen.clone(), || {});
+    let p = Player::new(fetch(data), true, seen.clone(), || {});
     p.set_size((64, 48));
     (p, seen)
 }
@@ -230,16 +236,85 @@ fn a_film_for_nobody_needs_no_decoder() {
     assert!((1_000_000..1_100_000).contains(&s.position) && s.shown <= frames + 3, "{s:?}");
     // A script that waits for a picture gets it, and only then is there quiet again.
     p.watch();
-    let frames = until(&p, |x| x.shown > s.shown).shown;
+    until(&p, |x| x.shown > s.shown);
     // Somebody looks: the picture of this moment comes, and soon.
     let (before, start) = (seen.0.lock().unwrap().0, Instant::now());
     p.set_size((64, 48));
-    let s = until(&p, |s| s.shown > frames + 5);
+    let frames = p.status().shown;
+    // Those already on their way were made for nobody and have no pixels.
+    let s = until(&p, |_| seen.0.lock().unwrap().0 > before);
+    assert!(s.shown <= frames + SLOTS as u64 + 3, "{frames} {s:?}");
     assert!(s.drawn >= 950_000 && start.elapsed() < Duration::from_secs(3), "{s:?}");
-    assert!(seen.0.lock().unwrap().0 > before);
     // And to the end with nobody around once more.
     p.set_size((0, 0));
     p.set_speed(0.5);
     let s = until(&p, |s| s.ended);
     assert_eq!(Some(s.position), s.content.unwrap().duration);
+}
+
+/// A film that starts over and over jumps back as soon as it hears of its end. The jump may come before the clock has gone on, and
+/// even then it wakes no decoder. It once did, and a covered window worked for a second.
+#[test]
+fn a_film_for_nobody_starts_over_without_a_decoder() {
+    if !able() {
+        return;
+    }
+    let (itself, rounds) = (Arc::new(Mutex::new(Weak::<Player>::new())), Arc::new(AtomicU32::new(0)));
+    let news = {
+        let (itself, rounds) = (itself.clone(), rounds.clone());
+        move || {
+            let p = itself.lock().unwrap().upgrade();
+            if let Some(p) = p.filter(|p| p.status().ended) {
+                rounds.fetch_add(1, Ordering::Relaxed);
+                p.seek(0);
+            }
+        }
+    };
+    let p = Arc::new(Player::new(fetch(file("a.mp4")), true, Arc::new(Seen::default()), news));
+    *itself.lock().unwrap() = Arc::downgrade(&p);
+    p.set_volume(0.0);
+    p.play();
+    until(&p, |s| s.rests && s.position > 0);
+    let (shown, from) = (p.status().shown, rounds.load(Ordering::Relaxed));
+    let start = Instant::now();
+    while rounds.load(Ordering::Relaxed) < from + 3 {
+        assert!(start.elapsed() < Duration::from_secs(20), "it doesn't start over");
+        let s = p.status();
+        assert_eq!((s.rests, s.shown), (true, shown));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The reader may move a film before all of it has come. What lies at the new place has to be waited for, or the decoder misses
+/// the picture that the others there build on. It once did, and then showed a later one or none.
+#[test]
+fn a_jump_to_a_place_that_has_not_come_yet_is_exact() {
+    if !able() {
+        return;
+    }
+    let jump = |half: usize| {
+        let (data, open) = (file("silent.mp4"), Arc::new(AtomicU32::new(0)));
+        let gate = open.clone();
+        let slow: Fetch = Arc::new(move |from, _, sink| {
+            let (first, second) = data[from as usize..].split_at(half.saturating_sub(from as usize));
+            if sink(Part::Head { from, size: Some(data.len() as u64) }) && sink(Part::Data(first)) {
+                while gate.load(Ordering::Relaxed) == 0 {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                sink(Part::Data(second));
+            }
+            Ok(())
+        });
+        let seen = Arc::new(Seen::default());
+        let p = Player::new(slow, true, seen.clone(), || {});
+        p.set_size((64, 48));
+        until(&p, |s| s.shown == 1);
+        p.seek(1_200_000);
+        std::thread::sleep(Duration::from_millis(100));
+        open.store(1, Ordering::Relaxed);
+        until(&p, |s| !s.seeking && s.shown == 2);
+        seen.0.lock().unwrap().2.clone()
+    };
+    // The second of the two pictures that need no other lies at 4590.
+    assert!(jump(4490) == jump(7175));
 }

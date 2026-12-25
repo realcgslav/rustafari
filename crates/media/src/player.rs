@@ -5,9 +5,10 @@
 //! counts, because ears notice a gap that eyes forgive.
 
 use crate::{
-    decoder::{Answer, Ask, Decoder, SLOT, SLOTS, likely, supported},
+    decoder::{Answer, Ask, Decoder, Mapped, SLOT, SLOTS, likely, supported},
     demux::{self, Codec, Demux, Micros, Pcm, Source, Track},
     mse::{Feed, NEAR, Reader, Trouble},
+    picture::Picture,
     sound::{self, Stretch, Supply, Voice},
     stream::{AHEAD, Fetch, Progress, Stream},
 };
@@ -17,7 +18,7 @@ use std::{
     io,
     net::Shutdown,
     ops::Range,
-    os::unix::{fs::FileExt, net::UnixStream},
+    os::unix::net::UnixStream,
     sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
@@ -47,9 +48,13 @@ const HUSH: Duration = Duration::from_secs(1);
 /// What is fetched before anybody presses play.
 const TASTE: u64 = 384 << 10;
 
-/// Where pictures go. It gives back the memory of the previous one, to use again.
+/// Where pictures go.
 pub trait Screen: Send + Sync {
-    fn show(&self, size: (u32, u32), pixels: Vec<u32>) -> Vec<u32>;
+    /// Shows a picture until the next one. The decoder waits for its memory.
+    fn show(&self, picture: Picture);
+
+    /// The decoder goes away, so the memory of the last picture should go too.
+    fn keep(&self) {}
 }
 
 /// Why a file doesn't play.
@@ -101,6 +106,8 @@ pub struct Status {
     pub dropped: u64,
     /// The time of the picture shown last.
     pub drawn: Micros,
+    /// The decoder has been sent away, so no picture comes until somebody needs one.
+    pub rests: bool,
 }
 
 struct Shot {
@@ -520,7 +527,7 @@ impl Core {
             }
             if s.asleep && (s.seek.is_none() || s.dozes()) && decoder.is_some() {
                 // Nobody is left to hear what wasn't said yet, and waiting to say it would keep both threads busy.
-                s.line = None;
+                (s.line, s.file) = (None, None);
                 s.outbox.clear();
                 drop(s);
                 decoder = None;
@@ -545,6 +552,7 @@ impl Core {
                 // The very end shows the last picture.
                 let end = s.content.as_ref().and_then(|c| c.duration).unwrap_or(Micros::MAX);
                 (s.at, s.since, s.asleep) = (to, None, false);
+                progress.iter().for_each(Progress::calm);
                 let from = if s.lanes[0].on { to.min(end.saturating_sub(100_000)).max(0) } else { to };
                 s.restart(from);
                 drop(s);
@@ -751,7 +759,7 @@ impl Core {
     // --- The clock ---
 
     fn watch(self: Arc<Self>) {
-        let mut spare = Vec::new();
+        let mut places = Places::default();
         let mut s = self.lock();
         loop {
             if s.closed {
@@ -770,30 +778,27 @@ impl Core {
                 let reach = s.feed.as_ref().map_or(Micros::MAX, |f| f.reach(now));
                 if now >= reach {
                     // It has to wait for its script, and only the whole machinery knows how.
-                    s.seek = Some(now);
-                } else {
-                    s.feed.iter().for_each(|f| f.pass(now));
-                    news = s.seek.take().is_some();
-                    if now >= end {
-                        (now, news) = (end, true);
-                        (s.ended, s.idle) = (true, Instant::now());
-                    }
-                    if news || s.since.is_none() {
-                        (s.at, s.since, s.seeking) = (now, (!s.ended).then(Instant::now), false);
-                    }
+                    (s.seek, s.asleep) = (Some(now), false);
+                    self.moved.notify_all();
+                    continue;
                 }
-                let left = Duration::from_micros(((end.min(reach) - now).max(0) as f64 / s.speed) as u64 + 100);
+                s.feed.iter().for_each(|f| f.pass(now));
+                news = s.seek.take().is_some();
+                if now >= end {
+                    (now, news) = (end, true);
+                    (s.ended, s.idle) = (true, Instant::now());
+                }
+                if news || s.since.is_none() {
+                    (s.at, s.since, s.seeking) = (now, (!s.ended).then(Instant::now), false);
+                }
                 if news {
+                    // A film that starts over jumps meanwhile, which needs no decoder either.
                     drop(s);
                     (self.news)();
                     s = self.lock();
-                } else if s.seek.is_none() {
+                } else {
+                    let left = Duration::from_micros(((end.min(reach) - now).max(0) as f64 / s.speed) as u64 + 100);
                     s = self.moved.wait_timeout(s, left.min(HUSH)).unwrap().0;
-                    continue;
-                }
-                if s.seek.is_some() && s.dozes() {
-                    s.asleep = false;
-                    self.moved.notify_all();
                 }
                 continue;
             }
@@ -819,7 +824,7 @@ impl Core {
                 s.alone = None;
             } else if s.alone.get_or_insert_with(Instant::now).elapsed() > HUSH && run && !s.asleep {
                 self.dismiss(s);
-                spare = Vec::new();
+                places = Places::default();
                 s = self.lock();
                 continue;
             }
@@ -869,11 +874,19 @@ impl Core {
                     s.free(late.slot);
                 }
                 let shot = s.shots.pop_front().unwrap();
-                let (file, turn, quarters) = (s.file.clone(), s.turn, s.quarters);
+                let (file, line, turn, quarters) = (s.file.clone(), s.line.clone(), s.turn, s.quarters);
                 drop(s);
-                if let Some(pixels) = file.filter(|_| shot.size.0 > 0).and_then(|f| fetch_pixels(&f, &shot, std::mem::take(&mut spare))) {
-                    let (size, pixels) = turned(shot.size, pixels, quarters);
-                    spare = self.screen.show(size, pixels);
+                let lent = file.filter(|_| shot.size.0 > 0 && shot.size.1 > 0).and_then(|f| places.at(f, &shot)).map(|memory| {
+                    let (core, line, slot) = (Arc::downgrade(&self), line.as_ref().map(Arc::downgrade), shot.slot);
+                    Picture::shared(shot.size, memory, move || {
+                        if let (Some(core), Some(line)) = (core.upgrade(), line.as_ref().and_then(Weak::upgrade)) {
+                            core.free(&line, slot);
+                        }
+                    })
+                });
+                let shown = lent.is_some();
+                if let Some(p) = lent {
+                    self.screen.show(if quarters % 4 == 0 { p } else { turned(p.size, p.pixels(), quarters) });
                 }
                 s = self.lock();
                 while s.sizes.front().is_some_and(|x| x.0 <= shot.time) {
@@ -885,9 +898,10 @@ impl Core {
                     s.shown += 1;
                     s.watched = false;
                 }
-                s.free(shot.slot);
-                // The slot belongs to nobody now, so the decoder can go on.
-                self.moved.notify_all();
+                if !shown {
+                    s.free(shot.slot);
+                    self.moved.notify_all();
+                }
                 drop(s);
                 (self.news)();
                 s = self.lock();
@@ -943,7 +957,7 @@ impl Core {
                 }
             } else if !s.asleep && s.primed && s.idle.elapsed() > REST {
                 self.dismiss(s);
-                spare = Vec::new();
+                places = Places::default();
                 s = self.lock();
                 continue;
             }
@@ -975,7 +989,18 @@ impl Core {
         let voice = s.voice.take();
         drop(s);
         voice.iter().for_each(|v| v.close());
+        self.screen.keep();
         self.moved.notify_all();
+    }
+
+    /// A picture has left the screen, so the decoder of this line can use its memory again.
+    fn free(&self, line: &Arc<Line>, slot: u32) {
+        let mut s = self.lock();
+        if s.line.as_ref().is_some_and(|l| Arc::ptr_eq(l, line)) {
+            s.free(slot);
+            drop(s);
+            self.moved.notify_all();
+        }
     }
 
     /// Opens the device, at the start of the film or in the middle.
@@ -1008,31 +1033,38 @@ impl Core {
     }
 }
 
-fn fetch_pixels(file: &File, shot: &Shot, mut out: Vec<u32>) -> Option<Vec<u32>> {
-    let n = shot.size.0 as usize * shot.size.1 as usize;
-    out.clear();
-    out.reserve_exact(n);
-    let mut block = [0u8; 64 << 10];
-    let mut at = shot.slot as u64 * SLOT;
-    while out.len() < n {
-        let len = ((n - out.len()) * 4).min(block.len());
-        file.read_exact_at(&mut block[..len], at).ok()?;
-        out.extend(block[..len].chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-        at += len as u64;
+/// The memory of the decoder's pictures, as this process sees it.
+#[derive(Default)]
+struct Places {
+    file: Option<Arc<File>>,
+    slots: [Option<Arc<Mapped>>; SLOTS],
+}
+
+impl Places {
+    fn at(&mut self, file: Arc<File>, shot: &Shot) -> Option<Arc<Mapped>> {
+        if !self.file.as_ref().is_some_and(|f| Arc::ptr_eq(f, &file)) {
+            *self = Places { file: Some(file.clone()), ..Places::default() };
+        }
+        let len = shot.size.0 as usize * shot.size.1 as usize * 4;
+        let place = self.slots.get_mut(shot.slot as usize)?;
+        if place.as_ref().is_none_or(|m| m.len() < len) {
+            *place = Mapped::new(&file, shot.slot as u64 * SLOT, len, false).ok().map(Arc::new);
+        }
+        place.clone()
     }
-    Some(out)
 }
 
 /// Turns a picture clockwise. Phones record everything one way and leave a note about how they were held.
-fn turned((w, h): (u32, u32), from: Vec<u32>, quarters: u8) -> ((u32, u32), Vec<u32>) {
+fn turned((w, h): (u32, u32), from: Vec<u32>, quarters: u8) -> Picture {
     let (wide, tall) = (w as usize, h as usize);
     let columns = |down: bool| (0..wide).flat_map(move |x| (0..tall).map(move |y| if down { (tall - 1 - y) * wide + x } else { y * wide + wide - 1 - x }));
-    match quarters {
+    let (size, pixels) = match quarters {
         1 => ((h, w), columns(true).map(|i| from[i]).collect()),
         2 => ((w, h), from.into_iter().rev().collect()),
         3 => ((h, w), columns(false).map(|i| from[i]).collect()),
         _ => ((w, h), from),
-    }
+    };
+    Picture::own(size, pixels)
 }
 
 type Coming = io::Result<std::thread::JoinHandle<io::Result<Decoder>>>;
@@ -1259,13 +1291,14 @@ impl Player {
         let end = s.content.as_ref().and_then(|c| c.duration).unwrap_or(Micros::MAX);
         let to = to.clamp(0, end);
         (s.at, s.since, s.seek, s.seeking, s.ended, s.again) = (to, None, Some(to), true, false, false);
-        let (voice, progress) = (s.voice.clone(), s.progress.clone());
+        // Before anybody can take up the jump: a read at the new place that gave up would lose the picture all others build on.
+        s.progress.iter().for_each(|p| p.hurry());
+        let voice = s.voice.clone();
         drop(s);
         voice.iter().for_each(|v| {
             v.pause(true);
             v.flush();
         });
-        progress.iter().for_each(|p| p.hurry());
         self.0.moved.notify_all();
     }
 
@@ -1322,6 +1355,7 @@ impl Player {
             shown: s.shown,
             dropped: s.dropped,
             drawn: s.drawn.max(0),
+            rests: s.asleep,
         }
     }
 }
@@ -1349,10 +1383,11 @@ mod tests {
         // 1 2 3
         // 4 5 6
         let p = || vec![1, 2, 3, 4, 5, 6];
-        assert_eq!(turned((3, 2), p(), 0), ((3, 2), p()));
-        assert_eq!(turned((3, 2), p(), 1), ((2, 3), vec![4, 1, 5, 2, 6, 3]));
-        assert_eq!(turned((3, 2), p(), 2), ((3, 2), vec![6, 5, 4, 3, 2, 1]));
-        assert_eq!(turned((3, 2), p(), 3), ((2, 3), vec![3, 6, 2, 5, 1, 4]));
+        let turned = |p: Vec<i32>, n| { let p = super::turned((3, 2), p.into_iter().map(|v| v as u32).collect(), n); (p.size, p.pixels()) };
+        assert_eq!(turned(p(), 0), ((3, 2), vec![1, 2, 3, 4, 5, 6]));
+        assert_eq!(turned(p(), 1), ((2, 3), vec![4, 1, 5, 2, 6, 3]));
+        assert_eq!(turned(p(), 2), ((3, 2), vec![6, 5, 4, 3, 2, 1]));
+        assert_eq!(turned(p(), 3), ((2, 3), vec![3, 6, 2, 5, 1, 4]));
     }
 
     #[test]

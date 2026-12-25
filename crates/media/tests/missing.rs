@@ -1,5 +1,6 @@
 //! A computer without FFmpeg, or with a decoder that doesn't start.
 
+use rf_media::picture::Picture;
 use rf_media::{
     decoder,
     demux::Codec,
@@ -11,9 +12,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 struct Dark;
 
 impl Screen for Dark {
-    fn show(&self, _: (u32, u32), pixels: Vec<u32>) -> Vec<u32> {
-        pixels
-    }
+    fn show(&self, _: Picture) {}
 }
 
 #[test]
