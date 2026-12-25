@@ -2639,6 +2639,40 @@ The scripts and adverts of a portal differ from visit to visit and between brows
 - *Chrome on gazeta.pl looked perfect*, because the consent dialog had locked the page and nothing moved.
 - *Three rounds on Wikipedia said that the wheel got worse* (worst 111 to 151 ms, before 67 to 98). Eight short rounds in changing order said that nothing had changed.
 
+## 118. Everyday pages once more, and signing in to a router
+
+**The pages.** One of each kind that people open every day: a recipe, local news, a city timetable, a school, trains, a parcel service, an online pharmacy, football results, a shop with filters, a forum, a clinic, a school register. Each was opened in ours and in Chrome 159 in a window of the same size, the computed styles and places of its elements were compared, and then the same clicks and letters went to both. No consent was given: the dialogs were hidden with a local script. No form was sent.
+
+**What was wrong,** all of it general:
+
+| Seen as | Cause | Now |
+|---|---|---|
+| The header of the clinic scrolled away | `<app-root><header>`: an inline element broken up by a block was taken for the area in which `sticky` holds | sticks like in Chrome |
+| Advertising tiles of the results page lay on top of each other | `getComputedStyle().top`, `right`, `bottom`, `left` gave `auto` or a percentage, where scripts expect the used pixels | the same numbers as Chrome's on the test page |
+| A shop's grid had no columns | `grid-template: … var(--x) / …` was dropped whole, because the `/` of a comment was counted as the divider | tokens are counted, not letters |
+| No worker started on any `http` page | the worker's globals copied `navigator.locks` and `storage`, which such pages don't have | workers start |
+| Text in the fields of the train search about 6 px too low | Bootstrap gives a field a line as tall as its box and padding on top, and the text was centred only when there was room to spare | in the middle, as Chrome does it, also when the line is taller than the field |
+| The caret as tall as the field | it had the height of the line | it has the height of the font |
+| Placeholders darker than intended | the old name `::-webkit-input-placeholder` was ignored | works |
+
+Suggestions, calendars, menus and filters answered to the mouse and the keyboard as in Chrome on every page where both could be tried (trains, pharmacy, local news, forum). The filters of the shop and the timetable were checked in ours alone, because Chrome got an error page there.
+
+**What is left.**
+
+- The clinic runs Angular's change detection and some fifteen advertising scripts in every frame: 95% of a core at 2–24 frames/s, where Chrome needs about 10%. One pass takes about 40 ms against 1.7 ms. The profile is flat, 44% of it is the interpreter's main loop. This is the distance between an interpreter and a JIT, and no small change will close it.
+- There the row "Dla pacjentów" stands elsewhere than in Chrome, and the shop reports one `undefined (reading 'prototype')` in an experiment script. Neither cause is known.
+- The pharmacy once scrolled at 13 frames/s. Repeated on a quieter computer it gave 48–60, so that was the load of the other work and not a fault.
+- Refused to us by protection against robots, and left alone: forum.purepc.pl, morele.net, 4programmers.net. przepisy.pl refused both browsers.
+
+**HTTP Basic.** Until now a router showed only its "401". Now the reader is asked, by our own interface.
+
+- The question comes only for the page of a tab, after the server's answer has taken its place there, so it never stands over somebody else's page. Pictures, frames and scripts can't cause it. Frames of the same origin can't either, which Chrome allows.
+- It shows the whole address with the port, broken into lines if it is long, because the end says whose it is. The `realm` is not shown: it is text of the server, and has been used to ask for other passwords. On an unencrypted connection it says that the password can be read.
+- The login belongs to one origin: scheme, host and port. It lives in memory only, and goes away with the program, with a refusal, and with deleting cookies.
+- **Stricter than Chrome.** Chrome's rule lets a page from the internet use a login it doesn't know, for example with `<img src="http://192.168.1.1/reboot">`. Ours goes only with requests of the origin's own pages, in frames only if everything around them is of the same origin, and with links that the reader follows. A form of a foreign page doesn't get it. What still works for an attacker is a plain link, as with `SameSite=Lax` cookies.
+
+A login refused after a sent form asks again with GET, so the form has to be sent once more. A server with two different realms asks again when the reader moves between them. `Digest` is not supported. Tested with two local servers and made-up values. Taking out any of five parts of it (who may ask, which origin, only Basic, waiting for the reader in another tab, the words after a refusal) makes the test fail.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
