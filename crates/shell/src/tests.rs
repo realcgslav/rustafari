@@ -2843,6 +2843,10 @@ fn servers_learn_who_asks_and_what_for() {
     seen.lock().unwrap().clear();
     run(&mut d, "click #again\nwait\nwatch 0.3");
     near(&seen, links.strip_prefix(&a).unwrap(), "same-origin navigate document ?1");
+    // So does a link opened with the middle button.
+    seen.lock().unwrap().clear();
+    run(&mut d, "middle #own\nwatch 0.5");
+    near(&seen, "/own", "same-origin navigate document ?1");
 }
 
 #[test]
