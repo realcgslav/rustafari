@@ -735,6 +735,8 @@ impl Page {
             "margin-right" => b.margin.right,
             "margin-bottom" => b.margin.bottom,
             "margin-left" => b.margin.left,
+            // The inner margins of a native list are no padding.
+            _ if b.widget == rf_layout::Widget::Select => return None,
             "padding-top" => b.padding.top,
             "padding-right" => b.padding.right,
             "padding-bottom" => b.padding.bottom,
@@ -887,7 +889,7 @@ impl Page {
                 self.soft.0.push(n);
             }
             "dir" | "lang" | "xml:lang" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
-            | "cellpadding" | "cellspacing" => self.restyle.push(n),
+            | "cellpadding" | "cellspacing" | "frameborder" | "leftmargin" | "marginwidth" | "topmargin" | "marginheight" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }

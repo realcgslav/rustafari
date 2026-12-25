@@ -139,11 +139,11 @@ impl Page {
         Some(Some(Act::Done))
     }
 
-    /// Kółko myszy. `false`, gdy strona przewija sama.
-    pub(crate) fn tell_wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
+    /// The mouse wheel. `true` when the page has taken it over.
+    pub(crate) fn tell_wheel(&mut self, at: (f32, f32), dx: f32, dy: f32, mods: Mods) -> bool {
         self.scripted() && {
             let n = self.node_at(at);
-            !self.mouse(n, "wheel", at, Mods::default(), &[("deltaX", Field::Num(dx as f64)), ("deltaY", Field::Num(dy as f64))])
+            !self.mouse(n, "wheel", at, mods, &[("deltaX", Field::Num(dx as f64)), ("deltaY", Field::Num(dy as f64))])
         }
     }
 

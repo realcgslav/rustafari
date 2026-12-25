@@ -935,7 +935,7 @@ fn scroll_if_needed(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 /// A hidden element has no place to show itself.
-fn reveal(w: &World, n: NodeId, fit: [Fit; 2]) {
+pub(crate) fn reveal(w: &World, n: NodeId, fit: [Fit; 2]) {
     let mut h = w.host.borrow_mut();
     if h.doc().is_connected(n) && !h.rects(n).is_empty() {
         h.reveal(n, fit);

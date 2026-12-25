@@ -1354,7 +1354,7 @@ impl Page {
             let spot = self.texts().into_iter().find(|&t| self.view.as_ref().is_some_and(|v| v.0.boxes[t].node == Some(p.node))).and_then(|t| self.spot(t, p.at as u32));
             if let Some((r, id)) = spot {
                 let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
-                self.bring(clip, r, [Fit::Near(0.0), Fit::Center]);
+                self.bring(id, clip, r, [Fit::Near(0.0), Fit::Center]);
             }
             return;
         }

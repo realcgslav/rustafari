@@ -2,7 +2,7 @@
 
 use crate::{
     chunks, element, events, frames,
-    host::Travel,
+    host::{Fit, Travel},
     iface::{self, Attr, BASE, Iface, Method},
     lists::{self, Query},
     mutate, node, scripts, style,
@@ -509,13 +509,26 @@ pub(crate) fn click_node(vm: &mut Vm, n: NodeId) -> R<()> {
 }
 fn focus(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
-    focus_node(vm, n)?;
+    let opt = a.at(vm, 0);
+    let still = if opt.is_object() {
+        let k = vm.key("preventScroll");
+        let v = vm.get_v(opt, k)?;
+        vm.truthy(v)
+    } else {
+        false
+    };
+    focus_node(vm, n, still)?;
     Ok(Value::UNDEFINED)
 }
-fn focus_node(vm: &mut Vm, n: NodeId) -> R<()> {
+/// An element that takes the focus comes into view at once, unless `still`.
+fn focus_node(vm: &mut Vm, n: NodeId, still: bool) -> R<()> {
     let w = world(vm);
     if w.doc(|d| d.is_connected(n) && focusable(d, n)) && w.host.borrow_mut().has_box(n) {
+        let fresh = w.host.borrow().focus() != Some(n);
         w.host.borrow_mut().set_focus(Some(n));
+        if fresh && !still {
+            element::reveal(&w, n, [Fit::Needed; 2]);
+        }
         events::notes(vm)?;
     }
     Ok(())
@@ -690,7 +703,7 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
     }
     if let Some(c) = labeled(vm, n).filter(|_| w.doc(|d| d.is_html(n, "label"))) {
         if trusted {
-            focus_node(vm, c)?;
+            focus_node(vm, c, true)?;
         }
         return click_node(vm, c);
     }
@@ -955,7 +968,7 @@ fn select_text(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     if world(vm).doc(|d| d.is_editable(n)) {
         let s = value_of(vm, n);
-        focus_node(vm, n)?;
+        focus_node(vm, n, true)?;
         world(vm).host.borrow_mut().set_selection(n, 0, s.len());
         let o = wrap(vm, n);
         events::fire_simple(vm, o, "select", true)?;

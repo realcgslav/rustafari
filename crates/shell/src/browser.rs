@@ -1928,6 +1928,10 @@ impl Browser {
     /// The wheel or the touchpad. `smooth` means a movement that is already smooth by itself.
     pub fn wheel(&mut self, dx: f32, dy: f32, smooth: bool) {
         if self.mods.ctrl {
+            // A gesture that has begun to zoom the page goes on doing so.
+            if self.pinched.is_none() && dy != 0.0 && self.layer() == Layer::Page && !self.asks() && self.target(Layer::Page).is_some_and(|(p, at)| p.takes_zoom(at, dy)) {
+                return self.mark(Layer::Page);
+            }
             return if smooth { self.stretch(dy) } else if dy != 0.0 { self.zoom_at_mouse(if dy < 0.0 { 1 } else { -1 }) };
         }
         self.unpinch();

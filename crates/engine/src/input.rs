@@ -231,7 +231,8 @@ impl Page {
                 let (Some(r), Some(across)) = (self.window_rect(n), self.sliding(n)) else { return false };
                 let (a, b, p, thick) = if across.0 { (r.y0, r.y1, at.1, r.w()) } else { (r.x0, r.x1, at.0, r.h()) };
                 // Uchwyt ma stały rozmiar, więc jego środek nie dochodzi do końców toru.
-                let half = thick.min(16.0) / 2.0;
+                let thumb = self.view.as_ref().and_then(|v| v.0.slider_thumb(v.0.box_of(n)?).map(|t| v.0.boxes[t].w));
+                let half = thumb.unwrap_or(thick.min(16.0)) / 2.0;
                 let k = ((p - a - half) / (b - a - 2.0 * half).max(1.0)).clamp(0.0, 1.0) as f64;
                 let range = self.doc.range(n);
                 self.slide(n, range.min + if across.1 { 1.0 - k } else { k } * (range.max - range.min));
@@ -1051,13 +1052,18 @@ impl Page {
     /// Kółko myszy przewija najgłębsze pudełko pod wskaźnikiem, które ma jeszcze dokąd się przewinąć.
     /// Zwraca, czy ruch na coś się przydał. Resztę dostaje strona wokół ramki.
     pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
-        if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy) {
+        if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy, Mods::default()) {
             return true;
         }
         let target = self.scroller_at(at, dx, dy);
         let (dx, dy) = if target.is_none() && !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
         self.glide.is_some()
+    }
+
+    /// Whether the page itself takes a zooming movement, which it sees as a wheel with Ctrl. Maps and drawing boards do.
+    pub fn takes_zoom(&mut self, at: (f32, f32), dy: f32) -> bool {
+        self.wheel_kid(at, |p, at| p.takes_zoom(at, dy)) || self.tell_wheel(at, 0.0, dy, Mods { ctrl: true, ..Mods::default() })
     }
 
     /// Where a glide is heading. A rolling page has no destination of its own, so a new movement starts from where it is.

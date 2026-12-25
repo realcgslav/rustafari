@@ -224,6 +224,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/busy" => BUSY.into(),
                         "/layers" => LAYERS.into(),
                         "/places" => PLACES.into(),
+                        "/pinned" => PINNED.into(),
                         "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
                         "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
@@ -1789,4 +1790,37 @@ fn a_module_is_fetched_from_the_base_address() {
     run(&mut d, "wait");
     let asked = log.lock().unwrap().join("\n");
     assert!(asked.contains("/named") && !asked.contains("/deep/named"), "{asked}");
+}
+
+#[test]
+fn a_map_takes_the_wheel_with_ctrl_before_the_page_is_zoomed() {
+    let (mut d, _, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    js(&mut d, "seen = []; addEventListener('wheel', take = (e) => { seen.push(e.ctrlKey, e.deltaY); e.preventDefault(); }, { passive: false })");
+    d.browser.mods.ctrl = true;
+    d.browser.wheel(0.0, -100.0, false);
+    d.browser.wheel(0.0, -20.0, true);
+    assert_eq!(js(&mut d, "seen.join()"), "true,-100,true,-20");
+    assert_eq!(js(&mut d, "devicePixelRatio"), "1", "the page has zoomed itself");
+    js(&mut d, "removeEventListener('wheel', take, { passive: false })");
+    d.browser.wheel(0.0, -100.0, false);
+    run(&mut d, "wait");
+    assert_ne!(js(&mut d, "devicePixelRatio"), "1", "nobody took it, so the browser zooms");
+}
+
+const PINNED: &str = "<!doctype html><body style='margin:0;height:5000px'><div style='position:fixed;top:900px;left:0;width:300px;height:300px;overflow:auto' id=box><button id=b>x</button><p style='height:900px'></p><button id=c>y</button></div>
+<div style='position:fixed;bottom:0;transform:translateY(100%)'><button id=t>z</button></div><script>
+const at = (n, how) => { scrollTo(0, 50); box.scrollTop = 0; document.activeElement.blur(); n[how](); return [scrollY, box.scrollTop > 0].join() }</script>";
+
+/// Dialogs that take the focus slide in from under the window. The page must not run away then.
+#[test]
+fn the_page_does_not_scroll_to_what_is_fixed_in_the_window() {
+    let (mut d, _, _) = open("/pinned");
+    for how in ["focus", "scrollIntoView"] {
+        assert_eq!(js(&mut d, &format!("[at(b, '{how}'), at(c, '{how}'), at(t, '{how}')].join(' ')")), "50,false 50,true 50,false", "{how}");
+    }
+    assert_eq!(js(&mut d, "const f = document.body.appendChild(document.createElement('iframe')), look = () => getComputedStyle(f).borderTopWidth; const was = look(); f.setAttribute('frameborder', 0); [was, look()].join()"), "2px,0px");
+    // Everything else comes into view at once, in the middle of the window when it was outside.
+    assert_eq!(js(&mut d, "const far = document.body.appendChild(document.createElement('input')); far.style = 'position:absolute;top:3000px;height:20px;box-sizing:border-box'; scrollTo(0, 0); far.focus({ preventScroll: true }); const still = scrollY; far.blur(); far.focus(); [still, Math.round(scrollY + innerHeight / 2)].join()"), "0,3010");
+    assert_eq!(js(&mut d, "scrollTo(0, 7); far.focus(); scrollY"), "7", "it has the focus already");
 }
