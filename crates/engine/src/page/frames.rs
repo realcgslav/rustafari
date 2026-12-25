@@ -795,7 +795,7 @@ impl Page {
     }
 
     /// Czy strona leży w innej.
-    fn nested(&self) -> bool {
+    pub(super) fn nested(&self) -> bool {
         self.frames().is_some_and(|f| f.root.is_none())
     }
 

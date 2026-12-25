@@ -231,6 +231,7 @@ pub struct Vm {
     /// Where the last interrupted script was.
     pub(crate) stopped: Trace,
     pub(crate) interrupt: Arc<AtomicBool>,
+    pub(crate) pause: Option<fn() -> bool>,
     pub(crate) handles: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) weak: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) rejections: Vec<ObjId>,
@@ -764,6 +765,12 @@ impl Vm {
     /// The rest of a safepoint: time, memory and interruption.
     pub(crate) fn check_limits(&mut self) -> JsResult<()> {
         self.heap.fuel = self.heap.fuel.max(if self.gc_stress { 5 } else { FUEL });
+        // The time the host takes for itself is not the script's fault.
+        if let Some(began) = self.deadline.map(|_| Instant::now())
+            && self.pause.is_some_and(|f| f())
+        {
+            self.deadline = self.deadline.map(|d| d + began.elapsed());
+        }
         let late = self.deadline.is_some_and(|d| Instant::now() >= d);
         if late || self.interrupt.load(Ordering::Relaxed) || self.heap.live_bytes + self.heap.debt > self.heap.limit {
             return Err(self.stop());

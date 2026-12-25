@@ -957,7 +957,12 @@ impl Page {
         moved
     }
 
-    pub(crate) fn on_bar(&self, at: (f32, f32)) -> bool {
+    /// Whether the mouse is holding a scrollbar.
+    pub fn pulled(&self) -> bool {
+        matches!(self.drag, Some(Drag::Bar { .. }))
+    }
+
+    pub fn on_bar(&self, at: (f32, f32)) -> bool {
         self.bar_at(at).is_some()
     }
 

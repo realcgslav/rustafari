@@ -1888,15 +1888,19 @@ impl<'a> Builder<'a> {
 
     fn paint_box(&mut self, id: Id, clip: u32) {
         let b = &self.tree.boxes[id];
-        if matches!(b.kind, Kind::Inline | Kind::Text(_) | Kind::Break) || !b.seen() {
+        if matches!(b.kind, Kind::Inline | Kind::Text(_) | Kind::Break) {
             return;
         }
         let pieces = tree_pieces(self.tree, id);
         if pieces.is_empty() && self.only != NONE && !self.shown(self.ports[id]) {
             return;
         }
+        // Nobody hits a hidden box, but a script may ask where it is.
         if b.node.is_some() {
             self.list.targets.push(Target::Box { id: id as u32, clip });
+        }
+        if !b.seen() {
+            return;
         }
         if pieces.is_empty() {
             return self.paint_part(id, clip, Rect::new(b.x, b.y, b.w, b.h));
