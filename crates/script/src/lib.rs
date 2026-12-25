@@ -175,6 +175,8 @@ pub struct Agent {
     share: Cell<net::Share>,
     /// They used all of it, and this is when they last asked for more.
     barred: Cell<Option<Instant>>,
+    /// A synchronous request got no answer only because nobody looked at the page.
+    starved: Cell<bool>,
     /// The page is being told that it goes away, and must not hold the reader with a request.
     parting: Cell<bool>,
 }
@@ -193,7 +195,7 @@ impl Agent {
         vm.set_memory_limit(MEMORY);
         vm.set_clone_error(messages::clone_error);
         scripts::setup(&mut vm);
-        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default(), line: RefCell::default(), waited: Cell::default(), share: Cell::default(), barred: Cell::default(), parting: Cell::default() })
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default(), line: RefCell::default(), waited: Cell::default(), share: Cell::default(), barred: Cell::default(), starved: Cell::default(), parting: Cell::default() })
     }
 
     /// Tells the pages of a tab whether the reader can see them. The timers of a hidden one rest, unless it plays a sound.
@@ -202,6 +204,11 @@ impl Agent {
         if self.hidden.replace(!visible) == visible {
             self.each().for_each(|w| w.timers.borrow_mut().shown());
         }
+    }
+
+    /// Whether a synchronous request got no answer only because nobody looked at the page.
+    pub fn starved(&self) -> bool {
+        self.starved.get()
     }
 
     /// Where the reader is, for all the pages of the tab: a frame of any origin is seen just like the page around it.

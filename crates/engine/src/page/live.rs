@@ -208,6 +208,11 @@ impl Page {
         own(self) || self.any_nook(own)
     }
 
+    /// Whether a synchronous request got no answer only because nobody looked at the page.
+    pub fn starved(&self) -> bool {
+        self.nest().is_some_and(|n| n.agent.get().is_some_and(|a| a.starved()))
+    }
+
     /// Tells the scripts whether the reader can see the page. The timers of a hidden one rest, unless it plays a sound.
     pub fn noticed(&self, visible: bool) {
         if let Some(a) = self.nest().and_then(|n| n.agent.get().cloned()) {
