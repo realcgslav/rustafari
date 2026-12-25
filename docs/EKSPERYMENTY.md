@@ -2192,6 +2192,8 @@ After 103 the largest cost of a layout on long pages was the display list, built
 
 "After" also has work merged from `main` in the meantime, so not every millisecond is from here. The split alone, without the limit to a few windows, gained nothing on Wikipedia: nearly every layout there is followed by a frame.
 
+**A colour under the mouse, no trees to join, `pomiar`:** on a page of 6,000 paragraphs with one vertical heading 366 to 429 → 24 to 30 ms. On Wikipedia with a `::first-line` rule added 589 to 1025 → 25 to 88 ms. What stays slow is an element whose `::before` and `::after` are both in the middle of an animation: Wikipedia has one, so with a vertical heading added a hover there still costs a whole layout.
+
 **First content / `load`, ms, medians of 5, `pomiar`, load average 8 to 20:**
 
 | | before | after | Chromium |
@@ -2205,6 +2207,8 @@ After 103 the largest cost of a layout on long pages was the display list, built
 The first content is ahead of Chromium on all five, `load` is behind on all five. On MDN it came later than before: in the one pair of traces compared, the live example's frame now starts and `load` waits for it. The first picture of Wikipedia, held still, differs from the finished page only in its scroll bars.
 
 **What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
+
+**Tests.** WPT CSS: nothing fixed and nothing broken, also with the margins cut to a tenth of a window to provoke mistakes. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
 
 **A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
 
