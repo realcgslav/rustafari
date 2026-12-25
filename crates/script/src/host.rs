@@ -376,6 +376,10 @@ pub trait Host {
     }
     /// Wartość obliczona. `pseudo` to np. `::before`.
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;
+    /// The computed `position`, and whether the element is a frame of reference for what is placed absolutely in it.
+    fn position(&mut self, _: NodeId) -> Option<(rf_css::style::Position, bool)> {
+        None
+    }
     fn has_box(&mut self, n: NodeId) -> bool;
     /// Przejścia i animacje strony.
     fn motion(&self) -> rf_css::motion::Handle;

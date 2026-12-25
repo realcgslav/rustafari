@@ -8,6 +8,7 @@ use crate::{
     mutate, node, scripts, style,
     world::{R, arg_text, as_node, dom_err, part, this_element, world, wrap, wrap_as, wrap_opt},
 };
+use rf_css::style::Position;
 use rf_dom::{Control, Document, NodeData, NodeId, Ns};
 use rf_js::{Args, HostClass, Marker, ObjId, PropKey, Value, Vm};
 use std::any::Any;
@@ -420,11 +421,11 @@ fn parent_box(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
         return None;
     }
     let mut h = w.host.borrow_mut();
-    let position = h.css(n, "", "position");
-    if !h.has_box(n) || position.as_deref() == Some("fixed") {
+    let position = h.position(n).map(|p| p.0);
+    if !h.has_box(n) || position == Some(Position::Fixed) {
         return None;
     }
-    let still = position.as_deref() == Some("static");
+    let still = position == Some(Position::Static);
     let mut at = h.doc().flat_parent(n);
     while let Some(p) = at {
         let d = h.doc();
@@ -432,7 +433,7 @@ fn parent_box(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
             break;
         }
         let cell = d.is_html(p, "td") || d.is_html(p, "th") || d.is_html(p, "table");
-        if cell && still || h.css(p, "", "position").is_some_and(|v| v != "static") || h.css(p, "", "transform").is_some_and(|v| v != "none") {
+        if cell && still || h.position(p).is_some_and(|p| p.1) {
             break;
         }
         at = h.doc().flat_parent(p);

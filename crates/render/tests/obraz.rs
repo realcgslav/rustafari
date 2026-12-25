@@ -293,3 +293,11 @@ fn shared_borders_and_a_box_out_of_the_flow() {
     assert_eq!(pixels("<div><p><b></b><b></b><i></i></div>", css, 0.0, &at), [0x00FF00, 0x00FF00, 0x0000FF, 0xFFFFFF]);
     assert_eq!(pixels("<div><p><b style='position: relative; background: #0f0'></b><b></b></div>", css, 0.0, &at), [0x0000FF, 0x0000FF, 0x0000FF, 0x00FF00]);
 }
+
+/// A small window onto something turned that was moved there from far away.
+#[test]
+fn a_turned_box_in_a_small_clip() {
+    let css = "section { position: absolute; left: 80px; top: 80px; width: 10px; height: 10px; overflow: hidden } \
+        div { position: absolute; left: -900px; width: 10px; height: 10px; background: #f00; transform: translateX(900px) rotate(45deg) }";
+    assert_eq!(pixels("<section><div>", css, 0.0, &[(85, 85), (75, 85)]), [0xFF0000, 0xFFFFFF]);
+}
