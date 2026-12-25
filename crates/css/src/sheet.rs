@@ -1,7 +1,7 @@
 //! Arkusz stylów. Struktura reguł powstaje od razu, a ich ciała dopiero przy pierwszym trafieniu.
 
 use crate::{
-    lexer::{Lexer, Token},
+    lexer::{Lexer, Token, within},
     selector::{self, Selector},
     style::{self, Context, Style},
     values::{Cur, Units},
@@ -267,6 +267,10 @@ impl Sheet {
 
     /// Przetwarza listę reguł, a wewnątrz reguły stylu także deklaracje.
     fn block(&mut self, src: &str, range: Range<usize>, scope: &Scope) {
+        within(|| Some(self.rules(src, range, scope)));
+    }
+
+    fn rules(&mut self, src: &str, range: Range<usize>, scope: &Scope) {
         let mut l = Lexer { src: &src[..range.end], pos: range.start };
         let mut plain = range.start; // Początek ciągu deklaracji bez zagnieżdżeń.
         loop {

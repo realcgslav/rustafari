@@ -3,7 +3,7 @@
 use crate::{
     anchor::{self, Reference},
     color::Color,
-    lexer::{Lexer, Token},
+    lexer::{Lexer, Token, within},
 };
 use std::{borrow::Cow, rc::Rc};
 
@@ -509,6 +509,10 @@ impl<'a> Cur<'a> {
     }
 
     fn sum(&mut self) -> Option<Math> {
+        within(|| self.terms())
+    }
+
+    fn terms(&mut self) -> Option<Math> {
         let mut acc = self.product()?;
         loop {
             let sign = if self.delim('+') {

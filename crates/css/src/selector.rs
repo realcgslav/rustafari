@@ -2,7 +2,7 @@
 
 use crate::{
     color::Color,
-    lexer::{Lexer, Token},
+    lexer::{Lexer, Token, within},
 };
 use rf_dom::{Document, FastHasher, Name, NodeData, NodeId, Ns};
 use std::{
@@ -374,7 +374,7 @@ pub fn parse_list(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Vec<Sele
 
 /// Argument pseudoklasy. `&` ma tu zwykłe znaczenie, ale jego brak nie dodaje elementu nadrzędnego.
 fn parse_inner(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Vec<Selector>> {
-    split(src).into_iter().map(|s| parse_argument(s, parent)).collect()
+    within(|| split(src).into_iter().map(|s| parse_argument(s, parent)).collect())
 }
 
 fn parse_argument(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Selector> {
@@ -383,7 +383,8 @@ fn parse_argument(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<Selector
 
 /// Jak `parse_inner`, ale pomija błędne pozycje (`:is()` i `:where()`).
 fn parse_forgiving(src: &str, parent: Option<&Rc<[Selector]>>) -> Rc<[Selector]> {
-    split(src).into_iter().filter_map(|s| parse_argument(s, parent)).filter(|s| s.pseudo.is_none()).collect()
+    let read = |s| within(|| parse_argument(s, parent));
+    split(src).into_iter().filter_map(read).filter(|s| s.pseudo.is_none()).collect()
 }
 
 fn split(src: &str) -> Vec<&str> {

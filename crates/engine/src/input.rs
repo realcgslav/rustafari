@@ -1217,9 +1217,8 @@ impl Page {
         let near = (g.to.0 - from.0).abs() < rest && (g.to.1 - from.1).abs() < rest;
         let to = if near && !rolls { g.to } else { (from.0 + (g.to.0 - from.0) * k, from.1 + (g.to.1 - from.1) * k) };
         if !self.scroll_target(g.target, to) || near {
+            // Something else lies under the still mouse now. Whoever moves the page tells it, but not in the middle of drawing.
             self.glide = None;
-            // Pod nieruchomą myszą leży już inny element.
-            self.moved(self.mouse);
         }
     }
 

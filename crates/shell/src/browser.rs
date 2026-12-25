@@ -283,8 +283,6 @@ pub struct Browser {
     arrow: Option<Overlay>,
     typed: Instant,
     frame: Instant,
-    /// Whether the page was laid out after the last frame.
-    relaid: bool,
     pub wants: Vec<Want>,
     pub quit: bool,
     /// More results from the network are waiting.
@@ -450,7 +448,6 @@ impl Browser {
             arrow: None,
             typed: Instant::now(),
             frame: Instant::now(),
-            relaid: false,
             wants: vec![],
             quit: false,
             flooded: false,
@@ -2608,6 +2605,9 @@ impl Browser {
         }
         if let Some(l) = self.list.as_mut().filter(|l| l.page.gliding()) {
             l.page.tick(dt);
+            if !l.page.gliding() {
+                l.page.moved_again();
+            }
             self.stale[0] = true;
         }
         let t = &mut self.tabs[self.at];
@@ -2615,15 +2615,20 @@ impl Browser {
             p.tick(dt);
             self.stale[0] = true;
             if !p.gliding() {
-                // Something else may lie under the still mouse now.
-                self.moved(self.mouse);
+                // Something else may lie under the still mouse now. The page hears about it after this picture: its scripts
+                // would hold the picture up, and whoever draws holds the window.
+                self.rest = Some(Instant::now());
             }
         }
+    }
+
+    /// Scrolls the page while the mouse selects text beyond its edge. Its scripts hear about it, so not in the middle of drawing.
+    fn follow_pull(&mut self) {
         let pull = self.pull();
         if pull != 0.0 {
-            let mouse = self.mouse;
+            let dt = self.frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
             self.reach(Layer::Page, |p, at| p.scroll_now(at, 0.0, pull * 12.0 * dt));
-            self.moved(mouse);
+            self.moved(self.mouse);
             self.stale[0] = true;
         }
     }
@@ -2654,6 +2659,7 @@ impl Browser {
         if self.in_script() {
             return;
         }
+        self.follow_pull();
         // The reader sees a scrolled page before the page hears about it. Its scripts would hold back every single picture,
         // and what they change comes with the next one.
         if self.scrolled {
@@ -2666,8 +2672,15 @@ impl Browser {
         // Laid out here and not while drawing, because here the reader may go on scrolling.
         if self.page().is_some_and(|p| p.ready() && p.outdated()) {
             let (view, loader) = (self.view(self.at), self.loader.clone());
-            self.busy(self.at, |p, fonts| p.update(view, fonts, Some(&loader)));
-            (self.stale[0], self.relaid) = (true, true);
+            let still = self.rest.is_none();
+            self.busy(self.at, |p, fonts| {
+                p.update(view, fonts, Some(&loader));
+                // After a change of the layout, another element may lie under the still mouse.
+                if still && !p.is_early() && p.moved_again() {
+                    p.update(view, fonts, Some(&loader));
+                }
+            });
+            self.stale[0] = true;
         }
     }
 
@@ -2711,13 +2724,11 @@ impl Browser {
                 let start = Instant::now();
                 let own = !self.popup.as_ref().is_some_and(Popup::types);
                 (p.focused, p.ratio) = (self.focus == Focus::Page && own, k * zoom);
-                let moved = (std::mem::take(&mut self.relaid) || p.outdated()) && !held;
+                if !held && p.outdated() {
+                    self.rest.get_or_insert(now);
+                }
                 // In the middle of a script only the finished layout can be shown.
                 if held { p.look_ahead(&self.loader) } else { p.update(view, &self.fonts, Some(&self.loader)) }
-                // After a change of the layout, another element may lie under the still mouse.
-                if moved && !p.is_early() && self.rest.is_none() && p.moved_again() {
-                    p.update(view, &self.fonts, Some(&self.loader));
-                }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
                 if !std::mem::replace(&mut p.shown, true) {
                     t.due = Some(now);

@@ -33,6 +33,8 @@ use std::{
 
 /// Najwięcej ramek w karcie, tyle co w Chrome.
 const MOST: usize = 1000;
+/// How deep frames may lie in one another. Many places go through them one inside another, and the stack ends.
+const DEEPEST: usize = 64;
 /// Tak daleko pod oknem zaczyna się wczytywać ramka z `loading=lazy`.
 const AHEAD: f32 = 1250.0;
 
@@ -1086,6 +1088,9 @@ impl Page {
             }
             return false;
         };
+        if known.is_none() && nook.within.len() >= DEEPEST {
+            return false;
+        }
         self.host(&nook, &nest, n, known, source)
     }
 
