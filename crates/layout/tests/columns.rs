@@ -134,3 +134,12 @@ fn siatka_flex_i_tabela_dziela_sie_tak_samo() {
     let html = format!("<div style='{THREE}'><table style='border-spacing:0'><tr><td style='padding:0;height:60px'>1<tr><td id=x style='padding:0;height:60px'>2</table></div>");
     check(&html, "x", &[[0., 60., 40.], [110., 0., 20.]]);
 }
+
+/// The outer container has more columns than it wants, and the inner one always finds a reason to be taller. The layout used
+/// to go on for ever. The numbers are Chromium's.
+#[test]
+fn forced_breaks_around_columns_in_columns() {
+    let html = "<div id=o style='columns:2;column-gap:0;width:200px;line-height:15px'><p>a<p style='break-before:column'>b<div id=i style='break-before:column;columns:2;column-gap:0'>one<br>two<br>three<br>four</div></div>";
+    check(html, "o", &[[0., 0., 30.]]);
+    check(html, "i", &[[200., 0., 30.]]);
+}

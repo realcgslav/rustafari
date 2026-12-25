@@ -53,7 +53,7 @@ pub(crate) struct Port {
 
 /// Rząd kolumn: między elementami na całą szerokość albo w jednej kolumnie kontenera wyżej.
 #[derive(Clone, Copy, Debug)]
-struct Row {
+pub(crate) struct Row {
     /// Góra rzędu: w ciągu wyżej, a bez niego w kontenerze.
     at: At,
     h: f32,
@@ -63,6 +63,8 @@ struct Row {
     left: f32,
     /// Czy po zapełnieniu rzędu treść przechodzi do następnego, zamiast tworzyć kolumny obok.
     wraps: bool,
+    /// Whether only the column of the container above keeps the row from being taller.
+    pub bound: bool,
 }
 
 /// Jak dobieramy wysokość rzędu, którego jeszcze nie znamy.
@@ -103,7 +105,7 @@ pub(crate) struct Flow {
     /// Róg kontenera, we współrzędnych kolumn.
     corner: (f32, f32),
     pub ports: Vec<Port>,
-    rows: Vec<Row>,
+    pub rows: Vec<Row>,
     /// Wysokości rzędów, które są już ustalone.
     pub decided: Vec<f32>,
     pub trial: Trial,
@@ -117,6 +119,9 @@ pub(crate) struct Flow {
     last: bool,
     /// Czy jakiś podział wypadł w miejscu, którego lepiej unikać.
     pub violated: bool,
+    /// Whether a taller column in the container above would help: a row that has no more room there ran out of columns,
+    /// or broke in a place better avoided.
+    pub starved: bool,
     /// Najwyższa rzecz, której nie da się przeciąć.
     pub tallest: f32,
     /// Dolny margines elementu na całą szerokość, za którym nic jeszcze nie stoi.
@@ -287,7 +292,8 @@ impl Layout<'_> {
         let (up, f) = (self.flows.cx.flow, &self.flows.list[flow]);
         let last = f.rows.last().unwrap();
         let end = At { y: last.at.y + f.tail(), ..last.at };
-        let (tallest, short) = (f.tallest, f.short);
+        // Without `starved` the one above would grow for ever when forced breaks give it more columns than it wants.
+        let (tallest, short) = (f.tallest, if f.starved { f.short } else { f32::INFINITY });
         let up = &mut self.flows.list[up];
         up.tallest = up.tallest.max(tallest);
         if short.is_finite() && up.ports[end.port].row == up.decided.len() {
@@ -383,7 +389,7 @@ impl Layout<'_> {
             self.flows.jobs.truncate(mark.2);
             let flow = &mut self.flows.list[f];
             flow.trial = trial;
-            (flow.ports, flow.rows, flow.margin, flow.spanned) = (Vec::new(), Vec::new(), 0.0, 0.0);
+            (flow.ports, flow.rows, flow.margin, flow.spanned, flow.starved) = (Vec::new(), Vec::new(), 0.0, 0.0, false);
             let (id, start, corner) = (flow.id, flow.start, flow.corner);
             let b = &self.tree.boxes[id];
             let x = -b.border.left - b.padding.left;
@@ -446,7 +452,7 @@ impl Layout<'_> {
                 }
             }
         };
-        flow.rows.push(Row { at, h, limit, left: (cell - limit).max(0.0), wraps: s.wrap || short && h >= limit - EPS });
+        flow.rows.push(Row { at, h, limit, left: (cell - limit).max(0.0), wraps: s.wrap || short && h >= limit - EPS, bound: room <= limit && h >= limit - EPS });
         let x = corner.0 + if s.rtl { s.whole - s.width } else { 0.0 };
         // W kolumnie bez wysokości treść nie posuwałaby się naprzód.
         flow.ports.push(Port { x, y: corner.1, h: h.max(1.0), row: r, col: 0, end: 0.0, cut: None, spare: false, idle: false });
@@ -467,10 +473,11 @@ impl Layout<'_> {
             flow.ports.push(Port { h: f32::INFINITY, ..last });
             return Ok(());
         }
-        let flow = &self.flows.list[f];
+        let flow = &mut self.flows.list[f];
         let (last, s) = (*flow.ports.last().unwrap(), flow.strip);
         let row = flow.rows[last.row];
         if last.col + 1 >= s.cols {
+            flow.starved |= row.bound;
             if let Trial::Try(h) = flow.trial
                 && last.row == flow.decided.len()
                 && h < row.limit - EPS
@@ -696,6 +703,7 @@ impl Flow {
             carry: f32::INFINITY,
             last: true,
             violated: false,
+            starved: false,
             tallest: 0.0,
             margin: 0.0,
             spanned: 0.0,
