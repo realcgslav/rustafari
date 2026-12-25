@@ -66,6 +66,8 @@ struct Page {
     motion: rf_css::motion::Handle,
     window: Weak<Window>,
     run: Option<Runtime>,
+    /// Whether the user has just done something.
+    user: bool,
     files: Files,
 }
 
@@ -104,7 +106,7 @@ impl Frame for Window {
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None, files: Files::default() }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None, user: true, files: Files::default() }
     }
 }
 
@@ -138,6 +140,12 @@ impl Host for Page {
     }
     fn referrer(&self) -> String {
         String::new()
+    }
+    fn active(&self, _: bool) -> bool {
+        self.user
+    }
+    fn may_copy(&self) -> bool {
+        self.url.scheme == "https"
     }
     fn viewport(&self) -> (f32, f32) {
         (1000.0, 600.0)
@@ -272,7 +280,11 @@ struct Tab {
 
 /// Wczytuje stronę do końca. Serwer zna pliki z `files`; reszta to 404.
 fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
-    let page = Rc::new(RefCell::new(Page::new()));
+    load_into(Page::new(), html, files)
+}
+
+fn load_into(page: Page, html: &str, files: &HashMap<&str, String>) -> Tab {
+    let page = Rc::new(RefCell::new(page));
     let window = Rc::new(Window(Rc::downgrade(&page)));
     page.borrow_mut().window = Rc::downgrade(&window);
     let files = Files(Arc::new(files.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()));
@@ -341,6 +353,33 @@ fn strony() {
         }
     }
     assert!(bad.is_empty(), "\n{bad}");
+}
+
+/// What a page gets when the user has done nothing on it, and when it came over an open connection.
+#[test]
+fn nothing_without_the_user_or_a_secure_connection() {
+    let ask = "<script>
+        var out = [];
+        const fails = (p) => p.then(() => 'ok', (e) => e.name);
+        const state = async (name) => (await navigator.permissions.query({ name })).state;
+        (async () => {
+            const c = navigator.clipboard;
+            out.push(isSecureContext, open('https://example.com/a') === null, document.execCommand('copy'));
+            if (c) out.push(await fails(c.writeText('a')), await fails(c.write([new ClipboardItem({ 'text/plain': 'a' })])), await fails(c.readText()), await fails(c.read()));
+            out.push(await state('clipboard-write'), await state('clipboard-read'), await state('geolocation'), await state('notifications'), await state('camera'), await state('microphone'));
+            out.push(await new Promise((ok) => navigator.geolocation.getCurrentPosition(() => ok('found'), (e) => ok(e.code))), Notification.permission, await Notification.requestPermission());
+            out.push([typeof c, typeof ClipboardItem, typeof navigator.mediaDevices, typeof navigator.locks, typeof navigator.storage, typeof crypto.subtle, typeof crypto.randomUUID, typeof crypto.getRandomValues].join());
+        })().catch((e) => out.push(e.stack));
+    </script>";
+    for (url, want) in [
+        ("https://example.com/", "true,true,false,NotAllowedError,NotAllowedError,NotAllowedError,NotAllowedError,granted,denied,denied,denied,denied,denied,1,denied,denied,object,function,object,object,object,object,function,function"),
+        ("http://example.com/", "false,true,false,denied,denied,denied,denied,denied,denied,1,denied,denied,undefined,undefined,undefined,undefined,undefined,undefined,undefined,function"),
+    ] {
+        let t = load_into(Page { url: Url::parse(url).unwrap(), user: false, ..Page::new() }, ask, &HashMap::new());
+        assert_eq!(t.run.eval("out.join()").as_deref(), Ok(want), "{url}");
+        let page = t.page.borrow();
+        assert!(page.travels.is_empty() && page.fetches.is_empty(), "{url}: something left the page");
+    }
 }
 
 /// What an observer finds is gathered in values that no script holds yet: only the journal of fresh values keeps them.
@@ -478,7 +517,7 @@ fn deep_recursion_in_a_worker() {
 #[test]
 fn petla_bez_konca_nie_zawiesza_karty() {
     let t = load("<p>a<script>for(;;);</script><p>b", &HashMap::new());
-    assert!(t.run.take_log()[0].contains("przerwano"));
+    assert!(t.run.take_log()[0].contains("terminated after"));
     assert_eq!(t.run.eval("document.querySelectorAll('p').length"), Ok("2".into()));
 }
 

@@ -40,6 +40,8 @@ pub enum Done {
     Font { url: String, data: Option<Vec<u8>> },
     /// The page's icon, small and ready to use as an address.
     Icon(Option<String>),
+    /// What came on a line opened by a script.
+    Heard { id: u64, heard: rf_net::Heard },
     /// Odpowiedź na żądanie skryptu.
     Fetch { id: u64, reply: Result<Response, String> },
     /// Zamiast strony zaczęło się pobieranie pliku.
@@ -316,6 +318,20 @@ impl Loader {
     }
     pub(crate) fn abort(&self, page: u64, fetch: u64) {
         self.shared.abort(page, fetch);
+    }
+
+    /// Opens a line for messages. It has a thread of its own, because it lasts as long as the page.
+    pub(crate) fn socket(&self, page: u64, id: u64, request: Request, protocols: Vec<String>) -> rf_net::Socket {
+        let cancel = self.shared.queue.lock().unwrap().pages.entry(page).or_default().clone();
+        let (shared, (socket, line)) = (self.shared.clone(), rf_net::Socket::new());
+        std::thread::spawn(move || {
+            shared.client.socket(&request, &protocols, &cancel, line, &mut |heard| {
+                if !cancel.cancelled() && shared.tx.send(Event { page, done: Done::Heard { id, heard } }).is_ok() {
+                    (shared.wake)();
+                }
+            });
+        });
+        socket
     }
 
     /// Klient HTTP z ciasteczkami wspólnymi dla wszystkich kart.

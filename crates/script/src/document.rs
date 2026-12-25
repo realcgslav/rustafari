@@ -168,6 +168,19 @@ fn current_script(vm: &mut Vm, _: Args) -> R {
 fn hidden(_: &mut Vm, _: Args) -> R {
     Ok(false.into())
 }
+fn exec_command(vm: &mut Vm, a: Args) -> R {
+    let f = chunks::export(vm, "execCommand")?;
+    vm.call(f, Value::UNDEFINED, &[a.at(vm, 0), a.at(vm, 1), a.at(vm, 2)])
+}
+fn command_supported(vm: &mut Vm, a: Args) -> R {
+    chunks::forward(vm, a, "supports")
+}
+fn caret_position(vm: &mut Vm, a: Args) -> R {
+    chunks::forward(vm, a, "caretPosition")
+}
+fn caret_range(vm: &mut Vm, a: Args) -> R {
+    chunks::forward(vm, a, "caretRange")
+}
 fn visibility(vm: &mut Vm, _: Args) -> R {
     Ok(vm.string("visible"))
 }
@@ -492,7 +505,7 @@ pub(crate) const METHODS: &[Method] = &[
     ("createCDATASection", 1, create_cdata), ("createProcessingInstruction", 2, create_pi), ("createAttribute", 1, create_attribute), ("createAttributeNS", 2, create_attribute_ns), ("createEvent", 1, create_event),
     ("createRange", 0, create_range), ("createTreeWalker", 1, create_walker), ("createNodeIterator", 1, create_iterator), ("importNode", 1, import_node), ("adoptNode", 1, adopt_node),
     ("getElementsByTagName", 1, element::by_tag), ("getElementsByTagNameNS", 2, element::by_tag_ns), ("getElementsByClassName", 1, element::by_class), ("getElementsByName", 1, by_name), ("hasFocus", 0, has_focus),
-    ("write", 0, write), ("writeln", 0, writeln), ("open", 0, open), ("close", 0, close), ("execCommand", 1, hidden), ("queryCommandSupported", 1, hidden), ("queryCommandEnabled", 1, hidden),
+    ("write", 0, write), ("writeln", 0, writeln), ("open", 0, open), ("close", 0, close), ("execCommand", 1, exec_command), ("queryCommandSupported", 1, command_supported), ("queryCommandEnabled", 1, command_supported), ("caretPositionFromPoint", 2, caret_position), ("caretRangeFromPoint", 2, caret_range),
     ("queryCommandState", 1, hidden), ("exitFullscreen", 0, media::exit_full), ("webkitExitFullscreen", 0, media::exit_full), ("exitPointerLock", 0, skip), ("getSelection", 0, get_selection),
 ];
 

@@ -418,7 +418,7 @@ impl Vm {
                 }
                 Ok(r)
             }
-            Err(Stop::Interrupted) => Err(Throw(Value::EMPTY)),
+            Err(Stop::Interrupted) => Err(self.stop()),
             Err(Stop::TooComplex) => Err(self.range_error("Regular expression is too complex to execute")),
         }
     }

@@ -1,0 +1,46 @@
+<!doctype html>
+<script>
+const s = crypto.subtle, utf = (t) => new TextEncoder().encode(t), hex = (b) => new Uint8Array(b).toHex(), un = (h) => Uint8Array.fromHex(h);
+const fails = (p) => p.then(() => 'ok', (e) => e.name);
+(async () => {
+  check('sha', [hex(await s.digest('sha-1', utf('abc'))), hex(await s.digest({ name: 'SHA-384' }, utf('abc'))).slice(0, 16)], ['a9993e364706816aba3e25717850c26c9cd0d89d', 'cb00753f45a35e8b']);
+  // RFC 4231, 5869 and 7914, and the test cases of GCM.
+  const h = await s.importKey('raw', utf('Jefe'), { name: 'hmac', hash: 'SHA-256' }, true, ['verify', 'sign']);
+  const tag = await s.sign('HMAC', h, utf('what do ya want for nothing?'));
+  check('hmac', [hex(tag), await s.verify('HMAC', h, tag, utf('what do ya want for nothing?')), await s.verify('HMAC', h, tag, utf('no'))], ['5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843', true, false]);
+  check('key', [h.type, h.extractable, h.usages, h.algorithm, (await s.exportKey('jwk', h)).k, String(h)], ['secret', true, ['sign', 'verify'], { name: 'HMAC', hash: { name: 'SHA-256' }, length: 32 }, 'SmVmZQ', '[object CryptoKey]']);
+  const kdf = await s.importKey('raw', un('0b'.repeat(22)), 'HKDF', false, ['deriveBits', 'deriveKey']), hk = { name: 'HKDF', hash: 'SHA-256', salt: un('000102030405060708090a0b0c'), info: un('f0f1f2f3f4f5f6f7f8f9') };
+  check('hkdf', hex(await s.deriveBits(hk, kdf, 336)), '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865');
+  const pass = await s.importKey('raw', utf('passwd'), 'PBKDF2', false, ['deriveBits']);
+  check('pbkdf2', hex(await s.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: utf('salt'), iterations: 1 }, pass, 512)).slice(0, 32), '55ac046e56e3089fec1691c22544b605');
+  const g = await s.importKey('raw', new Uint8Array(16), 'AES-GCM', false, ['encrypt', 'decrypt']), iv = new Uint8Array(12);
+  const sealed = await s.encrypt({ name: 'AES-GCM', iv }, g, new Uint8Array(16));
+  check('gcm', [hex(sealed), hex(await s.decrypt({ name: 'AES-GCM', iv }, g, sealed)), await fails(s.decrypt({ name: 'AES-GCM', iv, additionalData: utf('x') }, g, sealed))], ['0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf', '00'.repeat(16), 'OperationError']);
+  const d = await s.deriveKey(hk, kdf, { name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+  check('derived', [d.algorithm.length, await fails(s.exportKey('raw', g)), await fails(s.decrypt({ name: 'AES-GCM', iv }, d, sealed))], [256, 'InvalidAccessError', 'InvalidAccessError']);
+
+  for (const [namedCurve, hash] of [['P-256', 'SHA-256'], ['P-384', 'SHA-384']]) {
+    const pair = await s.generateKey({ name: 'ECDSA', namedCurve }, true, ['sign', 'verify']), a = { name: 'ECDSA', hash };
+    const sig = await s.sign(a, pair.privateKey, utf('x')), out = [];
+    for (const f of ['jwk', 'spki', 'raw']) out.push(await s.verify(a, await s.importKey(f, await s.exportKey(f, pair.publicKey), { name: 'ECDSA', namedCurve }, true, ['verify']), sig, utf('x')));
+    for (const f of ['jwk', 'pkcs8']) out.push(await s.verify(a, pair.publicKey, await s.sign(a, await s.importKey(f, await s.exportKey(f, pair.privateKey), { name: 'ECDSA', namedCurve }, true, ['sign']), utf('y')), utf('y')));
+    check(namedCurve, [...out, sig.byteLength, await s.verify(a, pair.publicKey, sig, utf('z'))], [true, true, true, true, true, namedCurve === 'P-256' ? 64 : 96, false]);
+  }
+  // RFC 7515, A.2: a signed JSON Web Token.
+  const jwk = { kty: 'RSA', n: 'ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ', e: 'AQAB' };
+  const token = 'eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ';
+  const sig = Uint8Array.fromBase64('cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw', { alphabet: 'base64url' });
+  const rsa = await s.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, true, ['verify']);
+  const again = await s.importKey('spki', await s.exportKey('spki', rsa), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, true, ['verify']);
+  check('rsa', [rsa.algorithm.modulusLength, [...rsa.algorithm.publicExponent], await s.verify('RSASSA-PKCS1-v1_5', rsa, sig, utf(token)), await s.verify('RSASSA-PKCS1-v1_5', again, sig, utf(token)), await s.verify('RSASSA-PKCS1-v1_5', rsa, sig, utf('x'))], [2048, [1, 0, 1], true, true, false]);
+  const oaep = await s.importKey('jwk', jwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['encrypt']);
+  check('oaep', (await s.encrypt('RSA-OAEP', oaep, utf('secret'))).byteLength, 256);
+
+  check('errors', [await fails(s.generateKey('Blowfish', true, ['encrypt'])), await fails(s.generateKey({ name: 'AES-GCM', length: 256 }, true, [])), await fails(s.generateKey({ name: 'AES-GCM', length: 100 }, true, ['encrypt'])), await fails(s.sign('HMAC', {}, utf('x')))], ['NotSupportedError', 'SyntaxError', 'OperationError', 'TypeError']);
+  // A key which can't be exported can still be kept by the page.
+  const kept = structuredClone({ g }).g;
+  check('clone', [kept instanceof CryptoKey, kept.extractable, hex(await s.decrypt({ name: 'AES-GCM', iv }, kept, sealed)).length], [true, false, 32]);
+  check('uuid', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()), true);
+  throws('CryptoKey', () => new CryptoKey(), 'TypeError');
+})().catch((e) => check('exception', e.stack, ''));
+</script>

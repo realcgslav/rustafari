@@ -549,6 +549,35 @@ fn offset_y(vm: &mut Vm, a: Args) -> R {
 fn which(vm: &mut Vm, a: Args) -> R {
     mouse_sum(vm, a, "button", |_, _| 1.0)
 }
+/// Where the pointer came from or went to; the other end is the target.
+fn other_end(vm: &mut Vm, a: Args, from: bool) -> R {
+    let key = vm.key("type");
+    let kind = vm.get_v(a.this, key)?;
+    let leaves = matches!(&*vm.to_text(kind)?, "mouseout" | "mouseleave" | "pointerout" | "pointerleave");
+    if leaves == from { target(vm, a) } else { related(vm, a) }
+}
+fn from_element(vm: &mut Vm, a: Args) -> R {
+    other_end(vm, a, true)
+}
+fn to_element(vm: &mut Vm, a: Args) -> R {
+    other_end(vm, a, false)
+}
+/// Old pages count turns of the wheel in steps of 120, upwards.
+fn wheel(vm: &mut Vm, a: &Args, name: &str) -> R<f64> {
+    let k = vm.key(name);
+    let v = vm.get_v(a.this, k)?;
+    Ok(vm.to_number(v)? * -1.2)
+}
+fn wheel_x(vm: &mut Vm, a: Args) -> R {
+    wheel(vm, &a, "deltaX").map(Value::num)
+}
+fn wheel_y(vm: &mut Vm, a: Args) -> R {
+    wheel(vm, &a, "deltaY").map(Value::num)
+}
+fn wheel_delta(vm: &mut Vm, a: Args) -> R {
+    let (x, y) = (wheel(vm, &a, "deltaX")?, wheel(vm, &a, "deltaY")?);
+    Ok(Value::num(if y != 0.0 { y } else { x }))
+}
 fn no_list(vm: &mut Vm, _: Args) -> R {
     Ok(vm.array(vec![]).into())
 }
@@ -561,7 +590,7 @@ pub(crate) const KINDS: &[Iface] = &[
         name: "MouseEvent",
         parent: "UIEvent",
         fields: "screenX=0 screenY=0 clientX=0 clientY=0 ctrlKey=false shiftKey=false altKey=false metaKey=false button=0 buttons=0 relatedTarget=null movementX=0 movementY=0",
-        attrs: &[&[("pageX", page_x, None), ("pageY", page_y, None), ("x", client_x, None), ("y", client_y, None), ("offsetX", offset_x, None), ("offsetY", offset_y, None), ("which", which, None), ("relatedTarget", related, None)]],
+        attrs: &[&[("pageX", page_x, None), ("pageY", page_y, None), ("x", client_x, None), ("y", client_y, None), ("offsetX", offset_x, None), ("offsetY", offset_y, None), ("which", which, None), ("relatedTarget", related, None), ("layerX", offset_x, None), ("layerY", offset_y, None), ("fromElement", from_element, None), ("toElement", to_element, None)]],
         methods: &[&[("getModifierState", 1, modifier), ("initMouseEvent", 1, init_mouse)]],
         ..EVENT
     },
@@ -572,7 +601,7 @@ pub(crate) const KINDS: &[Iface] = &[
         methods: &[&[("getCoalescedEvents", 0, no_list), ("getPredictedEvents", 0, no_list)]],
         ..EVENT
     },
-    Iface { name: "WheelEvent", parent: "MouseEvent", fields: "deltaX=0 deltaY=0 deltaZ=0 deltaMode=0", consts: "DOM_DELTA_PIXEL=0 DOM_DELTA_LINE=1 DOM_DELTA_PAGE=2", ..EVENT },
+    Iface { name: "WheelEvent", parent: "MouseEvent", fields: "deltaX=0 deltaY=0 deltaZ=0 deltaMode=0", attrs: &[&[("wheelDelta", wheel_delta, None), ("wheelDeltaX", wheel_x, None), ("wheelDeltaY", wheel_y, None)]], consts: "DOM_DELTA_PIXEL=0 DOM_DELTA_LINE=1 DOM_DELTA_PAGE=2", ..EVENT },
     Iface { name: "DragEvent", parent: "MouseEvent", fields: "dataTransfer=null", ..EVENT },
     Iface {
         name: "KeyboardEvent",
@@ -583,7 +612,7 @@ pub(crate) const KINDS: &[Iface] = &[
         ..EVENT
     },
     Iface { name: "FocusEvent", parent: "UIEvent", fields: "relatedTarget=null", attrs: &[&[("relatedTarget", related, None)]], ..EVENT },
-    Iface { name: "InputEvent", parent: "UIEvent", fields: "data=null isComposing=false inputType='' dataTransfer=null", ..EVENT },
+    Iface { name: "InputEvent", parent: "UIEvent", fields: "data=null isComposing=false inputType='' dataTransfer=null", methods: &[&[("getTargetRanges", 0, target_ranges)]], ..EVENT },
     Iface { name: "CompositionEvent", parent: "UIEvent", fields: "data=''", ..EVENT },
     Iface { name: "TouchEvent", parent: "UIEvent", fields: "touches=null targetTouches=null changedTouches=null ctrlKey=false shiftKey=false altKey=false metaKey=false", ..EVENT },
     Iface { name: "ErrorEvent", fields: "message='' filename='' lineno=0 colno=0 error=undefined", ..EVENT },
@@ -597,6 +626,7 @@ pub(crate) const KINDS: &[Iface] = &[
     Iface { name: "PageTransitionEvent", fields: "persisted=false", ..EVENT },
     Iface { name: "BeforeUnloadEvent", ..EVENT },
     Iface { name: "StorageEvent", fields: "key=null oldValue=null newValue=null url='' storageArea=null", ..EVENT },
+    Iface { name: "IDBVersionChangeEvent", fields: "oldVersion=0 newVersion=null", ..EVENT },
     Iface { name: "AnimationEvent", fields: "animationName='' elapsedTime=0 pseudoElement=''", ..EVENT },
     Iface { name: "AnimationPlaybackEvent", fields: "currentTime=null timelineTime=null", ..EVENT },
     Iface { name: "TransitionEvent", fields: "propertyName='' elapsedTime=0 pseudoElement=''", ..EVENT },
@@ -632,17 +662,30 @@ fn constant(vm: &mut Vm, s: &str) -> Value {
     }
 }
 
-fn field(vm: &mut Vm, a: Args) -> R {
+/// The ranges which the edit is about to change, given by `edit.js`.
+fn target_ranges(vm: &mut Vm, a: Args) -> R {
+    let key = vm.key("targetRanges");
+    Ok(match part(vm, &a, key)? {
+        Some(list) => list,
+        None => vm.array(vec![]).into(),
+    })
+}
+/// What an event has under a name, apart from the things common to all events.
+fn part(vm: &mut Vm, a: &Args, key: PropKey) -> R<Option<Value>> {
     data(vm, a.this)?;
-    let w = world(vm);
+    let parts = world(vm).keys.parts;
+    match vm.hidden(a.this.as_obj().unwrap(), parts).as_obj() {
+        Some(p) if vm.owns(p, key) => vm.get(p, key).map(Some),
+        _ => Ok(None),
+    }
+}
+fn field(vm: &mut Vm, a: Args) -> R {
     let name = vm.captured(a.callee, 0);
     let key = vm.to_key(name)?;
-    if let Some(p) = vm.hidden(a.this.as_obj().unwrap(), w.keys.parts).as_obj()
-        && vm.owns(p, key)
-    {
-        return vm.get(p, key);
-    }
-    Ok(vm.captured(a.callee, 1))
+    Ok(match part(vm, &a, key)? {
+        Some(v) => v,
+        None => vm.captured(a.callee, 1),
+    })
 }
 
 /// Zapisuje pole zdarzenia, które różni się od domyślnego.
@@ -796,8 +839,11 @@ fn retarget(d: &Document, mut n: NodeId, from: NodeId) -> NodeId {
 }
 
 fn route(vm: &mut Vm, target: Value, related: Value, composed: bool, load: bool) -> Vec<Step> {
-    let Some(n) = as_node(vm, target) else { return vec![Step { obj: target, target, related }] };
     let w = world(vm);
+    let Some(n) = as_node(vm, target) else {
+        let around = std::iter::successors(target.as_obj(), |&o| vm.hidden(o, w.keys.outside).as_obj());
+        return around.map(|o| Step { obj: o.into(), target, related }).collect();
+    };
     let from = as_node(vm, related);
     let (nodes, page) = w.doc(|d| {
         let home = d.root(n);

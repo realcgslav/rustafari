@@ -7,7 +7,7 @@ use crate::{
     shape::{Rect, Shape},
 };
 use rf_css::{Color, Style, style::{BorderStyle, ListStyle, WritingMode}};
-use rf_layout::{ACCENT, Turn, Widget, symbol_size};
+use rf_layout::{ACCENT, Id, Turn, Widget, symbol_size};
 
 /// Kolor wyłączonego zaznaczenia.
 const OFF: Color = Color::rgb(0xD1, 0xD1, 0xD1);
@@ -47,7 +47,7 @@ impl Builder<'_> {
         }
     }
 
-    pub(crate) fn paint_widget(&mut self, widget: Widget, shape: Shape, clip: u32, s: &Style) {
+    pub(crate) fn paint_widget(&mut self, id: Id, widget: Widget, shape: Shape, clip: u32, s: &Style) {
         let r = shape.rect;
         let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
         let k = s.rare.zoomed;
@@ -75,7 +75,9 @@ impl Builder<'_> {
                     let track = Rect::new(line.x0 + k, middle - 4.0 * k, line.w() - 2.0 * k, 8.0 * k);
                     self.track(clip, round(place(track), 4.0 * k), place(Rect { x1: x + size / 2.0, ..track }), accent(off), off);
                 }
-                self.push(clip, Draw::Fill(round(place(Rect::new(x, middle - size / 2.0, size, size)), size / 2.0), accent(off)));
+                if self.tree.slider_thumb(id).is_none() {
+                    self.push(clip, Draw::Fill(round(place(Rect::new(x, middle - size / 2.0, size, size)), size / 2.0), accent(off)));
+                }
             }
             // Tak wygląda w Chrome pasek, któremu strona zabrała natywny wygląd.
             Widget::Bar { at, color: ACCENT } if !s.native => {

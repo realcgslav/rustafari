@@ -31,6 +31,8 @@ use std::{
 /// An object of the browser taken apart for the way to another page.
 enum Thing {
     Blob { bytes: Vec<u8>, kind: String, file: Option<(String, f64)> },
+    /// A `CryptoKey` as text.
+    Key(String),
     /// A class and the numbers for its constructor.
     Numbers(&'static str, Vec<f64>),
     Exception(String, String),
@@ -115,7 +117,7 @@ fn stream(vm: &mut Vm, v: Value) -> Option<&'static str> {
 
 /// Takes apart an object written in our JS files. `None` means an ordinary object of the page.
 fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Option<Thing>>) -> R<Option<usize>> {
-    const CLASSES: &[&str] = &["MessagePort", "File", "Blob", "FileList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMException", "ImageData", "ImageBitmap", "OffscreenCanvas", "ReadableStream", "WritableStream", "TransformStream"];
+    const CLASSES: &[&str] = &["MessagePort", "CryptoKey", "File", "Blob", "FileList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMException", "ImageData", "ImageBitmap", "OffscreenCanvas", "ReadableStream", "WritableStream", "TransformStream"];
     let w = world(vm);
     let chain: Vec<ObjId> = std::iter::successors(vm.prototype(o), |&p| vm.prototype(p)).take(8).collect();
     // An object with nothing but `Object.prototype` belongs to the page.
@@ -147,6 +149,10 @@ fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Option<Thing>>) -
             let (kind, name) = (text("type")?, if class == "File" { Some(text("name")?) } else { None });
             let file = name.map(|n| num(vm, "lastModified").map(|t| (n, t))).transpose()?;
             Thing::Blob { bytes, kind, file }
+        }
+        "CryptoKey" => {
+            let t = call_export(vm, "keyData", &[o.into()])?;
+            Thing::Key(vm.to_text(t)?)
         }
         "DOMRect" | "DOMRectReadOnly" => Thing::Numbers(class, vec![num(vm, "x")?, num(vm, "y")?, num(vm, "width")?, num(vm, "height")?]),
         "DOMPoint" | "DOMPointReadOnly" => Thing::Numbers(class, vec![num(vm, "x")?, num(vm, "y")?, num(vm, "z")?, num(vm, "w")?]),
@@ -227,6 +233,10 @@ fn build(vm: &mut Vm, t: Thing, ports: &[Value], shown: usize) -> R {
             canvas::drop_in(vm, o, m);
             Ok(o)
         }
+        Thing::Key(text) => {
+            let text = vm.string(text);
+            call_export(vm, "keyOf", &[text])
+        }
         Thing::Blob { bytes, kind, file } => {
             let (bytes, kind) = (vm.uint8_array(bytes), vm.string(kind));
             let (name, time) = file.map_or((Value::NULL, Value::ZERO), |(n, t)| (vm.string(n), Value::num(t)));
@@ -290,6 +300,49 @@ fn unpack(vm: &mut Vm, load: Load) -> R<(Value, Vec<Value>)> {
     let v = vm.unpack(load.data, &mut |vm, i| build(vm, things[i].take().unwrap(), &ports, load.shown))?;
     ports.truncate(load.shown);
     Ok((v, ports))
+}
+
+const KEY: &[u8] = b"key";
+
+/// The bytes of a value for `IndexedDB`. Besides plain data only files and keys can be kept.
+pub(crate) fn freeze(vm: &mut Vm, v: Value) -> R<Vec<u8>> {
+    let load = pack(vm, v, vec![])?;
+    let mut out = Vec::new();
+    let mut put = |b: &[u8]| {
+        out.extend((b.len() as u32).to_le_bytes());
+        out.extend(b);
+    };
+    put(&load.data.written());
+    for t in load.things.iter().flatten() {
+        // Four fields each. The last one is the time of a file, nothing for other data, `KEY` for a key.
+        let four: [&[u8]; 4] = match t {
+            Thing::Blob { bytes, kind, file: None } => [bytes, kind.as_bytes(), b"", b""],
+            Thing::Blob { bytes, kind, file: Some((name, time)) } => [bytes, kind.as_bytes(), name.as_bytes(), &time.to_le_bytes()],
+            Thing::Key(text) => [text.as_bytes(), b"", b"", KEY],
+            _ => return Err(clone_error(vm)),
+        };
+        four.into_iter().for_each(&mut put);
+    }
+    Ok(out)
+}
+
+/// The value from [`freeze`], or `undefined` when the file it was in is damaged.
+pub(crate) fn thaw(vm: &mut Vm, bytes: &[u8]) -> R {
+    let mut rest = bytes;
+    let fields: Vec<&[u8]> = std::iter::from_fn(|| {
+        let (n, b) = rest.split_first_chunk::<4>()?;
+        let (field, b) = b.split_at_checked(u32::from_le_bytes(*n) as usize)?;
+        rest = b;
+        Some(field)
+    })
+    .collect();
+    let Some((data, files)) = fields.split_first() else { return Ok(Value::UNDEFINED) };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let mut things: Vec<Option<Thing>> = files.as_chunks().0.iter().map(|&[bytes, kind, name, time]| {
+        Some(if time == KEY { Thing::Key(text(bytes)) } else { Thing::Blob { bytes: bytes.to_vec(), kind: text(kind), file: time.try_into().ok().map(|t| (text(name), f64::from_le_bytes(t))) } })
+    }).collect();
+    let Some(data) = Packed::read(data) else { return Ok(Value::UNDEFINED) };
+    vm.unpack(data, &mut |vm, i| things.get_mut(i).and_then(Option::take).map_or(Ok(Value::NULL), |t| build(vm, t, &[], 0)))
 }
 
 /// `structuredClone(value, { transfer })`.

@@ -935,7 +935,7 @@ fn scroll_if_needed(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 /// A hidden element has no place to show itself.
-fn reveal(w: &World, n: NodeId, fit: [Fit; 2]) {
+pub(crate) fn reveal(w: &World, n: NodeId, fit: [Fit; 2]) {
     let mut h = w.host.borrow_mut();
     if h.doc().is_connected(n) && !h.rects(n).is_empty() {
         h.reveal(n, fit);
@@ -957,23 +957,11 @@ pub(crate) const BOX_METHODS: &[Method] = &[
     ("scrollTo", 0, scroll_to), ("scrollBy", 0, scroll_by), ("checkVisibility", 0, check_visibility),
 ];
 
-fn bbox(vm: &mut Vm, a: Args) -> R {
-    let n = this_element(vm, &a)?;
-    let mut r = bounds(&rects_of(vm, n)?);
-    (r[0], r[1]) = (0.0, 0.0);
-    rect(vm, r)
-}
 fn text_length(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     Ok(Value::num(bounds(&rects_of(vm, n)?)[2] as f64))
 }
-fn matrix(vm: &mut Vm, a: Args) -> R {
-    let n = this_element(vm, &a)?;
-    let r = bounds(&rects_of(vm, n)?);
-    let make = chunks::export(vm, "svgMatrix")?;
-    vm.call(make, Value::UNDEFINED, &[Value::num(r[0] as f64), Value::num(r[1] as f64)])
-}
-pub(crate) const SVG_BOX: &[Method] = &[("getBBox", 0, bbox), ("getCTM", 0, matrix), ("getScreenCTM", 0, matrix), ("getComputedTextLength", 0, text_length)];
+pub(crate) const TEXT_LENGTH: &[Method] = &[("getComputedTextLength", 0, text_length)];
 
 // --- Reszta ---
 

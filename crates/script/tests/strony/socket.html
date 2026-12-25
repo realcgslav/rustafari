@@ -1,0 +1,18 @@
+<!doctype html>
+<script>
+check('constants', [WebSocket.OPEN, WebSocket.prototype.CLOSED, typeof WebSocket.prototype.onmessage], [1, 3, 'object']);
+throws('bad address', () => new WebSocket('ws://'), 'SyntaxError');
+throws('scheme', () => new WebSocket('ftp://a.example/'), 'SyntaxError');
+throws('fragment', () => new WebSocket('wss://a.example/#x'), 'SyntaxError');
+throws('protocol twice', () => new WebSocket('wss://a.example/', ['a', 'a']), 'SyntaxError');
+throws('protocol with a space', () => new WebSocket('wss://a.example/', 'a b'), 'SyntaxError');
+throws('open connection from a secure page', () => new WebSocket('ws://a.example/'), 'SecurityError');
+const s = new WebSocket('/line?x');
+check('address', [s.url, s.readyState, s.binaryType, s.protocol], ['wss://example.com/line?x', 0, 'blob', '']);
+throws('too early', () => s.send('a'), 'InvalidStateError');
+throws('code', () => s.close(1001), 'InvalidAccessError');
+// The host of this test has no network.
+const log = [];
+s.onerror = (e) => log.push(e.type, s.readyState);
+s.addEventListener('close', (e) => { check('failed', [...log, e.type, e.code, e.wasClean, e instanceof CloseEvent], ['error', 3, 'close', 1006, false, true]); s.send('late'); s.close(); });
+</script>

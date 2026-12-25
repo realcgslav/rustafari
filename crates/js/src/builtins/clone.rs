@@ -397,3 +397,270 @@ impl Vm {
     }
 }
 
+
+/// Bytes of a packed value, which outlive the program: `IndexedDB` keeps them on disk.
+/// Numbers of parts and lengths are written seven bits at a time.
+#[derive(Default)]
+struct Out(Vec<u8>);
+
+impl Out {
+    fn num(&mut self, mut n: usize) {
+        while n > 127 {
+            self.0.push(n as u8 | 128);
+            n >>= 7;
+        }
+        self.0.push(n as u8);
+    }
+    /// A letter that says what follows, and a number.
+    fn tag(&mut self, t: u8, n: usize) {
+        self.0.push(t);
+        self.num(n);
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.num(b.len());
+        self.0.extend(b);
+    }
+    fn list<T>(&mut self, l: &[T], mut f: impl FnMut(&mut Out, &T)) {
+        self.num(l.len());
+        l.iter().for_each(|x| f(self, x));
+    }
+    fn text(&mut self, t: &Text) {
+        match t {
+            Text::Latin1(b) => {
+                self.0.push(b's');
+                self.bytes(b);
+            }
+            Text::Wide(u) => {
+                self.0.push(b'w');
+                self.bytes(&u.iter().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>());
+            }
+        }
+    }
+    fn item(&mut self, i: &Item) {
+        match *i {
+            Item::Part(i) => self.tag(b'p', i),
+            Item::Text(i) => self.tag(b's', i),
+            Item::Big(i) => self.tag(b'b', i),
+            Item::Plain(v) if v.is_number() => {
+                self.0.push(b'n');
+                self.0.extend(v.as_num().unwrap_or(f64::NAN).to_le_bytes());
+            }
+            Item::Plain(v) => self.0.push(if v == Value::TRUE { b't' } else if v == Value::FALSE { b'f' } else if v.is_null() { b'0' } else { b'u' }),
+        }
+    }
+    fn maybe(&mut self, v: &Option<Item>) {
+        self.item(&v.unwrap_or(Item::Plain(Value::UNDEFINED)));
+    }
+    fn fields(&mut self, l: &Fields) {
+        self.list(l, |out, (k, v)| {
+            match *k {
+                Name::Index(i) => out.tag(b'i', i as usize),
+                Name::Text(i) => out.tag(b's', i),
+            }
+            out.item(v);
+        });
+    }
+    fn part(&mut self, p: &Part) {
+        match p {
+            Part::Object(l) => {
+                self.0.push(b'O');
+                self.fields(l);
+            }
+            Part::Array(n, l) => {
+                self.tag(b'A', *n as usize);
+                self.fields(l);
+            }
+            Part::Boxed(v) => {
+                self.0.push(b'B');
+                self.item(v);
+            }
+            Part::Date(t) => {
+                self.0.push(b'D');
+                self.0.extend(t.to_le_bytes());
+            }
+            Part::RegExp(s, flags) => {
+                self.tag(b'R', *s);
+                self.num(*flags as usize);
+            }
+            Part::Map(l) => {
+                self.0.push(b'M');
+                self.list(l, |out, (k, v)| {
+                    out.item(k);
+                    out.item(v);
+                });
+            }
+            Part::Set(l) => {
+                self.0.push(b'S');
+                self.list(l, Out::item);
+            }
+            Part::Error { kind, message, stack, cause } => {
+                self.tag(b'E', ERRORS.iter().position(|k| k == kind).unwrap_or(0));
+                [message, stack, cause].into_iter().for_each(|i| self.maybe(i));
+            }
+            Part::Buffer { data, max } => {
+                self.0.push(b'F');
+                self.bytes(data);
+                self.num(max.map_or(0, |m| m + 1));
+            }
+            Part::View { buf, elem, offset, len } => {
+                self.tag(b'V', *buf);
+                self.num(elem.map_or(0, |e| e as usize + 1));
+                self.num(*offset);
+                self.num(len.map_or(0, |l| l + 1));
+            }
+            Part::Host(i) => self.tag(b'H', *i),
+        }
+    }
+}
+
+const ERRORS: [ErrKind; 7] = [ErrKind::Error, ErrKind::Type, ErrKind::Range, ErrKind::Reference, ErrKind::Syntax, ErrKind::Eval, ErrKind::Uri];
+const ELEMS: [Elem; 12] = [Elem::I8, Elem::U8, Elem::U8C, Elem::I16, Elem::U16, Elem::I32, Elem::U32, Elem::F16, Elem::F32, Elem::F64, Elem::I64, Elem::U64];
+
+/// Reads what [`Out`] wrote. The file may be damaged, so everything in it is checked.
+struct In<'a> {
+    rest: &'a [u8],
+    /// How many texts, big integers and parts there are.
+    texts: usize,
+    bigs: usize,
+    parts: usize,
+}
+
+impl In<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (&b, rest) = self.rest.split_first()?;
+        self.rest = rest;
+        Some(b)
+    }
+    fn num(&mut self) -> Option<usize> {
+        let mut out = 0;
+        for shift in (0..63).step_by(7) {
+            let b = self.byte()?;
+            out |= ((b & 127) as usize) << shift;
+            if b < 128 {
+                return Some(out);
+            }
+        }
+        None
+    }
+    fn below(&mut self, end: usize) -> Option<usize> {
+        self.num().filter(|&n| n < end)
+    }
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let (a, rest) = self.rest.split_at_checked(n)?;
+        self.rest = rest;
+        Some(a)
+    }
+    fn bytes(&mut self) -> Option<&[u8]> {
+        let n = self.num()?;
+        self.take(n)
+    }
+    /// Each thing on a list is at least a byte long, so a damaged length asks for no memory.
+    fn list<T>(&mut self, mut f: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let n = self.num().filter(|&n| n <= self.rest.len())?;
+        (0..n).map(|_| f(self)).collect()
+    }
+    fn float(&mut self) -> Option<f64> {
+        Some(f64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn text(&mut self) -> Option<Text> {
+        Some(match self.byte()? {
+            b's' => Text::Latin1(self.bytes()?.into()),
+            b'w' => Text::Wide(self.bytes()?.as_chunks().0.iter().map(|&c| u16::from_le_bytes(c)).collect()),
+            _ => return None,
+        })
+    }
+    fn big(&mut self) -> Option<BigInt> {
+        let b = self.bytes()?;
+        let (minus, digits) = b.strip_prefix(b"-").map_or((false, b), |d| (true, d));
+        let n = BigInt::parse(digits, 16)?;
+        Some(if minus { n.negate() } else { n })
+    }
+    fn item(&mut self) -> Option<Item> {
+        Some(match self.byte()? {
+            b'p' => Item::Part(self.below(self.parts)?),
+            b's' => Item::Text(self.below(self.texts)?),
+            b'b' => Item::Big(self.below(self.bigs)?),
+            b'n' => Item::Plain(Value::num(self.float()?)),
+            b't' => Item::Plain(Value::TRUE),
+            b'f' => Item::Plain(Value::FALSE),
+            b'0' => Item::Plain(Value::NULL),
+            b'u' => Item::Plain(Value::UNDEFINED),
+            _ => return None,
+        })
+    }
+    /// An item that may be missing.
+    fn maybe(&mut self) -> Option<Option<Item>> {
+        self.item().map(|i| Some(i).filter(|i| !matches!(i, Item::Plain(v) if v.is_undefined())))
+    }
+    fn fields(&mut self) -> Option<Fields> {
+        self.list(|all| {
+            let k = match all.byte()? {
+                b'i' => Name::Index(all.below(PropKey::MAX_INDEX as usize + 1)? as u32),
+                b's' => Name::Text(all.below(all.texts)?),
+                _ => return None,
+            };
+            Some((k, all.item()?))
+        })
+    }
+    fn part(&mut self) -> Option<Part> {
+        Some(match self.byte()? {
+            b'O' => Part::Object(self.fields()?),
+            b'A' => Part::Array(self.num()?.try_into().ok()?, self.fields()?),
+            b'B' => Part::Boxed(self.maybe()?.filter(|i| !matches!(i, Item::Part(_)) && !matches!(i, Item::Plain(v) if v.is_null()))?),
+            b'D' => Part::Date(self.float()?),
+            b'R' => Part::RegExp(self.below(self.texts)?, self.num()?.try_into().ok()?),
+            b'M' => Part::Map(self.list(|all| Some((all.item()?, all.item()?)))?),
+            b'S' => Part::Set(self.list(In::item)?),
+            b'E' => {
+                let kind = *ERRORS.get(self.num()?)?;
+                let text = |i: Option<Item>| i.filter(|i| matches!(i, Item::Text(_)));
+                Part::Error { kind, message: text(self.maybe()?), stack: text(self.maybe()?), cause: self.maybe()? }
+            }
+            b'F' => Part::Buffer { data: self.bytes()?.to_vec(), max: self.num()?.checked_sub(1) },
+            b'V' => {
+                let buf = self.below(self.parts)?;
+                let elem = match self.num()? {
+                    0 => None,
+                    e => Some(*ELEMS.get(e - 1)?),
+                };
+                Part::View { buf, elem, offset: self.num()?, len: self.num()?.checked_sub(1) }
+            }
+            b'H' => Part::Host(self.num()?),
+            _ => return None,
+        })
+    }
+}
+
+impl Packed {
+    /// The value as bytes, readable by [`Packed::read`].
+    pub fn written(&self) -> Vec<u8> {
+        let mut out = Out::default();
+        out.list(&self.texts, Out::text);
+        out.list(&self.bigs, |out, b| out.bytes(b.to_string_radix(16).as_bytes()));
+        out.list(&self.parts, Out::part);
+        out.item(&self.root);
+        out.0
+    }
+
+    /// Reads what [`Packed::written`] wrote.
+    pub fn read(bytes: &[u8]) -> Option<Packed> {
+        let mut all = In { rest: bytes, texts: 0, bigs: 0, parts: 0 };
+        let texts = all.list(In::text)?;
+        let bigs = all.list(In::big)?;
+        (all.texts, all.bigs) = (texts.len(), bigs.len());
+        // Parts point at each other, also forwards.
+        let mut ahead = In { ..all };
+        all.parts = ahead.num()?;
+        let parts = all.list(In::part)?;
+        let root = all.item()?;
+        // A view leads to a buffer that is long enough, or the file is damaged.
+        let fits = parts.iter().all(|p| match p {
+            Part::View { buf, elem, offset, len } => {
+                let size = elem.map_or(1, |e| e.size());
+                matches!(&parts[*buf], Part::Buffer { data, .. } if len.unwrap_or(0).checked_mul(size).and_then(|n| n.checked_add(*offset)).is_some_and(|end| end <= data.len()) && offset % size == 0)
+            }
+            _ => true,
+        });
+        fits.then_some(Packed { parts, texts, bigs, root })
+    }
+}

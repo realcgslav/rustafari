@@ -2129,6 +2129,47 @@ Measured once each, with a load of about 11 from other work. Not compared with o
 
 **What doesn't work.** `MediaSource` in workers, `ManagedMediaSource`, `audioTracks` and `videoTracks`, MP3 and AAC without a container, `drawImage` of a film. The full page of Dailymotion plays too, but it takes 170 to 207% of a core at 14 to 36 frames a second, against 65% for the player alone. The cause has not been looked for. The player of wideo.wp.pl doesn't start without consent, and that was not given.
 
+## 106. Fifty everyday pages: what stopped a reader
+
+**The question.** What keeps a person in Poland from using this browser every day? About 50 pages were opened next to Chromium at 1280 pixels: portals, shops, offices, maps, search, video sites up to the player. They were compared at the top and after scrolling, and then used: menus, suggestions, filters, sliders, going back. Nothing was accepted, sent or signed in to; dialogs were refused where the page allows it, otherwise hidden by a local script.
+
+**Causes, from the ones that broke whole pages.**
+
+- *One unknown thing stops a whole program.* `:not(#\#)`, which StyleX writes on every rule, a `var` in a module named like a function, `await` in the parameters of a function that isn't async, a missing `indexedDB` or `WebSocket`: each left a page empty or half built. IndexedDB, WebSocket, `crypto.subtle`, clipboard, locks and the interfaces of SVG elements are here now.
+- *Embedded frames had a border the page had switched off* (`frameborder`), and the base address was read too late.
+- *Maps*: pinching and the wheel with Ctrl belonged only to the browser, so they enlarged the page. Now the page may take them.
+- *A script that moves the focus* did not scroll, and later scrolled the page for a field in a fixed bar, so a shop opened 250 pixels down.
+- *Fields*: styled sliders had no track, a field with a width in percent pushed its neighbours out of a flex row, a long choice spilled out of a list.
+- *Writing* in `contenteditable`, and `alert`, `confirm` and `prompt`, did nothing.
+
+**A hundred placeholders below the window.** A list of laptops in a price comparison kept a core busy at rest: 96 grey placeholders with a sliding gradient, nearly all outside the window, and the whole display list of 12,000 boxes was built again in every frame. A background that an animation moves or resizes now moves in the finished list. That alone changed nothing, because three guards refused in turn, each hiding the next: a list with a clip from the document was never recoloured, nor one of a page with `::first-line`, and one box that turned refused the change for all. Only logging the refusals on the live page showed them.
+
+| Laptop list, at rest, 1280x752, shared computer | Before | Now |
+|---|---|---|
+| processor | 90 to 93% of a core | 47% |
+| frames a second | 32 to 45 | 58 to 59 |
+
+**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts:
+
+| | instructions, million | memory, MB |
+|---|---|---|
+| a page of one paragraph | 29.0, now 29.1 | 25.0, now 25.5 |
+| Hacker News | 117.2, now 117.4 | 27.0, now 27.8 |
+| Wikipedia | 1892, now 1897 | 83.8, now 84.6 |
+| onet.pl | 6581, now 6768 | 114.7, now 117.5 |
+
+The program grew by at least 0.3 MB, to 31.1 MB. Why onet.pl pays 3% was not looked into.
+
+**What did not work, and what was wrong at first.**
+
+- The first test of the sliding background read a flag that the function under test had already cleared, so it failed on working code.
+- The zoom-out button on OpenStreetMap looked missing. It lies over a street name of the same colour, and in Chromium too.
+- A filter in the laptop list "did nothing": it was covered by the consent dialog, and it waits for a second button.
+- Six reference tests passed only because neither the page nor its reference scrolled to the focus. When scripts began to scroll there, a fixed box that follows an anchor on the page showed that it needs an exception.
+- Sideways scrolling on Wikipedia and gazeta.pl is as wide in Chromium (2539 and 1320 pixels).
+
+**What is left.** While a results page of Bing loads, every script it adds to `<body>` costs about 35 ms of styles and 75 ms of painting the whole window; it is quiet after about 14 seconds. pl.wikipedia.org/wiki/Polska (36,600 boxes) pays 70 to 110 ms of layout and 60 ms of list for any change. Missing: undo and bold in `contenteditable`, `beforeunload`, `EventSource`, XPath, `Intl.DisplayNames`, WebSocket and IndexedDB in workers. Pages behind bot checks (allegro, mediaexpert, Stack Overflow, claude.ai) could not be judged.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

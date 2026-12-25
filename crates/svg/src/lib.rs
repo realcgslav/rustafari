@@ -16,10 +16,27 @@ use rf_dom::{Document, Name, NodeId, Ns, Quirks};
 use rf_layout::Natural;
 use rf_render::{Defs, Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Scene, about, motion, apply, effects, flat, graph::Program, invert, mul, origin};
 use rf_text::Fonts;
-use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 /// Dostęp do obrazów z `<image>`.
 pub type Images<'a> = &'a dyn Fn(&str) -> Option<Picture>;
+/// Access to the files with shapes for `<use href="icons.svg#name">`.
+pub type Sprites<'a> = &'a dyn Fn(&str) -> Option<Rc<Sprite>>;
+
+/// A file whose elements are drawn by `<use>` on a page, each with the styles from its own file and what it inherits from the `<use>`.
+pub struct Sprite {
+    doc: Document,
+    svg: NodeId,
+    cascade: RefCell<Cascade>,
+}
+
+impl Sprite {
+    pub fn new(source: &str) -> Option<Sprite> {
+        let (doc, svg) = read(source)?;
+        let cascade = RefCell::new(cascade(&doc, svg, (300.0, 150.0)));
+        Some(Sprite { doc, svg, cascade })
+    }
+}
 
 /// Najgłębsze zagnieżdżenie elementów razem z `use`, maskami i wzorami. Chroni stos.
 const DEPTH: usize = 96;
@@ -32,6 +49,7 @@ pub struct Builder<'a> {
     state: &'a State,
     fonts: &'a Fonts,
     images: Images<'a>,
+    pub sprites: Sprites<'a>,
     /// Elementy z identyfikatorem. Powstaje przy pierwszym odwołaniu.
     /// Identyfikatory z drzew, które już przejrzeliśmy: dokumentu i korzeni cienia.
     ids: HashMap<NodeId, HashMap<&'a str, NodeId>>,
@@ -141,9 +159,8 @@ fn entities(source: &str) -> Cow<'_, str> {
     (out + rest).into()
 }
 
-/// Obraz z pliku SVG. Nie wykonuje skryptów i niczego nie pobiera: `images` dostaje tylko adresy `data:`.
-/// `fragment` to część adresu po `#`: element w stanie `:target` albo `<view>`, który wyznacza widoczny wycinek.
-pub fn image(source: &str, fragment: Option<&str>, fonts: &Fonts, images: Images) -> Option<Scene> {
+/// The document of an SVG file and its root.
+fn read(source: &str) -> Option<(Document, NodeId)> {
     let mut doc = rf_html::parse(&entities(source));
     doc.quirks = Quirks::No;
     let svg = doc.descendants(NodeId::ROOT).find(|&n| is(&doc, n, "svg"))?;
@@ -152,6 +169,19 @@ pub fn image(source: &str, fragment: Option<&str>, fonts: &Fonts, images: Images
         doc.detach(c);
     }
     doc.append(NodeId::ROOT, svg);
+    Some((doc, svg))
+}
+
+/// The styles an SVG file carries.
+fn cascade(doc: &Document, svg: NodeId, size: (f32, f32)) -> Cascade {
+    let sheets = doc.descendants(svg).filter(|&n| is(doc, n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
+    Cascade::new(sheets, size, doc.quirks)
+}
+
+/// Obraz z pliku SVG. Nie wykonuje skryptów i niczego nie pobiera: `images` dostaje tylko adresy `data:`.
+/// `fragment` to część adresu po `#`: element w stanie `:target` albo `<view>`, który wyznacza widoczny wycinek.
+pub fn image(source: &str, fragment: Option<&str>, fonts: &Fonts, images: Images) -> Option<Scene> {
+    let (mut doc, svg) = read(source)?;
     let target = fragment.and_then(|f| doc.descendants(svg).find(|&n| doc.attr_named(n, Name::ID) == Some(f)));
     if let Some(v) = target.filter(|&n| is(&doc, n, "view")) {
         // The attributes of a `<view>` replace those of the root.
@@ -163,8 +193,7 @@ pub fn image(source: &str, fragment: Option<&str>, fonts: &Fonts, images: Images
     }
     let natural = natural(&doc, svg);
     let size = natural.within((300.0, 150.0));
-    let sheets = doc.descendants(svg).filter(|&n| is(&doc, n, "style")).map(|n| Rc::new(Sheet::parse(doc.text_content(n)))).collect();
-    let mut cascade = Cascade::new(sheets, size, doc.quirks);
+    let mut cascade = cascade(&doc, svg, size);
     let state = State { target, ..State::default() };
     let local = |url: &str| if url.trim_start().starts_with("data:") { images(url) } else { None };
     let style = cascade.style(&doc, svg, None, &state);
@@ -196,7 +225,7 @@ fn spills(s: &Style) -> bool {
 
 impl<'a> Builder<'a> {
     pub fn new(doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, fonts: &'a Fonts, images: Images<'a>) -> Self {
-        Builder { doc, cascade, state, fonts, images, ids: HashMap::new(), scope: NodeId::ROOT, styles: HashMap::new(), ramps: HashMap::new(), active: vec![], depth: 0, zoom: 1.0, budget: BUDGET }
+        Builder { doc, cascade, state, fonts, images, sprites: &|_| None, ids: HashMap::new(), scope: NodeId::ROOT, styles: HashMap::new(), ramps: HashMap::new(), active: vec![], depth: 0, zoom: 1.0, budget: BUDGET }
     }
 
     /// Rysunek z elementu `<svg>` o znanym stylu i rozmiarze pudełka w pikselach CSS.
@@ -388,6 +417,16 @@ impl<'a> Builder<'a> {
                     self.viewport(n, style, at, (w.unwrap_or(cx.size.0), h.unwrap_or(cx.size.1)), cx, nodes);
                 } else if let Some(t) = self.linked(n) {
                     self.guarded(t, |this| this.reuse(t, style, at, (w, h), cx, nodes));
+                } else if let Some((file, sprite)) = self.href(n).filter(|h| !h.starts_with('#')).and_then(|h| Some((h, (self.sprites)(h)?))) {
+                    let state = State::default();
+                    let mut cascade = sprite.cascade.borrow_mut();
+                    let mut there = Builder::new(&sprite.doc, &mut cascade, &state, self.fonts, &|_| None);
+                    (there.depth, there.budget) = (self.depth, self.budget);
+                    let t = file.split_once('#').map_or(Some(sprite.svg), |(_, id)| there.by_id(id));
+                    if let Some(t) = t {
+                        there.guarded(t, |there| there.reuse(t, style, at, (w, h), cx, nodes));
+                    }
+                    self.budget = there.budget;
                 }
             }
             "text" => self.text(n, style, cx, nodes),
