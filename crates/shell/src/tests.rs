@@ -2176,6 +2176,25 @@ fn scripts_cant_read_sheets_from_another_server() {
 }
 
 #[test]
+fn a_frame_at_rest_wakes_for_whatever_touches_it() {
+    let (mut d, ..) = open("/layers");
+    run(&mut d, "js window.got = []; onmessage = e => got.push(e.data); const f = document.createElement('iframe'); f.id = 'rest'; f.srcdoc = '<p>a<script>onmessage = e => parent.postMessage(`heard ` + e.data, `*`); onresize = () => parent.postMessage(`resized`, `*`); setTimeout(() => parent.postMessage(`late`, `*`), 600)</scr' + 'ipt>'; document.body.append(f)\nwatch 0.3");
+    assert_eq!(run(&mut d, "js [f.contentDocument.readyState, got].join()"), "complete,");
+    run(&mut d, "watch 0.6");
+    assert_eq!(run(&mut d, "js got.splice(0).join()"), "late");
+    run(&mut d, "js f.contentWindow.postMessage('one', '*')\nwatch 0.1");
+    assert_eq!(run(&mut d, "js got.splice(0).join()"), "heard one");
+    run(&mut d, "js f.style.width = '123px'\nwatch 0.2");
+    assert_eq!(run(&mut d, "js got.splice(0).join()"), "resized");
+    run(&mut d, "js { const s = f.contentDocument.createElement('script'); s.type = 'module'; s.textContent = 'parent.postMessage(`module`, `*`)'; f.contentDocument.body.append(s) }\nwatch 0.2");
+    assert_eq!(run(&mut d, "js got.splice(0).join()"), "module");
+    run(&mut d, "js f.contentWindow.setTimeout(() => got.push('ours'), 50)\nwatch 0.2");
+    assert_eq!(run(&mut d, "js got.splice(0).join()"), "ours");
+    run(&mut d, "js f.srcdoc = '<script>parent.postMessage(`anew`, `*`)</scr' + 'ipt>'\nwatch 0.2");
+    assert_eq!(run(&mut d, "js got.splice(0).join()"), "anew");
+}
+
+#[test]
 fn a_scrolled_page_is_shown_before_it_hears_about_it() {
     let (mut d, ..) = open("/layers");
     run(&mut d, "js window.n = 0; addEventListener('scroll', () => n++); requestAnimationFrame(function f() { requestAnimationFrame(f) })\nwheel 50 100 100");
