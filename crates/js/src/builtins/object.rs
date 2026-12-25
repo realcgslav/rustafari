@@ -447,6 +447,9 @@ fn assign(vm: &mut Vm, a: Args) -> JsResult {
             continue;
         }
         let from = vm.to_object(v)?;
+        if assign_plain(vm, to, from) {
+            continue;
+        }
         for k in vm.own_keys(from)? {
             if vm.get_own(from, k)?.is_some_and(|p| p.flags & E != 0) {
                 let v = vm.get(from, k)?;
@@ -455,6 +458,22 @@ fn assign(vm: &mut Vm, a: Args) -> JsResult {
         }
     }
     Ok(to.into())
+}
+/// Copies the fields of an ordinary object when neither reading nor writing them can call a script.
+fn assign_plain(vm: &mut Vm, to: ObjId, from: ObjId) -> bool {
+    let slots = &vm.heap.objs[from.0].slots;
+    if to == from || vm.heap.plain_fields(from).is_none() || slots.iter().any(|v| v.is_accessor()) {
+        return false;
+    }
+    for i in 0..slots.len() {
+        let Some(&(key, _)) = vm.heap.fields(from).and_then(|f| f.get(i)) else { return false };
+        let v = vm.heap.objs[from.0].slots[i];
+        // What was written so far is written again by the ordinary way, with the same values.
+        if !vm.quick_set(to, key, v) {
+            return false;
+        }
+    }
+    true
 }
 fn own_names(vm: &mut Vm, a: Args, symbols: bool) -> JsResult {
     let o = vm.to_object(a.at(vm, 0))?;

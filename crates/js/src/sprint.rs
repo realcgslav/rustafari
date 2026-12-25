@@ -8,7 +8,7 @@
 use crate::atoms;
 use crate::builtins::I;
 use crate::code::{ABSENT, Cond, Ic, Op, R};
-use crate::heap::{ACC, Heap, NONE, StrData, W, WEC};
+use crate::heap::{ACC, E, Heap, NONE, StrData, W, WEC};
 use crate::interp::{F_CTOR, F_RUN, Frame, LEX, Realm, Turn, Vm, WINDOW, lit};
 use crate::number::to_int32;
 use crate::object::{Kind, Native, Obj, Slots, Throw};
@@ -254,6 +254,21 @@ impl Vm {
                 let Some(o) = r!(obj).as_obj() else { return false };
                 return self.quick_put(o, r!(key), r!(val));
             }
+            Op::ForInNext { dst, it } => {
+                let Some(it) = r!(it).as_obj() else { return false };
+                let Kind::ForIn(st) = &self.heap.objs[it.0].kind else { return false };
+                let (Some(&key), None) = (st.keys.get(st.pos), &st.seen) else { return false };
+                let same = st.shape != NONE && self.heap.objs[st.obj.0].shape == st.shape && !self.heap.shapes[st.shape].dict;
+                if !same || self.heap.find(st.shape, key).is_none_or(|p| p.1 & E == 0) {
+                    return false;
+                }
+                if let Kind::ForIn(st) = &mut self.heap.objs[it.0].kind {
+                    st.pos += 1;
+                }
+                // The next operation is the way out of the loop.
+                self.cur.pc += 1;
+                (dst, self.heap.key_value(key))
+            }
             Op::MapArgs { args } => {
                 if let Some(o) = r!(args).as_obj()
                     && let Kind::Arguments(a) = &mut self.heap.objs[o.0].kind
@@ -404,7 +419,9 @@ impl Vm {
     }
     /// Writes a field of an ordinary object under a computed key, or adds one that no prototype knows.
     fn quick_put(&mut self, o: ObjId, k: Value, v: Value) -> bool {
-        let Some(key) = self.quick_key(k) else { return false };
+        self.quick_key(k).is_some_and(|key| self.quick_set(o, key, v))
+    }
+    pub(crate) fn quick_set(&mut self, o: ObjId, key: PropKey, v: Value) -> bool {
         let ob = &self.heap.objs[o.0];
         if !matches!(ob.kind, Kind::Ordinary) {
             return false;
@@ -927,6 +944,7 @@ impl Vm {
                 | Op::GetIter { is_async: false, .. }
                 | Op::ArraySpread { .. }
                 | Op::MapArgs { .. }
+                | Op::ForInNext { .. }
                 | Op::In { .. }
                 | Op::InstanceOf { .. }) => quick!(op),
                 Op::RequireObj { src } => {
@@ -1103,7 +1121,6 @@ impl Vm {
                 | Op::CheckObject { .. }
                 | Op::IterRest { .. }
                 | Op::ForInStart { .. }
-                | Op::ForInNext { .. }
                 | Op::GenStart
                 | Op::Yield { .. }
                 | Op::Await { .. }

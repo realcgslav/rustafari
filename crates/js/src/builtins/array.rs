@@ -340,9 +340,10 @@ fn from(vm: &mut Vm, a: Args) -> JsResult {
         // Arrays are walked without creating an iterator.
         let mut it = if m == Value::obj(vm.intr(I::ArrayValues)) { vm.iter_open(src)? } else { vm.iter_from(src, m)? };
         let mut i = 0u32;
+        let mut f = Callback::new(f, this);
         while let Some(mut v) = vm.iter_next(&mut it)? {
             if mapping {
-                v = match vm.call(f, this, &[v, Value::int(i as i32)]) {
+                v = match vm.call_back(&mut f, [v, Value::int(i as i32)]) {
                     Ok(v) => v,
                     Err(e) => return Err(vm.close_with(&it, e)),
                 };
@@ -905,6 +906,12 @@ fn slice(vm: &mut Vm, a: Args) -> JsResult {
     let from = vm.relative(a.at(vm, 0), n, 0.0)?;
     let end = vm.relative(a.at(vm, 1), n, n)?;
     let count = (end - from).max(0.0);
+    if dense(vm, o)
+        && ordinary_species(vm, o)
+        && let Some(part) = items(vm, o).and_then(|x| x.get(from as usize..(from + count) as usize)).map(|x| x.to_vec())
+    {
+        return Ok(vm.new_array(part).into());
+    }
     let out = species_create(vm, o, count)?;
     if out != o
         && dense(vm, o)
