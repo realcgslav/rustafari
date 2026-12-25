@@ -1,6 +1,6 @@
 //! What a page asks for, painted with `rf-render`.
 
-use crate::images;
+use crate::{images, mend};
 use hayro_interpret::{
     BlendMode, CacheKey, ClipPath, Device, DrawMode, DrawProps, FillRule, ImageDrawProps, MaskType, Paint as Ink, RectExt, SoftMask, StrokeProps,
     color::AlphaColor,
@@ -32,6 +32,8 @@ type Shapes = HashMap<(u128, u32), Option<Rc<BezPath>>>;
 pub struct Memory {
     shapes: RefCell<Shapes>,
     hints: HintingCache,
+    /// Fonts that had to be mended before all their letters could be seen.
+    mended: RefCell<HashMap<u128, Option<Vec<u8>>>>,
 }
 
 /// Pictures of the page being painted.
@@ -442,8 +444,21 @@ impl<'m> Painter<'m> {
         if all.len() > SHAPES {
             all.clear();
         }
-        let make = || if ppem == 0.0 { Some(g.outline()) } else { g.hinted_outline(ppem, &self.memory.hints).filter(|s| !s.elements().is_empty()) };
+        // A mended font has no hints worth following.
+        let make = || match self.mended(g) {
+            Some(path) => (ppem == 0.0).then_some(path),
+            None if ppem == 0.0 => Some(g.outline()),
+            None => g.hinted_outline(ppem, &self.memory.hints).filter(|s| !s.elements().is_empty()),
+        };
         all.entry((g.identifier().glyph_key(), ppem.to_bits())).or_insert_with(|| make().map(Rc::new)).clone()
+    }
+
+    /// The letter from a font that couldn't be read as it is. Every font is looked at once.
+    fn mended(&self, g: &OutlineGlyph) -> Option<BezPath> {
+        let f = g.font_data()?;
+        let mut all = self.memory.mended.borrow_mut();
+        let font = all.entry(f.cache_key).or_insert_with(|| mend::mended((*f.data).as_ref())).as_ref()?;
+        mend::outline(font, g.glyph_id().to_u32())
     }
 
     fn letters(&mut self, run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) {

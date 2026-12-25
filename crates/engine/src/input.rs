@@ -806,6 +806,7 @@ impl Page {
             Key::Tab if !mods.ctrl => return self.tab(mods.shift).then_some(Act::Done),
             Key::Text(t) if mods.ctrl && t == "a" => {
                 self.select_page();
+                self.select_paper(true);
                 self.remark();
                 self.tell_selection();
             }

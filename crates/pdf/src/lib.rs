@@ -11,6 +11,7 @@
 
 mod images;
 mod links;
+mod mend;
 mod paint;
 mod reader;
 pub mod serve;

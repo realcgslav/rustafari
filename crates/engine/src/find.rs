@@ -22,6 +22,10 @@ pub struct Find {
 }
 
 impl Find {
+    pub fn hits(&self) -> &[Vec<Mark>] {
+        &self.hits
+    }
+
     pub fn marks(&self) -> impl Iterator<Item = Mark> + '_ {
         let color = |i: usize| if i == self.at { CURRENT } else { FOUND };
         self.hits.iter().enumerate().flat_map(move |(i, h)| h.iter().map(move |m| Mark { color: color(i), ..*m }))
@@ -41,7 +45,12 @@ impl Page {
     pub fn find(&mut self, query: &str) -> (usize, usize) {
         self.find.start = None;
         self.find.query = query.chars().flat_map(fold).collect();
-        self.read_paper();
+        if self.paper.is_some() {
+            self.refind();
+            let found = self.find_in_paper(self.find.query.iter().collect());
+            self.remark();
+            return found;
+        }
         self.refind();
         let lines = self.view.iter().flat_map(|v| &v.0.boxes).flat_map(|b| &b.lines).filter(|l| l.y >= self.scroll.1);
         let below: HashSet<Id> = lines.flat_map(|l| &l.frags).filter_map(|f| if let Frag::Text { owner, .. } = f { Some(*owner) } else { None }).collect();
@@ -51,25 +60,37 @@ impl Page {
 
     /// Przechodzi do następnego lub poprzedniego dopasowania, w kółko.
     pub fn find_step(&mut self, step: isize) -> (usize, usize) {
+        if self.paper.is_some() {
+            let found = self.step_in_paper(step);
+            self.remark();
+            return found;
+        }
         let n = self.find.hits.len();
         if n == 0 {
             self.remark();
             return (0, 0);
         }
         self.find.at = (self.find.at as isize + step).rem_euclid(n as isize) as usize;
-        let start = self.find.hits[self.find.at][0];
+        self.bring_match(self.find.at);
+        self.find.start = self.starts(self.find.hits[self.find.at][0]);
+        self.remark();
+        (self.find.at + 1, n)
+    }
+
+    pub(crate) fn bring_match(&mut self, i: usize) {
+        let Some(start) = self.find.hits.get(i).map(|h| h[0]) else { return };
         if let Some((r, id)) = self.spot(start.owner, start.from) {
             let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(&v.0, id));
             self.glide = None;
             self.bring(id, clip, r, [Fit::Near(0.0), Fit::Near(self.size.1 * 0.3)]);
         }
-        self.find.start = self.starts(start);
-        self.remark();
-        (self.find.at + 1, n)
     }
 
     /// The number of the current match and how many there are, as the last layout has it.
     pub fn found(&self) -> (usize, usize) {
+        if let Some(p) = &self.paper {
+            return p.found();
+        }
         let n = self.find.hits.len();
         ((self.find.at + 1).min(n), n)
     }
@@ -106,6 +127,9 @@ impl Page {
         }
         let same = self.find.start.and_then(|s| hits.iter().position(|h| self.starts(h[0]) == Some(s)));
         self.find.at = same.unwrap_or(self.find.at).min(hits.len().saturating_sub(1));
+        if let Some(p) = &self.paper {
+            self.find.at = p.current().unwrap_or(usize::MAX);
+        }
         self.find.hits = hits;
     }
 

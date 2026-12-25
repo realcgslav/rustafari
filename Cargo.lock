@@ -1551,6 +1551,7 @@ dependencies = [
  "rf-media",
  "rf-render",
  "rf-text",
+ "skrifa",
 ]
 
 [[package]]

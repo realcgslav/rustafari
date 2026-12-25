@@ -1,0 +1,116 @@
+//! A PDF file in a tab: from the network, through the closed process, to what the reader finds, copies and follows.
+
+use crate::{drive::Driver, system::Dirs};
+use std::{
+    fmt::Write as _,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    time::{Duration, Instant},
+};
+
+/// The other side: this program started once more by the test below.
+#[test]
+fn reader_process() {
+    if std::env::var_os("RUSTAFARI_READER").is_some() {
+        rf_pdf::serve::serve();
+    }
+}
+
+/// Forty pages with their numbers, a rare word on the 35th, and a link from the first page to the third.
+fn file() -> Vec<u8> {
+    let n = 40;
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        format!("<</Type/Pages/Count {n}/Kids[{}]>>", (0..n).map(|i| format!("{} 0 R ", 4 + 2 * i)).collect::<String>()),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_string(),
+    ];
+    for i in 0..n {
+        let rare = if i == 34 { " walrus" } else { "" };
+        let text = format!("BT /F 20 Tf 20 700 Td (Page number {}{rare}) Tj ET", i + 1);
+        let link = if i == 0 { "/Annots[<</Subtype/Link/Rect[20 690 200 720]/Dest[8 0 R/XYZ 0 792 0]>>]" } else { "" };
+        objects.push(format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F 3 0 R>>>>/Contents {} 0 R{link}>>", 5 + 2 * i));
+        objects.push(format!("<</Length {}>>stream\n{text}\nendstream", text.len()));
+    }
+    let (mut out, mut table) = (String::from("%PDF-1.7\n"), String::new());
+    for (i, o) in objects.iter().enumerate() {
+        _ = writeln!(table, "{:010} 00000 n ", out.len());
+        _ = writeln!(out, "{} 0 obj\n{o}\nendobj", i + 1);
+    }
+    let (at, n) = (out.len(), objects.len() + 1);
+    _ = write!(out, "xref\n0 {n}\n0000000000 65535 f \n{table}trailer\n<</Size {n}/Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n");
+    out.into_bytes()
+}
+
+fn server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/pages.pdf", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let mut r = BufReader::new(s);
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let data = file();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", data.len());
+            _ = r.get_mut().write_all(&[head.as_bytes(), &data].concat());
+        }
+    });
+    url
+}
+
+fn run(d: &mut Driver, line: &str) -> String {
+    d.run(line).unwrap_or_else(|e| panic!("{line}: {e}"))
+}
+
+/// Lets the page live until its state says this.
+fn until(d: &mut Driver, wanted: &str) {
+    let start = Instant::now();
+    loop {
+        let state = run(d, "state");
+        if state.contains(wanted) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "never {wanted}: {state}");
+        run(d, "watch 0.03");
+    }
+}
+
+#[test]
+fn a_file_in_a_tab() {
+    rf_pdf::PROGRAM.get_or_init(|| {
+        // Only the child may see the variable, so another program sets it.
+        let me = std::env::current_exe().unwrap().to_str().unwrap().to_string();
+        ("/usr/bin/env".into(), ["RUSTAFARI_READER=1", &me, "--exact", "pdf_tests::reader_process", "--nocapture"].map(String::from).to_vec())
+    });
+    let mut d = Driver::new((900.0, 700.0), 1.0, Dirs::default());
+    run(&mut d, &format!("open {}", server()));
+    // A word on a page that is far away, with only its plain text here.
+    run(&mut d, "key Ctrl+f");
+    run(&mut d, "type walrus");
+    until(&mut d, "found (1, 1)");
+    until(&mut d, "scroll 36");
+    // Every page has the other one. Counted from the page in the window, and in a circle.
+    for _ in 0..6 {
+        run(&mut d, "key Backspace");
+    }
+    run(&mut d, "type number");
+    until(&mut d, "found (35, 40)");
+    for _ in 0..6 {
+        run(&mut d, "key Enter");
+    }
+    until(&mut d, "found (1, 40)");
+    run(&mut d, "key Escape");
+    // Everything selected is everything copied, also from pages that nobody has seen.
+    let start = Instant::now();
+    loop {
+        run(&mut d, "key Ctrl+a");
+        run(&mut d, "watch 0.1");
+        run(&mut d, "key Ctrl+c");
+        let text = run(&mut d, "clipboard");
+        if text.lines().filter(|l| l.starts_with("Page number")).count() == 40 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "copied: {text}");
+    }
+}

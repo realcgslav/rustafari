@@ -4,7 +4,7 @@
 //! The document is an ordinary one, so scrolling, zoom, the history and the marks need nothing special.
 
 use super::{Loader, Page, escape};
-use crate::{download, input::Act, loader::Done};
+use crate::{download, find::fold, input::Act, loader::Done, text::Pos};
 use rf_dom::{Document, NodeId};
 use rf_net::{Response, Url};
 use rf_pdf::{Book, Line, Link, MOST, News, Reader, Sheet, Target, Trouble, View};
@@ -20,6 +20,10 @@ const POINT: f32 = 96.0 / 72.0;
 /// page a small one, for the moment before that.
 const WHOLE: f32 = 4e6;
 const ROUGH: f32 = 1.2e6;
+/// How far from the window, in pages, the text stays laid out.
+const KEPT: usize = 20;
+/// Files up to this many pages can be selected as a whole.
+const SELECTED: usize = 100;
 /// The part of a line above its baseline, as a share of its height.
 const ABOVE: f32 = 0.8;
 
@@ -91,8 +95,23 @@ struct Leaf {
     shown: [Option<Shown>; 2],
     /// What couldn't be painted isn't asked for again.
     failed: Option<View>,
-    /// Whether the text has been asked for.
-    read: bool,
+    /// Whether the text has been asked for, and whether it lies over the picture.
+    asked: bool,
+    laid: bool,
+    /// The text to search, a line of the page in every line, and how many times it holds what is looked for.
+    text: Option<Box<str>>,
+    hits: usize,
+}
+
+/// What is looked for in the file. The text of a thousand pages takes a hundred times less room as plain text than as a laid out
+/// page, so the search goes through the former, and only pages near the window have the latter.
+#[derive(Default)]
+struct Search {
+    query: String,
+    /// The current match: its page and its number there.
+    at: Option<(usize, usize)>,
+    /// Whether the window still has to go to it.
+    seek: bool,
 }
 
 pub struct Paper {
@@ -109,9 +128,41 @@ pub struct Paper {
     /// The page that is being read, as the corner says it.
     at: usize,
     count: Option<NodeId>,
+    search: Search,
+    /// The whole file is selected, and this is the selection as far as the text is laid out.
+    whole: Option<Option<(Pos, Pos)>>,
 }
 
 impl Paper {
+    /// The first page that reaches into the window, or the last one.
+    fn first(&self, y: f32) -> usize {
+        self.leaves.partition_point(|l| l.top + l.size.1 * self.scale < y).min(self.leaves.len() - 1)
+    }
+
+    /// Asks for the text of pages that don't have it, from the page `from` on.
+    fn read(&mut self, from: usize, wanted: impl Fn(&Leaf) -> bool) {
+        let n = self.leaves.len();
+        let missing: Vec<u32> = (from..n).chain(0..from).filter(|&i| !self.leaves[i].asked && wanted(&self.leaves[i])).map(|i| i as u32).collect();
+        missing.iter().for_each(|&i| self.leaves[i as usize].asked = true);
+        self.reader.read(missing);
+    }
+
+    /// Among the matches on the pages laid out, the number of the first one on the page `n`.
+    fn before(&self, n: usize) -> usize {
+        self.leaves[..n].iter().filter(|l| l.laid).map(|l| l.hits).sum()
+    }
+
+    /// The number of the current match and how many there are.
+    pub(crate) fn found(&self) -> (usize, usize) {
+        let all = self.leaves.iter().map(|l| l.hits).sum();
+        (self.search.at.map_or(0, |(n, k)| self.leaves[..n].iter().map(|l| l.hits).sum::<usize>() + k + 1), all)
+    }
+
+    /// The current match among those on the pages laid out.
+    pub(crate) fn current(&self) -> Option<usize> {
+        self.search.at.filter(|&(n, _)| self.leaves[n].laid).map(|(n, k)| self.before(n) + k)
+    }
+
     fn width(&self) -> f32 {
         self.leaves.iter().map(|l| l.size.0).fold(1.0, f32::max)
     }
@@ -123,10 +174,10 @@ impl Page {
         let (reader, book) = *o;
         let doc = &self.doc;
         let nodes = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "section"));
-        let leaves = nodes.zip(&book.pages).map(|(node, &size)| Leaf { node, size, top: 0.0, canvas: [doc.first_child(node), None], shown: [None, None], failed: None, read: false }).collect();
+        let leaves = nodes.zip(&book.pages).map(|(node, &size)| Leaf { node, size, top: 0.0, canvas: [doc.first_child(node), None], shown: [None, None], failed: None, asked: false, laid: false, text: None, hits: 0 }).collect();
         let count = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "span")).last();
         reader.start(loader.teller(self.id, || Done::Paper));
-        self.paper = Some(Box::new(Paper { reader, leaves, scale: 0.0, made: (0.0, 0.0), wide: 0.0, first: None, asked: vec![], at: 0, count }));
+        self.paper = Some(Box::new(Paper { reader, leaves, scale: 0.0, made: (0.0, 0.0), wide: 0.0, first: None, asked: vec![], at: 0, count, search: Search::default(), whole: None }));
     }
 
     /// The file behind a link that saves it. It is here already, and the server may not give it twice.
@@ -198,21 +249,24 @@ impl Page {
         if p.scale == 0.0 {
             return;
         }
-        let from = p.leaves.partition_point(|l| l.top + l.size.1 * p.scale < y);
+        let from = p.first(y);
         let away = |l: &Leaf| (l.top - y - h).max(y - l.top - l.size.1 * p.scale).max(0.0);
         let mut wishes: Vec<(f32, View)> = vec![];
-        let (mut read, mut dropped, mut moved) = (vec![], false, vec![]);
+        let (mut dropped, mut moved) = (false, vec![]);
         for (n, l) in p.leaves.iter_mut().enumerate() {
             let far = away(l);
             if far > 2.5 * h {
                 dropped |= l.shown.iter_mut().fold(false, |d, s| s.take().is_some() || d);
+                if l.laid && n.abs_diff(from) > KEPT && self.selection.is_none() {
+                    l.laid = false;
+                    let old: Vec<NodeId> = self.doc.children(l.node).filter(|&c| self.doc.is_html(c, "div") || self.doc.is_html(c, "a")).collect();
+                    old.into_iter().for_each(|c| self.doc.detach(c));
+                    moved.push(l.node);
+                }
                 continue;
             }
             if far > h {
                 continue;
-            }
-            if !std::mem::replace(&mut l.read, true) {
-                read.push(n as u32);
             }
             let size = (l.size.0 * p.scale * ratio, l.size.1 * p.scale * ratio);
             let fit = |k: f32| ((size.0 * k).round().max(1.0) as u32, (size.1 * k).round().max(1.0) as u32);
@@ -254,11 +308,10 @@ impl Page {
             p.reader.draw(wishes.iter().copied());
             p.asked = wishes;
         }
-        if !read.is_empty() {
-            p.reader.read(read);
-        }
+        let (last, whole) = (y + 2.0 * h, p.whole.is_some());
+        p.read(from.saturating_sub(1), |l| !l.laid && (whole || l.top < last && l.top + l.size.1 >= y - h));
         // The page at the middle of the window is the one that is being read.
-        let middle = p.leaves[from.min(p.leaves.len() - 1)..].iter().take_while(|l| l.top < y + h / 2.0).count();
+        let middle = p.leaves[from..].iter().take_while(|l| l.top < y + h / 2.0).count();
         let at = (from + middle).clamp(1, p.leaves.len());
         if at != p.at
             && let Some(n) = p.count
@@ -275,13 +328,88 @@ impl Page {
         if dropped && let Some((_, list)) = &mut self.view {
             list.empty();
         }
+        if self.paper.as_ref().is_some_and(|p| p.search.seek) {
+            self.go_to_match();
+        }
+        self.select_paper(false);
     }
 
-    /// The whole text is needed only by whoever looks for something in it.
-    pub(crate) fn read_paper(&mut self) {
-        if let Some(p) = &mut self.paper {
-            let left = p.leaves.iter_mut().enumerate().filter_map(|(n, l)| (!std::mem::replace(&mut l.read, true)).then_some(n as u32));
-            p.reader.read(left.collect::<Vec<_>>());
+    /// Selects the whole file. The text of the pages that have none yet comes later and joins in.
+    pub(crate) fn select_paper(&mut self, start: bool) {
+        let Some(p) = &mut self.paper else { return };
+        if start && p.leaves.len() <= SELECTED {
+            p.whole = Some(self.selection);
+        } else if p.whole.is_some_and(|w| w != self.selection) {
+            p.whole = None;
+        } else if p.whole.is_some() {
+            self.select_page();
+            if let Some(p) = &mut self.paper
+                && p.whole.replace(self.selection) != Some(self.selection)
+            {
+                self.remark();
+            }
+        }
+    }
+
+    /// Looks for something in the whole file, from what is in the window on.
+    pub(crate) fn find_in_paper(&mut self, query: String) -> (usize, usize) {
+        let y = self.scroll.1;
+        let Some(p) = &mut self.paper else { return (0, 0) };
+        p.leaves.iter_mut().for_each(|l| l.hits = count(l.text.as_deref(), &query));
+        p.search = Search { query, ..Search::default() };
+        if p.search.query.is_empty() {
+            return (0, 0);
+        }
+        let from = p.first(y);
+        p.read(from, |l| l.text.is_none());
+        self.step_in_paper(0)
+    }
+
+    /// Goes to the next match, to the previous one, or to the first one from the window on.
+    pub(crate) fn step_in_paper(&mut self, step: isize) -> (usize, usize) {
+        let y = self.scroll.1;
+        let Some(p) = &self.paper else { return (0, 0) };
+        let (now, all) = p.found();
+        if all == 0 {
+            return (0, 0);
+        }
+        let to = if p.search.at.is_some() {
+            (now as isize - 1 + step).rem_euclid(all as isize) as usize
+        } else {
+            let from = p.first(y);
+            let start = p.before(from);
+            let own = self.find.hits().get(start..start + if p.leaves[from].laid { p.leaves[from].hits } else { 0 }).unwrap_or_default();
+            let above = own.iter().take_while(|h| self.spot(h[0].owner, h[0].from).is_some_and(|(r, _)| r.y1 < y)).count();
+            (p.leaves[..from].iter().map(|l| l.hits).sum::<usize>() + above) % all
+        };
+        let Some(p) = &mut self.paper else { return (0, 0) };
+        let (mut n, mut k) = (0, to);
+        while k >= p.leaves[n].hits {
+            k -= p.leaves[n].hits;
+            n += 1;
+        }
+        (p.search.at, p.search.seek) = (Some((n, k)), true);
+        let found = p.found();
+        self.go_to_match();
+        found
+    }
+
+    /// Brings the current match into the window. A page without its text comes there first, and the rest follows with the text.
+    fn go_to_match(&mut self) {
+        let behind = self.behind();
+        let Some(p) = &mut self.paper else { return };
+        let Some((n, _)) = p.search.at else { return };
+        let l = &p.leaves[n];
+        if !l.laid {
+            let (top, bottom) = (l.top, l.top + l.size.1 * p.scale);
+            if bottom < self.scroll.1 || top > self.scroll.1 + self.size.1 {
+                self.scroll.1 = top;
+                self.glide = None;
+            }
+        } else if !behind {
+            p.search.seek = false;
+            let i = p.current().unwrap_or(0);
+            self.bring_match(i);
         }
     }
 
@@ -345,8 +473,22 @@ impl Page {
     }
 
     fn paper_read(&mut self, n: usize, sheet: Sheet) {
-        let (Some(p), Some(fonts)) = (&self.paper, self.fonts.clone()) else { return };
-        let (Some(l), scale) = (p.leaves.get(n), p.scale) else { return };
+        let ((_, y), (_, h)) = (self.scroll, self.size);
+        let (Some(p), Some(fonts)) = (&mut self.paper, self.fonts.clone()) else { return };
+        let (from, scale) = (p.first(y), p.scale);
+        let Some(l) = p.leaves.get_mut(n) else { return };
+        l.asked = false;
+        if l.text.is_none() {
+            let words = |l: &Line| l.words.iter().flat_map(|w| w.text.chars()).flat_map(fold).chain(['\n']).collect::<String>();
+            l.text = Some(sheet.lines.iter().map(words).collect());
+            l.hits = count(l.text.as_deref(), &p.search.query);
+        }
+        let near = l.top < y + 3.0 * h && l.top + l.size.1 * scale > y - 2.0 * h || n.abs_diff(from) <= 1;
+        if l.laid || !(near || p.whole.is_some()) {
+            return;
+        }
+        l.laid = true;
+        let l = &p.leaves[n];
         let (node, doc) = (l.node, &mut self.doc);
         sheet.lines.iter().for_each(|l| write_line(doc, node, l, scale, &fonts));
         // Where links of this page lead: the page, the name of the place, and how far down it is.
@@ -373,6 +515,11 @@ impl Page {
             }
         }
     }
+}
+
+/// How many times the text holds the words, as [`Page::refind`] counts them.
+fn count(text: Option<&str>, query: &str) -> usize {
+    if query.is_empty() { 0 } else { text.map_or(0, |t| t.matches(query).count()) }
 }
 
 /// Adds an element.
@@ -414,7 +561,7 @@ fn write_line(doc: &mut Document, sheet: NodeId, l: &Line, k: f32, fonts: &Fonts
                 worst = worst.max((at - start(m)).abs());
                 at += natural[m] + spacing * l.words[m].text.chars().count() as f32;
             }
-            if j > i && worst > 0.1 * size {
+            if j > i && worst > 0.2 * size {
                 break;
             }
             (end, best) = (j + 1, spacing);
